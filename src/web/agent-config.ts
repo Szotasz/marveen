@@ -1067,30 +1067,69 @@ export function readAgentCapabilities(name: string): string[] {
 // "mcp__server__tool"), never a "Tool(pattern)" rule: this field can only
 // ever WIDEN the deny list, and a name-shaped whitelist keeps a mistyped or
 // injected value from becoming a pattern rule with surprising reach.
-const TOOL_DENY_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/
+// MCP server and tool names may carry a hyphen (marveen-dashboard,
+// claude-artifacts, a mailbox server named gmail-work): the qualified shape
+// allows it inside both segments (each starts with a letter or digit), and still nothing that makes a pattern
+// (no parenthesis, star, colon, slash or space). Before TOOLDENYHYPHEN1215 a
+// hyphenated name was dropped without a trace, so its deny silently did not
+// apply.
+const TOOL_DENY_BARE_RE = /^[A-Za-z][A-Za-z0-9_]*$/
+const TOOL_DENY_MCP_RE = /^mcp__[A-Za-z0-9][A-Za-z0-9_-]*__[A-Za-z0-9][A-Za-z0-9_-]*$/
+const TOOL_DENY_MAX_NAME_LENGTH = 128
 export const TOOL_DENY_MAX_PER_AGENT = 64
 
-export function sanitizeToolDenyList(raw: unknown): string[] {
+function isToolDenyName(t: string): boolean {
+  if (t.length > TOOL_DENY_MAX_NAME_LENGTH) return false
+  return TOOL_DENY_BARE_RE.test(t) || TOOL_DENY_MCP_RE.test(t)
+}
+
+// `dropped` (optional) collects every entry that is NOT denied: not a string,
+// not a tool name, or past the cap. A duplicate is not dropped: it is denied once.
+export function sanitizeToolDenyList(raw: unknown, dropped?: unknown[]): string[] {
   if (!Array.isArray(raw)) return []
   const out: string[] = []
   for (const v of raw) {
-    if (typeof v !== 'string') continue
-    const t = v.trim()
-    if (!TOOL_DENY_NAME_RE.test(t) || out.includes(t)) continue
+    const t = typeof v === 'string' ? v.trim() : null
+    if (t === null || !isToolDenyName(t)) {
+      dropped?.push(v)
+      continue
+    }
+    if (out.includes(t)) continue
+    if (out.length >= TOOL_DENY_MAX_PER_AGENT) {
+      dropped?.push(v)
+      continue
+    }
     out.push(t)
-    if (out.length >= TOOL_DENY_MAX_PER_AGENT) break
   }
   return out
 }
 
 export function readAgentToolDeny(name: string): string[] {
   const configPath = join(agentDir(name), 'agent-config.json')
+  let raw: unknown
   try {
-    const config = JSON.parse(readFileOr(configPath, '{}'))
-    return sanitizeToolDenyList(config.toolDeny)
+    raw = JSON.parse(readFileOr(configPath, '{}')).toolDeny
   } catch {
     return []
   }
+  const dropped: unknown[] = []
+  const list = sanitizeToolDenyList(raw, dropped)
+  if (dropped.length > 0) {
+    // The warning is a report only: a logger that throws must not cost the names that ARE denied.
+    try {
+      logger.warn(
+        {
+          agent: name,
+          count: dropped.length,
+          // A secret pasted here by mistake must not reach the log: 8 characters and the length identify the entry.
+          dropped: dropped.slice(0, 8).map(v => (typeof v === 'string'
+            ? `${v.slice(0, 8)}${v.length > 8 ? '...' : ''} (${v.length} chars)` : `<${typeof v}>`)),
+        },
+        'agent-config.json toolDeny: entries that are not a tool name were dropped and are NOT denied (TOOLDENYHYPHEN1215)',
+      )
+    } catch { /* see above */ }
+  }
+  return list
 }
 
 // ---- per-agent sudo opt-out ------------------------------------------------

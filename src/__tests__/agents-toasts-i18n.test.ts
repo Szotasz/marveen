@@ -131,7 +131,7 @@ describe('the Agents page toasts come from the language files', () => {
       const w = new Function(
         'agentName', 'agentDesc', 'agentModel', 'document', 'fetch', 't', 'showToast', 'updateWizardUI',
         'renderWizardPendingBanner', 'setTimeout', 'FormData', 'selectedAvatarFile', 'selectedAvatar',
-        `let wizardStep = 1, wizardCreatedName = '', wizardTextsLoaded = false, wizardPersonalityPending = null, generatedClaudeMd = '', generatedSoulMd = ''
+        `let wizardStep = 1, wizardRun = 0, wizardCreatedName = '', wizardTextsLoaded = false, wizardPersonalityPending = null, generatedClaudeMd = '', generatedSoulMd = ''
         return { next: ${WIZARD_NEXT}, back() { wizardStep = 1 }, state: () => ({ wizardStep, wizardCreatedName }) }`,
       )(
         el('agentName'), el('agentDesc'), { value: 'inherit' }, { getElementById: el }, f, makeT('en'),
@@ -188,7 +188,7 @@ describe('the Agents page toasts come from the language files', () => {
         'agentName', 'agentDesc', 'agentModel', 'document', 'fetch', 't', 'showToast', 'updateWizardUI',
         'renderWizardPendingBanner', 'setTimeout', 'FormData', 'selectedAvatarFile', 'selectedAvatar',
         'readCodexLaunchInputs', 'codexSandboxPicked', 'codexOpenRefusal',
-        `let wizardStep = 1, wizardCreatedName = '', wizardTextsLoaded = false, wizardPersonalityPending = null, generatedClaudeMd = '', generatedSoulMd = ''
+        `let wizardStep = 1, wizardRun = 0, wizardCreatedName = '', wizardTextsLoaded = false, wizardPersonalityPending = null, generatedClaudeMd = '', generatedSoulMd = ''
         return { next: ${WIZARD_NEXT}, state: () => ({ wizardStep, wizardCreatedName }) }`,
       )(
         el('agentName'), el('agentDesc'), { value: 'inherit' }, { getElementById: el },

@@ -4148,6 +4148,9 @@ let wizardTextsLoaded = false
 // EXISTS and works), so `res.ok` alone cannot tell the operator anything -- without
 // reading this field the wizard would look exactly like a full success.
 let wizardPersonalityPending = null
+// WIZCLOSEGEN1216: which create run the open wizard follows. A close during the create, and every new open, moves it
+// on: the create still running then finishes on its own and leaves the wizard's state alone.
+let wizardRun = 0
 
 // === Modal helpers ===
 function openModal(overlay) {
@@ -4266,8 +4269,33 @@ document.getElementById('wizardClose').addEventListener('click', () => requestOv
 document.getElementById('agentDetailClose').addEventListener('click', () => requestOverlayClose(agentDetailOverlay))
 document.getElementById('skillModalClose').addEventListener('click', () => requestOverlayClose(skillModalOverlay))
 
+// WIZCLOSEGEN1216: the wizard's close question. While the agent is being created (step 2) no field holds anything to
+// lose, so the unsaved-input question let it close silently, and the create went on on the server: the agent appeared
+// later, stopped, and nothing said so. That close asks now, and a yes lets the create finish on its own, which then
+// reports the agent. A close once the agent exists (its review, or Back to step 1) reports it here: it stays stopped.
+async function confirmWizardClose() {
+  const ok = wizardStep === 2
+    ? await confirmDialog({
+        title: t('agents.wizard.close_generating_title'),
+        message: t('agents.wizard.close_generating'),
+        okLabel: t('agents.wizard.close_generating_ok'),
+      })
+    : await confirmUnsavedInputClose(agentWizardOverlay)
+  if (!ok) return false
+  wizardRun++
+  if (wizardStep !== 2 && wizardCreatedName) reportWizardAgentLeft(wizardCreatedName)
+  return true
+}
+
+// WIZCLOSEGEN1216: the wizard closed after its agent was created, before Create: the agent exists with its generated
+// texts, stopped (it starts at Create, HOSTINGERAUTOSTART1208). The list shows it now, and the toast says how to go on.
+function reportWizardAgentLeft(name) {
+  showToast(t('agents.wizard.closed_not_started', { name }), { kind: 'warn', duration: 12000 })
+  loadAgents()
+}
+
 // Click-outside-to-close
-attachOverlayCloseGuard(agentWizardOverlay)
+attachOverlayCloseGuard(agentWizardOverlay, confirmWizardClose)
 attachOverlayCloseGuard(agentDetailOverlay)
 attachOverlayCloseGuard(skillModalOverlay)
 
@@ -4435,6 +4463,7 @@ function renderWizardPendingBanner() {
 
 function resetWizard() {
   wizardStep = 1
+  wizardRun++ // WIZCLOSEGEN1216: a create still running from an earlier open does not write into this one
   agentName.value = ''
   agentDesc.value = ''
   agentModel.value = 'inherit'
@@ -4810,8 +4839,9 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
   const customProvider = modelVal.startsWith('custom:') ? modelVal.slice('custom:'.length) : null
   const customModelInput = document.getElementById('agentModelCustomModelId')
   const customModelId = customProvider ? customModelInput.value.trim() : ''
-  if (!name) { agentName.focus(); return }
-  if (!desc) { agentDesc.focus(); return }
+  // WIZCLOSEGEN1216: the toast says why Next did not go on; the focus alone said nothing.
+  if (!name) { agentName.focus(); showToast(t('agents.wizard.name_required'), 'warn'); return }
+  if (!desc) { agentDesc.focus(); showToast(t('agents.wizard.desc_required'), 'warn'); return }
   const codex = document.getElementById('agentEngine').value === 'codex'
   if (!codex && customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
   const codexLaunch = codex ? readCodexLaunchInputs(document.getElementById('agentCodexModel'), document.getElementById('agentCodexEffort')) : null
@@ -4821,8 +4851,17 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
     ? { engine: 'codex', codexSandbox: codexSandboxPicked('agent') || 'full-access', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }
     : { model: customProvider ? customModelId : modelVal, customProvider }
 
+  // WIZCLOSEGEN1216: the avatar picked now goes with this create, also when the wizard closes or opens again meanwhile.
+  const avatarFile = selectedAvatarFile
+  const avatarPick = selectedAvatar
+
   wizardStep = 2
   updateWizardUI()
+  // WIZCLOSEGEN1216: this create's run. Once the wizard closes (confirmWizardClose) or opens again (resetWizard), the
+  // create finishes on its own: it writes nothing into the wizard, and it reports the agent with a toast.
+  const run = wizardRun
+  const live = () => run === wizardRun
+  let createdName = ''
 
   const statusEl = document.getElementById('wizardGenStatus')
   statusEl.textContent = t('agents.claude_md_generating')
@@ -4852,46 +4891,52 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
     // Backend sanitizes the name (lowercase ASCII, NFD-stripped accents).
     // Use the sanitized form for every follow-up request so accented input
     // like "étrendíró" still resolves to the real agent dir "etrendiro".
-    const createdName = result.name || name
-    wizardCreatedName = createdName
-    // 200 + personalityPending means the agent was created but its personality
-    // came from a template. Captured here and painted when step 3 opens, where
-    // the operator both sees the placeholder text and can rewrite it.
-    wizardPersonalityPending = result.personalityPending
-      ? { detail: result.detail || '', warning: result.warning || '' }
-      : null
-    statusEl.textContent = t('agents.soul_md_generating')
+    createdName = result.name || name
+    if (live()) {
+      wizardCreatedName = createdName
+      // 200 + personalityPending means the agent was created but its personality
+      // came from a template. Captured here and painted when step 3 opens, where
+      // the operator both sees the placeholder text and can rewrite it.
+      wizardPersonalityPending = result.personalityPending
+        ? { detail: result.detail || '', warning: result.warning || '' }
+        : null
+      statusEl.textContent = t('agents.soul_md_generating')
 
-    // Fetch full agent details to get generated content
-    const detailRes = await fetch(`/api/agents/${encodeURIComponent(createdName)}`)
-    if (detailRes.ok) {
-      const detail = await detailRes.json()
-      generatedClaudeMd = detail.claudeMd || detail.content || ''
-      generatedSoulMd = detail.soulMd || ''
-      wizardTextsLoaded = true
+      // Fetch full agent details to get generated content (only for the review, so not once the wizard is closed)
+      const detailRes = await fetch(`/api/agents/${encodeURIComponent(createdName)}`)
+      if (detailRes.ok) {
+        const detail = await detailRes.json()
+        if (live()) {
+          generatedClaudeMd = detail.claudeMd || detail.content || ''
+          generatedSoulMd = detail.soulMd || ''
+          wizardTextsLoaded = true
+        }
+      }
+
+      if (live()) statusEl.textContent = t('kanban.breakdown.running')
     }
-
-    statusEl.textContent = t('kanban.breakdown.running')
 
     // Apply the chosen avatar. Custom upload wins over a gallery pick; both go
     // to the same endpoint (FormData for a file, JSON for a gallery name).
-    if (selectedAvatarFile) {
+    if (avatarFile) {
       const form = new FormData()
-      form.append('avatar', selectedAvatarFile, selectedAvatarFile.name)
+      form.append('avatar', avatarFile, avatarFile.name)
       await fetch(`/api/agents/${encodeURIComponent(createdName)}/avatar`, {
         method: 'POST',
         body: form,
       })
-    } else if (selectedAvatar) {
+    } else if (avatarPick) {
       await fetch(`/api/agents/${encodeURIComponent(createdName)}/avatar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ galleryAvatar: selectedAvatar }),
+        body: JSON.stringify({ galleryAvatar: avatarPick }),
       })
     }
 
+    if (!live()) { reportWizardAgentLeft(createdName); return }
     // Auto-advance to step 3
     setTimeout(() => {
+      if (!live()) { reportWizardAgentLeft(createdName); return }
       wizardStep = 3
       document.getElementById('wizardClaudeMd').value = generatedClaudeMd
       document.getElementById('wizardSoulMd').value = generatedSoulMd
@@ -4900,6 +4945,8 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
     }, 600)
   } catch (err) {
     showToast(err.plainToast ? err.message : `${t('common.error')}: ${err.message}`, 'error')
+    // WIZCLOSEGEN1216: the wizard was closed meanwhile: an agent that exists is reported, the wizard is left alone.
+    if (!live()) { if (createdName) reportWizardAgentLeft(createdName); return }
     // Back to step 1 only when the create POST itself failed. Once the agent exists, a later error (detail fetch,
     // avatar) goes on to its review: step 1 would only offer to create it again (#2845).
     if (wizardCreatedName) {

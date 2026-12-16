@@ -1265,6 +1265,7 @@ def main():
     config_cases()
     cap_verification()
     max_sec_and_fairness()
+    local_ok_field()
     short_lane()
     file_modes_and_cmd_cut()
     side_lane()
@@ -1550,6 +1551,44 @@ def live_scope_possible():
                          (False, "a user scope works but its MemoryMax is not in effect: %s %s"
                           % (pwhy, detail or "")))
     return _LIVE[0]
+
+
+def local_ok_field():
+    """--local-ok TEXT: validated, and stamped on every log line of the run (also a refusal)."""
+    with tempfile.TemporaryDirectory() as td:
+        E = Env(td)
+        for args, why in ((["--local-ok"], "without a value"), (["--local-ok", ""], "empty"),
+                          (["--local-ok", "   "], "blank"), (["--local-ok", "x" * 201], "201 chars")):
+            p = E.run(args + ["--", "true"])
+            check("local-ok usage: %s -> 64" % why, p.returncode == 64, (p.returncode, p.stderr[-200:]))
+        check("local-ok usage: nothing logged for the usage errors", E.events() == [], E.events())
+        p = E.run(["--", "true"])
+        check("local-ok absent: the log lines carry no local_ok",
+              p.returncode == 0 and all("local_ok" not in e for e in E.events()) and E.events(), E.events())
+    with tempfile.TemporaryDirectory() as td:
+        E = Env(td)
+        p = E.run(["--local-ok", " browser bridge ", "--", "true"])
+        ev = E.events()
+        check("local-ok: start and finish lines carry the trimmed text",
+              p.returncode == 0 and {e["event"] for e in ev} >= {"start", "finish"}
+              and all(e.get("local_ok") == "browser bridge" for e in ev), ev)
+    with tempfile.TemporaryDirectory() as td:
+        E = Env(td, avail_mb=1000)
+        p = E.run(["--min-mb", "2000", "--wait-sec", "0", "--local-ok", "live dashboard", "--", "true"])
+        ev = E.events()
+        check("local-ok: a refusal line carries it too",
+              p.returncode == 75 and ev and all(e.get("local_ok") == "live dashboard" for e in ev), ev)
+    with tempfile.TemporaryDirectory() as mtd:
+        W = mutant_wrapper(mtd, "local-ok-not-logged", '    if LOCAL_OK:\n        rec["local_ok"] = LOCAL_OK\n', "")
+        if W is None:
+            check("mutant local-ok-not-logged: applies to the gate source", False, "pattern not found")
+        else:
+            with tempfile.TemporaryDirectory() as td:
+                E = Env(td)
+                p = subprocess.run([W, "--local-ok", "bridge", "--", "true"], env=E.env(),
+                                   capture_output=True, text=True, timeout=30)
+                check("mutant local-ok-not-logged: caught", not any("local_ok" in e for e in E.events()) and
+                      p.returncode == 0, E.events())
 
 
 def max_sec_and_fairness():

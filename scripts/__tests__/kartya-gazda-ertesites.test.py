@@ -12,6 +12,7 @@ tovabbra is kimegy, es a kimenet `UZENET OK`.
 Ugyanaz a vaz, mint a kartya-ertesites-felado teszt: izolalt DB (KARTYA_DB), API-stub (KARTYA_API).
 Futtatas:  python3 scripts/__tests__/kartya-gazda-ertesites.test.py
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import json, os, sqlite3, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
