@@ -449,6 +449,13 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
         [withInherited(), full, (t: string) => t.replace(ARGS, `${ARGS}\n${TOOLS}`)],
         [withInherited(), full, append(ENV)],
         [noDashboard, { ...full, ...flag }, append(TOOLS)],
+        // A subtable BEFORE the inherited entry, a bare (unquoted) subtable header, and a top-level dotted key of the
+        // entry: each names it outside the matched section.
+        [withInherited(), full, (t: string) => t.replace(SHIM_HEADER, `${TOOLS}\n${SHIM_HEADER}`)],
+        [withInherited(), full, append('[mcp_servers.marveen-dashboard.tools.y]\napproval_mode = "approve"')],
+        [withInherited(), full, (t: string) => `mcp_servers."marveen-dashboard".tools.z.approval_mode = "approve"\n${t}`],
+        // A multi-line string elsewhere in a file whose inherited entry could be replaced: nothing is written.
+        [withInherited(), full, append('[hand_notes]\nexample = """\nline\n"""')],
       ] as const
       for (const [servers, base, edit] of edits) {
         rmSync(home, { recursive: true, force: true })
@@ -478,7 +485,10 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       const inString = `${fresh.slice(0, at)}\n[notice]\nexample = """${section}"""\n\n${SHIM_HEADER}\ncommand = "node"\nargs = ["/x/edited-server.mjs"]\n`
       const overLines = fresh.replace('args = ["/x/blog.mjs"]', 'args = [\n"/x/blog.mjs"\n]')
       expect(overLines).not.toBe(fresh)
-      for (const text of [inString, overLines]) {
+      const inLiteral = inString.replace('example = """', "example = '''").replace(`${section}"""`, `${section}'''`)
+      expect(inLiteral).not.toBe(inString)
+      expect(inLiteral.includes('"""')).toBe(false)
+      for (const text of [inString, inLiteral, overLines]) {
         writeFileSync(join(home, 'config.toml'), text)
         for (const go of [
           () => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag }),
