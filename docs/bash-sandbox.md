@@ -32,6 +32,11 @@ kerül (host, út, a query hossza, a szövege soha); ha ez nem írható, a paran
 lenne. Hiányzó kulcs, más érték vagy olvashatatlan fájl = "off": a viselkedés változatlan. Nem fedi: a publikus DNS-név,
 ami privát IP-re mutat (nincs feloldás), és a token-alak vizsgálat heurisztika.
 
+**Kockázat: `"open"` mellett az olvasás kimenő adatcsatorna.** Bármely ügynök, a fő is, tetszőleges adatot küldhet
+bármely publikus hosztra az URL útjában vagy al-domainjében, például prompt-injekció után. A token-alak vizsgálat csak
+a szó szerint másolt tokent fogja meg: ami újrakódolt (csak betű), darabolt vagy a host nevébe tett, átmegy. Az olvasási
+napló azt rögzíti, hová ment a kérés, nem akadályozza meg. A bekapcsolás a telepítés gazdájának kockázatvállalása.
+
 ## Bekapcsolás
 
 1. Beállítások: `BASH_SANDBOX_AGENTS = soma` (vesszővel vagy szóközzel több ágens is megadható).

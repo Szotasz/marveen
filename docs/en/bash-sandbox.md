@@ -33,6 +33,12 @@ written, the command is judged as with the posture off. A missing key, any other
 "off": the behaviour is unchanged. Not covered: a public DNS name that points at a private IP (no lookup is done),
 and the token-shape test is a heuristic.
 
+**Risk: with `"open"` the read is an outbound data channel.** Any agent, the main one included, can send arbitrary
+data to any public host in the URL path or in a subdomain, for example after a prompt injection. The token-shape
+test only stops a token copied as is: anything re-encoded (letters only), split into chunks or put in the host name
+passes. The read log records where a request went, it does not prevent it. Turning it on is a risk the owner of the
+install accepts.
+
 ## Turning it on
 
 1. Settings: `BASH_SANDBOX_AGENTS = soma` (several agents can be given, separated by commas or spaces).
