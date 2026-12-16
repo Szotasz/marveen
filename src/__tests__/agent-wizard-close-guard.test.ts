@@ -38,7 +38,7 @@ const deferred = <T,>() => {
 const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body })
 
 // The wizard's state and the Next listener and close question, wired to fakes. `answer` is the confirm dialog's reply.
-function wizard(opts: { name?: string; desc?: string; answer?: boolean; avatar?: string | null } = {}) {
+function wizard(opts: { name?: string; desc?: string; answer?: boolean; avatar?: string | null; avatarFile?: { name: string } | null } = {}) {
   const toasts: { text: string; kind: unknown }[] = []
   const asked: string[] = []
   const calls: Call[] = []
@@ -54,14 +54,16 @@ function wizard(opts: { name?: string; desc?: string; answer?: boolean; avatar?:
     wizardGenStatus: { value: '', textContent: '' },
     wizardClaudeMd: { value: '' },
     wizardSoulMd: { value: '' },
+    wizardCreateBtn: { value: '', disabled: false } as never,
   }
   const timers: (() => void)[] = []
   const api = new Function(
     'document', 'agentName', 'agentDesc', 'agentModel', 'agentWizardOverlay', 'fetch', 'showToast', 't', 'confirmDialog',
     'confirmUnsavedInputClose', 'updateWizardUI', 'renderWizardPendingBanner', 'loadAgents', 'setTimeout', 'avatarPick',
+    'avatarFilePick', 'FormData',
     `let wizardStep = 1, wizardRun = 0, wizardCreatedName = '', generatedClaudeMd = '', generatedSoulMd = ''
      let wizardTextsLoaded = false, wizardPersonalityPending = null
-     let selectedAvatar = avatarPick, selectedAvatarFile = null
+     let selectedAvatar = avatarPick, selectedAvatarFile = avatarFilePick
      const readCodexLaunchInputs = () => null, codexSandboxPicked = () => null, codexOpenRefusal = () => null
      ${fn('reportWizardAgentLeft')}
      ${fn('confirmWizardClose')}
@@ -69,14 +71,14 @@ function wizard(opts: { name?: string; desc?: string; answer?: boolean; avatar?:
      return {
        next, confirmWizardClose,
        state: () => ({ wizardStep, wizardRun, wizardCreatedName, generatedClaudeMd, wizardTextsLoaded }),
-       reopen: () => { wizardStep = 1; wizardRun++; wizardCreatedName = ''; generatedClaudeMd = ''; selectedAvatar = null },
+       reopen: () => { wizardStep = 1; wizardRun++; wizardCreatedName = ''; generatedClaudeMd = ''; selectedAvatar = null; selectedAvatarFile = null },
        setStep: (s) => { wizardStep = s },
      }`,
   )(
     { getElementById: (id: string) => els[id] },
     agentName, agentDesc, { value: 'inherit' }, {},
-    (url: string, init: { method?: string; body?: string } = {}) => {
-      calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : undefined })
+    (url: string, init: { method?: string; body?: unknown } = {}) => {
+      calls.push({ url, method: init.method || 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body })
       const d = deferred<unknown>()
       pending.push({ url, d })
       return d.promise
@@ -89,6 +91,8 @@ function wizard(opts: { name?: string; desc?: string; answer?: boolean; avatar?:
     () => { loads++ },
     (f: () => void) => { timers.push(f) },
     opts.avatar ?? null,
+    opts.avatarFile ?? null,
+    class { entries: unknown[][] = []; append(...a: unknown[]) { this.entries.push(a) } },
   ) as {
     next: () => Promise<void>
     confirmWizardClose: () => Promise<boolean>
@@ -103,8 +107,15 @@ function wizard(opts: { name?: string; desc?: string; answer?: boolean; avatar?:
     for (let i = 0; i < 10; i++) await Promise.resolve()
     return p.url
   }
+  // Answers the oldest open request with a body that cannot be read: a late error inside the create.
+  const answerBroken = async () => {
+    const p = pending.shift()!
+    p.d.resolve({ ok: true, status: 200, json: async () => { throw new Error('broken body') } })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    return p.url
+  }
   const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
-  return { api, toasts, asked, calls, pending, answer, settle, timers, loads: () => loads, agentName, agentDesc, els }
+  return { api, toasts, asked, calls, pending, answer, answerBroken, settle, timers, loads: () => loads, agentName, agentDesc, els }
 }
 
 describe('the new-agent wizard: Next says what is missing, and a close during the create asks and reports', () => {
@@ -165,6 +176,44 @@ describe('the new-agent wizard: Next says what is missing, and a close during th
     expect(w.timers).toEqual([])
     expect(w.toasts).toEqual([{ text: 'agents.wizard.closed_not_started {"name":"kodos"}', kind: { kind: 'warn', duration: 12000 } }])
     expect(w.loads()).toBe(1)
+  })
+
+  it('a yes with an uploaded avatar file: the create sends the file picked for it, not the new wizard\'s', async () => {
+    const w = wizard({ avatarFile: { name: 'me.png' } })
+    const run = w.api.next()
+    expect(await w.api.confirmWizardClose()).toBe(true)
+    w.api.reopen() // the new wizard has no file
+    await w.answer(200, { name: 'kodos' })
+    expect(await w.answer(200, {})).toBe('/api/agents/kodos/avatar')
+    await run
+    expect(w.calls.map((c) => `${c.method} ${c.url}`)).toEqual(['POST /api/agents', 'POST /api/agents/kodos/avatar'])
+    expect((w.calls[1].body as { entries: unknown[][] }).entries).toEqual([['avatar', { name: 'me.png' }, 'me.png']])
+  })
+
+  it('a late error of a closed create leaves the reopened wizard where it is, and reports the agent', async () => {
+    const w = wizard()
+    const run = w.api.next()
+    await w.answer(200, { name: 'kodos' }) // created while the wizard was open: the detail fetch goes out
+    expect(await w.api.confirmWizardClose()).toBe(true)
+    w.api.reopen()
+    w.api.setStep(2) // the new wizard is creating its own agent
+    expect(await w.answerBroken()).toBe('/api/agents/kodos')
+    await run
+    expect(w.api.state()).toMatchObject({ wizardStep: 2, wizardCreatedName: '' })
+    expect(w.toasts.map((x) => x.text)).toEqual(['common.error: broken body', 'agents.wizard.closed_not_started {"name":"kodos"}'])
+  })
+
+  it('a close on the review while Create is still starting the agent reports nothing: Create reports it', async () => {
+    const w = wizard()
+    const run = w.api.next()
+    await w.answer(200, { name: 'kodos' })
+    await w.answer(200, {})
+    await run
+    w.timers[0]()
+    ;(w.els.wizardCreateBtn as unknown as { disabled: boolean }).disabled = true
+    expect(await w.api.confirmWizardClose()).toBe(true)
+    expect(w.toasts).toEqual([])
+    expect(w.loads()).toBe(0)
   })
 
   it('a yes in the last moment, between the create and its review, reports it once', async () => {
