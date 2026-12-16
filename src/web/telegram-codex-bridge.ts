@@ -19,7 +19,7 @@
 // SECRETS: the bot token is read from the agent's channel .env fresh on every pass and never leaves this process: not in
 // a log line (an error message is redacted first), a row, the spool, the offset file or argv.
 
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
@@ -44,6 +44,9 @@ const TRANSIENT_START_MS = 1_000
 const TRANSIENT_MAX_MS = 60_000
 const CONFLICT_START_MS = 5_000
 const CONFLICT_MAX_MS = 5 * 60_000
+// After a week without updates Telegram picks the next update_id at random; an older saved offset could be higher and silently
+// confirm it. Updates live at most 24 h on the server, so polling without an offset after six quiet days loses nothing.
+const OFFSET_MAX_AGE_MS = 6 * 24 * 60 * 60_000
 
 // ---- paths ---------------------------------------------------------------
 
@@ -75,10 +78,12 @@ function storeDir(): string {
 
 // ---- offset --------------------------------------------------------------
 
-/** The next update_id to ask for. Missing or unreadable is 0. */
-function readOffset(agent: string, botId: string): number {
+/** The next update_id to ask for. Missing, unreadable, junk, or last written more than OFFSET_MAX_AGE_MS before now is 0. */
+function readOffset(agent: string, botId: string, now: number): number {
   try {
-    const t = readFileSync(offsetFile(agent, botId), 'utf8').trim()
+    const path = offsetFile(agent, botId)
+    if (now - statSync(path).mtimeMs > OFFSET_MAX_AGE_MS) return 0
+    const t = readFileSync(path, 'utf8').trim()
     if (!/^[0-9]{1,15}$/.test(t)) return 0
     return Number(t)
   } catch { return 0 }
@@ -324,7 +329,8 @@ function redact(msg: string, token: string | null): string {
   return token ? msg.split(token).join('<redacted>') : msg
 }
 
-const CONFLICT_WINDOW_MS = 10 * 60_000
+// Must stay above 2 x CONFLICT_MAX_MS: at the longest backoff a lasting conflict then keeps three times in the window, so the hourly report repeats.
+const CONFLICT_WINDOW_MS = 15 * 60_000
 const CONFLICT_ALERT_COUNT = 3
 const CONFLICT_ALERT_MIN_SPAN_MS = 60_000
 const CONFLICT_ALERT_INTERVAL_MS = 60 * 60_000
@@ -372,7 +378,7 @@ async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
         continue
       }
       const allow = readTelegramAllowlist(deps.agentDir(agent))
-      let offset = readOffset(agent, botId)
+      let offset = readOffset(agent, botId, (deps.now ?? Date.now)())
       const updates = await Promise.race([deps.getUpdates(token, offset, LONG_POLL_S, POLL_LIMIT, b.abort.signal), aborted])
       if (updates === 'aborted' || b.stopped) break
       transientMs = TRANSIENT_START_MS

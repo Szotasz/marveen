@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -221,6 +221,56 @@ describe('spool, offset and delivery', () => {
     await bridge.stopTelegramCodexBridge(agent)
     expect(offsets).toEqual([0])
   })
+
+  const DAY = 24 * 60 * 60_000
+  const staleOffsetAgent = (ageMs: number) => {
+    const agent = freshAgent()
+    mkdirSync(join(root, 'store', 'telegram-codex', agent), { recursive: true })
+    writeFileSync(offsetPath(agent), '500')
+    const t = Date.now() - ageMs
+    utimesSync(offsetPath(agent), t / 1000, t / 1000)
+    return agent
+  }
+
+  it('O1 an offset file last written more than six days ago is not used', async () => {
+    const agent = staleOffsetAgent(7 * DAY)
+    const { deps } = makeDeps(agent)
+    const offsets: number[] = []
+    deps.getUpdates = async (_t, o) => { offsets.push(o); return new Promise(() => {}) }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => offsets.length === 1)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(offsets).toEqual([0])
+  })
+
+  it('O2 an offset file last written less than six days ago is used', async () => {
+    const agent = staleOffsetAgent(5 * DAY)
+    const { deps } = makeDeps(agent)
+    const offsets: number[] = []
+    deps.getUpdates = async (_t, o) => { offsets.push(o); return new Promise(() => {}) }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => offsets.length === 1)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(offsets).toEqual([500])
+  })
+
+  it('O3 after a stale offset, a lower random update id is delivered and becomes the new offset', async () => {
+    const agent = staleOffsetAgent(7 * DAY)
+    const { deps, rows } = makeDeps(agent)
+    const offsets: number[] = []
+    deps.getUpdates = async (_t, o) => {
+      offsets.push(o)
+      if (offsets.length === 1) return [dm(42, 'after a quiet week')]
+      return new Promise(() => {})
+    }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => offsets.length === 2)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(offsets).toEqual([0, 43])
+    expect(readFileSync(offsetPath(agent), 'utf8').trim()).toBe('43')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].note).toMatch(/^telegram-codex:0000000000042-/)
+  })
 })
 
 describe('the loop', () => {
@@ -434,10 +484,35 @@ describe('conflict alert, bot id, abort, failing entry', () => {
     expect(alerts).toHaveLength(0)
   })
 
-  it('C11 conflicts further apart than the window do not add up', async () => {
+  it('C11 conflicts more than half the window apart never put three in the window', async () => {
     const agent = freshAgent()
-    const { alerts } = await drive(agent, c => (c <= 4 ? 'c' : 'h'), () => 6 * 60_000, 5)
+    const { alerts } = await drive(agent, c => (c <= 4 ? 'c' : 'h'), () => 8 * 60_000, 5)
     expect(alerts).toHaveLength(0)
+  })
+
+  it('C12 with the real backoff, a conflict lasting two hours alerts twice, about an hour apart', async () => {
+    const agent = freshAgent()
+    const start = 1_000_000
+    let clock = start
+    let hung = false
+    const at: number[] = []
+    const { deps } = makeDeps(agent, {
+      alertMainAgent: () => { at.push(clock) },
+      now: () => clock,
+      sleep: (ms: number) => { clock += ms; return new Promise<void>(r => setImmediate(r)) },
+    })
+    deps.getUpdates = async () => {
+      clock += 1_000
+      if (clock >= start + 2 * 60 * 60_000) { hung = true; return new Promise(() => {}) }
+      throw conflict()
+    }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => hung)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(at).toHaveLength(2)
+    expect(at[0]! - start).toBeLessThanOrEqual(2 * 60_000)
+    expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(60 * 60_000)
+    expect(at[1]! - at[0]!).toBeLessThanOrEqual(70 * 60_000)
   })
 
   it('T3 telegramBotId', () => {
