@@ -48,6 +48,7 @@ import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
 import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
+import { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 import { startTelegramCodexBridge, stopTelegramCodexBridge } from './telegram-codex-bridge.js'
 import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
@@ -157,6 +158,7 @@ import { exactTmuxTarget, sessionOfTmuxTarget } from '../tmux-target.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { isOpenRouterOneMillionModel } from '../context-guard.js'
 import { disallowedToolList } from '../config-registry.js'
+export { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 export { CHANNEL_PLUGIN_IDS }
 
 // Pure: compute the enabledPlugins map for a sub-agent so that exactly its own
@@ -2033,13 +2035,6 @@ export function stampFableOverageConsentSharedRoots(): void {
   }
 }
 
-/** The provider a sub-agent's own agent-config value resolves to: one of the five sub-agent providers, else the
- *  install's provider (an unknown or unaccepted value, 'gromzo' included, falls back). Pure, so it is unit-tested. */
-export function pickAgentProvider(perAgent: string | null, installProvider: ChannelProviderType): ChannelProviderType {
-  if (perAgent === 'slack' || perAgent === 'telegram' || perAgent === 'discord' || perAgent === 'googlechat' || perAgent === 'teams') return perAgent
-  return installProvider
-}
-
 export function resolveAgentProvider(name: string): ChannelProviderType {
   return pickAgentProvider(readAgentChannelProvider(name), CHANNEL_PROVIDER)
 }
@@ -2535,13 +2530,6 @@ export function resumeTelegramCodexBridges(): void {
       logger.warn({ err, name }, 'telegram codex bridge: resume skipped for this agent')
     }
   }
-}
-
-/** A Codex agent whose channel is its own Telegram bot (token in its own channel dir): no Claude plugin slot. */
-export function codexTelegramChannel(name: string): boolean {
-  if (readAgentEngineConfigSafe(name).engine !== 'codex') return false
-  if (resolveAgentProvider(name) !== 'telegram') return false
-  return !!readChannelToken('telegram', join(channelStateDir('telegram', agentDir(name)), '.env'))
 }
 
 export function isAgentRunning(name: string): boolean {
@@ -3068,7 +3056,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // CODEXOPEN1214: a full-access agent with Gromzo runs the relay shim too (its Gromzo reply path), so it gets the
       // daemon as well.
       const gromzo = readAgentGromzo(name)
-      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo
+      // CODEXTGREPLY1216: an agent whose channel is its own Telegram bot answers through the shim, so it gets the daemon too.
+      const telegram = codexTelegramChannel(name)
+      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo || telegram
       if (relayDaemon) {
         const relay = await startDashboardRelayDaemon(name)
         if (!relay.ok) return { ok: false, error: relay.error }

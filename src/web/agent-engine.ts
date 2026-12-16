@@ -194,6 +194,9 @@ export interface CodexRenderOptions {
   /** Profile 'relay' only: the agent has Gromzo (agent-config `gromzo: true`). Its replies go out through the shim,
    *  so the shim entry is rendered even when the agent's .mcp.json names no marveen-dashboard server (CODEXGROMZOREPLY1214). */
   gromzo?: boolean
+  /** The agent's channel is its own Telegram bot (codexTelegramChannel): its replies (marveen_telegram_reply) go out
+   *  through the shim, so the shim entry is rendered as for Gromzo, in either profile (CODEXTGREPLY1216). */
+  telegram?: boolean
 }
 
 // The one MCP entry the relay profile rewrites: the inherited dashboard server
@@ -445,7 +448,8 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
  * marveen-dashboard is left for the strict check (assertCodexSeatConfigCompatible) to judge. Whether a shim belongs
  * is the render's decision (relayServers, from the same servers and options the start renders with): without one the
  * fresh render has no shim section, and nothing is written. A link or a non-plain file in place of config.toml is
- * refused, never written through. Returns whether it wrote.
+ * refused, never written through. An agent whose channel is its own Telegram bot gets the same upgrade
+ * (CODEXTGREPLY1216). Returns whether it wrote.
  */
 export function upgradeRelaySeatGromzoShim(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
   // CODEXOPEN1214: a full-access seat only for a Gromzo agent, where the render's marveen-dashboard entry is the shim.
@@ -461,7 +465,7 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
   let what: string
   if (!text.split('\n').some((line) => stripTomlComment(line).includes(DASHBOARD_MCP_SERVER))) {
     next = `${text.endsWith('\n') ? text : `${text}\n`}${shim}`
-    what = 'added the relay shim entry for the agent\'s Gromzo replies'
+    what = 'added the relay shim entry for the agent\'s Gromzo or Telegram replies'
   } else {
     const olderShim = shim.replace(`\n${RELAY_SHIM_APPROVAL_LINE}\n`, '\n')
     if (olderShim === shim || text.split(olderShim).length !== 2) return false
@@ -469,7 +473,7 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
     what = 'added the tool approval setting to the relay shim entry'
   }
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
+    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo or Telegram replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
   }
   atomicWriteFileSync(configPath, next, { mode: 0o600 })
   logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: ${what} (CODEXGROMZOREPLY1214)`)
@@ -490,9 +494,10 @@ export function codexRelayDir(agentName: string): string {
 }
 
 // Whether a rendered marveen-dashboard entry is the relay shim: always under relay, and in full-access mode for a
-// Gromzo agent (CODEXOPEN1214). Otherwise a full-access agent's inherited servers pass through as they are.
+// Gromzo agent (CODEXOPEN1214) or an agent whose channel is
+// its own Telegram bot (CODEXTGREPLY1216). Otherwise a full-access agent's inherited servers pass through as they are.
 function rendersRelayShim(opts: CodexRenderOptions): boolean {
-  return opts.profile === 'relay' || opts.gromzo === true
+  return opts.profile === 'relay' || opts.gromzo === true || opts.telegram === true
 }
 
 function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions): Record<string, unknown> {
@@ -502,9 +507,9 @@ function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions
     throw new Error('relay sandbox profile needs the agent name for the MCP shim entry')
   }
   const relayDir = codexRelayDir(agentName)
-  // CODEXGROMZOREPLY1214: a Gromzo agent gets the shim without a marveen-dashboard entry too (its only reply path);
-  // an agent with neither keeps no MCP server, as before.
-  if (!(DASHBOARD_MCP_SERVER in servers) && opts.gromzo !== true) return {}
+  // CODEXGROMZOREPLY1214: a Gromzo agent and an agent with its own Telegram bot get the shim without a marveen-dashboard
+  // entry too (their only reply path); an agent with none of these keeps no MCP server, as before.
+  if (!(DASHBOARD_MCP_SERVER in servers) && opts.gromzo !== true && opts.telegram !== true) return {}
   const shim = {
     command: 'node',
     args: [relayShimPath()],

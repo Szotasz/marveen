@@ -114,7 +114,8 @@ describe('relay shim for a Gromzo Codex agent (CODEXGROMZOREPLY1214)', () => {
 
   it('CODEXOPEN1214: the start runs the relay daemon and the bridge for a Gromzo agent in either profile (source pin)', () => {
     const proc = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf8')
-    expect(proc).toContain("const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo")
+    expect(proc).toContain("const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo || telegram")
+    expect(proc).toContain('const telegram = codexTelegramChannel(name)')
     expect(proc).toMatch(/if \(relayDaemon\) \{\n\s+const relay = await startDashboardRelayDaemon\(name\)/)
     expect(proc).toMatch(/\} catch \(err\) \{\n\s+if \(relayDaemon\) \{\n\s+try \{\n\s+await stopDashboardRelay\(name\)/)
     expect(proc).toContain('if (gromzo) startGromzoCodexBridge(name)')
@@ -237,8 +238,61 @@ describe('relay shim for a Gromzo Codex agent (CODEXGROMZOREPLY1214)', () => {
 
   it('the agent start and the engine edit pass the agent\'s own gromzo flag (source pin)', () => {
     const scaffold = readFileSync(join(__dirname, '..', 'web', 'agent-scaffold.ts'), 'utf8')
-    expect(scaffold).toContain('scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })')
+    expect(scaffold).toContain('scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })')
+    expect(scaffold).not.toContain("from './agent-process.js'")
     const route = readFileSync(join(__dirname, '..', 'web', 'routes', 'agents.ts'), 'utf8')
-    expect(route).toContain('preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })')
+    expect(route).toContain('preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name), telegram: agentOwnTelegramBot(name) })')
   })
+})
+
+describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)', () => {
+  const full = { profile: 'full-access', agentName: AGENT } as const
+  const inherited = { 'aiam-blog': noDashboard['aiam-blog'], 'marveen-dashboard': { command: 'node', args: ['/x/server.mjs'] } }
+  const shimArgs = () => `args = ${JSON.stringify([join(projectRoot!, 'scripts', 'codex-relay', 'mcp-shim.mjs')])}`
+
+  it('B1 full-access, no marveen-dashboard entry: the shim entry is rendered', () => {
+    const toml = renderCodexConfig(ws, noDashboard, { ...full, codexHome: home, telegram: true })
+    expect(toml).toContain(`${SHIM_HEADER}\ncommand = "node"\n${shimArgs()}\n`)
+    expect(toml).toBe(renderCodexConfig(ws, noDashboard, { ...full, codexHome: home, gromzo: true }))
+  })
+  it('B2 full-access, inherited entry: the shim replaces it, other servers kept', () => {
+    const toml = renderCodexConfig(ws, inherited, { ...full, codexHome: home, telegram: true })
+    expect(toml).not.toContain('/x/server.mjs')
+    expect(toml).toContain('[mcp_servers."aiam-blog"]')
+    expect(toml.split(SHIM_HEADER).length).toBe(2)
+    expect(toml).toBe(renderCodexConfig(ws, inherited, { ...full, codexHome: home, gromzo: true }))
+  })
+  it('B3 relay, no marveen-dashboard entry: the shim is the only MCP server', () => {
+    const toml = renderCodexConfig(ws, noDashboard, { ...relay, codexHome: home, telegram: true })
+    expect(toml).toContain(SHIM_HEADER)
+    expect(toml).not.toContain('aiam-blog')
+    expect(toml.match(/^\[mcp_servers\."[^"]+"\]$/gm)).toEqual([SHIM_HEADER])
+  })
+  it('B4 control: full-access, no entry, no flags: no marveen-dashboard section', () => {
+    expect(renderCodexConfig(ws, noDashboard, { ...full, codexHome: home })).not.toContain('marveen-dashboard')
+  })
+  it('B5 control: full-access, inherited entry, no flags: rendered as it is', () => {
+    const toml = renderCodexConfig(ws, inherited, { ...full, codexHome: home })
+    expect(toml).toContain('/x/server.mjs')
+    expect(toml).not.toContain('mcp-shim.mjs')
+  })
+  it('B6 relay, no entry, neither flag: no MCP server', () => {
+    expect(renderCodexConfig(ws, noDashboard, { ...relay, codexHome: home })).not.toContain('[mcp_servers.')
+  })
+  for (const [id, base] of [['B7', full], ['B8', relay]] as const) {
+    it(`${id} a channel added to an existing agent: the next start brings the seat up to a fresh render`, () => {
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...base })
+      expect(configToml()).not.toContain(SHIM_HEADER)
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...base, telegram: true })
+      const fresh = renderCodexConfig(ws, noDashboard, { ...base, codexHome: home, telegram: true })
+      expect(configToml()).toBe(fresh)
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...base, telegram: true })
+      expect(configToml()).toBe(fresh)
+      for (const telegram of [false, undefined]) {
+        writeFileSync(join(home, 'config.toml'), 'model = "x"\n')
+        expect(upgradeRelaySeatGromzoShim(home, ws, noDashboard, 'seat', { ...base, codexHome: home, telegram })).toBe(false)
+        expect(configToml()).toBe('model = "x"\n')
+      }
+    })
+  }
 })

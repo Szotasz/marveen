@@ -1,5 +1,5 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
@@ -77,6 +77,9 @@ beforeEach(() => {
   writeFileSync(join(codexConfigDir, 'auth.json'), '')
 })
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
+mkdirSync(join(sandbox, 'scripts', 'codex-relay'), { recursive: true })
+copyFileSync(join(process.cwd(), 'scripts', 'codex-relay', 'relay.mjs'), join(sandbox, 'scripts', 'codex-relay', 'relay.mjs'))
+afterEach(async () => { for (const n of ['s1', 's2']) await proc.stopDashboardRelay(n) })
 
 describe('validation (2a, 2b)', () => {
   const base = { engine: 'codex', codexConfigDir: '/Users/x/codex-home' }
@@ -116,17 +119,34 @@ describe('codexTelegramChannel and the start/stop/resume wiring (1, 3)', () => {
     expect(proc.codexTelegramChannel('c4')).toBe(false)
   })
 
+  it('CODEXTGREPLY1216: agentOwnTelegramBot ignores the engine; codexTelegramChannel needs codex', async () => {
+    const { agentOwnTelegramBot } = await import('../web/codex-telegram-channel.js')
+    expect(typeof proc.codexTelegramChannel).toBe('function')
+    expect(typeof proc.pickAgentProvider).toBe('function')
+    seed('o1', { channelProvider: 'telegram' }, 'claude'); token('o1')
+    expect(agentOwnTelegramBot('o1')).toBe(true)
+    expect(proc.codexTelegramChannel('o1')).toBe(false)
+    seed('o2', { channelProvider: 'telegram' }, 'claude')
+    expect(agentOwnTelegramBot('o2')).toBe(false)
+    expect(proc.codexTelegramChannel('o2')).toBe(false)
+    seed('o3', { channelProvider: 'slack' }, 'claude'); token('o3')
+    expect(agentOwnTelegramBot('o3')).toBe(false)
+    expect(proc.codexTelegramChannel('o3')).toBe(false)
+  })
+
   it('3a/3b: a Codex agent with only its telegram token starts and gets one bridge', async () => {
     seed('s1', { channelProvider: 'telegram' }); token('s1')
     expect(await proc.startAgentProcess('s1')).toEqual({ ok: true })
     expect(sessionCalls()).toHaveLength(1)
     expect(harness.start).toHaveBeenCalledTimes(1)
     expect(harness.start).toHaveBeenCalledWith('s1')
+    expect(existsSync(join(sandbox, 'store', 'codex-relay', 's1', 'relay.ready'))).toBe(true) // CODEXTGREPLY1216
   })
   it('3b: no telegram token, no bridge', async () => {
     seed('s2', { channelProvider: 'telegram' })
     expect(await proc.startAgentProcess('s2')).toEqual({ ok: true })
     expect(harness.start).not.toHaveBeenCalled()
+    expect(existsSync(join(sandbox, 'store', 'codex-relay', 's2', 'relay.ready'))).toBe(false)
   })
   it('3a: a slack token is refused before launching anything', async () => {
     seed('s3', { channelProvider: 'slack' }); token('s3', 'slack')
