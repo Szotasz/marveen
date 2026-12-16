@@ -482,6 +482,9 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
       const inherited = dashboardSection(renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home, gromzo: false, telegram: false }))
       const fresh = dashboardSection(rendered)
       if (inherited === null || fresh === null || inherited === fresh || text.split(inherited).length !== 2) return false
+      // The match must be the whole entry: what follows it opens a new table or ends the file. A key added by hand
+      // after the inherited lines would otherwise stay, under the shim's tables.
+      if (!/^(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]*(?:\[|$)/.test(text.slice(text.indexOf(inherited) + inherited.length))) return false
       next = text.replace(inherited, () => fresh)
       what = 'replaced the inherited marveen-dashboard entry by the relay shim for the agent\'s Gromzo or Telegram replies (R4-F7)'
     }

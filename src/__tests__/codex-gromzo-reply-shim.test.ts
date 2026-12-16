@@ -325,12 +325,16 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
   })
 
   it('R4-F7 an edited inherited entry stops the start with the remedy', () => {
-    for (const [, flag] of channels) {
+    // An edited value, and a key added by hand after the inherited lines (a substring match would keep it, under
+    // the shim's tables).
+    const edits = [['args = ["/x/server.mjs"]', 'args = ["/x/server.mjs","--edited"]'],
+      ['args = ["/x/server.mjs"]', 'args = ["/x/server.mjs"]\nstartup_timeout_sec = 30']] as const
+    for (const [[from, to], [, flag]] of edits.flatMap(e => channels.map(c => [e, c] as const))) {
       rmSync(home, { recursive: true, force: true })
       const servers = withInherited()
       scaffoldCodexHome(home, ws, servers, 'seat', full)
-      const edited = configToml().replace('args = ["/x/server.mjs"]', 'args = ["/x/server.mjs","--edited"]')
-      expect(edited).toContain('--edited')
+      const edited = configToml().replace(from, to)
+      expect(edited).toContain(to)
       writeFileSync(join(home, 'config.toml'), edited)
       for (const go of [
         () => scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag }),
