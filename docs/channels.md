@@ -248,12 +248,12 @@ fenti leírás a MEGFIGYELT viselkedésre és a saját kódunkra támaszkodik (a
 saját scriptjeink és az indítónk is így kezelik), nem a plugin implementációjára. Ha a plugin egy
 későbbi verzióban máshogy old fel, ez a szakasz elavulhat anélkül, hogy bármi látszana rajta.
 
-## Telegram for a Codex agent
+## Telegram Codex-ügynöknek
 
-A Codex agent may own exactly one channel of its own: a Telegram bot. It is the agent's OWN bot (its own token), not the install's.
+A Codex-ügynöknek pontosan egy saját csatornája lehet: egy Telegram-bot. Ez az ügynök SAJÁT botja (saját tokennel), nem a telepítésé.
 
-- Set it up with `allowFrom` (the user ids that may write to the bot); there is no pairing. The token and `access.json` live in the agent's own channel directory (`.claude/channels/telegram/` under the agent's folder). The `relay` sandbox profile hides that directory together with `agents/`, so the agent cannot read its token. Both `codexSandbox` profiles (`relay` and `full-access`) work; under `full-access` there is no such boundary, so the agent can read its own token there.
-- Only private chats from the allowlist are delivered. Messages are text only: media becomes a "left out" line.
-- The dashboard polls the bot and types each message into the agent's pane. The bridge starts and stops with the agent, and is resumed when the dashboard restarts.
-- The agent answers with the `marveen_telegram_reply` and `marveen_telegram_typing` tools.
-- Gromzo can be on at the same time. Every other channel (Slack, Discord, Google Chat, Teams, extra channels) and the main agent stay refused with "Codex agents cannot own channel bindings".
+- Beállítás `allowFrom`-mal (azok a felhasználó-azonosítók, akik írhatnak a botnak); párosítás nincs. A token és az `access.json` az ügynök saját csatornamappájában van (az ügynök mappájában, `.claude/channels/telegram/`). A `relay` sandbox-profil ezt a mappát az `agents/`-szel együtt elrejti, így az ügynök nem olvashatja a tokenjét. Mindkét `codexSandbox`-profil (`relay` és `full-access`) működik; `full-access` alatt ez a határ nincs meg, ott az ügynök a saját tokenjét olvashatja.
+- Csak az engedélylistán álló privát chatek üzenetei érkeznek meg, és csak szöveg: média helyett egy „kimaradt” sor jön.
+- A dashboard kérdezi le a botot, és minden üzenetet begépel az ügynök paneljébe. A híd az ügynökkel együtt indul és áll le, a dashboard újraindulása után pedig visszaáll.
+- Az ügynök a `marveen_telegram_reply` és a `marveen_telegram_typing` eszközzel válaszol.
+- Mellette a Gromzo is bekapcsolható. Minden más csatornát (Slack, Discord, Google Chat, Teams, extra csatornák) és a fő ügynököt továbbra is elutasítja ezzel: "Codex agents cannot own channel bindings".

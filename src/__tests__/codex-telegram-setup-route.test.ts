@@ -47,6 +47,13 @@ vi.mock('../web/agent-process.js', async (orig) => ({
   startAgentProcess: async (n: string) => { h.calls.push(['startAgentProcess', n]); return { ok: true } },
   delay: async () => {},
 }))
+vi.mock('../web/telegram-codex-bridge.js', async (orig) => ({
+  ...(await orig<typeof import('../web/telegram-codex-bridge.js')>()),
+  // Records whether the channel token was still on disk when the bridge was stopped.
+  stopTelegramCodexBridge: async (n: string) => {
+    h.calls.push(['stopTelegramCodexBridge', n, existsSync(join(h.root, n, '.claude', 'channels', 'telegram', '.env'))])
+  },
+}))
 
 const { tryHandleAgents, setupAgentChannel } = await import('../web/routes/agents.js')
 const { PROJECT_ROOT } = await import('../config.js')
@@ -73,6 +80,16 @@ async function post(name: string, provider: string, data: Record<string, unknown
   await tryHandleAgents({ req, res, path, method: 'POST', url: new URL(`http://127.0.0.1:3420${path}`), auth } as any, join(PROJECT_ROOT, 'web'))
   return out
 }
+async function del(name: string, provider: string) {
+  const req = Readable.from([]) as unknown as http.IncomingMessage
+  req.headers = {}
+  const out = { status: 200, body: null as any }
+  const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end(c?: string) { if (c) { try { out.body = JSON.parse(c) } catch { out.body = c } } } }
+  const path = `/api/agents/${name}/channels/${provider}`
+  await tryHandleAgents({ req, res, path, method: 'DELETE', url: new URL(`http://127.0.0.1:3420${path}`), auth: { kind: 'session' } } as any, join(PROJECT_ROOT, 'web'))
+  return out
+}
+const envPath = (name: string) => join(h.root, name, '.claude', 'channels', 'telegram', '.env')
 const names = () => h.calls.map((c) => c[0])
 
 beforeEach(() => { h.calls.length = 0 })
@@ -119,6 +136,26 @@ describe('channel setup of a Codex agent', () => {
     expect(await setupAgentChannel(a, 'telegram', { botToken: TOKEN })).toEqual({ status: 400, body: { error: NEEDS_ALLOW } })
     expect(await setupAgentChannel(a, 'slack', { botToken: TOKEN, allowFrom: ['1'] })).toEqual({ status: 400, body: { error: REFUSED } })
     expect(names()).toEqual([])
+  })
+})
+
+describe('channel removal stops the Codex Telegram bridge first', () => {
+  it('DELETE telegram: the bridge is stopped while the token is still on disk, then the token is gone', async () => {
+    const a = agent(true)
+    expect((await post(a, 'telegram', { botToken: TOKEN, allowFrom: ['123456'] })).status).toBe(200)
+    expect(existsSync(envPath(a))).toBe(true)
+    h.calls.length = 0
+    const r = await del(a, 'telegram')
+    expect([r.status, r.body]).toEqual([200, { ok: true }])
+    expect(h.calls.filter((c) => c[0] === 'stopTelegramCodexBridge')).toEqual([['stopTelegramCodexBridge', a, true]])
+    expect(existsSync(envPath(a))).toBe(false)
+  })
+
+  it('DELETE of another provider does not touch the bridge', async () => {
+    const a = agent(false)
+    const r = await del(a, 'slack')
+    expect(r.status).toBe(200)
+    expect(names()).not.toContain('stopTelegramCodexBridge')
   })
 })
 
