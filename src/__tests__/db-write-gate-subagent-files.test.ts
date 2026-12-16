@@ -311,6 +311,7 @@ describe('APIHELPERRECEIPT1216: the launch fallback\'s receipts and a CLAUDE.md\
       expect(sub(`echo x > @ROOT@/${name}`, agentDir)).toEqual(SUB)
     }
     expect(subFile('Write', join(root, 'agents', 'other', 'CLAUDE.md.1.2.tmp'), agentDir)).toEqual(SUB)
+    expect(sub('echo x > @ROOT@/agents/other/CLAUDE.md.1.2.tmp', agentDir)).toEqual(SUB)
   })
   it('the caller\'s own agent dir stays free, and so does the main agent', () => {
     const own = gateDecision('Write', { file_path: join(agentDir, 'CLAUDE.md.1.2.tmp'), content: 'x' }, { cwd: agentDir, root, subAgent: true, projectDir: agentDir })
