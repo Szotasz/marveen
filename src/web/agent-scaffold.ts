@@ -6439,12 +6439,12 @@ export function ensureApiHelperSection(name: string, launch?: ApiHelperLaunchCon
       ? [`\n${buildApiHelperRootBody(name)}\n`]
       : [`\n${buildApiHelperInheritedBody(name)}\n`]),
   ]
-  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'api-helper', STORE_DIR, legacyBodies, restoredApiHelperBody(claudeMdPath))
-  // PR 3497: a launch whose preflight cannot run puts the complete body back from this receipt
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'api-helper', STORE_DIR, legacyBodies, restoredApiHelperBody(STORE_DIR, claudeMdPath))
+  // PR 3497: a launch whose preflight cannot run puts the complete body back from this receipt (store/api-helper-restore/, APIHELPERRECEIPT1216)
   // (scripts/api-helper-restore.cjs). After every pass it maps the generated body that stands in
   // the file to the complete one; the complete body removes it, and so does a removed block.
-  if (keepsBlock) recordApiHelperRestoreReceipt(claudeMdPath, `\n${buildLegacyApiHelperBody(name)}\n`, generatedBlockBody(updated, 'api-helper'))
-  else removeApiHelperRestoreReceipt(claudeMdPath)
+  if (keepsBlock) recordApiHelperRestoreReceipt(STORE_DIR, claudeMdPath, `\n${buildLegacyApiHelperBody(name)}\n`, generatedBlockBody(updated, 'api-helper'))
+  else removeApiHelperRestoreReceipt(STORE_DIR, claudeMdPath)
 }
 
 export function ensureStrictApiSection(name: string): void {

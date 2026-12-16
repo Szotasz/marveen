@@ -3,8 +3,9 @@ import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
 // restore script put back when the owner edited it in between. The real ensureApiHelperSection, the real receipt
 // module and the real script; synthetic data only (Refs #3486: no sockets, external services, or real credentials).
 import { afterAll, describe, it, expect, vi } from 'vitest'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import type { ApiHelperLaunchContext } from '../web/api-helper-reference-access.js'
@@ -13,8 +14,8 @@ const root = mkdtempSync(join(tmpdir(), 'api-helper-restore-recheck-'))
 const repo = join(__dirname, '..', '..')
 const begin = '<!-- BEGIN GENERATED: api-helper (auto-generated, do not edit by hand) -->'
 const end = '<!-- END GENERATED: api-helper -->'
-// The script's own name for the receipt, written here as a literal: the scaffold and the script must agree on it.
-const RESTORE = 'CLAUDE.md.api-helper-restore.json'
+// The receipt's location, written here as a literal contract: the scaffold and the script must agree on it.
+const storeReceipt = (file: string) => join(root, 'store', 'api-helper-restore', createHash('sha256').update(realpathSync(file)).digest('hex') + '.json')
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 const state = {
   lang: 'hu' as 'hu' | 'en',
@@ -22,6 +23,9 @@ const state = {
   strict: new Set<string>(),
 }
 mkdirSync(join(root, 'store'))
+mkdirSync(join(root, 'scripts'))
+// A COPY of the script, so that its store is join(root, 'store'), never the repository's.
+copyFileSync(join(repo, 'scripts', 'api-helper-restore.cjs'), join(root, 'scripts', 'api-helper-restore.cjs'))
 mkdirSync(join(root, 'templates', 'profiles'), { recursive: true })
 writeFileSync(join(root, 'templates', 'profiles', 'strict.json'), JSON.stringify({
   id: 'strict', name: 'Strict', permissionMode: 'strict', filesystem: { allow: [], deny: [] },
@@ -51,14 +55,14 @@ const completeOf = (name: string) => `\n${realScaffold.buildLegacyApiHelperBody(
 const shortOf = (name: string, launch: ApiHelperLaunchContext) => `\n${realScaffold.buildApiHelperBody(name, launch)}\n`
 const bodyOf = (text: string) => generatedBlockBody(text, 'api-helper')
 const afterEnd = (text: string) => text.slice(text.indexOf(end) + end.length)
-const restore = (file: string) => spawnSync(process.execPath, [join(repo, 'scripts', 'api-helper-restore.cjs'), file], { encoding: 'utf8' })
+const restore = (file: string) => spawnSync(process.execPath, [join(root, 'scripts', 'api-helper-restore.cjs'), file], { encoding: 'utf8' })
 const receiptOf = (receipt: string) => JSON.parse(readFileSync(receipt, 'utf8'))
 
 function agent(name: string): { file: string; receipt: string } {
   mkdirSync(dirOf(name), { recursive: true })
   const file = join(dirOf(name), 'CLAUDE.md')
   writeFileSync(file, `# Synthetic ${name}\n\nOwner line of ${name}.\n`)
-  return { file, receipt: join(dirOf(name), RESTORE) }
+  return { file, receipt: storeReceipt(file) }
 }
 
 let rootBlockLang = ''
@@ -87,7 +91,7 @@ function restoredBlock(kind: Kind, lang: 'hu' | 'en', label: string) {
   const launch = launchFor(name)
   ensure(name)
   ensure(name, launch)
-  expect(receiptOf(receipt)).toEqual({ version: 1, short: shortOf(name, launch), full: completeOf(name) })
+  expect(receiptOf(receipt)).toEqual({ version: 1, path: realpathSync(file), short: shortOf(name, launch), full: completeOf(name) })
   expect(restore(file).status).toBe(0)
   const restored = readFileSync(file, 'utf8')
   expect(bodyOf(restored)).toBe(completeOf(name))
@@ -162,7 +166,7 @@ describe('review R1: a restored block that the owner edited before the next scaf
     const launch = launchFor(name)
     ensure(name)
     ensure(name, launch)
-    const fresh = { version: 1, short: shortOf(name, launch), full: completeOf(name) }
+    const fresh = { version: 1, path: realpathSync(file), short: shortOf(name, launch), full: completeOf(name) }
     expect(receiptOf(receipt)).toEqual(fresh)
 
     expect(restore(file).status).toBe(0)
@@ -196,7 +200,7 @@ describe('review R1: a restored block that the owner edited before the next scaf
   it('hu self-contained: review R2: a stale "restored" mark (a pass wrote the shortened body back and its receipt rewrite did not reach the disk): a hand-written line moves after END once, and no line of the shortened body does', () => {
     const { name, file, receipt, launch } = restoredBlock('self-contained', 'hu', 'stale-mark')
     ensure(name, launch)
-    const fresh = { version: 1, short: shortOf(name, launch), full: completeOf(name) }
+    const fresh = { version: 1, path: realpathSync(file), short: shortOf(name, launch), full: completeOf(name) }
     expect(receiptOf(receipt)).toEqual(fresh)
     expect(bodyOf(readFileSync(file, 'utf8'))).toBe(shortOf(name, launch))
     // The state after the failed rewrite: the file and the record hold the shortened body, the receipt still

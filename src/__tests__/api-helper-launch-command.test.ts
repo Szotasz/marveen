@@ -1,7 +1,8 @@
 // Refs #3486, PR 3497: synthetic executables only; no OS identity changes or remote calls.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { build, transform } from 'esbuild'
@@ -103,7 +104,9 @@ const REPO = process.cwd()
 const FLAGS = "--dangerously-skip-permissions --settings '/synthetic/settings file.json' --model 'synthetic model'"
 const EXPECTED_ARGS = ['--dangerously-skip-permissions', '--settings', '/synthetic/settings file.json', '--model', 'synthetic model']
 const MAIN = 'synthetic-main'
-const RECEIPT = 'CLAUDE.md.api-helper-restore.json'
+// The receipt's location, a literal contract: <install>/store/api-helper-restore/<sha256 of the CLAUDE.md real path>.json
+const receiptOf = (projectRoot: string, file: string) =>
+  join(projectRoot, 'store', 'api-helper-restore', createHash('sha256').update(realpathSync(file)).digest('hex') + '.json')
 // The scaffold's generated-block markers (the receipt and the restore script work on these).
 const BEGIN = '<!-- BEGIN GENERATED: api-helper (auto-generated, do not edit by hand) -->'
 const END = '<!-- END GENERATED: api-helper -->'
@@ -161,6 +164,7 @@ function standIn(name: string, parent: string = tmpdir()): StandIn {
   // The stand-in scaffold shortens the generated block, then records the receipt like the real one.
   writeFileSync(join(projectRoot, 'dist/web/agent-scaffold.js'), [
     "import { readFileSync, writeFileSync, appendFileSync } from 'node:fs'",
+    "import { join } from 'node:path'",
     "import { recordApiHelperRestoreReceipt } from './api-helper-restore-receipt.js'",
     'export function ensureApiHelperSection(name, launch) {',
     '  if (!launch) return',
@@ -172,7 +176,7 @@ function standIn(name: string, parent: string = tmpdir()): StandIn {
     "  const short = '\\n' + readFileSync(file + '.short', 'utf8') + '\\n'",
     "  if (!text.includes(full)) throw new Error('synthetic scaffold: no complete block to shorten')",
     '  writeFileSync(file, text.replace(full, () => short))',
-    '  recordApiHelperRestoreReceipt(file, full, short)',
+    "  recordApiHelperRestoreReceipt(join(process.env.SYNTHETIC_PROJECT_ROOT, 'store'), file, full, short)",
     '}',
   ].join('\n'))
   const cli = join(projectRoot, 'synthetic-claude')
@@ -306,9 +310,11 @@ function rig(sinkName: string) {
   mkdirSync(target.cwd, { recursive: true })
   if (join(target.cwd, 'CLAUDE.md') !== target.file) symlinkSync(target.file, join(target.cwd, 'CLAUDE.md'))
   mkdirSync(join(target.file, '..'), { recursive: true })
-  const receipt = join(target.file, '..', RECEIPT)
   const full = fullBody(target.agent, i.projectRoot)
   const texts = { complete: claudeMd(full), shortened: claudeMd(SHORT) }
+  // The receipt's name hashes the file's real path: the file stands before it is computed.
+  writeFileSync(target.file, texts.complete)
+  const receipt = receiptOf(i.projectRoot, target.file)
   let n = 0
   const run = (o: { setup?: string; shorten?: boolean; cliExit?: number } = {}): Launch => {
     const trace = join(i.capture, `trace-${n++}`)
@@ -360,17 +366,18 @@ function shortenedWithReceipt(i: StandIn, agent: string, file: string) {
   // Like the stand-in scaffold: the receipt records the generated block's body (`\n<body>\n`), not the whole file.
   writeFileSync(helper, [
     "import { readFileSync, writeFileSync } from 'node:fs'",
+    "import { join } from 'node:path'",
     "import { recordApiHelperRestoreReceipt } from './api-helper-restore-receipt.js'",
     'const file = process.argv[2]',
     "const text = readFileSync(file, 'utf8')",
     "const full = '\\n' + readFileSync(file + '.complete', 'utf8') + '\\n'",
     "const short = '\\n' + readFileSync(file + '.short', 'utf8') + '\\n'",
     'writeFileSync(file, text.replace(full, () => short))',
-    'recordApiHelperRestoreReceipt(file, full, short)',
+    "recordApiHelperRestoreReceipt(join(process.env.SYNTHETIC_PROJECT_ROOT, 'store'), file, full, short)",
   ].join('\n'))
   const r = sh(`node ${quote(helper)} ${quote(file)}`, { SYNTHETIC_PROJECT_ROOT: i.projectRoot })
   expect(r.status, r.stderr).toBe(0)
-  expect(existsSync(join(file, '..', RECEIPT)), r.stderr).toBe(true)
+  expect(existsSync(receiptOf(i.projectRoot, file)), r.stderr).toBe(true)
   expect(readFileSync(file, 'utf8')).toBe(claudeMd(SHORT))
 }
 
@@ -386,7 +393,7 @@ describe.each(SINK_NAMES)('launch sink %s', name => {
     expect(r.stderr).not.toContain('api-helper:')
     expect(r.input).toBe(t.texts.shortened)
     expect(readFileSync(t.file, 'utf8')).toBe(t.texts.shortened)
-    expect(JSON.parse(readFileSync(t.receipt, 'utf8'))).toEqual({ version: 1, short: `\n${SHORT}\n`, full: `\n${fullBody(t.target.agent, t.i.projectRoot)}\n` })
+    expect(JSON.parse(readFileSync(t.receipt, 'utf8'))).toEqual({ version: 1, path: realpathSync(t.file), short: `\n${SHORT}\n`, full: `\n${fullBody(t.target.agent, t.i.projectRoot)}\n` })
   })
 
   it.each([
@@ -471,7 +478,13 @@ describe.each(SINK_NAMES)('launch sink %s', name => {
 
 describe('project root, names and symlinks', () => {
   const body = (s: string) => claudeMd(s)
-  const receiptFor = (dir: string) => writeFileSync(join(dir, RECEIPT), JSON.stringify({ version: 1, short: '\nSHORT\n', full: '\nFULL\n' }) + '\n')
+  /** The store receipt of `join(dir, 'CLAUDE.md')`, which must exist already (the name hashes its real path). */
+  const receiptFor = (i: StandIn, dir: string) => {
+    const file = join(dir, 'CLAUDE.md')
+    expect(existsSync(file)).toBe(true)
+    mkdirSync(join(i.projectRoot, 'store', 'api-helper-restore'), { recursive: true })
+    writeFileSync(receiptOf(i.projectRoot, file), JSON.stringify({ version: 1, path: realpathSync(file), short: '\nSHORT\n', full: '\nFULL\n' }) + '\n')
+  }
   const cliHere = (i: StandIn) => `${quote(i.cli)} ${FLAGS}`
 
   it('k: a project root, file names and agent names with a space and a single quote are passed intact', () => {
@@ -485,7 +498,7 @@ describe('project root, names and symlinks', () => {
     // 1. a healthy preflight that records the argv it received
     writeFileSync(join(i.projectRoot, 'dist/web/api-helper-launch.js'), "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.env.TRACE + '.pre', process.argv.slice(2).join('\\0'))\n")
     writeFileSync(file, body('SHORT'))
-    receiptFor(agentDir)
+    receiptFor(i, agentDir)
     const trace = join(i.capture, 't1')
     const prefix = apiHelperLaunchPrefix(i.projectRoot, agent, FLAGS, i.cli, undefined, file)
     const r1 = sh(`cd ${quote(agentDir)} && ${prefix}${cliHere(i)}`, { TRACE: trace })
@@ -509,7 +522,7 @@ describe('project root, names and symlinks', () => {
     mkdirSync(real, { recursive: true })
     mkdirSync(link, { recursive: true })
     writeFileSync(join(real, 'CLAUDE.md'), body('SHORT'))
-    receiptFor(real)
+    receiptFor(i, real)
     symlinkSync(join(real, 'CLAUDE.md'), join(link, 'CLAUDE.md'))
     rmSync(join(i.projectRoot, 'dist/web/api-helper-launch.js'))
     const trace = join(i.capture, 't')
@@ -529,7 +542,7 @@ describe('launch sink watchdog.sh (the cron watchdog relaunches a sub-agent)', (
     const mainFile = join(t.i.projectRoot, 'CLAUDE.md')
     shortenedWithReceipt(t.i, MAIN, mainFile)
     shortenedWithReceipt(t.i, 'worker', t.file)
-    return { ...t, mainFile, mainShortened: readFileSync(mainFile, 'utf8'), mainReceipt: join(t.i.projectRoot, RECEIPT) }
+    return { ...t, mainFile, mainShortened: readFileSync(mainFile, 'utf8'), mainReceipt: receiptOf(t.i.projectRoot, mainFile) }
   }
 
   it('w1: healthy preflight: the CLI starts with its flags and reads the file as it is (this preflight never shortens)', () => {

@@ -3,8 +3,9 @@ import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
 // from. The real ensureApiHelperSection, the real receipt module and the real script; synthetic data
 // only (Refs #3486: no sockets, external services, or real credentials).
 import { afterAll, describe, it, expect, vi } from 'vitest'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import type { ApiHelperLaunchContext } from '../web/api-helper-reference-access.js'
@@ -15,8 +16,8 @@ const begin = '<!-- BEGIN GENERATED: api-helper (auto-generated, do not edit by 
 const end = '<!-- END GENERATED: api-helper -->'
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const blockRe = new RegExp(`${escapeRe(begin)}[\\s\\S]*?${escapeRe(end)}`)
-// The script's own name for the receipt, written here as a literal: the scaffold and the script must agree on it.
-const RESTORE = 'CLAUDE.md.api-helper-restore.json'
+// The receipt's location, written here as a literal contract: the scaffold and the script must agree on it.
+const receiptOf = (file: string) => join(root, 'store', 'api-helper-restore', createHash('sha256').update(realpathSync(file)).digest('hex') + '.json')
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 const state = {
   lang: 'hu' as 'hu' | 'en',
@@ -24,6 +25,9 @@ const state = {
   strict: new Set<string>(),
 }
 mkdirSync(join(root, 'store'))
+mkdirSync(join(root, 'scripts'))
+// A COPY of the script, so that its store is join(root, 'store'), never the repository's.
+copyFileSync(join(repo, 'scripts', 'api-helper-restore.cjs'), join(root, 'scripts', 'api-helper-restore.cjs'))
 mkdirSync(join(root, 'templates', 'profiles'), { recursive: true })
 // A strict profile: an agent that gets it loses the api-helper block.
 writeFileSync(join(root, 'templates', 'profiles', 'strict.json'), JSON.stringify({
@@ -56,13 +60,13 @@ const completeOf = (name: string) => `\n${realScaffold.buildLegacyApiHelperBody(
 const shortOf = (name: string, launch: ApiHelperLaunchContext) => `\n${realScaffold.buildApiHelperBody(name, launch)}\n`
 const bodyOf = (text: string) => generatedBlockBody(text, 'api-helper')
 const afterEnd = (text: string) => text.slice(text.indexOf(end) + end.length)
-const restore = (file: string) => spawnSync(process.execPath, [join(repo, 'scripts', 'api-helper-restore.cjs'), file], { encoding: 'utf8' })
+const restore = (file: string) => spawnSync(process.execPath, [join(root, 'scripts', 'api-helper-restore.cjs'), file], { encoding: 'utf8' })
 
 function agent(name: string): { file: string; receipt: string } {
   mkdirSync(dirOf(name), { recursive: true })
   const file = join(dirOf(name), 'CLAUDE.md')
   writeFileSync(file, `# Synthetic ${name}\n\nOwner line of ${name}.\n`)
-  return { file, receipt: join(dirOf(name), RESTORE) }
+  return { file, receipt: receiptOf(file) }
 }
 
 let rootBlockLang = ''
@@ -92,7 +96,7 @@ describe('the scaffold writes the receipt of the launch fallback', () => {
       expect(short).not.toBe(completeOf(name))
       expect(short).toContain(`docs/rules/api-helper.${lang}.md`)
       expect(bodyOf(readFileSync(file, 'utf8'))).toBe(short)
-      expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ version: 1, short, full: completeOf(name) })
+      expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ version: 1, path: realpathSync(file), short, full: completeOf(name) })
       expect(statSync(receipt).mode & 0o777).toBe(0o600)
 
       ensure(name)
@@ -194,7 +198,7 @@ describe('the scaffold writes the receipt of the launch fallback', () => {
   }
 
   for (const lang of ['hu', 'en'] as const) {
-    it(`${lang}: the main agent: the receipt lands beside the root CLAUDE.md, and the script restores that file`, () => {
+    it(`${lang}: the main agent: the receipt lands in the store for the root CLAUDE.md, and the script restores that file`, () => {
       state.lang = lang
       rootBlockLang = ''
       const { file, receipt } = agent('chief')
@@ -209,8 +213,8 @@ describe('the scaffold writes the receipt of the launch fallback', () => {
       expect(short).not.toBe(completeOf('chief'))
       const shortened = readFileSync(file, 'utf8')
       expect(bodyOf(shortened)).toBe(short)
-      expect(receipt).toBe(join(root, RESTORE))
-      expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ version: 1, short, full: completeOf('chief') })
+      expect(receipt).toBe(receiptOf(join(root, 'CLAUDE.md')))
+      expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ version: 1, path: realpathSync(file), short, full: completeOf('chief') })
 
       expect(restore(file).status).toBe(0)
       expect(bodyOf(readFileSync(file, 'utf8'))).toBe(completeOf('chief'))
