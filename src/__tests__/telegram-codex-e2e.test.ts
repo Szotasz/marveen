@@ -65,6 +65,7 @@ describe('Telegram for a Codex agent, composed', () => {
       readToken: () => TOKEN,
       agentDir: () => agentFolder,
       ownerUserId: () => '42',
+      sandboxProfile: () => 'relay',
       alertMainAgent: () => {},
       sleep: () => new Promise<void>(r => setTimeout(r, 1)),
     })
@@ -103,6 +104,7 @@ describe('Telegram for a Codex agent, composed', () => {
       readToken: () => TOKEN,
       agentDir: () => folder,
       ownerUserId: () => '42',
+      sandboxProfile: () => 'relay',
       alertMainAgent: () => {},
       sleep: () => new Promise<void>(r => setTimeout(r, 1)),
     })
@@ -130,6 +132,7 @@ describe('Telegram for a Codex agent, composed', () => {
       readToken: () => TOKEN,
       agentDir: () => folder,
       ownerUserId: () => '42',
+      sandboxProfile: () => 'relay',
       alertMainAgent: () => {},
       sleep: () => new Promise<void>(r => setTimeout(r, 1)),
     })
