@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
@@ -88,6 +88,8 @@ export function resolveCodexBinary(value: unknown, engine: AgentEngine): string 
 // inside either could be replaced by the agent itself, and the next start would run it outside the sandbox. The
 // literal path and the real path both count, for the binary and for each root; a path that does not exist (yet)
 // resolves through its deepest existing ancestor. A path that cannot be examined is refused.
+// Every symlink the resolution passes through counts too, at its real location: an agent could repoint a link
+// inside a root.
 function realPathThroughAncestors(p: string): string {
   const rest: string[] = []
   let cur = p
@@ -110,9 +112,46 @@ function isAtOrBelow(path: string, root: string): boolean {
   return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r))
 }
 
+// CODEXBINWS1216 follow-up: the real location of every symlink that resolving `p` passes through, in order. `cur` is
+// always a fully resolved directory, so join(cur, segment) is where that entry really lives. A missing segment ends the
+// walk (what follows does not exist yet; the literal and ancestor checks cover it). Any other error, or more than 40
+// links, means the path cannot be examined and is refused.
+function symlinkHops(p: string): string[] {
+  const hops: string[] = []
+  let pending = p.split(sep).filter(s => s !== '')
+  let cur = sep
+  let links = 0
+  while (pending.length) {
+    const seg = pending.shift() as string
+    if (seg === '.') continue
+    if (seg === '..') { cur = dirname(cur); continue }
+    const next = join(cur, seg)
+    let isLink: boolean
+    try {
+      isLink = lstatSync(next).isSymbolicLink()
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return hops
+      throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${next})`)
+    }
+    if (!isLink) { cur = next; continue }
+    if (++links > 40) throw new Error(`codexBinary cannot be examined (too many symbolic links at ${next})`)
+    hops.push(next)
+    let target: string
+    try {
+      target = readlinkSync(next)
+    } catch (err) {
+      throw new Error(`codexBinary cannot be examined (${(err as NodeJS.ErrnoException).code ?? 'error'} at ${next})`)
+    }
+    if (isAbsolute(target)) cur = sep
+    pending = [...target.split(sep).filter(s => s !== ''), ...pending]
+  }
+  return hops
+}
+
 export function refuseAgentWritableCodexBinary(binary: string | undefined, roots: Array<string | null | undefined>): void {
   if (binary === undefined) return
-  const forms = [binary, realPathThroughAncestors(binary)]
+  const forms = [binary, realPathThroughAncestors(binary), ...symlinkHops(binary)]
   for (const root of roots) {
     if (!root) continue
     const rootForms = [root, realPathThroughAncestors(root)]

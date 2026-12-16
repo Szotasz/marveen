@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 const root = mkdtempSync(join(resolve('.'), '.binary-trust-'))
@@ -111,6 +111,59 @@ describe('CODEXBINWS1216 a codexBinary inside the agent workspace or codexConfig
   it('resolves a not-yet-existing path under a symlinked directory', () => {
     symlinkSync(ws, join(tools, 'dirlink'))
     expect(() => refuseAgentWritableCodexBinary(join(tools, 'dirlink', 'new', 'codex'), [ws, home])).toThrow(refusal)
+  })
+
+  function hopDirs(name: string) {
+    const base = join(root, `hop-${name}`)
+    const sysbin = join(base, 'sysbin')
+    const opt = join(base, 'opt')
+    mkdirSync(sysbin, { recursive: true })
+    mkdirSync(opt)
+    writeFileSync(join(sysbin, 'codex'), '#!/bin/sh\n', { mode: 0o700 })
+    return { sysbin, opt }
+  }
+
+  it('refuses a path that passes through a symlink inside the workspace', () => {
+    const { sysbin, opt } = hopDirs('a')
+    const link = join(ws, 'link')
+    try {
+      symlinkSync(sysbin, link)
+      symlinkSync(link, join(opt, 'x'))
+      expect(() => refuseAgentWritableCodexBinary(join(opt, 'x', 'codex'), [ws, home])).toThrow(/must not be inside/)
+    } finally { rmSync(link, { force: true }) }
+  })
+
+  it('refuses a path that passes through a symlink inside the codexConfigDir', () => {
+    const { sysbin, opt } = hopDirs('b')
+    const link = join(home, 'hlink')
+    try {
+      symlinkSync(sysbin, link)
+      symlinkSync(link, join(opt, 'x'))
+      expect(() => refuseAgentWritableCodexBinary(join(opt, 'x', 'codex'), [ws, home])).toThrow(/must not be inside/)
+    } finally { rmSync(link, { force: true }) }
+  })
+
+  it('refuses a relative symlink hop into the workspace', () => {
+    const { sysbin, opt } = hopDirs('c')
+    const link = join(ws, 'rlink')
+    try {
+      symlinkSync(sysbin, link)
+      symlinkSync(relative(opt, link), join(opt, 'r'))
+      expect(() => refuseAgentWritableCodexBinary(join(opt, 'r', 'codex'), [ws, home])).toThrow(/must not be inside/)
+    } finally { rmSync(link, { force: true }) }
+  })
+
+  it('allows a symlink chain that stays outside both roots', () => {
+    const { sysbin, opt } = hopDirs('d')
+    symlinkSync(sysbin, join(opt, 'y'))
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'y', 'codex'), [ws, home])).not.toThrow()
+  })
+
+  it('refuses a symlink loop as a path that cannot be examined', () => {
+    const { opt } = hopDirs('e')
+    symlinkSync(join(opt, 'loop2'), join(opt, 'loop1'))
+    symlinkSync(join(opt, 'loop1'), join(opt, 'loop2'))
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'loop1', 'codex'), [ws, home])).toThrow(/cannot be examined/)
   })
 
   it('allows prefix siblings and the trusted binary', () => {
