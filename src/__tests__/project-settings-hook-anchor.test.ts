@@ -119,7 +119,7 @@ const EXPECTED: Record<string, string[]> = {
   StopFailure: ['ledger-turn-failure.py', 'login-lost-alert.py'],
   SessionStart: [
     // The conversation replay also runs after a compact (compact mode: background
-    // context, fail-closed trust wrapping), card 77986b03.
+    // context, fail-closed trust wrapping), #3564.
     'ledger-replay.py @ startup|resume|clear|compact', 'taskstate-replay.py @ compact|resume|clear',
     'clear-replay.py @ clear', 'marveen-commands.py',
   ],

@@ -231,6 +231,9 @@ jobs:
       # hermetic (LEDGER_DB_PATH on a throwaway DB, temp dirs).
       - run: python3 scripts/__tests__/telegram-reply-guard.test.py
       - run: python3 scripts/__tests__/ledger-replay-reply-tool.test.py
+      # #3564: the compact-mode replay (budget fitting, fail-closed trust wrapping).
+      # Hermetic: the database lookups are stubbed, nothing is written.
+      - run: python3 scripts/__tests__/ledger-replay-compact.test.py
       # CREDGATE1003: the credential gate stops a letter carrying a password;
       # its fail-closed and never-log-the-value cases are gate instruments.
       # Hermetic: CREDENTIAL_GATE_STORE on throwaway dirs, made-up values.
