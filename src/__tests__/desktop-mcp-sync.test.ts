@@ -19,9 +19,20 @@ vi.mock('../web/desktops.js', async (orig) => ({
 }))
 
 const dm = await import('../web/desktop-mcp.js')
+const { WEBSEARCH_ENVELOPE_MATCHER, matcherCoversTool } = await import('../web/agent-scaffold.js')
 
 const desk = (id: string, agents: string[], disabled = 0) => ({ id, allowed_agents: JSON.stringify(agents), disabled })
 const mcp = (a: string) => JSON.parse(readFileSync(join(h.agentsDir, a, '.mcp.json'), 'utf-8')) as { mcpServers: Record<string, any> }
+
+const ENV_CMD = 'python3 -I -S /x/browser-content-notice.py'
+const writeSettings = (a: string, groups: unknown[]) => {
+  mkdirSync(join(h.agentsDir, a, '.claude'), { recursive: true })
+  writeFileSync(join(h.agentsDir, a, '.claude', 'settings.json'), JSON.stringify({ hooks: { PostToolUse: groups } }))
+}
+const envGroup = (matcher?: unknown) => ({ ...(matcher === undefined ? {} : { matcher }), hooks: [{ type: 'command', command: ENV_CMD }] })
+const cover = (...agents: string[]) => { for (const a of agents) writeSettings(a, [envGroup(WEBSEARCH_ENVELOPE_MATCHER)]) }
+const mcpHas = (a: string) => existsSync(join(h.agentsDir, a, '.mcp.json')) && dm.DESKTOP_MCP_NAME in (mcp(a).mcpServers ?? {})
+const names = () => dm.desktopToolNames()
 
 beforeEach(() => {
   h.agentsDir = mkdtempSync(join(tmpdir(), 'dm-agents-'))
@@ -40,6 +51,7 @@ describe('the marveen-desktop MCP entry', () => {
 
   it('an agent some desktop allows gets it, a disabled desktop counts too; its other servers stay; a second run changes nothing', () => {
     writeFileSync(join(h.agentsDir, 'geri', '.mcp.json'), JSON.stringify({ mcpServers: { other: { command: 'x' } } }))
+    cover('geri', 'dani')
     h.desktops = [desk('desk-1', ['geri']), desk('desk-2', ['dani'], 1)]
     expect(dm.syncAgentDesktopMcp().sort()).toEqual(['dani', 'geri'])
     expect(mcp('geri').mcpServers[dm.DESKTOP_MCP_NAME]).toEqual(dm.desktopMcpEntry('geri'))
@@ -49,6 +61,7 @@ describe('the marveen-desktop MCP entry', () => {
   })
 
   it('an agent no desktop allows any more loses it; its other servers stay; an agent never allowed gets no file', () => {
+    cover('geri')
     h.desktops = [desk('desk-1', ['geri'])]
     dm.syncAgentDesktopMcp()
     const cfg = mcp('geri'); cfg.mcpServers.other = { command: 'y' }
@@ -63,6 +76,7 @@ describe('the marveen-desktop MCP entry', () => {
 
   it('an allowed name without an agent folder (the main agent) is skipped; a stale entry with other content is rewritten', () => {
     h.agents = ['geri', 'dani', 'main-one']
+    cover('geri')
     h.desktops = [desk('desk-1', ['main-one', 'geri'])]
     expect(dm.syncAgentDesktopMcp()).toEqual(['geri'])
     expect(existsSync(join(h.agentsDir, 'main-one'))).toBe(false)
@@ -70,5 +84,93 @@ describe('the marveen-desktop MCP entry', () => {
     writeFileSync(join(h.agentsDir, 'geri', '.mcp.json'), JSON.stringify(cfg))
     expect(dm.syncAgentDesktopMcp()).toEqual(['geri'])
     expect(mcp('geri').mcpServers[dm.DESKTOP_MCP_NAME]).toEqual(dm.desktopMcpEntry('geri'))
+  })
+})
+
+describe('desktop envelope gate', () => {
+  const run = (groups: unknown[] | null) => {
+    if (groups) writeSettings('geri', groups)
+    h.desktops = [desk('d', ['geri'])]
+    dm.syncAgentDesktopMcp()
+    return mcpHas('geri')
+  }
+
+  it('E1 managed matcher: written', () => { expect(run([envGroup(WEBSEARCH_ENVELOPE_MATCHER)])).toBe(true) })
+
+  it('E2 operator matcher: withheld, earlier entry removed, warned', () => {
+    cover('geri')
+    writeFileSync(join(h.agentsDir, 'geri', '.mcp.json'), JSON.stringify({ mcpServers: { other: { command: 'x' } } }))
+    h.desktops = [desk('d', ['geri'])]
+    expect(dm.syncAgentDesktopMcp()).toEqual(['geri'])
+    expect(mcpHas('geri')).toBe(true)
+    writeSettings('geri', [envGroup('WebSearch|WebFetch|^Read$')])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(dm.syncAgentDesktopMcp()).toEqual(['geri'])
+    expect(mcpHas('geri')).toBe(false)
+    expect(mcp('geri').mcpServers.other).toEqual({ command: 'x' })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toContain('geri')
+    warn.mockRestore()
+  })
+
+  it('E3 *, empty and missing matcher: written', () => {
+    for (const m of ['*', '', undefined]) {
+      h.agents = ['geri']; mkdirSync(join(h.agentsDir, 'geri'), { recursive: true })
+      expect(run([envGroup(m)])).toBe(true)
+      writeFileSync(join(h.agentsDir, 'geri', '.mcp.json'), '{}')
+    }
+  })
+
+  it('E4 plain name list', () => {
+    expect(run([envGroup(names().join('|'))])).toBe(true)
+    writeFileSync(join(h.agentsDir, 'geri', '.mcp.json'), '{}')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(run([envGroup(names().filter((n) => n !== 'mcp__marveen-desktop__desktop_list').join('|'))])).toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it('E5 regex covering four of five: withheld', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(run([envGroup('mcp__marveen-desktop__desktop_(call|tools|lease|release)')])).toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it('E6 invalid regex and non-string matchers: withheld', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const m of ['(', null, 5]) expect(run([envGroup(m)])).toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it('E7 missing or invalid settings.json: withheld', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(run(null)).toBe(false)
+    mkdirSync(join(h.agentsDir, 'geri', '.claude'), { recursive: true })
+    writeFileSync(join(h.agentsDir, 'geri', '.claude', 'settings.json'), '{not json')
+    expect(run(null)).toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it('E8 matcher and envelope command must be in the same group', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const other = (m: string) => ({ matcher: m, hooks: [{ type: 'command', command: 'echo hi' }] })
+    expect(run([other('*')])).toBe(false)
+    expect(run([envGroup('WebSearch'), other('*')])).toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it('E9 matcherCoversTool', () => {
+    for (const m of [undefined, '', '*']) expect(matcherCoversTool(m, 'X')).toBe(true)
+    expect(matcherCoversTool('WebSearch|WebFetch', 'WebSearch')).toBe(true)
+    expect(matcherCoversTool('WebSearch|WebFetch', 'WebSearchX')).toBe(false)
+    expect(matcherCoversTool('^Read$|Foo.*', 'Read')).toBe(true)
+    expect(matcherCoversTool('^Read$|Foo.*', 'ReadFile')).toBe(false)
+    expect(matcherCoversTool('Read.*', 'mcp__x__ReadFile')).toBe(true)
+    for (const m of ['(', null, 5]) expect(matcherCoversTool(m, 'X')).toBe(false)
+  })
+
+  it('E10 DESKTOP_PROXY_TOOLS matches the proxy script', () => {
+    const src = readFileSync(dm.desktopProxyPath(), 'utf-8')
+    const declared = [...src.matchAll(/name: '(desktop_[a-z_]+)'/g)].map((m) => m[1])
+    expect(new Set(dm.DESKTOP_PROXY_TOOLS)).toEqual(new Set(declared))
   })
 })

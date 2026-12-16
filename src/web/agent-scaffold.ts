@@ -3000,22 +3000,22 @@ export const LEGACY_ENVELOPE_COMMAND = /^python3 ("(?:\/[^"]*|\$CLAUDE_PROJECT_D
 // group -- unless an operator already wired the envelope under a matcher that
 // covers the tool (e.g. the earlier docs' "...|WebSearch" browser pattern), where a
 // second copy would run the hook twice. Returns whether anything changed.
-function envelopeToolsCovered(matcher: unknown): Set<string> {
-  // Claude Code's PostToolUse matching, as the shipped CLI does it: a missing, '' or '*' matcher matches every
-  // tool; a plain name list (letters, digits, _ | , space -) matches the exact names split on | or ,; anything
-  // else is an UNANCHORED regex, and an invalid one matches nothing. A non-string matcher (null included) fails
-  // the CLI's settings schema, so that group never runs: it covers nothing and the managed group is added.
-  if (matcher === undefined || matcher === '' || matcher === '*') return new Set(ENVELOPE_TOOLS)
-  if (typeof matcher !== 'string') return new Set()
+// Claude Code's PostToolUse matching, as the shipped CLI does it: a missing, '' or '*' matcher matches every
+// tool; a plain name list (letters, digits, _ | , space -) matches the exact names split on | or ,; anything
+// else is an UNANCHORED regex, and an invalid one matches nothing. A non-string matcher (null included) fails
+// the CLI's settings schema, so that group never runs: it covers nothing. Shared with the desktop MCP sync
+// (desktop-mcp.ts), which gives an agent the desktop server only behind a group covering all its tools.
+export function matcherCoversTool(matcher: unknown, tool: string): boolean {
+  if (matcher === undefined || matcher === '' || matcher === '*') return true
+  if (typeof matcher !== 'string') return false
   if (/^[a-zA-Z0-9_|, -]+$/.test(matcher)) {
-    const names = matcher.split(/[|,]/).map((n) => n.trim()).filter(Boolean)
-    return new Set(ENVELOPE_TOOLS.filter((t) => names.includes(t)))
+    return matcher.split(/[|,]/).map((n) => n.trim()).filter(Boolean).includes(tool)
   }
-  const covered = new Set<string>()
-  for (const tool of ENVELOPE_TOOLS) {
-    try { if (new RegExp(matcher).test(tool)) covered.add(tool) } catch { /* invalid regex covers nothing */ }
-  }
-  return covered
+  try { return new RegExp(matcher).test(tool) } catch { return false }
+}
+
+function envelopeToolsCovered(matcher: unknown): Set<string> {
+  return new Set(ENVELOPE_TOOLS.filter((t) => matcherCoversTool(matcher, t)))
 }
 
 export function injectWebSearchEnvelope(existing: Record<string, unknown>): boolean {
