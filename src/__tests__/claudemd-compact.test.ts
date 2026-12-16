@@ -283,6 +283,7 @@ describe('CLAUDEMD_COMPACT on, Hungarian sub-agent', () => {
     expect(blockOf(md, 'skills-path-trap')).toContain(`agents/${n}/.claude/skills`)
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/approval-consume[\s\S]*csak 0-s kilépési kódnál/)
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd/)
+    expect(blockOf(md, 'autonomy-wiring')).toMatch(/calendar_invite és a permission_change sorra se hívd[\s\S]*megosztotta a naptárát/)
     expect(blockOf(md, 'fleet-auth')).toMatch(/soha ne másold/)
     expectClauses('hu', n, md)
     // A CLAUDE.md reads an at-sign plus path as an import: the compact text carries none.
@@ -330,6 +331,7 @@ describe('CLAUDEMD_COMPACT on, English', () => {
     expect(blockOf(md, 'memory-fact-change')).toContain(`memory-search ${n} KULCSSZO --strict`)
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/email_send and data_delete categories do NOT call `approval-consume`/)
     expectClauses('en', n, md)
+    expect(blockOf(md, 'autonomy-wiring')).toMatch(/calendar_invite and permission_change rows either[\s\S]*shared the calendar/)
     setLang('hu')
   })
 })

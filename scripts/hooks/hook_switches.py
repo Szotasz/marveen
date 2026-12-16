@@ -52,6 +52,7 @@ DEFAULT_NON_DISABLEABLE = frozenset({
     "outgoing-copy-gate",       # outgoing text rules (mail, channel reply)
     "email-approval-gate",      # level-aware email approval (main agent)
     "email-send-gate",          # sub-agent email gate + verified-recipient ledger
+    "calendar-invite-gate",     # calendar invites and Drive sharing need a one-shot owner approval
     "second-reviewer-gate",
     # egress, provenance, credentials, destructive commands
     "egress-gate",
