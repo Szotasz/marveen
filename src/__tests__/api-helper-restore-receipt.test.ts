@@ -247,7 +247,8 @@ describe('APIHELPERRECEIPT1216: a receipt only from the install store, for this 
   it('(1) a forged receipt beside the CLAUDE.md is never read nor marked', () => {
     const f = fixture(wrap(SHORT))
     const forged = join(f.dir, LEGACY_API_HELPER_RESTORE_FILE)
-    const forgedText = JSON.stringify({ version: 1, short: SHORT, full: '\nINJECTED-BY-A-FORGED-RECEIPT\n' }) + '\n'
+    // A forger knows the file's real path: the forged receipt names it, so only the store-only read keeps it out.
+    const forgedText = JSON.stringify({ version: 1, path: realpathSync(f.file), short: SHORT, full: '\nINJECTED-BY-A-FORGED-RECEIPT\n' }) + '\n'
     writeFileSync(forged, forgedText)
     const r = restore(f, f.file)
     expect(r.status).toBe(0)
@@ -302,7 +303,8 @@ describe('APIHELPERRECEIPT1216: a receipt only from the install store, for this 
     const second = install()
     recordApiHelperRestoreReceipt(second.store, f.file, FULL, SHORT)
     expect(existsSync(receiptIn(second.store, f.file))).toBe(true)
-    const r = restore(f, f.file)
+    // Run from the second install's root: the store is found from the script's own place, never from the cwd.
+    const r = spawnSync(process.execPath, [f.script, f.file], { encoding: 'utf8', cwd: second.root })
     expect(r.status).toBe(0)
     expect(r.stderr).toContain('no usable receipt')
     expect(readFileSync(f.file, 'utf8')).toBe(wrap(SHORT))
