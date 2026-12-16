@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 import { build, transform } from 'esbuild'
 import { apiHelperLaunchPrefix } from '../web/api-helper-launch-command.js'
 
-const root = mkdtempSync(join(tmpdir(), 'api-helper-launch-command-'))
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'api-helper-launch-command-')))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 const readText = (path: string): string | undefined => { try { return readFileSync(path, 'utf8') } catch { return undefined } }

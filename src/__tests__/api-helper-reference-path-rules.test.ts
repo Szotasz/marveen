@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { agentCanReadApiHelperReference } from '../web/api-helper-reference-access.js'
 import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
 
-const root = mkdtempSync(join(tmpdir(), 'api-helper-path-rules-'))
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'api-helper-path-rules-')))
 const reference = join(root, 'docs', 'rules', 'recipe.md')
 mkdirSync(join(root, 'docs', 'rules'), { recursive: true })
 writeFileSync(reference, 'Complete recipe')

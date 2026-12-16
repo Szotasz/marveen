@@ -16,7 +16,7 @@ const SCRIPT = join(process.cwd(), 'scripts', 'api-helper-restore.cjs')
 
 const dirs: string[] = []
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
-function tmp(): string { const d = mkdtempSync(join(tmpdir(), 'api-helper-receipt-')); dirs.push(d); return d }
+function tmp(): string { const d = realpathSync(mkdtempSync(join(tmpdir(), 'api-helper-receipt-'))); dirs.push(d); return d }
 // The contract, computed independently of the module: store/api-helper-restore/<sha256 of the real path>.json
 const receiptIn = (storeDir: string, file: string) =>
   join(storeDir, 'api-helper-restore', createHash('sha256').update(realpathSync(file)).digest('hex') + '.json')

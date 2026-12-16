@@ -11,7 +11,7 @@
 // dropping the wiring (not just the helper) turns the suite red (#1534 review).
 import { describe, it, expect, afterEach } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, chmodSync, statSync, lstatSync, symlinkSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, chmodSync, statSync, lstatSync, symlinkSync, utimesSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -93,7 +93,7 @@ function waitServerGone(s: string): string {
 
 describe('the fixture preflight shim', () => {
   it('accepts precisely the expected argv and rejects changed or additional invocations', () => {
-    dir = mkdtempSync(join(tmpdir(), 'tmuxpreflight-'))
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'tmuxpreflight-')))
     const shim = preflightShim(dir, join(dir, 'fake-claude'))
     const run = (args: string[]) => spawnSync(join(shim.bin, 'node'), args, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } })
     const accepted = run(shim.args)

@@ -7,7 +7,7 @@ import { tmpdir, userInfo } from 'node:os'
 import { agentCanReadApiHelperReference as checkAgentRead, agentInheritsRootApiHelper, canReadApiHelperReference } from '../web/api-helper-reference-access.js'
 import { captureApiHelperLaunchContext } from '../web/api-helper-launch.js'
 
-const root = fs.mkdtempSync(join(tmpdir(), 'api-helper-access-'))
+const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'api-helper-access-')))
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }))
 const reference = join(root, 'recipe.md')
 fs.writeFileSync(reference, 'Complete recipe', { mode: 0o644 })

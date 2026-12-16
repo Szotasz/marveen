@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import type { ApiHelperLaunchContext } from '../web/api-helper-reference-access.js'
 
-const root = mkdtempSync(join(tmpdir(), 'api-helper-receipt-scaffold-'))
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'api-helper-receipt-scaffold-')))
 const repo = join(__dirname, '..', '..')
 const begin = '<!-- BEGIN GENERATED: api-helper (auto-generated, do not edit by hand) -->'
 const end = '<!-- END GENERATED: api-helper -->'

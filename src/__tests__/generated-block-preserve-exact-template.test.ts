@@ -1,6 +1,6 @@
 // PR 3497: a block that is exactly a generated template carries no hand-written line, whatever the record says.
 import { afterAll, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { writeGeneratedClaudeMd } from '../web/generated-block-preserve.js'
@@ -14,7 +14,7 @@ const wrap = (body: string) => `# Agent\n\nowner\n\n${BEGIN}${body}${END}\n`
 const dirs: string[] = []
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), 'generated-exact-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'generated-exact-')))
   dirs.push(dir)
   return { file: join(dir, 'CLAUDE.md'), storeDir: join(dir, 'records') }
 }

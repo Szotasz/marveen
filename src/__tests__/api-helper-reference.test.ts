@@ -1,7 +1,7 @@
 import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
 // Refs #3486: no sockets, external services, or real credentials.
 import { afterAll, describe, it, expect, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, chmodSync, statSync, openSync, closeSync, rmSync, readdirSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, chmodSync, statSync, openSync, closeSync, rmSync, readdirSync, symlinkSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -9,8 +9,8 @@ import { createHash } from 'node:crypto'
 import { apiHelperReference } from './helpers/api-helper-reference.js'
 import { apiHelperLaunchPrefix } from '../web/api-helper-launch-command.js'
 
-const root = mkdtempSync(join(tmpdir(), 'api-helper-pilot-'))
-const outsideRoot = mkdtempSync(join(tmpdir(), 'api-helper-outside-'))
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'api-helper-pilot-')))
+const outsideRoot = realpathSync(mkdtempSync(join(tmpdir(), 'api-helper-outside-')))
 const repo = join(__dirname, '..', '..')
 afterAll(() => {
   rmSync(root, { recursive: true, force: true })
