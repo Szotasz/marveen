@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 const root = mkdtempSync(join(resolve('.'), '.binary-trust-'))
@@ -165,6 +165,53 @@ describe('CODEXBINWS1216 a codexBinary inside the agent workspace or codexConfig
     symlinkSync(join(opt, 'loop2'), join(opt, 'loop1'))
     symlinkSync(join(opt, 'loop1'), join(opt, 'loop2'))
     expect(() => refuseAgentWritableCodexBinary(join(opt, 'loop1', 'codex'), [ws, home])).toThrow(/cannot be examined/)
+  })
+
+  it('refuses a dangling symlink to a missing file in the workspace', () => {
+    const { opt } = hopDirs('f')
+    symlinkSync(join(ws, 'missing-codex'), join(opt, 'to-ws'))
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'to-ws'), [ws, home])).toThrow(/must not be inside/)
+  })
+
+  it('refuses a dangling directory link to a missing workspace directory', () => {
+    const { opt } = hopDirs('g')
+    symlinkSync(join(ws, 'newdir'), join(opt, 'dirlink'))
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'dirlink', 'codex'), [ws, home])).toThrow(/must not be inside/)
+  })
+
+  it('refuses a symlink into a workspace that does not exist yet', () => {
+    const { opt } = hopDirs('h')
+    const newWs = join(root, 'hop-h', 'agents', 'new')
+    symlinkSync(join(newWs, 'codex'), join(opt, 'to-new'))
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'to-new'), [newWs, home])).toThrow(/must not be inside/)
+  })
+
+  it('refuses a dangling symlink into the codexConfigDir', () => {
+    const { opt } = hopDirs('i')
+    symlinkSync(join(home, 'missing-bin', 'codex'), join(opt, 'to-home'))
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'to-home'), [ws, home])).toThrow(/must not be inside/)
+  })
+
+  it('refuses a binary where a dangling codexConfigDir link points', () => {
+    hopDirs('j')
+    const homeLink = join(root, 'hop-j', 'home-link')
+    const realHome = join(root, 'hop-j', 'real-home')
+    symlinkSync(realHome, homeLink)
+    expect(() => refuseAgentWritableCodexBinary(join(realHome, 'codex'), [ws, homeLink])).toThrow(/must not be inside/)
+  })
+
+  it('refuses a missing workspace entry even when the link climbs back out', () => {
+    const { opt } = hopDirs('k')
+    const target = [ws, 'gone', '..', '..', '..', 'hop-k', 'sysbin', 'codex'].join(sep)
+    symlinkSync(target, join(opt, 'up'))
+    // ws/gone is missing: whoever creates it decides where '..' leads
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'up'), [ws, home])).toThrow(/must not be inside/)
+  })
+
+  it('allows a dangling symlink to a missing path outside both roots', () => {
+    const { opt } = hopDirs('l')
+    symlinkSync(join(root, 'hop-l', 'nowhere', 'codex'), join(opt, 'out'))
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'out'), [ws, home])).not.toThrow()
   })
 
   it('allows prefix siblings and the trusted binary', () => {

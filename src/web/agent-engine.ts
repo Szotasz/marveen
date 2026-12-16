@@ -89,7 +89,8 @@ export function resolveCodexBinary(value: unknown, engine: AgentEngine): string 
 // literal path and the real path both count, for the binary and for each root; a path that does not exist (yet)
 // resolves through its deepest existing ancestor. A path that cannot be examined is refused.
 // Every symlink the resolution passes through counts too, at its real location: an agent could repoint a link
-// inside a root.
+// inside a root. So does the first missing entry a symlink leads to (an agent could create it), and a root that
+// is a dangling symlink counts where it would be created.
 function realPathThroughAncestors(p: string): string {
   const rest: string[] = []
   let cur = p
@@ -112,14 +113,16 @@ function isAtOrBelow(path: string, root: string): boolean {
   return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r))
 }
 
-// CODEXBINWS1216 follow-up: the real location of every symlink that resolving `p` passes through, in order. `cur` is
-// always a fully resolved directory, so join(cur, segment) is where that entry really lives. A missing segment ends the
-// walk (what follows does not exist yet; the literal and ancestor checks cover it). Any other error, or more than 40
-// links, means the path cannot be examined and is refused.
-function symlinkHops(p: string): string[] {
+// CODEXBINWS1216 follow-up: walk `p` the way the system resolves it. `cur` is always a fully resolved directory, so
+// join(cur, segment) is where that entry really lives. Returns the real location of every symlink passed through, in
+// order, and where the path ends: its real path, or, at the first missing entry, that entry's location (`missing`) and
+// the path the rest would take below it (`end`). Whoever can create the missing entry decides what the rest resolves
+// to, so its location counts like a hop. Any other error, or more than 40 links, means the path cannot be examined and
+// is refused.
+function walkSymlinks(p: string): { hops: string[]; missing?: string; end: string } {
   const hops: string[] = []
   let pending = p.split(sep).filter(s => s !== '')
-  let cur = sep
+  let cur: string = sep
   let links = 0
   while (pending.length) {
     const seg = pending.shift() as string
@@ -131,7 +134,7 @@ function symlinkHops(p: string): string[] {
       isLink = lstatSync(next).isSymbolicLink()
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') return hops
+      if (code === 'ENOENT' || code === 'ENOTDIR') return { hops, missing: next, end: join(next, ...pending) }
       throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${next})`)
     }
     if (!isLink) { cur = next; continue }
@@ -146,15 +149,17 @@ function symlinkHops(p: string): string[] {
     if (isAbsolute(target)) cur = sep
     pending = [...target.split(sep).filter(s => s !== ''), ...pending]
   }
-  return hops
+  return { hops, end: cur }
 }
 
 export function refuseAgentWritableCodexBinary(binary: string | undefined, roots: Array<string | null | undefined>): void {
   if (binary === undefined) return
-  const forms = [binary, realPathThroughAncestors(binary), ...symlinkHops(binary)]
+  const real = realPathThroughAncestors(binary)
+  const walk = walkSymlinks(binary)
+  const forms = [binary, real, ...walk.hops, ...(walk.missing !== undefined ? [walk.missing] : []), walk.end]
   for (const root of roots) {
     if (!root) continue
-    const rootForms = [root, realPathThroughAncestors(root)]
+    const rootForms = [root, realPathThroughAncestors(root), walkSymlinks(root).end]
     if (forms.some(f => rootForms.some(r => isAtOrBelow(f, r)))) {
       throw new Error(`codexBinary must not be inside the agent's workspace or its codexConfigDir (${root}): the agent could replace it`)
     }

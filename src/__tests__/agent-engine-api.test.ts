@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
 
@@ -346,6 +346,24 @@ it('T17e a create naming a codexBinary inside the codexConfigDir it gives is ref
   } finally {
     rmSync(agentDir('t17e-home'), { recursive: true, force: true })
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('T17f a create naming a symlink into the new agent\'s workspace-to-be is refused before anything is written', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const link = join(sandbox, 't17f-link')
+  symlinkSync(join(agentDir('t17f-ws'), 'codex'), link)
+  try {
+    const response = await request('/api/agents', 'POST', { name: 't17f-ws', description: 'x', engine: 'codex', codexBinary: link })
+    expect(response.status).toBe(400)
+    expect(String(response.body.error)).toMatch(/must not be inside/)
+    expect(existsSync(agentDir('t17f-ws'))).toBe(false)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents).not.toHaveProperty('t17f-ws')
+  } finally {
+    rmSync(link, { force: true })
+    rmSync(agentDir('t17f-ws'), { recursive: true, force: true })
   }
 })
 
