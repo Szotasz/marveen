@@ -286,12 +286,14 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...base, telegram: true })
       const fresh = renderCodexConfig(ws, noDashboard, { ...base, codexHome: home, telegram: true })
       expect(configToml()).toBe(fresh)
+      expect(configToml()).toContain(SHIM_HEADER)
       scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...base, telegram: true })
       expect(configToml()).toBe(fresh)
+      const plain = renderCodexConfig(ws, noDashboard, { ...base, codexHome: home })
       for (const telegram of [false, undefined]) {
-        writeFileSync(join(home, 'config.toml'), 'model = "x"\n')
+        writeFileSync(join(home, 'config.toml'), plain)
         expect(upgradeRelaySeatGromzoShim(home, ws, noDashboard, 'seat', { ...base, codexHome: home, telegram })).toBe(false)
-        expect(configToml()).toBe('model = "x"\n')
+        expect(configToml()).toBe(plain)
       }
     })
   }
