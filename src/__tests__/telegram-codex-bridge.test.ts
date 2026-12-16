@@ -47,7 +47,7 @@ function makeAgentDir(access?: unknown): string {
 
 let n = 0
 const freshAgent = () => `codex${++n}`
-const offsetPath = (a: string) => join(root, 'store', 'telegram-codex', a, 'offset')
+const offsetPath = (a: string) => join(root, 'store', 'telegram-codex', a, 'offset-123456789')
 const spoolFiles = (a: string) => { try { return readdirSync(bridge.telegramCodexSpoolDir(a)) } catch { return [] } }
 const until = async (f: () => boolean) => { for (let i = 0; i < 500 && !f(); i++) await new Promise(r => setTimeout(r, 5)); expect(f()).toBe(true) }
 const tick = () => new Promise<void>(r => setTimeout(r, 1))
@@ -65,6 +65,7 @@ function makeDeps(agent: string, over: Partial<import('../web/telegram-codex-bri
     readToken: () => TOKEN,
     agentDir: () => dir,
     ownerUserId: () => '42',
+    alertOwner: () => {},
     sleep: () => tick(),
     ...over,
   }
@@ -333,6 +334,144 @@ describe('errors', () => {
     await bridge.stopTelegramCodexBridge(agent)
     expect(readFileSync(offsetPath(agent), 'utf8')).not.toContain(TOKEN)
     expect(JSON.stringify(rows)).not.toContain(TOKEN)
+  })
+})
+
+describe('conflict alert, bot id, abort, failing entry', () => {
+  const conflict = () => new TelegramApiError('conflict', 'Conflict: terminated by other getUpdates')
+
+  it('T1 one owner alert per conflict episode; a new episode after a successful poll alerts again', async () => {
+    const agent = freshAgent()
+    const alerts: Array<[string, string]> = []
+    const { deps } = makeDeps(agent, { alertOwner: (k, t) => { alerts.push([k, t]) } })
+    let calls = 0
+    deps.getUpdates = async () => {
+      calls++
+      if (calls <= 2 || calls === 4) throw conflict()
+      if (calls === 3) return []
+      return new Promise(() => {})
+    }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => calls >= 5)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(alerts).toHaveLength(2)
+    for (const [k, t] of alerts) {
+      expect(k).toBe(`telegram-codex-conflict:${agent}`)
+      expect(t).toBe(bridge.telegramCodexConflictAlertText(agent))
+      expect(k).not.toContain(TOKEN)
+      expect(t).not.toContain(TOKEN)
+    }
+  })
+
+  it('T2 a throwing alertOwner never stops the loop', async () => {
+    const agent = freshAgent()
+    const { deps } = makeDeps(agent, { alertOwner: () => { throw new Error('alert down') } })
+    let calls = 0
+    deps.getUpdates = async () => { calls++; if (calls === 1) throw conflict(); return new Promise(() => {}) }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => calls >= 2)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(calls).toBe(2)
+  })
+
+  it('T3 telegramBotId', () => {
+    expect(bridge.telegramBotId('123:abc')).toBe('123')
+    expect(bridge.telegramBotId('abc')).toBeNull()
+    expect(bridge.telegramBotId(':x')).toBeNull()
+    expect(bridge.telegramBotId('')).toBeNull()
+  })
+
+  it('T4 a replaced bot token starts from the default offset; the old bot\'s offset file is untouched', async () => {
+    const agent = freshAgent()
+    const tokenA = '111:AAA'
+    const tokenB = '222:BBB'
+    let token = tokenA
+    const { deps, rows } = makeDeps(agent, { readToken: () => token })
+    const seen: Array<[string, number]> = []
+    let calls = 0
+    deps.getUpdates = async (t, o) => {
+      seen.push([t, o])
+      calls++
+      if (calls === 1) return [dm(500, 'from bot A')]
+      if (calls === 2) { token = tokenB; return [] }
+      return new Promise(() => {})
+    }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => calls >= 3)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(rows).toHaveLength(1)
+    const f = join(root, 'store', 'telegram-codex', agent, 'offset-111')
+    expect(readFileSync(f, 'utf8')).toBe('501')
+    expect(seen).toEqual([[tokenA, 0], [tokenA, 501], [tokenB, 0]])
+    expect(readFileSync(f, 'utf8')).toBe('501')
+    expect(existsSync(join(root, 'store', 'telegram-codex', agent, 'offset-222'))).toBe(false)
+  })
+
+  it('a malformed token is never polled', async () => {
+    const agent = freshAgent()
+    const { deps } = makeDeps(agent, { readToken: () => 'no-colon-here' })
+    const waits: number[] = []
+    deps.sleep = async (ms) => { waits.push(ms); await tick() }
+    const getUpdates = vi.fn(async () => [] as never[])
+    deps.getUpdates = getUpdates
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => waits.length >= 2)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(getUpdates).not.toHaveBeenCalled()
+    expect(waits.slice(0, 2)).toEqual([300_000, 300_000])
+  })
+
+  it('T5 stop aborts the signal handed to getUpdates, and not before', async () => {
+    const agent = freshAgent()
+    const { deps } = makeDeps(agent)
+    let sig: AbortSignal | undefined
+    let before: boolean | undefined
+    deps.getUpdates = async (_t, _o, _to, _l, signal) => { sig = signal; before = signal.aborted; return new Promise(() => {}) }
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => sig !== undefined)
+    expect(before).toBe(false)
+    expect(sig!.aborted).toBe(false)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(sig!.aborted).toBe(true)
+  })
+
+  it('T6 telegram-client getUpdates: aborting the outer signal rejects with a transient error', async () => {
+    const { getUpdates } = await import('../channel-coordinator/telegram-client.js')
+    vi.stubGlobal('fetch', (_url: unknown, init: { signal: AbortSignal }) => new Promise((_res, rej) => {
+      if (init.signal.aborted) rej(new Error('aborted'))
+      init.signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true })
+    }))
+    try {
+      const ac = new AbortController()
+      const p = getUpdates(TOKEN, 0, 1, 1, ac.signal)
+      ac.abort()
+      const err = await p.then(() => null, (e: unknown) => e)
+      expect(err).toBeInstanceOf(TelegramApiError)
+      expect((err as InstanceType<typeof TelegramApiError>).kind).toBe('transient')
+      // Already aborted before the call.
+      const err2 = await getUpdates(TOKEN, 0, 1, 1, ac.signal).then(() => null, (e: unknown) => e)
+      expect((err2 as InstanceType<typeof TelegramApiError>).kind).toBe('transient')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('T7 a spool entry whose enqueue always throws does not stop the batch or the polling', async () => {
+    const agent = freshAgent()
+    const { deps, rows } = makeDeps(agent)
+    const real = deps.enqueue
+    deps.enqueue = (from, to, content, note) => {
+      if (content.includes('poison')) throw new Error('enqueue down')
+      real(from, to, content, note)
+    }
+    let calls = 0
+    deps.getUpdates = async () => (calls++ === 0 ? [dm(700, 'poison'), dm(701, 'fine')] : new Promise(() => {}))
+    bridge.startTelegramCodexBridge(agent, deps)
+    await until(() => rows.length === 1 && calls >= 2)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(rows[0]!.content).toContain('fine')
+    expect(spoolFiles(agent)).toHaveLength(1)
+    expect(spoolFiles(agent)[0]).toMatch(/^0000000000700-/)
   })
 })
 

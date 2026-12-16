@@ -32,6 +32,7 @@ import { logger } from '../logger.js'
 import { normalizeChatId } from '../owner-chat.js'
 import { resolveOwnerIdentity } from '../owner-identity.js'
 import { agentDir } from './agent-config.js'
+import { sendOwnerActionAlert } from './routine-alert.js'
 import { TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from './sanitize.js'
 
 const REF_RE = /^[0-9]{13}-[0-9a-f]{12}$/
@@ -55,8 +56,18 @@ export function telegramCodexSpoolDir(agent: string): string {
   return join(bridgeDir(agent), 'spool')
 }
 
-function offsetFile(agent: string): string {
-  return join(bridgeDir(agent), 'offset')
+function offsetFile(agent: string, botId: string): string {
+  return join(bridgeDir(agent), `offset-${botId}`)
+}
+
+/** The bot id of a token: the digits before the first ':'. Null when the token has no such prefix. */
+export function telegramBotId(token: string): string | null {
+  const m = /^(\d{1,20}):/.exec(token)
+  return m ? m[1]! : null
+}
+
+export function telegramCodexConflictAlertText(agent: string): string {
+  return `Telegram bridge of the Codex agent ${agent}: another process is polling this agent's own bot (Telegram 409 Conflict), so messages to the agent are not delivered. Usually an old Claude Telegram plugin or a second install uses the same bot token: stop that one. The bridge keeps retrying with backoff.`
 }
 
 function storeDir(): string {
@@ -66,16 +77,16 @@ function storeDir(): string {
 // ---- offset --------------------------------------------------------------
 
 /** The next update_id to ask for. Missing or unreadable is 0. */
-function readOffset(agent: string): number {
+function readOffset(agent: string, botId: string): number {
   try {
-    const t = readFileSync(offsetFile(agent), 'utf8').trim()
+    const t = readFileSync(offsetFile(agent, botId), 'utf8').trim()
     if (!/^[0-9]{1,15}$/.test(t)) return 0
     return Number(t)
   } catch { return 0 }
 }
 
 /** Temp file in the same directory, fsync, rename: the offset file is always a whole number or absent. */
-function writeOffset(agent: string, offset: number): void {
+function writeOffset(agent: string, botId: string, offset: number): void {
   const dir = bridgeDir(agent)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const tmp = join(dir, `offset.tmp-${process.pid}`)
@@ -86,7 +97,7 @@ function writeOffset(agent: string, offset: number): void {
   } finally {
     closeSync(fd)
   }
-  renameSync(tmp, offsetFile(agent))
+  renameSync(tmp, offsetFile(agent, botId))
 }
 
 // ---- allowlist and acceptance -------------------------------------------
@@ -228,11 +239,13 @@ export interface BridgeDeps {
   enqueue: (from: string, to: string, content: string, originNote: string) => void
   alreadyQueued: (from: string, to: string, originNote: string) => boolean
   ledgerIn: (agent: string, ev: NormalizedEvent) => void
-  getUpdates: (token: string, offset: number, timeout: number, limit: number) => ReturnType<typeof getUpdates>
+  getUpdates: (token: string, offset: number, timeout: number, limit: number, signal: AbortSignal) => ReturnType<typeof getUpdates>
   readToken: (agent: string) => string | null
   agentDir: (agent: string) => string
   /** The install owner's Telegram user id, or null when none can be named; read fresh on each delivery. */
   ownerUserId: () => string | null
+  /** Alerts the install owner (sendOwnerActionAlert in production, which has its own cooldown). */
+  alertOwner: (key: string, text: string) => void
   /** Tests only: the loop's wait, so every backoff it writes can be read. */
   sleep?: (ms: number) => Promise<void>
   now?: () => number
@@ -287,10 +300,11 @@ const defaultDeps: BridgeDeps = {
     ).run(agent, String(ev.chat_id), String(ev.message_id), deliveredText(ev), ts, Math.floor(Date.now() / 1000),
       ev.user_id === null ? null : String(ev.user_id), ev.username)
   },
-  getUpdates: (token, offset, timeout, limit) => getUpdates(token, offset, timeout, limit),
+  getUpdates: (token, offset, timeout, limit, signal) => getUpdates(token, offset, timeout, limit, signal),
   readToken: (agent) => readChannelToken('telegram', join(channelStateDir('telegram', agentDir(agent)), '.env')),
   agentDir: (agent) => agentDir(agent),
   ownerUserId: () => resolveOwnerIdentity().chatId,
+  alertOwner: (key, text) => { sendOwnerActionAlert(key, text) },
 }
 
 // ---- loop ----------------------------------------------------------------
@@ -320,8 +334,16 @@ async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
   let transientMs = TRANSIENT_START_MS
   let conflictMs = CONFLICT_START_MS
   let tokenMissing = false
+  let conflictAlerted = false
   const deliverAll = () => {
-    for (const ref of spoolEntries(dir)) deliverTelegramSpoolEntry(agent, dir, ref, deps)
+    for (const ref of spoolEntries(dir)) {
+      try {
+        deliverTelegramSpoolEntry(agent, dir, ref, deps)
+      } catch (e2) {
+        logger.warn({ agent, ref, err: e2 instanceof Error ? e2.name : 'error' },
+          'telegram codex bridge: a spooled entry was not handed on; kept for the next pass')
+      }
+    }
   }
   while (!b.stopped) {
     let token: string | null = null
@@ -337,18 +359,25 @@ async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
       }
       if (tokenMissing) logger.info({ agent }, 'telegram codex bridge: bot token found')
       tokenMissing = false
+      const botId = telegramBotId(token)
+      if (botId === null) {
+        logger.error({ agent }, 'telegram codex bridge: the bot token is malformed; waiting 5 min')
+        await wait(FATAL_WAIT_MS)
+        continue
+      }
       const allow = readTelegramAllowlist(deps.agentDir(agent))
-      let offset = readOffset(agent)
-      const updates = await Promise.race([deps.getUpdates(token, offset, LONG_POLL_S, POLL_LIMIT), aborted])
+      let offset = readOffset(agent, botId)
+      const updates = await Promise.race([deps.getUpdates(token, offset, LONG_POLL_S, POLL_LIMIT, b.abort.signal), aborted])
       if (updates === 'aborted' || b.stopped) break
       transientMs = TRANSIENT_START_MS
       conflictMs = CONFLICT_START_MS
+      conflictAlerted = false
       let accepted = 0
       for (const raw of updates) {
         const ev = mapUpdate(raw)
         if (ev !== null && acceptUpdate(ev, allow)) { spoolWrite(agent, dir, ev); accepted++ }
         // Only after the entry is on disk does the offset move past the update.
-        if (raw.update_id + 1 > offset) { offset = raw.update_id + 1; writeOffset(agent, offset) }
+        if (raw.update_id + 1 > offset) { offset = raw.update_id + 1; writeOffset(agent, botId, offset) }
       }
       if (updates.length > 0) logger.info({ agent, updates: updates.length, accepted }, 'telegram codex bridge: poll')
       deliverAll()
@@ -365,6 +394,14 @@ async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
           await wait(ms)
         } else if (e.kind === 'conflict') {
           logger.warn({ agent, kind: e.kind, wait_ms: conflictMs }, 'telegram codex bridge: another poller holds this bot')
+          if (!conflictAlerted) {
+            conflictAlerted = true
+            try {
+              deps.alertOwner(`telegram-codex-conflict:${agent}`, telegramCodexConflictAlertText(agent))
+            } catch (e2) {
+              logger.warn({ agent, err: e2 instanceof Error ? e2.name : 'error' }, 'telegram codex bridge: owner alert failed')
+            }
+          }
           await wait(conflictMs)
           conflictMs = Math.min(conflictMs * 2, CONFLICT_MAX_MS)
         } else {
