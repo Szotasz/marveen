@@ -209,6 +209,13 @@ function verifiedPostText(approval: Approval, lang: ApprovalLang): { text: strin
 
 /** Posts an agent_create or (EMAILTGBOT1201) an email_send request with the approval bot. Never throws; the outcome
  *  says why it did not go out. */
+const CONNECT_PHASE_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+function isConnectPhaseError(err: unknown): boolean {
+  if (!(err instanceof TypeError)) return false
+  const cause = (err as { cause?: { code?: unknown; syscall?: unknown } }).cause
+  return CONNECT_PHASE_CODES.has(String(cause?.code)) || cause?.syscall === 'connect'
+}
+
 export async function postApprovalToTelegramBot(approval: Approval, lang: ApprovalLang, deps: TelegramApprovalDeps): Promise<TelegramPostOutcome> {
   try {
     if (approval.category !== 'agent_create' && approval.category !== 'email_send') return 'not_supported'
@@ -240,9 +247,10 @@ export async function postApprovalToTelegramBot(approval: Approval, lang: Approv
       try {
         sent = await send()
       } catch (err) {
-        // A TypeError is fetch failing before Telegram answered (connect ETIMEDOUT), so nothing was sent and one retry
-        // cannot double the post. An API error or a timeout (the message may be out) is not retried.
-        if (!(err instanceof TypeError)) throw err
+        // undici wraps every transport failure in a TypeError, also a socket that drops after the request was written
+        // (UND_ERR_SOCKET, ECONNRESET), when Telegram may already hold the first post. Retry only when the cause proves the
+        // request never left: a connect-phase error. An API error or a timeout is not retried either.
+        if (!isConnectPhaseError(err)) throw err
         await new Promise((r) => setTimeout(r, 1000))
         sent = await send()
       }
