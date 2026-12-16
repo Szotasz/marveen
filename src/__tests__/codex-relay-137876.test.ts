@@ -98,6 +98,52 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
       .toEqual([[codexRelayMxdRunDir(), 'none']])
   })
 
+  const accessOf = (entries: Array<[string, string]>, p: string): string | undefined => {
+    let best: [string, string] | undefined
+    for (const e of entries) {
+      if (e[0] !== p && !p.startsWith(e[0] === '/' ? '/' : e[0] + '/')) continue
+      if (e[0] === '/' && p === '/') { best = e; continue }
+      if (best === undefined || e[0].length >= best[0].length) best = e
+    }
+    return best?.[1]
+  }
+
+  it('CODEXRELAYCHANNELS1216: an agent folder under agents/ renders its own channel state none; its own settings stay read', () => {
+    const agentWs = join(projectRoot!, 'agents', 'tg-agent')
+    const tg = join(agentWs, '.claude', 'channels', 'telegram')
+    mkdirSync(tg, { recursive: true })
+    writeFileSync(join(tg, '.env'), 'X=1\n')
+    writeFileSync(join(tg, 'access.json'), '{}')
+    writeFileSync(join(agentWs, 'agent-config.json'), '{}')
+    const entries = codexRelayFilesystemEntries(agentWs, home)
+    const chan = join(agentWs, '.claude', 'channels')
+    expect(entries).toContainEqual([chan, 'none'])
+    expect(accessOf(entries, join(tg, '.env'))).toBe('none')
+    expect(accessOf(entries, join(tg, 'access.json'))).toBe('none')
+    expect(accessOf(entries, join(agentWs, 'agent-config.json'))).toBe('read')
+    expect(accessOf(entries, join(agentWs, 'notes.md'))).toBe('write')
+    const idx = entries.findIndex(([p]) => p === chan)
+    expect(idx).toBeGreaterThan(entries.findIndex(([p]) => p === agentWs))
+    for (const n of ['agent-config.json', '.claude-config']) {
+      expect(idx).toBeGreaterThan(entries.findIndex(([p]) => p === join(agentWs, n)))
+    }
+    expect(renderCodexConfig(agentWs, servers, { ...opts, codexHome: home })).toContain(noneLine(chan))
+  })
+
+  it('CODEXRELAYCHANNELS1216: a .claude that links out of the agent folder: the lexical and the physical channel-state path are none', () => {
+    const agentWs = join(projectRoot!, 'agents', 'tg-agent')
+    mkdirSync(agentWs, { recursive: true })
+    const elsewhere = join(root, 'claude-elsewhere')
+    mkdirSync(join(elsewhere, 'channels', 'telegram'), { recursive: true })
+    writeFileSync(join(elsewhere, 'channels', 'telegram', '.env'), 'X=1\n')
+    symlinkSync(elsewhere, join(agentWs, '.claude'))
+    const entries = codexRelayFilesystemEntries(agentWs, home)
+    const physical = join(realpathSync(elsewhere), 'channels')
+    expect(entries).toContainEqual([join(agentWs, '.claude', 'channels'), 'none'])
+    expect(entries).toContainEqual([physical, 'none'])
+    expect(accessOf(entries, join(physical, 'telegram', '.env'))).toBe('none')
+  })
+
   it('T2 keeps entries stable when a missing home below a symlinked parent is created', () => {
     mkdirSync(join(root, 'physical'))
     symlinkSync(join(root, 'physical'), join(root, 'link'))

@@ -329,7 +329,9 @@ export function codexRelayMxdRunDir(): string {
   return dirname(MXD_AGENT_SOCK_DEFAULT)
 }
 
-export function codexRelayFilesystemEntries(workspace: string, codexHome: string): Array<[string, 'read' | 'write' | 'none']> {
+type RelayTableEntry = { path: string; access: 'read' | 'write' | 'none'; since: 0 | 1 | 2 }
+
+function codexRelayFilesystemTable(workspace: string, codexHome: string): RelayTableEntry[] {
   if (typeof codexHome !== 'string' || !codexHome || !isAbsolute(codexHome)) {
     throw new Error('relay sandbox profile needs the absolute Codex home (codexConfigDir) to hide it from the sandbox')
   }
@@ -355,58 +357,82 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   if (root !== undefined) {
     throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp or another credential home); the workspace grant would open part of that hidden root`)
   }
-  const entries: Array<[string, 'read' | 'write' | 'none']> = [
-    ['/', 'read'], [workspace, 'write'],
-    ...denied.map((path): [string, 'none'] => [path, 'none']),
+  const entries: RelayTableEntry[] = [
+    { path: '/', access: 'read', since: 0 }, { path: workspace, access: 'write', since: 0 },
+    ...denied.map((path): RelayTableEntry => ({ path, access: 'none', since: 0 })),
     // CODEXRELAYOWNWORDS1214: the workspace is the agent's folder, and the server reads these two as the agent's
     // settings, so the box may not write them. After the hidden roots: a .claude-config link out stays 'none'.
-    ...relayOwnWordsPaths(workspace).map((path): [string, 'read'] => [path, 'read']),
+    ...relayOwnWordsPaths(workspace).map((path): RelayTableEntry => ({ path, access: 'read', since: 1 })),
+    // CODEXRELAYCHANNELS1216: after everything else, so the agent's own channel state is 'none' even inside the writable workspace.
+    ...codexRelayChannelStatePaths(workspace).map((path): RelayTableEntry => ({ path, access: 'none', since: 2 })),
   ]
   const seen = new Set<string>()
-  return entries.filter(([path]) => {
+  return entries.filter(({ path }) => {
     if (seen.has(path)) return false
     seen.add(path)
     return true
   })
 }
 
+export function codexRelayFilesystemEntries(workspace: string, codexHome: string): Array<[string, 'read' | 'write' | 'none']> {
+  return codexRelayFilesystemTable(workspace, codexHome).map(({ path, access }): [string, 'read' | 'write' | 'none'] => [path, access])
+}
+
 function relayOwnWordsPaths(workspace: string): string[] {
   return [join(workspace, 'agent-config.json'), join(workspace, '.claude-config')]
 }
 
+/** CODEXRELAYCHANNELS1216: the agent's own channel state (its bot token and access.json) lives in its folder; the
+ *  relay hides it, lexically and physically (a .claude that links out of the folder). */
+export function codexRelayChannelStatePaths(workspace: string): string[] {
+  const dir = join(workspace, '.claude', 'channels')
+  return [dir, codexPhysicalPath(dir)]
+}
+
 /**
- * CODEXRELAYOWNWORDS1214: a relay seat rendered before the two read entries above has exactly the other rendered
- * entries in its filesystem table, and the strict check (assertCodexSeatConfigCompatible) would refuse it. Only that
- * exact table is brought up to date, in place: the lines go where the renderer puts them, so the file matches a
- * fresh render. Anything else is left for the strict check to judge. A link or a non-plain file in place of
- * config.toml is refused, never written through. Returns whether it wrote.
+ * A relay seat rendered earlier has exactly the first entries of today's filesystem table. This brings the two
+ * earlier renders (before CODEXRELAYOWNWORDS1214, and before CODEXRELAYCHANNELS1216) up to date, in place: the lines
+ * go where the renderer puts them, so the file matches a fresh render. Anything else is left for the strict check
+ * (assertCodexSeatConfigCompatible) to judge. A link or a non-plain file in place of config.toml is refused, never
+ * written through. Returns whether it wrote.
  */
 export function upgradeRelaySeatOwnWords(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
   if (opts.profile !== 'relay' || identity !== 'seat') return false
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
-  const rendered = codexRelayFilesystemEntries(workspace, opts.codexHome ?? home).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
-  // A path a hidden entry already took (a .claude-config that links out) renders 'none', not 'read': only the lines
-  // a fresh render has are added (Samu 97297).
-  const added = relayOwnWordsPaths(workspace).map((path) => `${JSON.stringify(path)} = "read"`).filter((line) => rendered.includes(line))
-  if (added.length === 0) return false
-  const old = rendered.filter((line) => !added.includes(line))
+  const table = codexRelayFilesystemTable(workspace, opts.codexHome ?? home)
+  const line = (e: RelayTableEntry) => `${JSON.stringify(e.path)} = ${JSON.stringify(e.access)}`
+  const rendered = table.map(line)
   const lines = readFileSync(configPath, 'utf-8').split('\n')
   const header = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
-  const start = lines.findIndex((line) => stripTomlComment(line).trim() === header)
-  if (start === -1 || lines.findIndex((line, i) => i > start && stripTomlComment(line).trim() === header) !== -1) return false
+  const start = lines.findIndex((l) => stripTomlComment(l).trim() === header)
+  if (start === -1 || lines.findIndex((l, i) => i > start && stripTomlComment(l).trim() === header) !== -1) return false
   let end = start + 1
   while (end < lines.length && !stripTomlComment(lines[end]).trim().startsWith('[')) end++
-  const body = lines.slice(start + 1, end).map((line) => stripTomlComment(line).trim()).filter((line) => line !== '')
-  if (body.length !== old.length || body.some((line, i) => line !== old[i])) return false
+  const body = lines.slice(start + 1, end).map((l) => stripTomlComment(l).trim()).filter((l) => l !== '')
+  let added: string[] | undefined
+  let addedSince: number[] = []
+  for (const gen of [1, 2]) {
+    const old = table.filter((e) => e.since < gen).map(line)
+    if (old.length === rendered.length) continue
+    if (body.length === old.length && body.every((l, i) => l === old[i])) {
+      added = rendered.slice(old.length)
+      addedSince = table.slice(old.length).map((e) => e.since)
+      break
+    }
+  }
+  if (added === undefined) return false
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay entries for the agent's own settings, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
+    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay entries for the agent's own settings and its channel state, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
   }
   let last = end - 1
   while (last > start && stripTomlComment(lines[last]).trim() === '') last--
   lines.splice(last + 1, 0, ...added)
   atomicWriteFileSync(configPath, lines.join('\n'), { mode: 0o600 })
-  logger.info({ agent: opts.agentName, configPath }, 'codexSandbox=relay: added the read entries for the agent\'s own settings (CODEXRELAYOWNWORDS1214)')
+  const parts: string[] = []
+  if (addedSince.includes(1)) parts.push("the read entries for the agent's own settings (CODEXRELAYOWNWORDS1214)")
+  if (addedSince.includes(2)) parts.push("the none entry for the agent's channel state (CODEXRELAYCHANNELS1216)")
+  logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: added ${parts.join(' and ')}`)
   return true
 }
 
