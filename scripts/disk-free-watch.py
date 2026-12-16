@@ -31,11 +31,16 @@ only after the message went out, so a failed send is tried again at the next run
 Snapshot thinning (--thin-tm-snapshots, off by default, so another install deletes
 nothing): on macOS the local Time Machine snapshots keep deleted files' space taken
 until they rotate out (measured 2026-12-16: four of them held 67 GB at 27 GB free).
-With the switch on, a run that measures less than the warn threshold deletes every
-com.apple.TimeMachine.* local snapshot except the newest one, measures again, and
-judges the level from the new figure. Nothing else is ever deleted: the
-com.apple.os.update-* rows (a pending macOS update) and any name that is not a
-well-formed Time Machine snapshot date are left alone. What it deleted is said in the
+With the switch on, a run that measures less than the warn threshold reads the startup
+volume's listing (tmutil listlocalsnapshots /), deletes every Time Machine snapshot
+date in it except the newest one, measures again, and judges the level from the new
+figure. The deletion goes by date, and tmutil deletes a date's local snapshots on
+every mounted disk, not only on the startup volume: "the newest is kept" holds for the
+startup volume, and another mounted volume with local snapshots of its own loses those
+that carry a deleted date, its own newest among them if that is older than the startup
+volume's newest. Only a date goes to tmutil: the com.apple.os.update-* rows (a pending
+macOS update) and any name that is not a well-formed Time Machine snapshot name are
+left alone. What it deleted is said in the
 alert of that run, or in a note of its own when the deletion is what kept an alert
 from going out; a run that deletes while the level stays the same says nothing.
 
@@ -149,14 +154,15 @@ def mount_message(kind, path):
 
 
 TMUTIL = "/usr/bin/tmutil"
-TM_SNAPSHOT = re.compile(r"com\.apple\.TimeMachine\.(\d{4}-\d{2}-\d{2}-\d{6})\.local")
+# [0-9], not \d: in a str pattern \d takes any Unicode digit, and such a row would sort as the newest.
+TM_SNAPSHOT = re.compile(r"com\.apple\.TimeMachine\.([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})\.local")
 THIN_BUDGET_S = 30  # the task's own timeout is 120 s, and the alert's du calls need their share
 THIN_CALL_TIMEOUT_S = 30
 
 
 def snapshot_dates_to_delete(listing):
     """Pure: the output of `tmutil listlocalsnapshots` -> the Time Machine snapshot dates to delete,
-    oldest first: all of them except the newest. A line is taken only when the whole of it is a
+    oldest first: all of them except the newest of that listing. A line is taken only when the whole of it is a
     well-formed com.apple.TimeMachine.<date>.local name, so an os.update row, a header, or anything
     unexpected never reaches tmutil. This matters: `tmutil deletelocalsnapshots` given a mount
     point instead of a date deletes every snapshot of that volume."""
@@ -169,7 +175,8 @@ def snapshot_dates_to_delete(listing):
 
 
 def thin_snapshots(tmutil, dry_run=False, clock=time.monotonic):
-    """Deletes the local Time Machine snapshots except the newest. -> None when there is nothing to
+    """Deletes, by date, the local Time Machine snapshots listed for the startup volume, except the
+    newest of that listing (a deletion by date reaches every mounted disk). -> None when there is nothing to
     work with (no tmutil on this system), else {"deleted": [dates], "failed": [dates], "left": n,
     "list_failed": bool}; "left" counts the ones the time budget did not reach. dry_run lists only."""
     if not os.access(tmutil, os.X_OK):
@@ -277,7 +284,8 @@ def main(argv=None):
     ap.add_argument("--mount", default="", help="a volume that must stay mounted (e.g. /Volumes/External); empty: no mount watch")
     ap.add_argument("--mount-table", help="tests: read the mount table from this file instead of mount(8)")
     ap.add_argument("--thin-tm-snapshots", action="store_true",
-                    help="macOS: below the warn threshold delete the startup volume's local Time Machine snapshots except the newest (off by default)")
+                    help="macOS: below the warn threshold delete the local Time Machine snapshot dates listed for the startup volume, except its newest; "
+                         "tmutil deletes a date on every mounted disk (off by default)")
     ap.add_argument("--tmutil", default=TMUTIL, help="tests: the tmutil to call")
     ap.add_argument("--free-gb-after", type=float, help="tests: the free space after the snapshots were deleted")
     ap.add_argument("--settle-s", type=float, default=10, help="seconds to wait after deleting snapshots before measuring again")

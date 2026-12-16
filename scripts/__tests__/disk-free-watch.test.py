@@ -281,6 +281,14 @@ class ThinDecide(unittest.TestCase):
         self.assertEqual(dfw.snapshot_dates_to_delete(odd), [], "one well-formed row: it is the newest, nothing to delete")
         self.assertEqual(dfw.snapshot_dates_to_delete(odd + "  com.apple.TimeMachine.2026-12-16-103809.local  \n"), ["2026-12-16-093809"])
 
+    def test_a_date_in_non_ascii_digits_is_not_a_snapshot_name(self):
+        # Dani's review of #3577: such a row would sort after every real date, be kept as "the newest",
+        # and the real newest would be deleted.
+        for year in ("\u0662\u0660\u0662\u0666", "\uff12\uff10\uff12\uff16"):
+            odd = "com.apple.TimeMachine.%s-12-15-080000.local\n" % year
+            self.assertEqual(dfw.snapshot_dates_to_delete(odd + "com.apple.TimeMachine.2026-12-16-080000.local\n"), [])
+            self.assertEqual(dfw.snapshot_dates_to_delete(odd + FOUR), OLD_THREE)
+
     def test_a_row_listed_twice_is_one_snapshot(self):
         twice = ONE + "com.apple.TimeMachine.2026-12-16-093809.local\n"
         self.assertEqual(dfw.snapshot_dates_to_delete(twice), [], "the newest is kept even when it is listed twice")
