@@ -72,3 +72,14 @@ export function newerClaudeModel(model: string, support: ClaudeSupportSummary | 
   const cliTooOld = !!support?.measured && support.unsupported.some(u => u.id === base)
   return { id: best.id, label: humanModelLabel(best.id), cliTooOld }
 }
+
+/**
+ * Whether an agent-config `model` value pins a model of its own. `inherit`
+ * resolves to the install default (and is reported as an explicit model by
+ * the resolver), so it follows the default and never gets an upgrade hint.
+ */
+export function pinsOwnModel(rawModel: unknown): boolean {
+  if (typeof rawModel !== 'string') return false
+  const v = rawModel.trim()
+  return v !== '' && v !== 'inherit'
+}

@@ -5119,6 +5119,46 @@ function formatContextTokens(n) {
 // Empty string when there is nothing to show (guard disabled, agent not
 // running, or the measurement genuinely failed) -- no badge is better than a
 // misleading "0%".
+// MODELUPGRADEHINT1216: a sub-agent pinned to an older Claude model gets a "↑ <newer model>" badge on its card
+// (agent.newerModel comes from the server: same family, strictly newer, Claude only). Nothing switches by itself.
+function agentNewerModelBadge(agent) {
+  const nm = agent && agent.newerModel
+  if (!nm) return ''
+  const title = t(nm.cliTooOld ? 'agents.model.newer_title_cli' : 'agents.model.newer_title', { label: nm.label })
+  return `<span class="agent-model-badge newer" title="${escapeHtml(title)}">${escapeHtml(t('agents.model.newer_badge', { label: nm.label }))}</span>`
+}
+
+// The same hint under the model picker in the agent settings. The button only SELECTS the newer model; the
+// existing Save button saves it. With a CLI too old to start the newer model it says so, and offers no button.
+function renderNewerModelRow(agent) {
+  const row = document.getElementById('editAgentNewerModel')
+  if (!row) return
+  const nm = agent && agent.role !== 'main' ? agent.newerModel : null
+  row.textContent = ''
+  if (!nm) { row.hidden = true; return }
+  row.hidden = false
+  const oneM = /\[1m\]$/i
+  const key = nm.cliTooOld
+    ? 'agents.model.newer_title_cli'
+    : (oneM.test(nm.id) && !oneM.test(String(agent.model || '')) ? 'agents.model.newer_row_1m' : 'agents.model.newer_row')
+  const text = document.createElement('span')
+  text.textContent = t(key, { label: nm.label })
+  row.appendChild(text)
+  if (nm.cliTooOld) return
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'btn-secondary'
+  btn.textContent = t('agents.model.newer_switch')
+  btn.addEventListener('click', () => {
+    const sel = document.getElementById('editAgentModel')
+    if (!sel) return
+    sel.value = nm.id
+    sel.dispatchEvent(new Event('change'))
+    showToast(t('agents.model.newer_switch_hint'))
+  })
+  row.appendChild(btn)
+}
+
 function contextPctBadgeHtml(agentName) {
   const pct = contextGuardPct[agentName]
   if (typeof pct !== 'number' || !isFinite(pct) || pct < 0) return ''
@@ -5758,6 +5798,7 @@ function renderAgents() {
               ? t('agents.model.provider_missing_card', { id: agent.missingCustomProvider })
               : t('agents.model.custom_model_broken', { model: agent.brokenCustomModel }))}">⚠ ${escapeHtml(modelLabel)}</span>`
           : `<span class="agent-model-badge ${escapeHtml(modelClass)}">${escapeHtml(modelLabel)}</span>`}
+        ${agentNewerModelBadge(agent)}
         ${contextPctBadgeHtml(agent.name)}
         <span class="process-indicator" title="${escapeHtml(processTip(isRunning))}"><span class="process-dot ${runDotClass}"></span>${runLabel}</span>
         <span class="tg-status" title="${escapeHtml(channelTip(chConnected))}"><span class="tg-dot ${chDotClass}"></span>${chLabel}</span>
@@ -6062,6 +6103,7 @@ async function openAgentDetail(agentName) {
     if (lastAvailableModelsData) applyClaudeCliGate(lastAvailableModelsData)
     updateCustomModelIdRow(sel)
     markMissingCustomProvider(sel, customProviderId, customProviderId ? null : (mv.startsWith('custom:') ? mv : null))
+    renderNewerModelRow(currentAgent)
   })
   populateProfileSelect(
     document.getElementById('editAgentProfile'),

@@ -31,7 +31,8 @@ import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, pac
 import { readUpdatingTrace } from '../agent-package/update.js'
 
 import { claudeSupportForCli } from '../../claude-cli-support.js'
-import { CLAUDE_PICKER_MODELS } from '../claude-models.js'
+import { CLAUDE_PICKER_MODELS, type NewerModel } from '../claude-models.js'
+import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
@@ -602,6 +603,10 @@ export interface AgentSummary {
   /** A model saved as the picker value ("custom:<id>") with no customProvider beside it: no model a provider knows,
    *  and the provider is on no record (the new-agent wizard saved it so before it sent the two apart), else null. */
   brokenCustomModel: string | null
+  /** MODELUPGRADEHINT1216: a newer Claude model of the same family, when this sub-agent pins an older one
+   *  (never for the main agent, an inherited model, a model profile or a custom provider), else null.
+   *  Drives the "↑" badge on the card and the row under the model picker; nothing switches by itself. */
+  newerModel: NewerModel | null
 }
 
 interface AgentDetail extends AgentSummary {
@@ -760,6 +765,7 @@ function getAgentSummary(name: string): AgentSummary {
     sharedEnvAuthKeys: sharedEnvAuthKeysCopiedTo(name),
     missingCustomProvider: (() => { const id = readAgentCustomProvider(name); return id && !loadCustomProvider(id) ? id : null })(),
     brokenCustomModel: typeof agentModelConfig.model === 'string' && agentModelConfig.model.startsWith('custom:') && !readAgentCustomProvider(name) ? agentModelConfig.model : null,
+    newerModel: agentNewerModel(name),
   }
 }
 
