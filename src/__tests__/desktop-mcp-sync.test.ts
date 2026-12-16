@@ -155,6 +155,7 @@ describe('desktop envelope gate', () => {
     const other = (m: string) => ({ matcher: m, hooks: [{ type: 'command', command: 'echo hi' }] })
     expect(run([other('*')])).toBe(false)
     expect(run([envGroup('WebSearch'), other('*')])).toBe(false)
+    expect(run([{ matcher: '*', hooks: [{ type: 'command', command: 'python3 /x/other-notice.py' }] }])).toBe(false)
     vi.restoreAllMocks()
   })
 
@@ -162,6 +163,7 @@ describe('desktop envelope gate', () => {
     for (const m of [undefined, '', '*']) expect(matcherCoversTool(m, 'X')).toBe(true)
     expect(matcherCoversTool('WebSearch|WebFetch', 'WebSearch')).toBe(true)
     expect(matcherCoversTool('WebSearch|WebFetch', 'WebSearchX')).toBe(false)
+    expect(matcherCoversTool('WebSearchX|WebFetch', 'WebSearch')).toBe(false)
     expect(matcherCoversTool('^Read$|Foo.*', 'Read')).toBe(true)
     expect(matcherCoversTool('^Read$|Foo.*', 'ReadFile')).toBe(false)
     expect(matcherCoversTool('Read.*', 'mcp__x__ReadFile')).toBe(true)
