@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -297,4 +297,70 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       }
     })
   }
+
+  // R4-F7: a full-access seat rendered before the agent got its channel holds the inherited marveen-dashboard entry.
+  const withInherited = () => ({ 'marveen-dashboard': { command: 'node', args: ['/x/server.mjs'] }, ...noDashboard })
+  const channels = [['telegram', { telegram: true }], ['gromzo', { gromzo: true }]] as const
+
+  it('R4-F7 an inherited marveen-dashboard entry of a full-access seat is replaced by the shim, for telegram and for gromzo', () => {
+    for (const [, flag] of channels) {
+      rmSync(home, { recursive: true, force: true })
+      const servers = withInherited()
+      scaffoldCodexHome(home, ws, servers, 'seat', full)
+      expect(configToml()).toContain('/x/server.mjs')
+      scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })
+      const fresh = renderCodexConfig(ws, servers, { ...full, codexHome: home, ...flag })
+      const upgraded = configToml()
+      expect(upgraded).toBe(fresh)
+      expect(upgraded).toContain(`${SHIM_HEADER}\ncommand = "node"\n${shimArgs()}\n`)
+      expect(upgraded).not.toContain('/x/server.mjs')
+      expect(upgraded).toContain('[mcp_servers."aiam-blog"]')
+      expect(upgraded).toContain('/x/blog.mjs')
+      expect(statSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+      expect(upgradeRelaySeatGromzoShim(home, ws, servers, 'seat', { ...full, codexHome: home, ...flag })).toBe(false)
+      scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })
+      expect(configToml()).toBe(upgraded)
+      expect(() => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag })).not.toThrow()
+    }
+  })
+
+  it('R4-F7 an edited inherited entry stops the start with the remedy', () => {
+    for (const [, flag] of channels) {
+      rmSync(home, { recursive: true, force: true })
+      const servers = withInherited()
+      scaffoldCodexHome(home, ws, servers, 'seat', full)
+      const edited = configToml().replace('args = ["/x/server.mjs"]', 'args = ["/x/server.mjs","--edited"]')
+      expect(edited).toContain('--edited')
+      writeFileSync(join(home, 'config.toml'), edited)
+      for (const go of [
+        () => scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag }),
+        () => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag }),
+      ]) {
+        expect(go).toThrow(/not the relay shim/)
+        expect(go).toThrow(/Delete the file and start the agent/)
+        expect(configToml()).toBe(edited)
+      }
+    }
+  })
+
+  it('R4-F7 controls: no option leaves the inherited entry; the overrides identity is not touched', () => {
+    const servers = withInherited()
+    scaffoldCodexHome(home, ws, servers, 'seat', full)
+    const plain = configToml()
+    expect(() => scaffoldCodexHome(home, ws, servers, 'seat', full)).not.toThrow()
+    expect(() => preflightCodexHome(home, ws, servers, 'seat', full)).not.toThrow()
+    expect(configToml()).toBe(plain)
+    expect(plain).toContain('/x/server.mjs')
+    for (const [, flag] of channels) {
+      const sharedHome = join(root, `shared-${Object.keys(flag)[0]}`)
+      expect(() => preflightCodexHome(sharedHome, ws, servers, 'overrides', { ...full, ...flag })).not.toThrow()
+      expect(() => scaffoldCodexHome(sharedHome, ws, servers, 'overrides', { ...full, ...flag })).not.toThrow()
+      expect(existsSync(join(sharedHome, 'config.toml'))).toBe(false)
+      mkdirSync(sharedHome, { recursive: true })
+      writeFileSync(join(sharedHome, 'config.toml'), plain)
+      expect(() => preflightCodexHome(sharedHome, ws, servers, 'overrides', { ...full, ...flag })).not.toThrow()
+      expect(() => scaffoldCodexHome(sharedHome, ws, servers, 'overrides', { ...full, ...flag })).not.toThrow()
+      expect(readFileSync(join(sharedHome, 'config.toml'), 'utf8')).toBe(plain)
+    }
+  })
 })

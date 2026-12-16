@@ -424,7 +424,7 @@ describe('B4 named relay permissions', () => {
       '"/marveen-cxdef-fixed/user-home/.local/share/marveen-voice" = "none"',
       '"/tmp/cxdef-ws/agent-config.json" = "read"',
       '"/tmp/cxdef-ws/.claude-config" = "read"',
-      '"/tmp/cxdef-ws/.claude/channels" = "none"',
+      '"/tmp/cxdef-ws/.claude" = "none"',
       '', '[features]', 'apps = false', 'daemon_auto_start = false',
       '', '[projects."/tmp/cxdef-ws"]',
       'trust_level = "trusted"', '', '[mcp_servers]', '',
@@ -439,7 +439,7 @@ describe('B4 named relay permissions', () => {
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
       'shell_environment_policy.inherit="core"',
-      `permissions.marveen-relay.filesystem={"/"="read","/tmp/cxdef-ws"="write","/marveen-b4-fixed-root/store"="none",${JSON.stringify(RELAY.codexHome)}="none",${JSON.stringify(codexRelayMxdRunDir())}="none","/marveen-b4-fixed-root/.env"="none","/marveen-b4-fixed-root/agents"="none","/marveen-b4-fixed-root/.channels-config"="none","/marveen-b4-fixed-root/.claude/channels"="none","/marveen-cxdef-fixed/user-home/.claude"="none","/marveen-cxdef-fixed/user-home/.claude.json"="none","/marveen-cxdef-fixed/user-home/.codex"="none","/marveen-cxdef-fixed/user-home/.config/gh"="none","/marveen-cxdef-fixed/user-home/.ssh"="none","/marveen-cxdef-fixed/user-home/.gmail-mcp"="none","/marveen-cxdef-fixed/user-home/.git-credentials"="none","/marveen-cxdef-fixed/user-home/.docker/config.json"="none","/marveen-cxdef-fixed/user-home/.supabase"="none","/marveen-cxdef-fixed/user-home/.config/rclone"="none","/marveen-cxdef-fixed/user-home/.config/stripe"="none","/marveen-cxdef-fixed/user-home/.marveen-bridge-signing"="none","/marveen-cxdef-fixed/user-home/Library/Keychains"="none","/marveen-cxdef-fixed/user-home/.marveen"="none","/marveen-cxdef-fixed/user-home/.local/share/marveen-voice"="none","/tmp/cxdef-ws/agent-config.json"="read","/tmp/cxdef-ws/.claude-config"="read","/tmp/cxdef-ws/.claude/channels"="none"}`,
+      `permissions.marveen-relay.filesystem={"/"="read","/tmp/cxdef-ws"="write","/marveen-b4-fixed-root/store"="none",${JSON.stringify(RELAY.codexHome)}="none",${JSON.stringify(codexRelayMxdRunDir())}="none","/marveen-b4-fixed-root/.env"="none","/marveen-b4-fixed-root/agents"="none","/marveen-b4-fixed-root/.channels-config"="none","/marveen-b4-fixed-root/.claude/channels"="none","/marveen-cxdef-fixed/user-home/.claude"="none","/marveen-cxdef-fixed/user-home/.claude.json"="none","/marveen-cxdef-fixed/user-home/.codex"="none","/marveen-cxdef-fixed/user-home/.config/gh"="none","/marveen-cxdef-fixed/user-home/.ssh"="none","/marveen-cxdef-fixed/user-home/.gmail-mcp"="none","/marveen-cxdef-fixed/user-home/.git-credentials"="none","/marveen-cxdef-fixed/user-home/.docker/config.json"="none","/marveen-cxdef-fixed/user-home/.supabase"="none","/marveen-cxdef-fixed/user-home/.config/rclone"="none","/marveen-cxdef-fixed/user-home/.config/stripe"="none","/marveen-cxdef-fixed/user-home/.marveen-bridge-signing"="none","/marveen-cxdef-fixed/user-home/Library/Keychains"="none","/marveen-cxdef-fixed/user-home/.marveen"="none","/marveen-cxdef-fixed/user-home/.local/share/marveen-voice"="none","/tmp/cxdef-ws/agent-config.json"="read","/tmp/cxdef-ws/.claude-config"="read","/tmp/cxdef-ws/.claude"="none"}`,
       'features.apps=false',
       'features.daemon_auto_start=false',
       'projects./tmp/cxdef-ws.trust_level="trusted"',
@@ -467,7 +467,7 @@ describe('B4 named relay permissions', () => {
       [join(USER_HOME, '.config', 'gh'), 'none'], [join(USER_HOME, '.ssh'), 'none'], [join(USER_HOME, '.gmail-mcp'), 'none'],
       ...CREDENTIAL_HOMES.map((p): [string, string] => [join(USER_HOME, p), 'none']),
       [join(WS, 'agent-config.json'), 'read'], [join(WS, '.claude-config'), 'read'],
-      [join(WS, '.claude', 'channels'), 'none'],
+      [join(WS, '.claude'), 'none'],
     ])
     const out = fresh()
     expect(out).toContain(`${JSON.stringify(target)} = "none"`)
@@ -753,7 +753,7 @@ describe('existing relay seat of an agent whose config link points outside agent
     expect(fresh).toContain(`${JSON.stringify(join(ws, '.claude-config'))} = "none"\n`)
     expect(fresh).not.toContain(`${JSON.stringify(join(ws, '.claude-config'))} = "read"`)
     expect(fresh.split(settingsLine)).toHaveLength(2)
-    const channelsLine = `${JSON.stringify(join(ws, '.claude', 'channels'))} = "none"\n`
+    const channelsLine = `${JSON.stringify(join(ws, '.claude'))} = "none"\n`
     expect(fresh.split(channelsLine)).toHaveLength(2)
     writeFileSync(join(home, 'config.toml'), fresh.replace(settingsLine, '').replace(channelsLine, ''))
     expect(() => scaffoldCodexHome(home, ws, {}, 'seat', opts)).not.toThrow()

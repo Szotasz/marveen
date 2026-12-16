@@ -385,10 +385,13 @@ function relayOwnWordsPaths(workspace: string): string[] {
   return [join(workspace, 'agent-config.json'), join(workspace, '.claude-config')]
 }
 
-/** CODEXRELAYCHANNELS1216: the agent's own channel state (its bot token and access.json) lives in its folder; the
- *  relay hides it, lexically and physically (a .claude that links out of the folder). */
+/** CODEXRELAYCHANNELS1216: the agent's own channel state (its bot token and access.json) lives in its folder, under
+ *  .claude; the relay hides the agent's whole .claude folder, lexically and physically (a .claude that links out of
+ *  the folder). Hiding only the channels subfolder was not enough: its parent stays writable, so a process inside the
+ *  box could rename .claude and the next box read the channel state under the new name (measured, Codex 0.163.0).
+ *  A hidden .claude itself cannot be renamed from inside the box (EBUSY). */
 export function codexRelayChannelStatePaths(workspace: string): string[] {
-  const dir = join(workspace, '.claude', 'channels')
+  const dir = join(workspace, '.claude')
   return [dir, codexPhysicalPath(dir)]
 }
 
@@ -468,16 +471,58 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
     what = 'added the relay shim entry for the agent\'s Gromzo or Telegram replies'
   } else {
     const olderShim = shim.replace(`\n${RELAY_SHIM_APPROVAL_LINE}\n`, '\n')
-    if (olderShim === shim || text.split(olderShim).length !== 2) return false
-    next = text.replace(olderShim, () => shim)
-    what = 'added the tool approval setting to the relay shim entry'
+    if (olderShim !== shim && text.split(olderShim).length === 2) {
+      next = text.replace(olderShim, () => shim)
+      what = 'added the tool approval setting to the relay shim entry'
+    } else {
+      // R4-F7: a full-access seat rendered before the agent got its Telegram bot or Gromzo holds the inherited
+      // marveen-dashboard entry (no reply tool). That entry, exactly as the render without the option writes it, is
+      // replaced by the shim section of the fresh render; the entry keeps its position in both renders.
+      if (opts.profile === 'relay') return false
+      const inherited = dashboardSection(renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home, gromzo: false, telegram: false }))
+      const fresh = dashboardSection(rendered)
+      if (inherited === null || fresh === null || inherited === fresh || text.split(inherited).length !== 2) return false
+      next = text.replace(inherited, () => fresh)
+      what = 'replaced the inherited marveen-dashboard entry by the relay shim for the agent\'s Gromzo or Telegram replies (R4-F7)'
+    }
   }
   if (!lstatSync(configPath).isFile()) {
     throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo or Telegram replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
   }
   atomicWriteFileSync(configPath, next, { mode: 0o600 })
-  logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: ${what} (CODEXGROMZOREPLY1214)`)
+  logger.info({ agent: opts.agentName, configPath }, `codexSandbox=${opts.profile === 'relay' ? 'relay' : 'full-access'}: ${what} (CODEXGROMZOREPLY1214)`)
   return true
+}
+
+// The marveen-dashboard section of a render: from its header line up to the next table that opens a new block
+// ("\n\n[") or the end of the string, so its .env subtable belongs to it. Null when the render has none.
+function dashboardSection(rendered: string): string | null {
+  const at = rendered.indexOf(`\n[mcp_servers.${JSON.stringify(DASHBOARD_MCP_SERVER)}]`)
+  if (at === -1) return null
+  const end = rendered.indexOf('\n\n[', at + 1)
+  return end === -1 ? rendered.slice(at) : rendered.slice(at, end)
+}
+
+/**
+ * R4-F7: a full-access seat of an agent with a Telegram bot or Gromzo needs the relay shim as its marveen-dashboard
+ * entry, its only reply path. When the file names a marveen-dashboard table and does not hold the fresh render's shim
+ * section exactly once (an edited inherited entry the upgrade could not replace), the start is refused with the
+ * remedy. The relay profile is judged by assertCodexSeatConfigCompatible; the overrides identity gets the shim
+ * through -c overrides and is not touched.
+ */
+export function assertCodexReplyShimSeat(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): void {
+  if (!rendersRelayShim(opts) || opts.profile === 'relay' || identity !== 'seat') return
+  const configPath = join(home, 'config.toml')
+  if (!existsSync(configPath)) return
+  const text = readFileSync(configPath, 'utf-8')
+  const named = text.split('\n').some((line) => {
+    const code = stripTomlComment(line)
+    return DASHBOARD_ENTRY_MARKERS.some((marker) => code.includes(marker))
+  })
+  if (!named) return
+  const fresh = dashboardSection(renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home }))
+  if (fresh !== null && text.split(fresh).length === 2) return
+  throw new Error(`codexSandbox=full-access refuses the existing ${configPath}: the agent has a Telegram or Gromzo channel, and its marveen-dashboard entry is not the relay shim, so it could not reply. Delete the file and start the agent so it is re-rendered`)
 }
 
 // Read at call time: PROJECT_ROOT may be a lazily mocked getter in tests, which an import-time read would break.
@@ -1167,6 +1212,7 @@ export function preflightCodexHome(home: string, workspace: string, servers: Rec
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
+  assertCodexReplyShimSeat(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   // Validation only, before anything is written: in overrides mode the seat's
@@ -1186,6 +1232,7 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
+  assertCodexReplyShimSeat(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   const dropped = relayDroppedMcpServers(servers, renderOpts)

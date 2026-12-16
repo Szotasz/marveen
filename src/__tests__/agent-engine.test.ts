@@ -634,6 +634,11 @@ describe('relay profile refuses an incompatible existing seat config', () => {
   describe('existing seat without the channel-state entry (CODEXRELAYCHANNELS1216)', () => {
     const noChan = (home: string) => without(home, chanLines)
 
+    it('the hidden channel-state path is the agent\'s whole .claude folder, not its channels subfolder', () => {
+      expect(chanLines[0]).toBe(`${JSON.stringify(join(relayWorkspace, '.claude'))} = "none"\n`)
+      expect(chanLines.some(l => l.includes(join('.claude', 'channels')))).toBe(false)
+    })
+
     it('a seat with the own-settings lines but without the channel-state line is brought up to date, logs once, and then matches a fresh render byte for byte', async () => {
       const { logger } = await import('../logger.js')
       for (const run of ['scaffold', 'preflight'] as const) {
