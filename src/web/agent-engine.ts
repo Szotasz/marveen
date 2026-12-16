@@ -512,21 +512,17 @@ function dashboardSection(rendered: string): string | null {
 
 /**
  * R4-F7: a full-access seat of an agent with a Telegram bot or Gromzo needs the relay shim as its marveen-dashboard
- * entry, its only reply path. When the file names a marveen-dashboard table and does not hold the fresh render's shim
- * section exactly once (an edited inherited entry the upgrade could not replace), the start is refused with the
- * remedy. The relay profile is judged by assertCodexSeatConfigCompatible; the overrides identity gets the shim
- * through -c overrides and is not touched.
+ * entry, its only reply path. When the file, after the upgrade, does not hold the fresh render's shim section exactly
+ * once (an edited inherited entry the upgrade could not replace, or no marveen-dashboard table at all because another
+ * line only mentions the name, so the upgrade did not append), the start is refused with the remedy. The relay
+ * profile is judged by assertCodexSeatConfigCompatible; the overrides identity gets the shim through -c overrides and
+ * is not touched.
  */
 export function assertCodexReplyShimSeat(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): void {
   if (!rendersRelayShim(opts) || opts.profile === 'relay' || identity !== 'seat') return
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return
   const text = readFileSync(configPath, 'utf-8')
-  const named = text.split('\n').some((line) => {
-    const code = stripTomlComment(line)
-    return DASHBOARD_ENTRY_MARKERS.some((marker) => code.includes(marker))
-  })
-  if (!named) return
   const fresh = dashboardSection(renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home }))
   if (fresh !== null && text.split(fresh).length === 2) return
   throw new Error(`codexSandbox=full-access refuses the existing ${configPath}: the agent has a Telegram or Gromzo channel, and its marveen-dashboard entry is not the relay shim, so it could not reply. Delete the file and start the agent so it is re-rendered`)

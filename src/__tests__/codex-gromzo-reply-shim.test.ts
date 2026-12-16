@@ -340,6 +340,7 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       expect(new Set(headers).size).toBe(headers.length)
       expect(upgraded.split('[mcp_servers."aiam-blog"]').length).toBe(2)
       expect(upgraded.startsWith(before)).toBe(true)
+      expect(upgraded.endsWith('\n')).toBe(true)
       expect(upgraded).toContain(`${SHIM_HEADER}\ncommand = "node"\n${shimArgs()}\n`)
       expect(upgraded).not.toContain('/x/server.mjs')
       expect(() => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag })).not.toThrow()
@@ -351,8 +352,10 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
   it('R4-F7 an edited inherited entry stops the start with the remedy', () => {
     // An edited value, and a key added by hand after the inherited lines (a substring match would keep it, under
     // the shim's tables).
+    // A third form: the inherited section twice (only exactly once is replaced).
     const edits = [['args = ["/x/server.mjs"]', 'args = ["/x/server.mjs","--edited"]'],
-      ['args = ["/x/server.mjs"]', 'args = ["/x/server.mjs"]\nstartup_timeout_sec = 30']] as const
+      ['args = ["/x/server.mjs"]', 'args = ["/x/server.mjs"]\nstartup_timeout_sec = 30'],
+      ['args = ["/x/server.mjs"]', 'args = ["/x/server.mjs"]\n\n[mcp_servers."marveen-dashboard"]\ncommand = "node"\nargs = ["/x/server.mjs"]']] as const
     for (const [[from, to], [, flag]] of edits.flatMap(e => channels.map(c => [e, c] as const))) {
       rmSync(home, { recursive: true, force: true })
       const servers = withInherited()
@@ -389,6 +392,41 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       expect(() => preflightCodexHome(sharedHome, ws, servers, 'overrides', { ...full, ...flag })).not.toThrow()
       expect(() => scaffoldCodexHome(sharedHome, ws, servers, 'overrides', { ...full, ...flag })).not.toThrow()
       expect(readFileSync(join(sharedHome, 'config.toml'), 'utf8')).toBe(plain)
+    }
+    // without the option an entry edited by hand is the owner's business: no write, no refusal
+    const edited = plain.replace('args = ["/x/server.mjs"]', 'args = ["/x/server.mjs","--edited"]')
+    expect(edited).toContain('--edited')
+    writeFileSync(join(home, 'config.toml'), edited)
+    expect(() => scaffoldCodexHome(home, ws, servers, 'seat', full)).not.toThrow()
+    expect(() => preflightCodexHome(home, ws, servers, 'seat', full)).not.toThrow()
+    expect(configToml()).toBe(edited)
+  })
+
+  it('R4-F7 the start stops when the seat holds no shim section exactly once after the upgrade', () => {
+    for (const [, flag] of channels) {
+      // a server whose name only contains marveen-dashboard: the upgrade does not append, and no dashboard table exists
+      rmSync(home, { recursive: true, force: true })
+      const lookalike = { 'marveen-dashboard-dev': { command: 'node', args: ['/x/dev.mjs'] }, ...noDashboard }
+      scaffoldCodexHome(home, ws, lookalike, 'seat', full)
+      const plain = configToml()
+      expect(plain).toContain('[mcp_servers."marveen-dashboard-dev"]')
+      expect(plain).not.toContain(SHIM_HEADER)
+      for (const go of [
+        () => scaffoldCodexHome(home, ws, lookalike, 'seat', { ...full, ...flag }),
+        () => preflightCodexHome(home, ws, lookalike, 'seat', { ...full, ...flag }),
+      ]) {
+        expect(go).toThrow(/Delete the file and start the agent/)
+        expect(configToml()).toBe(plain)
+      }
+      // the fresh shim section twice (a hand edit): two tables of one name, refused rather than started
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })
+      const once = configToml()
+      const twice = `${once}${once.slice(once.indexOf(`\n${SHIM_HEADER}`))}`
+      expect(twice.split(SHIM_HEADER).length).toBe(3)
+      writeFileSync(join(home, 'config.toml'), twice)
+      expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+      expect(configToml()).toBe(twice)
     }
   })
 })
