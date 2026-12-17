@@ -2946,6 +2946,8 @@ window._i18n.en = {
   'fleet.import.apply_confirm_title': 'Import the fleet',
   'fleet.import.apply_confirm_ok': 'Import',
   'fleet.import.apply_success':   'Import completed successfully.',
+  'fleet.import.would_drop':      'Kanban: {comments} comment(s) and {events} card event(s) will be left out: their card is not on this machine, and the import does not write it either.',
+  'fleet.import.dropped':         'Kanban: {comments} comment(s) and {events} card event(s) were left out: their card is not on this machine, and the import did not write it either.',
   'fleet.import.error':           'Import error',
 
   'fleet.stat.main_agent':        'Main agent',
