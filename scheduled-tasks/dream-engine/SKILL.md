@@ -41,10 +41,32 @@ def logs(ag, hi, lo):  # days back, hi >= lo (29 = the 30th day back, 0 = today)
         day = (today - datetime.timedelta(days=d)).isoformat()
         out += [(day, e) for e in api("daily-log-read", ag, "--date", day)]
     return out
-def cold(ag):  # the list route returns at most 200 rows, the most recently read first
-    rows = api("memory-list", ag, "cold", "--limit", "200", "--json")
+def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
+    rows, ids, off, moved, last = [], set(), 0, False, None
+    for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
+        page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
+        new = page
+        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
+            if page and page[0]["id"] == last:
+                new = page[1:]
+            else:
+                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
+        for m in new:
+            if m["id"] in ids:
+                moved = True  # a row came twice: the list moved between pages, so another may have been skipped
+            else:
+                ids.add(m["id"])
+                rows.append(m)
+        if len(page) < 200:
+            return rows, moved, False
+        last, off = page[-1]["id"], off + 199
+    return rows, moved, True
+def cold(ag):
+    rows, moved, capped = listing(ag, "cold")
     keep = sorted((m for m in rows if int(m["created_at"]) > since), key=lambda m: int(m["created_at"]))
-    return keep, len(rows) >= 200
+    return keep, moved or capped
+def cut_note(cut):
+    return "| a lista lapozás közben elmozdult vagy elérte a 100 lapot: lehet csonka" if cut else ""
 mode = sys.argv[1:]
 if mode == ["probe"]:
     agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
@@ -53,7 +75,7 @@ if mode == ["probe"]:
         C, cut = cold(ag)
         print(ag, "| naplósor:", len(L), "kar:", sum(len(e["content"]) for _, e in L),
               "| cold sor:", len(C), "kar:", sum(len(m["content"][:300]) for m in C),
-              "| 200 sor jött: a lista lehet csonka" if cut else "")
+              cut_note(cut))
 elif len(mode) == 4 and mode[0] == "log":
     ag, hi, lo = mode[1], int(mode[2]), int(mode[3])
     for day, e in logs(ag, hi, lo):
@@ -62,13 +84,13 @@ elif len(mode) == 2 and mode[0] == "cold":
     C, cut = cold(mode[1])
     for m in C:
         print(mode[1], "|", m["content"][:300].replace("\n", " "))
-    print("cold sor olvasva:", len(C), "| 200 sor jött: a lista lehet csonka" if cut else "")
+    print("cold sor olvasva:", len(C), cut_note(cut))
 else:
     raise SystemExit("használat: probe | log <agent> <from> <to> | cold <agent>")
 PY
 ```
    Legfeljebb 100 000 karakteres menetekben olvass: ágensenként egy menet (`log <ágens> 29 0`, utána `cold <ágens>`), és ha egyetlen ágens magában is nagyobb ennél, annak az ágensnek hetenként (`log <ágens> 29 23`, `log <ágens> 22 16`, és így tovább). A menetek között csak egy sort tarts meg talált hibánként (dátum, ágens, rövid leírás), a nyers szöveget nem.
-   A cold memóriákat a `memory-list` adja, ami legfeljebb 200 sort ad vissza, a legutóbb olvasottakkal kezdve. Ha egy ágensnél 200 sor jön, a meglévő sorok száma nem ismert: a kimeneti sorban ennél az ágensnél ne "X / Y" álljon, hanem "X cold sor olvasva, a lista lehet csonka", és ugyanez a `## ⚠️ Hibák` szekcióba is bekerül.
+   A cold memóriákat a `memory-list` adja, egy hívás legfeljebb 200 sort, a legutóbb olvasottakkal kezdve; a blokk a `--offset` kapcsolóval lapoz, amíg rövid lap nem jön (legfeljebb 100 lapot), minden lap egy sorral visszább kezdődik (az átfedő sornak az előző lap utolsó sorának kell lennie), és minden sort egyszer számol. Ha egy ágensnél a blokk azt írja, hogy a lista lapozás közben elmozdult vagy elérte a 100 lapot, akkor ott egy sor kimaradhatott: a kimeneti sorban ennél az ágensnél ne "X / Y" álljon, hanem "X cold sor olvasva, a lista lehet csonka", ugyanez a `## ⚠️ Hibák` szekcióba is bekerül, és erre az ágensre a bucketre "Nincs" nem írható, ugyanúgy, mint egy be nem olvasott menetnél.
    A kimeneti sor kimondja, hány sort olvastál a meglévőből ("30 nap, 803 / 803 naplósor, 1129 / 1129 cold sor"). Ha egy menetet nem sikerült beolvasni, az a `## ⚠️ Hibák` szekcióba kerül, az ágens és a hét megnevezésével; ilyenkor a bucketre "Nincs" nem írható.
    Ha a gazda a naplót máshol is vezeti (pl. egy jegyzet-vaultban), és a CLAUDE.md megnevezi, azt is olvasd, ugyanezzel a menet-szabállyal.
 2. Csoportosítsd témára (pl. "jóváhagyott szöveg nem szó szerint ment ki", "ellenőrzés nélküli állítás egy kimenő állapotról", "elavult kártyából jelen idejű állítás"). Téma = legalább 2 eset, KÜLÖNBÖZŐ napon.
@@ -90,8 +112,13 @@ Bármelyik nem 0 kód a bucket bemenetét csonkává teszi: írd be a `## ⚠️
 
 Az ügynökök listája: a `agents-list` a sub-agenteket adja (`name` mező), a fő-ágenst
 (`{{MAIN_AGENT_ID}}`) nem, ezért azt mindig hozzá kell venni. Egy `memory-list` hívás legfeljebb 200 sort
-ad (a szerver plafonja), a legutóbb olvasottakkal kezdve; ha egy ügynöknél pont 200 jön, a lista lehet
-csonka: ezt is írd a Hibák közé.
+ad (a szerver plafonja), a legutóbb olvasottakkal kezdve; a blokkok ezért a `--offset` kapcsolóval
+lapoznak, amíg rövid lap nem jön (legfeljebb 100 lapot), és minden sort egyszer számolnak. A lista nem
+pillanatkép: ha két lap között egy keresés vagy írás elmozdítja (egy sor előreugrik, vagy egy már
+beolvasott sor kikerül a tierből), a lapok határa elcsúszik, és egy sor kimaradhat. Ezért minden lap egy
+sorral visszább kezdődik: ha az első sora nem az előző lap utolsó sora, vagy egy sor duplán jön, a blokk
+elmozdult listát jelez. Ha egy blokk azt írja, hogy a lista lapozás közben elmozdult vagy elérte a 100 lapot, az
+ügynökkel és a tierrel együtt írd a Hibák közé.
 
 ### Bucket 1 — 💡 Skill-javaslatok (flotta-szintű)
 
@@ -109,13 +136,35 @@ def api(*args):
     if r.returncode != 0:
         raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
     return json.loads(r.stdout)
+def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
+    rows, ids, off, moved, last = [], set(), 0, False, None
+    for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
+        page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
+        new = page
+        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
+            if page and page[0]["id"] == last:
+                new = page[1:]
+            else:
+                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
+        for m in new:
+            if m["id"] in ids:
+                moved = True  # a row came twice: the list moved between pages, so another may have been skipped
+            else:
+                ids.add(m["id"])
+                rows.append(m)
+        if len(page) < 200:
+            return rows, moved, False
+        last, off = page[-1]["id"], off + 199
+    return rows, moved, True
 agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
 since = int(time.time()) - 86400  # one day, in seconds
 for ag in agents:
     for tier in ("hot", "warm"):
-        rows = api("memory-list", ag, tier, "--limit", "200", "--json")
-        if len(rows) >= 200:
-            print(f"FIGYELEM: {ag}/{tier}: 200 sor jött, a lista lehet csonka")
+        rows, moved, capped = listing(ag, tier)
+        if moved:
+            print(f"FIGYELEM: {ag}/{tier}: a lista lapozás közben elmozdult, egy sor kimaradhatott")
+        if capped:
+            print(f"FIGYELEM: {ag}/{tier}: elérte a 100 lapot, {len(rows)} sor olvasva, a lista csonka")
         for m in sorted((m for m in rows if int(m["created_at"]) > since), key=lambda m: int(m["created_at"])):
             print(ag, "|", tier, "|", m.get("keywords") or "", "|", m["content"][:400].replace("\n", " "))
 PY
@@ -149,13 +198,35 @@ cut = int(time.time()) - 604800  # seven days, in seconds
 def last_write(m):
     # the AGE decides, not how often it is read: updated_at, or created_at when updated_at is empty
     return int(m.get("updated_at") or m["created_at"])
+def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
+    rows, ids, off, moved, last = [], set(), 0, False, None
+    for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
+        page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
+        new = page
+        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
+            if page and page[0]["id"] == last:
+                new = page[1:]
+            else:
+                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
+        for m in new:
+            if m["id"] in ids:
+                moved = True  # a row came twice: the list moved between pages, so another may have been skipped
+            else:
+                ids.add(m["id"])
+                rows.append(m)
+        if len(page) < 200:
+            return rows, moved, False
+        last, off = page[-1]["id"], off + 199
+    return rows, moved, True
 stale, newest = [], 0
 for ag in agents:
-    hot = api("memory-list", ag, "hot", "--limit", "200", "--json")
-    warm = api("memory-list", ag, "warm", "--limit", "200", "--json")
-    for tier, rows in (("hot", hot), ("warm", warm)):
-        if len(rows) >= 200:
-            print(f"FIGYELEM: {ag}/{tier}: 200 sor jött, a lista lehet csonka")
+    hot, hot_moved, hot_capped = listing(ag, "hot")
+    warm, warm_moved, warm_capped = listing(ag, "warm")
+    for tier, rows, moved, capped in (("hot", hot, hot_moved, hot_capped), ("warm", warm, warm_moved, warm_capped)):
+        if moved:
+            print(f"FIGYELEM: {ag}/{tier}: a lista lapozás közben elmozdult, egy sor kimaradhatott")
+        if capped:
+            print(f"FIGYELEM: {ag}/{tier}: elérte a 100 lapot, {len(rows)} sor olvasva, a lista csonka")
     for m in hot:
         if last_write(m) < cut:
             stale.append(m)
@@ -178,6 +249,10 @@ A szűrő az utolsó írás ideje (`updated_at`, ha üres, akkor `created_at`), 
 (DREAMHOTKOR916): az `accessed_at`-et a memória-kereső és a heartbeat minden olvasáskor frissíti, ezért
 a gyakran olvasott sorok sosem öregednének ki (2026-09-16: 57 hot sorból 38 ilyen). Így a ma átírt régi
 sor sem esik ki.
+
+A fenti blokk csak olvas: minden ügynök minden lapját beolvassa, és csak utána írja ki a jelölteket. A
+mozgatás a blokk lefutása UTÁN jön, a kiírt id-listán: egy saját áthelyezés a még be nem olvasott lapokon
+eltolná a sorokat, és egy sor kimaradna.
 
 **A TÖMEGES MOZGATÁS ELŐTT KÖTELEZŐ:** nézd meg a DARABSZÁMOT és a legfrissebb találat dátumát. Ha
 az a mai nap, a szűrő hibás: állj meg. A mozgatás PONTOSAN a kiírt id-listán fusson, ne a szűrőt

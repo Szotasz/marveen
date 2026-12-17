@@ -108,8 +108,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (--supersedes: your own older memories this one replaces; the server retracts them)
   memory-retract <memory-id> <agent>
                 (takes back your own memory: it leaves the lists and the search, it is not deleted)
-  memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--json]
+  memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--offset <n>] [--json]
                 (search and list print one row per memory, the content whole; --json prints the raw answer)
+                (a page holds at most 200 rows, the most recently read first; --offset skips that many to read the next)
   memory-get <memory-id>
                 (read only: one memory by its id, the full text)
   memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
@@ -540,9 +541,13 @@ def build_request(verb, args):
     if verb == 'memory-list':
         as_json = take_flag(args, '--json')
         limit = take_opt(args, '--limit')
+        offset = take_opt(args, '--offset')
         agent, category = positional(args, 2, verb)
         check(agent, NAME_RE, 'agent name')
         q = {'agent': agent, 'category': check_category(category), 'limit': check(limit or '40', ID_RE, 'limit')}
+        # DREAMLISTCAP1217: the route caps a page at 200 rows; --offset lets a caller read the rest, page by page
+        if offset is not None:
+            q['offset'] = check(offset, ID_RE, 'offset')
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json}
     if verb == 'memory-get':
         # APIVERBS1123: follow a memory pointer by id (GET /api/memories/:id), read only.
