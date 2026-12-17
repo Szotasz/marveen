@@ -27,6 +27,27 @@ A két kategória szintje szabályozza a 2. és 4. lépést:
 
 Ha a config hiányzik, nem olvasható, vagy a kulcs nincs benne (a fenti parancs semmit nem ír ki) → level 1: csak jelezz, ne archiválj és ne pingelj. Ez a `seed-config` szintje; egy hiányzó config ne a legmegengedőbb viselkedést élesítse.
 
+## Adatelérés: a dashboard API, a segéden át (NINCS `sqlite3`)
+
+Az adatbázist (`store/claudeclaw.db`) NE nyisd meg közvetlenül, se a `sqlite3` paranccsal, se a python
+`sqlite3`-moduljával: a `sqlite3` parancs nincs minden gépen telepítve, és a governance-kapu az ügynök
+közvetlen adatbázis-hozzáférését is tiltja. A 4b. és a 4c. lépés és a Buktatók lekérdezései a
+`bash {{INSTALL_DIR}}/scripts/marveen-api.sh <ige>` segéden mennek; a tokent a segéd maga olvassa, a
+parancssorba soha nem kerül. A lenti blokkok `python3 -I -` alatt futnak, és a segédet hívják.
+A segéd kilépési kódja: 0 rendben, 1 a szerver hibát adott, 2 rossz hívás, 3 a dashboard nem válaszolt.
+A blokkok az első nem 0 kódnál egy `HIBA: ...` sorral megállnak: ilyenkor az adott lépés NEM mért, és a
+jelentésben `nemmért`-ként szerepel, nem nullaként.
+
+Az igék, amiket a kör használ:
+- `kanban-list --json`: a nem archivált kártyák, minden mezővel (`created_at`, `updated_at`,
+  `last_status_at` másodpercben);
+- `kanban-comments <kártya-id> --json`: egy kártya kommentjei JSON-listaként, `created_at` szerint
+  növekvő sorrendben (ismeretlen kártyára hiba, nem üres lista); `--json` nélkül olvasásra szánt sorokat ad
+  (`#id szerző idő`, utána a teljes szöveg), azt ne `json.loads`-szal olvasd;
+- `messages-list <ügynök> --limit 200 [--before <üzenet-id>]`: az ügynök beszélgetése (amit küldött VAGY
+  kapott), a legújabb elöl, hívásonként legfeljebb 200; a `--before` a régebbi lapot adja;
+- `agents-list`: a sub-agentek (`name` mező); a fő-ágens (`{{MAIN_AGENT_ID}}`) NINCS benne.
+
 ## Eljárás
 
 1. **State-fájl beolvasás**: `store/kanban-audit-state.json` tartalmazza `last_audit_at` Unix timestampet. Első futáskor null -> ne pingelj senkit, csak állítsd be a state-et.
@@ -74,19 +95,8 @@ for c in w['overdue']:
    "Kanban-audit: a {card_id} ({title}) {hours_stale}h-ja in_progress mozgás nélkül (előző audit óta). Frissítsd a státuszt (done/waiting) vagy adj komment-et hogy mit blokkol."
    ```
 
-
-   **FUTTATASI MEGJEGYZES az alabbi SQL-ekhez:** a `sqlite3` CLI nincs telepitve minden gepen
-   (lasd Buktatok), ezert az SQL-t a python3 beepitett sqlite3-moduljaval futtasd:
-   ```bash
-   python3 -c "import sqlite3
-for r in sqlite3.connect('{{INSTALL_DIR}}/store/claudeclaw.db').execute('''<IDE AZ SQL>'''):
-    print(*r, sep=' | ')"
-   ```
-   Az alabbi blokkok az SQL-t dokumentaljak; a `sqlite3 db "..."` alak a peldakban a LOGIKAT
-   mutatja, a futtatas a fenti python3-wrapperrel megy.
-
 4b. **WAITING-KOR ELLENORZES** (2026-07-27-tol, a teljes szoveg a referenciafajlban): `~/.claude/scheduled-tasks/kanban-audit/references/kanban-audit-step4b-waiting.md`.
-   **KOTELEZO beolvasni a 4. lepes vegrehajtasakor** -- az SQL-ek es a dontesi szabalyok (ATLEPO/UJ BELEPO) ott vannak, nem hagyhatok ki.
+   **KOTELEZO beolvasni a 4. lepes vegrehajtasakor** -- a lekérdezés és a döntési szabályok (ÁTLÉPŐ/ÚJ BELÉPŐ) ott vannak, nem hagyhatók ki.
 
 4c. **KIKULDES-DETEKTOR A FRISS KARTYAKRA (2026-08-24-tol, AUDITKIKULD823 -- ez eddig HIANYZOTT,
    es egy ugyfel-bejelentes 4,5 orat ult miatta).** A fenti harom halo (done-archivalas, beakadt
@@ -94,28 +104,76 @@ for r in sqlite3.connect('{{INSTALL_DIR}}/store/claudeclaw.db').execute('''<IDE 
    `planned`-en all, MEGNEVEZETT flotta-gazdaja van, es SOSEM lett kikuldve neki. A kivalto eset:
    a 01ABD89F connectors-bejelentes 15:12-kor keletkezett `planned/samu`-n, 19:4x-ig nulla uzenet
    ment rola, es a GAZDA kerdezett ra Telegramon, nem mi vettuk eszre.
+   A detektor (friss ablak: `created_at >= LAST`; a pozitív kontrollhoz `KIKULD_TELJES=1`-gyel a teljes
+   nyitott halmaz):
    ```bash
-   LAST="$(python3 -c "
-import json
-try: print(json.load(open('{{INSTALL_DIR}}/store/kanban-audit-state.json')).get('last_audit_at') or 0)
-except Exception: print(0)
-")"
+KIKULD_TELJES="${KIKULD_TELJES:-0}" python3 -I - <<'PY'
+import datetime, json, os, re, subprocess
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+MAIN = "{{MAIN_AGENT_ID}}"
+FULL = os.environ.get("KIKULD_TELJES") == "1"  # positive control: the whole open set, no LAST filter
+try:
+    LAST = int(json.load(open("{{INSTALL_DIR}}/store/kanban-audit-state.json")).get("last_audit_at") or 0)
+except Exception:
+    LAST = 0
+# ALLOWLIST, not "NOT IN": the sub-agents of this install, lower case (the main agent is not in agents-list)
+subs = {a["name"].lower(): a["name"] for a in api("agents-list") if a.get("name") and a["name"].lower() != MAIN.lower()}
+cards = [c for c in api("kanban-list", "--json")
+         if not c.get("archived_at") and c.get("status") in ("planned", "waiting")
+         and (FULL or int(c["created_at"]) >= LAST)
+         and (c.get("assignee") or "").strip().lower() in subs]
+CONV = {}  # agent -> {"msgs": [...], "end": bool}: one paged conversation per agent, reused across cards
+def conversation(agent, oldest_needed):
+    st = CONV.setdefault(agent, {"msgs": [], "end": False})
+    # page back with --before until the oldest message is older than the card, or a page comes back empty
+    while not st["end"] and (not st["msgs"] or min(int(m["created_at"]) for m in st["msgs"]) >= oldest_needed):
+        args = ["messages-list", agent, "--limit", "200"]
+        if st["msgs"]:
+            args += ["--before", str(min(int(m["id"]) for m in st["msgs"]))]
+        page = api(*args)
+        if not page:
+            st["end"] = True
+        st["msgs"].extend(page)
+    return st["msgs"]
+def needles(cid):
+    # the card id anywhere in the text (case-insensitive, like the old SQL LIKE); a PR card (PR<number>)
+    # is called #<number> in conversation, so that form counts too. cid[2:] cuts the PR prefix; without
+    # the PR[0-9] test a fragment of a non-PR id would match by chance.
+    out = [cid.lower()]
+    if re.match(r"PR[0-9]", cid):
+        out.append("#" + cid[2:].lower())
+    return out
+def traced(card):
+    ns, since = needles(card["id"]), int(card["created_at"])
+    for who in {subs[card["assignee"].strip().lower()], MAIN}:
+        for m in conversation(who, since):
+            if m.get("from_agent") == "heartbeat" or int(m["created_at"]) < since:
+                continue  # the heartbeat digest reads ids back to me: not a delivery
+            text = (m.get("content") or "").lower()
+            if any(n in text for n in ns):
+                return True
+    return False
+hits = [c for c in sorted(cards, key=lambda c: int(c["created_at"])) if not traced(c)]
+per = {s: (sum(1 for c in cards if c["status"] == s), sum(1 for c in hits if c["status"] == s)) for s in ("planned", "waiting")}
+print(f"Kiküldés-detektor ({'teljes nyitott halmaz' if FULL else 'friss ablak'}): vizsgált={len(cards)}, találat={len(hits)}"
+      + ("" if cards else " (vizsgált=0: üres az ablak, a pozitív kontroll dönti el, mért-e a műszer)")
+      + ("" if LAST or FULL else " (első futás: nincs LAST, a friss ablak a teljes halmaz)"))
+print("  bontva: " + ", ".join(f"{s} {h}/{n}" for s, (n, h) in per.items()))
+for c in hits:
+    print(" ", c["id"], "|", c["status"], "|", c["assignee"], "|",
+          datetime.datetime.fromtimestamp(int(c["created_at"])).strftime("%Y-%m-%d %H:%M"), "|", (c.get("title") or "")[:60])
+PY
    ```
-   ```sql
-   -- futtatas a python3-sqlite wrapperrel; a $LAST erteket helyettesitsd be
-     SELECT k.id, k.status, k.assignee, datetime(k.created_at,'unixepoch','localtime'), substr(k.title,1,60)
-       FROM kanban_cards k
-      WHERE k.archived_at IS NULL
-        AND k.status IN ('planned','waiting')
-        AND k.created_at >= $LAST
-        AND lower(k.assignee) IN (<a telepites sub-agent nevei kisbetuvel, az agents/ konyvtar szerint>)  -- ALLOWLIST, NEM "NOT IN"
-        AND NOT EXISTS (SELECT 1 FROM agent_messages m
-                         WHERE m.from_agent <> 'heartbeat'
-                           AND (m.content LIKE '%'||k.id||'%'
-                                OR (k.id GLOB 'PR[0-9]*' AND m.content LIKE '%#'||substr(k.id,3)||'%'))
-                           AND m.created_at >= k.created_at)
-      ORDER BY k.created_at
-   ```
+   **A keresés korlátja, mondd ki a jelentésben, ha számít:** a nyomot a felelős ÉS a fő-ágens
+   beszélgetésében keresi (amit küldtek vagy kaptak). Két MÁS ügynök egymás közti üzenetét (pl. egy
+   sub-agent a másiknak ír a kártyáról) ez nem látja. A tévedés iránya a hamis pozitív (kiküldetlennek
+   jelez), ami a biztonságos irány: a találatot küldés előtt egy pillantással ellenőrizd a kártya
+   kommentjein (`kanban-comments <id>`).
 
    **A `NOT IN` SZURO NEM ELEG, ALLOWLIST KELL -- ES EZT A SAJAT SZOVEGEM MAR KIMONDTA, A LEKERDEZES MEGSEM
    KOVETTE (2026-08-26 08:00, merve).** A lenti bekezdes 2026-08-10 ota irja, hogy KULSO szerzonel a nulla
@@ -131,35 +189,29 @@ except Exception: print(0)
    komment, hogy a kikuldes az auditbol pótolva lett.
    **A NULLA TALALAT ONMAGABAN NEM BIZONYITEK -- FUTTASS POZITIV KONTROLLT (2026-08-23 20:2x, merve).**
    A friss ablak tipikusan ures, es az ures halmaz ugyanugy nez ki, mint egy sosem-tuzelo lekerdezes.
-   Ezert a detektort a TELJES nyitott halmazon is futtasd le egyszer (a `created_at >= $LAST` sort
-   elhagyva): ha ott sem talal semmit, a MUSZER a hibas, nem a vilag. A fenti lekerdezes 2026-08-24
-   05:5x-kor lefuttatva: friss ablak 0 talalat, teljes halmaz `planned` 77 + `waiting` 9 -- tehat a
+   Ezert a detektort a TELJES nyitott halmazon is futtasd le egyszer (`KIKULD_TELJES=1`-gyel, a friss
+   ablak szurese nelkul): ha ott sem talal semmit, a MUSZER a hibas, nem a vilag. A detektor 2026-08-24
+   05:5x-kor (a régi SQL-es úton) lefuttatva: friss ablak 0 talalat, teljes halmaz `planned` 77 + `waiting` 9 -- tehat a
    detektor tuzel, es a friss nulla VALODI nulla.
    **DE A KARTYA-ID-RE ILLESZTES MINDEN PR-KARTYARA HAMIS POZITIVOT AD (2026-08-24 16:0x, merve).**
-   A lekerdezes a kartya ID-jet keresi az uzenetekben (`content LIKE '%'||k.id||'%'`), a PR-kartyak
+   A detektor a kartya ID-jet keresi az uzenetek tartalmaban, a PR-kartyak
    ID-je viszont `PR1059` alaku -- mi viszont a PR-t a beszelgetesben SOHA nem igy hivjuk, hanem
    `#1059`-kent. Emiatt a mai kor a `PR1058`-at es a `PR1059`-et kikuldetlennek jelentette, holott
    mindkettorol irtam az assignee-nek ugyanabban az oraban. A hamis pozitiv itt dragabb a szokasosnal:
    ELREJTI A VALODI LELETET -- aznap egy 30 napos, tenylegesen kikuldetlen kartyat (`9D766E19`) --,
    mert a lista tele lesz zajjal, es a zajos listat az ember atfutja.
-   **JAVITAS: PR-kartyanal a `#<szam>` alakot IS fogadd el.**
-   ```sql
-   AND NOT EXISTS (SELECT 1 FROM agent_messages m
-                    WHERE m.from_agent <> 'heartbeat'
-                      AND (m.content LIKE '%'||k.id||'%'
-                           OR (k.id GLOB 'PR[0-9]*' AND m.content LIKE '%#'||substr(k.id,3)||'%'))
-                      AND m.created_at >= k.created_at)
-   ```
-   A `substr(k.id,3)` a `PR` prefixet vagja le. A `GLOB` feltetel nelkul egy nem-PR kartya ID-jenek
-   toredeke is veletlenul illeszkedne.
+   **JAVITAS: PR-kartyanal a `#<szam>` alakot IS fogadd el.** Ez a fenti blokk `needles()` függvényében
+   él, a kóddal együtt: a `cid[2:]` a `PR` előtagot vágja le, és a `PR[0-9]` minta nélkül egy nem-PR
+   kártya azonosítójának töredéke is véletlenül illeszkedne.
 
    **DE A SAJAT HEARTBEAT-DIGESTEM IS "EMLITI" A KARTYA-ID-T -- ES EZ HAMIS POZITIV (2026-08-25, merve).**
    Az orankenti digest felsorolja a kartya-azonositokat (az `urgent` lista ES a 8 legfrissebb `waiting`),
-   tehat minden ilyen kartyara talal a `content LIKE '%<ID>%'`, es a detektor kikuldesnek olvassa.
+   tehat minden ilyen kartyara talal az azonosito-illesztes, es a detektor kikuldesnek olvassa.
    A MERT ESET: az INSTPWURES825 (urgent, holnapi hataridovel) harom oraig allt kikuldetlenul, es a
    uzenet-nyoma NEM nulla volt, hanem NEGY -- mind a negy a sajat digestem, ami visszaolvasta nekem a
    kartya ID-jet. A nyom tehat letezett, csak nem a gazdahoz vezetett.
-   **JAVITAS, egy sor:** `AND m.from_agent <> 'heartbeat'` a NOT EXISTS belsejebe. Ez NEM mond ellent a
+   **JAVITAS, egy sor:** a `heartbeat` feladoju uzenet kihagyasa az illesztesben (a blokk `traced()`
+   fuggvenyeben: `from_agent == "heartbeat"` -> `continue`). Ez NEM mond ellent a
    lenti "barmilyen uzenet" szabalynak: a digest nem egy ember vagy agens emlitese, hanem egy automatikus
    visszaolvasas NEKEM.
    **A HATOKORE SZUK, ES EZT IS MERD, NE FELTETELEZD:** a 2026-08-25 20:00-s korben a ket valtozat
@@ -168,14 +220,14 @@ except Exception: print(0)
    a legfontosabb kartyakra all fenn.
 
    **KET TOVABBI RES UGYANEBBEN A DETEKTORBAN (2026-08-25, ugyanaz a kor):**
-   1. **A STATUSZ-VALTAS KIEJTI AZ ABLAKBOL.** A lekerdezes `status IN ('planned','waiting')`. Ha egy
+   1. **A STATUSZ-VALTAS KIEJTI AZ ABLAKBOL.** A detektor csak a `planned` es `waiting` kartyakat nezi. Ha egy
       kikuldetlen kartyat barki `in_progress`-re allit, a detektor TOBBE nem keresi -- pont az a kartya
       esik ki, amirol a tabla azt allitja, hogy valaki EPP dolgozik rajta. Ha a kikuldes-nyom hianyzik,
       az `in_progress` allitas maga a gyanus.
-   2. **A FRISS ABLAK EGYSZERI ESELYT AD.** A `created_at >= $LAST` szuro a backlog-zaj miatt indokolt
+   2. **A FRISS ABLAK EGYSZERI ESELYT AD.** A `created_at >= LAST` szuro a backlog-zaj miatt indokolt
       (a regi `planned` halmazon a nulla uzenet a VART allapot), de ha egy kartya EGY kort atcsuszik,
       soha tobbe nem kerul a lathatoba. **Kell melle egy ritkabb, TELJES halmazos futas** (napi egyszer,
-      pl. a 08:00-s korben), es annak a kimenete NE a puszta szam legyen: 2026-08-25-en a teljes halmaz
+      pl. a 08:00-s korben, `KIKULD_TELJES=1`), es annak a kimenete NE a puszta szam legyen: 2026-08-25-en a teljes halmaz
       76 `planned` + 5 `waiting` kikuldetlent adott, es ebbol a 76 nagy resze legitim backlog. A lelet a
       MEGNEVEZETT GAZDAS, FRISS kartya, nem a darabszam.
 
@@ -302,7 +354,9 @@ print('OWNER ALERT: yes (új blokker)' if new else 'OWNER ALERT: no')
      tulajdonos, vagy a leírása szerint csak ő tudja elvégezni, és (c) nem
      látszik, hogy szólt volna neki bárki, akkor kimegy Telegramon.
      A (c) ellenőrzése: nézd meg, kérte-e valaki inter-agent üzenetben a
-     továbbítást, és fusd át a saját kimenő üzeneteidet. Ha kétséges, inkább
+     továbbítást, és fusd át a saját kimenő üzeneteidet
+     (`bash {{INSTALL_DIR}}/scripts/marveen-api.sh messages-list {{MAIN_AGENT_ID}} --limit 200`, régebbre
+     `--before <a lap legrégebbi id-je>`). Ha kétséges, inkább
      szólj: a kétszer elmondott blokkoló olcsóbb, mint a négy órát álló flotta.
    - Egyébként csendben (heartbeat-stílus)
 

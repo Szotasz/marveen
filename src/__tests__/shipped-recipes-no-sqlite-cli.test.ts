@@ -43,13 +43,39 @@ function shellBlocks(src: string): string[] {
   return blocks
 }
 
-const SHIPPED = [...walk(join(ROOT, 'seed-skills')), ...walk(join(ROOT, 'seed-scheduled-tasks'))]
+// TASKRUNSWINDOW1214: every seed tree, the top-level scheduled-tasks/ (dream-engine lives there) and the English
+// copies included. Only seed-skills/ and seed-scheduled-tasks/ were walked, so the nightly dream-engine kept three
+// `sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db` calls that no test saw.
+const SEED_DIRS = ['seed-skills', 'seed-scheduled-tasks', 'scheduled-tasks',
+  join('i18n', 'en', 'seed-skills'), join('i18n', 'en', 'seed-scheduled-tasks'), join('i18n', 'en', 'scheduled-tasks')]
+const SHIPPED = SEED_DIRS.flatMap((d) => {
+  try { return statSync(join(ROOT, d)).isDirectory() ? walk(join(ROOT, d)) : [] } catch { return [] }
+})
 
 describe('shipped recipes only use binaries the installer guarantees', () => {
   it('finds the shipped skill/task files at all (positive control)', () => {
     expect(SHIPPED.length).toBeGreaterThan(3)
     expect(SHIPPED.some((f) => f.includes('kanban-audit'))).toBe(true)
     expect(SHIPPED.some((f) => f.includes('handoff'))).toBe(true)
+    // every walked tree is really there (a renamed folder must not silently drop out of the scan)
+    for (const d of SEED_DIRS) expect(SHIPPED.some((f) => f.startsWith(join(ROOT, d) + '/')), d).toBe(true)
+    expect(SHIPPED.some((f) => f.includes(join('scheduled-tasks', 'dream-engine')))).toBe(true)
+  })
+
+  it('no fenced shell block opens the database from python either', () => {
+    // TASKRUNSWINDOW1214: the python sqlite3 module needs no binary, but the agent's direct DB access is what the
+    // db-write-gate refuses, and nap-zaro read task_runs that way. The dashboard API is the way in.
+    const offenders: string[] = []
+    for (const file of SHIPPED) {
+      for (const block of shellBlocks(readFileSync(file, 'utf-8'))) {
+        for (const line of block.split('\n')) {
+          if (/\bimport\s+sqlite3\b|\bsqlite3\.connect\s*\(|\bfrom\s+sqlite3\s+import\b/.test(line)) {
+            offenders.push(`${file}: ${line.trim().slice(0, 90)}`)
+          }
+        }
+      }
+    }
+    expect(offenders).toEqual([])
   })
 
   it('no fenced shell block invokes sqlite3 or jq', () => {

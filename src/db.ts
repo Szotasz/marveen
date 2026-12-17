@@ -7105,6 +7105,44 @@ export function listTaskRunHistory(name: string, limit: number): TaskRunHistoryE
   })
 }
 
+/** One task_runs row as GET /api/task-runs returns it (ts and completed_at in ms, as stored). */
+export interface TaskRunWindowEntry {
+  ts: number
+  name: string
+  status: string
+  agent: string
+  completed_at: number | null
+  outcome: string | null
+}
+
+// TASKRUNSWINDOW1214: every task's runs inside a time window, oldest first. The
+// per-task history above answers "the last 10 runs of X"; a round that reports on
+// a whole day (which rounds ran, which were skipped) needs every task at once, and
+// the last 10 of a 2-minute task with a preCheck are all 'skipped-precheck' rows
+// within twenty minutes. Without this the only way to answer was opening the
+// database directly, which a round cannot rely on (the sqlite3 CLI is absent on a
+// stock Linux, and the db-write gate refuses it). The caller gets limit rows and
+// `truncated` when there were more, never a silently short window.
+export function listTaskRunsInWindow(
+  sinceMs: number, untilMs: number | null, name: string | null, limit: number,
+): { runs: TaskRunWindowEntry[]; truncated: boolean } {
+  const where = ['ts >= ?']
+  const params: (number | string)[] = [sinceMs]
+  if (untilMs !== null) { where.push('ts < ?'); params.push(untilMs) }
+  if (name !== null) { where.push('name = ?'); params.push(name) }
+  const rows = db.prepare(
+    `SELECT ts, name, status, agent, completed_at, outcome FROM task_runs WHERE ${where.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`
+  ).all(...params, limit + 1) as TaskRunWindowEntry[]
+  const truncated = rows.length > limit
+  return {
+    runs: (truncated ? rows.slice(0, limit) : rows).map(r => ({
+      ts: r.ts, name: r.name, status: r.status, agent: r.agent,
+      completed_at: r.completed_at ?? null, outcome: r.outcome ?? null,
+    })),
+    truncated,
+  }
+}
+
 // Runs that actually happened, counted once each: only the statuses that OPEN
 // a run. A tick the scheduler dropped without running anything ('skipped',
 // 'skipped-precheck', 'skipped-usage-limit', ...) or a 'missed' slot is a log
