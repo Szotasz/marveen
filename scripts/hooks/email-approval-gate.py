@@ -1071,8 +1071,9 @@ def standing_trace(addr: str, env: dict):
     from datetime import datetime
     head = env.get("text", "").replace("\n", " ").strip()[:120] or "(nincs szoveg)"
     # KAPU2-1127 (owner request): the gate only LETS the letter through, the sender has
-    # not run yet. So the entry says "the send starts now", not "sent", and names the anchor the sender's own
-    # result line ("Elkuldve" / "NEM ment ki") repeats, so the two lines pair up in the daily log.
+    # not run yet. So the entry says "the send starts now", not "sent", and names the letter's anchor. It does not
+    # promise a result line: the project's own senders write none to the daily log (a sender that does can
+    # repeat the anchor, and the two lines pair up).
     owner_entry = (
         f"## {datetime.now().astimezone().strftime('%H:%M')} -- Level atengedve "
         "JOVAHAGYAS NELKUL (allando cimzett), a kuldes most indul\n"
@@ -1080,9 +1081,8 @@ def standing_trace(addr: str, env: dict):
         f"Level eleje: {head}\n"
         f"Horgony: {content_anchor(env)[:16]}\n"
         "A kapu az allando cimzett-lista alapjan engedte at, per-level jovahagyas "
-        "nelkul. Hogy a level kiment-e, azt a kuldo kovetkezo sora mondja meg (Elkuldve, vagy "
-        "NEM ment ki az okkal, ugyanezzel a horgonnyal); ha ilyen sor nem jon, a kuldes "
-        "felbemaradt. Ha erre a cimre nem akarod ezt, vedd ki a cimet a listabol.")
+        "nelkul; a kapu nem kuld, csak atenged. Ha erre a cimre nem akarod ezt, vedd ki a "
+        "cimet a listabol.")
     ok, detail = _post_daily_log(owner_entry)
     _standing_log_append(
         f"allando cimzett, jovahagyas nelkuli kuldes | cimzett={addr} | "

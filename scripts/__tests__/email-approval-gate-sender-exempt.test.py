@@ -190,7 +190,8 @@ def cmd_for(script, extra=""):
     return f"{INTERP} -E -s {script} --to ugyfel@example.hu --cc masolat@example.hu --subject 'Interju' --body 'Kedden 10-kor.'{extra}"
 
 
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory() as td_raw:
+    td = os.path.realpath(td_raw)   # macOS: /var is a symlink, and the gate wants the sender folder's realpath
     INTERP = make_interp(td)
     script, pins = make_sender(td)
     good = cmd_for(script)
