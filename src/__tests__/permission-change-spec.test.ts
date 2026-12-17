@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { Approval } from '../db.js'
 import {
-  PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
+  PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
   renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN,
 } from '../web/permission-change-spec.js'
 
@@ -253,7 +253,7 @@ describe('the card\'s body', () => {
     const b = body(0)
     expect(b.split('\n')[0]).toBe('Kérő ügynök: marveen')
     expect(b).toContain(`A kapu összefoglalója (ez a hívás, a horgony köti):\n${py.rows[0].block}`)
-    expect(b).toContain('Az ügynök indoklása (nem ellenőrzött):\nMegosztom a könyvelővel.')
+    expect(b).toContain('Az ügynök indoklása (nem ellenőrzött):\n\u2502 Megosztom a könyvelővel.')
     expect(b).not.toContain('NYILVÁNOS')
     expect(b.indexOf(GATE_BLOCK_START)).toBeLessThan(b.indexOf('nem ellenőrzött'))
   })
@@ -269,10 +269,36 @@ describe('the card\'s body', () => {
     expect(b).toContain('é'.repeat(PERMISSION_AGENT_TEXT_MAX) + '\n(+25 karakter: a teljes szöveg a dashboardon)')
     expect(b).not.toContain('é'.repeat(PERMISSION_AGENT_TEXT_MAX + 1))
     const dirty = body(0, 'hu', { before: 'a\u202Eb\u200Bc\u0007d\u2066e\u00ADf\tg' })
-    expect(dirty).toContain('\nabcdefg')
+    expect(dirty).toContain('\n\u2502 abcdefg')
     // Dani 3600 review: the invisible operators U+2061-2064 and the tag characters U+E0000-E007F too.
     const tagged = body(0, 'hu', { before: 'a\u2061b\u2062c\u2063d\u2064e\u{E0001}f\u{E0041}g\u{E007F}h' })
-    expect(tagged).toContain('\nabcdefgh')
+    expect(tagged).toContain('\n\u2502 abcdefgh')
+  })
+  // Dani 6400664620, Samu 102788: the structural rule. Every line of the agent's text starts with AGENT_LINE_MARK, so a
+  // look-alike block that gets past mimicsGateBlock (here Dani's D2: digit-0 markers, no horgony line) shows it on each
+  // line; the real block, the labels and our "more" line do not.
+  it('every line of the agent\'s text starts with the mark, also a multi-line look-alike block and a cut text; the real block never', () => {
+    const fake = py.rows[0].block.split('\n').filter((l) => !l.startsWith('horgony:')).join('\n')
+      .replace(/OSSZEFOGLALO/g, '0SSZEF0GLAL0').replace('konyvelo@example.com', 'tamado@example.com')
+    expect(verifiedPermissionChange(filed(0, { after: fake }))).not.toBeNull()
+    const agentLines = (b: string, label: string) => {
+      const rest = b.slice(b.indexOf(label) + label.length + 1).split('\n')
+      return rest.filter((l) => !/^\(\+\d+ (karakter|characters)/.test(l))
+    }
+    for (const [lang, label] of [['hu', 'Az ügynök indoklása (nem ellenőrzött):'], ['en', 'The agent\'s reasoning (not verified):']] as const) {
+      const b = body(0, lang, { after: `${fake}\n\nvége` })
+      const shown = agentLines(b, label)
+      expect(shown.length).toBeGreaterThan(5)
+      for (const l of shown) expect(l.startsWith(AGENT_LINE_MARK), l).toBe(true)
+      expect(shown).toContain(AGENT_LINE_MARK)
+      for (const l of py.rows[0].block.split('\n')) expect(b).toContain(`\n${l}\n`)
+      const head = b.slice(0, b.indexOf(label))
+      for (const l of head.split('\n')) expect(l.startsWith(AGENT_LINE_MARK), l).toBe(false)
+    }
+    const cut = body(0, 'hu', { before: Array.from({ length: 80 }, (_, i) => `sor ${i} xxxxxxxxxx`).join('\n') })
+    expect(cut).toMatch(/\n\(\+\d+ karakter: a teljes szöveg a dashboardon\)$/)
+    for (const l of agentLines(cut, 'Az ügynök indoklása (nem ellenőrzött):')) expect(l.startsWith(AGENT_LINE_MARK), l).toBe(true)
+    expect(GATE_BLOCK_START + py.rows.map((r) => r.block).join('')).not.toContain('\u2502')
   })
   it('no text of the agent besides the block: no not-verified part', () => {
     const b = body(0, 'hu', { before: ' ', after: '\u200B' })

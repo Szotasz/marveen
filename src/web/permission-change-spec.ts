@@ -32,6 +32,8 @@ export const GATE_BLOCK_START = '[NAPTAR-KAPU OSSZEFOGLALO]'
 export const GATE_BLOCK_END = '[/NAPTAR-KAPU OSSZEFOGLALO]'
 /** The longest part of the agent's own text shown on the card (characters); the rest is on the dashboard. */
 export const PERMISSION_AGENT_TEXT_MAX = 600
+/** Starts every line of the agent's text on the card (U+2502 and a space); the gate's block never holds it. */
+export const AGENT_LINE_MARK = '\u2502 '
 
 /** The gate's approval window (WINDOW_S = 1800 in calendar-invite-gate.py), in minutes: the card says it; the parity
  *  test pins it to the gate. */
@@ -209,7 +211,10 @@ export function renderPermissionChange(v: VerifiedPermissionChange, lang: Approv
   lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
   const text = Array.from(v.agentText.replace(UNSAFE_RX, ''))
   if (text.join('').trim()) {
-    const shown = text.slice(0, PERMISSION_AGENT_TEXT_MAX).join('')
+    // Every line of the agent's text carries AGENT_LINE_MARK, which the gate's block never uses (Dani 6400664620, Samu
+    // 102788): a look-alike block in it shows the mark on each line, whatever letters it uses. After UNSAFE_RX the only
+    // line break left is "\n". The real block, the labels and our own "more" line stay unmarked.
+    const shown = text.slice(0, PERMISSION_AGENT_TEXT_MAX).join('').split('\n').map((l) => AGENT_LINE_MARK + l).join('\n')
     lines.push('', t.agentText, shown + (text.length > PERMISSION_AGENT_TEXT_MAX ? `\n${t.more(text.length - PERMISSION_AGENT_TEXT_MAX)}` : ''))
   }
   return lines.join('\n')
