@@ -21,9 +21,14 @@
 //   ledger removes exactly this approval again when the mode or the key changes (Samu 72304).
 //   A conflict resolves to the side that does not bill, with a reason: an own-login config dir (explicit/rotated),
 //   a token-mode rotated plan, a custom provider, or no key at all.
+//
+// SUBMARKER1217: a subscription marker (<install>/.env.sub-required, the lowercase hex sha256 of one OAuth token)
+// pins the main pane to exactly that token from the install's .env. While it exists, the launch is MARKED: it runs on
+// that token, with no key, no fleet or plan token and no custom endpoint, or it does not start at all (a named reason,
+// never a fallback). It is decided before the modes above; without the marker nothing here changes.
 
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -34,9 +39,14 @@ import { getSecret } from './vault.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR } from '../config.js'
 
 export type MainCfgKind = 'own-login' | 'plan-token' | 'isolated' | 'shared'
-export type MainAuthEffective = 'api' | 'subscription' | 'keyonly' | 'none'
+// SUBMARKER1217: 'marked' runs on the marker's token; 'stopped' is a marked launch that must not start.
+export type MainAuthEffective = 'api' | 'subscription' | 'keyonly' | 'none' | 'marked' | 'stopped'
 export type MainAuthConflict = 'own-login' | 'plan-token' | 'custom-provider' | 'no-key' | 'own-team'
-type CredVar = 'CLAUDE_CODE_OAUTH_TOKEN' | 'ANTHROPIC_API_KEY'
+  | 'marker-unreadable' | 'marker-token' | 'marker-api-mode' | 'marker-own-login' | 'marker-custom-provider' | 'marker-base-url'
+type CredVar = 'CLAUDE_CODE_OAUTH_TOKEN' | 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_BASE_URL'
+
+/** SUBMARKER1217: the marker, evaluated against the install's .env (never carries the token when not ok). */
+export type SubscriptionMarker = { ok: true; token: string } | { ok: false; reason: 'marker-unreadable' | 'marker-token' }
 
 export interface MainAuthInputs {
   /** The main agent's agent-config.json authMode ('own_team' is not offered for the main agent). */
@@ -52,6 +62,10 @@ export interface MainAuthInputs {
   /** The main config dir for isolated/plan-token/own-login; null on the shared root. */
   cfgDir: string | null
   customProvider: boolean
+  /** SUBMARKER1217: the subscription marker (null or absent = no marker file: the launch is not marked). */
+  marker?: SubscriptionMarker | null
+  /** .env ANTHROPIC_BASE_URL ('' or absent = none): a marked token must reach the default endpoint. */
+  envBaseUrl?: string
   home?: string
 }
 
@@ -65,6 +79,8 @@ export interface MainAuthDecision {
   token: string
   /** Unset right AFTER the config branch (the post-file), so CFG_ENV and the tmux global env cannot add it back. */
   postUnset: CredVar[]
+  /** SUBMARKER1217: the post-file also exports the token, so a config branch cannot replace it (marked only). */
+  postExportToken: boolean
   /** The .claude.json the key is approved in (null = no stamp). */
   stampTarget: string | null
   /** True for the switch's own approval (api mode): recorded in the ledger, removed when no longer wanted. */
@@ -94,8 +110,82 @@ function stampTargetFor(i: MainAuthInputs): string | null {
   return join(i.home ?? homedir(), '.claude.json')
 }
 
+const MARKER_FILE = '.env.sub-required'
+const MARKER_HASH = /^[0-9a-f]{64}$/
+const MARKER_COUNTED_LINE = /^(export\s+)?CLAUDE_CODE_OAUTH_TOKEN\s*=/
+const MARKER_PLAIN_PREFIX = 'CLAUDE_CODE_OAUTH_TOKEN='
+
+/** SUBMARKER1217: the marker file of an install. */
+export function subscriptionMarkerPath(projectRoot: string): string {
+  return join(projectRoot, MARKER_FILE)
+}
+
+/** SUBMARKER1217, pure: does the install's .env hold exactly the one token the marker names?
+ *  markerText null = the marker exists but could not be read as a regular file. Strict on purpose: an ambiguous .env
+ *  (two token lines, an `export` form, quotes, spaces) is a stop, never a guess about which line a reader would take. */
+export function evaluateSubscriptionMarker(markerText: string | null, envText: string): SubscriptionMarker {
+  if (markerText === null) return { ok: false, reason: 'marker-unreadable' }
+  const expected = markerText.replace(/\s+$/, '')
+  if (!MARKER_HASH.test(expected)) return { ok: false, reason: 'marker-token' }
+  const counted = envText.split('\n').filter((l) => MARKER_COUNTED_LINE.test(l.replace(/^[ \t]+/, '')))
+  if (counted.length !== 1 || !counted[0].startsWith(MARKER_PLAIN_PREFIX)) return { ok: false, reason: 'marker-token' }
+  let value = counted[0].slice(MARKER_PLAIN_PREFIX.length)
+  if (value.endsWith('\r')) value = value.slice(0, -1)
+  if (!value || /[\s"']/.test(value)) return { ok: false, reason: 'marker-token' }
+  if (createHash('sha256').update(value, 'utf8').digest('hex') !== expected) return { ok: false, reason: 'marker-token' }
+  return { ok: true, token: value }
+}
+
+/** SUBMARKER1217: null when the install has no marker; otherwise the marker evaluated against envText. Anything but a
+ *  readable regular file (a symlink, even a dangling one, a directory, an lstat or read error) is unreadable. */
+export function readSubscriptionMarker(projectRoot: string, envText: string): SubscriptionMarker | null {
+  const path = subscriptionMarkerPath(projectRoot)
+  let isFile: boolean
+  try {
+    isFile = lstatSync(path).isFile()
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    return evaluateSubscriptionMarker(null, envText)
+  }
+  if (!isFile) return evaluateSubscriptionMarker(null, envText)
+  let text: string
+  try { text = readFileSync(path, 'utf-8') } catch { return evaluateSubscriptionMarker(null, envText) }
+  return evaluateSubscriptionMarker(text, envText)
+}
+
+/** SUBMARKER1217: true unless the marker is certainly absent (a dangling symlink or an unreadable path counts). */
+export function hasSubscriptionMarker(projectRoot: string): boolean {
+  try {
+    lstatSync(subscriptionMarkerPath(projectRoot))
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT'
+  }
+}
+
+function stoppedDecision(i: MainAuthInputs, reason: MainAuthConflict): MainAuthDecision {
+  return {
+    configured: i.authMode === 'api' ? 'api' : 'shared', effective: 'stopped', keySource: null, key: '', token: '',
+    postUnset: [], postExportToken: false, stampTarget: null, ledgered: false, conflict: reason,
+  }
+}
+
 /** Pure: what the main pane runs on, from the inputs alone. */
 export function decideMainAuth(i: MainAuthInputs): MainAuthDecision {
+  // SUBMARKER1217: a marked launch is decided first and never falls back. The marker does not override a mode the
+  // owner chose (api, a custom provider, an own login): those are stops with a reason, not a silent switch.
+  if (i.marker) {
+    if (!i.marker.ok) return stoppedDecision(i, i.marker.reason)
+    if (i.authMode !== 'shared') return stoppedDecision(i, 'marker-api-mode')
+    if (i.customProvider) return stoppedDecision(i, 'marker-custom-provider')
+    if (i.cfgKind === 'own-login') return stoppedDecision(i, 'marker-own-login')
+    if ((i.envBaseUrl ?? '').trim() !== '') return stoppedDecision(i, 'marker-base-url')
+    return {
+      configured: 'shared', effective: 'marked', keySource: null, key: '', token: i.marker.token,
+      postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'], postExportToken: true,
+      stampTarget: null, ledgered: false, conflict: null,
+    }
+  }
   const configured: 'shared' | 'api' = i.authMode === 'api' ? 'api' : 'shared'
   let conflict: MainAuthConflict | null = i.authMode === 'own_team' ? 'own-team' : null
   if (configured === 'api') {
@@ -107,7 +197,7 @@ export function decideMainAuth(i: MainAuthInputs): MainAuthDecision {
     else {
       return {
         configured, effective: 'api', keySource: i.vaultKey.trim() ? 'vault' : 'env', key, token: '',
-        postUnset: ['CLAUDE_CODE_OAUTH_TOKEN'], stampTarget: stampTargetFor(i), ledgered: true, conflict: null,
+        postUnset: ['CLAUDE_CODE_OAUTH_TOKEN'], postExportToken: false, stampTarget: stampTargetFor(i), ledgered: true, conflict: null,
       }
     }
   }
@@ -115,16 +205,16 @@ export function decideMainAuth(i: MainAuthInputs): MainAuthDecision {
   if (i.installMode === 'subscription') {
     return {
       configured, effective: 'subscription', keySource: null, key: '', token: i.oauthToken,
-      postUnset: ['ANTHROPIC_API_KEY'], stampTarget: null, ledgered: false, conflict,
+      postUnset: ['ANTHROPIC_API_KEY'], postExportToken: false, stampTarget: null, ledgered: false, conflict,
     }
   }
   if (i.installMode === 'keyonly' && i.envKey.trim()) {
     return {
       configured, effective: 'keyonly', keySource: 'env', key: i.envKey.trim(), token: '',
-      postUnset: [], stampTarget: stampTargetFor(i), ledgered: false, conflict,
+      postUnset: [], postExportToken: false, stampTarget: stampTargetFor(i), ledgered: false, conflict,
     }
   }
-  return { configured, effective: 'none', keySource: null, key: '', token: '', postUnset: [], stampTarget: null, ledgered: false, conflict }
+  return { configured, effective: 'none', keySource: null, key: '', token: '', postUnset: [], postExportToken: false, stampTarget: null, ledgered: false, conflict }
 }
 
 export interface MainAuthPaths {
@@ -216,6 +306,9 @@ export interface ApplyResult {
 /** Writes what the decision says: the pane-auth file, the post-file, the stamp (+ ledger) and the launched record.
  *  Each step is tried even when an earlier one failed, and every failure is named in the result. */
 export function applyMainAuth(d: MainAuthDecision, paths: MainAuthPaths, now: Date = new Date()): ApplyResult {
+  // SUBMARKER1217: a stopped launch changes nothing: the pane it refuses must not get files, stamps or a record that
+  // describe a launch that did not happen. Every launch path refuses to start on it (not ok).
+  if (d.effective === 'stopped') return { ok: false, failed: [] }
   const failed: string[] = []
   sweepStaleTmp(paths.paneAuth, now.getTime())
   sweepStaleTmp(paths.paneAuthPost, now.getTime())
@@ -235,7 +328,13 @@ export function applyMainAuth(d: MainAuthDecision, paths: MainAuthPaths, now: Da
   // 2. post-file: sourced right after the config branch. Always written (an empty file is a no-op), so a stale one
   //    from an earlier mode can never unset the credential this mode needs.
   try {
-    atomicWriteFileSync(paths.paneAuthPost, d.postUnset.length ? `unset ${d.postUnset.join(' ')}\n` : '', { mode: 0o600 })
+    // SUBMARKER1217: a marked launch also re-exports its token here, after the config branch, so a fleet or plan
+    // token that branch exports can never be what the pane runs on.
+    const post = [
+      ...(d.postUnset.length ? [`unset ${d.postUnset.join(' ')}`] : []),
+      ...(d.postExportToken && d.token ? [`export CLAUDE_CODE_OAUTH_TOKEN=${sq(d.token)}`] : []),
+    ]
+    atomicWriteFileSync(paths.paneAuthPost, post.length ? post.join('\n') + '\n' : '', { mode: 0o600 })
   } catch {
     failed.push('post')
     // A stale post-file from another mode could unset the very credential this mode needs: without one, nothing is
@@ -292,18 +391,28 @@ export class MainAuthVaultUnreadable extends Error {
   readonly code = 'vault-unreadable'
 }
 
+/** SUBMARKER1217: a marked launch that must not start. Carries the reason, never a value. */
+export class MainAuthMarkedStop extends Error {
+  readonly code = 'marked-stop'
+  constructor(readonly reason: MainAuthConflict, readonly configured: 'shared' | 'api', message: string) {
+    super(message)
+  }
+}
+
 /** The live inputs for the main agent (read at every launch: a key or token added later counts at once). */
 export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null, opts: { projectRoot?: string; mainAgentId?: string } = {}): MainAuthInputs {
   const root = opts.projectRoot ?? PROJECT_ROOT
   const main = opts.mainAgentId ?? MAIN_AGENT_ID
   let envText = ''
   try { envText = readFileSync(join(root, '.env'), 'utf-8') } catch { /* none */ }
+  // SUBMARKER1217: first, so a marked launch never reads the vault (and can never end in 'kept').
+  const marker = readSubscriptionMarker(root, envText)
   const tokenFile = join(root, 'store', '.claude-oauth-token')
   let tokenFileNonEmpty = false
   try { tokenFileNonEmpty = readFileSync(tokenFile, 'utf-8').trim() !== '' } catch { /* none */ }
   const authMode = readAgentAuthMode(main)
   let vaultKey = ''
-  try {
+  if (marker === null) try {
     vaultKey = getSecret(`agent-${main}-api-key`) ?? ''
   } catch (err) {
     // getSecret fails closed (e.g. the Keychain is not reachable from a launchd job). For api mode that is NOT "no
@@ -321,12 +430,19 @@ export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null
     cfgKind,
     cfgDir,
     customProvider: !!readAgentCustomProvider(main),
+    marker,
+    envBaseUrl: envFileValue(envText, 'ANTHROPIC_BASE_URL'),
   }
 }
 
 /** Gather, decide, apply: what every main launch path calls right before it starts the pane. */
-export function prepareMainAuth(cfgKind: MainCfgKind, cfgDir: string | null, storeDir: string = STORE_DIR): { decision: MainAuthDecision; result: ApplyResult } {
-  const decision = decideMainAuth(gatherMainAuthInputs(cfgKind, cfgDir))
+export function prepareMainAuth(cfgKind: MainCfgKind, cfgDir: string | null, storeDir: string = STORE_DIR, opts: { projectRoot?: string; mainAgentId?: string } = {}): { decision: MainAuthDecision; result: ApplyResult } {
+  const decision = decideMainAuth(gatherMainAuthInputs(cfgKind, cfgDir, opts))
+  // SUBMARKER1217: a stop is thrown, not applied: every caller must refuse the launch, and nothing is written.
+  if (decision.effective === 'stopped') {
+    const reason = decision.conflict ?? 'marker-unreadable'
+    throw new MainAuthMarkedStop(reason, decision.configured, `main-auth: subscription marker: launch stopped (${reason})`)
+  }
   return { decision, result: applyMainAuth(decision, mainAuthPaths(storeDir)) }
 }
 
@@ -338,6 +454,13 @@ export function mainAuthConflictText(c: MainAuthConflict | null): string | null 
     case 'custom-provider': return 'the main agent runs on a custom provider'
     case 'no-key': return 'no API key is stored for the main agent, in the vault or in the install env file'
     case 'own-team': return 'own_team is not available for the main agent'
+    // SUBMARKER1217: why a marked launch was refused (no value, only the marker's file name).
+    case 'marker-unreadable': return 'the subscription marker (.env.sub-required) exists but cannot be read as a regular file'
+    case 'marker-token': return 'the subscription marker is set, but the install env file does not hold exactly one matching CLAUDE_CODE_OAUTH_TOKEN line'
+    case 'marker-api-mode': return 'the subscription marker is set, but the main agent is switched to an API key'
+    case 'marker-own-login': return 'the subscription marker is set, but the main agent has its own Claude login, which would take precedence'
+    case 'marker-custom-provider': return 'the subscription marker is set, but the main agent runs on a custom provider'
+    case 'marker-base-url': return 'the subscription marker is set, but the install env file sets ANTHROPIC_BASE_URL'
     default: return null
   }
 }

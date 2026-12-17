@@ -15,6 +15,12 @@
 // One special line (VAULTUNREAD1107): api mode with an unreadable vault writes NOTHING and says
 //   main-auth<TAB>api<TAB>kept<TAB>vault-unreadable<TAB>-
 // so the caller keeps the previous decision's files and alerts, instead of mistaking it for a missing dist.
+// SUBMARKER1217: with a subscription marker (<install>/.env.sub-required) the effective value is 'marked' when the
+// pane runs on the marker's token. A marked launch that must not start writes NOTHING and says
+//   main-auth<TAB><shared|api><TAB>stopped<TAB><reason><TAB>-
+// (reason: marker-unreadable, marker-token, marker-api-mode, marker-own-login, marker-custom-provider or
+// marker-base-url); every caller then refuses to start the pane. A caller that sees a marker but no 'marked' line
+// (no node, no dist, an older dist) refuses too: the marker never falls back.
 // Nothing at all when the dist modules cannot load: the caller then keeps its own fallback. Never a credential value.
 
 import { join, dirname } from 'node:path'
@@ -48,6 +54,11 @@ try {
   const { decision, result } = mod.prepareMainAuth(kind, cfgDir)
   writeSync(CONTRACT_FD, ['main-auth', decision.configured, decision.effective, decision.conflict ?? '-', result.failed.length ? result.failed.join(',') : '-'].join('\t') + '\n')
 } catch (e) {
+  if (e && e.code === 'marked-stop') {
+    writeSync(CONTRACT_FD, ['main-auth', e.configured === 'api' ? 'api' : 'shared', 'stopped', String(e.reason), '-'].join('\t') + '\n')
+    process.stderr.write(`main-agent-auth: subscription marker: launch stopped (${e.reason})\n`)
+    process.exit(0)
+  }
   if (e && e.code === 'vault-unreadable') {
     writeSync(CONTRACT_FD, ['main-auth', 'api', 'kept', 'vault-unreadable', '-'].join('\t') + '\n')
     process.stderr.write(`main-agent-auth: ${e.message}\n`)
