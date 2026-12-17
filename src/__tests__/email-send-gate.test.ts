@@ -102,6 +102,18 @@ describe('gateDecision', () => {
     expect(bash('tsx scripts/graph-mail.ts list --unread').deny).toBe(false)
   })
 
+  it('GMAILSENDDRAFT1201: the Gmail draft sender is a send for a sub-agent in every spelling', () => {
+    const bash = (command: string) => gateDecision('Bash', { command })
+    for (const cmd of [
+      'python3 scripts/gmail-send-draft.py --draft-id r-1',
+      'python3 -u scripts/gmail-send-draft.py --draft-id r-1',
+      'cd scripts && python3 gmail-send-draft.py --draft-id r-1',
+      '/usr/bin/env python3 ./scripts/gmail-send-draft.py --draft-id r-1',
+      'python3 scripts/gmail-send-draft.py --help',
+      'python3 "scripts/gmail-send-draft.py" --draft-id r-1',
+    ]) expect(bash(cmd).deny, cmd).toBe(true)
+  })
+
   it('allows ordinary Bash that does not send mail', () => {
     const bash = (command: string) => gateDecision('Bash', { command })
     expect(bash('git status').deny).toBe(false)

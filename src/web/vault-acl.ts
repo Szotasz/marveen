@@ -123,6 +123,7 @@ export function isAgentReadableDecodedVaultId(id: string): boolean {
   if (['bindings', 'scan', 'sync', 'import', 'resolve'].includes(lc)) return false
   if (lc.startsWith('ssh')) return false
   if (lc.startsWith(WEB_LOGIN_SECRET_PREFIX)) return false
+  if (lc.startsWith(MAIL_SEND_SECRET_PREFIX)) return false
   return true
 }
 
@@ -222,4 +223,14 @@ export function isSshPrivateKeyId(id: string): boolean {
 export const WEB_LOGIN_SECRET_PREFIX = 'web-login-'
 export function isWebLoginSecretId(id: string): boolean {
   return id.trim().toLowerCase().startsWith(WEB_LOGIN_SECRET_PREFIX)
+}
+
+// GMAILSENDDRAFT1201, review 6154447019 (required 2 (a)): a credential that can SEND as the owner (the Gmail draft
+// sender's OAuth client and refresh token, gmail.compose) is used ONLY in-process, by the token route
+// (POST /api/mail/gmail-send-draft/token, mail-send-token.ts), which hands out a short-lived access token. Like a web
+// login password, no generic path serves, resolves or binds it: not the value route, not resolve, not a binding, not
+// the two .mjs resolvers, and an agent's own token cannot read it either (isAgentReadableDecodedVaultId).
+export const MAIL_SEND_SECRET_PREFIX = 'mail-send-'
+export function isMailSendSecretId(id: string): boolean {
+  return id.trim().toLowerCase().startsWith(MAIL_SEND_SECRET_PREFIX)
 }
