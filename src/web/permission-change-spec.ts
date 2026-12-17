@@ -34,6 +34,11 @@ export const GATE_BLOCK_END = '[/NAPTAR-KAPU OSSZEFOGLALO]'
 export const PERMISSION_AGENT_TEXT_MAX = 600
 /** Starts every line of the agent's text on the card (U+2502 and a space); the gate's block never holds it. */
 export const AGENT_LINE_MARK = '\u2502 '
+/** The widest line of the agent's text on the card, the mark included, in columns: an ASCII character is 1, any other
+ *  2. A longer line is broken into more marked lines, so the app does not wrap it into an unmarked one. 32 = the average
+ *  a-z letter on the narrowest Android box (320dp, Poppins 14sp, 252dp); the owner may still choose a stricter number
+ *  (Dani 102813, Samu 102824). */
+export const AGENT_LINE_COLS = 32
 
 /** The gate's approval window (WINDOW_S = 1800 in calendar-invite-gate.py), in minutes: the card says it; the parity
  *  test pins it to the gate. */
@@ -164,7 +169,31 @@ export function verifiedPermissionChange(approval: Approval): VerifiedPermission
 // U+2061-2064 (invisible operators) and the tag characters (U+E0000-E007F) too (Dani 3600 review).
 const UNSAFE_RX = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u200B-\u200D\u2060-\u2064\uFEFF\u00AD\u2028\u2029\u{E0000}-\u{E007F}]/gu
 
-const GATE_MARKER_FLAT = GATE_BLOCK_START.toLowerCase().replace(/[^a-z0-9]/g, '')
+// Not ASCII, not a letter and not a combining mark (emoji, U+2E3B, U+FDFD, NBSP): "?" on the card, so no character is
+// wider than 2 columns (Dani 102821, Samu 102824); the full text stays on the dashboard. A letter here folds to a-z
+// (mimicsGateBlock), so it is no wider than "m".
+const WIDE_RX = /[^\x00-\x7F\p{L}\p{M}]/gu
+
+function columns(c: string): number { return c.codePointAt(0)! < 0x80 ? 1 : 2 }
+
+/** One line of the agent's text as marked lines of at most AGENT_LINE_COLS columns: broken at the last space that fits
+ *  (the space dropped), else hard where the next character would not fit. */
+function markedLines(line: string): string[] {
+  const room = AGENT_LINE_COLS - Array.from(AGENT_LINE_MARK).reduce((n, c) => n + columns(c), 0)
+  let rest = Array.from(line)
+  const out: string[] = []
+  for (;;) {
+    let fit = 0
+    for (let w = 0; fit < rest.length && w + columns(rest[fit]) <= room; fit++) w += columns(rest[fit])
+    if (fit === rest.length) { out.push(AGENT_LINE_MARK + rest.join('')); return out }
+    const space = rest.lastIndexOf(' ', fit)
+    const cut = space > 0 ? space : fit
+    out.push(AGENT_LINE_MARK + rest.slice(0, cut).join(''))
+    rest = rest.slice(space > 0 ? space + 1 : fit)
+  }
+}
+
+const GATE_MARKER_FLAT =GATE_BLOCK_START.toLowerCase().replace(/[^a-z0-9]/g, '')
 
 /** The agent's own text could read as the gate's block (Dani 3600 reviews: a second, look-alike block with the same
  *  heading and anchor fits in the shown part, and an exact-string check misses look-alike letters, full-width forms,
@@ -209,12 +238,13 @@ export function renderPermissionChange(v: VerifiedPermissionChange, lang: Approv
   const lines: string[] = []
   if (isPublicShare(v.input)) lines.push(t.publicWarning)
   lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
-  const text = Array.from(v.agentText.replace(UNSAFE_RX, ''))
+  const text = Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
   if (text.join('').trim()) {
     // Every line of the agent's text carries AGENT_LINE_MARK, which the gate's block never uses (Dani 6400664620, Samu
     // 102788): a look-alike block in it shows the mark on each line, whatever letters it uses. After UNSAFE_RX the only
-    // line break left is "\n". The real block, the labels and our own "more" line stay unmarked.
-    const shown = text.slice(0, PERMISSION_AGENT_TEXT_MAX).join('').split('\n').map((l) => AGENT_LINE_MARK + l).join('\n')
+    // line break left is "\n". A line past AGENT_LINE_COLS is broken here (Dani 102807, Samu 102824), so the app's own
+    // wrap does not start an unmarked line. The real block, the labels and our own "more" line stay unmarked.
+    const shown = text.slice(0, PERMISSION_AGENT_TEXT_MAX).join('').split('\n').flatMap(markedLines).join('\n')
     lines.push('', t.agentText, shown + (text.length > PERMISSION_AGENT_TEXT_MAX ? `\n${t.more(text.length - PERMISSION_AGENT_TEXT_MAX)}` : ''))
   }
   return lines.join('\n')

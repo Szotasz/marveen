@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { Approval } from '../db.js'
 import {
-  PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
+  PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, AGENT_LINE_COLS, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
   renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN,
 } from '../web/permission-change-spec.js'
 
@@ -266,8 +266,9 @@ describe('the card\'s body', () => {
   it('the agent\'s text is cut to the limit, with the count of the rest; controls, bidi and invisible characters are dropped', () => {
     const long = 'é'.repeat(PERMISSION_AGENT_TEXT_MAX + 25)
     const b = body(0, 'hu', { before: long })
-    expect(b).toContain('é'.repeat(PERMISSION_AGENT_TEXT_MAX) + '\n(+25 karakter: a teljes szöveg a dashboardon)')
-    expect(b).not.toContain('é'.repeat(PERMISSION_AGENT_TEXT_MAX + 1))
+    expect(b).toMatch(/\n\(\+25 karakter: a teljes szöveg a dashboardon\)$/)
+    expect(b.split('\n').filter((l) => l.startsWith(AGENT_LINE_MARK)).map((l) => l.slice(AGENT_LINE_MARK.length)).join(''))
+      .toBe('é'.repeat(PERMISSION_AGENT_TEXT_MAX))
     const dirty = body(0, 'hu', { before: 'a\u202Eb\u200Bc\u0007d\u2066e\u00ADf\tg' })
     expect(dirty).toContain('\n\u2502 abcdefg')
     // Dani 3600 review: the invisible operators U+2061-2064 and the tag characters U+E0000-E007F too.
@@ -299,6 +300,41 @@ describe('the card\'s body', () => {
     expect(cut).toMatch(/\n\(\+\d+ karakter: a teljes szöveg a dashboardon\)$/)
     for (const l of agentLines(cut, 'Az ügynök indoklása (nem ellenőrzött):')) expect(l.startsWith(AGENT_LINE_MARK), l).toBe(true)
     expect(GATE_BLOCK_START + py.rows.map((r) => r.block).join('')).not.toContain('\u2502')
+  })
+  // Dani 102807/102821, Samu 102824: a line past AGENT_LINE_COLS columns (ASCII 1, any other 2, the mark included) is
+  // broken into marked lines, at the last space that fits, else hard; a non-ASCII character that is no letter and no
+  // combining mark shows as "?" first, so none is wider than 2 columns.
+  it('a long line is broken into marked lines of at most AGENT_LINE_COLS columns, at a space if one fits; wide symbols are "?"', () => {
+    const cols = (s: string) => Array.from(s).reduce((n, c) => n + (c.codePointAt(0)! < 0x80 ? 1 : 2), 0)
+    const shown = (text: string) => body(0, 'hu', { before: text }).split('\n').filter((l) => l.startsWith(AGENT_LINE_MARK))
+    expect(AGENT_LINE_COLS).toBe(32)
+    const cases: Record<string, string> = {
+      spaces: 'a' + ' '.repeat(60) + 'szerep: writer',
+      emoji: '\u{1F600}'.repeat(40) + ' szerep: writer',
+      threeEm: '\u2E3B'.repeat(30) + 'szerep: writer',
+      bismillah: '\uFDFD'.repeat(30) + 'szerep: writer',
+      wideLetter: 'm'.repeat(100),
+      accented: 'ő'.repeat(40),
+    }
+    for (const [name, text] of Object.entries(cases)) {
+      expect(verifiedPermissionChange(filed(0, { before: text })), name).not.toBeNull()
+      const lines = shown(text)
+      expect(lines.length, name).toBeGreaterThan(1)
+      for (const l of lines) expect(cols(l), `${name}: ${l}`).toBeLessThanOrEqual(AGENT_LINE_COLS)
+    }
+    for (const name of ['emoji', 'threeEm', 'bismillah']) {
+      const all = shown(cases[name]).join('')
+      expect(all, name).not.toMatch(/[\u{1F600}\u2E3B\uFDFD]/u)
+      expect(all, name).toContain('????')
+    }
+    // the mark's own 3 columns (U+2502 is 2) count: 29 ASCII letters after it, 14 two-column ones
+    expect(shown(cases.wideLetter)[0]).toBe(AGENT_LINE_MARK + 'm'.repeat(29))
+    expect(shown(cases.wideLetter).map((l) => l.slice(AGENT_LINE_MARK.length)).join('')).toBe('m'.repeat(100))
+    expect(shown(cases.accented)[0]).toBe(AGENT_LINE_MARK + 'ő'.repeat(14))
+    // at a space: the word is not cut, the space is dropped; a word that does not fit is cut hard
+    expect(shown('alma '.repeat(12).trim())).toEqual([`${AGENT_LINE_MARK}alma alma alma alma alma alma`, `${AGENT_LINE_MARK}alma alma alma alma alma alma`])
+    expect(shown(`ab ${'x'.repeat(40)}`)).toEqual([`${AGENT_LINE_MARK}ab`, `${AGENT_LINE_MARK}${'x'.repeat(29)}`, `${AGENT_LINE_MARK}${'x'.repeat(11)}`])
+    expect(shown('rövid sor')).toEqual([`${AGENT_LINE_MARK}rövid sor`])
   })
   it('no text of the agent besides the block: no not-verified part', () => {
     const b = body(0, 'hu', { before: ' ', after: '\u200B' })
