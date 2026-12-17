@@ -7,8 +7,11 @@ Proven:
     writes one trace line (agent, script, from, to, cc, anchor, start of the text) and the owner's daily-log entry;
   - the trace's anchor is the anchor the per-letter path would have asked an approval for;
   - an edited pinned file, another script, a symlinked script, and every non-literal shape (a second command, a
-    variable, cd, a wrapper, `python3 -I`, a pipe to anything but tail/head, --bcc, an unknown flag) take the
-    per-letter approval path, i.e. are DENIED here;
+    variable, cd, a wrapper, `<interpreter> -I`, a pipe to anything but tail/head, --bcc, an unknown flag) take
+    the per-letter approval path, i.e. are DENIED here;
+  - SENDERINTERP1217: every entry names its interpreter (an absolute path) and every exempted call has the one
+    shape `<interpreter> -E -s <script> ...`; the interpreter here is a plain 0755 file in the test's temp root
+    (the gate checks it, never runs it), trusted through the same WRAPPER as the sender folder;
   - level 1 denies even the exempted sender; an unwritable trace log DENIES (fail-closed);
   - malformed entries grant nothing and are named in the note; a daily-log failure is reported, not hidden.
 
@@ -124,8 +127,25 @@ def make_sender(td, name="mbox_send.py"):
     return os.path.join(folder, name), pins
 
 
+def make_interp(td):
+    """SENDERINTERP1217: <td>/bin/python3, a regular 0755 file of the test's uid (trusted through WRAPPER) in a
+    0755 folder. The gate checks it and never runs it, so its content does not matter."""
+    folder = os.path.join(os.path.realpath(td), "bin")
+    os.makedirs(folder, exist_ok=True)
+    os.chmod(folder, 0o755)
+    path = os.path.join(folder, "python3")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexit 99\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+INTERP = None   # set to make_interp(td) once the temp root exists
+
+
 def entry(script, pins, frm="mbox@example.com"):
-    return {"script": script, "from": frm, "sha256": dict(pins), "decided": "owner, chat 1, test"}
+    return {"script": script, "from": frm, "interpreter": INTERP, "sha256": dict(pins),
+            "decided": "owner, chat 1, test"}
 
 
 received = []
@@ -167,10 +187,11 @@ def anchor_of(err):
 
 
 def cmd_for(script, extra=""):
-    return f"python3 {script} --to ugyfel@example.hu --cc masolat@example.hu --subject 'Interju' --body 'Kedden 10-kor.'{extra}"
+    return f"{INTERP} -E -s {script} --to ugyfel@example.hu --cc masolat@example.hu --subject 'Interju' --body 'Kedden 10-kor.'{extra}"
 
 
 with tempfile.TemporaryDirectory() as td:
+    INTERP = make_interp(td)
     script, pins = make_sender(td)
     good = cmd_for(script)
 
@@ -218,7 +239,7 @@ with tempfile.TemporaryDirectory() as td:
     con.execute("UPDATE approvals SET status='rejected' WHERE id='ap-unused'")
     con.commit()
     con.close()
-    heredoc = f"python3 {script} --to ugyfel@example.hu --subject 'Interju' <<'EOF'\nKedves Ugyfel!\nKedden.\nEOF"
+    heredoc = f"{INTERP} -E -s {script} --to ugyfel@example.hu --subject 'Interju' <<'EOF'\nKedves Ugyfel!\nKedden.\nEOF"
     check("heredoc body: passes too", run_gate(root, heredoc)[0] == 0)
     check("| tail -5 after the call: passes (the project senders' shape)", run_gate(root, good + " 2>&1 | tail -5")[0] == 0)
 
@@ -226,15 +247,15 @@ with tempfile.TemporaryDirectory() as td:
     for name, command in (
             ("a second command", good + "; echo x"),
             ("an && chain", good + " && echo x"),
-            ("a variable in the body", f"python3 {script} --to a@example.hu --subject x --body \"$X\""),
+            ("a variable in the body", f"{INTERP} -E -s {script} --to a@example.hu --subject x --body \"$X\""),
             ("cd first", f"cd /tmp && {good}"),
-            ("python3 -I", good.replace("python3 ", "python3 -I ", 1)),
+            ("<interpreter> -I (instead of -E -s)", good.replace(f"{INTERP} -E -s ", f"{INTERP} -I ", 1)),
             ("bash -c wrapper", f"bash -c \"{good}\""),
             ("env prefix", f"env A=1 {good}"),
             ("pipe to cat", good + " | cat"),
             ("--bcc", good + " --bcc titok@example.hu"),
             ("unknown flag", good + " --from x@example.hu"),
-            ("a relative script path", f"cd {os.path.dirname(script)}; python3 mbox_send.py --to a@example.hu --subject x --body y"),
+            ("a relative script path", f"cd {os.path.dirname(script)}; {INTERP} -E -s mbox_send.py --to a@example.hu --subject x --body y"),
             ("another script in the same folder", cmd_for(os.path.join(os.path.dirname(script), "mbox_core.py")))):
         before = len(log_lines(store))
         code, out, err = run_gate(root, command)

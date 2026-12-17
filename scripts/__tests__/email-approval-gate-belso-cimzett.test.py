@@ -21,7 +21,8 @@ Proven (each a separate check):
   9. level 1 denies the limited exception too.
 
 Same harness as email-approval-gate-sender-exempt.test.py: a temp install root with a symlinked scripts dir, its
-own autonomy-config and approvals DB, a fake pinned sender, a local HTTP server as the daily log (WEB_PORT points
+own autonomy-config and approvals DB, a fake pinned sender started by a fake pinned interpreter (SENDERINTERP1217:
+`<interpreter> -E -s <script> ...`, the interpreter a plain 0755 file the gate checks and never runs), a local HTTP server as the daily log (WEB_PORT points
 at it, the live dashboard is never reached), the gate run as a subprocess.
 
 Run: python3 -I <thisfile>   Exit 0 = all pass.
@@ -140,8 +141,24 @@ def make_sender(td, name="mbox_send.py"):
     return os.path.join(folder, name), pins
 
 
+def make_interp(td):
+    """SENDERINTERP1217: <td>/bin/python3, a regular 0755 file of the test's uid (trusted through WRAPPER) in a
+    0755 folder. The gate checks it and never runs it, so its content does not matter."""
+    folder = os.path.join(os.path.realpath(td), "bin")
+    os.makedirs(folder, exist_ok=True)
+    os.chmod(folder, 0o755)
+    path = os.path.join(folder, "python3")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexit 99\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+INTERP = None   # set to make_interp(td) once the temp root exists
+
+
 def entry(script, pins, frm="mbox@example.com", **extra):
-    e = {"script": script, "from": frm, "sha256": dict(pins), "decided": "owner, chat 1, test"}
+    e = {"script": script, "from": frm, "interpreter": INTERP, "sha256": dict(pins), "decided": "owner, chat 1, test"}
     e.update(extra)
     return e
 
@@ -186,7 +203,7 @@ def anchor_of(err):
 
 def send(script, to, cc=None, extra=""):
     """The literal call of the exempted sender (the shape _literal_sender_send accepts)."""
-    parts = [f"python3 {script}"]
+    parts = [f"{INTERP} -E -s {script}"]
     for t in (to if isinstance(to, list) else [to]):
         parts.append(f"--to {shlex.quote(t)}")
     for c in (cc if isinstance(cc, list) else ([cc] if cc else [])):
@@ -235,6 +252,7 @@ def which_branch(err, out):
 
 
 with tempfile.TemporaryDirectory() as td:
+    INTERP = make_interp(td)
     script, pins = make_sender(td)
     att_dir = os.path.join(td, "att")
     os.makedirs(att_dir)
@@ -308,7 +326,7 @@ with tempfile.TemporaryDirectory() as td:
             ("an empty piece 'anna@acmeco.example,'", send(script, "anna@acmeco.example,")),
             ("an empty piece in the middle 'anna@acmeco.example,,office@acmeco.example'", send(script, "anna@acmeco.example,,office@acmeco.example")),
             ("a '--cc x@evil.example' line inside the heredoc body",
-             f"python3 {script} --to anna@acmeco.example --subject 'Beosztas' <<'EOF'\nHolnap 7-kor.\n--cc x@evil.example\nEOF"),
+             f"{INTERP} -E -s {script} --to anna@acmeco.example --subject 'Beosztas' <<'EOF'\nHolnap 7-kor.\n--cc x@evil.example\nEOF"),
             ("--bcc to a listed address", send(script, "anna@acmeco.example", extra=" --bcc office@acmeco.example"))):
         if name.startswith("--bcc"):
             # --bcc is not an exempt-shape flag: the shape check takes it to the per-letter path before the limit

@@ -1152,10 +1152,11 @@ def standing_authorized(addr: str):
 # agreed with the owner in the chat before the send). The exemption is as narrow as this gate can make it, and it
 # lives where no agent can write it: store/autonomy-config.json, in the email_send category,
 #   "sender_exceptions": [{"script": "<absolute path of the sender>", "from": "<the address it sends from>",
+#                          "interpreter": "<absolute path of a real python3 binary, e.g. /usr/bin/python3.12>",
 #                          "sha256": {"<file in the script's folder>": "<hex digest>", ...},
 #                          "decided": "<who decided, where>"}]
-# - Only the literal shape of the project's own senders: `python3 <script> --to/--cc/--subject/--body/--attach
-#   ... [<<'EOF' heredoc]`, nothing else in the command (_literal_sender_send, the same scanner).
+# - Only the literal shape of the project's own senders: `<interpreter> -E -s <script> --to/--cc/--subject/--body/
+#   --attach ... [<<'EOF' heredoc]`, nothing else in the command (_literal_sender_send, the same scanner).
 # - The script path is absolute and its own realpath, and every pinned file (the script and the modules it
 #   imports) has exactly the pinned digest: an edited sender is no longer the one the owner exempted, and then the
 #   per-letter approval applies again. The gate cannot see the From address; the pinned code fixes it (the sender
@@ -1176,14 +1177,30 @@ def standing_authorized(addr: str):
 #   folder first on sys.path and reads __pycache__ without looking at the source's digest, so an unpinned
 #   argparse.py or a forged .pyc next to the pinned files ran inside the exempted sender with every pin intact.
 # - What stays open, by design of a PreToolUse hook (no code change closes these here; the exempted SENDER must):
-#   - the bare `python3` word and the environment the sender starts in (PATH, PYTHONPATH, PYTHONSTARTUP, the
-#     user site): see the note in sender_folder_trusted;
+#   - (closed by SENDERINTERP1217 below: the interpreter is pinned and checked, and `-E -s` drops the PYTHON*
+#     environment and the user site);
 #   - time: the gate reads the recipients' files, the body file and the attachments when the hook runs, the
 #     sender reads them later. Only the anchor ties the two, so the sender MUST recompute the anchor (and the
 #     recipient limit) from the envelope it delivers and refuse a letter whose trace it does not find. A sender
 #     that does not, sends whatever is in the files at send time; a concurrent swap is out of scope here;
 #   - the content_screen is a net for accidents, not a wall: deny_terms match whole words only (an inflected
 #     form passes), and encoded or split content (base64, a number broken by blanks) passes every shape.
+# SENDERINTERP1217 (a security review of SENDERTRUST1211, blocking): the bare `python3` word was whatever the
+# agent's PATH resolved it to, and on a fleet host that is a folder the agent's own uid can write (a venv's bin/,
+# a Homebrew prefix): a planted `python3` there ran instead of the pinned sender, with its grant, and none of the
+# folder, digest, anchor or trace checks ever ran. The sender cannot close that (it never runs), so the gate does:
+# - the entry names the interpreter, an ABSOLUTE path ("interpreter": "/usr/bin/python3.12"), and the command
+#   must start with exactly that word, then `-E -s`, then the script. A bare `python3` is never the shape;
+# - interpreter_trusted(): the path is its own realpath (no symlink anywhere), a regular executable file of a
+#   trusted owner (root) that group and others cannot write, in a chain of such directories from / down;
+# - `-E` ignores every PYTHON* variable (PYTHONPATH, PYTHONSTARTUP, PYTHONHOME, ...), `-s` skips the user site
+#   (usercustomize, .pth). The script's own folder stays first on sys.path (so the sender imports its siblings),
+#   and that folder is the root-owned one sender_folder_trusted checks. `-I` is NOT the shape: it would drop the
+#   script's folder from sys.path and every sender that imports a sibling would break.
+# What the chain cannot see: an interpreter that chooses its real target from the environment (macOS
+# /usr/bin/python3 follows DEVELOPER_DIR). The owner pins a real binary, not such a shim (README of the entry).
+_EXEMPT_INTERP_NAME = re.compile(r"python3(\.[0-9]{1,2})?")
+_EXEMPT_INTERP_OPTS = ["-E", "-s"]
 EXEMPT_LOG = os.path.join(STORE_DIR, "email-sender-exception-sends.log")
 _EXEMPT_FLAGS = ({"--to", "--cc", "--subject", "--body", "--attach"}, set())
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -1408,23 +1425,32 @@ def _one_piece(raw: str, text: str) -> bool:
     return raw == text or raw == "'" + text + "'" or raw == '"' + text + '"'
 
 
-def exempt_literal_envelope(cmd: str, cwd, script: str):
+def _exempt_pick(interp: str, script: str):
+    """The literal-shape picker of an exception entry: `<interp> -E -s <script> FLAGS...` (SENDERINTERP1217)."""
+    head = [interp] + _EXEMPT_INTERP_OPTS + [script]
+
+    def pick(words, _cwd):
+        return (len(head) - 1, _EXEMPT_FLAGS, None) if words[:len(head)] == head else None
+    return pick
+
+
+def exempt_literal_envelope(cmd: str, cwd, script: str, interp: str):
     """(env, attached, '') for a literal call of the exempted sender `script`, read from the SCANNER's words -- the
     list the shape was accepted on, i.e. what the shell hands the sender; else (None, None, why).
     env has the extractor's keys (to, cc, bcc, text, unreadable_reason, attachments when there are any), built the
     way the extractor builds them, so the anchor of a plainly written letter is unchanged. attached is
     [(ref, bytes)], the bytes the digests were taken from."""
-    def pick(words, _cwd):
-        return (1, _EXEMPT_FLAGS, None) if words[:2] == ["python3", script] else None
-    p = _literal_sender_parse(cmd, cwd, pick)
+    p = _literal_sender_parse(cmd, cwd, _exempt_pick(interp, script))
     if p is None:
         return None, None, "nem a kuldo literal alakja"
     s = p["s"]
     if "\\\n" in s[:p["head_end"]]:
         return None, None, "sorfolytatas (\\ + ujsor) van a parancsban"
     raws = [s[a:b] for a, b in p["spans"]]
-    if raws[0] != "python3" or not _one_piece(raws[1], script):
-        return None, None, "a python3 vagy a kuldo utja idezojellel tort"
+    # SENDERINTERP1217: the interpreter and its options are bare words; the script path one piece
+    k = 1 + len(_EXEMPT_INTERP_OPTS)
+    if raws[:k] != [interp] + _EXEMPT_INTERP_OPTS or not _one_piece(raws[k], script):
+        return None, None, "az interpreter, a -E -s vagy a kuldo utja idezojellel tort"
     buckets = {"--to": [], "--cc": [], "--attach": []}
     parts = []
     for name, value, fi, vi in p["flags"]:
@@ -1492,6 +1518,11 @@ def _valid_exception(e) -> bool:
     if not (isinstance(script, str) and os.path.isabs(script) and script.endswith(".py")
             and os.path.normpath(script) == script):
         return False
+    # SENDERINTERP1217: the interpreter is pinned by the owner too (see interpreter_trusted)
+    interp = e.get("interpreter")
+    if not (isinstance(interp, str) and os.path.isabs(interp) and os.path.normpath(interp) == interp
+            and _EXEMPT_INTERP_NAME.fullmatch(os.path.basename(interp))):
+        return False
     if not (isinstance(frm, str) and re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", frm)):
         return False
     if not (isinstance(pins, dict) and os.path.basename(script) in pins):
@@ -1546,9 +1577,56 @@ def exception_pins_hold(exc):
     return True, "ok"
 
 
+def _trusted_dir_chain(folder: str):
+    """(ok, detail): every directory from / down to `folder` (already its own realpath) is a real directory of a
+    trusted owner that group and others cannot write; a sticky ancestor (like /tmp) may be writable, `folder`
+    itself may not. Raises OSError (the callers turn it into a refusal)."""
+    chain, p = [], folder
+    while True:
+        chain.append(p)
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    for p in reversed(chain):
+        st = os.lstat(p)
+        if not stat.S_ISDIR(st.st_mode):
+            return False, f"{p}: nem mappa"
+        if st.st_uid not in _SENDER_TRUSTED_UIDS:
+            return False, f"{p}: a tulajdonosa nem megbizhato (uid {st.st_uid})"
+        if st.st_mode & 0o022 and not (p != folder and st.st_mode & stat.S_ISVTX):
+            return False, f"{p}: irhato a csoportnak vagy masnak"
+    return True, "ok"
+
+
+def interpreter_trusted(interp: str):
+    """(ok, detail): SENDERINTERP1217. The pinned interpreter is what runs, and nobody but a trusted owner (root)
+    can change it, now or between this check and the run: the path is its own realpath (no symlink at any level:
+    a link's target would be another file than the one checked), a regular file with an execute bit, of a trusted
+    owner, not writable by group or others, and every directory above it passes _trusted_dir_chain. The gate
+    never executes it. A gate running as root grants nothing."""
+    try:
+        if getattr(os, "geteuid", lambda: -1)() == 0:
+            return False, "a kapu rootkent fut"
+        if os.path.realpath(interp) != interp:
+            return False, "az interpreter utja nem a sajat valodi utja (szimlink)"
+        st = os.lstat(interp)
+        if not stat.S_ISREG(st.st_mode):
+            return False, "az interpreter nem sima fajl"
+        if not st.st_mode & 0o111:
+            return False, "az interpreter nem futtathato"
+        if st.st_uid not in _SENDER_TRUSTED_UIDS:
+            return False, f"az interpreter tulajdonosa nem megbizhato (uid {st.st_uid})"
+        if st.st_mode & 0o022:
+            return False, "az interpreter irhato a csoportnak vagy masnak"
+        return _trusted_dir_chain(os.path.dirname(interp))
+    except OSError as err:
+        return False, f"az interpreter nem vizsgalhato ({err.strerror})"
+
+
 def sender_folder_trusted(folder: str):
     """(ok, detail): SENDERTRUST1211. Nobody but a trusted owner (_SENDER_TRUSTED_UIDS: root) can change what
-    `python3 <folder>/<script>` loads from the script's own folder, now or between this check and the run:
+    `<interpreter> -E -s <folder>/<script>` loads from the script's own folder, now or between this check and the run:
     - the folder is its own realpath, and every directory from / down to it is a real directory of a trusted owner
       that group and others cannot write. A sticky ancestor (like /tmp) may be writable: there only the owner of
       an entry can rename or remove it, and the next component is itself checked. Without the ancestors the check
@@ -1556,32 +1634,16 @@ def sender_folder_trusted(folder: str):
     - EVERYTHING in the folder, at any depth (the pinned files, any other module, __pycache__ and what it holds),
       is a regular file or a directory of a trusted owner, not writable by group or others, and no symlink.
     A gate running as root grants nothing (as the named-script exception: there is no one to be protected from).
-    NOT covered, and outside what this hook can see (the review's L4): what the bare word `python3` resolves to
-    on the session's PATH, and the environment the sender starts in -- PYTHONPATH, PYTHONSTARTUP, a usercustomize
-    or .pth file in the user's site-packages all load code into the exempted sender without touching its folder.
-    The exemption is only as strong as the owner's hold on the shell start-up files and the user site of the
-    account the agent runs as; a sender started as `python3 -I` (and importing its siblings itself) would close
-    that part."""
+    The interpreter and the environment the sender starts in are interpreter_trusted's and `-E -s`'s part
+    (SENDERINTERP1217)."""
     try:
         if getattr(os, "geteuid", lambda: -1)() == 0:
             return False, "a kapu rootkent fut"
         if os.path.realpath(folder) != folder:
             return False, "a kuldo mappajanak utja nem a sajat valodi utja (szimlink)"
-        chain, p = [], folder
-        while True:
-            chain.append(p)
-            parent = os.path.dirname(p)
-            if parent == p:
-                break
-            p = parent
-        for p in reversed(chain):
-            st = os.lstat(p)
-            if not stat.S_ISDIR(st.st_mode):
-                return False, f"{p}: nem mappa"
-            if st.st_uid not in _SENDER_TRUSTED_UIDS:
-                return False, f"{p}: a tulajdonosa nem megbizhato (uid {st.st_uid})"
-            if st.st_mode & 0o022 and not (p != folder and st.st_mode & stat.S_ISVTX):
-                return False, f"{p}: irhato a csoportnak vagy masnak"
+        ok, detail = _trusted_dir_chain(folder)
+        if not ok:
+            return False, detail
         seen, stack = 0, [folder]
         while stack:
             d = stack.pop()
@@ -1617,15 +1679,18 @@ def exempt_senders(cmd: str, cwd):
     excs, note = read_sender_exceptions()
     good, notes = [], [note] if note else []
     for exc in excs:
-        def pick(words, _cwd, _script=exc["script"]):
-            return (1, _EXEMPT_FLAGS, None) if words[:2] == ["python3", _script] else None
-        if _literal_sender_send(cmd, cwd, pick):
-            # SENDERTRUST1211: the folder first (what nobody else can change stays what the pins then measure)
-            ok, detail = sender_folder_trusted(os.path.dirname(exc["script"]))
-            if ok:
-                ok, detail = exception_pins_hold(exc)
+        if _literal_sender_send(cmd, cwd, _exempt_pick(exc["interpreter"], exc["script"])):
+            # SENDERINTERP1217: the interpreter first (if it is not the pinned one, none of the checks below runs)
+            ok, detail = interpreter_trusted(exc["interpreter"])
+            if not ok:
+                detail = f"az interpreter nem megbizhato ({detail})"
             else:
-                detail = f"a kuldo mappaja nem megbizhato ({detail})"
+                # SENDERTRUST1211: the folder first (what nobody else can change stays what the pins then measure)
+                ok, detail = sender_folder_trusted(os.path.dirname(exc["script"]))
+                if ok:
+                    ok, detail = exception_pins_hold(exc)
+                else:
+                    detail = f"a kuldo mappaja nem megbizhato ({detail})"
             if ok:
                 good.append(exc)
                 continue
@@ -2481,7 +2546,8 @@ def main():
         if cands:
             # SENDERTRUST1211: the letter is read from the scanner's words (every candidate names the same script),
             # and the extractor must read the same letter from the raw text; else no entry applies.
-            scan_env, attached, why = exempt_literal_envelope(cmd, payload.get("cwd"), cands[0]["script"])
+            scan_env, attached, why = exempt_literal_envelope(cmd, payload.get("cwd"), cands[0]["script"],
+                                                              cands[0]["interpreter"])
             if scan_env is not None:
                 same, why = envelopes_agree(scan_env, _load_collect_email_envelope()(tool, tool_input))
                 if not same:

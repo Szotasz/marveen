@@ -26,7 +26,8 @@ The test source itself must pass the same screen (it travels in such a package):
 assembled at run time, the deny term is a neutral made-up word, and every address uses an example domain.
 
 Harness: a temp install root with a symlinked scripts dir, its own autonomy-config and approvals DB, a fake pinned
-sender, a local HTTP server as the daily log (WEB_PORT points at it), the gate run as a subprocess.
+sender started by a fake pinned interpreter (SENDERINTERP1217: `<interpreter> -E -s <script> ...`, the interpreter
+a plain 0755 file the gate checks and never runs), a local HTTP server as the daily log (WEB_PORT points at it), the gate run as a subprocess.
 
 Run: python3 -I -B <thisfile>   Exit 0 = all pass.
 """
@@ -163,8 +164,24 @@ def make_sender(td, name="mbox_send.py"):
     return os.path.join(folder, name), pins
 
 
+def make_interp(td):
+    """SENDERINTERP1217: <td>/bin/python3, a regular 0755 file of the test's uid (trusted through WRAPPER) in a
+    0755 folder. The gate checks it and never runs it, so its content does not matter."""
+    folder = os.path.join(os.path.realpath(td), "bin")
+    os.makedirs(folder, exist_ok=True)
+    os.chmod(folder, 0o755)
+    path = os.path.join(folder, "python3")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexit 99\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+INTERP = None   # set to make_interp(td) once the temp root exists
+
+
 def entry(script, pins, frm="mbox" + "@" + "example.com", **extra):
-    e = {"script": script, "from": frm, "sha256": dict(pins), "decided": "owner, chat 1, test"}
+    e = {"script": script, "from": frm, "interpreter": INTERP, "sha256": dict(pins), "decided": "owner, chat 1, test"}
     e.update(extra)
     return e
 
@@ -212,7 +229,7 @@ def log_lines(store):
 
 
 def send(script, to, cc=None, attach=(), subject="Javitasok", body="Szia, csatolom a javitasokat.", extra=""):
-    parts = [f"python3 {script}"]
+    parts = [f"{INTERP} -E -s {script}"]
     for t in (to if isinstance(to, list) else [to]):
         parts.append(f"--to {shlex.quote(t)}")
     for c in (cc if isinstance(cc, list) else ([cc] if cc else [])):
@@ -266,6 +283,7 @@ def load_gate_module():
 
 with tempfile.TemporaryDirectory() as td_raw:
     td = os.path.realpath(td_raw)          # the gate wants each attachment to be its own realpath
+    INTERP = make_interp(td)
     script, pins = make_sender(td)
     att = os.path.join(td, "att")
     os.makedirs(att)
