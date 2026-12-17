@@ -275,6 +275,7 @@ describe('the skill approval queue uses it', () => {
   const SITES = [
     ['install a pending skill', "approve.addEventListener('click', async () => {", 'skills.pending.confirm_approve', false],
     ['reject a pending skill', "reject.addEventListener('click', async () => {", 'skills.pending.confirm_reject', true],
+    ['approve the selected pending skills', "bulkApprove.addEventListener('click', async () => {", 'skills.pending.confirm_bulk_approve', false],
   ] as const
 
   it.each(SITES)('%s: a confirmDialog with its own title and button, no native confirm()', (_name, anchor, key, danger) => {
