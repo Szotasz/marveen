@@ -182,3 +182,6 @@ local-hooks/
 /.codex-cli/
 /.codex-cli.tmp-*/
 /.codex-cli.old-*/
+
+# Install-local extra cases for the send-invocation conformance test (never shipped, never committed)
+/scripts/hooks/send-invocation-cases.local.json
