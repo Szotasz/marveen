@@ -9121,6 +9121,25 @@ export function resolveApproval(id: string, status: 'approved' | 'rejected' | 't
   `).run(status, now, resolvedBy, telegramMessageId ?? null, id).changes > 0
 }
 
+/**
+ * Tell the agent that must act on a decided request (for_agent, else the filer) that the decision exists: an agent
+ * that never polls would otherwise learn of it after the consume window (resolved_at + the default window) has run out.
+ * Best effort: a failed message never undoes or fails the decision.
+ */
+export function pushApprovalDecision(a: Approval | undefined): void {
+  if (!a || (a.status !== 'approved' && a.status !== 'rejected')) return
+  // The line goes out as from_agent='system', so no caller-written text may ride in it: the category (filer-chosen) and the
+  // recipient (self-declared agent_id) are pushed only in the shape routes/approvals.ts isCategoryKey / isForAgentName accept
+  // (copied here: db.ts cannot import a route). A row that fails either check is decided but not pushed.
+  const to = a.for_agent ?? a.agent_id
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(a.category) || !/^[A-Za-z0-9_-]{1,64}$/.test(to)) return
+  const parts = [`[APPROVAL_DECISION] id=${a.id}`, `category=${a.category}`, `status=${a.status}`, `resolved_at=${a.resolved_at}`]
+  if (a.status === 'approved' && a.resolved_at != null) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
+  try { createAgentMessage('system', to, parts.join(' ')) } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err), approvalId: a.id }, 'approval decision push failed; the decision stands')
+  }
+}
+
 // AGENTCREATEPR1-1119: the channel-independent decision core. A channel adapter (Slack, the Teams card, later more)
 // verifies on its own who decided, where and on which message, without any agent in the chain; the core then records
 // the decision with the same rules for every channel. The adapters keep their own decision rows (approval_slack_posts,
@@ -9203,6 +9222,7 @@ function runApprovalConsumer(approvalId: string): void {
   // would commit or roll back with the caller's, and a consumer that creates something must not.
   if (db.inTransaction) throw new Error('approval consumer called inside a transaction; it runs after the commit')
   const approval = getApproval(approvalId)
+  pushApprovalDecision(approval)
   if (approval?.status === 'rejected') {
     const hook = approvalRejectionHooks.get(approval.category)
     if (!hook) return

@@ -9,7 +9,7 @@ import {
   consumeApproval, consumeCategoryApproval,
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
   createApproval, getApproval, resolveApproval, listApprovals, expireTimedOutApprovals,
-  createAgentMessage, setApprovalTelegramMessageId, decideApproval, markApprovalNotified,
+  createAgentMessage, pushApprovalDecision, setApprovalTelegramMessageId, decideApproval, markApprovalNotified,
   type Approval,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -1031,6 +1031,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
 
     const approval = getApproval(idMatch[1])
+    pushApprovalDecision(approval)
     // VOICEACTION1204: a rejection here is a plain status write (no decision core), so the main agent's short notice
     // is sent from here; it is sent once (the spec row's outcome).
     if (approval?.category === VOICE_ACTION_CATEGORY && approval.status === 'rejected') {
