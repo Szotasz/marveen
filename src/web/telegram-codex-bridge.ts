@@ -12,7 +12,8 @@
 //   steps loses nothing and queues nothing twice: the spool ref is derived from the update_id and the row is found
 //   again by its origin note. The spool entry's HMAC is over agent, ref and the JSON (as the Gromzo bridge's); an
 //   unsigned or wrongly signed entry is dropped with a warning, never delivered as a person's words.
-// - under any sandbox profile other than 'relay', an allowed sender who is not the owner is dropped with a log line.
+// - the sandbox profile does not change delivery: under every profile an allowed sender who is not the owner is
+//   delivered as that non-owner row, never as the owner.
 // - first round: private chats only, from the ids in the agent's own access.json allowlist. Groups, channels, edits and
 //   button presses are never delivered; media is not delivered as the person's words, only a line saying what was left
 //   out (and the caption), with no file id or file name in the row.
