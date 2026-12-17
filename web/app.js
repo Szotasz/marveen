@@ -7175,7 +7175,8 @@ function agentPkgCardState(pkg, view, installed) {
   const have = installed[pkg.slug]
   if (have) {
     const newer = agentPkgVersionCmp(pkg.version, have.version) === 1
-    return { kind: newer ? 'update' : 'installed', installed: have }
+    // MIOPKGUPDBTN1217 (V11): an update the build cannot take is locked up front, by the install branch's rule below.
+    return newer ? { kind: 'update', installed: have, lock: agentPkgUpdateLock(pkg, view) } : { kind: 'installed', installed: have }
   }
   if (cat.access === 'none') return { kind: 'locked_free' }
   if (cat.access === 'trial' && typeof cat.trial_pick === 'string' && cat.trial_pick !== pkg.slug) {
@@ -7453,7 +7454,17 @@ function agentCatalogCard(pkg, view, installed) {
   if (state.kind === 'installed' || state.kind === 'update') {
     const run = state.installed.running ? t('agentCatalog.running') : t('agentCatalog.stopped')
     foot.append(acEl('span', 'ac-state', t('agentCatalog.installed', { version: state.installed.version, run })))
-    if (state.kind === 'update') foot.append(acEl('span', 'ac-state ac-update', t('agentCatalog.update_available', { version: pkg.version })))
+    if (state.kind === 'update') {
+      foot.append(acEl('span', 'ac-state ac-update', t('agentCatalog.update_available', { version: pkg.version })))
+      const upd = acBtn('btn-primary ac-upd-btn', t('agentCatalog.upd.button', { version: pkg.version }), () => agentCatalogUpdateOpen(pkg, state.installed))
+      foot.append(upd)
+      if (state.lock) {
+        upd.disabled = true
+        foot.append(acEl('p', 'ac-muted ac-lock-why', state.lock.reason === 'old'
+          ? t('agentCatalog.upd.lock_old', { need: state.lock.need, have: state.lock.have })
+          : t('agentCatalog.upd.lock_kid')))
+      }
+    }
   } else if (state.kind === 'locked_free') {
     foot.append(acEl('span', 'ac-state ac-locked', t('agentCatalog.locked_free')))
   } else if (state.kind === 'locked_trial') {
@@ -7615,6 +7626,387 @@ async function agentCatalogStart(name, item, status, box) {
     await agentCatalogStart(name, item, status, box)
   })
   box.append(again)
+}
+
+// ===================== MIOPKGUPDBTN1217: the package update from the card (check -> decisions -> apply) =====================
+// The page over POST /api/agents/<name>/package/check and /apply (src/web/routes/agent-packages.ts). The check writes
+// nothing; the apply runs the server's one block. Every server field, the file texts too, reaches the DOM as text.
+
+/** V11: why this build cannot take the update (the install branch's rule in agentPkgCardState), or null. */
+function agentPkgUpdateLock(pkg, view) {
+  if (agentPkgVersionCmp(view.marveenVersion, pkg.min_marveen_version) === -1) {
+    return { reason: 'old', need: pkg.min_marveen_version, have: view.marveenVersion }
+  }
+  if (typeof pkg.kid !== 'string' || !(view.knownKids || []).includes(pkg.kid)) return { reason: 'kid' }
+  return null
+}
+
+/**
+ * The answers the apply needs, from the check body alone (update.ts checkDecisions, 8.5): every skill folder, and every
+ * per-file decision except one a folder kept as mine holds (its skillFolders[].filePaths). `missing` is sorted the way
+ * the server's decision_required.paths is; `body` carries only keys the check gave, with an allowed choice.
+ */
+function agentPkgDecisions(check, answers) {
+  const missing = []
+  const body = {}
+  const held = new Set()
+  for (const f of (Array.isArray(check.skillFolders) ? check.skillFolders : [])) {
+    const a = answers[f.folder]
+    if (a === 'take-package' || a === 'keep-mine') body[f.folder] = a
+    else missing.push(f.folder)
+    if (a === 'keep-mine') for (const p of (f.filePaths || [])) held.add(p)
+  }
+  for (const it of (Array.isArray(check.items) ? check.items : [])) {
+    if (it.action !== 'decide' || it.folder !== undefined || held.has(it.path)) continue
+    const a = answers[it.path]
+    if ((it.choices || []).includes(a)) body[it.path] = a
+    else missing.push(it.path)
+  }
+  return { missing: missing.sort(), body }
+}
+
+/** V13: whole minutes to wait from a 429's retryAfterSeconds, at least 1; null without a number. */
+function agentPkgRetryMinutes(d) {
+  const s = d && d.retryAfterSeconds
+  return typeof s === 'number' && Number.isFinite(s) && s >= 0 ? Math.max(1, Math.ceil(s / 60)) : null
+}
+function agentPkgUpdateErrorText(d) {
+  if (d && d.error === 'rate_limited' && agentPkgRetryMinutes(d) !== null) return t('agentCatalog.upd.rate_limited_in', { n: agentPkgRetryMinutes(d) })
+  const text = agentPkgErrorText(d)
+  return d && Array.isArray(d.paths) && d.paths.length ? `${text} ${t('agentCatalog.upd.affected', { paths: d.paths.join(', ') })}` : text
+}
+
+// The step an update error belongs to. The check's list is download, verify, compare; the apply's is download and
+// verify again, compare the decisions, write. Not agentPkgErrorStep: its default is the install's fourth step.
+const AGENT_PKG_UPDATE_ERR_STAGE = {
+  unknown_kid: 'verify', incompatible: 'verify', package_rejected: 'verify',
+  downgrade_refused: 'compare', version_conflict: 'compare', plan_changed: 'compare', decision_required: 'compare',
+  path_blocked: 'write', update_failed: 'write',
+}
+function agentPkgUpdateErrorIndex(d, apply) {
+  const stage = (d && AGENT_PKG_UPDATE_ERR_STAGE[d.error]) || 'download'
+  return (apply ? { download: 0, verify: 0, compare: 1, write: 2 } : { download: 0, verify: 1, compare: 2, write: 2 })[stage]
+}
+const AGENT_PKG_UPDATE_CHECK_STEPS = ['download', 'verify', 'compare']
+const AGENT_PKG_UPDATE_APPLY_STEPS = ['download_again', 'compare_again', 'write']
+
+function agentPkgUpdateSteps(keys) {
+  const box = acEl('div', 'ac-upd-steps')
+  const ol = acEl('ol', 'ac-steps')
+  const items = keys.map((k) => {
+    const li = acEl('li', 'ac-step', t(`agentCatalog.upd.step.${k}`))
+    ol.append(li)
+    return li
+  })
+  const status = acEl('p', 'ac-muted', t('agentCatalog.upd.working'))
+  box.append(ol, status)
+  return { box, items, status }
+}
+function agentPkgUpdateStepsFail(steps, i, text) {
+  for (let k = 0; k < i; k++) steps.items[k].classList.add('ac-done')
+  steps.items[i].classList.add('ac-failed')
+  steps.status.className = 'ac-error'
+  steps.status.textContent = text
+}
+
+/** The installed version of `slug` now, or null: the re-measure after an apply whose answer was lost (V12). */
+async function agentCatalogInstalledVersion(slug) {
+  try {
+    const a = await readActionReply(await fetch('/api/agents'))
+    const list = Array.isArray(a.body) ? a.body : (Array.isArray(a.body.agents) ? a.body.agents : [])
+    const hit = list.find((ag) => ag && ag.package && ag.package.slug === slug)
+    return hit ? hit.package.version : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * V9: the update runs in a dialog. Every way of closing it (its close button, Cancel, the backdrop, Escape) goes
+ * through the one close check: refused while the apply runs; otherwise the overlay goes, a late answer is dropped
+ * (the run token), and the catalog reloads if an apply ran. The catalog stays busy (no install meanwhile) until then.
+ */
+function agentCatalogUpdateOpen(pkg, installed) {
+  if (agentCatalogState.busy) return null
+  agentCatalogState.busy = true
+  const s = { run: 0, applying: false, applied: false, check: null, answers: {} }
+  const overlay = acEl('div', 'modal-overlay ac-upd-overlay')
+  const modal = acEl('div', 'modal modal-wide ac-upd')
+  modal.setAttribute('role', 'dialog')
+  modal.setAttribute('aria-modal', 'true')
+  modal.setAttribute('aria-labelledby', 'acUpdTitle')
+  const header = acEl('div', 'modal-header')
+  const head = acEl('div')
+  const title = acEl('h2', null, t('agentCatalog.upd.title', { title: pkg.title || pkg.slug }))
+  title.id = 'acUpdTitle'
+  const versions = acEl('p', 'ac-muted', `v${installed.version} → v${pkg.version}`)
+  head.append(title, versions)
+  const ctl = { overlay, body: acEl('div', 'modal-body ac-upd-body'), versions, pkg, installed, s }
+  const x = acBtn('modal-close', '×', () => requestOverlayClose(overlay))
+  x.setAttribute('aria-label', t('agentCatalog.upd.close'))
+  header.append(head, x)
+  modal.append(header, ctl.body)
+  overlay.append(modal)
+  attachOverlayCloseGuard(overlay, async () => {
+    if (s.applying) return false
+    s.run++
+    setTimeout(() => {
+      overlay.remove()
+      agentCatalogState.busy = false
+      if (s.applied) loadAgentCatalogPage()
+    }, 0)
+    return true
+  })
+  document.body.append(overlay)
+  openModal(overlay)
+  agentCatalogUpdateCheck(ctl)
+  return ctl
+}
+
+function agentCatalogUpdateActions(ctl, extra) {
+  const row = acEl('div', 'ac-actions')
+  row.append(acBtn('btn-secondary', t('agentCatalog.upd.close'), () => requestOverlayClose(ctl.overlay)), ...extra)
+  return row
+}
+function agentCatalogUpdateAgain(ctl) {
+  return acBtn('btn-primary', t('agentCatalog.upd.again'), () => agentCatalogUpdateCheck(ctl))
+}
+
+async function agentCatalogUpdateCheck(ctl, notice) {
+  const { s } = ctl
+  const run = ++s.run
+  s.check = null
+  s.answers = {}
+  const steps = agentPkgUpdateSteps(AGENT_PKG_UPDATE_CHECK_STEPS)
+  steps.box.append(acEl('p', 'ac-muted', t('agentCatalog.upd.check_writes_nothing')))
+  ctl.body.replaceChildren(steps.box)
+  let r
+  try {
+    r = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(ctl.installed.name)}/package/check`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    }))
+  } catch {
+    r = { ok: false, body: {} }
+  }
+  if (run !== s.run) return
+  if (!r.ok) {
+    agentPkgUpdateStepsFail(steps, agentPkgUpdateErrorIndex(r.body, false), agentPkgUpdateErrorText(r.body))
+    steps.box.append(agentCatalogUpdateActions(ctl, [agentCatalogUpdateAgain(ctl)]))
+    return
+  }
+  const c = r.body
+  if (c.kind !== 'upgrade' || !c.available || !Array.isArray(c.items)) {
+    // An earlier apply finished (its answer may have been lost): nothing to update; the catalog reloads on close.
+    for (const li of steps.items) li.classList.add('ac-done')
+    steps.status.className = 'ac-ok'
+    steps.status.textContent = t('agentCatalog.upd.latest')
+    s.applied = true
+    steps.box.append(agentCatalogUpdateActions(ctl, []))
+    return
+  }
+  s.check = c
+  ctl.versions.textContent = `v${c.installed.version} → v${c.available.version}`
+  agentCatalogUpdateDecide(ctl, notice)
+}
+
+function agentPkgUpdateEffect(it) {
+  if (it.state === 'blocked') return 'blocked'
+  if (it.folder !== undefined) return it.newSha256 === null ? 'folder_delete' : 'folder'
+  return it.action
+}
+
+function agentCatalogUpdateChoice(label, sub, onPick) {
+  const b = acBtn('ac-choice', null, onPick)
+  b.append(acEl('span', 'ac-choice-label', label), acEl('span', 'ac-choice-sub', sub))
+  b.setAttribute('aria-pressed', 'false')
+  return b
+}
+
+function agentCatalogUpdateText(head, text, note) {
+  const det = acEl('details', 'ac-upd-text')
+  det.open = true
+  det.append(acEl('summary', null, head))
+  if (note) det.append(acEl('p', 'ac-muted', note))
+  if (typeof text === 'string') det.append(acEl('pre', null, text))
+  return det
+}
+
+function agentCatalogUpdateDecide(ctl, notice) {
+  const { s } = ctl
+  const c = s.check
+  const box = acEl('div', 'ac-upd-decide')
+  if (notice) box.append(acEl('p', 'ac-warn', notice))
+  if (c.interruptedUpdate) {
+    const at = new Date(c.interruptedUpdate.startedAt)
+    box.append(acEl('p', 'ac-note', t('agentCatalog.upd.resume', {
+      from: c.interruptedUpdate.from, to: c.interruptedUpdate.to,
+      at: Number.isNaN(at.getTime()) ? c.interruptedUpdate.startedAt : at.toLocaleString(),
+    })))
+  }
+  // V3: what runs by itself, as a line and a full list; deletes stand out.
+  const auto = c.items.filter((i) => i.action !== 'decide' && i.state !== 'blocked')
+  const count = (a) => auto.filter((i) => i.action === a).length
+  box.append(acEl('p', null, t('agentCatalog.upd.summary', { write: count('write'), del: count('delete'), keep: count('keep') })))
+  const all = acEl('details', 'ac-upd-all')
+  all.append(acEl('summary', null, t('agentCatalog.upd.all_files', { n: c.items.length })))
+  const ul = acEl('ul', 'ac-files')
+  for (const it of c.items) {
+    const eff = agentPkgUpdateEffect(it)
+    const li = acEl('li', eff === 'delete' || eff === 'folder_delete' ? 'ac-upd-del' : null, `${it.disk} · ${t(`agentCatalog.upd.eff.${eff}`)}`)
+    ul.append(li)
+  }
+  all.append(ul)
+  box.append(all)
+  // A link on a path refuses every apply (update.ts:307): said now, before any answer is asked for.
+  const blocked = c.items.filter((i) => i.state === 'blocked')
+  if (blocked.length) {
+    box.append(acEl('p', 'ac-warn', `${t('agentCatalog.err.path_blocked')} ${t('agentCatalog.upd.affected', { paths: blocked.map((i) => i.disk).join(', ') })}`))
+  }
+  const hint = acEl('span', 'ac-muted ac-upd-hint')
+  const go = acBtn('btn-primary ac-upd-go', t('agentCatalog.upd.go'), () => agentCatalogUpdateApply(ctl))
+  const cards = []
+  const refresh = () => {
+    const { missing } = agentPkgDecisions(c, s.answers)
+    const held = new Set()
+    for (const f of (c.skillFolders || [])) if (s.answers[f.folder] === 'keep-mine') for (const p of (f.filePaths || [])) held.add(p)
+    for (const k of cards) {
+      k.card.hidden = held.has(k.key)
+      for (const [v, b] of k.buttons) {
+        const on = s.answers[k.key] === v
+        b.className = on ? 'ac-choice ac-choice-on' : 'ac-choice'
+        b.setAttribute('aria-pressed', on ? 'true' : 'false')
+      }
+    }
+    if (decideHead) decideHead.textContent = t('agentCatalog.upd.decide_head', { n: missing.length })
+    go.disabled = blocked.length > 0 || missing.length > 0
+    hint.textContent = blocked.length ? '' : (missing.length ? t('agentCatalog.upd.missing_n', { n: missing.length }) : t('agentCatalog.upd.all_set'))
+  }
+  const pick = (key, v) => () => { s.answers[key] = v; refresh() }
+  const fileItems = c.items.filter((i) => i.action === 'decide' && i.folder === undefined)
+  const folders = Array.isArray(c.skillFolders) ? c.skillFolders : []
+  const decideHead = fileItems.length || folders.length ? acEl('h3', 'ac-upd-head') : null
+  if (decideHead) box.append(decideHead)
+  for (const it of fileItems) {
+    const card = acEl('div', 'ac-upd-item')
+    card.append(acEl('code', 'ac-upd-path', it.disk))
+    const removed = it.texts && it.texts.package === null
+    const missingOnDisk = it.state === 'missing'
+    card.append(acEl('p', null, t(`agentCatalog.upd.why.${missingOnDisk ? 'missing' : (it.state === 'foreign' ? 'foreign' : (removed ? 'removed' : 'modified'))}`)))
+    const row = acEl('div', 'ac-choices')
+    const buttons = []
+    if ((it.choices || []).includes('take-package')) {
+      const [l, sub] = removed ? ['take_delete', 'take_sub'] : (missingOnDisk ? ['take', 'take_restore_sub'] : ['take', 'take_sub'])
+      const b = agentCatalogUpdateChoice(t(`agentCatalog.upd.${l}`), t(`agentCatalog.upd.${sub}`), pick(it.path, 'take-package'))
+      row.append(b)
+      buttons.push(['take-package', b])
+    }
+    if ((it.choices || []).includes('keep-mine')) {
+      const b = agentCatalogUpdateChoice(t(`agentCatalog.upd.${missingOnDisk ? 'keep_missing' : 'keep'}`), t(`agentCatalog.upd.${removed ? 'keep_removed_sub' : 'keep_sub'}`), pick(it.path, 'keep-mine'))
+      row.append(b)
+      buttons.push(['keep-mine', b])
+    } else {
+      card.append(acEl('p', 'ac-muted', t('agentCatalog.upd.required')))
+    }
+    card.append(row)
+    // V2: both texts in full, open, as the skill approval shows them.
+    const tx = it.texts || {}
+    const mineNote = tx.diskBinary ? t('agentCatalog.upd.text_binary') : (tx.disk === null ? t('agentCatalog.upd.text_missing') : (tx.diskTruncated ? t('agentCatalog.upd.text_truncated') : null))
+    card.append(agentCatalogUpdateText(t('agentCatalog.upd.mine'), tx.disk, mineNote))
+    card.append(agentCatalogUpdateText(t('agentCatalog.upd.pkg'), tx.package, tx.package === null ? t('agentCatalog.upd.text_removed') : null))
+    box.append(card)
+    cards.push({ key: it.path, card, buttons })
+  }
+  // V4: the findings are the whole package's (update.ts updateSkillReport), so one line, before the folders.
+  const findings = c.skillReport && c.skillReport.findings ? Object.values(c.skillReport.findings).reduce((a, n) => a + (typeof n === 'number' ? n : 0), 0) : 0
+  if (findings > 0) box.append(acEl('p', 'ac-warn', t('agentCatalog.upd.findings', { n: findings })))
+  const collisions = Array.isArray(c.globalNameCollisions) ? c.globalNameCollisions : []
+  for (const f of folders) {
+    const card = acEl('div', 'ac-upd-item ac-upd-folder')
+    card.append(acEl('code', 'ac-upd-path', `.claude/${f.folder}`), acEl('span', 'ac-muted', t('agentCatalog.upd.folder_meta', { n: (f.paths || []).length })))
+    card.append(acEl('p', null, t('agentCatalog.upd.folder_why')))
+    if (f.mixedWarning) card.append(acEl('p', 'ac-warn', t('agentCatalog.upd.folder_mixed')))
+    const name = f.folder.split('/')[1]
+    if (collisions.includes(name)) card.append(acEl('p', 'ac-muted', t('agentCatalog.upd.folder_collision', { name })))
+    const row = acEl('div', 'ac-choices')
+    const take = agentCatalogUpdateChoice(t('agentCatalog.upd.folder_take'), t('agentCatalog.upd.folder_take_sub'), pick(f.folder, 'take-package'))
+    const keep = agentCatalogUpdateChoice(t('agentCatalog.upd.folder_keep'), t('agentCatalog.upd.folder_keep_sub'), pick(f.folder, 'keep-mine'))
+    row.append(take, keep)
+    card.append(row)
+    box.append(card)
+    cards.push({ key: f.folder, card, buttons: [['take-package', take], ['keep-mine', keep]] })
+  }
+  const foot = acEl('div', 'ac-actions ac-upd-foot')
+  foot.append(hint, acBtn('btn-secondary', t('agentCatalog.cancel'), () => requestOverlayClose(ctl.overlay)), go)
+  box.append(foot)
+  ctl.body.replaceChildren(box)
+  refresh()
+}
+
+async function agentCatalogUpdateApply(ctl) {
+  const { s } = ctl
+  const c = s.check
+  if (!c) return
+  const { missing, body } = agentPkgDecisions(c, s.answers)
+  if (missing.length) return
+  const target = c.available.version
+  const run = ++s.run
+  s.applying = true
+  const steps = agentPkgUpdateSteps(AGENT_PKG_UPDATE_APPLY_STEPS)
+  const keepOpen = acEl('p', 'ac-muted', t('agentCatalog.upd.run_keep_open'))
+  steps.box.append(keepOpen)
+  ctl.body.replaceChildren(steps.box)
+  let r = null
+  try {
+    r = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(ctl.installed.name)}/package/apply`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planId: c.planId, decisions: body }),
+    }))
+  } catch {
+    // V12: the answer was lost; the apply may have finished. Measure, do not guess.
+    r = null
+  }
+  // Whatever came back, an apply ran: the catalog reloads when the dialog closes.
+  s.applied = true
+  keepOpen.remove()
+  try {
+    if (r === null) {
+      const v = await agentCatalogInstalledVersion(ctl.pkg.slug)
+      if (v === target) { agentCatalogUpdateDone(ctl, steps, target, null); return }
+      // No step is marked: which one the apply reached is not known.
+      steps.status.className = 'ac-error'
+      steps.status.textContent = t('agentCatalog.upd.lost')
+      steps.box.append(agentCatalogUpdateActions(ctl, [agentCatalogUpdateAgain(ctl)]))
+      return
+    }
+    if (run !== s.run) return
+    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body); return }
+    if (r.body.error === 'plan_changed') {
+      // V7 (first form): the 409's plan has no skillReport or collisions, so a fresh check, and every answer again.
+      s.applying = false
+      agentCatalogUpdateCheck(ctl, t('agentCatalog.err.plan_changed'))
+      return
+    }
+    agentPkgUpdateStepsFail(steps, agentPkgUpdateErrorIndex(r.body, true), agentPkgUpdateErrorText(r.body))
+    steps.box.append(agentCatalogUpdateActions(ctl, [agentCatalogUpdateAgain(ctl)]))
+  } finally {
+    s.applying = false
+  }
+}
+
+function agentCatalogUpdateDone(ctl, steps, version, body) {
+  for (const li of steps.items) li.classList.add('ac-done')
+  steps.status.className = 'ac-ok'
+  steps.status.textContent = t('agentCatalog.upd.done', { version })
+  if (body && body.applied) {
+    steps.box.append(acEl('p', null, t('agentCatalog.upd.done_counts', { write: body.applied.write || 0, del: body.applied.delete || 0 })))
+  }
+  const kept = body && Array.isArray(body.keptMine) ? body.keptMine : []
+  if (kept.length) {
+    const disk = new Map((ctl.s.check.items || []).map((i) => [i.path, i.disk]))
+    const ul = acEl('ul', 'ac-files')
+    for (const k of kept) ul.append(acEl('li', null, disk.get(k) || (k.startsWith('skills/') ? `.claude/${k}` : k)))
+    steps.box.append(acEl('p', null, t('agentCatalog.upd.kept')), ul)
+  }
+  steps.box.append(agentCatalogUpdateActions(ctl, []))
 }
 
 // HOSTINGERWIZERRI18N1122: the Claude step's errors come from the server in one fixed language (the Claude branch

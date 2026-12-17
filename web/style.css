@@ -8850,6 +8850,30 @@ body {
 .ac-step.ac-failed { color: var(--danger); font-weight: 600; }
 .ac-step.ac-failed::after { content: " \2717"; }
 .ac-panel-slot:empty { display: none; }
+.ac-lock-why { flex-basis: 100%; margin: 0; }
+/* MIOPKGUPDBTN1217: the package update dialog (V9: full width on a phone). */
+.ac-upd { max-width: 760px; }
+.ac-upd-body, .ac-upd-decide, .ac-upd-steps { display: flex; flex-direction: column; gap: 12px; }
+.ac-upd-body p { margin: 0; font-size: 14px; }
+.ac-note { color: var(--text-secondary); background: var(--accent-soft); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; }
+.ac-upd-all summary, .ac-upd-text summary { cursor: pointer; font-size: 13px; padding: 4px 0; }
+.ac-upd-del { font-weight: 600; }
+.ac-upd-head { margin: 4px 0 0; font-size: 15px; font-weight: 600; }
+.ac-upd-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ac-upd-item[hidden] { display: none; }
+.ac-upd-path { font-family: var(--font-mono, monospace); font-size: 13px; overflow-wrap: anywhere; }
+.ac-choices { display: flex; gap: 8px; }
+.ac-choice { flex: 1; text-align: left; padding: 10px 12px; min-height: 44px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.ac-choice-on { border: 2px solid var(--accent); background: var(--accent-soft); }
+.ac-choice-sub { font-size: 12px; color: var(--text-muted); }
+.ac-upd-text pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; background: var(--bg-code); border-radius: var(--radius-sm); padding: 10px 12px; margin: 6px 0 0; max-height: 320px; overflow: auto; }
+.ac-upd-foot { align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 12px; }
+.ac-upd-hint { margin-right: auto; }
+.ac-upd .ac-actions .btn-primary { width: auto; }
+@media (max-width: 640px) {
+  .ac-upd-overlay .modal.ac-upd { width: 100%; max-width: 100%; max-height: 100vh; border-radius: 0; }
+  .ac-choices { flex-direction: column; }
+}
 @media (max-width: 640px) {
   .ac-list { grid-template-columns: 1fr; }
   .ac-panel { max-width: none; }
