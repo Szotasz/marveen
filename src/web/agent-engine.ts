@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { atomicWriteFileSync } from './atomic-write.js'
@@ -43,6 +43,8 @@ export interface AgentEngineConfig {
   /** CODEXUI1213: the model and reasoning effort a Codex agent starts with (`-m`, `-c model_reasoning_effort=`); absent = Codex's own default. */
   codexModel?: string
   codexEffort?: string
+  /** The owner's per-agent Codex executable (a canary); absolute path, held only in the boundary record. */
+  codexBinary?: string
 }
 
 // CODEXUI1213: a Codex model or effort value travels on the launch argv, so it is held to an argv-safe shape: letters,
@@ -70,6 +72,103 @@ export function codexLaunchValues(config: Record<string, unknown>, engine: Agent
   if (model !== undefined) out.codexModel = model
   if (effort !== undefined) out.codexEffort = effort
   return out
+}
+
+export function resolveCodexBinary(value: unknown, engine: AgentEngine): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !isAbsolute(value) || value.split('/').includes('..') || /[\x00-\x1f\x7f-\x9f]/.test(value)) {
+    throw new Error('codexBinary must be an absolute executable path without parent traversal or control characters')
+  }
+  if (engine !== 'codex') throw new Error('codexBinary is only valid for engine=codex')
+  return value
+}
+
+// CODEXBINWS1216 (the security review of #3499, 2026-12-16): a relay Codex agent writes its own workspace (its
+// sandbox's only writable root: /tmp and $TMPDIR are excluded) and its codexConfigDir is its Codex home. A codexBinary
+// inside either could be replaced by the agent itself, and the next start would run it outside the sandbox. The
+// literal path and the real path both count, for the binary and for each root; a path that does not exist (yet)
+// resolves through its deepest existing ancestor. A path that cannot be examined is refused.
+// Every symlink the resolution passes through counts too, at its real location: an agent could repoint a link
+// inside a root. So does the first missing entry a symlink leads to (an agent could create it), and a root that
+// is a dangling symlink counts where it would be created.
+function realPathThroughAncestors(p: string): string {
+  const rest: string[] = []
+  let cur = p
+  for (;;) {
+    try {
+      return join(realpathSync.native(cur), ...rest)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${cur})`)
+      const parent = dirname(cur)
+      if (parent === cur) return p
+      rest.unshift(basename(cur))
+      cur = parent
+    }
+  }
+}
+
+function isAtOrBelow(path: string, root: string): boolean {
+  const r = relative(root, path)
+  return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r))
+}
+
+// CODEXBINWS1216 follow-up: walk `p` the way the system resolves it. `cur` is always a fully resolved directory, so
+// join(cur, segment) is where that entry really lives. Returns the real location of every symlink passed through, in
+// order, and where the path ends: its real path, or, at the first missing entry, that entry's location (`missing`) and
+// the path the rest would take below it (`end`). Whoever can create the missing entry decides what the rest resolves
+// to, so its location counts like a hop. Any other error, or more than 40 links, means the path cannot be examined and
+// is refused.
+function walkSymlinks(p: string): { hops: string[]; missing?: string; end: string } {
+  const hops: string[] = []
+  let pending = p.split(sep).filter(s => s !== '')
+  let cur: string = sep
+  let links = 0
+  while (pending.length) {
+    const seg = pending.shift() as string
+    if (seg === '.') continue
+    if (seg === '..') { cur = dirname(cur); continue }
+    const next = join(cur, seg)
+    let isLink: boolean
+    try {
+      isLink = lstatSync(next).isSymbolicLink()
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return { hops, missing: next, end: join(next, ...pending) }
+      throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${next})`)
+    }
+    if (!isLink) { cur = next; continue }
+    if (++links > 40) throw new Error(`codexBinary cannot be examined (too many symbolic links at ${next})`)
+    hops.push(next)
+    let target: string
+    try {
+      target = readlinkSync(next)
+    } catch (err) {
+      throw new Error(`codexBinary cannot be examined (${(err as NodeJS.ErrnoException).code ?? 'error'} at ${next})`)
+    }
+    if (isAbsolute(target)) cur = sep
+    pending = [...target.split(sep).filter(s => s !== ''), ...pending]
+  }
+  return { hops, end: cur }
+}
+
+export function refuseAgentWritableCodexBinary(binary: string | undefined, roots: Array<string | null | undefined>): void {
+  if (binary === undefined) return
+  const real = realPathThroughAncestors(binary)
+  const walk = walkSymlinks(binary)
+  const baseForms = [binary, real, ...walk.hops, ...(walk.missing !== undefined ? [walk.missing] : []), walk.end]
+  // On a case-insensitive file system (macOS) the canonical letter case comes only from realpath(3), so each form
+  // also counts with its parent resolved, on the binary side and on the root side (CODEXBINCASE1216).
+  const withParent = (f: string): string => join(realPathThroughAncestors(dirname(f)), basename(f))
+  const forms = [...baseForms, ...baseForms.map(withParent)]
+  for (const root of roots) {
+    if (!root) continue
+    const baseRootForms = [root, realPathThroughAncestors(root), walkSymlinks(root).end]
+    const rootForms = [...baseRootForms, ...baseRootForms.map(withParent)]
+    if (forms.some(f => rootForms.some(r => isAtOrBelow(f, r)))) {
+      throw new Error(`codexBinary must not be inside the agent's workspace or its codexConfigDir (${root}): the agent could replace it`)
+    }
+  }
 }
 
 export function resolveAgentEngine(value: unknown): AgentEngine {
@@ -118,6 +217,7 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   // (its writable workspace) never carries them, so a stale copy there cannot outlive a clear.
   delete persisted.codexModel
   delete persisted.codexEffort
+  delete persisted.codexBinary
   return persisted
 }
 
@@ -148,7 +248,11 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
     if (hasChannel || bindings) throw new Error('Codex agents cannot own channel bindings')
     if (config.remoteHost || config.runAsUser) throw new Error('Codex pilot agents must run locally as the dashboard user')
   }
-  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine), ...codexLaunchValues(config, engine) }
+  const codexIdentity = resolveCodexIdentity(config.codexIdentity, engine)
+  const codexSandbox = resolveCodexSandbox(config.codexSandbox, engine)
+  const launch = codexLaunchValues(config, engine)
+  const codexBinary = resolveCodexBinary(config.codexBinary, engine)
+  return { engine, codexConfigDir, codexIdentity, codexSandbox, ...launch, ...(codexBinary !== undefined ? { codexBinary } : {}) }
 }
 
 // CODEXUI1213: the Codex home the server gives an agent created without a codexConfigDir (the form never sends a path):

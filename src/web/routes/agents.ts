@@ -1,5 +1,5 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
-import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
 import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
 import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
@@ -1702,8 +1702,21 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (data && data.engine === 'codex' && (data.codexSandbox === undefined || data.codexSandbox === null)) {
       data.codexSandbox = mayActAsOwner(ctx.auth, req) ? 'full-access' : 'relay'
     }
+    // The per-agent Codex executable is the owner's alone, like a PUT of it: the first-run token may not name one.
+    if (data?.codexBinary !== undefined && !mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'codexBinary needs the dashboard login (an owner session).', fields: ['codexBinary'] }, 403)
+      return true
+    }
     let engineConfig
-    try { engineConfig = validateAgentEngine(data) }
+    try {
+      engineConfig = validateAgentEngine(data)
+      // CODEXBINWS1216: the same rule as validateAgentEngineConfig, for the agent this create makes (by the
+      // sanitized id createAgentFromSpec uses), before anything is written.
+      if (engineConfig.codexBinary !== undefined) {
+        const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
+        refuseAgentWritableCodexBinary(engineConfig.codexBinary, [id ? agentDir(id) : null, engineConfig.codexConfigDir])
+      }
+    }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
     // 'full-access' is the owner's alone: the first-run token that may create an agent above may not create one
     // without a sandbox, whether it asks for it or not.
@@ -3170,7 +3183,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
       engine?: AgentEngine; codexConfigDir?: string; codexSandbox?: unknown; codexIdentity?: unknown
-      codexModel?: unknown; codexEffort?: unknown
+      codexModel?: unknown; codexEffort?: unknown; codexBinary?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3268,7 +3281,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
-    } else if (data.codexModel !== undefined || data.codexEffort !== undefined) {
+    } else if (data.codexModel !== undefined || data.codexEffort !== undefined || data.codexBinary !== undefined) {
+      if (data.codexBinary !== undefined && isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its codexBinary' }, 409); return true }
       // CODEXUI1213: the model and the effort are launch-only. They change no home, sandbox or identity, so no stop and
       // no preflight: the store record takes them and the next start uses them. Pending and origin stay as they were.
       const before = readEngineBoundaryStore()
