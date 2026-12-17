@@ -288,3 +288,53 @@ describe('fleet import: control and bidi characters in card text and comments (K
     expect(JSON.stringify(line)).not.toContain(B(0x202e))
   })
 })
+
+// KANBANCARDEXISTS3211 (#3211): the card-exists triggers on kanban_comments and
+// kanban_card_events abort an INSERT whose card is not on this host, and the
+// whole import is one transaction -- without the importer's skip, one orphan
+// comment or event row would roll the entire restore back. The shape is not
+// exotic: a card skipped for missing required fields leaves its comments and
+// events behind, and the export honestly carries a deleted card's event rows
+// (deleteKanbanCard keeps them), so the target host never had their card.
+describe('fleet import: comments and events whose card is not on this host (KANBANCARDEXISTS3211)', () => {
+  const fleetOf = (kanban: Record<string, unknown>) => JSON.stringify({
+    ...JSON.parse(fleetWith([])), kanban: { cards: [], comments: [], cardEvents: [], labels: [], cardLabels: [], ...kanban },
+  })
+  const card = (id: string) => ({
+    id, title: `Card ${id}`, status: 'planned', priority: 'normal', sort_order: 0, created_at: 1, updated_at: 1,
+  })
+  const comment = (cardId: string) => ({ card_id: cardId, author: 'Geri', content: `comment ${cardId}`, created_at: 1 })
+  const event = (cardId: string) => ({ card_id: cardId, from_status: 'planned', to_status: 'in_progress', actor: 'Geri', created_at: 1 })
+
+  it("a skipped card's comments and events are skipped too, visibly, and the rest of the restore lands", () => {
+    initDatabase(':memory:')
+    logged.warns.length = 0
+    const applied = importFleet(fleetOf({
+      cards: [card('c-ok'), { ...card('c-broken'), title: undefined }],
+      comments: [comment('c-ok'), comment('c-broken')],
+      cardEvents: [event('c-ok'), event('c-broken')],
+    }), { apply: true }) as { errors?: string[] }
+    expect(applied.errors ?? []).toEqual([])
+    const db = getDb()
+    // what arrived: the whole card, its comment and its event; the broken
+    // card is not here, and neither are its rows
+    expect(db.prepare("SELECT id FROM kanban_cards WHERE id = 'c-broken'").get()).toBeUndefined()
+    expect(db.prepare("SELECT id FROM kanban_cards WHERE id = 'c-ok'").get()).toEqual({ id: 'c-ok' })
+    expect(db.prepare('SELECT card_id FROM kanban_comments').all()).toEqual([{ card_id: 'c-ok' }])
+    expect(db.prepare('SELECT card_id FROM kanban_card_events').all()).toEqual([{ card_id: 'c-ok' }])
+    // the skipped card's rows are named in the log, like the card itself is
+    const skipLines = logged.warns.filter((a) => String(a[1]).includes('whose card is not on this host'))
+    expect(skipLines.map((a) => (a[0] as { id: string }).id).sort()).toEqual(['c-broken', 'c-broken'])
+  })
+
+  it('the dry run does not promise a comment whose card is not on this host', () => {
+    initDatabase(':memory:')
+    const dry = importFleet(fleetOf({
+      cards: [card('c-ok'), { ...card('c-broken'), title: undefined }],
+      comments: [comment('c-ok'), comment('c-broken')],
+    }), { apply: false }) as { dryRun: boolean; wouldCreate: { kanbanComments: number } }
+    expect(dry.dryRun).toBe(true)
+    // c-ok's comment is promised; c-broken's is not, because the apply cannot write it
+    expect(dry.wouldCreate.kanbanComments).toBe(1)
+  })
+})

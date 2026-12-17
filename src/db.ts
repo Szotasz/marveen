@@ -1168,6 +1168,52 @@ export function initDatabase(dbPathOverride?: string): void {
     ${commentTsGateBody}
   `)
 
+  // Card-existence gate (KANBANCARDEXISTS3211, #3211): kanban_comments and
+  // kanban_card_events carry no foreign key to kanban_cards, so a write with a
+  // truncated or mistyped card_id was STORED, and the row belonged to no card.
+  // The lists agents read print the first 8 characters of the id, and on the
+  // reporting install 35 of 57 cards had a longer id (measured 2026-09-21 in
+  // #3211), so the truncated form was wrong more often than right: the agent
+  // believed its comment was on the card; it was nowhere.
+  //
+  // ABORT, not self-healing, against the habit of the gates above: there is no
+  // row worth keeping. A 300-char title or a TEXT timestamp is real data a
+  // repair can save; a comment on a card that does not exist is not data at
+  // all, and storing it is exactly the failure being gated -- the writer keeps
+  // believing the write landed. The abort message names the likely cause, so
+  // even a raw `sqlite3` writer reads it off the failed command, and an
+  // INSERT OR IGNORE does not soften it either (RAISE(ABORT) inside a trigger
+  // wins over the statement's OR IGNORE -- verified on better-sqlite3).
+  //
+  // BEFORE INSERT, deliberately: the abort fires before the row and before the
+  // AFTER INSERT triggers (the homoglyph journal, the timestamp normaliser),
+  // so an aborted write journals nothing and normalises nothing, and a valid
+  // write is untouched: the gates above still fire on every row that passes
+  // this one (pinned in kanban-card-exists-gate.test.ts).
+  //
+  // No path here can orphan its own rows: deleteKanbanCard removes a card's
+  // comments in the same transaction the card goes in. It keeps the card's
+  // kanban_card_events rows (the audit trail outlives its card), so an honest
+  // export can carry an event whose card the host never had -- the fleet
+  // importer skips those rows instead of aborting the whole restore
+  // (fleet-transfer.ts).
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS kanban_comments_card_exists_gate
+    BEFORE INSERT ON kanban_comments
+    FOR EACH ROW WHEN NOT EXISTS (SELECT 1 FROM kanban_cards WHERE id = NEW.card_id)
+    BEGIN
+      SELECT RAISE(ABORT, 'no kanban card with this id; the comment was not written (truncated or mistyped card_id?)');
+    END
+  `)
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS kanban_card_events_card_exists_gate
+    BEFORE INSERT ON kanban_card_events
+    FOR EACH ROW WHEN NOT EXISTS (SELECT 1 FROM kanban_cards WHERE id = NEW.card_id)
+    BEGIN
+      SELECT RAISE(ABORT, 'no kanban card with this id; the event was not written (truncated or mistyped card_id?)');
+    END
+  `)
+
   // --- Kanban labels (tags) -----------------------------------------------
   // Labels are a separate registry (not hardcoded per-card strings) so the
   // same label can be reused across many cards and recolored in one place.
