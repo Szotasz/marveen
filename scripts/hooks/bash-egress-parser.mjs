@@ -1291,21 +1291,34 @@ export function wgetDestinations(args) {
 // the reading ones too: a read is a connection as well. A doubled slash or a dot segment is folded first, so a
 // spelling some shell might accept is not a way around the literal prefix.
 const NET_REDIR_OP = /(?:&>>?|<>|>>|>\||>&|>|(?<!<)<)(?![<(])/g
-const NET_PATH = /^\/dev\/([^/]*)\/([^/]*)(?:\/|$)/
+const NET_PATH = /^\/dev\/([^/]*)\/([^/]*)(?:\/([^/]*)|$)/
 const NET_PROTO = /^(?:tcp|udp)$/
-function netPathHost(word) {
+// DEVTCPEGRESS1214: the command names the shell's network path somewhere (quotes and backslashes taken out by the
+// caller, doubled slashes and dot segments allowed, any case, no trailing slash needed: `D=$(echo /dev/tcp)` names it).
+export const NET_MENTION = /\/dev\/+(?:\.\/+)*(?:tcp|udp)\b/i
+function netPathHost(word, mentioned = false) {
   // $'...' decodes escapes (\x74 is a letter): a target written that way with an escape in it is not readable here
   if (/\$'[^']*\\/.test(word)) return '<computed network path>'
   const flat = word.replace(/\$(?=['"])/g, '').replace(/\\(.)/gs, '$1').replace(/['"]/g, '').replace(/\/(?:\.?\/)+/g, '/')
+  // DEVTCPEGRESS1214: a target that is computed from its very start (`3<>$F`, `<$(printf ...)`) can be the network
+  // path when the command names it anywhere (`F=$(printf /dev/tcp/%s/80 host)`): fail closed then. Without such a
+  // mention a computed target is an ordinary file, as before.
+  if (mentioned && /^[$`]/.test(flat)) return '<computed network path>'
   const m = NET_PATH.exec(flat)
   if (!m) return null
-  const [, proto, host] = m
-  if (NET_PROTO.test(proto)) return host === '' || /[$`*?[{]/.test(host) ? '<computed host>' : host.toLowerCase()
+  const [, proto, host, port] = m
+  if (NET_PROTO.test(proto)) {
+    if (host === '' || /[$`*?[{]/.test(host)) return '<computed host>'
+    // DEVTCPEGRESS1214: a loopback DevTools port of an agent browser is not local (CDPSUTI1126), as for curl
+    const h = host.toLowerCase()
+    return agentBrowserDest(h, port ?? '')
+  }
   // /dev/$P/host/port: the protocol segment itself is computed, with two more segments after it
   return /[$`]/.test(proto) && /^\/dev\/[^/]*\/[^/]+\/[^/]+/.test(flat) ? '<computed network path>' : null
 }
-/** The hosts the command's redirections connect to through the shell's network path, external or computed ones only. */
-export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set(), vendorDomains = new Set()) {
+/** The hosts the command's redirections connect to through the shell's network path, external or computed ones only.
+ * `mentioned` (DEVTCPEGRESS1214): the command names /dev/tcp or /dev/udp somewhere, so a fully computed target denies. */
+export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set(), vendorDomains = new Set(), mentioned = false) {
   const hosts = new Set()
   NET_REDIR_OP.lastIndex = 0
   for (let m; (m = NET_REDIR_OP.exec(masked)) !== null;) {
@@ -1315,7 +1328,7 @@ export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set
     const raw = shellWordAt(orig, from)
     if (!raw) continue
     for (const word of loopVariants(raw, env, loops) ?? [expand(raw, env)]) {
-      const host = netPathHost(word)
+      const host = netPathHost(word, mentioned)
       if (host === null || isLocalHost(host) || vendorHosts.has(host) || hostInDomains(host, vendorDomains)) continue
       hosts.add(host)
     }
@@ -2157,8 +2170,9 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
     // naming either that cannot be parsed denies, like the internal-error path. Anything else keeps
     // the fail-open (#1931 delta review).
     if (depth === 0 && readsAgentBrowserPorts(norm)) return AGENT_BROWSER_PORTS_FILE
-    // EGRESSDEVNET1202: the same for a command that names the shell's network path and cannot be read.
-    const netPath = /\/dev\/(?:tcp|udp)\//.test(norm.replace(/['"\\]/g, '').replace(/\/(?:\.?\/)+/g, '/'))
+    // EGRESSDEVNET1202: the same for a command that names the shell's network path and cannot be read
+    // (DEVTCPEGRESS1214: any mention counts, also without a trailing slash).
+    const netPath = NET_MENTION.test(norm.replace(/['"\\]/g, ''))
     return fetches || netPath ? { deny: true, reason: 'unparseable', hosts: ['<unparseable command>'] } : { deny: false, reason: 'unparseable', hosts: [] }
   }
   // Shell functions (class 1): cut out of the text, judged per call (see functionDefs). defsText is
@@ -2189,7 +2203,7 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
   const env = collectAssignments(orig, masked)
   const loops = collectLoops(orig, masked, env)
   // EGRESSDEVNET1202: a redirection to the shell's network path (see netRedirectHosts)
-  const netHosts = netRedirectHosts(orig, masked, env, loops, vendorHosts, vendorDomains)
+  const netHosts = netRedirectHosts(orig, masked, env, loops, vendorHosts, vendorDomains, NET_MENTION.test(norm.replace(/['"\\]/g, '')))
   if (netHosts.length) return { deny: true, reason: 'net-redirect', hosts: netHosts }
   const feeds = stdinFeeds(orig, masked, herestrings, env)
   // CDPSUTI1126 (P2b): a command line (its pipelines included) that reads the agent-browser ports file and names a
@@ -2560,7 +2574,9 @@ if (isInvokedDirectly()) {
     // Since curl https:// and wget left the deny list, this hook is the ONLY thing between them and an
     // external host, so an internal error on a command naming either verb denies instead of allowing.
     // Any other command keeps the old fail-open: a parser bug must not stop the fleet's ordinary work.
-    if (!/\b(?:curl|wget)\b/.test(String(payload?.tool_input?.command ?? ''))) { process.stderr.write(`bash-egress-parser: internal error, allowing: ${e?.message}\n`); process.exit(0) }
+    // DEVTCPEGRESS1214: a command naming the shell's network path is held to the same (it is the only gate there too).
+    const cmd = String(payload?.tool_input?.command ?? '')
+    if (!/\b(?:curl|wget)\b/.test(cmd) && !NET_MENTION.test(cmd.replace(/['"\\]/g, ''))) { process.stderr.write(`bash-egress-parser: internal error, allowing: ${e?.message}\n`); process.exit(0) }
     r = { deny: true, reason: 'internal-error', hosts: [`parser hiba: ${e?.message}`] }
   }
   // "log" mode: what the script-file rule would have blocked goes on record and the command runs.
