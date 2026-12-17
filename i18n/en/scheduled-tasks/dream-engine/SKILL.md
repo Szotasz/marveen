@@ -9,7 +9,27 @@ The goal: consolidate the day's knowledge and prepare 4 prioritized suggestions 
 
 ## What you have to do
 
-Generate a `{{INSTALL_DIR}}/DREAM.md` file based on the 5 buckets below. The format is at the bottom of this file.
+Generate a `{{INSTALL_DIR}}/DREAM.md` file based on the 6 buckets below (0-5). The format is at the bottom of this file.
+
+### Bucket 0: 🔁 Recurring errors, 30 days (DO THIS FIRST)
+
+Why: the other buckets look at yesterday's 24 hours, so a failure pattern that has been recurring for weeks is structurally invisible to them: on a live install DREAM.md reported "no new errors" while a manual 30-day review found about 100 errors (in 15 themes) and 54 cards idle for weeks (DREAMRECUR30D1217). This bucket does not report, it FIXES.
+
+1. Sources, 30 days, EVERY agent:
+   ```bash
+   # Daily logs (the errors / lessons sections are what matter)
+   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, date, content FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) ORDER BY created_at"
+   # Cold memories (lessons, errors, decisions)
+   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, substr(content,1,300) FROM memories WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND category='cold' ORDER BY created_at"
+   ```
+   If the owner also keeps the log elsewhere (e.g. a notes vault) and CLAUDE.md names it, read that as well.
+2. Group by theme (e.g. "approved text did not go out verbatim", "unverified claim about an outgoing state", "present-tense claim from a stale card"). A theme = at least 2 cases on DIFFERENT days.
+3. For each theme check whether a SAFEGUARD exists: a machine gate (hook), a skill step (grep the skill folders), a CLAUDE.md rule. If one exists but the latest case happened AFTER it was added, the safeguard does not hold: fix that too.
+4. Fix (this is the work, not a suggestion) at the point where the next agent makes its LAST decision. Priority: machine check > a step in the calling skill (pitfall + verification command) > a rule line. Skill patches follow the level of the `skill_patch` autonomy category; for a global skill use `POST /api/skills/propose`. The persona (CLAUDE.md) or another agent's behaviour is the owner's decision: one line in DREAM.md, with the ready text.
+5. Do not fix the same thing twice: `{{INSTALL_DIR}}/store/dream-recurring-state.json` (`{"<theme>": {"fixed": "YYYY-MM-DD", "where": "<file/gate>", "cases_after": 0}}`). If a NEW case arrives for a fixed theme, increment `cases_after` and strengthen the fix (the old one did not hold).
+6. Work idle for weeks: among cards not moved for 14+ days (`updated_at`) with no external dependency, put at least one into the Bucket 3 top 3, naming who it waits on.
+
+Output: 1 line per theme: theme, case count, WHAT WAS DONE (file/gate), or "Owner decision: ...". "None" may only be written if the 30-day source really has no theme with 2+ cases, together with the number of days checked.
 
 ### Data access: the dashboard API only, through the helper (NO `sqlite3`)
 
@@ -219,6 +239,9 @@ Output: 0-3 suggestions: "skill <name> is stale (last use >30 days), deletion or
 
 ```markdown
 # 💭 Dream Engine -- 2026-05-12 02:07
+
+## 🔁 Recurring errors (30 days, N days checked)
+- <theme> (N cases): <WHAT WAS DONE> (or "Owner decision: ...")
 
 ## 💡 Skill suggestions
 - (or "No new suggestion")

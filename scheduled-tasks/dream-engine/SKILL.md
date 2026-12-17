@@ -9,7 +9,27 @@ A cél: az aznapi tudást átkonszolidálni és reggelre (07:30 Reggeli Napindí
 
 ## Mit kell csinálnod
 
-Generálj egy `{{INSTALL_DIR}}/DREAM.md` fájlt az alábbi 5 bucket alapján. A formátum a fájl alján van.
+Generálj egy `{{INSTALL_DIR}}/DREAM.md` fájlt az alábbi 6 bucket alapján (0-5). A formátum a fájl alján van.
+
+### Bucket 0 — 🔁 Visszatérő hibák, 30 nap (ELŐSZÖR EZ)
+
+Miért: a többi bucket a tegnapi 24 órát nézi, ezért egy hetek óta visszatérő hibamintát szerkezetileg nem lát: egy élő telepítésen a DREAM.md "nincs új hiba"-t írt, miközben egy kézi 30 napos átnézés kb. 100 hibát (15 témában) és 54 hete álló kártyát talált (DREAMRECUR30D1217). Ez a bucket nem jelent, hanem JAVÍT.
+
+1. Források, 30 nap, MINDEN ágensre:
+   ```bash
+   # Napi naplók (a hibák/tanulságok szakaszok érdekesek)
+   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, date, content FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) ORDER BY created_at"
+   # Cold memóriák (tanulság, hiba, döntés)
+   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, substr(content,1,300) FROM memories WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND category='cold' ORDER BY created_at"
+   ```
+   Ha a gazda a naplót máshol is vezeti (pl. egy jegyzet-vaultban), és a CLAUDE.md megnevezi, azt is olvasd.
+2. Csoportosítsd témára (pl. "jóváhagyott szöveg nem szó szerint ment ki", "ellenőrzés nélküli állítás egy kimenő állapotról", "elavult kártyából jelen idejű állítás"). Téma = legalább 2 eset, KÜLÖNBÖZŐ napon.
+3. Minden témánál nézd meg, van-e rá VÉDELEM: gépi kapu (hook), skill-lépés (grep a skill-mappákban), CLAUDE.md-szabály. Ha van, de az utolsó eset a védelem születése UTÁN történt, a védelem nem fog: az is javítandó.
+4. Javítás (ez a munka, nem javaslat), azon a ponton, ahol a következő ágens UTOLJÁRA dönt. Elsőbbség: gépi ellenőrzés > a hívó skill lépése (buktató + ellenőrző parancs) > szabálysor. Skill-patch a `skill_patch` autonómia-kategória szintje szerint; globális skillnél `POST /api/skills/propose`. A persona (CLAUDE.md) vagy egy másik ágens viselkedése a gazda döntése: egy sor a DREAM.md-be, kész szöveggel.
+5. Ne javítsd kétszer ugyanazt: `{{INSTALL_DIR}}/store/dream-recurring-state.json` (`{"<téma>": {"javitva": "ÉÉÉÉ-HH-NN", "hol": "<fájl/kapu>", "eset_utana": 0}}`). Ha egy javított témára ÚJ eset jön, `eset_utana`++, és a javítást erősítsd (a régi nem fogott).
+6. Hetek óta álló munka: a 14+ napja nem mozdult kártyák (`updated_at`) közül, amelyeknek nincs külső függőségük, legalább egy kerüljön a Bucket 3 Top-3-ba, nevesítve, kin áll.
+
+Output: témánként 1 sor: téma, esetszám, MI KÉSZÜLT (fájl/kapu), vagy "Gazda-döntés: ...". "Nincs" csak akkor írható, ha a 30 napos forrásban tényleg nincs 2+ esetes téma, és mellé a megnézett napok száma.
 
 ### Adatelérés: csak a dashboard API, a segéden át (NINCS `sqlite3`)
 
@@ -219,6 +239,9 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 
 ```markdown
 # 💭 Dream Engine — 2026-05-12 02:07
+
+## 🔁 Visszatérő hibák (30 nap, N nap megnézve)
+- <téma> (N eset): <MI KÉSZÜLT> (vagy "Gazda-döntés: ...")
 
 ## 💡 Skill-javaslatok
 - (vagy "Nincs új javaslat")

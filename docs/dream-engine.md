@@ -16,15 +16,16 @@ Olyan, mintha az asszisztens éjszaka "átgondolná a napot": mit tanultunk, mit
 
 ## 🛠 Hogyan működik
 
-Éjszaka (kb. 02:00) lefut és egy `DREAM.md` fájlt generál 5 "bucket" alapján:
+Éjszaka (kb. 02:00) lefut és egy `DREAM.md` fájlt generál 6 "bucket" alapján:
 
+0. **🔁 Visszatérő hibák (30 nap)** — a 30 napos napló és a cold memóriák alapján témára csoportosítja a legalább kétszer, különböző napon előfordult hibákat, megnézi, fogott-e rájuk a meglévő védelem, és a hiba pontján javít (gépi kapu > skill-lépés > szabálysor). A többi bucket 24 órás ablaka a hetek óta visszatérő mintát nem látja.
 1. **💡 Skill-javaslatok** — végignézi az aznapi (24h) memóriákat és naplót: van-e 3+ visszatérő manuális művelet, vagy új, nem lefedett minta, amiből skill lehetne.
 2. **🧹 Memória-egészség** — vektorizáltság-ellenőrzés, elavult `hot` tételek `cold`-ba mozgatása, duplikátumok kezelése (sosem törlés).
 3. **🎯 Top-3 holnapi javaslat** — a nyitott kanban-kártyák + a heti aktivitás alapján prioritizálva.
 4. **🌐 External opportunity** — heti 1-2x friss külső eszköz/skill-keresés (egyébként skip, hogy ne legyen zajos).
 5. **🛠 Skill-flotta health** — elavult (nem-pinned, régóta nem használt) skill-ek jelzése.
 
-Reggel a napindító a `DREAM.md` 5 bucketjét teszi a jelentés élére, az email/naptár/AI-hírek szekciók elé. Minden művelet helyi (SQL + opcionális helyi embedding), nincs külső API-hívás. Akadály esetén a `DREAM.md` végére hiba-szekció kerül, amit reggel látsz.
+Reggel a napindító a `DREAM.md` 6 bucketjét teszi a jelentés élére, az email/naptár/AI-hírek szekciók elé. Minden művelet helyi (SQL + opcionális helyi embedding), nincs külső API-hívás. Akadály esetén a `DREAM.md` végére hiba-szekció kerül, amit reggel látsz.
 
 ### External opportunity + fokozatos autonómia
 
