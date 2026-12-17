@@ -354,6 +354,20 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen[1].url).toBe('/api/memories?agent=dani&category=hot&limit=40')
   })
 
+  it('memory-list --offset: sent only when given, and a bad offset sends nothing (DREAMLISTCAP1217)', async () => {
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200', '--offset', '400'])).code).toBe(0)
+    expect(seen[0].url).toBe('/api/memories?agent=dani&category=cold&limit=200&offset=400')
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200', '--offset', '0'])).code).toBe(0)
+    expect(seen[1].url).toBe('/api/memories?agent=dani&category=cold&limit=200&offset=0')
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200'])).code).toBe(0)
+    expect(seen[2].url).not.toContain('offset')
+    for (const bad of ['-1', 'x', '1;2', '']) {
+      expect((await run(['memory-list', 'dani', 'cold', '--offset', bad])).code).toBe(2)
+    }
+    expect((await run(['memory-list', 'dani', 'cold', '--offset'])).code).toBe(2)
+    expect(seen).toHaveLength(3)
+  })
+
   it('message-close: notify is a real JSON boolean, the result comes from a file', async () => {
     expect((await run(['message-close', '43071', '--no-notify'])).code).toBe(0)
     expect(seen[0].method).toBe('PUT')

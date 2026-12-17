@@ -30,6 +30,7 @@ const LANG = {
     stopAtTwo: 'Ha a `cases_after` eléri a 2-t',
     rowsRead: '803 / 803 naplósor',
     mayBeCut: 'X cold sor olvasva, a lista lehet csonka',
+    noNoneWhenMoved: 'erre az ágensre a bucketre "Nincs" nem írható, ugyanúgy, mint egy be nem olvasott menetnél',
     externalDep: 'a státusz nem `waiting`',
   },
   en: {
@@ -43,6 +44,7 @@ const LANG = {
     stopAtTwo: 'When `cases_after` reaches 2',
     rowsRead: '803 of 803 log rows',
     mayBeCut: 'X cold rows read, the list may be cut',
+    noNoneWhenMoved: 'the bucket cannot say "None" for that agent, just as for a run that was not read',
     externalDep: 'the status is not `waiting`',
   },
 } as const
@@ -62,7 +64,9 @@ describe('Dream Engine recurring-errors bucket (30 days)', () => {
       // #3586: seeded rounds read through marveen-api.sh, not the sqlite3 CLI
       expect(b0).toContain('{{INSTALL_DIR}}/scripts/marveen-api.sh')
       expect(b0).toContain('"daily-log-read", ag, "--date", day')
-      expect(b0).toContain('"memory-list", ag, "cold", "--limit", "200", "--json"')
+      // DREAMLISTCAP1217: the cold list is read page by page, not one capped call
+      expect(b0).toContain('"memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json"')
+      expect(b0).toContain('listing(ag, "cold")')
       expect(b0).toContain('agents-list')
       expect(b0).toContain('30 * 86400')
       expect(b0).toContain('logs(ag, 29, 0)')
@@ -75,9 +79,10 @@ describe('Dream Engine recurring-errors bucket (30 days)', () => {
       expect(b0).toContain('sum(len(e["content"]) for _, e in L)')
       expect(b0).toContain('log <agent> <from> <to> | cold <agent>')
       expect(b0).toContain(s.rowsRead)
-      // the list route caps at 200 rows: a full read must not be claimed then
-      expect(b0).toContain('len(rows) >= 200')
+      // DREAMLISTCAP1217: a list that moved while paging or hit the page cap is not claimed as a full read
+      expect(b0).toContain('return keep, moved or capped')
       expect(b0).toContain(s.mayBeCut)
+      expect(b0).toContain(s.noNoneWhenMoved)
       // an unread pass is reported, never silently skipped
       expect(b0).toMatch(/## ⚠️ (Errors|Hibák)/)
     })
