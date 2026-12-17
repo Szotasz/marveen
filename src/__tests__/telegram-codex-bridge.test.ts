@@ -65,7 +65,6 @@ function makeDeps(agent: string, over: Partial<import('../web/telegram-codex-bri
     readToken: () => TOKEN,
     agentDir: () => dir,
     ownerUserId: () => '42',
-    sandboxProfile: () => 'relay',
     alertMainAgent: () => {},
     sleep: () => tick(),
     ...over,
@@ -685,58 +684,24 @@ describe('delivery split by owner', () => {
   })
   const colleague = (id: number) => raw(id, { chat: { id: 43, type: 'private' }, from: { id: 43, username: 'Bela' }, text: 'colleague secret text' })
   const allow = () => makeAgentDir({ dmPolicy: 'allowlist', allowFrom: [42, 43] })
-  it('full-access: the owner still gets the owner row', async () => {
-    const { rows, ledger } = await run(freshAgent(), [dm(110, 'owner full')], { sandboxProfile: () => 'full-access' })
-    expect(rows).toHaveLength(1)
-    expect(rows[0].from).toBe(TELEGRAM_CODEX_OWNER_SENDER_ID)
-    expect(ledger).toHaveLength(1)
-  })
-  async function dropped(id: number, profile: 'full-access' | null, expected: string) {
-    const warn = vi.spyOn(logger, 'warn')
-    const agent = freshAgent()
-    const { rows, ledger } = await run(agent, [colleague(id)], { agentDir: allow, sandboxProfile: () => profile }, 0)
-    expect(rows).toEqual([])
-    expect(ledger).toEqual([])
-    expect(spoolFiles(agent)).toEqual([])
-    const calls = warn.mock.calls.filter((c) => String(c[1]).includes('who is not the owner was dropped'))
-    expect(calls).toHaveLength(1)
-    expect(calls[0][0]).toMatchObject({ agent, userId: 43, profile: expected })
-    const logged = JSON.stringify(warn.mock.calls)
-    expect(logged).not.toContain('colleague secret text')
-    expect(logged).not.toContain('Bela')
-    warn.mockRestore()
-  }
-  it('full-access: an allowed sender who is not the owner is dropped with one log line, no row, no ledger, no spool entry', async () => {
-    await dropped(111, 'full-access', 'full-access')
-  })
-  it('relay: the same sender still gets the non-owner row', async () => {
-    const { rows, ledger } = await run(freshAgent(), [colleague(112)], { agentDir: allow, sandboxProfile: () => 'relay' })
+  it('an allowlisted non-owner is queued independent of the sandbox profile', async () => {
+    const { rows, ledger } = await run(freshAgent(), [colleague(119)], { agentDir: allow })
     expect(rows).toHaveLength(1)
     expect(rows[0].from).toBe(TELEGRAM_CODEX_SENDER_ID)
     expect(ledger).toHaveLength(1)
   })
-  it('an unreadable profile (null) drops the non-owner message', async () => {
-    await dropped(113, null, 'unreadable')
+  it('the owner still gets the owner row', async () => {
+    const { rows, ledger } = await run(freshAgent(), [dm(110, 'owner full')])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].from).toBe(TELEGRAM_CODEX_OWNER_SENDER_ID)
+    expect(ledger).toHaveLength(1)
   })
-  it('full-access with no owner id: the owner\'s own user id is not the owner, so it is dropped', async () => {
+  it('without an owner id a sender is queued as a non-owner', async () => {
     const agent = freshAgent()
-    const { rows, ledger } = await run(agent, [dm(114, 'no owner set')], { ownerUserId: () => null, sandboxProfile: () => 'full-access' }, 0)
-    expect(rows).toEqual([])
-    expect(ledger).toEqual([])
-    expect(spoolFiles(agent)).toEqual([])
-  })
-  it('the profile is read per delivery, and only for a non-owner message', async () => {
-    const profiles: Array<'relay' | 'full-access'> = ['relay', 'full-access']
-    const seen: string[] = []
-    const agent = freshAgent()
-    const { rows } = await run(agent, [colleague(115), colleague(116), dm(117, 'owner')], {
-      agentDir: allow,
-      sandboxProfile: (a) => { seen.push(a); return profiles.shift() ?? null },
-    }, 2)
-    expect(rows).toHaveLength(2)
-    expect(rows.filter((r) => r.from === TELEGRAM_CODEX_SENDER_ID)).toHaveLength(1)
-    expect(rows.filter((r) => r.from === TELEGRAM_CODEX_OWNER_SENDER_ID)).toHaveLength(1)
-    expect(seen).toHaveLength(2)
+    const { rows, ledger } = await run(agent, [dm(114, 'no owner set')], { ownerUserId: () => null })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].from).toBe(TELEGRAM_CODEX_SENDER_ID)
+    expect(ledger).toHaveLength(1)
     expect(spoolFiles(agent)).toEqual([])
   })
 })
@@ -775,12 +740,6 @@ describe('classification and framing', () => {
   it('the production deps name the owner through owner-identity.ts (the tests inject their own)', () => {
     const src = readFileSync(fileURLToPath(new URL('../web/telegram-codex-bridge.ts', import.meta.url)), 'utf8')
     expect(src).toContain('  ownerUserId: () => resolveOwnerIdentity().chatId,\n')
-  })
-  it('the production deps read the sandbox profile from the engine config, codex only, null on error', () => {
-    const src = readFileSync(fileURLToPath(new URL('../web/telegram-codex-bridge.ts', import.meta.url)), 'utf8')
-    expect(src).toContain('const config = readAgentEngineConfig(agent)')
-    expect(src).toContain("return config.engine === 'codex' ? config.codexSandbox : null")
-    expect(src).toMatch(/sandboxProfile: \(agent\) => \{\n\s+try \{/)
   })
   it('is wrapped with its own preamble; the coordinator keeps the old one', () => {
     const block = bridge.renderTelegramForCodex(ev())

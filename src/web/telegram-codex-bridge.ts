@@ -32,8 +32,7 @@ import { ensureInboundSigKey, readInboundSigKey } from '../inbound-sig.js'
 import { logger } from '../logger.js'
 import { normalizeChatId } from '../owner-chat.js'
 import { resolveOwnerIdentity, TELEGRAM_USER_ID_RX } from '../owner-identity.js'
-import { agentDir, readAgentEngineConfig } from './agent-config.js'
-import type { CodexSandboxProfile } from './agent-engine.js'
+import { agentDir } from './agent-config.js'
 import { TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from './sanitize.js'
 
 const REF_RE = /^[0-9]{13}-[0-9a-f]{12}$/
@@ -250,9 +249,6 @@ export interface BridgeDeps {
   agentDir: (agent: string) => string
   /** The install owner's Telegram user id, or null when none can be named; read fresh on each delivery. */
   ownerUserId: () => string | null
-  /** The agent's Codex sandbox profile ('relay' or 'full-access'), or null when it cannot be read or the agent is not
-   *  a Codex agent; read fresh on each delivery. */
-  sandboxProfile: (agent: string) => CodexSandboxProfile | null
   /** Tells the main agent (an inter-agent row from 'system' in production). */
   alertMainAgent: (text: string) => void
   /** Tests only: the loop's wait, so every backoff it writes can be read. */
@@ -283,25 +279,14 @@ export function deliverTelegramSpoolEntry(agent: string, dir: string, ref: strin
   const note = originNote(ref)
   // The owner setting can change between a crash and the next pass: the row is looked for under both ids.
   if (!deps.alreadyQueued(TELEGRAM_CODEX_OWNER_SENDER_ID, agent, note) && !deps.alreadyQueued(TELEGRAM_CODEX_SENDER_ID, agent, note)) {
-    let queued = false
     if (isTelegramOwnerMessage(entry.ev, deps.ownerUserId())) {
       deps.enqueue(TELEGRAM_CODEX_OWNER_SENDER_ID, agent, renderTelegramForCodex(entry.ev), note)
-      queued = true
     } else {
-      const profile = deps.sandboxProfile(agent)
-      if (profile === 'relay') {
-        deps.enqueue(TELEGRAM_CODEX_SENDER_ID, agent, renderTelegramForCodexNonOwner(entry.ev), note)
-        queued = true
-      } else {
-        logger.warn({ agent, ref, userId: entry.ev.user_id, profile: profile ?? 'unreadable' },
-          'telegram codex bridge: a message from an allowed sender who is not the owner was dropped: only the owner\'s messages reach an agent outside the relay sandbox')
-      }
+      deps.enqueue(TELEGRAM_CODEX_SENDER_ID, agent, renderTelegramForCodexNonOwner(entry.ev), note)
     }
-    if (queued) {
-      try { deps.ledgerIn(agent, entry.ev) } catch (e) {
-        // The ledger is a record, not the delivery: a failing write never costs the row or leaves the entry to re-deliver.
-        logger.warn({ agent, ref, err: e instanceof Error ? e.name : 'error' }, 'telegram codex bridge: ledger write failed')
-      }
+    try { deps.ledgerIn(agent, entry.ev) } catch (e) {
+      // The ledger is a record, not the delivery: a failing write never costs the row or leaves the entry to re-deliver.
+      logger.warn({ agent, ref, err: e instanceof Error ? e.name : 'error' }, 'telegram codex bridge: ledger write failed')
     }
   }
   unlinkSync(file)
@@ -324,14 +309,6 @@ const defaultDeps: BridgeDeps = {
   readToken: (agent) => readChannelToken('telegram', join(channelStateDir('telegram', agentDir(agent)), '.env')),
   agentDir: (agent) => agentDir(agent),
   ownerUserId: () => resolveOwnerIdentity().chatId,
-  sandboxProfile: (agent) => {
-    try {
-      const config = readAgentEngineConfig(agent)
-      return config.engine === 'codex' ? config.codexSandbox : null
-    } catch {
-      return null
-    }
-  },
   alertMainAgent: (text) => { createAgentMessage('system', MAIN_AGENT_ID, text) },
 }
 
