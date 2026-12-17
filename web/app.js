@@ -16535,20 +16535,124 @@ function pendingFileRow(f, origin) {
   return det
 }
 
+// SKILLBULKAPPROVE1217: the per-item outcome of the last "approve selected", kept across the reload that follows it,
+// so a partial failure stays on the page (which skill, and why) instead of passing in a toast.
+let pendingBulkResult = null
+// The server takes at most this many items in one approve-batch request; a longer selection goes in several.
+const PENDING_BATCH_MAX = 200
+
+function pendingWhere(p) {
+  return p.target && p.target.scope === 'agent'
+    ? t('skills.pending.target_agent', { agent: p.target.agent })
+    : p.target && p.target.scope === 'project' ? t('skills.pending.target_project')
+    : t('skills.pending.target_global')
+}
+
+function pendingBulkResultEl(r) {
+  const out = pendingEl('div', r.failures.length ? 'skills-pending-bulk-result skills-pending-warn' : 'skills-pending-bulk-result skills-pending-sub',
+    t('skills.pending.bulk_result', { approved: r.approved, failed: r.failures.length }))
+  if (r.failures.length) {
+    const ul = pendingEl('ul', 'skills-pending-findings')
+    for (const f of r.failures) ul.appendChild(pendingEl('li', null, t('skills.pending.bulk_item_failed', { name: f.name, error: f.error })))
+    out.appendChild(ul)
+  }
+  return out
+}
+
 function renderPendingSkills(box, list) {
   box.replaceChildren()
-  if (!list.length) { box.hidden = true; return }
+  if (!list.length) {
+    // A failed item that is no longer pending (not found) still has its line until the next decision.
+    box.hidden = !pendingBulkResult
+    if (pendingBulkResult) box.appendChild(pendingBulkResultEl(pendingBulkResult))
+    return
+  }
   box.hidden = false
   box.appendChild(pendingEl('h2', 'skills-pending-title', t('skills.pending.title', { n: list.length })))
   box.appendChild(pendingEl('p', 'skills-pending-intro', t('skills.pending.intro')))
+  if (pendingBulkResult) box.appendChild(pendingBulkResultEl(pendingBulkResult))
+  // SKILLBULKAPPROVE1217: tick the skills to approve, then one button. Every ticked skill is approved with the hash its
+  // own card showed, through the same owner-only path as its single button; one that cannot be approved here has no box.
+  const selected = new Set()
+  const picks = []
+  const approvableCount = list.filter((p) => p.approvable).length
+  const bulkBar = pendingEl('div', 'skills-pending-actions')
+  const allLabel = pendingEl('label')
+  const all = document.createElement('input')
+  all.type = 'checkbox'
+  all.disabled = !approvableCount
+  allLabel.append(all, ` ${t('skills.pending.bulk_select_all')}`)
+  const bulkApprove = pendingEl('button', 'btn-primary btn-compact', t('skills.pending.bulk_approve', { n: 0 }))
+  bulkApprove.disabled = true
+  const syncBulk = () => {
+    bulkApprove.textContent = t('skills.pending.bulk_approve', { n: selected.size })
+    bulkApprove.disabled = selected.size === 0
+    all.checked = approvableCount > 0 && selected.size === approvableCount
+  }
+  all.addEventListener('change', () => {
+    for (const { p, pick } of picks) {
+      if (!p.approvable) continue
+      pick.checked = all.checked
+      if (all.checked) selected.add(p.id); else selected.delete(p.id)
+    }
+    syncBulk()
+  })
+  bulkApprove.addEventListener('click', async () => {
+    const picked = list.filter((p) => p.approvable && selected.has(p.id))
+    if (!picked.length) return
+    const confirmed = await confirmDialog({
+      title: t('skills.pending.confirm_bulk_approve_title'),
+      message: t('skills.pending.confirm_bulk_approve', { n: picked.length, names: picked.map((p) => `${p.name} (${pendingWhere(p)})`).join(', ') }),
+      okLabel: t('skills.pending.confirm_bulk_approve_ok'),
+    })
+    if (!confirmed) return
+    bulkApprove.disabled = true
+    // One result per ticked skill. A request refused as a whole (no owner session, a network error) marks every item
+    // of it and of the requests after it as failed with that reason; what an earlier request approved stays approved.
+    const results = []
+    for (let i = 0; i < picked.length; i += PENDING_BATCH_MAX) {
+      const chunk = picked.slice(i, i + PENDING_BATCH_MAX)
+      try {
+        const res = await fetch(`/api/skills/pending/approve-batch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: chunk.map((p) => ({ id: p.id, hash: p.hash })) }),
+        })
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(refusalReason(res, body))
+        results.push(...(Array.isArray(body.results) ? body.results : []))
+      } catch (err) {
+        for (const p of picked.slice(i)) results.push({ id: p.id, ok: false, error: err.message })
+        break
+      }
+    }
+    const nameOf = new Map(picked.map((p) => [p.id, p.name]))
+    pendingBulkResult = {
+      approved: results.filter((r) => r.ok).length,
+      failures: results.filter((r) => !r.ok).map((r) => ({ name: nameOf.get(r.id) || r.id, error: r.error || String(r.status) })),
+    }
+    const summary = t('skills.pending.bulk_result', { approved: pendingBulkResult.approved, failed: pendingBulkResult.failures.length })
+    if (pendingBulkResult.failures.length) showToast(summary, 'error')
+    else showToast(summary, 'success')
+    loadGlobalSkills()
+  })
+  bulkBar.append(allLabel, bulkApprove)
+  box.appendChild(bulkBar)
   for (const p of list) {
     const card = pendingEl('div', 'skills-pending-card')
     const head = pendingEl('div', 'skills-pending-head')
+    const pick = document.createElement('input')
+    pick.type = 'checkbox'
+    pick.disabled = !p.approvable
+    pick.setAttribute('aria-label', t('skills.pending.bulk_pick', { name: p.name }))
+    pick.addEventListener('change', () => {
+      if (pick.checked) selected.add(p.id); else selected.delete(p.id)
+      syncBulk()
+    })
+    picks.push({ p, pick })
+    head.appendChild(pick)
     head.appendChild(pendingEl('strong', null, p.name))
-    const where = p.target && p.target.scope === 'agent'
-      ? t('skills.pending.target_agent', { agent: p.target.agent })
-      : p.target && p.target.scope === 'project' ? t('skills.pending.target_project')
-      : t('skills.pending.target_global')
+    const where = pendingWhere(p)
     const src = p.source === 'import' ? t('skills.pending.source_import')
       : p.source === 'propose' ? t('skills.pending.source_propose', { agent: p.proposedBy || '?' })
       : t('skills.pending.source_generate')
@@ -16611,6 +16715,7 @@ function renderPendingSkills(box, list) {
         okLabel: t('skills.pending.confirm_approve_ok'),
       })
       if (!confirmed) return
+      pendingBulkResult = null
       approve.disabled = true
       try {
         const res = await fetch(`/api/skills/pending/${encodeURIComponent(p.id)}/approve`, {
@@ -16635,6 +16740,7 @@ function renderPendingSkills(box, list) {
         danger: true,
       })
       if (!confirmed) return
+      pendingBulkResult = null
       reject.disabled = true
       try {
         const res = await fetch(`/api/skills/pending/${encodeURIComponent(p.id)}/reject`, { method: 'POST' })
