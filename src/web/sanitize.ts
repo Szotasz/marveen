@@ -18,6 +18,15 @@ export function sanitizeAgentName(raw: string): string {
     .slice(0, 50)
 }
 
+// GMAINSLUGFIXDASH1217: the id a NEW agent gets. Gromzo (mxd) binds an agent only by an id of at most 32 characters
+// (MXD_AGENT_SLUG_RE), so a new id is cut there, and a hyphen the cut leaves at the end is dropped. Only the create
+// points call this: sanitizeAgentName stays at 50, because it also resolves EXISTING ids (and skill names), and an
+// existing 33-50 character agent must stay reachable.
+export const NEW_AGENT_ID_MAX = 32
+export function newAgentId(raw: string): string {
+  return sanitizeAgentName(raw).slice(0, NEW_AGENT_ID_MAX).replace(/-+$/, '')
+}
+
 // Ids the message layer already owns, so a main agent must never take one
 // (FLEETRESERVEDNAME1021). 'system' is the in-process directive sender and is
 // 403'd on every POST lane; 'telegram-coordinator' is 403'd too; 'heartbeat'

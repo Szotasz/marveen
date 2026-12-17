@@ -22,7 +22,7 @@ import { recordFromEngineConfig, writeEngineBoundaryRecord } from './agent-engin
 import { agentTextLang } from './agent-text-lang.js'
 import { snapshotPersonaFile, writePersonaFileIfUnchanged } from './persona-write-guard.js'
 import { atomicWriteFileSync } from './atomic-write.js'
-import { sanitizeAgentName } from './sanitize.js'
+import { newAgentId } from './sanitize.js'
 import { launchableInstallDefault } from './default-model-guard.js'
 import { isAgentRunning } from './agent-process.js'
 import { loadProfileTemplate } from './profiles.js'
@@ -237,7 +237,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
   // record: its delete named no agent, and the agent could not start.
   const customProvider = typeof data.customProvider === 'string' && data.customProvider.trim() ? data.customProvider.trim() : null
   const rawName = typeof data.name === 'string' ? data.name.trim() : ''
-  const name = sanitizeAgentName(rawName)
+  const name = newAgentId(rawName)
   // DEFAULTCLIGUARD927: no model in the request = the install default,
   // guarded (fresh probe, like the gate below) so a create on a CLI that
   // cannot run the shipped default gets the previous tier, not a 422 for a

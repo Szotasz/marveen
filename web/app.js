@@ -26987,6 +26987,15 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         pic.textContent = t('gromzo.agents.avatar.' + row.avatarProblem)
         main.append(pic)
       }
+      // GMAINSLUGFIXDASH1217: an id Gromzo does not bind (over 32 characters) is said BEFORE the click, with the
+      // remedy, and the switch-on is not offered: the id cannot change, so a click could only fail.
+      if (row.badSlug) {
+        const bad = document.createElement('span')
+        bad.className = 'gromzo-agent-state is-error'
+        bad.dataset.gromzoBadSlug = row.slug
+        bad.textContent = t(row.main ? 'gromzo.agents.badslug.main' : 'gromzo.agents.badslug.sub')
+        main.append(bad)
+      }
       // MXDAGENTSOCKID1106: the agent's agent.sock protection. Refused: its plugin sends no token for a protected
       // agent; unprotected: running for 10 minutes without a token yet. Protected shows nothing.
       if (row.protection === 'refused' || row.protection === 'unprotected') {
@@ -27051,7 +27060,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         // A held sub-agent always gets the switch-off, flag on or not (Dani 71938): mxd lists it, the switch-off is its
         // agent_remove, and it is the way to another name the held sentence names.
         if (row.gromzo || (row.held && !row.main)) actions.append(mk(false, false, 'gromzo.agents.btn.off'))
-        else if (!row.held) actions.append(mk(true, true, 'gromzo.agents.btn.on'))
+        else if (!row.held && !row.badSlug) actions.append(mk(true, true, 'gromzo.agents.btn.on'))
         li.append(actions)
       }
       listEl.append(li)
