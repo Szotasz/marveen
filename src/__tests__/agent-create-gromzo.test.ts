@@ -339,7 +339,7 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     const f = fake(ready)
     expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
     expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'permission_change', fields: {
-      title: 'Megosztás: jogosultság-változás', body: renderPermissionChange(verifiedPermissionChange(a)!, 'marveen', 'hu'), spec_hash: a.content_hash,
+      title: 'Jogosultság-változás', body: renderPermissionChange(verifiedPermissionChange(a)!, 'hu'), spec_hash: a.content_hash,
     } })
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
   })

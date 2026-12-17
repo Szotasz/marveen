@@ -33,6 +33,17 @@ export const GATE_BLOCK_END = '[/NAPTAR-KAPU OSSZEFOGLALO]'
 /** The longest part of the agent's own text shown on the card (characters); the rest is on the dashboard. */
 export const PERMISSION_AGENT_TEXT_MAX = 600
 
+/** The gate's approval window (WINDOW_S = 1800 in calendar-invite-gate.py), in minutes: the card says it; the parity
+ *  test pins it to the gate. */
+export const GATE_WINDOW_MIN = 30
+
+/** The requesting agent's name: the alphabet of routes/approvals.ts isForAgentName (that file imports this one, so it
+ *  is repeated here, as approver-access.ts isScopeAgent does); a test pins the two together. A row whose agent_id is
+ *  anything else is not_verifiable: the name stands on the card above the verified block (Samu 3600 review). */
+export function isRequesterName(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
+}
+
 const KEY_RE = /^[A-Za-z0-9_]+$/
 const SHOWN_KEYS = ['calendarId', 'eventId', 'fileId', 'permissionId', 'summary', 'attendees',
   'attendeeEmails', 'addedAttendees', 'addedAttendeeEmails', 'removedAttendeeEmails',
@@ -114,13 +125,15 @@ export function gateSummaryBlock(op: string, ti: Record<string, unknown>, anchor
   return lines.join('\n')
 }
 
-export interface VerifiedPermissionChange { op: string; input: Record<string, unknown>; block: string; agentText: string }
+export interface VerifiedPermissionChange { op: string; input: Record<string, unknown>; block: string; agentText: string; agent: string }
 
 /** The approval's call, only when it is the gate's own form, for one of the gate's permission ops, hashing to the
- *  approval's content hash, with the gate's block in the description. Null for anything else. Never throws. */
+ *  approval's content hash, with the gate's block in the description, filed by an agent name (isRequesterName). Null
+ *  for anything else. Never throws. */
 export function verifiedPermissionChange(approval: Approval): VerifiedPermissionChange | null {
   try {
     if (approval.category !== PERMISSION_CHANGE_CATEGORY || !approval.content_hash || typeof approval.action_payload !== 'string') return null
+    if (!isRequesterName(approval.agent_id)) return null
     const p: unknown = JSON.parse(approval.action_payload)
     if (p === null || typeof p !== 'object' || Array.isArray(p)) return null
     const o = p as Record<string, unknown>
@@ -136,7 +149,7 @@ export function verifiedPermissionChange(approval: Approval): VerifiedPermission
     const block = gateSummaryBlock(op, ti, anchor, PERMISSION_OPS[op])
     const desc = approval.action_description ?? ''
     if (!desc.includes(block)) return null
-    return { op, input: ti, block, agentText: desc.split(block).join('\n').trim() }
+    return { op, input: ti, block, agentText: desc.split(block).join('\n').trim(), agent: approval.agent_id }
   } catch {
     return null
   }
@@ -148,22 +161,22 @@ const UNSAFE_RX = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\
 
 const T = {
   hu: {
-    title: 'Megosztás: jogosultság-változás',
+    title: 'Jogosultság-változás',
     publicWarning: 'FIGYELEM: NYILVÁNOS megosztás: a fájlt bárki megnyithatja, akinél a link van (anyone), vagy egy egész domain (domain).',
     requester: (a: string) => `Kérő ügynök: ${a}`,
     verified: 'A kapu összefoglalója (ez a hívás, a horgony köti):',
     agentText: 'Az ügynök indoklása (nem ellenőrzött):',
     more: (n: number) => `(+${n} karakter: a teljes szöveg a dashboardon)`,
-    once: 'A jóváhagyás egyszer használható, és utána 30 percig érvényes: az ügynök ugyanezt a hívást küldi el újra.',
+    once: `A jóváhagyás egyszer használható, és utána ${GATE_WINDOW_MIN} percig érvényes: az ügynök ugyanezt a hívást küldi el újra.`,
   },
   en: {
-    title: 'Sharing: permission change',
+    title: 'Permission change',
     publicWarning: 'WARNING: PUBLIC share. Anyone with the link (anyone), or a whole domain, gets access to the file.',
     requester: (a: string) => `Requesting agent: ${a}`,
     verified: 'The gate\'s summary (this call, bound by the anchor):',
     agentText: 'The agent\'s reasoning (not verified):',
     more: (n: number) => `(+${n} characters: the full text is on the dashboard)`,
-    once: 'The approval can be used once, within 30 minutes of it: the agent sends this same call again.',
+    once: `The approval can be used once, in the ${GATE_WINDOW_MIN} minutes after it is given: the agent sends this same call again.`,
   },
 }
 
@@ -171,11 +184,11 @@ export function permissionChangeTitle(lang: ApprovalLang): string { return T[lan
 
 /** The card's body: the public warning first (anyone or domain), then the gate's block, then the agent's own text,
  *  labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
-export function renderPermissionChange(v: VerifiedPermissionChange, agentId: string, lang: ApprovalLang): string {
+export function renderPermissionChange(v: VerifiedPermissionChange, lang: ApprovalLang): string {
   const t = T[lang]
   const lines: string[] = []
   if (isPublicShare(v.input)) lines.push(t.publicWarning)
-  lines.push(t.requester(agentId), '', t.verified, v.block, '', t.once)
+  lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
   const text = Array.from(v.agentText.replace(UNSAFE_RX, ''))
   if (text.join('').trim()) {
     const shown = text.slice(0, PERMISSION_AGENT_TEXT_MAX).join('')

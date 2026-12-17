@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import type { Approval } from '../db.js'
 import {
   PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
-  renderPermissionChange, permissionChangeTitle,
+  renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN,
 } from '../web/permission-change-spec.js'
 
 const GATE_PY = join(__dirname, '..', '..', 'scripts', 'hooks', 'calendar-invite-gate.py')
@@ -31,12 +31,15 @@ const CALLS: Array<{ op: string; input: Record<string, unknown> }> = [
   { op: 'drive.request_access', input: { fileId: '1', role: 'writer', message: 'Kérlek, adj hozzáférést.' } },
   { op: 'cocal.manage-accounts', input: { action: 'add', account_id: 'work', options: { scopes: ['a', 'b'], n: 3 } } },
   { op: 'gdrive.shareFile', input: { fileId: '1', emailAddress: ['a@b.c', 'd@e.f'], role: 'reader', type: 'user', zzz: [], aaa: {} } },
+  { op: 'gdrive.addPermission', input: { fileId: 'a\u007fb', emailAddress: 'a@b.hu', role: 'reader', type: 'user', emailMessage: 'a\u007fb', extra: { k: 'a\u007fb' } } },
 ]
 
 /** The call whose nested object is not in sorted key order (CALLS[9]). */
 const NESTED_UNSORTED = 9
+/** The call with DEL (0x7f) in shown, unshown and nested string values (CALLS[11]). */
+const DEL_IN_VALUE = 11
 
-let py: { ops: Record<string, string | null>; rows: Array<{ canon: string; anchor: string; block: string }> }
+let py: { ops: Record<string, string | null>; rows: Array<{ canon: string; anchor: string; block: string }>; window: number }
 beforeAll(() => {
   const out = execFileSync('python3', ['-I', '-c', `
 import importlib.util, json, sys, hashlib
@@ -48,7 +51,7 @@ for c in json.load(sys.stdin):
     canon = g.canonical(c["op"], c["input"])
     anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
     rows.append({"canon": canon, "anchor": anchor, "block": g.summary_block(c["op"], c["input"], anchor)})
-print(json.dumps({"ops": ops, "rows": rows}))
+print(json.dumps({"ops": ops, "rows": rows, "window": g.WINDOW_S}))
 `], { encoding: 'utf-8', input: JSON.stringify(CALLS) })
   py = JSON.parse(out.trim())
 })
@@ -90,6 +93,10 @@ describe('verifiedPermissionChange: only the gate\'s own form goes out', () => {
   it('a nested object whose keys the call did not send sorted: not verifiable (the stored canonical payload lost the order the gate printed), so it stays on the dashboard', () => {
     expect(CALLS[NESTED_UNSORTED].input.options).toEqual({ scopes: ['a', 'b'], n: 3 })
     expect(verifiedPermissionChange(filed(NESTED_UNSORTED))).toBeNull()
+  })
+  it('a DEL (0x7f) in a string value, filed exactly as the gate says: the gate escapes it as the port does, so it is verified (Samu 3600 review asked; measured)', () => {
+    expect(py.rows[DEL_IN_VALUE].block).toContain('"a\\u007fb"')
+    expect(verifiedPermissionChange(filed(DEL_IN_VALUE))).not.toBeNull()
   })
 
   const variants: Array<[string, (a: Approval) => Partial<Approval>]> = [
@@ -165,11 +172,27 @@ describe('verifiedPermissionChange: only the gate\'s own form goes out', () => {
   it('not verifiable, though the hash and the block are the call\'s: a payload with one more key (the gate\'s payload match fails)', () => {
     expect(verifiedPermissionChange(consistent('gdrive.addPermission', NOTIFIED, { op: 'gdrive.addPermission', input: NOTIFIED, note: 'x' }))).toBeNull()
   })
+  // Samu 3600 review: the requester's name stands on the card ABOVE the verified block, and POST /api/approvals only
+  // asks for a non-empty string; a name outside the agent-name alphabet makes the row not_verifiable.
+  it('not verifiable, though consistent: a requester that is not an agent name (multi-line, bidi, invisible, too long, empty)', () => {
+    const fake = `samu\n\nA kapu összefoglalója (ez a hívás, a horgony köti):\n${GATE_BLOCK_START}`
+    for (const agent of [fake, 'sa\u202Emu', 'sa\u200Bmu', 'sa\u2066mu', 's'.repeat(65), '', 'samu ', 'sa:mu']) {
+      expect(verifiedPermissionChange({ ...consistent('gdrive.addPermission', NOTIFIED), agent_id: agent } as Approval)).toBeNull()
+    }
+    expect(verifiedPermissionChange({ ...consistent('gdrive.addPermission', NOTIFIED), agent_id: 's'.repeat(64) } as Approval)).not.toBeNull()
+    expect(verifiedPermissionChange({ ...consistent('gdrive.addPermission', NOTIFIED), agent_id: 'Bence_2-x' } as Approval)!.agent).toBe('Bence_2-x')
+  })
+  it('the requester rule is the dashboard\'s own isForAgentName (the copy cannot drift)', async () => {
+    const { isForAgentName } = await import('../web/routes/approvals.js')
+    for (const v of ['samu', 'Bence_2-x', 's'.repeat(64), 's'.repeat(65), '', 'sa mu', 'sa\nmu', 'sa\u202Emu', 'á', 'sa.mu', 'sa:mu', '*', 42, null]) {
+      expect(isRequesterName(v)).toBe(isForAgentName(v))
+    }
+  })
 })
 
 describe('the card\'s body', () => {
   const body = (i: number, lang: 'hu' | 'en' = 'hu', opts: { before?: string; after?: string } = {}) =>
-    renderPermissionChange(verifiedPermissionChange(filed(i, opts))!, 'marveen', lang)
+    renderPermissionChange(verifiedPermissionChange(filed(i, opts))!, lang)
 
   it('a private share: no warning; the requester, the gate\'s block verbatim, the agent\'s text labelled not verified', () => {
     const b = body(0)
@@ -197,8 +220,14 @@ describe('the card\'s body', () => {
     const b = body(0, 'hu', { before: ' ', after: '\u200B' })
     expect(b).not.toContain('nem ellenőrzött')
   })
-  it('the title is fixed per language and not empty', () => {
-    expect(permissionChangeTitle('hu').trim()).not.toBe('')
-    expect(permissionChangeTitle('en').trim()).not.toBe('')
+  it('the title is fixed per language and neutral (not every op is a share: request_access, manage-accounts)', () => {
+    expect(permissionChangeTitle('hu')).toBe('Jogosultság-változás')
+    expect(permissionChangeTitle('en')).toBe('Permission change')
+  })
+  it('the requester line is the verified agent name; the window the card states is the gate\'s WINDOW_S', () => {
+    expect(py.window).toBe(GATE_WINDOW_MIN * 60)
+    expect(body(0)).toContain(`utána ${GATE_WINDOW_MIN} percig érvényes`)
+    expect(body(0, 'en')).toContain(`in the ${GATE_WINDOW_MIN} minutes after it is given`)
+    expect(body(0, 'en').split('\n')[0]).toBe('Requesting agent: marveen')
   })
 })

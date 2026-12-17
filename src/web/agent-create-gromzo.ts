@@ -35,7 +35,7 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   agent_create: { kind: 'create_agent', gate: 'create_agent', label: 'agent_create', notDone: 'ügynök NEM jött létre', title: { hu: 'Új ügynök létrehozása', en: 'New agent' } },
   voice_action: { kind: 'voice_action', gate: 'voice_action', label: 'voice_action', notDone: 'a fő ügynök NEM kapta meg a szöveget', title: { hu: 'Javaslat egy beszélgetésből', en: 'A proposal from a conversation' } },
   // the gate consumes the approval when the agent sends the call again; the watcher only spends mxd's row (Samu 45412 e)
-  permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a megosztás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
+  permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a jogosultság-változás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -70,7 +70,7 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
   }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     const call = verifiedPermissionChange(approval)
-    return call ? renderPermissionChange(call, approval.agent_id, lang) : null
+    return call ? renderPermissionChange(call, lang) : null
   }
   return null
 }
