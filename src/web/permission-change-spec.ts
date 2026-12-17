@@ -162,12 +162,19 @@ export function verifiedPermissionChange(approval: Approval): VerifiedPermission
 // U+2061-2064 (invisible operators) and the tag characters (U+E0000-E007F) too (Dani 3600 review).
 const UNSAFE_RX = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u200B-\u200D\u2060-\u2064\uFEFF\u00AD\u2028\u2029\u{E0000}-\u{E007F}]/gu
 
-/** The agent's own text, as the card shows it (UNSAFE_RX dropped), holds something that reads as the gate's block: its
- *  start or end marker, a "horgony:" line, or this call's anchor (Dani 3600 review: a second, look-alike block with
- *  the same heading and anchor fits in the shown part). Case is ignored. Such a row is not_verifiable. */
+const GATE_MARKER_FLAT = GATE_BLOCK_START.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** The agent's own text could read as the gate's block (Dani 3600 reviews: a second, look-alike block with the same
+ *  heading and anchor fits in the shown part, and an exact-string check misses look-alike letters, full-width forms,
+ *  NBSP, markdown, a split or cut anchor). Folded (NFKC, lower case, accents off), the text must hold only a-z letters,
+ *  and with everything but a-z0-9 removed it must not hold the marker, "horgony" or the anchor's first 8 characters.
+ *  Else the row is not_verifiable (the dashboard shows it). The characters UNSAFE_RX drops from the card are no letters,
+ *  and the a-z0-9 compare drops them too. */
 function mimicsGateBlock(agentText: string, anchor: string): boolean {
-  const shown = agentText.replace(UNSAFE_RX, '').toLowerCase()
-  return shown.includes(GATE_BLOCK_START.slice(1, -1).toLowerCase()) || /^\s*horgony\s*:/m.test(shown) || shown.includes(anchor)
+  const folded = agentText.normalize('NFKC').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+  if (/[^\P{L}a-z]/u.test(folded)) return true
+  const flat = folded.replace(/[^a-z0-9]/g, '')
+  return flat.includes(GATE_MARKER_FLAT) || flat.includes('horgony') || flat.includes(anchor.slice(0, 8))
 }
 
 const T = {
