@@ -37,6 +37,7 @@ function block(text: string, bucket: 0 | 1 | 2): { args: string[]; code: string 
 
 // A fake marveen-api.sh: logs every call, serves `FAKE_ROWS` rows per tier by --limit/--offset.
 // FAKE_MODE=jump: after the first page the last row jumps to the top (a search between two pages).
+// FAKE_MODE=drop: after the first page a row of that page (id 50) leaves the tier (moved or retracted elsewhere).
 // FAKE_MODE=full: every page is full of fresh ids (a helper that never ends).
 const FAKE_PY = String.raw`
 import json, os, sys, time
@@ -65,6 +66,8 @@ else:
     order = list(range(1, n + 1))
     if mode == "jump" and off > 0:
         order = [order[-1]] + order[:-1]
+    if mode == "drop" and off > 0:
+        order = [i for i in order if i != 50]
     ids = order[off:off + limit]
 print(json.dumps([row(i) for i in ids]))
 `
@@ -79,7 +82,7 @@ beforeAll(() => {
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 
 let runNo = 0
-function run(text: string, bucket: 0 | 1 | 2, mode: 'normal' | 'jump' | 'full', args?: string[]) {
+function run(text: string, bucket: 0 | 1 | 2, mode: 'normal' | 'jump' | 'drop' | 'full', args?: string[]) {
   const b = block(text, bucket)
   const code = b.code.replaceAll('{{INSTALL_DIR}}', dir).replaceAll('{{MAIN_AGENT_ID}}', 'main')
   const log = join(dir, `calls-${++runNo}.log`)
@@ -111,7 +114,8 @@ for (const lang of ['hu', 'en'] as const) {
       expect(r.code, r.err).toBe(0)
       expect(r.out).toContain(s.coldCount)
       expect(r.out).not.toContain(s.cut)
-      expect(listCalls(r.calls, 'cold')).toEqual([0, 200, 400].map((o) => `memory-list main cold --limit 200 --offset ${o} --json`))
+      // every later page starts one row back, so the boundary row can be compared
+      expect(listCalls(r.calls, 'cold')).toEqual([0, 199, 398].map((o) => `memory-list main cold --limit 200 --offset ${o} --json`))
     })
 
     it('Bucket 0 cold pass: a list that moved between pages counts each row once and says it may be cut', () => {
@@ -121,6 +125,15 @@ for (const lang of ['hu', 'en'] as const) {
       expect(rows).toHaveLength(449)
       expect(new Set(rows).size).toBe(449)
       expect(r.out).toContain(s.coldRead)
+      expect(r.out).toContain(s.cut)
+    })
+
+    it('Bucket 0 cold pass: a row that leaves the tier between pages shifts the boundary, which is reported, and no row is skipped', () => {
+      const r = run(text, 0, 'drop', ['cold', 'main'])
+      expect(r.code, r.err).toBe(0)
+      const rows = r.out.split('\n').filter((l) => l.startsWith('main |'))
+      expect(rows).toContain('main | cold row 201')
+      expect(new Set(rows).size).toBe(rows.length)
       expect(r.out).toContain(s.cut)
     })
 
@@ -138,6 +151,16 @@ for (const lang of ['hu', 'en'] as const) {
       const hot = r.out.split('\n').filter((l) => l.startsWith('main | hot |'))
       expect(hot).toHaveLength(449)
       expect(new Set(hot).size).toBe(449)
+      expect(r.out).toContain(`main/hot: ${s.moved}`)
+      expect(r.out).toContain(`main/warm: ${s.moved}`)
+    })
+
+    it('Bucket 1: a row that leaves the tier between pages is reported, the row behind the boundary is read', () => {
+      const r = run(text, 1, 'drop')
+      expect(r.code, r.err).toBe(0)
+      const hot = r.out.split('\n').filter((l) => l.startsWith('main | hot |'))
+      expect(hot.some((l) => l.endsWith('hot row 201'))).toBe(true)
+      expect(new Set(hot).size).toBe(hot.length)
       expect(r.out).toContain(`main/hot: ${s.moved}`)
       expect(r.out).toContain(`main/warm: ${s.moved}`)
     })
@@ -165,6 +188,13 @@ for (const lang of ['hu', 'en'] as const) {
       const r = run(text, 2, 'jump')
       expect(r.code, r.err).toBe(0)
       expect(r.out).toContain(`main/hot: ${s.moved}`)
+    })
+
+    it('Bucket 2: a row that leaves the tier between pages is reported', () => {
+      const r = run(text, 2, 'drop')
+      expect(r.code, r.err).toBe(0)
+      expect(r.out).toContain(`main/hot: ${s.moved}`)
+      expect(r.out).toContain(`main/warm: ${s.moved}`)
     })
   })
 }

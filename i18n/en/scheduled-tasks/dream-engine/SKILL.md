@@ -42,10 +42,16 @@ def logs(ag, hi, lo):  # days back, hi >= lo (29 = the 30th day back, 0 = today)
         out += [(day, e) for e in api("daily-log-read", ag, "--date", day)]
     return out
 def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
-    rows, ids, off, moved = [], set(), 0, False
+    rows, ids, off, moved, last = [], set(), 0, False, None
     for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
         page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
-        for m in page:
+        new = page
+        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
+            if page and page[0]["id"] == last:
+                new = page[1:]
+            else:
+                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
+        for m in new:
             if m["id"] in ids:
                 moved = True  # a row came twice: the list moved between pages, so another may have been skipped
             else:
@@ -53,7 +59,7 @@ def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), ea
                 rows.append(m)
         if len(page) < 200:
             return rows, moved, False
-        off += 200
+        last, off = page[-1]["id"], off + 199
     return rows, moved, True
 def cold(ag):
     rows, moved, capped = listing(ag, "cold")
@@ -84,7 +90,7 @@ else:
 PY
 ```
    Read in passes of at most 100,000 characters: one pass per agent (`log <agent> 29 0`, then `cold <agent>`), and if one agent alone is above that, per week of that agent (`log <agent> 29 23`, `log <agent> 22 16`, and so on). Between passes keep only one line per error found (date, agent, short description), not the raw text.
-   Cold memories come from `memory-list`, at most 200 rows a call, the most recently read first; the block pages with the `--offset` switch until a short page comes (at most 100 pages) and counts every row once. Where the block says for an agent that the list moved while paging or hit 100 pages, a row may have been skipped there: for that agent the output line does not say "X of Y" but "X cold rows read, the list may be cut", the same goes into the `## ⚠️ Errors` section, and the bucket cannot say "None" for that agent, just as for a run that was not read.
+   Cold memories come from `memory-list`, at most 200 rows a call, the most recently read first; the block pages with the `--offset` switch until a short page comes (at most 100 pages), every page starts one row back (the overlapping row must be the last row of the page before), and it counts every row once. Where the block says for an agent that the list moved while paging or hit 100 pages, a row may have been skipped there: for that agent the output line does not say "X of Y" but "X cold rows read, the list may be cut", the same goes into the `## ⚠️ Errors` section, and the bucket cannot say "None" for that agent, just as for a run that was not read.
    The output line states rows read out of rows present ("30 days, 803 of 803 log rows, 1129 of 1129 cold rows"). A pass that could not be read goes to the `## ⚠️ Errors` section, naming the agent and the week; "None" can then not be written for the bucket.
    If the owner also keeps the log elsewhere (e.g. a notes vault) and CLAUDE.md names it, read that as well, with the same pass rule.
 2. Group by theme (e.g. "approved text did not go out verbatim", "unverified claim about an outgoing state", "present-tense claim from a stale card"). A theme = at least 2 cases on DIFFERENT days.
@@ -108,7 +114,9 @@ The agent list: `agents-list` gives the sub-agents (`name` field) but not the ma
 (`{{MAIN_AGENT_ID}}`), so that one is always added. One `memory-list` call returns at most 200 rows (the
 server's cap), most recently read first; so the blocks page with the `--offset` switch until a short page
 comes (at most 100 pages) and count every row once. The list is not a snapshot: if a search or a write
-moves it between two pages, one row comes twice and another may be skipped. Where a block says the list
+moves it between two pages (a row jumps ahead, or a row already read leaves the tier), the page boundary
+shifts and a row may be skipped. So every page starts one row back: if its first row is not the last row
+of the page before, or a row comes twice, the block reports a moved list. Where a block says the list
 moved while paging or hit 100 pages, put that into Errors with the agent and the tier.
 
 ### Bucket 1: 💡 Skill suggestions (fleet level)
@@ -128,10 +136,16 @@ def api(*args):
         raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
     return json.loads(r.stdout)
 def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
-    rows, ids, off, moved = [], set(), 0, False
+    rows, ids, off, moved, last = [], set(), 0, False, None
     for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
         page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
-        for m in page:
+        new = page
+        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
+            if page and page[0]["id"] == last:
+                new = page[1:]
+            else:
+                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
+        for m in new:
             if m["id"] in ids:
                 moved = True  # a row came twice: the list moved between pages, so another may have been skipped
             else:
@@ -139,7 +153,7 @@ def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), ea
                 rows.append(m)
         if len(page) < 200:
             return rows, moved, False
-        off += 200
+        last, off = page[-1]["id"], off + 199
     return rows, moved, True
 agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
 since = int(time.time()) - 86400  # one day, in seconds
@@ -184,10 +198,16 @@ def last_write(m):
     # the AGE decides, not how often it is read: updated_at, or created_at when updated_at is empty
     return int(m.get("updated_at") or m["created_at"])
 def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
-    rows, ids, off, moved = [], set(), 0, False
+    rows, ids, off, moved, last = [], set(), 0, False, None
     for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
         page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
-        for m in page:
+        new = page
+        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
+            if page and page[0]["id"] == last:
+                new = page[1:]
+            else:
+                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
+        for m in new:
             if m["id"] in ids:
                 moved = True  # a row came twice: the list moved between pages, so another may have been skipped
             else:
@@ -195,7 +215,7 @@ def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), ea
                 rows.append(m)
         if len(page) < 200:
             return rows, moved, False
-        off += 200
+        last, off = page[-1]["id"], off + 199
     return rows, moved, True
 stale, newest = [], 0
 for ag in agents:
