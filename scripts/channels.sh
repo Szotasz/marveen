@@ -1415,8 +1415,17 @@ EOF_MA
   unset _ma_line _ma_mode _ma_dir
   # SUBMARKER1217: a marked launch (see the subscription marker gate below): the config branch exports the config dir
   # only. The token comes from the pane-auth file and, again, the post-file; no plan-token lookup, no fleet token.
-  if [ "${MAIN_AUTH_EFFECTIVE:-}" = marked ] && [ -n "$CFG_ENV" ]; then
+  # Only a fresh marked decision: a kept answer re-read as marked is the previous launch's (with the marker on disk
+  # the gate below refuses it; without one the launch is unmarked and keeps its config branch as before).
+  if [ "${MAIN_AUTH_EFFECTIVE:-}" = marked ] && [ -z "${_ma_kept:-}" ] && [ -n "$CFG_ENV" ]; then
     CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && "
+  fi
+  # SUBMARKER1217: the marker gate below will refuse this launch (the same test as the gate): nothing starts, so the
+  # shared-root guard below stays quiet instead of reporting a session that never starts.
+  _sm_refusing=""
+  if { [ -e "$INSTALL_DIR/.env.sub-required" ] || [ -L "$INSTALL_DIR/.env.sub-required" ]; } \
+    && { [ "${MAIN_AUTH_EFFECTIVE:-}" != marked ] || [ "${MAIN_AUTH_APPLIED:-}" != 1 ] || [ -n "${_ma_kept:-}" ]; }; then
+    _sm_refusing=1
   fi
   # LOUD REGRESSION GUARD, in two triggers. Both mean the same thing: this boot
   # resolved to the shared ~/.claude, so the main agent rides the rotating
@@ -1435,7 +1444,7 @@ EOF_MA
   # missing, not that isolation was declined. This is the shape issue #835 is
   # about, and trigger 2 is structurally blind to it.
   # MAINAUTH1107: neither trigger fires for a main agent on an API key: it does not ride the shared login at all.
-  if [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ ! -d "$INSTALL_DIR/.channels-config" ] && [ -s "$INSTALL_DIR/store/.claude-oauth-token" ]; then
+  if [ -z "${_sm_refusing:-}" ] && [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ ! -d "$INSTALL_DIR/.channels-config" ] && [ -s "$INSTALL_DIR/store/.claude-oauth-token" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although a fleet setup-token exists (store/.claude-oauth-token) -- MAIN_AGENT_ISOLATED_CONFIG is unset, so the main bot authenticates from the rotating shared credential and can 401 into a silent channel." >> "$INSTALL_DIR/store/channels-failures.log"
     # VOICETOKENLEAK1101 round 3: both guard alerts hand curl the token from a process substitution (printf is a
     # builtin: nothing on any argv, which ps shows to the same user; nothing on disk), never as -H "...Bearer <token>".
@@ -1463,7 +1472,7 @@ EOF_MA
   # root -- so the isolation setting was LOST, e.g. store/config-overrides.json
   # deleted with no .env key backing it. Needing that dir is what makes this
   # trigger blind on a fresh install, hence trigger 1.
-  if [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ -d "$INSTALL_DIR/.channels-config" ]; then
+  if [ -z "${_sm_refusing:-}" ] && [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ -d "$INSTALL_DIR/.channels-config" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although isolated dir $INSTALL_DIR/.channels-config exists -- MAIN_AGENT_ISOLATED_CONFIG resolution came back empty (overrides/.env key lost?). Auth rides the rotating shared session and can 401." >> "$INSTALL_DIR/store/channels-failures.log"
     if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
       _guard_port="$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
@@ -1484,6 +1493,7 @@ EOF_MA
       unset _guard_port _guard_http
     fi
   fi
+  unset _sm_refusing
   # Custom provider env for the main agent (e.g. LiteLLM/OpenCode endpoint).
   # The helper reads the main agent's customProvider from agent-config.json,
   # resolves the vault key, pre-stamps the x-api-key approval into .claude.json
@@ -1502,10 +1512,11 @@ EOF_MA
   # configured but cannot be used (missing def/key/baseUrl). On exit 1 we ABORT
   # rather than silently launching on the wrong (standard Claude/OAuth) backend.
   # SUBMARKER1217: a marked launch runs on its token only (main-auth decided it with no custom provider), and a
-  # launch the marker gate below refuses writes nothing: with a marked verdict or the marker on disk the provider
-  # is not looked up (the lookup stamps the provider key's approval, and a provider configured since main-auth
-  # answered would be injected after the post-file).
-  if [ -f "$INSTALL_DIR/dist/web/custom-providers.js" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != marked ] \
+  # launch the marker gate below refuses writes nothing: with a fresh marked verdict or the marker on disk the
+  # provider is not looked up (the lookup stamps the provider key's approval, and a provider configured since
+  # main-auth answered would be injected after the post-file). A kept answer re-read as marked is not fresh: with no
+  # marker on disk that launch is unmarked and looks the provider up as before.
+  if [ -f "$INSTALL_DIR/dist/web/custom-providers.js" ] && { [ "${MAIN_AUTH_EFFECTIVE:-}" != marked ] || [ -n "${_ma_kept:-}" ]; } \
     && [ ! -e "$INSTALL_DIR/.env.sub-required" ] && [ ! -L "$INSTALL_DIR/.env.sub-required" ]; then
     # Pass the isolated config dir only when it actually exists on disk, so the
     # helper can stamp x-api-key approval into the right .claude.json. An empty

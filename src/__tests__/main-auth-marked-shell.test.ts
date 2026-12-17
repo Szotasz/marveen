@@ -53,7 +53,9 @@ describe('channels.sh', () => {
   const sh = readSh('channels.sh')
   // each slice ends on the next comment line (a no-op in bash), so a mutant of the last statement still runs
   const gate = slice(sh, '# SUBMARKER1217: a subscription marker (<install>/.env.sub-required, the sha256', '# Re-seed hasCompletedOnboarding')
-  const rewrite = slice(sh, '  # SUBMARKER1217: a marked launch (see the subscription marker gate below)', '  # LOUD REGRESSION GUARD')
+  const rewrite = slice(sh, '  # SUBMARKER1217: a marked launch (see the subscription marker gate below)', '  # SUBMARKER1217: the marker gate below will refuse this launch')
+  const refusing = slice(sh, '  # SUBMARKER1217: the marker gate below will refuse this launch', '  # LOUD REGRESSION GUARD')
+  const guard = slice(sh, '  # LOUD REGRESSION GUARD', '  # Custom provider env for the main agent')
   // $3 effective, $4 conflict, $5 applied: what the main-auth parse block sets
   const runGate = (inst: string, eff: string, conflict: string, applied: string, kept = '') => run(
     `INSTALL_DIR="$1"; MAIN_AUTH_EFFECTIVE="$3"; MAIN_AUTH_CONFLICT="$4"; MAIN_AUTH_APPLIED="$5"; _ma_kept="$6"\n${gate}\necho reached`,
@@ -90,6 +92,38 @@ describe('channels.sh', () => {
   it('a dangling symlink is a marker too', () => {
     expect(runGate(install('dangling'), '', '', '').rc).toBe(4)
   })
+  it('the guard-quieting test is the gate itself: refusing exactly when the gate exits 4', () => {
+    let n = 0
+    for (const m of ['none', 'file', 'dangling'] as const) {
+      for (const eff of ['', 'marked', 'stopped', 'subscription', 'api']) {
+        for (const applied of ['', '1']) {
+          for (const k of ['', '1']) {
+            const inst = install(m)
+            const r = run(`INSTALL_DIR="$1"; MAIN_AUTH_EFFECTIVE="$3"; MAIN_AUTH_APPLIED="$4"; _ma_kept="$5"\n${refusing}\nprintf '%s' "$_sm_refusing"`, inst, [eff, applied, k])
+            expect(r.out === '1', `${m}/${eff}/${applied}/${k}`).toBe(runGate(inst, eff, 'marker-token', applied, k).rc === 4)
+            n++
+          }
+        }
+      }
+    }
+    expect(n).toBe(60)
+  })
+  it('the shared-root guard: quiet on a launch the marker gate refuses, as before otherwise (an isolated dir that was lost)', () => {
+    const runGuard = (inst: string, eff: string, applied: string) => {
+      mkdirSync(join(inst, '.channels-config'))
+      return run(`INSTALL_DIR="$1"; CFG_ENV=""; MAIN_AUTH_EFFECTIVE="$3"; MAIN_AUTH_APPLIED="$4"; _ma_kept=""\n${refusing}\n${guard}\nprintf 'reached|%s' "\${_sm_refusing-unset}"`, inst, [eff, applied])
+    }
+    const quiet = runGuard(install('file'), 'stopped', '1')
+    expect(quiet).toEqual({ out: 'reached|unset', rc: 0, log: '' })
+    // the marked launch that goes on, and an unmarked one: the warning as before (and only the api mode is quiet)
+    for (const [m, eff] of [['file', 'marked'], ['none', 'subscription'], ['none', 'stopped']] as const) {
+      const loud = runGuard(install(m), eff, '1')
+      expect(loud.out, `${m}/${eff}`).toBe('reached|unset')
+      expect(loud.log).toMatch(/channels\.sh: WARN main-agent starting on SHARED ~\/\.claude although isolated dir .*\.channels-config exists/)
+    }
+    expect(runGuard(install('none'), 'api', '1').log).toBe('')
+    expect(guard.match(/\n  if \[ -z "\$\{_sm_refusing:-\}" \] && \[ -z "\$CFG_ENV" \] && /g)?.length).toBe(2)
+  })
   it('a kept answer is refused even when it reads marked back: undecided, not write-failed; unmarked it goes on', () => {
     const r = runGate(install('file'), 'marked', 'vault-unreadable', '1', '1')
     expect(r.rc).toBe(4)
@@ -102,50 +136,68 @@ describe('channels.sh', () => {
     const inst = install('file')
     writeFileSync(join(inst, 'store', '.channels-pane-auth'), 'x\n')
     writeFileSync(join(inst, 'store', '.main-auth-launched'), '{\n  "configured": "api",\n  "effective": "marked"\n}\n')
-    const script = `INSTALL_DIR="$1"; _ma_kept=""; MAIN_AUTH_EFFECTIVE=kept; MAIN_AUTH_CONFLICT=vault-unreadable; MAIN_AUTH_APPLIED=1\n${kept}\n${gate}\necho reached`
+    const script = `INSTALL_DIR="$1"; _node_bin="$1/node-stub"; _ma_kept=""; MAIN_AUTH_EFFECTIVE=kept; MAIN_AUTH_CONFLICT=vault-unreadable; MAIN_AUTH_APPLIED=1; _cfg_dir=""; CUSTOM_PROVIDER_ENV=""; MODEL_FLAG=""\n`
+      + `${kept}\n${prov}\n${gate}\nprintf 'reached|%s\\n' "$CUSTOM_PROVIDER_ENV"`
+    provSetup(inst)
     const r = run(script, inst, [])
     expect(r.rc).toBe(4)
     expect(r.out).toBe('channels.sh: subscription marker: launch stopped (marker-undecided), the main session is not started\n')
     expect(r.log).toContain('channels.sh: WARN main-auth: the vault is unreadable in api mode')
-    // CONTROL: the same kept files, no marker on disk: the launch goes on with the previous launch's answer
+    expect(provCalls(inst)).toBe('')
+    // CONTROL: the same kept files, no marker on disk: an unmarked launch, the previous launch's answer and the
+    // custom provider looked up as before
     const none = install('none')
     writeFileSync(join(none, 'store', '.channels-pane-auth'), 'x\n')
     writeFileSync(join(none, 'store', '.main-auth-launched'), '{\n  "effective": "marked"\n}\n')
-    expect(run(script, none, []).out).toBe('reached\n')
+    provSetup(none)
+    expect(run(script, none, []).out).toBe('reached|export ANTHROPIC_BASE_URL=https://p.invalid && \n')
+    expect(provCalls(none)).toBe('called \n')
   })
   // a node stub in place of the custom-provider helper: it records the call and answers a provider prefix on fd 3
-  const runProv = (inst: string, eff: string) => {
+  const provSetup = (inst: string) => {
     mkdirSync(join(inst, 'dist', 'web'), { recursive: true })
     writeFileSync(join(inst, 'dist', 'web', 'custom-providers.js'), '')
     const node = join(inst, 'node-stub')
     writeFileSync(node, `#!/bin/sh\necho "called $2" >> "${inst}/provider-calls"\nprintf 'export ANTHROPIC_BASE_URL=https://p.invalid && ' >&3\n`)
     chmodSync(node, 0o755)
-    const r = run(`INSTALL_DIR="$1"; _node_bin="$3"; MAIN_AUTH_EFFECTIVE="$4"; _cfg_dir=""; CUSTOM_PROVIDER_ENV=""; MODEL_FLAG="--model m"\n${prov}\nprintf 'reached|%s|%s' "$CUSTOM_PROVIDER_ENV" "$MODEL_FLAG"`, inst, [node, eff])
-    const calls = existsSync(join(inst, 'provider-calls')) ? readFileSync(join(inst, 'provider-calls'), 'utf-8') : ''
-    return { ...r, calls }
+    return node
   }
-  it('the custom provider: looked up and injected unmarked; with a marked answer or a marker on disk never looked up', () => {
-    const on = runProv(install('none'), 'subscription')
-    expect(on.out).toBe('reached|export ANTHROPIC_BASE_URL=https://p.invalid && |')
-    expect(on.calls).toBe('called \n')
-    expect(on.log).toContain('channels.sh: main-agent custom-provider env injected')
+  const provCalls = (inst: string) => existsSync(join(inst, 'provider-calls')) ? readFileSync(join(inst, 'provider-calls'), 'utf-8') : ''
+  const runProv = (inst: string, eff: string, keptAnswer = '') => {
+    const node = provSetup(inst)
+    const r = run(`INSTALL_DIR="$1"; _node_bin="$3"; MAIN_AUTH_EFFECTIVE="$4"; _ma_kept="$5"; _cfg_dir=""; CUSTOM_PROVIDER_ENV=""; MODEL_FLAG="--model m"\n${prov}\nprintf 'reached|%s|%s' "$CUSTOM_PROVIDER_ENV" "$MODEL_FLAG"`, inst, [node, eff, keptAnswer])
+    return { ...r, calls: provCalls(inst) }
+  }
+  it('the custom provider: looked up and injected unmarked; with a fresh marked answer or a marker on disk never looked up', () => {
+    // unmarked, and a kept answer re-read as marked with no marker on disk (the previous launch's, not this one's)
+    for (const [eff, k] of [['subscription', ''], ['marked', '1']] as const) {
+      const on = runProv(install('none'), eff, k)
+      expect(on.out, `${eff}/${k}`).toBe('reached|export ANTHROPIC_BASE_URL=https://p.invalid && |')
+      expect(on.calls).toBe('called \n')
+      expect(on.log).toContain('channels.sh: main-agent custom-provider env injected')
+    }
+    expect(runProv(install('file'), 'marked', '1')).toEqual({ out: 'reached||--model m', rc: 0, log: '', calls: '' })
     for (const [m, eff] of [['file', 'marked'], ['file', ''], ['file', 'stopped'], ['dangling', ''], ['none', 'marked']] as const) {
       const off = runProv(install(m), eff)
       expect(off, `${m}/${eff}`).toEqual({ out: 'reached||--model m', rc: 0, log: '', calls: '' })
     }
   })
   it('a marked launch keeps only the config dir in CFG_ENV; anything else leaves CFG_ENV as it was', () => {
-    const script = `${quoteFn(sh)}CFG_ENV="$3"; _cfg_dir="$4"; MAIN_AUTH_EFFECTIVE="$5"\n${rewrite}\nprintf '%s' "$CFG_ENV"`
+    const script = `${quoteFn(sh)}CFG_ENV="$3"; _cfg_dir="$4"; MAIN_AUTH_EFFECTIVE="$5"; _ma_kept="$6"\n${rewrite}\nprintf '%s' "$CFG_ENV"`
     const plan = `export CLAUDE_CONFIG_DIR='/cfg dir' && _plan_token="$(node x)" && export CLAUDE_CODE_OAUTH_TOKEN="$_plan_token" && `
     expect(run(script, tmp(), [plan, '/cfg dir', 'marked']).out).toBe(`export CLAUDE_CONFIG_DIR='/cfg dir' && `)
     expect(run(script, tmp(), ['', '', 'marked']).out).toBe('')
     expect(run(script, tmp(), [plan, '/cfg dir', 'subscription']).out).toBe(plan)
+    // a kept answer re-read as marked is the previous launch's: the config branch stays as it was
+    expect(run(script, tmp(), [plan, '/cfg dir', 'marked', '1']).out).toBe(plan)
   })
   it('order: the rewrite after the main-auth answer, the gate after the node block and before the old session is killed', () => {
     const parse = sh.indexOf('    MAIN_AUTH_APPLIED=1\n')
     expect(parse).toBeGreaterThan(-1)
     expect(sh.indexOf(rewrite)).toBeGreaterThan(parse)
     expect(sh.indexOf(rewrite)).toBeLessThan(sh.indexOf('  # LOUD REGRESSION GUARD'))
+    expect(sh.indexOf(refusing)).toBe(sh.indexOf(rewrite) + rewrite.length - '  # SUBMARKER1217: the marker gate below will refuse this launch'.length)
+    expect(sh.indexOf(guard)).toBeLessThan(sh.indexOf(prov))
     expect(sh.indexOf(gate)).toBeGreaterThan(sh.indexOf('\nunset _node_bin\n'))
     expect(sh.indexOf(gate)).toBeLessThan(sh.indexOf('$TMUX kill-session -t "=$SESSION:"'))
     expect(sh.indexOf(prov)).toBeGreaterThan(parse)

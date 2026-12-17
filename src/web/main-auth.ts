@@ -269,12 +269,13 @@ export function decideMainAuth(i: MainAuthInputs): MainAuthDecision {
     if (i.cfgKind === 'own-login') return stoppedDecision(i, 'marker-own-login')
     if ((i.envBaseUrl ?? '').trim() !== '') return stoppedDecision(i, 'marker-base-url')
     if ((i.settingsCredential ?? '') !== '') return stoppedDecision(i, 'marker-settings-credential')
-    // The shared root's settings were checked in <home>/.claude; an inherited CLAUDE_CONFIG_DIR would make the pane
-    // read another dir's settings, so the shared root's pane drops it (a config-dir launch exports its own dir).
+    // With no config dir the settings were checked in <home>/.claude (markerSettingsFiles); an inherited
+    // CLAUDE_CONFIG_DIR would make the pane read another dir's settings, so that pane drops it (a launch with a
+    // config dir exports its own dir, the one that was checked).
     return {
       configured: 'shared', effective: 'marked', keySource: null, key: '', token: i.marker.token,
       postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
-        ...MARKER_PROVIDER_SWITCHES, ...(i.cfgKind === 'shared' ? ['CLAUDE_CONFIG_DIR' as const] : [])],
+        ...MARKER_PROVIDER_SWITCHES, ...(i.cfgDir ? [] : ['CLAUDE_CONFIG_DIR' as const])],
       postExportToken: true, stampTarget: null, ledgered: false, conflict: null,
     }
   }

@@ -153,6 +153,8 @@ describe('decideMainAuth with a subscription marker', () => {
     for (const installMode of ['subscription', 'keyonly', 'none'] as const) {
       for (const cfgKind of ['shared', 'isolated', 'plan-token'] as const) {
         expect(decideMainAuth(base({ marker: ok(), installMode, cfgKind, cfgDir: cfgKind === 'shared' ? null : '/cfg' })), `${installMode}/${cfgKind}`).toEqual(cfgKind === 'shared' ? MARKED : MARKED_DIR)
+        // the config dir decides, as it decides where the settings were read: no dir, <home>/.claude, the dir dropped
+        if (cfgKind !== 'shared') expect(decideMainAuth(base({ marker: ok(), installMode, cfgKind, cfgDir: null })).postUnset).toEqual(MARKED.postUnset)
       }
     }
   })
