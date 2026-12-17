@@ -3280,7 +3280,7 @@ window._i18n.en = {
   'gromzo.agents.result.refused': 'You declined it in the app. Switch it on again if you need it.',
   'gromzo.agents.result.expired': 'The approval timed out. Switch it on again and approve it in the app.',
   'gromzo.agents.result.used': 'This approval was already used. Switch it on again.',
-  'gromzo.agents.err.rate_limited': 'You reached 3 changes this hour. Try again later.',
+  'gromzo.agents.err.rate_limited': 'Too many agent changes were asked for in a short time. Try again later.',
   'gromzo.agents.err.too_soon': 'Too soon after the last request. Try again in a few seconds.',
   'gromzo.agents.err.too_many_agents': 'Gromzo already has the maximum number of agents (25).',
   'gromzo.agents.err.agent_exists': 'This agent is already on the Gromzo list. Switch it off, then on again.',

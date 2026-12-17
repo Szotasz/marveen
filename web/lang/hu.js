@@ -3282,7 +3282,7 @@ window._i18n.hu = {
   'gromzo.agents.result.refused': 'Az appban elutasítottad. Ha mégis kell, kapcsold be újra.',
   'gromzo.agents.result.expired': 'A jóváhagyás ideje lejárt. Kapcsold be újra, és hagyd jóvá az appban.',
   'gromzo.agents.result.used': 'Ezt a jóváhagyást már felhasználták. Kapcsold be újra.',
-  'gromzo.agents.err.rate_limited': 'Ebben az órában már elérted a 3 változtatást. Próbáld újra később.',
+  'gromzo.agents.err.rate_limited': 'Rövid időn belül túl sok ügynök-változtatást kértél. Próbáld újra később.',
   'gromzo.agents.err.too_soon': 'Túl gyorsan jött az újabb kérés. Próbáld újra pár másodperc múlva.',
   'gromzo.agents.err.too_many_agents': 'Elérted az ügynökök felső határát a Gromzóban (25).',
   'gromzo.agents.err.agent_exists': 'Ez az ügynök már szerepel a Gromzo listáján. Kapcsold ki, majd be újra.',
