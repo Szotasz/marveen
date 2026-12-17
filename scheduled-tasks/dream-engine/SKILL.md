@@ -22,19 +22,53 @@ Miért: a többi bucket a tegnapi 24 órát nézi, ezért egy hetek óta visszat
 - Skill-patch csak úgy, ahogy a `{{INSTALL_DIR}}/store/autonomy-config.json` `skill_patch` kategóriája engedi. Ha a config vagy a kategória hiányzik, kezeld `level 1`-ként (fail closed). `level 1` vagy `level 2`: a kész patch a DREAM.md-be megy "Gazda-döntés: ..." sorként (nem patchelsz). `level 3`: csak a futó ágens saját skilljei; globális skill csak `POST /api/skills/propose` úton.
 - Patch csak ott, ahol van verziótörténet: git által követett fájl, vagy a propose-út (az megőrzi az előző változatot). Máshol a kész patch "Gazda-döntés: ...".
 
-1. Források, 30 nap, MINDEN ágensre. ELŐBB méret-próba, mert a teljes olvasás több százezer karakter lehet (14 ágenses flottán mérve: 803 naplósor, kb. 481 000 karakter, plusz kb. 336 000 a cold memóriákban), és a levágott kimenet ugyanolyan magabiztosnak látszik, mint az egész:
-   ```bash
-   # Méret-próba: sorok és karakterek ágensenként
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, count(*), sum(length(content)) FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) GROUP BY agent_id"
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, count(*), sum(length(substr(content,1,300))) FROM memories WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND category='cold' GROUP BY agent_id"
-   ```
-   Legfeljebb 100 000 karakteres menetekben olvass: ágensenként egy menet (`AND agent_id='<id>'`), és ha egyetlen ágens magában is nagyobb ennél, annak az ágensnek hetenként (`-30 days`-től `-23 days`-ig, és így tovább). A menetek között csak egy sort tarts meg talált hibánként (dátum, ágens, rövid leírás), a nyers szöveget nem.
-   ```bash
-   # Egy menet (egy ágens napi naplói; a hibák/tanulságok szakaszok érdekesek)
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, date, content FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND agent_id='<id>' ORDER BY created_at"
-   # Egy menet (egy ágens cold memóriái: tanulság, hiba, döntés)
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, substr(content,1,300) FROM memories WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND category='cold' AND agent_id='<id>' ORDER BY created_at"
-   ```
+1. Források, 30 nap, MINDEN ágensre, a segéden át (lásd lent: "Adatelérés"; NINCS `sqlite3`). ELŐBB méret-próba, mert a teljes olvasás több százezer karakter lehet (14 ágenses flottán mérve: 803 naplósor, kb. 481 000 karakter, plusz kb. 336 000 a cold memóriákban), és a levágott kimenet ugyanolyan magabiztosnak látszik, mint az egész. A lenti blokk három módban fut, a `probe` szót cseréld: `probe` (méret-próba, ágensenként sorszám és karakterösszeg, nyers szöveg nélkül), `log <ágens> <tól> <ig>` (egy menet napi naplója; a napok visszafelé számolnak, 29 = a 30. nap, 0 = ma), `cold <ágens>` (egy ágens cold memóriái: tanulság, hiba, döntés, soronként 300 karakter).
+```bash
+# Méret-próba: sorok és karakterek ágensenként, még semmi nyers szöveg
+python3 -I - probe <<'PY'
+import datetime, json, subprocess, sys, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+today = datetime.date.today()
+since = int(time.time()) - 30 * 86400  # 30 days, in seconds
+def logs(ag, hi, lo):  # days back, hi >= lo (29 = the 30th day back, 0 = today)
+    out = []
+    for d in range(hi, lo - 1, -1):
+        day = (today - datetime.timedelta(days=d)).isoformat()
+        out += [(day, e) for e in api("daily-log-read", ag, "--date", day)]
+    return out
+def cold(ag):  # the list route returns at most 200 rows, the most recently read first
+    rows = api("memory-list", ag, "cold", "--limit", "200", "--json")
+    keep = sorted((m for m in rows if int(m["created_at"]) > since), key=lambda m: int(m["created_at"]))
+    return keep, len(rows) >= 200
+mode = sys.argv[1:]
+if mode == ["probe"]:
+    agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+    for ag in agents:
+        L = logs(ag, 29, 0)
+        C, cut = cold(ag)
+        print(ag, "| naplósor:", len(L), "kar:", sum(len(e["content"]) for _, e in L),
+              "| cold sor:", len(C), "kar:", sum(len(m["content"][:300]) for m in C),
+              "| 200 sor jött: a lista lehet csonka" if cut else "")
+elif len(mode) == 4 and mode[0] == "log":
+    ag, hi, lo = mode[1], int(mode[2]), int(mode[3])
+    for day, e in logs(ag, hi, lo):
+        print(ag, "|", day, "|", e["content"])
+elif len(mode) == 2 and mode[0] == "cold":
+    C, cut = cold(mode[1])
+    for m in C:
+        print(mode[1], "|", m["content"][:300].replace("\n", " "))
+    print("cold sor olvasva:", len(C), "| 200 sor jött: a lista lehet csonka" if cut else "")
+else:
+    raise SystemExit("használat: probe | log <agent> <from> <to> | cold <agent>")
+PY
+```
+   Legfeljebb 100 000 karakteres menetekben olvass: ágensenként egy menet (`log <ágens> 29 0`, utána `cold <ágens>`), és ha egyetlen ágens magában is nagyobb ennél, annak az ágensnek hetenként (`log <ágens> 29 23`, `log <ágens> 22 16`, és így tovább). A menetek között csak egy sort tarts meg talált hibánként (dátum, ágens, rövid leírás), a nyers szöveget nem.
+   A cold memóriákat a `memory-list` adja, ami legfeljebb 200 sort ad vissza, a legutóbb olvasottakkal kezdve. Ha egy ágensnél 200 sor jön, a meglévő sorok száma nem ismert: a kimeneti sorban ennél az ágensnél ne "X / Y" álljon, hanem "X cold sor olvasva, a lista lehet csonka", és ugyanez a `## ⚠️ Hibák` szekcióba is bekerül.
    A kimeneti sor kimondja, hány sort olvastál a meglévőből ("30 nap, 803 / 803 naplósor, 1129 / 1129 cold sor"). Ha egy menetet nem sikerült beolvasni, az a `## ⚠️ Hibák` szekcióba kerül, az ágens és a hét megnevezésével; ilyenkor a bucketre "Nincs" nem írható.
    Ha a gazda a naplót máshol is vezeti (pl. egy jegyzet-vaultban), és a CLAUDE.md megnevezi, azt is olvasd, ugyanezzel a menet-szabállyal.
 2. Csoportosítsd témára (pl. "jóváhagyott szöveg nem szó szerint ment ki", "ellenőrzés nélküli állítás egy kimenő állapotról", "elavult kártyából jelen idejű állítás"). Téma = legalább 2 eset, KÜLÖNBÖZŐ napon.

@@ -22,19 +22,53 @@ Why: the other buckets look at yesterday's 24 hours, so a failure pattern that h
 - A skill patch only as the `skill_patch` category of `{{INSTALL_DIR}}/store/autonomy-config.json` allows. If the config or the category is missing, treat it as `level 1` (fail closed). `level 1` or `level 2`: the ready patch goes into DREAM.md as "Owner decision: ..." (do not patch). `level 3`: only the running agent's own skills; a global skill only through `POST /api/skills/propose`.
 - Patch only where version history exists: a git-tracked file, or the propose path (it keeps the previous version). Anywhere else the ready patch is an "Owner decision: ...".
 
-1. Sources, 30 days, EVERY agent. Size probe FIRST, because the full read can be several hundred thousand characters (measured on a 14-agent fleet: 803 log rows, about 481,000 characters, plus about 336,000 in cold memories), and a cut output looks just as confident as a whole one:
-   ```bash
-   # Size probe: rows and characters per agent
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, count(*), sum(length(content)) FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) GROUP BY agent_id"
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, count(*), sum(length(substr(content,1,300))) FROM memories WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND category='cold' GROUP BY agent_id"
-   ```
-   Read in passes of at most 100,000 characters: one pass per agent (`AND agent_id='<id>'`), and if one agent alone is above that, per week of that agent (`-30 days` to `-23 days`, and so on). Between passes keep only one line per error found (date, agent, short description), not the raw text.
-   ```bash
-   # One pass (daily logs of one agent; the errors / lessons sections are what matter)
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, date, content FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND agent_id='<id>' ORDER BY created_at"
-   # One pass (cold memories of one agent: lessons, errors, decisions)
-   sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, substr(content,1,300) FROM memories WHERE created_at > CAST(strftime('%s','now','-30 days') AS INTEGER) AND category='cold' AND agent_id='<id>' ORDER BY created_at"
-   ```
+1. Sources, 30 days, EVERY agent, through the helper (see "Data access" below; NO `sqlite3`). Size probe FIRST, because the full read can be several hundred thousand characters (measured on a 14-agent fleet: 803 log rows, about 481,000 characters, plus about 336,000 in cold memories), and a cut output looks just as confident as a whole one. The block below runs in three modes, replace the word `probe`: `probe` (size probe, rows and character sum per agent, no raw text), `log <agent> <from> <to>` (the daily logs of one pass; days count backwards, 29 = the 30th day, 0 = today), `cold <agent>` (one agent's cold memories: lessons, errors, decisions, 300 characters per row).
+```bash
+# Size probe: rows and characters per agent, no raw text yet
+python3 -I - probe <<'PY'
+import datetime, json, subprocess, sys, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+today = datetime.date.today()
+since = int(time.time()) - 30 * 86400  # 30 days, in seconds
+def logs(ag, hi, lo):  # days back, hi >= lo (29 = the 30th day back, 0 = today)
+    out = []
+    for d in range(hi, lo - 1, -1):
+        day = (today - datetime.timedelta(days=d)).isoformat()
+        out += [(day, e) for e in api("daily-log-read", ag, "--date", day)]
+    return out
+def cold(ag):  # the list route returns at most 200 rows, the most recently read first
+    rows = api("memory-list", ag, "cold", "--limit", "200", "--json")
+    keep = sorted((m for m in rows if int(m["created_at"]) > since), key=lambda m: int(m["created_at"]))
+    return keep, len(rows) >= 200
+mode = sys.argv[1:]
+if mode == ["probe"]:
+    agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+    for ag in agents:
+        L = logs(ag, 29, 0)
+        C, cut = cold(ag)
+        print(ag, "| log rows:", len(L), "chars:", sum(len(e["content"]) for _, e in L),
+              "| cold rows:", len(C), "chars:", sum(len(m["content"][:300]) for m in C),
+              "| 200 rows came back: the list may be cut" if cut else "")
+elif len(mode) == 4 and mode[0] == "log":
+    ag, hi, lo = mode[1], int(mode[2]), int(mode[3])
+    for day, e in logs(ag, hi, lo):
+        print(ag, "|", day, "|", e["content"])
+elif len(mode) == 2 and mode[0] == "cold":
+    C, cut = cold(mode[1])
+    for m in C:
+        print(mode[1], "|", m["content"][:300].replace("\n", " "))
+    print("cold rows read:", len(C), "| 200 rows came back: the list may be cut" if cut else "")
+else:
+    raise SystemExit("usage: probe | log <agent> <from> <to> | cold <agent>")
+PY
+```
+   Read in passes of at most 100,000 characters: one pass per agent (`log <agent> 29 0`, then `cold <agent>`), and if one agent alone is above that, per week of that agent (`log <agent> 29 23`, `log <agent> 22 16`, and so on). Between passes keep only one line per error found (date, agent, short description), not the raw text.
+   Cold memories come from `memory-list`, which returns at most 200 rows, the most recently read first. Where 200 come back for an agent, the number of rows present is not known: for that agent the output line does not say "X of Y" but "X cold rows read, the list may be cut", and the same goes into the `## ⚠️ Errors` section.
    The output line states rows read out of rows present ("30 days, 803 of 803 log rows, 1129 of 1129 cold rows"). A pass that could not be read goes to the `## ⚠️ Errors` section, naming the agent and the week; "None" can then not be written for the bucket.
    If the owner also keeps the log elsewhere (e.g. a notes vault) and CLAUDE.md names it, read that as well, with the same pass rule.
 2. Group by theme (e.g. "approved text did not go out verbatim", "unverified claim about an outgoing state", "present-tense claim from a stale card"). A theme = at least 2 cases on DIFFERENT days.

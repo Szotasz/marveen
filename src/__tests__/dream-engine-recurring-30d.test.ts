@@ -29,6 +29,7 @@ const LANG = {
     oncePerNight: 'témánként éjjelente legfeljebb egyszer',
     stopAtTwo: 'Ha a `cases_after` eléri a 2-t',
     rowsRead: '803 / 803 naplósor',
+    mayBeCut: 'X cold sor olvasva, a lista lehet csonka',
     externalDep: 'a státusz nem `waiting`',
   },
   en: {
@@ -41,6 +42,7 @@ const LANG = {
     oncePerNight: 'at most once per theme per night',
     stopAtTwo: 'When `cases_after` reaches 2',
     rowsRead: '803 of 803 log rows',
+    mayBeCut: 'X cold rows read, the list may be cut',
     externalDep: 'the status is not `waiting`',
   },
 } as const
@@ -56,19 +58,26 @@ describe('Dream Engine recurring-errors bucket (30 days)', () => {
       expect(i0).toBeLessThan(text.indexOf('### Bucket 1'))
     })
 
-    it(`${lang}: reads daily_logs and cold memories over 30 days with an INTEGER cast, never 24h`, () => {
-      expect(b0).toContain('FROM daily_logs')
-      expect(b0).toContain("category='cold'")
-      const casts = b0.match(/CAST\(strftime\('%s','now','-30 days'\) AS INTEGER\)/g) ?? []
-      expect(casts.length).toBeGreaterThanOrEqual(2)
+    it(`${lang}: reads daily logs and cold memories over 30 days through the helper, never sqlite3, never 24h`, () => {
+      // #3586: seeded rounds read through marveen-api.sh, not the sqlite3 CLI
+      expect(b0).toContain('{{INSTALL_DIR}}/scripts/marveen-api.sh')
+      expect(b0).toContain('"daily-log-read", ag, "--date", day')
+      expect(b0).toContain('"memory-list", ag, "cold", "--limit", "200", "--json"')
+      expect(b0).toContain('agents-list')
+      expect(b0).toContain('30 * 86400')
+      expect(b0).toContain('logs(ag, 29, 0)')
+      expect(b0).not.toMatch(/^\s*sqlite3 /m)
       expect(b0).not.toContain('-24 hours')
     })
 
     it(`${lang}: the 30-day read is bounded (size probe, passes, rows read of rows present)`, () => {
-      expect(b0).toContain('sum(length(content))')
-      expect(b0).toContain('GROUP BY agent_id')
-      expect(b0).toContain("AND agent_id='<id>'")
+      expect(b0).toContain('python3 -I - probe')
+      expect(b0).toContain('sum(len(e["content"]) for _, e in L)')
+      expect(b0).toContain('log <agent> <from> <to> | cold <agent>')
       expect(b0).toContain(s.rowsRead)
+      // the list route caps at 200 rows: a full read must not be claimed then
+      expect(b0).toContain('len(rows) >= 200')
+      expect(b0).toContain(s.mayBeCut)
       // an unread pass is reported, never silently skipped
       expect(b0).toMatch(/## ⚠️ (Errors|Hibák)/)
     })
