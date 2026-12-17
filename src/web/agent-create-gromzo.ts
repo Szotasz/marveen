@@ -16,21 +16,26 @@
 // mxd kind/gate and the alert label come from the approval's category, the row text from the category's renderer.
 // AGCREATEKIND1204: mxd reserves every kind starting with "agent_" for the agent path and refuses it on the dashboard's
 // decision_post (bad_kind), so agent_create is posted as create_agent; our own approval category stays agent_create.
+// GROMZOPERMCHG1217: every kind posts title, body and spec_hash (the apps drop a row without a title); permission_change
+// joins, rendered only from a stored call the sharing gate would accept (permission-change-spec.ts).
 import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, verifiedPermissionChange } from './permission-change-spec.js'
 import { probeDecisions, postDecision, getDecision, consumeDecision, mxdDashCall, type MxdDashCall } from './mxd-dash.js'
 import type { ApprovalLang } from './approval-texts.js'
 
-/** One category's mxd row: kind and gate (never starting with MXD_RESERVED_KIND_PREFIX), the alert label, and what an
- *  alert says did not happen when the request was not approved. */
-export interface GromzoKind { kind: string; gate: string; label: string; notDone: string }
+/** One category's mxd row: kind and gate (never starting with MXD_RESERVED_KIND_PREFIX), the alert label, what an
+ *  alert says did not happen when the request was not approved, and the row's fixed title. */
+export interface GromzoKind { kind: string; gate: string; label: string; notDone: string; title: Record<ApprovalLang, string> }
 export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
-  agent_create: { kind: 'create_agent', gate: 'create_agent', label: 'agent_create', notDone: 'ügynök NEM jött létre' },
-  voice_action: { kind: 'voice_action', gate: 'voice_action', label: 'voice_action', notDone: 'a fő ügynök NEM kapta meg a szöveget' },
+  agent_create: { kind: 'create_agent', gate: 'create_agent', label: 'agent_create', notDone: 'ügynök NEM jött létre', title: { hu: 'Új ügynök létrehozása', en: 'New agent' } },
+  voice_action: { kind: 'voice_action', gate: 'voice_action', label: 'voice_action', notDone: 'a fő ügynök NEM kapta meg a szöveget', title: { hu: 'Javaslat egy beszélgetésből', en: 'A proposal from a conversation' } },
+  // the gate consumes the approval when the agent sends the call again; the watcher only spends mxd's row (Samu 45412 e)
+  permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a megosztás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -63,6 +68,10 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
     const spec = verifiedVoiceAction(approval)
     return spec ? renderVoiceAction(spec, approval.content_hash, lang) : null
   }
+  if (approval.category === PERMISSION_CHANGE_CATEGORY) {
+    const call = verifiedPermissionChange(approval)
+    return call ? renderPermissionChange(call, approval.agent_id, lang) : null
+  }
   return null
 }
 
@@ -89,7 +98,8 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
       return 'unavailable'
     }
     const r = await postDecision(deps.call, approval.id, k.kind, {
-      text,
+      title: k.title[lang],
+      body: text,
       spec_hash: approval.content_hash,
     })
     if (!r.ok) {
