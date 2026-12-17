@@ -34,6 +34,11 @@ const hex = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 const ENV_OK = `ANTHROPIC_API_KEY=fake-key\nCLAUDE_CODE_OAUTH_TOKEN=${SELECTED}\n`
 const ok = (token = SELECTED): SubscriptionMarker => ({ ok: true, token })
 
+// Every marked gather reads throwaway settings paths (the shared root's home and the managed file), never the machine's.
+const iso = (root: string) => ({
+  projectRoot: root, mainAgentId: 'no-such-agent-mauth', home: join(root, 'home'), managedSettings: join(root, 'no-managed-settings.json'),
+})
+
 const base = (o: Partial<MainAuthInputs> = {}): MainAuthInputs => ({
   authMode: 'shared', installMode: 'subscription', vaultKey: '', envKey: '', oauthToken: OTHER,
   cfgKind: 'shared', cfgDir: null, customProvider: false, home: '/home/test', ...o,
@@ -134,7 +139,9 @@ describe('readSubscriptionMarker / hasSubscriptionMarker', () => {
 describe('decideMainAuth with a subscription marker', () => {
   const MARKED = {
     configured: 'shared', effective: 'marked', keySource: null, key: '', token: SELECTED,
-    postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'], postExportToken: true,
+    postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+      'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
+      'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD'], postExportToken: true,
     stampTarget: null, ledgered: false, conflict: null,
   }
   it('a valid marker on a shared main: marked, the marker token, no key, nothing stamped', () => {
@@ -188,7 +195,7 @@ describe('decideMainAuth with a subscription marker', () => {
     }
   })
   it('every stop reason has an owner-facing text without a value', () => {
-    for (const r of ['marker-unreadable', 'marker-token', 'marker-api-mode', 'marker-own-login', 'marker-custom-provider', 'marker-base-url'] as const) {
+    for (const r of ['marker-unreadable', 'marker-token', 'marker-api-mode', 'marker-own-login', 'marker-custom-provider', 'marker-base-url', 'marker-settings-credential'] as const) {
       const text = mainAuthConflictText(r)
       expect(text, r).toMatch(/subscription marker/)
       expect(text, r).not.toContain(SELECTED)
@@ -204,7 +211,8 @@ describe('applyMainAuth for a marked launch', () => {
     expect(r).toEqual({ ok: true, failed: [] })
     expect(readFileSync(p.paneAuth, 'utf-8')).toBe(`export CLAUDE_CODE_OAUTH_TOKEN='${SELECTED}'\n`)
     expect(readFileSync(p.paneAuthPost, 'utf-8')).toBe(
-      `unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL\nexport CLAUDE_CODE_OAUTH_TOKEN='${SELECTED}'\n`)
+      `unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\n`
+      + `export CLAUDE_CODE_OAUTH_TOKEN='${SELECTED}'\n`)
     expect(statSync(p.paneAuth).mode & 0o777).toBe(0o600)
     expect(statSync(p.paneAuthPost).mode & 0o777).toBe(0o600)
     const launched = JSON.parse(readFileSync(p.launched, 'utf-8'))
@@ -256,11 +264,15 @@ describe('applyMainAuth for a marked launch', () => {
     const script = [
       '. "$1"',
       `export CLAUDE_CODE_OAUTH_TOKEN='${OTHER}' ANTHROPIC_API_KEY=fake-key ANTHROPIC_AUTH_TOKEN=fake-auth ANTHROPIC_BASE_URL=https://proxy.invalid`,
+      'export CLAUDE_CODE_USE_BEDROCK=1 CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_USE_MANTLE=1',
+      'export CLAUDE_CODE_USE_ANTHROPIC_AWS=1 CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD=1',
       '. "$2"',
       'printf "%s|%s|%s|%s" "$CLAUDE_CODE_OAUTH_TOKEN" "${ANTHROPIC_API_KEY-unset}" "${ANTHROPIC_AUTH_TOKEN-unset}" "${ANTHROPIC_BASE_URL-unset}"',
+      'printf "|%s|%s|%s" "${CLAUDE_CODE_USE_BEDROCK-unset}" "${CLAUDE_CODE_USE_VERTEX-unset}" "${CLAUDE_CODE_USE_FOUNDRY-unset}"',
+      'printf "|%s|%s|%s" "${CLAUDE_CODE_USE_MANTLE-unset}" "${CLAUDE_CODE_USE_ANTHROPIC_AWS-unset}" "${CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD-unset}"',
     ].join('\n')
     const out = execFileSync('/bin/bash', ['-c', script, 'bash', p.paneAuth, p.paneAuthPost], { encoding: 'utf-8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } })
-    expect(out).toBe(`${SELECTED}|unset|unset|unset`)
+    expect(out).toBe(`${SELECTED}|unset|unset|unset|unset|unset|unset|unset|unset|unset`)
   })
 })
 
@@ -282,7 +294,7 @@ describe('prepareMainAuth on a marked install', () => {
       const root = install(marker, env)
       const store = tmp('mauth-store-')
       let err: unknown
-      try { prepareMainAuth('shared', null, store, { projectRoot: root, mainAgentId: 'no-such-agent-mauth' }) } catch (e) { err = e }
+      try { prepareMainAuth('shared', null, store, iso(root)) } catch (e) { err = e }
       expect(err, reason).toBeInstanceOf(MainAuthMarkedStop)
       expect((err as MainAuthMarkedStop).code).toBe('marked-stop')
       expect((err as MainAuthMarkedStop).reason).toBe(reason)
@@ -296,7 +308,7 @@ describe('prepareMainAuth on a marked install', () => {
     const store = tmp('mauth-store-')
     mkdirSync(join(mainAuthPaths(store).paneAuth, 'blocker'), { recursive: true })
     let err: unknown
-    try { prepareMainAuth('shared', null, store, { projectRoot: root, mainAgentId: 'no-such-agent-mauth' }) } catch (e) { err = e }
+    try { prepareMainAuth('shared', null, store, iso(root)) } catch (e) { err = e }
     expect(err).toBeInstanceOf(MainAuthMarkedStop)
     expect((err as MainAuthMarkedStop).reason).toBe('marker-write-failed')
     expect((err as Error).message).toContain('pane-auth')
@@ -306,13 +318,13 @@ describe('prepareMainAuth on a marked install', () => {
   it('own-login config dir: stopped', () => {
     const root = install(hex(SELECTED), ENV_OK)
     const store = tmp('mauth-store-')
-    expect(() => prepareMainAuth('own-login', '/own', store, { projectRoot: root, mainAgentId: 'no-such-agent-mauth' })).toThrow(/marker-own-login/)
+    expect(() => prepareMainAuth('own-login', '/own', store, iso(root))).toThrow(/marker-own-login/)
     expect(readdirSync(store)).toEqual([])
   })
   it('a valid marker: marked, applied into the given store', () => {
     const root = install(hex(SELECTED) + '\n', ENV_OK)
     const store = tmp('mauth-store-')
-    const { decision, result } = prepareMainAuth('plan-token', '/cfg', store, { projectRoot: root, mainAgentId: 'no-such-agent-mauth' })
+    const { decision, result } = prepareMainAuth('plan-token', '/cfg', store, iso(root))
     expect(decision.effective).toBe('marked')
     expect(result).toEqual({ ok: true, failed: [] })
     expect(readFileSync(mainAuthPaths(store).paneAuthPost, 'utf-8')).toContain(`export CLAUDE_CODE_OAUTH_TOKEN='${SELECTED}'`)
@@ -320,7 +332,7 @@ describe('prepareMainAuth on a marked install', () => {
   it('no marker: prepareMainAuth decides as before (no stop, no export)', () => {
     const root = install(null, ENV_OK)
     const store = tmp('mauth-store-')
-    const { decision } = prepareMainAuth('shared', null, store, { projectRoot: root, mainAgentId: 'no-such-agent-mauth' })
+    const { decision } = prepareMainAuth('shared', null, store, iso(root))
     expect(['marked', 'stopped']).not.toContain(decision.effective)
     expect(decision.postExportToken).toBe(false)
   })

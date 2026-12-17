@@ -20,12 +20,14 @@ const dirs: string[] = []
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
 const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d }
 const TOKEN = 'fake-selected-oauth-token'
+// The marked gather reads throwaway settings paths, never the machine's.
+const iso = (root: string) => ({ projectRoot: root, home: join(root, 'home'), managedSettings: join(root, 'no-managed-settings.json') })
 
 describe('a marked launch does not read the vault', () => {
   it('without a marker: api mode with an unreadable vault is VAULTUNREAD1107 (the control)', () => {
     const root = tmp('mauth-v-root-')
     writeFileSync(join(root, '.env'), `CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}\n`)
-    expect(() => prepareMainAuth('shared', null, tmp('mauth-v-store-'), { projectRoot: root })).toThrow(MainAuthVaultUnreadable)
+    expect(() => prepareMainAuth('shared', null, tmp('mauth-v-store-'), iso(root))).toThrow(MainAuthVaultUnreadable)
   })
   it('with a marker: the same install stops for the mode, not for the vault, and writes nothing', () => {
     const root = tmp('mauth-v-root-')
@@ -34,7 +36,7 @@ describe('a marked launch does not read the vault', () => {
     writeFileSync(join(root, '.env.sub-required'), createHash('sha256').update(TOKEN).digest('hex'))
     const store = tmp('mauth-v-store-')
     let err: unknown
-    try { prepareMainAuth('shared', null, store, { projectRoot: root }) } catch (e) { err = e }
+    try { prepareMainAuth('shared', null, store, iso(root)) } catch (e) { err = e }
     expect(err).toBeInstanceOf(MainAuthMarkedStop)
     expect((err as InstanceType<typeof MainAuthMarkedStop>).reason).toBe('marker-api-mode')
     expect((err as InstanceType<typeof MainAuthMarkedStop>).configured).toBe('api')
