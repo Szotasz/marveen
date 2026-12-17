@@ -193,7 +193,7 @@ import {
   resolveProfileTemplate,
   resolveProfilePlaceholders,
 } from '../profiles.js'
-import { safeJoin, sanitizeAgentName } from '../sanitize.js'
+import { newAgentId, safeJoin, sanitizeAgentName } from '../sanitize.js'
 import { AGENT_NAME_RE } from '../../config-registry.js'
 import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
@@ -1693,7 +1693,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // CODEXUI1213: the form never sends a Codex home path; without one, the server gives the agent its own
     // (codexHomeFor, by the sanitized id createAgentFromSpec uses). An API caller's codexConfigDir still applies.
     if (data && data.engine === 'codex' && data.codexConfigDir === undefined) {
-      const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
+      const id = newAgentId(typeof data.name === 'string' ? data.name.trim() : '')
       if (id) data.codexConfigDir = codexHomeFor(id)
     }
     // CODEXOPEN1214 (owner decision 12-14): a new Codex agent is open by default. A create that names no codexSandbox
@@ -1713,7 +1713,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       // CODEXBINWS1216: the same rule as validateAgentEngineConfig, for the agent this create makes (by the
       // sanitized id createAgentFromSpec uses), before anything is written.
       if (engineConfig.codexBinary !== undefined) {
-        const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
+        const id = newAgentId(typeof data.name === 'string' ? data.name.trim() : '')
         refuseAgentWritableCodexBinary(engineConfig.codexBinary, [id ? agentDir(id) : null, engineConfig.codexConfigDir])
       }
     }

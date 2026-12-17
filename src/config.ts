@@ -316,6 +316,8 @@ export function brandSlug(raw: string): string {
     .replace(/[̀-ͯ]/g, '')
     .replace(/[^\x00-\x7f]/g, '')
   const slug = ascii.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase()
+    // GMAINSLUGFIXDASH1217: the install scripts cut at 32 (Gromzo binds an id of at most 32 characters)
+    .slice(0, 32).replace(/-+$/, '')
   return slug || 'marveen'
 }
 

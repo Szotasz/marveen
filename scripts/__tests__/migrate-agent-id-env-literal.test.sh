@@ -44,7 +44,10 @@ echo "migrate-main-agent-id.sh -- .env is read as data, never sourced"
 MARK="$TMP/pwned"
 run_case cmdsub "BOT_NAME=\$(touch $MARK)"
 [ ! -e "$MARK" ] && pass "BOT_NAME=\$(...) is not executed" || fail "BOT_NAME=\$(...) was executed"
-case "$(slug_of)" in touch-*pwned*) pass "the slug comes from the literal text" ;; *) fail "unexpected slug: '$(slug_of)' rc=$RC" ;; esac
+# GMAINSLUGFIXDASH1217: the id is cut at 32 characters, so the long temp path's "pwned" end falls off; the literal
+# text still shows in the slug's start, and the id stays within the cut.
+S="$(slug_of)"
+case "$S" in touch-*) [ "${#S}" -le 32 ] && pass "the slug comes from the literal text, cut at 32" || fail "slug over 32: '$S'" ;; *) fail "unexpected slug: '$S' rc=$RC" ;; esac
 
 rm -f "$MARK"
 run_case backtick "BOT_NAME=\`touch $MARK\`"
