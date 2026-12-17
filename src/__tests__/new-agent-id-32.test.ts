@@ -4,7 +4,8 @@
 // at 50 because it also resolves EXISTING ids and skill names. An existing longer id cannot change: the Gromzo panel
 // says so BEFORE the click, with the remedy, and does not offer the switch-on; a bad_slug answer says it is lasting.
 import { describe, it, expect, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -95,12 +96,66 @@ describe('installer: the main agent id from the bot name is at most 32 character
   }
 })
 
+// A re-run on an existing install keeps its main id (Samu, review 6400423362): the installers rewrite MAIN_AGENT_ID in
+// .env on every run, so without this a long-id install re-run under the same bot name would move to the cut id.
+function keepFn(path: string): string {
+  const s = read(path)
+  const a = s.indexOf('# GMAINSLUGFIXDASH1217: keep_uncut_main_id')
+  const b = s.indexOf('# GMAINSLUGFIXDASH1217 end', a)
+  if (a < 0 || b < 0) throw new Error(`no keep_uncut_main_id in ${path}`)
+  return s.slice(a, b)
+}
+const runKeep = (fn: string, envText: string | null, bot: string, cut: string) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keep-main-id-'))
+  const env = join(dir, 'env')
+  if (envText !== null) writeFileSync(env, envText)
+  const r = spawnSync('bash', ['-c', `${fn}\nkeep_uncut_main_id "$1" "$2" "$3"`, 'x', env, bot, cut], { encoding: 'utf-8' })
+  rmSync(dir, { recursive: true, force: true })
+  if (r.status !== 0) throw new Error(r.stderr)
+  return { id: r.stdout.replace(/\n$/, ''), err: r.stderr }
+}
+
+describe('installer re-run: an existing uncut main id of the same bot name stays', () => {
+  const LONGBOT = 'Árvíztűrő Tükörfúrógép Ügynök Asszisztens Hosszú'
+  const LONGID = 'arvizturo-tukorfurogep-ugynok-asszisztens-hosszu'
+  const CUTID = 'arvizturo-tukorfurogep-ugynok-as'
+
+  it('the function is byte-identical in the three scripts, each calls it right after the shared block, and its uncut rule is the block without the cut', () => {
+    const [mac, linux, migrate] = INSTALLERS.map(keepFn)
+    expect(linux).toBe(mac)
+    expect(migrate).toBe(mac)
+    for (const [path, v] of [['install-macos.sh', 'MAIN_AGENT_ID'], ['install-linux.sh', 'MAIN_AGENT_ID'], ['scripts/migrate-main-agent-id.sh', 'NEW_SLUG']]) {
+      expect(read(path)).toContain(`# GMAINSLUGFIXDASH1217 end\n${v}="$(keep_uncut_main_id "$INSTALL_DIR/.env" "$BOT_NAME" "$${v}")"\n`)
+    }
+    const uncut = mac.match(/<<'PYEOF'\n([\s\S]*?)\nPYEOF/)![1]
+    expect(uncut).toBe(installerBlock('install-macos.sh').replace("s = s[:32].rstrip('-')  # GMAINSLUGFIXDASH1217: Gromzo binds an id of at most 32 characters\n", '')
+      .replace("s = re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower()\nprint(s or 'marveen')", "print(re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower())"))
+  })
+
+  it('kept: the uncut id of the same bot name, bare or quoted; not kept: no .env, no key, another name, the cut id itself', () => {
+    const fn = keepFn('install-macos.sh')
+    expect(runBlock(installerBlock('install-macos.sh'), LONGBOT)).toBe(CUTID)
+    const kept = runKeep(fn, `BOT_NAME=x\nMAIN_AGENT_ID=${LONGID}\n`, LONGBOT, CUTID)
+    expect(kept.id).toBe(LONGID)
+    expect(kept.err).toContain('The existing main agent id stays')
+    expect(runKeep(fn, `MAIN_AGENT_ID="${LONGID}"\n`, LONGBOT, CUTID).id).toBe(LONGID)
+    expect(runKeep(fn, `MAIN_AGENT_ID='${LONGID}'\n`, LONGBOT, CUTID).id).toBe(LONGID)
+    expect(runKeep(fn, null, LONGBOT, CUTID).id).toBe(CUTID)
+    expect(runKeep(fn, 'BOT_NAME=x\n', LONGBOT, CUTID).id).toBe(CUTID)
+    expect(runKeep(fn, 'MAIN_AGENT_ID=another-uncut-id-from-an-older-bot-name-x\n', LONGBOT, CUTID).id).toBe(CUTID)
+    const same = runKeep(fn, `MAIN_AGENT_ID=${CUTID}\n`, LONGBOT, CUTID)
+    expect(same.id).toBe(CUTID)
+    expect(same.err).toBe('')
+    expect(runKeep(fn, 'MAIN_AGENT_ID=marveen\n', 'Marveen', 'marveen').id).toBe('marveen')
+  })
+})
+
 describe('Gromzo panel: an id Gromzo does not bind is marked before the click', () => {
   it('the list row says badSlug for an id over 32, main and sub-agent alike, and not for a 32 character one', async () => {
     const LONG = 'c'.repeat(33)
     const rows = await listGromzoAgents({
       call: async () => { throw new Error('no mxd call expected') },
-      agents: () => [LONG_MAIN, LONG, A32, '007-bond'],
+      agents: () => [LONG_MAIN, LONG, A32, '007-bond', 'my_agent'],
       readFlag: () => false, writeFlag: () => {}, displayName: (s: string) => s, isRunning: () => true,
       held: async () => new Set<string>(), readAvatar: () => ({ ok: false, code: 'no_avatar' }),
       avatarProblem: () => null, restartOne: () => {}, now: () => 1_000_000,
@@ -112,6 +167,8 @@ describe('Gromzo panel: an id Gromzo does not bind is marked before the click', 
     expect(by.get(A32)?.badSlug).toBe(false)
     // a digit first is not marked: the controller's own fix takes it (GMAINSLUGFIXCTL1217)
     expect(by.get('007-bond')?.badSlug).toBe(false)
+    // an existing id may hold an underscore (AGENT_NAME_RE): short, and still not one Gromzo binds
+    expect(by.get('my_agent')?.badSlug).toBe(true)
   })
 
   // The REAL render() of web/app.js (setupGromzoAgents), run in node:vm with a small hand-made DOM.
@@ -171,8 +228,12 @@ describe('Gromzo panel: an id Gromzo does not bind is marked before the click', 
       const buttons = (li: El) => all(li).filter((e) => e.tag === 'button').map((b) => b.textContent)
       expect(marks(mainLi).map((e) => e.textContent)).toEqual([t('gromzo.agents.badslug.main')])
       expect(marks(subLi).map((e) => e.textContent)).toEqual([t('gromzo.agents.badslug.sub')])
-      expect(t('gromzo.agents.badslug.main')).toContain('32')
-      expect(t('gromzo.agents.badslug.sub')).toContain('32')
+      // the sentence states the rule, not only the length: a short my_agent is marked too (Samu, review 6400423362)
+      for (const k of ['gromzo.agents.badslug.main', 'gromzo.agents.badslug.sub']) {
+        expect(t(k)).toContain('32')
+        expect(t(k)).toMatch(lang === 'hu' ? /kisbetű, számjegy és kötőjel/ : /lowercase letters, digits and hyphens/)
+        expect(t(k)).not.toMatch(lang === 'hu' ? /hosszabb 32 karakternél/ : /longer than 32/)
+      }
       expect(buttons(mainLi)).not.toContain(t('gromzo.agents.btn.on'))
       expect(buttons(subLi)).not.toContain(t('gromzo.agents.btn.on'))
       expect(marks(okLi)).toHaveLength(0)

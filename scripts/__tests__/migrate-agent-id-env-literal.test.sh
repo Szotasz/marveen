@@ -164,6 +164,20 @@ run_case voice-subagent "$(printf 'VOICE_CHANNEL_ID=voice-relay\nBOT_NAME=Hanna'
 refused voice-subagent && printf '%s\n' "$OUT" | grep -q 'reserved by the system' \
   && pass "a VOICE_CHANNEL_ID that is a sub-agent falls back to 'hanna'" || fail "voice-subagent: rc=$RC $OUT"
 
+# --- GMAINSLUGFIXDASH1217: a new id is cut at 32, an existing uncut id of the same bot name stays ---------------------
+LONGBOT='Arviztur Tukorfurogep Ugynok Asszisztens Hosszu'
+LONGID='arviztur-tukorfurogep-ugynok-asszisztens-hosszu'
+CUTID='arviztur-tukorfurogep-ugynok-ass'
+run_case keep-uncut "$(printf 'BOT_NAME="%s"\nMAIN_AGENT_ID=%s' "$LONGBOT" "$LONGID")"
+[ "$(slug_of)" = "$LONGID" ] && printf '%s\n' "$OUT" | grep -q 'The existing main agent id stays' \
+  && pass 'a re-run keeps the uncut id the same bot name derived before the cut' || fail "keep-uncut: '$(slug_of)' rc=$RC"
+run_case keep-uncut-quoted "$(printf 'BOT_NAME="%s"\nMAIN_AGENT_ID="%s"' "$LONGBOT" "$LONGID")"
+[ "$(slug_of)" = "$LONGID" ] && pass 'a quoted MAIN_AGENT_ID is kept the same way' || fail "keep-uncut-quoted: '$(slug_of)' rc=$RC"
+run_case new-long "$(printf 'BOT_NAME="%s"' "$LONGBOT")"
+[ "$(slug_of)" = "$CUTID" ] && pass 'no MAIN_AGENT_ID yet: the id is cut at 32' || fail "new-long: '$(slug_of)' rc=$RC"
+run_case renamed-long "$(printf 'BOT_NAME="%s"\nMAIN_AGENT_ID=%s' "$LONGBOT" 'another-uncut-id-from-an-older-bot-name-x')"
+[ "$(slug_of)" = "$CUTID" ] && pass 'a MAIN_AGENT_ID of another bot name does not stay: the cut id' || fail "renamed-long: '$(slug_of)' rc=$RC"
+
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
