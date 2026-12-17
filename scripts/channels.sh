@@ -1410,6 +1410,11 @@ EOF_MA
     unset _ma_tag
   fi
   unset _ma_line _ma_mode _ma_dir
+  # SUBMARKER1217: a marked launch (see the subscription marker gate below): the config branch exports the config dir
+  # only. The token comes from the pane-auth file and, again, the post-file; no plan-token lookup, no fleet token.
+  if [ "${MAIN_AUTH_EFFECTIVE:-}" = marked ] && [ -n "$CFG_ENV" ]; then
+    CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && "
+  fi
   # LOUD REGRESSION GUARD, in two triggers. Both mean the same thing: this boot
   # resolved to the shared ~/.claude, so the main agent rides the rotating
   # shared credential session -- exactly how the 2026-07-27 evening 401 outage
@@ -1521,6 +1526,22 @@ EOF_MA
   unset _cfg_raw _cfg_line _cfg_mode _cfg_dir
 fi
 unset _node_bin
+
+# SUBMARKER1217: a subscription marker (<install>/.env.sub-required, the sha256 of one OAuth token) pins the main pane
+# to exactly that token from .env (src/web/main-auth.ts). The launch goes on only when main-auth answered 'marked' and
+# wrote its files. A stop, or no answer at all (no node, no dist, an older dist), refuses the launch before the old
+# session is touched: one stderr line, one failures-log line naming the reason, exit 4. Never a fallback. The service
+# manager restarts channels.sh at its own cadence (systemd up to its start limit), as for a missing .env.
+if [ -e "$INSTALL_DIR/.env.sub-required" ] || [ -L "$INSTALL_DIR/.env.sub-required" ]; then
+  if [ "${MAIN_AUTH_EFFECTIVE:-}" != marked ] || [ "${MAIN_AUTH_APPLIED:-}" != 1 ]; then
+    _sm_reason="${MAIN_AUTH_CONFLICT:-}"
+    [ "${MAIN_AUTH_EFFECTIVE:-}" = marked ] && _sm_reason=marker-write-failed
+    case "$_sm_reason" in marker-?*) ;; *) _sm_reason=marker-undecided ;; esac
+    echo "channels.sh: subscription marker: launch stopped ($_sm_reason), the main session is not started" >&2
+    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: subscription marker: launch stopped ($_sm_reason), the main session is not started" >> "$INSTALL_DIR/store/channels-failures.log"
+    exit 4
+  fi
+fi
 
 # Re-seed hasCompletedOnboarding in the SHARED ~/.claude.json BEFORE launching
 # the main claude. If the key was lost (2026-07-15 bootcamp incident), the

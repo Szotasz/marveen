@@ -301,6 +301,7 @@ MODEL_FLAG=""
 # via ps/pane history otherwise).
 CFG_ENV=""
 CUSTOM_PROVIDER_ENV=""
+_sm_eff=""; _sm_conflict=""
 if [ -n "$NODE_BIN" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   # Contract on fd 3, never stdout -- see scripts/main-agent-isolated-config.mjs
   # and channels.sh: the helper imports a pino-logging module that writes to fd 1
@@ -345,6 +346,13 @@ if [ -n "$NODE_BIN" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   _ma_line="$(MARVEEN_CONTRACT_FD=3 "$NODE_BIN" "$INSTALL_DIR/scripts/main-agent-auth.mjs" "$_ma_mode" "$_ma_dir" 3>&1 2>>"$STORE/channels-failures.log" 1>&2 || true)"
   _ma_line="$(printf '%s\n' "$_ma_line" | grep -m1 -E '^main-auth	' || true)"
   [ -n "$_ma_line" ] && log "main-auth $(printf '%s' "$_ma_line" | cut -f2- | tr '\t' ' ')"
+  # SUBMARKER1217: the verdict for the subscription marker gate below; a marked respawn exports the config dir only.
+  if [ -n "$_ma_line" ]; then
+    _sm_eff="$(printf '%s' "$_ma_line" | cut -f3)"; _sm_conflict="$(printf '%s' "$_ma_line" | cut -f4)"
+  fi
+  if [ "$_sm_eff" = marked ] && [ -n "$CFG_ENV" ]; then
+    CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && "
+  fi
   # CUSTPROVWATCHDOG1125: the main agent's custom provider, decided BEFORE the respawn-pane -k below kills the pane:
   # a provider that is configured but cannot be used leaves the running session as it is (no respawn).
   . "$INSTALL_DIR/scripts/main-custom-provider-env.sh" 2>/dev/null || main_custom_provider_env() { :; }
@@ -362,6 +370,18 @@ if [ -n "$NODE_BIN" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   fi
   unset _cfg_raw _cfg_line _cfg_mode _cfg_rest _cfg_dir _cfg_token_secret _ma_mode _ma_dir _ma_line _cp_dir _cp_rc
 fi
+# SUBMARKER1217: a subscription marker (<install>/.env.sub-required) pins the main pane to the one token it names
+# (src/web/main-auth.ts). A respawn goes ahead only when main-auth answered 'marked'; a stop, or no answer at all (no
+# node, no dist, an older dist), leaves the running session as it is: no respawn, never a fallback.
+if [ -e "$INSTALL_DIR/.env.sub-required" ] || [ -L "$INSTALL_DIR/.env.sub-required" ]; then
+  if [ "$_sm_eff" != marked ]; then
+    case "$_sm_conflict" in marker-?*) ;; *) _sm_conflict=marker-undecided ;; esac
+    log "subscription marker: respawn refused ($_sm_conflict) -- NO respawn, the running session is left as it is"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') channel-watchdog.sh: subscription marker: respawn refused ($_sm_conflict), the running session is kept" >> "$STORE/channels-failures.log"
+    exit 0
+  fi
+fi
+unset _sm_eff _sm_conflict
 
 # Full PATH with .bun/bin -- without it the respawned bun telegram bridge does
 # not come up and the session is channel-less.

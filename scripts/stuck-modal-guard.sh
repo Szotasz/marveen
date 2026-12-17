@@ -511,6 +511,7 @@ run_guard() {
   # RESPAWN_CMD string handed to tmux (visible via ps/pane history otherwise).
   local CFG_ENV=""
   local CUSTOM_PROVIDER_ENV=""
+  local _sm_eff="" _sm_conflict=""
   local NODE_BIN; NODE_BIN="$(command -v node || true)"
   if [ -n "$NODE_BIN" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
     # The helper keys the isolated dir by PROVIDER; here the configured value is
@@ -555,6 +556,13 @@ run_guard() {
     _ma_line="$(MARVEEN_CONTRACT_FD=3 "$NODE_BIN" "$INSTALL_DIR/scripts/main-agent-auth.mjs" "$_ma_mode" "$_ma_dir" 3>&1 2>>"$STORE/channels-failures.log" 1>&2 || true)"
     _ma_line="$(printf '%s\n' "$_ma_line" | grep -m1 -E '^main-auth	' || true)"
     [ -n "$_ma_line" ] && log "main-auth $(printf '%s' "$_ma_line" | cut -f2- | tr '\t' ' ')"
+    # SUBMARKER1217: the verdict for the subscription marker gate below; a marked respawn exports the config dir only.
+    if [ -n "$_ma_line" ]; then
+      _sm_eff="$(printf '%s' "$_ma_line" | cut -f3)"; _sm_conflict="$(printf '%s' "$_ma_line" | cut -f4)"
+    fi
+    if [ "$_sm_eff" = marked ] && [ -n "$CFG_ENV" ]; then
+      CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && "
+    fi
     # CUSTPROVWATCHDOG1125: the main agent's custom provider, decided BEFORE the respawn-pane -k below kills the pane
     # (see channel-watchdog.sh): a provider that cannot be used leaves the running session as it is.
     . "$INSTALL_DIR/scripts/main-custom-provider-env.sh" 2>/dev/null || main_custom_provider_env() { :; }
@@ -569,6 +577,16 @@ run_guard() {
     if [ -n "$CUSTOM_PROVIDER_ENV" ]; then
       MODEL_FLAG=""
       log "main-agent custom-provider env injected"
+    fi
+  fi
+  # SUBMARKER1217: the subscription marker gate (see channel-watchdog.sh): a respawn goes ahead only when main-auth
+  # answered 'marked'; a stop, or no answer at all, leaves the running session as it is.
+  if [ -e "$INSTALL_DIR/.env.sub-required" ] || [ -L "$INSTALL_DIR/.env.sub-required" ]; then
+    if [ "$_sm_eff" != marked ]; then
+      case "$_sm_conflict" in marker-?*) ;; *) _sm_conflict=marker-undecided ;; esac
+      log "subscription marker: respawn refused ($_sm_conflict) -- NO respawn, the running session is left as it is"
+      echo "$(date '+%Y-%m-%d %H:%M:%S') stuck-modal-guard.sh: subscription marker: respawn refused ($_sm_conflict), the running session is kept" >> "$STORE/channels-failures.log"
+      return 0
     fi
   fi
 
