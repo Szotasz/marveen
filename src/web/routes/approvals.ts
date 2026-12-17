@@ -203,17 +203,24 @@ export function buildOwnerChatApprovedText(approval: Approval, ownerMessageId: n
 // Everyone else already got the normal main-agent notify, so the fallback is
 // main-requester-only. The marker names the reason so the reader knows this
 // is a degraded delivery, not the normal path.
+// APPRREQSYSTXT1217: the fields of a from='system' approval notice. Such a row is signed and passes the agents'
+// directive check, so it carries only what the server checked (system-directive.ts): the id, the agent and the
+// category when they have the name and key form, the deadline. The requester's own text (action_description, and a
+// category or agent of another form) stays in the approval row: the main agent reads it there, as data.
+export function approvalNoticeFields(approval: Approval): string[] {
+  return [
+    `id=${approval.id}`,
+    `agent=${isForAgentName(approval.agent_id) ? approval.agent_id : '<not an agent name>'}`,
+    `category=${isCategoryKey(approval.category) ? approval.category : '<not a category key>'}`,
+    `timeout_at=${approval.timeout_at ?? 'null'}`,
+    `details=GET /api/approvals/${approval.id}`,
+  ]
+}
+
 function fallbackInBand(approval: Approval, reason: string): void {
   if (approval.agent_id !== MAIN_AGENT_ID) return
   try {
-    const content = [
-      `[APPROVAL_REQUEST][OWNER_UNREACHED ${reason}]`,
-      `id=${approval.id}`,
-      `agent=${approval.agent_id}`,
-      `category=${approval.category}`,
-      `action=${approval.action_description}`,
-      `timeout_at=${approval.timeout_at ?? 'null'}`,
-    ].join(' ')
+    const content = [`[APPROVAL_REQUEST][OWNER_UNREACHED ${reason}]`, ...approvalNoticeFields(approval)].join(' ')
     createAgentMessage('system', MAIN_AGENT_ID, content)
   } catch (err) {
     logger.warn({ err, approvalId: approval.id }, 'approval in-band fallback failed too -- the request is only visible on the dashboard')
@@ -436,14 +443,7 @@ function notifyMainAgent(approval: Approval): void {
     return
   }
   try {
-    const content = [
-      `[APPROVAL_REQUEST]`,
-      `id=${approval.id}`,
-      `agent=${approval.agent_id}`,
-      `category=${approval.category}`,
-      `action=${approval.action_description}`,
-      `timeout_at=${approval.timeout_at ?? 'null'}`,
-    ].join(' ')
+    const content = [`[APPROVAL_REQUEST]`, ...approvalNoticeFields(approval)].join(' ')
     createAgentMessage('system', MAIN_AGENT_ID, content)
   } catch (err) {
     // Non-fatal: the approval is created regardless; main-agent notification is best-effort
