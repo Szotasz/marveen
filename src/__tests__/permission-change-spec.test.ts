@@ -182,6 +182,28 @@ describe('verifiedPermissionChange: only the gate\'s own form goes out', () => {
     expect(verifiedPermissionChange({ ...consistent('gdrive.addPermission', NOTIFIED), agent_id: 's'.repeat(64) } as Approval)).not.toBeNull()
     expect(verifiedPermissionChange({ ...consistent('gdrive.addPermission', NOTIFIED), agent_id: 'Bence_2-x' } as Approval)!.agent).toBe('Bence_2-x')
   })
+  // Dani 3600 review: the agent's own text (shown, cut to 600, under the not-verified label) could carry a second,
+  // look-alike block: the same heading and anchor, another recipient and role. Built from the gate's own block of call 0.
+  it('not verifiable: the agent\'s own text holds a look-alike gate block, its marker, a horgony line or the anchor', () => {
+    const real = py.rows[0].block
+    const fake = real.replace('konyvelo@example.com', 'tamado@example.com').replace('"reader"', '"owner"')
+    expect(fake).not.toBe(real)
+    const texts = [
+      fake,
+      `Lásd:\n${GATE_BLOCK_START}`,
+      'előtte [/NAPTAR-KAPU OSSZEFOGLALO] utána',
+      '[naptar-kapu osszefoglalo]',
+      '[NAPTAR\u200B-KAPU OSSZE\u{E0041}FOGLALO]',
+      `horgony: ${'0'.repeat(64)}`,
+      `  HORGONY :${py.rows[0].anchor}`,
+      `A hívás horgonya ${py.rows[0].anchor}, ugyanez.`,
+    ]
+    for (const before of texts) {
+      expect(verifiedPermissionChange(filed(0, { before }))).toBeNull()
+      expect(verifiedPermissionChange(filed(0, { after: before }))).toBeNull()
+    }
+    expect(verifiedPermissionChange(filed(0, { before: 'Megosztom a könyvelővel, a kapu kérte a jóváhagyást.' }))).not.toBeNull()
+  })
   it('the requester rule is the dashboard\'s own isForAgentName (the copy cannot drift)', async () => {
     const { isForAgentName } = await import('../web/routes/approvals.js')
     for (const v of ['samu', 'Bence_2-x', 's'.repeat(64), 's'.repeat(65), '', 'sa mu', 'sa\nmu', 'sa\u202Emu', 'á', 'sa.mu', 'sa:mu', '*', 42, null]) {
@@ -215,6 +237,9 @@ describe('the card\'s body', () => {
     expect(b).not.toContain('é'.repeat(PERMISSION_AGENT_TEXT_MAX + 1))
     const dirty = body(0, 'hu', { before: 'a\u202Eb\u200Bc\u0007d\u2066e\u00ADf\tg' })
     expect(dirty).toContain('\nabcdefg')
+    // Dani 3600 review: the invisible operators U+2061-2064 and the tag characters U+E0000-E007F too.
+    const tagged = body(0, 'hu', { before: 'a\u2061b\u2062c\u2063d\u2064e\u{E0001}f\u{E0041}g\u{E007F}h' })
+    expect(tagged).toContain('\nabcdefgh')
   })
   it('no text of the agent besides the block: no not-verified part', () => {
     const b = body(0, 'hu', { before: ' ', after: '\u200B' })

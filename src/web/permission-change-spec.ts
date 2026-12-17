@@ -149,7 +149,9 @@ export function verifiedPermissionChange(approval: Approval): VerifiedPermission
     const block = gateSummaryBlock(op, ti, anchor, PERMISSION_OPS[op])
     const desc = approval.action_description ?? ''
     if (!desc.includes(block)) return null
-    return { op, input: ti, block, agentText: desc.split(block).join('\n').trim(), agent: approval.agent_id }
+    const agentText = desc.split(block).join('\n').trim()
+    if (mimicsGateBlock(agentText, anchor)) return null
+    return { op, input: ti, block, agentText, agent: approval.agent_id }
   } catch {
     return null
   }
@@ -157,7 +159,16 @@ export function verifiedPermissionChange(approval: Approval): VerifiedPermission
 
 // Controls (a line break kept), bidi controls and invisible characters: dropped from the agent's text on the card, so
 // it cannot reorder or hide what the owner reads next to the verified block.
-const UNSAFE_RX = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u200B-\u200D\u2060\uFEFF\u00AD\u2028\u2029]/g
+// U+2061-2064 (invisible operators) and the tag characters (U+E0000-E007F) too (Dani 3600 review).
+const UNSAFE_RX = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u200B-\u200D\u2060-\u2064\uFEFF\u00AD\u2028\u2029\u{E0000}-\u{E007F}]/gu
+
+/** The agent's own text, as the card shows it (UNSAFE_RX dropped), holds something that reads as the gate's block: its
+ *  start or end marker, a "horgony:" line, or this call's anchor (Dani 3600 review: a second, look-alike block with
+ *  the same heading and anchor fits in the shown part). Case is ignored. Such a row is not_verifiable. */
+function mimicsGateBlock(agentText: string, anchor: string): boolean {
+  const shown = agentText.replace(UNSAFE_RX, '').toLowerCase()
+  return shown.includes(GATE_BLOCK_START.slice(1, -1).toLowerCase()) || /^\s*horgony\s*:/m.test(shown) || shown.includes(anchor)
+}
 
 const T = {
   hu: {
