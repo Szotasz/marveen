@@ -11,7 +11,7 @@ A cél: az aznapi tudást átkonszolidálni és reggelre (07:30 Reggeli Napindí
 
 Generálj egy `{{INSTALL_DIR}}/DREAM.md` fájlt az alábbi 6 bucket alapján (0-5). A formátum a fájl alján van.
 
-### Bucket 0 — 🔁 Visszatérő hibák, 30 nap (ELŐSZÖR EZ)
+### Bucket 0: 🔁 Visszatérő hibák, 30 nap (ELŐSZÖR EZ)
 
 Miért: a többi bucket a tegnapi 24 órát nézi, ezért egy hetek óta visszatérő hibamintát szerkezetileg nem lát: egy élő telepítésen a DREAM.md "nincs új hiba"-t írt, miközben egy kézi 30 napos átnézés kb. 100 hibát (15 témában) és 54 hete álló kártyát talált (DREAMRECUR30D1217). Ez a bucket az autonómia-kategóriája által engedett szinten belül javít, azon túl a kész javítást "Gazda-döntés: ..." sorként javasolja.
 
@@ -93,7 +93,7 @@ Az ügynökök listája: a `agents-list` a sub-agenteket adja (`name` mező), a 
 ad (a szerver plafonja), a legutóbb olvasottakkal kezdve; ha egy ügynöknél pont 200 jön, a lista lehet
 csonka: ezt is írd a Hibák közé.
 
-### Bucket 1 — 💡 Skill-javaslatok (flotta-szintű)
+### Bucket 1: 💡 Skill-javaslatok (flotta-szintű)
 
 Nézz végig MINDEN agent (a fő-ágens és az összes sub-agent) tegnapi (24h) memóriáit és napi naplóját. Kerítsd ki:
 - Volt-e 3+ szor visszatérő, manuálisan ismételt művelet ami skill-be illeszthető?
@@ -123,7 +123,7 @@ PY
 
 Output: 0-2 konkrét skill-javaslat. Mindegyikhez: cím + 1 mondat indoklás + "flotta-szintű" vagy "agent: <név>".
 
-### Bucket 2 — 🧹 Memória-egészség (NE delete, COLD-tier-be mozgatás)
+### Bucket 2: 🧹 Memória-egészség (NE delete, COLD-tier-be mozgatás)
 
 ```bash
 # Vektorizálás: a backfill a hiányzó vektorú memóriákat embeddeli (Ollamával), és megmondja, hányat talált.
@@ -204,7 +204,7 @@ mozgatást csak azért, mert egy szám 0-t mutatott.
 
 Output: rövid statisztika ("X memória cold-tier-be áthelyezve, Y vektorizálatlan rendezve").
 
-### Bucket 3 — 🎯 Project-priorítás (top-3 holnapi javaslat)
+### Bucket 3: 🎯 Project-priorítás (top-3 holnapi javaslat)
 
 ```bash
 python3 -I - <<'PY'
@@ -244,11 +244,11 @@ szerint járj el.
 
 **ELJÁRÁS: ha egy bucket lekérdezése HIBÁRA fut, az nem üres eredmény, hanem hiányzó bemenet.** Vagy javítsd és futtasd újra ugyanabban a körben, vagy a DREAM.md `## ⚠️ Hibák` szekciójában mondd ki, hogy az adott bucket csonka bemenetből dolgozott. Csendben továbbmenni a legrosszabb, mert a kimenet ugyanúgy magabiztosnak látszik.
 
-Output: 3 sor, mindegyik formátum `<project>: <kártya cím / akció> — <indok 1 mondatban>`.
+Output: 3 sor, mindegyik formátum `<project>: <kártya cím / akció> -- <indok 1 mondatban>`.
 
-### Bucket 4 — 🌐 External opportunities (új skill-repo ajánlások)
+### Bucket 4: 🌐 External opportunities (új skill-repo ajánlások)
 
-Hetente 1-2 alkalommal (NEM minden éjszaka — kerüljük a zajos napi javaslatot) végezz WebSearch-öt új Claude Code / agentic AI / produktivitás-skillekért. Szűrés:
+Hetente 1-2 alkalommal (NEM minden éjszaka: kerüljük a zajos napi javaslatot) végezz WebSearch-öt új Claude Code / agentic AI / produktivitás-skillekért. Szűrés:
 - GitHub stars >100
 - Recent activity (utolsó 90 napban commit)
 - README clarity (skill mit csinál, hogyan kell telepíteni)
@@ -270,12 +270,12 @@ Ha a config vagy a kategória hiányzik, kezeld `level 1`-ként (fail closed).
 Az `external_skill_adoption` kategória legmagasabb engedélyezett szintje 2. A Dream Engine külső opportunity alapján nem hoz létre és nem módosít skill-fájlt önállóan. A tényleges adaptációhoz tulajdonosi döntés szükséges.
 
 Output (max 1 opportunity): repo URL + relevancia + `mode=report|propose`.
-### Bucket 5 — 🛠 Skill-flotta health (csak NEM-pinned skillek)
+### Bucket 5: 🛠 Skill-flotta health (csak NEM-pinned skillek)
 
 ```bash
 # Antikvált skillek: nincs use-log, vagy a frontmatterben pinned: false
 ls ~/.claude/skills/ | head
-# Mindegyik SKILL.md-ben grep -l "pinned: true" — ezek mind védettek
+# Mindegyik SKILL.md-ben grep -l "pinned: true": ezek mind védettek
 grep -L "^pinned:" ~/.claude/skills/*/SKILL.md  # azok a skillek ahol nincs pinned-flag (NEM gyári)
 ```
 
@@ -286,7 +286,7 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 ## Output formátum (DREAM.md)
 
 ```markdown
-# 💭 Dream Engine — 2026-05-12 02:07
+# 💭 Dream Engine -- 2026-05-12 02:07
 
 ## 🔁 Visszatérő hibák (30 nap, X / Y naplósor, X / Y cold sor beolvasva)
 - <téma> (N eset): <MI KÉSZÜLT> (vagy "javítva <dátum>, hol: <where>, azóta N eset", vagy "Gazda-döntés: ...")
@@ -298,12 +298,12 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 346 / 346 vektorizált, 5 hot→cold mozgatva, 0 duplikátum.
 
 ## 🎯 Top-3 holnapi javaslat
-1. <project>: <akció> — <indok>
+1. <project>: <akció> -- <indok>
 2. ...
 3. ...
 
 ## 🌐 External opportunity
-- (vagy "Skip — heti limit elérte" / "Nincs releváns új repo")
+- (vagy "Skip: heti limit elérte" / "Nincs releváns új repo")
 
 ## 🛠 Skill-flotta health
 - (vagy "Minden skill aktív vagy pinned")
@@ -314,7 +314,7 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 - **A DREAM.md-t ELŐSZÖR OLVASD BE, csak utána írd felül (2026-08-15 02:1x, minden éjjel egy elvesztegetett hívás).** A fájl minden éjjel felülíródik, a Write viszont visszautasítja azt a fájlt, amit ebben a menetben nem olvastál (`File has not been read yet`). Amúgy is olvasni kell: az External opportunity szekció ELŐZŐ példánya a mérvadó forrás arra, mikor futott utoljára a keresés. Tehát egy Read a kör elején két dolgot ad meg egyszerre, és megspórol egy bukott írást.
 - NE küldj üzenetet a csatornára. A DREAM.md a reggeli napindítóból kerül kiküldésre (07:30).
 - A `Bash` és a dashboard API hívásai mind helyiek: semmilyen külső API hívás (kivéve az Ollama embedding, ha kell). Az adatbázist közvetlenül (`sqlite3`, python `sqlite3`-modul) ne nyisd meg.
-- Ha akadály van (pl. DB lock, missing embedding model), írd be a DREAM.md végére `## ⚠️ Hibák` szekciót — reggel látom.
+- Ha akadály van (pl. DB lock, missing embedding model), írd be a DREAM.md végére `## ⚠️ Hibák` szekciót: reggel látom.
 - **GONDOLATJEL-KAPU A FÁJL LEZÁRÁSA ELŐTT, ÉS A KAPU AKADÁLYOZZA MEG AZ ÍRÁST, ne csak jelentsen (2026-08-08, elkapva)**: a DREAM.md NEM belső jegyzet, hanem KIMENŐ szöveg -- a reggeli napindító viszi a csatornára. A gazda álló szabálya (nincs gondolatjel, soha) tehát rá is áll, csak ez eddig sehol nem volt kimondva ebben a taskban, és a 2026-08-08-i futásban HAT gondolatjel került a fájlba. A tanulság általánosabb, és aznap este már két másik felületen is elsült: **egy kimenő kapu nem a szöveg TÍPUSÁHOZ tartozik, hanem a PUBLIKÁLÁS aktusához** -- ha csak az egyik útvonalon építetted be, a másik csendben átengedi.
   ```bash
   N=$(grep -oE '—|–|―' DREAM.md | wc -l | tr -d ' '); echo "dash=$N"
