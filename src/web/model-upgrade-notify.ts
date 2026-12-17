@@ -6,6 +6,7 @@ import { notifyOwner } from '../notify.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { listAgentNames, resolveAgentModelDetailed } from './agent-config.js'
 import { agentNewerModel } from './agent-newer-model.js'
+import { measureClaudeCliVersionSync } from './claude-cli-version.js'
 import { approvalTextLang } from './agent-text-lang.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import type { NewerModel } from './claude-models.js'
@@ -58,7 +59,8 @@ function readNotified(path: string): Record<string, string> {
 }
 
 function defaultAgents(): AgentModelRow[] {
-  return listAgentNames().map(name => ({ name, model: resolveAgentModelDetailed(name).model, newer: agentNewerModel(name) }))
+  // Once, off any request: here the CLI may be measured synchronously, so a CLI-blocked model is never reported.
+  return listAgentNames().map(name => ({ name, model: resolveAgentModelDetailed(name).model, newer: agentNewerModel(name, () => measureClaudeCliVersionSync().version) }))
 }
 
 function defaultEnabled(): boolean {

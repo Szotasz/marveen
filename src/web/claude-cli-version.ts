@@ -78,5 +78,17 @@ export function measureClaudeCliVersionSync(): ClaudeCliVersionResult {
   return cache
 }
 
+/**
+ * The last measured version WITHOUT probing, for a request path that must not block (MODELUPGRADEHINT1216: the
+ * agent list). The override wins; with no measurement it is null, which the consumer reads as fail-open. A
+ * missing or expired measurement starts the async probe, so the next read has it; a stale one is returned meanwhile.
+ */
+export function cachedClaudeCliVersion(): string | null {
+  const env = fromEnv()
+  if (env) return env.version
+  if (!cache || Date.now() - cache.measuredAt >= CACHE_TTL_MS) void measureClaudeCliVersion()
+  return cache?.version ?? null
+}
+
 /** Test hook: forget the cached measurement. */
 export function resetClaudeCliVersionCache(): void { cache = null }

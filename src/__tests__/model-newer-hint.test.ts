@@ -36,6 +36,13 @@ vi.mock('../web/agent-config.js', async (orig) => {
     },
   }
 })
+// Counts the synchronous `claude --version` probe: it blocks the event loop for up to its timeout, so the agent
+// list (GET /api/agents, every refresh) must never run it.
+const probe = vi.hoisted(() => ({ syncCalls: 0 }))
+vi.mock('../web/claude-cli-version.js', async (orig) => {
+  const actual = await orig<typeof import('../web/claude-cli-version.js')>()
+  return { ...actual, measureClaudeCliVersionSync: () => { probe.syncCalls++; return actual.measureClaudeCliVersionSync() } }
+})
 vi.mock('../web/agent-process.js', async (orig) => {
   const actual = await orig<typeof import('../web/agent-process.js')>()
   return { ...actual, capturePane: () => null, sharedEnvAuthKeysCopiedTo: () => [] }
@@ -47,7 +54,8 @@ vi.mock('../web/vault.js', async (orig) => {
 
 const { tryHandleAgents } = await import('../web/routes/agents.js')
 const { PROJECT_ROOT } = await import('../config.js')
-const { resetClaudeCliVersionCache, CLI_VERSION_OVERRIDE_ENV } = await import('../web/claude-cli-version.js')
+const { resetClaudeCliVersionCache, CLI_VERSION_OVERRIDE_ENV, cachedClaudeCliVersion, measureClaudeCliVersion } = await import('../web/claude-cli-version.js')
+const { agentNewerModel } = await import('../web/agent-newer-model.js')
 type RouteContext = import('../web/routes/types.js').RouteContext
 
 function writeConfig(name: string, config: Record<string, unknown>) {
@@ -76,6 +84,7 @@ beforeEach(() => {
   cliBefore = process.env[CLI_VERSION_OVERRIDE_ENV]
   process.env[CLI_VERSION_OVERRIDE_ENV] = '9.9.9'
   resetClaudeCliVersionCache()
+  probe.syncCalls = 0
   writeConfig('pinned', { model: 'claude-sonnet-4-6' })
   writeConfig('inherits', { model: 'inherit' })
   writeConfig('newest', { model: 'claude-sonnet-5-5' })
@@ -129,6 +138,60 @@ describe('newerModel in the agent API', () => {
     resetClaudeCliVersionCache()
     const detail = await get('/api/agents/pinned')
     expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: true })
+  })
+})
+
+describe('the CLI version on the agent list', () => {
+  let pathBefore: string | undefined
+  let BIN = ''
+  beforeEach(() => {
+    pathBefore = process.env.PATH
+    BIN = mkdtempSync(join(tmpdir(), 'fake-claude-'))
+  })
+  afterEach(() => {
+    process.env.PATH = pathBefore
+    rmSync(BIN, { recursive: true, force: true })
+  })
+  // A `claude` on PATH that prints the given version: what the real probes run.
+  function fakeClaude(version: string) {
+    writeFileSync(join(BIN, 'claude'), `#!/bin/sh\necho "${version} (Claude Code)"\n`, { mode: 0o755 })
+    process.env.PATH = `${BIN}:${pathBefore}`
+  }
+
+  it('the list and the detail never run the synchronous CLI probe', async () => {
+    await get('/api/agents')
+    await get('/api/agents/pinned')
+    expect(probe.syncCalls).toBe(0)
+  })
+
+  it('not measured yet: the hint fails open (no "CLI too old"), without a probe', async () => {
+    delete process.env[CLI_VERSION_OVERRIDE_ENV]
+    fakeClaude('2.1.110')
+    const detail = await get('/api/agents/pinned')
+    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: false })
+    expect(probe.syncCalls).toBe(0)
+  })
+
+  it('once measured (the picker measures the same cache), a too-old CLI is said on the list', async () => {
+    delete process.env[CLI_VERSION_OVERRIDE_ENV]
+    fakeClaude('2.1.110')
+    await measureClaudeCliVersion()
+    const detail = await get('/api/agents/pinned')
+    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: true })
+    expect(probe.syncCalls).toBe(0)
+  })
+
+  it('a read with no measurement starts one in the background, for the next read', async () => {
+    delete process.env[CLI_VERSION_OVERRIDE_ENV]
+    fakeClaude('2.1.110')
+    expect(cachedClaudeCliVersion()).toBeNull()
+    await vi.waitFor(() => expect(cachedClaudeCliVersion()).toBe('2.1.110'))
+  })
+
+  it('the start-up notice may still measure (once, off any request): it passes its own reader', () => {
+    expect(agentNewerModel('pinned', () => '2.1.110')).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: true })
+    const notify = readFileSync(new URL('../web/model-upgrade-notify.ts', import.meta.url), 'utf-8')
+    expect(notify).toMatch(/agentNewerModel\(name, \(\) => measureClaudeCliVersionSync\(\)\.version\)/)
   })
 })
 

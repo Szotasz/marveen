@@ -1,9 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { modelUpgradeMessage, pendingModelUpgrades, runModelUpgradeNotice, type AgentModelRow } from '../web/model-upgrade-notify.js'
 import { SETTINGS_REGISTRY } from '../config-registry.js'
+
+// The owner's switch, as the settings store reports it. Unset: the registry default (what a fresh install runs).
+const h = vi.hoisted(() => ({ notifySetting: undefined as string | undefined }))
+vi.mock('../settings-store.js', async (orig) => {
+  const real = await orig<typeof import('../settings-store.js')>()
+  const { SETTINGS_REGISTRY: registry } = await import('../config-registry.js')
+  return {
+    ...real,
+    getEffectiveSettingValue: (key: string) => {
+      if (key !== 'MODEL_UPGRADE_NOTIFY') return real.getEffectiveSettingValue(key)
+      return h.notifySetting ?? registry.find(e => e.key === key)!.default
+    },
+  }
+})
+
+const { modelUpgradeMessage, pendingModelUpgrades, runModelUpgradeNotice } = await import('../web/model-upgrade-notify.js')
+type AgentModelRow = import('../web/model-upgrade-notify.js').AgentModelRow
 
 // MODELUPGRADEHINT1216: after a dashboard start the owner gets ONE message listing the sub-agents pinned to an
 // older Claude model, each (agent -> newer model) pair once. A pair is recorded only after the message went out,
@@ -21,7 +37,10 @@ beforeEach(() => {
   DIR = mkdtempSync(join(tmpdir(), 'model-upgrade-'))
   PATH = join(DIR, 'model-upgrade-notified.json')
 })
-afterEach(() => { rmSync(DIR, { recursive: true, force: true }) })
+afterEach(() => {
+  rmSync(DIR, { recursive: true, force: true })
+  h.notifySetting = undefined
+})
 
 function fakeNotify(ok = true) {
   const sent: string[] = []
@@ -142,6 +161,20 @@ describe('the setting', () => {
     const entry = SETTINGS_REGISTRY.find(e => e.key === 'MODEL_UPGRADE_NOTIFY')
     expect(entry?.type).toBe('boolean')
     expect(entry?.default).toBe('1')
+  })
+
+  it('the owner switched it off (MODEL_UPGRADE_NOTIFY=0): nothing is sent, nor recorded', async () => {
+    h.notifySetting = '0'
+    const n = fakeNotify()
+    expect(await runModelUpgradeNotice({ agents: () => ROWS, notify: n.notify, path: PATH, lang: 'hu' })).toBe('disabled')
+    expect(n.sent).toHaveLength(0)
+    expect(existsSync(PATH)).toBe(false)
+  })
+
+  it('left at its default, the notice runs', async () => {
+    const n = fakeNotify()
+    expect(await runModelUpgradeNotice({ agents: () => ROWS, notify: n.notify, path: PATH, lang: 'hu' })).toBe('sent')
+    expect(n.sent).toHaveLength(1)
   })
 
   it('is documented, and the dashboard start schedules the notice', () => {
