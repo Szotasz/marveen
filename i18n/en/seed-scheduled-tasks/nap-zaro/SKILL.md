@@ -93,19 +93,41 @@ find ~/.claude/skills ~/.claude/scheduled-tasks {{INSTALL_DIR}}/.claude/skills -
    exactly the work there is the most of drops out of the log. Same family as the
    NAPLODELUTAN916 gap this run exists for, only now the blind spot is not the time of day but the
    TYPE of work. The state file exclusion can stay: **do not list the file, list the RUN.**
+   The runs come from the dashboard API, through the `task-runs` verb (`--since` in seconds, the `ts`
+   field of the answer in milliseconds); do NOT open the database (`store/claudeclaw.db`) directly, neither
+   with the `sqlite3` command nor with the python `sqlite3` module: the command is not on every machine,
+   and the governance gate forbids it. The block stops at the first non-zero exit code with an
+   `ERROR: ...` line; if it prints a `TRUNCATED:` line, the list is incomplete, and the entry says so.
 ```bash
-python3 -c "
-import sqlite3, sys, datetime as dt
-since=int(sys.argv[1])
-# WARNING: task_runs.ts is in MILLISECONDS, the time column of the other tables is in seconds.
-# We exclude the OWN row of this run: the 'fired' row is written at dispatch, before the prompt,
-# so it is always in the window, and the run would list itself.
-q='''SELECT name, status, COUNT(*), MIN(ts), MAX(ts) FROM task_runs
-     WHERE ts > ?*1000 AND name != 'nap-zaro'
-     GROUP BY name, status ORDER BY name, status'''
-hm=lambda ms: dt.datetime.fromtimestamp(ms/1000).strftime('%H:%M')
-for name, st, n, first, last in sqlite3.connect('{{INSTALL_DIR}}/store/claudeclaw.db').execute(q,(since,)):
-    print('%-26s %-16s %4d  first %s, last %s' % (name, st, n, hm(first), hm(last)))" "$SINCE"
+SINCE="$SINCE" python3 -I - <<'PY'
+import datetime as dt, json, os, subprocess, time
+from collections import defaultdict
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+since = int(os.environ.get("SINCE") or 0)  # seconds, from step 1
+if since <= 0:
+    since = int(time.mktime(dt.date.today().timetuple()))
+    print("WARNING: no SINCE, measuring from the start of today")
+d = api("task-runs", "--since", str(since), "--limit", "5000")
+if d.get("truncated"):
+    print("TRUNCATED: more than 5000 runs, a narrower window is needed")
+# WARNING: the run ts is in MILLISECONDS (as stored), every other time here is in seconds.
+# This round's OWN rows are left out: its 'fired' row is written at dispatch, before the prompt,
+# so it is always in the window, and the round would list itself.
+groups = defaultdict(list)
+for r in d.get("runs", []):
+    if r.get("name") == "nap-zaro":
+        continue
+    groups[(r.get("name"), r.get("status"))].append(int(r["ts"]))
+hm = lambda ms: dt.datetime.fromtimestamp(ms / 1000).strftime("%H:%M")
+print(f"-- task runs: {len(d.get('runs', []))} rows, {len(groups)} name-status pairs")
+for (name, st), ts in sorted(groups.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+    print("%-26s %-16s %4d  first %s, last %s" % (name, st, len(ts), hm(min(ts)), hm(max(ts))))
+PY
 ```
    This shows WHICH run ran in the window, even if it wrote nothing. One row
    summarizes one name-status pair: its times are the first and the last occurrence, it does not show

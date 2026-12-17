@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  listPendingTaskRetries, deletePendingTaskRetryById, listTaskRunHistory,
+  listPendingTaskRetries, deletePendingTaskRetryById, listTaskRunHistory, listTaskRunsInWindow,
 } from '../../db.js'
 import { MAIN_AGENT_ID, currentBotName } from '../../config.js'
 import { runAgent } from '../../agent.js'
@@ -239,8 +239,52 @@ export function withoutPrompt(task: ScheduledTask): Omit<ScheduledTask, 'prompt'
   return { ...rest, promptLength: prompt.length, promptSha256: createHash('sha256').update(prompt).digest('hex') }
 }
 
+export const TASK_RUNS_DEFAULT_LIMIT = 1000
+export const TASK_RUNS_MAX_LIMIT = 5000
+const TASK_RUNS_PARAMS = new Set(['since', 'until', 'name', 'limit'])
+const EPOCH_SECONDS_RE = /^[0-9]{1,12}$/
+const TASK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+
+/** GET /api/task-runs query: since (unix SECONDS, required), until (seconds, optional, after since), name (one
+ *  task, optional), limit (1..TASK_RUNS_MAX_LIMIT). An unknown parameter is a 400, not ignored: a filter that is
+ *  silently dropped answers a wider question than the one asked. */
+export function parseTaskRunsQuery(sp: URLSearchParams):
+  { sinceMs: number; untilMs: number | null; name: string | null; limit: number } | { error: string } {
+  for (const k of sp.keys()) {
+    if (!TASK_RUNS_PARAMS.has(k)) return { error: `unknown parameter: ${k} (known: since, until, name, limit)` }
+  }
+  const since = sp.get('since')
+  if (since === null || !EPOCH_SECONDS_RE.test(since)) return { error: 'since is required: unix time in seconds' }
+  const until = sp.get('until')
+  if (until !== null && !EPOCH_SECONDS_RE.test(until)) return { error: 'until: unix time in seconds' }
+  if (until !== null && Number(until) <= Number(since)) return { error: 'until must be after since' }
+  const name = sp.get('name')
+  if (name !== null && !TASK_NAME_RE.test(name)) return { error: 'name: a task name' }
+  const limitRaw = sp.get('limit')
+  let limit = TASK_RUNS_DEFAULT_LIMIT
+  if (limitRaw !== null) {
+    if (!/^[0-9]{1,6}$/.test(limitRaw) || Number(limitRaw) < 1 || Number(limitRaw) > TASK_RUNS_MAX_LIMIT) {
+      return { error: `limit: 1..${TASK_RUNS_MAX_LIMIT}` }
+    }
+    limit = Number(limitRaw)
+  }
+  // task_runs.ts is in milliseconds; every other time column (and the callers' clocks) is in seconds
+  return { sinceMs: Number(since) * 1000, untilMs: until === null ? null : Number(until) * 1000, name, limit }
+}
+
 export async function tryHandleSchedules(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method } = ctx
+
+  // TASKRUNSWINDOW1214: every task's runs in a time window (read only). Outside
+  // /api/schedules/ on purpose: a task may be named "runs", and its own
+  // /api/schedules/<name> routes must keep resolving it.
+  if (path === '/api/task-runs' && method === 'GET') {
+    const q = parseTaskRunsQuery(ctx.url.searchParams)
+    if ('error' in q) { json(res, { error: q.error }, 400); return true }
+    const { runs, truncated } = listTaskRunsInWindow(q.sinceMs, q.untilMs, q.name, q.limit)
+    json(res, { since: q.sinceMs / 1000, until: q.untilMs === null ? null : q.untilMs / 1000, name: q.name, limit: q.limit, truncated, runs })
+    return true
+  }
 
   if (path === '/api/schedules/agents' && method === 'GET') {
     const agentNames = listAgentNames()

@@ -10,11 +10,12 @@
   If you measure "0 blockers", check whether the card moved since the previous audit AND who
   moved it:
   ```bash
-  python3 -c "
-  import sqlite3
-  c=sqlite3.connect('store/claudeclaw.db')
-  r=c.execute(\"select author from kanban_comments where card_id=? order by created_at desc limit 1\", ('<id>',)).fetchone()
-  print(r[0] if r else '(no comment)')"
+  bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-comments <id> --json | python3 -I -c "
+  import json,sys
+  raw=sys.stdin.read()
+  if not raw.strip(): sys.exit('ERROR: kanban-comments gave no answer (not measured)')
+  c=json.loads(raw)  # ascending created_at: the last element is the newest
+  print(c[-1]['author'] if c else '(no comment)')"
   ```
   `updated_at` is the time of the last WRITE, not of the last real movement of the work.
   **Compare the REAL age against `created_at` if the `updated_at` is your own write.**
@@ -25,7 +26,9 @@
   This implies a restraint too: **do not comment on the card merely to
   record that you looked at it.** If you only checked, say so on the channel, not on the
   board. Write a comment when you MEASURED something that stays relevant on the card.
-- **Do NOT use the `sqlite3` CLI and do NOT use `jq`.** Neither is installed on an average Linux
+- **Do NOT use the `sqlite3` CLI, NOR the python `sqlite3` module, NOR `jq`: do not open the database
+  directly, every piece of data comes through the `bash {{INSTALL_DIR}}/scripts/marveen-api.sh <verb>` helper**
+  (the governance gate also forbids the agent direct database access). `sqlite3` and `jq` are not installed on an average Linux
   machine (the installer's dependencies: ffmpeg, git, tmux, lsof, curl, python3, pipx, unzip), and the
   call dies there with `exit 127` -- this step is silently skipped while the audit looks
   successful. Measured on a live machine 2026-08-04: on two separate Linux installs `sqlite3` and `jq`
@@ -60,7 +63,7 @@
   **THE TWO-SIDED MECHANISM we agreed on:** (1) on my side the pre-send grep on my own text, actually run, not just written down; (2) on the executor's side, before opening a card, a grep on the TITLES of non-archived cards with the keywords of the finding (not on their own wording -- see `feedback_search_the_concept_not_the_sentence`), and on a hit a comment on the existing card, not a new card.
   **RESOLUTION, if it happened anyway:** the EXECUTOR's card is the canonical one (they work from it), mine is to be archived with its content carried over -- and in the resolution say on which side the error arose. Here on both.
 
-- **THE DEDUP CHECK IS NEEDED NOT ONLY BEFORE CARDING BUT ALSO BEFORE DELEGATING (2026-07-29, own error, expensive)**: so far the rule applied to card creation. That day I started a half-day investigation for two agents from a customer report -- and at the end it turned out that **a `planned` card about this same bug had been sitting for three weeks**, which already described the main mechanism, and in one of its comments even the second one. Most of the work was rediscovery. I ran the card search AFTER the work, not before. **PROCEDURE: before you HAND OUT any investigation or fix, search the board for the topic** -- not only by ID, but by subject word and system name (`title LIKE '%<rendszer>%' OR title LIKE '%<tunet>%'`), and look at the `planned` ones too, not only the active ones. If there is a hit, that should be the canonical card, and in the brief TELL the agent to start from there.
+- **THE DEDUP CHECK IS NEEDED NOT ONLY BEFORE CARDING BUT ALSO BEFORE DELEGATING (2026-07-29, own error, expensive)**: so far the rule applied to card creation. That day I started a half-day investigation for two agents from a customer report -- and at the end it turned out that **a `planned` card about this same bug had been sitting for three weeks**, which already described the main mechanism, and in one of its comments even the second one. Most of the work was rediscovery. I ran the card search AFTER the work, not before. **PROCEDURE: before you HAND OUT any investigation or fix, search the board for the topic** -- not only by ID, but by subject word and system name (`bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-list | grep -iE '<system>|<symptom>'`; the list gives every card that is not archived), and look at the `planned` ones too, not only the active ones. If there is a hit, that should be the canonical card, and in the brief TELL the agent to start from there.
   **WHAT STILL WAS NOT WASTED IN SUCH A CASE, and say this too:** the old card typically records a HYPOTHESIS; the new measurement turns it into EVIDENCE, and often brings a branch that is not in the old one. The two together are worth more than separately -- but the reverse order would have been cheaper.
 
 - **Dedup check BEFORE card creation (duplicate prevention)**: before you create a task card for delegated work, check whether there is already a card for the same thing (topic + PR number), otherwise a duplicate is created (like the 015-hardening above).
@@ -79,18 +82,17 @@
 
 - **AN OLD RISK CARD CAN BE STRENGTHENED WITHOUT ESCALATING IT (2026-07-29)**: `56dd56bf` (fleet-wide Supabase prod-write lockdown) has been waiting for 36 days, and yesterday I correctly did NOT escalate it, because according to the live state the technical lock is done, only moving the vault PAT remained. The temptation in such a case is to write the same thing again in the next audit ("unchanged"), and the card slowly turns into background noise. **What to do instead: look for whether something happened THAT DAY that makes the card's risk MORE CONCRETE.** That day, in three separate tasks, I used the same shared `MARVEEN-CONNECTORS-PAT`, on two Supabase projects as well that have nothing to do with the day's work -- meaning that "a Management API key with full DDL/DML rights sits in a shared place" is not a theoretical but a DAILY-USE exposure. This is not raising urgency and not escalation: a comment that will be a fact at the next priority weighing, not a feeling. **Principle: while the `waiting` status is kept, the EVIDENCE can get stronger -- and this is exactly what separates a live risk register from a graveyard.**
   **BUT STRENGTHENING THE EVIDENCE ALSO HAS A SATURATION POINT (2026-08-04, 5E0A32B0, the 20:00 audit)**: the rule above encourages you to measure and comment on the old card. That day this 63-day calendar-auth card was re-measured by the 08:00, the 12:00 AND the 16:00 audit, all three also commented on it, and in the 20:00 round there was the urge for a fourth -- with the same content ("the heartbeat calendar section is broken today too"). Such a fourth comment no longer strengthens the evidence, it only makes the card longer, and it achieves exactly the effect the rule was born against: the card turns into background noise, only this time from my own comments.
-  **PROCEDURE: before you write evidence onto an old card, look at its comments FROM TODAY** (`SELECT date(created_at,'unixepoch','localtime'), substr(content,1,120) FROM kanban_comments WHERE card_id='<id>' ORDER BY created_at DESC LIMIT 3`). If the same measurement is already there today, the right step is silence. A new comment only if the RESULT of the measurement changed (the symptom disappeared, got worse, or traces back to a different cause), not if you just ran it again.
+  **PROCEDURE: before you write evidence onto an old card, look at its comments FROM TODAY** (`bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-comments <id>`: the comments come in ascending `created_at` order, so the END of the list is the newest; look at the last three, with date and the start of the content). If the same measurement is already there today, the right step is silence. A new comment only if the RESULT of the measurement changed (the symptom disappeared, got worse, or traces back to a different cause), not if you just ran it again.
 - Do not re-ping the same thing within 4 hours: the `last_audit_at` stored in the state file handles this automatically (see step 1, for the first run too).
 - A status change (in_progress -> done) also means an updated_at refresh, so the next audit will not catch the tasks that are still active right now.
 - **Do NOT rewrite the stuck measurement with your own SQL** (the old query, `in_progress` only, was structurally empty): activity (the assignee's comment, event, edit) lives in `/api/kanban/stuck`, step 3 calls that.
 
-- **`changes()` in a SEPARATE sqlite3 call is ALWAYS 0 (2026-06-15)**: if after the UPDATE `sqlite3 ... "SELECT changes()"` runs in a separate invocation, that is a NEW connection -> it gives 0 even if the UPDATE succeeded (false negative, "0 rows modified" appearance). Do NOT rely on this. Verify the effect with a count before/after (e.g. unassigned count 11->5), or put the `SELECT changes();` in THE SAME sqlite3 call after the UPDATE (`sqlite3 db "UPDATE ...; SELECT changes();"`).
-- **Batch UPDATE with a `{ ... } | sqlite3` subshell pipe + loop-built `$SQL` string can SILENTLY roll back (2026-07-20)**: when closing many cards at once, the `for id in ...; do SQL="$SQL UPDATE...;INSERT..."; done; sqlite3 db "$SQL ..."` pattern silently modified 0 rows (the closing SELECT ran and gave a normal number, but NOTHING was written -- probably one statement in the loop-built string broke the parse, with no error message in the capture). RELIABLE PATTERN: (1) NO `{ } | sqlite3` subshell pipe; (2) all statements in ONE `sqlite3 db "..."` argument, explicitly one after the other (not concatenated from a shell loop), with semicolons; (3) AFTERWARDS verify the effect with a count (waiting count before/after), do not rely on the 0 exit. Small (2-3 statement) calls work reliably; the big loop string is the risky one.
+- **Do not read the success of a write (archive, status, comment) from a counter or from the 0 exit, but by reading back, with a count before and after** (e.g. unassigned 11->5, from `kanban-list --json`). Measured on the old SQL path (2026-06-15 and 2026-07-20): `changes()` asked in a separate call gave 0 after a successful UPDATE, and a batch UPDATE concatenated in a loop modified 0 rows without an error message: the wrong instrument lies silently in both directions. For a bulk write, one helper call per card, and one read-back at the end.
 - **AND THE BROADER RULE THAT TWO SEPARATE CASES TAUGHT WITHIN AN HOUR (2026-08-16): A WRITE YOU
   ISSUED MUST NOT BE CONSIDERED DONE WITHOUT READING IT BACK -- REGARDLESS OF THE CHANNEL.**
   The point above is about the batch sqlite pattern. That day it came up in two FURTHER, independent forms,
   and neither was a batch:
-  1. **KANBAN STATUS:** I issued an `UPDATE ... SET status='done'` for PR973; the title was rewritten, the
+  1. **KANBAN STATUS:** I issued a status write (on the old path a direct SQL `UPDATE`) for PR973; the title was rewritten, the
      assignee was rewritten, the STATUS was not. For 45 minutes the card stood with a title saying MERGED
      and a status of `waiting`. The sweep caught it, not me.
   2. **MEMORY API:** the `curl -X POST /api/memories` gave EMPTY output, I moved on, and the row
@@ -98,15 +100,15 @@
   **THE COMMON CORE:** in both cases the command RAN, there was no error message, and my next step
   assumed success. The only difference is that one was found by a later round, the other
   by me, because I happened to look at it BY CHANCE.
-  **PROCEDURE, two cheap habits:** (a) for a state-changing call (`UPDATE`, memory POST, message POST,
-  file write) ALWAYS ask for the proof in the same round -- `curl -w "HTTP=%{http_code}"`, a
-  `SELECT` after the insert, or reading the file back; (b) if the output is EMPTY where you
+  **PROCEDURE, two cheap habits:** (a) for a state-changing call (card write, memory save, message,
+  file write) ALWAYS ask for the proof in the same round -- the helper's exit code and the id in the
+  answer, then a read-back (`kanban-list --json`, `memory-get <id>`), or reading the file back; (b) if the output is EMPTY where you
   expected a response, that is NOT success but an UNMEASURED state. Empty output is the most common silent error form,
   because nothing draws attention to it.
   **AND IN THE REPORT TOO:** do not write "saved" or "set", if you did not read it back --
   a false done report standing in the transcript does more harm than the missing write, because it removes
   the suspicion as well. Related: [[feedback_save_confirmation_must_reread_server_state]].
 
-- **BEFORE A NEW CARD, FIND THE EXISTING ONE -- this applies to your own finding too (2026-08-01, HBWARNSTALE801, own error)**: I measured that the heartbeat warning line had been letter for letter the same over 14 consecutive rounds, opened a card for it, and prescribed a "measure-first" fix direction to the developer. Meanwhile HBWARN801 had been describing the same thing **since 10:16 that morning -- I had added it myself --**, and the fix was already merged (#832, fdab871), only waiting for deploy. The pair of the first pitfall above, only the other way round: there I believed an existing card was alive, here I did not even look for an existing card. PROCEDURE before a new card: `sqlite3 store/claudeclaw.db "SELECT id,status,substr(title,1,80) FROM kanban_cards WHERE archived_at IS NULL AND lower(title) LIKE '%<kulcsszó>%'"` -- grep for the keyword of the PHENOMENON (e.g. `heartbeat`, `warning`), NOT for your own wording, because the existing card almost certainly describes the same thing in other words (see `feedback_search_the_concept_not_the_sentence`). If there is a hit: your measurement goes as a COMMENT on the existing card (valuable, because it proves the fix is ineffective), and close and archive the duplicate with a stated reason.
+- **BEFORE A NEW CARD, FIND THE EXISTING ONE -- this applies to your own finding too (2026-08-01, HBWARNSTALE801, own error)**: I measured that the heartbeat warning line had been letter for letter the same over 14 consecutive rounds, opened a card for it, and prescribed a "measure-first" fix direction to the developer. Meanwhile HBWARN801 had been describing the same thing **since 10:16 that morning -- I had added it myself --**, and the fix was already merged (#832, fdab871), only waiting for deploy. The pair of the first pitfall above, only the other way round: there I believed an existing card was alive, here I did not even look for an existing card. PROCEDURE before a new card: `bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-list | grep -i '<keyword>'` (the cards that are not archived, one per row: id, status, assignee, priority, title) -- grep for the keyword of the PHENOMENON (e.g. `heartbeat`, `warning`), NOT for your own wording, because the existing card almost certainly describes the same thing in other words (see `feedback_search_the_concept_not_the_sentence`). If there is a hit: your measurement goes as a COMMENT on the existing card (valuable, because it proves the fix is ineffective), and close and archive the duplicate with a stated reason.
 
 

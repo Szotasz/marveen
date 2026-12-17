@@ -93,19 +93,41 @@ find ~/.claude/skills ~/.claude/scheduled-tasks {{INSTALL_DIR}}/.claude/skills -
    pont az a munka esik ki a naplóból, amiből a legtöbb van. Ugyanaz a család, mint a
    NAPLODELUTAN916 hiány, ami miatt ez a kör létezik, csak most nem a napszak a vakfolt, hanem a
    munka TÍPUSA. A state-fájl kizárása maradhat: **nem a fájlt kell listázni, hanem a FUTÁST.**
+   A futásokat a dashboard API adja, a `task-runs` igével (`--since` másodpercben, a válasz `ts` mezője
+   ezredmásodperc); az adatbázist (`store/claudeclaw.db`) NE nyisd meg közvetlenül, se `sqlite3`
+   paranccsal, se a python `sqlite3`-moduljával: a parancs nincs minden gépen, és a governance-kapu
+   tiltja. A blokk az első nem 0 kilépési kódnál `HIBA: ...` sorral megáll; ha `CSONKA:` sort ír, a lista
+   nem teljes, és ezt a bejegyzés mondja ki.
 ```bash
-python3 -c "
-import sqlite3, sys, datetime as dt
-since=int(sys.argv[1])
-# FIGYELEM: a task_runs.ts MILLISZEKUNDUM, a tobbi tabla idooszlopa masodperc.
-# A kor SAJAT sorat kizarjuk: a 'fired' sor a kikuldeskor irodik, a prompt elott,
-# tehat mindig az ablakban van, es a kor magat is listazna.
-q='''SELECT name, status, COUNT(*), MIN(ts), MAX(ts) FROM task_runs
-     WHERE ts > ?*1000 AND name != 'nap-zaro'
-     GROUP BY name, status ORDER BY name, status'''
-hm=lambda ms: dt.datetime.fromtimestamp(ms/1000).strftime('%H:%M')
-for name, st, n, first, last in sqlite3.connect('{{INSTALL_DIR}}/store/claudeclaw.db').execute(q,(since,)):
-    print('%-26s %-16s %4d  elso %s, utolso %s' % (name, st, n, hm(first), hm(last)))" "$SINCE"
+SINCE="$SINCE" python3 -I - <<'PY'
+import datetime as dt, json, os, subprocess, time
+from collections import defaultdict
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+since = int(os.environ.get("SINCE") or 0)  # seconds, from step 1
+if since <= 0:
+    since = int(time.mktime(dt.date.today().timetuple()))
+    print("FIGYELEM: nincs SINCE, a mai nap elejétől mérek")
+d = api("task-runs", "--since", str(since), "--limit", "5000")
+if d.get("truncated"):
+    print("CSONKA: több futás volt, mint 5000, szűkebb ablak kell")
+# WARNING: the run ts is in MILLISECONDS (as stored), every other time here is in seconds.
+# This round's OWN rows are left out: its 'fired' row is written at dispatch, before the prompt,
+# so it is always in the window, and the round would list itself.
+groups = defaultdict(list)
+for r in d.get("runs", []):
+    if r.get("name") == "nap-zaro":
+        continue
+    groups[(r.get("name"), r.get("status"))].append(int(r["ts"]))
+hm = lambda ms: dt.datetime.fromtimestamp(ms / 1000).strftime("%H:%M")
+print(f"-- korok futasai: {len(d.get('runs', []))} sor, {len(groups)} nev-statusz par")
+for (name, st), ts in sorted(groups.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+    print("%-26s %-16s %4d  elso %s, utolso %s" % (name, st, len(ts), hm(min(ts)), hm(max(ts))))
+PY
 ```
    Ez megmutatja, MELYIK kör futott le az ablakban, akkor is, ha semmit nem írt. Egy sor
    egy név-státusz párt összegez: az időpontjai az első és az utolsó előfordulás, a köztes
