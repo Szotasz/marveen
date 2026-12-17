@@ -71,6 +71,12 @@ function siteA(): Server {
           res.end(html('Login', '<p role="alert">Wrong password</p>' + form('/login')))
           return
         }
+        // A login form with a "Keep me signed in" checkbox that answers a wrong password with an alert and the same form
+        // (#3574 review 6390054584): the checkbox label must not read as a second factor.
+        if (url.pathname === '/login-keep') {
+          res.end(html('Login', '<p role="alert">Wrong password</p>' + form('/login-keep', '<label><input type="checkbox" name="k"> Keep me signed in</label>')))
+          return
+        }
         if (url.pathname === '/login-2fa') { res.end(html('Verify', '<p>Enter the verification code</p><input autocomplete="one-time-code" name="otp">')); return }
         if (url.pathname === '/login-captcha') { res.end(html('Login', form('/login-captcha', `<iframe src="${B}/recaptcha/frame"></iframe>`))); return }
         // Answers the submit with the bare form again: no error, no second factor, the field still there.
@@ -117,6 +123,7 @@ function siteA(): Server {
     if (url.pathname === '/login') { res.end(html('Login', form('/login'))); return }
     if (url.pathname === '/login-2fa-page') { res.end(html('Login', form('/login-2fa'))); return }
     if (url.pathname === '/captcha') { res.end(html('Login', form('/login-captcha'))); return }
+    if (url.pathname === '/keep') { res.end(html('Login', form('/login-keep', '<label><input type="checkbox" name="k"> Keep me signed in</label>'))); return }
     if (url.pathname === '/kmsi') { res.end(html('Login', form('/login-kmsi'))); return }
     if (url.pathname === '/redirect-user') { res.writeHead(302, { location: `${B}/user-only` }); res.end(); return }
     if (url.pathname === '/redirect') { res.writeHead(302, { location: `${B}/login` }); res.end(); return }
@@ -390,6 +397,12 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     const r = await run('/kmsi')
     expect(r).toEqual({ outcome: '2fa', submitted: true })
     expect((await openPages()).some((p) => p.url === `${A}/login-kmsi`)).toBe(true)
+  }, 60_000)
+
+  it('a wrong password on a form with a "Keep me signed in" checkbox: wrong, not 2fa', async () => {
+    const r = await run('/keep', { password: 'not-the-password' })
+    expect(r).toEqual({ outcome: 'wrong', submitted: true })
+    for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
   }, 60_000)
 
   it('captcha on the login page: 2fa, the tab stays open, and its password field is EMPTY', async () => {
