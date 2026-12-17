@@ -407,6 +407,7 @@ export function isAgentVaultReadAllowed(agent: string, rawId: string, acl: Vault
 
 export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET'], pattern: /^\/api\/schedules(?:\/.*)?$/, why: 'read schedules; writes hit the schedule rule' },
+  { methods: ['GET'], pattern: /^\/api\/task-runs$/, why: 'read the task run history of a time window (TASKRUNSWINDOW1214)' },
   { methods: ['GET', 'POST', 'PUT'], pattern: /^\/api\/messages(?:\/.*)?$/, why: 'inter-agent messages: send (agent-msg.sh), read, write-back PUT /api/messages/:id (message-router contract)' },
   { methods: ['GET'], pattern: /^\/api\/kanban(?:\/.*)?$/, why: 'board and card reads' },
   { methods: ['GET'], pattern: /^\/api\/kanban-projects$/, why: 'board project list (read)' },

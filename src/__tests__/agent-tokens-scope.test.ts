@@ -993,7 +993,7 @@ async function gateStatus(method: string, path: string, token: string, resolver:
 // One concrete request per allowlist entry. The coverage test fails if an entry
 // is added without a sample, so this list cannot silently rot.
 const ALLOWLIST_SAMPLES: Array<[string, string]> = [
-  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'],
+  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'], ['GET', '/api/task-runs'],
   ['POST', '/api/messages'], ['GET', '/api/messages'], ['GET', '/api/messages/42'], ['PUT', '/api/messages/42'],
   ['GET', '/api/kanban'], ['GET', '/api/kanban/abc123'], ['GET', '/api/kanban/abc123/comments'],
   ['GET', '/api/kanban-projects'], ['POST', '/api/kanban'], ['PUT', '/api/kanban/abc123'],

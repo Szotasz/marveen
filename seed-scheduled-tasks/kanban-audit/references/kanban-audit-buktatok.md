@@ -10,11 +10,12 @@
   Ha "0 blokkolót" mérsz, nézd meg, mozgott-e a kártya az előző audit óta ÉS ki
   mozgatta:
   ```bash
-  python3 -c "
-  import sqlite3
-  c=sqlite3.connect('store/claudeclaw.db')
-  r=c.execute(\"select author from kanban_comments where card_id=? order by created_at desc limit 1\", ('<id>',)).fetchone()
-  print(r[0] if r else '(nincs komment)')"
+  bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-comments <id> --json | python3 -I -c "
+  import json,sys
+  raw=sys.stdin.read()
+  if not raw.strip(): sys.exit('HIBA: kanban-comments nem adott valaszt (nem mert)')
+  c=json.loads(raw)  # created_at szerint novekvo: az utolso elem a legfrissebb
+  print(c[-1]['author'] if c else '(nincs komment)')"
   ```
   Az `updated_at` az utolsó ÍRÁS ideje, nem a munka utolsó valódi mozgásáé.
   **A VALÓS kort a `created_at`-tel vesd össze, ha az `updated_at` a te írásod.**
@@ -25,7 +26,9 @@
   Ebből következik egy tartózkodás is: **ne kommentelj a kártyára pusztán azért,
   hogy rögzítsd, hogy megnézted.** Ha csak ellenőriztél, a csatornán jelezd, ne a
   táblán. Kommentet akkor írj, ha MÉRTÉL valamit, ami a kártyán maradandó.
-- **NE `sqlite3` CLI-t és NE `jq`-t használj.** Egyik sincs telepítve egy átlagos Linux
+- **NE `sqlite3` CLI-t, NE a python `sqlite3`-modulját és NE `jq`-t használj: az adatbázist ne nyisd
+  meg közvetlenül, minden adat a `bash {{INSTALL_DIR}}/scripts/marveen-api.sh <ige>` segéden jön** (a
+  governance-kapu az ügynök közvetlen adatbázis-hozzáférését is tiltja). A `sqlite3` és a `jq` nincs telepítve egy átlagos Linux
   gépen (a telepítő függőségei: ffmpeg, git, tmux, lsof, curl, python3, pipx, unzip), és a
   hívás ott `exit 127`-tel elhal -- ez a lépés némán kimarad, miközben az audit sikeresnek
   látszik. Élő gépen mérve 2026-08-04: két külön Linux telepítésen `sqlite3` és `jq`
@@ -60,7 +63,7 @@
   **A KÉTOLDALÚ MECHANIZMUS, amiben megegyeztünk:** (1) nálam a küldés előtti grep a saját szövegre, ténylegesen lefuttatva, nem csak leírva; (2) a végrehajtónál kártyanyitás előtt egy grep a nem-archivált kártyák CÍMÉRE a lelet kulcsszavaival (nem a saját megfogalmazására -- lásd `feedback_search_the_concept_not_the_sentence`), és találat esetén komment a meglévőre, nem új kártya.
   **RENDEZÉS, ha mégis megtörtént:** a VÉGREHAJTÓ kártyája a kanonikus (abból dolgozik), az enyém archiválandó a tartalom átvezetésével -- és a rendezésben mondd ki, melyik oldalon keletkezett a hiba. Itt mindkettőn.
 
-- **A DEDUP-CHECK NEM CSAK KÁRTYÁZÁS ELŐTT KELL, HANEM DELEGÁLÁS ELŐTT IS (2026-07-29, saját hiba, drága)**: a szabály eddig a kártya-létrehozásra vonatkozott. Aznap egy ügyfél-bejelentésből fél napos nyomozást indítottam két ágensnek -- és a végén derült ki, hogy **három hete állt egy `planned` kártya ugyanerről a bugról**, ami a fő mechanizmust már leírta, sőt egy kommentjében a másodikat is. A munka nagy része újrafelfedezés volt. A kártya-keresést a munka UTÁN futtattam le, nem előtte. **ELJÁRÁS: mielőtt bármilyen felderítést vagy javítást KIADSZ, keress rá a témára a táblán** -- ne csak ID-re, hanem tárgyszóra és rendszernévre (`title LIKE '%<rendszer>%' OR title LIKE '%<tunet>%'`), és nézd meg a `planned` állapotúakat is, ne csak az aktívakat. Ha van találat, az legyen a kanonikus kártya, és a briefben MONDD MEG az ágensnek, hogy onnan induljon.
+- **A DEDUP-CHECK NEM CSAK KÁRTYÁZÁS ELŐTT KELL, HANEM DELEGÁLÁS ELŐTT IS (2026-07-29, saját hiba, drága)**: a szabály eddig a kártya-létrehozásra vonatkozott. Aznap egy ügyfél-bejelentésből fél napos nyomozást indítottam két ágensnek -- és a végén derült ki, hogy **három hete állt egy `planned` kártya ugyanerről a bugról**, ami a fő mechanizmust már leírta, sőt egy kommentjében a másodikat is. A munka nagy része újrafelfedezés volt. A kártya-keresést a munka UTÁN futtattam le, nem előtte. **ELJÁRÁS: mielőtt bármilyen felderítést vagy javítást KIADSZ, keress rá a témára a táblán** -- ne csak ID-re, hanem tárgyszóra és rendszernévre (`bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-list | grep -iE '<rendszer>|<tünet>'`; a lista minden nem archivált kártyát ad), és nézd meg a `planned` állapotúakat is, ne csak az aktívakat. Ha van találat, az legyen a kanonikus kártya, és a briefben MONDD MEG az ágensnek, hogy onnan induljon.
   **AMI ILYENKOR MÉGSEM VESZETT KÁRBA, és ezt mondd is ki:** a régi kártya tipikusan HIPOTÉZIST rögzít; az új mérés BIZONYÍTÉKKÁ teszi, és gyakran hoz olyan ágat, ami a régiben nincs. A kettő együtt több, mint külön -- de a sorrend fordítva olcsóbb lett volna.
 
 - **Kártya-létrehozás ELŐTT dedup-check (a duplikátum-megelőzés)**: mielőtt task-kártyát hozol létre delegált munkára, nézd meg van-e már kártya ugyanarra (téma + PR-szám), különben dupla keletkezik (mint a 015-hardening fent).
@@ -79,18 +82,17 @@
 
 - **EGY RÉGI KOCKÁZAT-KÁRTYÁT MEG LEHET ERŐSÍTENI ANÉLKÜL, HOGY ESZKALÁLNÁD (2026-07-29)**: a `56dd56bf` (fleet-wide Supabase prod-write zárás) 36 napja waiting, és tegnap már helyesen NEM eszkaláltam, mert az élő állapot szerint a technikai zár kész, csak a vault-PAT áthelyezése maradt. A csábítás ilyenkor az, hogy a következő auditban ugyanazt írod le újra ("változatlan"), és a kártya lassan háttérzajjá válik. **Amit helyette csinálj: keresd meg, hogy AZNAP történt-e olyan, ami a kártya kockázatát KONKRÉTABBÁ teszi.** Aznap három külön feladatban használtam ugyanazt a megosztott `MARVEEN-CONNECTORS-PAT`-ot, két olyan Supabase-projekten is, aminek semmi köze a napi munkához -- vagyis a "megosztott helyen ül egy teljes DDL/DML jogú Management API kulcs" nem elméleti, hanem NAPI HASZNÁLATÚ kitettség. Ez nem sürgősség-emelés és nem eszkaláció: egy komment, ami a következő prioritás-mérlegelésnél tény lesz, nem érzés. **Elv: a `waiting` státusz megtartása mellett a BIZONYÍTÉK erősödhet -- és épp ez különbözteti meg az élő kockázat-nyilvántartást a temetőtől.**
   **DE A BIZONYÍTÉK-ERŐSÍTÉSNEK IS VAN TELÍTÉSI PONTJA (2026-08-04, 5E0A32B0, a 20:00-s audit)**: a fenti szabály arra bátorít, hogy mérj és kommentelj a régi kártyán. Aznap ezt a 63 napos naptár-auth kártyát a 08:00-s, a 12:00-s ÉS a 16:00-s audit is átmérte, mindhárom kommentelt is rá, és a 20:00-s körben ott volt a késztetés a negyedikre -- ugyanazzal a tartalommal ("a heartbeat naptár-szekciója ma is hibás"). Az ilyen negyedik komment már nem erősíti a bizonyítékot, csak hosszabbá teszi a kártyát, és pont azt a hatást éri el, ami ellen a szabály született: a kártya háttérzajjá válik, csak most a saját kommentjeimtől.
-  **ELJÁRÁS: mielőtt bizonyítékot írsz egy régi kártyára, nézd meg a MAI kommentjeit** (`SELECT date(created_at,'unixepoch','localtime'), substr(content,1,120) FROM kanban_comments WHERE card_id='<id>' ORDER BY created_at DESC LIMIT 3`). Ha ma már szerepel ugyanaz a mérés, a helyes lépés a hallgatás. Új komment csak akkor, ha a mérés EREDMÉNYE változott (a tünet eltűnt, súlyosbodott, vagy más okra vezethető vissza), nem akkor, ha csak megint lefuttattad.
+  **ELJÁRÁS: mielőtt bizonyítékot írsz egy régi kártyára, nézd meg a MAI kommentjeit** (`bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-comments <id>`: a kommentek `created_at` szerint növekvő sorrendben, tehát a lista VÉGE a legfrissebb; a legutóbbi hármat nézd, dátummal és a tartalom elejével). Ha ma már szerepel ugyanaz a mérés, a helyes lépés a hallgatás. Új komment csak akkor, ha a mérés EREDMÉNYE változott (a tünet eltűnt, súlyosbodott, vagy más okra vezethető vissza), nem akkor, ha csak megint lefuttattad.
 - Ne re-pingelj 4 órán belül ugyanazt: a state-fájlban tárolt `last_audit_at` automatikusan kezeli ezt (l. 1. lépés az első futásra is).
 - A státuszváltozás (in_progress -> done) is updated_at frissítést jelent, így a következő audit nem fogja megfogni a most-még-aktív taskokat.
 - **A beakadás-mérést NE írd újra saját SQL-lel** (a régi, csak `in_progress`-es lekérdezés strukturálisan üres volt): az aktivitás (felelős kommentje, esemény, szerkesztés) a `/api/kanban/stuck`-ban él, a 3. lépés azt hívja.
 
-- **`changes()` KÜLÖN sqlite3-hívásban MINDIG 0 (2026-06-15)**: ha az UPDATE után `sqlite3 ... "SELECT changes()"` külön invokációban fut, az egy ÚJ kapcsolat -> 0-t ad akkor is ha az UPDATE sikeres volt (false-negative, "0 sor módosult" látszat). NE erre alapozz. Verifikáld a hatást előtte/utána count-tal (pl. unassigned darabszám 11->5), vagy tedd a `SELECT changes();`-t UGYANABBA a sqlite3 hívásba az UPDATE után (`sqlite3 db "UPDATE ...; SELECT changes();"`).
-- **Batch-UPDATE `{ ... } | sqlite3` szubshell-pipe + loop-épített `$SQL` string CSENDBEN visszagördülhet (2026-07-20)**: sok kártya egyszerre zárásakor a `for id in ...; do SQL="$SQL UPDATE...;INSERT..."; done; sqlite3 db "$SQL ..."` minta némán 0 sort módosított (a záró SELECT lefutott és normál számot adott, de SEMMI nem íródott -- valószínű egy statement a loop-épített stringben elrontotta a parse-t, hibaüzenet nélkül a capture-ben). MEGBÍZHATÓ MINTA: (1) NE `{ } | sqlite3` szubshell-pipe; (2) az összes statement EGYETLEN `sqlite3 db "..."` argumentumban, explicit egymás után (ne shell-loopból konkatenálva), pontosvesszővel; (3) UTÁNA verifikáld a hatást count-tal (waiting-darabszám előtte/utána), ne a 0-exitre hagyatkozz. Kis (2-3 statementes) hívások megbízhatóan mennek; a nagy loop-string a rizikós.
+- **Egy írás (archiválás, státusz, komment) sikerét ne egy számlálóból vagy a 0-s kilépésből olvasd, hanem visszaolvasással, darabszámmal előtte és utána** (pl. unassigned 11->5, a `kanban-list --json`-ból). A régi SQL-es úton mérve (2026-06-15 és 2026-07-20) a külön hívásban kért `changes()` sikeres UPDATE után is 0-t adott, egy ciklusban összefűzött batch-UPDATE pedig hibaüzenet nélkül 0 sort módosított: a rossz műszer mindkét irányba csendben hazudik. Tömeges írásnál kártyánként egy segéd-hívás menjen, és a végén egy visszaolvasás.
 - **ES A TAGABB SZABALY, AMIT KET KULON ESET EGY ORAN BELUL TANITOTT (2026-08-16): EGY IRAST, AMIT
   KIADTAL, NEM SZABAD ELVEGZETTNEK TEKINTENI VISSZAOLVASAS NELKUL -- FUGGETLENUL A CSATORNATOL.**
   A fenti pont a batch-sqlite mintarol szol. Aznap ket TOVABBI, egymastol fuggetlen alakban jott elo,
   es egyik sem batch volt:
-  1. **KANBAN-STATUSZ:** kiadtam egy `UPDATE ... SET status='done'`-t a PR973-ra; a cim atirodott, az
+  1. **KANBAN-STATUSZ:** kiadtam egy statusz-irast (a regi uton egy kozvetlen SQL `UPDATE`-et) a PR973-ra; a cim atirodott, az
      assignee atirodott, a STATUSZ nem. A kartya 45 percig ugy allt, hogy a cime MERGELVE-t mondott,
      a statusza `waiting`-et. A sopres fogta meg, nem en.
   2. **MEMORIA-API:** a `curl -X POST /api/memories` URES kimenetet adott, en tovabbmentem, es a sor
@@ -98,15 +100,15 @@
   **A KOZOS MAG:** mindket esetben a parancs LEFUTOTT, hibauzenet nem volt, es a kovetkezo lepesem a
   sikert feltetelezte. A kulonbseg csak annyi, hogy az egyiket egy kesobbi kor talalta meg, a masikat
   en, mert VELETLENUL ranezetem.
-  **ELJARAS, ket olcso szokas:** (a) allapot-valtoztato hivasnal (`UPDATE`, memoria-POST, uzenet-POST,
-  fajl-iras) MINDIG kerd el a bizonyitekot ugyanabban a korben -- `curl -w "HTTP=%{http_code}"`, a
-  beszuras utan egy `SELECT`, vagy a fajl visszaolvasasa; (b) ha a kimenet URES ott, ahol valaszt
+  **ELJARAS, ket olcso szokas:** (a) allapot-valtoztato hivasnal (kartya-iras, memoria-mentes, uzenet,
+  fajl-iras) MINDIG kerd el a bizonyitekot ugyanabban a korben -- a segéd kilépési kódja és a válaszban
+  visszajött id, utána visszaolvasás (`kanban-list --json`, `memory-get <id>`), vagy a fajl visszaolvasasa; (b) ha a kimenet URES ott, ahol valaszt
   vartal, az NEM siker, hanem MERETLEN allapot. Az ures kimenet a leggyakoribb csendes hiba-alak,
   mert semmi nem hivja fel ra a figyelmet.
   **ES A JELENTESBEN IS:** ne ird le, hogy "elmentve" vagy "atallitva", ha nem olvastad vissza --
   a transzkriptben allo hamis kesz-jelentes tobbet art, mint a hianyzo iras, mert megszunteti a
   gyanut is. Rokon: [[feedback_save_confirmation_must_reread_server_state]].
 
-- **ÚJ KÁRTYA ELŐTT KERESD MEG A MEGLÉVŐT -- a saját leletedre is áll (2026-08-01, HBWARNSTALE801, saját hiba)**: lemértem, hogy a heartbeat figyelmeztetés-sora 14 egymás utáni körön át betű szerint ugyanaz volt, kártyát nyitottam rá, és „mérés-első" fix-irányt írtam elő a fejlesztőnek. Közben a HBWARN801 ugyanezt írta le **aznap reggel 10:16 óta -- én magam vettem fel --**, és a javítás már mergelve volt (#832, fdab871), csak deployra várt. A fenti első buktató párja, csak fordítva: ott egy meglévő kártyát hittem élőnek, itt egy meglévő kártyát nem is kerestem. ELJÁRÁS új kártya előtt: `sqlite3 store/claudeclaw.db "SELECT id,status,substr(title,1,80) FROM kanban_cards WHERE archived_at IS NULL AND lower(title) LIKE '%<kulcsszó>%'"` -- a JELENSÉG kulcsszavára grepelj (pl. `heartbeat`, `warning`), NE a saját megfogalmazásodra, mert a meglévő kártya majdnem biztosan más szavakkal írja le ugyanazt (lásd `feedback_search_the_concept_not_the_sentence`). Ha van találat: a mérésed KOMMENTKÉNT kerüljön a meglévő kártyára (értékes, mert a fix hatálytalanságát bizonyítja), a duplikátumot pedig zárd és archiváld kimondott indoklással.
+- **ÚJ KÁRTYA ELŐTT KERESD MEG A MEGLÉVŐT -- a saját leletedre is áll (2026-08-01, HBWARNSTALE801, saját hiba)**: lemértem, hogy a heartbeat figyelmeztetés-sora 14 egymás utáni körön át betű szerint ugyanaz volt, kártyát nyitottam rá, és „mérés-első" fix-irányt írtam elő a fejlesztőnek. Közben a HBWARN801 ugyanezt írta le **aznap reggel 10:16 óta -- én magam vettem fel --**, és a javítás már mergelve volt (#832, fdab871), csak deployra várt. A fenti első buktató párja, csak fordítva: ott egy meglévő kártyát hittem élőnek, itt egy meglévő kártyát nem is kerestem. ELJÁRÁS új kártya előtt: `bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-list | grep -i '<kulcsszó>'` (a nem archivált kártyák, soronként id, státusz, felelős, prioritás, cím) -- a JELENSÉG kulcsszavára grepelj (pl. `heartbeat`, `warning`), NE a saját megfogalmazásodra, mert a meglévő kártya majdnem biztosan más szavakkal írja le ugyanazt (lásd `feedback_search_the_concept_not_the_sentence`). Ha van találat: a mérésed KOMMENTKÉNT kerüljön a meglévő kártyára (értékes, mert a fix hatálytalanságát bizonyítja), a duplikátumot pedig zárd és archiváld kimondott indoklással.
 
 

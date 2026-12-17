@@ -11,15 +11,46 @@ A cél: az aznapi tudást átkonszolidálni és reggelre (07:30 Reggeli Napindí
 
 Generálj egy `{{INSTALL_DIR}}/DREAM.md` fájlt az alábbi 5 bucket alapján. A formátum a fájl alján van.
 
+### Adatelérés: csak a dashboard API, a segéden át (NINCS `sqlite3`)
+
+Az adatbázist (`store/claudeclaw.db`) NE nyisd meg közvetlenül: a `sqlite3` parancs nincs minden gépen
+telepítve, és a governance-kapu az ügynök közvetlen adatbázis-hozzáférését is tiltja. Minden adat a
+`bash {{INSTALL_DIR}}/scripts/marveen-api.sh <ige>` segéden jön; a tokent a segéd maga olvassa, a
+parancssorba soha nem kerül. Az alábbi blokkok `python3 -I -` alatt futnak, és a segédet hívják.
+A segéd kilépési kódja: 0 rendben, 1 a szerver hibát adott, 2 rossz hívás, 3 a dashboard nem válaszolt.
+Bármelyik nem 0 kód a bucket bemenetét csonkává teszi: írd be a `## ⚠️ Hibák` szekcióba (lásd lent).
+
+Az ügynökök listája: a `agents-list` a sub-agenteket adja (`name` mező), a fő-ágenst
+(`{{MAIN_AGENT_ID}}`) nem, ezért azt mindig hozzá kell venni. Egy `memory-list` hívás legfeljebb 200 sort
+ad (a szerver plafonja), a legutóbb olvasottakkal kezdve; ha egy ügynöknél pont 200 jön, a lista lehet
+csonka: ezt is írd a Hibák közé.
+
 ### Bucket 1 — 💡 Skill-javaslatok (flotta-szintű)
 
 Nézz végig MINDEN agent (a fő-ágens és az összes sub-agent) tegnapi (24h) memóriáit és napi naplóját. Kerítsd ki:
 - Volt-e 3+ szor visszatérő, manuálisan ismételt művelet ami skill-be illeszthető?
 - Új, NEM lefedett pattern amit érdemes lenne skillbe önteni?
 
-SQL minta:
+Lekérdezés (az utolsó 24 óra hot és warm memóriái, ügynökönként):
 ```bash
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, content, keywords FROM memories WHERE created_at > strftime('%s', 'now', '-24 hours') AND category IN ('hot','warm') ORDER BY agent_id, created_at"
+python3 -I - <<'PY'
+import json, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+since = int(time.time()) - 86400  # one day, in seconds
+for ag in agents:
+    for tier in ("hot", "warm"):
+        rows = api("memory-list", ag, tier, "--limit", "200", "--json")
+        if len(rows) >= 200:
+            print(f"FIGYELEM: {ag}/{tier}: 200 sor jött, a lista lehet csonka")
+        for m in sorted((m for m in rows if int(m["created_at"]) > since), key=lambda m: int(m["created_at"])):
+            print(ag, "|", tier, "|", m.get("keywords") or "", "|", m["content"][:400].replace("\n", " "))
+PY
 ```
 
 Output: 0-2 konkrét skill-javaslat. Mindegyikhez: cím + 1 mondat indoklás + "flotta-szintű" vagy "agent: <név>".
@@ -27,65 +58,121 @@ Output: 0-2 konkrét skill-javaslat. Mindegyikhez: cím + 1 mondat indoklás + "
 ### Bucket 2 — 🧹 Memória-egészség (NE delete, COLD-tier-be mozgatás)
 
 ```bash
-# Vektorizálás ellenőrzés
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT COUNT(*) as total, COUNT(embedding) as with_emb FROM memories"
-# Ha NEM 100%, hívd meg a backfill endpoint-ot (Ollamaval embeddeli a hianyzo ID-kat):
-curl -s -X POST http://localhost:{{WEB_PORT}}/api/memories/backfill -H "Authorization: Bearer $(cat {{INSTALL_DIR}}/store/.dashboard-token)"
-
-# Antikvált hot-tier (>7 napos hot, nem hivatkozott a memories_fts-en az elmúlt 24h-ban)
-# FIGYELEM -- a CAST és a COALESCE MINDKETTŐ KÖTELEZŐ, ne vedd ki:
-#   a created_at/accessed_at INTEGER, a strftime('%s',...) viszont TEXT-et ad,
-#   és SQLite-ban az `integer < text` MINDIG IGAZ (típus-sorrend: INTEGER < TEXT).
-#   CAST nélkül ez a lekérdezés AZ ÖSSZES hot memóriát visszaadja, a mai aktívakat is.
-#   Kétszer okozott kárt: 2026-07-30 (148 sor cold-ba, köztük aznapiak) és 2026-07-31 (35 sor).
-#   A KOR dönt, nem az olvasottság (DREAMHOTKOR916): az accessed_at-et a memória-kereső
-#   és a heartbeat minden olvasáskor frissíti, ezért a gyakran olvasott sorok sosem öregedtek
-#   ki, a hot réteg nem ürült (2026-09-16: 57 hot sorból 38 ilyen). Az updated_at a tartalom-
-#   vagy kategória-váltáskor frissül (memories_touch trigger), NULL is lehet -> COALESCE a
-#   created_at-re, ami sosem NULL. Így a ma átírt régi sor sem esik ki.
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT id, content, created_at, updated_at FROM memories WHERE category='hot' AND COALESCE(updated_at, created_at) < CAST(strftime('%s', 'now', '-7 days') AS INTEGER)"
+# Vektorizálás: a backfill a hiányzó vektorú memóriákat embeddeli (Ollamával), és megmondja, hányat talált.
+# attempted = ennyi memóriának nem volt vektora; embedded = ennyit pótolt most; failed = ennyi nem sikerült.
+# 1-es kilépési kód (a szerver 502-t adott): volt pótolnivaló, de egy sem sikerült, vagyis az embedding-háttér
+# nem működik. Ez hiba, nem "nincs teendő": a Hibák közé.
+bash {{INSTALL_DIR}}/scripts/marveen-api.sh memory-backfill
 ```
 
-**A TÖMEGES UPDATE ELŐTT KÖTELEZŐ:** először futtasd le a fenti `SELECT`-et, nézd meg a
-DARABSZÁMOT és egy MINTÁT (a legfrissebb találat dátumát!), és az `UPDATE` PONTOSAN azon az
-id-halmazon fusson (`WHERE id IN (...)`), ne a predikátumot ismételd meg. Ha a legfrissebb találat
-a mai nap, a predikátum hibás -- állj meg. (ID-lista nélkül a művelet nem fordítható vissza
-pontosan: 2026-07-31-én emiatt csak tartalmi mintára lehetett helyreállítani.)
+Antikvált hot-tier (7 napnál régebben írt hot memóriák) és pontos duplikátumok, ügynökönként:
+```bash
+python3 -I - <<'PY'
+import json, subprocess, time
+from collections import defaultdict
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+cut = int(time.time()) - 604800  # seven days, in seconds
+def last_write(m):
+    # the AGE decides, not how often it is read: updated_at, or created_at when updated_at is empty
+    return int(m.get("updated_at") or m["created_at"])
+stale, newest = [], 0
+for ag in agents:
+    hot = api("memory-list", ag, "hot", "--limit", "200", "--json")
+    warm = api("memory-list", ag, "warm", "--limit", "200", "--json")
+    for tier, rows in (("hot", hot), ("warm", warm)):
+        if len(rows) >= 200:
+            print(f"FIGYELEM: {ag}/{tier}: 200 sor jött, a lista lehet csonka")
+    for m in hot:
+        if last_write(m) < cut:
+            stale.append(m)
+            newest = max(newest, last_write(m))
+    seen = defaultdict(list)
+    for m in hot + warm:
+        seen[m["content"].strip()].append(m)
+    for same in seen.values():
+        if len(same) > 1:
+            keep = max(same, key=last_write)
+            print("DUPLA", ag, "| megtartva:", keep["id"], "| cold-ba:", ",".join(str(m["id"]) for m in same if m is not keep))
+print("ANTIKVALT hot:", len(stale), "| a legfrissebb utolsó írás:",
+      time.strftime("%Y-%m-%d %H:%M", time.localtime(newest)) if newest else "-")
+for m in sorted(stale, key=last_write):
+    print(m["id"], "|", m["agent_id"], "|", time.strftime("%Y-%m-%d", time.localtime(last_write(m))), "|",
+          m["content"][:120].replace("\n", " "))
+PY
+```
+A szűrő az utolsó írás ideje (`updated_at`, ha üres, akkor `created_at`), nem az olvasottság
+(DREAMHOTKOR916): az `accessed_at`-et a memória-kereső és a heartbeat minden olvasáskor frissíti, ezért
+a gyakran olvasott sorok sosem öregednének ki (2026-09-16: 57 hot sorból 38 ilyen). Így a ma átírt régi
+sor sem esik ki.
+
+**A TÖMEGES MOZGATÁS ELŐTT KÖTELEZŐ:** nézd meg a DARABSZÁMOT és a legfrissebb találat dátumát. Ha
+az a mai nap, a szűrő hibás: állj meg. A mozgatás PONTOSAN a kiírt id-listán fusson, ne a szűrőt
+ismételd meg (2026-07-30-án és 31-én egy hibás szűrő aznapi sorokat is cold-ba vitt, és id-lista nélkül
+csak tartalmi mintára lehetett helyreállítani).
 
 Műveletek:
-1. Vektorizálatlan memóriák: jelezd hányat találtál (a fire-and-forget embedding-job amúgy megcsinálja, de itt ellenőrzöd).
-2. Antikvált hot/warm → COLD-tier-be PUT (UPDATE category='cold'). Sosem törlés.
-3. Pontos dupla-content: jelezd, mozgass cold-ba.
+1. Vektorizálatlan memóriák: jelezd, hányat talált és pótolt a backfill.
+2. Antikvált hot → COLD-tier. Sosem törlés.
+3. Pontos dupla-content: jelezd, a régebbi példányokat mozgasd cold-ba.
 
-A változtatásokat directly SQL-lel csináld:
+A mozgatás memóriánként a segéddel megy (category-only változtatás, a tartalom és a gazda nem változik):
 ```bash
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "UPDATE memories SET category='cold' WHERE id IN (...)"
+bash {{INSTALL_DIR}}/scripts/marveen-api.sh memory-move <ID> cold {{MAIN_AGENT_ID}}
 ```
+Egy sub-agent memóriájánál a válaszban `owner_mismatch` figyelmeztetés jöhet: ez várt, a sor nem a
+fő-ágensé, a mozgatás attól még megtörtént.
 
-**AZ UPDATE SIKERÉT NE A `changes()`-BŐL OLVASD (2026-08-07).** A `sqlite3 db "SELECT changes()"`
-egy KÜLÖN kapcsolatot nyit, ott pedig a számláló mindig 0 -- akkor is, ha az UPDATE tökéletesen
-lefutott. Nálam 14 sikeresen átmozgatott sorra írt ki `moved: 0`-t, és egy pillanatig úgy nézett ki,
-hogy a művelet nem ment át. **A bizonyíték a predikátum ÚJRAMÉRÉSE** (a szűrő immár 0 találat) plusz
-a tételes ID-lista visszaolvasása (`SELECT category, COUNT(*) ... WHERE id IN (...) GROUP BY category`).
-Ugyanaz a család, mint a bucket többi mérési csapdája: a rossz műszer csendben hazudik, és itt
-történetesen a PESSZIMISTA irányba -- ilyenkor a kísértés az, hogy feleslegesen újra lefuttasd.
+**A SIKER BIZONYÍTÉKA A VISSZAOLVASÁS, nem a kilépési kód (2026-08-07, a régi SQL-es úton mérve: a
+`changes()` 14 sikeres mozgatásra is 0-t mutatott).** Mozgatás után: `memory-get <ID>` minden
+mozgatott id-re (`category` = `cold`), és a fenti lekérdezés újrafuttatása (a mozgatott id-k már nem
+szerepelnek benne). A rossz műszer csendben hazudik, itt a pesszimista irányba is: ne futtasd újra a
+mozgatást csak azért, mert egy szám 0-t mutatott.
 
 Output: rövid statisztika ("X memória cold-tier-be áthelyezve, Y vektorizálatlan rendezve").
 
 ### Bucket 3 — 🎯 Project-priorítás (top-3 holnapi javaslat)
 
 ```bash
-# Nyitott kanban-kártyák project + priority szerint
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT id, title, status, project, priority, assignee FROM kanban_cards WHERE status IN ('planned','in_progress','waiting') AND archived_at IS NULL ORDER BY project, priority DESC"
+python3 -I - <<'PY'
+import datetime, json, subprocess
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+# open cards (not archived), by project, then priority
+PRIO = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
+cards = [c for c in api("kanban-list", "--json")
+         if c.get("status") in ("planned", "in_progress", "waiting") and not c.get("archived_at")]
+print("NYITOTT KARTYAK:", len(cards))
+for c in sorted(cards, key=lambda c: (c.get("project") or "", PRIO.get(c.get("priority"), 9))):
+    print(c["id"], "|", c.get("project") or "-", "|", c.get("priority"), "|", c.get("status"), "|",
+          c.get("assignee") or "-", "|", (c.get("title") or "")[:80])
+# daily logs of the last 7 days, every agent
+agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+today = datetime.date.today()
+print("NAPLO, utolsó 7 nap:")
+for ag in agents:
+    for d in range(7):
+        day = (today - datetime.timedelta(days=d)).isoformat()
+        for e in api("daily-log-read", ag, "--date", day):
+            print(ag, "|", day, "|", e["content"][:120].replace("\n", " "))
+PY
 ```
 
 Csoportosíts project szerint. A daily naplóban (utolsó 7 nap) nézd hogy melyik projekten van aktív mozgás (commit, PR, kanban-átmozgás). Hozz ki egy TOP-3 holnapi javaslatot prioritás+aktivitás súlyozva.
 
-**A NAPLÓ TÁBLA NEVE `daily_logs`, TÖBBES SZÁMBAN (2026-08-09 02:1x, saját elcsúszás).** A `daily_log` NEM létezik, és az arra futó lekérdezés `Error: in prepare, no such table` sorral elszáll. Ez azért veszélyes, mert a hiba a kör KÖZEPÉN jön, egy `head`-elt kimenet aljára, és a kör simán továbbmegy: aznap a top-3 az aktivitási adat NÉLKÜL állt össze, csak a kanban-prioritásból. A helyes lekérdezés (oszlopok: `agent_id`, `date`, `content`, `created_at`):
-
-```bash
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, date, substr(content,1,120) FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-7 days') AS INTEGER) ORDER BY created_at DESC"
-```
+**HA A NAPLÓ-RÉSZ HIBÁRA FUT, A TOP-3 AKTIVITÁSI ADAT NÉLKÜL ÁLL ÖSSZE (2026-08-09 02:1x, mérve a régi,
+SQL-es úton: egy elírt táblanév hibája egy levágott kimenet aljára került, és a kör csak a kanban-prioritásból
+dolgozott).** A fenti blokk ezért az első hibánál megáll és kiírja a `HIBA:` sort: ilyenkor a lenti eljárás
+szerint járj el.
 
 **ELJÁRÁS: ha egy bucket lekérdezése HIBÁRA fut, az nem üres eredmény, hanem hiányzó bemenet.** Vagy javítsd és futtasd újra ugyanabban a körben, vagy a DREAM.md `## ⚠️ Hibák` szekciójában mondd ki, hogy az adott bucket csonka bemenetből dolgozott. Csendben továbbmenni a legrosszabb, mert a kimenet ugyanúgy magabiztosnak látszik.
 
@@ -155,7 +242,7 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 
 - **A DREAM.md-t ELŐSZÖR OLVASD BE, csak utána írd felül (2026-08-15 02:1x, minden éjjel egy elvesztegetett hívás).** A fájl minden éjjel felülíródik, a Write viszont visszautasítja azt a fájlt, amit ebben a menetben nem olvastál (`File has not been read yet`). Amúgy is olvasni kell: az External opportunity szekció ELŐZŐ példánya a mérvadó forrás arra, mikor futott utoljára a keresés. Tehát egy Read a kör elején két dolgot ad meg egyszerre, és megspórol egy bukott írást.
 - NE küldj üzenetet a csatornára. A DREAM.md a reggeli napindítóból kerül kiküldésre (07:30).
-- A `Bash` és SQL műveletek mind helyiek — semmilyen external API hívás (kivéve az Ollama embedding ha kell).
+- A `Bash` és a dashboard API hívásai mind helyiek: semmilyen külső API hívás (kivéve az Ollama embedding, ha kell). Az adatbázist közvetlenül (`sqlite3`, python `sqlite3`-modul) ne nyisd meg.
 - Ha akadály van (pl. DB lock, missing embedding model), írd be a DREAM.md végére `## ⚠️ Hibák` szekciót — reggel látom.
 - **GONDOLATJEL-KAPU A FÁJL LEZÁRÁSA ELŐTT, ÉS A KAPU AKADÁLYOZZA MEG AZ ÍRÁST, ne csak jelentsen (2026-08-08, elkapva)**: a DREAM.md NEM belső jegyzet, hanem KIMENŐ szöveg -- a reggeli napindító viszi a csatornára. A gazda álló szabálya (nincs gondolatjel, soha) tehát rá is áll, csak ez eddig sehol nem volt kimondva ebben a taskban, és a 2026-08-08-i futásban HAT gondolatjel került a fájlba. A tanulság általánosabb, és aznap este már két másik felületen is elsült: **egy kimenő kapu nem a szöveg TÍPUSÁHOZ tartozik, hanem a PUBLIKÁLÁS aktusához** -- ha csak az egyik útvonalon építetted be, a másik csendben átengedi.
   ```bash

@@ -4,14 +4,37 @@
    looked ONLY at `in_progress` stuck cards, never at `waiting`. Because of this 12 cards sat
    unnoticed for 30+ days, among them a security fix (34 days) and a reply owed to an external
    person (waiting for approval for 5 days).
-   ```sql
-   SELECT id, assignee, date(updated_at,'unixepoch','localtime'), substr(title,1,60)
-     FROM kanban_cards
-    WHERE archived_at IS NULL AND status='waiting'
-      AND updated_at < strftime('%s','now','-30 days')
-    ORDER BY updated_at
+   The query goes through the dashboard API (`kanban-list --json`, filtered in python; do not open the DB
+   directly, see the Data access section of SKILL.md). One run gives the full 30+ day list AND the
+   CROSSER mark (the CROSSER rule is below, at the 2026-08-19 lesson):
+   ```bash
+python3 -I - <<'PY'
+import datetime, json, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+D30 = 2592000  # 30 days, in seconds
+try:
+    LAST = int(json.load(open("{{INSTALL_DIR}}/store/kanban-audit-state.json")).get("last_audit_at") or 0)
+except Exception:
+    LAST = 0
+now = int(time.time())
+waiting = [c for c in api("kanban-list", "--json") if not c.get("archived_at") and c.get("status") == "waiting"]
+old = sorted((c for c in waiting if int(c.get("updated_at") or 0) < now - D30), key=lambda c: int(c.get("updated_at") or 0))
+# CROSSER (atlepo): 30+ days old TODAY, but at the PREVIOUS audit it was not yet (updated_at >= LAST - 30 days)
+atlepo = [c for c in old if LAST and int(c.get("updated_at") or 0) >= LAST - D30]
+print(f"Waiting 30+ days: examined={len(waiting)}, hits={len(old)}, of them CROSSER={len(atlepo)}"
+      + ("" if waiting else " (could not measure)")
+      + ("" if LAST else " (first run: no LAST, CROSSER can not be measured)"))
+for c in old:
+    print(" ", "CROSSER" if c in atlepo else "       ", c["id"], "|", c.get("assignee") or "-", "|",
+          datetime.datetime.fromtimestamp(int(c.get("updated_at") or 0)).strftime("%Y-%m-%d %H:%M"), "|",
+          (c.get("title") or "")[:60])
+PY
    ```
-   (Run it with the python3-sqlite wrapper above.)
    - Do NOT report the bare number to the owner in every round (that would turn into noise too). Speak up if
      the number GROWS since the previous audit, or if there is one among them that concerns an EXTERNAL
      person or security.
@@ -34,16 +57,9 @@
      cannot have been sitting for 30 days. So the query ALWAYS returns zero, and the zero looks like a
      reassuring measurement result. Exactly the kind of metric that no reality can refute
      (see [[feedback_a_metric_needs_a_refuter]]).
-     **THE CORRECT CROSSER QUERY, copyable:**
-     ```sql
-     -- the ones that crossed the 30 day line SINCE THE PREVIOUS AUDIT
-     SELECT id, assignee, datetime(updated_at,'unixepoch','localtime'), substr(title,1,45)
-       FROM kanban_cards
-      WHERE archived_at IS NULL AND status='waiting'
-        AND updated_at <  strftime('%s','now','-30 days')   -- already 30+ days old TODAY
-        AND updated_at >= <LAST> - 30*86400;                -- was NOT yet at the PREVIOUS audit
-     ```
-     On 2026-08-19 this gave two cards (E728AE14, E3702858, both 2026-07-20 11:25) -- so the
+     **THE CORRECT CROSSER CONDITION** lives in the block above (`atlepo`), together with the code: already
+     30+ days old TODAY (`updated_at < now - 30 days`), AND it was NOT yet at the PREVIOUS audit
+     (`updated_at >= LAST - 30 days`). Measured on the old SQL path, on 2026-08-19 this gave two cards (E728AE14, E3702858, both 2026-07-20 11:25) -- so the
      instrument fires when there is something for it to find.
      **AND IN PRACTICE BRANCH (a) IS AN ALMOST EMPTY SET:** for a card to GET INTO `waiting`
      since the previous audit AND be 30+ days old right away, the status change would have to NOT refresh

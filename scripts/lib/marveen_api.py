@@ -33,6 +33,10 @@ BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CATEGORIES = ('hot', 'warm', 'cold', 'shared')
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 ID_RE = re.compile(r'^[0-9]{1,18}$')
+# TASKRUNSWINDOW1214: an epoch in SECONDS, as the /api/task-runs route takes it (12 digits at most: a millisecond
+# value by mistake is refused here, before anything is sent).
+EPOCH_S_RE = re.compile(r'^[0-9]{1,12}$')
+TASK_RUNS_MAX_LIMIT = 5000  # src/web/routes/schedules.ts TASK_RUNS_MAX_LIMIT
 # DASHUSERGATE1123: a dashboard login name (routes/auth.ts USERNAME_RE).
 DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
@@ -44,6 +48,8 @@ CONSUME_MAX_WINDOW_S = 24 * 3600   # src/db.ts CATEGORY_CONSUME_MAX_WINDOW_S
 REF_FILE_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,99}\.md$')
 # a card id is one path segment: no '/', '.', '?' or '#', so it cannot leave /api/kanban/<id>/
 CARD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+# A scheduled task's name, as GET /api/task-runs accepts it (TASKRUNSWINDOW1214).
+TASK_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
 # the status set belongs to the server; this only keeps the value one plain token
 STATUS_RE = re.compile(r'^[a-z][a-z_]{1,31}$')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
@@ -120,8 +126,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
-  messages-list <agent> [--status pending|done] [--limit <n>]
-                (read only: the agent's message queue, newest first; --status done filters the last <n> on this side)
+  messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
+                (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
+                 --before <msg-id>: the page of older messages, the route returns at most 200 per call)
   kanban-create <assignee> <low|normal|high|urgent> <title-file>
   kanban-move <card-id> <status> [--expected-status <s>] [--evidence-file <file>] [--actor <name>]
   kanban-claim <card-id> <agent> [--ttl <seconds>]
@@ -150,6 +157,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   daily-log-read <agent> [--date YYYY-MM-DD]
                 (without --date: today on this machine's clock; the server's own default is the UTC day)
   memory-backfill
+  task-runs --since <epoch-seconds> [--until <epoch-seconds>] [--name <task>] [--limit <n>]
+                (read only: every scheduled task's runs in the window, oldest first, ts in MILLISECONDS as stored;
+                 JSON {since, until, name, limit, truncated, runs}; limit 1..5000, default 1000)
   promise-add <agent> <to-whom> <due> <what-file> [--card <id>]
                 (the promise log: records that the agent promised the file's text to <to-whom> by <due>, decimal epoch SECONDS only; API requires due >= server now - 60)
   promise-close <id> <agent> done|withdrawn <reason-file>
@@ -659,6 +669,7 @@ def build_request(verb, args):
         # the last <limit> messages the route returns (it has no done filter).
         status = take_opt(args, '--status')
         limit = take_opt(args, '--limit')
+        before = take_opt(args, '--before')
         (agent,) = positional(args, 1, verb)
         check(agent, NAME_RE, 'agent name')
         if status is not None and status not in ('pending', 'done'):
@@ -666,8 +677,41 @@ def build_request(verb, args):
         q = {'agent': agent, 'limit': check(limit or '50', ID_RE, 'limit')}
         if status == 'pending':
             q['status'] = 'pending'
+        if before is not None:
+            # TASKRUNSWINDOW1214: the page before message <id> (the route's cursor). The route reads it only for an
+            # agent's conversation; the pending queue has no pages, so the pair is refused here rather than ignored.
+            check(before, ID_RE, 'message id')
+            if status == 'pending':
+                fail_usage(f'{verb}: --before pages the conversation; the pending queue is not paged')
+            q['before'] = before
         flags = {'status_filter': 'done'} if status == 'done' else {}
         return 'GET', '/api/messages?' + urllib.parse.urlencode(q), None, headers, flags
+    if verb == 'task-runs':
+        # TASKRUNSWINDOW1214: every task's runs in a time window, read only, oldest first; the answer says
+        # `truncated` when the window held more than --limit rows.
+        since = take_opt(args, '--since')
+        until = take_opt(args, '--until')
+        name = take_opt(args, '--name')
+        limit = take_opt(args, '--limit')
+        positional(args, 0, verb)
+        if since is None:
+            fail_usage(f'{verb}: --since <epoch seconds> is required')
+        check(since, EPOCH_S_RE, 'epoch (seconds, at most 12 digits)')
+        q = {'since': since}
+        if until is not None:
+            check(until, EPOCH_S_RE, 'epoch (seconds, at most 12 digits)')
+            if int(until) <= int(since):
+                fail_usage(f'{verb}: --until must be after --since')
+            q['until'] = until
+        if name is not None:
+            check(name, TASK_NAME_RE, 'task name')
+            q['name'] = name
+        if limit is not None:
+            check(limit, ID_RE, 'limit')
+            if not 1 <= int(limit) <= TASK_RUNS_MAX_LIMIT:
+                fail_usage(f'{verb}: --limit must be 1..{TASK_RUNS_MAX_LIMIT}')
+            q['limit'] = limit
+        return 'GET', '/api/task-runs?' + urllib.parse.urlencode(q), None, headers, {}
     if verb == 'agents-list':
         positional(args, 0, verb)
         return 'GET', '/api/agents', None, headers, {}

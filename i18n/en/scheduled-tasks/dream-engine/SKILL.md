@@ -11,15 +11,46 @@ The goal: consolidate the day's knowledge and prepare 4 prioritized suggestions 
 
 Generate a `{{INSTALL_DIR}}/DREAM.md` file based on the 5 buckets below. The format is at the bottom of this file.
 
+### Data access: the dashboard API only, through the helper (NO `sqlite3`)
+
+Do NOT open the database (`store/claudeclaw.db`) directly: the `sqlite3` command is not installed on every
+machine, and the governance gate refuses an agent's direct database access as well. All data comes through
+the `bash {{INSTALL_DIR}}/scripts/marveen-api.sh <verb>` helper; the helper reads the token itself, so it never
+lands on a command line. The blocks below run under `python3 -I -` and call the helper.
+The helper's exit code: 0 ok, 1 the server returned an error, 2 bad call, 3 the dashboard did not answer.
+Any non-zero code leaves the bucket with truncated input: write it into the `## ⚠️ Errors` section (see below).
+
+The agent list: `agents-list` gives the sub-agents (`name` field) but not the main agent
+(`{{MAIN_AGENT_ID}}`), so that one is always added. One `memory-list` call returns at most 200 rows (the
+server's cap), most recently read first; when exactly 200 come back for an agent, the list may be truncated:
+put that into Errors too.
+
 ### Bucket 1: 💡 Skill suggestions (fleet level)
 
 Go through the memories and the daily log of EVERY agent (the main agent and all sub-agents) for yesterday (24h). Find out:
 - Was there an operation repeated manually 3+ times that would fit into a skill?
 - A new, NOT yet covered pattern that would be worth turning into a skill?
 
-SQL example:
+Query (the hot and warm memories of the last 24 hours, per agent):
 ```bash
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, content, keywords FROM memories WHERE created_at > strftime('%s', 'now', '-24 hours') AND category IN ('hot','warm') ORDER BY agent_id, created_at"
+python3 -I - <<'PY'
+import json, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+since = int(time.time()) - 86400  # one day, in seconds
+for ag in agents:
+    for tier in ("hot", "warm"):
+        rows = api("memory-list", ag, tier, "--limit", "200", "--json")
+        if len(rows) >= 200:
+            print(f"WARNING: {ag}/{tier}: 200 rows came back, the list may be truncated")
+        for m in sorted((m for m in rows if int(m["created_at"]) > since), key=lambda m: int(m["created_at"])):
+            print(ag, "|", tier, "|", m.get("keywords") or "", "|", m["content"][:400].replace("\n", " "))
+PY
 ```
 
 Output: 0-2 concrete skill suggestions. For each: title + 1 sentence of reasoning + "fleet level" or "agent: <name>".
@@ -27,65 +58,121 @@ Output: 0-2 concrete skill suggestions. For each: title + 1 sentence of reasonin
 ### Bucket 2: 🧹 Memory health (NO delete, move to the COLD tier)
 
 ```bash
-# Vectorization check
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT COUNT(*) as total, COUNT(embedding) as with_emb FROM memories"
-# If NOT 100%, call the backfill endpoint (it embeds the missing IDs with Ollama):
-curl -s -X POST http://localhost:{{WEB_PORT}}/api/memories/backfill -H "Authorization: Bearer $(cat {{INSTALL_DIR}}/store/.dashboard-token)"
-
-# Stale hot tier (hot older than 7 days, not referenced via memories_fts in the last 24h)
-# WARNING -- the CAST and the COALESCE are BOTH MANDATORY, do not remove them:
-#   created_at/accessed_at are INTEGER, but strftime('%s',...) returns TEXT,
-#   and in SQLite `integer < text` is ALWAYS TRUE (type order: INTEGER < TEXT).
-#   Without CAST this query returns ALL hot memories, today's active ones too.
-#   It caused damage twice: 2026-07-30 (148 rows to cold, same-day ones among them) and 2026-07-31 (35 rows).
-#   AGE decides, not reads (DREAMHOTKOR916): accessed_at is refreshed by the memory search
-#   and by the heartbeat on every read, so frequently read rows never aged
-#   out and the hot tier never emptied (2026-09-16: 38 of 57 hot rows were like this). updated_at is refreshed
-#   on a content or category change (memories_touch trigger) and can be NULL -> COALESCE to
-#   created_at, which is never NULL. This way an old row rewritten today does not drop out either.
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT id, content, created_at, updated_at FROM memories WHERE category='hot' AND COALESCE(updated_at, created_at) < CAST(strftime('%s', 'now', '-7 days') AS INTEGER)"
+# Vectorization: the backfill embeds the memories that have no vector yet (with Ollama), and says how many it found.
+# attempted = this many memories had no vector; embedded = this many were filled now; failed = this many were not.
+# Exit code 1 (the server answered 502): there was something to fill and none of it worked, i.e. the embedding
+# backend is down. That is an error, not "nothing to do": into Errors.
+bash {{INSTALL_DIR}}/scripts/marveen-api.sh memory-backfill
 ```
 
-**BEFORE THE BULK UPDATE IT IS MANDATORY:** first run the `SELECT` above, look at the
-COUNT and a SAMPLE (the date of the newest match!), and the `UPDATE` must run on EXACTLY that
-id set (`WHERE id IN (...)`), do not repeat the predicate. If the newest match
-is from today, the predicate is wrong: stop. (Without an ID list the operation cannot be reversed
-exactly: on 2026-07-31 this is why it could only be restored from a content sample.)
+Stale hot tier (hot memories last written more than 7 days ago) and exact duplicates, per agent:
+```bash
+python3 -I - <<'PY'
+import json, subprocess, time
+from collections import defaultdict
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+cut = int(time.time()) - 604800  # seven days, in seconds
+def last_write(m):
+    # the AGE decides, not how often it is read: updated_at, or created_at when updated_at is empty
+    return int(m.get("updated_at") or m["created_at"])
+stale, newest = [], 0
+for ag in agents:
+    hot = api("memory-list", ag, "hot", "--limit", "200", "--json")
+    warm = api("memory-list", ag, "warm", "--limit", "200", "--json")
+    for tier, rows in (("hot", hot), ("warm", warm)):
+        if len(rows) >= 200:
+            print(f"WARNING: {ag}/{tier}: 200 rows came back, the list may be truncated")
+    for m in hot:
+        if last_write(m) < cut:
+            stale.append(m)
+            newest = max(newest, last_write(m))
+    seen = defaultdict(list)
+    for m in hot + warm:
+        seen[m["content"].strip()].append(m)
+    for same in seen.values():
+        if len(same) > 1:
+            keep = max(same, key=last_write)
+            print("DUPLICATE", ag, "| kept:", keep["id"], "| to cold:", ",".join(str(m["id"]) for m in same if m is not keep))
+print("STALE hot:", len(stale), "| newest last write:",
+      time.strftime("%Y-%m-%d %H:%M", time.localtime(newest)) if newest else "-")
+for m in sorted(stale, key=last_write):
+    print(m["id"], "|", m["agent_id"], "|", time.strftime("%Y-%m-%d", time.localtime(last_write(m))), "|",
+          m["content"][:120].replace("\n", " "))
+PY
+```
+The filter is the time of the last write (`updated_at`, or `created_at` when that is empty), not how often a
+row is read (DREAMHOTKOR916): `accessed_at` is refreshed by the memory search and by the heartbeat on every
+read, so frequently read rows would never age out (2026-09-16: 38 of 57 hot rows were like this). This way an
+old row rewritten today does not drop out either.
+
+**BEFORE THE BULK MOVE IT IS MANDATORY:** look at the COUNT and the date of the newest match. If that is
+today, the filter is wrong: stop. The move must run on EXACTLY the printed id list, do not repeat the filter
+(on 2026-07-30 and 31 a wrong filter moved same-day rows to cold, and without an id list they could only be
+restored from a content sample).
 
 Operations:
-1. Unvectorized memories: report how many you found (the fire-and-forget embedding job does it anyway, but here you check it).
-2. Stale hot/warm → PUT into the COLD tier (UPDATE category='cold'). Never delete.
-3. Exact duplicate content: report it, move it to cold.
+1. Unvectorized memories: report how many the backfill found and filled.
+2. Stale hot → the COLD tier. Never delete.
+3. Exact duplicate content: report it, move the older copies to cold.
 
-Make the changes directly with SQL:
+The move goes memory by memory through the helper (a category-only change; the content and the owner stay):
 ```bash
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "UPDATE memories SET category='cold' WHERE id IN (...)"
+bash {{INSTALL_DIR}}/scripts/marveen-api.sh memory-move <ID> cold {{MAIN_AGENT_ID}}
 ```
+For a sub-agent's memory the answer may carry an `owner_mismatch` warning: that is expected, the row is not
+the main agent's, and the move still happened.
 
-**DO NOT READ THE SUCCESS OF THE UPDATE FROM `changes()` (2026-08-07).** `sqlite3 db "SELECT changes()"`
-opens a SEPARATE connection, and there the counter is always 0, even when the UPDATE ran
-perfectly. For me it printed `moved: 0` for 14 successfully moved rows, and for a moment it looked
-as if the operation had not gone through. **The proof is RE-MEASURING the predicate** (the filter now gives 0 matches) plus
-reading back the itemized ID list (`SELECT category, COUNT(*) ... WHERE id IN (...) GROUP BY category`).
-Same family as the other measurement traps of this bucket: the wrong instrument lies silently, and here
-it happens to lie in the PESSIMISTIC direction, so the temptation is to run it again for nothing.
+**THE PROOF OF SUCCESS IS READING BACK, not the exit code (2026-08-07, measured on the old SQL path:
+`changes()` showed 0 for 14 successful moves).** After the move: `memory-get <ID>` for every moved id
+(`category` = `cold`), and the query above run again (the moved ids no longer appear in it). The wrong
+instrument lies silently, in the pessimistic direction too: do not run the move again just because a
+number showed 0.
 
 Output: a short statistic ("X memories moved to the cold tier, Y unvectorized resolved").
 
 ### Bucket 3: 🎯 Project priority (top 3 suggestions for tomorrow)
 
 ```bash
-# Open kanban cards by project + priority
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT id, title, status, project, priority, assignee FROM kanban_cards WHERE status IN ('planned','in_progress','waiting') AND archived_at IS NULL ORDER BY project, priority DESC"
+python3 -I - <<'PY'
+import datetime, json, subprocess
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+# open cards (not archived), by project, then priority
+PRIO = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
+cards = [c for c in api("kanban-list", "--json")
+         if c.get("status") in ("planned", "in_progress", "waiting") and not c.get("archived_at")]
+print("OPEN CARDS:", len(cards))
+for c in sorted(cards, key=lambda c: (c.get("project") or "", PRIO.get(c.get("priority"), 9))):
+    print(c["id"], "|", c.get("project") or "-", "|", c.get("priority"), "|", c.get("status"), "|",
+          c.get("assignee") or "-", "|", (c.get("title") or "")[:80])
+# daily logs of the last 7 days, every agent
+agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
+today = datetime.date.today()
+print("LOG, last 7 days:")
+for ag in agents:
+    for d in range(7):
+        day = (today - datetime.timedelta(days=d)).isoformat()
+        for e in api("daily-log-read", ag, "--date", day):
+            print(ag, "|", day, "|", e["content"][:120].replace("\n", " "))
+PY
 ```
 
 Group by project. In the daily log (last 7 days) check which project has active movement (commit, PR, kanban move). Produce a TOP 3 suggestion for tomorrow, weighted by priority + activity.
 
-**THE LOG TABLE IS NAMED `daily_logs`, PLURAL (2026-08-09 02:1x, my own slip).** `daily_log` does NOT exist, and a query against it dies with an `Error: in prepare, no such table` line. This is dangerous because the error comes in the MIDDLE of the run, at the bottom of a `head`-ed output, and the run simply goes on: that day the top 3 was put together WITHOUT the activity data, from the kanban priority alone. The correct query (columns: `agent_id`, `date`, `content`, `created_at`):
-
-```bash
-sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT agent_id, date, substr(content,1,120) FROM daily_logs WHERE created_at > CAST(strftime('%s','now','-7 days') AS INTEGER) ORDER BY created_at DESC"
-```
+**IF THE LOG PART FAILS, THE TOP 3 IS PUT TOGETHER WITHOUT THE ACTIVITY DATA (2026-08-09 02:1x, measured on
+the old SQL path: the error of a mistyped table name landed at the bottom of a cut output, and the run worked
+from the kanban priority alone).** That is why the block above stops at the first error and prints the `ERROR:`
+line: then follow the procedure below.
 
 **PROCEDURE: if the query of a bucket FAILS WITH AN ERROR, that is not an empty result but missing input.** Either fix it and run it again in the same run, or state in the `## ⚠️ Errors` section of DREAM.md that the given bucket worked from truncated input. Silently moving on is the worst option, because the output looks just as confident.
 
@@ -155,7 +242,7 @@ Output: 0-3 suggestions: "skill <name> is stale (last use >30 days), deletion or
 
 - **READ DREAM.md FIRST, only then overwrite it (2026-08-15 02:1x, one wasted call every night).** The file is overwritten every night, but Write refuses a file you have not read in this run (`File has not been read yet`). You have to read it anyway: the PREVIOUS copy of the External opportunity section is the authoritative source for when the search last ran. So one Read at the start of the run gives you two things at once, and saves a failed write.
 - DO NOT send a message to the channel. DREAM.md is sent out by the morning briefing (07:30).
-- The `Bash` and SQL operations are all local: no external API call of any kind (except the Ollama embedding if needed).
+- The `Bash` and dashboard API calls are all local: no external API call of any kind (except the Ollama embedding if needed). Do not open the database directly (`sqlite3`, the python `sqlite3` module).
 - If there is an obstacle (e.g. DB lock, missing embedding model), add a `## ⚠️ Errors` section at the end of DREAM.md: I will see it in the morning.
 - **EM DASH GATE BEFORE CLOSING THE FILE, AND THE GATE PREVENTS THE WRITE, it does not just report (2026-08-08, caught)**: DREAM.md is NOT an internal note but OUTGOING text: the morning briefing takes it to the channel. So the owner's standing rule (no em dash, ever) applies to it too, it just was not stated anywhere in this task until now, and in the 2026-08-08 run SIX em dashes got into the file. The lesson is more general, and that same evening it already went off on two other surfaces: **an outgoing gate does not belong to the TYPE of the text but to the ACT of publishing**: if you built it into only one path, the other one lets it through silently.
   ```bash

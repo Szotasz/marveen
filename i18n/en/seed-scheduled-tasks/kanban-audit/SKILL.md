@@ -27,6 +27,27 @@ The levels of the two categories control steps 2 and 4:
 
 If the config is missing, unreadable, or the key is not in it (the command above prints nothing) → level 1: only report, do not archive and do not ping. This is the level of `seed-config`; a missing config must not switch on the most permissive behavior.
 
+## Data access: the dashboard API, through the helper (NO `sqlite3`)
+
+Do NOT open the database (`store/claudeclaw.db`) directly, neither with the `sqlite3` command nor with the
+python `sqlite3` module: the `sqlite3` command is not installed on every machine, and the governance gate
+also forbids the agent direct database access. The queries of steps 4b and 4c and of the Pitfalls go
+through the `bash {{INSTALL_DIR}}/scripts/marveen-api.sh <verb>` helper; the helper reads the token itself,
+it never goes on the command line. The blocks below run under `python3 -I -` and call the helper.
+The helper's exit code: 0 ok, 1 the server returned an error, 2 bad call, 3 the dashboard did not answer.
+The blocks stop at the first non-zero code with an `ERROR: ...` line: the step is then NOT measured, and
+the report says `not measured`, not zero.
+
+The verbs this round uses:
+- `kanban-list --json`: the cards that are not archived, every field (`created_at`, `updated_at`,
+  `last_status_at` in seconds);
+- `kanban-comments <card-id> --json`: one card's comments as a JSON list, in ascending `created_at` order
+  (an unknown card is an error, not an empty list); without `--json` it prints rows for reading (`#id author
+  time`, then the whole text), do not `json.loads` that;
+- `messages-list <agent> --limit 200 [--before <message-id>]`: the agent's conversation (what it sent OR
+  received), newest first, at most 200 per call; `--before` gives the older page;
+- `agents-list`: the sub-agents (`name` field); the main agent (`{{MAIN_AGENT_ID}}`) is NOT in it.
+
 ## Procedure
 
 1. **Read the state file**: `store/kanban-audit-state.json` holds the `last_audit_at` Unix timestamp. On the first run it is null -> do not ping anyone, only set the state.
@@ -74,19 +95,8 @@ for c in w['overdue']:
    "Kanban audit: {card_id} ({title}) has been in_progress for {hours_stale}h without movement (since the previous audit). Update the status (done/waiting) or add a comment saying what is blocking it."
    ```
 
-
-   **RUN NOTE for the SQL below:** the `sqlite3` CLI is not installed on every machine
-   (see Pitfalls), so run the SQL with python3's built-in sqlite3 module:
-   ```bash
-   python3 -c "import sqlite3
-for r in sqlite3.connect('{{INSTALL_DIR}}/store/claudeclaw.db').execute('''<SQL GOES HERE>'''):
-    print(*r, sep=' | ')"
-   ```
-   The blocks below document the SQL; the `sqlite3 db "..."` form in the examples shows the LOGIC,
-   the actual run goes through the python3 wrapper above.
-
 4b. **WAITING ROUND CHECK** (since 2026-07-27, the full text is in the reference file): `~/.claude/scheduled-tasks/kanban-audit/references/kanban-audit-step4b-waiting.md`.
-   **MANDATORY to read when executing step 4**: the SQL and the decision rules (CROSSER / NEW ENTRY) are there and must not be skipped.
+   **MANDATORY to read when executing step 4**: the query and the decision rules (CROSSER / NEW ENTRY) are there and must not be skipped.
 
 4c. **SEND-OUT DETECTOR FOR FRESH CARDS (since 2026-08-24, AUDITKIKULD823: this was MISSING until now,
    and a customer report sat for 4.5 hours because of it).** None of the three nets above (done archiving, stuck
@@ -94,28 +104,76 @@ for r in sqlite3.connect('{{INSTALL_DIR}}/store/claudeclaw.db').execute('''<SQL 
    `planned`, has a NAMED fleet assignee, and was NEVER sent to them. The triggering case:
    the 01ABD89F connectors report was created at 15:12 as `planned/samu`, zero messages
    went out about it until 19:4x, and the OWNER asked about it on Telegram; we did not notice it ourselves.
+   The detector (fresh window: `created_at >= LAST`; for the positive control, with `KIKULD_TELJES=1`, the
+   whole open set):
    ```bash
-   LAST="$(python3 -c "
-import json
-try: print(json.load(open('{{INSTALL_DIR}}/store/kanban-audit-state.json')).get('last_audit_at') or 0)
-except Exception: print(0)
-")"
+KIKULD_TELJES="${KIKULD_TELJES:-0}" python3 -I - <<'PY'
+import datetime, json, os, re, subprocess
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+MAIN = "{{MAIN_AGENT_ID}}"
+FULL = os.environ.get("KIKULD_TELJES") == "1"  # positive control: the whole open set, no LAST filter
+try:
+    LAST = int(json.load(open("{{INSTALL_DIR}}/store/kanban-audit-state.json")).get("last_audit_at") or 0)
+except Exception:
+    LAST = 0
+# ALLOWLIST, not "NOT IN": the sub-agents of this install, lower case (the main agent is not in agents-list)
+subs = {a["name"].lower(): a["name"] for a in api("agents-list") if a.get("name") and a["name"].lower() != MAIN.lower()}
+cards = [c for c in api("kanban-list", "--json")
+         if not c.get("archived_at") and c.get("status") in ("planned", "waiting")
+         and (FULL or int(c["created_at"]) >= LAST)
+         and (c.get("assignee") or "").strip().lower() in subs]
+CONV = {}  # agent -> {"msgs": [...], "end": bool}: one paged conversation per agent, reused across cards
+def conversation(agent, oldest_needed):
+    st = CONV.setdefault(agent, {"msgs": [], "end": False})
+    # page back with --before until the oldest message is older than the card, or a page comes back empty
+    while not st["end"] and (not st["msgs"] or min(int(m["created_at"]) for m in st["msgs"]) >= oldest_needed):
+        args = ["messages-list", agent, "--limit", "200"]
+        if st["msgs"]:
+            args += ["--before", str(min(int(m["id"]) for m in st["msgs"]))]
+        page = api(*args)
+        if not page:
+            st["end"] = True
+        st["msgs"].extend(page)
+    return st["msgs"]
+def needles(cid):
+    # the card id anywhere in the text (case-insensitive, like the old SQL LIKE); a PR card (PR<number>)
+    # is called #<number> in conversation, so that form counts too. cid[2:] cuts the PR prefix; without
+    # the PR[0-9] test a fragment of a non-PR id would match by chance.
+    out = [cid.lower()]
+    if re.match(r"PR[0-9]", cid):
+        out.append("#" + cid[2:].lower())
+    return out
+def traced(card):
+    ns, since = needles(card["id"]), int(card["created_at"])
+    for who in {subs[card["assignee"].strip().lower()], MAIN}:
+        for m in conversation(who, since):
+            if m.get("from_agent") == "heartbeat" or int(m["created_at"]) < since:
+                continue  # the heartbeat digest reads ids back to me: not a delivery
+            text = (m.get("content") or "").lower()
+            if any(n in text for n in ns):
+                return True
+    return False
+hits = [c for c in sorted(cards, key=lambda c: int(c["created_at"])) if not traced(c)]
+per = {s: (sum(1 for c in cards if c["status"] == s), sum(1 for c in hits if c["status"] == s)) for s in ("planned", "waiting")}
+print(f"Send-out detector ({'full open set' if FULL else 'fresh window'}): examined={len(cards)}, hits={len(hits)}"
+      + ("" if cards else " (examined=0: the window is empty, the positive control decides whether the instrument measured)")
+      + ("" if LAST or FULL else " (first run: no LAST, the fresh window is the whole set)"))
+print("  by status: " + ", ".join(f"{s} {h}/{n}" for s, (n, h) in per.items()))
+for c in hits:
+    print(" ", c["id"], "|", c["status"], "|", c["assignee"], "|",
+          datetime.datetime.fromtimestamp(int(c["created_at"])).strftime("%Y-%m-%d %H:%M"), "|", (c.get("title") or "")[:60])
+PY
    ```
-   ```sql
-   -- run with the python3-sqlite wrapper; substitute the $LAST value
-     SELECT k.id, k.status, k.assignee, datetime(k.created_at,'unixepoch','localtime'), substr(k.title,1,60)
-       FROM kanban_cards k
-      WHERE k.archived_at IS NULL
-        AND k.status IN ('planned','waiting')
-        AND k.created_at >= $LAST
-        AND lower(k.assignee) IN (<the install's sub-agent names in lowercase, per the agents/ directory>)  -- ALLOWLIST, NOT "NOT IN"
-        AND NOT EXISTS (SELECT 1 FROM agent_messages m
-                         WHERE m.from_agent <> 'heartbeat'
-                           AND (m.content LIKE '%'||k.id||'%'
-                                OR (k.id GLOB 'PR[0-9]*' AND m.content LIKE '%#'||substr(k.id,3)||'%'))
-                           AND m.created_at >= k.created_at)
-      ORDER BY k.created_at
-   ```
+   **The limit of the search, say it in the report when it matters:** it looks for the trace in the
+   conversation of the assignee AND of the main agent (what they sent or received). Messages between two
+   OTHER agents (e.g. one sub-agent writing to another about the card) are not visible to it. It errs
+   toward the false positive (it reports a card as not sent out), which is the safe direction: before you
+   send, check the hit quickly against the card's comments (`kanban-comments <id>`).
 
    **THE `NOT IN` FILTER IS NOT ENOUGH, AN ALLOWLIST IS NEEDED, AND MY OWN TEXT ALREADY SAID SO, YET THE QUERY
    DID NOT FOLLOW IT (2026-08-26 08:00, measured).** The paragraph below has said since 2026-08-10 that for an EXTERNAL
@@ -131,35 +189,29 @@ except Exception: print(0)
    comment to the card saying the send-out was made up for by the audit.
    **ZERO HITS ALONE IS NOT PROOF: RUN A POSITIVE CONTROL (2026-08-23 20:2x, measured).**
    The fresh window is typically empty, and the empty set looks exactly like a query that never fires.
-   So also run the detector once on the FULL open set (dropping the `created_at >= $LAST` line):
-   if it finds nothing there either, the INSTRUMENT is broken, not the world. The query above, run on 2026-08-24
-   at 05:5x: fresh window 0 hits, full set `planned` 77 + `waiting` 9, so the
+   So also run the detector once on the FULL open set (with `KIKULD_TELJES=1`, without the fresh-window filter):
+   if it finds nothing there either, the INSTRUMENT is broken, not the world. The detector, run on 2026-08-24
+   at 05:5x (on the old SQL path): fresh window 0 hits, full set `planned` 77 + `waiting` 9, so the
    detector fires and the fresh zero is a REAL zero.
    **BUT MATCHING ON THE CARD ID GIVES A FALSE POSITIVE FOR EVERY PR CARD (2026-08-24 16:0x, measured).**
-   The query looks for the card ID in the messages (`content LIKE '%'||k.id||'%'`), but PR card
+   The detector looks for the card ID in the message content, but PR card
    IDs have the form `PR1059`, and in conversation we NEVER call the PR that, we call it
    `#1059`. Because of this, today's round reported `PR1058` and `PR1059` as not sent out, although
    I had written to the assignee about both in the same hour. The false positive is more expensive than usual here:
    IT HIDES THE REAL FINDING (that day a 30-day-old card that really was not sent out, `9D766E19`),
    because the list fills up with noise, and a person skims a noisy list.
-   **FIX: for a PR card, also accept the `#<number>` form.**
-   ```sql
-   AND NOT EXISTS (SELECT 1 FROM agent_messages m
-                    WHERE m.from_agent <> 'heartbeat'
-                      AND (m.content LIKE '%'||k.id||'%'
-                           OR (k.id GLOB 'PR[0-9]*' AND m.content LIKE '%#'||substr(k.id,3)||'%'))
-                      AND m.created_at >= k.created_at)
-   ```
-   `substr(k.id,3)` cuts off the `PR` prefix. Without the `GLOB` condition, a fragment of a
-   non-PR card ID could also match by accident.
+   **FIX: for a PR card, also accept the `#<number>` form.** This lives in the `needles()` function of the
+   block above, together with the code: `cid[2:]` cuts off the `PR` prefix, and without the `PR[0-9]` test a
+   fragment of a non-PR card ID could also match by accident.
 
    **BUT MY OWN HEARTBEAT DIGEST ALSO "MENTIONS" THE CARD ID, AND THAT IS A FALSE POSITIVE (2026-08-25, measured).**
    The hourly digest lists card IDs (the `urgent` list AND the 8 most recent `waiting` cards),
-   so `content LIKE '%<ID>%'` finds a match for every such card, and the detector reads it as a send-out.
+   so the ID match finds every such card, and the detector reads it as a send-out.
    THE MEASURED CASE: INSTPWURES825 (urgent, deadline tomorrow) sat unsent for three hours, and its
    message trace was NOT zero but FOUR: all four were my own digest reading the
    card ID back to me. So the trace existed, it just did not lead to the assignee.
-   **FIX, one line:** `AND m.from_agent <> 'heartbeat'` inside the NOT EXISTS. This does NOT contradict the
+   **FIX, one line:** skip the messages from `heartbeat` in the match (the `traced()` function of the block:
+   `from_agent == "heartbeat"` -> `continue`). This does NOT contradict the
    "any message" rule below: the digest is not a mention by a person or an agent, but an automated
    read-back TO ME.
    **ITS SCOPE IS NARROW, AND MEASURE THIS TOO, DO NOT ASSUME IT:** in the 2026-08-25 20:00 round the two variants
@@ -168,14 +220,14 @@ except Exception: print(0)
    the most important cards.
 
    **TWO MORE GAPS IN THE SAME DETECTOR (2026-08-25, same round):**
-   1. **A STATUS CHANGE KNOCKS IT OUT OF THE WINDOW.** The query is `status IN ('planned','waiting')`. If anyone sets an
+   1. **A STATUS CHANGE KNOCKS IT OUT OF THE WINDOW.** The detector looks only at `planned` and `waiting` cards. If anyone sets an
       unsent card to `in_progress`, the detector NO LONGER looks for it: exactly the card drops out
       that the board claims someone is working on RIGHT NOW. If the send-out trace is missing,
       the `in_progress` setting itself is the suspicious part.
-   2. **THE FRESH WINDOW GIVES ONE CHANCE ONLY.** The `created_at >= $LAST` filter is justified by backlog noise
+   2. **THE FRESH WINDOW GIVES ONE CHANCE ONLY.** The `created_at >= LAST` filter is justified by backlog noise
       (on the old `planned` set zero messages is the EXPECTED state), but if a card slips through one round,
       it never becomes visible again. **It needs a less frequent FULL-SET run alongside it** (once a day,
-      e.g. in the 08:00 round), and its output must NOT be the bare number: on 2026-08-25 the full set gave
+      e.g. in the 08:00 round, `KIKULD_TELJES=1`), and its output must NOT be the bare number: on 2026-08-25 the full set gave
       76 `planned` + 5 `waiting` unsent cards, and a large part of the 76 is legitimate backlog. The finding is the
       FRESH card WITH A NAMED ASSIGNEE, not the count.
 
@@ -304,7 +356,9 @@ print('OWNER ALERT: yes (new blocker)' if new else 'OWNER ALERT: no')
      owner, or according to its description only the owner can do it, and (c) there is no
      sign that anyone told them, then it goes out on Telegram.
      Checking (c): look at whether anyone asked for it to be forwarded in an inter-agent
-     message, and skim your own outgoing messages. If in doubt, rather
+     message, and skim your own outgoing messages
+     (`bash {{INSTALL_DIR}}/scripts/marveen-api.sh messages-list {{MAIN_AGENT_ID}} --limit 200`, for older ones
+     `--before <the oldest id of the page>`). If in doubt, rather
      speak up: a blocker said twice is cheaper than a fleet standing still for four hours.
    - Otherwise stay quiet (heartbeat style)
 
