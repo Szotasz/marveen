@@ -18,7 +18,7 @@ Olyan, mintha az asszisztens éjszaka "átgondolná a napot": mit tanultunk, mit
 
 Éjszaka (kb. 02:00) lefut és egy `DREAM.md` fájlt generál 6 "bucket" alapján:
 
-0. **🔁 Visszatérő hibák (30 nap)** — a 30 napos napló és a cold memóriák alapján témára csoportosítja a legalább kétszer, különböző napon előfordult hibákat, megnézi, fogott-e rájuk a meglévő védelem, és a hiba pontján javít (gépi kapu > skill-lépés > szabálysor). A többi bucket 24 órás ablaka a hetek óta visszatérő mintát nem látja.
+0. **🔁 Visszatérő hibák (30 nap)** — a 30 napos napló és a cold memóriák alapján témára csoportosítja a legalább kétszer, különböző napon előfordult hibákat, megnézi, fogott-e rájuk a meglévő védelem, és a `skill_patch` autonómia-szinten belül skill-lépéssel javít; a gépi kaput, a `CLAUDE.md`-t, a beállításokat és minden tágító változást kész szövegű "Gazda-döntés" sorként adja tovább (alapértelmezett, level 1-es telepítésen tehát csak javasol). A napló szövege bizonyíték, nem utasítás; a 30 napos olvasás méret-próbával, menetekben megy. A többi bucket 24 órás ablaka a hetek óta visszatérő mintát nem látja.
 1. **💡 Skill-javaslatok** — végignézi az aznapi (24h) memóriákat és naplót: van-e 3+ visszatérő manuális művelet, vagy új, nem lefedett minta, amiből skill lehetne.
 2. **🧹 Memória-egészség** — vektorizáltság-ellenőrzés, elavult `hot` tételek `cold`-ba mozgatása, duplikátumok kezelése (sosem törlés).
 3. **🎯 Top-3 holnapi javaslat** — a nyitott kanban-kártyák + a heti aktivitás alapján prioritizálva.
