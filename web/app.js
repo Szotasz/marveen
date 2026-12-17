@@ -24053,7 +24053,7 @@ async function loadTokenUsage() {
     for (const s of summary) {
       const opt = document.createElement('option')
       opt.value = s.agent
-      opt.textContent = s.agent
+      opt.textContent = chatDisplayName(s.agent)
       agentSelect.appendChild(opt)
     }
   }
@@ -24106,7 +24106,7 @@ function renderTuSummary(summary) {
     return `
       <div class="overview-stat tu-agent-card${isActive ? ' tu-active' : ''}" data-agent="${escapeHtml(s.agent)}"
         style="border-left:3px solid ${tuGetColor(s.agent)};cursor:pointer;${dimmed ? 'opacity:0.4;' : ''}transition:opacity 0.2s">
-        <div class="overview-stat-label">${escapeHtml(s.agent)}</div>
+        <div class="overview-stat-label">${escapeHtml(chatDisplayName(s.agent))}</div>
         <div class="overview-stat-value">${tuFormatTokens(totalIn)}</div>
         <div class="overview-stat-sub">${t('tokenUsage.calls_sub', { calls: (s.totalCalls || 0).toLocaleString(), out: tuFormatTokens(s.totalOutput) })}</div>
         <div class="overview-stat-sub" style="margin-top:4px;color:var(--text-secondary)">${tuFormatCostUSD(costUSD)} &middot; ${sessions} sess</div>
@@ -24418,12 +24418,13 @@ function renderTuTimeline(data, filterAgent) {
   ctx.font = '11px sans-serif'
   ctx.textAlign = 'left'
   for (const agent of agents) {
-    const tw = ctx.measureText(agent).width + 28
+    const label = chatDisplayName(agent)
+    const tw = ctx.measureText(label).width + 28
     legWrap(tw)
     ctx.fillStyle = tuGetColor(agent)
     ctx.fillRect(legendX, legendY - 7, 10, 10)
     ctx.fillStyle = textPrimary
-    ctx.fillText(agent, legendX + 14, legendY + 2)
+    ctx.fillText(label, legendX + 14, legendY + 2)
     legendX += tw
   }
 
@@ -24486,7 +24487,7 @@ function renderTuTimeline(data, filterAgent) {
       let html = `<div style="font-weight:600;margin-bottom:4px">${tuFormatLocalShort(hit.bucket)}${isPeak ? ` <span style="color:#ef4444;font-size:10px">${t('tokenUsage.chart.peak')}</span>` : ''}</div>`
       let total = 0
       for (const seg of hit.segments) {
-        html += `<div><span style="color:${tuGetColor(seg.agent)}">&#9632;</span> ${escapeHtml(seg.agent)}: ${tuFormatTokens(seg.val)}</div>`
+        html += `<div><span style="color:${tuGetColor(seg.agent)}">&#9632;</span> ${escapeHtml(chatDisplayName(seg.agent))}: ${tuFormatTokens(seg.val)}</div>`
         total += seg.val
       }
       if (hit.segments.length > 1) html += `<div style="border-top:1px solid rgba(255,255,255,0.2);margin-top:4px;padding-top:4px;font-weight:600">${t('tokenUsage.total')} ${tuFormatTokens(total)}</div>`
@@ -24610,7 +24611,7 @@ function renderTuDetailsTable() {
       : ''
     return `<tr>
       <td style="white-space:nowrap">${timeStr}</td>
-      <td><span style="color:${tuGetColor(d.agent)};font-weight:600">${escapeHtml(d.agent)}</span>${taskInfo}</td>
+      <td><span style="color:${tuGetColor(d.agent)};font-weight:600">${escapeHtml(chatDisplayName(d.agent))}</span>${taskInfo}</td>
       <td style="text-align:right;font-variant-numeric:tabular-nums">${tuFormatTokens(totalIn)}</td>
       <td style="text-align:right;font-variant-numeric:tabular-nums">${tuFormatTokens(d.output_tokens)}</td>
       <td style="font-size:12px;color:var(--text-secondary);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(preview || '')}">${d.tool_name ? '<code>' + escapeHtml(d.tool_name) + '</code> ' : ''}${escapeHtml(preview)}</td>
@@ -24847,7 +24848,7 @@ function renderTuToolStats(data) {
       : `<span style="font-size:11px;color:var(--text-secondary);opacity:0.6">${t('tokenUsage.tool_stats_builtin')}</span>`
     const agentChips = Array.from(d.agentSet).map(a => {
       const color = tuGetColor(a)
-      return `<span style="display:inline-block;padding:1px 6px;border-radius:10px;font-size:11px;font-weight:500;border:1px solid ${color};color:${color};margin:1px 2px 1px 0;white-space:nowrap">${escapeHtml(a)}</span>`
+      return `<span style="display:inline-block;padding:1px 6px;border-radius:10px;font-size:11px;font-weight:500;border:1px solid ${color};color:${color};margin:1px 2px 1px 0;white-space:nowrap">${escapeHtml(chatDisplayName(a))}</span>`
     }).join('')
     const agentCell = showAgents ? `<td style="${tdStyle};white-space:normal">${agentChips}</td>` : ''
     return `<tr>
