@@ -139,18 +139,20 @@ describe('readSubscriptionMarker / hasSubscriptionMarker', () => {
 describe('decideMainAuth with a subscription marker', () => {
   const MARKED = {
     configured: 'shared', effective: 'marked', keySource: null, key: '', token: SELECTED,
-    postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+    postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
       'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
-      'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD'], postExportToken: true,
+      'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CONFIG_DIR'], postExportToken: true,
     stampTarget: null, ledgered: false, conflict: null,
   }
+  // a config-dir launch exports its own dir (CFG_ENV, the respawn command): only the shared root's pane drops it
+  const MARKED_DIR = { ...MARKED, postUnset: MARKED.postUnset.filter((v) => v !== 'CLAUDE_CONFIG_DIR') }
   it('a valid marker on a shared main: marked, the marker token, no key, nothing stamped', () => {
     expect(decideMainAuth(base({ marker: ok(), envKey: 'fake-key', vaultKey: 'fake-vault-key' }))).toEqual(MARKED)
   })
   it('marked on every install mode and on the isolated and plan-token config dirs (the post-file re-exports)', () => {
     for (const installMode of ['subscription', 'keyonly', 'none'] as const) {
       for (const cfgKind of ['shared', 'isolated', 'plan-token'] as const) {
-        expect(decideMainAuth(base({ marker: ok(), installMode, cfgKind, cfgDir: cfgKind === 'shared' ? null : '/cfg' })), `${installMode}/${cfgKind}`).toEqual(MARKED)
+        expect(decideMainAuth(base({ marker: ok(), installMode, cfgKind, cfgDir: cfgKind === 'shared' ? null : '/cfg' })), `${installMode}/${cfgKind}`).toEqual(cfgKind === 'shared' ? MARKED : MARKED_DIR)
       }
     }
   })
@@ -211,7 +213,7 @@ describe('applyMainAuth for a marked launch', () => {
     expect(r).toEqual({ ok: true, failed: [] })
     expect(readFileSync(p.paneAuth, 'utf-8')).toBe(`export CLAUDE_CODE_OAUTH_TOKEN='${SELECTED}'\n`)
     expect(readFileSync(p.paneAuthPost, 'utf-8')).toBe(
-      `unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\n`
+      `unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CONFIG_DIR\n`
       + `export CLAUDE_CODE_OAUTH_TOKEN='${SELECTED}'\n`)
     expect(statSync(p.paneAuth).mode & 0o777).toBe(0o600)
     expect(statSync(p.paneAuthPost).mode & 0o777).toBe(0o600)
@@ -266,13 +268,24 @@ describe('applyMainAuth for a marked launch', () => {
       `export CLAUDE_CODE_OAUTH_TOKEN='${OTHER}' ANTHROPIC_API_KEY=fake-key ANTHROPIC_AUTH_TOKEN=fake-auth ANTHROPIC_BASE_URL=https://proxy.invalid`,
       'export CLAUDE_CODE_USE_BEDROCK=1 CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_USE_MANTLE=1',
       'export CLAUDE_CODE_USE_ANTHROPIC_AWS=1 CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD=1',
+      "export ANTHROPIC_CUSTOM_HEADERS='X-Test: fake' CLAUDE_CONFIG_DIR=/inherited/cfg",
       '. "$2"',
       'printf "%s|%s|%s|%s" "$CLAUDE_CODE_OAUTH_TOKEN" "${ANTHROPIC_API_KEY-unset}" "${ANTHROPIC_AUTH_TOKEN-unset}" "${ANTHROPIC_BASE_URL-unset}"',
       'printf "|%s|%s|%s" "${CLAUDE_CODE_USE_BEDROCK-unset}" "${CLAUDE_CODE_USE_VERTEX-unset}" "${CLAUDE_CODE_USE_FOUNDRY-unset}"',
       'printf "|%s|%s|%s" "${CLAUDE_CODE_USE_MANTLE-unset}" "${CLAUDE_CODE_USE_ANTHROPIC_AWS-unset}" "${CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD-unset}"',
+      'printf "|%s|%s" "${ANTHROPIC_CUSTOM_HEADERS-unset}" "${CLAUDE_CONFIG_DIR-unset}"',
     ].join('\n')
     const out = execFileSync('/bin/bash', ['-c', script, 'bash', p.paneAuth, p.paneAuthPost], { encoding: 'utf-8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } })
-    expect(out).toBe(`${SELECTED}|unset|unset|unset|unset|unset|unset|unset|unset|unset`)
+    expect(out).toBe(`${SELECTED}|unset|unset|unset|unset|unset|unset|unset|unset|unset|unset|unset`)
+  })
+  it('EXECUTED, a config-dir launch: the dir it exports stays, the custom headers go', () => {
+    const store = tmp()
+    const p = mainAuthPaths(store)
+    applyMainAuth(decideMainAuth(base({ marker: ok(), cfgKind: 'isolated', cfgDir: '/cfg' })), p)
+    const script = ['. "$1"', "export CLAUDE_CONFIG_DIR=/cfg ANTHROPIC_CUSTOM_HEADERS='X-Test: fake'", '. "$2"',
+      'printf "%s|%s|%s" "$CLAUDE_CODE_OAUTH_TOKEN" "${CLAUDE_CONFIG_DIR-unset}" "${ANTHROPIC_CUSTOM_HEADERS-unset}"'].join('\n')
+    const out = execFileSync('/bin/bash', ['-c', script, 'bash', p.paneAuth, p.paneAuthPost], { encoding: 'utf-8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } })
+    expect(out).toBe(`${SELECTED}|/cfg|unset`)
   })
 })
 
@@ -312,6 +325,8 @@ describe('prepareMainAuth on a marked install', () => {
     expect(err).toBeInstanceOf(MainAuthMarkedStop)
     expect((err as MainAuthMarkedStop).reason).toBe('marker-write-failed')
     expect((err as Error).message).toContain('pane-auth')
+    expect((err as MainAuthMarkedStop).detail).toMatch(/^pane-auth(,|$)/)
+    expect((err as Error).message).toBe(`main-auth: subscription marker: launch stopped (marker-write-failed: ${(err as MainAuthMarkedStop).detail})`)
     expect((err as Error).message).not.toContain(SELECTED)
     expect(existsSync(mainAuthPaths(store).launched)).toBe(false)
   })

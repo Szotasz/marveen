@@ -69,7 +69,11 @@ describe('mainCustomProviderLaunchEnv', () => {
 it('all three in-process main respawns pass the provider env from the same config decision', () => {
   const src = readFileSync(join(process.cwd(), 'src', 'web', 'channel-monitor.ts'), 'utf-8')
   expect(src.match(/const respawnConfig = mainRespawnConfigWithAuth\(\)/g)?.length).toBe(3)
-  expect(src.match(/const customProviderEnv = mainCustomProviderLaunchEnv\(respawnConfig\.isolatedConfigDir\)/g)?.length).toBe(3)
+  // SUBMARKER1217: through respawnCustomProviderEnv, which answers no provider for a marked respawn and is
+  // mainCustomProviderLaunchEnv(isolatedConfigDir) otherwise (main-auth-marked-respawn.test.ts runs both)
+  expect(src.match(/const customProviderEnv = respawnCustomProviderEnv\(respawnConfig\)/g)?.length).toBe(3)
+  expect(src).toContain('providerEnv: (cfgDir: string | null) => string = mainCustomProviderLaunchEnv): string {\n'
+    + '  return config.marked ? \'\' : providerEnv(config.isolatedConfigDir)\n}')
   expect(src.match(/^\s*customProviderEnv,$/gm)?.length).toBe(3)
   expect(src.match(/buildMainSessionRespawnCmd\(\{/g)?.length).toBe(3)
 })

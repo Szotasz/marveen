@@ -49,7 +49,7 @@ export type MainAuthConflict = 'own-login' | 'plan-token' | 'custom-provider' | 
   // come back at all (no node or dist, an older dist, an error) while the marker exists.
   | 'marker-write-failed' | 'marker-undecided'
 type CredVar = 'CLAUDE_CODE_OAUTH_TOKEN' | 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_BASE_URL'
-  | typeof MARKER_PROVIDER_SWITCHES[number]
+  | 'ANTHROPIC_CUSTOM_HEADERS' | 'CLAUDE_CONFIG_DIR' | typeof MARKER_PROVIDER_SWITCHES[number]
 
 /** SUBMARKER1217: the marker, evaluated against the install's .env (never carries the token when not ok). */
 export type SubscriptionMarker = { ok: true; token: string } | { ok: false; reason: 'marker-unreadable' | 'marker-token' }
@@ -183,16 +183,19 @@ export const MARKER_PROVIDER_SWITCHES = [
 /** SUBMARKER1217: the env-block keys of a Claude settings file that would put another credential, provider or endpoint
  *  in front of the marked token: a settings file's env value overwrites the same variable exported in the shell, so
  *  the post-file's unset does not reach it, and a key there, a cloud-provider switch or an apiKeyHelper outranks
- *  CLAUDE_CODE_OAUTH_TOKEN (or sends it elsewhere). */
+ *  CLAUDE_CODE_OAUTH_TOKEN (or sends it elsewhere). ANTHROPIC_CUSTOM_HEADERS counts too: a header there can carry
+ *  another Authorization or x-api-key. */
 export const MARKER_SETTINGS_ENV_KEYS = [
-  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN', ...MARKER_PROVIDER_SWITCHES,
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN',
+  ...MARKER_PROVIDER_SWITCHES,
 ] as const
 
 /** SUBMARKER1217: the settings files the main pane's Claude Code reads, by kind: its config dir's own and its cached
- *  copy of the organization's server-managed settings (the shared root: <home>/.claude), the project's two and the
- *  machine's managed one. */
+ *  copy of the organization's server-managed settings (the shared root: <home>/.claude), the project's two, the
+ *  machine's managed one and the managed drop-in directory next to it (managed-settings.d, every *.json in it merged
+ *  after managed-settings.json, hidden files skipped). */
 export function markerSettingsFiles(projectRoot: string, cfgDir: string | null, home: string,
-  managed: string = managedSettingsPath()): Array<{ kind: string; path: string }> {
+  managed: string = managedSettingsPath()): Array<{ kind: string; path: string; dir?: true }> {
   const cfg = cfgDir ?? join(home, '.claude')
   return [
     { kind: 'user settings', path: join(cfg, 'settings.json') },
@@ -200,8 +203,12 @@ export function markerSettingsFiles(projectRoot: string, cfgDir: string | null, 
     { kind: 'project settings', path: join(projectRoot, '.claude', 'settings.json') },
     { kind: 'project local settings', path: join(projectRoot, '.claude', 'settings.local.json') },
     { kind: 'managed settings', path: managed },
+    { kind: 'managed settings drop-in', path: join(dirname(managed), 'managed-settings.d'), dir: true },
   ]
 }
+
+/** SUBMARKER1217: the settings keys naming a program whose output Claude Code sends as a credential or as headers. */
+export const MARKER_SETTINGS_HELPER_KEYS = ['apiKeyHelper', 'customHeadersHelper'] as const
 
 /** SUBMARKER1217: '' when no file puts another credential, provider or endpoint in front of the marked token, else
  *  what does (the file kind and the key, never a value). A missing or blank file is nothing; a file that exists but
@@ -209,8 +216,20 @@ export function markerSettingsFiles(projectRoot: string, cfgDir: string | null, 
  *  nothing (Claude Code takes an empty env value as unset); any other value counts, whatever the running Claude
  *  Code would make of it, and so does CLAUDE_CODE_OAUTH_TOKEN in the project files that newer versions ignore it in:
  *  a wrong stop is loud, a wrong pass would be silent. */
-export function settingsCredentialSource(files: ReadonlyArray<{ kind: string; path: string }>): string {
+export function settingsCredentialSource(files: ReadonlyArray<{ kind: string; path: string; dir?: true }>): string {
   for (const f of files) {
+    if (f.dir) {
+      // A drop-in directory: a missing one is nothing, one that cannot be listed counts; its files in merge order.
+      let names: string[]
+      try { names = readdirSync(f.path) } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') continue
+        return `${f.kind}: unreadable`
+      }
+      const found = settingsCredentialSource(names.filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort()
+        .map((n) => ({ kind: f.kind, path: join(f.path, n) })))
+      if (found) return found
+      continue
+    }
     let text: string
     try { text = readFileSync(f.path, 'utf-8') } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') continue
@@ -221,7 +240,9 @@ export function settingsCredentialSource(files: ReadonlyArray<{ kind: string; pa
     try { raw = JSON.parse(text) } catch { return `${f.kind}: not valid JSON` }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
     const s = raw as Record<string, unknown>
-    if (s.apiKeyHelper !== undefined && s.apiKeyHelper !== null && String(s.apiKeyHelper) !== '') return `${f.kind}: apiKeyHelper`
+    for (const h of MARKER_SETTINGS_HELPER_KEYS) {
+      if (s[h] !== undefined && s[h] !== null && String(s[h]) !== '') return `${f.kind}: ${h}`
+    }
     const env = s.env && typeof s.env === 'object' && !Array.isArray(s.env) ? s.env as Record<string, unknown> : {}
     for (const k of MARKER_SETTINGS_ENV_KEYS) {
       if (env[k] !== undefined && env[k] !== null && String(env[k]) !== '') return `${f.kind}: env ${k}`
@@ -248,10 +269,13 @@ export function decideMainAuth(i: MainAuthInputs): MainAuthDecision {
     if (i.cfgKind === 'own-login') return stoppedDecision(i, 'marker-own-login')
     if ((i.envBaseUrl ?? '').trim() !== '') return stoppedDecision(i, 'marker-base-url')
     if ((i.settingsCredential ?? '') !== '') return stoppedDecision(i, 'marker-settings-credential')
+    // The shared root's settings were checked in <home>/.claude; an inherited CLAUDE_CONFIG_DIR would make the pane
+    // read another dir's settings, so the shared root's pane drops it (a config-dir launch exports its own dir).
     return {
       configured: 'shared', effective: 'marked', keySource: null, key: '', token: i.marker.token,
-      postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', ...MARKER_PROVIDER_SWITCHES], postExportToken: true,
-      stampTarget: null, ledgered: false, conflict: null,
+      postUnset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
+        ...MARKER_PROVIDER_SWITCHES, ...(i.cfgKind === 'shared' ? ['CLAUDE_CONFIG_DIR' as const] : [])],
+      postExportToken: true, stampTarget: null, ledgered: false, conflict: null,
     }
   }
   const configured: 'shared' | 'api' = i.authMode === 'api' ? 'api' : 'shared'
@@ -466,10 +490,12 @@ function markedWriteFailed(d: MainAuthDecision, failed: string[]): boolean {
   return d.effective === 'marked' && (failed.includes('pane-auth') || failed.includes('post'))
 }
 
-/** SUBMARKER1217: a marked launch that must not start. Carries the reason, never a value. */
+/** SUBMARKER1217: a marked launch that must not start. Carries the reason and, for some reasons, a detail (a settings
+ *  file kind and key, or the files that could not be written), never a value. */
 export class MainAuthMarkedStop extends Error {
   readonly code = 'marked-stop'
-  constructor(readonly reason: MainAuthConflict, readonly configured: 'shared' | 'api', message: string) {
+  constructor(readonly reason: MainAuthConflict, readonly configured: 'shared' | 'api', message: string,
+    readonly detail: string = '') {
     super(message)
   }
 }
@@ -524,12 +550,14 @@ export function prepareMainAuth(cfgKind: MainCfgKind, cfgDir: string | null, sto
   // SUBMARKER1217: a stop is thrown, not applied: every caller must refuse the launch, and nothing is written.
   if (decision.effective === 'stopped') {
     const reason = decision.conflict ?? 'marker-unreadable'
-    const detail = reason === 'marker-settings-credential' && inputs.settingsCredential ? `: ${inputs.settingsCredential}` : ''
-    throw new MainAuthMarkedStop(reason, decision.configured, `main-auth: subscription marker: launch stopped (${reason}${detail})`)
+    const detail = reason === 'marker-settings-credential' ? inputs.settingsCredential ?? '' : ''
+    throw new MainAuthMarkedStop(reason, decision.configured,
+      `main-auth: subscription marker: launch stopped (${reason}${detail ? `: ${detail}` : ''})`, detail)
   }
   const result = applyMainAuth(decision, mainAuthPaths(storeDir))
   if (markedWriteFailed(decision, result.failed)) {
-    throw new MainAuthMarkedStop('marker-write-failed', 'shared', `main-auth: subscription marker: launch stopped (marker-write-failed: ${result.failed.join(',')})`)
+    const detail = result.failed.join(',')
+    throw new MainAuthMarkedStop('marker-write-failed', 'shared', `main-auth: subscription marker: launch stopped (marker-write-failed: ${detail})`, detail)
   }
   return { decision, result }
 }
@@ -549,7 +577,7 @@ export function mainAuthConflictText(c: MainAuthConflict | null): string | null 
     case 'marker-own-login': return 'the subscription marker is set, but the main agent has its own Claude login, which would take precedence'
     case 'marker-custom-provider': return 'the subscription marker is set, but the main agent runs on a custom provider'
     case 'marker-base-url': return 'the subscription marker is set, but the install env file sets ANTHROPIC_BASE_URL'
-    case 'marker-settings-credential': return 'the subscription marker is set, but a Claude settings file sets another credential, provider or endpoint (an env key or apiKeyHelper)'
+    case 'marker-settings-credential': return 'the subscription marker is set, but a Claude settings file sets another credential, provider or endpoint (an env key, apiKeyHelper or customHeadersHelper)'
     case 'marker-write-failed': return 'the subscription marker is set, but the credential files of the launch could not be written'
     case 'marker-undecided': return 'the subscription marker is set, but the credential decision did not come back (no node or build, or an error)'
     default: return null

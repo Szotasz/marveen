@@ -563,20 +563,26 @@ run_guard() {
     if [ "$_sm_eff" = marked ] && [ -n "$CFG_ENV" ]; then
       CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && "
     fi
-    # CUSTPROVWATCHDOG1125: the main agent's custom provider, decided BEFORE the respawn-pane -k below kills the pane
-    # (see channel-watchdog.sh): a provider that cannot be used leaves the running session as it is.
-    . "$INSTALL_DIR/scripts/main-custom-provider-env.sh" 2>/dev/null || main_custom_provider_env() { :; }
-    local _cp_dir=""; [ -n "$CFG_ENV" ] && _cp_dir="$_cfg_dir"
-    local _cp_rc
-    CUSTOM_PROVIDER_ENV="$(main_custom_provider_env "$INSTALL_DIR" "$NODE_BIN" "$_cp_dir" "$STORE/channels-failures.log")"
-    _cp_rc=$?
-    if [ "$_cp_rc" -ne 0 ]; then
-      log "main-agent custom provider configured but broken (helper exit $_cp_rc, see channels-failures.log) -- NO respawn, the running session is left as it is"
-      return 0
-    fi
-    if [ -n "$CUSTOM_PROVIDER_ENV" ]; then
-      MODEL_FLAG=""
-      log "main-agent custom-provider env injected"
+    # SUBMARKER1217: a marked respawn runs on its token only (main-auth decided it with no custom provider), and a
+    # respawn the marker gate below refuses writes nothing: with a marked verdict or the marker on disk the provider
+    # is not looked up (the lookup stamps the provider key's approval, and a provider configured since main-auth
+    # answered would be injected after the post-file).
+    if [ "$_sm_eff" != marked ] && [ ! -e "$INSTALL_DIR/.env.sub-required" ] && [ ! -L "$INSTALL_DIR/.env.sub-required" ]; then
+      # CUSTPROVWATCHDOG1125: the main agent's custom provider, decided BEFORE the respawn-pane -k below kills the pane
+      # (see channel-watchdog.sh): a provider that cannot be used leaves the running session as it is.
+      . "$INSTALL_DIR/scripts/main-custom-provider-env.sh" 2>/dev/null || main_custom_provider_env() { :; }
+      local _cp_dir=""; [ -n "$CFG_ENV" ] && _cp_dir="$_cfg_dir"
+      local _cp_rc
+      CUSTOM_PROVIDER_ENV="$(main_custom_provider_env "$INSTALL_DIR" "$NODE_BIN" "$_cp_dir" "$STORE/channels-failures.log")"
+      _cp_rc=$?
+      if [ "$_cp_rc" -ne 0 ]; then
+        log "main-agent custom provider configured but broken (helper exit $_cp_rc, see channels-failures.log) -- NO respawn, the running session is left as it is"
+        return 0
+      fi
+      if [ -n "$CUSTOM_PROVIDER_ENV" ]; then
+        MODEL_FLAG=""
+        log "main-agent custom-provider env injected"
+      fi
     fi
   fi
   # SUBMARKER1217: the subscription marker gate (see channel-watchdog.sh): a respawn goes ahead only when main-auth

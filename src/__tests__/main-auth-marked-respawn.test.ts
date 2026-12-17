@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { buildMainSessionRespawnCmd, mainRespawnConfigWithAuth, PANE_AUTH_PATH, PANE_AUTH_POST_PATH } from '../web/channel-monitor.js'
+import { buildMainSessionRespawnCmd, mainRespawnConfigWithAuth, PANE_AUTH_PATH, PANE_AUTH_POST_PATH, respawnCustomProviderEnv } from '../web/channel-monitor.js'
 import { applyMainAuth, decideMainAuth, mainAuthPaths, MainAuthMarkedStop, type MainAuthDecision } from '../web/main-auth.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
 
@@ -47,6 +47,15 @@ describe('mainRespawnConfigWithAuth with a subscription marker', () => {
     expect(lines).toHaveLength(1)
     expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d main-auth: subscription marker: respawn refused, the running session is kept \(marker-token\)$/)
   })
+  it('a stop with a detail names it in the failures-log line (a settings file kind and key, never a value)', () => {
+    const { log } = setup()
+    const stop = new MainAuthMarkedStop('marker-settings-credential', 'shared',
+      'main-auth: subscription marker: launch stopped (marker-settings-credential: user settings: apiKeyHelper)', 'user settings: apiKeyHelper')
+    let err: unknown
+    try { mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: () => { throw stop } }) } catch (e) { err = e }
+    expect(err).toBe(stop)
+    expect(readFileSync(log, 'utf-8')).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d main-auth: subscription marker: respawn refused, the running session is kept \(marker-settings-credential: user settings: apiKeyHelper\)\n$/)
+  })
   it('the marker exists but the decision threw something else: marker-undecided, not a fallback', () => {
     const { log } = setup()
     expect(() => mainRespawnConfigWithAuth({
@@ -80,9 +89,27 @@ describe('production wiring (source)', () => {
     const src = readFileSync(join(process.cwd(), 'src', 'web', 'channel-monitor.ts'), 'utf-8')
     expect(src).toContain('(deps.hasMarker ?? (() => hasSubscriptionMarker(PROJECT_ROOT)))()')
     expect(src.match(/const respawnConfig = mainRespawnConfigWithAuth\(\)/g)?.length).toBe(3)
+    // the custom provider of all three goes through respawnCustomProviderEnv (none for a marked launch), never directly
+    expect(src.match(/const respawnConfig = mainRespawnConfigWithAuth\(\)\n    const customProviderEnv = respawnCustomProviderEnv\(respawnConfig\)\n/g)?.length).toBe(3)
+    expect(src.match(/mainCustomProviderLaunchEnv\(/g)).toBeNull()
     const fresh = src.slice(src.indexOf('async function respawnMarveenSessionFresh'))
     expect(fresh.indexOf('if (err instanceof MainAuthMarkedStop) {')).toBeGreaterThan(-1)
     expect(fresh.indexOf('if (err instanceof MainAuthMarkedStop) {')).toBeLessThan(fresh.indexOf("logger.error({ err }, 'Fresh session respawn failed')"))
+    // the API answer names the stop's detail (a settings file kind and key, the failed write steps), never a value
+    expect(fresh).toContain("return { ok: false, error: `restart refused, the main agent's running session is kept: ${mainAuthConflictText(err.reason) ?? err.reason}${err.detail ? ` (${err.detail})` : ''}` }")
+  })
+})
+
+describe('respawnCustomProviderEnv', () => {
+  it('marked: no provider lookup at all; unmarked: the provider env for the config dir', () => {
+    const calls: Array<string | null> = []
+    const env = (dir: string | null) => { calls.push(dir); return 'export ANTHROPIC_MODEL=x && ' }
+    const cfg = mainConfigDecisionForTest({ isolatedConfigDir: '/cfg' })
+    expect(respawnCustomProviderEnv({ ...cfg, marked: true }, env)).toBe('')
+    expect(calls).toEqual([])
+    expect(respawnCustomProviderEnv(cfg, env)).toBe('export ANTHROPIC_MODEL=x && ')
+    expect(respawnCustomProviderEnv({ ...cfg, marked: false }, env)).toBe('export ANTHROPIC_MODEL=x && ')
+    expect(calls).toEqual(['/cfg', '/cfg'])
   })
 })
 

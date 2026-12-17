@@ -149,10 +149,11 @@ export type MainRespawnAuthDeps = {
 }
 
 /** SUBMARKER1217: the refusal of a marked respawn, in the dashboard log and in channels-failures.log (the file every
- *  launch path names its failures in). Never a value: the reason only. */
+ *  launch path names its failures in). Never a value: the reason and its detail (a settings file kind and key, the
+ *  files not written). */
 function refuseMarkedRespawn(stop: MainAuthMarkedStop, failuresLog: string): never {
-  const line = `main-auth: subscription marker: respawn refused, the running session is kept (${stop.reason})`
-  logger.error({ reason: stop.reason, configured: stop.configured }, line)
+  const line = `main-auth: subscription marker: respawn refused, the running session is kept (${stop.reason}${stop.detail ? `: ${stop.detail}` : ''})`
+  logger.error({ reason: stop.reason, detail: stop.detail, configured: stop.configured }, line)
   try {
     appendFileSync(failuresLog, `${new Date().toLocaleString('sv-SE').replace('T', ' ')} ${line}\n`)
   } catch (err) {
@@ -190,6 +191,13 @@ export function mainRespawnConfigWithAuth(deps: MainRespawnAuthDeps = {}): MainR
     refuseMarkedRespawn(new MainAuthMarkedStop('marker-undecided', 'shared', 'main-auth: subscription marker: launch stopped (marker-undecided)'), failuresLog)
   }
   return marked ? { ...config, marked: true } : config
+}
+
+/** SUBMARKER1217: the custom provider env of a respawn. A marked launch runs on its token only: main-auth decided it
+ *  with no custom provider configured, so the provider is not looked up again (one configured in between would be
+ *  injected after the post-file, and the lookup stamps the provider key's approval). */
+export function respawnCustomProviderEnv(config: MainRespawnConfig, providerEnv: (cfgDir: string | null) => string = mainCustomProviderLaunchEnv): string {
+  return config.marked ? '' : providerEnv(config.isolatedConfigDir)
 }
 
 // How long the agent's claude process has been running. Returns -1 when it
@@ -1417,7 +1425,7 @@ export function respawnMainSessionFresh(): void {
     // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
     // left as it is, instead of being stopped with nothing started in its place.
     const respawnConfig = mainRespawnConfigWithAuth()
-    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
+    const customProviderEnv = respawnCustomProviderEnv(respawnConfig)
     // Same rationale as the resume path: respawn-pane -k kills the parent claude
     // but leaves grandchild pollers alive, and two pollers on one bot token race
     // for getUpdates (409). Reap BEFORE respawning, never after.
@@ -1518,7 +1526,7 @@ export async function resumeMarveenSession(opts: { byMonitor?: boolean } = {}): 
     // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
     // left as it is, instead of being stopped with nothing started in its place.
     const respawnConfig = mainRespawnConfigWithAuth()
-    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
+    const customProviderEnv = respawnCustomProviderEnv(respawnConfig)
     // Reap any orphan bun/node poller BEFORE we respawn. tmux respawn-pane -k
     // kills the parent claude process but leaves grandchild pollers running -
     // see channel-poller-reap.ts. Without this, the freshly-respawned
@@ -1900,7 +1908,7 @@ async function respawnMarveenSessionFresh(): Promise<{ ok: boolean; error?: stri
     // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
     // left as it is, instead of being stopped with nothing started in its place.
     const respawnConfig = mainRespawnConfigWithAuth()
-    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
+    const customProviderEnv = respawnCustomProviderEnv(respawnConfig)
     // Same first-run-picker guard as resumeMarveenSession.
     ensureSharedClaudeOnboarded()
     if (mainPrimaryConfigured(provider.type)) warnIfPrimaryNotAllowlisted(provider.pluginId, 'main session respawn')
@@ -1963,7 +1971,7 @@ async function respawnMarveenSessionFresh(): Promise<{ ok: boolean; error?: stri
     }
     // SUBMARKER1217: a marked launch that must not start; mainRespawnConfigWithAuth already logged it.
     if (err instanceof MainAuthMarkedStop) {
-      return { ok: false, error: `restart refused, the main agent's running session is kept: ${mainAuthConflictText(err.reason) ?? err.reason}` }
+      return { ok: false, error: `restart refused, the main agent's running session is kept: ${mainAuthConflictText(err.reason) ?? err.reason}${err.detail ? ` (${err.detail})` : ''}` }
     }
     logger.error({ err }, 'Fresh session respawn failed')
     return { ok: false }

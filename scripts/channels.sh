@@ -1382,7 +1382,7 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   # the pane-auth file, the post-file (sourced right after CFG_ENV) and the key approval. Only the config-dir mode
   # the launch REALLY uses counts (CFG_ENV set), so a mode line whose dir is missing is the shared root here too.
   # No contract line (no node / stale dist) = the bash fallback below (B's rule), never a guess.
-  _ma_mode=""; _ma_dir=""
+  _ma_mode=""; _ma_dir=""; _ma_kept=""
   if [ -n "$CFG_ENV" ]; then _ma_mode="$_cfg_mode"; _ma_dir="$_cfg_dir"; fi
   _ma_line="$(MARVEEN_CONTRACT_FD=3 "$_node_bin" "$INSTALL_DIR/scripts/main-agent-auth.mjs" "$_ma_mode" "$_ma_dir" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2 || true)"
   _ma_line="$(printf '%s\n' "$_ma_line" | grep -m1 -E '^main-auth	' || true)"
@@ -1399,6 +1399,9 @@ EOF_MA
     # files stay (its decision, its key reference), and with none yet, B's rule below (the subscription). Loud: a
     # WARN line here and one owner notice further down (MAIN_AUTH_CONFIGURED=api, conflict vault-unreadable).
     if [ "$MAIN_AUTH_EFFECTIVE" = kept ]; then
+      # SUBMARKER1217: the kept files were decided at the last launch, not against the marker now on disk: the
+      # marker gate below never lets a kept answer through, even one whose last launch was marked.
+      _ma_kept=1
       if [ -f "$INSTALL_DIR/store/.channels-pane-auth" ]; then
         MAIN_AUTH_EFFECTIVE="$(sed -n 's/.*"effective": *"\([a-z]*\)".*/\1/p' "$INSTALL_DIR/store/.main-auth-launched" 2>/dev/null | head -1)"
       else
@@ -1498,7 +1501,12 @@ EOF_MA
   # exit 0 + non-empty = provider resolved, inject. exit 1 = customProvider IS
   # configured but cannot be used (missing def/key/baseUrl). On exit 1 we ABORT
   # rather than silently launching on the wrong (standard Claude/OAuth) backend.
-  if [ -f "$INSTALL_DIR/dist/web/custom-providers.js" ]; then
+  # SUBMARKER1217: a marked launch runs on its token only (main-auth decided it with no custom provider), and a
+  # launch the marker gate below refuses writes nothing: with a marked verdict or the marker on disk the provider
+  # is not looked up (the lookup stamps the provider key's approval, and a provider configured since main-auth
+  # answered would be injected after the post-file).
+  if [ -f "$INSTALL_DIR/dist/web/custom-providers.js" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != marked ] \
+    && [ ! -e "$INSTALL_DIR/.env.sub-required" ] && [ ! -L "$INSTALL_DIR/.env.sub-required" ]; then
     # Pass the isolated config dir only when it actually exists on disk, so the
     # helper can stamp x-api-key approval into the right .claude.json. An empty
     # arg makes it fall back to ~/.claude.json (the standard path).
@@ -1533,15 +1541,16 @@ unset _node_bin
 # session is touched: one stderr line, one failures-log line naming the reason, exit 4. Never a fallback. The service
 # manager restarts channels.sh at its own cadence (systemd up to its start limit), as for a missing .env.
 if [ -e "$INSTALL_DIR/.env.sub-required" ] || [ -L "$INSTALL_DIR/.env.sub-required" ]; then
-  if [ "${MAIN_AUTH_EFFECTIVE:-}" != marked ] || [ "${MAIN_AUTH_APPLIED:-}" != 1 ]; then
+  if [ "${MAIN_AUTH_EFFECTIVE:-}" != marked ] || [ "${MAIN_AUTH_APPLIED:-}" != 1 ] || [ -n "${_ma_kept:-}" ]; then
     _sm_reason="${MAIN_AUTH_CONFLICT:-}"
-    [ "${MAIN_AUTH_EFFECTIVE:-}" = marked ] && _sm_reason=marker-write-failed
+    [ "${MAIN_AUTH_EFFECTIVE:-}" = marked ] && [ -z "${_ma_kept:-}" ] && _sm_reason=marker-write-failed
     case "$_sm_reason" in marker-?*) ;; *) _sm_reason=marker-undecided ;; esac
     echo "channels.sh: subscription marker: launch stopped ($_sm_reason), the main session is not started" >&2
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: subscription marker: launch stopped ($_sm_reason), the main session is not started" >> "$INSTALL_DIR/store/channels-failures.log"
     exit 4
   fi
 fi
+unset _ma_kept
 
 # Re-seed hasCompletedOnboarding in the SHARED ~/.claude.json BEFORE launching
 # the main claude. If the key was lost (2026-07-15 bootcamp incident), the

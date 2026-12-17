@@ -16,7 +16,7 @@ vi.mock('../web/agent-config.js', async (orig) => ({
 }))
 
 const {
-  decideMainAuth, gatherMainAuthInputs, mainAuthPaths, MainAuthMarkedStop, MARKER_SETTINGS_ENV_KEYS, markerSettingsFiles,
+  decideMainAuth, gatherMainAuthInputs, mainAuthPaths, MainAuthMarkedStop, MARKER_SETTINGS_ENV_KEYS, MARKER_SETTINGS_HELPER_KEYS, markerSettingsFiles,
   prepareMainAuth, settingsCredentialSource,
 } = await import('../web/main-auth.js')
 const { managedSettingsPath } = await import('../web/org-managed-settings.js')
@@ -48,10 +48,12 @@ describe('markerSettingsFiles', () => {
       { kind: 'project settings', path: '/inst/.claude/settings.json' },
       { kind: 'project local settings', path: '/inst/.claude/settings.local.json' },
       { kind: 'managed settings', path: '/m.json' },
+      { kind: 'managed settings drop-in', path: '/managed-settings.d', dir: true },
     ])
     expect(markerSettingsFiles('/inst', '/cfg', '/h', '/m.json').slice(0, 2).map((f) => f.path))
       .toEqual(['/cfg/settings.json', '/cfg/remote-settings.json'])
-    expect(markerSettingsFiles('/inst', null, '/h').at(-1)).toEqual({ kind: 'managed settings', path: managedSettingsPath() })
+    expect(markerSettingsFiles('/inst', null, '/h').slice(-2)).toEqual([{ kind: 'managed settings', path: managedSettingsPath() },
+      { kind: 'managed settings drop-in', path: join(dirname(managedSettingsPath()), 'managed-settings.d'), dir: true }])
   })
 })
 
@@ -59,7 +61,7 @@ describe('settingsCredentialSource', () => {
   it('no file, a blank file, an empty object, other keys, a non-object: nothing', () => {
     const root = tmp()
     const f = files(root)
-    expect(f.map((x) => x.kind)).toEqual(KINDS)
+    expect(f.map((x) => x.kind)).toEqual([...KINDS, 'managed settings drop-in'])
     expect(settingsCredentialSource(f)).toBe('')
     for (const text of ['', '  \n', '{}', '[]', 'null', '"x"', '{"env":["ANTHROPIC_API_KEY"]}', '{"env":"ANTHROPIC_API_KEY=x"}',
       '{"env":{"DISABLE_AUTO_COMPACT":"1","CLAUDE_CODE_EFFORT_LEVEL":"high"},"model":"x","permissions":{},"hooks":{}}']) {
@@ -69,7 +71,7 @@ describe('settingsCredentialSource', () => {
   })
   it('each credential key, in each file: the file kind and the key, never the value', () => {
     expect([...MARKER_SETTINGS_ENV_KEYS]).toEqual([
-      'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN',
+      'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN',
       'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
       'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
     ])
@@ -83,17 +85,61 @@ describe('settingsCredentialSource', () => {
       }
     }
   })
-  it('an apiKeyHelper, in each file', () => {
+  it('a credential or headers helper, in each file', () => {
+    expect([...MARKER_SETTINGS_HELPER_KEYS]).toEqual(['apiKeyHelper', 'customHeadersHelper'])
     for (let i = 0; i < KINDS.length; i++) {
-      const f = files(tmp())
-      put(f[i].path, JSON.stringify({ apiKeyHelper: `/bin/echo ${SECRET}` }))
-      expect(settingsCredentialSource(f)).toBe(`${KINDS[i]}: apiKeyHelper`)
+      for (const h of MARKER_SETTINGS_HELPER_KEYS) {
+        const f = files(tmp())
+        put(f[i].path, JSON.stringify({ [h]: `/bin/echo ${SECRET}` }))
+        expect(settingsCredentialSource(f)).toBe(`${KINDS[i]}: ${h}`)
+      }
     }
+  })
+  it('the managed drop-in directory: each key and helper in a *.json there; hidden and other files skipped; managed-settings.json first', () => {
+    const drop = (root: string) => join(root, 'managed', 'managed-settings.d')
+    for (const k of MARKER_SETTINGS_ENV_KEYS) {
+      const root = tmp()
+      put(join(drop(root), '10-auth.json'), JSON.stringify({ env: { [k]: SECRET } }))
+      expect(settingsCredentialSource(files(root)), k).toBe(`managed settings drop-in: env ${k}`)
+    }
+    for (const h of MARKER_SETTINGS_HELPER_KEYS) {
+      const root = tmp()
+      put(join(drop(root), '20-x.json'), JSON.stringify({ [h]: 'x' }))
+      expect(settingsCredentialSource(files(root)), h).toBe(`managed settings drop-in: ${h}`)
+    }
+    const root = tmp()
+    put(join(drop(root), '.10-hidden.json'), JSON.stringify({ apiKeyHelper: 'x' }))
+    put(join(drop(root), '20-notes.txt'), JSON.stringify({ apiKeyHelper: 'x' }))
+    put(join(drop(root), '30-plain.json'), JSON.stringify({ env: { DISABLE_AUTO_COMPACT: '1' } }))
+    expect(settingsCredentialSource(files(root))).toBe('')
+    put(join(drop(root), '40-z.json'), JSON.stringify({ apiKeyHelper: 'x' }))
+    put(join(drop(root), '35-a.json'), JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: SECRET } }))
+    expect(settingsCredentialSource(files(root))).toBe('managed settings drop-in: env ANTHROPIC_AUTH_TOKEN')
+    put(join(root, 'managed', 'managed-settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: SECRET } }))
+    expect(settingsCredentialSource(files(root))).toBe('managed settings: env ANTHROPIC_BASE_URL')
+  })
+  it('several drop-in files with a credential: the alphabetically first is named (the merge order), whatever the directory order', () => {
+    const root = tmp()
+    // each file with another key: the first in name order is named. (Node's readdirSync already answers in name order on
+    // this platform, while the raw directory order on ext4 is not; the reader sorts anyway, the merge order is its own.)
+    MARKER_SETTINGS_ENV_KEYS.forEach((k, n) => put(join(root, 'managed', 'managed-settings.d', `${String(n).padStart(2, '0')}-k.json`), JSON.stringify({ env: { [k]: SECRET } })))
+    expect(settingsCredentialSource(files(root))).toBe(`managed settings drop-in: env ${MARKER_SETTINGS_ENV_KEYS[0]}`)
+  })
+  it('a drop-in directory or file that is there but cannot be read counts', () => {
+    const a = tmp()
+    put(join(a, 'managed', 'managed-settings.d'), 'a file where the directory should be')
+    expect(settingsCredentialSource(files(a))).toBe('managed settings drop-in: unreadable')
+    const b = tmp()
+    mkdirSync(join(b, 'managed', 'managed-settings.d', '10-dir.json'), { recursive: true })
+    expect(settingsCredentialSource(files(b))).toBe('managed settings drop-in: unreadable')
+    const c = tmp()
+    put(join(c, 'managed', 'managed-settings.d', '10-bad.json'), '{"env": ')
+    expect(settingsCredentialSource(files(c))).toBe('managed settings drop-in: not valid JSON')
   })
   it('an empty or null value is nothing; any other value counts, whatever its type', () => {
     const f = files(tmp())
     for (const v of ['', null]) {
-      put(f[0].path, JSON.stringify({ apiKeyHelper: v, env: { ANTHROPIC_API_KEY: v, CLAUDE_CODE_USE_BEDROCK: v } }))
+      put(f[0].path, JSON.stringify({ apiKeyHelper: v, customHeadersHelper: v, env: { ANTHROPIC_API_KEY: v, CLAUDE_CODE_USE_BEDROCK: v } }))
       expect(settingsCredentialSource(f), String(v)).toBe('')
     }
     for (const v of [0, false, '0', ' ', true]) {
@@ -141,9 +187,9 @@ describe('decideMainAuth with a settings credential', () => {
   it('none: marked, and the post-file unsets the cloud-provider switches too', () => {
     const d = decideMainAuth(base({ marker: ok, settingsCredential: '' }))
     expect(d.effective).toBe('marked')
-    expect(d.postUnset).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+    expect(d.postUnset).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
       'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
-      'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD'])
+      'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CONFIG_DIR'])
   })
   it('without a marker the field changes nothing', () => {
     for (const authMode of ['shared', 'api'] as const) {
@@ -191,8 +237,17 @@ describe('gather and prepare read the settings for a marked launch only', () => 
       expect(stop.configured).toBe('shared')
       expect(stop.message).toBe(`main-auth: subscription marker: launch stopped (marker-settings-credential: ${KINDS[i]}: env ANTHROPIC_API_KEY)`)
       expect(stop.message).not.toContain(SECRET)
+      expect(stop.detail).toBe(`${KINDS[i]}: env ANTHROPIC_API_KEY`)
       expect(readdirSync(store)).toEqual([])
     }
+  })
+  it('a marked prepare stops for a managed drop-in file too (the directory next to the managed file)', () => {
+    const { root, opts } = install(true)
+    put(join(root, 'managed', 'managed-settings.d', '50-team.json'), JSON.stringify({ env: { ANTHROPIC_CUSTOM_HEADERS: SECRET } }))
+    let err: unknown
+    try { prepareMainAuth('shared', null, tmp('mauth-s-store-'), opts) } catch (e) { err = e }
+    expect((err as Error).message).toBe('main-auth: subscription marker: launch stopped (marker-settings-credential: managed settings drop-in: env ANTHROPIC_CUSTOM_HEADERS)')
+    expect((err as InstanceType<typeof MainAuthMarkedStop>).detail).toBe('managed settings drop-in: env ANTHROPIC_CUSTOM_HEADERS')
   })
   it('a config dir is read in place of the home: a helper under the home does not stop a plan-token launch, one in the config dir does', () => {
     const { root, opts } = install(true)
@@ -212,6 +267,7 @@ describe('gather and prepare read the settings for a marked launch only', () => 
     try { prepareMainAuth('own-login', own, tmp('mauth-s-store-'), opts) } catch (e) { err = e }
     expect((err as InstanceType<typeof MainAuthMarkedStop>).reason).toBe('marker-own-login')
     expect((err as Error).message).toBe('main-auth: subscription marker: launch stopped (marker-own-login)')
+    expect((err as InstanceType<typeof MainAuthMarkedStop>).detail).toBe('')
   })
   it('settings files of the usual shapes (hooks, permissions, an effort level, a channel allowlist): marked', () => {
     const { opts } = install(true)
@@ -226,6 +282,6 @@ describe('gather and prepare read the settings for a marked launch only', () => 
     expect(decision.effective).toBe('marked')
     expect(result).toEqual({ ok: true, failed: [] })
     expect(readFileSync(mainAuthPaths(store).paneAuthPost, 'utf-8').split('\n')[0])
-      .toBe('unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD')
+      .toBe('unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CONFIG_DIR')
   })
 })
