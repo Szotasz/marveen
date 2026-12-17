@@ -7176,7 +7176,11 @@ function agentPkgCardState(pkg, view, installed) {
   if (have) {
     const newer = agentPkgVersionCmp(pkg.version, have.version) === 1
     // MIOPKGUPDBTN1217 (V11): an update the build cannot take is locked up front, by the install branch's rule below.
-    return newer ? { kind: 'update', installed: have, lock: agentPkgUpdateLock(pkg, view) } : { kind: 'installed', installed: have }
+    // V6: an interrupted update (the /api/agents trace) shows as one to finish, while the record still holds its `from`;
+    // a trace whose `to` is already installed is a leftover, not an interruption.
+    const tr = have.interrupted
+    const resume = tr && tr.from === have.version ? tr : null
+    return newer ? { kind: 'update', installed: have, lock: agentPkgUpdateLock(pkg, view), resume } : { kind: 'installed', installed: have }
   }
   if (cat.access === 'none') return { kind: 'locked_free' }
   if (cat.access === 'trial' && typeof cat.trial_pick === 'string' && cat.trial_pick !== pkg.slug) {
@@ -7272,7 +7276,7 @@ async function loadAgentCatalogPage() {
   const installed = {}
   for (const ag of agents) {
     if (ag && ag.package && typeof ag.package.slug === 'string') {
-      installed[ag.package.slug] = { name: ag.name, version: ag.package.version, running: !!ag.running }
+      installed[ag.package.slug] = { name: ag.name, version: ag.package.version, running: !!ag.running, interrupted: agentPkgTrace(ag.interruptedUpdate) }
     }
   }
   const pkgs = Array.isArray(view.catalog && view.catalog.packages) ? view.catalog.packages : []
@@ -7456,8 +7460,20 @@ function agentCatalogCard(pkg, view, installed) {
     foot.append(acEl('span', 'ac-state', t('agentCatalog.installed', { version: state.installed.version, run })))
     if (state.kind === 'update') {
       foot.append(acEl('span', 'ac-state ac-update', t('agentCatalog.update_available', { version: pkg.version })))
-      const upd = acBtn('btn-primary ac-upd-btn', t('agentCatalog.upd.button', { version: pkg.version }), () => agentCatalogUpdateOpen(pkg, state.installed))
-      foot.append(upd)
+      if (state.resume) {
+        foot.append(acEl('p', 'ac-note ac-lock-why', t('agentCatalog.upd.card_interrupted', { from: state.resume.from, to: state.resume.to })))
+        // The next apply deletes the backups of every other target (update.ts dropOtherBackups): said before it runs.
+        if (state.resume.to !== pkg.version) foot.append(acEl('p', 'ac-warn ac-lock-why', t('agentCatalog.upd.card_interrupted_other', { to: state.resume.to, version: pkg.version })))
+      }
+      // Samu (#3595): a click while another install or update runs is not silent.
+      const busyNote = acEl('p', 'ac-muted ac-lock-why')
+      busyNote.hidden = true
+      const upd = acBtn('btn-primary ac-upd-btn', state.resume ? t('agentCatalog.upd.finish') : t('agentCatalog.upd.button', { version: pkg.version }), () => {
+        const opened = agentCatalogUpdateOpen(pkg, state.installed)
+        busyNote.hidden = !!opened
+        busyNote.textContent = opened ? '' : t('agentCatalog.upd.busy')
+      })
+      foot.append(upd, busyNote)
       if (state.lock) {
         upd.disabled = true
         foot.append(acEl('p', 'ac-muted ac-lock-why', state.lock.reason === 'old'
@@ -7665,6 +7681,57 @@ function agentPkgDecisions(check, answers) {
   return { missing: missing.sort(), body }
 }
 
+/** The interrupted-update trace of an /api/agents row (agents.ts readUpdatingTrace), or null when it has another shape. */
+function agentPkgTrace(v) {
+  return v && typeof v.from === 'string' && typeof v.to === 'string' && typeof v.startedAt === 'string' ? { from: v.from, to: v.to, startedAt: v.startedAt } : null
+}
+
+/**
+ * V7: after plan_changed, the answers that still hold on the fresh check. A per-file answer stays if its item's state
+ * and both hashes are unchanged and the choice is still offered; a folder answer if its file sets and every file in
+ * them are unchanged. Every decision that does not carry over (changed, or new) is listed in `changed`.
+ */
+function agentPkgCarryAnswers(prev, answers, next) {
+  const was = new Map((Array.isArray(prev.items) ? prev.items : []).map((i) => [i.path, i]))
+  const now = new Map(next.items.map((i) => [i.path, i]))
+  const same = (path) => {
+    const a = was.get(path)
+    const b = now.get(path)
+    return !!a && !!b && a.state === b.state && a.diskSha256 === b.diskSha256 && a.newSha256 === b.newSha256
+  }
+  const sameSet = (x, y) => JSON.stringify([...(x || [])].sort()) === JSON.stringify([...(y || [])].sort())
+  const kept = {}
+  const changed = []
+  for (const it of next.items) {
+    if (it.action !== 'decide' || it.folder !== undefined) continue
+    if (!same(it.path)) { changed.push(it.path); continue }
+    if ((it.choices || []).includes(answers[it.path])) kept[it.path] = answers[it.path]
+  }
+  const prevFolders = new Map((Array.isArray(prev.skillFolders) ? prev.skillFolders : []).map((f) => [f.folder, f]))
+  for (const f of (Array.isArray(next.skillFolders) ? next.skillFolders : [])) {
+    const p = prevFolders.get(f.folder)
+    const ok = !!p && sameSet(p.paths, f.paths) && sameSet(p.filePaths, f.filePaths) && [...(f.paths || []), ...(f.filePaths || [])].every(same)
+    if (!ok) { changed.push(f.folder); continue }
+    if ((f.choices || []).includes(answers[f.folder])) kept[f.folder] = answers[f.folder]
+  }
+  return { answers: kept, changed }
+}
+
+/**
+ * V5: the disk paths the apply saves before it overwrites or deletes them, by the server's rule (update.ts
+ * checkDecisions: a decide item that takes the package, its state modified or foreign; a folder answer decides for its
+ * files). `sent` is the body agentPkgDecisions built: a file a folder kept as mine holds has no answer there.
+ */
+function agentPkgBackups(check, sent) {
+  const out = []
+  for (const it of check.items) {
+    if (it.action !== 'decide') continue
+    const take = it.folder !== undefined ? sent[it.folder] === 'take-package' : sent[it.path] === 'take-package'
+    if (take && (it.state === 'modified' || it.state === 'foreign')) out.push(it.disk)
+  }
+  return out
+}
+
 /** V13: whole minutes to wait from a 429's retryAfterSeconds, at least 1; null without a number. */
 function agentPkgRetryMinutes(d) {
   const s = d && d.retryAfterSeconds
@@ -7709,17 +7776,23 @@ function agentPkgUpdateStepsFail(steps, i, text) {
   steps.status.textContent = text
 }
 
-/** The installed version of `slug` now, or null: the re-measure after an apply whose answer was lost (V12). */
-async function agentCatalogInstalledVersion(slug) {
+/**
+ * The installed version of `slug` now and its interrupted-update trace ({ version, trace }), or null: the re-measure
+ * after an apply whose answer was lost (V12).
+ */
+async function agentCatalogInstalledRow(slug) {
   try {
     const a = await readActionReply(await fetch('/api/agents'))
     const list = Array.isArray(a.body) ? a.body : (Array.isArray(a.body.agents) ? a.body.agents : [])
     const hit = list.find((ag) => ag && ag.package && ag.package.slug === slug)
-    return hit ? hit.package.version : null
+    return hit ? { version: hit.package.version, trace: agentPkgTrace(hit.interruptedUpdate) } : null
   } catch {
     return null
   }
 }
+// V12: the trace also stands while an apply runs (update.ts writes it first), so a trace is read as an interruption only
+// when it is still there this long after the first measure.
+const AGENT_PKG_TRACE_RECHECK_MS = 3000
 
 /**
  * V9: the update runs in a dialog. Every way of closing it (its close button, Cancel, the backdrop, Escape) goes
@@ -7772,11 +7845,13 @@ function agentCatalogUpdateAgain(ctl) {
   return acBtn('btn-primary', t('agentCatalog.upd.again'), () => agentCatalogUpdateCheck(ctl))
 }
 
-async function agentCatalogUpdateCheck(ctl, notice) {
+/** `prev` ({ check, answers }) is the plan the apply refused with plan_changed: V7 carries its answers over. */
+async function agentCatalogUpdateCheck(ctl, notice, prev) {
   const { s } = ctl
   const run = ++s.run
   s.check = null
   s.answers = {}
+  s.changed = new Set()
   const steps = agentPkgUpdateSteps(AGENT_PKG_UPDATE_CHECK_STEPS)
   steps.box.append(acEl('p', 'ac-muted', t('agentCatalog.upd.check_writes_nothing')))
   ctl.body.replaceChildren(steps.box)
@@ -7805,6 +7880,11 @@ async function agentCatalogUpdateCheck(ctl, notice) {
     return
   }
   s.check = c
+  if (prev) {
+    const carried = agentPkgCarryAnswers(prev.check, prev.answers, c)
+    s.answers = carried.answers
+    s.changed = new Set(carried.changed)
+  }
   ctl.versions.textContent = `v${c.installed.version} → v${c.available.version}`
   agentCatalogUpdateDecide(ctl, notice)
 }
@@ -7877,7 +7957,7 @@ function agentCatalogUpdateDecide(ctl, notice) {
         b.setAttribute('aria-pressed', on ? 'true' : 'false')
       }
     }
-    if (decideHead) decideHead.textContent = t('agentCatalog.upd.decide_head', { n: missing.length })
+    if (decideHead) decideHead.textContent = missing.length ? t('agentCatalog.upd.decide_head', { n: missing.length }) : t('agentCatalog.upd.decide_head_done')
     go.disabled = blocked.length > 0 || missing.length > 0
     hint.textContent = blocked.length ? '' : (missing.length ? t('agentCatalog.upd.missing_n', { n: missing.length }) : t('agentCatalog.upd.all_set'))
   }
@@ -7889,6 +7969,7 @@ function agentCatalogUpdateDecide(ctl, notice) {
   for (const it of fileItems) {
     const card = acEl('div', 'ac-upd-item')
     card.append(acEl('code', 'ac-upd-path', it.disk))
+    if (s.changed.has(it.path)) card.append(acEl('span', 'ac-upd-changed', t('agentCatalog.upd.changed')))
     const removed = it.texts && it.texts.package === null
     const missingOnDisk = it.state === 'missing'
     card.append(acEl('p', null, t(`agentCatalog.upd.why.${missingOnDisk ? 'missing' : (it.state === 'foreign' ? 'foreign' : (removed ? 'removed' : 'modified'))}`)))
@@ -7923,6 +8004,7 @@ function agentCatalogUpdateDecide(ctl, notice) {
   for (const f of folders) {
     const card = acEl('div', 'ac-upd-item ac-upd-folder')
     card.append(acEl('code', 'ac-upd-path', `.claude/${f.folder}`), acEl('span', 'ac-muted', t('agentCatalog.upd.folder_meta', { n: (f.paths || []).length })))
+    if (s.changed.has(f.folder)) card.append(acEl('span', 'ac-upd-changed', t('agentCatalog.upd.changed')))
     card.append(acEl('p', null, t('agentCatalog.upd.folder_why')))
     if (f.mixedWarning) card.append(acEl('p', 'ac-warn', t('agentCatalog.upd.folder_mixed')))
     const name = f.folder.split('/')[1]
@@ -7964,25 +8046,38 @@ async function agentCatalogUpdateApply(ctl) {
     // V12: the answer was lost; the apply may have finished. Measure, do not guess.
     r = null
   }
+  // Samu (#3595): a refusal without our error field is not our server's answer (a proxy's 502/504 in front of a remote
+  // dashboard): the apply may have run behind it, so it is a lost answer too.
+  if (r !== null && !r.ok && !(r.body && typeof r.body.error === 'string')) r = null
   // Whatever came back, an apply ran: the catalog reloads when the dialog closes.
   s.applied = true
   keepOpen.remove()
   try {
     if (r === null) {
-      const v = await agentCatalogInstalledVersion(ctl.pkg.slug)
-      if (v === target) { agentCatalogUpdateDone(ctl, steps, target, null); return }
+      let row = await agentCatalogInstalledRow(ctl.pkg.slug)
+      if (row && row.version !== target && row.trace) {
+        await new Promise((res) => setTimeout(res, AGENT_PKG_TRACE_RECHECK_MS))
+        row = await agentCatalogInstalledRow(ctl.pkg.slug)
+      }
+      if (row && row.version === target) { agentCatalogUpdateDone(ctl, steps, target, null, body); return }
       // No step is marked: which one the apply reached is not known.
       steps.status.className = 'ac-error'
+      if (row && row.trace) {
+        // V12 -> V6: the version did not move and the trace stayed, so the run stopped midway; finishing is a new check.
+        steps.status.textContent = t('agentCatalog.upd.card_interrupted', { from: row.trace.from, to: row.trace.to })
+        steps.box.append(agentCatalogUpdateActions(ctl, [acBtn('btn-primary', t('agentCatalog.upd.finish'), () => agentCatalogUpdateCheck(ctl))]))
+        return
+      }
       steps.status.textContent = t('agentCatalog.upd.lost')
       steps.box.append(agentCatalogUpdateActions(ctl, [agentCatalogUpdateAgain(ctl)]))
       return
     }
     if (run !== s.run) return
-    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body); return }
+    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body, body); return }
     if (r.body.error === 'plan_changed') {
-      // V7 (first form): the 409's plan has no skillReport or collisions, so a fresh check, and every answer again.
+      // V7: the 409's plan has no skillReport or collisions, so a fresh check; the answers that still hold carry over.
       s.applying = false
-      agentCatalogUpdateCheck(ctl, t('agentCatalog.err.plan_changed'))
+      agentCatalogUpdateCheck(ctl, t('agentCatalog.upd.plan_changed_kept'), { check: c, answers: s.answers })
       return
     }
     agentPkgUpdateStepsFail(steps, agentPkgUpdateErrorIndex(r.body, true), agentPkgUpdateErrorText(r.body))
@@ -7992,7 +8087,8 @@ async function agentCatalogUpdateApply(ctl) {
   }
 }
 
-function agentCatalogUpdateDone(ctl, steps, version, body) {
+/** `sent` is the decisions body the apply carried: V5 names the backup folder when it saved anything. */
+function agentCatalogUpdateDone(ctl, steps, version, body, sent) {
   for (const li of steps.items) li.classList.add('ac-done')
   steps.status.className = 'ac-ok'
   steps.status.textContent = t('agentCatalog.upd.done', { version })
@@ -8006,7 +8102,43 @@ function agentCatalogUpdateDone(ctl, steps, version, body) {
     for (const k of kept) ul.append(acEl('li', null, disk.get(k) || (k.startsWith('skills/') ? `.claude/${k}` : k)))
     steps.box.append(acEl('p', null, t('agentCatalog.upd.kept')), ul)
   }
+  // V5: the folder is computed here (update.ts: <agent>/.package/backup/<first 16 hex of the new payload hash>/); the
+  // server does not return it.
+  const c = ctl.s.check
+  if (c && sent && agentPkgBackups(c, sent).length && typeof c.available.payloadSha256 === 'string') {
+    const box = acEl('div', 'ac-note')
+    box.append(acEl('p', null, t('agentCatalog.upd.backup_head')))
+    box.append(acEl('code', 'ac-upd-path', `agents/${ctl.installed.name}/.package/backup/${c.available.payloadSha256.slice(0, 16)}/`))
+    box.append(acEl('p', null, t('agentCatalog.upd.backup_drop')))
+    steps.box.append(box)
+  }
+  // V8: the apply does not restart the agent. Whether a running agent sees the new files before a restart is NOT
+  // measured; the offer stands for that.
+  if (ctl.installed.running) {
+    const note = acEl('p', null, t('agentCatalog.upd.restart_note'))
+    const later = acBtn('btn-secondary', t('agentCatalog.upd.later'), () => requestOverlayClose(ctl.overlay))
+    const now = acBtn('btn-primary', t('agentCatalog.upd.restart_now'), () => agentCatalogUpdateRestart(ctl, now, note))
+    const row = acEl('div', 'ac-actions')
+    row.append(later, now)
+    steps.box.append(note, row)
+    return
+  }
   steps.box.append(agentCatalogUpdateActions(ctl, []))
+}
+
+/** V8: the dashboard's existing agent restart (POST /api/agents/<name>/restart); 409 is an agent stopped on purpose. */
+async function agentCatalogUpdateRestart(ctl, btn, note) {
+  btn.disabled = true
+  let r
+  try {
+    r = await fetch(`/api/agents/${encodeURIComponent(ctl.installed.name)}/restart`, { method: 'POST' })
+  } catch {
+    r = null
+  }
+  const ok = !!(r && r.ok)
+  note.className = ok ? 'ac-ok' : 'ac-error'
+  note.textContent = ok ? t('agentCatalog.upd.restart_ok') : (r && r.status === 409 ? t('agentCatalog.upd.restart_stopped') : t('agentCatalog.upd.restart_failed'))
+  if (!ok && !(r && r.status === 409)) btn.disabled = false
 }
 
 // HOSTINGERWIZERRI18N1122: the Claude step's errors come from the server in one fixed language (the Claude branch

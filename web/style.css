@@ -8862,6 +8862,7 @@ body {
 .ac-upd-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .ac-upd-item[hidden] { display: none; }
 .ac-upd-path { font-family: var(--font-mono, monospace); font-size: 13px; overflow-wrap: anywhere; }
+.ac-upd-changed { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-sm); padding: 2px 8px; }
 .ac-choices { display: flex; gap: 8px; }
 .ac-choice { flex: 1; text-align: left; padding: 10px 12px; min-height: 44px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
 .ac-choice-on { border: 2px solid var(--accent); background: var(--accent-soft); }
