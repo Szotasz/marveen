@@ -1010,6 +1010,13 @@ with tempfile.TemporaryDirectory() as td:
               "dani@pelda.hu" in body.get("content", "")
               and "JOVAHAGYAS NELKUL" in body.get("content", ""),
               f"content={body.get('content')!r}")
+        check("KAPU2-1127: a bejegyzes azt mondja, hogy a kuldes MOST INDUL, nem hogy kiment",
+              "a kuldes most indul" in body.get("content", "")
+              and "Level ment ki" not in body.get("content", ""),
+              f"content={body.get('content')!r}")
+        check("KAPU2-1127: a bejegyzes horgonyt visz, amivel a kuldo eredmeny-sora parosithato",
+              re.search(r"^Horgony: [0-9a-f]{16}$", body.get("content", ""), re.M) is not None,
+              f"content={body.get('content')!r}")
     check("keres2: es ilyenkor a systemMessage sem beszel elmaradt ertesitesrol",
           "NEM sikerult" not in out, f"out={out[:300]!r}")
 
