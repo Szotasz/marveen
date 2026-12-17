@@ -18,9 +18,9 @@
 // SUBMARKER1217: with a subscription marker (<install>/.env.sub-required) the effective value is 'marked' when the
 // pane runs on the marker's token. A marked launch that must not start writes NOTHING and says
 //   main-auth<TAB><shared|api><TAB>stopped<TAB><reason><TAB>-
-// (reason: marker-unreadable, marker-token, marker-api-mode, marker-own-login, marker-custom-provider or
-// marker-base-url); every caller then refuses to start the pane. A caller that sees a marker but no 'marked' line
-// (no node, no dist, an older dist) refuses too: the marker never falls back.
+// (reason: marker-unreadable, marker-token, marker-api-mode, marker-own-login, marker-custom-provider,
+// marker-base-url or marker-write-failed); every caller then refuses to start the pane. A caller that sees a marker
+// but no 'marked' line (no node, no dist, an older dist) refuses too (marker-undecided): the marker never falls back.
 // Nothing at all when the dist modules cannot load: the caller then keeps its own fallback. Never a credential value.
 
 import { join, dirname } from 'node:path'

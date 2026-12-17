@@ -2,7 +2,7 @@ import { tmuxStderr } from './tmux-stderr.js'
 import { writeMainExtraPluginsSettings } from './main-extra-plugins-settings.js'
 import { decideSkipTrace, decideMenuPassTrace, type SkipTraceState } from './monitor-trace.js'
 import { releaseOwnRespawnStamp, type OwnRespawnStamp } from './respawn-stamp-release.js'
-import { existsSync, readFileSync, statSync, writeFileSync, utimesSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync, utimesSync } from 'node:fs'
 import { hostname, loadavg, cpus, homedir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, execFile, spawn } from 'node:child_process'
@@ -46,7 +46,7 @@ import { cancelRestartWake } from './restart-wake.js'
 import { paneRunsClaude, scheduleHardRestartVerify } from './hard-restart-verify.js'
 import { freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, runningChannelsSupervisorsAsync, supervisorWaitDecision, type SupervisorWait } from './channels-supervisor.js'
 import { resolveMainConfigDecision, type MainConfigDecision } from './main-config-decision.js'
-import { cfgKindFromDecision, mainAuthConflictText, prepareMainAuth } from './main-auth.js'
+import { cfgKindFromDecision, hasSubscriptionMarker, mainAuthConflictText, MainAuthMarkedStop, prepareMainAuth } from './main-auth.js'
 import { mainCustomProviderLaunchEnv, MainCustomProviderBroken } from './main-custom-provider-env.js'
 import { runMainContinueRestart, type ContinueRestartResult } from './main-rotation-continue.js'
 import { withSessionSendLock } from './session-send-lock.js'
@@ -136,14 +136,44 @@ export function gromzoNeedsAuthPaneStep(projectRoot: string = PROJECT_ROOT): str
   return `{ [ ! -f ${helper} ] || node ${helper} "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}" 2>>${log} || true; }`
 }
 
+/** SUBMARKER1217: the config decision of a respawn, plus whether the launch is marked (main-auth.ts): a marked launch
+ *  runs on the subscription marker's token, and its config branch exports the config dir only. */
+export type MainRespawnConfig = MainConfigDecision & { readonly marked?: boolean }
+
+/** SUBMARKER1217: the seams of mainRespawnConfigWithAuth (tests only; production uses the defaults). */
+export type MainRespawnAuthDeps = {
+  resolve?: () => MainConfigDecision
+  prepare?: (kind: ReturnType<typeof cfgKindFromDecision>, dir: string | null) => ReturnType<typeof prepareMainAuth>
+  hasMarker?: () => boolean
+  failuresLog?: string
+}
+
+/** SUBMARKER1217: the refusal of a marked respawn, in the dashboard log and in channels-failures.log (the file every
+ *  launch path names its failures in). Never a value: the reason only. */
+function refuseMarkedRespawn(stop: MainAuthMarkedStop, failuresLog: string): never {
+  const line = `main-auth: subscription marker: respawn refused, the running session is kept (${stop.reason})`
+  logger.error({ reason: stop.reason, configured: stop.configured }, line)
+  try {
+    appendFileSync(failuresLog, `${new Date().toLocaleString('sv-SE').replace('T', ' ')} ${line}\n`)
+  } catch (err) {
+    logger.error({ err }, 'main-auth: could not write channels-failures.log')
+  }
+  throw stop
+}
+
 /** MAINAUTH1107: the config decision of a dashboard respawn, with the main agent's credential decided and written for
  *  it first (pane-auth file, post-file, key approval). A respawn-pane does not run channels.sh, so without this a
  *  mode the owner switched would not reach the pane until the next channels.sh boot. A failed step is logged loudly;
- *  the respawn still goes ahead (a pane that comes up is the better outcome than none, and the owner sees why). */
-export function mainRespawnConfigWithAuth(): MainConfigDecision {
-  const config = resolveMainConfigDecision()
+ *  the respawn still goes ahead (a pane that comes up is the better outcome than none, and the owner sees why).
+ *  SUBMARKER1217: except a marked launch: it starts only on its own token, or not at all. A stop is thrown BEFORE the
+ *  caller reaps anything, so the running pane is kept. */
+export function mainRespawnConfigWithAuth(deps: MainRespawnAuthDeps = {}): MainRespawnConfig {
+  const config = (deps.resolve ?? resolveMainConfigDecision)()
+  const failuresLog = deps.failuresLog ?? CHANNELS_FAILURES_LOG_PATH
+  let marked = false
   try {
-    const { decision, result } = prepareMainAuth(cfgKindFromDecision(config), config.isolatedConfigDir)
+    const { decision, result } = (deps.prepare ?? prepareMainAuth)(cfgKindFromDecision(config), config.isolatedConfigDir)
+    marked = decision.effective === 'marked'
     const conflict = mainAuthConflictText(decision.conflict)
     if (!result.ok || (decision.configured === 'api' && conflict)) {
       logger.error({ configured: decision.configured, effective: decision.effective, conflict, failed: result.failed }, 'main-auth: the main agent does not run on the credential its mode asks for')
@@ -151,9 +181,15 @@ export function mainRespawnConfigWithAuth(): MainConfigDecision {
       logger.info({ configured: decision.configured, effective: decision.effective }, 'main-auth applied for the respawn')
     }
   } catch (err) {
+    if (err instanceof MainAuthMarkedStop) refuseMarkedRespawn(err, failuresLog)
     logger.error({ err }, 'main-auth: could not decide the main agent credential; the respawn keeps the files of the last launch')
   }
-  return config
+  // SUBMARKER1217: the marker is on disk, but the decision did not come back marked (it threw something else): the
+  // files of the last launch are not this launch's credential, so it does not start.
+  if (!marked && (deps.hasMarker ?? (() => hasSubscriptionMarker(PROJECT_ROOT)))()) {
+    refuseMarkedRespawn(new MainAuthMarkedStop('marker-undecided', 'shared', 'main-auth: subscription marker: launch stopped (marker-undecided)'), failuresLog)
+  }
+  return marked ? { ...config, marked: true } : config
 }
 
 // How long the agent's claude process has been running. Returns -1 when it
@@ -1172,7 +1208,10 @@ export function buildMainSessionRespawnCmd(opts: {
    * all (2026-07-15 bootcamp, bug 2 latent path); null with no token => the
    * shared root, unchanged for installs with isolation off.
    */
-  config: MainConfigDecision
+  config: MainRespawnConfig
+  /** SUBMARKER1217: test seams for the two credential files (production: PANE_AUTH_PATH / PANE_AUTH_POST_PATH). */
+  paneAuthPath?: string
+  paneAuthPostPath?: string
   /**
    * Secondary plugin ids to co-listen on alongside `pluginId`, from
    * readExtraChannelPluginIds(). Omitting them is what silently half-mutes every
@@ -1260,7 +1299,7 @@ export function buildMainSessionRespawnCmd(opts: {
     // not only from the tmux server global env (where a subscription install's key no longer is). BEFORE the config
     // branch, so an own-login dir unsets both again and an isolated/token dir exports its own token over it. A
     // missing file keeps the chain going.
-    `&& { [ ! -f ${shSingleQuote(PANE_AUTH_PATH)} ] || . ${shSingleQuote(PANE_AUTH_PATH)}; }`,
+    `&& { [ ! -f ${shSingleQuote(opts.paneAuthPath ?? PANE_AUTH_PATH)} ] || . ${shSingleQuote(opts.paneAuthPath ?? PANE_AUTH_PATH)}; }`,
     // macOS main-agent config isolation -- parity with channels.sh CFG_ENV. The
     // token is read at launch via $(cat) so the secret never lands in argv/`ps`.
     // An own-credential dir (explicit or a rotated claude-plans entry) gets NO
@@ -1277,7 +1316,11 @@ export function buildMainSessionRespawnCmd(opts: {
     // script exits 1 and this `&&` chain stops right here, before `claude`
     // ever launches (PR #1304 review (c): a missing secret must not start an
     // unauthenticated session).
-    ...(opts.config.isolatedConfigDir
+    // SUBMARKER1217: a marked launch: the config dir only. Its token comes from the pane-auth file and, again, the
+    // post-file; no plan-token lookup (which can stop the chain) and no fleet token.
+    ...(opts.config.marked
+      ? (opts.config.isolatedConfigDir ? [`&& export CLAUDE_CONFIG_DIR=${shSingleQuote(opts.config.isolatedConfigDir)}`] : [])
+      : opts.config.isolatedConfigDir
       ? (opts.config.ownCredentials
           // The pane inherits the tmux global env, which carries the fleet
           // token, and an env token outranks the dir's own login (the
@@ -1294,7 +1337,7 @@ export function buildMainSessionRespawnCmd(opts: {
         ? [`&& export CLAUDE_CODE_OAUTH_TOKEN="$(cat '${FLEET_OAUTH_TOKEN_PATH}')"`]
         : []),
     // MAINAUTH1107: the post-file right AFTER the config branch (a static piece: no mode logic in this builder).
-    `&& { [ ! -f ${shSingleQuote(PANE_AUTH_POST_PATH)} ] || . ${shSingleQuote(PANE_AUTH_POST_PATH)}; }`,
+    `&& { [ ! -f ${shSingleQuote(opts.paneAuthPostPath ?? PANE_AUTH_POST_PATH)} ] || . ${shSingleQuote(opts.paneAuthPostPath ?? PANE_AUTH_POST_PATH)}; }`,
     // HOSTINGERRETEST1125: the custom provider after the auth files, as channels.sh's CUSTOM_PROVIDER_ENV.
     ...(opts.customProviderEnv ? [`&& ${opts.customProviderEnv}`] : []),
     // GROMZOMAINAGENT1106: the plugin names itself with MXD_AGENT (main-gromzo-launch.ts).
@@ -1917,6 +1960,10 @@ async function respawnMarveenSessionFresh(): Promise<{ ok: boolean; error?: stri
     if (err instanceof MainCustomProviderBroken) {
       logger.error({ err: err.message }, 'Fresh session respawn refused: the main agent custom provider cannot be used')
       return { ok: false, error: `restart refused, the main agent's running session is kept: ${err.message}` }
+    }
+    // SUBMARKER1217: a marked launch that must not start; mainRespawnConfigWithAuth already logged it.
+    if (err instanceof MainAuthMarkedStop) {
+      return { ok: false, error: `restart refused, the main agent's running session is kept: ${mainAuthConflictText(err.reason) ?? err.reason}` }
     }
     logger.error({ err }, 'Fresh session respawn failed')
     return { ok: false }

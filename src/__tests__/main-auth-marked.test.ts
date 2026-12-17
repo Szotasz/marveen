@@ -3,7 +3,7 @@
 // a live install.
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -229,6 +229,18 @@ describe('applyMainAuth for a marked launch', () => {
     expect(r).toEqual({ ok: false, failed: [] })
     expect(readdirSync(store).sort().map((f) => [f, readFileSync(join(store, f), 'utf-8')])).toEqual(before)
   })
+  it('marked, but a credential file cannot be written: not ok, and no launched record (it would describe a refused launch)', () => {
+    const store = tmp()
+    const p = mainAuthPaths(store)
+    mkdirSync(join(p.paneAuth, 'blocker'), { recursive: true }) // the pane-auth path is a non-empty directory
+    const r = applyMainAuth(decideMainAuth(base({ marker: ok() })), p)
+    expect(r.ok).toBe(false)
+    expect(r.failed).toContain('pane-auth')
+    expect(existsSync(p.launched)).toBe(false)
+    // CONTROL: an unmarked launch with the same failure still records itself, as before
+    applyMainAuth(decideMainAuth(base()), p)
+    expect(existsSync(p.launched)).toBe(true)
+  })
   it('unmarked post-file stays exactly what it was: one unset line, no export', () => {
     const store = tmp()
     const p = mainAuthPaths(store)
@@ -278,6 +290,18 @@ describe('prepareMainAuth on a marked install', () => {
       expect((err as Error).message).not.toContain(SELECTED)
       expect(readdirSync(store)).toEqual([])
     }
+  })
+  it('marked, but a credential file cannot be written: marker-write-failed, with the failed steps and no value', () => {
+    const root = install(hex(SELECTED), ENV_OK)
+    const store = tmp('mauth-store-')
+    mkdirSync(join(mainAuthPaths(store).paneAuth, 'blocker'), { recursive: true })
+    let err: unknown
+    try { prepareMainAuth('shared', null, store, { projectRoot: root, mainAgentId: 'no-such-agent-mauth' }) } catch (e) { err = e }
+    expect(err).toBeInstanceOf(MainAuthMarkedStop)
+    expect((err as MainAuthMarkedStop).reason).toBe('marker-write-failed')
+    expect((err as Error).message).toContain('pane-auth')
+    expect((err as Error).message).not.toContain(SELECTED)
+    expect(existsSync(mainAuthPaths(store).launched)).toBe(false)
   })
   it('own-login config dir: stopped', () => {
     const root = install(hex(SELECTED), ENV_OK)

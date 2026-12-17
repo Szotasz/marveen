@@ -43,6 +43,9 @@ export type MainCfgKind = 'own-login' | 'plan-token' | 'isolated' | 'shared'
 export type MainAuthEffective = 'api' | 'subscription' | 'keyonly' | 'none' | 'marked' | 'stopped'
 export type MainAuthConflict = 'own-login' | 'plan-token' | 'custom-provider' | 'no-key' | 'own-team'
   | 'marker-unreadable' | 'marker-token' | 'marker-api-mode' | 'marker-own-login' | 'marker-custom-provider' | 'marker-base-url'
+  // SUBMARKER1217: never a decision, only a launch's verdict: the marked files did not land, or the decision did not
+  // come back at all (no node or dist, an older dist, an error) while the marker exists.
+  | 'marker-write-failed' | 'marker-undecided'
 type CredVar = 'CLAUDE_CODE_OAUTH_TOKEN' | 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_BASE_URL'
 
 /** SUBMARKER1217: the marker, evaluated against the install's .env (never carries the token when not ok). */
@@ -365,7 +368,9 @@ export function applyMainAuth(d: MainAuthDecision, paths: MainAuthPaths, now: Da
     if (keep.length || ledger.length) atomicWriteFileSync(paths.ledger, JSON.stringify(keep, null, 2) + '\n', { mode: 0o600 })
   } catch { failed.push('ledger') }
   // 4. what this launch runs on, for the dashboard ("configured" next to "running"). No value in it.
-  try {
+  // SUBMARKER1217: not for a marked launch whose files did not land: prepareMainAuth refuses that launch, and the
+  // record keeps describing the pane that is still running.
+  if (!markedWriteFailed(d, failed)) try {
     atomicWriteFileSync(paths.launched, JSON.stringify({
       configured: d.configured, effective: d.effective, keySource: d.keySource, stampTarget: d.stampTarget,
       conflict: d.conflict, at: now.toISOString(),
@@ -389,6 +394,11 @@ export function readMainOauthToken(envText: string, tokenFile: string): string {
  *  previous decision's files and the owner is told (channels.sh), instead of a silent switch to the subscription. */
 export class MainAuthVaultUnreadable extends Error {
   readonly code = 'vault-unreadable'
+}
+
+/** SUBMARKER1217: a marked launch runs on its token only if both files carrying it were written. */
+function markedWriteFailed(d: MainAuthDecision, failed: string[]): boolean {
+  return d.effective === 'marked' && (failed.includes('pane-auth') || failed.includes('post'))
 }
 
 /** SUBMARKER1217: a marked launch that must not start. Carries the reason, never a value. */
@@ -443,7 +453,11 @@ export function prepareMainAuth(cfgKind: MainCfgKind, cfgDir: string | null, sto
     const reason = decision.conflict ?? 'marker-unreadable'
     throw new MainAuthMarkedStop(reason, decision.configured, `main-auth: subscription marker: launch stopped (${reason})`)
   }
-  return { decision, result: applyMainAuth(decision, mainAuthPaths(storeDir)) }
+  const result = applyMainAuth(decision, mainAuthPaths(storeDir))
+  if (markedWriteFailed(decision, result.failed)) {
+    throw new MainAuthMarkedStop('marker-write-failed', 'shared', `main-auth: subscription marker: launch stopped (marker-write-failed: ${result.failed.join(',')})`)
+  }
+  return { decision, result }
 }
 
 /** The owner-facing reason a configured api mode did not take effect (null when it did, or was not asked for). */
@@ -461,6 +475,8 @@ export function mainAuthConflictText(c: MainAuthConflict | null): string | null 
     case 'marker-own-login': return 'the subscription marker is set, but the main agent has its own Claude login, which would take precedence'
     case 'marker-custom-provider': return 'the subscription marker is set, but the main agent runs on a custom provider'
     case 'marker-base-url': return 'the subscription marker is set, but the install env file sets ANTHROPIC_BASE_URL'
+    case 'marker-write-failed': return 'the subscription marker is set, but the credential files of the launch could not be written'
+    case 'marker-undecided': return 'the subscription marker is set, but the credential decision did not come back (no node or build, or an error)'
     default: return null
   }
 }

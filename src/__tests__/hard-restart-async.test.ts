@@ -554,3 +554,21 @@ describe('(f) the other restart paths that can now run during a restart look at 
     expect(fnBody('async function respawnMarveenSessionFresh')).toContain('createMainChannelsSession({ fromFreshRespawn: true })')
   })
 })
+
+// SUBMARKER1217: a marked launch that must not start. The respawn-pane fallback is refused before anything is reaped
+// or respawned, and the restart answer names the reason, as for a custom provider that cannot be used.
+describe('(g) SUBMARKER1217: a subscription-marker stop refuses the fallback respawn', () => {
+  it('no respawn-pane, no verify, and the answer names the marker reason', async () => {
+    const ma = await import('../web/main-auth.js')
+    vi.mocked(ma.prepareMainAuth).mockImplementationOnce(() => {
+      throw new ma.MainAuthMarkedStop('marker-token', 'shared', 'main-auth: subscription marker: launch stopped (marker-token)')
+    })
+    vi.useFakeTimers()
+    h.respond = (_file, args) => (args[0] === 'list-panes' ? '777\n' : '')
+    const restart = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expect(restart).resolves.toEqual({ ok: false, error: `restart refused, the main agent's running session is kept: ${ma.mainAuthConflictText('marker-token')}` })
+    expect(h.calls.some((c) => c.args[0] === 'respawn-pane')).toBe(false)
+    expect(scheduleHardRestartVerify).not.toHaveBeenCalled()
+  })
+})
