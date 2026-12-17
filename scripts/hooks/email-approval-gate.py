@@ -1197,8 +1197,13 @@ def standing_authorized(addr: str):
 #   (usercustomize, .pth). The script's own folder stays first on sys.path (so the sender imports its siblings),
 #   and that folder is the root-owned one sender_folder_trusted checks. `-I` is NOT the shape: it would drop the
 #   script's folder from sys.path and every sender that imports a sibling would break.
-# What the chain cannot see: an interpreter that chooses its real target from the environment (macOS
-# /usr/bin/python3 follows DEVELOPER_DIR). The owner pins a real binary, not such a shim (README of the entry).
+# What the chain cannot see: an interpreter that chooses its real target from the environment. On macOS every
+# python3* in /usr/bin is an xcrun stub that runs $DEVELOPER_DIR/usr/bin/xcrun before any Python starts (`-E`
+# cannot help), so on darwin the gate refuses any interpreter in /usr/bin (_EXEMPT_INTERP_SHIM_DIRS).
+# What the gate does not check: the interpreter's prefix. With `-E -s` a real interpreter still loads its stdlib and
+# its system site-packages (.pth files, sitecustomize) from its own prefix, so the owner pins an interpreter whose
+# whole prefix is root-owned and not writable by group or others (a distribution's /usr/bin/python3.N is).
+_EXEMPT_INTERP_SHIM_DIRS = {"darwin": ("/usr/bin",)}
 _EXEMPT_INTERP_NAME = re.compile(r"python3(\.[0-9]{1,2})?")
 _EXEMPT_INTERP_OPTS = ["-E", "-s"]
 EXEMPT_LOG = os.path.join(STORE_DIR, "email-sender-exception-sends.log")
@@ -1604,12 +1609,15 @@ def interpreter_trusted(interp: str):
     can change it, now or between this check and the run: the path is its own realpath (no symlink at any level:
     a link's target would be another file than the one checked), a regular file with an execute bit, of a trusted
     owner, not writable by group or others, and every directory above it passes _trusted_dir_chain. The gate
-    never executes it. A gate running as root grants nothing."""
+    never executes it. On darwin nothing in /usr/bin passes (the xcrun stubs follow DEVELOPER_DIR). A gate running
+    as root grants nothing."""
     try:
         if getattr(os, "geteuid", lambda: -1)() == 0:
             return False, "a kapu rootkent fut"
         if os.path.realpath(interp) != interp:
             return False, "az interpreter utja nem a sajat valodi utja (szimlink)"
+        if os.path.dirname(interp) in _EXEMPT_INTERP_SHIM_DIRS.get(sys.platform, ()):
+            return False, "az interpreter egy xcrun-csonk (macOS /usr/bin: a DEVELOPER_DIR valasztja a celt)"
         st = os.lstat(interp)
         if not stat.S_ISREG(st.st_mode):
             return False, "az interpreter nem sima fajl"

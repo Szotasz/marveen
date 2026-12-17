@@ -70,6 +70,8 @@ WRAPPER = ("import importlib.util, os, sys\n"
            "if hasattr(gate, '_SENDER_TRUSTED_UIDS'):\n"
            "    gate._SENDER_TRUSTED_UIDS = frozenset({0, os.getuid()})\n"
            "gate.main()\n")
+# SENDERINTERP1217: the same wrapper with the gate process reporting darwin (the macOS stub rule, off a Mac).
+DARWIN_WRAPPER = WRAPPER.replace("gate.main()\n", "sys.platform = 'darwin'\ngate.main()\n")
 # The clash: the same wrapper, and the named-script exception "recognises" the command (in the real code no single
 # line fits both shapes today; the guard must hold the day one does).
 CLASH_WRAPPER = WRAPPER.replace(
@@ -695,6 +697,42 @@ with tempfile.TemporaryDirectory() as td_raw:
     expect_pass(rootB, storeB, "L6f ALLOW control: interpreter B is trusted, with its own entry", f"{i6b} -E -s {tail6}")
     expect_deny(root6, store6, "L6f DENY: the entry pins A, the command starts with B (also trusted)",
                 f"{i6b} -E -s {tail6}", absent=("kuldo-kivetele (a gazda",))
+
+    # g) macOS: every python3* in /usr/bin is an xcrun stub that runs $DEVELOPER_DIR/usr/bin/xcrun before any Python
+    # starts, so on darwin no interpreter in /usr/bin passes. Off darwin the case runs with sys.platform set to
+    # "darwin" in the gate process (DARWIN_WRAPPER) on a real root-owned /usr/bin python, with a control without it.
+    need_shim = need_i + ("xcrun-csonk",)
+    unit("L6g unit: the stub folders are exactly darwin -> /usr/bin",
+         lambda: (getattr(gate, "_EXEMPT_INTERP_SHIM_DIRS", None) == {"darwin": ("/usr/bin",)},
+                  str(getattr(gate, "_EXEMPT_INTERP_SHIM_DIRS", None))))
+    if sys.platform == "darwin":
+        stub = "/usr/bin/python3"
+        if os.path.isfile(stub) and os.path.realpath(stub) == stub:
+            unit("L6g unit (darwin, production constant): interpreter_trusted refuses /usr/bin/python3 (xcrun stub)",
+                 lambda: (lambda r: (r[0] is False and "xcrun-csonk" in r[1], str(r)))(gate.interpreter_trusted(stub)))
+            rootg, storeg = make_root(os.path.join(td, "ig"),
+                                      exceptions=[entry(script, pins, interpreter=stub, recipients_only=dom)])
+            expect_deny(rootg, storeg, "L6g DENY (darwin): \"interpreter\": \"/usr/bin/python3\" takes the per-letter "
+                        "path", f"{stub} -E -s {tail6}", needs=need_shim)
+        else:
+            skip("L6g (darwin): the /usr/bin/python3 stub", "no /usr/bin/python3 file on this host")
+    elif REAL_PY is not None and os.path.dirname(REAL_PY) == "/usr/bin":
+        saved = sys.platform
+        try:
+            sys.platform = "darwin"
+            r_darwin = gate.interpreter_trusted(REAL_PY)
+        finally:
+            sys.platform = saved
+        unit("L6g unit (as darwin): interpreter_trusted refuses a root-owned /usr/bin python",
+             lambda: (r_darwin[0] is False and "xcrun-csonk" in r_darwin[1], f"{REAL_PY}: {r_darwin}"))
+        rootg, storeg = make_root(os.path.join(td, "ig"),
+                                  exceptions=[entry(script, pins, interpreter=REAL_PY, recipients_only=dom)])
+        expect_pass(rootg, storeg, f"L6g ALLOW control (this platform): {REAL_PY} pinned, -E -s",
+                    f"{REAL_PY} -E -s {tail6}")
+        expect_deny(rootg, storeg, f"L6g DENY (as darwin): the same {REAL_PY} entry takes the per-letter path",
+                    f"{REAL_PY} -E -s {tail6}", needs=need_shim, wrapper=DARWIN_WRAPPER)
+    else:
+        skip("L6g (as darwin): a root-owned /usr/bin python", "no root-owned real python3 in /usr/bin on this host")
 
 srv.shutdown()
 print(f"\n{len(passed)} passed, {len(failed)} failed" + (f", {len(skipped)} SKIPPED: {skipped}" if skipped else ""))
