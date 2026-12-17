@@ -54,6 +54,13 @@ A wait plus the job can be longer than a Bash tool call's timeout: give the tool
 call a long timeout, or run it in the background, so the tool does not kill the job
 half-way.
 
+A job started detached (`(nohup scripts/heavy-job-gate.sh ... &)`) wakes no session when
+it ends. Add `--notify-done` (with `--agent NAME`, or `HEAVY_JOB_AGENT`) and the wrapper
+sends one inter-agent message from that agent to itself with the label, the exit code and
+the seconds, whatever the exit code was (a queue refusal included). The flag is handled by
+`heavy-job-gate.sh`, not by the gate; the job's stdin is `/dev/null` with it. A job run as
+a harness background task does not need it.
+
 ### Exit codes and what to do
 
 The gate passes the command's own exit code through. Its own codes:
