@@ -87,6 +87,10 @@ describe('codex-agent.sh --run-relay bwrap check (#3490)', () => {
     const s = setup({ bwrap: helpOf(OLD_HELP) })
     const held = await startHeld(s, 'CODEX_RELAY_BWRAP_UNSUPPORTED')
     const typed = join(s.root, 'typed-ran')
+    // The held pane closes its stdin (exec </dev/null), so the write may meet a closed pipe: that EPIPE is
+    // the pane refusing input, not a failure. Any other stream error still fails the test below.
+    const stdinErrors: NodeJS.ErrnoException[] = []
+    held.child.stdin.on('error', (e: NodeJS.ErrnoException) => { stdinErrors.push(e) })
     held.child.stdin.write(`touch '${typed}'\n`)
     held.child.kill('SIGINT')
     await new Promise(r => setTimeout(r, 500))
@@ -95,6 +99,7 @@ describe('codex-agent.sh --run-relay bwrap check (#3490)', () => {
     expect(await held.exited).toEqual({ code: 0, signal: null })
     expect(existsSync(typed)).toBe(false)
     expect(existsSync(s.ran)).toBe(false)
+    expect(stdinErrors.filter(e => e.code !== 'EPIPE')).toEqual([])
   })
 
   it.each([
