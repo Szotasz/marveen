@@ -27,10 +27,12 @@ type Pure = {
   agentPkgRetryMinutes: (d: unknown) => number | null
   agentPkgUpdateErrorText: (d: unknown) => string
   agentPkgUpdateErrorIndex: (d: unknown, apply: boolean) => number
+  agentPkgCarryAnswers: (prev: unknown, answers: Record<string, string>, next: unknown) => { answers: Record<string, string>; changed: string[] }
+  agentPkgBackups: (check: unknown, answers: Record<string, string>) => string[]
 }
 function pure(dict = EN): Pure {
   const ctx: Record<string, unknown> = { t: tFor(dict), ownerSessionText: () => '', URL }
-  vm.runInNewContext(`${BLOCK}\nthis.f = { agentPkgCardState, agentPkgDecisions, agentPkgRetryMinutes, agentPkgUpdateErrorText, agentPkgUpdateErrorIndex }`, ctx)
+  vm.runInNewContext(`${BLOCK}\nthis.f = { agentPkgCardState, agentPkgDecisions, agentPkgRetryMinutes, agentPkgUpdateErrorText, agentPkgUpdateErrorIndex, agentPkgCarryAnswers, agentPkgBackups }`, ctx)
   return ctx.f as Pure
 }
 
@@ -191,7 +193,7 @@ type Node = {
 }
 const walk = (n: Node): Node[] => [n, ...n.children.flatMap(walk)]
 const el = (tag: string): Node => {
-  const n = { tag, className: '', textContent: '', children: [], parentElement: null, listeners: {}, attrs: {} } as unknown as Node
+  const n = { tag, className: '', textContent: '', children: [], parentElement: null, listeners: {}, attrs: {}, dataset: {} } as unknown as Node
   const adopt = (cs: Node[]) => { for (const c of cs) c.parentElement = n }
   n.append = (...c) => { adopt(c); n.children.push(...c) }
   n.replaceChildren = (...c) => { adopt(c); n.children = c }
@@ -207,7 +209,7 @@ const click = async (b: Node) => { for (const fn of b.listeners.click || []) awa
 const flush = () => new Promise((r) => setImmediate(r))
 
 type Reply = { ok: boolean; body: Record<string, unknown> } | 'throw' | Promise<{ ok: boolean; body: Record<string, unknown> }>
-function dialogEnv(replies: { check: Reply[]; apply?: Reply[]; agents?: Reply[] }) {
+function dialogEnv(replies: { check: Reply[]; apply?: Reply[]; agents?: Reply[]; restart?: Array<{ ok: boolean; status: number }> }) {
   const calls: Array<{ url: string; body?: string }> = []
   const timers: Array<() => void> = []
   let reloads = 0
@@ -229,12 +231,17 @@ function dialogEnv(replies: { check: Reply[]; apply?: Reply[]; agents?: Reply[] 
       if (url.endsWith('/package/check')) return next(replies.check)
       if (url.endsWith('/package/apply')) return next(replies.apply)
       if (url === '/api/agents') return next(replies.agents)
+      if (url.endsWith('/restart')) return (replies.restart || []).shift() || { ok: false, status: 500 }
       return { ok: false, body: {} }
     },
     readActionReply: async (r: unknown) => r,
   }
-  vm.runInNewContext(`${BLOCK}\nthis.api = { agentCatalogUpdateOpen, agentCatalogState }`, ctx)
-  const api = ctx.api as { agentCatalogUpdateOpen: (pkg: unknown, installed: unknown) => { overlay: Node; body: Node } | null; agentCatalogState: { busy: boolean } }
+  vm.runInNewContext(`${BLOCK}\nthis.api = { agentCatalogUpdateOpen, agentCatalogState, agentCatalogCard }`, ctx)
+  const api = ctx.api as {
+    agentCatalogUpdateOpen: (pkg: unknown, installed: unknown) => { overlay: Node; body: Node } | null
+    agentCatalogState: { busy: boolean }
+    agentCatalogCard: (pkg: unknown, view: unknown, installed: unknown) => Node
+  }
   return { api, calls, timers, reloads: () => reloads }
 }
 const PKG = { slug: 'videos', title: 'Videós asszisztens', version: '1.1.0' }
@@ -265,7 +272,8 @@ describe('the update dialog (MIOPKGUPDBTN1217, fake DOM)', () => {
     expect(allText(ctl.body)).toContain('.claude/skills/generalt-video/')
     // closing after an apply removes the overlay, frees the catalog and reloads it
     expect(env.api.agentCatalogUpdateOpen(PKG, INST)).toBe(null)
-    const close = buttonByText(ctl.body, EN['agentCatalog.upd.close'])[0]
+    // a running agent: V8 offers the restart, and Later is the close
+    const close = buttonByText(ctl.body, EN['agentCatalog.upd.later'])[0]
     await click(close)
     expect(ctl.overlay.closed).toBe(true)
     for (const fn of env.timers) fn()
@@ -293,8 +301,10 @@ describe('the update dialog (MIOPKGUPDBTN1217, fake DOM)', () => {
     expect(await ctl.overlay._closeCheck!()).toBe(true)
   })
 
-  it('plan_changed: a fresh check, the notice, and every decision asked again', async () => {
-    const env = dialogEnv({ check: [ok(PLAIN), ok(PLAIN)], apply: [{ ok: false, body: { error: 'plan_changed', plan: PLAIN } }] })
+  it('plan_changed (V7): a fresh check and the notice; an unchanged file keeps its answer, a changed one is asked again and marked', async () => {
+    // CLAUDE.md changed on disk between the check and the apply; the other two did not.
+    const changed = list(PLAIN.items.map((i) => (i.path === 'CLAUDE.md' ? { ...i, diskSha256: H('d') } : i)))
+    const env = dialogEnv({ check: [ok(PLAIN), ok(changed)], apply: [{ ok: false, body: { error: 'plan_changed', plan: changed } }] })
     const ctl = env.api.agentCatalogUpdateOpen(PKG, INST)!
     await flush()
     await click(buttonByText(ctl.body, EN['agentCatalog.upd.take'])[0])
@@ -303,8 +313,18 @@ describe('the update dialog (MIOPKGUPDBTN1217, fake DOM)', () => {
     await click(buttonByText(ctl.body, EN['agentCatalog.upd.go'])[0])
     await flush()
     expect(env.calls.filter((c) => c.url.endsWith('/package/check'))).toHaveLength(2)
-    expect(allText(ctl.body)).toContain(EN['agentCatalog.err.plan_changed'])
-    expect(buttonByText(ctl.body, EN['agentCatalog.upd.go'])[0].disabled).toBe(true)
+    expect(allText(ctl.body)).toContain(EN['agentCatalog.upd.plan_changed_kept'])
+    const go = buttonByText(ctl.body, EN['agentCatalog.upd.go'])[0]
+    expect(go.disabled).toBe(true)
+    expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.missing_n', { n: 1 }))
+    // the mark stands on the CLAUDE.md card only
+    const marked = walk(ctl.body).filter((x) => x.className === 'ac-upd-changed')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].parentElement!.children[0].textContent).toBe('PACKAGE.md')
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.keep'])[0]) // CLAUDE.md again
+    await click(go)
+    const applies = env.calls.filter((c) => c.url.endsWith('/package/apply'))
+    expect(JSON.parse(applies[1].body!).decisions).toEqual({ 'SOUL.md': 'take-package', 'CLAUDE.md': 'keep-mine', 'skills/felirat/SKILL.md': 'keep-mine' })
   })
 
   it('a lost apply answer: the version is measured; at the target it is a success, otherwise the lost text (V12)', async () => {
@@ -349,5 +369,212 @@ describe('the update dialog (MIOPKGUPDBTN1217, fake DOM)', () => {
     await flush()
     expect(allText(ctl.body)).toContain('Too many requests. Try again in 2 min.')
     expect(buttonByText(ctl.body, EN['agentCatalog.upd.again'])).toHaveLength(1)
+  })
+})
+
+// ---- PR-B (MIOPKGUPDBTN1217): V5, V6 card, V7 carry-over, V8 restart, V12 trace branch, Samu's three points ----
+
+/** Answer every open key with the first of its choices (a complete set the server takes). */
+function complete(l: ChangeList, pick: (k: string) => string | undefined = () => undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const f of l.skillFolders) out[f.folder] = pick(f.folder) ?? f.choices[0]
+  for (const i of l.items) if (i.action === 'decide' && i.folder === undefined) out[i.path] = pick(i.path) ?? (i.choices ?? [])[0]
+  return out
+}
+// a foreign file and a modified file inside a folder, so every backup source is there
+const BACK = list([
+  ...QUAR.items.map((i) => (i.path === 'skills/generalt-video/a.md' ? { ...i, state: 'modified' as const, diskSha256: H('c') } : i)),
+  decide('notes/extra.md', { state: 'foreign', installedSha256: null, diskSha256: H('e') }),
+], QUAR.skillFolders)
+
+describe('V5: the files the apply saves first, by the server rule (update.ts checkDecisions ops[].backup)', () => {
+  const f = pure()
+  for (const [name, l] of [['quarantine off', PLAIN], ['quarantine on + foreign', BACK]] as const) {
+    it(`${name}: for every complete answer set, the client list equals the server's backup ops`, () => {
+      let n = 0
+      for (const answers of answerSets(l)) {
+        const { missing, body } = f.agentPkgDecisions(JSON.parse(JSON.stringify(l)), answers)
+        if (missing.length) continue
+        const server = checkDecisions(l, body)
+        if (!server.ok) throw new Error(JSON.stringify(answers))
+        const want = server.ops.filter((o) => o.backup).map((o) => o.item.disk).sort()
+        expect(f.agentPkgBackups(JSON.parse(JSON.stringify(l)), body).sort(), JSON.stringify(answers)).toEqual(want)
+        n++
+      }
+      expect(n).toBeGreaterThan(3)
+    })
+  }
+})
+
+describe('V7: answers that carry over after plan_changed', () => {
+  const f = pure()
+  const answers = complete(QUAR, () => 'take-package')
+  it('an unchanged plan keeps every answer and marks nothing', () => {
+    expect(f.agentPkgCarryAnswers(QUAR, answers, JSON.parse(JSON.stringify(QUAR)))).toEqual({ answers, changed: [] })
+  })
+  it('a changed file drops its answer; a changed file in a folder drops the folder answer; a new decision is listed', () => {
+    const next = list([
+      ...QUAR.items.map((i) => (i.path === 'CLAUDE.md' ? { ...i, newSha256: H('f') } : (i.path === 'skills/indexkep/x.md' ? { ...i, diskSha256: H('f') } : i))),
+      decide('NEW.md'),
+    ], QUAR.skillFolders)
+    const r = f.agentPkgCarryAnswers(QUAR, answers, next)
+    expect(r.changed.sort()).toEqual(['CLAUDE.md', 'NEW.md', 'skills/indexkep/'])
+    expect(r.answers).toEqual({ 'skills/generalt-video/SKILL.md': 'take-package', 'skills/generalt-video/': 'take-package' })
+  })
+  it('a folder whose file set changed is asked again; a choice no longer offered is not carried', () => {
+    const next = list(QUAR.items.map((i) => (i.path === 'CLAUDE.md' ? { ...i, choices: ['keep-mine'] } : i)), [
+      { ...QUAR.skillFolders[0], paths: ['skills/generalt-video/a.md'] }, QUAR.skillFolders[1],
+    ])
+    const r = f.agentPkgCarryAnswers(QUAR, answers, next)
+    expect(r.changed).toEqual(['skills/generalt-video/'])
+    expect(r.answers['CLAUDE.md']).toBeUndefined()
+    expect(r.answers['skills/indexkep/']).toBe('take-package')
+  })
+})
+
+describe('V6: the card of an interrupted update', () => {
+  const f = pure()
+  const pkg = { slug: 'videos', version: '1.1.0', min_marveen_version: '1.0.0', kid: 'k1' }
+  const view = { catalog: { access: 'full' }, knownKids: ['k1'], marveenVersion: '1.56.0' }
+  const trace = { from: '1.0.0', to: '1.1.0', startedAt: '2026-12-17T09:42:00Z' }
+  it('a trace from the installed version is one to finish', () => {
+    expect(f.agentPkgCardState(pkg, view, { videos: { name: 'videos', version: '1.0.0', running: true, interrupted: trace } })).toMatchObject({ kind: 'update', resume: trace })
+  })
+  it('without a trace, or a leftover trace (its `from` is not installed any more), it is a plain update', () => {
+    expect(f.agentPkgCardState(pkg, view, { videos: { name: 'videos', version: '1.0.0', running: true, interrupted: null } })).toMatchObject({ kind: 'update', resume: null })
+    expect(f.agentPkgCardState({ ...pkg, version: '1.2.0' }, view, { videos: { name: 'videos', version: '1.1.0', running: true, interrupted: trace } })).toMatchObject({ kind: 'update', resume: null })
+  })
+})
+
+const ALLTAKE = (l: ChangeList) => complete(l, () => 'take-package')
+/** Opens the dialog on `l`, answers every decision with `pick`, clicks Update. */
+async function runApply(env: ReturnType<typeof dialogEnv>, l: ChangeList, installed = INST, awaitGo = true) {
+  const ctl = env.api.agentCatalogUpdateOpen(PKG, installed)!
+  await flush()
+  // PLAIN: SOUL.md (take only), CLAUDE.md and the removed skill file: take the package for both
+  await click(buttonByText(ctl.body, EN['agentCatalog.upd.take'])[0])
+  await click(buttonByText(ctl.body, EN['agentCatalog.upd.take'])[1])
+  await click(buttonByText(ctl.body, EN['agentCatalog.upd.take_delete'])[0])
+  const going = click(buttonByText(ctl.body, EN['agentCatalog.upd.go'])[0])
+  // V12 waits on a timer the test fires itself: the click cannot be awaited there
+  if (awaitGo) await going
+  await flush()
+  return ctl
+}
+const DONE = ok({ ok: true, kind: 'upgrade', version: '1.1.0', applied: { write: 2, delete: 1, keep: 1 }, keptMine: [] })
+
+describe('the dialog, PR-B', () => {
+  it('V5: after an apply that saved files, the backup folder and the deletion sentence', async () => {
+    const env = dialogEnv({ check: [ok(PLAIN)], apply: [DONE] })
+    const ctl = await runApply(env, PLAIN, { ...INST, running: false })
+    expect(allText(ctl.body)).toContain(EN['agentCatalog.upd.backup_head'])
+    expect(allText(ctl.body)).toContain(`agents/videos/.package/backup/${H('2').slice(0, 16)}/`)
+    expect(allText(ctl.body)).toContain(EN['agentCatalog.upd.backup_drop'])
+    expect(checkDecisions(PLAIN, ALLTAKE(PLAIN)).ok && (checkDecisions(PLAIN, ALLTAKE(PLAIN)) as { ops: Array<{ backup: boolean }> }).ops.some((o) => o.backup)).toBe(true)
+  })
+
+  it('V5: nothing saved (every own file kept), no backup notice', async () => {
+    const env = dialogEnv({ check: [ok(PLAIN)], apply: [DONE] })
+    const ctl = env.api.agentCatalogUpdateOpen(PKG, { ...INST, running: false })!
+    await flush()
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.take'])[0])
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.keep'])[0])
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.keep'])[1])
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.go'])[0])
+    await flush()
+    expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.done', { version: '1.1.0' }))
+    expect(allText(ctl.body)).not.toContain(EN['agentCatalog.upd.backup_head'])
+  })
+
+  it('V8: a running agent is offered a restart; Restart now calls the restart route; 409 says it was stopped on purpose', async () => {
+    for (const [reply, text] of [[{ ok: true, status: 200 }, EN['agentCatalog.upd.restart_ok']], [{ ok: false, status: 409 }, EN['agentCatalog.upd.restart_stopped']], [{ ok: false, status: 500 }, EN['agentCatalog.upd.restart_failed']]] as const) {
+      const env = dialogEnv({ check: [ok(PLAIN)], apply: [DONE], restart: [reply] })
+      const ctl = await runApply(env, PLAIN)
+      expect(allText(ctl.body)).toContain(EN['agentCatalog.upd.restart_note'])
+      expect(buttonByText(ctl.body, EN['agentCatalog.upd.close'])).toHaveLength(0)
+      await click(buttonByText(ctl.body, EN['agentCatalog.upd.restart_now'])[0])
+      expect(env.calls.filter((c) => c.url === '/api/agents/videos/restart')).toHaveLength(1)
+      expect(allText(ctl.body), String(reply.status)).toContain(text)
+    }
+  })
+
+  it('V8: a stopped agent gets no restart offer, Later closes', async () => {
+    const env = dialogEnv({ check: [ok(PLAIN)], apply: [DONE] })
+    const stopped = await runApply(env, PLAIN, { ...INST, running: false })
+    expect(buttonByText(stopped.body, EN['agentCatalog.upd.restart_now'])).toHaveLength(0)
+    const env2 = dialogEnv({ check: [ok(PLAIN)], apply: [DONE] })
+    const running = await runApply(env2, PLAIN)
+    await click(buttonByText(running.body, EN['agentCatalog.upd.later'])[0])
+    expect(running.overlay.closed).toBe(true)
+  })
+
+  it('Samu (#3595): an apply refused without our error field (a proxy 502) is measured like a lost answer', async () => {
+    const env = dialogEnv({ check: [ok(PLAIN)], apply: [{ ok: false, body: {} }], agents: [ok([{ name: 'videos', package: { slug: 'videos', version: '1.1.0' } }])] })
+    const ctl = await runApply(env, PLAIN, { ...INST, running: false })
+    expect(env.calls.some((c) => c.url === '/api/agents')).toBe(true)
+    expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.done', { version: '1.1.0' }))
+    // the measured success knows the decisions it sent: the backup notice stands there too
+    expect(allText(ctl.body)).toContain(EN['agentCatalog.upd.backup_head'])
+  })
+
+  it('V12: a lost answer with a trace that stays and an unchanged version is the interruption, with Finish update (a new check)', async () => {
+    const trace = { from: '1.0.0', to: '1.1.0', startedAt: '2026-12-17T09:42:00Z' }
+    const row = ok([{ name: 'videos', package: { slug: 'videos', version: '1.0.0' }, interruptedUpdate: trace }])
+    const env = dialogEnv({ check: [ok(PLAIN), ok({ ...PLAIN, interruptedUpdate: trace })], apply: ['throw'], agents: [row, ok([{ name: 'videos', package: { slug: 'videos', version: '1.0.0' }, interruptedUpdate: trace }])] })
+    const ctl = await runApply(env, PLAIN, INST, false)
+    await flush()
+    // the second measure waits for the timer
+    expect(env.calls.filter((c) => c.url === '/api/agents')).toHaveLength(1)
+    for (const fn of env.timers.splice(0)) fn()
+    await flush(); await flush()
+    expect(env.calls.filter((c) => c.url === '/api/agents')).toHaveLength(2)
+    expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.card_interrupted', { from: '1.0.0', to: '1.1.0' }))
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.finish'])[0])
+    expect(env.calls.filter((c) => c.url.endsWith('/package/check'))).toHaveLength(2)
+  })
+
+  it('V12: a trace that is gone on the second measure, at the target version, is a success', async () => {
+    const trace = { from: '1.0.0', to: '1.1.0', startedAt: '2026-12-17T09:42:00Z' }
+    const env = dialogEnv({ check: [ok(PLAIN)], apply: ['throw'], agents: [ok([{ name: 'videos', package: { slug: 'videos', version: '1.0.0' }, interruptedUpdate: trace }]), ok([{ name: 'videos', package: { slug: 'videos', version: '1.1.0' }, interruptedUpdate: null }])] })
+    const ctl = await runApply(env, PLAIN, { ...INST, running: false }, false)
+    await flush()
+    for (const fn of env.timers.splice(0)) fn()
+    await flush(); await flush()
+    expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.done', { version: '1.1.0' }))
+  })
+
+  it('the decide heading drops the count at zero', async () => {
+    const env = dialogEnv({ check: [ok(PLAIN)] })
+    const ctl = env.api.agentCatalogUpdateOpen(PKG, INST)!
+    await flush()
+    expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.decide_head', { n: 3 }))
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.take'])[0])
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.keep'])[0])
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.keep'])[1])
+    expect(allText(ctl.body)).toContain(EN['agentCatalog.upd.decide_head_done'])
+    expect(allText(ctl.body).some((x) => x.includes('(0'))).toBe(false)
+  })
+})
+
+describe('the card button (PR-B)', () => {
+  const pkg = { slug: 'videos', title: 'Videós asszisztens', version: '1.1.0', min_marveen_version: '1.0.0', kid: 'k1' }
+  const view = { catalog: { access: 'full' }, knownKids: ['k1'], marveenVersion: '1.56.0' }
+  it('Samu (#3595): a click while another install or update runs says why, instead of doing nothing', async () => {
+    const env = dialogEnv({ check: [] })
+    const card = env.api.agentCatalogCard(pkg, view, { videos: { ...INST, interrupted: null } })
+    env.api.agentCatalogState.busy = true
+    await click(buttonByText(card, EN['agentCatalog.upd.button'].replace('{version}', '1.1.0'))[0])
+    expect(allText(card)).toContain(EN['agentCatalog.upd.busy'])
+    expect(env.calls).toHaveLength(0)
+  })
+  it('V6: an interrupted update shows its line and Finish update; another catalog version warns about the backup', () => {
+    const env = dialogEnv({ check: [] })
+    const trace = { from: '1.0.0', to: '1.1.0', startedAt: 'x' }
+    const card = env.api.agentCatalogCard(pkg, view, { videos: { ...INST, interrupted: trace } })
+    expect(allText(card)).toContain(tFor(EN)('agentCatalog.upd.card_interrupted', { from: '1.0.0', to: '1.1.0' }))
+    expect(buttonByText(card, EN['agentCatalog.upd.finish'])).toHaveLength(1)
+    expect(allText(card).some((x) => x.includes('deletes the backup'))).toBe(false)
+    const other = env.api.agentCatalogCard({ ...pkg, version: '1.2.0' }, view, { videos: { ...INST, interrupted: trace } })
+    expect(allText(other)).toContain(tFor(EN)('agentCatalog.upd.card_interrupted_other', { to: '1.1.0', version: '1.2.0' }))
   })
 })
