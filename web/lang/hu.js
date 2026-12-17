@@ -3013,6 +3013,8 @@ window._i18n.hu = {
   'fleet.import.apply_confirm_title': 'Flotta importálása',
   'fleet.import.apply_confirm_ok': 'Importálás',
   'fleet.import.apply_success':   'Import sikeresen elvégezve.',
+  'fleet.import.would_drop':      'Kanban: {comments} komment és {events} kártya-esemény kimarad, mert a kártyájuk nincs ezen a gépen, és az import sem írja.',
+  'fleet.import.dropped':         'Kanban: {comments} komment és {events} kártya-esemény kimaradt, mert a kártyájuk nincs ezen a gépen, és az import sem írta.',
   'fleet.import.error':           'Import hiba',
 
   'fleet.stat.main_agent':        'Fő ügynök',

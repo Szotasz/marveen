@@ -338,3 +338,70 @@ describe('fleet import: comments and events whose card is not on this host (KANB
     expect(dry.wouldCreate.kanbanComments).toBe(1)
   })
 })
+
+// IMPORTDROPPED1217 (follow-up to #3354): the skip above is counted, and the owner sees the number BEFORE the apply.
+// The dry run's wouldDrop has to equal what the apply then really leaves out: the apply's own counter AND the rows
+// that are actually missing from the database afterwards. The shapes: a card skipped for missing fields, a deleted
+// card's events (the export keeps them), a card already on this host (lands, not dropped), and rows the apply
+// skips for another reason (no card_id, an emptied comment, an event without to_status: not counted as dropped).
+describe('fleet import: the dry run counts the comments and events the apply leaves out (IMPORTDROPPED1217)', () => {
+  const fleetOf = (kanban: Record<string, unknown>) => JSON.stringify({
+    ...JSON.parse(fleetWith([])), kanban: { cards: [], comments: [], cardEvents: [], labels: [], cardLabels: [], ...kanban },
+  })
+  const card = (id: string) => ({
+    id, title: `Card ${id}`, status: 'planned', priority: 'normal', sort_order: 0, created_at: 1, updated_at: 1,
+  })
+  const comment = (cardId: unknown, content = `comment ${String(cardId)}`) => ({ card_id: cardId, author: 'Geri', content, created_at: 1 })
+  const event = (cardId: unknown, at = 1, to: unknown = 'in_progress') => ({ card_id: cardId, from_status: 'planned', to_status: to, actor: 'Geri', created_at: at })
+  const count = (table: string) => (getDb().prepare(`SELECT COUNT(1) AS n FROM ${table}`).get() as { n: number }).n
+
+  type Dry = { wouldDrop: { kanbanComments: number; kanbanCardEvents: number }; wouldCreate: { kanbanComments: number } }
+  type Applied = { errors?: string[]; dropped: { kanbanComments: number; kanbanCardEvents: number } }
+
+  it('the dry run number equals the apply counter and the rows really missing afterwards', () => {
+    initDatabase(':memory:')
+    // a card already on this host: its rows land although the export does not carry the card
+    getDb().prepare("INSERT INTO kanban_cards (id, title, status, priority, sort_order, created_at, updated_at) VALUES ('c-here', 'Here', 'planned', 'normal', 0, 1, 1)").run()
+    const body = fleetOf({
+      cards: [card('c-ok'), { ...card('c-broken'), sort_order: null }],
+      comments: [
+        comment('c-ok'), comment('c-here'),
+        comment('c-broken'), comment('c-deleted'), comment('c-deleted', 'second'),
+        // skipped for another reason: not a dropped-for-its-card row
+        comment(undefined), comment('c-deleted', '\u202E\u2066'),
+      ],
+      cardEvents: [
+        event('c-ok'), event('c-here'),
+        event('c-broken'), event('c-deleted', 1), event('c-deleted', 2), event('c-deleted', 3),
+        event(undefined), event('c-deleted', 4, null),
+      ],
+    })
+    const dry = importFleet(body, { apply: false }) as unknown as Dry
+    expect(dry.wouldDrop).toEqual({ kanbanComments: 3, kanbanCardEvents: 4 })
+
+    const comments = (JSON.parse(body).kanban.comments as unknown[]).length
+    const events = (JSON.parse(body).kanban.cardEvents as unknown[]).length
+    const applied = importFleet(body, { apply: true }) as unknown as Applied
+    expect(applied.errors ?? []).toEqual([])
+    expect(applied.dropped).toEqual(dry.wouldDrop)
+    // the rows really missing: what the export carried, less what landed, less the other-reason skips (2 and 2)
+    expect(comments - count('kanban_comments') - 2).toBe(dry.wouldDrop.kanbanComments)
+    expect(events - count('kanban_card_events') - 2).toBe(dry.wouldDrop.kanbanCardEvents)
+    // and what landed is exactly the rows of the cards that are here now
+    expect(getDb().prepare('SELECT DISTINCT card_id FROM kanban_comments ORDER BY card_id').all()).toEqual([{ card_id: 'c-here' }, { card_id: 'c-ok' }])
+    expect(getDb().prepare('SELECT DISTINCT card_id FROM kanban_card_events ORDER BY card_id').all()).toEqual([{ card_id: 'c-here' }, { card_id: 'c-ok' }])
+  })
+
+  it('a second import of the same export drops the same rows again, and nothing is dropped when every card is there', () => {
+    initDatabase(':memory:')
+    const withOrphans = fleetOf({ cards: [card('c1')], comments: [comment('c1'), comment('gone')], cardEvents: [event('gone')] })
+    importFleet(withOrphans, { apply: true })
+    const again = importFleet(withOrphans, { apply: false }) as unknown as Dry
+    expect(again.wouldDrop).toEqual({ kanbanComments: 1, kanbanCardEvents: 1 })
+    expect((importFleet(withOrphans, { apply: true }) as unknown as Applied).dropped).toEqual({ kanbanComments: 1, kanbanCardEvents: 1 })
+
+    const clean = fleetOf({ cards: [card('c2')], comments: [comment('c2')], cardEvents: [event('c2')] })
+    expect((importFleet(clean, { apply: false }) as unknown as Dry).wouldDrop).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
+    expect((importFleet(clean, { apply: true }) as unknown as Applied).dropped).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
+  })
+})

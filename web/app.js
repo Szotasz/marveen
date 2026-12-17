@@ -16127,7 +16127,10 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
 
     const wc = data.wouldCreate || {}
     const hasErrors = data.errors && data.errors.length > 0
-    const hasWarnings = data.warnings && data.warnings.length > 0
+    // IMPORTDROPPED1217: the comments and events the apply will leave out, shown with the warnings before the apply
+    const dropLine = fleetDroppedLine(data.wouldDrop, 'fleet.import.would_drop')
+    const warningLines = [...(data.warnings || []), ...(dropLine ? [dropLine] : [])]
+    const hasWarnings = warningLines.length > 0
 
     resultEl.className = `fleet-dry-run-result ${hasErrors ? 'has-errors' : 'ok'}`
     resultEl.hidden = false
@@ -16169,7 +16172,7 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
       ${agentNames.length ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:6px">${t('fleet.stat.agent_names')}: ${escapeHtml(agentNames.join(', '))}</div>` : ''}
       ` : ''}
       ${hasErrors ? `<div class="fleet-dry-run-errors">${data.errors.map(e => escapeHtml(e)).join('<br>')}</div>` : ''}
-      ${hasWarnings ? `<div class="fleet-dry-run-warnings">⚠️ ${data.warnings.map(w => escapeHtml(w)).join('<br>')}</div>` : ''}
+      ${hasWarnings ? `<div class="fleet-dry-run-warnings">⚠️ ${warningLines.map(w => escapeHtml(w)).join('<br>')}</div>` : ''}
     `
 
     if (!hasErrors) {
@@ -16184,6 +16187,14 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
     btn.querySelector('.btn-loading').hidden = true
   }
 })
+
+// IMPORTDROPPED1217: one line for the kanban comments and card events a fleet import leaves out because their card is
+// neither on this machine nor written by the import; null when there are none (or an older server sent no count).
+function fleetDroppedLine(drop, key) {
+  const comments = Number(drop && drop.kanbanComments) || 0
+  const events = Number(drop && drop.kanbanCardEvents) || 0
+  return comments + events > 0 ? t(key, { comments, events }) : null
+}
 
 document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
   if (!fleetLastBody) return
@@ -16215,6 +16226,7 @@ document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
 
     const imp = data.imported || {}
     const agentNames = Array.isArray(imp.agents) ? imp.agents : []
+    const droppedLine = fleetDroppedLine(data.dropped, 'fleet.import.dropped')
 
     resultEl.className = 'fleet-apply-result'
     resultEl.hidden = false
@@ -16228,6 +16240,7 @@ document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
         <div>${t('fleet.stat.skills')}: ${imp.globalSkills ?? 0}</div>
         <div>${t('fleet.stat.tasks')}: ${imp.scheduledTasks ?? 0}</div>
       </div>
+      ${droppedLine ? `<div class="fleet-dry-run-warnings">⚠️ ${escapeHtml(droppedLine)}</div>` : ''}
     `
 
     fleetLastBody = null
