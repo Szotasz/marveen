@@ -68,7 +68,7 @@ describe('Dream Engine recurring-errors bucket (30 days)', () => {
       expect(b0).toContain('"memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json"')
       expect(b0).toContain('listing(ag, "cold")')
       expect(b0).toContain('agents-list')
-      expect(b0).toContain('30 * 86400')
+      expect(b0).toContain('- 2592000  # 30 days, in seconds')
       expect(b0).toContain('logs(ag, 29, 0)')
       expect(b0).not.toMatch(/^\s*sqlite3 /m)
       expect(b0).not.toContain('-24 hours')

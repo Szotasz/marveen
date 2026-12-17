@@ -34,7 +34,7 @@ def api(*args):
         raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
     return json.loads(r.stdout)
 today = datetime.date.today()
-since = int(time.time()) - 30 * 86400  # 30 days, in seconds
+since = int(time.time()) - 2592000  # 30 days, in seconds
 def logs(ag, hi, lo):  # days back, hi >= lo (29 = the 30th day back, 0 = today)
     out = []
     for d in range(hi, lo - 1, -1):
