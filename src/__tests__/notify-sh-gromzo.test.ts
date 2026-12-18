@@ -21,6 +21,7 @@ interface Opts {
   env?: string
   telegram?: 'ok' | 'fail' | 'none'
   ready?: boolean
+  store?: 'absent'
 }
 
 function install(o: Opts): string {
@@ -39,8 +40,16 @@ function install(o: Opts): string {
   const tg = o.telegram ?? 'ok'
   const env = 'MAIN_AGENT_ID=marveen\nWEB_PORT=1\n'
     + (tg === 'none' ? '' : 'TELEGRAM_BOT_TOKEN=123:abc\nALLOWED_CHAT_ID=1268077055\n')
-    + (o.mode !== undefined ? `NOTIFY_GROMZO=${o.mode}\n` : '') + (o.env ?? '')
+    + (o.env ?? '')
   writeFileSync(join(dir, '.env'), env)
+  // The switch is overrides-only: notify.sh reads it through dist/settings-store.js. The stand-in answers from
+  // store/config-overrides.json only (the store's answer for a key whose loosening .env line never counts).
+  if (o.mode !== undefined) writeFileSync(join(dir, 'store', 'config-overrides.json'), JSON.stringify({ NOTIFY_GROMZO: o.mode }))
+  if (o.store !== 'absent') {
+    writeFileSync(join(dir, 'dist', 'settings-store.js'),
+      `import { readFileSync } from 'node:fs'\nexport function getEffectiveSettingValue(k) {\n`
+      + `  try { return JSON.parse(readFileSync(${JSON.stringify(join(dir, 'store', 'config-overrides.json'))}, 'utf-8'))[k] ?? 'off' } catch { return 'off' }\n}\n`)
+  }
   writeFileSync(join(dir, 'bin', 'curl'), `#!/bin/bash\ntouch "${join(dir, 'TELEGRAM_ATTEMPTED')}"\necho '${tg === 'fail' ? '{"ok":false,"description":"x"}' : '{"ok":true}'}'\n`)
   chmodSync(join(dir, 'bin', 'curl'), 0o755)
   // The main agent's Gromzo channel: a usable socket path, its token, the plugin registered.
@@ -75,6 +84,18 @@ describe('notify.sh, NOTIFY_GROMZO off (default): nothing changes', () => {
       expect(kept(root)).toEqual([])
     })
   }
+  it('a .env line NOTIFY_GROMZO=fallback does not count (overrides-only): exit 1, nothing kept', () => {
+    const root = install({ slack: slackFail, env: 'NOTIFY_GROMZO=fallback\n' })
+    const r = run(root)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('NOTIFY_TELEGRAM_FALLBACK=0')
+    expect(kept(root)).toEqual([])
+  })
+  it('fallback in the overrides, but no dist/settings-store.js -> off: exit 1, nothing kept', () => {
+    const root = install({ slack: slackFail, mode: 'fallback', store: 'absent' })
+    expect(run(root).status).toBe(1)
+    expect(kept(root)).toEqual([])
+  })
 })
 
 describe('notify.sh, NOTIFY_GROMZO=fallback', () => {

@@ -569,6 +569,9 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/hooks/marveen-commands.py', // TELEGRAM_OWNER_USER_ID mirror, parity-tested above
     'scripts/patch-discord-plugin.py', // DISCORD_PLUGIN_EXT / DISCORD_OWNER_USER_ID mirror, parity-tested above
     'scripts/bash-sandbox-sync.mjs', // BASH_SANDBOX_AGENTS through dist/web/bash-sandbox.js (WDSANDBOXMARKER1119)
+    // SLACKNOTIFYGROMZO1218: NOTIFY_GROMZO through dist/settings-store.js (never setting_value, which falls back to
+    // .env); its other mention is the NOTIFY_SLACK_TARGET comment, the target itself read by slack-notify.mjs
+    'scripts/notify.sh',
   ])
   // file -> pinned mention count (comments and messages only, measured 2026-11-04)
   const MENTION_ONLY: Record<string, number> = {
@@ -577,7 +580,6 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // WDSANDBOXMARKER1119: + a log line naming BASH_SANDBOX_AGENTS; the list is read by scripts/bash-sandbox-sync.mjs
     'scripts/watchdog.sh': 2,
     'scripts/self-pace-gate.mjs': 1,
-    'scripts/notify.sh': 1,
     // WDSANDBOXMARKER1119: + a comment on the protected store/bash-sandbox directory
     // MAINEXTRAHOOKS1123: + 5 EXTRA_HOOKS_MAIN_AGENT_WRITE (comments, and the EXTRA_HOOKS_SWITCH constant that
     // mainExtraHooksWriteOn reads, an override-only mirror parity-tested above; the full deny texts are in the docs)

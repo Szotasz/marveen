@@ -143,7 +143,17 @@ TELEGRAM_FALLBACK_OFF=0
 # Gromzo channel (main_gromzo_primary_ready, the twin of the dashboard's check). "on" hands over only while the
 # dashboard saw the channel alive a moment ago (--require-live); otherwise the old chain runs, nothing waits.
 # Exit 0 from gromzo_keep = kept and reported; 1 = not kept, the caller goes on.
-GROMZO_MODE="$(setting_value NOTIFY_GROMZO)"
+# The switch is overrides-only (any change re-routes owner notifications): a .env line that loosens it never counts,
+# so it is read through the settings store, like slack-notify.mjs reads the Slack targets, never with setting_value
+# (that one falls back to .env). No node or no dist: off.
+GROMZO_MODE=""
+if command -v node >/dev/null 2>&1 && [ -f "$PROJECT_DIR/dist/settings-store.js" ]; then
+  GROMZO_MODE="$(node -e '
+    import(process.argv[1]).then((m) => {
+      try { process.stdout.write(String(m.getEffectiveSettingValue("NOTIFY_GROMZO") ?? "").trim()) } catch {}
+    }).catch(() => {})
+  ' "$PROJECT_DIR/dist/settings-store.js" 2>/dev/null)"
+fi
 GROMZO_TEXT="$MESSAGE"
 gromzo_keep() {
   _gnote="$1"; _glive="$2"

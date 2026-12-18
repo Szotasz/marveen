@@ -38,7 +38,7 @@ try {
 } catch (err) {
   out({ ok: false, error: `no build: ${err instanceof Error ? err.message : String(err)}` }, 1)
 }
-// --require-live (NOTIFY_GROMZO=on): only while the dashboard saw the Gromzo channel alive a moment ago; otherwise
+// --require-live (notify.sh's "on" mode): only while the dashboard saw the Gromzo channel alive a moment ago; otherwise
 // nothing is written and the caller sends the old way (exit 2, like slack-notify.mjs's "nothing to do").
 if (requireLive) {
   let raw = ''
