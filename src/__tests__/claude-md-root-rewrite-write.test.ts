@@ -95,6 +95,21 @@ describe('ensureProjectRootInClaudeMd writes the re-anchored file back', () => {
     expect(read('agent-c')).toBe(current)
   })
 
+  // HOSTMOVEMAINMD1218: the main agent's CLAUDE.md lives at the project root, and it is the one re-anchored.
+  it('re-anchors the main agent CLAUDE.md at the project root, never an agents/<main>/CLAUDE.md', () => {
+    const mainMd = join(tmpRoot, 'CLAUDE.md')
+    const mainText = FOREIGN + `node ${OLD_ROOT}/scripts/skill-lint.mjs <skill-folder>\n`
+    writeFileSync(mainMd, mainText, 'utf-8')
+    expect(ensureProjectRootInClaudeMd('agent-main')).toBe(true)
+    const after = readFileSync(mainMd, 'utf-8')
+    expect(after).not.toContain(OLD_ROOT)
+    expect(after).toContain(`node ${NEW_ROOT}/scripts/skill-lint.mjs <skill-folder>`)
+    expect(existsSync(join(tmpRoot, 'agents', 'agent-main', 'CLAUDE.md'))).toBe(false)
+    // Idempotent like a sub-agent's.
+    expect(ensureProjectRootInClaudeMd('agent-main')).toBe(false)
+    expect(readFileSync(mainMd, 'utf-8')).toBe(after)
+  })
+
   it('returns false for an agent without a CLAUDE.md and creates none', () => {
     mkdirSync(join(tmpRoot, 'agents', 'agent-d'), { recursive: true })
     expect(ensureProjectRootInClaudeMd('agent-d')).toBe(false)
