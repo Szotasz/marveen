@@ -44,7 +44,7 @@ export type MainCfgKind = 'own-login' | 'plan-token' | 'isolated' | 'shared'
 export type MainAuthEffective = 'api' | 'subscription' | 'keyonly' | 'none' | 'marked' | 'stopped'
 export type MainAuthConflict = 'own-login' | 'plan-token' | 'custom-provider' | 'no-key' | 'own-team'
   | 'marker-unreadable' | 'marker-token' | 'marker-api-mode' | 'marker-own-login' | 'marker-custom-provider' | 'marker-base-url'
-  | 'marker-settings-credential'
+  | 'marker-settings-credential' | 'marker-stored-login'
   // SUBMARKER1217: never a decision, only a launch's verdict: the marked files did not land, or the decision did not
   // come back at all (no node or dist, an older dist, an error) while the marker exists.
   | 'marker-write-failed' | 'marker-undecided'
@@ -75,6 +75,10 @@ export interface MainAuthInputs {
   /** SUBMARKER1217: what in a Claude settings file would put another credential, provider or endpoint in front of the
    *  marked token ('' or absent = nothing; the file kind and the key, never a value). Gathered for a marked launch only. */
   settingsCredential?: string
+  /** SUBMARKER1217 (review): true when the Claude config dir a marked launch checked (cfgDir, else <home>/.claude)
+   *  holds a stored Claude Code login (.credentials.json), which Claude Code uses in place of
+   *  CLAUDE_CODE_OAUTH_TOKEN. Gathered for a marked launch only; the file is never read. */
+  storedLogin?: boolean
   home?: string
 }
 
@@ -251,6 +255,20 @@ export function settingsCredentialSource(files: ReadonlyArray<{ kind: string; pa
   return ''
 }
 
+/** SUBMARKER1217 (review): is there a stored Claude Code login in the config dir a marked launch checks? Only
+ *  lstat, never a read. Absent (ENOENT, or ENOTDIR on the way) is no; anything that is there, whatever its type
+ *  (file, directory, symlink, a dangling one too), is yes, and so is any other error: it cannot be ruled out. */
+export function storedLoginPresent(cfgDir: string | null, home: string): boolean {
+  const path = join(cfgDir ?? join(home, '.claude'), '.credentials.json')
+  try {
+    lstatSync(path)
+    return true
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    return !(code === 'ENOENT' || code === 'ENOTDIR')
+  }
+}
+
 function stoppedDecision(i: MainAuthInputs, reason: MainAuthConflict): MainAuthDecision {
   return {
     configured: i.authMode === 'api' ? 'api' : 'shared', effective: 'stopped', keySource: null, key: '', token: '',
@@ -269,6 +287,7 @@ export function decideMainAuth(i: MainAuthInputs): MainAuthDecision {
     if (i.cfgKind === 'own-login') return stoppedDecision(i, 'marker-own-login')
     if ((i.envBaseUrl ?? '').trim() !== '') return stoppedDecision(i, 'marker-base-url')
     if ((i.settingsCredential ?? '') !== '') return stoppedDecision(i, 'marker-settings-credential')
+    if (i.storedLogin) return stoppedDecision(i, 'marker-stored-login')
     // With no config dir the settings were checked in <home>/.claude (markerSettingsFiles); an inherited
     // CLAUDE_CONFIG_DIR would make the pane read another dir's settings, so that pane drops it (a launch with a
     // config dir exports its own dir, the one that was checked).
@@ -513,6 +532,7 @@ export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null
   try { envText = readFileSync(join(root, '.env'), 'utf-8') } catch { /* none */ }
   // SUBMARKER1217: first, so a marked launch never reads the vault (and can never end in 'kept').
   const marker = readSubscriptionMarker(root, envText)
+  const storedLogin = marker === null ? false : storedLoginPresent(cfgDir, opts.home ?? homedir())
   const settingsCredential = marker === null ? ''
     : settingsCredentialSource(markerSettingsFiles(root, cfgDir, opts.home ?? homedir(), opts.managedSettings))
   const tokenFile = join(root, 'store', '.claude-oauth-token')
@@ -541,6 +561,7 @@ export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null
     marker,
     envBaseUrl: envFileValue(envText, 'ANTHROPIC_BASE_URL'),
     settingsCredential,
+    storedLogin,
   }
 }
 
@@ -579,6 +600,7 @@ export function mainAuthConflictText(c: MainAuthConflict | null): string | null 
     case 'marker-custom-provider': return 'the subscription marker is set, but the main agent runs on a custom provider'
     case 'marker-base-url': return 'the subscription marker is set, but the install env file sets ANTHROPIC_BASE_URL'
     case 'marker-settings-credential': return 'the subscription marker is set, but a Claude settings file sets another credential, provider or endpoint (an env key, apiKeyHelper or customHeadersHelper)'
+    case 'marker-stored-login': return 'the subscription marker is set, but the checked Claude config dir holds a stored Claude login (.credentials.json), which Claude Code would use instead of the marked token'
     case 'marker-write-failed': return 'the subscription marker is set, but the credential files of the launch could not be written'
     case 'marker-undecided': return 'the subscription marker is set, but the credential decision did not come back (no node or build, or an error)'
     default: return null

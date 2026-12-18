@@ -3,7 +3,7 @@
 // post-file's unset cannot reach it, and an apiKeyHelper or a cloud-provider switch outranks CLAUDE_CODE_OAUTH_TOKEN.
 // Throwaway dirs only: the vault and the agent config are mocked, and no test reads the machine's settings files.
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,7 +17,7 @@ vi.mock('../web/agent-config.js', async (orig) => ({
 
 const {
   decideMainAuth, gatherMainAuthInputs, mainAuthPaths, MainAuthMarkedStop, MARKER_SETTINGS_ENV_KEYS, MARKER_SETTINGS_HELPER_KEYS, markerSettingsFiles,
-  prepareMainAuth, settingsCredentialSource,
+  mainAuthConflictText, prepareMainAuth, settingsCredentialSource, storedLoginPresent,
 } = await import('../web/main-auth.js')
 const { managedSettingsPath } = await import('../web/org-managed-settings.js')
 type MainAuthInputs = import('../web/main-auth.js').MainAuthInputs
@@ -283,5 +283,102 @@ describe('gather and prepare read the settings for a marked launch only', () => 
     expect(result).toEqual({ ok: true, failed: [] })
     expect(readFileSync(mainAuthPaths(store).paneAuthPost, 'utf-8').split('\n')[0])
       .toBe('unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CONFIG_DIR')
+  })
+})
+
+describe('stored Claude login (.credentials.json) in the checked config dir', () => {
+  const ok = { ok: true as const, token: SELECTED }
+  const install = (marked: boolean) => {
+    const root = tmp('mauth-s-root-')
+    const projectRoot = join(root, 'project')
+    mkdirSync(join(projectRoot, 'store'), { recursive: true })
+    writeFileSync(join(projectRoot, '.env'), `CLAUDE_CODE_OAUTH_TOKEN=${SELECTED}\n`)
+    if (marked) writeFileSync(join(projectRoot, '.env.sub-required'), hex(SELECTED))
+    return { root, opts: { projectRoot, mainAgentId: 'm', home: join(root, 'home'), managedSettings: join(root, 'managed', 'managed-settings.json') } }
+  }
+  const stop = (fn: () => unknown) => {
+    let err: unknown
+    try { fn() } catch (e) { err = e }
+    return err as InstanceType<typeof MainAuthMarkedStop>
+  }
+
+  it('storedLoginPresent: absent is no; a file, a directory, a dangling symlink is yes; ENOTDIR is no', () => {
+    const home = join(tmp(), 'home')
+    mkdirSync(home)
+    expect(storedLoginPresent(null, home)).toBe(false)
+    const f = join(home, '.claude', '.credentials.json')
+    put(f, '{}')
+    expect(storedLoginPresent(null, home)).toBe(true)
+    rmSync(f)
+    mkdirSync(f)
+    expect(storedLoginPresent(null, home)).toBe(true)
+    rmSync(f, { recursive: true })
+    symlinkSync(join(home, 'nowhere'), f)
+    expect(storedLoginPresent(null, home)).toBe(true)
+    const home2 = tmp()
+    writeFileSync(join(home2, '.claude'), 'not a dir')
+    expect(storedLoginPresent(null, home2)).toBe(false)
+  })
+  it('storedLoginPresent: with a cfgDir only that dir counts', () => {
+    const root = tmp()
+    const home = join(root, 'home')
+    const cfg = join(root, 'cfg')
+    put(join(home, '.claude', '.credentials.json'), '{}')
+    mkdirSync(cfg)
+    expect(storedLoginPresent(cfg, home)).toBe(false)
+    put(join(cfg, '.credentials.json'), '{}')
+    expect(storedLoginPresent(cfg, home)).toBe(true)
+  })
+  it('storedLoginPresent: any other error counts, since a login cannot be ruled out (a name too long: ENAMETOOLONG)', () => {
+    // A path component over NAME_MAX (255) fails lstat with ENAMETOOLONG on Linux and macOS, as root too.
+    expect(storedLoginPresent(join(tmp(), 'c'.repeat(300)), join(tmp(), 'home'))).toBe(true)
+  })
+
+  it('decideMainAuth: marked stops on a stored login, passes without one', () => {
+    const d = decideMainAuth(base({ marker: ok, storedLogin: true }))
+    expect(d.effective).toBe('stopped')
+    expect(d.conflict).toBe('marker-stored-login')
+    expect(decideMainAuth(base({ marker: ok, storedLogin: false })).effective).toBe('marked')
+    expect(decideMainAuth(base({ marker: ok })).effective).toBe('marked')
+  })
+  it('decideMainAuth: without a marker the field changes nothing', () => {
+    expect(decideMainAuth(base({ storedLogin: true }))).toEqual(decideMainAuth(base({ storedLogin: false })))
+  })
+  it('decideMainAuth: an earlier stop wins', () => {
+    expect(decideMainAuth(base({ marker: ok, storedLogin: true, cfgKind: 'own-login', cfgDir: '/own' })).conflict).toBe('marker-own-login')
+    expect(decideMainAuth(base({ marker: ok, storedLogin: true, settingsCredential: 'x' })).conflict).toBe('marker-settings-credential')
+  })
+
+  it('a marked prepare stops on a stored login and writes nothing; without it the launch is marked', () => {
+    const { opts } = install(true)
+    expect(prepareMainAuth('shared', null, tmp('mauth-s-store-'), opts).decision.effective).toBe('marked')
+    put(join(opts.home, '.claude', '.credentials.json'), '{}')
+    const store = tmp('mauth-s-store-')
+    const err = stop(() => prepareMainAuth('shared', null, store, opts))
+    expect(err).toBeInstanceOf(MainAuthMarkedStop)
+    expect(err.message.endsWith('(marker-stored-login)')).toBe(true)
+    expect(err.reason).toBe('marker-stored-login')
+    expect(readdirSync(store)).toEqual([])
+  })
+  it('a config dir is checked in place of the home', () => {
+    const { root, opts } = install(true)
+    put(join(opts.home, '.claude', '.credentials.json'), '{}')
+    const cfg = join(root, 'cfg')
+    mkdirSync(cfg)
+    expect(prepareMainAuth('plan-token', cfg, tmp('mauth-s-store-'), opts).decision.effective).toBe('marked')
+    put(join(cfg, '.credentials.json'), '{}')
+    expect(stop(() => prepareMainAuth('plan-token', cfg, tmp('mauth-s-store-'), opts)).reason).toBe('marker-stored-login')
+  })
+  it('without a marker file storedLogin is false even when the file exists', () => {
+    const { opts } = install(false)
+    put(join(opts.home, '.claude', '.credentials.json'), '{}')
+    expect(gatherMainAuthInputs('shared', null, opts).storedLogin).toBe(false)
+    writeFileSync(join(opts.projectRoot, '.env.sub-required'), hex(SELECTED))
+    expect(gatherMainAuthInputs('shared', null, opts).storedLogin).toBe(true)
+  })
+  it('mainAuthConflictText names the file without a path', () => {
+    const t = mainAuthConflictText('marker-stored-login')
+    expect(t).toContain('.credentials.json')
+    expect(t).not.toContain('/')
   })
 })
