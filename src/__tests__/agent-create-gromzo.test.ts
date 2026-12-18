@@ -436,6 +436,16 @@ describe('email_send on the owner\'s Gromzo app', () => {
       expect(f.calls).toEqual([])
     }
   })
+  it('a letter over mxd\'s 32 KiB row limit (too_large): refused, no row, one alert naming too_large and the id', async () => {
+    const a = mailRequest()
+    const f = fake((r) => (r.verb === 'decision_post' ? { ok: false, error: 'too_large' } : ready(r)))
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('refused')
+    expect(getApprovalGromzoPost(a.id)).toBeUndefined()
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0]).toContain('too_large')
+    expect(f.alerts[0]).toContain(a.id)
+    expect(f.alerts[0].startsWith('[email_send]')).toBe(true)
+  })
   it('the mxd kind and gate are email_send, never a reserved one', () => {
     expect(GROMZO_KINDS.email_send).toMatchObject({ kind: 'email_send', gate: 'email_send', label: 'email_send' })
     expect(mxdKindAllowed(GROMZO_KINDS.email_send.kind)).toBe(true)
