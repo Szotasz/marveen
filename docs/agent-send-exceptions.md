@@ -386,6 +386,14 @@ every MCP `send_email` stays denied for every sub-agent, as before.
   the exact envelope: to, cc, bcc, subject and body, and for a reply the
   original message (`reply_to_uid` and `reply_to_folder` join the anchor as
   `reply_to`). The approval is used once, within 30 minutes of the decision.
+- The anchor also carries `sender_tool`, the full tool name
+  (`mcp__<server>__send_email`), when a grant in the store names that tool
+  (MCPSENDANCHOR1218). The same letter through two granted servers has two
+  anchors, so an approval given for one is not consumed by the other. The owner's
+  card shows it as "Küldő eszköz" / "Sending tool", never as the account. A tool
+  no grant names keeps its anchor byte for byte. Granting a tool changes the
+  anchor of its pending requests, so check for open approved requests before
+  issuing or removing a grant.
 - Known limit: the gate checks the config files at the call. The running server
   is the one the session loaded at its start. A `${VAR}` reference in a
   definition is pinned as its raw text; its resolved value comes from the

@@ -2054,6 +2054,80 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err = run_gate(store, reply)
     check("MCPSENDGRANT3581: ... once (the replay is denied as used)", code == 2 and "FEL LETT HASZNALVA" in err, f"exit={code}")
 
+# MCPSENDANCHOR1218: a send through an mcpSend grant binds the full tool name (sender_tool) into the anchor, so the same
+# letter through two granted servers has two anchors and an approval for one is not consumed by the other. A tool no
+# grant names keeps its anchor byte for byte.
+with tempfile.TemporaryDirectory() as td:
+    def via(server, **extra):
+        ti = {"to": "a@b.hu", "subject": "Teszt tárgy", "body": "Kedves Ügyfelünk! Törzs."}
+        ti.update(extra)
+        return {"tool_name": f"mcp__{server}__send_email", "tool_input": ti}
+
+    def write_grants(store, value):
+        if isinstance(value, bytes):
+            with open(os.path.join(store, "agent-send-exceptions.json"), "wb") as fh:
+                fh.write(value)
+            return
+        with open(os.path.join(store, "agent-send-exceptions.json"), "w", encoding="utf-8") as fh:
+            fh.write(value if isinstance(value, str) else json.dumps(value))
+
+    PIN = {"type": "stdio", "command": "/usr/bin/true", "args": [], "cwd": None, "envSha256": None}
+
+    def denied_anchor(store, payload):
+        code, _, err = run_gate(store, payload)
+        return (anchor_from_stderr(err) if code == 2 and "NINCS jovahagyas" in err else None), err
+
+    plain_store = make_store(os.path.join(td, "nogrant"), level=2)
+    base, _ = denied_anchor(plain_store, via("posta-info"))
+    free_plain, _ = denied_anchor(plain_store, via("posta-szabad"))
+    store = make_store(os.path.join(td, "granted"), level=2)
+    write_grants(store, {"mcpSend": {
+        "dani": [{"server": "posta-info", "tool": "send_email", "pin": PIN}],
+        "geri": [{"server": "posta-masik", "tool": "send_email", "pin": PIN}],
+        "nora": [{"server": "posta-x", "tool": "reply_all", "pin": PIN}]}})
+    a_info, err_info = denied_anchor(store, via("posta-info"))
+    a_masik, _ = denied_anchor(store, via("posta-masik"))
+    a_free, _ = denied_anchor(store, via("posta-szabad"))
+    a_x, _ = denied_anchor(store, via("posta-x"))
+    check("MCPSENDANCHOR1218: the same letter through two granted servers -> two different anchors, neither the old one",
+          None not in (base, a_info, a_masik) and len({base, a_info, a_masik}) == 3, f"{base} {a_info} {a_masik}")
+    check("MCPSENDANCHOR1218: a tool no grant names keeps its anchor byte for byte (also a grant for another tool)",
+          None not in (a_free, free_plain, a_x) and a_free == free_plain and a_x == base, f"{a_free} {free_plain} {a_x} {base}")
+    env_lines = [ln for ln in err_info.splitlines() if ln.startswith('{"envelope":')]
+    envelope = json.loads(env_lines[0])["envelope"] if len(env_lines) == 1 else {}
+    canon = json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    check("MCPSENDANCHOR1218: the payload names sender_tool and re-hashes to the printed anchor; the deny shows the tool",
+          envelope.get("sender_tool") == "mcp__posta-info__send_email"
+          and hashlib.sha256(canon.encode("utf-8")).hexdigest() == a_info
+          and "Kuldo eszkoz: mcp__posta-info__send_email" in err_info, f"envelope={envelope!r}")
+    approve(store, a_info)
+    code, _, err = run_gate(store, via("posta-masik"))
+    check("MCPSENDANCHOR1218: the approval for posta-info does not let the same letter out through posta-masik",
+          code == 2 and "NINCS jovahagyas" in err and unconsumed_rows(store) == 1, f"exit={code} err={err[:150]!r}")
+    code, out, _ = run_gate(store, via("posta-info"))
+    check("MCPSENDANCHOR1218: the letter through posta-info consumes its own approval",
+          code == 0 and "felhasznalva" in out and unconsumed_rows(store) == 0, f"exit={code} out={out[:150]!r}")
+    for label, value in (("an unreadable grants file", "{not json"), ("a grants file without mcpSend", {"agents": {}}),
+                         ("an mcpSend of the wrong shape", {"mcpSend": {"dani": {"server": "posta-info"}}}),
+                         # Iris #3616: an invalid UTF-8 byte in ANOTHER part of the file; the send gate now decodes as
+                         # strictly (TextDecoder fatal), so neither gate sees the grant (its test: email-send-gate-mcp-send-grant).
+                         ("an invalid UTF-8 byte elsewhere in the file", json.dumps({"agents": {"x": {"note": "@@"}}, "mcpSend": {
+                             "dani": [{"server": "posta-info", "tool": "send_email", "pin": PIN}]}}).encode().replace(b"@@", b"\xff"))):
+        write_grants(store, value)
+        check(f"MCPSENDANCHOR1218: {label} adds nothing (the old anchor, no crash)",
+              denied_anchor(store, via("posta-info"))[0] == base, label)
+    # One letter, ONE anchor across the approval gate and the credential gate.
+    write_grants(store, {"mcpSend": {"dani": [{"server": "posta-info", "tool": "send_email", "pin": PIN}]}})
+    gate_for(store, GATE)
+    spec = importlib.util.spec_from_file_location(
+        "credential_gate_anchor1218",
+        os.path.join(os.path.dirname(os.path.abspath(store)), "scripts", "hooks", "credential-gate.py"))
+    cg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cg)
+    letter, _ = cg.letter_of(via("posta-info")["tool_name"], via("posta-info")["tool_input"])
+    check("MCPSENDANCHOR1218: the credential gate computes the same anchor for the granted send",
+          cg.content_anchor(letter) == a_info, f"{cg.content_anchor(letter)} != {a_info}")
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)

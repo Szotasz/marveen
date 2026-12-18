@@ -225,9 +225,12 @@ export function validMcpSendGrant(list) {
   return true
 }
 
-export function readAgentSendExceptions() {
+export function readAgentSendExceptions(path = AGENT_SEND_EXCEPTIONS_PATH) {
   try {
-    const config = JSON.parse(readFileSync(AGENT_SEND_EXCEPTIONS_PATH, 'utf8'))
+    // MCPSENDANCHOR1218 (Iris #3616): decoded strictly, as the py approval gate reads it (strict UTF-8, a BOM refused):
+    // a file with an invalid byte anywhere gives no grant in either gate. The lenient 'utf8' read replaced the byte, so
+    // this gate saw an mcpSend grant the py gate did not, and the letter was anchored without sender_tool.
+    const config = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path)))
     if (!config || typeof config !== 'object' || Array.isArray(config)) return {}
     const out = {}
     const agentsOk = !!config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents)
