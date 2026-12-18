@@ -72,8 +72,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       launch.policySettings = [...resolved.sources.map(s => s.settings as Record<string, unknown>), resolved.effective as Record<string, unknown>]
     } catch {
       // An unsupported SDK manifest, a different CLI version or a failing resolveSettings leave policySettings unset,
-      // so the complete inline text is kept. A MISSING SDK never gets here: the scaffold import below fails first and
-      // the preflight exits non-zero; the launch group's restore script then brings the complete text back.
+      // so the complete inline text is kept. A MISSING SDK also lands here, but the scaffold import below then fails
+      // too (dist/agent.js imports the SDK statically), so the preflight exits non-zero before writing anything; the
+      // launch group's restore script then brings the complete text back.
     }
   }
   const { ensureApiHelperSection } = await import('./agent-scaffold.js')
