@@ -27,73 +27,102 @@ The levels of the two categories control steps 2 and 4:
 
 If the config is missing, unreadable, or the key is not in it (the command above prints nothing) → level 1: only report, do not archive and do not ping. This is the level of `seed-config`; a missing config must not switch on the most permissive behavior.
 
-## Data access: the dashboard API, through the helper (NO `sqlite3`)
+## Data access: the dashboard API, through the helper (NO `sqlite3`, NO token on the command line)
 
 Do NOT open the database (`store/claudeclaw.db`) directly, neither with the `sqlite3` command nor with the
 python `sqlite3` module: the `sqlite3` command is not installed on every machine, and the governance gate
-also forbids the agent direct database access. The queries of steps 4b and 4c and of the Pitfalls go
-through the `bash {{INSTALL_DIR}}/scripts/marveen-api.sh <verb>` helper; the helper reads the token itself,
-it never goes on the command line. The blocks below run under `python3 -I -` and call the helper.
+also forbids the agent direct database access. EVERY step's queries and writes (the Pitfalls' ones too) go
+through the `bash {{INSTALL_DIR}}/scripts/marveen-api.sh <verb>` helper; the helper resolves the token and
+the port itself, the token never goes on the command line. The blocks below run under `python3 -I -` and
+call the helper.
 The helper's exit code: 0 ok, 1 the server returned an error, 2 bad call, 3 the dashboard did not answer.
 The blocks stop at the first non-zero code with an `ERROR: ...` line: the step is then NOT measured, and
 the report says `not measured`, not zero.
 
 The verbs this round uses:
 - `kanban-list --json`: the cards that are not archived, every field (`created_at`, `updated_at`,
-  `last_status_at` in seconds);
+  `last_status_at` in seconds); it has no status filter, the blocks filter themselves;
+- `kanban-stuck --planned-days 7 --active-days 3 --json`: the raw answer of the stuck detector
+  (`examined`, `stuck[]`, `waiting{examined, overdue[], without_deadline}`);
+- `kanban-archive <card-id> --actor {{MAIN_AGENT_ID}}`: archive one card (`--actor` names who archived);
+- `kanban-comment <card-id> {{MAIN_AGENT_ID}} <file> --automated`: an automated comment (the text FROM A
+  FILE, written there first with the Write tool); because of `--automated` the stuck detector never counts it
+  as work;
 - `kanban-comments <card-id> --json`: one card's comments as a JSON list, in ascending `created_at` order
   (an unknown card is an error, not an empty list); without `--json` it prints rows for reading (`#id author
   time`, then the whole text), do not `json.loads` that;
 - `messages-list <agent> --limit 200 [--before <message-id>]`: the agent's conversation (what it sent OR
   received), newest first, at most 200 per call; `--before` gives the older page;
-- `agents-list`: the sub-agents (`name` field); the main agent (`{{MAIN_AGENT_ID}}`) is NOT in it.
+- `agents-list`: the sub-agents (`name` field); the main agent (`{{MAIN_AGENT_ID}}`) is NOT in it;
+- `message {{MAIN_AGENT_ID}} <recipient> <file>`: an inter-agent message (the text FROM A FILE); only the
+  `OK id=<n>` output means it went out.
 
 ## Procedure
 
 1. **Read the state file**: `store/kanban-audit-state.json` holds the `last_audit_at` Unix timestamp. On the first run it is null -> do not ping anyone, only set the state.
 
-   Use the dashboard API to reach the board, NOT the `sqlite3` CLI (see Pitfalls).
-   The port comes from `.env`, so it also works on a non-default port:
-   ```bash
-   PORT="$(sed -n 's/^WEB_PORT=//p' {{INSTALL_DIR}}/.env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
-   TOKEN="$(cat {{INSTALL_DIR}}/store/.dashboard-token)"
-   ```
+   Use the helper to reach the board (see Data access above), NOT the `sqlite3` CLI and NOT a token call of
+   your own (see Pitfalls). No separate preparation (port, token) is needed: the helper takes care of it.
 
-2. **Cleanup**: archive done cards older than 7 days (list them first, then archive them one by one):
+2. **Cleanup**: archive done cards older than 7 days (list them first, then archive them one by one). By
+   default the block ONLY lists; it archives only with `ARCHIVAL=1`, and give that only at level 3 (level 2
+   and 1: the list and the number go into the proposal or the report):
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban" | python3 -c "
-import json,sys,time
-cut=int(time.time())-7*86400
-d=[c for c in json.load(sys.stdin) if c.get('status')=='done' and not c.get('archived_at')]
-o=[c for c in d if (c.get('updated_at') or 0) < cut]
+ARCHIVAL="${ARCHIVAL:-0}" python3 -I - <<'PY'
+import json, os, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args, parse=True):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout) if parse else r.stdout
+cut = int(time.time()) - 7*86400
+d = [c for c in api("kanban-list", "--json") if c.get('status') == 'done' and not c.get('archived_at')]
+o = [c for c in d if (c.get('updated_at') or 0) < cut]
 print(f'Cleanup: examined={len(d)}, hits={len(o)}' + ('' if d else ' (could not measure)'))
-for c in o: print(c['id'])
-" | tail -n +2 | while read -r id; do
-     curl -s -X POST -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban/$id/archive" >/dev/null
-   done
+for c in o:
+    print(' ', c['id'])
+if os.environ.get("ARCHIVAL") == "1":
+    n = 0
+    for c in o:
+        api("kanban-archive", c['id'], "--actor", "{{MAIN_AGENT_ID}}", parse=False)
+        n += 1
+    print(f'Archived: {n}/{len(o)}')
+PY
    ```
+   If an `ERROR:` line comes during archiving, the cards before it are already archived, the failing one and
+   the ones after it are not: the report gets the failing card's id and the `ERROR:` line.
 
-3. **Stuck task detection** (started and not moved since, not only `in_progress`; the logic lives in `/api/kanban/stuck`):
+3. **Stuck task detection** (started and not moved since, not only `in_progress`; the logic lives in `/api/kanban/stuck`, the `kanban-stuck` verb calls it):
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban/stuck?planned_days=7&active_days=3" | python3 -c "
-import json,sys,time
-d=json.load(sys.stdin)
-print(f\"Stuck: examined={d['examined']}, hits={len(d['stuck'])}\" + ('' if d['examined'] else ' (could not measure)'))
-now=int(time.time())
+python3 -I - <<'PY'
+import json, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+d = api("kanban-stuck", "--planned-days", "7", "--active-days", "3", "--json")
+print(f"Stuck: examined={d['examined']}, hits={len(d['stuck'])}" + ('' if d['examined'] else ' (could not measure)'))
+now = int(time.time())
 for c in sorted(d['stuck'], key=lambda c: -c['last_activity']):
-    print(' ', c['id'], '|', (c.get('assignee') or '-'), '|', round((now-c['last_activity'])/3600.0,1), 'h |', c['title'])
-w=d['waiting']
-print(f\"Waiting: {w['examined']}, overdue: {len(w['overdue'])}, without deadline: {w['without_deadline']}\")
+    print(' ', c['id'], '|', (c.get('assignee') or '-'), '|', round((now - c['last_activity']) / 3600.0, 1), 'h |', c['title'])
+w = d['waiting']
+print(f"Waiting: {w['examined']}, overdue: {len(w['overdue'])}, without deadline: {w['without_deadline']}")
 for c in w['overdue']:
     print(' ', c['id'], '|', (c.get('assignee') or '-'), '|', c['overdue_days'], 'days late |', c['title'])
-"
+PY
    ```
-   Only the assignee's own, non-automated comment counts as a work trace. Write bulk or automated comments with `"automated": true` (POST `/api/kanban/<id>/comments`). `waiting` is not idleness: report the overdue ones to the owner, do not ping them.
+   Only the assignee's own, non-automated comment counts as a work trace. Write bulk or automated comments with the `--automated` switch: `bash {{INSTALL_DIR}}/scripts/marveen-api.sh kanban-comment <id> {{MAIN_AGENT_ID}} <file> --automated` (the body gets `"automated": true`; write the text into the file with the Write tool first). An automated comment bumps `updated_at` too (see the Pitfalls), the flag only speaks to the stuck detector. `waiting` is not idleness: report the overdue ones to the owner, do not ping them.
 
 4. **Stuck task -> ping**: for every stuck card, send an inter-agent message to the assignee (except to {{MAIN_AGENT_ID}} and to an empty assignee):
    ```
    "Kanban audit: {card_id} ({title}) has been in_progress for {hours_stale}h without movement (since the previous audit). Update the status (done/waiting) or add a comment saying what is blocking it."
    ```
+   Write the text of the message with the Write tool into the file `{{INSTALL_DIR}}/api-uzenet.txt`, and send it:
+   `bash {{INSTALL_DIR}}/scripts/marveen-api.sh message {{MAIN_AGENT_ID}} <assignee> {{INSTALL_DIR}}/api-uzenet.txt`.
+   Only the `OK id=<n>` output means it went out. One file, one send: write, send, and only then the next one.
 
 4b. **WAITING ROUND CHECK** (since 2026-07-27, the full text is in the reference file): `~/.claude/scheduled-tasks/kanban-audit/references/kanban-audit-step4b-waiting.md`.
    **MANDATORY to read when executing step 4**: the query and the decision rules (CROSSER / NEW ENTRY) are there and must not be skipped.
@@ -186,7 +215,7 @@ PY
    **THE BROADER LESSON: a written rule next to which the QUERY stays the old one is worth as much as an
    unwritten rule.** The text and the code must be fixed AT THE SAME TIME, otherwise the skill contradicts itself.
    If there is a hit, the card did not get done by itself: send it to its assignee, and add a
-   comment to the card saying the send-out was made up for by the audit.
+   comment to the card saying the send-out was made up for by the audit (`kanban-comment <id> {{MAIN_AGENT_ID}} <file> --automated`).
    **ZERO HITS ALONE IS NOT PROOF: RUN A POSITIVE CONTROL (2026-08-23 20:2x, measured).**
    The fresh window is typically empty, and the empty set looks exactly like a query that never fires.
    So also run the detector once on the FULL open set (with `KIKULD_TELJES=1`, without the fresh-window filter):
@@ -250,14 +279,22 @@ PY
    (according to the CHECK in the `kanban_cards` schema, `testing` is also valid). Such a card does not show up in ANY
    detector (measured case 2026-09-16: `17d07456`, `testing`, since 2026-09-05); for the audit it does not exist.
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban" | python3 -c "
-import json,sys,time
-COVERED={'planned','in_progress','waiting','done'}
-for c in json.load(sys.stdin):
-    if c.get('archived_at') or c.get('status') in COVERED: continue
-    age=(time.time()-(c.get('updated_at') or 0))/86400
-    print(c['id'][:8],'|',c.get('status'),'|',round(age,1),'days without movement |',(c.get('title') or '')[:50])
-"
+python3 -I - <<'PY'
+import json, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+COVERED = {'planned', 'in_progress', 'waiting', 'done'}
+cards = [c for c in api("kanban-list", "--json") if not c.get('archived_at')]
+hits = [c for c in cards if c.get('status') not in COVERED]
+print(f'Uncovered status: examined={len(cards)}, hits={len(hits)}' + ('' if cards else ' (could not measure)'))
+for c in hits:
+    age = (time.time() - (c.get('updated_at') or 0)) / 86400
+    print(c['id'][:8], '|', c.get('status'), '|', round(age, 1), 'days without movement |', (c.get('title') or '')[:50])
+PY
    ```
    **If there is a hit:** it goes into the round's report with ID, status and age, and it also
    goes out on Telegram (point 7), because the stuck and the
@@ -271,23 +308,46 @@ for c in json.load(sys.stdin):
    (measured case: 17 cards, from +16 minutes to +189 minutes). `updated_at` is authoritative, the time copied into the title is not:
    this is denormalization, and the copy can drift.
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban" | python3 -c "
-import json,sys,datetime,re
+python3 -I - <<'PY'
+import datetime, json, re, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
 # IMPORTANT: the pattern must ALSO match the 'HH:1x' form, otherwise you get a silent zero
-pat=re.compile(r'(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d)[\dxX]')
-for c in json.load(sys.stdin):
-    if c.get('archived_at') or not c.get('updated_at'): continue
-    real=datetime.datetime.fromtimestamp(c['updated_at']); m=pat.search(c.get('title') or '')
-    if not m or m.group(1)!=real.strftime('%Y-%m-%d'): continue
-    d=(real.replace(hour=int(m.group(2)),minute=int(m.group(3))*10,second=0)-real).total_seconds()/60
-    if d>10: print(c['id'],'| title claims',m.group(0)[-5:],'| actual',real.strftime('%H:%M'),'| +%d min'%d)
-"
+pat = re.compile(r'(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d)[\dxX]')
+def drift(c):  # minutes the title claims ahead of updated_at, or None
+    if c.get('archived_at') or not c.get('updated_at'):
+        return None
+    real = datetime.datetime.fromtimestamp(c['updated_at']); m = pat.search(c.get('title') or '')
+    if not m or m.group(1) != real.strftime('%Y-%m-%d'):
+        return None
+    d = (real.replace(hour=int(m.group(2)), minute=int(m.group(3))*10, second=0) - real).total_seconds() / 60
+    return (m.group(0)[-5:], real.strftime('%H:%M'), d) if d > 10 else None
+# positive control, no card is written: a fixed probe whose title claims 11:2x for an updated_at of 10:00
+probe = {'id': 'CONTROL', 'title': '2026-01-15 11:2x control', 'updated_at': int(time.mktime((2026, 1, 15, 10, 0, 0, 0, 0, -1)))}
+if not drift(probe):
+    raise SystemExit("ERROR: the pattern does not even find the control title, the zero is not measured")
+cards = api("kanban-list", "--json")
+hits = [(c, drift(c)) for c in cards if drift(c)]
+print(f'Title stamp: examined={len(cards)}, hits={len(hits)}, control=ok' + ('' if cards else ' (could not measure)'))
+for c, (claim, real, d) in hits:
+    print(c['id'], '| title claims', claim, '| actual', real, '| +%d min' % d)
+PY
    ```
-   **If there is a hit:** fix the TITLE to the actual `updated_at` (do NOT move `updated_at`: this is
-   a stamp fix, not a state change), and write the count into the round's report. Do NOT rewrite
-   the comments: the history must stay readable, but the title is state, and the heartbeat works from it.
-   **Control, so the zero is not blind:** if there are 0 hits, also run it on a known positive
-   (a future time temporarily written into any card's title), otherwise a pattern error looks like zero.
+   **If there is a hit:** the round does NOT fix it, it only reports: the count and the card IDs go into the
+   report, fixing the title is manual (the card's assignee or the owner decides about it). Why: on any real
+   change of the title the dashboard also sets `updated_at` to the time of the change (and stamps the parent
+   chain and the field history too), so "fix the title, do not move `updated_at`" is not possible through the
+   API: the fixed title would differ again from the bumped `updated_at` at the moment of the write, and the
+   card would wrongly look fresh to the age-based detectors. Do not rewrite the comments either -- the
+   history must stay readable.
+   **Control, so the zero is not blind:** in every run the block also runs the pattern on a built-in, fixed
+   control title (it writes no card); if that is not a hit, it stops with an `ERROR:` line, and the step is
+   `not measured`.
+   Report: examined=N,hits=K,0→notmeasured.
 
 
 7. **Only write on Telegram if** (the first two conditions are COUNTED by their own block, do not decide them in your
@@ -299,25 +359,31 @@ for c in json.load(sys.stdin):
      agent's old stuck cards go only into the report; the main agent decides about them itself in this same round
      (see the Pitfalls).
      ```bash
-     curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban/stuck?planned_days=7&active_days=3" | python3 -c "
-import json,sys
-PLANNED_DAYS,ACTIVE_DAYS=7,3  # the same two numbers as in the URL (and in step 3)
+python3 -I - <<'PY'
+import json, subprocess
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
+PLANNED_DAYS,ACTIVE_DAYS=7,3  # the same two numbers as in the call (and in step 3)
 GRACE=900  # the state is written at the END of the run, the measurement runs earlier: a change in between would never be new
 MAIN='{{MAIN_AGENT_ID}}'.strip().lower()
 try: last=int(json.load(open('{{INSTALL_DIR}}/store/kanban-audit-state.json')).get('last_audit_at') or 0)
 except Exception: last=0
-d=json.load(sys.stdin)
+d=api("kanban-stuck", "--planned-days", "7", "--active-days", "3", "--json")
 counted=[]; own_old=[]
 for c in d['stuck']:
     limit=(ACTIVE_DAYS if c['status'] in ('in_progress','testing') else PLANNED_DAYS)*86400
     new=last>0 and c['last_activity']+limit>=last-GRACE  # it was not stuck yet at the previous audit
     own=(c.get('assignee') or '').strip().lower()==MAIN
     (own_old if own and not new else counted).append(c)
-print(f\"Stuck alert: examined={d['examined']}, stuck={len(d['stuck'])}, counted={len(counted)}, main agent old={len(own_old)}\" + ('' if d['examined'] else ' (could not measure)') + ('' if last else ' (first run: no previous audit, new cannot be measured)'))
+print(f"Stuck alert: examined={d['examined']}, stuck={len(d['stuck'])}, counted={len(counted)}, main agent old={len(own_old)}" + ('' if d['examined'] else ' (could not measure)') + ('' if last else ' (first run: no previous audit, new cannot be measured)'))
 for c in own_old:
     print('  report only:', c['id'], '|', c['status'], '|', c['idle_days'], 'days |', c['title'])
 print('OWNER ALERT: yes (3+ counted stuck)' if len(counted)>=3 else 'OWNER ALERT: no')
-"
+PY
      ```
    - **NEW blocker (waiting > 48h).** "New" is the point, not the 48 hours: `waiting` cards stand for a long time
      (they wait on the owner, on an outside person, on hardware), so the bare "waiting older than 48 hours" condition
@@ -326,14 +392,20 @@ print('OWNER ALERT: yes (3+ counted stuck)' if len(counted)>=3 else 'OWNER ALERT
      the age from `last_status_at` (how long it has been in this column), not from `updated_at`: a comment bumps
      that one too (see the Pitfalls).
      ```bash
-     curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban?status=waiting" | python3 -c "
-import json,sys,time
+python3 -I - <<'PY'
+import json, subprocess, time
+API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
+def api(*args):
+    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"ERROR: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
+    return json.loads(r.stdout)
 H48=48*3600
 GRACE=900  # as above: a crossing between the measurement and the state write must not be lost (rather twice than never)
 try: last=int(json.load(open('{{INSTALL_DIR}}/store/kanban-audit-state.json')).get('last_audit_at') or 0)
 except Exception: last=0
 now=int(time.time())
-w=[c for c in json.load(sys.stdin) if c.get('status')=='waiting' and not c.get('archived_at')]
+w=[c for c in api("kanban-list", "--json") if c.get('status')=='waiting' and not c.get('archived_at')]
 since=lambda c: c.get('last_status_at') or c.get('updated_at') or 0
 old=[c for c in w if now-since(c)>H48]
 new=[c for c in old if last>0 and since(c)+H48>=last-GRACE]  # it was still within 48 hours at the previous audit
@@ -341,7 +413,7 @@ print(f'Waiting > 48h: examined={len(w)}, over 48h={len(old)}, new={len(new)}' +
 for c in new:
     print(' ', c['id'], '|', (c.get('assignee') or '-'), '|', round((now-since(c))/3600.0,1), 'h |', c['title'])
 print('OWNER ALERT: yes (new blocker)' if new else 'OWNER ALERT: no')
-"
+PY
      ```
    - Card with a status no detector covers (6a): at most once a day about the same card, in the other rounds only in the report
    - **A HARD BLOCKER WAITING ON THE OWNER, regardless of status and age.**
@@ -368,4 +440,4 @@ The detailed list of pitfalls: `~/.claude/scheduled-tasks/kanban-audit/reference
 
 ## Verification
 - The state file was updated at the end of the run.
-- Inter-agent messages succeeded (200 response).
+- Inter-agent messages succeeded (`OK id=<n>` in the output).
