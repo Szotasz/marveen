@@ -29,11 +29,16 @@ assert_contains "the guard helpers were cut" "$(cat "$TMP/defs.sh")" 'admin_prer
 awk '/^MARVEEN_OFFICIAL_RAW=/{on=1} /^# shellcheck source=install-lang.sh$/{on=0} on' "$REPO/install-linux.sh" > "$TMP/guard.sh"
 assert_contains "the guard was cut" "$(cat "$TMP/guard.sh")" 'root_only_path "$__self"'
 
+# NODERECHECKFLAKE1218: each case gets its own dir by a counter. A random name repeated in a CI run, and the
+# second case inherited the first one's files; a dir that already exists now stops the run instead.
+CASE_N=0
 # run_pre <groups> <sudo -n ok 1/0> <uid> <missing pkgs> <node major> <gate json or ''> [linger yes|no|na]
 # PATH is ONLY the stub dir (+ the few real tools the block uses), so the runner's own loginctl/sudo
 # never decide a case.
 run_pre() {
-  local d="$TMP/p$RANDOM"; mkdir -p "$d/bin" "$d/etc"
+  CASE_N=$((CASE_N + 1)); local d="$TMP/p$CASE_N"
+  mkdir "$d" || { echo "FATAL: the case dir $d already exists" >&2; exit 1; }
+  mkdir -p "$d/bin" "$d/etc"
   local lg="${7:-yes}"
   for t in tr grep python3 cat; do ln -s "$(command -v $t)" "$d/bin/$t"; done
   if [ "$lg" != na ]; then
@@ -222,7 +227,9 @@ assert_contains "the swap step was cut with the pre-check" "$(cat "$TMP/preswap.
 # run_swap <groups> <sudo -n ok 1/0> <uid> <missing pkgs> <ADMIN_PREREQ 0/1> <answer to the swap prompt>
 # 1024 MB RAM, 0 swap. Every sudo call (not only -n) is logged to $d/sudo.log; nothing runs as root.
 run_swap() {
-  local d="$TMP/s$RANDOM"; mkdir -p "$d/bin" "$d/etc"
+  CASE_N=$((CASE_N + 1)); local d="$TMP/s$CASE_N"
+  mkdir "$d" || { echo "FATAL: the case dir $d already exists" >&2; exit 1; }
+  mkdir -p "$d/bin" "$d/etc"
   for t in tr grep python3 cat awk; do ln -s "$(command -v $t)" "$d/bin/$t"; done
   printf '#!/bin/bash\necho "Linger=yes"\n' > "$d/bin/loginctl"
   printf '#!/bin/bash\ncase "$1" in -u) echo %s ;; -un) echo qauser ;; -nG) echo "%s" ;; *) echo "uid=%s" ;; esac\n' "$3" "$1" "$3" > "$d/bin/id"

@@ -30,6 +30,10 @@ const agentRoot = (n: string) => join(AGENTS_BASE_DIR, n)
 // The plugin's MCP server is "gromzo", the plugin "gromzo-channel" (gromzo-marketplace.ts GROMZO_PLUGIN_KEY); the same
 // tool name the ledger and the reply guard already use (scripts/hooks/ledger-outbound.py GROMZO_REPLY_TOOL).
 const GROMZO_REPLY = 'mcp__plugin_gromzo-channel_gromzo__reply'
+// GROMZODECISIONCOPYGATE1218: the plugin's decision card (title, body, options).
+const GROMZO_DECISION = 'mcp__plugin_gromzo-channel_gromzo__decision_post'
+// The #3635 matcher, before decision_post joined: a settings file migrated in between carries it.
+const LEGACY_MATCHER = 'mcp__plugin_gromzo-channel_gromzo__reply'
 
 function cleanup(): void {
   const root = agentRoot(TEST_AGENT)
@@ -62,17 +66,19 @@ describe('scope and matcher', () => {
     expect(ensureGromzoCopyGate(MAIN_AGENT_ID)).toBe(false)
   })
 
-  it('names the plugin reply tool, and the main agent project settings route it to the copy gate', () => {
-    expect(GROMZO_COPY_GATE_MATCHER).toBe(GROMZO_REPLY)
-    const main = JSON.parse(readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8')) as
-      { hooks: { PreToolUse: Entry[] } }
-    const gated = main.hooks.PreToolUse.filter((e) => JSON.stringify(e).includes('outgoing-copy-gate.py') && routed(e.matcher, GROMZO_REPLY))
-    expect(gated).toHaveLength(1)
-    expect(gated[0].matcher).toBe(GROMZO_COPY_GATE_MATCHER)
+  it('names the plugin reply and decision_post tools, and the main agent project settings route both to the copy gate', () => {
+    for (const tool of [GROMZO_REPLY, GROMZO_DECISION]) {
+      expect(routed(GROMZO_COPY_GATE_MATCHER, tool), tool).toBe(true)
+      const main = JSON.parse(readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8')) as
+        { hooks: { PreToolUse: Entry[] } }
+      const gated = main.hooks.PreToolUse.filter((e) => JSON.stringify(e).includes('outgoing-copy-gate.py') && routed(e.matcher, tool))
+      expect(gated, tool).toHaveLength(1)
+      expect(gated[0].matcher).toBe(GROMZO_COPY_GATE_MATCHER)
+    }
   })
 
   it('the plugin tools that send no text are not routed to the gate', () => {
-    for (const t of ['typing', 'download_attachment']) expect(routed(GROMZO_COPY_GATE_MATCHER, `mcp__plugin_gromzo-channel_gromzo__${t}`)).toBe(false)
+    for (const t of ['typing', 'download_attachment', 'history']) expect(routed(GROMZO_COPY_GATE_MATCHER, `mcp__plugin_gromzo-channel_gromzo__${t}`)).toBe(false)
   })
 
   it("the hook's dispatch recognises the tool", () => {
@@ -80,6 +86,7 @@ describe('scope and matcher', () => {
     const m = gate.match(/if re\.search\(r"(gromzo[^"]*)", tool, re\.I\):\n(?:\s*#.*\n)*\s*channel_gate\(tool_input, "Gromzo"/)
     expect(m).not.toBeNull()
     expect(new RegExp(m![1], 'i').test(GROMZO_REPLY)).toBe(true)
+    expect(new RegExp(m![1], 'i').test(GROMZO_DECISION)).toBe(true)
   })
 })
 
@@ -124,6 +131,22 @@ describe('the final settings file', () => {
     for (const m of [TELEGRAM_COPY_GATE_MATCHER, SLACK_COPY_GATE_MATCHER, TEAMS_COPY_GATE_MATCHER]) {
       expect(copyEntries(after).some((e) => e.matcher === m)).toBe(true)
     }
+  })
+
+  it('the migration replaces the reply-only entry of #3635: one Gromzo entry, routing decision_post too', () => {
+    render(TEST_AGENT)
+    const path = agentSettingsPath(TEST_AGENT)
+    const s = JSON.parse(readFileSync(path, 'utf-8')) as { hooks: { PreToolUse: Entry[] } }
+    for (const e of s.hooks.PreToolUse) if (e.matcher === GROMZO_COPY_GATE_MATCHER) e.matcher = LEGACY_MATCHER
+    writeFileSync(path, JSON.stringify(s, null, 2))
+
+    expect(ensureGromzoCopyGate(TEST_AGENT)).toBe(true)
+    const after = JSON.parse(readFileSync(path, 'utf-8'))
+    const gated = (tool: string) => copyEntries(after).filter((e) => routed(e.matcher, tool))
+    expect(gated(GROMZO_REPLY)).toHaveLength(1)
+    expect(gated(GROMZO_DECISION)).toHaveLength(1)
+    expect(copyEntries(after).some((e) => e.matcher === LEGACY_MATCHER)).toBe(false)
+    expect(ensureGromzoCopyGate(TEST_AGENT)).toBe(false)
   })
 
   it('is a no-op on a wired agent (no rewrite churn at every boot)', () => {

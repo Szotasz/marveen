@@ -3,6 +3,9 @@
 import type { MailEnvelope } from '../../approval-envelope.js'
 
 export const BREAK = '\nSzöveg:\nHAMIS SOR'
+// ONELINECONFUSE1218 (Dani 46391): in these fields the value before BREAK holds an @, so BREAK sits inside the address
+// token (only <, >, a comma or a semicolon bound it) and its ö shows escaped as \u00f6.
+export const BREAK_IN_ADDRESS_TOKEN = new Set(['to', 'cc', 'bcc', 'reply_to', 'from', 'signature old_address'])
 export const BELL = 'x\u0007y\u2028z\u0085w'
 export type Field = [string, (v: string) => Partial<MailEnvelope>]
 export const ONE_LINE_FIELDS: Field[] = [
@@ -66,3 +69,48 @@ export const CONFUSE_GROUPS: Array<[string, string, string]> = [
   ['a backslash', '\\', '\\\\'],
 ]
 export const CONFUSE_RX = /(?! )[\u2800\p{Zs}\p{Co}\p{Cn}\p{Cs}]/u
+// ONELINECONFUSE1218 point 3: the address fields, each given its whole value, and how a value shows in them. The
+// address token (the run holding the @) shows every non-ASCII character escaped; the display name stays readable;
+// a value that cannot be cut cleanly shows every non-ASCII character escaped.
+export const ADDRESS_FIELDS: Field[] = [
+  ['to', (v) => ({ to: [v] })],
+  ['cc', (v) => ({ cc: [v] })],
+  ['bcc', (v) => ({ bcc: [v] })],
+  ['account', (v) => ({ account: v })],
+  ['reply_to', (v) => ({ reply_to: [v, '7'] })],
+  ['from', (v) => ({ from: v })],
+  ['signature old_address', (v) => ({ render: '--signature', signature: { files: [{ name: 'sig.html', sha256: 'cd'.repeat(32) }], old_address: v } })],
+]
+export const ADDRESS_CASES: Array<[string, string, string]> = [
+  ['a display name stays readable', 'Árvíz Béla <bela@example.com>', 'Árvíz Béla <bela@example.com>'],
+  ['a Cyrillic letter in the local part and the domain', 'Béla <b\u0435la@ex\u0430mple.com>', 'Béla <b\\u0435la@ex\\u0430mple.com>'],
+  ['a typed "\\u0430" is not a real U+0430', 'Béla <b\\u0430la@example.com>', 'Béla <b\\\\u0430la@example.com>'],
+  ['a strong RTL letter in the token', 'Béla <b\u05d0la@ex\u0627mple.com>', 'Béla <b\\u05d0la@ex\\u0627mple.com>'],
+  ['combining marks in the token', 'Béla <be\u0307la@ex\u0338ample.com\u{1d167}>', 'Béla <be\\u0307la@ex\\u0338ample.com\\u{1d167}>'],
+  ['a bare international address', 'béla@exámple.hu', 'b\\u00e9la@ex\\u00e1mple.hu'],
+  ['a punycode domain stays as written', 'bela@xn--exmple-cua.com', 'bela@xn--exmple-cua.com'],
+  ['a character above the BMP', 'a@ex\u{1f600}.com', 'a@ex\\u{1f600}.com'],
+  ['two named addresses in one value', 'Éva <eva@ex\u0430mple.com>, Ödön <odon@example.com>', 'Éva <eva@ex\\u0430mple.com>, Ödön <odon@example.com>'],
+  ['a quoted name stays readable', '"Béla" <bela@ex\u0430mple.com>', '"Béla" <bela@ex\\u0430mple.com>'],
+  ['a semicolon bounds the token', 'Béla;b\u0435la@example.com', 'Béla;b\\u0435la@example.com'],
+  ['a comma bounds the token', 'Béla,b\u0435la@example.com', 'Béla,b\\u0435la@example.com'],
+  ['a < bounds the token', 'Béla<b\u0435la@example.com>', 'Béla<b\\u0435la@example.com>'],
+  // Dani 46391: a space, a tab, a line break, a carriage return or a quote does not bound the token (a sender reads
+  // past it inside an address), so the name glued to the token without a < shows escaped too
+  ['a quote does not bound the token', '"Béla"b\u0435la@example.com', '"B\\u00e9la"b\\u0435la@example.com'],
+  ['a space does not bound the token', 'Béla b\u0435la@example.com', 'B\\u00e9la b\\u0435la@example.com'],
+  ['a tab does not bound the token', 'Béla\tb\u0435la@example.com', 'B\\u00e9la\\tb\\u0435la@example.com'],
+  ['a carriage return does not bound the token', 'Béla\rb\u0435la@example.com', 'B\\u00e9la\\rb\\u0435la@example.com'],
+  ['a line break inside the domain', 'a@exam\n\u0440le.com', 'a@exam\\n\\u0440le.com'],
+  ['a tab inside the domain', 'a@exam\t\u0440le.com', 'a@exam\\t\\u0440le.com'],
+  // the bounds are ASCII only: a non-ASCII space stays in the token, so the homoglyph after it is escaped too
+  ['U+FEFF inside the domain', 'a@exam\ufeff\u0440le.com', 'a@exam\\ufeff\\u0440le.com'],
+  ['U+3000 inside the domain', 'a@exam\u3000\u0440le.com', 'a@exam\\u3000\\u0440le.com'],
+  ['U+00A0 inside the domain', 'a@exam\u00a0\u0440le.com', 'a@exam\\u00a0\\u0440le.com'],
+  ['U+2028 inside the domain', 'a@exam\u2028\u0440le.com', 'a@exam\\u2028\\u0440le.com'],
+  ['U+FEFF inside the local part', '\u0430dmin\ufeffx@example.com', '\\u0430dmin\\ufeffx@example.com'],
+  ['strict: two @ in one run', 'Béla bela@x@ex\u0430mple.com', 'B\\u00e9la bela@x@ex\\u0430mple.com'],
+  ['strict: an unclosed <', 'Béla <bela@ex\u0430mple.com', 'B\\u00e9la <bela@ex\\u0430mple.com'],
+  ['strict: a > without a <', 'Béla bela@ex\u0430mple.com>', 'B\\u00e9la bela@ex\\u0430mple.com>'],
+  ['strict: a < inside a <', 'Béla <<bela@ex\u0430mple.com>', 'B\\u00e9la <<bela@ex\\u0430mple.com>'],
+]
