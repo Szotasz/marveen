@@ -778,6 +778,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
     '        "promise-list": ["dani"],',
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
+    '        "schedule-propose": ["dani", "t", j],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
