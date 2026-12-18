@@ -52,12 +52,15 @@ assert_eq "key C has a subkey with its own fingerprint" 1 "$( [ ${#FPR_C} = 40 ]
 
 # run_case <pkg manager> <node major already on PATH or 0> <key served: good|other|empty|multi|withsub|fail>
 #          <apt candidate major> <major a package install yields> [arch, default amd64]
-#          [pin: test|shipped|placeholder|empty|fpr:<value>, default test]
+#          [pin: test|shipped|placeholder|empty|fpr:<value>, default test] [rerun: our sources file already on disk]
 # The NodeSource paths are moved under the case dir. The fingerprint constant: pin=test sets it to key A, pin=shipped
 # keeps the real one (no test key matches it), pin=placeholder a non-hex value, pin=empty "". sudo runs its command as
 # the test user (logged), nothing as root.
 run_case() {
   local d="$TMP/c$RANDOM"; mkdir -p "$d/bin" "$d/root"
+  if [ "${8:-}" = rerun ]; then
+    mkdir -p "$d/root/etc/apt/sources.list.d"; echo "Types: deb (from the first run)" > "$d/root/etc/apt/sources.list.d/nodesource.sources"
+  fi
   [ "$2" != 0 ] && put_node "$d/bin" "$2"
   local src=""
   case "$3" in good) src="$TMP/key-a.asc" ;; other) src="$TMP/key-b.asc" ;; multi) src="$TMP/key-ab.asc" ;; withsub) src="$TMP/key-c.asc" ;; esac
@@ -202,6 +205,15 @@ assert_contains "npm added for the distro package" "$LOG" "npm"
 assert_not_contains "no download" "$LOG" "curl"
 assert_eq "nothing written" "" "$(written)"
 assert_contains "reached the end with 20" "$OUT" "REACHED-END node=20"
+
+echo "8b. a re-run after a partial first run: our sources file is there, the candidate is the repo's 22, no Node yet"
+echo "    -> the repository step again (idempotent), and nodejs without the distro's npm"
+run_case apt 0 good 22 22 amd64 test rerun
+assert_eq "rc" 0 "$RC"
+assert_contains "the key fetched again" "$LOG" "curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o"
+assert_contains "the sources file rewritten" "$(cat "$ROOT/etc/apt/sources.list.d/nodesource.sources")" "URIs: https://deb.nodesource.com/node_22.x"
+assert_eq "the final install has nodejs and no npm" "apt_run install -y ffmpeg nodejs -qq" "$(printf '%s\n' "$LOG" | grep -E '^apt_run install -y .*nodejs' | tail -1 | tr -s ' ')"
+assert_contains "reached the end with 22" "$OUT" "REACHED-END node=22"
 
 echo "9. dnf gives 18 -> the post-check stops it, with the rpm hint"
 run_case dnf 0 fail 0 18

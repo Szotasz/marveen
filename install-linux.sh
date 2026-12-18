@@ -868,10 +868,12 @@ if [ -n "$MISSING_PKGS" ]; then
       # ADMINPREREQNODEIMPL1218: the distro's own nodejs first, when its candidate meets the rule (Debian 13:
       # 20.19.2, measured); Debianon az npm kulon csomag. Otherwise the NodeSource repository through our own
       # steps (nodesource_repo_add): its nodejs package brings node and npm together. A failed step stops the
-      # install; there is no fallback to NodeSource's setup script.
+      # install; there is no fallback to NodeSource's setup script. With our sources file already on disk (a re-run
+      # after a partial first run) the candidate is the repository's, not the distro's: the repository step again
+      # (it is idempotent), without the distro's npm.
       apt_run update -qq
       NODE_CAND=$(apt_nodejs_candidate_major)
-      if [ "$NODE_CAND" -ge 20 ]; then
+      if [ "$NODE_CAND" -ge 20 ] && [ ! -e "$NODESOURCE_APT_SOURCES/nodesource.sources" ]; then
         echo -e "  Node.js: a disztro sajat nodejs (v${NODE_CAND}) + npm csomagja..."
         MISSING_PKGS="$MISSING_PKGS npm"
       else
