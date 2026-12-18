@@ -58,6 +58,9 @@ gpg --homedir "$G" --batch --armor --export c@example.invalid > "$TMP/key-c.asc"
 assert_eq "two distinct test keys" 1 "$( [ ${#FPR_A} = 40 ] && [ ${#FPR_B} = 40 ] && [ "$FPR_A" != "$FPR_B" ] && echo 1 || echo 0)"
 assert_eq "key C has a subkey with its own fingerprint" 1 "$( [ ${#FPR_C} = 40 ] && [ ${#FPR_C_SUB} = 40 ] && [ "$FPR_C" != "$FPR_C_SUB" ] && echo 1 || echo 0)"
 
+# NODERECHECKFLAKE1218: each case gets its own dir by a counter. A random name repeated in a CI run, and the
+# second case inherited the first one's files; a dir that already exists now stops the run instead.
+CASE_N=0
 # run_case <pkg manager> <node major already on PATH or 0>
 #          <key served: good|other|empty|multi|withsub|smuggle|smugglemsg|smugglex|fail; exportplus: key A served, and the
 #          gpg on PATH appends key B to what it exports>
@@ -67,7 +70,9 @@ assert_eq "key C has a subkey with its own fingerprint" 1 "$( [ ${#FPR_C} = 40 ]
 # keeps the real one (no test key matches it), pin=placeholder a non-hex value, pin=empty "". sudo runs its command as
 # the test user (logged), nothing as root.
 run_case() {
-  local d="$TMP/c$RANDOM"; mkdir -p "$d/bin" "$d/root"
+  CASE_N=$((CASE_N + 1)); local d="$TMP/c$CASE_N"
+  mkdir "$d" || { echo "FATAL: the case dir $d already exists" >&2; exit 1; }
+  mkdir -p "$d/bin" "$d/root"
   if [ "${8:-}" = rerun ]; then
     mkdir -p "$d/root/etc/apt/sources.list.d"; echo "Types: deb (from the first run)" > "$d/root/etc/apt/sources.list.d/nodesource.sources"
   fi
