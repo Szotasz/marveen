@@ -1,7 +1,17 @@
-import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { claudePidFromPsTable } from '../web/channel-plugin-unlock.js'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>()
+  return { ...real, execFileSync: vi.fn() }
+})
+vi.mock('../logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }))
+vi.mock('../platform.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../platform.js')>(),
+  resolveFromPath: () => '/usr/bin/tmux',
+}))
+
+import { execFileSync } from 'node:child_process'
+import { claudePidFromPsTable, schedulePluginUnlockAfterRespawn } from '../web/channel-plugin-unlock.js'
 
 // UNLOCKPANEPID1217: the unlock probe must look for the plugin poller under the
 // CLAUDE process, not under the tmux pane leader. Every channel session is
@@ -53,13 +63,64 @@ describe('claudePidFromPsTable', () => {
 })
 
 describe('runUnlockProbe feeds the resolved claude pid to the poller probe', () => {
-  const helper = readFileSync(join(__dirname, '..', 'web', 'channel-plugin-unlock.ts'), 'utf-8')
+  // Behaviour, not source text (review on #3604): driven through the real
+  // schedulePluginUnlockAfterRespawn with a fake tmux / ps / pgrep, so a
+  // getSessionClaudePid that still calls claudePidFromPsTable but returns the
+  // raw pane pid fails here. No child process runs.
+  const SH_PID = 3585959
+  const CLAUDE_PID = 3585963
+  const PS_TABLE = [
+    `${SH_PID}       1 sh`,
+    `${CLAUDE_PID} ${SH_PID} claude`,
+    `3586080 ${CLAUDE_PID} bun`,
+  ].join('\n')
+  let pgrepParents: string[]
+  let keys: string[]
 
-  it('getSessionClaudePid resolves through claudePidFromPsTable, not the raw pane_pid', () => {
-    const start = helper.indexOf('function getSessionClaudePid')
-    expect(start).toBeGreaterThan(0)
-    const body = helper.slice(start, helper.indexOf('\n}\n', start))
-    expect(body).toMatch(/claudePidFromPsTable\(panePid, table\)/)
-    expect(body).toMatch(/'-A', '-o', 'pid=,ppid=,comm='/)
+  beforeEach(() => {
+    vi.useFakeTimers()
+    pgrepParents = []
+    keys = []
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function fakeChildren(psTable: string) {
+    vi.mocked(execFileSync).mockImplementation(((file: string, args: readonly string[] = []) => {
+      if (args[0] === 'list-panes') return `${SH_PID}\n`
+      if (file === '/bin/ps') {
+        expect(args).toEqual(['-A', '-o', 'pid=,ppid=,comm='])
+        return psTable
+      }
+      if (file === '/usr/bin/pgrep') {
+        const parent = args[args.indexOf('-P') + 1]
+        pgrepParents.push(parent)
+        // The bun poller is a child of claude only, as on the measured host.
+        if (parent === String(CLAUDE_PID) && args.includes('bun')) return '3586080\n'
+        throw Object.assign(new Error('no match'), { status: 1 })
+      }
+      if (args[0] === 'send-keys') { keys.push(args.slice(3).join(' ')); return '' }
+      if (args[0] === 'capture-pane') return ''
+      throw new Error(`unexpected child process in test: ${file} ${args.join(' ')}`)
+    }) as unknown as typeof execFileSync)
+  }
+
+  it('wrapper shape: the poller probe runs under the claude pid, finds the poller, types nothing', async () => {
+    fakeChildren(PS_TABLE)
+    schedulePluginUnlockAfterRespawn('agent-pidtest', 'telegram')
+    await vi.advanceTimersByTimeAsync(35_000)
+    expect(pgrepParents.length).toBeGreaterThan(0)
+    expect(pgrepParents.every(p => p === String(CLAUDE_PID))).toBe(true)
+    expect(pgrepParents).not.toContain(String(SH_PID))
+    expect(keys).toEqual([])
+  })
+
+  it('no claude under the pane leader: no poller probe and no keystrokes', async () => {
+    fakeChildren(`${SH_PID}       1 sh`)
+    schedulePluginUnlockAfterRespawn('agent-pidtest', 'telegram')
+    await vi.advanceTimersByTimeAsync(35_000)
+    expect(pgrepParents).toEqual([])
+    expect(keys).toEqual([])
   })
 })
