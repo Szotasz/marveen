@@ -1591,6 +1591,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   }
   if (agentGetsTelegramCopyGate(name)) injectTelegramCopyGate(existing)
   if (agentGetsSlackCopyGate(name)) injectSlackCopyGate(existing)
+  if (agentGetsTeamsCopyGate(name)) injectTeamsCopyGate(existing)
   const senderRolePolicy = agentGetsSenderRoleGate(name) ? readAgentSenderRoleGatePolicy(name) : null
   if (senderRolePolicy) {
     injectSenderRoleGate(existing, senderRolePolicy)
@@ -2908,6 +2909,13 @@ export const TELEGRAM_COPY_GATE_MATCHER =
 export const SLACK_COPY_GATE_MATCHER =
   'mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message'
 
+// TEAMSCOPYGATE2-1218. The Teams tools that send text of ours, the same list as the main agent's committed project
+// settings (.claude/settings.json). Measured 2026-12-18: no sub-agent on this host owns a Teams bot yet; the matcher is
+// wired anyway, so the next install that gives one a Teams bot does not start without the gate.
+export const TEAMS_COPY_GATE_MATCHER =
+  'mcp__plugin_teams_teams__reply|mcp__plugin_teams_teams__edit_message|mcp__plugin_teams_teams__create_poll'
+  + '|mcp__plugin_teams_teams__dm_member|mcp__plugin_teams_teams__post_to_channel|mcp__plugin_teams_teams__send_file'
+
 // Which agents get the outgoing-copy gate on their Telegram send tools: every
 // sub-agent. The MAIN agent is exempt HERE only because it already carries the
 // same hook in its own committed project settings (.claude/settings.json);
@@ -2928,6 +2936,11 @@ export function agentGetsTelegramCopyGate(name: string): boolean {
 // Same rule for Slack: every sub-agent. The main agent carries both matchers in
 // its own committed project settings.
 export function agentGetsSlackCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID
+}
+
+// Same rule for Teams (TEAMSCOPYGATE2-1218): every sub-agent.
+export function agentGetsTeamsCopyGate(name: string): boolean {
   return name !== MAIN_AGENT_ID
 }
 
@@ -2977,6 +2990,29 @@ export function injectSlackCopyGate(existing: Record<string, unknown>): void {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
       return (e as { matcher?: unknown })?.matcher !== SLACK_COPY_GATE_MATCHER
+    }),
+    entry,
+  ]
+}
+
+// Same shape as injectTelegramCopyGate, for the Teams send tools (TEAMSCOPYGATE2-1218).
+export function injectTeamsCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: TEAMS_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return (e as { matcher?: unknown })?.matcher !== TEAMS_COPY_GATE_MATCHER
     }),
     entry,
   ]
@@ -3466,6 +3502,27 @@ export function ensureSlackCopyGate(name: string): boolean {
     && hookCommandWired(JSON.stringify(e), command))
   if (wiredHere) return false
   injectSlackCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Teams send tools (TEAMSCOPYGATE2-1218).
+export function ensureTeamsCopyGate(name: string): boolean {
+  if (!agentGetsTeamsCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === TEAMS_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectTeamsCopyGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }

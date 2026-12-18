@@ -286,8 +286,8 @@
         "id": "pre-tool-use/outgoing-copy-gate/teams-reply",
         "hook": "outgoing-copy-gate",
         "gate": true,
-        "purpose": "Copy QA gate on outgoing Teams reply / edit_message / create_poll text.",
-        "fingerprint": "9443057265ab2eaaf716c927fd7f50ccd5cc673d8ad185474fe694559efde8df"
+        "purpose": "Copy QA gate on outgoing Teams reply / edit_message / create_poll / dm_member / post_to_channel / send_file text.",
+        "fingerprint": "c0997ec23bd535359241ebdfe676b167b44cdc9d5a24dabbacbff0e4ec1c2a1d"
       },
       {
         "index": 12,
