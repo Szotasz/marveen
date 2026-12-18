@@ -325,6 +325,74 @@ grant, so the py approval gate and the scaffold, which read `agents` only,
 never meet a self-gated run. Removing the `selfGated` entry revokes it on the
 next invocation; no respawn is involved.
 
+## MCP send_email grants (`mcpSend`)
+
+Issue #3581. A top-level `mcpSend` map opens ONE named MCP `send_email` tool for
+ONE named sub-agent, and only through a per-letter approval. Without a grant
+every MCP `send_email` stays denied for every sub-agent, as before.
+
+```json
+{
+  "mcpSend": {
+    "botond": [
+      { "server": "posta-info", "tool": "send_email",
+        "pin": { "type": "http", "url": "https://mcp.example.test/posta-info",
+                 "headersSha256": null } }
+    ]
+  }
+}
+```
+
+- The tool name must be exactly `mcp__<server>__<tool>`. The server name may hold
+  only `A-Z a-z 0-9 _ -`, may not hold `__`, may not start or end with `_`, and may
+  not start with `plugin_` or `claude_ai_`; `tool` is
+  `send_email`. At most 16 items. An invalid item drops the agent's whole list.
+- `pin` is the server's whole definition, as a closed key set:
+  `{"type": "http"|"sse", "url": "https://...", "headersSha256": <hash>|null}` or
+  `{"type": "stdio", "command": "<absolute path>", "args": [...], "cwd": "<absolute path>"|null, "envSha256": <hash>|null}`.
+  `env` and `headers` hold secrets, so the pin carries the sha256 (64 lower-case
+  hex) of their canonical JSON: keys sorted by code point, no whitespace, UTF-8.
+  `null` means the definition has none, or an empty object. A missing key or a
+  malformed hash makes the grant invalid.
+- Make the pin with the read-only printer, never by hand:
+  `node scripts/email-send-gate.mjs --print-mcp-pin <agent> <server>`. It reads
+  the same layers as the gate, refuses a name defined differently in two
+  layers, and prints the pin JSON. It never prints an env or header value, and
+  its refusals name keys only. After a secret in `env` or `headers` changes, the
+  pin must be printed and set again.
+- On every call the gate reads the agent's MCP config layers
+  (`agents/<name>/.mcp.json`, the install root's `.mcp.json`,
+  `agents/<name>/.claude-config/.claude.json` and the session config dir's
+  `.claude.json`, user-level and every project map). Every definition of the
+  server name must be the pinned one: only the keys `type`, `command`, `args`,
+  `env`, `cwd` (stdio) or `type`, `url`, `headers` (http/sse) may stand in it,
+  any other key is refused, `env` and `headers` values must be strings and hash
+  to the pin, and `cwd` must equal the pin. No definition, an unreadable layer
+  or another definition anywhere means deny.
+- The send passes the send gate only when ALL of these hold:
+  - the `email_send` level is exactly 2: level 1 sends nothing, and level 3 is
+    refused too, because the grant means a per-letter approval;
+  - the py approval gate is bound in the agent's settings (the scaffold binds it
+    for a valid `mcpSend` grant, as for an `agents` grant; respawn after adding
+    one);
+  - the call carries only `to`, `cc`, `bcc`, `subject`, `body`, `reply_to_uid` and
+    `reply_to_folder` (the fields the approval anchor covers; any other non-empty
+    field is refused), `to` is not empty, `subject`, `body`, `reply_to_uid` and
+    `reply_to_folder` are strings when present, and `subject` and `body` are not
+    both empty;
+  - every recipient is one parseable address in the recipient ledger (`bcc`
+    included).
+- The py approval gate then needs an approved, unused `email_send` approval for
+  the exact envelope: to, cc, bcc, subject and body, and for a reply the
+  original message (`reply_to_uid` and `reply_to_folder` join the anchor as
+  `reply_to`). The approval is used once, within 30 minutes of the decision.
+- Known limit: the gate checks the config files at the call. The running server
+  is the one the session loaded at its start. A `${VAR}` reference in a
+  definition is pinned as its raw text; its resolved value comes from the
+  session's start environment, which the config layers do not hold. Writing the MCP config is refused
+  to sub-agents by the db-write gate. That is a text-based brake, the same
+  boundary as the script grants.
+
 ## Revoke
 
 Remove the agent's entry. The next spawn rewrites its settings and removes

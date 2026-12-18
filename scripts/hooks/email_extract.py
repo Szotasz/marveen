@@ -1066,6 +1066,10 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         for field, key in MCP_OPTIONAL_FIELDS:
             if ti.get(field) not in (None, ""):
                 harder[key] = str(ti[field])
+        # MCPSENDGRANT3581: an IMAP-connector send_email answers a message by reply_to_uid + reply_to_folder; the
+        # original joins the canon (as the harder-mail reply_to does, which overrides it below), only when present.
+        if ti.get("reply_to_uid") not in (None, ""):
+            harder["reply_to"] = [str(ti.get("reply_to_folder") or ""), str(ti["reply_to_uid"])]
         if is_harder_mail_tool(tool_name):
             to, reason, extra = _harder_send_envelope(ti, to, reason)
             harder.update(extra)
