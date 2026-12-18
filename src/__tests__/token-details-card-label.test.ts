@@ -34,11 +34,11 @@ const WINDOW = { _marveen: { name: 'Nova' } }
 
 const escapeHtml = (s: string) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-function render(rows: unknown[], colorCalls: string[] = []): string {
+function render(rows: unknown[], colorCalls: string[] = [], win: unknown = WINDOW): string {
   const tbody = { innerHTML: '' }
   const ctx: Record<string, unknown> = {
     document: { getElementById: (id: string) => (id === 'tuDetailsTbody' ? tbody : id === 'tuDetailsCount' ? { textContent: '' } : null) },
-    window: WINDOW,
+    window: win,
     t: (k: string, p?: Record<string, unknown>) => `${k}${p ? JSON.stringify(p) : ''}`,
     escapeHtml,
     tuFormatLocalDate: () => 'T',
@@ -215,5 +215,83 @@ describe('Token Monitor shows the renamed main agent by its display name (#3576)
     expect(el.innerHTML).not.toContain('white-space:nowrap">nova</span>')
     expect(el.innerHTML).toContain('white-space:nowrap">samu</span>')
     expect(colors).toEqual([MAIN_ID, 'samu'])
+  })
+})
+
+// ISSUE3576FOLLOW1217 (Samu 102503, review 6396581582): the display name is the owner's BOT_NAME, so a name with "<"
+// must come out escaped on the four HTML outputs; and the kanban card's token box tooltip reads the display name too.
+describe('a display name with "<" (#3576 follow-up)', () => {
+  const EVIL = { _marveen: { name: '<img src=x onerror=alert(1)>' } }
+  const SAFE = '&lt;img src=x onerror=alert(1)&gt;'
+  const RAW = '<img'
+
+  it('details table: escaped', () => {
+    const html = render([{ ...base, agent: MAIN_ID, taskCards: [] }], [], EVIL)
+    expect(html).toContain(`font-weight:600">${SAFE}</span>`)
+    expect(html).not.toContain(RAW)
+  })
+  it('summary card: escaped', () => {
+    const el = { innerHTML: '', querySelectorAll: () => [] }
+    const ctx: Record<string, unknown> = {
+      window: EVIL,
+      document: { getElementById: (id: string) => (id === 'tuSummaryCards' ? el : null) },
+      t: (k: string) => k, escapeHtml, tuSelectedAgent: '', tuCalcCostUSD: () => 0,
+      tuFormatTokens: (n: number) => String(n), tuFormatCostUSD: () => '$0', tuGetColor: () => '#000',
+      ROWS: [{ agent: MAIN_ID, totalInput: 1, totalCalls: 1 }],
+    }
+    vm.createContext(ctx)
+    vm.runInContext(`${DISPLAY}\n${extractFn('renderTuSummary')}\nrenderTuSummary(ROWS)`, ctx)
+    expect(el.innerHTML).toContain(`<div class="overview-stat-label">${SAFE}</div>`)
+    expect(el.innerHTML).not.toContain(RAW)
+  })
+  it('timeline hover tooltip: escaped', () => {
+    const loopStart = APP_JS.indexOf('      for (const seg of hit.segments) {')
+    const loopEnd = APP_JS.indexOf('      if (hit.segments.length > 1)', loopStart)
+    if (loopStart < 0 || loopEnd < 0) throw new Error('tooltip markers not found in web/app.js')
+    const ctx: Record<string, unknown> = {
+      window: EVIL, escapeHtml, tuFormatTokens: (n: number) => String(n), tuGetColor: () => '#000',
+      hit: { segments: [{ agent: MAIN_ID, val: 3 }] }, OUT: { html: '' },
+    }
+    vm.createContext(ctx)
+    vm.runInContext(`${DISPLAY}\nlet html = '', total = 0\n${APP_JS.slice(loopStart, loopEnd)}\nOUT.html = html`, ctx)
+    const html = (ctx.OUT as { html: string }).html
+    expect(html).toContain(`</span> ${SAFE}: 3</div>`)
+    expect(html).not.toContain(RAW)
+  })
+  it('MCP tool grid chip: escaped', () => {
+    const el = { innerHTML: '' }
+    const ctx: Record<string, unknown> = {
+      window: EVIL,
+      document: { getElementById: (id: string) => (id === 'tuToolStatsContent' ? el : id === 'tuToolAgentBreakdown' ? { checked: true } : null) },
+      t: (k: string) => k, escapeHtml, tuToolStatsData: null, tuMcpGroupKey: (n: string) => n, tuMcpServerFromTool: () => null,
+      tuCalcCostUSD: () => 0, tuFormatCostUSD: () => '$0', tuGetColor: () => '#000',
+      ROWS: [{ tool_name: 'Bash', count: 2, agents: MAIN_ID }],
+    }
+    vm.createContext(ctx)
+    vm.runInContext(`${DISPLAY}\n${extractFn('renderTuToolStats')}\nrenderTuToolStats(ROWS)`, ctx)
+    expect(el.innerHTML).toContain(`white-space:nowrap">${SAFE}</span>`)
+    expect(el.innerHTML).not.toContain(RAW)
+  })
+
+  it('kanban card token box: the tooltip reads the display name; the API call keeps the card id', async () => {
+    const run = async (agent: string) => {
+      const box = { hidden: true, title: '' }
+      const body = { textContent: '', appendChild: () => {} }
+      const urls: string[] = []
+      const ctx: Record<string, unknown> = {
+        window: WINDOW,
+        document: { getElementById: (id: string) => (id === 'cardDetailTokens' ? box : id === 'cardDetailTokensBody' ? body : null), createElement: () => ({ textContent: '' }) },
+        t: (k: string, p?: Record<string, unknown>) => `${k}${p ? JSON.stringify(p) : ''}`,
+        fetch: async (url: string) => { urls.push(url); return { ok: true, json: async () => ({ agent, totalCalls: 0, windows: [{ from: 1, to: 2 }], overlappingCards: 0 }) } },
+      }
+      vm.createContext(ctx)
+      await vm.runInContext(`${DISPLAY}\n${extractFn('formatTokenCount')}\n${extractFn('renderCardTokensSection')}\nrenderCardTokensSection({ id: 'c1' })`, ctx)
+      return { box, urls }
+    }
+    const main = await run(MAIN_ID)
+    expect(main.box.hidden).toBe(false)
+    expect(main.box.title).toBe('kanban.tokens.tooltip{"agent":"Nova"}')
+    expect(main.urls).toEqual(['/api/kanban/c1/tokens'])
+    expect((await run('samu')).box.title).toBe('kanban.tokens.tooltip{"agent":"samu"}')
   })
 })

@@ -3379,7 +3379,7 @@ async function renderCardTokensSection(card) {
     div.textContent = line
     body.appendChild(div)
   }
-  box.title = t('kanban.tokens.tooltip', { agent: data.agent })
+  box.title = t('kanban.tokens.tooltip', { agent: chatDisplayName(data.agent) })
   box.hidden = false
 }
 
