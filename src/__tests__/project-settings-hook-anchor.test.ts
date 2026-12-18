@@ -91,6 +91,7 @@ const EXPECTED: Record<string, string[]> = {
     'outgoing-copy-gate.py @ mcp__plugin_telegram_telegram__reply|mcp__plugin_telegram_telegram__edit_message',
     'outgoing-copy-gate.py @ mcp__plugin_discord_discord__reply|mcp__plugin_discord_discord__edit_message',
     'outgoing-copy-gate.py @ mcp__plugin_teams_teams__reply|mcp__plugin_teams_teams__edit_message|mcp__plugin_teams_teams__create_poll|mcp__plugin_teams_teams__dm_member|mcp__plugin_teams_teams__post_to_channel|mcp__plugin_teams_teams__send_file|mcp__plugin_teams_teams__send_activity_notification|mcp__plugin_teams_teams__status_update|mcp__plugin_teams_teams__create_planner_task|mcp__plugin_teams_teams__create_channel',
+    'outgoing-copy-gate.py @ mcp__plugin_gromzo-channel_gromzo__reply',
     'outgoing-copy-gate.py @ mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message',
     'email-approval-gate.py @ Bash',
     'email-approval-gate.py @ .*send_email.*',

@@ -244,10 +244,11 @@ describe('(c2) upgradeLegacyHookCommands: a template hook that moved from fail-c
 })
 
 describe('(d) the tracked main settings and the template', () => {
-  it('.claude/settings.json: every marked handler says "block" (24), no other handler has onFailure', () => {
+  it('.claude/settings.json: every marked handler says "block" (25), no other handler has onFailure', () => {
     const s = JSON.parse(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')) as Record<string, unknown>
     // 24 since REVFOLLOW3564T65-1218: the copy gate on the Teams reply/edit_message/create_poll tools.
-    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(24)
+    // 25 since GROMZOCOPYGATE1218: the copy gate on the gromzo-channel reply tool.
+    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(25)
   })
   it('templates/settings.json.template: every marked handler says "block" (4), no other handler has onFailure', () => {
     expect(expectOnlyMarkedBlock(JSON.parse(tplText()), 'template').marked).toBe(4)
