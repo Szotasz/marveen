@@ -2981,7 +2981,7 @@ async function checkMainColistenChannels(claudePid: number): Promise<void> {
     restart: () => resumeMarveenSession(),
     botName: BOT_NAME,
     // SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary decides the owner relay as the primary one does.
-    onLiveness: (p, l) => { if (p === 'gromzo') void noteGromzoColistenLiveness(l).catch(() => {}) },
+    onLiveness: (p, l) => { if (p === 'gromzo') void noteGromzoColistenLiveness(l).catch((err) => { logger.warn({ err }, 'gromzo co-listen liveness could not be applied (NOTIFY_GROMZO route)') }) },
   })
 }
 

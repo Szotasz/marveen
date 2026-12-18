@@ -179,6 +179,29 @@ describe('noteGromzoColistenLiveness with NOTIFY_GROMZO off: the co-listen route
       expect(LOG.error).toEqual([])
     })
   }
+  it('NOTIFYGROMZOFOLLOW1218 (2): on -> alive, then off -> the flag is cleared once (memory and file), so on again is not "alive" before a new verdict', async () => {
+    notify.setGromzoLiveSink(notify.gromzoLiveFileSink)
+    SETTINGS.v = { NOTIFY_GROMZO: 'on' }
+    await notify.noteGromzoColistenLiveness('alive', 1)
+    expect(JSON.parse(readFileSync(liveFile(), 'utf-8')).live).toBe(true)
+    SETTINGS.v = { NOTIFY_GROMZO: 'off' }
+    await notify.noteGromzoColistenLiveness('alive', 2)
+    expect(JSON.parse(readFileSync(liveFile(), 'utf-8')).live).toBe(false)
+    // switched on again, before any new verdict: the relay keeps instead of relaying into a channel last seen long ago
+    SETTINGS.v = { NOTIFY_GROMZO: 'on' }
+    const seen: string[] = []
+    notify.setOwnerRelaySink((t) => { seen.push(t) })
+    writeFileSync(nodeFile(), fmt.formatPendingLine({ at: 'x', text: 'var' }), { mode: 0o600 })
+    expect(notify.flushGromzoPendingOwnerAlerts()).toBe(0)
+    expect(seen).toEqual([])
+  })
+  it('NOTIFYGROMZOFOLLOW1218 (2): off with the flag already down writes nothing (an install that never switched it on)', async () => {
+    notify.setGromzoLiveSink(notify.gromzoLiveFileSink)
+    SETTINGS.v = { NOTIFY_GROMZO: 'off' }
+    await notify.noteGromzoColistenLiveness('alive', 1)
+    await notify.noteGromzoColistenLiveness('down', 2)
+    expect(existsSync(liveFile())).toBe(false)
+  })
   it("'on' takes the route like 'fallback': alive flushes", async () => {
     SETTINGS.v = { NOTIFY_GROMZO: 'on' }
     const seen: string[] = []
