@@ -7211,6 +7211,8 @@ def main():
         # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before
         # mxd sends (routes/gromzo-relay.ts), with the text as a channel reply's. Gromzo text is plain: no
         # MarkdownV2 unescaping.
+        # GROMZOCOPYGATE1218: a Claude agent's gromzo-channel reply (mcp__plugin_gromzo-channel_gromzo__reply) comes here
+        # through its PreToolUse matcher; its reply_to is an opaque room handle and placement a fixed word: not read.
         channel_gate(tool_input, "Gromzo", unescape_mdv2=False)  # exits; never falls through
     # COPYGATEMATCHER904: the hook is REGISTERED for manage_email, create_draft,
     # update_draft and the Gmail connector's reply/send_message/forward tools,

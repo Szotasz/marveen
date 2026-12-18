@@ -604,6 +604,36 @@ def main():
         code, out, err = run_hook(telegram_payload(backslash), rules_file=active)
         check("control: telegram unescapes 'a \\-\\- b' to ' -- ' and blocks (exit 2)", code, 2)
 
+        # --- GROMZOCOPYGATE1218: the gromzo-channel plugin's reply ---------------
+        # The plugin's input shapes (gromzo-channel server.ts, ListTools): the owner DM {text}; a team answer
+        # {text, reply_to, placement}. reply_to is an opaque room handle and placement "thread"|"main": neither is
+        # read. typing and download_attachment carry no text of ours and are not audited.
+        GROMZO = "mcp__plugin_gromzo-channel_gromzo__"
+        BAD = CLEAN_HU_OK + " \u2014 mégis."
+        gz = [
+            ("owner DM reply", {"text": BAD}),
+            ("team reply", {"text": BAD, "reply_to": "h_0123456789abcdef", "placement": "main"}),
+            ("owner DM reply without accents", {"text": CLEAN_HU}),
+        ]
+        for label, inp in gz:
+            code, out, err = run_hook({"tool_name": GROMZO + "reply", "tool_input": inp}, rules_file=active)
+            check(f"gromzo {label} blocks (exit 2)", code, 2)
+            check_true(f"gromzo {label}: the block names Gromzo", "(Gromzo)" in err and "(Telegram)" not in err, err)
+        gz_ok = [
+            ("owner DM reply clean", {"text": CLEAN_HU_OK}),
+            ("team reply clean, placement thread", {"text": CLEAN_HU_OK, "reply_to": "h_1", "placement": "thread"}),
+            # the handle is not prose: a dash in it is not read
+            ("a dash in reply_to is not read", {"text": CLEAN_HU_OK, "reply_to": "h \u2014 1"}),
+            # plain text, no MarkdownV2: a backslash is a literal the author typed
+            ("a backslash stays literal: 'a \\-\\- b'", {"text": CLEAN_HU_OK + " a \\-\\- b"}),
+        ]
+        for label, inp in gz_ok:
+            code, out, err = run_hook({"tool_name": GROMZO + "reply", "tool_input": inp}, rules_file=active)
+            check(f"gromzo {label} passes (exit 0)", code, 0)
+        for t, inp in (("typing", {"on": True, "text": BAD}), ("download_attachment", {"attachment_id": "a1", "text": BAD})):
+            code, out, err = run_hook({"tool_name": GROMZO + t, "tool_input": inp}, rules_file=active)
+            check(f"gromzo {t} is not audited (exit 0)", code, 0)
+
         # --- COPYGATEENT914: HTML-ENTITAS NEM KERULHETI MEG A GONDOLATJEL-TILTAST ---
         # Marveen merese 2026-09-14, egy VALODI vevo-levelen: a hook a TAGEKET
         # szedte ki, de az entitast sehol nem dekodolta, igy a `&mdash;` atment

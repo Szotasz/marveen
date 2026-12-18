@@ -1592,6 +1592,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (agentGetsTelegramCopyGate(name)) injectTelegramCopyGate(existing)
   if (agentGetsSlackCopyGate(name)) injectSlackCopyGate(existing)
   if (agentGetsTeamsCopyGate(name)) injectTeamsCopyGate(existing)
+  if (agentGetsGromzoCopyGate(name)) injectGromzoCopyGate(existing)
   const senderRolePolicy = agentGetsSenderRoleGate(name) ? readAgentSenderRoleGatePolicy(name) : null
   if (senderRolePolicy) {
     injectSenderRoleGate(existing, senderRolePolicy)
@@ -2918,6 +2919,11 @@ export const TEAMS_COPY_GATE_MATCHER =
   + '|mcp__plugin_teams_teams__send_activity_notification|mcp__plugin_teams_teams__status_update'
   + '|mcp__plugin_teams_teams__create_planner_task|mcp__plugin_teams_teams__create_channel'
 
+// GROMZOCOPYGATE1218. The gromzo-channel plugin's one tool that sends text of ours (typing and download_attachment
+// carry none). Measured 2026-12-18: no settings file on this host, nor this scaffold, routed it to the gate, so a
+// Claude agent's Gromzo reply went out unaudited; the hook's gromzo branch already read it (the Codex relay's path).
+export const GROMZO_COPY_GATE_MATCHER = 'mcp__plugin_gromzo-channel_gromzo__reply'
+
 // Which agents get the outgoing-copy gate on their Telegram send tools: every
 // sub-agent. The MAIN agent is exempt HERE only because it already carries the
 // same hook in its own committed project settings (.claude/settings.json);
@@ -2943,6 +2949,11 @@ export function agentGetsSlackCopyGate(name: string): boolean {
 
 // Same rule for Teams (TEAMSCOPYGATE2-1218): every sub-agent.
 export function agentGetsTeamsCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID
+}
+
+// Same rule for Gromzo (GROMZOCOPYGATE1218): every sub-agent.
+export function agentGetsGromzoCopyGate(name: string): boolean {
   return name !== MAIN_AGENT_ID
 }
 
@@ -3021,6 +3032,29 @@ export function injectTeamsCopyGate(existing: Record<string, unknown>): void {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
       return !isTeamsOnlyMatcher((e as { matcher?: unknown })?.matcher)
+    }),
+    entry,
+  ]
+}
+
+// Same shape as injectSlackCopyGate, for the Gromzo send tool (GROMZOCOPYGATE1218).
+export function injectGromzoCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: GROMZO_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return (e as { matcher?: unknown })?.matcher !== GROMZO_COPY_GATE_MATCHER
     }),
     entry,
   ]
@@ -3531,6 +3565,27 @@ export function ensureTeamsCopyGate(name: string): boolean {
     && hookCommandWired(JSON.stringify(e), command))
   if (wiredHere) return false
   injectTeamsCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Gromzo send tool (GROMZOCOPYGATE1218).
+export function ensureGromzoCopyGate(name: string): boolean {
+  if (!agentGetsGromzoCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === GROMZO_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectGromzoCopyGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }
