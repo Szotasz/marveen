@@ -1081,7 +1081,8 @@ OPEN_N="$(printf '%s' "$CTX_R5" | grep -v '^FIGYELEM' | grep -o '<untrusted sour
 CLOSE_N="$(printf '%s' "$CTX_R5" | grep -o '</untrusted>' | wc -l | tr -d ' ')"
 assert_eq "replay: every untrusted block closes exactly once" "$OPEN_N" "$CLOSE_N"
 
-# (r6) an older row with no role (written before the column): neutral label.
+# (r6) an older row with no role (written before the column): neutral label,
+# and the row and its open question are wrapped as data (REVFOLLOW3564T65 (3)).
 DB_R6="$(case_db r6)"
 python3 - "$(inst_of "$DB_R6")/scripts/hooks" <<'PYEOF'
 import sys
@@ -1090,8 +1091,10 @@ import ledger_lib
 ledger_lib.log_inbound("marveen", "10000000001", "9006", "regi sor", "2026-11-01T08:00:00.000Z")
 PYEOF
 CTX_R6="$(replay_ctx "$DB_R6" "$TMPDIR_BASE/r6.json")"
-if printf '%s' "$CTX_R6" | grep -q 'korábbi sor, a feladó ismeretlen: "regi sor"' && ! printf '%s' "$CTX_R6" | grep -q 'Gyula: "regi sor"'; then
-    pass "replay: a role-less older row gets the neutral label, never the owner's"
+if printf '%s' "$CTX_R6" | grep -q 'korábbi sor, a feladó ismeretlen: regi sor</untrusted>' \
+    && printf '%s' "$CTX_R6" | grep -q '>regi sor</untrusted> (NEM a tulaj üzenete' \
+    && ! printf '%s' "$CTX_R6" | grep -q '"regi sor"'; then
+    pass "replay: a role-less older row gets the neutral label, never the owner's, and is wrapped"
 else
     fail "replay: role-less row mislabeled (got: $CTX_R6)"
 fi
