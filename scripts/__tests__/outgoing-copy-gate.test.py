@@ -395,6 +395,56 @@ def main():
         code, out, err = run_hook(slack_name, rules_file=active)
         check("slack reply with a bad name blocks (exit 2)", code, 2)
 
+        # --- the Teams send tools are audited too (REVFOLLOW3564T65 (3)) -------
+        # reply, edit_message and create_poll. Before the teams branch existed,
+        # each bad payload below exited 0 (nothing audited).
+        TEAMS = "mcp__plugin_teams_teams__"
+        teams_bad = {"tool_name": TEAMS + "reply",
+                     "tool_input": {"conversation_id": "a:1", "text": CLEAN_HU_OK + " — mégis."}}
+        code, out, err = run_hook(teams_bad, rules_file=active)
+        check("teams reply with em dash blocks (exit 2)", code, 2)
+        check_true("teams block names the TEAMS channel, not Telegram",
+                   "(Teams)" in err and "(Telegram)" not in err, err)
+
+        teams_ok = {"tool_name": TEAMS + "reply",
+                    "tool_input": {"conversation_id": "a:1", "text": CLEAN_HU_OK}}
+        code, out, err = run_hook(teams_ok, rules_file=active)
+        check("teams reply clean passes (exit 0)", code, 0)
+
+        teams_edit = {"tool_name": TEAMS + "edit_message",
+                      "tool_input": {"conversation_id": "a:1", "message_id": "1", "text": CLEAN_HU_OK + " — mégis."}}
+        code, out, err = run_hook(teams_edit, rules_file=active)
+        check("teams edit_message with em dash blocks (exit 2)", code, 2)
+
+        teams_fence = {"tool_name": TEAMS + "reply",
+                       "tool_input": {"conversation_id": "a:1", "text": fenced}}
+        code, out, err = run_hook(teams_fence, rules_file=active)
+        check("teams codeblock without markdownv2 passes (exit 0)", code, 0)
+
+        poll_q = {"tool_name": TEAMS + "create_poll",
+                  "tool_input": {"conversation_id": "a:1", "question": CLEAN_HU_OK + " — mégis?",
+                                 "options": ["Igen, mehet", "Nem, várjunk"]}}
+        code, out, err = run_hook(poll_q, rules_file=active)
+        check("teams create_poll with em dash in the question blocks (exit 2)", code, 2)
+
+        poll_opt = {"tool_name": TEAMS + "create_poll",
+                    "tool_input": {"conversation_id": "a:1", "question": CLEAN_HU_OK,
+                                   "options": ["Igen, mehet", "Nem — várjunk"]}}
+        code, out, err = run_hook(poll_opt, rules_file=active)
+        check("teams create_poll with em dash in an option blocks (exit 2)", code, 2)
+
+        poll_ok = {"tool_name": TEAMS + "create_poll",
+                   "tool_input": {"conversation_id": "a:1", "question": CLEAN_HU_OK,
+                                  "options": ["Igen, mehet", "Nem, várjunk"], "closes_in_minutes": 60}}
+        code, out, err = run_hook(poll_ok, rules_file=active)
+        check("teams create_poll clean passes (exit 0)", code, 0)
+
+        # Control: close_poll carries no text and is not a send path.
+        teams_close = {"tool_name": TEAMS + "close_poll",
+                       "tool_input": {"poll_id": "p1", "text": CLEAN_HU_OK + " — mégis."}}
+        code, out, err = run_hook(teams_close, rules_file=active)
+        check("teams close_poll is not audited (exit 0)", code, 0)
+
         # Control: a Slack READ tool is not a send path; the same text passes.
         slack_read = {"tool_name": "mcp__plugin_slack-channel_slack__fetch_messages",
                       "tool_input": {"channel": "D0TEST", "text": CLEAN_HU_OK + " — mégis."}}

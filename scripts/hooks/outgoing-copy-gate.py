@@ -6578,8 +6578,15 @@ def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
     missed field here is a SILENT ZERO -- empty text exits 0, i.e. fail-open.
     Only Telegram's MarkdownV2 escapes get undone: on Discord a backslash is
     a literal the author wrote, not gate noise."""
-    fields = ("text", "caption", "message")
+    # `question` is the Teams create_poll prompt (REVFOLLOW3564T65 (3)).
+    fields = ("text", "caption", "message", "question")
     got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
+    # The Teams create_poll answers are shown on the card as button titles: read like the buttons below.
+    options = tool_input.get("options")
+    if isinstance(options, (list, tuple)):
+        got += [s for s in (str(o) for o in options) if s.strip()]
+    elif options:
+        got.append(str(options))
     # c67f5f34: the Telegram reply tool's one-tap answer buttons (a Marveen patch
     # of the plugin, scripts/patch-telegram-plugin.py) are outgoing text too: the
     # tapped label is what the recipient sees and sends back. A label this gate
@@ -7070,6 +7077,11 @@ def main():
         # Discord: a backslash is a literal the author typed, so no MarkdownV2
         # unescaping.
         channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
+    if re.search(r"teams.*__(reply|edit_message|create_poll)$", tool, re.I):
+        # REVFOLLOW3564T65 (3): the Teams send tools had no matcher and no branch here, so no Teams text was
+        # audited. create_poll carries its text in question and options (read by collect_channel_body). Teams
+        # markdown is like Slack's: no MarkdownV2 unescaping.
+        channel_gate(tool_input, "Teams", unescape_mdv2=False)  # exits; never falls through
     if re.search(r"gromzo.*__reply$", tool, re.I):
         # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before
         # mxd sends (routes/gromzo-relay.ts), with the text as a channel reply's. Gromzo text is plain: no
