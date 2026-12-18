@@ -104,7 +104,35 @@ export function wasPluginConfirmedAbsent(session: string, withinMs: number): boo
   return at != null && Date.now() - at <= withinMs
 }
 
+// UNLOCKPANEPID1217: the claude process of a pane, from a `ps -A -o pid=,ppid=,comm=`
+// table. tmux's #{pane_pid} is the pane LEADER, and on this install every
+// channel session is launched as `sh -c 'export PATH=...; claude ...'`, so the
+// leader is `sh` and claude is its child. hasPluginPollerChild() looks for the
+// poller as a DIRECT child of the pid it is given; handed the `sh` pid it never
+// saw the bun poller (a grandchild), read every healthy plugin as absent, and
+// typed the /mcp unlock sequence after every respawn (measured 2026-12-17:
+// 120 "poller child absent" vs 0 "present" in dashboard.log, and each of the
+// day's 20 menu-escape alerts 1-4 min after such an unlock on the same
+// session). Same rule as claudePidOfPane (orphan-poll-loop.ts) and
+// findClaudePidInTree (context-restart-gate-runner.ts): the leader itself when
+// it is claude (direct shape), otherwise its child named claude (wrapper
+// shape). comm is compared by basename because macOS ps prints the full path.
+// null when no claude is found: the probe then skips, it never types blind.
+export function claudePidFromPsTable(panePid: number, psTable: string): number | null {
+  const rows: Array<{ pid: number; ppid: number; comm: string }> = []
+  for (const line of psTable.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line)
+    if (m) rows.push({ pid: parseInt(m[1], 10), ppid: parseInt(m[2], 10), comm: m[3] })
+  }
+  const isClaude = (comm: string) => (comm.split('/').pop() ?? '') === 'claude'
+  const leader = rows.find(r => r.pid === panePid)
+  if (leader && isClaude(leader.comm)) return panePid
+  const child = rows.find(r => r.ppid === panePid && isClaude(r.comm))
+  return child ? child.pid : null
+}
+
 function getSessionClaudePid(session: string): number | null {
+  let panePid: number
   try {
     const raw = execFileSync(TMUX, ['list-panes', '-t', exactTmuxTarget(session), '-F', '#{pane_pid}'], {
       timeout: 3000,
@@ -113,10 +141,23 @@ function getSessionClaudePid(session: string): number | null {
       // the site instead of being copied undated onto dashboard.error.log.
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim().split('\n')[0]
-    const pid = parseInt(raw ?? '', 10)
-    return Number.isFinite(pid) && pid > 1 ? pid : null
+    panePid = parseInt(raw ?? '', 10)
+    if (!Number.isFinite(panePid) || panePid <= 1) return null
   } catch (err) {
     logger.warn({ site: 'channel-plugin-unlock.getSessionClaudePid', session, tmux: tmuxStderr(err) }, 'channel-plugin-unlock: failed to read session claude pid')
+    return null
+  }
+  try {
+    // PORTABILITY: `ps --ppid` is GNU-only; the whole table filtered on ppid
+    // works on Linux and macOS alike.
+    const table = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid=,comm='], { timeout: 5000, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const claudePid = claudePidFromPsTable(panePid, table)
+    if (claudePid === null) {
+      logger.warn({ site: 'channel-plugin-unlock.getSessionClaudePid', session, panePid }, 'channel-plugin-unlock: no claude process at or under the pane leader')
+    }
+    return claudePid
+  } catch (err) {
+    logger.warn({ site: 'channel-plugin-unlock.getSessionClaudePid', session, panePid, err }, 'channel-plugin-unlock: ps failed while resolving the claude pid')
     return null
   }
 }
