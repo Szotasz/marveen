@@ -18,13 +18,17 @@
 // decision_post (bad_kind), so agent_create is posted as create_agent; our own approval category stays agent_create.
 // GROMZOPERMCHG1217: every kind posts title, body and spec_hash (the apps drop a row without a title); permission_change
 // joins, rendered only from a stored call the sharing gate would accept (permission-change-spec.ts).
+// MCPSENDGRANT3581: email_send joins (issue #3581, the owner's rule: a sub-agent's letter is decided on the Gromzo
+// Decisions tab). The row is rendered only from an envelope the server re-hashes to the request's content_hash
+// (verifiedEnvelope); the py gate consumes the approval when the agent sends the letter again.
 import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
-import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, verifiedPermissionChange } from './permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, verifiedPermissionChange, isRequesterName } from './permission-change-spec.js'
+import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, postDecision, getDecision, consumeDecision, mxdDashCall, type MxdDashCall } from './mxd-dash.js'
 import type { ApprovalLang } from './approval-texts.js'
 
@@ -35,6 +39,7 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   agent_create: { kind: 'create_agent', gate: 'create_agent', label: 'agent_create', notDone: 'ügynök NEM jött létre', title: { hu: 'Új ügynök létrehozása', en: 'New agent' } },
   voice_action: { kind: 'voice_action', gate: 'voice_action', label: 'voice_action', notDone: 'a fő ügynök NEM kapta meg a szöveget', title: { hu: 'Javaslat egy beszélgetésből', en: 'A proposal from a conversation' } },
   // the gate consumes the approval when the agent sends the call again; the watcher only spends mxd's row (Samu 45412 e)
+  email_send: { kind: 'email_send', gate: 'email_send', label: 'email_send', notDone: 'a levél NEM kapott jóváhagyást', title: { hu: 'Levélküldés', en: 'Send an email' } },
   permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a jogosultság-változás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
@@ -71,6 +76,12 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     const call = verifiedPermissionChange(approval)
     return call ? renderPermissionChange(call, lang) : null
+  }
+  if (approval.category === 'email_send') {
+    // the requester's name stands above the letter, so only an agent-name requester (as on a permission_change card)
+    if (!isRequesterName(approval.agent_id)) return null
+    const env = verifiedEnvelope(approval)
+    return env ? `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` : null
   }
   return null
 }

@@ -828,8 +828,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
     // GROMZOPERMCHG1217 (Samu 45420): a permission_change request also goes to the owner's Gromzo app (never blocks the
     // notice: it waits for the outcome, bounded; a row born approved in the chat is not asked again). Narrow on purpose:
-    // no other category is posted from here.
-    if (chatApprovedMessageId == null && approval.category === PERMISSION_CHANGE_CATEGORY) {
+    // no other category is posted from here. MCPSENDGRANT3581: email_send too (issue #3581); the post is its own filter
+    // (only an envelope that re-hashes to content_hash, from an agent-name requester, goes out).
+    if (chatApprovedMessageId == null && (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === 'email_send')) {
       const lang = (reactionDeps.lang ?? approvalTextLang)()
       notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang))
     } else {
