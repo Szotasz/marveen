@@ -2915,6 +2915,8 @@ export const SLACK_COPY_GATE_MATCHER =
 export const TEAMS_COPY_GATE_MATCHER =
   'mcp__plugin_teams_teams__reply|mcp__plugin_teams_teams__edit_message|mcp__plugin_teams_teams__create_poll'
   + '|mcp__plugin_teams_teams__dm_member|mcp__plugin_teams_teams__post_to_channel|mcp__plugin_teams_teams__send_file'
+  + '|mcp__plugin_teams_teams__send_activity_notification|mcp__plugin_teams_teams__status_update'
+  + '|mcp__plugin_teams_teams__create_planner_task|mcp__plugin_teams_teams__create_channel'
 
 // Which agents get the outgoing-copy gate on their Telegram send tools: every
 // sub-agent. The MAIN agent is exempt HERE only because it already carries the
@@ -2995,6 +2997,12 @@ export function injectSlackCopyGate(existing: Record<string, unknown>): void {
   ]
 }
 
+// TEAMSCOPYGATE3-1218: a copy-gate entry whose matcher names Teams tools only is an earlier Teams list, which the
+// current one replaces (else every widening would leave the older entry behind and the gate would run twice).
+function isTeamsOnlyMatcher(m: unknown): boolean {
+  return typeof m === 'string' && m.split('|').every((t) => t.startsWith('mcp__plugin_teams_teams__'))
+}
+
 // Same shape as injectTelegramCopyGate, for the Teams send tools (TEAMSCOPYGATE2-1218).
 export function injectTeamsCopyGate(existing: Record<string, unknown>): void {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
@@ -3012,7 +3020,7 @@ export function injectTeamsCopyGate(existing: Record<string, unknown>): void {
     ...prev.filter((e) => {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
-      return (e as { matcher?: unknown })?.matcher !== TEAMS_COPY_GATE_MATCHER
+      return !isTeamsOnlyMatcher((e as { matcher?: unknown })?.matcher)
     }),
     entry,
   ]

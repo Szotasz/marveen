@@ -527,6 +527,60 @@ def main():
             code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": {"text": BAD, "emoji": "👍"}}, rules_file=active)
             check(f"teams {t} is not audited (exit 0)", code, 0)
 
+        # --- TEAMSCOPYGATE3-1218: activity feed, status line, Planner, channel; tooltip, key case, raw values ---
+        card_of = lambda *body, actions=(): {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                             "card": {"type": "AdaptiveCard", "body": list(body), "actions": list(actions)}}
+        tcg3 = [
+            ("send_activity_notification text", "send_activity_notification",
+             {"conversation_id": "19:c;messageid=1", "aad_object_id": "u1", "text": BAD}),
+            ("status_update text", "status_update", {"conversation_id": "a:1", "text": BAD}),
+            ("create_planner_task title", "create_planner_task", {"title": "Számla — kiküldés"}),
+            ("create_planner_task description", "create_planner_task", {"title": "Számla", "description": BAD}),
+            ("create_planner_task checklist item", "create_planner_task", {"title": "Számla", "checklist": ["Első", "a — b"]}),
+            ("create_channel description", "create_channel", {"name": "projekt", "description": BAD}),
+            ("reply card action tooltip", "reply",
+             card_of(actions=[{"type": "Action.Submit", "title": "Küldés", "tooltip": "Elküldi — azonnal"}])),
+            ("reply card key in another case", "reply", card_of({"type": "TextBlock", "Text": BAD})),
+            ("reply card Input.Text value (shown)", "reply", card_of({"type": "Input.Text", "id": "t", "value": "a — b"})),
+            # Samu's #3632 review: a fact's value is shown whatever type the fact carries.
+            ("reply card fact value under a raw-value type", "reply",
+             card_of({"type": "FactSet", "facts": [{"type": "Input.Time", "title": "Ár", "value": "10 — 20"}]})),
+            ("reply card dialog key in another case", "reply",
+             card_of(actions=[{"type": "Action.Submit", "title": "Megnyitás",
+                               "Data": {"Dialog": {"Title": "Űrlap — kitöltés", "Card": {"body": []}}}}])),
+        ]
+        for label, t, inp in tcg3:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {label} with em dash blocks (exit 2)", code, 2)
+        RAW = "szamla kuldes most — gyorsan"  # accentless and an em dash: blocks wherever it is read
+        tcg3_ok = [
+            ("send_activity_notification", {"conversation_id": "19:c", "aad_object_id": "u1", "text": CLEAN_HU_OK}),
+            ("status_update", {"conversation_id": "a:1", "text": CLEAN_HU_OK}),
+            ("create_planner_task", {"title": "Számla kiküldése", "description": CLEAN_HU_OK, "checklist": ["Első lépés"],
+                                     "plan_id": "szamla-terv-2026", "bucket": "szamla kuldes"}),
+            # the channel name is an identifier like a file name: not read
+            ("create_channel", {"name": RAW, "description": CLEAN_HU_OK}),
+            # a raw value is not shown: a choice's, a ChoiceSet's, a Toggle's, a Date's and a Time's
+            ("reply", card_of({"type": "Input.ChoiceSet", "id": "c", "value": RAW, "label": "Válassz",
+                               "choices": [{"title": "Igen, mehet", "value": RAW}]},
+                              {"type": "Input.Toggle", "id": "g", "title": "Értesítést kérek", "value": RAW,
+                               "valueOn": RAW, "valueOff": RAW},
+                              {"type": "Input.Date", "id": "d", "value": RAW}, {"type": "Input.Time", "id": "h", "value": RAW},
+                              # a FactSet with a clean fact next to them: its value is read, and clean, so it passes
+                              {"type": "FactSet", "facts": [{"type": "Input.Time", "title": "Határidő", "value": "holnap délben"}]},
+                              actions=[{"type": "Action.Submit", "title": "Küldés", "tooltip": "Elküldi most"}])),
+        ]
+        for t, inp in tcg3_ok:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {t} clean passes (exit 0); channel name and raw values are not read", code, 0)
+        # Controls: a choice's TITLE is still read, and a Teams tool outside the matcher is still not audited.
+        code, out, err = run_hook({"tool_name": TEAMS + "reply", "tool_input": card_of(
+            {"type": "Input.ChoiceSet", "id": "c", "choices": [{"title": "Első — opció", "value": "1"}]})}, rules_file=active)
+        check("teams choice title next to the raw-value rule still blocks (exit 2)", code, 2)
+        for t in ("get_meeting_transcript", "get_thread_history"):
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": {"text": BAD}}, rules_file=active)
+            check(f"teams {t} is not audited (exit 0)", code, 0)
+
         # Control: a Slack READ tool is not a send path; the same text passes.
         slack_read = {"tool_name": "mcp__plugin_slack-channel_slack__fetch_messages",
                       "tool_input": {"channel": "D0TEST", "text": CLEAN_HU_OK + " — mégis."}}
