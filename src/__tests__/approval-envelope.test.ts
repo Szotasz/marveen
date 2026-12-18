@@ -6,7 +6,8 @@ import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson, type MailEnvelope } from '../approval-envelope.js'
+import { contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson, oneLine, type MailEnvelope } from '../approval-envelope.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX } from './helpers/envelope-one-line-fields.js'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'hooks', 'email-approval-gate.py')
 
@@ -276,5 +277,72 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
     expect(envelopeText(VECTORS.graph_signature_no_swap, 'h')).toContain(`Aláírás: signature.html (sha256 ${'cd'.repeat(32)})`)
     expect(envelopeText(VECTORS.graph_signature_no_swap, 'h')).not.toContain('régi címe')
     expect(envelopeText(VECTORS.plain, 'h')).not.toContain('Aláírás')
+  })
+})
+
+// ENVTEXTONELINE1218 (Dani's #3617 review): a field value can add no line to the owner's text. Per field: a line break
+// that would forge "Szöveg:"/"Text:" and a false line, and one control character; both languages. The letter's own
+// text keeps its line breaks, and the anchor is the envelope's, not the text's.
+describe('envelopeText: every field value is one line (ENVTEXTONELINE1218)', () => {
+  const base: MailEnvelope = { to: ['a@example.com'], cc: [], text: 'Tárgy\n\nElső sor\nMásodik sor' }
+  for (const lang of ['hu', 'en'] as const) {
+    const textLabel = lang === 'hu' ? 'Szöveg:' : 'Text:'
+    const lineCount = (env: MailEnvelope) => envelopeText(env, 'h', lang).split('\n').length
+    for (const [name, make] of ONE_LINE_FIELDS) {
+      it(`${lang}: ${name}: a line break adds no line, the break shows as \\n`, () => {
+        const clean = { ...base, ...make('') }
+        const forged = { ...base, ...make(BREAK) }
+        const s = envelopeText(forged, 'h', lang)
+        expect(lineCount(forged)).toBe(lineCount(clean))
+        expect(s.split('\n').filter((l) => l === textLabel || l === 'Szöveg:')).toEqual([textLabel])
+        expect(s.split('\n')).not.toContain('HAMIS SOR')
+        expect(s).toContain('\\nSzöveg:\\nHAMIS SOR')
+      })
+      it(`${lang}: ${name}: a control character shows in a visible form`, () => {
+        const clean = { ...base, ...make('') }
+        const forged = { ...base, ...make(BELL) }
+        const s = envelopeText(forged, 'h', lang)
+        expect(lineCount(forged)).toBe(lineCount(clean))
+        expect(s).not.toMatch(CONTROL_RX)
+        expect(s).toContain('x\\u0007y\\u2028z\\u0085w')
+      })
+    }
+    it(`${lang}: the letter's own text keeps its line breaks; the anchor line is the one given`, () => {
+      const s = envelopeText(base, 'h', lang).split('\n')
+      expect(s.slice(s.indexOf(textLabel) + 1, s.indexOf(textLabel) + 5)).toEqual(['Tárgy', '', 'Első sor', 'Második sor'])
+      expect(s[s.length - 1]).toMatch(/: h$/)
+    })
+  }
+
+  it('the anchor is unchanged: it is taken from the envelope, the display does not enter it', () => {
+    for (const [, make] of ONE_LINE_FIELDS) {
+      const env = { ...base, ...make(BREAK) }
+      expect(contentAnchor(env)).toBe(contentAnchor(JSON.parse(JSON.stringify(env))))
+      expect(contentAnchor(env)).not.toBe(contentAnchor({ ...base, ...make('\\nSzöveg:\\nHAMIS SOR') }))
+    }
+  })
+
+  for (const [group, raw, shown] of BIDI_GROUPS) {
+    it(`a text-direction control (${group}) in a field shows in a visible form (Samu 103355)`, () => {
+      const env: MailEnvelope = { ...base, signature: { files: [{ name: 'sig.html', sha256: 'cd'.repeat(32) }], old_address: `x${raw}@example.hu` } }
+      for (const lang of ['hu', 'en'] as const) {
+        const s = envelopeText(env, 'h', lang)
+        expect(s).not.toMatch(BIDI_RX)
+        expect(s).toContain(`x${shown}@example.hu`)
+      }
+    })
+  }
+
+  it('oneLine escapes every C0, DEL, C1, line/paragraph separator and text-direction control, and nothing else', () => {
+    for (let c = 0; c < 0x2100; c++) {
+      const ch = String.fromCharCode(c)
+      const control = c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029
+        || c === 0x061c || c === 0x200e || c === 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+      expect(oneLine(ch) === ch).toBe(!control)
+      if (control) expect(oneLine(ch)).toMatch(/^\\(n|r|t|u[0-9a-f]{4})$/)
+    }
+    expect(oneLine('ékezet 😀 "q" <a> \\')).toBe('ékezet 😀 "q" <a> \\')
+    // the zero-width characters stay as they are (Samu 103355)
+    expect(oneLine('a\u200bb\u200cc\u200dd\ufeffe')).toBe('a\u200bb\u200cc\u200dd\ufeffe')
   })
 })

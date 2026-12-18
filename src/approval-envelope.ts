@@ -189,6 +189,16 @@ const ENVELOPE_LABELS = {
     senderTool: 'Sending tool', signature: 'Signature', signatureSwap: 'Signature old address (replaced by the account address)' },
 }
 
+/** ENVTEXTONELINE1218: a field value as the owner reads it: one line, every control character (C0, DEL, C1, U+2028,
+ *  U+2029) and every text-direction control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069; Samu 103355) in a
+ *  visible escaped form (\n, \u2028, \u202e), so a value can add no line to the decision text or the card, nor reorder
+ *  how it reads. Zero-width characters stay as they are. Display only: the anchor is taken from the envelope, never
+ *  from this. The letter's text is not a field value. */
+export function oneLine(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) =>
+    c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
 /** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
  * other than Python's str(True) is shown as the raw field, not as "reply to all": the owner reads what was sent. */
 export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Array<{ title: string; value: string }> {
@@ -212,21 +222,22 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
     out.push({ title: l.signature, value: env.signature!.files.map((f) => `${f.name} (sha256 ${f.sha256})`).join(', ') })
     if (truthy(env.signature!.old_address)) out.push({ title: l.signatureSwap, value: env.signature!.old_address })
   }
-  return out
+  return out.map((f) => ({ title: f.title, value: oneLine(f.value) }))
 }
 
 /** The letter as the owner reads it before deciding: every field the anchor covers, the full text. */
 export function envelopeText(env: MailEnvelope, contentHash: string, lang: 'hu' | 'en' = 'hu'): string {
   const l = ENVELOPE_LABELS[lang]
-  const lines = [`${l.to}: ${env.to.join(', ') || l.none}`, `${l.cc}: ${env.cc.join(', ') || '-'}`]
-  if (truthy(env.bcc)) lines.push(`${l.bcc}: ${env.bcc!.join(', ')}`)
-  if (truthy(env.account)) lines.push(`${l.account}: ${env.account}`)
-  if (truthy(env.reply_to)) lines.push(`${l.replyTo}: ${env.reply_to!.join(' / ')}`)
+  // ENVTEXTONELINE1218: every field value through oneLine (connectorFacts already is); the text below stays as written.
+  const lines = [`${l.to}: ${oneLine(env.to.join(', ')) || l.none}`, `${l.cc}: ${oneLine(env.cc.join(', ')) || '-'}`]
+  if (truthy(env.bcc)) lines.push(`${l.bcc}: ${oneLine(env.bcc!.join(', '))}`)
+  if (truthy(env.account)) lines.push(`${l.account}: ${oneLine(env.account!)}`)
+  if (truthy(env.reply_to)) lines.push(`${l.replyTo}: ${oneLine(env.reply_to!.join(' / '))}`)
   for (const f of connectorFacts(env, lang)) lines.push(`${f.title}: ${f.value}`)
-  if (truthy(env.render)) lines.push(`${l.render}: ${env.render}`)
-  if (truthy(env.body_format)) lines.push(`${l.format}: ${env.body_format}`)
-  if (truthy(env.html_sha256)) lines.push(`HTML sha256: ${env.html_sha256}`)
-  if (truthy(env.attachments)) lines.push(`${l.attachment}: ${env.attachments!.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', ')}`)
+  if (truthy(env.render)) lines.push(`${l.render}: ${oneLine(env.render!)}`)
+  if (truthy(env.body_format)) lines.push(`${l.format}: ${oneLine(env.body_format!)}`)
+  if (truthy(env.html_sha256)) lines.push(`HTML sha256: ${oneLine(env.html_sha256!)}`)
+  if (truthy(env.attachments)) lines.push(`${l.attachment}: ${oneLine(env.attachments!.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', '))}`)
   lines.push(`${l.text}:`, env.text, `${l.anchor}: ${contentHash}`)
   return lines.join('\n')
 }

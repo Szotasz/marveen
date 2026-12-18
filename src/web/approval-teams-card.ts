@@ -30,7 +30,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { recordApprovalTeamsCard, getApprovalTeamsCard, decideApprovalFromTeams, getApproval, getDb, type Approval } from '../db.js'
 import { renderAgentSpec, type AgentSpec } from './agent-create-spec.js'
 import { logger } from '../logger.js'
-import { verifiedEnvelope, connectorFacts, type MailEnvelope } from '../approval-envelope.js'
+import { verifiedEnvelope, connectorFacts, oneLine, type MailEnvelope } from '../approval-envelope.js'
 import { createChannelTokenVerifier, type ChannelTokenVerifier } from '../bot-channel-token.js'
 import { resolveTeamsTarget, type TeamsCreds, type sendTeamsMessage } from '../teams-send.js'
 import { formatDecisionTime, type ApprovalLang } from './approval-texts.js'
@@ -181,6 +181,8 @@ export function renderApprovalCard(approval: Approval, env: MailEnvelope | null,
   if (env.html_sha256) facts.push({ title: 'HTML sha256', value: env.html_sha256 })
   if (env.attachments && env.attachments.length > 0) facts.push({ title: t.attachment, value: env.attachments.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', ') })
   facts.push({ title: t.expires, value: expires })
+  // ENVTEXTONELINE1218: every fact value one line, the same rule as the owner's text (envelopeText).
+  for (const f of facts) f.value = oneLine(f.value)
   const preview = env.text.length > CARD_TEXT_PREVIEW ? env.text.slice(0, CARD_TEXT_PREVIEW) : env.text
   const body: unknown[] = [
     textBlock(t.title, { weight: 'Bolder', size: 'Medium' }),
