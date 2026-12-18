@@ -10,7 +10,7 @@ import {
   type TeamsCardDeps,
 } from '../web/approval-teams-card.js'
 import { contentAnchor } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX, ADDRESS_FIELDS, ADDRESS_CASES } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX, ADDRESS_FIELDS, ADDRESS_CASES, BREAK_IN_ADDRESS_TOKEN } from './helpers/envelope-one-line-fields.js'
 import type { TeamsCreds } from '../teams-send.js'
 
 const OWNER = '6f1c2d3e-0000-4000-8000-000000000001'
@@ -326,7 +326,8 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
           const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
           for (const f of facts) expect(f.value).not.toMatch(CONTROL_RX)
           for (const f of facts) expect(f.value).not.toContain('\n')
-          expect(JSON.stringify(facts)).toContain(v.startsWith('\n') ? '\\\\nSzöveg:\\\\nHAMIS SOR' : 'x\\\\u0007y\\\\u2028z\\\\u0085w')
+          const broken = BREAK_IN_ADDRESS_TOKEN.has(name) ? '\\\\nSz\\\\u00f6veg:\\\\nHAMIS SOR' : '\\\\nSzöveg:\\\\nHAMIS SOR'
+          expect(JSON.stringify(facts)).toContain(v.startsWith('\n') ? broken : 'x\\\\u0007y\\\\u2028z\\\\u0085w')
         })
       }
     }

@@ -3,6 +3,9 @@
 import type { MailEnvelope } from '../../approval-envelope.js'
 
 export const BREAK = '\nSzöveg:\nHAMIS SOR'
+// ONELINECONFUSE1218 (Dani 46391): in these fields the value before BREAK holds an @, so BREAK sits inside the address
+// token (only <, >, a comma or a semicolon bound it) and its ö shows escaped as \u00f6.
+export const BREAK_IN_ADDRESS_TOKEN = new Set(['to', 'cc', 'bcc', 'reply_to', 'from', 'signature old_address'])
 export const BELL = 'x\u0007y\u2028z\u0085w'
 export type Field = [string, (v: string) => Partial<MailEnvelope>]
 export const ONE_LINE_FIELDS: Field[] = [
@@ -89,13 +92,17 @@ export const ADDRESS_CASES: Array<[string, string, string]> = [
   ['a character above the BMP', 'a@ex\u{1f600}.com', 'a@ex\\u{1f600}.com'],
   ['two named addresses in one value', 'Éva <eva@ex\u0430mple.com>, Ödön <odon@example.com>', 'Éva <eva@ex\\u0430mple.com>, Ödön <odon@example.com>'],
   ['a quoted name stays readable', '"Béla" <bela@ex\u0430mple.com>', '"Béla" <bela@ex\\u0430mple.com>'],
-  ['a quote bounds the token', '"Béla"b\u0435la@example.com', '"Béla"b\\u0435la@example.com'],
   ['a semicolon bounds the token', 'Béla;b\u0435la@example.com', 'Béla;b\\u0435la@example.com'],
   ['a comma bounds the token', 'Béla,b\u0435la@example.com', 'Béla,b\\u0435la@example.com'],
-  ['a space bounds the token', 'Béla b\u0435la@example.com', 'Béla b\\u0435la@example.com'],
   ['a < bounds the token', 'Béla<b\u0435la@example.com>', 'Béla<b\\u0435la@example.com>'],
-  ['a tab bounds the token', 'Béla\tb\u0435la@example.com', 'Béla\\tb\\u0435la@example.com'],
-  ['a carriage return bounds the token', 'Béla\rb\u0435la@example.com', 'Béla\\rb\\u0435la@example.com'],
+  // Dani 46391: a space, a tab, a line break, a carriage return or a quote does not bound the token (a sender reads
+  // past it inside an address), so the name glued to the token without a < shows escaped too
+  ['a quote does not bound the token', '"Béla"b\u0435la@example.com', '"B\\u00e9la"b\\u0435la@example.com'],
+  ['a space does not bound the token', 'Béla b\u0435la@example.com', 'B\\u00e9la b\\u0435la@example.com'],
+  ['a tab does not bound the token', 'Béla\tb\u0435la@example.com', 'B\\u00e9la\\tb\\u0435la@example.com'],
+  ['a carriage return does not bound the token', 'Béla\rb\u0435la@example.com', 'B\\u00e9la\\rb\\u0435la@example.com'],
+  ['a line break inside the domain', 'a@exam\n\u0440le.com', 'a@exam\\n\\u0440le.com'],
+  ['a tab inside the domain', 'a@exam\t\u0440le.com', 'a@exam\\t\\u0440le.com'],
   // the bounds are ASCII only: a non-ASCII space stays in the token, so the homoglyph after it is escaped too
   ['U+FEFF inside the domain', 'a@exam\ufeff\u0440le.com', 'a@exam\\ufeff\\u0440le.com'],
   ['U+3000 inside the domain', 'a@exam\u3000\u0440le.com', 'a@exam\\u3000\\u0440le.com'],

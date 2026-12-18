@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson, oneLine, type MailEnvelope } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX, ADDRESS_FIELDS, ADDRESS_CASES } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX, ADDRESS_FIELDS, ADDRESS_CASES, BREAK_IN_ADDRESS_TOKEN } from './helpers/envelope-one-line-fields.js'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'hooks', 'email-approval-gate.py')
 
@@ -297,7 +297,7 @@ describe('envelopeText: every field value is one line (ENVTEXTONELINE1218)', () 
         expect(lineCount(forged)).toBe(lineCount(clean))
         expect(s.split('\n').filter((l) => l === textLabel || l === 'Szöveg:')).toEqual([textLabel])
         expect(s.split('\n')).not.toContain('HAMIS SOR')
-        expect(s).toContain('\\nSzöveg:\\nHAMIS SOR')
+        expect(s).toContain(BREAK_IN_ADDRESS_TOKEN.has(name) ? '\\nSz\\u00f6veg:\\nHAMIS SOR' : '\\nSzöveg:\\nHAMIS SOR')
       })
       it(`${lang}: ${name}: a control character shows in a visible form`, () => {
         const clean = { ...base, ...make('') }
