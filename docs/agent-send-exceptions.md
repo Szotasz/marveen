@@ -336,7 +336,8 @@ every MCP `send_email` stays denied for every sub-agent, as before.
   "mcpSend": {
     "botond": [
       { "server": "posta-info", "tool": "send_email",
-        "pin": { "type": "http", "url": "https://mcp.example.test/posta-info" } }
+        "pin": { "type": "http", "url": "https://mcp.example.test/posta-info",
+                 "headersSha256": null } }
     ]
   }
 }
@@ -346,18 +347,28 @@ every MCP `send_email` stays denied for every sub-agent, as before.
   only `A-Z a-z 0-9 _ -`, may not hold `__`, may not start or end with `_`, and may
   not start with `plugin_` or `claude_ai_`; `tool` is
   `send_email`. At most 16 items. An invalid item drops the agent's whole list.
-- `pin` is the server definition: `{"type": "http"|"sse", "url": "https://..."}` or
-  `{"type": "stdio", "command": "<absolute path>", "args": [...]}`. Headers and env
-  are not pinned (they hold secrets). On every call the gate reads the agent's MCP
-  config layers (`agents/<name>/.mcp.json`, the install root's `.mcp.json`,
+- `pin` is the server's whole definition, as a closed key set:
+  `{"type": "http"|"sse", "url": "https://...", "headersSha256": <hash>|null}` or
+  `{"type": "stdio", "command": "<absolute path>", "args": [...], "cwd": "<absolute path>"|null, "envSha256": <hash>|null}`.
+  `env` and `headers` hold secrets, so the pin carries the sha256 (64 lower-case
+  hex) of their canonical JSON: keys sorted by code point, no whitespace, UTF-8.
+  `null` means the definition has none, or an empty object. A missing key or a
+  malformed hash makes the grant invalid.
+- Make the pin with the read-only printer, never by hand:
+  `node scripts/email-send-gate.mjs --print-mcp-pin <agent> <server>`. It reads
+  the same layers as the gate, refuses a name defined differently in two
+  layers, and prints the pin JSON. It never prints an env or header value, and
+  its refusals name keys only. After a secret in `env` or `headers` changes, the
+  pin must be printed and set again.
+- On every call the gate reads the agent's MCP config layers
+  (`agents/<name>/.mcp.json`, the install root's `.mcp.json`,
   `agents/<name>/.claude-config/.claude.json` and the session config dir's
   `.claude.json`, user-level and every project map). Every definition of the
-  server name must match the pin on the pinned keys (`type`, and `url` or
-  `command` + `args`). No definition, an unreadable layer or a definition with
-  another value for a pinned key anywhere means deny. Open (#3610 review): the
-  other keys of a definition (`env`, `cwd`, `headers`, a `url` in a stdio
-  definition) are not compared today, so a definition that adds or changes them
-  still passes. The env decides the mailbox and the SMTP host.
+  server name must be the pinned one: only the keys `type`, `command`, `args`,
+  `env`, `cwd` (stdio) or `type`, `url`, `headers` (http/sse) may stand in it,
+  any other key is refused, `env` and `headers` values must be strings and hash
+  to the pin, and `cwd` must equal the pin. No definition, an unreadable layer
+  or another definition anywhere means deny.
 - The send passes the send gate only when ALL of these hold:
   - the `email_send` level is exactly 2: level 1 sends nothing, and level 3 is
     refused too, because the grant means a per-letter approval;
@@ -376,7 +387,9 @@ every MCP `send_email` stays denied for every sub-agent, as before.
   original message (`reply_to_uid` and `reply_to_folder` join the anchor as
   `reply_to`). The approval is used once, within 30 minutes of the decision.
 - Known limit: the gate checks the config files at the call. The running server
-  is the one the session loaded at its start. Writing the MCP config is refused
+  is the one the session loaded at its start. A `${VAR}` reference in a
+  definition is pinned as its raw text; its resolved value comes from the
+  session's start environment, which the config layers do not hold. Writing the MCP config is refused
   to sub-agents by the db-write gate. That is a text-based brake, the same
   boundary as the script grants.
 

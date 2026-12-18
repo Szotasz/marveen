@@ -2108,14 +2108,19 @@ function canonicalAbsolutePath(p: unknown): boolean {
   return typeof p === 'string' && p.length > 1 && isAbsolute(p) && !p.includes(',')
     && !p.split('/').slice(1).some((s) => s === '' || s === '.' || s === '..')
 }
+const validPinHash = (h: unknown): boolean => h === null || (typeof h === 'string' && /^[0-9a-f]{64}$/.test(h))
 function validMcpSendPin(pin: unknown): boolean {
   if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false
   const p = pin as Record<string, unknown>
   const keys = Object.keys(p).sort().join(',')
-  if (p.type === 'http' || p.type === 'sse') return keys === 'type,url' && typeof p.url === 'string' && /^https:\/\/[^\s]+$/.test(p.url)
+  if (p.type === 'http' || p.type === 'sse') {
+    return keys === 'headersSha256,type,url' && typeof p.url === 'string' && /^https:\/\/[^\s]+$/.test(p.url)
+      && validPinHash(p.headersSha256)
+  }
   if (p.type === 'stdio') {
-    return keys === 'args,command,type' && canonicalAbsolutePath(p.command)
+    return keys === 'args,command,cwd,envSha256,type' && canonicalAbsolutePath(p.command)
       && Array.isArray(p.args) && p.args.every((a) => typeof a === 'string')
+      && (p.cwd === null || canonicalAbsolutePath(p.cwd)) && validPinHash(p.envSha256)
   }
   return false
 }

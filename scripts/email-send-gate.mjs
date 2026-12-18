@@ -179,21 +179,29 @@ export function validSelfGatedException(entry) {
 // MCPSENDGRANT3581 (issue #3581, owner decision 2026-12-18): a top-level "mcpSend" map opens ONE named MCP
 // send_email tool for ONE named sub-agent, and only through a per-letter approval (email_send level 2, the py
 // approval gate bound). Shape: { "<agent>": [ { "server": "<name>", "tool": "send_email", "pin": <definition> } ] }.
-// The pin is the server's definition as the agent's MCP config must hold it: {"type": "http"|"sse", "url": "https://..."}
-// or {"type": "stdio", "command": "<absolute path>", "args": [...]}. An invalid entry grants nothing (the whole agent's
-// list is dropped); the twin validator is validMcpSendGrant in src/web/agent-scaffold.ts.
+// The pin is the server's whole definition as the agent's MCP config must hold it, a closed key set:
+// {"type": "http"|"sse", "url": "https://...", "headersSha256": <64 hex>|null} or
+// {"type": "stdio", "command": "<absolute path>", "args": [...], "cwd": "<absolute path>"|null, "envSha256": <64 hex>|null}.
+// env and headers hold secrets, so the pin carries the sha256 of their canonical JSON (mcpCanonicalJson); null means
+// the definition has none (or an empty object). `--print-mcp-pin <agent> <server>` prints the pin from the agent's
+// config layers without any env or header value. An invalid entry grants nothing (the whole agent's list is dropped);
+// the twin validator is validMcpSendGrant in src/web/agent-scaffold.ts.
 export const MCP_SEND_SERVER_RX = /^[A-Za-z0-9_-]{1,64}$/
 export const MCP_SEND_TOOLS = new Set(['send_email'])
 export const MCP_SEND_MAX_ITEMS = 16
-function validMcpSendPin(pin) {
+const MCP_PIN_HASH_RX = /^[0-9a-f]{64}$/
+const validPinHash = (h) => h === null || (typeof h === 'string' && MCP_PIN_HASH_RX.test(h))
+export function validMcpSendPin(pin) {
   if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false
   const keys = Object.keys(pin).sort().join(',')
   if (pin.type === 'http' || pin.type === 'sse') {
-    return keys === 'type,url' && typeof pin.url === 'string' && /^https:\/\/[^\s]+$/.test(pin.url)
+    return keys === 'headersSha256,type,url' && typeof pin.url === 'string' && /^https:\/\/[^\s]+$/.test(pin.url)
+      && validPinHash(pin.headersSha256)
   }
   if (pin.type === 'stdio') {
-    return keys === 'args,command,type' && canonicalAbsolutePath(pin.command)
+    return keys === 'args,command,cwd,envSha256,type' && canonicalAbsolutePath(pin.command)
       && Array.isArray(pin.args) && pin.args.every(a => typeof a === 'string')
+      && (pin.cwd === null || canonicalAbsolutePath(pin.cwd)) && validPinHash(pin.envSha256)
   }
   return false
 }
@@ -246,9 +254,8 @@ export function agentMcpSendGrant(toolName, agentName, config) {
 // MCPSENDGRANT3581: the MCP config layers a sub-agent's session reads a server definition from (its project
 // .mcp.json, the install root's, and its config dir's .claude.json: the user-level and every project's map). The hook
 // payload names the server only by the tool name, so a same-named server with another definition would pass as this
-// one: every definition of the name must match the pin on the pinned keys (type, and url or command + args), a layer
-// that exists but cannot be read fails closed, and no definition at all fails too. Other keys of a definition (env, cwd,
-// headers, a url in a stdio definition) are NOT compared today: a definition that adds them still holds (#3610 review). Known limit (docs/agent-send-exceptions.md): this reads the files now, the running
+// one: every definition of the name must be the pinned definition (a closed key set; env and headers by hash, see
+// mcpPinFromDefinition), a layer that exists but cannot be read fails closed, and no definition at all fails too. Known limit (docs/agent-send-exceptions.md): this reads the files now, the running
 // server is what the session loaded at its start; writing these files is refused to sub-agents by the db-write gate.
 export function mcpConfigLayers(agentName, root = join(dirname(fileURLToPath(import.meta.url)), '..'), env = process.env) {
   const configDir = env.CLAUDE_CONFIG_DIR
@@ -260,20 +267,62 @@ export function mcpConfigLayers(agentName, root = join(dirname(fileURLToPath(imp
   ]
   return layers.filter((l, i) => layers.findIndex((o) => o.path === l.path) === i)
 }
-function definitionMatchesPin(def, pin) {
-  if (!def || typeof def !== 'object' || Array.isArray(def)) return false
-  const type = def.type ?? (typeof def.command === 'string' ? 'stdio' : undefined)
-  if (type !== pin.type) return false
-  if (pin.type === 'stdio') {
-    const args = def.args ?? []
-    return def.command === pin.command && Array.isArray(args) && args.length === pin.args.length
-      && args.every((a, i) => a === pin.args[i])
-  }
-  return def.url === pin.url
+// Canonical JSON (the pin hash and the pin compare): object keys sorted by code point, no whitespace, UTF-8 for the hash.
+function codePointCompare(a, b) {
+  const A = Array.from(a, (c) => c.codePointAt(0)), B = Array.from(b, (c) => c.codePointAt(0))
+  for (let i = 0; i < Math.min(A.length, B.length); i++) if (A[i] !== B[i]) return A[i] - B[i]
+  return A.length - B.length
 }
-/** { ok: true } when every definition of `server` in the agent's MCP config layers matches the pin's keys; else a reason. */
-export function mcpServerPinHolds(server, pin, agentName, layers = mcpConfigLayers(agentName)) {
-  let found = 0
+export function mcpCanonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(mcpCanonicalJson).join(',')}]`
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort(codePointCompare).map((k) => `${JSON.stringify(k)}:${mcpCanonicalJson(v[k])}`).join(',')}}`
+  }
+  return JSON.stringify(v)
+}
+export const mcpCanonicalSha256 = (v) => createHash('sha256').update(mcpCanonicalJson(v), 'utf8').digest('hex')
+
+const MCP_DEF_KEYS = { stdio: ['type', 'command', 'args', 'env', 'cwd'], http: ['type', 'url', 'headers'], sse: ['type', 'url', 'headers'] }
+// env or headers: absent, null or {} -> null; a plain object of strings -> its hash; anything else -> undefined (deny).
+function secretMapHash(m) {
+  if (m === undefined || m === null) return null
+  if (!isPlainObject(m) || !Object.values(m).every((x) => typeof x === 'string')) return undefined
+  return Object.keys(m).length ? mcpCanonicalSha256(m) : null
+}
+/**
+ * The pin a server definition stands for, or a reason. The key set is closed: any key outside MCP_DEF_KEYS refuses.
+ * A reason names keys only, never a value. A ${VAR} reference is pinned as its raw text; the resolved value comes
+ * from the session's start environment, the same class as the known limit below.
+ */
+export function mcpPinFromDefinition(def) {
+  if (!isPlainObject(def)) return { ok: false, reason: 'a definicio nem objektum' }
+  const type = def.type ?? (typeof def.command === 'string' ? 'stdio' : undefined)
+  if (!Object.hasOwn(MCP_DEF_KEYS, type)) return { ok: false, reason: 'ismeretlen tipus' }
+  const extra = Object.keys(def).filter((k) => !MCP_DEF_KEYS[type].includes(k))
+  if (extra.length) return { ok: false, reason: `nem rogzitheto kulcs: ${extra.map((k) => JSON.stringify(k)).join(', ')}` }
+  if (type === 'stdio') {
+    const args = def.args ?? []
+    if (typeof def.command !== 'string' || !Array.isArray(args) || !args.every((a) => typeof a === 'string')) {
+      return { ok: false, reason: 'command vagy args nem szoveg' }
+    }
+    const envSha256 = secretMapHash(def.env)
+    if (envSha256 === undefined) return { ok: false, reason: 'env: nem szoveg-ertekeket tarto objektum' }
+    const cwd = def.cwd ?? null
+    if (cwd !== null && typeof cwd !== 'string') return { ok: false, reason: 'cwd nem szoveg' }
+    return { ok: true, pin: { type, command: def.command, args, cwd, envSha256 } }
+  }
+  if (typeof def.url !== 'string') return { ok: false, reason: 'url nem szoveg' }
+  const headersSha256 = secretMapHash(def.headers)
+  if (headersSha256 === undefined) return { ok: false, reason: 'headers: nem szoveg-ertekeket tarto objektum' }
+  return { ok: true, pin: { type, url: def.url, headersSha256 } }
+}
+function definitionMatchesPin(def, pin) {
+  const r = mcpPinFromDefinition(def)
+  return r.ok && mcpCanonicalJson(r.pin) === mcpCanonicalJson(pin)
+}
+// Every definition of `server` in the layers, or a reason (an unreadable layer or invalid JSON fails closed).
+function mcpServerDefinitions(server, layers) {
+  const defs = []
   for (const { path, kind } of layers) {
     let text
     try { text = readFileSync(path, 'utf8') } catch (e) {
@@ -287,12 +336,38 @@ export function mcpServerPinHolds(server, pin, agentName, layers = mcpConfigLaye
       for (const p of Object.values(cfg.projects)) maps.push(p?.mcpServers)
     }
     for (const m of maps) {
-      if (!m || typeof m !== 'object' || !Object.hasOwn(m, server)) continue
-      found++
-      if (!definitionMatchesPin(m[server], pin)) return { ok: false, reason: `${path}: a "${server}" szerver definicioja nem a rogzitett` }
+      if (m && typeof m === 'object' && Object.hasOwn(m, server)) defs.push({ path, def: m[server] })
     }
   }
-  return found ? { ok: true } : { ok: false, reason: `a "${server}" szerver egyik MCP-konfigban sincs definialva` }
+  return defs.length ? { ok: true, defs } : { ok: false, reason: `a "${server}" szerver egyik MCP-konfigban sincs definialva` }
+}
+/** { ok: true } when every definition of `server` in the agent's MCP config layers is the pinned definition; else a reason. */
+export function mcpServerPinHolds(server, pin, agentName, layers = mcpConfigLayers(agentName)) {
+  const r = mcpServerDefinitions(server, layers)
+  if (!r.ok) return r
+  for (const { path, def } of r.defs) {
+    if (!definitionMatchesPin(def, pin)) return { ok: false, reason: `${path}: a "${server}" szerver definicioja nem a rogzitett` }
+  }
+  return { ok: true }
+}
+const MCP_PIN_AGENT_RX = /^[a-z0-9][a-z0-9_-]{0,31}$/
+/** The pin to put in an mcpSend grant, read from the agent's layers; no env or header value is ever in the result. */
+export function printMcpPin(agentName, server, layers) {
+  if (typeof agentName !== 'string' || !MCP_PIN_AGENT_RX.test(agentName)) return { ok: false, reason: 'ervenytelen ugynoknev' }
+  if (typeof server !== 'string' || !MCP_SEND_SERVER_RX.test(server) || !mcpSendServerUnambiguous(server)) {
+    return { ok: false, reason: 'ervenytelen szervernev' }
+  }
+  const r = mcpServerDefinitions(server, layers ?? mcpConfigLayers(agentName))
+  if (!r.ok) return r
+  let pin = null
+  for (const { path, def } of r.defs) {
+    const p = mcpPinFromDefinition(def)
+    if (!p.ok) return { ok: false, reason: `${path}: ${p.reason}` }
+    if (pin && mcpCanonicalJson(pin) !== mcpCanonicalJson(p.pin)) return { ok: false, reason: `a "${server}" szerver retegenkent eltero definicioval all` }
+    pin = p.pin
+  }
+  if (!validMcpSendPin(pin)) return { ok: false, reason: 'a definicio nem rogzitheto (https url, abszolut command es cwd kell)' }
+  return { ok: true, pin }
 }
 
 // MCPSENDGRANT3581: the fields the email_send anchor covers for a granted send (to, cc, bcc and subject + body as the
@@ -5643,6 +5718,14 @@ function isInvokedDirectly() {
   } catch {
     return false
   }
+}
+// MCPSENDGRANT3581: the read-only pin printer for the owner. It leaves no gate mark, so a hook run never ends here as
+// an allow (the launcher denies an exit without the mark).
+if (isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
+  const r = printMcpPin(process.argv[3], process.argv[4])
+  if (!r.ok) { process.stderr.write(`MCP pin: ${r.reason}\n`); process.exit(1) }
+  process.stdout.write(`${JSON.stringify(r.pin)}\n`)
+  process.exit(0)
 }
 if (isInvokedDirectly()) {
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not

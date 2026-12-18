@@ -118,7 +118,7 @@ describe('send exception hook wiring', () => {
   // MCPSENDGRANT3581: an "mcpSend" grant binds the approval gate too (the send gate passes a granted MCP send only when
   // it is bound); an invalid grant binds nothing, and taking the grant away unbinds it.
   it('binds the approval gate for a valid mcpSend grant, on respawn and on repair', () => {
-    const grant = [{ server: 'posta-info', tool: 'send_email', pin: { type: 'http', url: 'https://mcp.example.test/p' } }]
+    const grant = [{ server: 'posta-info', tool: 'send_email', pin: { type: 'http', url: 'https://mcp.example.test/p', headersSha256: null } }]
     configFile.content = JSON.stringify({ mcpSend: { [agentName]: grant } })
     expect(readAgentMcpSendGrant(agentName)).toBe(true)
     writeAgentSettingsFromProfile(agentName, profile, join(agentRoot, 'absent-extra-hooks.json'))

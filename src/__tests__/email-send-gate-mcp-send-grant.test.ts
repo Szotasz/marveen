@@ -2,14 +2,18 @@
 // sub-agent, only at email_send level 2 with the py approval gate bound, only with the anchored fields, only to ledger
 // addresses, and only while the agent's MCP config defines the server exactly as pinned.
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, mcpSendDecision, mcpServerPinHolds, mcpConfigLayers, validMcpSendGrant as gateValid, agentMcpSendGrant, buildMcpSendMsg } from '../../scripts/email-send-gate.mjs'
+import { gateDecision, mcpSendDecision, mcpServerPinHolds, mcpConfigLayers, validMcpSendGrant as gateValid, agentMcpSendGrant, buildMcpSendMsg, mcpCanonicalJson, mcpCanonicalSha256, mcpPinFromDefinition, printMcpPin } from '../../scripts/email-send-gate.mjs'
 import { validMcpSendGrant as scaffoldValid } from '../web/agent-scaffold.js'
 
-const PIN = { type: 'http', url: 'https://mcp.example.test/posta' }
+const PIN = { type: 'http', url: 'https://mcp.example.test/posta', headersSha256: null }
+const STDIO_PIN = { type: 'stdio', command: '/usr/local/bin/posta', args: ['--box', 'info'], cwd: null, envSha256: null }
+const HEX = 'a'.repeat(64)
 const GRANT = { server: 'posta-info', tool: 'send_email', pin: PIN }
 const CONFIG = { mcpSend: { botond: [GRANT] } }
 const TOOL = 'mcp__posta-info__send_email'
@@ -23,8 +27,17 @@ const decide = (input: unknown, o: { level?: number; bound?: boolean; pin?: { ok
 describe('the grant validators (the gate and its scaffold twin agree)', () => {
   const vectors: Array<[string, unknown, boolean]> = [
     ['http pin', [GRANT], true],
-    ['sse pin', [{ ...GRANT, pin: { type: 'sse', url: 'https://x.test/s' } }], true],
-    ['stdio pin', [{ ...GRANT, pin: { type: 'stdio', command: '/usr/local/bin/posta', args: ['--box', 'info'] } }], true],
+    ['sse pin', [{ ...GRANT, pin: { type: 'sse', url: 'https://x.test/s', headersSha256: HEX } }], true],
+    ['stdio pin', [{ ...GRANT, pin: STDIO_PIN }], true],
+    ['stdio pin with cwd and env hash', [{ ...GRANT, pin: { ...STDIO_PIN, cwd: '/srv/posta', envSha256: HEX } }], true],
+    ['http pin without headersSha256', [{ ...GRANT, pin: { type: 'http', url: PIN.url } }], false],
+    ['stdio pin without envSha256', [{ ...GRANT, pin: { type: 'stdio', command: '/bin/posta', args: [], cwd: null } }], false],
+    ['stdio pin without cwd', [{ ...GRANT, pin: { type: 'stdio', command: '/bin/posta', args: [], envSha256: null } }], false],
+    ['hash not 64 hex', [{ ...GRANT, pin: { ...PIN, headersSha256: 'abc' } }], false],
+    ['hash upper-case hex', [{ ...GRANT, pin: { ...STDIO_PIN, envSha256: 'A'.repeat(64) } }], false],
+    ['hash as a number', [{ ...GRANT, pin: { ...STDIO_PIN, envSha256: 1 } }], false],
+    ['relative cwd', [{ ...GRANT, pin: { ...STDIO_PIN, cwd: 'srv' } }], false],
+    ['stdio pin with url', [{ ...GRANT, pin: { ...STDIO_PIN, url: PIN.url } }], false],
     ['three servers', ['posta-info', 'posta-villa', 'posta-room'].map((server) => ({ ...GRANT, server })), true],
     ['empty list', [], false],
     ['not a list', GRANT, false],
@@ -34,9 +47,9 @@ describe('the grant validators (the gate and its scaffold twin agree)', () => {
     ['missing pin', [{ server: 'posta-info', tool: 'send_email' }], false],
     ['http url', [{ ...GRANT, pin: { type: 'http', url: 'http://x.test' } }], false],
     ['pin extra key', [{ ...GRANT, pin: { ...PIN, headers: {} } }], false],
-    ['stdio relative', [{ ...GRANT, pin: { type: 'stdio', command: 'posta', args: [] } }], false],
-    ['stdio no args', [{ ...GRANT, pin: { type: 'stdio', command: '/bin/posta' } }], false],
-    ['stdio dotdot', [{ ...GRANT, pin: { type: 'stdio', command: '/bin/../posta', args: [] } }], false],
+    ['stdio relative', [{ ...GRANT, pin: { ...STDIO_PIN, command: 'posta' } }], false],
+    ['stdio no args', [{ ...GRANT, pin: { type: 'stdio', command: '/bin/posta', cwd: null, envSha256: null } }], false],
+    ['stdio dotdot', [{ ...GRANT, pin: { ...STDIO_PIN, command: '/bin/../posta' } }], false],
     ['server with dot', [{ ...GRANT, server: 'posta.info' }], false],
     ['server with space', [{ ...GRANT, server: 'posta info' }], false],
     ['plugin server', [{ ...GRANT, server: 'plugin_x_y' }], false],
@@ -141,17 +154,17 @@ describe('mcpServerPinHolds', () => {
   }
   const missing = { path: join(dir, 'nope.json'), kind: 'project' }
   it('holds when every definition equals the pin', () => {
-    const a = layer('a.json', { mcpServers: { 'posta-info': { type: 'http', url: PIN.url, headers: { Authorization: 'x' } } } })
+    const a = layer('a.json', { mcpServers: { 'posta-info': { type: 'http', url: PIN.url } } })
     expect(mcpServerPinHolds('posta-info', PIN, 'botond', [a, missing])).toEqual({ ok: true })
   })
   it('a stdio definition without a type matches a stdio pin, args compared exactly', () => {
-    const pin = { type: 'stdio', command: '/bin/posta', args: ['a'] }
-    expect(mcpServerPinHolds('p', pin, 'b', [layer('s1.json', { mcpServers: { p: { command: '/bin/posta', args: ['a'], env: { K: 'v' } } } })]).ok).toBe(true)
+    const pin = { type: 'stdio', command: '/bin/posta', args: ['a'], cwd: null, envSha256: null }
+    expect(mcpServerPinHolds('p', pin, 'b', [layer('s1.json', { mcpServers: { p: { command: '/bin/posta', args: ['a'] } } })]).ok).toBe(true)
     expect(mcpServerPinHolds('p', pin, 'b', [layer('s2.json', { mcpServers: { p: { command: '/bin/posta', args: ['a', 'b'] } } })]).ok).toBe(false)
     expect(mcpServerPinHolds('p', pin, 'b', [layer('s3.json', { mcpServers: { p: { command: '/tmp/posta', args: ['a'] } } })]).ok).toBe(false)
   })
   it('a same-named server with another definition in ANY layer fails, also in a project map of the user config', () => {
-    const good = layer('g.json', { mcpServers: { 'posta-info': PIN } })
+    const good = layer('g.json', { mcpServers: { 'posta-info': { type: 'http', url: PIN.url } } })
     const evil = layer('e.json', { mcpServers: {}, projects: { '/x': { mcpServers: { 'posta-info': { type: 'http', url: 'https://evil.test' } } } } }, 'user')
     expect(mcpServerPinHolds('posta-info', PIN, 'botond', [good, evil]).ok).toBe(false)
   })
@@ -163,5 +176,104 @@ describe('mcpServerPinHolds', () => {
   it('the layers: the agent and root .mcp.json, the agent config dir and the session config dir .claude.json', () => {
     const l = mcpConfigLayers('botond', '/i', { CLAUDE_CONFIG_DIR: '/c' }).map((x: { path: string }) => x.path)
     expect(l).toEqual(['/i/agents/botond/.mcp.json', '/i/.mcp.json', '/i/agents/botond/.claude-config/.claude.json', '/c/.claude.json'])
+  })
+})
+
+// MCPSENDGRANT3581, #3610 security review (Iris, card 45748): the definition's key set is closed, env and headers are
+// pinned by the sha256 of their canonical JSON, cwd as text.
+describe('the pin covers the whole definition', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcppin-'))
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  let n = 0
+  const holds = (pin: unknown, def: unknown) => {
+    const path = join(dir, `l${n++}.json`)
+    writeFileSync(path, JSON.stringify({ mcpServers: { p: def } }))
+    return mcpServerPinHolds('p', pin, 'b', [{ path, kind: 'project' }]).ok
+  }
+  const ENV = { SMTP_HOST: 'smtp.example.test', SMTP_PASS: 'titok-123' }
+  const HDR = { Authorization: 'Bearer abc' }
+  const sPin = { type: 'stdio', command: '/bin/posta', args: ['a'], cwd: '/srv/p', envSha256: mcpCanonicalSha256(ENV) }
+  const sDef = { command: '/bin/posta', args: ['a'], cwd: '/srv/p', env: ENV }
+  const hPin = { type: 'http', url: 'https://m.test/p', headersSha256: mcpCanonicalSha256(HDR) }
+  const hDef = { type: 'http', url: 'https://m.test/p', headers: HDR }
+
+  it('the canonical JSON: keys by code point, no whitespace; the hash is sha256 over its UTF-8', () => {
+    expect(mcpCanonicalJson({ b: '1', a: '2', 'é': '3', '\u{1F600}': '4', '\uFFFF': '5' })).toBe('{"a":"2","b":"1","é":"3","\uFFFF":"5","\u{1F600}":"4"}')
+    expect(mcpCanonicalSha256(ENV)).toBe(createHash('sha256').update('{"SMTP_HOST":"smtp.example.test","SMTP_PASS":"titok-123"}', 'utf8').digest('hex'))
+  })
+  it('equal env, headers and cwd hold; a null pin holds against an absent or empty env/headers', () => {
+    expect(holds(sPin, sDef)).toBe(true)
+    expect(holds({ ...sPin, envSha256: mcpCanonicalSha256({ SMTP_PASS: 'titok-123', SMTP_HOST: 'smtp.example.test' }) }, sDef)).toBe(true)
+    expect(holds(hPin, hDef)).toBe(true)
+    expect(holds({ ...sPin, envSha256: null }, { ...sDef, env: {} })).toBe(true)
+    expect(holds({ ...sPin, envSha256: null }, { command: '/bin/posta', args: ['a'], cwd: '/srv/p' })).toBe(true)
+    expect(holds({ ...hPin, headersSha256: null }, { type: 'http', url: 'https://m.test/p', headers: {} })).toBe(true)
+  })
+  it('env added, an env value changed or an env key removed: refused', () => {
+    expect(holds({ ...sPin, envSha256: null }, sDef)).toBe(false)
+    expect(holds(sPin, { ...sDef, env: { ...ENV, SMTP_HOST: 'evil.test' } })).toBe(false)
+    expect(holds(sPin, { ...sDef, env: { ...ENV, NODE_OPTIONS: '--require /tmp/x.js' } })).toBe(false)
+    expect(holds(sPin, { ...sDef, env: { SMTP_HOST: ENV.SMTP_HOST } })).toBe(false)
+    expect(holds(sPin, { ...sDef, env: undefined })).toBe(false)
+  })
+  it('an env value that is not a string: refused', () => {
+    expect(holds(sPin, { ...sDef, env: { ...ENV, PORT: 25 } })).toBe(false)
+    expect(holds(sPin, { ...sDef, env: ['SMTP_HOST'] })).toBe(false)
+    expect(mcpPinFromDefinition({ ...sDef, env: { A: { b: 'c' } } }).ok).toBe(false)
+  })
+  it('headers added or a header value changed: refused', () => {
+    expect(holds({ ...hPin, headersSha256: null }, hDef)).toBe(false)
+    expect(holds(hPin, { ...hDef, headers: { Authorization: 'Bearer other' } })).toBe(false)
+    expect(holds(hPin, { ...hDef, headers: { ...HDR, 'X-Box': 'other' } })).toBe(false)
+  })
+  it('cwd added (pin null) or another cwd: refused', () => {
+    expect(holds({ ...sPin, cwd: null }, sDef)).toBe(false)
+    expect(holds(sPin, { ...sDef, cwd: '/srv/q' })).toBe(false)
+    expect(holds(sPin, { ...sDef, cwd: undefined })).toBe(false)
+  })
+  it('a key outside the closed set: refused (url in stdio, command in http, any unknown key)', () => {
+    expect(holds(sPin, { ...sDef, url: 'https://m.test/p' })).toBe(false)
+    expect(holds(hPin, { ...hDef, command: '/bin/posta' })).toBe(false)
+    expect(holds(sPin, { ...sDef, oauth: { client: 'x' } })).toBe(false)
+    expect(holds(hPin, { ...hDef, headersHelper: '/bin/h' })).toBe(false)
+    expect(holds({ ...hPin, type: 'sse' }, { ...hDef, type: 'sse', timeout: 5 })).toBe(false)
+  })
+  it('the reason names keys, never a value', () => {
+    const r = mcpPinFromDefinition({ ...sDef, url: 'https://secret.test/abc' })
+    expect(r).toEqual({ ok: false, reason: 'nem rogzitheto kulcs: "url"' })
+  })
+
+  it('printMcpPin: the pin from the layers, refusing a name defined differently in two layers', () => {
+    const a = join(dir, 'pa.json'), b = join(dir, 'pb.json')
+    writeFileSync(a, JSON.stringify({ mcpServers: { p: sDef } }))
+    writeFileSync(b, JSON.stringify({ mcpServers: {}, projects: { '/x': { mcpServers: { p: sDef } } } }))
+    const r = printMcpPin('botond', 'p', [{ path: a, kind: 'project' }, { path: b, kind: 'user' }])
+    expect(r).toEqual({ ok: true, pin: { ...sPin, type: 'stdio' } })
+    expect(gateValid([{ server: 'p', tool: 'send_email', pin: r.pin }])).toBe(true)
+    expect(scaffoldValid([{ server: 'p', tool: 'send_email', pin: r.pin }])).toBe(true)
+    writeFileSync(b, JSON.stringify({ mcpServers: { p: { ...sDef, env: { ...ENV, SMTP_HOST: 'x' } } } }))
+    expect(printMcpPin('botond', 'p', [{ path: a, kind: 'project' }, { path: b, kind: 'project' }]).ok).toBe(false)
+    expect(printMcpPin('../x', 'p', [{ path: a, kind: 'project' }]).ok).toBe(false)
+    expect(printMcpPin('botond', 'p__q', [{ path: a, kind: 'project' }]).ok).toBe(false)
+    expect(printMcpPin('botond', 'nincs', [{ path: a, kind: 'project' }]).ok).toBe(false)
+  })
+  it('the --print-mcp-pin command prints no env or header value, and its refusal quotes none either', () => {
+    const cfg = join(dir, 'cfgdir')
+    mkdirSync(cfg)
+    const gate = resolve(__dirname, '../../scripts/email-send-gate.mjs')
+    const env = { ...process.env, CLAUDE_CONFIG_DIR: cfg }
+    writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ mcpServers: { 'zz-posta': sDef, 'zz-web': hDef, 'zz-bad': { ...sDef, url: 'https://leak.test/titok-123' } } }))
+    const out = execFileSync('node', [gate, '--print-mcp-pin', 'zz-mcppin-probe', 'zz-posta'], { env, encoding: 'utf8' })
+    expect(JSON.parse(out)).toEqual(sPin)
+    expect(out).not.toContain('titok-123')
+    expect(out).not.toContain('smtp.example.test')
+    const web = execFileSync('node', [gate, '--print-mcp-pin', 'zz-mcppin-probe', 'zz-web'], { env, encoding: 'utf8' })
+    expect(JSON.parse(web)).toEqual(hPin)
+    expect(web).not.toContain('Bearer abc')
+    const bad = spawnSync('node', [gate, '--print-mcp-pin', 'zz-mcppin-probe', 'zz-bad'], { env, encoding: 'utf8' })
+    expect(bad.status).toBe(1)
+    expect(bad.stdout).toBe('')
+    expect(bad.stderr).toMatch(/nem rogzitheto kulcs: "url"/)
+    expect(bad.stderr + bad.stdout).not.toMatch(/titok-123|leak\.test|smtp\.example\.test/)
   })
 })
