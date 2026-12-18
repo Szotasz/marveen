@@ -66,3 +66,36 @@ export const CONFUSE_GROUPS: Array<[string, string, string]> = [
   ['a backslash', '\\', '\\\\'],
 ]
 export const CONFUSE_RX = /(?! )[\u2800\p{Zs}\p{Co}\p{Cn}\p{Cs}]/u
+// ONELINECONFUSE1218 point 3: the address fields, each given its whole value, and how a value shows in them. The
+// address token (the run holding the @) shows every non-ASCII character escaped; the display name stays readable;
+// a value that cannot be cut cleanly shows every non-ASCII character escaped.
+export const ADDRESS_FIELDS: Field[] = [
+  ['to', (v) => ({ to: [v] })],
+  ['cc', (v) => ({ cc: [v] })],
+  ['bcc', (v) => ({ bcc: [v] })],
+  ['account', (v) => ({ account: v })],
+  ['reply_to', (v) => ({ reply_to: [v, '7'] })],
+  ['from', (v) => ({ from: v })],
+  ['signature old_address', (v) => ({ render: '--signature', signature: { files: [{ name: 'sig.html', sha256: 'cd'.repeat(32) }], old_address: v } })],
+]
+export const ADDRESS_CASES: Array<[string, string, string]> = [
+  ['a display name stays readable', 'Árvíz Béla <bela@example.com>', 'Árvíz Béla <bela@example.com>'],
+  ['a Cyrillic letter in the local part and the domain', 'Béla <b\u0435la@ex\u0430mple.com>', 'Béla <b\\u0435la@ex\\u0430mple.com>'],
+  ['a typed "\\u0430" is not a real U+0430', 'Béla <b\\u0430la@example.com>', 'Béla <b\\\\u0430la@example.com>'],
+  ['a strong RTL letter in the token', 'Béla <b\u05d0la@ex\u0627mple.com>', 'Béla <b\\u05d0la@ex\\u0627mple.com>'],
+  ['combining marks in the token', 'Béla <be\u0307la@ex\u0338ample.com\u{1d167}>', 'Béla <be\\u0307la@ex\\u0338ample.com\\u{1d167}>'],
+  ['a bare international address', 'béla@exámple.hu', 'b\\u00e9la@ex\\u00e1mple.hu'],
+  ['a punycode domain stays as written', 'bela@xn--exmple-cua.com', 'bela@xn--exmple-cua.com'],
+  ['a character above the BMP', 'a@ex\u{1f600}.com', 'a@ex\\u{1f600}.com'],
+  ['two named addresses in one value', 'Éva <eva@ex\u0430mple.com>, Ödön <odon@example.com>', 'Éva <eva@ex\\u0430mple.com>, Ödön <odon@example.com>'],
+  ['a quoted name stays readable', '"Béla" <bela@ex\u0430mple.com>', '"Béla" <bela@ex\\u0430mple.com>'],
+  ['a quote bounds the token', '"Béla"b\u0435la@example.com', '"Béla"b\\u0435la@example.com'],
+  ['a semicolon bounds the token', 'Béla;b\u0435la@example.com', 'Béla;b\\u0435la@example.com'],
+  ['a comma bounds the token', 'Béla,b\u0435la@example.com', 'Béla,b\\u0435la@example.com'],
+  ['a space bounds the token', 'Béla b\u0435la@example.com', 'Béla b\\u0435la@example.com'],
+  ['a < bounds the token', 'Béla<b\u0435la@example.com>', 'Béla<b\\u0435la@example.com>'],
+  ['strict: two @ in one run', 'Béla bela@x@ex\u0430mple.com', 'B\\u00e9la bela@x@ex\\u0430mple.com'],
+  ['strict: an unclosed <', 'Béla <bela@ex\u0430mple.com', 'B\\u00e9la <bela@ex\\u0430mple.com'],
+  ['strict: a > without a <', 'Béla bela@ex\u0430mple.com>', 'B\\u00e9la bela@ex\\u0430mple.com>'],
+  ['strict: a < inside a <', 'Béla <<bela@ex\u0430mple.com>', 'B\\u00e9la <<bela@ex\\u0430mple.com>'],
+]

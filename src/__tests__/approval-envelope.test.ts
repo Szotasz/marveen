@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson, oneLine, type MailEnvelope } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX, ADDRESS_FIELDS, ADDRESS_CASES } from './helpers/envelope-one-line-fields.js'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'hooks', 'email-approval-gate.py')
 
@@ -269,11 +269,12 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
     const s = envelopeText(VECTORS.graph_signature, 'h')
     expect(s).toContain(`Aláírás: bekezdes-sablon.html (sha256 ${'ab'.repeat(32)}), signature.html (sha256 ${'cd'.repeat(32)}), `
       + `images.json (sha256 ${'ef'.repeat(32)}), logó.png (sha256 ${'01'.repeat(32)})`)
-    expect(s).toContain('Aláírás régi címe (a fiók címére cserélve): régi@example.hu')
+    // ONELINECONFUSE1218: an address token shows every non-ASCII character escaped, the é of régi@ too
+    expect(s).toContain('Aláírás régi címe (a fiók címére cserélve): r\\u00e9gi@example.hu')
     expect(s).toContain('Megjelenítés: --signature')
     const en = envelopeText(VECTORS.graph_signature, 'h', 'en')
     expect(en).toContain(`Signature: bekezdes-sablon.html (sha256 ${'ab'.repeat(32)})`)
-    expect(en).toContain('Signature old address (replaced by the account address): régi@example.hu')
+    expect(en).toContain('Signature old address (replaced by the account address): r\\u00e9gi@example.hu')
     expect(envelopeText(VECTORS.graph_signature_no_swap, 'h')).toContain(`Aláírás: signature.html (sha256 ${'cd'.repeat(32)})`)
     expect(envelopeText(VECTORS.graph_signature_no_swap, 'h')).not.toContain('régi címe')
     expect(envelopeText(VECTORS.plain, 'h')).not.toContain('Aláírás')
@@ -372,6 +373,23 @@ describe('envelopeText: every field value is one line (ENVTEXTONELINE1218)', () 
     }
   }
 
+  for (const [name, make] of ADDRESS_FIELDS) {
+    for (const [what, raw, shown] of ADDRESS_CASES) {
+      it(`${name}: ${what} (ONELINECONFUSE1218, the address token)`, () => {
+        const env: MailEnvelope = { ...base, ...make(raw) }
+        for (const lang of ['hu', 'en'] as const) expect(envelopeText(env, 'h', lang)).toContain(`: ${shown}`)
+      })
+    }
+  }
+
+  it('a field that is not an address keeps its non-ASCII characters readable (ONELINECONFUSE1218)', () => {
+    const env: MailEnvelope = { ...base, message_id: 'béla@exámple.hu', attachments: [{ name: 'Árvíz@tűrő.pdf', sha256: 'cd'.repeat(32) }] }
+    for (const lang of ['hu', 'en'] as const) {
+      expect(envelopeText(env, 'h', lang)).toContain(': béla@exámple.hu')
+      expect(envelopeText(env, 'h', lang)).toContain(': Árvíz@tűrő.pdf (sha256')
+    }
+  })
+
   it('a real U+200B and the six characters "\\u200b" never show alike, in any field (ONELINECONFUSE1218)', () => {
     for (const [name, make] of ONE_LINE_FIELDS) {
       const real = { ...base, ...make('x\u200by') }
@@ -390,6 +408,9 @@ describe('envelopeText: every field value is one line (ENVTEXTONELINE1218)', () 
     for (const [group, raw] of CONFUSE_GROUPS) {
       if (/\p{Cs}/u.test(raw)) continue
       for (const [name, make] of ONE_LINE_FIELDS) envs[`${group} / ${name}`] = { ...base, ...make(`x${raw}y`) }
+    }
+    for (const [what, raw] of ADDRESS_CASES) {
+      for (const [name, make] of ADDRESS_FIELDS) envs[`${what} / ${name}`] = { ...base, ...make(raw) }
     }
     const py = pythonAnchors(envs)
     expect(Object.keys(py).length).toBe(Object.keys(envs).length)
