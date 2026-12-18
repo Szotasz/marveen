@@ -43,4 +43,26 @@ export const INVISIBLE_GROUPS: Array<[string, string, string]> = [
   ['U+2060', '\u2060', '\\u2060'],
   ['U+FEFF', '\ufeff', '\\ufeff'],
 ]
-export const INVISIBLE_RX = /[\u00ad\u200b-\u200d\u2060\ufeff]/
+export const INVISIBLE_RX = /[\u00ad\u200b-\u200d\u2060\ufeff\p{Default_Ignorable_Code_Point}\p{Cf}]/u
+// ONELINEDEFIGN1218 (Dani's #3627 review): the property class, a few groups from it, each with the escaped form.
+export const PROPERTY_GROUPS: Array<[string, string, string]> = [
+  ['U+FE00-U+FE0F (variation selectors)', '\ufe00\ufe0f', '\\ufe00\\ufe0f'],
+  ['U+E0000-U+E0FFF (tag block)', '\u{e0001}\u{e0067}\u{e007f}', '\\u{e0001}\\u{e0067}\\u{e007f}'],
+  ['U+2061-U+2064 (invisible math)', '\u2061\u2064', '\\u2061\\u2064'],
+  ['U+180B-U+180F (Mongolian selectors)', '\u180b\u180f', '\\u180b\\u180f'],
+  ['U+115F, U+1160, U+3164, U+FFA0 (Hangul fillers)', '\u115f\u1160\u3164\uffa0', '\\u115f\\u1160\\u3164\\uffa0'],
+  ['U+034F (combining grapheme joiner)', '\u034f', '\\u034f'],
+  ['U+0600 (a Cf number sign)', '\u0600', '\\u0600'],
+]
+// ONELINECONFUSE1218 (Dani's #3633 review): the confusable classes, by group; the escaped form each must show as. The
+// unassigned ones are taken outside Default_Ignorable_Code_Point, so they are escaped for being unassigned only.
+export const CONFUSE_GROUPS: Array<[string, string, string]> = [
+  ['U+00A0, U+2000, U+200A, U+202F, U+3000 (Zs but U+0020)', '\u00a0\u2000\u200a\u202f\u3000', '\\u00a0\\u2000\\u200a\\u202f\\u3000'],
+  ['U+2800 (braille pattern blank)', '\u2800', '\\u2800'],
+  ['U+E000, U+F8FF (private use)', '\ue000\uf8ff', '\\ue000\\uf8ff'],
+  ['U+F0000, U+10FFFD (private use above the BMP)', '\u{f0000}\u{10fffd}', '\\u{f0000}\\u{10fffd}'],
+  ['U+0378, U+50000 (unassigned)', '\u0378\u{50000}', '\\u0378\\u{50000}'],
+  ['U+DFFF, U+D800 (lone surrogates)', '\udfff\ud800', '\\udfff\\ud800'],
+  ['a backslash', '\\', '\\\\'],
+]
+export const CONFUSE_RX = /(?! )[\u2800\p{Zs}\p{Co}\p{Cn}\p{Cs}]/u
