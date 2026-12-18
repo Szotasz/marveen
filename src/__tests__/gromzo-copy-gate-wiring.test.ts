@@ -110,6 +110,20 @@ describe('injectGromzoCopyGate', () => {
     expect(copyEntries(s).map((e) => e.matcher).sort())
       .toEqual([GROMZO_COPY_GATE_MATCHER, SLACK_COPY_GATE_MATCHER, TEAMS_COPY_GATE_MATCHER, TELEGRAM_COPY_GATE_MATCHER].sort())
   })
+
+  // GROMZODECISIONGATEMUT1218: only an entry whose every tool is a Gromzo tool is the Gromzo entry. A copy-gate entry
+  // that names a Gromzo tool beside another channel's tool is someone else's, and the injector leaves it in place.
+  it('an entry naming a Gromzo tool beside another tool is not taken for the Gromzo entry, and stays', () => {
+    const mixed = `${GROMZO_REPLY}|mcp__plugin_telegram_telegram__reply`
+    const s: Record<string, unknown> = {}
+    injectGromzoCopyGate(s)
+    const ptu = ptuOf(s)
+    ptu.unshift({ ...ptu[0], matcher: mixed })
+    injectGromzoCopyGate(s)
+    const matchers = copyEntries(s).map((e) => e.matcher)
+    expect(matchers).toContain(mixed)
+    expect(matchers.filter((m) => m === GROMZO_COPY_GATE_MATCHER)).toHaveLength(1)
+  })
 })
 
 describe('the final settings file', () => {
