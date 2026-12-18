@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { mainGromzoPrimaryReady } from './web/main-gromzo-launch.js'
 import { MAIN_AGENT_ID } from './config.js'
 import { markIfTestRun } from './test-run-marker.js'
-import { GROMZO_LIVE_FILE, GROMZO_PENDING_ALERTS_FILE, GROMZO_PENDING_ALERTS_MAX, GROMZO_SCRIPT_PENDING_FILE, deliveredPendingText, formatPendingLine, parsePendingLine } from './gromzo-pending-line.js'
+import { GROMZO_LIVE_FILE, GROMZO_PENDING_ALERTS_FILE, GROMZO_PENDING_ALERTS_MAX, GROMZO_SCRIPT_PENDING_FILE, deliveredPendingText, deliveredScriptLineText, formatPendingLine, parsePendingLine } from './gromzo-pending-line.js'
 import type { sendSlackNotification as SendSlack } from './slack-notify.js'
 
 // SLACKATALLAS1006: the Slack side of this funnel. 'owner' = owner-facing
@@ -333,9 +333,13 @@ function keptLineCount(): number {
  * The dashboard sweep's verdict on the main agent's Gromzo channel when Gromzo is NOT its primary (CHANNEL_PLUGINS_EXTRA):
  * alive = the relay may deliver, and what waits goes now; down = kept alerts wait, said in an error line; unknown (the
  * probe failed) changes nothing. The primary case is the sweep's own branch (channel-monitor).
+ * With NOTIFY_GROMZO off (or unreadable) this route does nothing at all (Samu, review 6416514726): no flag, no file read,
+ * no flush, so nothing written into the kept files reaches the main agent through a Gromzo channel beside the primary.
  */
-export function noteGromzoColistenLiveness(liveness: 'alive' | 'down' | 'unknown', now: number = Date.now()): void {
+export async function noteGromzoColistenLiveness(liveness: 'alive' | 'down' | 'unknown', now: number = Date.now()): Promise<void> {
   if (liveness === 'unknown') return
+  const mode = (await loadSetting())('NOTIFY_GROMZO')
+  if (mode !== 'on' && mode !== 'fallback') return
   setGromzoMainLive(liveness === 'alive')
   if (liveness === 'alive') {
     lastGromzoWaitingSignalAt = 0
@@ -364,17 +368,21 @@ function takeKept(name: string): string | null {
  *  line names its origin, as data (deliveredPendingText); a line that does not parse is skipped. */
 export function flushGromzoPendingOwnerAlerts(): number {
   if (!ownerRelaySink || pendingCheck()) return 0
-  const takenFiles = [GROMZO_PENDING_ALERTS_FILE, GROMZO_SCRIPT_PENDING_FILE].map(takeKept).filter((f): f is string => f !== null)
+  const taken = [GROMZO_PENDING_ALERTS_FILE, GROMZO_SCRIPT_PENDING_FILE].map((name) => ({ name, file: takeKept(name) }))
+  const takenFiles = taken.map((t) => t.file).filter((f): f is string => f !== null)
   if (takenFiles.length === 0) return 0
   let lang: 'hu' | 'en' = 'hu'
   try { lang = relayLang() } catch { /* the default */ }
   const texts: string[] = []
-  for (const taken of takenFiles) {
+  for (const { name, file } of taken) {
+    if (file === null) continue
     let raw = ''
-    try { raw = readFileSync(taken, 'utf-8') } catch { continue }
+    try { raw = readFileSync(file, 'utf-8') } catch { continue }
     for (const line of raw.split('\n').filter(Boolean)) {
       const kept = parsePendingLine(line)
-      if (kept) texts.push(deliveredPendingText(kept, lang))
+      if (!kept) continue
+      // A line from the scripts' file is always framed as a script's text, with or without an origin of its own.
+      texts.push(name === GROMZO_SCRIPT_PENDING_FILE ? deliveredScriptLineText(kept, lang) : deliveredPendingText(kept, lang))
     }
   }
   if (texts.length > 0) {

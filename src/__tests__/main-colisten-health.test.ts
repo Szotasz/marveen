@@ -220,7 +220,7 @@ describe('the binding in channel-monitor (source)', () => {
   // SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary tells the owner relay whether it lives, from this probe.
   it('hands the gromzo verdict, and only that one, to the owner relay', () => {
     const fn = src.slice(src.indexOf('async function checkMainColistenChannels'), src.indexOf('function handleMarveenUp'))
-    expect(fn).toContain("onLiveness: (p, l) => { if (p === 'gromzo') noteGromzoColistenLiveness(l) },")
+    expect(fn).toContain("onLiveness: (p, l) => { if (p === 'gromzo') void noteGromzoColistenLiveness(l).catch(() => {}) },")
   })
   it('a main session with no claude marks the Gromzo relay not live, whatever the primary', () => {
     expect(src).toMatch(/no claude, so no live Gromzo plugin either[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*setGromzoMainLive\(false\)\n/)
