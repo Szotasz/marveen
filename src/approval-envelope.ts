@@ -114,6 +114,8 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
   }
   if (o.signature !== undefined) {
     // Exactly sender_check.py's shape: both keys, a non-empty file list of {name, sha256}; anything else gets no anchor.
+    // Not coupled to render === '--signature' as sender_check.py couples it, on purpose: an envelope the sender never
+    // builds can only be shown for a hash the send-time gate never recomputes, so no approval for it is ever consumed.
     const g = o.signature
     if (!g || typeof g !== 'object' || Array.isArray(g)) return null
     const e = g as Record<string, unknown>
