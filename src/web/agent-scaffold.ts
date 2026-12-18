@@ -36,6 +36,7 @@ import {
 } from './agent-scaffold-en.js'
 import { FLEET_ROSTER_BEGIN, PACKAGE_SHELL_PREFIX_TEXT, hasPackageManifestFile } from './agent-package/marker.js'
 import { EXTRA_HOOKS_DIR, EXTRA_HOOKS_FILE, EXTRA_HOOKS_SWITCH_KEY, applyExtraHookEntries, checkExtraHooksDigestState, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps, type ExtraHookEntry } from './extra-hook-entries.js'
+import { codexTelegramChannel } from './codex-telegram-channel.js'
 import { SENDER_ROLE_GATES_FILE } from './sender-role-gate-store.js'
 import { GATE_ON_FAILURE, markFailClosedHandlers } from './hook-fail-closed.js'
 
@@ -4269,7 +4270,7 @@ export function scaffoldAgentDir(name: string) {
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
     const servers = JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
-    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })
+    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
   }
 }
 

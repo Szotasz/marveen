@@ -17,6 +17,7 @@ import { agentDir, listAgentNames, readAgentChannelProvider, readAgentRemoteHost
 import { listKanbanCards, createAgentMessage } from '../db.js'
 import {
   agentHasChannel,
+  codexTelegramChannel,
   agentSessionName,
   capturePane, capturePaneWithHistory,
   captureParkedInputView, captureParkedInputViewAsync,
@@ -3098,7 +3099,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
     // session state changes inside -- the loop only builds the target list.
     withTmuxBatch(() => {
       for (const a of listAgentNames()) {
-        if (isAgentRunning(a) && agentHasChannel(a)) {
+        if (isAgentRunning(a) && agentHasChannel(a) && !codexTelegramChannel(a)) { // a Codex agent's bot is polled by the dashboard, not a Claude plugin
           targets.push({
             session: agentSessionName(a),
             isMarveen: false,

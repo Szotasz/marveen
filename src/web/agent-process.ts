@@ -48,7 +48,9 @@ import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
 import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
+import { startTelegramCodexBridge, stopTelegramCodexBridge } from './telegram-codex-bridge.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -156,6 +158,7 @@ import { exactTmuxTarget, sessionOfTmuxTarget } from '../tmux-target.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { isOpenRouterOneMillionModel } from '../context-guard.js'
 import { disallowedToolList } from '../config-registry.js'
+export { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 export { CHANNEL_PLUGIN_IDS }
 
 // Pure: compute the enabledPlugins map for a sub-agent so that exactly its own
@@ -470,7 +473,7 @@ export function countSameProviderChannelContenders(startingName: string): number
       .map((n) => ({
         provider: resolveAgentProvider(n),
         running: n === startingName || agentRunState(n) === 'running',
-        hasChannel: agentHasChannel(n),
+        hasChannel: agentHasChannel(n) && !codexTelegramChannel(n),
       })),
   )
 }
@@ -2032,13 +2035,6 @@ export function stampFableOverageConsentSharedRoots(): void {
   }
 }
 
-/** The provider a sub-agent's own agent-config value resolves to: one of the five sub-agent providers, else the
- *  install's provider (an unknown or unaccepted value, 'gromzo' included, falls back). Pure, so it is unit-tested. */
-export function pickAgentProvider(perAgent: string | null, installProvider: ChannelProviderType): ChannelProviderType {
-  if (perAgent === 'slack' || perAgent === 'telegram' || perAgent === 'discord' || perAgent === 'googlechat' || perAgent === 'teams') return perAgent
-  return installProvider
-}
-
 export function resolveAgentProvider(name: string): ChannelProviderType {
   return pickAgentProvider(readAgentChannelProvider(name), CHANNEL_PROVIDER)
 }
@@ -2521,6 +2517,17 @@ export function resumeGromzoCodexBridges(): void {
       }
     } catch (err) {
       logger.warn({ err, name }, 'gromzo codex bridge: resume skipped for this agent')
+    }
+  }
+}
+
+// The twin of resumeGromzoCodexBridges: a dashboard restart drops the Telegram bridge of a running Codex agent.
+export function resumeTelegramCodexBridges(): void {
+  for (const name of listAgentNames()) {
+    try {
+      if (codexTelegramChannel(name) && isAgentRunning(name)) startTelegramCodexBridge(name)
+    } catch (err) {
+      logger.warn({ err, name }, 'telegram codex bridge: resume skipped for this agent')
     }
   }
 }
@@ -3013,7 +3020,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     if (engineConfig.engine === 'codex') {
       validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
-      if (name === MAIN_AGENT_ID || agentHasChannel(name) || readAgentExtraChannels(name).length) {
+      // A Codex agent may own exactly one channel: its own Telegram bot (bridge in the dashboard).
+      if (name === MAIN_AGENT_ID || readAgentExtraChannels(name).length || (agentHasChannel(name) && !codexTelegramChannel(name))) {
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
@@ -3048,7 +3056,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // CODEXOPEN1214: a full-access agent with Gromzo runs the relay shim too (its Gromzo reply path), so it gets the
       // daemon as well.
       const gromzo = readAgentGromzo(name)
-      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo
+      // CODEXTGREPLY1216: an agent whose channel is its own Telegram bot answers through the shim, so it gets the daemon too.
+      const telegram = codexTelegramChannel(name)
+      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo || telegram
       if (relayDaemon) {
         const relay = await startDashboardRelayDaemon(name)
         if (!relay.ok) return { ok: false, error: relay.error }
@@ -3069,6 +3079,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // CODEXGROMZOCH1213: Gromzo for a Codex agent is the dashboard's own mxd connection (gromzo-codex-bridge.ts),
       // in either profile (CODEXOPEN1214).
       if (gromzo) startGromzoCodexBridge(name)
+      if (codexTelegramChannel(name)) startTelegramCodexBridge(name)
       requeueAbandonedAndNotify(name)
       return { ok: true }
     }
@@ -4271,6 +4282,14 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
 
   const target = agentTmuxTarget(name)
   const host = target.host
+
+  // TELEGRAMCODEX: the bridge stops first, so no Telegram message is polled for a pane that is going away (an update
+  // not polled stays at Telegram for the next start), and a failing tmux kill below cannot leave it running.
+  try {
+    await stopTelegramCodexBridge(name)
+  } catch (err) {
+    logger.warn({ err, name }, 'telegram codex bridge stop failed')
+  }
 
   try {
     runTmux(target, ['kill-session', '-t', exactTmuxTarget(session)], { timeout: 5000 })

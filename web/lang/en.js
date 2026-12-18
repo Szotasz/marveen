@@ -1894,7 +1894,7 @@ window._i18n.en = {
   'agents.codexCli.err_check': 'The Codex CLI check failed. Try again.',
   'agents.codexLogin.next_step': 'Next step: sign in to Codex. Until you sign in (in the browser or with an API key), the agent does not start.',
   'agents.engineStart.login_missing': "The Codex agent has no login yet, so it did not start. Sign in on the agent's Settings tab, under Codex login.",
-  'agents.engineStart.no_channel': 'Only Gromzo can be connected to a Codex agent, not Telegram, Slack or Discord.',
+  'agents.engineStart.no_channel': 'A Codex agent can have only Gromzo and its own Telegram bot (allowlisted private chats), not Slack or Discord.',
   'agents.engineStart.boundary_pending': "The agent's engine setting can only be confirmed when signed in to the dashboard, so it did not start. Sign in and confirm the setting.",
   'agents.codexLogin.label': 'Codex login',
   'agents.codexLogin.logged_in': 'Signed in.',

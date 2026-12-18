@@ -1,6 +1,8 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
 import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
 import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
+import { codexChannelSetupRefusal, codexChannelSkipsPluginEnable } from '../codex-channel-setup.js'
+import { stopTelegramCodexBridge } from '../telegram-codex-bridge.js'
 import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
@@ -227,6 +229,7 @@ import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js
 import { configDirFor } from '../main-transcript-root.js'
 import { managedSettingsPath } from '../org-managed-settings.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { agentOwnTelegramBot } from '../codex-telegram-channel.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 
 const execFileAsync = promisify(execFile)
@@ -1022,6 +1025,11 @@ export async function issueAgentChannelInvite(name: string, provider: ChannelPro
 // agent_create consumer sets a channel up through the SAME code (agent-channel-setup-characterization.test.ts pins it).
 export async function setupAgentChannel(name: string, provider: ChannelProviderType, data: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const isMain = name === MAIN_AGENT_ID
+  // A Codex agent: only its own Telegram bot, with an explicit allowFrom (no pairing), never as an extra channel.
+  // Here rather than in the route so every caller (the setup route, the agent-create approval) gets the same rule.
+  const engine = readAgentEngineConfigSafe(name).engine
+  const codexRefusal = codexChannelSetupRefusal({ engine, provider, extra: data.extra === true, allowFrom: data.allowFrom })
+  if (codexRefusal !== null) return { status: 400, body: { error: codexRefusal } }
 
   // Google Chat is creds-based (service-account key + Pub/Sub), not a bot
   // token. Handle it on its own path: write the channel .env + identity
@@ -1211,7 +1219,8 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
       writeAgentExtraChannels(name, [...readAgentExtraChannels(name), provider])
     } else {
       writeAgentChannelProvider(name, provider)
-      setAgentEnabledPlugins(name, provider)
+      // A Codex agent has no Claude channel plugin to enable; the dashboard's bridge serves its bot.
+      if (!codexChannelSkipsPluginEnable(engine)) setAgentEnabledPlugins(name, provider)
     }
     if (provider === 'telegram') sendWelcomeMessage(name, botToken.trim()).catch(() => {})
     wasRunning = isAgentRunning(name)
@@ -1884,7 +1893,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   const setupMatch = matchChannelRoute(path, '')
   if (setupMatch && method === 'POST') {
     const [name, provider] = setupMatch
-    if (readAgentEngineConfigSafe(name).engine === 'codex') {
+    // A Codex agent may own only its own Telegram bot: any other provider is refused here, before the owner gate, as
+    // before; the Telegram rules (allowFrom, no extra) run in setupAgentChannel (codex-channel-setup.ts).
+    if (readAgentEngineConfigSafe(name).engine === 'codex' && provider !== 'telegram') {
       json(res, { error: 'Codex agents cannot own channel bindings' }, 400); return true
     }
     const isMain = name === MAIN_AGENT_ID
@@ -1920,6 +1931,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       refuseOwner(res, 'Removing an agent\'s channel needs the dashboard login (an owner session).')
       return true
     }
+    // TELEGRAMCODEX: a Codex agent's Telegram bridge polls with this channel's token. Stop it (its loop joined)
+    // before the token goes, so no poll runs on a removed channel; a no-op when no bridge runs.
+    if (provider === 'telegram') await stopTelegramCodexBridge(name)
     const stateDir = channelStateDir(provider, agentDir(name))
     const envFile = join(stateDir, '.env')
     const accessFile = join(stateDir, 'access.json')
@@ -3267,7 +3281,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
           const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
             : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
-          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })
+          // CODEXTGREPLY1216: the stored engine may still be claude here; the call is inside nextEngineConfig.engine === 'codex'.
+          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name), telegram: agentOwnTelegramBot(name) })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
       // The store first: it is what the start reads. A pending field is cleared only by this PUT setting that very

@@ -680,7 +680,7 @@ window._i18n.hu = {
   'agents.codexCli.err_check': 'A Codex CLI ellenőrzése nem sikerült. Próbáld újra.',
   'agents.codexLogin.next_step': 'Következő lépés: lépj be a Codexbe. Amíg nem lépsz be (böngészőben vagy API-kulccsal), az ügynök nem indul el.',
   'agents.engineStart.login_missing': 'A Codex-ügynök még nincs belépve, ezért nem indult el. Lépj be az ügynök Beállítások fülén, a Codex-belépés résznél.',
-  'agents.engineStart.no_channel': 'Codex-ügynökhöz csak Gromzo kapcsolható, Telegram, Slack és Discord nem.',
+  'agents.engineStart.no_channel': 'Codex-ügynökhöz csak Gromzo és a saját Telegram-botja kapcsolható (engedélyezett privát chatek), Slack és Discord nem.',
   'agents.engineStart.boundary_pending': 'Az ügynök motor-beállítását csak a dashboardra belépve lehet megerősíteni, ezért nem indult el. Lépj be, és erősítsd meg a beállítást.',
   'agents.codexLogin.label': 'Codex-belépés',
   'agents.codexLogin.logged_in': 'Belépve.',

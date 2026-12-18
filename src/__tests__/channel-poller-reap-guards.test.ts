@@ -248,6 +248,19 @@ describe('cf075d41 seams: the reapers read a handed snapshot, not the host', () 
     rmSync(join(sChan, 'bot.pid'), { force: true })
   })
 
+  it('(s1b) the dashboard\'s own pid is never signalled, even with every poller marker and in bot.pid (TELEGRAMCODEX)', () => {
+    // A Codex agent's Telegram bridge polls inside the dashboard process itself.
+    const own = process.pid
+    writeFileSync(join(sChan, 'bot.pid'), String(own))
+    const withOwn = () => `${psEww()}\n${own} ?  S  0:00 node dist/index.js TELEGRAM_STATE_DIR=${sChan} CLAUDE_PLUGIN_ROOT=${root}`
+    const withOwnProcs = (): ProcRow[] => [...procs(), { pid: own, ppid: 1, command: 'node dist/index.js' }]
+    const k = fakeKill([POLLER, own])
+    const r = reapChannelOrphans('telegram', sAgent, { ...handed(k.kill), psEww: withOwn, procs: withOwnProcs })
+    expect(r.reaped).toEqual([POLLER])
+    expect(k.signalled).toEqual([POLLER])
+    rmSync(join(sChan, 'bot.pid'), { force: true })
+  })
+
   it('(s2) an empty pane list from the seam is a failed tmux query: nothing is signalled', () => {
     const k = fakeKill([POLLER])
     const r = reapChannelOrphans('telegram', sAgent, { ...handed(k.kill), panePids: () => new Set<number>() })
