@@ -43,4 +43,14 @@ export const INVISIBLE_GROUPS: Array<[string, string, string]> = [
   ['U+2060', '\u2060', '\\u2060'],
   ['U+FEFF', '\ufeff', '\\ufeff'],
 ]
-export const INVISIBLE_RX = /[\u00ad\u200b-\u200d\u2060\ufeff]/
+export const INVISIBLE_RX = /[\u00ad\u200b-\u200d\u2060\ufeff\p{Default_Ignorable_Code_Point}\p{Cf}]/u
+// ONELINEDEFIGN1218 (Dani's #3627 review): the property class, a few groups from it, each with the escaped form.
+export const PROPERTY_GROUPS: Array<[string, string, string]> = [
+  ['U+FE00-U+FE0F (variation selectors)', '\ufe00\ufe0f', '\\ufe00\\ufe0f'],
+  ['U+E0000-U+E0FFF (tag block)', '\u{e0001}\u{e0067}\u{e007f}', '\\u{e0001}\\u{e0067}\\u{e007f}'],
+  ['U+2061-U+2064 (invisible math)', '\u2061\u2064', '\\u2061\\u2064'],
+  ['U+180B-U+180F (Mongolian selectors)', '\u180b\u180f', '\\u180b\\u180f'],
+  ['U+115F, U+1160, U+3164, U+FFA0 (Hangul fillers)', '\u115f\u1160\u3164\uffa0', '\\u115f\\u1160\\u3164\\uffa0'],
+  ['U+034F (combining grapheme joiner)', '\u034f', '\\u034f'],
+  ['U+0600 (a Cf number sign)', '\u0600', '\\u0600'],
+]
