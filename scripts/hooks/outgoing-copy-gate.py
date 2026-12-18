@@ -6571,7 +6571,82 @@ def http_channel_gate(cmd: str) -> None:
     sys.exit(0)
 
 
-def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
+# TEAMSCOPYGATE2-1218: the Adaptive Card keys whose string value the recipient reads (TextBlock and TextRun text,
+# FactSet title/value, Action title, Input label/placeholder/value, ChoiceSet choice title, fallback/alt/error text).
+# The subtrees under TEAMS_CARD_HIDDEN never reach the screen: submit data, the msteams mention entities (their text
+# repeats the body's <at> mention) and the automatic refresh action. Only object-valued keys are listed: a string
+# value (url, id, type, style) is skipped anyway, because it is not in TEAMS_CARD_SHOWN. `authentication` is read on
+# purpose: its text and button titles are shown on the sign-in prompt.
+TEAMS_CARD_SHOWN = frozenset({"text", "title", "value", "label", "placeholder", "fallbackText", "altText", "errorMessage"})
+TEAMS_CARD_HIDDEN = frozenset({"data", "msteams", "refresh"})
+
+
+def _teams_card_texts(node, out: list, depth: int = 0) -> None:
+    """The shown strings of an Adaptive Card. A RichTextBlock's inlines may be bare strings: read as text. Past a
+    depth of 64 the rest is read as it is (the loud side), so a deep card cannot hide text from the gate."""
+    if depth > 64:
+        out.append(str(node))
+        return
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in TEAMS_CARD_HIDDEN:
+                continue
+            if k in TEAMS_CARD_SHOWN and isinstance(v, str):
+                if v.strip():
+                    out.append(v)
+            elif k == "inlines" and isinstance(v, (list, tuple)):
+                for i in v:
+                    if isinstance(i, str):
+                        if i.strip():
+                            out.append(i)
+                    else:
+                        _teams_card_texts(i, out, depth + 1)
+            elif isinstance(v, (dict, list, tuple)):
+                _teams_card_texts(v, out, depth + 1)
+    elif isinstance(node, (list, tuple)):
+        for i in node:
+            _teams_card_texts(i, out, depth + 1)
+
+
+def teams_extra_texts(tool_input: dict) -> list:
+    """TEAMSCOPYGATE2-1218: what a Teams send shows the recipient beyond text/caption/question/options (measured on
+    claude-channel-teams 0d8f64ca): the reply card and the per-person user_cards, and the citations (name, abstract,
+    keywords). A value of an unexpected shape is read as it is (the loud side), never skipped. The send_file name is
+    shown on its card too, but it is NOT read: a file name is an identifier, and an accentless one (szamla-2026.pdf)
+    is the usual, deliberate form, which the accent rule would block (measured)."""
+    got = []
+    card = tool_input.get("card")
+    if isinstance(card, (dict, list, tuple)):
+        _teams_card_texts(card, got)
+    elif card:
+        got.append(str(card))
+    user_cards = tool_input.get("user_cards")
+    if isinstance(user_cards, (list, tuple)):
+        for uc in user_cards:
+            if isinstance(uc, dict) and isinstance(uc.get("card"), (dict, list, tuple)):
+                _teams_card_texts(uc["card"], got)
+            elif uc:
+                got.append(str(uc))
+    elif user_cards:
+        got.append(str(user_cards))
+    citations = tool_input.get("citations")
+    if isinstance(citations, (list, tuple)):
+        for c in citations:
+            if isinstance(c, dict):
+                got += [str(c[f]) for f in ("name", "abstract") if c.get(f)]
+                kw = c.get("keywords")
+                if isinstance(kw, (list, tuple)):
+                    got += [str(k) for k in kw if str(k).strip()]
+                elif kw:
+                    got.append(str(kw))
+            elif c:
+                got.append(str(c))
+    elif citations:
+        got.append(str(citations))
+    return got
+
+
+def collect_channel_body(tool_input: dict, unescape_mdv2: bool, label: str = "") -> str:
     """Text of a channel reply. GATEDISCORD905: both the Telegram and the
     Discord reply tool put the prose in `text` (schema-checked, not guessed);
     `caption`/`message` stay in the list because they cost nothing and a
@@ -6602,6 +6677,8 @@ def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
                             for b in buttons) if s.strip()]
     elif buttons:
         got.append(str(buttons))
+    if label == "Teams":
+        got += teams_extra_texts(tool_input)
     joined = "\n".join(got)
     return MDV2_ESCAPE.sub(r"\1", joined) if unescape_mdv2 else joined
 
@@ -6613,7 +6690,7 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
     than a slipped accent. A FOUND problem still blocks (exit 2): that is the
     gate's whole point."""
     try:
-        text = collect_channel_body(tool_input, unescape_mdv2)
+        text = collect_channel_body(tool_input, unescape_mdv2, label)
         if not text.strip():
             sys.exit(0)  # files-only reply or empty text: nothing to audit
         # GATECOPY827: a masolhato kodblokk CSAK markdownv2 modban lesz
@@ -7077,10 +7154,12 @@ def main():
         # Discord: a backslash is a literal the author typed, so no MarkdownV2
         # unescaping.
         channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
-    if re.search(r"teams.*__(reply|edit_message|create_poll)$", tool, re.I):
+    if re.search(r"teams.*__(reply|edit_message|create_poll|dm_member|post_to_channel|send_file)$", tool, re.I):
         # REVFOLLOW3564T65 (3): the Teams send tools had no matcher and no branch here, so no Teams text was
         # audited. create_poll carries its text in question and options (read by collect_channel_body). Teams
         # markdown is like Slack's: no MarkdownV2 unescaping.
+        # TEAMSCOPYGATE2-1218: dm_member and post_to_channel send `text`, send_file its `caption` and the file
+        # name; the reply card, user_cards and citations are read too (teams_extra_texts).
         channel_gate(tool_input, "Teams", unescape_mdv2=False)  # exits; never falls through
     if re.search(r"gromzo.*__reply$", tool, re.I):
         # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before

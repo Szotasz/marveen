@@ -445,6 +445,67 @@ def main():
         code, out, err = run_hook(teams_close, rules_file=active)
         check("teams close_poll is not audited (exit 0)", code, 0)
 
+        # --- TEAMSCOPYGATE2-1218: the other Teams send paths -------------------
+        # Each bad payload below exited 0 before (no dispatch for the tool, or the field was not read).
+        BAD = CLEAN_HU_OK + " — mégis."
+        tcg2 = [
+            ("dm_member text", "dm_member", {"aad_object_id": "u1", "text": BAD}),
+            ("post_to_channel text", "post_to_channel", {"channel_id": "19:c", "text": BAD}),
+            ("send_file caption", "send_file", {"conversation_id": "a:1", "path": "/x/a.pdf", "caption": BAD}),
+            ("reply card TextBlock", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                               "card": {"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": BAD}]}}),
+            ("reply card FactSet value", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                   "card": {"body": [{"type": "FactSet", "facts": [{"title": "Ár", "value": "10 — 20"}]}]}}),
+            ("reply card Action title", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                  "card": {"actions": [{"type": "Action.Submit", "title": "Igen — mehet"}]}}),
+            ("reply card RichTextBlock bare inline", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                               "card": {"body": [{"type": "RichTextBlock", "inlines": ["a — b"]}]}}),
+            ("reply card ChoiceSet choice", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                      "card": {"body": [{"type": "Input.ChoiceSet", "id": "c",
+                                                                         "choices": [{"title": "Első — opció", "value": "1"}]}]}}),
+            ("reply user_cards", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": {"body": []},
+                                           "user_cards": [{"aad_object_id": "u1", "card": {"body": [{"type": "TextBlock", "text": BAD}]}}]}),
+            ("reply citation abstract", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK + " [1]",
+                                                  "citations": [{"name": "Forrás", "abstract": "rövid — kivonat"}]}),
+            ("reply citation keyword", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK + " [1]",
+                                                 "citations": [{"name": "Forrás", "abstract": "rövid kivonat", "keywords": ["a — b"]}]}),
+            ("reply card authentication text (shown on the sign-in prompt)", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+              "card": {"body": [], "authentication": {"text": "Lépj be — kérlek", "buttons": [{"type": "signin", "title": "Belépés"}]}}}),
+            ("reply card as a string (read as it is)", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": BAD}),
+        ]
+        for label, t, inp in tcg2:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {label} with em dash blocks (exit 2)", code, 2)
+            check_true(f"teams {label}: the block names Teams", "(Teams)" in err, err)
+        # Positive controls: the same paths with clean text pass.
+        good_card = {"type": "AdaptiveCard", "version": "1.5",
+                     "body": [{"type": "TextBlock", "text": CLEAN_HU_OK},
+                              {"type": "FactSet", "facts": [{"title": "Határidő", "value": "holnap"}]},
+                              {"type": "RichTextBlock", "inlines": ["Köszönöm", {"type": "TextRun", "text": "szépen"}]},
+                              {"type": "Input.ChoiceSet", "id": "c", "choices": [{"title": "Igen, mehet", "value": "1"}]}],
+                     "actions": [{"type": "Action.Submit", "title": "Elküldöm", "data": {"text": "a — b", "title": "x — y"}},
+                                 {"type": "Action.OpenUrl", "title": "Megnyitás", "url": "https://example.invalid/a—b"}],
+                     "msteams": {"entities": [{"type": "mention", "text": "<at>a — b</at>"}]},
+                     "refresh": {"action": {"type": "Action.Execute", "title": "a — b", "verb": "r"}}}
+        tcg2_ok = [
+            ("dm_member", {"aad_object_id": "u1", "text": CLEAN_HU_OK}),
+            ("post_to_channel", {"channel_id": "19:c", "text": CLEAN_HU_OK}),
+            ("send_file", {"conversation_id": "a:1", "path": "/x/szamla-2026.pdf", "caption": CLEAN_HU_OK}),
+            # the file name is an identifier, not prose: an accentless one is not blocked (no caption: nothing to audit)
+            ("send_file", {"conversation_id": "a:1", "content": "QQ==", "filename": "szamla-2026.pdf"}),
+            ("reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": good_card,
+                       "citations": [{"name": "Forrás", "abstract": "rövid kivonat", "url": "https://example.invalid/—",
+                                      "keywords": ["számla"], "position": 1}]}),
+        ]
+        for t, inp in tcg2_ok:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {t} clean passes (exit 0); hidden card data/url are not read", code, 0)
+        # Controls: a Teams tool that sends no text of ours is not audited, whatever its input carries.
+        for t in ("react", "list_access", "revoke_access", "approve_pair"):
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": {"text": BAD, "emoji": "👍"}}, rules_file=active)
+            check(f"teams {t} is not audited (exit 0)", code, 0)
+
         # Control: a Slack READ tool is not a send path; the same text passes.
         slack_read = {"tool_name": "mcp__plugin_slack-channel_slack__fetch_messages",
                       "tool_input": {"channel": "D0TEST", "text": CLEAN_HU_OK + " — mégis."}}
