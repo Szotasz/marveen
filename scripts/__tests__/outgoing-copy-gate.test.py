@@ -667,6 +667,12 @@ def main():
             check(f"gromzo decision_post, {label}, passes (exit 0)", code, 0)
         code, out, err = run_hook({"tool_name": GROMZO + "history", "tool_input": {"history_ref": "h_1", "query": BAD}}, rules_file=active)
         check("gromzo history is not audited (exit 0)", code, 0)
+        # GROMZODECISIONGATEMUT1218: title and body are read for the Gromzo card only. Another channel's send tool shows
+        # its text, not these keys, so a dash or an accentless line in them is not read there.
+        for tool in ("mcp__plugin_telegram_telegram__reply", "mcp__plugin_slack-channel_slack__reply"):
+            inp = {"chat_id": "D0TEST", "text": CLEAN_HU_OK, "title": "Mehet a kiadás \u2014 ma?", "body": BAD}
+            code, out, err = run_hook({"tool_name": tool, "tool_input": inp}, rules_file=active)
+            check(f"{tool}: title and body are not read outside Gromzo (exit 0)", code, 0)
 
         # --- COPYGATEENT914: HTML-ENTITAS NEM KERULHETI MEG A GONDOLATJEL-TILTAST ---
         # Marveen merese 2026-09-14, egy VALODI vevo-levelen: a hook a TAGEKET
