@@ -164,6 +164,28 @@ gromzo_keep() {
   _gtext="$GROMZO_TEXT"
   [ -n "$_gnote" ] && _gtext="($_gnote) $_gtext"
   if [ -n "${VITEST:-}" ] || [ "${NODE_ENV:-}" = "test" ]; then _gtext="[TESZT] $_gtext"; fi
+  # NOTIFYGROMZOFOLLOW1218 (Samu 103864): from an agent's pane the line goes to the main agent as that agent's own
+  # inter-agent message (agent-msg.sh), not into the scripts' file: the router frames it under the sender's name,
+  # nothing is joined into a shared "(i/n)" message, and the pair budget counts it. Not accepted (failed, held, the
+  # homoglyph gate) = not kept: the caller goes on. The main agent's own call keeps the file route.
+  if [ -n "$SENDER" ] && [ "$SENDER" != "$MAIN_AGENT_ID" ]; then
+    if [ -n "$_glive" ]; then
+      node "$SCRIPT_DIR/gromzo-pending-append.mjs" --check-live >/dev/null 2>&1 || return 1
+    fi
+    if [ "$(setting_value AGENT_TEXT_LANG)" = "en" ]; then
+      _gmsg="[notify.sh] A notification for the owner. Send it to them over Gromzo (the owner DM), and do not answer it here: $_gtext"
+    else
+      _gmsg="[notify.sh] Értesítés a tulajdonosnak. Küldd el neki a Gromzón (a tulajdonosi DM-be), és ne válaszolj rá itt: $_gtext"
+    fi
+    _gout="$(printf '%s' "$_gmsg" | bash "$SCRIPT_DIR/agent-msg.sh" "$SENDER" "$MAIN_AGENT_ID" - 2>/dev/null)"
+    _grc=$?
+    if [ "$_grc" -ne 0 ]; then
+      echo "Figyelem: a Gromzo-ut sem vette at (uzenet a fo ugynoknek, rc=$_grc): $_gout" >&2
+      return 1
+    fi
+    echo "Ertesites atadva (Gromzo, a fo ugynoknek $SENDER uzenetekent; $_gout)."
+    return 0
+  fi
   _gout="$(node "$SCRIPT_DIR/gromzo-pending-append.mjs" ${_glive:+--require-live} --origin "notify.sh (${SENDER:-szkript})" -- "$_gtext" 2>/dev/null)"
   _grc=$?
   [ "$_grc" -eq 2 ] && return 1
