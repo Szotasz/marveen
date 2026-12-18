@@ -43,7 +43,8 @@ vi.mock('node:fs', async original => {
   }, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
     if (String(args[0]).endsWith('/store/agent-send-exceptions.json')) {
       if (file.unreadable) throw new Error('unreadable')
-      return file.content
+      // the gate reads it as bytes (strict UTF-8, MCPSENDANCHOR1218), as the real readFileSync returns without an encoding
+      return args[1] === undefined && typeof file.content === 'string' ? Buffer.from(file.content, 'utf8') : file.content
     }
     if (String(args[0]) === agentSettingsPath(corpus.agentName)) return serve(agentSettings.content)
     if (String(args[0]) === homeSettingsPath) return serve(homeSettings.content)

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, mcpSendDecision, mcpServerPinHolds, mcpConfigLayers, validMcpSendGrant as gateValid, agentMcpSendGrant, buildMcpSendMsg, mcpCanonicalJson, mcpCanonicalSha256, mcpPinFromDefinition, printMcpPin } from '../../scripts/email-send-gate.mjs'
+import { gateDecision, readAgentSendExceptions, mcpSendDecision, mcpServerPinHolds, mcpConfigLayers, validMcpSendGrant as gateValid, agentMcpSendGrant, buildMcpSendMsg, mcpCanonicalJson, mcpCanonicalSha256, mcpPinFromDefinition, printMcpPin } from '../../scripts/email-send-gate.mjs'
 import { validMcpSendGrant as scaffoldValid } from '../web/agent-scaffold.js'
 
 const PIN = { type: 'http', url: 'https://mcp.example.test/posta', headersSha256: null }
@@ -275,5 +275,28 @@ describe('the pin covers the whole definition', () => {
     expect(bad.stdout).toBe('')
     expect(bad.stderr).toMatch(/nem rogzitheto kulcs: "url"/)
     expect(bad.stderr + bad.stdout).not.toMatch(/titok-123|leak\.test|smtp\.example\.test/)
+  })
+})
+
+// MCPSENDANCHOR1218 (Iris #3616): the grants file is decoded strictly, as the py approval gate reads it. An invalid
+// UTF-8 byte anywhere in it gives no grant here either; a lenient read saw the grant while the py gate did not, so the
+// letter was anchored without sender_tool.
+describe('the grants file is read as strictly as the py approval gate reads it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcpsend-utf8-'))
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  const pin = { type: 'stdio', command: '/usr/bin/true', args: [], cwd: null, envSha256: null }
+  const json = (note: string) => `{"agents":{"x":{"note":"${note}"}},"mcpSend":{"dani":[{"server":"posta-info","tool":"send_email","pin":${JSON.stringify(pin)}}]}}`
+  const file = (name: string, bytes: Buffer) => { const p = join(dir, name); writeFileSync(p, bytes); return p }
+
+  it('a valid file gives the grant (positive control)', () => {
+    expect(Object.keys(readAgentSendExceptions(file('ok.json', Buffer.from(json('ok'), 'utf8'))).mcpSend ?? {})).toEqual(['dani'])
+  })
+  it('an invalid byte in another part of the file gives no grant', () => {
+    const [head, tail] = json('@@').split('@@')
+    const bytes = Buffer.concat([Buffer.from(head, 'utf8'), Buffer.from([0xff]), Buffer.from(tail, 'utf8')])
+    expect(readAgentSendExceptions(file('bad.json', bytes))).toEqual({})
+  })
+  it('a BOM gives no grant, as Python refuses it', () => {
+    expect(readAgentSendExceptions(file('bom.json', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(json('ok'), 'utf8')])))).toEqual({})
   })
 })

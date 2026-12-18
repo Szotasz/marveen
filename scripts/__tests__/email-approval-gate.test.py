@@ -2064,6 +2064,10 @@ with tempfile.TemporaryDirectory() as td:
         return {"tool_name": f"mcp__{server}__send_email", "tool_input": ti}
 
     def write_grants(store, value):
+        if isinstance(value, bytes):
+            with open(os.path.join(store, "agent-send-exceptions.json"), "wb") as fh:
+                fh.write(value)
+            return
         with open(os.path.join(store, "agent-send-exceptions.json"), "w", encoding="utf-8") as fh:
             fh.write(value if isinstance(value, str) else json.dumps(value))
 
@@ -2104,7 +2108,11 @@ with tempfile.TemporaryDirectory() as td:
     check("MCPSENDANCHOR1218: the letter through posta-info consumes its own approval",
           code == 0 and "felhasznalva" in out and unconsumed_rows(store) == 0, f"exit={code} out={out[:150]!r}")
     for label, value in (("an unreadable grants file", "{not json"), ("a grants file without mcpSend", {"agents": {}}),
-                         ("an mcpSend of the wrong shape", {"mcpSend": {"dani": {"server": "posta-info"}}})):
+                         ("an mcpSend of the wrong shape", {"mcpSend": {"dani": {"server": "posta-info"}}}),
+                         # Iris #3616: an invalid UTF-8 byte in ANOTHER part of the file; the send gate now decodes as
+                         # strictly (TextDecoder fatal), so neither gate sees the grant (its test: email-send-gate-mcp-send-grant).
+                         ("an invalid UTF-8 byte elsewhere in the file", json.dumps({"agents": {"x": {"note": "@@"}}, "mcpSend": {
+                             "dani": [{"server": "posta-info", "tool": "send_email", "pin": PIN}]}}).encode().replace(b"@@", b"\xff"))):
         write_grants(store, value)
         check(f"MCPSENDANCHOR1218: {label} adds nothing (the old anchor, no crash)",
               denied_anchor(store, via("posta-info"))[0] == base, label)
