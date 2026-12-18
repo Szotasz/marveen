@@ -86,11 +86,6 @@ describe('the two out-of-process respawns use it', () => {
     expect(broken).toBeGreaterThan(call)
     expect(sh.indexOf(stop, broken)).toBeLessThan(kill)
     expect(sh.slice(call, kill)).toMatch(/if \[ -n "\$CUSTOM_PROVIDER_ENV" \]; then[\s\S]*?MODEL_FLAG=""/)
-    const respawn = sh.split('\n').find(line => line.includes('RESPAWN_CMD='))!
-    // PR 3497: the launch is `{ preflight || restore || :; } && CLI`, the preflight is no longer a condition of it.
-    expect(respawn).toContain(`\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}{ node `)
-    const prepare = respawn.indexOf('dist/web/api-helper-launch.js')
-    expect(prepare).toBeGreaterThan(-1)
-    expect(respawn.indexOf(`&& ${claude}`)).toBeGreaterThan(prepare)
+    expect(sh).toContain(`\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claude}`)
   })
 })

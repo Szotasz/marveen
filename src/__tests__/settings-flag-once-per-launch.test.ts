@@ -20,8 +20,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildMainSessionRespawnCmd } from '../web/channel-monitor.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
-import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
-import { originalMainLaunch, originalShellLaunches } from './helpers/launch-contract.js'
 
 const ROOT = join(__dirname, '..', '..')
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf-8')
@@ -132,11 +130,8 @@ describe('channel-monitor: the main session respawn (executed)', () => {
   }
   it('one --settings with the extras file, none without', () => {
     const withFile = buildMainSessionRespawnCmd({ ...base, extraPluginIds: ['slack-channel@marveen-marketplace'], extraSettingsPath: '/opt/m/store/.main-extra-plugins.settings.json' })
-    // PR 3497: the api-helper preflight (a node script, not Claude Code) gets a copy of the CLI's flags to parse.
-    // originalMainLaunch checks that copy against the CLI's flags and returns the command without it.
-    const cli = (cmd: string) => originalMainLaunch(cmd, PROJECT_ROOT, MAIN_AGENT_ID, base.claudePath)
-    expect(settingsFlags(cli(withFile))).toBe(1)
-    expect(settingsFlags(cli(buildMainSessionRespawnCmd(base)))).toBe(0)
+    expect(settingsFlags(withFile)).toBe(1)
+    expect(settingsFlags(buildMainSessionRespawnCmd(base))).toBe(0)
   })
 })
 
@@ -150,12 +145,9 @@ describe('every claude launch line: at most one --settings (from the source)', (
     ['scripts/watchdog.sh', 'CMD="${ISO_ENV}export PATH=', 1],
     ['scripts/morning-briefing.sh', '$CLAUDE --dangerously-skip-permissions', 1],
   ]
-  // PR 3497: these launch lines run the api-helper preflight first, with a copy of the CLI's flags. The preflight is
-  // a node script, not Claude Code; originalShellLaunches checks the copy and returns each line without it.
-  const preflight: Record<string, number> = { 'scripts/channels.sh': 2, 'scripts/channel-watchdog.sh': 1, 'scripts/stuck-modal-guard.sh': 1 }
   for (const [file, anchor, today] of sh) {
     it(`${file}`, () => {
-      const src = preflight[file] ? originalShellLaunches(read(file), preflight[file]) : read(file)
+      const src = read(file)
       // channels.sh has the launch twice (the first start and the restart loop): both are counted.
       const lines = src.split('\n').filter(l => l.includes(anchor))
       expect(lines.length, file).toBeGreaterThan(0)
@@ -188,11 +180,7 @@ describe('every claude launch line: at most one --settings (from the source)', (
     const fn = src.slice(src.indexOf('export function buildMainSessionRespawnCmd('))
     // Comments aside: the options' doc comment names the flag too.
     const code = fn.slice(0, fn.indexOf('\n}\n')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-    // PR 3497: helperFlags is the preflight's copy of the CLI flags (the executed test above checks the bytes).
-    const copy = code.split('\n').filter(l => l.includes('const helperFlags = '))
-    expect(copy).toHaveLength(1)
-    expect(settingsFlags(copy[0])).toBe(1)
-    expect(settingsFlags(code.replace(copy[0], ''))).toBe(1)
+    expect(settingsFlags(code)).toBe(1)
   })
 })
 
