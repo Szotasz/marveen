@@ -230,6 +230,34 @@ def read_agent_send_exceptions():
         return {}
 
 
+def mcp_send_granted_tool(tool: str):
+    """MCPSENDANCHOR1218: the full tool name when an mcpSend grant in the store names exactly this tool
+    (mcp__<server>__send_email, any agent's grant), else None. The send gate (email-send-gate.mjs) decides who may use
+    the grant and validates it; this gate only binds the name into the letter's anchor, so an approval given for a letter
+    through one server cannot be consumed by the same letter through another. A tool no grant names keeps its anchor
+    byte for byte. An unreadable store adds nothing: the send gate cannot read a grant from it either, and denies."""
+    try:
+        with open(EXCEPTIONS_PATH, encoding="utf-8") as fh:
+            config = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    grants = config.get("mcpSend") if isinstance(config, dict) else None
+    if not isinstance(grants, dict):
+        return None
+    for items in grants.values():
+        for item in items if isinstance(items, list) else ():
+            if (isinstance(item, dict) and isinstance(item.get("server"), str) and item.get("tool") == "send_email"
+                    and tool == f"mcp__{item['server']}__send_email"):
+                return tool
+    return None
+
+
+def with_sender_tool(tool: str, env: dict) -> dict:
+    """MCPSENDANCHOR1218: the envelope with sender_tool (the granted tool's full name) when a grant names the tool."""
+    name = mcp_send_granted_tool(tool)
+    return dict(env, sender_tool=name) if name else env
+
+
 def script_source_loads_only_builtins(data):
     """Conservative text scan; comments and strings count. Twin of the JS scan."""
     try:
@@ -1832,8 +1860,9 @@ def anchor_fields(env: dict) -> dict:
     # original (message_id), a reply_all flag and the reply_all/forward tool
     # (mcp_op) join the same way. PR #3247 review: the Gmail MCP's inline images
     # and its from/mimeType/threadId/inReplyTo fields too.
+    # MCPSENDANCHOR1218: a send through an mcpSend grant names its full tool (sender_tool), the same way.
     for key in ("account", "reply_to", "body_format", "signature", "message_id", "reply_all", "mcp_op",
-                "inline_images", "from", "mime_type", "thread_id", "in_reply_to"):
+                "inline_images", "from", "mime_type", "thread_id", "in_reply_to", "sender_tool"):
         if env.get(key):
             fields[key] = env[key]
     return fields
@@ -2450,6 +2479,8 @@ def summarize(env: dict) -> str:
                        ("in_reply_to", "Valasz erre (inReplyTo)")):
         if env.get(key):
             extra += f" | {label}: {env[key]}"
+    if env.get("sender_tool"):
+        extra += f" | Kuldo eszkoz: {env['sender_tool']}"
     if env.get("account"):
         extra += f" | Fiok: {env['account']}"
     if env.get("body_format"):
@@ -2635,7 +2666,7 @@ def main():
              "azzal kerj jovahagyast, es a jovahagyas utan ugyanaz a hivas atmegy.")
 
     # level 2: CHECK-BEFORE-SEND
-    env = script_env if script_ex else _load_collect_email_envelope()(tool, tool_input)
+    env = script_env if script_ex else with_sender_tool(tool, _load_collect_email_envelope()(tool, tool_input))
     if env["unreadable_reason"]:
         deny(prefix +
              f"A level nem horgonyozhato: {env['unreadable_reason']}.\n"

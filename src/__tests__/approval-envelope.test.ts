@@ -27,7 +27,26 @@ const VECTORS: Record<string, MailEnvelope> = {
   gmail_mcp: { to: ['a@example.com'], cc: [], text: 'x', from: 'alias@example.com', mime_type: 'text/html', thread_id: 't1',
     in_reply_to: '<m1@example.com>', inline_images: [{ cid: 'logo1', name: 'logo.png', sha256: 'ab'.repeat(32), size: 2, content_type: 'image/png' },
       { cid: 'logo2', name: 'b.png', sha256: 'cd'.repeat(32), size: 3 }] },
+  // MCPSENDANCHOR1218: a send through an mcpSend grant names its full tool.
+  mcp_send_grant: { to: ['a@example.com'], cc: [], text: 'x', sender_tool: 'mcp__posta-info__send_email' },
 }
+
+// MCPSENDANCHOR1218: the anchors every vector had BEFORE sender_tool joined the canon (taken on develop b915766b). Only
+// the mcpSend path's anchor changes; every other path stays byte-identical.
+const PINNED_BEFORE_SENDER_TOOL: Record<string, string> = {
+  'plain': 'ef227e5fe3be0f00fb42c73bdeb0d110dd3bf9201a1ac764194262ad604212ff',
+  'accents_emoji': '9db0617255bb4c73277aed01a3e3ec1ab46a0b1b908afb35f9dbc580d97638b5',
+  'control_chars': 'dace31494c016701d623a276bebb49aa7371a8bdd560338a54ba4acc4e83ab50',
+  'with_bcc': '641c6f2376d2547326fa1a0b881e008c2a6275952ff980f1079d5f579ba15246',
+  'empty_optionals_left_out': 'cdee91d7e4ea360e87f1157b7f6d62120014e6cb76cb50a634c3699dcc155cf2',
+  'html_and_attachments': '92ca580fa454fabddd6e6e196ab8effdd2986caab8e4111e2964012a691cc769',
+  'harder_mail': 'b5f38e9b3f9b95b2bc1831467a88a20c6f15ba787de2d2d85c782bf059873b81',
+  'no_recipients': 'c87009fc7f4396023e67718a9ee7d87507da2f82a9a4d7cddd3771e7c3abbfb9',
+  'connector_ops': '42573a7d9b814fa8bc10ed54a448f8576f3467885562fca6c596e4a8dd8a79bf',
+  'attachment_with_size': '4e334058334af1ba1f0dff6cd41515220c3c9ad5cea51c9d5c5ed40f29573e80',
+  'gmail_mcp': '548add2a5c656c4d5bc99c186165ce0847f06469a8b982b91c6d629fe7452cad',
+}
+
 
 function pythonAnchors(envs: Record<string, MailEnvelope>): Record<string, string> {
   const code = [
@@ -46,6 +65,18 @@ describe('content_anchor: the TS port and the Python hook agree', () => {
     for (const [name, env] of Object.entries(VECTORS)) expect(contentAnchor(env), name).toBe(py[name])
   })
 
+  it('every vector without sender_tool keeps the anchor it had before sender_tool joined (MCPSENDANCHOR1218)', () => {
+    for (const [name, hex] of Object.entries(PINNED_BEFORE_SENDER_TOOL)) expect(contentAnchor(VECTORS[name]), name).toBe(hex)
+    expect(Object.keys(PINNED_BEFORE_SENDER_TOOL).sort()).toEqual(Object.keys(VECTORS).filter((k) => k !== 'mcp_send_grant').sort())
+  })
+
+  it('the same letter through two granted servers has two anchors, and neither is the nameless one (MCPSENDANCHOR1218)', () => {
+    const a = VECTORS.mcp_send_grant
+    const b = { ...a, sender_tool: 'mcp__posta-masik__send_email' }
+    const { sender_tool: _drop, ...nameless } = a
+    expect(new Set([contentAnchor(a), contentAnchor(b), contentAnchor(nameless)]).size).toBe(3)
+  })
+
   it('an empty optional field is left out, as Python leaves a falsy one out', () => {
     expect(contentAnchor(VECTORS.empty_optionals_left_out)).toBe(contentAnchor({ to: ['a@example.com'], cc: [], text: 'x' }))
   })
@@ -60,6 +91,7 @@ describe('content_anchor: the TS port and the Python hook agree', () => {
       { ...base, attachments: [{ name: 'számla.pdf', sha256: 'cd'.repeat(32), size: 1 }, { name: 'b.txt', sha256: 'ef'.repeat(32) }] },
       { ...base, inline_images: [{ cid: 'a', name: 'a.png', sha256: 'ab'.repeat(32), size: 1 }] }, { ...base, from: 'x@example.com' },
       { ...base, mime_type: 'text/html' }, { ...base, thread_id: 't1' }, { ...base, in_reply_to: '<m1@example.com>' },
+      { ...base, sender_tool: 'mcp__posta-info__send_email' },
     ]
     for (const v of variants) expect(contentAnchor(v)).not.toBe(contentAnchor(base))
   })
@@ -76,6 +108,8 @@ describe('parseEnvelope: only a value the Python rule serialises the same way', 
     expect(parseEnvelope(VECTORS.connector_ops)).toEqual(VECTORS.connector_ops)
     expect(parseEnvelope(VECTORS.attachment_with_size)).toEqual(VECTORS.attachment_with_size)
     expect(parseEnvelope(VECTORS.gmail_mcp)).toEqual(VECTORS.gmail_mcp)
+    expect(parseEnvelope(VECTORS.mcp_send_grant)).toEqual(VECTORS.mcp_send_grant)
+    expect(parseEnvelope({ ...VECTORS.mcp_send_grant, sender_tool: ['mcp__a__send_email'] })).toBeNull()
   })
 
   it('an envelope the REAL Python extractor builds parses and anchors the same (forward, replyAll, attachment)', () => {
@@ -187,5 +221,10 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
     for (const s of [`Beágyazott kép: cid:logo1 logo.png (sha256 ${'ab'.repeat(32)}), cid:logo2 b.png`, 'Feladó (from): alias@example.com',
       'mimeType: text/html', 'Szál (threadId): t1', 'Válasz erre (inReplyTo): <m1@example.com>']) expect(g).toContain(s)
     expect(envelopeText(VECTORS.plain, 'h')).not.toMatch(/Beágyazott|from|mimeType|threadId|inReplyTo/)
+    // MCPSENDANCHOR1218: the owner reads which granted server sends the letter, under its own label (not "Fiók").
+    expect(envelopeText(VECTORS.mcp_send_grant, 'h')).toContain('Küldő eszköz: mcp__posta-info__send_email')
+    expect(envelopeText(VECTORS.mcp_send_grant, 'h', 'en')).toContain('Sending tool: mcp__posta-info__send_email')
+    expect(envelopeText(VECTORS.mcp_send_grant, 'h')).not.toContain('Fiók')
+    expect(envelopeText(VECTORS.plain, 'h')).not.toContain('Küldő eszköz')
   })
 })

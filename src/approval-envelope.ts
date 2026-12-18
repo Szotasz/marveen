@@ -9,7 +9,7 @@
  *
  * The rule is the Python one, byte for byte (shared test vectors: src/__tests__/approval-envelope.test.ts runs both):
  * fields to, cc, text always; bcc, render, html_sha256, attachments, account, reply_to, body_format, message_id,
- * reply_all, mcp_op, inline_images, from, mime_type, thread_id, in_reply_to only when Python
+ * reply_all, mcp_op, inline_images, from, mime_type, thread_id, in_reply_to, sender_tool only when Python
  * would call them truthy; canonical JSON with sorted keys, "," and ":" separators, non-ASCII as is; sha256 hex.
  */
 import { createHash } from 'node:crypto'
@@ -39,10 +39,12 @@ export interface MailEnvelope {
   mime_type?: string
   thread_id?: string
   in_reply_to?: string
+  // MCPSENDANCHOR1218: the full tool name (mcp__<server>__send_email) of a send through an mcpSend grant.
+  sender_tool?: string
 }
 
 const OPTIONAL = ['bcc', 'render', 'html_sha256', 'attachments', 'account', 'reply_to', 'body_format', 'message_id', 'reply_all',
-  'mcp_op', 'inline_images', 'from', 'mime_type', 'thread_id', 'in_reply_to'] as const
+  'mcp_op', 'inline_images', 'from', 'mime_type', 'thread_id', 'in_reply_to', 'sender_tool'] as const
 const KNOWN = new Set<string>(['to', 'cc', 'text', ...OPTIONAL])
 
 /** A string Python can encode as UTF-8 (no lone surrogate: there Python raises and no anchor exists). */
@@ -73,7 +75,7 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
   const env: MailEnvelope = { to: o.to, cc: o.cc, text: o.text }
   if (o.bcc !== undefined) { if (!isStrList(o.bcc)) return null; env.bcc = o.bcc }
   for (const k of ['render', 'html_sha256', 'account', 'body_format', 'message_id', 'reply_all', 'mcp_op', 'from', 'mime_type',
-    'thread_id', 'in_reply_to'] as const) {
+    'thread_id', 'in_reply_to', 'sender_tool'] as const) {
     if (o[k] !== undefined) { const v = o[k]; if (!isStr(v)) return null; env[k] = v }
   }
   if (o.attachments !== undefined) {
@@ -157,11 +159,11 @@ const ENVELOPE_LABELS = {
     format: 'Formátum', attachment: 'Csatolmány', text: 'Szöveg', anchor: 'Horgony (sha256)', none: '(nincs)',
     op: 'Művelet', messageId: 'Eredeti levél (messageId)', replyAll: 'Válasz mindenkinek', replyAllField: 'replyAll mező',
     inlineImage: 'Beágyazott kép', from: 'Feladó (from)', mimeType: 'mimeType', threadId: 'Szál (threadId)',
-    inReplyTo: 'Válasz erre (inReplyTo)' },
+    inReplyTo: 'Válasz erre (inReplyTo)', senderTool: 'Küldő eszköz' },
   en: { to: 'To', cc: 'Cc', bcc: 'Bcc', account: 'Account', replyTo: 'Reply to', render: 'Rendering',
     format: 'Format', attachment: 'Attachment', text: 'Text', anchor: 'Anchor (sha256)', none: '(none)',
     op: 'Operation', messageId: 'Original message (messageId)', replyAll: 'Reply to all', replyAllField: 'replyAll field',
-    inlineImage: 'Inline image', from: 'From', mimeType: 'mimeType', threadId: 'Thread (threadId)', inReplyTo: 'In reply to (inReplyTo)' },
+    inlineImage: 'Inline image', from: 'From', mimeType: 'mimeType', threadId: 'Thread (threadId)', inReplyTo: 'In reply to (inReplyTo)', senderTool: 'Sending tool' },
 }
 
 /** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
@@ -169,6 +171,8 @@ const ENVELOPE_LABELS = {
 export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Array<{ title: string; value: string }> {
   const l = ENVELOPE_LABELS[lang]
   const out: Array<{ title: string; value: string }> = []
+  // MCPSENDANCHOR1218: which granted MCP server sends the letter (bound by the anchor).
+  if (truthy(env.sender_tool)) out.push({ title: l.senderTool, value: env.sender_tool! })
   if (truthy(env.mcp_op)) out.push({ title: l.op, value: env.mcp_op! })
   if (truthy(env.message_id)) out.push({ title: l.messageId, value: env.message_id! })
   if (truthy(env.reply_all)) out.push(env.reply_all === 'True' ? { title: l.replyAll, value: lang === 'hu' ? 'igen' : 'yes' }
