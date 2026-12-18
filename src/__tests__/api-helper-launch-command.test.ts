@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { build, transform } from 'esbuild'
 import { apiHelperLaunchPrefix } from '../web/api-helper-launch-command.js'
+import { buildMainSessionRespawnCmd } from '../web/channel-monitor.js'
+import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'api-helper-launch-command-')))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -56,34 +58,40 @@ it('agent-process passes the actual tmux target after unconditional fallback res
   expect(source).toContain("const umaskPrefix = startTarget.runAsUser ? 'umask 002 && ' : ''")
 })
 
-it('channel-monitor passes the main agent root CLAUDE.md to the same prefix', () => {
+it('channel-monitor: the main session respawn runs no preflight', () => {
   const source = readFileSync(join(import.meta.dirname, '../web/channel-monitor.ts'), 'utf8')
-  expect(source).toContain("apiHelperLaunchPrefix(PROJECT_ROOT, opts.mainAgentId ?? MAIN_AGENT_ID, helperFlags, opts.claudePath, undefined, join(PROJECT_ROOT, 'CLAUDE.md')), opts.claudePath,")
+  expect(source).not.toContain('apiHelperLaunchPrefix')
+  expect(source).not.toContain('api-helper-launch')
+  const base = {
+    claudePath: '/synthetic/claude', pluginId: 'telegram@claude-plugins-official', model: 'claude-opus-5',
+    continueSession: false, config: mainConfigDecisionForTest(),
+    channelStateEnv: { name: 'TELEGRAM_STATE_DIR', dir: '/synthetic/state' },
+  }
+  for (const opts of [base, { ...base, extraPluginIds: ['slack-channel@marveen-marketplace'], extraSettingsPath: '/synthetic/extra.settings.json' }]) {
+    const command = buildMainSessionRespawnCmd(opts)
+    expect(command).toContain('&& /synthetic/claude --dangerously-skip-permissions')
+    expect(command).not.toContain('api-helper-launch.js')
+    expect(command).not.toContain('api-helper-restore.cjs')
+  }
 })
 
-
-it('the shell scripts build the same brace group around the preflight', () => {
-  // Each script's own launch line: the preflight call it writes, and the group it must build around it.
+it('the preflight group is in watchdog.sh only; the main agent scripts run none', () => {
   // scripts/watchdog.sh relaunches a sub-agent inside a double-quoted `CMD` string, so its quotes are escaped
   // (`\"`) and its restore path (the relaunched agent's own file) is its own.
-  const call = '{ node $(sh_single_quote "$INSTALL_DIR/dist/web/api-helper-launch.js")'
-  const group = '|| node $(sh_single_quote "$INSTALL_DIR/scripts/api-helper-restore.cjs") $(sh_single_quote "$INSTALL_DIR/CLAUDE.md") || :; } && $CLAUDE'
+  const scripts = join(import.meta.dirname, '../../scripts')
   const WATCHDOG_CALL = '{ node \\"$INSTALL_DIR/dist/web/api-helper-launch.js\\"'
   const WATCHDOG_GROUP = '|| node \\"$INSTALL_DIR/scripts/api-helper-restore.cjs\\" \\"$AGENT_DIR/CLAUDE.md\\" || :; } && ${CLAUDE_BIN}'
-  for (const [file, count, callText, groupText] of [
-    ['channel-watchdog.sh', 1, call, group],
-    ['stuck-modal-guard.sh', 1, call, group],
-    ['channels.sh', 2, call, group],
-    ['watchdog.sh', 1, WATCHDOG_CALL, WATCHDOG_GROUP],
-  ] as const) {
-    const source = readFileSync(join(import.meta.dirname, '../../scripts', file), 'utf8')
-    expect(source.split(groupText).length - 1, file).toBe(count)
-    expect(source.split(callText).length - 1, file).toBe(count)
-    expect(source).not.toContain('could not run and its restore script failed too')
+  const watchdog = readFileSync(join(scripts, 'watchdog.sh'), 'utf8')
+  expect(watchdog.split(WATCHDOG_GROUP).length - 1, 'watchdog.sh').toBe(1)
+  expect(watchdog.split(WATCHDOG_CALL).length - 1, 'watchdog.sh').toBe(1)
+  expect(watchdog).not.toContain('could not run and its restore script failed too')
+  for (const file of ['channels.sh', 'channel-watchdog.sh', 'stuck-modal-guard.sh']) {
+    const source = readFileSync(join(scripts, file), 'utf8')
+    expect(source.split('api-helper-launch.js').length - 1, file).toBe(0)
+    expect(source.split('api-helper-restore.cjs').length - 1, file).toBe(0)
   }
-  // The fatal form is gone: no script joins its CLI to the preflight with a plain `&&`, and each preflight call
-  // is written once per launch line.
-  const watchdog = readFileSync(join(import.meta.dirname, '../../scripts', 'watchdog.sh'), 'utf8')
+  // The fatal form is gone: no script joins its CLI to the preflight with a plain `&&`, and the preflight call
+  // is written once.
   expect(watchdog).not.toContain('--unsupported-watchdog-launch &&')
   expect(watchdog.split('dist/web/api-helper-launch.js').length - 1).toBe(1)
 })
@@ -203,37 +211,6 @@ interface Sink {
 const scriptLines = (file: string) => readFileSync(join(REPO, 'scripts', file), 'utf8').split('\n')
 const shQuoteDef = (file: string) => scriptLines(file).find(l => l.startsWith('sh_single_quote()'))!
 
-/** A shell sink is the shipped script's own command line, evaluated for real with the launch
- * variables set the way the script sets them. `evaluate` receives the line(s) and returns what
- * the script hands to the shell (for channels.sh: what it hands to tmux). */
-function shellSink(name: string, file: string, cwdOf: (i: StandIn) => string, vars: (i: StandIn, cli: string, setup: string) => Record<string, string>, evaluate: (lines: string[]) => { line: string; after: string }): Sink {
-  return {
-    name,
-    target: i => ({ agent: MAIN, file: join(i.projectRoot, 'CLAUDE.md'), cwd: cwdOf(i) }),
-    build: (i, setup) => {
-      const out = join(i.capture, `command-${Math.random().toString(36).slice(2)}`)
-      // tmux is a stand-in that records the command it was given (channels.sh starts through it).
-      writeFileSync(join(root, 'tmux'), '#!/bin/bash\nprintf "%s" "${@: -1}" > "$CAPTURED_FILE"\n', { mode: 0o700 })
-      const { line, after } = evaluate(scriptLines(file))
-      const script = [
-        `export PATH=${quote(root)}:$PATH CAPTURED_FILE=${quote(out)} OUT=${quote(`${out}.txt`)} MAIN_AGENT_ID=${MAIN} MODEL_FLAG="--model 'synthetic model'"`,
-        ...Object.entries({ INSTALL_DIR: i.projectRoot, ...vars(i, i.cli, setup) }).map(([k, v]) => `export ${k}=${quote(v)}`),
-        shQuoteDef(file),
-        'eval "$LINE"',
-        'printf "%s" "$CAPTURED" > "$OUT"',
-      ].join('\n') + '\n'
-      const result = spawnSync('/bin/bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, LINE: `${line}\n${after}` } })
-      expect(result.status, result.stderr).toBe(0)
-      return readFileSync(`${out}.txt`, 'utf8')
-    },
-  }
-}
-const ENV_SLOTS = { AUTH_PANE_ENV: '', STATE_DIR_ENV: '', MCP_BATCH_ENV: '', CFG_ENV: '', CUSTOM_PROVIDER_ENV: '', GROMZO_ENV: '', _AKM_ENV_UNSET: '', STATE_ENV_VAR: 'SYNTHETIC_STATE', SESSION: 'synthetic-session', FLEET_VENV_PREFIX: '', PANE_AUTH_SRC: '', GROMZO_NA_STEP: '' }
-const CHANNELS_VARS = (i: StandIn, cli: string, setup: string) => ({
-  ...ENV_SLOTS, CLAUDE: cli, CHANNELS_ARG: '', EXTRA_SETTINGS_FLAG: " --settings '/synthetic/settings file.json'",
-  AUTH_POST_ENV: setup, TMUX: 'tmux', _CHANNELS_STARTDIR: join(i.projectRoot, 'start dir'),
-})
-const mainTarget = (i: StandIn) => ({ agent: MAIN, file: join(i.projectRoot, 'CLAUDE.md'), cwd: i.projectRoot })
 const SINKS: Sink[] = [
   {
     // agent-process.ts: a sub-agent in its own directory, its own CLAUDE.md, the real tmux target.
@@ -241,36 +218,7 @@ const SINKS: Sink[] = [
     target: i => ({ agent: 'worker', file: join(i.projectRoot, 'agents', 'worker', 'CLAUDE.md'), cwd: join(i.projectRoot, 'agents', 'worker') }),
     build: (i, setup) => `${setup}${apiHelperLaunchPrefix(i.projectRoot, 'worker', FLAGS, i.cli, { host: null }, join(i.projectRoot, 'agents', 'worker', 'CLAUDE.md'))}${i.cli} ${FLAGS}`,
   },
-  {
-    // channel-monitor.ts: the main agent's respawn, the same prefix without a tmux target.
-    name: 'channel-monitor',
-    target: mainTarget,
-    build: (i, setup) => `${setup}${apiHelperLaunchPrefix(i.projectRoot, MAIN, FLAGS, i.cli, undefined, join(i.projectRoot, 'CLAUDE.md'))}${i.cli} ${FLAGS}`,
-  },
 ]
-// channels.sh: the cold launch (from INSTALL_DIR) and the launch from the fallback start
-// directory, whose CLAUDE.md is a link to the main agent's file.
-for (const [nth, name, fromStartDir] of [[0, 'channels.sh cold launch', false], [1, 'channels.sh fallback start dir', true]] as const) {
-  SINKS.push(shellSink(name, 'channels.sh',
-    i => (fromStartDir ? join(i.projectRoot, 'start dir') : i.projectRoot),
-    (i, cli, setup) => CHANNELS_VARS(i, cli, setup),
-    lines => {
-      const at = lines.findIndex((l, index) => l.includes('dist/web/api-helper-launch.js') && lines.slice(0, index).filter(x => x.includes('dist/web/api-helper-launch.js')).length === nth)
-      // The line before carries `env -u ... $TMUX new-session ... -c "<dir>" \`.
-      // channels.sh hands its command to tmux: the stand-in recorded it in CAPTURED_FILE.
-      return { line: `${lines[at - 1]}\n${lines[at]}`, after: 'CAPTURED="$(cat "$CAPTURED_FILE" 2>/dev/null)"' }
-    }))
-}
-// channel-watchdog.sh and stuck-modal-guard.sh: their RESPAWN_CMD, assigned as the script does.
-for (const [name, file, cliVar, settings, chan] of [
-  ['channel-watchdog.sh', 'channel-watchdog.sh', 'CLAUDE', 'EXTRA_SETTINGS_FLAG', 'CHANNELS_ARG'],
-  ['stuck-modal-guard.sh', 'stuck-modal-guard.sh', 'CLAUDE_Q', 'SETTINGS_FLAG', 'CHAN_ARG'],
-] as const) {
-  SINKS.push(shellSink(name, file, i => i.projectRoot, (i, cli, setup) => ({
-    ...ENV_SLOTS, INSTALL_DIR: i.projectRoot, [cliVar]: cli, MODEL_FLAG: "--model 'synthetic model'", [settings]: " --settings '/synthetic/settings file.json'", [chan]: '',
-    CFG_ENV: '', PANE_AUTH_POST: setup, MAIN_AGENT_ID: MAIN,
-  }), lines => ({ line: lines.find(l => l.includes('RESPAWN_CMD=') && l.includes('dist/web/api-helper-launch.js'))!.replace(/^\s*local\s+/, '').trimEnd(), after: 'CAPTURED="$RESPAWN_CMD"' })))
-}
 const WATCHDOG_ARGS = ['--dangerously-skip-permissions', '--model', 'synthetic model', '--channels', 'plugin:synthetic@claude-plugins-official']
 // scripts/watchdog.sh: the cron watchdog's sub-agent relaunch. `CMD` is what the script hands to `tmux new-session`.
 // Its switch `--unsupported-watchdog-launch` is one the preflight does not model, so the preflight there never
@@ -299,6 +247,59 @@ const watchdogSink: Sink = {
 }
 SINKS.push(watchdogSink)
 const SINK_NAMES = SINKS.filter(s => s !== watchdogSink).map(s => s.name)
+
+describe('main agent launch lines run the CLI with no preflight (executed)', () => {
+  const SYNTHETIC_CLI = '/synthetic/claude'
+  const SETTINGS = " --settings '/synthetic/settings file.json'"
+  const MODEL = "--model 'synthetic model'"
+  const COMMAND_MARK = '$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}${CHANNELS_ARG}"'
+  const expectNoPreflight = (command: string, cli: string) => {
+    expect(command).toContain(`${cli} --dangerously-skip-permissions${SETTINGS}`)
+    expect(command).not.toContain('api-helper-launch.js')
+    expect(command).not.toContain('api-helper-restore.cjs')
+    expect(command).not.toContain('{ node')
+  }
+  /** Runs `body` in bash after exporting `vars` and the script's own sh_single_quote definition. */
+  const bash = (file: string, vars: Record<string, string>, line: string, body: string, extraEnv: Record<string, string> = {}) => {
+    const script = [
+      ...Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}`),
+      shQuoteDef(file),
+      'eval "$LINE"',
+      body,
+    ].join('\n') + '\n'
+    return spawnSync('/bin/bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, LINE: line, ...extraEnv } })
+  }
+
+  it.each([[0, 'channels.sh cold launch'], [1, 'channels.sh fallback start dir']] as const)('%s: %s', (nth, name) => {
+    const lines = scriptLines('channels.sh')
+    const at = lines.flatMap((l, index) => (l.includes(COMMAND_MARK) ? [index] : []))
+    expect(at).toHaveLength(2)
+    const out = join(root, `captured-${nth}`)
+    writeFileSync(join(root, 'tmux'), '#!/bin/bash\nprintf "%s" "${@: -1}" > "$CAPTURED_FILE"\n', { mode: 0o700 })
+    const vars: Record<string, string> = {
+      AUTH_PANE_ENV: '', STATE_DIR_ENV: '', MCP_BATCH_ENV: '', CFG_ENV: '', AUTH_POST_ENV: '', CUSTOM_PROVIDER_ENV: '', GROMZO_ENV: '', _AKM_ENV_UNSET: '',
+      PATH: `${root}:${process.env.PATH}`, CAPTURED_FILE: out, TMUX: 'tmux', CLAUDE: SYNTHETIC_CLI, EXTRA_SETTINGS_FLAG: SETTINGS, MODEL_FLAG: MODEL,
+      CHANNELS_ARG: '', STATE_ENV_VAR: 'SYNTHETIC_STATE', SESSION: `synthetic-session-${nth}`,
+      INSTALL_DIR: join(root, 'install dir'), _CHANNELS_STARTDIR: join(root, 'start dir'),
+    }
+    const r = bash('channels.sh', vars, `${lines[at[nth] - 1]}\n${lines[at[nth]]}`, '')
+    expect(r.status, r.stderr).toBe(0)
+    expectNoPreflight(readFileSync(out, 'utf8'), SYNTHETIC_CLI)
+  })
+
+  it.each([
+    ['channel-watchdog.sh', 'CLAUDE', 'EXTRA_SETTINGS_FLAG', 'CHANNELS_ARG'],
+    ['stuck-modal-guard.sh', 'CLAUDE_Q', 'SETTINGS_FLAG', 'CHAN_ARG'],
+  ] as const)('%s', (file, cliVar, settingsVar, chanVar) => {
+    const found = scriptLines(file).filter(l => l.trim().startsWith('RESPAWN_CMD="export PATH=') || l.trim().startsWith('local RESPAWN_CMD="export PATH='))
+    expect(found).toHaveLength(1)
+    const line = found[0].trim().replace(/^local\s+/, '')
+    const vars: Record<string, string> = { FLEET_VENV_PREFIX: '', [cliVar]: SYNTHETIC_CLI, [settingsVar]: SETTINGS, MODEL_FLAG: MODEL, [chanVar]: '' }
+    const r = bash(file, vars, line, 'printf "%s" "$RESPAWN_CMD"')
+    expect(r.status, r.stderr).toBe(0)
+    expectNoPreflight(r.stdout, SYNTHETIC_CLI)
+  })
+})
 
 interface Launch { status: number | null; stdout: string; stderr: string; command: string; ran: boolean; args: string[]; input: string | undefined; order: string }
 
