@@ -170,3 +170,34 @@ function lastTurnErrorLine(pane: string): ReauthState {
   }
   return { needsReauth: false }
 }
+
+// GAGENTAUTHHONESTY1218 (Ábel's measurement on the gz025r2 QA VM, 2026-12-18, card comment 46406): a session started
+// without a valid Claude sign-in that has not run a turn yet shows NONE of the markers above. Its pane carries only
+// Claude Code's startup notices, right under the welcome banner:
+//   ⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied · ...
+//   ▎ --channels ignored (plugin:gromzo-channel@gromzo-local)
+//   ▎ Channels are not currently available
+// detectReauthNeeded reads only the live region (or the tail), so it said "signed in", while the Gromzo panel showed
+// the agent as on and the app showed it typing. These notices sit above the conversation, not in the live region, so
+// they are read from the whole captured screen; each is anchored to a line start with Claude Code's own glyph, so a
+// transcript line that quotes them (indented, or behind ⏺ / ⎿) does not count. A session whose channel never started
+// gets no messages, so it stays idle and the notices stay on screen. Kept apart from detectReauthNeeded on purpose:
+// the healer acts on that one (sends /login, escalates), and these notices stay on screen after a fix inside the
+// session, so they are a panel signal, not a healer trigger.
+const STARTUP_AUTH_REJECTED_RX = /^⚠ Remote managed settings failed to load \(authentication rejected \(401\)\)/m
+const STARTUP_CHANNELS_IGNORED_RX = [/^▎ --channels ignored \(/m, /^▎ Channels are not currently available\b/m]
+
+export interface StartupNoticeState {
+  /** The startup notice says the sign-in was rejected (401). */
+  authRejected: boolean
+  /** The startup notice says the session's --channels were ignored: no channel message reaches it. */
+  channelsIgnored: boolean
+}
+
+export function detectStartupNotices(pane: string | null | undefined): StartupNoticeState {
+  if (!pane) return { authRejected: false, channelsIgnored: false }
+  return {
+    authRejected: STARTUP_AUTH_REJECTED_RX.test(pane),
+    channelsIgnored: STARTUP_CHANNELS_IGNORED_RX.some((rx) => rx.test(pane)),
+  }
+}

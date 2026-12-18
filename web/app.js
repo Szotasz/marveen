@@ -26947,6 +26947,10 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       return { cls: 'is-pending', text: t('gromzo.agents.state.pending', { min }) }
     }
     if (row.held) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+    // GAGENTAUTHHONESTY1218: "on" only without an error sign from the agent's own session (the server reads its pane):
+    // a session without a valid Claude sign-in, or whose channels never started, gets nothing from Gromzo.
+    if (row.gromzo && row.needsReauth === true) return { cls: 'is-error', text: t('gromzo.agents.state.needs_login') }
+    if (row.gromzo && row.channelDown === true) return { cls: 'is-error', text: t('gromzo.agents.state.channel_down') }
     if (row.main) return mainStateOf(row)
     return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
   }

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { detectReauthNeeded } from '../web/reauth-detect.js'
+import { readFileSync } from 'node:fs'
+import { detectReauthNeeded, detectStartupNotices } from '../web/reauth-detect.js'
+import { paneSignalsOf } from '../web/gromzo-agents.js'
 
 // Dashboard reauth badge (Szabi 2026-06-03). Must fire on the distinctive
 // Claude Code auth-failure strings, and NOT on ordinary chat that merely
@@ -234,5 +236,54 @@ describe('detectReauthNeeded: browser sign-in screen', () => {
       'Manuális browser /login kell a dashboardon (az ügynök kártyáján a "Bejelentkezés" gomb), automatikusan nem gyógyítható.',
     ].join('\n')
     expect(detectReauthNeeded(pane).needsReauth).toBe(false)
+  })
+})
+
+// GAGENTAUTHHONESTY1218 (Ábel's measurement on the gz025r2 QA VM, card comment 46406): a session without a valid Claude
+// sign-in, before its first turn, shows only Claude Code's startup notices. The three lines below are Ábel's capture of
+// the agent-anna pane, verbatim (agents/abel/work/probe025/r2/vm-annach-ro-out.txt; his capture kept only the matching
+// lines and cut them at 200 characters). The layout around them (welcome banner above, the idle input box below) is the
+// real Claude Code 2.1.291 capture in fixtures/mcp-reconnect-cli-2.1.291/idle.txt, whose own notice line is the same
+// 401 notice (that probe ran on a fake key).
+const IDLE_2_1_291 = readFileSync(new URL('./fixtures/mcp-reconnect-cli-2.1.291/idle.txt', import.meta.url), 'utf8')
+const ANNA_NOTICES = [
+  '⚠ Remote managed settings failed to load (authentication rejected (401)) · no',
+  '▎ --channels ignored (plugin:gromzo-channel@gromzo-local)',
+  '▎ Channels are not currently available',
+]
+const NOTICE_LINE = /^⚠ Remote managed settings failed to load.*$/m
+const annaPane = IDLE_2_1_291.replace(NOTICE_LINE, ANNA_NOTICES.join('\n'))
+
+describe('detectStartupNotices (GAGENTAUTHHONESTY1218)', () => {
+  it('the layout: the fixture has one notice line, above the input box', () => {
+    expect(IDLE_2_1_291.match(new RegExp(NOTICE_LINE.source, 'gm'))).toHaveLength(1)
+    expect(annaPane).toContain(ANNA_NOTICES[1])
+  })
+  it('Ábel\'s anna pane: the agent card\'s detector says signed in (the measured gap), the startup notices do not', () => {
+    expect(detectReauthNeeded(annaPane).needsReauth).toBe(false)
+    expect(detectStartupNotices(annaPane)).toEqual({ authRejected: true, channelsIgnored: true })
+  })
+  it('the real 2.1.291 capture: the rejected sign-in alone, channels not mentioned', () => {
+    expect(detectStartupNotices(IDLE_2_1_291)).toEqual({ authRejected: true, channelsIgnored: false })
+  })
+  it('the row signals on the real panes: anna needs a sign-in and her channel is down; the 2.1.291 capture, whose 401 notice is alone, reads nothing (Samu\'s review 6418525965)', () => {
+    expect(paneSignalsOf(annaPane, detectReauthNeeded, detectStartupNotices)).toEqual({ needsReauth: true, channelDown: true })
+    expect(paneSignalsOf(IDLE_2_1_291, detectReauthNeeded, detectStartupNotices)).toEqual({ needsReauth: false, channelDown: false })
+  })
+  it('each channel line counts on its own', () => {
+    expect(detectStartupNotices(ANNA_NOTICES[1]).channelsIgnored).toBe(true)
+    expect(detectStartupNotices(ANNA_NOTICES[2]).channelsIgnored).toBe(true)
+    expect(detectStartupNotices(ANNA_NOTICES[1]).authRejected).toBe(false)
+  })
+  it('a pane without the notices, and no pane: nothing', () => {
+    const healthy = IDLE_2_1_291.replace(NOTICE_LINE, '')
+    expect(detectStartupNotices(healthy)).toEqual({ authRejected: false, channelsIgnored: false })
+    expect(detectStartupNotices(null)).toEqual({ authRejected: false, channelsIgnored: false })
+    expect(detectStartupNotices('')).toEqual({ authRejected: false, channelsIgnored: false })
+  })
+  it('a transcript line that quotes a notice does not count (indented, behind a reply or tool glyph)', () => {
+    for (const quote of ANNA_NOTICES.flatMap((l) => [`  ${l}`, `⏺ ${l}`, `  ⎿  ${l}`, `     ${l}`])) {
+      expect(detectStartupNotices(quote), quote).toEqual({ authRejected: false, channelsIgnored: false })
+    }
   })
 })
