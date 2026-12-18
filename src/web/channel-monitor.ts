@@ -161,7 +161,7 @@ function refuseMarkedRespawn(stop: MainAuthMarkedStop, failuresLog: string, noti
   } catch (err) {
     logger.error({ err }, 'main-auth: could not write channels-failures.log')
   }
-  announceMarkedStop(stop.reason, stop.detail ?? '', { where: 'respawn', notify, storeDir, onError: (err) => logger.warn({ err }, 'main-auth: the owner notice of a refused respawn could not be sent') })
+  announceMarkedStop(stop.reason, stop.detail ?? '', { where: 'respawn', notify, storeDir, onError: (err) => logger.warn({ err }, 'main-auth: the owner notice of a refused respawn could not be sent or recorded') })
   throw stop
 }
 

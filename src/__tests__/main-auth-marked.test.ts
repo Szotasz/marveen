@@ -410,6 +410,7 @@ export function defaultMarkedStopNotifier(t) { ${notifyBody} }
   }
   const CONTRACT = 'main-auth\tshared\tstopped\tmarker-token\t-\nrc=0\n'
   const logNotify = "log({ fn: 'notify', text: t })"
+  const STOP = 'main-agent-auth: subscription marker: launch stopped (marker-token)'
 
   it('announces once with where=launch and sends through the default notifier', () => {
     const r = run(stub(logNotify))
@@ -435,10 +436,52 @@ export function defaultMarkedStopNotifier(t) { ${notifyBody} }
     const r = run(stub("return Promise.reject(new Error('boom'))"))
     expect(r.out).toBe(CONTRACT)
     expect(r.err).toContain('main-agent-auth: owner notice failed (')
+    expect(r.err.split('\n')[0]).toBe(STOP)
   })
   it('a throwing announceMarkedStop is reported on stderr, exit 0', () => {
     const r = run(stub(logNotify, "throw new Error('kaboom')"))
     expect(r.out).toBe(CONTRACT)
     expect(r.err).toContain('owner notice failed')
+    expect(r.err.split('\n')[0]).toBe(STOP)
+  })
+  const ANNOUNCE = { fn: 'announce', reason: 'marker-token', detail: '', where: 'launch' }
+  const count = (s: string, sub: string) => s.split(sub).length - 1
+  const LATE = "return new Promise((res) => setTimeout(() => { log({ fn: 'sent-late' }); res() }, 400))"
+  it('the notifier starts before announceMarkedStop returns', () => {
+    const r = run(stub(logNotify, "opts.notify('TEXT-' + reason); log({ fn: 'after-notify' })"))
+    expect(r.lines).toEqual([ANNOUNCE, { fn: 'notify', text: 'TEXT-marker-token' }, { fn: 'after-notify' }])
+  })
+  it('an onError from announceMarkedStop is one stderr line after the stop line', () => {
+    const r = run(stub(logNotify, "opts.notify('TEXT-' + reason); opts.onError(new Error('write-x'))"))
+    expect(r.out).toBe(CONTRACT)
+    expect(r.err.split('\n')[0]).toBe(STOP)
+    expect(count(r.err, 'owner notice failed (write-x)')).toBe(1)
+  })
+  it('a rejection seen by both onError and the wait is written once', () => {
+    const r = run(stub("return Promise.reject(new Error('boom'))", "const p = opts.notify('TEXT-' + reason); p.then(undefined, opts.onError)"))
+    expect(count(r.err, 'owner notice failed (boom)')).toBe(1)
+  })
+  it('a timeout leaves a stderr line', () => {
+    const r = run(stub('return new Promise(() => {})'), { MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS: '300' })
+    expect(r.err).toContain('main-agent-auth: owner notice timed out after 300 ms')
+    expect(r.out).toBe(CONTRACT)
+  })
+  it('an out-of-range timeout falls back to the default and the send is still awaited', () => {
+    for (const v of ['Infinity', '99999999999']) {
+      const r = run(stub(LATE), { MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS: v })
+      expect(r.lines).toContainEqual({ fn: 'sent-late' })
+      expect(r.err).not.toContain('TimeoutOverflowWarning')
+      expect(r.err).not.toContain('timed out')
+    }
+  })
+  it('a delayed notifier is awaited before exit', () => {
+    const r = run(stub(LATE))
+    expect(r.lines).toContainEqual({ fn: 'sent-late' })
+  })
+  it('a suppressed repeat does not wait', () => {
+    const r = run(stub('return new Promise(() => {})', ''))
+    expect(r.err).toBe(STOP + '\n')
+    expect(r.lines).toEqual([ANNOUNCE])
+    expect(r.ms).toBeLessThan(5000)
   })
 })

@@ -475,4 +475,65 @@ describe('owner notice of a marked stop', () => {
     stop()
     expect(calls).toHaveLength(2)
   })
+  it('the notice is attempted before the record is written', () => {
+    const store = tmp('mauth-n-')
+    let existedAtNotify: boolean | null = null
+    const notify = () => { existedAtNotify = existsSync(markedStopNoticePath(store)) }
+    announceMarkedStop('marker-token', '', { where: 'launch', storeDir: store, notify })
+    expect(existedAtNotify).toBe(false)
+    expect(existsSync(markedStopNoticePath(store))).toBe(true)
+  })
+  it('a throwing onError does not escape', () => {
+    const store = tmp('mauth-n-')
+    let r: unknown
+    expect(() => { r = announceMarkedStop('marker-token', '', { where: 'launch', storeDir: store, notify: () => { throw new Error('n') }, onError: () => { throw new Error('e') } }) }).not.toThrow()
+    expect(r).toMatchObject({ recorded: true })
+  })
+  it('a stop announced at launch is not announced again at respawn', () => {
+    const store = tmp('mauth-n-')
+    const a = recorder()
+    const b = recorder()
+    announceMarkedStop('marker-token', 'd', { where: 'launch', storeDir: store, notify: a.notify })
+    const second = announceMarkedStop('marker-token', 'd', { where: 'respawn', storeDir: store, notify: b.notify })
+    expect(second.notice).toBeNull()
+    expect(b.calls).toHaveLength(0)
+  })
+  const markedInstall = (withMarker: boolean) => {
+    const root = tmp('mauth-n-root-')
+    const projectRoot = join(root, 'project')
+    mkdirSync(join(projectRoot, 'store'), { recursive: true })
+    writeFileSync(join(projectRoot, '.env'), `CLAUDE_CODE_OAUTH_TOKEN=${SELECTED}\n`)
+    if (withMarker) writeFileSync(join(projectRoot, '.env.sub-required'), hex(SELECTED))
+    const opts = { projectRoot, mainAgentId: 'm', home: join(root, 'home'), managedSettings: join(root, 'managed', 'managed-settings.json') }
+    const store = tmp('mauth-n-store-')
+    announceMarkedStop('marker-own-login', '', { where: 'launch', storeDir: store, notify: () => {} })
+    return { opts, store }
+  }
+  it('prepareMainAuth: marker-write-failed keeps the record', () => {
+    const { opts, store } = markedInstall(true)
+    const before = readFileSync(markedStopNoticePath(store), 'utf-8')
+    mkdirSync(join(mainAuthPaths(store).paneAuth, 'blocker'), { recursive: true })
+    let err: unknown
+    try { prepareMainAuth('shared', null, store, opts) } catch (e) { err = e }
+    expect(err).toBeInstanceOf(MainAuthMarkedStop)
+    expect((err as { reason: string }).reason).toBe('marker-write-failed')
+    expect(readFileSync(markedStopNoticePath(store), 'utf-8')).toBe(before)
+  })
+  it('prepareMainAuth: an unmarked launch that is not stopped clears the record', () => {
+    const { opts, store } = markedInstall(false)
+    expect(existsSync(markedStopNoticePath(store))).toBe(true)
+    prepareMainAuth('shared', null, store, opts)
+    expect(existsSync(markedStopNoticePath(store))).toBe(false)
+  })
+  it('storedLoginPresent: an empty cfgDir checks <home>/.claude', () => {
+    const home = tmp('mauth-n-home-')
+    put(join(home, '.claude', '.credentials.json'), '{}')
+    expect(storedLoginPresent('', home)).toBe(true)
+    expect(storedLoginPresent('', tmp('mauth-n-home-'))).toBe(false)
+  })
+  it('markerSettingsFiles: an empty cfgDir lists <home>/.claude', () => {
+    const root = tmp('mauth-n-root-')
+    const f = markerSettingsFiles(join(root, 'project'), '', join(root, 'home'), join(root, 'managed', 'managed-settings.json'))
+    expect(f.find((x) => x.kind === 'user settings')?.path).toBe(join(root, 'home', '.claude', 'settings.json'))
+  })
 })

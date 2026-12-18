@@ -79,6 +79,20 @@ describe('mainRespawnConfigWithAuth with a subscription marker', () => {
     expect(() => mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: answer('subscription') }))
       .toThrow(expect.objectContaining({ reason: 'marker-undecided' }))
   })
+  const undecidedNotice = (name: string, extra: Record<string, unknown>) => it(name, () => {
+    const { log } = setup()
+    const storeDir = tmp('mauth-r-store-')
+    const texts: string[] = []
+    expect(() => mainRespawnConfigWithAuth({
+      resolve: () => config, failuresLog: log, hasMarker: () => true, ...extra,
+      notify: (t: string) => { texts.push(t) }, storeDir,
+    } as Parameters<typeof mainRespawnConfigWithAuth>[0])).toThrow(expect.objectContaining({ reason: 'marker-undecided' }))
+    expect(texts).toHaveLength(1)
+    expect(texts[0]).toContain('marker-undecided')
+    expect(JSON.parse(readFileSync(join(storeDir, '.main-auth-stop-notice.json'), 'utf-8')).reason).toBe('marker-undecided')
+  })
+  undecidedNotice('a marker-undecided refusal tells the owner once, into the given store', { prepare: () => { throw new Error('dist is older') } })
+  undecidedNotice('a marker-undecided refusal (decision not marked) tells the owner once, into the given store', { prepare: answer('subscription') })
   it('no marker: unchanged, the same object back, an error still swallowed, no failures-log line', () => {
     const { log } = setup()
     const r = mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => false, prepare: answer('subscription') })

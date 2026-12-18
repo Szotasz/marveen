@@ -60,26 +60,28 @@ try {
     writeSync(CONTRACT_FD, ['main-auth', e.configured === 'api' ? 'api' : 'shared', 'stopped', String(e.reason), '-'].join('\t') + '\n')
     process.stderr.write(`main-agent-auth: subscription marker: launch stopped (${e.reason})\n`)
     if (typeof mod.announceMarkedStop === 'function') {
+      const reported = new Set()
+      const report = (err) => { if (reported.has(err)) return; reported.add(err); process.stderr.write(`main-agent-auth: owner notice failed (${err && err.message})\n`) }
       let sent = null
       try {
         mod.announceMarkedStop(e.reason, e.detail ?? '', {
           where: 'launch',
-          notify: (t) => {
-            sent = Promise.resolve().then(() => (typeof mod.defaultMarkedStopNotifier === 'function' ? mod.defaultMarkedStopNotifier(t) : undefined))
-            return sent
-          },
+          notify: (t) => { sent = (async () => (typeof mod.defaultMarkedStopNotifier === 'function' ? mod.defaultMarkedStopNotifier(t) : undefined))(); return sent },
+          onError: report,
         })
         if (sent) {
-          const cap = Number(process.env.MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS) > 0 ? Number(process.env.MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS) : 8000
+          const n = Number(process.env.MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS)
+          const cap = Number.isFinite(n) && n > 0 && n <= 2147483647 ? n : 8000
           let timer
-          await Promise.race([
-            sent.catch((err) => { process.stderr.write(`main-agent-auth: owner notice failed (${err && err.message})\n`) }),
-            new Promise((res) => { timer = setTimeout(res, cap) }),
+          const won = await Promise.race([
+            sent.then(() => 'done', (err) => { report(err); return 'done' }),
+            new Promise((res) => { timer = setTimeout(() => res('timeout'), cap) }),
           ])
           clearTimeout(timer)
+          if (won === 'timeout') process.stderr.write(`main-agent-auth: owner notice timed out after ${cap} ms\n`)
         }
       } catch (err) {
-        process.stderr.write(`main-agent-auth: owner notice failed (${err && err.message})\n`)
+        report(err)
       }
     }
     process.exit(0)

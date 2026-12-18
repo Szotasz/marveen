@@ -197,10 +197,10 @@ export const MARKER_SETTINGS_ENV_KEYS = [
 /** SUBMARKER1217: the settings files the main pane's Claude Code reads, by kind: its config dir's own and its cached
  *  copy of the organization's server-managed settings (the shared root: <home>/.claude), the project's two, the
  *  machine's managed one and the managed drop-in directory next to it (managed-settings.d, every *.json in it merged
- *  after managed-settings.json, hidden files skipped). */
+ *  after managed-settings.json, hidden files skipped). An empty cfgDir counts as none, as in decideMainAuth. */
 export function markerSettingsFiles(projectRoot: string, cfgDir: string | null, home: string,
   managed: string = managedSettingsPath()): Array<{ kind: string; path: string; dir?: true }> {
-  const cfg = cfgDir ?? join(home, '.claude')
+  const cfg = cfgDir || join(home, '.claude')
   return [
     { kind: 'user settings', path: join(cfg, 'settings.json') },
     { kind: 'server-managed settings', path: join(cfg, 'remote-settings.json') },
@@ -257,9 +257,10 @@ export function settingsCredentialSource(files: ReadonlyArray<{ kind: string; pa
 
 /** SUBMARKER1217 (review): is there a stored Claude Code login in the config dir a marked launch checks? Only
  *  lstat, never a read. Absent (ENOENT, or ENOTDIR on the way) is no; anything that is there, whatever its type
- *  (file, directory, symlink, a dangling one too), is yes, and so is any other error: it cannot be ruled out. */
+ *  (file, directory, symlink, a dangling one too), is yes, and so is any other error: it cannot be ruled out. An
+ *  empty cfgDir counts as none, as in decideMainAuth. */
 export function storedLoginPresent(cfgDir: string | null, home: string): boolean {
-  const path = join(cfgDir ?? join(home, '.claude'), '.credentials.json')
+  const path = join(cfgDir || join(home, '.claude'), '.credentials.json')
   try {
     lstatSync(path)
     return true
