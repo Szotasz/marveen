@@ -395,6 +395,8 @@ def main():
     for row in rows:
         # Prefix-slice (HOOKARITAS821): recent() may grow more trailing fields.
         direction, chat_id, text, ts, att_kind, att_file_id = row[:6]
+        # LEDGERSLACKTS1218: a Slack row's ts shows in the same ISO form as the rest (display only).
+        ts = ledger_lib.display_ts(ts)
         role = row[6] if len(row) > 6 else None
         name = row[7] if len(row) > 7 else None
         if is_compact:
