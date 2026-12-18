@@ -21,13 +21,16 @@
 // MCPSENDGRANT3581: email_send joins (issue #3581, the owner's rule: a sub-agent's letter is decided on the Gromzo
 // Decisions tab). The row is rendered only from an envelope the server re-hashes to the request's content_hash
 // (verifiedEnvelope); the py gate consumes the approval when the agent sends the letter again.
+// GPERMCHGQUOTESRV1218: a permission_change row may carry two more fields (body_verified, agent_text) after the three,
+// only behind GromzoDecisionDeps.permissionQuoteFields (off: an older iOS app draws every unknown field, Samu 103083), and
+// only when the row stays within mxd's row limit (else the three go, logged; Samu 103080).
 import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
-import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, verifiedPermissionChange, isRequesterName } from './permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, permissionChangeFields, verifiedPermissionChange, isRequesterName } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, postDecision, getDecision, consumeDecision, mxdDashCall, type MxdDashCall } from './mxd-dash.js'
 import type { ApprovalLang } from './approval-texts.js'
@@ -54,6 +57,9 @@ export const GROMZO_TRANSIENT_CONSUME_CODES: ReadonlySet<string> = new Set(['unr
 export interface GromzoDecisionDeps {
   call: MxdDashCall
   alert: (text: string) => void
+  /** GPERMCHGQUOTESRV1218: post the permission_change row's body_verified and agent_text fields. Off unless set: nothing
+   *  sets it in production yet (how the server learns the apps draw them is a later PR, after the app measurements). */
+  permissionQuoteFields?: boolean
 }
 const defaultDeps: GromzoDecisionDeps = {
   call: (r) => mxdDashCall(r),
@@ -62,26 +68,39 @@ const defaultDeps: GromzoDecisionDeps = {
 
 export type GromzoPostOutcome = 'posted' | 'old_mxd' | 'unavailable' | 'not_verifiable' | 'refused' | 'reserved_kind'
 
-/** The row text of a request whose stored spec still hashes to its content hash; null when it cannot be verified. */
-function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
+/** mxd's row limit (MAX_ROW_BYTES = 32 * 1024 in mxd's src/decisions.rs, main 71eae32): mxd sums the UTF-8 bytes of
+ *  every field's key and value and of the row's options (an approval row's default "approve" and "reject"), and refuses
+ *  a row over it (too_large). */
+export const MXD_ROW_MAX_BYTES = 32 * 1024
+const MXD_APPROVAL_OPTIONS = ['approve', 'reject']
+/** A row's size as mxd counts it (bytes, never characters). */
+export function mxdRowBytes(fields: Record<string, string>): number {
+  let n = MXD_APPROVAL_OPTIONS.reduce((m, o) => m + Buffer.byteLength(o, 'utf8'), 0)
+  for (const [k, v] of Object.entries(fields)) n += Buffer.byteLength(k, 'utf8') + Buffer.byteLength(v, 'utf8')
+  return n
+}
+
+/** The row text of a request whose stored spec still hashes to its content hash, and a permission_change row's extra
+ *  fields; null when it cannot be verified. */
+function gromzoRowText(approval: Approval, lang: ApprovalLang): { body: string; extra?: Record<string, string> } | null {
   if (!approval.content_hash) return null
   if (approval.category === 'agent_create') {
     const spec = verifiedAgentSpec(approval)
-    return spec ? renderAgentSpec(spec, approval.content_hash, lang) : null
+    return spec ? { body: renderAgentSpec(spec, approval.content_hash, lang) } : null
   }
   if (approval.category === 'voice_action') {
     const spec = verifiedVoiceAction(approval)
-    return spec ? renderVoiceAction(spec, approval.content_hash, lang) : null
+    return spec ? { body: renderVoiceAction(spec, approval.content_hash, lang) } : null
   }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     const call = verifiedPermissionChange(approval)
-    return call ? renderPermissionChange(call, lang) : null
+    return call ? { body: renderPermissionChange(call, lang), extra: { ...permissionChangeFields(call, lang) } } : null
   }
   if (approval.category === 'email_send') {
     // the requester's name stands above the letter, so only an agent-name requester (as on a permission_change card)
     if (!isRequesterName(approval.agent_id)) return null
     const env = verifiedEnvelope(approval)
-    return env ? `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` : null
+    return env ? { body: `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` } : null
   }
   return null
 }
@@ -127,11 +146,17 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
       logger.warn({ approvalId: approval.id }, `${label}: mxd is not reachable now; the Gromzo approval was not posted (the dashboard decides)`)
       return 'unavailable'
     }
-    const r = await postDecision(deps.call, approval.id, k.kind, {
+    const fields: Record<string, string> = {
       title: k.title[lang],
-      body: text,
+      body: text.body,
       spec_hash: approval.content_hash,
-    })
+    }
+    if (deps.permissionQuoteFields && text.extra) {
+      const bytes = mxdRowBytes({ ...fields, ...text.extra })
+      if (bytes <= MXD_ROW_MAX_BYTES) Object.assign(fields, text.extra)
+      else logger.warn({ approvalId: approval.id, bytes }, `${label}: the row with body_verified and agent_text is over mxd's row limit; posted with title, body and spec_hash only`)
+    }
+    const r = await postDecision(deps.call, approval.id, k.kind, fields)
     if (!r.ok) {
       logger.warn({ approvalId: approval.id, code: r.code }, `${label}: mxd refused the Gromzo approval row (the dashboard decides)`)
       deps.alert(`[${label}] Az mxd visszautasította a Gromzo-jóváhagyás kiküldését (${r.code}), ezért a kérés (${approval.id}) nem jelent meg a Gromzo-appban. A dashboardon dönthető el.`)

@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import type { Approval } from '../db.js'
 import {
   PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, AGENT_LINE_COLS, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
-  renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN,
+  renderPermissionChange, permissionChangeFields, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN,
 } from '../web/permission-change-spec.js'
 
 const GATE_PY = join(__dirname, '..', '..', 'scripts', 'hooks', 'calendar-invite-gate.py')
@@ -349,5 +349,55 @@ describe('the card\'s body', () => {
     expect(body(0)).toContain(`utána ${GATE_WINDOW_MIN} percig érvényes`)
     expect(body(0, 'en')).toContain(`in the ${GATE_WINDOW_MIN} minutes after it is given`)
     expect(body(0, 'en').split('\n')[0]).toBe('Requesting agent: marveen')
+  })
+})
+
+// GPERMCHGQUOTESRV1218: the two extra fields of the row (Samu's plan on GPERMCHGQUOTE1217). The body stays the card an
+// older app draws, byte for byte (the hashes below were taken from the renderer before this change).
+describe('the quote fields: body_verified and agent_text', () => {
+  const A = 'a'.repeat(64)
+  const v = (input: Record<string, unknown>, agentText: string, op = 'gdrive.shareFile') =>
+    ({ op, input, block: gateSummaryBlock(op, input, A, PERMISSION_OPS[op]), agentText, agent: 'marveen' })
+  const CASES = [
+    v({ fileId: '1AbC', emailAddress: 'konyvelo@example.com', role: 'reader', type: 'user' }, 'Megosztás a könyvelővel.'),
+    v({ fileId: '1AbC', role: 'reader', type: 'anyone' }, 'é'.repeat(PERMISSION_AGENT_TEXT_MAX + 25)),
+    v({ fileId: '1AbC', role: 'reader', type: 'user' }, ''),
+    v({ fileId: '1AbC', role: 'writer', type: 'domain', domain: 'example.com' }, 'első sor\n' + 'alma '.repeat(20) + '\u{1F600}\u202Ex\u200By\n\nharmadik ' + 'm'.repeat(70)),
+  ]
+  const label = { hu: 'Az ügynök indoklása (nem ellenőrzött):', en: 'The agent\'s reasoning (not verified):' }
+
+  it('the body is today\'s, byte for byte', () => {
+    const pinned = {
+      hu: ['57419274967cc0ead787b04cd5333b0cc65ed830dd32840fbb328ef548100b56', 'dd0d9f3aee80c9641c60b0e49c4a69893ddc1b82611c7b3e518f2542c86a5df7', '2b225a39d2145a46575dad91da8bfb37c5d666d3b168fb4799b1849c8374c368', '9912807780fe2b4e63e7cf41f7bfd3fe400f0ea8cfbae75b636cd70af37b32de'],
+      en: ['fb3e6c1bc494f4a76889c83300ccdacd171fc17fe00ece2c58c795bc4f7299b2', 'df85e2ed7ce981875a6851a4b0f56b25a13c9f7e7460ff52d95060f765b22922', '702971bca126746aa4e9a7e9dbbcf9039315545f7ab33a26202d35794532d205', 'bb635103c36a250d1fb88d075b45302cfb4f913fa4b17061f305c6422b8811c4'],
+    }
+    for (const lang of ['hu', 'en'] as const) expect(CASES.map((c) => sha(renderPermissionChange(c, lang)))).toEqual(pinned[lang])
+  })
+  it('body_verified is the body up to the agent\'s part: the warning, the requester, the block, the window; no label, no text', () => {
+    for (const lang of ['hu', 'en'] as const) {
+      for (const c of CASES) {
+        const body = renderPermissionChange(c, lang)
+        const f = permissionChangeFields(c, lang)
+        expect(f.body_verified).toContain(c.block)
+        expect(f.body_verified).not.toContain(label[lang])
+        expect(f.body_verified).not.toContain(AGENT_LINE_MARK)
+        expect(body.startsWith(f.body_verified)).toBe(true)
+        expect(body === f.body_verified).toBe(f.agent_text === undefined)
+        if (f.agent_text !== undefined) expect(body.slice(f.body_verified.length).startsWith(`\n\n${label[lang]}\n`)).toBe(true)
+      }
+      expect(permissionChangeFields(CASES[0], lang).body_verified).not.toContain('könyvelővel')
+      expect(permissionChangeFields(CASES[1], lang).body_verified.split('\n')[0]).toMatch(lang === 'hu' ? /^FIGYELEM: NYILVÁNOS/ : /^WARNING: PUBLIC/)
+    }
+  })
+  it('agent_text: filtered as on the card, cut with the "more" line, no mark and no break of ours; absent without text', () => {
+    expect(permissionChangeFields(CASES[0], 'hu').agent_text).toBe('Megosztás a könyvelővel.')
+    expect(permissionChangeFields(CASES[1], 'hu').agent_text).toBe(`${'é'.repeat(PERMISSION_AGENT_TEXT_MAX)}\n(+25 karakter: a teljes szöveg a dashboardon)`)
+    expect(permissionChangeFields(CASES[1], 'en').agent_text).toBe(`${'é'.repeat(PERMISSION_AGENT_TEXT_MAX)}\n(+25 characters: the full text is on the dashboard)`)
+    // the agent's own line breaks stay; a line past AGENT_LINE_COLS is not broken; the emoji is "?", bidi and ZWSP dropped
+    expect(permissionChangeFields(CASES[3], 'hu').agent_text).toBe('első sor\n' + 'alma '.repeat(20) + '?xy\n\nharmadik ' + 'm'.repeat(70))
+    for (const c of CASES) for (const lang of ['hu', 'en'] as const) expect(permissionChangeFields(c, lang).agent_text ?? '').not.toContain(AGENT_LINE_MARK)
+    expect('m'.repeat(70).length).toBeGreaterThan(AGENT_LINE_COLS)
+    expect(Object.keys(permissionChangeFields(CASES[2], 'hu'))).toEqual(['body_verified'])
+    expect(Object.keys(permissionChangeFields(v({ fileId: '1' }, ' \u200B\n'), 'hu'))).toEqual(['body_verified'])
   })
 })
