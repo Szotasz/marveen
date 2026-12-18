@@ -138,14 +138,36 @@ describe('POST /api/approvals and the Gromzo app', () => {
       } finally { routes.reactionDeps.lang = saved }
     }
   })
-  it('another category filed here (agent_create, calendar_invite, email_send, a generic one): not posted', async () => {
-    for (const category of ['agent_create', 'calendar_invite', 'email_send', 'deploy_retry', 'Permission_change']) {
+  it('another category filed here (agent_create, calendar_invite, a generic one, a look-alike): not posted', async () => {
+    for (const category of ['agent_create', 'calendar_invite', 'deploy_retry', 'Permission_change', 'Email_send']) {
       const r = await file({ category })
       expect(r.status, category).toBe(201)
     }
     await settle()
     expect(h.posts).toEqual([])
     expect(h.ownerTexts).toHaveLength(5)
+  })
+  // MCPSENDGRANT3581 (issue #3581): an email_send request goes to the Gromzo app too; the post is its own filter
+  it('an email_send request: posted to Gromzo once, in the notice\'s language; the owner\'s channel notice still goes', async () => {
+    const saved = routes.reactionDeps.lang
+    for (const lang of ['en', 'hu'] as const) {
+      routes.reactionDeps.lang = () => lang
+      h.posts.length = 0
+      h.ownerTexts.length = 0
+      try {
+        const r = await file({ category: 'email_send' })
+        expect(r.status).toBe(201)
+        await settle()
+        expect(h.posts).toEqual([[r.body.id, 'email_send', lang]])
+        expect(h.ownerTexts).toHaveLength(1)
+      } finally { routes.reactionDeps.lang = saved }
+    }
+  })
+  it('an email_send row born approved in the chat: not asked again', async () => {
+    const r = await file({ category: 'email_send', owner_approved_message_id: 4242 })
+    expect(r.status).toBe(201)
+    await settle()
+    expect(h.posts).toEqual([])
   })
   it('a permission_change row born approved in the chat (the main agent names the owner\'s message): not asked again', async () => {
     const r = await file({ category: 'permission_change', owner_approved_message_id: 4242 })

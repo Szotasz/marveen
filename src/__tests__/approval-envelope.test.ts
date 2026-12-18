@@ -139,6 +139,28 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: hash })).toEqual(env)
   })
 
+  // Samu #3612: the gate's deny prints the payload line ASCII-only (ensure_ascii=True). The REAL hook's line, for every
+  // shared vector (accents, emoji, control characters), verifies here against the REAL hook's anchor.
+  it('the hook\'s own ASCII payload line verifies against the hook\'s own anchor, accents and emoji included', () => {
+    const code = [
+      'import importlib.util, json, sys',
+      'spec = importlib.util.spec_from_file_location("gate", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'envs = json.loads(sys.stdin.read())',
+      'print(json.dumps({k: {"line": m.payload_recipe(v).split("\\n")[-1], "anchor": m.content_anchor(v)} for k, v in envs.items()}))',
+    ].join('\n')
+    const got = JSON.parse(execFileSync('python3', ['-I', '-c', code, HOOK], { input: JSON.stringify(VECTORS), encoding: 'utf-8', timeout: 20_000 })) as
+      Record<string, { line: string; anchor: string }>
+    for (const name of Object.keys(VECTORS)) {
+      const { line, anchor } = got[name]
+      expect(/^[\x20-\x7e]+$/.test(line), name).toBe(true)
+      expect(verifiedEnvelope({ category: 'email_send', action_payload: line, content_hash: anchor }), name).not.toBeNull()
+    }
+    expect(got.accents_emoji.line).toContain('\\ud83d\\ude80')
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: got.accents_emoji.line, content_hash: got.accents_emoji.anchor })!.text)
+      .toBe(VECTORS.accents_emoji.text)
+  })
+
   it('no letter: another hash, no hash, no envelope, a broken payload, another category', () => {
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: 'f'.repeat(64) })).toBeNull()
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: null })).toBeNull()

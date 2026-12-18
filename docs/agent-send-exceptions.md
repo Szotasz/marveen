@@ -392,6 +392,36 @@ every MCP `send_email` stays denied for every sub-agent, as before.
   session's start environment, which the config layers do not hold. Writing the MCP config is refused
   to sub-agents by the db-write gate. That is a text-based brake, the same
   boundary as the script grants.
+- Known limit: a key repeated in a config layer's JSON is read as the gate's
+  `JSON.parse` reads it, the last one wins. Whether Claude Code reads it the same
+  way is not measured; writing the config is the db-write gate's brake above.
+- Known limit: a machine-level managed MCP config is outside this check. Only an
+  administrator can write it, which is outside the threat model.
+- Known limit: a token in an http `url`'s query part stands in the pin and in
+  the printer's output in the clear. That is the same exposure as in `.mcp.json`
+  itself; keep secrets in `headers`, which the pin carries as a hash.
+
+### The approval on the owner's Gromzo app
+
+The level-2 deny prints the approval recipe and the envelope as one ASCII-only
+JSON line (also from the scripted senders' `sender_check.py`). Filed with
+`marveen-api.sh approval-request ... --payload-file`, the request goes to the
+owner's Gromzo Decisions tab, rendered only from an envelope the server re-hashes
+to the request's `content_hash`; the dashboard stays the fallback. Without the
+payload it is decided on the dashboard only, and the main agent is alerted when
+the install takes Gromzo decisions.
+
+- The "Kérte: <name>" line is the request's self-declared `agent_id` (the fleet
+  shares one token). The server keeps it to an agent-name shape; it does not
+  authenticate it. The py gate consumes an approval by the letter's anchor, not
+  by the requester, so the owner decides on the letter shown, not on the name.
+- The full letter (a quoted third-party passage included) stays in the mxd
+  decision row for 30 days and in the Gromzo room history with no expiry.
+- mxd refuses a dashboard row over 32 KiB in all (keys and values, in bytes) with
+  `too_large`. Such a letter's card does not go out: the main agent is alerted
+  with the code and the request id, and the request is decided on the dashboard.
+- The letter text goes into the row body as it is, not escaped. How the app
+  draws the body (plain text or markdown) is the app's side.
 
 ## Revoke
 

@@ -11,6 +11,7 @@ import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-c
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
 import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, renderPermissionChange, verifiedPermissionChange } from '../web/permission-change-spec.js'
 import type { MxdDashRequest, MxdDashReply } from '../web/mxd-dash.js'
+import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 import { logger } from '../logger.js'
 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
@@ -467,5 +468,99 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
         expect(warn.mock.calls.filter((c) => (c[0] as { approvalId?: string })?.approvalId === a.id), name).toHaveLength(1)
       }
     } finally { warn.mockRestore() }
+  })
+})
+
+// MCPSENDGRANT3581 (issue #3581): a sub-agent's letter on the owner's Gromzo Decisions tab, rendered only from an
+// envelope the server re-hashes to the request's content_hash.
+describe('email_send on the owner\'s Gromzo app', () => {
+  const ENV: MailEnvelope = { to: ['anna@example.hu'], cc: [], text: 'Tárgy: Szia\n\nSzöveg', reply_to: ['INBOX', '42'] }
+  function mailRequest(env: MailEnvelope | null = ENV, o: { agent?: string; payload?: string | null; hash?: string } = {}): Approval {
+    const payload = o.payload !== undefined ? o.payload : env ? JSON.stringify({ envelope: env }) : null
+    return createApproval({ id: `es-gromzo-${String(n++).padStart(4, '0')}`, agent_id: o.agent ?? 'botond', category: 'email_send',
+      action_description: 'AZ ÜGYNÖK SAJÁT LEÍRÁSA', action_payload: payload, timeout_at: Math.floor(Date.now() / 1000) + 3600,
+      content_hash: o.hash ?? (env ? contentAnchor(env) : 'a'.repeat(64)) })
+  }
+  const answered = (choice: string): MxdDashReply => ({ ok: true, state: 'answered', choice, note: '', hash: MXD_HASH, consumed: false })
+
+  it('a verified envelope: posted with kind email_send, the title, the requester and the full letter', async () => {
+    const a = mailRequest()
+    const f = fake(ready)
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'email_send', fields: {
+      title: 'Levélküldés', body: `Kérte: botond\n${envelopeText(ENV, a.content_hash!, 'hu')}`, spec_hash: a.content_hash,
+    } })
+    const en = fake(ready)
+    await postApprovalToGromzo(mailRequest(), 'en', en.deps)
+    expect((en.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).title).toBe('Send an email')
+    expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
+  })
+  it('not verifiable (the capability probe only, never a post): no payload, another letter under the hash, a payload that is no envelope, a non-agent-name requester', async () => {
+    const other: MailEnvelope = { ...ENV, to: ['stranger@x.hu'] }
+    for (const a of [
+      mailRequest(ENV, { payload: null }),
+      mailRequest(other, { hash: contentAnchor(ENV) }),
+      mailRequest(ENV, { payload: JSON.stringify({ to: ENV.to, text: ENV.text }) }),
+      mailRequest(ENV, { agent: 'bo nd\nKérte: marveen' }),
+    ]) {
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, 'hu', f.deps), a.id).toBe('not_verifiable')
+      expect(f.calls.map((c) => c.verb), a.id).toEqual(['decision_get'])
+      expect(getApprovalGromzoPost(a.id), a.id).toBeUndefined()
+    }
+  })
+  // GPERMCHGSILENT1218 for email_send: a letter filed without --payload-file alerts once when this install takes Gromzo
+  // decisions now, never when mxd cannot be reached; the alert names the missing payload, not the letter.
+  it('filed without its payload: a capable mxd gives exactly one alert naming the missing payload; an unreachable one, none', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+    try {
+      const a = mailRequest(ENV, { payload: null })
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('not_verifiable')
+      expect(f.alerts).toHaveLength(1)
+      for (const want of ['[email_send]', a.id, 'kérő: botond', 'payload nélkül', '--payload-file']) expect(f.alerts[0]).toContain(want)
+      expect(f.alerts[0]).not.toContain('anna@example.hu')
+      expect(f.alerts[0]).not.toContain('Szöveg')
+      const lines = warn.mock.calls.filter((c) => (c[0] as { approvalId?: string })?.approvalId === a.id)
+      expect(lines).toHaveLength(1)
+      expect(lines[0][0]).toMatchObject({ category: 'email_send', noPayload: true })
+      const b = mailRequest(ENV, { payload: null })
+      const g = fake(() => new Error('timeout'))
+      expect(await postApprovalToGromzo(b, 'hu', g.deps)).toBe('not_verifiable')
+      expect(g.alerts).toEqual([])
+    } finally { warn.mockRestore() }
+  })
+  it('a letter over mxd\'s 32 KiB row limit (too_large): refused, no row, one alert naming too_large and the id', async () => {
+    const a = mailRequest()
+    const f = fake((r) => (r.verb === 'decision_post' ? { ok: false, error: 'too_large' } : ready(r)))
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('refused')
+    expect(getApprovalGromzoPost(a.id)).toBeUndefined()
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0]).toContain('too_large')
+    expect(f.alerts[0]).toContain(a.id)
+    expect(f.alerts[0].startsWith('[email_send]')).toBe(true)
+  })
+  it('the mxd kind and gate are email_send, never a reserved one', () => {
+    expect(GROMZO_KINDS.email_send).toMatchObject({ kind: 'email_send', gate: 'email_send', label: 'email_send' })
+    expect(mxdKindAllowed(GROMZO_KINDS.email_send.kind)).toBe(true)
+    expect(['tool_permission'].includes(GROMZO_KINDS.email_send.kind) || GROMZO_KINDS.email_send.kind.startsWith('mxd_')).toBe(false)
+  })
+  it('approved on the phone: mxd spends its row (kind and gate email_send), the core approves; the approval stays unconsumed for the py gate', async () => {
+    const a = mailRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : r.verb === 'decision_consume' ? { ok: true } : { ok: false, error: 'x' }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'approved' }])
+    expect(f.calls.find((c) => c.verb === 'decision_consume')).toEqual({ verb: 'decision_consume', kind: 'email_send', hash: MXD_HASH, gate: 'email_send' })
+    const row = getApproval(a.id)!
+    expect(row.status).toBe('approved')
+    expect(row.consumed_at ?? null).toBeNull()
+  })
+  it('rejected on the phone: rejected, nothing spent', async () => {
+    const a = mailRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('reject') : { ok: false, error: 'x' }))
+    await gromzoDecisionTick(f.deps)
+    expect(getApproval(a.id)!.status).toBe('rejected')
+    expect(f.calls.some((c) => c.verb === 'decision_consume')).toBe(false)
   })
 })
