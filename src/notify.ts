@@ -613,14 +613,13 @@ export function telegramHtmlToPlain(html: string): string {
 // Backward-compatible alias
 export const notifyTelegram = notifyChannel
 
-// Security-event notification (break-glass password reset, security:reset).
-// Unlike notifyChannel, a missing channel config is an EXPECTED state here
-// (fresh installs, channel-less deployments), so it stays fully silent -- the
-// recovery path must never depend on, or be noisy about, Telegram being wired.
+// Security-event notification (break-glass password reset, security:reset, 2FA off, extra hooks, bridge ports).
+// NOTIFYNOTARGETSILENT1218 (Marveen 103972): it takes notifyOwner's route on every install. It used to return
+// early, without a log line, when there was neither a Telegram owner chat nor a Slack target: a Gromzo install
+// (no token, the owner reached through the main agent) lost every security event in silence. notifyOwner relays
+// it there, and where no route exists its own skip line is the trace (the line names no text). The recovery
+// action never waits on the result: a failure is swallowed below.
 export async function notifySecurityEvent(text: string): Promise<void> {
-  // Silent when NEITHER channel is configured; a Slack-only install still gets it.
-  const hasTelegram = !!CHANNEL_TOKEN && !!resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER).chatId
-  if (!hasTelegram && !(await slackTargetFor('owner'))) return
   try {
     await notifyOwner(text)
   } catch {
