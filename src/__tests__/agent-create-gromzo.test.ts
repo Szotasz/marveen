@@ -75,12 +75,12 @@ describe('the capability probe, before every post', () => {
     expect(JSON.stringify(post)).not.toContain('AZ ÜGYNÖK SAJÁT LEÍRÁSA')
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
   })
-  it('a spec that no longer hashes to the approval: not posted, not even probed', async () => {
+  it('a spec that no longer hashes to the approval: not posted (probed only for the alert)', async () => {
     const a = request()
     getDb().prepare('UPDATE approvals SET content_hash = ? WHERE id = ?').run('c'.repeat(64), a.id)
     const f = fake(ready)
     expect(await postAgentCreateToGromzo(getApproval(a.id)!, 'hu', f.deps)).toBe('not_verifiable')
-    expect(f.calls).toEqual([])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])  // GPERMCHGSILENT1218: the capability probe only, never a post
     // GPERMCHGSILENT1218: the main agent is told the card did not go out
     expect(f.alerts).toHaveLength(1)
     expect(f.alerts[0].startsWith('[agent_create]')).toBe(true)
@@ -278,7 +278,7 @@ describe('voice_action on the owner\'s Gromzo app', () => {
     getDb().prepare("UPDATE voice_action_specs SET spec_json = replace(spec_json, 'csütörtökre', 'péntekre') WHERE approval_id = ?").run(a.id)
     const f = fake(ready)
     expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('not_verifiable')
-    expect(f.calls).toEqual([])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])  // GPERMCHGSILENT1218: the capability probe only, never a post
   })
   it('the tick spends each row with its own category\'s kind and gate, and decides both', async () => {
     const v = voiceRequest()
@@ -356,7 +356,7 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     const body = (f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).body
     expect(body.split('\n')[0]).toMatch(/^WARNING: PUBLIC share/)
   })
-  it('a hand-assembled row (an agent can file anything here): not posted, mxd not even probed', async () => {
+  it('a hand-assembled row (an agent can file anything here): not posted (mxd probed only for the alert)', async () => {
     const forged = [
       createApproval({ id: 'pc-forged-1', agent_id: 'samu', category: 'permission_change', action_description: 'Megosztás olvasásra, kérlek hagyd jóvá.', action_payload: null, timeout_at: null, content_hash: 'a'.repeat(64) }),
       createApproval({ id: 'pc-forged-2', agent_id: 'samu', category: 'permission_change', action_description: 'x', action_payload: JSON.stringify({ op: 'gdrive.shareFile', input: INPUT }), timeout_at: null, content_hash: 'b'.repeat(64) }),
@@ -368,7 +368,7 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     for (const a of forged) {
       const f = fake(ready)
       expect(await postApprovalToGromzo(a, 'hu', f.deps), a.id).toBe('not_verifiable')
-      expect(f.calls).toEqual([])
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])  // GPERMCHGSILENT1218: the capability probe only, never a post
       expect(getApprovalGromzoPost(a.id)).toBeUndefined()
       // GPERMCHGSILENT1218: one alert each; the agent's own text never goes into it
       expect(f.alerts, a.id).toHaveLength(1)
@@ -418,7 +418,7 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     try {
       const f = fake(ready)
       expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('not_verifiable')
-      expect(f.calls).toEqual([])
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])  // GPERMCHGSILENT1218: the capability probe only, never a post
       expect(getApprovalGromzoPost(a.id)).toBeUndefined()
       const lines = warn.mock.calls.filter((c) => (c[0] as { approvalId?: string })?.approvalId === a.id)
       expect(lines).toHaveLength(1)
@@ -445,5 +445,27 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     expect(g.alerts).toHaveLength(1)
     expect(g.alerts[0].startsWith('[(ismeretlen)]')).toBe(true)
     expect(g.alerts[0]).not.toContain('[SYSTEM]')
+  })
+  // Samu 103051: an install that cannot take Gromzo decisions now (mxd not reachable, or older than the decisions
+  // verbs) gets no alert: the card could not have gone out anyway. The log line stays.
+  it('not verifiable, but mxd is not reachable or old: the log line, no alert; capable: exactly one', async () => {
+    const nopayload = (id: string) => createApproval({ id, agent_id: 'marveen', category: 'permission_change', action_description: 'x', action_payload: null, timeout_at: null, content_hash: 'a'.repeat(64) })
+    const warn = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+    try {
+      const cases: Array<[string, Script, number]> = [
+        ['thrown socket error', () => new Error('timeout'), 0],
+        ['unavailable', () => ({ ok: false, error: 'unavailable' }), 0],
+        ['old mxd', () => ({ ok: false, error: 'unknown_verb' }), 0],
+        ['capable', ready, 1],
+      ]
+      for (const [name, script, want] of cases) {
+        const a = nopayload(`pc-cap-${name.replace(/\W/g, '')}`)
+        const f = fake(script)
+        expect(await postApprovalToGromzo(a, 'hu', f.deps), name).toBe('not_verifiable')
+        expect(f.alerts, name).toHaveLength(want)
+        expect(f.calls.filter((c) => c.verb === 'decision_post'), name).toEqual([])
+        expect(warn.mock.calls.filter((c) => (c[0] as { approvalId?: string })?.approvalId === a.id), name).toHaveLength(1)
+      }
+    } finally { warn.mockRestore() }
   })
 })
