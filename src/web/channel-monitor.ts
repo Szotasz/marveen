@@ -95,7 +95,7 @@ import { beginMainRespawn } from './main-respawn-hold.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, mainGromzoSlug, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { mainChannelUnconfigured, mainSessionRunsUnconfigured } from './main-channel-configured.js'
-import { flushGromzoPendingOwnerAlerts, setGromzoMainLive } from '../notify.js'
+import { flushGromzoPendingOwnerAlerts, noteGromzoColistenLiveness, setGromzoMainLive } from '../notify.js'
 import { gromzoTokenExport, gromzoTokenFile } from './agent-extra-channels.js'
 
 // Lazily resolved (see makeLazyBinResolver): a module-level `resolveFromPath`
@@ -2980,6 +2980,8 @@ async function checkMainColistenChannels(claudePid: number): Promise<void> {
     log: (level, fields, msg) => logger[level](fields, msg),
     restart: () => resumeMarveenSession(),
     botName: BOT_NAME,
+    // SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary decides the owner relay as the primary one does.
+    onLiveness: (p, l) => { if (p === 'gromzo') noteGromzoColistenLiveness(l) },
   })
 }
 
@@ -3338,7 +3340,8 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
         }
         if (t.isMarveen) {
           // GROMZONOPROVIDER1108 (Dani 73601): no claude, so no live Gromzo plugin either -> owner alerts are kept.
-          if (t.provider === 'gromzo') setGromzoMainLive(false)
+          // SLACKNOTIFYGROMZO1218: the same for a Gromzo channel beside the primary (it lives in that claude too).
+          setGromzoMainLive(false)
           // The claude pid is gone. WHY decides recovery: a session that no
           // longer exists at all must be recreated from scratch (respawn-pane,
           // the only tool the down-cascade has on Linux, cannot resurrect a

@@ -127,6 +127,8 @@ export interface ColistenCheckDeps {
   /** Restart the main session keeping the conversation; true when it went through. */
   restart: () => Promise<boolean>
   botName: string
+  /** SLACKNOTIFYGROMZO1218: each plugin's probe verdict of this sweep, as measured (the Gromzo relay reads it). */
+  onLiveness?: (provider: ChannelProviderType, liveness: 'alive' | 'down' | 'unknown') => void
 }
 
 /**
@@ -140,7 +142,9 @@ export async function runColistenCheck(d: ColistenCheckDeps): Promise<ColistenAc
   let restarted = false
   for (const p of d.extras) {
     const prev = d.state.get(p) ?? emptyColistenState()
-    let { action, next } = decideColistenAction(prev, d.probe(p), d.now, inGrace)
+    const liveness = d.probe(p)
+    d.onLiveness?.(p, liveness)
+    let { action, next } = decideColistenAction(prev, liveness, d.now, inGrace)
     if (action === 'restart' && restarted) {
       // Another co-listen plugin already restarted the session this sweep:
       // do not spend this one's budget, look again after the grace.
