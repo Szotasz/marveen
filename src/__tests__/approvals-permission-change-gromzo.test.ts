@@ -93,19 +93,27 @@ describe('the owner\'s notice says where to decide (Samu 102413)', () => {
       expect(h.ownerTexts).toEqual([todays(id, 'hu')])
     }
   })
+  // PERMCHGTESTFLAKE1218: the two cap tests run on a fake clock. On the real one the "nothing before the cap" check had
+  // about 10 ms of slack, and a pause that long between the cap timer and the test's own timer failed it under load.
   it('a post that never answers: the notice waits only up to the cap, then goes with today\'s text', async () => {
-    routes._setGromzoNoticeWaitMsForTest(30)
-    const id = await fileWith(() => new Promise(() => {}))
-    await settle()
-    expect(h.ownerTexts).toEqual([])
-    await new Promise((r) => setTimeout(r, 40))
-    expect(h.ownerTexts).toEqual([todays(id, 'hu')])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      routes._setGromzoNoticeWaitMsForTest(30)
+      const id = await fileWith(() => new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(29)
+      expect(h.ownerTexts).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(h.ownerTexts).toEqual([todays(id, 'hu')])
+    } finally { vi.useRealTimers() }
   })
   it('a slow post that says "posted" after the cap: today\'s text (the notice did not wait for it)', async () => {
-    routes._setGromzoNoticeWaitMsForTest(10)
-    const id = await fileWith(() => new Promise((r) => setTimeout(() => r('posted'), 40)))
-    await new Promise((r) => setTimeout(r, 60))
-    expect(h.ownerTexts).toEqual([todays(id, 'hu')])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      routes._setGromzoNoticeWaitMsForTest(10)
+      const id = await fileWith(() => new Promise((r) => setTimeout(() => r('posted'), 40)))
+      await vi.advanceTimersByTimeAsync(60)
+      expect(h.ownerTexts).toEqual([todays(id, 'hu')])
+    } finally { vi.useRealTimers() }
   })
   it('the default cap is 10 s', () => {
     expect(routes.GROMZO_NOTICE_WAIT_MS).toBe(10_000)
