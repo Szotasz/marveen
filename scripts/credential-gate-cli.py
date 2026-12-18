@@ -9,7 +9,7 @@
       Put a value on the shared list. The value is read from stdin (no echo on
       a terminal), never from the command line; only its fingerprint is kept.
   shared-remove --fp <prefix>
-  alias --fp <prefix> --to <addr> [--to <addr> ...] [--request --by <who>]
+  alias --fp <prefix> --to <addr> [--to <addr> ...] [--request --by <agent name>]
       Record an alias candidate: the value with this fingerprint may go to
       exactly this recipient set (one customer, several addresses). It is live
       only after an owner-approved approval of category credential_alias on
@@ -23,6 +23,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import secrets
 import sys
 import urllib.request
@@ -102,7 +103,17 @@ def post_approval(by: str, description: str, content_hash: str):
     return row.get("id")
 
 
+# APPROVALAGENTID1218: --by is the approval's agent_id; the dashboard takes an agent name only (routes/approvals.ts
+# isForAgentName), so it is checked here, before the candidate is recorded, and nothing is left half done.
+AGENT_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
 def cmd_alias(a):
+    if a.request:
+        if not a.by:
+            fail("a --request melle --by kell")
+        if not AGENT_NAME_RE.fullmatch(a.by.strip()):
+            fail("a --by ugynoknev legyen (betu, szam, _ es -, legfeljebb 64); semmi nem rogzult")
     recipients = cl.recipients_of({"to": a.to})
     if not recipients:
         fail("legalabb egy --to cim kell")
@@ -116,9 +127,7 @@ def cmd_alias(a):
     print(f"alias-jelolt rogzitve: {fp[:8]} -> {', '.join(recipients)}")
     print(f"elesites: jovahagyas, kategoria {ALIAS_CATEGORY}, content_hash {anchor}")
     if a.request:
-        if not a.by:
-            fail("a --request melle --by kell")
-        print(f"jovahagyas-keres: {post_approval(a.by, description, anchor)}")
+        print(f"jovahagyas-keres: {post_approval(a.by.strip(), description, anchor)}")
 
 
 def cmd_status(_a):
