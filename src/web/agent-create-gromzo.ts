@@ -24,7 +24,7 @@ import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
-import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, verifiedPermissionChange } from './permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, verifiedPermissionChange, isRequesterName } from './permission-change-spec.js'
 import { probeDecisions, postDecision, getDecision, consumeDecision, mxdDashCall, type MxdDashCall } from './mxd-dash.js'
 import type { ApprovalLang } from './approval-texts.js'
 
@@ -75,18 +75,37 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
   return null
 }
 
+/** GPERMCHGSILENT1218: a request that cannot be verified does not reach the Gromzo app. Always one log line; the main
+ *  agent is alerted only when this install takes Gromzo decisions now (the capability probe says ready; Samu 103051: an
+ *  install without a reachable mxd, or with an old one, stays as it was, log only). Once per request: a post runs once
+ *  per filed request, and a row that was never posted is never read by the watcher. Only plain values go into the
+ *  text: the id (the server's), the category and the requester when each is a plain name. */
+async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps): Promise<'not_verifiable'> {
+  const category = /^[a-z0-9_]{1,64}$/.test(approval.category) ? approval.category : '(ismeretlen)'
+  const label = GROMZO_KINDS[approval.category]?.label ?? category
+  const noPayload = approval.category === PERMISSION_CHANGE_CATEGORY && approval.action_payload == null
+  const requester = isRequesterName(approval.agent_id) ? approval.agent_id : '(nem azonosítható)'
+  logger.warn({ approvalId: approval.id, category, noPayload }, `${label}: the request cannot be verified; not posted to the Gromzo app (the dashboard decides)`)
+  if (await probeDecisions(deps.call) !== 'ready') return 'not_verifiable'
+  const why = noPayload
+    ? 'payload nélkül jött be (az approval-request --payload-file nélkül futott), ezért a kapu összefoglalója nem igazolható'
+    : 'a tárolt adata nem igazolható a horgonyhoz (a payload, a hash vagy a leírás nem a kapu formája)'
+  deps.alert(`[${label}] A kérés (${approval.id}, ${category}, kérő: ${requester}) NEM jelent meg a Gromzo-appban: ${why}. A dashboardon dönthető el.`)
+  return 'not_verifiable'
+}
+
 /** Posts the approval to the owner's Gromzo app. Never throws; the outcome says why it did not go out. */
 export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLang, deps: GromzoDecisionDeps = defaultDeps): Promise<GromzoPostOutcome> {
   const k = GROMZO_KINDS[approval.category]
   const label = k?.label ?? approval.category
   try {
-    if (!k) return 'not_verifiable'
+    if (!k) return await notVerifiable(approval, deps)
     if (!mxdKindAllowed(k.kind) || !mxdKindAllowed(k.gate)) {
       logger.error({ approvalId: approval.id, kind: k.kind, gate: k.gate }, `${label}: the mxd kind is reserved for the agent path; not posted (the dashboard decides)`)
       return 'reserved_kind'
     }
     const text = gromzoRowText(approval, lang)
-    if (!text || !approval.content_hash) return 'not_verifiable'
+    if (!text || !approval.content_hash) return await notVerifiable(approval, deps)
     const cap = await probeDecisions(deps.call)
     if (cap === 'old_mxd') {
       logger.error({ approvalId: approval.id }, `${label}: this mxd has no decisions verbs (older than 84ef8fe): the Gromzo approval is OFF, decide on the dashboard`)
