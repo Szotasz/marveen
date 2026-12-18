@@ -719,6 +719,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'agent_id is required' }, 400)
       return true
     }
+    // APPROVALAGENTID1218: the requester goes out as-is on the owner's channels (the Telegram title, the Slack header,
+    // the Teams facts), so it must be an agent name, the for_agent alphabet. Checked trimmed, as it is stored trimmed.
+    if (!isForAgentName(agent_id.trim())) {
+      json(res, { error: 'agent_id must be an agent name (letters, digits, _ and -, at most 64)' }, 400)
+      return true
+    }
     if (typeof category !== 'string' || !category.trim()) {
       json(res, { error: 'category is required' }, 400)
       return true
