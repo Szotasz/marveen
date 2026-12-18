@@ -371,6 +371,8 @@ while [[ $# -gt 0 ]]; do
       echo "                   no services. Safe to run again."
       echo "  --user <name>    With --admin-prereq: the user Marveen will run as. Its user services"
       echo "                   are allowed to keep running (loginctl linger), which only root can set."
+      echo "                   With an SSH server, also an sshd drop-in that turns off remote"
+      echo "                   unix-socket forwarding for that user (sshd is reloaded)."
       echo "  --non-interactive  No questions: every answer from a MARVEEN_* env variable or a documented"
       echo "                   default, secrets only from files. See docs/install-non-interactive.md."
       exit 0 ;;

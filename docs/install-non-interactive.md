@@ -103,14 +103,19 @@ The run must start from a Marveen checkout (the directory with `package.json`); 
 ## A user without sudo (`--admin-prereq`)
 
 A user that is not root, cannot sudo without a password and is in none of the `sudo`, `admin` or `wheel` groups
-cannot run the root steps. The installer checks this before anything is installed. If a machine-level step is
-missing, it lists the missing steps, prints the one administrator command, and stops with exit code 1.
+cannot run the root steps. The installer checks this before anything is installed. If a package is missing
+(Node.js 20 or newer counts as one) or linger is off for the user, it lists the missing steps, prints the one
+administrator command, and stops with exit code 1. If only the managed-settings channel gate is missing, it prints a
+warning with the same command and goes on.
 
 The administrator runs that command once. It installs ONLY the machine-level prerequisites:
 - the missing packages;
 - Node.js 20 or newer;
 - the managed-settings channel gate;
-- for the user named with `--user`, `loginctl enable-linger`, so its services keep running after the session ends.
+- for the user named with `--user`, `loginctl enable-linger`, so its services keep running after the session ends;
+- for the user named with `--user`, only when the machine has an SSH server: an sshd drop-in that turns off remote
+  unix-socket forwarding for that user only (`AllowStreamLocalForwarding local`, `scripts/sshd-streamlocal-lock.sh`),
+  then a reload of the running sshd. If this step fails, the run warns and prints the manual command.
 
 It does no clone, no dashboard and no services, and it is safe to run again. The command the installer prints
 downloads the official `install-linux.sh` into a fresh root-owned temp dir:
