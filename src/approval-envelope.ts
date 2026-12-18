@@ -212,11 +212,42 @@ export function oneLine(value: string): string {
   })
 }
 
+function escapeNonAscii(value: string): string {
+  return value.replace(/[^\u0000-\u007f]/gu, (c) => {
+    const cp = c.codePointAt(0)!
+    return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`
+  })
+}
+
+/** ONELINECONFUSE1218 (point 3, the owner's decision A): an address field value (to, cc, bcc, reply_to, account, from,
+ *  signature old_address) through oneLine, and its address token with every non-ASCII character escaped too, so a
+ *  Cyrillic letter in a local part or a domain shows as \u0430. The address token is a run holding an @, bounded by
+ *  <, >, a comma or a semicolon only (Dani 46391: a sender reads past a space, a tab, a line break or a quote inside an
+ *  address, so none of them ends the token; they stay in it and the non-ASCII after them is escaped too); the display
+ *  name before a < stays readable. A value that cannot be cut cleanly (two @ in one run, a < without its >, a >
+ *  without its <, a < inside a <) shows every non-ASCII character escaped. Display only, as oneLine. */
+export function addressLine(value: string): string {
+  const parts = value.split(/([<>,;]+)/u)
+  let open = false
+  let clean = true
+  for (const c of value) {
+    if (c === '<') { if (open) clean = false; open = true } else if (c === '>') { if (!open) clean = false; open = false }
+  }
+  if (open || parts.some((p, i) => i % 2 === 0 && p.split('@').length > 2)) clean = false
+  if (!clean) return escapeNonAscii(oneLine(value))
+  return parts.map((p, i) => (i % 2 === 0 && p.includes('@') ? escapeNonAscii(oneLine(p)) : oneLine(p))).join('')
+}
+
+/** An address list as one line: each value through addressLine, joined. */
+export function addressList(values: Array<string | number>, separator: string): string {
+  return values.map((v) => addressLine(String(v))).join(separator)
+}
+
 /** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
  * other than Python's str(True) is shown as the raw field, not as "reply to all": the owner reads what was sent. */
 export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Array<{ title: string; value: string }> {
   const l = ENVELOPE_LABELS[lang]
-  const out: Array<{ title: string; value: string }> = []
+  const out: Array<{ title: string; value: string; address?: true }> = []
   // MCPSENDANCHOR1218: which granted MCP server sends the letter (bound by the anchor).
   if (truthy(env.sender_tool)) out.push({ title: l.senderTool, value: env.sender_tool! })
   if (truthy(env.mcp_op)) out.push({ title: l.op, value: env.mcp_op! })
@@ -224,7 +255,7 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
   if (truthy(env.reply_all)) out.push(env.reply_all === 'True' ? { title: l.replyAll, value: lang === 'hu' ? 'igen' : 'yes' }
     : { title: l.replyAllField, value: env.reply_all! })
   // PR #3247 review: the Gmail MCP fields, for the text and the Teams card alike.
-  if (truthy(env.from)) out.push({ title: l.from, value: env.from! })
+  if (truthy(env.from)) out.push({ title: l.from, value: env.from!, address: true })
   if (truthy(env.mime_type)) out.push({ title: l.mimeType, value: env.mime_type! })
   if (truthy(env.thread_id)) out.push({ title: l.threadId, value: env.thread_id! })
   if (truthy(env.in_reply_to)) out.push({ title: l.inReplyTo, value: env.in_reply_to! })
@@ -233,19 +264,20 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
   // ENVSIGNATURE1218: the graph-mail --signature digest, for the text and the Teams card alike.
   if (truthy(env.signature)) {
     out.push({ title: l.signature, value: env.signature!.files.map((f) => `${f.name} (sha256 ${f.sha256})`).join(', ') })
-    if (truthy(env.signature!.old_address)) out.push({ title: l.signatureSwap, value: env.signature!.old_address })
+    if (truthy(env.signature!.old_address)) out.push({ title: l.signatureSwap, value: env.signature!.old_address, address: true })
   }
-  return out.map((f) => ({ title: f.title, value: oneLine(f.value) }))
+  return out.map((f) => ({ title: f.title, value: f.address ? addressLine(f.value) : oneLine(f.value) }))
 }
 
 /** The letter as the owner reads it before deciding: every field the anchor covers, the full text. */
 export function envelopeText(env: MailEnvelope, contentHash: string, lang: 'hu' | 'en' = 'hu'): string {
   const l = ENVELOPE_LABELS[lang]
   // ENVTEXTONELINE1218: every field value through oneLine (connectorFacts already is); the text below stays as written.
-  const lines = [`${l.to}: ${oneLine(env.to.join(', ')) || l.none}`, `${l.cc}: ${oneLine(env.cc.join(', ')) || '-'}`]
-  if (truthy(env.bcc)) lines.push(`${l.bcc}: ${oneLine(env.bcc!.join(', '))}`)
-  if (truthy(env.account)) lines.push(`${l.account}: ${oneLine(env.account!)}`)
-  if (truthy(env.reply_to)) lines.push(`${l.replyTo}: ${oneLine(env.reply_to!.join(' / '))}`)
+  // ONELINECONFUSE1218: an address field through addressLine instead.
+  const lines = [`${l.to}: ${addressList(env.to, ', ') || l.none}`, `${l.cc}: ${addressList(env.cc, ', ') || '-'}`]
+  if (truthy(env.bcc)) lines.push(`${l.bcc}: ${addressList(env.bcc!, ', ')}`)
+  if (truthy(env.account)) lines.push(`${l.account}: ${addressLine(env.account!)}`)
+  if (truthy(env.reply_to)) lines.push(`${l.replyTo}: ${addressList(env.reply_to!, ' / ')}`)
   for (const f of connectorFacts(env, lang)) lines.push(`${f.title}: ${f.value}`)
   if (truthy(env.render)) lines.push(`${l.render}: ${oneLine(env.render!)}`)
   if (truthy(env.body_format)) lines.push(`${l.format}: ${oneLine(env.body_format!)}`)

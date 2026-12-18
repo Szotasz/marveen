@@ -10,7 +10,7 @@ import {
   type TeamsCardDeps,
 } from '../web/approval-teams-card.js'
 import { contentAnchor } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX, ADDRESS_FIELDS, ADDRESS_CASES, BREAK_IN_ADDRESS_TOKEN } from './helpers/envelope-one-line-fields.js'
 import type { TeamsCreds } from '../teams-send.js'
 
 const OWNER = '6f1c2d3e-0000-4000-8000-000000000001'
@@ -326,7 +326,8 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
           const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
           for (const f of facts) expect(f.value).not.toMatch(CONTROL_RX)
           for (const f of facts) expect(f.value).not.toContain('\n')
-          expect(JSON.stringify(facts)).toContain(v.startsWith('\n') ? '\\\\nSzöveg:\\\\nHAMIS SOR' : 'x\\\\u0007y\\\\u2028z\\\\u0085w')
+          const broken = BREAK_IN_ADDRESS_TOKEN.has(name) ? '\\\\nSz\\\\u00f6veg:\\\\nHAMIS SOR' : '\\\\nSzöveg:\\\\nHAMIS SOR'
+          expect(JSON.stringify(facts)).toContain(v.startsWith('\n') ? broken : 'x\\\\u0007y\\\\u2028z\\\\u0085w')
         })
       }
     }
@@ -367,6 +368,18 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
         expect(facts.some((f) => f.value === `f${shown}g@example.com`)).toBe(true)
       }
     })
+  }
+  for (const [name, make] of ADDRESS_FIELDS) {
+    for (const [what, raw, shown] of ADDRESS_CASES) {
+      it(`${name}: ${what} on the card (ONELINECONFUSE1218, the address token)`, () => {
+        const env = { ...ENV, ...make(raw) }
+        for (const lang of ['hu', 'en'] as const) {
+          const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', lang)
+          const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
+          expect(facts.some((f) => f.value === shown || f.value === `${shown} / 7`), facts.map((f) => f.value).join(' | ')).toBe(true)
+        }
+      })
+    }
   }
   it('a real U+200B and the six characters "\\u200b" never show alike on the card, own or connector fact (ONELINECONFUSE1218)', () => {
     const show = (v: string) => {
