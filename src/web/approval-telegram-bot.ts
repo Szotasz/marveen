@@ -207,8 +207,6 @@ function verifiedPostText(approval: Approval, lang: ApprovalLang): { text: strin
   return null
 }
 
-/** Posts an agent_create or (EMAILTGBOT1201) an email_send request with the approval bot. Never throws; the outcome
- *  says why it did not go out. */
 const CONNECT_PHASE_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
 function isConnectPhaseError(err: unknown): boolean {
   if (!(err instanceof TypeError)) return false
@@ -216,6 +214,8 @@ function isConnectPhaseError(err: unknown): boolean {
   return CONNECT_PHASE_CODES.has(String(cause?.code)) || cause?.syscall === 'connect'
 }
 
+/** Posts an agent_create or (EMAILTGBOT1201) an email_send request with the approval bot. Never throws; the outcome
+ *  says why it did not go out. */
 export async function postApprovalToTelegramBot(approval: Approval, lang: ApprovalLang, deps: TelegramApprovalDeps): Promise<TelegramPostOutcome> {
   try {
     if (approval.category !== 'agent_create' && approval.category !== 'email_send') return 'not_supported'
