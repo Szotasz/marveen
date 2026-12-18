@@ -186,9 +186,11 @@ describe('notify.ts funnel: degradation and Slack-only security events', () => {
   beforeEach(() => { for (const k of Object.keys(settings)) delete settings[k] })
   it('notifySecurityEvent is not silenced on a Slack-only install (the old Telegram-only gate is gone)', () => {
     const src = readFileSync(join(__dirname, '..', 'notify.ts'), 'utf-8')
-    const fn = src.slice(src.indexOf('export async function notifySecurityEvent'))
-    expect(fn).toContain("if (!hasTelegram && !(await slackTargetFor('owner'))) return")
-    expect(fn).not.toMatch(/if \(!CHANNEL_TOKEN \|\| !resolveAlertOwnerChat\([^)]*\)\.chatId\) return/)
+    const start = src.indexOf('export async function notifySecurityEvent')
+    const fn = src.slice(start, src.indexOf('\n}\n', start))
+    // NOTIFYNOTARGETSILENT1218: no gate at all any more, every install takes notifyOwner's route.
+    expect(fn).toContain('await notifyOwner(text)')
+    expect(fn).not.toMatch(/\breturn\b/)
   })
 })
 
