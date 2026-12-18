@@ -294,8 +294,8 @@
         "id": "pre-tool-use/outgoing-copy-gate/gromzo-reply",
         "hook": "outgoing-copy-gate",
         "gate": true,
-        "purpose": "Copy QA gate on outgoing Gromzo reply text (the gromzo-channel plugin).",
-        "fingerprint": "de2d1efb66fd94b2cbee22d173823020110ad9ec99f37984e3a3708e91a5a6f0"
+        "purpose": "Copy QA gate on outgoing Gromzo reply text and decision cards (the gromzo-channel plugin).",
+        "fingerprint": "9b1e1be675dd9482ca7b21b4d139f23c43ce4be24fa7e754bb2018059b2e4888"
       },
       {
         "index": 13,

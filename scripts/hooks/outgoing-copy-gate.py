@@ -6723,6 +6723,10 @@ def collect_channel_body(tool_input: dict, unescape_mdv2: bool, label: str = "")
         got.append(str(buttons))
     if label == "Teams":
         got += teams_extra_texts(tool_input)
+    # GROMZODECISIONCOPYGATE1218: the gromzo-channel decision_post card shows its title and body (its options are read
+    # above); class, reply_to, listed and to are not prose and are not read. A reply carries neither key.
+    if label == "Gromzo":
+        got += [str(tool_input[f]) for f in ("title", "body") if tool_input.get(f)]
     joined = "\n".join(got)
     return MDV2_ESCAPE.sub(r"\1", joined) if unescape_mdv2 else joined
 
@@ -7207,12 +7211,13 @@ def main():
         # TEAMSCOPYGATE3-1218: send_activity_notification (the activity feed) and status_update (the 1:1 progress
         # line) send `text`; create_planner_task and create_channel their prose fields (teams_extra_texts).
         channel_gate(tool_input, "Teams", unescape_mdv2=False)  # exits; never falls through
-    if re.search(r"gromzo.*__reply$", tool, re.I):
+    if re.search(r"gromzo.*__(reply|decision_post)$", tool, re.I):
         # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before
         # mxd sends (routes/gromzo-relay.ts), with the text as a channel reply's. Gromzo text is plain: no
         # MarkdownV2 unescaping.
         # GROMZOCOPYGATE1218: a Claude agent's gromzo-channel reply (mcp__plugin_gromzo-channel_gromzo__reply) comes here
         # through its PreToolUse matcher; its reply_to is an opaque room handle and placement a fixed word: not read.
+        # GROMZODECISIONCOPYGATE1218: and its decision_post card (title, body, options), on the same matcher.
         channel_gate(tool_input, "Gromzo", unescape_mdv2=False)  # exits; never falls through
     # COPYGATEMATCHER904: the hook is REGISTERED for manage_email, create_draft,
     # update_draft and the Gmail connector's reply/send_message/forward tools,

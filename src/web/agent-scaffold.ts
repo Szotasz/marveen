@@ -2919,10 +2919,17 @@ export const TEAMS_COPY_GATE_MATCHER =
   + '|mcp__plugin_teams_teams__send_activity_notification|mcp__plugin_teams_teams__status_update'
   + '|mcp__plugin_teams_teams__create_planner_task|mcp__plugin_teams_teams__create_channel'
 
-// GROMZOCOPYGATE1218. The gromzo-channel plugin's one tool that sends text of ours (typing and download_attachment
+// GROMZOCOPYGATE1218. The gromzo-channel plugin's tools that send text of ours (typing, download_attachment and history
 // carry none). Measured 2026-12-18: no settings file on this host, nor this scaffold, routed it to the gate, so a
 // Claude agent's Gromzo reply went out unaudited; the hook's gromzo branch already read it (the Codex relay's path).
-export const GROMZO_COPY_GATE_MATCHER = 'mcp__plugin_gromzo-channel_gromzo__reply'
+// GROMZODECISIONCOPYGATE1218: decision_post too, the decision card's title, body and options (plugin 0.3.11).
+export const GROMZO_COPY_GATE_MATCHER = 'mcp__plugin_gromzo-channel_gromzo__reply|mcp__plugin_gromzo-channel_gromzo__decision_post'
+
+// A copy-gate entry whose matcher names only gromzo-channel tools: this matcher, or an older one of #3635 (the reply
+// alone), which the injector replaces instead of leaving a second entry beside it.
+function isGromzoOnlyMatcher(m: unknown): boolean {
+  return typeof m === 'string' && m.split('|').every((t) => t.startsWith('mcp__plugin_gromzo-channel_gromzo__'))
+}
 
 // Which agents get the outgoing-copy gate on their Telegram send tools: every
 // sub-agent. The MAIN agent is exempt HERE only because it already carries the
@@ -3054,7 +3061,7 @@ export function injectGromzoCopyGate(existing: Record<string, unknown>): void {
     ...prev.filter((e) => {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
-      return (e as { matcher?: unknown })?.matcher !== GROMZO_COPY_GATE_MATCHER
+      return !isGromzoOnlyMatcher((e as { matcher?: unknown })?.matcher)
     }),
     entry,
   ]
