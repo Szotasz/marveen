@@ -3355,6 +3355,8 @@ window._i18n.hu = {
   'gromzo.agents.prot.unavailable': 'A Gromzo-védelem állapota most nem érhető el. Próbáld újra egy perc múlva; ha tartósan így marad, szólj a támogatásnak.',
   'gromzo.agents.prot.ratchet_unreadable': 'A védelem állapota olvashatatlan: minden ágens védettnek számít, ezért token nélküli plugin nem kapcsolódhat. Szólj a fejlesztőnek.',
   'gromzo.agents.state.held': 'Fennakadt: a Gromzo nem fogadta el, ezért nem indult el. Kérj új jóváhagyást, vagy kapcsold ki.',
+  'gromzo.agents.state.needs_login': 'Bekapcsolva, de nem tud válaszolni: az ügynök Claude-bejelentkezése nem érvényes. Jelentkeztesd be újra érvényes Claude-tokennel, majd indítsd újra az ügynököt.',
+  'gromzo.agents.state.channel_down': 'Bekapcsolva, de a Gromzo-csatornája nem indult el, ezért nem kapja meg az üzeneteket. Indítsd újra az ügynököt; ha így marad, nézd meg a Claude-bejelentkezését.',
   'gromzo.agents.btn.reapprove': 'Újra jóváhagyás',
   'gromzo.agents.err.add_in_progress': 'Egy másik ügynök jóváhagyása még folyamatban van. Előbb azt hagyd jóvá vagy utasítsd el az appban.',
   'gromzo.agents.err.pending_exists': 'Ennek az ügynöknek már van függő jóváhagyása az appban.',

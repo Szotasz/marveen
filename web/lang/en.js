@@ -3353,6 +3353,8 @@ window._i18n.en = {
   'gromzo.agents.prot.unavailable': 'The Gromzo protection state is not available right now. Try again in a minute; if it stays this way, contact support.',
   'gromzo.agents.prot.ratchet_unreadable': 'The protection state is unreadable: every agent counts as protected, so a plugin without a token cannot connect. Tell your developer.',
   'gromzo.agents.state.held': 'Held: Gromzo did not accept it, so it did not start. Ask for a new approval, or switch it off.',
+  'gromzo.agents.state.needs_login': 'On, but it cannot answer: the agent\'s Claude sign-in is not valid. Sign it in again with a valid Claude token, then restart the agent.',
+  'gromzo.agents.state.channel_down': 'On, but its Gromzo channel did not start, so it gets no messages. Restart the agent; if it stays like this, check its Claude sign-in.',
   'gromzo.agents.btn.reapprove': 'Approve again',
   'gromzo.agents.err.add_in_progress': 'Another agent is still waiting for approval. Approve or decline that one in the app first.',
   'gromzo.agents.err.pending_exists': 'This agent already has an approval waiting in the app.',
