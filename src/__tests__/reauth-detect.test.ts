@@ -236,3 +236,52 @@ describe('detectReauthNeeded: browser sign-in screen', () => {
     expect(detectReauthNeeded(pane).needsReauth).toBe(false)
   })
 })
+
+// 2026-12-10 (Alice, token revoked, /api/agents said needsReauth=false): the failed turn follows a MULTI-LINE
+// submitted prompt, so the prompt's indented continuation lines sit between the "❯" line and the reply. The
+// layout is reconstructed from the owner's excerpt (blank lines filtered out), so every blank-line variant is covered.
+describe('detectReauthNeeded: auth error after a multi-line prompt', () => {
+  const BORDER = '─'.repeat(60)
+  const BOX = ['─'.repeat(40) + ' Alice ─', '❯ Once fixed, resend your message', BORDER, '  ⏵⏵ bypass permissions on (shift+tab to cycle)']
+  const PROMPT = [
+    '❯ Please review the attached change. This is the first line of a longer prompt.',
+    '  Second line of the same paragraph.',
+    '',
+    '  Last line of the prompt.',
+  ]
+  const ERR = '  ⎿  OAuth token revoked · Please run /login'
+  const RETRY = '✻ API error · retrying… · attempt 1/10'
+  const pane = (...parts: string[][]) => parts.flat().join('\n')
+
+  it('fires with the error directly above the box', () => {
+    expect(detectReauthNeeded(pane(PROMPT, [ERR], BOX)).reason).toBe('OAuth token revoked')
+  })
+  it('fires with blank lines around the error', () => {
+    expect(detectReauthNeeded(pane(PROMPT, ['', ERR, ''], BOX)).reason).toBe('OAuth token revoked')
+  })
+  it('fires with the error directly after the prompt and a blank before the box', () => {
+    expect(detectReauthNeeded(pane(PROMPT, [ERR, ''], BOX)).reason).toBe('OAuth token revoked')
+  })
+  it('fires with the retry line between the error and the box', () => {
+    expect(detectReauthNeeded(pane(PROMPT, ['', ERR, '', RETRY, ''], BOX)).needsReauth).toBe(true)
+  })
+  it('still fires for a single-line prompt', () => {
+    expect(detectReauthNeeded(pane([PROMPT[0]], ['', ERR, ''], BOX)).needsReauth).toBe(true)
+  })
+  it('does NOT fire when the prompt only quotes the error and the turn is still starting (spinner up)', () => {
+    const quoting = [...PROMPT, '', '  This is how the pane ended:', ERR]
+    const busy = ['', '✻ Baking… (3s · esc to interrupt)', '']
+    const busyBox = [BOX[0], '❯ ', BORDER, '  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt']
+    expect(detectReauthNeeded(pane(quoting, busy, busyBox)).needsReauth).toBe(false)
+  })
+  it('does NOT fire when the prompt quotes the error and the agent then replied normally', () => {
+    const quoting = [...PROMPT, '', '  This is how the pane ended:', ERR]
+    expect(detectReauthNeeded(pane(quoting, ['', '⏺ Okay, looking into it.', '', '✻ Worked for 4s', ''], BOX)).needsReauth).toBe(false)
+  })
+  it('does NOT fire on a healthy multi-line prompt with a normal reply', () => {
+    expect(detectReauthNeeded(pane(PROMPT, ['', '⏺ Done.', ''], BOX)).needsReauth).toBe(false)
+  })
+  it('does NOT fire when the reply opens with prose and only mentions the error later', () => {
+    expect(detectReauthNeeded(pane(PROMPT, ['', '⏺ The error was:', '  ⎿  OAuth token revoked · Please run /login', ''], BOX)).needsReauth).toBe(false)
+  })
+})
