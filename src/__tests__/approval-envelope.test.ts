@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson, oneLine, type MailEnvelope } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX } from './helpers/envelope-one-line-fields.js'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'hooks', 'email-approval-gate.py')
 
@@ -333,16 +333,36 @@ describe('envelopeText: every field value is one line (ENVTEXTONELINE1218)', () 
     })
   }
 
-  it('oneLine escapes every C0, DEL, C1, line/paragraph separator and text-direction control, and nothing else', () => {
-    for (let c = 0; c < 0x2100; c++) {
+  for (const [group, raw, shown] of INVISIBLE_GROUPS) {
+    for (const [name, make] of ONE_LINE_FIELDS) {
+      it(`a zero-width/invisible character (${group}) in ${name} shows in a visible form (APPROVALAGENTID1218)`, () => {
+        const env: MailEnvelope = { ...base, ...make(`x${raw}y`) }
+        for (const lang of ['hu', 'en'] as const) {
+          const s = envelopeText(env, 'h', lang)
+          expect(s.slice(0, s.indexOf(lang === 'hu' ? 'Szöveg:' : 'Text:'))).not.toMatch(INVISIBLE_RX)
+          expect(s).toContain(`x${shown}y`)
+        }
+      })
+    }
+  }
+
+  it('oneLine escapes every C0, DEL, C1, line/paragraph separator, text-direction control and zero-width/invisible character, and nothing else', () => {
+    for (let c = 0; c < 0x10000; c++) {
+      if (c >= 0xd800 && c <= 0xdfff) continue // lone surrogates: not a character on their own
       const ch = String.fromCharCode(c)
       const control = c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029
         || c === 0x061c || c === 0x200e || c === 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
-      expect(oneLine(ch) === ch).toBe(!control)
+        || c === 0x00ad || (c >= 0x200b && c <= 0x200d) || c === 0x2060 || c === 0xfeff
+      expect(oneLine(ch) === ch, `U+${c.toString(16).padStart(4, '0')}`).toBe(!control)
       if (control) expect(oneLine(ch)).toMatch(/^\\(n|r|t|u[0-9a-f]{4})$/)
     }
     expect(oneLine('ékezet 😀 "q" <a> \\')).toBe('ékezet 😀 "q" <a> \\')
-    // the zero-width characters stay as they are (Samu 103355)
-    expect(oneLine('a\u200bb\u200cc\u200dd\ufeffe')).toBe('a\u200bb\u200cc\u200dd\ufeffe')
+    // APPROVALAGENTID1218: the zero-width characters no longer stay as they are (this assert was the opposite in #3624)
+    expect(oneLine('a\u200bb\u200cc\u200dd\ufeffe\u2060f\u00adg')).toBe('a\\u200bb\\u200cc\\u200dd\\ufeffe\\u2060f\\u00adg')
+  })
+
+  it("the letter's own text is not a field value: a zero-width character in it stays as written", () => {
+    const s = envelopeText({ ...base, text: 'Tárgy\n\nszó\u200bköz' }, 'h', 'hu')
+    expect(s).toContain('szó\u200bköz')
   })
 })

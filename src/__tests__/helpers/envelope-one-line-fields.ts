@@ -36,3 +36,11 @@ export const BIDI_GROUPS: Array<[string, string, string]> = [
   ['U+2066-U+2069', '\u2066\u2067\u2068\u2069', '\\u2066\\u2067\\u2068\\u2069'],
 ]
 export const BIDI_RX = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+// APPROVALAGENTID1218 (Dani's #3624 review): the zero-width and invisible characters, by group; the escaped form each must show as.
+export const INVISIBLE_GROUPS: Array<[string, string, string]> = [
+  ['U+00AD', '\u00ad', '\\u00ad'],
+  ['U+200B-U+200D', '\u200b\u200c\u200d', '\\u200b\\u200c\\u200d'],
+  ['U+2060', '\u2060', '\\u2060'],
+  ['U+FEFF', '\ufeff', '\\ufeff'],
+]
+export const INVISIBLE_RX = /[\u00ad\u200b-\u200d\u2060\ufeff]/
