@@ -24,6 +24,8 @@ import { execFileSync } from 'node:child_process'
 
 const ROOT = join(__dirname, '..', '..')
 
+const read = (file: string): string => readFileSync(file, 'utf-8')
+
 function walk(dir: string): string[] {
   const out: string[] = []
   for (const entry of readdirSync(dir)) {
@@ -67,7 +69,7 @@ describe('shipped recipes only use binaries the installer guarantees', () => {
     // db-write-gate refuses, and nap-zaro read task_runs that way. The dashboard API is the way in.
     const offenders: string[] = []
     for (const file of SHIPPED) {
-      for (const block of shellBlocks(readFileSync(file, 'utf-8'))) {
+      for (const block of shellBlocks(read(file))) {
         for (const line of block.split('\n')) {
           if (/\bimport\s+sqlite3\b|\bsqlite3\.connect\s*\(|\bfrom\s+sqlite3\s+import\b/.test(line)) {
             offenders.push(`${file}: ${line.trim().slice(0, 90)}`)
@@ -81,7 +83,7 @@ describe('shipped recipes only use binaries the installer guarantees', () => {
   it('no fenced shell block invokes sqlite3 or jq', () => {
     const offenders: string[] = []
     for (const file of SHIPPED) {
-      for (const block of shellBlocks(readFileSync(file, 'utf-8'))) {
+      for (const block of shellBlocks(read(file))) {
         for (const line of block.split('\n')) {
           const code = line.replace(/#.*$/, '')
           if (/(^|[|;&(]\s*|\$\()\s*sqlite3\s/.test(code)) offenders.push(`${file}: ${line.trim().slice(0, 90)}`)
@@ -93,21 +95,25 @@ describe('shipped recipes only use binaries the installer guarantees', () => {
   })
 
   it('the two fixed recipes go through the dashboard API instead', () => {
-    const audit = readFileSync(join(ROOT, 'seed-scheduled-tasks', 'kanban-audit', 'SKILL.md'), 'utf-8')
-    const handoff = readFileSync(join(ROOT, 'seed-skills', 'handoff', 'SKILL.md'), 'utf-8')
-    expect(audit).toContain('/api/kanban')
+    const audit = read(join(ROOT, 'seed-scheduled-tasks', 'kanban-audit', 'SKILL.md'))
+    const handoff = read(join(ROOT, 'seed-skills', 'handoff', 'SKILL.md'))
+    // SEEDNOTOKEN1218: the audit reaches the board through the helper's verbs (the helper reads the token and the
+    // port itself), each read asserted on its own
+    expect(audit).toMatch(/"\{\{INSTALL_DIR\}\}\/scripts\/marveen-api\.sh"/)
+    expect(audit).toContain('api("kanban-list", "--json")')
+    expect(audit).toContain('api("kanban-stuck", ')
     expect(audit).toMatch(/python3/)
     expect(handoff).toContain('/api/kanban')
     expect(handoff).toMatch(/python3/)
   })
 
   it('the recipes resolve the port instead of hardcoding 3420', () => {
-    const handoff = readFileSync(join(ROOT, 'seed-skills', 'handoff', 'SKILL.md'), 'utf-8')
-    const audit = readFileSync(join(ROOT, 'seed-scheduled-tasks', 'kanban-audit', 'SKILL.md'), 'utf-8')
-    for (const src of [handoff, audit]) {
-      expect(src).toMatch(/WEB_PORT=/)
-      expect(src).not.toMatch(/localhost:3420/)
-    }
+    const handoff = read(join(ROOT, 'seed-skills', 'handoff', 'SKILL.md'))
+    expect(handoff).toMatch(/WEB_PORT=/)
+    expect(handoff).not.toMatch(/localhost:3420/)
+    // SEEDNOTOKEN1218: the audit no longer builds a URL at all, so it has no port to resolve (and no hardcoded one)
+    const audit = read(join(ROOT, 'seed-scheduled-tasks', 'kanban-audit', 'SKILL.md'))
+    expect(audit).not.toMatch(/WEB_PORT=|localhost:\d|localhost:\$PORT/)
   })
 
   it('the CLAUDE.md template hands the agent the kanban API, not a table name', () => {

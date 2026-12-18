@@ -129,6 +129,12 @@ describe('marveen-api.sh: what each verb sends', () => {
     const help = await run(['--help'])
     expect(help.code).toBe(0)
     expect(help.stdout).toContain('  kanban-comment <card-id> <author> <content-file>')
+    expect(help.stdout).toContain('  kanban-stuck [--planned-days <n>] [--active-days <n>] [--json]')
+    // both note lines of kanban-stuck reach its own usage error (verb_usage keeps the '(' lines after the verb)
+    const stuck = await run(['kanban-stuck', '--planned-days', '0'])
+    expect(stuck.code).toBe(2)
+    expect(stuck.stderr).toContain('(read only: the cards started and then left idle')
+    expect(stuck.stderr).toContain('(<n> is a positive whole number of days')
     expect(seen).toHaveLength(0)
   })
 
@@ -764,7 +770,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "approval-consume": ["ap-1", "memory_maintenance", "dani"], "skill-propose": ["my-skill", f],',
     '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
-    '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
+    '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-stuck": [], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
     '        "task-runs": ["--since", "1700000000"],',
     '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',

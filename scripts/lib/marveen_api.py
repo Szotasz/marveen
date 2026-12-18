@@ -43,6 +43,8 @@ APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
 MAX_AGE_RE = re.compile(r'^[1-9][0-9]{0,5}$')
+# kanban-stuck --planned-days / --active-days: a positive whole number of days (the route takes any positive number)
+DAYS_RE = re.compile(r'^[1-9][0-9]{0,4}$')
 CONSUME_MAX_WINDOW_S = 24 * 3600   # src/db.ts CATEGORY_CONSUME_MAX_WINDOW_S
 # SKILLSPLIT1101: the server's rule (skill-quarantine.ts PROPOSED_FILE_RE) for the file name part.
 REF_FILE_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,99}\.md$')
@@ -134,11 +136,15 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-move <card-id> <status> [--expected-status <s>] [--evidence-file <file>] [--actor <name>]
   kanban-claim <card-id> <agent> [--ttl <seconds>]
   kanban-release <card-id> <agent>
-  kanban-comment <card-id> <author> <content-file> [--json]
+  kanban-comment <card-id> <author> <content-file> [--json] [--automated]
                 (prints the answer without the echoed content; --json prints it whole)
+                (--automated: a machine-written comment (a scheduled round's note); kanban-stuck does not count it as work)
   kanban-comments <card-id> [--since <comment-id>] [--limit <n>] [--json]
                 (read only: the card's comments, oldest first, one per row '#id author time' then the whole text; --since keeps the ids after it, --limit the first <n> of those)
   kanban-archive <card-id> [--actor <name>]
+  kanban-stuck [--planned-days <n>] [--active-days <n>] [--json]
+                (read only: the cards started and then left idle, the server's JSON answer as it came; --json: the same)
+                (<n> is a positive whole number of days; without the option the server's default, 7 planned / 3 active)
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
   vault-logins <agent>
                 (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
@@ -819,14 +825,31 @@ def build_request(verb, args):
         }), None, headers, {'done_since': {'since': int(since), 'team': team}}
     if verb == 'kanban-comment':
         as_json = take_flag(args, '--json')
+        automated = take_flag(args, '--automated')
         card, author, content_file = positional(args, 3, verb)
         check(card, CARD_ID_RE, 'card id')
         check(author, NAME_RE, 'agent name')
         content = read_text(content_file)
         if not content.strip():
             fail_usage('kanban-comment: the content is empty')
+        body = {'author': author, 'content': content}
+        if automated:
+            # KANBANSTUCKURES916: the route marks the comment automated only for a strict JSON true, and the stuck
+            # detector then does not read it as a work-trace. Without the flag the body stays exactly as before.
+            body['automated'] = True
         # The answer echoes the whole comment back; the caller wrote it from its own file.
-        return 'POST', f'/api/kanban/{card}/comments', {'author': author, 'content': content}, headers, {} if as_json else {'drop_echo': 'content'}
+        return 'POST', f'/api/kanban/{card}/comments', body, headers, {} if as_json else {'drop_echo': 'content'}
+    if verb == 'kanban-stuck':
+        # The board's stuck measurement (GET /api/kanban/stuck), read only. The route takes planned_days and
+        # active_days (positive numbers, its defaults 7 and 3); an option left out is left to that default.
+        take_flag(args, '--json')  # the answer is printed raw either way
+        q = {}
+        for opt, key in (('--planned-days', 'planned_days'), ('--active-days', 'active_days')):
+            value = take_opt(args, opt)
+            if value is not None:
+                q[key] = check(value, DAYS_RE, f'{opt} (a positive whole number of days)')
+        positional(args, 0, verb)
+        return 'GET', '/api/kanban/stuck' + ('?' + urllib.parse.urlencode(q) if q else ''), None, headers, {}
     if verb == 'kanban-comments':
         # The comment list had no verb: a card's discussion could not be read without sqlite3 or a token curl.
         as_json = take_flag(args, '--json')
