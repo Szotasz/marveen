@@ -10,7 +10,7 @@ import {
   type TeamsCardDeps,
 } from '../web/approval-teams-card.js'
 import { contentAnchor } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS } from './helpers/envelope-one-line-fields.js'
 import type { TeamsCreds } from '../teams-send.js'
 
 const OWNER = '6f1c2d3e-0000-4000-8000-000000000001'
@@ -342,7 +342,7 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
       }
     })
   }
-  for (const [group, raw, shown] of INVISIBLE_GROUPS) {
+  for (const [group, raw, shown] of [...INVISIBLE_GROUPS, ...PROPERTY_GROUPS]) {
     it(`a zero-width/invisible character (${group}) in a fact shows in a visible form (APPROVALAGENTID1218)`, () => {
       const env = { ...ENV, to: [`a${raw}b@example.com`], attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32) }] }
       for (const lang of ['hu', 'en'] as const) {

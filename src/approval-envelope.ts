@@ -193,11 +193,18 @@ const ENVELOPE_LABELS = {
  *  U+2029) and every text-direction control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069; Samu 103355) in a
  *  visible escaped form (\n, \u2028, \u202e), so a value can add no line to the decision text or the card, nor reorder
  *  how it reads. APPROVALAGENTID1218 (Dani's #3624 review): the zero-width and invisible characters too (U+00AD,
- *  U+200B-U+200D, U+2060, U+FEFF), so an address carrying one cannot look identical to another. Display only: the anchor
+ *  U+200B-U+200D, U+2060, U+FEFF), so an address carrying one cannot look identical to another. ONELINEDEFIGN1218 (Dani's
+ *  #3627 review): and every Default_Ignorable_Code_Point and Cf character, by property, not by hand (variation
+ *  selectors, the tag block, the Hangul fillers ...); one above the BMP shows as \u{e0067}. Display only: the anchor
  *  is taken from the envelope, never from this. The letter's text is not a field value. */
 export function oneLine(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, (c) =>
-    c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, (c) => {
+    if (c === '\n') return '\\n'
+    if (c === '\r') return '\\r'
+    if (c === '\t') return '\\t'
+    const cp = c.codePointAt(0)!
+    return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`
+  })
 }
 
 /** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
