@@ -654,39 +654,6 @@ wait_for_apt_lock() {
   fail "$(_t linux.apt_lock_timeout_fail)"
 }
 
-# RAM check: npm build can fail on low-memory instances (e.g. t3.micro)
-if command -v free &>/dev/null; then
-  TOTAL_RAM_MB=$(free -m | awk '/^Mem:/ {print $2}')
-  TOTAL_SWAP_MB=$(free -m | awk '/^Swap:/ {print $2}')
-  TOTAL_AVAIL=$((TOTAL_RAM_MB + TOTAL_SWAP_MB))
-  if [ "$TOTAL_AVAIL" -lt 2048 ]; then
-    warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
-    echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
-    if [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
-      ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
-      read -rp "$(_t prompt_swap)" CREATE_SWAP
-      CREATE_SWAP=${CREATE_SWAP:-i}
-      if [[ "$CREATE_SWAP" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
-        echo -e "  Swap letrehozasa (sudo szukseges)..."
-        sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-        if swapon --show | grep -q '/swapfile'; then
-          ok "2 GB swap aktivalva"
-          if ! grep -q '/swapfile' /etc/fstab; then
-            echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
-            ok "Swap hozzaadva az /etc/fstab-hoz (ujrainditas utan is megmarad)"
-          fi
-        else
-          warn "Swap letrehozas sikertelen. A build elbukthat."
-        fi
-      else
-        warn "Swap kihagyva. Ha a build elbukik, futtasd: sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
-      fi
-    fi
-  else
-    ok "Memoria: ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap"
-  fi
-fi
-
 MISSING_PKGS=""
 for pkg in ffmpeg git tmux lsof curl python3 pipx unzip zip zstd; do
   if ! command -v "$pkg" &>/dev/null; then
@@ -760,8 +727,19 @@ linger_state() {
   command -v loginctl >/dev/null 2>&1 && [ -d "$LINGER_SYSTEMD_DIR" ] || { echo na; return 0; }
   if loginctl show-user "$(id -un)" 2>/dev/null | grep -q '^Linger=yes'; then echo yes; else echo no; fi
 }
+INSTALL_NONADMIN=0
 if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && ! sudo -n true 2>/dev/null; then
   GATE_STATE="$(channels_gate_state)"
+  INSTALL_NONADMIN=1
+  # INSTLINUXSWAPORDER1218: low memory is not a stop reason; the swap file is the admin command's step.
+  LOW_MEM_LINE=""
+  if command -v free &>/dev/null; then
+    _ram_mb=$(free -m | awk '/^Mem:/ {print $2}')
+    _swap_mb=$(free -m | awk '/^Swap:/ {print $2}')
+    if [ $((_ram_mb + _swap_mb)) -lt 2048 ] && [ "$_swap_mb" -lt 1024 ]; then
+      LOW_MEM_LINE="$(_t linux.nonadmin_swap) ${_ram_mb} MB RAM + ${_swap_mb} MB swap"
+    fi
+  fi
   LINGER_STATE="$(linger_state)"
   ADMIN_CMD="$(admin_prereq_cmd "$(id -un)")"
   if [ -n "$MISSING_PKGS" ] || [ "$LINGER_STATE" = no ]; then
@@ -770,6 +748,7 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
     if [ "$NODE_VER" -eq 0 ]; then echo -e "  - $(_t linux.nonadmin_node_missing)"
     elif [ "$NODE_VER" -lt 20 ]; then echo -e "  - $(_t linux.nonadmin_node) ${NODE_VER}"; fi
     [ "$LINGER_STATE" = no ] && echo -e "  - $(_t linux.nonadmin_linger)"
+    [ -n "$LOW_MEM_LINE" ] && echo -e "  - $LOW_MEM_LINE"
     echo -e "  - $(_t "linux.nonadmin_gate_${GATE_STATE}")"
     echo -e "  $(_t linux.nonadmin_cmd_lead)"
     echo "      $ADMIN_CMD"
@@ -781,11 +760,50 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
     warn "$(_t "linux.nonadmin_gate_${GATE_STATE}")"
     echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
   fi
+  if [ -n "$LOW_MEM_LINE" ]; then
+    warn "$LOW_MEM_LINE"
+    echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
+  fi
   # A stated limit (Samu 69465): the non-admin path is not a product path yet (the owner's
   # user-model decision); these two need root and are left out, so say it before they are missed.
   warn "$(_t linux.nonadmin_skips)"
 fi
 ADMIN_INSTALLED="$MISSING_PKGS"
+
+# RAM check: npm build can fail on low-memory instances (e.g. t3.micro)
+# INSTLINUXSWAPORDER1218: after the non-admin pre-check, and not for a user without sudo: the swap file needs
+# root, so that user got a warning with the admin command above (--admin-prereq creates it), not a sudo prompt.
+if [ "$INSTALL_NONADMIN" != 1 ] && command -v free &>/dev/null; then
+  TOTAL_RAM_MB=$(free -m | awk '/^Mem:/ {print $2}')
+  TOTAL_SWAP_MB=$(free -m | awk '/^Swap:/ {print $2}')
+  TOTAL_AVAIL=$((TOTAL_RAM_MB + TOTAL_SWAP_MB))
+  if [ "$TOTAL_AVAIL" -lt 2048 ]; then
+    warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
+    echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
+    if [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
+      ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
+      read -rp "$(_t prompt_swap)" CREATE_SWAP
+      CREATE_SWAP=${CREATE_SWAP:-i}
+      if [[ "$CREATE_SWAP" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
+        echo -e "  Swap letrehozasa (sudo szukseges)..."
+        sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+        if swapon --show | grep -q '/swapfile'; then
+          ok "2 GB swap aktivalva"
+          if ! grep -q '/swapfile' /etc/fstab; then
+            echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+            ok "Swap hozzaadva az /etc/fstab-hoz (ujrainditas utan is megmarad)"
+          fi
+        else
+          warn "Swap letrehozas sikertelen. A build elbukthat."
+        fi
+      else
+        warn "Swap kihagyva. Ha a build elbukik, futtasd: sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
+      fi
+    fi
+  else
+    ok "Memoria: ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap"
+  fi
+fi
 
 if [ -n "$MISSING_PKGS" ]; then
   warn "Hianyzo csomagok:$MISSING_PKGS"
@@ -929,6 +947,8 @@ if [ "$ADMIN_PREREQ" = 1 ]; then
   esac
   # BRIDGESSHDSTREAMLOCAL1207: the drop-in for the user Marveen will run as (no --user: the warning above names it).
   [ -n "$ADMIN_USER" ] && sshd_lock_run "$GATE_DIR/sshd-streamlocal-lock.sh" "$ADMIN_USER" ""
+  # INSTLINUXSWAPORDER1218: the temp tree is not needed after the sshd step; only the name mktemp made is removed.
+  case "$GATE_DIR" in /tmp/marveen-channels-gate.?*) rm -rf -- "$GATE_DIR" ;; esac
   echo -e "  $(_t linux.adminprereq_next_lead)"
   echo "      $(_t linux.adminprereq_next_same)${ADMIN_USER:+   (${ADMIN_USER})}"
   exit 0
