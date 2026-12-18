@@ -27,7 +27,35 @@ const VECTORS: Record<string, MailEnvelope> = {
   gmail_mcp: { to: ['a@example.com'], cc: [], text: 'x', from: 'alias@example.com', mime_type: 'text/html', thread_id: 't1',
     in_reply_to: '<m1@example.com>', inline_images: [{ cid: 'logo1', name: 'logo.png', sha256: 'ab'.repeat(32), size: 2, content_type: 'image/png' },
       { cid: 'logo2', name: 'b.png', sha256: 'cd'.repeat(32), size: 3 }] },
+  // MCPSENDANCHOR1218: a send through an mcpSend grant names its full tool.
+  mcp_send_grant: { to: ['a@example.com'], cc: [], text: 'x', sender_tool: 'mcp__posta-info__send_email' },
+  // ENVSIGNATURE1218: graph-mail.ts --signature, the digest sender_check.py folds into the envelope (files + address swap).
+  graph_signature: { to: ['a@example.com'], cc: [], text: 'Tárgy\nSzöveg', render: '--signature', signature: {
+    files: [{ name: 'bekezdes-sablon.html', sha256: 'ab'.repeat(32) }, { name: 'signature.html', sha256: 'cd'.repeat(32) },
+      { name: 'images.json', sha256: 'ef'.repeat(32) }, { name: 'logó.png', sha256: '01'.repeat(32) }], old_address: 'régi@example.hu' } },
+  graph_signature_no_swap: { to: ['a@example.com'], cc: [], text: 'x', render: '--signature', signature: {
+    files: [{ name: 'signature.html', sha256: 'cd'.repeat(32) }], old_address: '' } },
 }
+
+// MCPSENDANCHOR1218: the anchors every vector had BEFORE sender_tool joined the canon (taken on develop b915766b). Only
+// the mcpSend path's anchor changes; every other path stays byte-identical.
+const PINNED_BEFORE_SENDER_TOOL: Record<string, string> = {
+  'plain': 'ef227e5fe3be0f00fb42c73bdeb0d110dd3bf9201a1ac764194262ad604212ff',
+  'accents_emoji': '9db0617255bb4c73277aed01a3e3ec1ab46a0b1b908afb35f9dbc580d97638b5',
+  'control_chars': 'dace31494c016701d623a276bebb49aa7371a8bdd560338a54ba4acc4e83ab50',
+  'with_bcc': '641c6f2376d2547326fa1a0b881e008c2a6275952ff980f1079d5f579ba15246',
+  'empty_optionals_left_out': 'cdee91d7e4ea360e87f1157b7f6d62120014e6cb76cb50a634c3699dcc155cf2',
+  'html_and_attachments': '92ca580fa454fabddd6e6e196ab8effdd2986caab8e4111e2964012a691cc769',
+  'harder_mail': 'b5f38e9b3f9b95b2bc1831467a88a20c6f15ba787de2d2d85c782bf059873b81',
+  'no_recipients': 'c87009fc7f4396023e67718a9ee7d87507da2f82a9a4d7cddd3771e7c3abbfb9',
+  'connector_ops': '42573a7d9b814fa8bc10ed54a448f8576f3467885562fca6c596e4a8dd8a79bf',
+  'attachment_with_size': '4e334058334af1ba1f0dff6cd41515220c3c9ad5cea51c9d5c5ed40f29573e80',
+  'gmail_mcp': '548add2a5c656c4d5bc99c186165ce0847f06469a8b982b91c6d629fe7452cad',
+  // ENVSIGNATURE1218: taken on 10031862f (the signature digest, before sender_tool joined the canon).
+  'graph_signature': '7351c18c9ed74d82c6c4c96ab67f90de1f55412e9618784dcfe60e9ed51fb118',
+  'graph_signature_no_swap': 'af3bbf7c0f0c316501922a336b4783e85f5f6abb762c9bbc0e1743f9f0792350',
+}
+
 
 function pythonAnchors(envs: Record<string, MailEnvelope>): Record<string, string> {
   const code = [
@@ -46,6 +74,18 @@ describe('content_anchor: the TS port and the Python hook agree', () => {
     for (const [name, env] of Object.entries(VECTORS)) expect(contentAnchor(env), name).toBe(py[name])
   })
 
+  it('every vector without sender_tool keeps the anchor it had before sender_tool joined (MCPSENDANCHOR1218)', () => {
+    for (const [name, hex] of Object.entries(PINNED_BEFORE_SENDER_TOOL)) expect(contentAnchor(VECTORS[name]), name).toBe(hex)
+    expect(Object.keys(PINNED_BEFORE_SENDER_TOOL).sort()).toEqual(Object.keys(VECTORS).filter((k) => k !== 'mcp_send_grant').sort())
+  })
+
+  it('the same letter through two granted servers has two anchors, and neither is the nameless one (MCPSENDANCHOR1218)', () => {
+    const a = VECTORS.mcp_send_grant
+    const b = { ...a, sender_tool: 'mcp__posta-masik__send_email' }
+    const { sender_tool: _drop, ...nameless } = a
+    expect(new Set([contentAnchor(a), contentAnchor(b), contentAnchor(nameless)]).size).toBe(3)
+  })
+
   it('an empty optional field is left out, as Python leaves a falsy one out', () => {
     expect(contentAnchor(VECTORS.empty_optionals_left_out)).toBe(contentAnchor({ to: ['a@example.com'], cc: [], text: 'x' }))
   })
@@ -60,6 +100,21 @@ describe('content_anchor: the TS port and the Python hook agree', () => {
       { ...base, attachments: [{ name: 'számla.pdf', sha256: 'cd'.repeat(32), size: 1 }, { name: 'b.txt', sha256: 'ef'.repeat(32) }] },
       { ...base, inline_images: [{ cid: 'a', name: 'a.png', sha256: 'ab'.repeat(32), size: 1 }] }, { ...base, from: 'x@example.com' },
       { ...base, mime_type: 'text/html' }, { ...base, thread_id: 't1' }, { ...base, in_reply_to: '<m1@example.com>' },
+      { ...base, sender_tool: 'mcp__posta-info__send_email' },
+      { ...base, signature: { files: [{ name: 'signature.html', sha256: 'cd'.repeat(32) }], old_address: '' } },
+    ]
+    for (const v of variants) expect(contentAnchor(v)).not.toBe(contentAnchor(base))
+  })
+
+  it('each part of the signature digest changes the anchor (ENVSIGNATURE1218)', () => {
+    const base = VECTORS.graph_signature
+    const sig = base.signature!
+    const variants: MailEnvelope[] = [
+      { ...base, signature: { ...sig, old_address: '' } },
+      { ...base, signature: { ...sig, files: sig.files.slice(1) } },
+      { ...base, signature: { ...sig, files: [{ ...sig.files[0], sha256: 'aa'.repeat(32) }, ...sig.files.slice(1)] } },
+      { ...base, signature: { ...sig, files: [{ ...sig.files[0], name: 'masik.html' }, ...sig.files.slice(1)] } },
+      { ...base, signature: { ...sig, files: [...sig.files].reverse() } },
     ]
     for (const v of variants) expect(contentAnchor(v)).not.toBe(contentAnchor(base))
   })
@@ -76,6 +131,10 @@ describe('parseEnvelope: only a value the Python rule serialises the same way', 
     expect(parseEnvelope(VECTORS.connector_ops)).toEqual(VECTORS.connector_ops)
     expect(parseEnvelope(VECTORS.attachment_with_size)).toEqual(VECTORS.attachment_with_size)
     expect(parseEnvelope(VECTORS.gmail_mcp)).toEqual(VECTORS.gmail_mcp)
+    expect(parseEnvelope(VECTORS.mcp_send_grant)).toEqual(VECTORS.mcp_send_grant)
+    expect(parseEnvelope({ ...VECTORS.mcp_send_grant, sender_tool: ['mcp__a__send_email'] })).toBeNull()
+    expect(parseEnvelope(VECTORS.graph_signature)).toEqual(VECTORS.graph_signature)
+    expect(parseEnvelope(VECTORS.graph_signature_no_swap)).toEqual(VECTORS.graph_signature_no_swap)
   })
 
   it('an envelope the REAL Python extractor builds parses and anchors the same (forward, replyAll, attachment)', () => {
@@ -125,6 +184,17 @@ describe('parseEnvelope: only a value the Python rule serialises the same way', 
       { to: [], cc: [], text: 'x', inline_images: [{ cid: 'a', name: 'a', sha256: 'b', size: 1, content_type: 7 }] },
       { to: [], cc: [], text: 'x', from: ['a'] }, { to: [], cc: [], text: 'x', mime_type: 1 }, { to: [], cc: [], text: 'x', thread_id: true },
       { to: [], cc: [], text: 'x', in_reply_to: null },
+      // ENVSIGNATURE1218: only sender_check.py's {files: [{name, sha256}], old_address} shape.
+      { to: [], cc: [], text: 'x', signature: 'abc' }, { to: [], cc: [], text: 'x', signature: [] }, { to: [], cc: [], text: 'x', signature: null },
+      { to: [], cc: [], text: 'x', signature: { files: [{ name: 'a', sha256: 'b' }] } },
+      { to: [], cc: [], text: 'x', signature: { files: [], old_address: '' } },
+      { to: [], cc: [], text: 'x', signature: { files: {}, old_address: '' } },
+      { to: [], cc: [], text: 'x', signature: { files: [{ name: 'a', sha256: 'b' }], old_address: '', extra: 1 } },
+      { to: [], cc: [], text: 'x', signature: { files: [{ name: 'a', sha256: 'b' }], old_address: null } },
+      { to: [], cc: [], text: 'x', signature: { files: [{ name: 'a' }], old_address: '' } },
+      { to: [], cc: [], text: 'x', signature: { files: [{ name: 'a', sha256: 'b', size: 1 }], old_address: '' } },
+      { to: [], cc: [], text: 'x', signature: { files: [{ name: 'a', sha256: 1 }], old_address: '' } },
+      { to: [], cc: [], text: 'x', signature: { files: ['a'], old_address: '' } },
     ]
     for (const b of bad) expect(parseEnvelope(b), JSON.stringify(b)).toBeNull()
   })
@@ -137,6 +207,28 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
 
   it('an email_send request whose envelope anchors to its content_hash', () => {
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: hash })).toEqual(env)
+  })
+
+  // Samu #3612: the gate's deny prints the payload line ASCII-only (ensure_ascii=True). The REAL hook's line, for every
+  // shared vector (accents, emoji, control characters), verifies here against the REAL hook's anchor.
+  it('the hook\'s own ASCII payload line verifies against the hook\'s own anchor, accents and emoji included', () => {
+    const code = [
+      'import importlib.util, json, sys',
+      'spec = importlib.util.spec_from_file_location("gate", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'envs = json.loads(sys.stdin.read())',
+      'print(json.dumps({k: {"line": m.payload_recipe(v).split("\\n")[-1], "anchor": m.content_anchor(v)} for k, v in envs.items()}))',
+    ].join('\n')
+    const got = JSON.parse(execFileSync('python3', ['-I', '-c', code, HOOK], { input: JSON.stringify(VECTORS), encoding: 'utf-8', timeout: 20_000 })) as
+      Record<string, { line: string; anchor: string }>
+    for (const name of Object.keys(VECTORS)) {
+      const { line, anchor } = got[name]
+      expect(/^[\x20-\x7e]+$/.test(line), name).toBe(true)
+      expect(verifiedEnvelope({ category: 'email_send', action_payload: line, content_hash: anchor }), name).not.toBeNull()
+    }
+    expect(got.accents_emoji.line).toContain('\\ud83d\\ude80')
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: got.accents_emoji.line, content_hash: got.accents_emoji.anchor })!.text)
+      .toBe(VECTORS.accents_emoji.text)
   })
 
   it('no letter: another hash, no hash, no envelope, a broken payload, another category', () => {
@@ -165,5 +257,24 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
     for (const s of [`Beágyazott kép: cid:logo1 logo.png (sha256 ${'ab'.repeat(32)}), cid:logo2 b.png`, 'Feladó (from): alias@example.com',
       'mimeType: text/html', 'Szál (threadId): t1', 'Válasz erre (inReplyTo): <m1@example.com>']) expect(g).toContain(s)
     expect(envelopeText(VECTORS.plain, 'h')).not.toMatch(/Beágyazott|from|mimeType|threadId|inReplyTo/)
+    // MCPSENDANCHOR1218: the owner reads which granted server sends the letter, under its own label (not "Fiók").
+    expect(envelopeText(VECTORS.mcp_send_grant, 'h')).toContain('Küldő eszköz: mcp__posta-info__send_email')
+    expect(envelopeText(VECTORS.mcp_send_grant, 'h', 'en')).toContain('Sending tool: mcp__posta-info__send_email')
+    expect(envelopeText(VECTORS.mcp_send_grant, 'h')).not.toContain('Fiók')
+    expect(envelopeText(VECTORS.plain, 'h')).not.toContain('Küldő eszköz')
+  })
+
+  it('the owner\'s text names the signature files and the address swap (ENVSIGNATURE1218)', () => {
+    const s = envelopeText(VECTORS.graph_signature, 'h')
+    expect(s).toContain(`Aláírás: bekezdes-sablon.html (sha256 ${'ab'.repeat(32)}), signature.html (sha256 ${'cd'.repeat(32)}), `
+      + `images.json (sha256 ${'ef'.repeat(32)}), logó.png (sha256 ${'01'.repeat(32)})`)
+    expect(s).toContain('Aláírás régi címe (a fiók címére cserélve): régi@example.hu')
+    expect(s).toContain('Megjelenítés: --signature')
+    const en = envelopeText(VECTORS.graph_signature, 'h', 'en')
+    expect(en).toContain(`Signature: bekezdes-sablon.html (sha256 ${'ab'.repeat(32)})`)
+    expect(en).toContain('Signature old address (replaced by the account address): régi@example.hu')
+    expect(envelopeText(VECTORS.graph_signature_no_swap, 'h')).toContain(`Aláírás: signature.html (sha256 ${'cd'.repeat(32)})`)
+    expect(envelopeText(VECTORS.graph_signature_no_swap, 'h')).not.toContain('régi címe')
+    expect(envelopeText(VECTORS.plain, 'h')).not.toContain('Aláírás')
   })
 })

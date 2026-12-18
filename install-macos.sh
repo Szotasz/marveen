@@ -1136,9 +1136,33 @@ import sys, unicodedata, re
 s = sys.argv[1].strip()
 s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
 s = re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower()
+s = s[:32].rstrip('-')  # GMAINSLUGFIXDASH1217: Gromzo binds an id of at most 32 characters
 print(s or 'marveen')
 PYEOF
 )
+# GMAINSLUGFIXDASH1217: keep_uncut_main_id ENV_FILE BOT_NAME CUT_ID -- prints the main agent id to use. The block above
+# cuts a NEW id at 32 characters, but an install made before the cut may carry the uncut id in .env. If .env already
+# holds MAIN_AGENT_ID and it is the UNCUT derivation of the same bot name, it stays: a re-run must not move the install
+# to another id and orphan the data under the old one. A new install, or a changed bot name, gets the cut id.
+keep_uncut_main_id() {
+  _kum_prev="$(grep '^MAIN_AGENT_ID=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-)"
+  _kum_prev="${_kum_prev%\"}"; _kum_prev="${_kum_prev#\"}"; _kum_prev="${_kum_prev%\'}"; _kum_prev="${_kum_prev#\'}"
+  _kum_uncut="$(python3 - "$2" <<'PYEOF'
+import sys, unicodedata, re
+s = sys.argv[1].strip()
+s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
+print(re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower())
+PYEOF
+)"
+  if [ -n "$_kum_prev" ] && [ "$_kum_prev" != "$3" ] && [ "$_kum_prev" = "$_kum_uncut" ]; then
+    echo "  The existing main agent id stays: $_kum_prev (over 32 characters, it cannot be connected to Gromzo)." >&2
+    printf '%s\n' "$_kum_prev"
+  else
+    printf '%s\n' "$3"
+  fi
+}
+# GMAINSLUGFIXDASH1217 end
+MAIN_AGENT_ID="$(keep_uncut_main_id "$INSTALL_DIR/.env" "$BOT_NAME" "$MAIN_AGENT_ID")"
 if [ "$MAIN_AGENT_ID" != "marveen" ]; then
   echo -e "  ${DIM}$(_t macos.agent_id_info)${MAIN_AGENT_ID}${NC}"
 fi

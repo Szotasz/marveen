@@ -675,6 +675,8 @@ describe('mcp-shim.mjs integration', () => {
         'marveen_promise_add',
         'marveen_promise_close',
         'marveen_promise_list',
+        'marveen_telegram_reply',
+        'marveen_telegram_typing',
       ])
 
       // Unknown tool -> -32601.

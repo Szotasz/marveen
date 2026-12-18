@@ -451,6 +451,8 @@ describe('review point 1: system and owner rows rank above a peer high, so a pri
     expect(COORDINATOR_SENDER_ID).toBe(COORDINATOR_AGENT_ID)
     expect(voiceChannelSenderId()).toBe(VOICE_CHANNEL_AGENT_ID)
     expect(rankedSenders()).toEqual(expect.arrayContaining(['system', COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID, OWNER_NAME.trim()]))
+    expect(rankedSenders()).toContain('telegram-codex-owner')
+    expect(rankedSenders()).not.toContain('telegram-codex')
     expect(deliveryRank({ priority: 0, from_agent: 'system' })).toBe(2)
     expect(deliveryRank({ priority: 0, from_agent: 'kuldo-x' })).toBe(0)
     expect(deliveryRank({ priority: 1, from_agent: 'kuldo-x' })).toBe(1)

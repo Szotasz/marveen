@@ -134,3 +134,35 @@ describe('agent bundle (C5)', () => {
     expect(importAgentBundle(pack(relayStage, 'carried'), { resolveDest: n => join(dest, n), boundaryPath: storePath() }).boundaryPending).toEqual(['engine'])
   })
 })
+
+describe('codexBinary (an executable path never travels)', () => {
+  const bin = '/opt/canary/bin/codex'
+  const codexConfig = { engine: 'codex', codexConfigDir: '/tmp/codex-home-x', codexSandbox: 'relay', codexIdentity: 'seat', codexBinary: bin }
+  const record = { engine: 'codex', codexConfigDir: '/tmp/codex-home-x', codexSandbox: 'relay', codexIdentity: 'seat', codexBinary: bin, origin: 'api' } as const
+
+  it('is a boundary key; boundaryConfigInput and recordFromEngineConfig carry it', () => {
+    expect(boundary.ENGINE_BOUNDARY_KEYS).toContain('codexBinary')
+    expect(boundary.boundaryConfigInput(record).codexBinary).toBe(bin)
+    expect(boundary.recordFromEngineConfig(codexConfig as never, 'api').codexBinary).toBe(bin)
+  })
+
+  it('exportBoundaryConfig omits it', () => {
+    const out = boundary.exportBoundaryConfig({}, record)
+    expect(out).not.toHaveProperty('codexBinary')
+    expect(out.engine).toBe('codex')
+  })
+
+  it('importBoundary drops it: no record value, no pending, not in the file config', () => {
+    const { fileConfig, record: imported } = boundary.importBoundary(codexConfig)
+    expect(imported).not.toBeNull()
+    expect(imported).not.toHaveProperty('codexBinary')
+    expect(JSON.stringify(imported?.pending ?? [])).not.toContain('codexBinary')
+    expect(fileConfig).not.toHaveProperty('codexBinary')
+  })
+
+  it('recordFromUnconfirmedConfig drops it', () => {
+    const r = boundary.recordFromUnconfirmedConfig(codexConfig, { codexTrace: false, origin: 'migration' })
+    expect(r.engine).toBe('codex')
+    expect(r).not.toHaveProperty('codexBinary')
+  })
+})

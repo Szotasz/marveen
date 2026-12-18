@@ -129,6 +129,12 @@ describe('marveen-api.sh: what each verb sends', () => {
     const help = await run(['--help'])
     expect(help.code).toBe(0)
     expect(help.stdout).toContain('  kanban-comment <card-id> <author> <content-file>')
+    expect(help.stdout).toContain('  kanban-stuck [--planned-days <n>] [--active-days <n>] [--json]')
+    // both note lines of kanban-stuck reach its own usage error (verb_usage keeps the '(' lines after the verb)
+    const stuck = await run(['kanban-stuck', '--planned-days', '0'])
+    expect(stuck.code).toBe(2)
+    expect(stuck.stderr).toContain('(read only: the cards started and then left idle')
+    expect(stuck.stderr).toContain('(<n> is a positive whole number of days')
     expect(seen).toHaveLength(0)
   })
 
@@ -352,6 +358,20 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect((await run(['memory-list', 'dani', 'hot'])).code).toBe(0)
     expect(seen[1].method).toBe('GET')
     expect(seen[1].url).toBe('/api/memories?agent=dani&category=hot&limit=40')
+  })
+
+  it('memory-list --offset: sent only when given, and a bad offset sends nothing (DREAMLISTCAP1217)', async () => {
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200', '--offset', '400'])).code).toBe(0)
+    expect(seen[0].url).toBe('/api/memories?agent=dani&category=cold&limit=200&offset=400')
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200', '--offset', '0'])).code).toBe(0)
+    expect(seen[1].url).toBe('/api/memories?agent=dani&category=cold&limit=200&offset=0')
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200'])).code).toBe(0)
+    expect(seen[2].url).not.toContain('offset')
+    for (const bad of ['-1', 'x', '1;2', '']) {
+      expect((await run(['memory-list', 'dani', 'cold', '--offset', bad])).code).toBe(2)
+    }
+    expect((await run(['memory-list', 'dani', 'cold', '--offset'])).code).toBe(2)
+    expect(seen).toHaveLength(3)
   })
 
   it('message-close: notify is a real JSON boolean, the result comes from a file', async () => {
@@ -750,7 +770,8 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "approval-consume": ["ap-1", "memory_maintenance", "dani"], "skill-propose": ["my-skill", f],',
     '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
-    '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
+    '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-stuck": [], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
+    '        "task-runs": ["--since", "1700000000"],',
     '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',

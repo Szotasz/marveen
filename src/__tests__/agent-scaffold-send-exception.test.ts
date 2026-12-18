@@ -24,7 +24,7 @@ vi.mock('../web/agent-config.js', async original => ({
 }))
 import {
   injectEmailSendGate, injectEmailApprovalGate, ensureGovernanceGateCommands,
-  readAgentSendExceptions, writeAgentSettingsFromProfile, agentSettingsPath, hookCommand, EMAIL_AGENT_FLAG, EMAIL_THREAD_REPLY_FLAG,
+  readAgentSendExceptions, readAgentMcpSendGrant, writeAgentSettingsFromProfile, agentSettingsPath, hookCommand, EMAIL_AGENT_FLAG, EMAIL_THREAD_REPLY_FLAG,
   removeEmailApprovalGate, EMAIL_APPROVAL_COMMAND, LEGACY_EMAIL_APPROVAL_COMMANDS,
 } from '../web/agent-scaffold.js'
 // @ts-expect-error -- plain .mjs hook script, no types
@@ -114,6 +114,26 @@ describe('send exception hook wiring', () => {
     writeAgentSettingsFromProfile(agentName, profile, join(agentRoot, 'absent-extra-hooks.json'))
     expect(approvalEntries(readSettings())).toHaveLength(0)
     expect(entries(readSettings())).toContainEqual(unrelated)
+  })
+  // MCPSENDGRANT3581: an "mcpSend" grant binds the approval gate too (the send gate passes a granted MCP send only when
+  // it is bound); an invalid grant binds nothing, and taking the grant away unbinds it.
+  it('binds the approval gate for a valid mcpSend grant, on respawn and on repair', () => {
+    const grant = [{ server: 'posta-info', tool: 'send_email', pin: { type: 'http', url: 'https://mcp.example.test/p', headersSha256: null } }]
+    configFile.content = JSON.stringify({ mcpSend: { [agentName]: grant } })
+    expect(readAgentMcpSendGrant(agentName)).toBe(true)
+    writeAgentSettingsFromProfile(agentName, profile, join(agentRoot, 'absent-extra-hooks.json'))
+    expect(approvalEntries(readSettings())).toHaveLength(7)
+    configFile.content = JSON.stringify({ mcpSend: { [agentName]: [{ ...grant[0], tool: 'send_email_bulk' }] } })
+    expect(readAgentMcpSendGrant(agentName)).toBe(false)
+    writeAgentSettingsFromProfile(agentName, profile, join(agentRoot, 'absent-extra-hooks.json'))
+    expect(approvalEntries(readSettings())).toHaveLength(0)
+    expect(ensureGovernanceGateCommands(agentName, profile, () => null, () => true)).toBe(true)
+    expect(approvalEntries(readSettings())).toHaveLength(7)
+    expect(ensureGovernanceGateCommands(agentName, profile, () => null, () => true)).toBe(false)
+    expect(ensureGovernanceGateCommands(agentName, profile, () => null, () => false)).toBe(true)
+    expect(approvalEntries(readSettings())).toHaveLength(0)
+    configFile.content = JSON.stringify({ mcpSend: { other: grant } })
+    expect(readAgentMcpSendGrant(agentName)).toBe(false)
   })
   it('reads only valid local entries, failing closed for invalid siblings and JSON', () => {
     configFile.content = '{invalid json'

@@ -327,7 +327,8 @@ describe('channel setup route binding (routes/agents.ts)', () => {
   const SRC = readFileSync(join(__dirname, '..', 'web', 'routes', 'agents.ts'), 'utf-8')
 
   it('extra:true appends to extraChannels and does NOT rewrite the primary channel', () => {
-    const branch = SRC.match(/if \(asExtra\) \{\n\s+writeAgentExtraChannels\(name, \[\.\.\.readAgentExtraChannels\(name\), provider\]\)\n\s+\} else \{\n\s+writeAgentChannelProvider\(name, provider\)\n\s+setAgentEnabledPlugins\(name, provider\)\n\s+\}/)
+    // TELEGRAMCODEX: the plugin enable is skipped for a Codex agent (codex-channel-setup.ts), one comment line above it.
+    const branch = SRC.match(/if \(asExtra\) \{\n\s+writeAgentExtraChannels\(name, \[\.\.\.readAgentExtraChannels\(name\), provider\]\)\n\s+\} else \{\n\s+writeAgentChannelProvider\(name, provider\)\n\s+\/\/[^\n]*\n\s+if \(!codexChannelSkipsPluginEnable\(engine\)\) setAgentEnabledPlugins\(name, provider\)\n\s+\}/)
     expect(branch).not.toBeNull()
   })
   it('extra:true is refused for the main agent and for the primary provider itself', () => {

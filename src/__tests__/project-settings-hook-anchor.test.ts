@@ -121,7 +121,9 @@ const EXPECTED: Record<string, string[]> = {
   Stop: ['marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py', 'slack_progress_clear.py', 'login-lost-alert.py'],
   StopFailure: ['ledger-turn-failure.py', 'login-lost-alert.py'],
   SessionStart: [
-    'ledger-replay.py @ startup|resume|clear', 'taskstate-replay.py @ compact|resume|clear',
+    // The conversation replay also runs after a compact (compact mode: background
+    // context, fail-closed trust wrapping), #3564.
+    'ledger-replay.py @ startup|resume|clear|compact', 'taskstate-replay.py @ compact|resume|clear',
     'clear-replay.py @ clear', 'marveen-commands.py',
   ],
   SessionEnd: ['clear-capture.py'],

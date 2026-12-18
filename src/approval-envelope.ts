@@ -8,8 +8,8 @@
  * and only an envelope whose anchor equals content_hash counts as the letter. Anything else is "no verified letter".
  *
  * The rule is the Python one, byte for byte (shared test vectors: src/__tests__/approval-envelope.test.ts runs both):
- * fields to, cc, text always; bcc, render, html_sha256, attachments, account, reply_to, body_format, message_id,
- * reply_all, mcp_op, inline_images, from, mime_type, thread_id, in_reply_to only when Python
+ * fields to, cc, text always; bcc, render, html_sha256, attachments, account, reply_to, body_format, signature, message_id,
+ * reply_all, mcp_op, inline_images, from, mime_type, thread_id, in_reply_to, sender_tool only when Python
  * would call them truthy; canonical JSON with sorted keys, "," and ":" separators, non-ASCII as is; sha256 hex.
  */
 import { createHash } from 'node:crypto'
@@ -18,6 +18,9 @@ import { createHash } from 'node:crypto'
 export interface MailAttachment { name: string; sha256: string; size?: number }
 // PR #3247 review: the Gmail MCP's inlineImages item as email_extract.mcp_inline_images builds it.
 export interface MailInlineImage { cid: string; name: string; sha256: string; size: number; content_type?: string }
+// ENVSIGNATURE1218: graph-mail.ts --signature, as scripts/hooks/sender_check.py folds it into the envelope: the sha256 of
+// every signature file the letter is built from, and the address the signature file's own address is swapped from.
+export interface MailSignature { files: Array<{ name: string; sha256: string }>; old_address: string }
 
 export interface MailEnvelope {
   to: string[]
@@ -30,6 +33,7 @@ export interface MailEnvelope {
   account?: string
   reply_to?: Array<string | number>
   body_format?: string
+  signature?: MailSignature
   // LEVELKAPUGOOGLE1201: a connector forward's original, a replyAll value and the reply_all/forward tool.
   message_id?: string
   reply_all?: string
@@ -39,10 +43,12 @@ export interface MailEnvelope {
   mime_type?: string
   thread_id?: string
   in_reply_to?: string
+  // MCPSENDANCHOR1218: the full tool name (mcp__<server>__send_email) of a send through an mcpSend grant.
+  sender_tool?: string
 }
 
-const OPTIONAL = ['bcc', 'render', 'html_sha256', 'attachments', 'account', 'reply_to', 'body_format', 'message_id', 'reply_all',
-  'mcp_op', 'inline_images', 'from', 'mime_type', 'thread_id', 'in_reply_to'] as const
+const OPTIONAL = ['bcc', 'render', 'html_sha256', 'attachments', 'account', 'reply_to', 'body_format', 'signature', 'message_id', 'reply_all',
+  'mcp_op', 'inline_images', 'from', 'mime_type', 'thread_id', 'in_reply_to', 'sender_tool'] as const
 const KNOWN = new Set<string>(['to', 'cc', 'text', ...OPTIONAL])
 
 /** A string Python can encode as UTF-8 (no lone surrogate: there Python raises and no anchor exists). */
@@ -73,7 +79,7 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
   const env: MailEnvelope = { to: o.to, cc: o.cc, text: o.text }
   if (o.bcc !== undefined) { if (!isStrList(o.bcc)) return null; env.bcc = o.bcc }
   for (const k of ['render', 'html_sha256', 'account', 'body_format', 'message_id', 'reply_all', 'mcp_op', 'from', 'mime_type',
-    'thread_id', 'in_reply_to'] as const) {
+    'thread_id', 'in_reply_to', 'sender_tool'] as const) {
     if (o[k] !== undefined) { const v = o[k]; if (!isStr(v)) return null; env[k] = v }
   }
   if (o.attachments !== undefined) {
@@ -105,6 +111,23 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
       list.push(img)
     }
     env.inline_images = list
+  }
+  if (o.signature !== undefined) {
+    // Exactly sender_check.py's shape: both keys, a non-empty file list of {name, sha256}; anything else gets no anchor.
+    // Not coupled to render === '--signature' as sender_check.py couples it, on purpose: an envelope the sender never
+    // builds can only be shown for a hash the send-time gate never recomputes, so no approval for it is ever consumed.
+    const g = o.signature
+    if (!g || typeof g !== 'object' || Array.isArray(g)) return null
+    const e = g as Record<string, unknown>
+    if (Object.keys(e).length !== 2 || !Array.isArray(e.files) || e.files.length === 0 || !isStr(e.old_address)) return null
+    const files: MailSignature['files'] = []
+    for (const x of e.files) {
+      if (!x || typeof x !== 'object' || Array.isArray(x)) return null
+      const f = x as Record<string, unknown>
+      if (Object.keys(f).length !== 2 || !isStr(f.name) || !isStr(f.sha256)) return null
+      files.push({ name: f.name, sha256: f.sha256 })
+    }
+    env.signature = { files, old_address: e.old_address }
   }
   if (o.reply_to !== undefined) {
     const r = o.reply_to
@@ -157,11 +180,13 @@ const ENVELOPE_LABELS = {
     format: 'Formátum', attachment: 'Csatolmány', text: 'Szöveg', anchor: 'Horgony (sha256)', none: '(nincs)',
     op: 'Művelet', messageId: 'Eredeti levél (messageId)', replyAll: 'Válasz mindenkinek', replyAllField: 'replyAll mező',
     inlineImage: 'Beágyazott kép', from: 'Feladó (from)', mimeType: 'mimeType', threadId: 'Szál (threadId)',
-    inReplyTo: 'Válasz erre (inReplyTo)' },
+    inReplyTo: 'Válasz erre (inReplyTo)', senderTool: 'Küldő eszköz', signature: 'Aláírás',
+    signatureSwap: 'Aláírás régi címe (a fiók címére cserélve)' },
   en: { to: 'To', cc: 'Cc', bcc: 'Bcc', account: 'Account', replyTo: 'Reply to', render: 'Rendering',
     format: 'Format', attachment: 'Attachment', text: 'Text', anchor: 'Anchor (sha256)', none: '(none)',
     op: 'Operation', messageId: 'Original message (messageId)', replyAll: 'Reply to all', replyAllField: 'replyAll field',
-    inlineImage: 'Inline image', from: 'From', mimeType: 'mimeType', threadId: 'Thread (threadId)', inReplyTo: 'In reply to (inReplyTo)' },
+    inlineImage: 'Inline image', from: 'From', mimeType: 'mimeType', threadId: 'Thread (threadId)', inReplyTo: 'In reply to (inReplyTo)',
+    senderTool: 'Sending tool', signature: 'Signature', signatureSwap: 'Signature old address (replaced by the account address)' },
 }
 
 /** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
@@ -169,6 +194,8 @@ const ENVELOPE_LABELS = {
 export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Array<{ title: string; value: string }> {
   const l = ENVELOPE_LABELS[lang]
   const out: Array<{ title: string; value: string }> = []
+  // MCPSENDANCHOR1218: which granted MCP server sends the letter (bound by the anchor).
+  if (truthy(env.sender_tool)) out.push({ title: l.senderTool, value: env.sender_tool! })
   if (truthy(env.mcp_op)) out.push({ title: l.op, value: env.mcp_op! })
   if (truthy(env.message_id)) out.push({ title: l.messageId, value: env.message_id! })
   if (truthy(env.reply_all)) out.push(env.reply_all === 'True' ? { title: l.replyAll, value: lang === 'hu' ? 'igen' : 'yes' }
@@ -180,6 +207,11 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
   if (truthy(env.in_reply_to)) out.push({ title: l.inReplyTo, value: env.in_reply_to! })
   if (truthy(env.inline_images)) out.push({ title: l.inlineImage,
     value: env.inline_images!.map((i) => `cid:${i.cid} ${i.name} (sha256 ${i.sha256})`).join(', ') })
+  // ENVSIGNATURE1218: the graph-mail --signature digest, for the text and the Teams card alike.
+  if (truthy(env.signature)) {
+    out.push({ title: l.signature, value: env.signature!.files.map((f) => `${f.name} (sha256 ${f.sha256})`).join(', ') })
+    if (truthy(env.signature!.old_address)) out.push({ title: l.signatureSwap, value: env.signature!.old_address })
+  }
   return out
 }
 

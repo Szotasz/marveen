@@ -62,6 +62,13 @@ A várakozás és a feladat együtt hosszabb lehet, mint egy Bash-eszközhívás
 adj az eszközhívásnak hosszú időkorlátot, vagy futtasd háttérben, különben az eszköz
 félúton leöli a feladatot.
 
+A leválasztva indított feladat (`(nohup scripts/heavy-job-gate.sh ... &)`) a végén nem
+ébreszt fel egyetlen munkamenetet sem. A `--notify-done` kapcsolóval (és `--agent NAME`
+vagy `HEAVY_JOB_AGENT` mellett) a burok egy ügynökközi üzenetet küld az ügynöknek
+önmagának a címkével, a kilépési kóddal és a másodpercekkel, bármi is volt a kód (a
+sor-elutasítás is). A kapcsolót a `heavy-job-gate.sh` kezeli, nem a kapu; vele a feladat
+stdin-je `/dev/null`. A harness háttér-feladataként futó munkának nem kell.
+
 ### Kilépési kódok és teendők
 
 A kapu a parancs saját kilépési kódját adja tovább. A saját kódjai:

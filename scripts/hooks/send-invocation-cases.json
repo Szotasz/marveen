@@ -4968,6 +4968,51 @@
       "name": "EMAILGATEOPT1207: control: node -p with harmless code",
       "cmd": "node -p \"1+1\"",
       "expected": false
+    },
+    {
+      "name": "repo mail script with a send subcommand",
+      "cmd": "python3 scripts/gmail.py send --to a@b.hu --subject X --body-file /tmp/b.txt",
+      "expected": true
+    },
+    {
+      "name": "repo mail script, send subcommand, absolute path",
+      "cmd": "python3 /root/marveen/scripts/gmail.py send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "repo mail script, send subcommand, no interpreter",
+      "cmd": "scripts/gmail.py send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "repo mail script reading the mailbox",
+      "cmd": "python3 scripts/gmail.py search 'is:unread'",
+      "expected": false
+    },
+    {
+      "name": "repo mail script reading one message",
+      "cmd": "python3 scripts/gmail.py read 1a0f12bb873664fa",
+      "expected": false
+    },
+    {
+      "name": "draft-only path: new draft with --to",
+      "cmd": "python3 scripts/gmail-draft.py new --to a@b.hu --subject X --body-file /tmp/b.txt",
+      "expected": false
+    },
+    {
+      "name": "draft-only path: threaded reply draft",
+      "cmd": "python3 scripts/gmail-draft.py reply 1a0f --body-file /tmp/b.txt",
+      "expected": false
+    },
+    {
+      "name": "draft-only path: listing drafts",
+      "cmd": "python3 scripts/gmail-draft.py list",
+      "expected": false
+    },
+    {
+      "name": "the word send inside a search query, not a subcommand",
+      "cmd": "python3 scripts/gmail.py search 'subject:send'",
+      "expected": false
     }
   ]
 }

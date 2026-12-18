@@ -292,7 +292,9 @@ describe('source pins: the sub-agent sweep runs inside withTmuxBatch', () => {
       'alertWait', 'capture', 'hasChannel', 'isRunning', 'listAgents', 'now', 'readState',
     ])
     const ALLOWED_FUNCTIONS = ['listAgentNames', 'isAgentRunning', 'agentHasChannel', 'readLocalAgentState']
-    const ALLOWED_CALLS = ['capturePane', 'readAgentRemoteHost', 'Date.now', 'sendOwnerActionAlert', 'formatAgentWaitAlert']
+    // TELEGRAMCODEX: hasChannel calls agentHasChannel and codexTelegramChannel (sync config and file reads, no tmux).
+    const ALLOWED_CALLS = ['capturePane', 'readAgentRemoteHost', 'Date.now', 'sendOwnerActionAlert', 'formatAgentWaitAlert',
+      'agentHasChannel', 'codexTelegramChannel']
 
     for (const property of initializer.properties) {
       const prop = property.name?.getText(sf)

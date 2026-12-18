@@ -871,6 +871,11 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expectBinding403(await call('POST', '/api/gromzo-relay/typing', agentTok, { agent: MAIN_AGENT_ID, on: true }), 'typing as main')
   })
 
+  it('telegram relay: an agent token speaks in its own Telegram chat only', async () => {
+    expectBinding403(await call('POST', '/api/telegram-relay/reply', agentTok, { agent: OTHER, chat_id: '1', text: 'x' }), 'reply as another agent')
+    expectBinding403(await call('POST', '/api/telegram-relay/typing', agentTok, { agent: MAIN_AGENT_ID, chat_id: '1' }), 'typing as main')
+  })
+
   it('vault: an id the ACL lists for the caller 200; another agent\'s id, an unlisted id, ssh 403; listing names only; the main token unchanged', async () => {
     const own = await call('GET', '/api/vault/teszt-sajat', agentTok)
     expect(own.status, JSON.stringify(own.json)).toBe(200)
@@ -993,7 +998,7 @@ async function gateStatus(method: string, path: string, token: string, resolver:
 // One concrete request per allowlist entry. The coverage test fails if an entry
 // is added without a sample, so this list cannot silently rot.
 const ALLOWLIST_SAMPLES: Array<[string, string]> = [
-  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'],
+  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'], ['GET', '/api/task-runs'],
   ['POST', '/api/messages'], ['GET', '/api/messages'], ['GET', '/api/messages/42'], ['PUT', '/api/messages/42'],
   ['GET', '/api/kanban'], ['GET', '/api/kanban/abc123'], ['GET', '/api/kanban/abc123/comments'],
   ['GET', '/api/kanban-projects'], ['POST', '/api/kanban'], ['PUT', '/api/kanban/abc123'],
@@ -1013,6 +1018,7 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['GET', '/api/updates/rebase-plan'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
   ['GET', '/api/promises'], ['POST', '/api/promises'], ['PUT', '/api/promises/0123abcd'],
   ['POST', '/api/gromzo-relay/reply'], ['POST', '/api/gromzo-relay/typing'],
+  ['POST', '/api/telegram-relay/reply'], ['POST', '/api/telegram-relay/typing'],
 ]
 
 // MEASURED on one production fleet: every dashboard call five sub-agents issued

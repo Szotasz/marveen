@@ -18,7 +18,8 @@ vi.mock('node:fs', async original => {
     if (String(args[0]) === accessProbe.writablePath) return
     throw Object.assign(new Error('permission probe'), { code: 'EACCES' })
   }, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
-    if (String(args[0]).endsWith('/store/agent-send-exceptions.json')) return file.content
+    // the gate reads it as bytes (strict UTF-8, MCPSENDANCHOR1218), as the real readFileSync returns without an encoding
+    if (String(args[0]).endsWith('/store/agent-send-exceptions.json')) return args[1] === undefined && typeof file.content === 'string' ? Buffer.from(file.content, 'utf8') : file.content
     if (String(args[0]).endsWith('/store/autonomy-config.json')) return autonomy.content
     return fs.readFileSync(...args)
   } }

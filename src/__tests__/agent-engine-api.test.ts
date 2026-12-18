@@ -1,10 +1,14 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
 
 const sandbox = mkdtempSync(join(resolve('.'), '.engine-api-'))
+const runtime = vi.hoisted(() => ({ running: false }))
+vi.mock('node:os', async original => ({
+  ...await original<typeof import('node:os')>(), homedir: () => join(sandbox, 'test-home'),
+}))
 mkdirSync(join(sandbox, 'store'))
 // Keep the relay's project walk inside this fixture, away from the host's .codex.
 mkdirSync(join(sandbox, '.git'))
@@ -101,7 +105,10 @@ describe('engine API and scaffold wiring', () => {
     expect(readFileSync(join(dir, 'AGENTS.md'), 'utf-8')).toBe('# Disposable pilot\n')
   })
   it('rejects channel assignment on an existing Codex agent', async () => {
-    const response = await request('/api/agents/pilot/channels/telegram', 'POST', {})
+    // TELEGRAMCODEX: its own Telegram bot needs an explicit allowFrom; every other provider stays refused.
+    const telegram = await request('/api/agents/pilot/channels/telegram', 'POST', {})
+    expect([telegram.status, telegram.body.error]).toEqual([400, "a Codex agent's Telegram channel needs allowFrom (the user ids that may write to it)"])
+    const response = await request('/api/agents/pilot/channels/slack', 'POST', {})
     expect(response.status).toBe(400)
     expect(response.body.error).toContain('channel bindings')
   })
@@ -288,6 +295,78 @@ it('T17b CODEXOPEN1214: a Codex create without codexSandbox is full-access with 
     expect(stored('t17b-explicit').codexSandbox).toBe('relay')
   } finally {
     for (const name of names) rmSync(agentDir(name), { recursive: true, force: true })
+  }
+})
+
+it('T17c a create naming codexBinary needs the owner session; the owner value goes to the record only', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const bin = '/opt/canary/bin/codex'
+  try {
+    // The token passes the first-run create gate here, but may not name an executable.
+    const refused = await request('/api/agents', 'POST', { name: 't17c-token', description: 'x', engine: 'codex', codexBinary: bin }, { kind: 'token' } as RouteContext['auth'])
+    expect(refused.status).toBe(403)
+    expect(refused.body.code).toBe('owner_session_required')
+    expect(refused.body.fields).toEqual(['codexBinary'])
+    expect(existsSync(agentDir('t17c-token'))).toBe(false)
+    const owner = await request('/api/agents', 'POST', { name: 't17c-owner', description: 'x', engine: 'codex', codexBinary: bin })
+    expect(owner.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17c-owner').codexBinary).toBe(bin)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents['t17c-owner'].codexBinary).toBe(bin)
+    expect(JSON.parse(readFileSync(join(agentDir('t17c-owner'), 'agent-config.json'), 'utf-8'))).not.toHaveProperty('codexBinary')
+  } finally {
+    for (const name of ['t17c-token', 't17c-owner']) rmSync(agentDir(name), { recursive: true, force: true })
+  }
+})
+
+it('T17d a create naming a codexBinary inside the new agent\'s workspace is refused before anything is written', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  try {
+    const response = await request('/api/agents', 'POST', { name: 't17d-ws', description: 'x', engine: 'codex', codexBinary: join(agentDir('t17d-ws'), 'codex') })
+    expect(response.status).toBe(400)
+    expect(String(response.body.error)).toMatch(/must not be inside/)
+    expect(existsSync(agentDir('t17d-ws'))).toBe(false)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents).not.toHaveProperty('t17d-ws')
+  } finally {
+    rmSync(agentDir('t17d-ws'), { recursive: true, force: true })
+  }
+})
+
+it('T17e a create naming a codexBinary inside the codexConfigDir it gives is refused before anything is written', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const home = join(sandbox, 't17e-home')
+  try {
+    const response = await request('/api/agents', 'POST', { name: 't17e-home', description: 'x', engine: 'codex', codexConfigDir: home, codexBinary: join(home, 'bin', 'codex') })
+    expect(response.status).toBe(400)
+    expect(String(response.body.error)).toMatch(/must not be inside/)
+    expect(existsSync(agentDir('t17e-home'))).toBe(false)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents).not.toHaveProperty('t17e-home')
+  } finally {
+    rmSync(agentDir('t17e-home'), { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('T17f a create naming a symlink into the new agent\'s workspace-to-be is refused before anything is written', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const link = join(sandbox, 't17f-link')
+  symlinkSync(join(agentDir('t17f-ws'), 'codex'), link)
+  try {
+    const response = await request('/api/agents', 'POST', { name: 't17f-ws', description: 'x', engine: 'codex', codexBinary: link })
+    expect(response.status).toBe(400)
+    expect(String(response.body.error)).toMatch(/must not be inside/)
+    expect(existsSync(agentDir('t17f-ws'))).toBe(false)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents).not.toHaveProperty('t17f-ws')
+  } finally {
+    rmSync(link, { force: true })
+    rmSync(agentDir('t17f-ws'), { recursive: true, force: true })
   }
 })
 
@@ -601,5 +680,112 @@ describe('Codex create from the form, model and effort', () => {
     const response = await request('/api/agents/codex-form', 'PUT', { codexModel: 'gpt-5' }, { kind: 'token' } as RouteContext['auth'])
     expect(response.status).toBe(403)
     expect(response.body.fields).toEqual(['codexModel'])
+  })
+
+  describe('codexBinary (owner-only canary binary)', () => {
+    const bin = '/opt/canary/bin/codex'
+    // The boundary record file and every file of the agent's folder, as bytes: a refused PUT must leave all of them.
+    const snapshot = (agent = 'codex-form') => {
+      const files: Record<string, string> = {}
+      const walk = (d: string) => {
+        for (const e of readdirSync(d, { withFileTypes: true })) {
+          const p = join(d, e.name)
+          if (e.isDirectory()) walk(p)
+          else if (e.isFile()) files[p] = readFileSync(p).toString('base64')
+        }
+      }
+      walk(agentDir(agent))
+      return { record: readFileSync(join(sandbox, 'store', 'agent-engine-boundary.json')).toString('base64'), files }
+    }
+    it('the shared token cannot set it', async () => {
+      const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin }, { kind: 'token' } as RouteContext['auth'])
+      expect(response.status).toBe(403)
+      expect(response.body.fields).toEqual(['codexBinary'])
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+    })
+
+    it('the owner session sets it into the record, not agent-config.json; null removes it', async () => {
+      const set = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin })
+      expect(set.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form').codexBinary).toBe(bin)
+      expect(store()['codex-form'].codexBinary).toBe(bin)
+      const file = JSON.parse(readFileSync(join(agentDir('codex-form'), 'agent-config.json'), 'utf-8'))
+      expect(file).not.toHaveProperty('codexBinary')
+      const clear = await request('/api/agents/codex-form', 'PUT', { codexBinary: null })
+      expect(clear.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+      expect(store()['codex-form']).not.toHaveProperty('codexBinary')
+    })
+
+    it('a PUT while the agent runs answers 409 and changes nothing', async () => {
+      const before = snapshot()
+      vi.mocked(isAgentRunning).mockReturnValue(true)
+      try {
+        const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin })
+        expect(response.status).toBe(409)
+        expect(String(response.body.error)).toMatch(/stop/i)
+        expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+        // With other fields in the same body: the refusal comes before their writes too.
+        const mixed = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin, claudeMd: '# changed by a refused PUT\n', memoryIsolation: true })
+        expect(mixed.status).toBe(409)
+        expect(String(mixed.body.error)).toMatch(/codexBinary/)
+      } finally {
+        vi.mocked(isAgentRunning).mockReturnValue(false)
+      }
+      expect(snapshot()).toEqual(before)
+    })
+
+    it.each([
+      ['a relative path', 'codex-form', 'bin/codex'],
+      ['a parent segment', 'codex-form', '/opt/../codex'],
+      ['a control character', 'codex-form', '/opt/co\u0007dex'],
+      ['a non-string', 'codex-form', 42],
+      ['a Claude agent', 'plain-form', bin],
+    ])('an invalid value (%s) answers 400 and changes nothing', async (_label, agent, value) => {
+      const before = snapshot(agent)
+      const response = await request(`/api/agents/${agent}`, 'PUT', { codexBinary: value, claudeMd: '# changed by a refused PUT\n' })
+      expect(response.status).toBe(400)
+      expect(String(response.body.error)).toMatch(/codexBinary/)
+      expect(snapshot(agent)).toEqual(before)
+    })
+
+    // CODEXBINWS1216
+    it('a binary inside the agent workspace is refused with 400', async () => {
+      const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: join(agentDir('codex-form'), 'bin', 'codex') })
+      expect(response.status).toBe(400)
+      expect(String(response.body.error)).toMatch(/must not be inside the agent's workspace or its codexConfigDir/)
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+    })
+
+    it('a binary inside the codexConfigDir is refused with 400', async () => {
+      const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: join(readAgentEngineConfig('codex-form').codexConfigDir!, 'codex') })
+      expect(response.status).toBe(400)
+      expect(String(response.body.error)).toMatch(/must not be inside the agent's workspace or its codexConfigDir/)
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+    })
+  })
+})
+
+// CODEXBINWS1216: its own codex agent, so the engine switch leaves the 'codex-form' fixture alone.
+describe('codexBinary and an engine switch', () => {
+  const bin = '/opt/canary/bin/codex'
+  it('a switch to claude is refused while a binary is stored, and passes once the codex-only fields are cleared', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: 'codex-bin-switch', description: 'x', engine: 'codex' })).status).toBe(200)
+      expect((await request('/api/agents/codex-bin-switch', 'PUT', { codexBinary: bin })).status).toBe(200)
+      const refused = await request('/api/agents/codex-bin-switch', 'PUT', { engine: 'claude' })
+      expect(refused.status).toBe(400)
+      expect(String(refused.body.error)).toMatch(/is only valid for engine=codex/)
+      expect(readAgentEngineConfig('codex-bin-switch').codexBinary).toBe(bin)
+      const onlyBinary = await request('/api/agents/codex-bin-switch', 'PUT', { engine: 'claude', codexIdentity: null, codexSandbox: null })
+      expect(onlyBinary.status).toBe(400)
+      expect(String(onlyBinary.body.error)).toMatch(/codexBinary is only valid for engine=codex/)
+      expect(readAgentEngineConfig('codex-bin-switch').codexBinary).toBe(bin)
+      const switched = await request('/api/agents/codex-bin-switch', 'PUT', { engine: 'claude', codexBinary: null, codexIdentity: null, codexSandbox: null })
+      expect(switched.status, JSON.stringify(switched.body)).toBe(200)
+      const after = readAgentEngineConfig('codex-bin-switch')
+      expect(after.engine).toBe('claude')
+      expect(after).not.toHaveProperty('codexBinary')
+    } finally { rmSync(agentDir('codex-bin-switch'), { recursive: true, force: true }) }
   })
 })

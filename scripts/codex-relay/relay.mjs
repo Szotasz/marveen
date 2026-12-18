@@ -225,7 +225,7 @@ const PROMISE_QUERY_KEYS = ['agent', 'status']
 const PROMISE_MAX_DUE_AT = 253402300799
 // The three promise routes: the only ones whose upstream call carries X-Agent-Id (callDashboard).
 const PROMISE_ROUTES = new Set(['promise.add', 'promise.close', 'promise.list'])
-const WRITE_ROUTES = new Set(['kanban.comment', 'kanban.move', 'memory.save', 'memory.retract', 'daily.log', 'message.send', 'promise.add', 'promise.close', 'gromzo.reply', 'gromzo.typing'])
+const WRITE_ROUTES = new Set(['kanban.comment', 'kanban.move', 'memory.save', 'memory.retract', 'daily.log', 'message.send', 'promise.add', 'promise.close', 'gromzo.reply', 'gromzo.typing', 'telegram.reply', 'telegram.typing'])
 
 // Injectable clock for the limiter.
 const now = () => Date.now()
@@ -262,6 +262,12 @@ const text = (max, { unit = 'bytes', required = false, nonEmpty = false } = {}) 
     if (typeof v !== 'string') throw schemaErr(name)
     if (nonEmpty && v === '') throw schemaErr(name)
     if ((unit === 'bytes' ? bytes(v) : v.length) > max) throw tooLarge(name)
+  },
+})
+const telegramChatId = () => ({
+  required: true,
+  check(name, v) {
+    if (typeof v === 'number' ? !Number.isSafeInteger(v) : (typeof v !== 'string' || !/^-?[0-9]{1,20}$/.test(v))) throw schemaErr(name)
   },
 })
 const oneOf = (list, required = false) => ({
@@ -355,6 +361,15 @@ const ROWS = {
     method: 'POST', identity: 'agent', exact: true,
     fields: { agent: { required: true, check() {} }, on: { required: true, check(name, v) { if (typeof v !== 'boolean') throw schemaErr(name) } } },
   },
+  // TELEGRAMCODEX: the agent's own Telegram chat (routes/telegram-relay.ts). chat_id: a decimal string or a safe integer.
+  'telegram.reply': {
+    method: 'POST', identity: 'agent', exact: true,
+    fields: { agent: { required: true, check() {} }, chat_id: telegramChatId(), text: text(4096, { required: true, nonEmpty: true, unit: 'chars' }) },
+  },
+  'telegram.typing': {
+    method: 'POST', identity: 'agent', exact: true,
+    fields: { agent: { required: true, check() {} }, chat_id: telegramChatId() },
+  },
 }
 
 function matchRoute(method, pathname) {
@@ -372,6 +387,8 @@ function matchRoute(method, pathname) {
   if (method === 'GET' && pathname === '/api/promises') return { key: 'promise.list' }
   if (method === 'POST' && pathname === '/api/gromzo-relay/reply') return { key: 'gromzo.reply' }
   if (method === 'POST' && pathname === '/api/gromzo-relay/typing') return { key: 'gromzo.typing' }
+  if (method === 'POST' && pathname === '/api/telegram-relay/reply') return { key: 'telegram.reply' }
+  if (method === 'POST' && pathname === '/api/telegram-relay/typing') return { key: 'telegram.typing' }
   if (method === 'POST' && (m = /^\/api\/kanban\/([^/]+)\/comments$/.exec(pathname)) && CARD_ID.test(m[1])) return { key: 'kanban.comment', cardId: m[1] }
   if (method === 'POST' && (m = /^\/api\/kanban\/([^/]+)\/move$/.exec(pathname)) && CARD_ID.test(m[1])) return { key: 'kanban.move', cardId: m[1] }
   if (method === 'POST' && (m = /^\/api\/memories\/([^/]+)\/retract$/.exec(pathname)) && MEMORY_ID.test(m[1])) return { key: 'memory.retract', memoryId: m[1] }
@@ -493,6 +510,8 @@ function validate(route, query, hasQuery) {
     case 'promise.close': path = `/api/promises/${route.promiseId}`; break
     case 'gromzo.reply': path = '/api/gromzo-relay/reply'; break
     case 'gromzo.typing': path = '/api/gromzo-relay/typing'; break
+    case 'telegram.reply': path = '/api/telegram-relay/reply'; break
+    case 'telegram.typing': path = '/api/telegram-relay/typing'; break
     default: path = key === 'message.send' ? '/api/messages' : ''
   }
   // The row's own method: POST for every older write route and promise.add, PUT for promise.close.

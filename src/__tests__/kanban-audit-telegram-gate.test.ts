@@ -8,16 +8,24 @@
 // An alert that repeats every round stops being read. Step 7 now COUNTS both with its
 // own block, and this file runs those shipped blocks (Hungarian source and English
 // version) over real answers of the code behind the two endpoints they call.
+//
+// SEEDNOTOKEN1218: the blocks no longer curl the dashboard with the token; they call
+// `bash {{INSTALL_DIR}}/scripts/marveen-api.sh <verb>` from python. Here {{INSTALL_DIR}} is a temp install whose
+// marveen-api.sh is a fake: it logs its argv and answers with the real output of the code behind the verb.
 import { describe, it, expect, beforeEach } from 'vitest'
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initDatabase, getDb, getStuckKanbanCards, listKanbanCards } from '../db.js'
 
 const ROOT = join(__dirname, '..', '..')
-const HU = readFileSync(join(ROOT, 'seed-scheduled-tasks', 'kanban-audit', 'SKILL.md'), 'utf-8')
-const EN = readFileSync(join(ROOT, 'i18n', 'en', 'seed-scheduled-tasks', 'kanban-audit', 'SKILL.md'), 'utf-8')
+/** The shipped recipe, as the repo holds it. */
+function recipe(rel: string): string {
+  return readFileSync(join(ROOT, rel), 'utf-8')
+}
+const HU = recipe('seed-scheduled-tasks/kanban-audit/SKILL.md')
+const EN = recipe('i18n/en/seed-scheduled-tasks/kanban-audit/SKILL.md')
 
 const LANGS = [
   {
@@ -44,28 +52,54 @@ function step(skill: string, n: number): string {
   return skill.slice(start, end < 0 ? undefined : start + 1 + end)
 }
 
-/** The `curl ... "<url>" | python3 -c "<code>"` blocks of a step, in order. */
-function blocks(text: string): Array<{ url: string; code: string }> {
-  const rx = /^\s*curl -s [^\n]*"(http:\/\/localhost:\$PORT[^"\n]*)" \| python3 -c "\n([\s\S]*?)\n"\n/gm
-  return [...text.matchAll(rx)].map((m) => ({ url: m[1], code: m[2] }))
+/** The `python3 -I - <<'PY'` blocks of a step, in order, with the helper calls each makes (`api(...)` argument lists). */
+function blocks(text: string): Array<{ code: string; calls: string[] }> {
+  return [...text.matchAll(/^[^\n]*python3 -I - <<'PY'\n([\s\S]*?)\nPY$/gm)].map((m) => ({
+    code: m[1],
+    calls: [...m[1].matchAll(/(?<!def )\bapi\(([^)]*)\)/g)].map((c) => c[1]),
+  }))
 }
 
-/** Run a shipped block the way the task does: placeholders rendered, the state file in place. */
-function run(code: string, answer: unknown, lastAuditAt: number | null | 'corrupt', mainId: string = MAIN): string {
+const FAKE_API = `import json, os, sys
+here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+answers = json.load(open(os.path.join(here, 'answers.json')))
+a = answers.get(sys.argv[1] if len(sys.argv) > 1 else '')
+if a is None:
+    print('FAIL: no fake answer', file=sys.stderr); sys.exit(2)
+if isinstance(a, dict) and '__fail_rc' in a:
+    print(a.get('stderr', 'FAIL: fake failure'), file=sys.stderr); sys.exit(a['__fail_rc'])
+print(json.dumps(a))
+`
+
+/** Run a shipped block the way the task does: placeholders rendered, the state file in place, the helper a fake that
+ * answers both read verbs with `answer` (a block calls one of them) and logs its argv. */
+function runFull(code: string, answer: unknown, lastAuditAt: number | null | 'corrupt', mainId: string = MAIN) {
   const install = mkdtempSync(join(tmpdir(), 'kanban-audit-gate-'))
   try {
     mkdirSync(join(install, 'store'))
+    mkdirSync(join(install, 'scripts'))
     const state = join(install, 'store', 'kanban-audit-state.json')
     if (lastAuditAt === 'corrupt') writeFileSync(state, '{ not json')
     else if (lastAuditAt !== null) writeFileSync(state, JSON.stringify({ last_audit_at: lastAuditAt }))
-    // the block is written for a shell double-quoted string: undo its \" escapes
-    const py = code.replace(/\\"/g, '"').split('{{INSTALL_DIR}}').join(install).split('{{MAIN_AGENT_ID}}').join(mainId)
-    const res = spawnSync('python3', ['-c', py], { input: JSON.stringify(answer), encoding: 'utf-8' })
-    expect(res.stderr).toBe('')
-    return res.stdout
+    writeFileSync(join(install, 'answers.json'), JSON.stringify({ 'kanban-stuck': answer, 'kanban-list': answer }))
+    writeFileSync(join(install, 'scripts', 'fake_api.py'), FAKE_API)
+    writeFileSync(join(install, 'scripts', 'marveen-api.sh'),
+      '#!/bin/bash\nhere="$(cd "$(dirname "$0")/.." && pwd)"\nprintf \'%s\\n\' "$*" >> "$here/calls.log"\nexec python3 "$here/scripts/fake_api.py" "$@"\n')
+    const path = join(install, 'block.py')
+    writeFileSync(path, code.split('{{INSTALL_DIR}}').join(install).split('{{MAIN_AGENT_ID}}').join(mainId))
+    const res = spawnSync('python3', ['-I', path], { encoding: 'utf-8', timeout: 20_000 })
+    const calls = existsSync(join(install, 'calls.log')) ? readFileSync(join(install, 'calls.log'), 'utf-8').trim().split('\n') : []
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr, calls }
   } finally {
     rmSync(install, { recursive: true, force: true })
   }
+}
+
+function run(code: string, answer: unknown, lastAuditAt: number | null | 'corrupt', mainId: string = MAIN): string {
+  const res = runFull(code, answer, lastAuditAt, mainId)
+  expect(res.stderr).toBe('')
+  expect(res.status).toBe(0)
+  return res.stdout
 }
 
 function num(out: string, key: string): number {
@@ -104,15 +138,29 @@ for (const L of LANGS) {
 
     // --- wiring: the rule is a block that runs, not a sentence ---
 
-    it('counts with two blocks: the stuck endpoint with the thresholds of step 3, and the waiting cards', () => {
+    it('counts with two blocks: the stuck verb with the thresholds of step 3, and the waiting cards', () => {
       expect(blocks(s7)).toHaveLength(2)
-      const step3Url = blocks(step(L.skill, 3))[0].url
-      expect(step3Url).toMatch(/\/api\/kanban\/stuck\?planned_days=\d+&active_days=\d+$/)
-      expect(stuckBlock.url).toBe(step3Url)
-      expect(waitingBlock.url).toBe('http://localhost:$PORT/api/kanban?status=waiting')
-      // "became stuck since the previous audit" is computed from the same two thresholds the URL asks for
-      const [, planned, active] = stuckBlock.url.match(/planned_days=(\d+)&active_days=(\d+)/) ?? []
+      const step3Calls = blocks(step(L.skill, 3))[0].calls
+      expect(step3Calls).toHaveLength(1)
+      expect(step3Calls[0]).toMatch(/^"kanban-stuck", "--planned-days", "\d+", "--active-days", "\d+", "--json"$/)
+      expect(stuckBlock.calls).toEqual(step3Calls)
+      expect(waitingBlock.calls).toEqual(['"kanban-list", "--json"'])
+      // "became stuck since the previous audit" is computed from the same two thresholds the call asks for
+      const [, planned, active] = stuckBlock.calls[0].match(/"--planned-days", "(\d+)", "--active-days", "(\d+)"/) ?? []
       expect(stuckBlock.code).toMatch(new RegExp(`^PLANNED_DAYS,ACTIVE_DAYS=${planned},${active}\\b`, 'm'))
+      // and the helper is really called that way when the block runs
+      expect(runFull(stuckBlock.code, stuckAnswer(), last).calls).toEqual([`kanban-stuck --planned-days ${planned} --active-days ${active} --json`])
+      expect(runFull(waitingBlock.code, [], last).calls).toEqual(['kanban-list --json'])
+    })
+
+    it('no block of step 7 carries the token or the port; a failing helper stops it loudly, with no verdict', () => {
+      for (const b of blocks(s7)) {
+        expect(b.code).not.toMatch(/TOKEN|Bearer|PORT|localhost|urllib|sys\.stdin/)
+        const res = runFull(b.code, { __fail_rc: 3, stderr: 'FAIL: the dashboard could not be reached' }, last)
+        expect(res.status).not.toBe(0)
+        expect(res.stdout).not.toContain('OWNER ALERT')
+        expect(res.stderr).toMatch(/^(HIBA|ERROR): kanban-(stuck|list) .* rc=3/m)
+      }
     })
 
     it('the two bare conditions that fired every round are gone', () => {

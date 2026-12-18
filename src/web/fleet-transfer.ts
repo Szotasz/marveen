@@ -286,6 +286,8 @@ export interface DiffReport {
     agents: string[]  // existing sub-agent names that would be overwritten
     mainAgent: boolean
   }
+  // IMPORTDROPPED1217: the comments and events the apply will leave out (planDroppedKanbanRows)
+  wouldDrop: DroppedKanbanRows
   warnings: string[]
   errors: string[]
 }
@@ -304,6 +306,8 @@ export interface ImportResult {
     ideaBox: number
     teamNotes: number
   }
+  // IMPORTDROPPED1217: the comments and events this apply left out, counted where it skipped them
+  dropped: DroppedKanbanRows
   warnings?: string[]
 }
 
@@ -1054,6 +1058,54 @@ export function boardTextWarning(counts: BoardTextPlan['counts']): string | null
   return parts.length ? `Kanban: ${parts.join('; ')}.` : null
 }
 
+// KANBANCARDEXISTS3211 (#3211): the card-exists gates on kanban_comments and
+// kanban_card_events abort a write whose card is not there, so both the dry
+// run's promise and the apply's write must see the same card set: a card that
+// is already on this host, or one the import itself will write. The import
+// writes a card only when its required fields are all present, so that rule
+// lives here, once, between the two readers.
+function importableKanbanCard(c: any): boolean {
+  return !!(c.id && c.title && c.status && c.priority && c.sort_order != null)
+}
+
+/** The ids of the cards the import itself will write (importableKanbanCard). */
+function importedKanbanCardIds(fleet: FleetJson): Set<string> {
+  const ids = new Set<string>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    if (importableKanbanCard(card as any)) ids.add(String((card as any).id))
+  }
+  return ids
+}
+
+// IMPORTDROPPED1217 (follow-up to #3354): a comment or a card event whose card is neither on this host nor
+// written by the import is left out by the apply (the card-exists gates would abort it). deleteKanbanCard keeps a
+// deleted card's events, so an honest export can carry such rows. The dry run counts them here, BEFORE the apply,
+// through the same importableKanbanCard rule and the same per-row filters as the apply's loops, so the number the
+// owner sees first is the number the apply then leaves out.
+export type DroppedKanbanRows = { kanbanComments: number; kanbanCardEvents: number }
+
+export function planDroppedKanbanRows(
+  fleet: FleetJson,
+  cardOnHost: (id: unknown) => boolean,
+  cleanComment: (content: unknown) => unknown,
+): DroppedKanbanRows {
+  const imported = importedKanbanCardIds(fleet)
+  const cardLands = (id: unknown) => imported.has(String(id)) || cardOnHost(id)
+  let kanbanComments = 0
+  for (const comment of fleet.kanban?.comments ?? []) {
+    const c = comment as any
+    if (!c.card_id || !cleanComment(c.content)) continue
+    if (!cardLands(c.card_id)) kanbanComments++
+  }
+  let kanbanCardEvents = 0
+  for (const ev of fleet.kanban?.cardEvents ?? []) {
+    const e = ev as any
+    if (!e.card_id || !e.to_status) continue
+    if (!cardLands(e.card_id)) kanbanCardEvents++
+  }
+  return { kanbanComments, kanbanCardEvents }
+}
+
 function buildDiffReport(fleet: FleetJson): DiffReport {
   const db = getDb()
   const warnings: string[] = []
@@ -1086,9 +1138,16 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   }
 
   let newComments = 0
+  // KANBANCARDEXISTS3211: the cards the apply will be able to write rows for:
+  // what is already here plus what the import itself will write. A comment
+  // whose card is in neither set cannot land (the gate aborts it), so the dry
+  // run must not promise it either.
+  const wouldLandCards = importedKanbanCardIds(fleet)
   for (const c of fleet.kanban?.comments ?? []) {
+    const cardId = (c as any).card_id
+    if (!wouldLandCards.has(String(cardId)) && !db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(cardId)) continue
     if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?')
-      .get((c as any).card_id, (c as any).content)) newComments++
+      .get(cardId, (c as any).content)) newComments++
   }
 
   if (!fleet.vault) {
@@ -1109,8 +1168,10 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   // Identity takeover preview
   const dryPlan = planIdentityTakeover(fleet)
   warnings.push(...dryPlan.warnings)
-  const boardWarning = boardTextWarning(planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id)).counts)
+  const dryBoardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
+  const boardWarning = boardTextWarning(dryBoardPlan.counts)
   if (boardWarning) warnings.push(boardWarning)
+  const wouldDrop = planDroppedKanbanRows(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id), dryBoardPlan.cleanComment)
   const drySourceId = dryPlan.sourceAgentId
   if (drySourceId) {
     warnings.push(
@@ -1137,6 +1198,7 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
       agents: existingAgentsToOverwrite,
       mainAgent: mainAgentOverwrite,
     },
+    wouldDrop,
     warnings,
     errors: [],
   }
@@ -1263,6 +1325,7 @@ const EMPTY_DIFF: DiffReport = {
   dryRun: true,
   wouldCreate: { mainAgent: false, agents: [], globalSkills: 0, scheduledTasks: 0, memories: 0, kanbanCards: 0, kanbanComments: 0, labels: 0, dailyLogs: 0, ideaBox: 0, teamNotes: 0 },
   wouldOverwrite: { agents: [], mainAgent: false },
+  wouldDrop: { kanbanComments: 0, kanbanCardEvents: 0 },
   warnings: [],
   errors: [],
 }
@@ -1379,6 +1442,9 @@ export function importFleet(
     // FLEETIMPORTBIDI1203: read BEFORE any label is written, so the link rule matches the dry run's.
     const boardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
 
+    // IMPORTDROPPED1217: counted at the two card-exists skips below, the rows really left out
+    const dropped: DroppedKanbanRows = { kanbanComments: 0, kanbanCardEvents: 0 }
+
     // 5. DB -- single transaction (H3: before vault so vault is last and cleanup is cleaner)
     const importTx = db.transaction(() => {
       // labels first (FK dep for kanban_card_labels)
@@ -1398,7 +1464,7 @@ export function importFleet(
 
       for (const card of fleet.kanban?.cards ?? []) {
         const c = card as any
-        if (!c.id || !c.title || !c.status || !c.priority || c.sort_order == null) {
+        if (!importableKanbanCard(c)) {
           logger.warn({ id: c.id }, 'Fleet import: skipping kanban card with missing required fields'); continue
         }
         db.prepare(
@@ -1435,6 +1501,17 @@ export function importFleet(
         // KANBANTEXTBIDI1203: cleaned the multi-line way; one left empty is skipped like an empty one
         const content = boardPlan.cleanComment(c.content)
         if (!c.card_id || !content) continue
+        // KANBANCARDEXISTS3211: the card-exists trigger on kanban_comments aborts
+        // an INSERT whose card is not here, and the whole import is one
+        // transaction -- one such row would roll the entire restore back. A
+        // card skipped above (missing required fields) leaves exactly that
+        // shape behind, so its comments are skipped visibly, like the card
+        // itself, not fatally.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(c.card_id)) {
+          logger.warn({ id: c.card_id }, 'Fleet import: skipping kanban comment whose card is not on this host')
+          dropped.kanbanComments++
+          continue
+        }
         if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, content)) {
           db.prepare('INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, ?)')
             .run(c.card_id, c.author, content, c.created_at)
@@ -1445,6 +1522,14 @@ export function importFleet(
       for (const ev of fleet.kanban?.cardEvents ?? []) {
         const e = ev as any
         if (!e.card_id || !e.to_status) continue
+        // KANBANCARDEXISTS3211: same skip as the comments above. deleteKanbanCard
+        // keeps a deleted card's event rows (the audit trail outlives its card),
+        // so an honest export can carry events for cards this host never had.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(e.card_id)) {
+          logger.warn({ id: e.card_id }, 'Fleet import: skipping kanban card event whose card is not on this host')
+          dropped.kanbanCardEvents++
+          continue
+        }
         if (!db.prepare('SELECT 1 FROM kanban_card_events WHERE card_id = ? AND created_at = ? AND to_status = ?')
           .get(e.card_id, e.created_at, e.to_status)) {
           db.prepare('INSERT INTO kanban_card_events (card_id, from_status, to_status, actor, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -1629,6 +1714,7 @@ export function importFleet(
         ideaBox: (fleet.ideaBox?.ideas ?? []).length,
         teamNotes: (fleet.teamNotes ?? []).length,
       },
+      dropped,
       ...(applyWarnings.length > 0 ? { warnings: applyWarnings } : {}),
     }
   } catch (err: any) {

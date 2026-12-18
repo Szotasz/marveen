@@ -276,6 +276,8 @@ entries say what v1.45.0 does and what the next release does.
    the skill is live. `POST /api/skills/pending/:id/approve` and `.../reject`
    take the owner's dashboard login; the shared token works only before a login
    exists, and a device key does not.
+   `POST /api/skills/pending/approve-batch` (several ticked skills in one request)
+   takes the same, and approves item by item on the same path.
 
 7. **A suspicious message is flagged in its sender line.** An untrusted or
    federated inter-agent message that matches a prompt-injection rule

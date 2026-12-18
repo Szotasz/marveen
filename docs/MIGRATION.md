@@ -279,6 +279,8 @@ ezeknél a tétel megmondja, mit csinál a v1.45.0, és mit a következő kiadá
    skill él. A `POST /api/skills/pending/:id/approve` és a `.../reject` a gazda
    dashboard-belépését kéri; a közös token csak belépés létrehozása előtt működik,
    az eszközkulcs nem.
+   A `POST /api/skills/pending/approve-batch` (több kijelölt skill egy kérésben)
+   ugyanezt kéri, és tételenként ugyanazon az úton hagy jóvá.
 
 7. **A gyanús üzenetet a feladó-sor jelöli.** Ha egy nem megbízható vagy föderált
    ügynökközi üzenet illeszkedik egy prompt-injekciós szabályra (`src/skill-scan.ts`),

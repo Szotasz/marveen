@@ -36,6 +36,8 @@ export const OWNER_TEXT = {
     chatApprovedTag: '[JÓVÁHAGYVA A CHATBEN]',
     expires: 'Lejárat',
     decideOnDashboard: (id: string) => `Döntés: Dashboard -> Jóváhagyások (id: ${id})`,
+    // GROMZOPERMCHG1217: the request's card went out to the owner's Gromzo app (the dashboard stays the fallback line)
+    decideOnGromzo: 'Döntés: a Gromzo app Döntések fülén.',
     chatApprovedBy: (messageId: string) => `Jóváhagyás: a chat-üzeneted (üzenet-azonosító: ${messageId})`,
     nothingToDo: 'Nincs további teendőd, ez csak tájékoztatás.',
     logOnDashboard: (id: string) => `Napló: Dashboard -> Jóváhagyások (id: ${id})`,
@@ -76,6 +78,7 @@ export const OWNER_TEXT = {
     chatApprovedTag: '[APPROVED IN CHAT]',
     expires: 'Expires',
     decideOnDashboard: (id: string) => `Decide: Dashboard -> Approvals (id: ${id})`,
+    decideOnGromzo: 'Decide: on the Gromzo app\'s Decisions tab.',
     chatApprovedBy: (messageId: string) => `Approved by: your chat message (message id: ${messageId})`,
     nothingToDo: 'Nothing more to do, this is for your information.',
     logOnDashboard: (id: string) => `Log: Dashboard -> Approvals (id: ${id})`,

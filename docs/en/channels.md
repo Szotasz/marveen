@@ -247,3 +247,14 @@ misleading output is handled by this section.
 description above relies on the OBSERVED behaviour and on our own code (our own scripts and our launcher handle
 `TELEGRAM_STATE_DIR` this way), not on the plugin's implementation. If the plugin resolves differently in a
 later version, this section may become outdated without anything showing on it.
+
+## Telegram for a Codex agent
+
+A Codex agent may own exactly one channel of its own: a Telegram bot. It is the agent's OWN bot (its own token), not the install's.
+
+- Set it up with `allowFrom` (the user ids that may write to the bot); there is no pairing. The token and `access.json` live in the agent's own channel directory (`.claude/channels/telegram/` under the agent's folder). The `relay` sandbox profile hides the agent's whole `.claude/` folder with an entry of its own (the channel state lives in it; hiding only the channel directory was not enough, because the box could rename its parent; the agent's folder is writable, so hiding `agents/` alone does not cover it), so the agent cannot read its token. Both `codexSandbox` profiles (`relay` and `full-access`) work; under `full-access` there is no such boundary, so the agent can read its own token there.
+- Only private chats from the allowlist are delivered, under every profile. Messages are text only: media becomes a "left out" line.
+- The risk of `full-access`, in plain words: the agent has no sandbox and no tool gates. Every sender on the allowlist can write to an agent with the host user's full access, so add only people you would trust with that, and keep their Telegram accounts safe: whoever controls one of them controls the agent.
+- The dashboard polls the bot and types each message into the agent's pane. The bridge starts and stops with the agent, and is resumed when the dashboard restarts.
+- The agent answers with the `marveen_telegram_reply` and `marveen_telegram_typing` tools.
+- Gromzo can be on at the same time. Every other channel (Slack, Discord, Google Chat, Teams, extra channels) and the main agent stay refused with "Codex agents cannot own channel bindings".

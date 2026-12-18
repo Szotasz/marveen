@@ -168,6 +168,9 @@ export interface GromzoAgentRow {
   /** The main row only: the main session shows a sign-in failure ("Not logged in", 401, ...; reauth-detect.ts), so
    *  it cannot answer on Gromzo even when mxd runs it. null on other rows and when unknown. */
   needsReauth: boolean | null
+  /** GMAINSLUGFIXDASH1217: the id is not one Gromzo binds (MXD_AGENT_SLUG_RE: at most 32 of [a-z0-9-]), so the enable
+   *  would be refused (slugRefusal). The panel says so BEFORE the click, with the remedy; the id itself cannot change. */
+  badSlug: boolean
 }
 
 export type GromzoAgentOutcome =
@@ -358,6 +361,7 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
       protection: protectionOf(MAIN_AGENT_ID, deps.readFlag(MAIN_AGENT_ID), prot, now),
       lastResult: lastResultOf(MAIN_AGENT_ID, now),
       needsReauth: deps.mainNeedsReauth ? deps.mainNeedsReauth() : null,
+      badSlug: !MXD_AGENT_SLUG_RE.test(MAIN_AGENT_ID),
     }]
     for (const slug of [...deps.agents()].sort()) {
       if (slug === MAIN_AGENT_ID) continue
@@ -375,6 +379,7 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
         protection: protectionOf(slug, deps.readFlag(slug), prot, now),
         lastResult: lastResultOf(slug, now),
         needsReauth: null,
+        badSlug: !MXD_AGENT_SLUG_RE.test(slug),
       })
     }
     return rows

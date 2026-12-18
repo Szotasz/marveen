@@ -160,6 +160,18 @@ fi
 echo "watchdog node resolution:"
 REAL_NODE="$(node -p process.execPath)"
 NONODE_PATH="/usr/bin:/bin"
+# A distro-packaged node (e.g. Debian/Ubuntu nodejs) sits in /usr/bin itself, so /usr/bin:/bin is not node-free there.
+# Then the system tools are mirrored into one directory without node/nodejs and that directory is the PATH
+# (WDTESTNONODE1216); the guard below still refuses to run part 3 if node can be found on it.
+if [ -n "$(env PATH="$NONODE_PATH" /bin/bash -c 'command -v node')" ]; then
+  NONODE_PATH="$TMP/nonode-bin"
+  mkdir -p "$NONODE_PATH"
+  for f in /usr/bin/* /bin/*; do
+    n="${f##*/}"
+    case "$n" in node|nodejs) continue ;; esac
+    [ -e "$NONODE_PATH/$n" ] || [ -L "$NONODE_PATH/$n" ] || ln -s "$f" "$NONODE_PATH/$n"
+  done
+fi
 LOGF="$FX/logs/watchdog.log"
 USED="$TMP/recorded-node.used"; TRAPPED="$TMP/trap-node.ran"; POISONED="$TMP/path-node.ran"
 mkdir -p "$TMP/nvm/bin" "$TMP/it's" "$TMP/two"$'\n'"lines" "$TMP/co:lon" "$TMP/rel/bin" "$TMP/noexec"

@@ -32,7 +32,8 @@ function nonEmptyString(value) {
 // fields (author, agent_id, from) are FORCED to MARVEEN_AGENT_NAME at dispatch
 // time exactly as the real server does -- args are never trusted for them.
 // Promise log v1: marveen_promise_add, marveen_promise_close and marveen_promise_list are
-// APPENDED after those eight (eleven in all), each one a route the relay forwards.
+// APPENDED after those eight (eleven in all), each one a route the relay forwards; then the two Gromzo tools and the
+// two Telegram tools (fifteen in all).
 const TOOLS = [
   {
     "name": "marveen_kanban_query",
@@ -372,6 +373,32 @@ const TOOLS = [
       "properties": { "on": { "type": "boolean", "description": "true to show, false to clear." } },
       "required": ["on"]
     }
+  },
+  {
+    // TELEGRAMCODEX: the agent's own Telegram chat (routes/telegram-relay.ts).
+    "name": "marveen_telegram_reply",
+    "title": "Telegram: reply",
+    "description": "Send a message in your own Telegram chat. Use it to answer a <channel source=\"telegram\"> block: pass that block's chat_id attribute unchanged. At most 4096 characters per call; send a longer answer in several calls.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chat_id": { "type": "string", "minLength": 1, "description": "The chat_id attribute of the <channel> block, unchanged." },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "The message text." }
+      },
+      "required": ["chat_id", "text"]
+    }
+  },
+  {
+    "name": "marveen_telegram_typing",
+    "title": "Telegram: typing notice",
+    "description": "Show the typing notice in your own Telegram chat for a few seconds while you work on an answer.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "chat_id": { "type": "string", "minLength": 1, "description": "The chat_id attribute of the <channel> block, unchanged." } },
+      "required": ["chat_id"]
+    }
   }
 ]
 
@@ -562,6 +589,16 @@ const TOOL_HANDLERS = {
   marveen_gromzo_typing(a) {
     if (typeof a.on !== 'boolean') throw invalid('on must be true or false')
     return { method: 'POST', path: '/api/gromzo-relay/typing', body: { agent: AGENT, on: a.on } }
+  },
+
+  marveen_telegram_reply(a) {
+    if (!nonEmptyString(a.chat_id) || !nonEmptyString(a.text)) throw invalid('chat_id and text required')
+    return { method: 'POST', path: '/api/telegram-relay/reply', body: { agent: AGENT, chat_id: String(a.chat_id), text: String(a.text) } }
+  },
+
+  marveen_telegram_typing(a) {
+    if (!nonEmptyString(a.chat_id)) throw invalid('chat_id required')
+    return { method: 'POST', path: '/api/telegram-relay/typing', body: { agent: AGENT, chat_id: String(a.chat_id) } }
   },
 
   marveen_promise_add(a) {

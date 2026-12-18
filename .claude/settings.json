@@ -95,7 +95,7 @@
       { "hooks": [ { "type": "command", "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/login-lost-alert.py\"", "timeout": 30 } ] }
     ],
     "SessionStart": [
-      { "matcher": "startup|resume|clear", "hooks": [ { "type": "command", "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/ledger-replay.py\"", "timeout": 15 } ] },
+      { "matcher": "startup|resume|clear|compact", "hooks": [ { "type": "command", "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/ledger-replay.py\"", "timeout": 15 } ] },
       { "matcher": "compact|resume|clear", "hooks": [ { "type": "command", "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/taskstate-replay.py\"", "timeout": 15 } ] },
       { "matcher": "clear", "hooks": [ { "type": "command", "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/clear-replay.py\"", "timeout": 15 } ] },
       { "hooks": [ { "type": "command", "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/marveen-commands.py\" --session-start", "timeout": 10 } ] }

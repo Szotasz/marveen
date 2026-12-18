@@ -1168,6 +1168,52 @@ export function initDatabase(dbPathOverride?: string): void {
     ${commentTsGateBody}
   `)
 
+  // Card-existence gate (KANBANCARDEXISTS3211, #3211): kanban_comments and
+  // kanban_card_events carry no foreign key to kanban_cards, so a write with a
+  // truncated or mistyped card_id was STORED, and the row belonged to no card.
+  // The lists agents read print the first 8 characters of the id, and on the
+  // reporting install 35 of 57 cards had a longer id (measured 2026-09-21 in
+  // #3211), so the truncated form was wrong more often than right: the agent
+  // believed its comment was on the card; it was nowhere.
+  //
+  // ABORT, not self-healing, against the habit of the gates above: there is no
+  // row worth keeping. A 300-char title or a TEXT timestamp is real data a
+  // repair can save; a comment on a card that does not exist is not data at
+  // all, and storing it is exactly the failure being gated -- the writer keeps
+  // believing the write landed. The abort message names the likely cause, so
+  // even a raw `sqlite3` writer reads it off the failed command, and an
+  // INSERT OR IGNORE does not soften it either (RAISE(ABORT) inside a trigger
+  // wins over the statement's OR IGNORE -- verified on better-sqlite3).
+  //
+  // BEFORE INSERT, deliberately: the abort fires before the row and before the
+  // AFTER INSERT triggers (the homoglyph journal, the timestamp normaliser),
+  // so an aborted write journals nothing and normalises nothing, and a valid
+  // write is untouched: the gates above still fire on every row that passes
+  // this one (pinned in kanban-card-exists-gate.test.ts).
+  //
+  // No path here can orphan its own rows: deleteKanbanCard removes a card's
+  // comments in the same transaction the card goes in. It keeps the card's
+  // kanban_card_events rows (the audit trail outlives its card), so an honest
+  // export can carry an event whose card the host never had -- the fleet
+  // importer skips those rows instead of aborting the whole restore
+  // (fleet-transfer.ts).
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS kanban_comments_card_exists_gate
+    BEFORE INSERT ON kanban_comments
+    FOR EACH ROW WHEN NOT EXISTS (SELECT 1 FROM kanban_cards WHERE id = NEW.card_id)
+    BEGIN
+      SELECT RAISE(ABORT, 'no kanban card with this id; the comment was not written (truncated or mistyped card_id?)');
+    END
+  `)
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS kanban_card_events_card_exists_gate
+    BEFORE INSERT ON kanban_card_events
+    FOR EACH ROW WHEN NOT EXISTS (SELECT 1 FROM kanban_cards WHERE id = NEW.card_id)
+    BEGIN
+      SELECT RAISE(ABORT, 'no kanban card with this id; the event was not written (truncated or mistyped card_id?)');
+    END
+  `)
+
   // --- Kanban labels (tags) -----------------------------------------------
   // Labels are a separate registry (not hardcoded per-card strings) so the
   // same label can be reused across many cards and recolored in one place.
@@ -7105,6 +7151,44 @@ export function listTaskRunHistory(name: string, limit: number): TaskRunHistoryE
   })
 }
 
+/** One task_runs row as GET /api/task-runs returns it (ts and completed_at in ms, as stored). */
+export interface TaskRunWindowEntry {
+  ts: number
+  name: string
+  status: string
+  agent: string
+  completed_at: number | null
+  outcome: string | null
+}
+
+// TASKRUNSWINDOW1214: every task's runs inside a time window, oldest first. The
+// per-task history above answers "the last 10 runs of X"; a round that reports on
+// a whole day (which rounds ran, which were skipped) needs every task at once, and
+// the last 10 of a 2-minute task with a preCheck are all 'skipped-precheck' rows
+// within twenty minutes. Without this the only way to answer was opening the
+// database directly, which a round cannot rely on (the sqlite3 CLI is absent on a
+// stock Linux, and the db-write gate refuses it). The caller gets limit rows and
+// `truncated` when there were more, never a silently short window.
+export function listTaskRunsInWindow(
+  sinceMs: number, untilMs: number | null, name: string | null, limit: number,
+): { runs: TaskRunWindowEntry[]; truncated: boolean } {
+  const where = ['ts >= ?']
+  const params: (number | string)[] = [sinceMs]
+  if (untilMs !== null) { where.push('ts < ?'); params.push(untilMs) }
+  if (name !== null) { where.push('name = ?'); params.push(name) }
+  const rows = db.prepare(
+    `SELECT ts, name, status, agent, completed_at, outcome FROM task_runs WHERE ${where.join(' AND ')} ORDER BY ts ASC, id ASC LIMIT ?`
+  ).all(...params, limit + 1) as TaskRunWindowEntry[]
+  const truncated = rows.length > limit
+  return {
+    runs: (truncated ? rows.slice(0, limit) : rows).map(r => ({
+      ts: r.ts, name: r.name, status: r.status, agent: r.agent,
+      completed_at: r.completed_at ?? null, outcome: r.outcome ?? null,
+    })),
+    truncated,
+  }
+}
+
 // Runs that actually happened, counted once each: only the statuses that OPEN
 // a run. A tick the scheduler dropped without running anything ('skipped',
 // 'skipped-precheck', 'skipped-usage-limit', ...) or a 'missed' slot is a log
@@ -9037,6 +9121,25 @@ export function resolveApproval(id: string, status: 'approved' | 'rejected' | 't
   `).run(status, now, resolvedBy, telegramMessageId ?? null, id).changes > 0
 }
 
+/**
+ * Tell the agent that must act on a decided request (for_agent, else the filer) that the decision exists: an agent
+ * that never polls would otherwise learn of it after the consume window (resolved_at + the default window) has run out.
+ * Best effort: a failed message never undoes or fails the decision.
+ */
+export function pushApprovalDecision(a: Approval | undefined): void {
+  if (!a || (a.status !== 'approved' && a.status !== 'rejected')) return
+  // The line goes out as from_agent='system', so no caller-written text may ride in it: the category (filer-chosen) and the
+  // recipient (self-declared agent_id) are pushed only in the shape routes/approvals.ts isCategoryKey / isForAgentName accept
+  // (copied here: db.ts cannot import a route). A row that fails either check is decided but not pushed.
+  const to = a.for_agent ?? a.agent_id
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(a.category) || !/^[A-Za-z0-9_-]{1,64}$/.test(to)) return
+  const parts = [`[APPROVAL_DECISION] id=${a.id}`, `category=${a.category}`, `status=${a.status}`, `resolved_at=${a.resolved_at}`]
+  if (a.status === 'approved' && a.resolved_at != null) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
+  try { createAgentMessage('system', to, parts.join(' ')) } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err), approvalId: a.id }, 'approval decision push failed; the decision stands')
+  }
+}
+
 // AGENTCREATEPR1-1119: the channel-independent decision core. A channel adapter (Slack, the Teams card, later more)
 // verifies on its own who decided, where and on which message, without any agent in the chain; the core then records
 // the decision with the same rules for every channel. The adapters keep their own decision rows (approval_slack_posts,
@@ -9119,6 +9222,7 @@ function runApprovalConsumer(approvalId: string): void {
   // would commit or roll back with the caller's, and a consumer that creates something must not.
   if (db.inTransaction) throw new Error('approval consumer called inside a transaction; it runs after the commit')
   const approval = getApproval(approvalId)
+  pushApprovalDecision(approval)
   if (approval?.status === 'rejected') {
     const hook = approvalRejectionHooks.get(approval.category)
     if (!hook) return
