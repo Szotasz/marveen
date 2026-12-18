@@ -634,6 +634,40 @@ def main():
             code, out, err = run_hook({"tool_name": GROMZO + t, "tool_input": inp}, rules_file=active)
             check(f"gromzo {t} is not audited (exit 0)", code, 0)
 
+        # --- GROMZODECISIONCOPYGATE1218: the gromzo-channel plugin's decision_post ------
+        # Its input (gromzo-channel server.ts 0.3.11, ListTools): title, body (optional), options (2-6 strings), and
+        # class (an enum word), reply_to (an opaque room handle), listed (a bool), to ("owner"). title, body and the
+        # options are what the owner or the team reads on the card; the other four are not prose and are not read.
+        DP = GROMZO + "decision_post"
+        OPTS = ["Igen, mehet", "Nem, várjunk"]
+        dp_block = [
+            ("an accentless title", {"title": CLEAN_HU, "options": OPTS}),
+            ("an accentless body", {"title": "Döntés", "body": CLEAN_HU, "options": OPTS}),
+            ("a dash in the title", {"title": "Mehet a kiadás \u2014 ma?", "body": CLEAN_HU_OK, "options": OPTS}),
+            ("a dash in the body", {"title": "Mehet a kiadás ma?", "body": BAD, "options": OPTS}),
+            ("a dash in an option only", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": ["Igen \u2014 most", "Nem, várjunk"]}),
+            ("an accentless option only", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": ["Igen", "Kesobb, ha kesz a szamla"]}),
+            ("the full thread shape, a dash in the body", {"title": "Mehet a kiadás ma?", "body": BAD, "options": OPTS,
+                                                         "class": "team", "reply_to": "h_0123456789abcdef", "listed": True}),
+        ]
+        for label, inp in dp_block:
+            code, out, err = run_hook({"tool_name": DP, "tool_input": inp}, rules_file=active)
+            check(f"gromzo decision_post, {label}, blocks (exit 2)", code, 2)
+            check_true(f"gromzo decision_post, {label}: the block names Gromzo", "(Gromzo)" in err, err)
+        dp_ok = [
+            ("clean title, body and options", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": OPTS}),
+            ("clean title and options, no body", {"title": "Mehet a kiadás ma?", "options": OPTS}),
+            ("the owner-DM shape", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": OPTS, "to": "owner"}),
+            # the handle and the class word are not prose: a dash or an accentless word in them is not read
+            ("a dash in reply_to and class is not read", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": OPTS,
+                                                         "class": "irreversible \u2014 x", "reply_to": "h \u2014 1", "listed": False}),
+        ]
+        for label, inp in dp_ok:
+            code, out, err = run_hook({"tool_name": DP, "tool_input": inp}, rules_file=active)
+            check(f"gromzo decision_post, {label}, passes (exit 0)", code, 0)
+        code, out, err = run_hook({"tool_name": GROMZO + "history", "tool_input": {"history_ref": "h_1", "query": BAD}}, rules_file=active)
+        check("gromzo history is not audited (exit 0)", code, 0)
+
         # --- COPYGATEENT914: HTML-ENTITAS NEM KERULHETI MEG A GONDOLATJEL-TILTAST ---
         # Marveen merese 2026-09-14, egy VALODI vevo-levelen: a hook a TAGEKET
         # szedte ki, de az entitast sehol nem dekodolta, igy a `&mdash;` atment
