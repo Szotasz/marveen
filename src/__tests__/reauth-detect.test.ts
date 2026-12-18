@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { detectReauthNeeded, detectStartupNotices } from '../web/reauth-detect.js'
+import { paneSignalsOf } from '../web/gromzo-agents.js'
 
 // Dashboard reauth badge (Szabi 2026-06-03). Must fire on the distinctive
 // Claude Code auth-failure strings, and NOT on ordinary chat that merely
@@ -264,6 +265,10 @@ describe('detectStartupNotices (GAGENTAUTHHONESTY1218)', () => {
   })
   it('the real 2.1.291 capture: the rejected sign-in alone, channels not mentioned', () => {
     expect(detectStartupNotices(IDLE_2_1_291)).toEqual({ authRejected: true, channelsIgnored: false })
+  })
+  it('the row signals on the real panes: anna needs a sign-in and her channel is down; the 2.1.291 capture, whose 401 notice is alone, reads nothing (Samu\'s review 6418525965)', () => {
+    expect(paneSignalsOf(annaPane, detectReauthNeeded, detectStartupNotices)).toEqual({ needsReauth: true, channelDown: true })
+    expect(paneSignalsOf(IDLE_2_1_291, detectReauthNeeded, detectStartupNotices)).toEqual({ needsReauth: false, channelDown: false })
   })
   it('each channel line counts on its own', () => {
     expect(detectStartupNotices(ANNA_NOTICES[1]).channelsIgnored).toBe(true)

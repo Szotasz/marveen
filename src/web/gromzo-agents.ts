@@ -241,7 +241,9 @@ function remember(slug: string, outcome: GromzoAgentOutcome, now: number): Gromz
 export interface PaneSignals { needsReauth: boolean, channelDown: boolean }
 /** A row's signals from its session's pane (Dani 72997 m3): no pane (no session, a failed capture) is unknown (null),
  *  never "signed in". A pane answers by the dashboard agent card's markers plus the startup notices
- *  (GAGENTAUTHHONESTY1218): a rejected sign-in counts as needing a sign-in, ignored channels as a channel down. */
+ *  (GAGENTAUTHHONESTY1218): ignored channels are a channel down; the rejected-sign-in notice counts as needing a
+ *  sign-in ONLY together with the ignored channels (the measured failing pane shows both). Alone it changes nothing:
+ *  whether a healthy key-only install shows the same 401 notice is not measured (Samu's review 6418525965). */
 export function paneSignalsOf(
   pane: string | null,
   detect: (pane: string | null) => { needsReauth: boolean },
@@ -249,7 +251,7 @@ export function paneSignalsOf(
 ): PaneSignals | null {
   if (pane === null) return null
   const n = notices(pane)
-  return { needsReauth: detect(pane).needsReauth || n.authRejected, channelDown: n.channelsIgnored }
+  return { needsReauth: detect(pane).needsReauth || (n.authRejected && n.channelsIgnored), channelDown: n.channelsIgnored }
 }
 /** The row's view of the last final answer: its state, or its error code; null when none within the TTL. */
 function lastResultOf(slug: string, now: number): string | null {

@@ -274,11 +274,16 @@ describe('D1: the rows carry the last final answer and the main session\'s sign-
   // Dani 72997 m3: no pane is unknown, never "signed in".
   it('paneSignalsOf: no pane -> null; a pane -> the detector and the startup notices', () => {
     const detect = (p: string | null) => ({ needsReauth: p === 'Not logged in' })
-    const notices = (p: string | null) => ({ authRejected: p === 'rejected', channelsIgnored: p === 'rejected' || p === 'ignored' })
+    const notices = (p: string | null) => ({
+      authRejected: p === 'rejected' || p === 'rejected alone',
+      channelsIgnored: p === 'rejected' || p === 'ignored',
+    })
     expect(paneSignalsOf(null, detect, notices)).toBeNull()
     expect(paneSignalsOf('Not logged in', detect, notices)).toEqual({ needsReauth: true, channelDown: false })
-    // GAGENTAUTHHONESTY1218: the rejected-sign-in notice counts as needing a sign-in; ignored channels as down.
+    // GAGENTAUTHHONESTY1218: the rejected-sign-in notice WITH ignored channels needs a sign-in; ignored channels
+    // alone are a channel down; the rejected-sign-in notice alone changes nothing (Samu's review 6418525965).
     expect(paneSignalsOf('rejected', detect, notices)).toEqual({ needsReauth: true, channelDown: true })
+    expect(paneSignalsOf('rejected alone', detect, notices)).toEqual({ needsReauth: false, channelDown: false })
     expect(paneSignalsOf('ignored', detect, notices)).toEqual({ needsReauth: false, channelDown: true })
     expect(paneSignalsOf('ready', detect, notices)).toEqual({ needsReauth: false, channelDown: false })
     expect(paneSignalsOf('', detect, notices)).toEqual({ needsReauth: false, channelDown: false })
