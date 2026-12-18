@@ -110,7 +110,10 @@ warning with the same command and goes on.
 
 The administrator runs that command once. It installs ONLY the machine-level prerequisites:
 - the missing packages;
-- Node.js 20 or newer;
+- Node.js 20 or newer: on apt systems by running NodeSource's setup script as root, which adds the NodeSource apt
+  repository and key (fallback: the distro's nodejs and npm, if 20 or newer);
+- on a machine with less than 2 GB of RAM plus swap and less than 1 GB of swap, after a prompt (default yes;
+  `MARVEEN_SWAP` when non-interactive): a 2 GB `/swapfile`, added to `/etc/fstab`;
 - the managed-settings channel gate;
 - for the user named with `--user`, `loginctl enable-linger`, so its services keep running after the session ends;
 - for the user named with `--user`, only when the machine has an SSH server: an sshd drop-in that turns off remote
