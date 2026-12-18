@@ -476,8 +476,8 @@
         "id": "session-start/ledger-replay",
         "hook": "ledger-replay",
         "gate": false,
-        "purpose": "Replays the recent conversation ledger into a fresh, resumed or cleared session.",
-        "fingerprint": "d415fc95b3e1cfdd7b10fedfd9499087a7edd77adb32938b429cef2fffe4f697"
+        "purpose": "Replays the recent conversation ledger into a fresh, resumed, cleared or compacted session.",
+        "fingerprint": "abfcf08fe2c7dc0a75a9113f4c8dd0391308bcd70ecf0ce22765a62a0a39afc4"
       },
       {
         "index": 1,
