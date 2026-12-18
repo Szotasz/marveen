@@ -195,10 +195,15 @@ const ENVELOPE_LABELS = {
  *  how it reads. APPROVALAGENTID1218 (Dani's #3624 review): the zero-width and invisible characters too (U+00AD,
  *  U+200B-U+200D, U+2060, U+FEFF), so an address carrying one cannot look identical to another. ONELINEDEFIGN1218 (Dani's
  *  #3627 review): and every Default_Ignorable_Code_Point and Cf character, by property, not by hand (variation
- *  selectors, the tag block, the Hangul fillers ...); one above the BMP shows as \u{e0067}. Display only: the anchor
- *  is taken from the envelope, never from this. The letter's text is not a field value. */
+ *  selectors, the tag block, the Hangul fillers ...); one above the BMP shows as \u{e0067}. ONELINECONFUSE1218 (Dani's
+ *  #3633 review): every space but U+0020 (Zs), U+2800, private use (Co), unassigned (Cn) and a lone surrogate (Cs) too;
+ *  and the backslash itself (\\), so a real U+200B and the six characters "\u200b" never show alike. Not idempotent:
+ *  call it once on a raw value. Display only: the anchor is taken from the envelope, never from this. The letter's text
+ *  is not a field value. */
 export function oneLine(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, (c) => {
+  return value.replace(/[\\\u0000-\u001f\u007f-\u009f\u00ad\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\u2800\ufeff\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zs}\p{Co}\p{Cn}\p{Cs}]/gu, (c) => {
+    if (c === ' ') return c
+    if (c === '\\') return '\\\\'
     if (c === '\n') return '\\n'
     if (c === '\r') return '\\r'
     if (c === '\t') return '\\t'

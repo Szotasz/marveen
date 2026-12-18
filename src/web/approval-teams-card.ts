@@ -175,14 +175,16 @@ export function renderApprovalCard(approval: Approval, env: MailEnvelope | null,
   if (env.bcc && env.bcc.length > 0) facts.push({ title: t.bcc, value: env.bcc.join(', ') })
   if (env.account) facts.push({ title: t.account, value: String(env.account) })
   if (env.reply_to && env.reply_to.length > 0) facts.push({ title: t.replyTo, value: env.reply_to.join(' / ') })
-  facts.push(...connectorFacts(env, lang))
+  const connector = connectorFacts(env, lang)
+  facts.push(...connector)
   if (env.render) facts.push({ title: t.render, value: env.render })
   if (env.body_format) facts.push({ title: t.format, value: env.body_format })
   if (env.html_sha256) facts.push({ title: 'HTML sha256', value: env.html_sha256 })
   if (env.attachments && env.attachments.length > 0) facts.push({ title: t.attachment, value: env.attachments.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', ') })
   facts.push({ title: t.expires, value: expires })
-  // ENVTEXTONELINE1218: every fact value one line, the same rule as the owner's text (envelopeText).
-  for (const f of facts) f.value = oneLine(f.value)
+  // ENVTEXTONELINE1218: every fact value one line, the same rule as the owner's text (envelopeText). ONELINECONFUSE1218:
+  // once: connectorFacts has already done its own, and oneLine escapes the backslash of an escape it made.
+  for (const f of facts) if (!connector.includes(f)) f.value = oneLine(f.value)
   const preview = env.text.length > CARD_TEXT_PREVIEW ? env.text.slice(0, CARD_TEXT_PREVIEW) : env.text
   const body: unknown[] = [
     textBlock(t.title, { weight: 'Bolder', size: 'Medium' }),
