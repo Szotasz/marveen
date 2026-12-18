@@ -467,12 +467,19 @@ export function defaultMarkedStopNotifier(t) { ${notifyBody} }
     expect(r.out).toBe(CONTRACT)
   })
   it('an out-of-range timeout falls back to the default and the send is still awaited', () => {
-    for (const v of ['Infinity', '99999999999']) {
+    for (const v of ['Infinity', '99999999999', '0', '-1', '0.5', 'abc']) {
       const r = run(stub(LATE), { MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS: v })
       expect(r.lines).toContainEqual({ fn: 'sent-late' })
       expect(r.err).not.toContain('TimeoutOverflowWarning')
       expect(r.err).not.toContain('timed out')
     }
+  })
+  it('two distinct errors are each written once', () => {
+    const r = run(stub("return Promise.reject(new Error('boom'))", "const p = opts.notify('TEXT-' + reason); p.then(undefined, opts.onError); opts.onError(new Error('write-x'))"))
+    expect(count(r.err, 'owner notice failed (boom)')).toBe(1)
+    expect(count(r.err, 'owner notice failed (write-x)')).toBe(1)
+    expect(r.out).toBe(CONTRACT)
+    expect(r.err.split('\n')[0]).toBe(STOP)
   })
   it('a delayed notifier is awaited before exit', () => {
     const r = run(stub(LATE))

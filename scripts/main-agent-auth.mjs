@@ -21,8 +21,8 @@
 // (reason: marker-unreadable, marker-token, marker-api-mode, marker-own-login, marker-custom-provider,
 // marker-base-url, marker-settings-credential, marker-stored-login or marker-write-failed); every caller then refuses to start the pane. A caller that sees a marker
 // but no 'marked' line (no node, no dist, an older dist) refuses too (marker-undecided): the marker never falls back.
-// A stop is announced once to the owner (notifySecurityEvent); repeated stops with the same reason stay quiet until a
-// launch is not stopped.
+// A stop is announced once to the owner (notifySecurityEvent); repeated stops with the same reason and detail stay quiet
+// until a launch is not stopped.
 // Nothing at all when the dist modules cannot load: the caller then keeps its own fallback. Never a credential value.
 
 import { join, dirname } from 'node:path'
@@ -71,7 +71,7 @@ try {
         })
         if (sent) {
           const n = Number(process.env.MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS)
-          const cap = Number.isFinite(n) && n > 0 && n <= 2147483647 ? n : 8000
+          const cap = Number.isFinite(n) && n >= 1 && n <= 2147483647 ? n : 8000
           let timer
           const won = await Promise.race([
             sent.then(() => 'done', (err) => { report(err); return 'done' }),

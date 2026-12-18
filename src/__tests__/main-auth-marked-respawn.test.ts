@@ -11,6 +11,7 @@ import { buildMainSessionRespawnCmd, mainRespawnConfigWithAuth, PANE_AUTH_PATH, 
 import { applyMainAuth, decideMainAuth, mainAuthPaths, MainAuthMarkedStop, type MainAuthDecision } from '../web/main-auth.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
 import { notifySecurityEvent } from '../notify.js'
+import { logger } from '../logger.js'
 
 // Guard: a refusal must never reach the real owner notifier from a test.
 vi.mock('../notify.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../notify.js')>()), notifySecurityEvent: vi.fn(async () => {}) }))
@@ -93,6 +94,23 @@ describe('mainRespawnConfigWithAuth with a subscription marker', () => {
   })
   undecidedNotice('a marker-undecided refusal tells the owner once, into the given store', { prepare: () => { throw new Error('dist is older') } })
   undecidedNotice('a marker-undecided refusal (decision not marked) tells the owner once, into the given store', { prepare: answer('subscription') })
+  it('a notifier that throws on a refused respawn is logged with the could-not-be-sent-or-recorded text, and the refusal is unchanged', () => {
+    const { log } = setup()
+    const storeDir = tmp('mauth-r-store-')
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger)
+    try {
+      expect(() => mainRespawnConfigWithAuth({
+        resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: answer('subscription'),
+        notify: () => { throw new Error('send-x') }, storeDir,
+      })).toThrow(expect.objectContaining({ reason: 'marker-undecided' }))
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.objectContaining({ message: 'send-x' }) }),
+        'main-auth: the owner notice of a refused respawn could not be sent or recorded',
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
   it('no marker: unchanged, the same object back, an error still swallowed, no failures-log line', () => {
     const { log } = setup()
     const r = mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => false, prepare: answer('subscription') })
