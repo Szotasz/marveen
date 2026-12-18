@@ -106,7 +106,9 @@ A user that is not root, cannot sudo without a password and is in none of the `s
 cannot run the root steps. The installer checks this before anything is installed. If a package is missing
 (Node.js 20 or newer counts as one) or linger is off for the user, it lists the missing steps, prints the one
 administrator command, and stops with exit code 1. If only the managed-settings channel gate is missing, it prints a
-warning with the same command and goes on.
+warning with the same command and goes on. Low memory (less than 2 GB of RAM plus swap and less than 1 GB of swap) is
+never a reason to stop: it is a line in that list, or a warning with the same command, and this user's run does not
+create the swap file or call sudo for it (the administrator command does it, see below).
 
 The administrator runs that command once. It installs ONLY the machine-level prerequisites:
 - the missing packages;
