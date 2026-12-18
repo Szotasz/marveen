@@ -735,9 +735,13 @@ nodesource_repo_add() {
   if ! printf '%s' "$NODESOURCE_KEY_FPR" | grep -qxE '[0-9A-F]{40}' || [ "$fpr" != "$NODESOURCE_KEY_FPR" ]; then
     rm -rf "$tmp"; fail "$(_t linux.nodesource_key) ${fpr:-?}"
   fi
-  if ! gpg --homedir "$tmp" --batch --no-autostart --yes --dearmor -o "$tmp/nodesource.gpg" "$tmp/key" 2>/dev/null \
-    || [ ! -s "$tmp/nodesource.gpg" ]; then
-    rm -rf "$tmp"; fail "$(_t linux.nodesource_step) gpg --dearmor"
+  # The keyring is made from the pinned key, not from the downloaded file: import into the throwaway home, export that
+  # key alone (export-minimal), and check the file to be written again, whatever this host's gpg made of it.
+  if ! gpg --homedir "$tmp" --batch --no-autostart --quiet --import "$tmp/key" 2>/dev/null \
+    || ! gpg --homedir "$tmp" --batch --no-autostart --yes --export-options export-minimal -o "$tmp/nodesource.gpg" \
+      --export "$NODESOURCE_KEY_FPR" 2>/dev/null \
+    || [ "$(nodesource_key_fpr "$tmp/nodesource.gpg" || true)" != "$NODESOURCE_KEY_FPR" ]; then
+    rm -rf "$tmp"; fail "$(_t linux.nodesource_step) gpg --export"
   fi
   sudo mkdir -p "$(dirname "$NODESOURCE_KEYRING")" "$NODESOURCE_APT_SOURCES" "$(dirname "$NODESOURCE_APT_PIN")" \
     && sudo rm -f "$NODESOURCE_KEYRING" "$NODESOURCE_APT_SOURCES/nodesource.list" "$NODESOURCE_APT_SOURCES/nodesource.sources" \
