@@ -461,6 +461,10 @@ def main():
                     "tool_input": {"chat_id": "D0TEST", "text": backslash}}
         code, out, err = run_hook(slack_bs, rules_file=active)
         check("slack keeps a backslash literal: 'a \\-\\- b' passes (exit 0)", code, 0)
+        teams_bs = {"tool_name": "mcp__plugin_teams_teams__reply",
+                    "tool_input": {"conversation_id": "a:1", "text": backslash}}
+        code, out, err = run_hook(teams_bs, rules_file=active)
+        check("teams keeps a backslash literal: 'a \\-\\- b' passes (exit 0)", code, 0)
         code, out, err = run_hook(telegram_payload(backslash), rules_file=active)
         check("control: telegram unescapes 'a \\-\\- b' to ' -- ' and blocks (exit 2)", code, 2)
 
