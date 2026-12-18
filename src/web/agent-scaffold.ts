@@ -2127,6 +2127,7 @@ export function validMcpSendGrant(list: unknown): boolean {
     const i = item as Record<string, unknown>
     if (Object.keys(i).sort().join(',') !== 'pin,server,tool') return false
     if (typeof i.server !== 'string' || !MCP_SEND_SERVER_RX.test(i.server)
+      || i.server.includes('__') || i.server.startsWith('_') || i.server.endsWith('_')
       || i.server.startsWith('plugin_') || i.server.startsWith('claude_ai_')) return false
     if (typeof i.tool !== 'string' || !MCP_SEND_TOOLS.has(i.tool) || !validMcpSendPin(i.pin)) return false
     const full = `mcp__${i.server}__${i.tool}`

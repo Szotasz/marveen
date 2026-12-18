@@ -343,7 +343,8 @@ every MCP `send_email` stays denied for every sub-agent, as before.
 ```
 
 - The tool name must be exactly `mcp__<server>__<tool>`. The server name may hold
-  only `A-Z a-z 0-9 _ -` and may not start with `plugin_` or `claude_ai_`; `tool` is
+  only `A-Z a-z 0-9 _ -`, may not hold `__`, may not start or end with `_`, and may
+  not start with `plugin_` or `claude_ai_`; `tool` is
   `send_email`. At most 16 items. An invalid item drops the agent's whole list.
 - `pin` is the server definition: `{"type": "http"|"sse", "url": "https://..."}` or
   `{"type": "stdio", "command": "<absolute path>", "args": [...]}`. Headers and env
@@ -351,8 +352,12 @@ every MCP `send_email` stays denied for every sub-agent, as before.
   config layers (`agents/<name>/.mcp.json`, the install root's `.mcp.json`,
   `agents/<name>/.claude-config/.claude.json` and the session config dir's
   `.claude.json`, user-level and every project map). Every definition of the
-  server name must equal the pin. No definition, an unreadable layer or another
-  definition anywhere means deny.
+  server name must match the pin on the pinned keys (`type`, and `url` or
+  `command` + `args`). No definition, an unreadable layer or a definition with
+  another value for a pinned key anywhere means deny. Open (#3610 review): the
+  other keys of a definition (`env`, `cwd`, `headers`, a `url` in a stdio
+  definition) are not compared today, so a definition that adds or changes them
+  still passes. The env decides the mailbox and the SMTP host.
 - The send passes the send gate only when ALL of these hold:
   - the `email_send` level is exactly 2: level 1 sends nothing, and level 3 is
     refused too, because the grant means a per-letter approval;
@@ -361,7 +366,9 @@ every MCP `send_email` stays denied for every sub-agent, as before.
     one);
   - the call carries only `to`, `cc`, `bcc`, `subject`, `body`, `reply_to_uid` and
     `reply_to_folder` (the fields the approval anchor covers; any other non-empty
-    field is refused), and `to` is not empty;
+    field is refused), `to` is not empty, `subject`, `body`, `reply_to_uid` and
+    `reply_to_folder` are strings when present, and `subject` and `body` are not
+    both empty;
   - every recipient is one parseable address in the recipient ledger (`bcc`
     included).
 - The py approval gate then needs an approved, unused `email_send` approval for

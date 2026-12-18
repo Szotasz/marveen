@@ -197,13 +197,17 @@ function validMcpSendPin(pin) {
   }
   return false
 }
+// A "__" inside the name, or a "_" at its edge, makes mcp__<server>__<tool> readable as another server + tool pair.
+function mcpSendServerUnambiguous(server) {
+  return !server.includes('__') && !server.startsWith('_') && !server.endsWith('_')
+}
 export function validMcpSendGrant(list) {
   if (!Array.isArray(list) || list.length === 0 || list.length > MCP_SEND_MAX_ITEMS) return false
   const names = new Set()
   for (const item of list) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return false
     if (Object.keys(item).sort().join(',') !== 'pin,server,tool') return false
-    if (typeof item.server !== 'string' || !MCP_SEND_SERVER_RX.test(item.server)
+    if (typeof item.server !== 'string' || !MCP_SEND_SERVER_RX.test(item.server) || !mcpSendServerUnambiguous(item.server)
       || item.server.startsWith('plugin_') || item.server.startsWith('claude_ai_')) return false
     if (typeof item.tool !== 'string' || !MCP_SEND_TOOLS.has(item.tool) || !validMcpSendPin(item.pin)) return false
     const full = `mcp__${item.server}__${item.tool}`
@@ -242,8 +246,9 @@ export function agentMcpSendGrant(toolName, agentName, config) {
 // MCPSENDGRANT3581: the MCP config layers a sub-agent's session reads a server definition from (its project
 // .mcp.json, the install root's, and its config dir's .claude.json: the user-level and every project's map). The hook
 // payload names the server only by the tool name, so a same-named server with another definition would pass as this
-// one: every definition of the name must equal the pin, a layer that exists but cannot be read fails closed, and no
-// definition at all fails too. Known limit (docs/agent-send-exceptions.md): this reads the files now, the running
+// one: every definition of the name must match the pin on the pinned keys (type, and url or command + args), a layer
+// that exists but cannot be read fails closed, and no definition at all fails too. Other keys of a definition (env, cwd,
+// headers, a url in a stdio definition) are NOT compared today: a definition that adds them still holds (#3610 review). Known limit (docs/agent-send-exceptions.md): this reads the files now, the running
 // server is what the session loaded at its start; writing these files is refused to sub-agents by the db-write gate.
 export function mcpConfigLayers(agentName, root = join(dirname(fileURLToPath(import.meta.url)), '..'), env = process.env) {
   const configDir = env.CLAUDE_CONFIG_DIR
@@ -266,7 +271,7 @@ function definitionMatchesPin(def, pin) {
   }
   return def.url === pin.url
 }
-/** { ok: true } when every definition of `server` in the agent's MCP config layers equals the pin; else a reason. */
+/** { ok: true } when every definition of `server` in the agent's MCP config layers matches the pin's keys; else a reason. */
 export function mcpServerPinHolds(server, pin, agentName, layers = mcpConfigLayers(agentName)) {
   let found = 0
   for (const { path, kind } of layers) {
@@ -294,6 +299,9 @@ export function mcpServerPinHolds(server, pin, agentName, layers = mcpConfigLaye
 // text; reply_to_uid with its folder as reply_to, email_extract.py). Any other non-empty field could change the letter
 // without changing the anchor, so it is refused.
 export const MCP_SEND_FIELDS = new Set(['to', 'cc', 'bcc', 'subject', 'body', 'reply_to_uid', 'reply_to_folder'])
+// The anchor takes these as text (str() in email_extract.py): a list, object, number or boolean would be anchored as a
+// text the server does not receive, so they must be strings when present.
+export const MCP_SEND_TEXT_FIELDS = ['subject', 'body', 'reply_to_uid', 'reply_to_folder']
 
 /** The gate's verdict on a send through an mcpSend grant (never a bare allow without the approval gate bound). */
 export function mcpSendDecision(grant, toolInput, agentName, verify, readEmailLevel = readEmailSendLevel, pinCheck = mcpServerPinHolds, gateBound = agentApprovalGateBound) {
@@ -304,6 +312,9 @@ export function mcpSendDecision(grant, toolInput, agentName, verify, readEmailLe
   const extra = Object.keys(toolInput).filter((k) => !MCP_SEND_FIELDS.has(k)
     && !(toolInput[k] === undefined || toolInput[k] === null || toolInput[k] === ''))
   if (extra.length) return { deny: true, kind: 'mcp-send-field', addresses: extra }
+  const nonText = MCP_SEND_TEXT_FIELDS.filter((k) => toolInput[k] !== undefined && toolInput[k] !== null
+    && typeof toolInput[k] !== 'string')
+  if (nonText.length) return { deny: true, kind: 'mcp-send-field', addresses: nonText.map((k) => `${k} (nem szoveg)`) }
   if (Object.hasOwn(toolInput, 'reply_to_folder') && !Object.hasOwn(toolInput, 'reply_to_uid')
     && !(toolInput.reply_to_folder === undefined || toolInput.reply_to_folder === null || toolInput.reply_to_folder === '')) {
     return { deny: true, kind: 'mcp-send-field', addresses: ['reply_to_folder (reply_to_uid nelkul)'] }
@@ -311,6 +322,7 @@ export function mcpSendDecision(grant, toolInput, agentName, verify, readEmailLe
   const unparseable = unparseableRecipients(toolInput)
   if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
   if (!parseAddresses(toolInput.to ?? '').addresses.length) return { deny: true, kind: 'mcp-send-field', addresses: ['to (ures)'] }
+  if (!toolInput.subject && !toolInput.body) return { deny: true, kind: 'mcp-send-field', addresses: ['subject es body (ures)'] }
   const bad = unverifiedRecipients(toolInput, verify)
   if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
   const pin = pinCheck(grant.server, grant.pin, agentName)

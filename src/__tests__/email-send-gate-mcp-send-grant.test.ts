@@ -41,6 +41,10 @@ describe('the grant validators (the gate and its scaffold twin agree)', () => {
     ['server with space', [{ ...GRANT, server: 'posta info' }], false],
     ['plugin server', [{ ...GRANT, server: 'plugin_x_y' }], false],
     ['connector server', [{ ...GRANT, server: 'claude_ai_Gmail' }], false],
+    ['server with double underscore', [{ ...GRANT, server: 'posta__info' }], false],
+    ['server starting with underscore', [{ ...GRANT, server: '_posta' }], false],
+    ['server ending with underscore', [{ ...GRANT, server: 'posta_' }], false],
+    ['server with single inner underscore', [{ ...GRANT, server: 'posta_info' }], true],
     ['duplicate', [GRANT, GRANT], false],
     ['too many', Array.from({ length: 17 }, (_, i) => ({ ...GRANT, server: `s${i}` })), false],
   ]
@@ -74,7 +78,7 @@ describe('gateDecision routes a send_email call', () => {
 describe('mcpSendDecision', () => {
   it('passes a plain letter at level 2, bound, pinned, ledger recipients', () => {
     expect(decide(letter)).toEqual({ deny: false, kind: 'mcp-send-grant' })
-    expect(decide({ ...letter, cc: ['b@example.hu'], bcc: 'b@example.hu', reply_to_uid: 42, reply_to_folder: 'INBOX' }).deny).toBe(false)
+    expect(decide({ ...letter, cc: ['b@example.hu'], bcc: 'b@example.hu', reply_to_uid: '42', reply_to_folder: 'INBOX' }).deny).toBe(false)
   })
   it('only at level 2: level 1 and level 3 are refused (no send without a per-letter approval)', () => {
     expect(decide(letter, { level: 1 })).toEqual({ deny: true, kind: 'mcp-send-level', addresses: ['1'] })
@@ -90,6 +94,25 @@ describe('mcpSendDecision', () => {
     expect(decide({ ...letter, html: '' }).deny).toBe(false)
     expect(decide({ ...letter, reply_to_folder: 'INBOX' })).toMatchObject({ kind: 'mcp-send-field' })
     expect(decide('x')).toMatchObject({ kind: 'mcp-send-field' })
+  })
+  it('subject, body, reply_to_uid and reply_to_folder must be strings when present', () => {
+    const bad: Array<[string, unknown]> = [
+      ['body', { text: 'b' }], ['body', ['b']], ['body', 7], ['body', true],
+      ['subject', ['s']], ['subject', 1],
+      ['reply_to_uid', { uid: 42 }], ['reply_to_uid', 42], ['reply_to_uid', ['42']],
+      ['reply_to_folder', ['INBOX']],
+    ]
+    for (const [k, v] of bad) {
+      const input = k === 'reply_to_folder' ? { ...letter, reply_to_uid: '42', [k]: v } : { ...letter, [k]: v }
+      expect(decide(input), `${k}=${JSON.stringify(v)}`).toEqual({ deny: true, kind: 'mcp-send-field', addresses: [`${k} (nem szoveg)`] })
+    }
+    expect(decide({ ...letter, subject: null, reply_to_uid: undefined }).deny).toBe(false)
+  })
+  it('a letter with neither subject nor body is refused', () => {
+    expect(decide({ to: 'anna@example.hu' })).toEqual({ deny: true, kind: 'mcp-send-field', addresses: ['subject es body (ures)'] })
+    expect(decide({ to: 'anna@example.hu', subject: '', body: '' })).toMatchObject({ kind: 'mcp-send-field' })
+    expect(decide({ to: 'anna@example.hu', subject: 's' }).deny).toBe(false)
+    expect(decide({ to: 'anna@example.hu', body: 'b' }).deny).toBe(false)
   })
   it('an empty to is refused', () => {
     expect(decide({ subject: 's', body: 'b' })).toMatchObject({ kind: 'mcp-send-field' })
