@@ -1574,7 +1574,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   // covered by the self-pace block + the #0 CLAUDE.md doctrine.
   if (agentGetsEmailGate(name)) {
     injectEmailSendGate(existing, hasThreadReplyCapability(name, readAgentCapabilities(name)), name)
-    if (readAgentSendExceptions(name)) injectEmailApprovalGate(existing)
+    if (readAgentSendExceptions(name) || readAgentMcpSendGrant(name)) injectEmailApprovalGate(existing)
     else removeEmailApprovalGate(existing)
   }
   if (agentGetsGovernanceGates(name)) injectSelfPaceGate(existing)
@@ -2096,6 +2096,58 @@ export function readAgentSendExceptions(name: string): AgentSendException | null
       || !flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) || new Set(flags).size !== flags.length) return null
     return entry
   } catch { return null }
+}
+
+// MCPSENDGRANT3581: the twin of validMcpSendGrant in scripts/email-send-gate.mjs (a shared-vector test runs both).
+// An agent with a valid "mcpSend" grant gets the py approval gate bound, as one with an "agents" grant does: the send
+// gate passes a granted MCP send only when that gate is bound (agentApprovalGateBound).
+const MCP_SEND_SERVER_RX = /^[A-Za-z0-9_-]{1,64}$/
+const MCP_SEND_TOOLS = new Set(['send_email'])
+const MCP_SEND_MAX_ITEMS = 16
+function canonicalAbsolutePath(p: unknown): boolean {
+  return typeof p === 'string' && p.length > 1 && isAbsolute(p) && !p.includes(',')
+    && !p.split('/').slice(1).some((s) => s === '' || s === '.' || s === '..')
+}
+const validPinHash = (h: unknown): boolean => h === null || (typeof h === 'string' && /^[0-9a-f]{64}$/.test(h))
+function validMcpSendPin(pin: unknown): boolean {
+  if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false
+  const p = pin as Record<string, unknown>
+  const keys = Object.keys(p).sort().join(',')
+  if (p.type === 'http' || p.type === 'sse') {
+    return keys === 'headersSha256,type,url' && typeof p.url === 'string' && /^https:\/\/[^\s]+$/.test(p.url)
+      && validPinHash(p.headersSha256)
+  }
+  if (p.type === 'stdio') {
+    return keys === 'args,command,cwd,envSha256,type' && canonicalAbsolutePath(p.command)
+      && Array.isArray(p.args) && p.args.every((a) => typeof a === 'string')
+      && (p.cwd === null || canonicalAbsolutePath(p.cwd)) && validPinHash(p.envSha256)
+  }
+  return false
+}
+export function validMcpSendGrant(list: unknown): boolean {
+  if (!Array.isArray(list) || list.length === 0 || list.length > MCP_SEND_MAX_ITEMS) return false
+  const names = new Set<string>()
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const i = item as Record<string, unknown>
+    if (Object.keys(i).sort().join(',') !== 'pin,server,tool') return false
+    if (typeof i.server !== 'string' || !MCP_SEND_SERVER_RX.test(i.server)
+      || i.server.includes('__') || i.server.startsWith('_') || i.server.endsWith('_')
+      || i.server.startsWith('plugin_') || i.server.startsWith('claude_ai_')) return false
+    if (typeof i.tool !== 'string' || !MCP_SEND_TOOLS.has(i.tool) || !validMcpSendPin(i.pin)) return false
+    const full = `mcp__${i.server}__${i.tool}`
+    if (names.has(full)) return false
+    names.add(full)
+  }
+  return true
+}
+export function readAgentMcpSendGrant(name: string): boolean {
+  try {
+    const config = JSON.parse(readFileSync(join(STORE_DIR, 'agent-send-exceptions.json'), 'utf8'))
+    const ms = config?.mcpSend
+    if (!ms || typeof ms !== 'object' || Array.isArray(ms) || !Object.hasOwn(ms, name)) return false
+    return validMcpSendGrant(ms[name])
+  } catch { return false }
 }
 
 // Mirror the tracked project settings, including their timeout and rc guard.
@@ -3797,7 +3849,7 @@ function renderPostureBlock(text: string, posture: QuarantineReaderPosture): str
 // production passes nothing (the profile is read from the agent's config) and
 // only tests supply one, so the opt-in gate can be exercised without writing a
 // fixture into templates/profiles/ where every other suite would see it.
-export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemplate, readExceptionConfig = readAgentSendExceptions): boolean {
+export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemplate, readExceptionConfig = readAgentSendExceptions, readMcpSendGrant = readAgentMcpSendGrant): boolean {
   if (name === MAIN_AGENT_ID) return false
   const settingsPath = agentSettingsPath(name)
   if (!existsSync(settingsPath)) return false
@@ -3819,7 +3871,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     ? hookCommand(join(PROJECT_ROOT, 'scripts', 'email-send-gate.mjs'), [EMAIL_THREAD_REPLY_FLAG, EMAIL_AGENT_FLAG, name])
     : hookCommand(join(PROJECT_ROOT, 'scripts', 'email-send-gate.mjs'), [EMAIL_AGENT_FLAG, name])
   const approvalExpected: Record<string, unknown> = {}
-  if (readExceptionConfig(name)) injectEmailApprovalGate(approvalExpected)
+  if (readExceptionConfig(name) || readMcpSendGrant(name)) injectEmailApprovalGate(approvalExpected)
   const expectedApprovals = ((approvalExpected.hooks as Record<string, unknown> | undefined)?.PreToolUse ?? []) as unknown[]
   // EXACTAPPROVALREMOVE: count on the SAME exact-command match removeEmailApprovalGate
   // uses, not a substring -- an entry carrying the exact approval hook plus sibling
