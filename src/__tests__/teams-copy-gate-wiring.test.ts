@@ -1,6 +1,6 @@
 /**
  * TEAMSCOPYGATE2-1218: the outgoing-copy gate on the Teams send tools, sub-agent half: the scaffold injector, a fresh
- * render, and the boot migration (ensureTeamsCopyGate). The scaffold matcher names the same six tools as the main
+ * render, and the boot migration (ensureTeamsCopyGate). The scaffold matcher names the same ten tools as the main
  * agent's committed .claude/settings.json, and the hook's own dispatch recognises every one of them.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
@@ -24,7 +24,8 @@ import { AGENTS_BASE_DIR } from '../web/agent-config.js'
 
 const TEST_AGENT = 'teams-copy-gate-probe'
 const agentRoot = (n: string) => join(AGENTS_BASE_DIR, n)
-const TEAMS_SEND_TOOLS = ['reply', 'edit_message', 'create_poll', 'dm_member', 'post_to_channel', 'send_file']
+const TEAMS_SEND_TOOLS = ['reply', 'edit_message', 'create_poll', 'dm_member', 'post_to_channel', 'send_file',
+  'send_activity_notification', 'status_update', 'create_planner_task', 'create_channel']
   .map((t) => `mcp__plugin_teams_teams__${t}`)
 
 function cleanup(): void {
@@ -57,7 +58,7 @@ describe('scope and matcher', () => {
     expect(ensureTeamsCopyGate(MAIN_AGENT_ID)).toBe(false)
   })
 
-  it('names the six Teams send tools, the same matcher as the main agent project settings', () => {
+  it('names the ten Teams send tools, the same matcher as the main agent project settings', () => {
     expect(TEAMS_COPY_GATE_MATCHER.split('|')).toEqual(TEAMS_SEND_TOOLS)
     const main = readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8')
     expect(main).toContain(`"matcher": "${TEAMS_COPY_GATE_MATCHER}"`)
@@ -115,6 +116,26 @@ describe('the final settings file', () => {
     expect(teamsEntries(after)).toHaveLength(1)
     expect(copyEntries(after).some((e) => e.matcher === TELEGRAM_COPY_GATE_MATCHER)).toBe(true)
     expect(copyEntries(after).some((e) => e.matcher === SLACK_COPY_GATE_MATCHER)).toBe(true)
+  })
+
+  it('the migration replaces an earlier, shorter Teams list (TEAMSCOPYGATE3-1218): the gate runs once', () => {
+    render(TEST_AGENT)
+    const path = agentSettingsPath(TEST_AGENT)
+    const s = JSON.parse(readFileSync(path, 'utf-8')) as { hooks: { PreToolUse: Entry[] } }
+    const older = TEAMS_COPY_GATE_MATCHER.split('|').slice(0, 6).join('|')
+    for (const e of s.hooks.PreToolUse) if (e.matcher === TEAMS_COPY_GATE_MATCHER) e.matcher = older
+    // A copy-gate entry that names a Teams tool next to another tool is not an earlier Teams list: it stays.
+    const mixed = `${older}|mcp__plugin_slack-channel_slack__reply`
+    s.hooks.PreToolUse.push({ ...copyEntries(s)[0], matcher: mixed })
+    writeFileSync(path, JSON.stringify(s, null, 2))
+
+    expect(ensureTeamsCopyGate(TEST_AGENT)).toBe(true)
+    const matchers = copyEntries(JSON.parse(readFileSync(path, 'utf-8'))).map((e) => e.matcher)
+    expect(matchers.filter((m) => m === TEAMS_COPY_GATE_MATCHER)).toHaveLength(1)
+    expect(matchers).not.toContain(older)
+    expect(matchers).toContain(mixed)
+    expect(matchers).toContain(TELEGRAM_COPY_GATE_MATCHER)
+    expect(matchers).toContain(SLACK_COPY_GATE_MATCHER)
   })
 
   it('is a no-op on a wired agent (no rewrite churn at every boot)', () => {

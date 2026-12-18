@@ -6573,42 +6573,64 @@ def http_channel_gate(cmd: str) -> None:
 
 # TEAMSCOPYGATE2-1218: the Adaptive Card keys whose string value the recipient reads (TextBlock and TextRun text,
 # FactSet title/value, Action title, Input label/placeholder/value, ChoiceSet choice title, fallback/alt/error text).
+# TEAMSCOPYGATE3-1218: plus an action's tooltip (schema 1.5: "displayed to the end user as they hover"). Measured on
+# the official schemas (microsoft/AdaptiveCards schemas/1.5.0 and 1.6.0): no other string key is shown text.
 # The subtrees under TEAMS_CARD_HIDDEN never reach the screen: submit data, the msteams mention entities (their text
 # repeats the body's <at> mention) and the automatic refresh action. Only object-valued keys are listed: a string
 # value (url, id, type, style) is skipped anyway, because it is not in TEAMS_CARD_SHOWN. `authentication` is read on
 # purpose: its text and button titles are shown on the sign-in prompt.
-TEAMS_CARD_SHOWN = frozenset({"text", "title", "value", "label", "placeholder", "fallbackText", "altText", "errorMessage"})
+# Keys are compared lowercased (TEAMSCOPYGATE3-1218): the JS renderer reads them case-exact, a Teams client was not
+# measured, so "Text" is read too (the loud side).
+TEAMS_CARD_SHOWN = frozenset({"text", "title", "value", "label", "placeholder", "fallbacktext", "alttext",
+                              "errormessage", "tooltip"})
 TEAMS_CARD_HIDDEN = frozenset({"data", "msteams", "refresh"})
+# TEAMSCOPYGATE3-1218: where `value` is a raw value, not shown (schema: Input.Choice "The raw value for the choice",
+# ChoiceSet/Toggle the selected choice or valueOn/valueOff, Date/Time a YYYY-MM-DD / HH:MM): an accentless multi-word
+# choice value would otherwise block the send. A FactSet fact's and an Input.Text's value are shown and still read.
+TEAMS_CARD_RAW_VALUE_TYPES = frozenset({"input.choice", "input.choiceset", "input.toggle", "input.date", "input.time"})
 
 
-def _teams_card_texts(node, out: list, depth: int = 0) -> None:
+def _teams_card_texts(node, out: list, depth: int = 0, raw_value: bool = False) -> None:
     """The shown strings of an Adaptive Card. A RichTextBlock's inlines may be bare strings: read as text. Past a
-    depth of 64 the rest is read as it is (the loud side), so a deep card cannot hide text from the gate."""
+    depth of 64 the rest is read as it is (the loud side), so a deep card cannot hide text from the gate.
+    raw_value: the node is an element of a ChoiceSet's `choices`, whose `value` is not shown."""
     if depth > 64:
         out.append(str(node))
         return
     if isinstance(node, dict):
+        typ = node.get("type")
+        if isinstance(typ, str) and typ.lower() in TEAMS_CARD_RAW_VALUE_TYPES:
+            raw_value = True
         for k, v in node.items():
-            if k in TEAMS_CARD_HIDDEN:
+            kl = k.lower() if isinstance(k, str) else k
+            if kl in TEAMS_CARD_HIDDEN:
                 # Iris's #3631 review: a button's data.dialog (the plugin's task/fetch dialog) opens its card under its
                 # title for the person who clicks: only that documented shape of the data subtree is read.
-                dialog = v.get("dialog") if k == "data" and isinstance(v, dict) else None
-                if isinstance(dialog, dict):
-                    title = dialog.get("title")
-                    if isinstance(title, str) and title.strip():
-                        out.append(title)
-                    _teams_card_texts(dialog.get("card"), out, depth + 1)
+                if kl == "data" and isinstance(v, dict):
+                    for dk, dialog in v.items():
+                        if isinstance(dk, str) and dk.lower() == "dialog" and isinstance(dialog, dict):
+                            for ck, cv in dialog.items():
+                                ckl = ck.lower() if isinstance(ck, str) else ck
+                                if ckl == "title" and isinstance(cv, str) and cv.strip():
+                                    out.append(cv)
+                                elif ckl == "card":
+                                    _teams_card_texts(cv, out, depth + 1)
                 continue
-            if k in TEAMS_CARD_SHOWN and isinstance(v, str):
+            if kl == "value" and raw_value:
+                continue
+            if kl in TEAMS_CARD_SHOWN and isinstance(v, str):
                 if v.strip():
                     out.append(v)
-            elif k == "inlines" and isinstance(v, (list, tuple)):
+            elif kl == "inlines" and isinstance(v, (list, tuple)):
                 for i in v:
                     if isinstance(i, str):
                         if i.strip():
                             out.append(i)
                     else:
                         _teams_card_texts(i, out, depth + 1)
+            elif kl == "choices" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, raw_value=True)
             elif isinstance(v, (dict, list, tuple)):
                 _teams_card_texts(v, out, depth + 1)
     elif isinstance(node, (list, tuple)):
@@ -6623,6 +6645,15 @@ def teams_extra_texts(tool_input: dict) -> list:
     shown on its card too, but it is NOT read: a file name is an identifier, and an accentless one (szamla-2026.pdf)
     is the usual, deliberate form, which the accent rule would block (measured)."""
     got = []
+    # TEAMSCOPYGATE3-1218: create_planner_task's title, description and checklist titles and create_channel's
+    # description are prose people read in Planner and on the channel (no reply tool carries these keys). A channel's
+    # name is not read: at most 50 characters, an identifier like a file name.
+    got += [str(tool_input[f]) for f in ("title", "description") if tool_input.get(f)]
+    checklist = tool_input.get("checklist")
+    if isinstance(checklist, (list, tuple)):
+        got += [s for s in (str(c) for c in checklist) if s.strip()]
+    elif checklist:
+        got.append(str(checklist))
     card = tool_input.get("card")
     if isinstance(card, (dict, list, tuple)):
         _teams_card_texts(card, got)
@@ -7162,12 +7193,14 @@ def main():
         # Discord: a backslash is a literal the author typed, so no MarkdownV2
         # unescaping.
         channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
-    if re.search(r"teams.*__(reply|edit_message|create_poll|dm_member|post_to_channel|send_file)$", tool, re.I):
+    if re.search(r"teams.*__(reply|edit_message|create_poll|dm_member|post_to_channel|send_file|send_activity_notification|status_update|create_planner_task|create_channel)$", tool, re.I):
         # REVFOLLOW3564T65 (3): the Teams send tools had no matcher and no branch here, so no Teams text was
         # audited. create_poll carries its text in question and options (read by collect_channel_body). Teams
         # markdown is like Slack's: no MarkdownV2 unescaping.
-        # TEAMSCOPYGATE2-1218: dm_member and post_to_channel send `text`, send_file its `caption` and the file
-        # name; the reply card, user_cards and citations are read too (teams_extra_texts).
+        # TEAMSCOPYGATE2-1218: dm_member and post_to_channel send `text`, send_file its `caption` (the file name is
+        # not read); the reply card, user_cards and citations are read too (teams_extra_texts).
+        # TEAMSCOPYGATE3-1218: send_activity_notification (the activity feed) and status_update (the 1:1 progress
+        # line) send `text`; create_planner_task and create_channel their prose fields (teams_extra_texts).
         channel_gate(tool_input, "Teams", unescape_mdv2=False)  # exits; never falls through
     if re.search(r"gromzo.*__reply$", tool, re.I):
         # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before
