@@ -9,6 +9,7 @@ import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
+import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, renderPermissionChange, verifiedPermissionChange } from '../web/permission-change-spec.js'
 import type { MxdDashRequest, MxdDashReply } from '../web/mxd-dash.js'
 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
@@ -69,7 +70,7 @@ describe('the capability probe, before every post', () => {
     const f = fake(ready)
     expect(await postAgentCreateToGromzo(a, 'en', f.deps)).toBe('posted')
     const post = f.calls.find((c) => c.verb === 'decision_post')!
-    expect(post).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'create_agent', fields: { text: renderAgentSpec(SPEC, a.content_hash!, 'en'), spec_hash: a.content_hash } })
+    expect(post).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'create_agent', fields: { title: 'New agent', body: renderAgentSpec(SPEC, a.content_hash!, 'en'), spec_hash: a.content_hash } })
     expect(JSON.stringify(post)).not.toContain('AZ ÜGYNÖK SAJÁT LEÍRÁSA')
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
   })
@@ -265,7 +266,7 @@ describe('voice_action on the owner\'s Gromzo app', () => {
     const a = voiceRequest()
     const f = fake(ready)
     expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
-    expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'voice_action', fields: { text: renderVoiceAction(VSPEC, a.content_hash!, 'hu'), spec_hash: a.content_hash } })
+    expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'voice_action', fields: { title: 'Javaslat egy beszélgetésből', body: renderVoiceAction(VSPEC, a.content_hash!, 'hu'), spec_hash: a.content_hash } })
   })
   it('a tampered stored text is not posted', async () => {
     const a = voiceRequest()
@@ -307,5 +308,92 @@ describe('voice_action on the owner\'s Gromzo app', () => {
     const f = fake(() => ({ ok: false, error: 'x' }))
     expect(sweepGromzoConsumingOnStart(f.deps)).toEqual([v.id])
     expect(f.alerts[0].startsWith('[voice_action]')).toBe(true)
+  })
+})
+
+// GROMZOPERMCHG1217: every kind's row carries a title (the three apps drop a row without one), and a permission_change
+// request goes out only in the sharing gate's own form (permission-change-spec.ts is its only filter).
+describe('every kind has a title; permission_change on the owner\'s Gromzo app', () => {
+  it('every kind has a non-empty title in both languages, and every post carries title, body and spec_hash only', async () => {
+    for (const k of Object.values(GROMZO_KINDS)) for (const lang of ['hu', 'en'] as const) expect(k.title[lang].trim(), `${k.label} ${lang}`).not.toBe('')
+    const a = request()
+    const f = fake(ready)
+    await postApprovalToGromzo(a, 'hu', f.deps)
+    const post = f.calls.find((c) => c.verb === 'decision_post')!
+    expect(Object.keys(post.fields as object).sort()).toEqual(['body', 'spec_hash', 'title'])
+    expect((post.fields as Record<string, string>).title).toBe('Új ügynök létrehozása')
+  })
+
+  const INPUT = { fileId: '1AbC', emailAddress: 'konyvelo@example.com', role: 'reader', type: 'user' }
+  function permRequest(input: Record<string, unknown> = INPUT, op = 'gdrive.addPermission', agentText = 'Megosztás a könyvelővel.'): Approval {
+    const canon = gateCanonical({ op, input })
+    const block = gateSummaryBlock(op, input, sha(canon), PERMISSION_OPS[op] ?? null)
+    return createApproval({ id: `pc-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'marveen', category: 'permission_change', action_description: `${agentText}\n${block}`, action_payload: canon, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(canon) })
+  }
+  const answered = (choice: string): MxdDashReply => ({ ok: true, state: 'answered', choice, note: '', hash: MXD_HASH, consumed: false })
+  // #3588: the decision is pushed to the acting agent through the core; on the card's path it must go out once
+  const decisionPushes = (id: string) => (getDb().prepare("SELECT to_agent, content FROM agent_messages WHERE from_agent = 'system' AND content LIKE ?").all(`[APPROVAL_DECISION] id=${id} %`) as Array<{ to_agent: string; content: string }>)
+
+  it('a request in the gate\'s form: posted with kind permission_change, the title and the rendered body', async () => {
+    const a = permRequest()
+    const f = fake(ready)
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'permission_change', fields: {
+      title: 'Jogosultság-változás', body: renderPermissionChange(verifiedPermissionChange(a)!, 'hu'), spec_hash: a.content_hash,
+    } })
+    expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
+  })
+  it('a public share: the body\'s first line is the warning', async () => {
+    const a = permRequest({ fileId: '1', role: 'reader', type: 'anyone' }, 'gdrive.shareFile')
+    const f = fake(ready)
+    expect(await postApprovalToGromzo(a, 'en', f.deps)).toBe('posted')
+    const body = (f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).body
+    expect(body.split('\n')[0]).toMatch(/^WARNING: PUBLIC share/)
+  })
+  it('a hand-assembled row (an agent can file anything here): not posted, mxd not even probed', async () => {
+    const forged = [
+      createApproval({ id: 'pc-forged-1', agent_id: 'samu', category: 'permission_change', action_description: 'Megosztás olvasásra, kérlek hagyd jóvá.', action_payload: null, timeout_at: null, content_hash: 'a'.repeat(64) }),
+      createApproval({ id: 'pc-forged-2', agent_id: 'samu', category: 'permission_change', action_description: 'x', action_payload: JSON.stringify({ op: 'gdrive.shareFile', input: INPUT }), timeout_at: null, content_hash: 'b'.repeat(64) }),
+      // the hash and the payload agree, the description does not hold the gate's block
+      (() => { const canon = gateCanonical({ op: 'gdrive.shareFile', input: INPUT }); return createApproval({ id: 'pc-forged-3', agent_id: 'samu', category: 'permission_change', action_description: 'muvelet: gdrive.shareFile, szerep: reader', action_payload: canon, timeout_at: null, content_hash: sha(canon) }) })(),
+      // an op outside the gate's six, hashed right, with its block
+      permRequest(INPUT, 'gdrive.deleteFile'),
+    ]
+    for (const a of forged) {
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, 'hu', f.deps), a.id).toBe('not_verifiable')
+      expect(f.calls).toEqual([])
+      expect(getApprovalGromzoPost(a.id)).toBeUndefined()
+    }
+  })
+  it('an mxd older than the decisions verbs: old_mxd, alerted with the permission_change label, no row', async () => {
+    const a = permRequest()
+    const f = fake(() => ({ ok: false, error: 'unknown_verb' }))
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('old_mxd')
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0].startsWith('[permission_change]')).toBe(true)
+    expect(getApprovalGromzoPost(a.id)).toBeUndefined()
+  })
+  it('approved on the phone: mxd spends its row (kind and gate permission_change), the core approves; the approval itself stays unconsumed for the gate', async () => {
+    const a = permRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : r.verb === 'decision_consume' ? { ok: true } : { ok: false, error: 'x' }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'approved' }])
+    expect(f.calls.find((c) => c.verb === 'decision_consume')).toEqual({ verb: 'decision_consume', kind: 'permission_change', hash: MXD_HASH, gate: 'permission_change' })
+    const row = getApproval(a.id)!
+    expect(row.status).toBe('approved')
+    expect(row.consumed_at ?? null).toBeNull()
+    await gromzoDecisionTick(f.deps)
+    expect(decisionPushes(a.id).map((m) => [m.to_agent, m.content.includes('status=approved')])).toEqual([['marveen', true]])
+  })
+  it('rejected on the phone: rejected, nothing spent', async () => {
+    const a = permRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('reject') : { ok: false, error: 'x' }))
+    await gromzoDecisionTick(f.deps)
+    expect(getApproval(a.id)!.status).toBe('rejected')
+    expect(f.calls.some((c) => c.verb === 'decision_consume')).toBe(false)
+    await gromzoDecisionTick(f.deps)
+    expect(decisionPushes(a.id).map((m) => [m.to_agent, m.content.includes('status=rejected')])).toEqual([['marveen', true]])
   })
 })

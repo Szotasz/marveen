@@ -1,4 +1,5 @@
-import { postAgentCreateToGromzo } from '../agent-create-gromzo.js'
+import { postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
+import { PERMISSION_CHANGE_CATEGORY } from '../permission-change-spec.js'
 import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
 import { getSecret } from '../vault.js'
 import { randomUUID } from 'node:crypto'
@@ -168,14 +169,17 @@ export function approvalsPageUrl(publicUrl: string = DASHBOARD_PUBLIC_URL, port:
 // tests. Plain text (no markdown escaping concerns), proper accents: this is
 // outgoing copy.
 // APPROVALTAGEN1108: in [lang] (approval-texts.ts), the install's explicit AGENT_TEXT_LANG by default.
-export function buildOwnerApprovalText(approval: Approval, lang: ApprovalLang = approvalTextLang()): string {
+// GROMZOPERMCHG1217: with [gromzoPosted] (the request's card went out to the owner's Gromzo app) the decision line
+// names the app, and the dashboard is the fallback line below it.
+export function buildOwnerApprovalText(approval: Approval, lang: ApprovalLang = approvalTextLang(), gromzoPosted = false): string {
   const t = OWNER_TEXT[lang]
   return [
     `${t.requestTag} ${approval.agent_id} | ${approval.category}`,
     approval.action_description,
     `${t.expires}: ${formatExpiry(approval.timeout_at, lang)}`,
-    t.decideOnDashboard(approval.id),
-    approvalsPageUrl(),
+    ...(gromzoPosted
+      ? [t.decideOnGromzo, t.orOnDashboard(approvalsPageUrl(), approval.id)]
+      : [t.decideOnDashboard(approval.id), approvalsPageUrl()]),
   ].join('\n')
 }
 
@@ -284,13 +288,42 @@ export const teamsCardDeps: TeamsCardDeps = {
 /** AGENTCREATEPR3-1119: the owner's channel ask of a filed agent_create request (a server-filed request: the text is the
  *  server's). A seam for the test that a failing delivery leaves the request pending. */
 const notifyAgentCreateDefault = (approval: Approval, lang: ApprovalLang): void => {
-  notifyOwner(approval, null, true, lang)
-  // AGENTCREATEPR3-1119: also on the owner's Gromzo app when mxd can take decisions (never blocks; logged when not)
-  void postAgentCreateToGromzo(approval, lang)
+  // AGENTCREATEPR3-1119: also on the owner's Gromzo app when mxd can take decisions (never blocks; logged when not).
+  // GROMZOPERMCHG1217: the owner's notice waits for its outcome (bounded) to say where to decide.
+  notifyOwner(approval, null, true, lang, startGromzoPost(postAgentCreateToGromzo, approval, lang))
   // APPROVALTGBOT1128: also with the separate Telegram approval bot when it is switched on (never blocks; logged when not)
   void postAgentCreateToTelegramBot(approval, lang, telegramApprovalDeps)
 }
 let agentCreateNotifier = notifyAgentCreateDefault
+/** GROMZOPERMCHG1217: the Gromzo post of an agent-filed permission_change request (a seam for the tests). The post is its
+ *  own filter: only a stored call the sharing gate would accept goes out (permission-change-spec.ts). */
+let permissionChangeGromzoPoster = (approval: Approval, lang: ApprovalLang): Promise<unknown> => postApprovalToGromzo(approval, lang)
+export function _setPermissionChangeGromzoPosterForTest(fn: ((approval: Approval, lang: ApprovalLang) => Promise<unknown>) | null): void {
+  permissionChangeGromzoPoster = fn ?? ((approval, lang) => postApprovalToGromzo(approval, lang))
+}
+
+/** GROMZOPERMCHG1217 (Samu 102413): the longest the owner's channel notice waits for the Gromzo post's outcome. One post
+ *  is two mxd calls of MXD_DASH_TIMEOUT_MS (5 s) per exchange, and a call can retry its exchange once (a re-issued
+ *  token), so the calls alone do not bound it tightly; past this the notice goes with today's text. */
+export const GROMZO_NOTICE_WAIT_MS = 10_000
+let gromzoNoticeWaitMs = GROMZO_NOTICE_WAIT_MS
+export function _setGromzoNoticeWaitMsForTest(ms: number | null): void { gromzoNoticeWaitMs = ms ?? GROMZO_NOTICE_WAIT_MS }
+
+/** Starts a Gromzo post; a poster that throws (at once or later) only means "not posted", never a lost notice. */
+function startGromzoPost(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): Promise<unknown> {
+  try { return post(approval, lang).catch(() => 'error') } catch { return Promise.resolve('error') }
+}
+
+/** True only when the post said 'posted' within the wait. */
+async function gromzoPostedWithin(post: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      post.then((o) => o === 'posted', () => false),
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms) }),
+    ])
+  } finally { if (timer) clearTimeout(timer) }
+}
 function notifyAgentCreateOwner(approval: Approval, lang: ApprovalLang): void { agentCreateNotifier(approval, lang) }
 /** Test seam: the owner's channel ask of one request, as a server-filed one. */
 export function _notifyOwnerForTest(approval: Approval, lang: ApprovalLang): void { notifyOwner(approval, null, true, lang) }
@@ -300,7 +333,7 @@ export function _setAgentCreateNotifierForTest(fn: ((approval: Approval, lang: A
   agentCreateNotifier = fn ?? notifyAgentCreateDefault
 }
 
-function notifyOwner(approval: Approval, chatApprovedMessageId: number | string | null = null, serverFiled = false, filedLang?: ApprovalLang): void {
+function notifyOwner(approval: Approval, chatApprovedMessageId: number | string | null = null, serverFiled = false, filedLang?: ApprovalLang, gromzoPost?: Promise<unknown>): void {
   const informative = chatApprovedMessageId != null
   // the delivery leaves a mark ON THE ROW, not only in the log. A log
   // line is not queryable state -- the row is what every later reader
@@ -321,6 +354,9 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     ? buildOwnerChatApprovedText(approval, chatApprovedMessageId, lang)
     : buildOwnerApprovalText(approval, lang)
   void (async () => {
+    // GROMZOPERMCHG1217 (Samu 102413): when the request's card went out to the owner's Gromzo app (bounded wait), the
+    // decision line names the app; any other outcome, an error or the wait running out: today's text, letter for letter.
+    if (!informative && gromzoPost && await gromzoPostedWithin(gromzoPost, gromzoNoticeWaitMs)) text = buildOwnerApprovalText(approval, lang, true)
     // APPROVALSLACK1030 (2): the owner decides with a Slack reaction the server itself checks, when this request may
     // (approval-slack-route.ts); otherwise the normal DM below, saying the decision is on the dashboard.
     // APPROVALSLACK1030 B: with APPROVAL_SLACK_REPLIES on, the same one-message path, and the owner's typed reply decides.
@@ -790,7 +826,15 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       approval = getApproval(id) ?? approval
     }
 
-    notifyOwner(approval, chatApprovedMessageId)
+    // GROMZOPERMCHG1217 (Samu 45420): a permission_change request also goes to the owner's Gromzo app (never blocks the
+    // notice: it waits for the outcome, bounded; a row born approved in the chat is not asked again). Narrow on purpose:
+    // no other category is posted from here.
+    if (chatApprovedMessageId == null && approval.category === PERMISSION_CHANGE_CATEGORY) {
+      const lang = (reactionDeps.lang ?? approvalTextLang)()
+      notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang))
+    } else {
+      notifyOwner(approval, chatApprovedMessageId)
+    }
     notifyMainAgent(approval)
     logger.info({ id, agent_id, category, chatApprovedMessageId, forAgent }, chatApprovedMessageId != null ? 'Approval created as already approved in chat' : 'Approval request created')
     json(res, approval, 201)
