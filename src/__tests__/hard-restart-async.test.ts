@@ -146,6 +146,7 @@ vi.mock('../web/hard-restart-verify.js', async (importOriginal) => {
 
 const { hardRestartMarveenChannels, lastMainRespawnAt, mainRespawnInFlight, createMainChannelsSession } = await import('../web/channel-monitor.js')
 const cp = await import('node:child_process')
+const routineAlert = await import('../web/routine-alert.js')
 const { logger } = await import('../logger.js')
 const { mainRespawnHold, _resetMainRespawnHoldForTest } = await import('../web/main-respawn-hold.js')
 
@@ -522,10 +523,16 @@ describe('(e) review F1: no second channels.sh while a restart chain is in fligh
     vi.setSystemTime(new Date('2030-01-01T01:00:00Z')) // past the create grace of the previous test
     vi.mocked(cp.spawn).mockImplementationOnce(fakeChild)
     expect(mainRespawnInFlight()).toBe(false)
+    vi.mocked(routineAlert.sendRoutineAlert).mockClear()
     expect(createMainChannelsSession()).toBe('started')
     expect(channelsSpawns()).toHaveLength(1)
     expect(channelsSpawns()[0][2]).toMatchObject({ detached: true, stdio: 'ignore' })
     expect(guardLogged()).toBe(0)
+    // ALERTINBOX1128: "the main session vanished, restarting it" is about the main agent's own session, so it is
+    // ownerDirect: ALERT_ROUTE=main-agent must not put it into the inbox of the session that is gone.
+    expect(vi.mocked(routineAlert.sendRoutineAlert).mock.calls).toEqual([
+      ['main-session-recreate', expect.stringContaining('session eltűnt'), { ownerDirect: true }],
+    ])
   })
 })
 

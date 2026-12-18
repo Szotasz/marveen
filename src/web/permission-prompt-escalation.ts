@@ -105,7 +105,9 @@ export function escalatePermissionPrompt(
   })
   if (esc.next) states.set(input.session, esc.next)
   else states.delete(input.session)
-  const meta: AlertMeta = { agent: input.label, kind: 'permission-prompt' }
+  // ALERTINBOX1128: ownerDirect, for a sub-agent as well. The alert says that a human has to decide, and the main
+  // agent has been told already (the message above), so ALERT_ROUTE=main-agent must not take it away from the owner.
+  const meta: AlertMeta = { agent: input.label, kind: 'permission-prompt', ownerDirect: true }
   let toldMain = false
   if (esc.notifyMain) {
     try {

@@ -31,7 +31,30 @@ import { logger } from '../logger.js'
 import * as notify from '../notify.js'
 
 // MAINEXTRAHOOKS1123 (c): a sync announces a new extras content to the owner. Here no notice may leave the test.
-vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifySecurityEvent: vi.fn(async () => {}) }))
+// The change notice always goes to the owner, in both switch states and whatever ALERT_ROUTE says. The relay to the
+// main agent's inbox is therefore the REAL implementation behind a spy: a call shows on the spy, and with the route
+// on it would also reach the inbox sink a test registers.
+vi.mock('../notify.js', async (orig) => {
+  const actual = await orig<typeof import('../notify.js')>()
+  return {
+    ...actual,
+    notifySecurityEvent: vi.fn(async () => {}),
+    relayAlertToMainAgent: vi.fn(actual.relayAlertToMainAgent),
+  }
+})
+
+// ALERT_ROUTE and the EXTRA_HOOKS_MAIN_AGENT_WRITE switch come from the settings layer that both notify.ts and
+// agent-scaffold.ts read. A key a test pins here wins; every other key (and every key outside such a test) is the
+// real value. The Slack targets are pinned empty while a route test runs, so nothing can leave the machine.
+const { pinnedSettings } = vi.hoisted(() => ({ pinnedSettings: {} as Record<string, string> }))
+vi.mock('../settings-store.js', async (orig) => {
+  const actual = await orig<typeof import('../settings-store.js')>()
+  return {
+    ...actual,
+    getEffectiveSettingValue: (key: string) =>
+      Object.prototype.hasOwnProperty.call(pinnedSettings, key) ? pinnedSettings[key] : actual.getEffectiveSettingValue(key),
+  }
+})
 
 const TEST_AGENT = 'extra-hooks-probe'
 const MARK = ': extra-hook;'
@@ -372,3 +395,70 @@ describe('(c) the sync announces a change to the owner through notifySecurityEve
   })
 })
 
+// The change notice reports a write that got past the gate, so it goes to the owner through notifySecurityEvent in
+// BOTH switch states, even with ALERT_ROUTE=main-agent and an inbox sink registered: it is never relayed to the main
+// agent's inbox. The route is switched on the real way (the settings layer, plus a recorded inbox sink), and the relay
+// is the real one behind a spy, so a call to it fails these tests twice: on the spy and in the inbox.
+describe('the change notice goes to the owner in both switch states, never to the main agent inbox', () => {
+  const SWITCH = 'EXTRA_HOOKS_MAIN_AGENT_WRITE'
+  const inbox: string[] = []
+  const owner = () => vi.mocked(notify.notifySecurityEvent).mock.calls.map((c) => String(c[0]))
+  const relayed = () => vi.mocked(notify.relayAlertToMainAgent).mock.calls
+  const flush = () => new Promise((r) => setTimeout(r, 50))
+  // Forgets the in-process digest the way a dashboard restart does (the same as in the (c) block above).
+  const restart = () => (scaffold as unknown as { logExtraHooksDigest: (p?: string) => void })
+    .logExtraHooksDigest(join(agentRoot, 'elsewhere', 'none.json'))
+  const switchOn = () => scaffold.extraHooksMainAgentWriteOn()
+
+  beforeEach(() => {
+    Object.assign(pinnedSettings, { ALERT_ROUTE: 'main-agent', NOTIFY_SLACK_TARGET: '', NOTIFY_SLACK_ALERT_TARGET: '' })
+    inbox.length = 0
+    notify.setAlertInboxSink((text) => { inbox.push(text) })
+    vi.mocked(notify.notifySecurityEvent).mockClear()
+    vi.mocked(notify.relayAlertToMainAgent).mockClear()
+  })
+  afterEach(() => {
+    notify.setAlertInboxSink(null)
+    for (const k of Object.keys(pinnedSettings)) delete pinnedSettings[k]
+  })
+
+  // First sync (a new file) and a changed script: two notices. The first is let out before the script changes, as in
+  // the (c) block: two notices fired in the same tick were measured to reach the mocked module only once under the
+  // test runner. Then waits until both are routed somewhere, and a bit more, so a late relay call would still be seen.
+  async function syncTwice(): Promise<void> {
+    restart()
+    render(config([GATE]))
+    await flush()
+    writeFileSync(join(PROJECT_ROOT, gateRel), 'import sys\nsys.exit(0)  # changed for the route test\n')
+    ensureExtra(TEST_AGENT, configPath)
+    await vi.waitFor(() => { expect(owner().length + relayed().length).toBeGreaterThanOrEqual(2) }, { timeout: 5000, interval: 10 })
+    await flush()
+  }
+
+  function expectOwnerOnly(): void {
+    expect(owner()).toHaveLength(2)
+    for (const text of owner()) expect(text).toContain(gateRel)
+    expect(relayed()).toEqual([])
+    expect(inbox).toEqual([])
+  }
+
+  it('control: with this setup the real relay does take an ordinary alert to the inbox', async () => {
+    expect(await notify.relayAlertToMainAgent('probe alert', { kind: 'probe' })).toBe(true)
+    expect(inbox).toHaveLength(1)
+    expect(inbox[0]).toContain('probe alert')
+  })
+
+  it('switch off (the default): the owner gets both notices, the relay is never called, the inbox stays empty', async () => {
+    pinnedSettings[SWITCH] = 'off'
+    expect(switchOn()).toBe(false)
+    await syncTwice()
+    expectOwnerOnly()
+  })
+
+  it('switch on: the owner gets both notices, the relay is never called, the inbox stays empty', async () => {
+    pinnedSettings[SWITCH] = 'on'
+    expect(switchOn()).toBe(true)
+    await syncTwice()
+    expectOwnerOnly()
+  })
+})

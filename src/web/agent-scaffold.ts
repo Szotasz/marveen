@@ -1788,6 +1788,8 @@ function logExtraHookProblems(path: string, errors: string[], applied: number): 
 // notifySecurityEvent on a difference: a restart with unchanged files stays silent, the first sync with a non-blank
 // file announces it once, a deleted file is announced too. Whatever the switch says: an operator's hand edit is
 // announced as well. The in-process key below keeps it to one notice per content even with many spawns.
+// The notice always goes to the owner, in both switch states and whatever ALERT_ROUTE says: it reports a write that
+// got past the gate, so it is never relayed to the main agent's inbox.
 let _lastExtraHooksDigest = ''
 export type ExtraHooksNotifier = (text: string) => void
 const defaultExtraHooksNotifier: ExtraHooksNotifier = (text) => {

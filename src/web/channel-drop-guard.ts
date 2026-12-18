@@ -47,6 +47,13 @@ export const DROP_LOOKBACK_MS = 15 * MINUTE_MS
 // The list is either wrong or it is not: one message, then the fleet's 3h re-alert cadence (see channel-intake-monitor).
 export const ALLOWLIST_ALERT_COOLDOWN_MS = 3 * 60 * MINUTE_MS
 
+// ALERTINBOX1128: every alert of this guard is about the MAIN session being deaf to the owner's messages, and only
+// the owner can act (the header's "it arrives while the session is deaf"). So it is ownerDirect: ALERT_ROUTE=main-agent
+// never takes it to the inbox of the agent it is about.
+function ownerDirectAlert(key: string, text: string, cooldownMs?: number): void {
+  sendOwnerActionAlert(key, text, { cooldownMs, ownerDirect: true })
+}
+
 const CHECK_INTERVAL_MS = MINUTE_MS
 // After the boot burst, and off the 30s/45s/90s/100s first ticks of the other channel monitors.
 const INITIAL_DELAY_MS = 75 * 1000
@@ -147,7 +154,7 @@ export function warnIfPrimaryNotAllowlisted(
       { pluginId, file, where },
       'channel-drop-guard: the managed-settings allowlist leaves the primary channel plugin out; this session will get NO inbound channel message',
     )
-    const alert = deps.alert ?? ((key, text, cooldownMs) => { sendOwnerActionAlert(key, text, { cooldownMs }) })
+    const alert = deps.alert ?? ownerDirectAlert
     alert(`channel-allowlist:${pluginId}`, formatNotListedAlert(pluginId, MAIN_CHANNELS_SESSION, file, PROJECT_ROOT), ALLOWLIST_ALERT_COOLDOWN_MS)
     return true
   } catch (err) {
@@ -188,7 +195,7 @@ function resolveDeps(over?: Partial<DropGuardDeps>): DropGuardDeps {
     transcriptDirs: () => mainTranscriptDirs(),
     scan: scanTranscripts,
     transcriptsExist: anyTranscriptIn,
-    alert: (key, text, cooldownMs) => { sendOwnerActionAlert(key, text, { cooldownMs }) },
+    alert: ownerDirectAlert,
     ...over,
   }
 }

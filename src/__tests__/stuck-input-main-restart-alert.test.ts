@@ -31,7 +31,7 @@ describe('parkedGiveUpAlertText', () => {
 
   it('the watcher passes whether the session is the main channels session', () => {
     const src = readFileSync(new URL('../web/stuck-input-watcher.ts', import.meta.url), 'utf-8')
-    expect(src).toContain('sendAlert(parkedGiveUpAlertText(label, true))')
+    expect(src).toContain("sendAlert(parkedGiveUpAlertText(label, true), { kind: 'main-parked-give-up', ownerDirect: true })")
     expect(src).toContain("createAgentMessage('system', MAIN_AGENT_ID, parkedGiveUpOrchestratorText(label, session))")
     expect(src).not.toMatch(/sendAlert\(`[^`]*\/api\/agents\/\$\{label\}\/restart/)
   })
@@ -46,7 +46,7 @@ describe('parkedGiveUpAlertText', () => {
     const end = src.indexOf('}', src.indexOf('createAgentMessage(', elseIdx))
     const mainBranch = src.slice(start, elseIdx)
     const elseBranch = src.slice(elseIdx, end)
-    expect(mainBranch).toContain('sendAlert(parkedGiveUpAlertText(label, true))')
+    expect(mainBranch).toContain("sendAlert(parkedGiveUpAlertText(label, true), { kind: 'main-parked-give-up', ownerDirect: true })")
     expect(mainBranch).not.toContain('createAgentMessage(')
     expect(elseBranch).toContain("createAgentMessage('system', MAIN_AGENT_ID, parkedGiveUpOrchestratorText(label, session))")
     expect(elseBranch).not.toContain('sendAlert(')

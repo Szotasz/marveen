@@ -1223,6 +1223,18 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
+    key: 'ALERT_ROUTE',
+    type: 'string',
+    default: '',
+    description: 'Hova menjenek az üzemeltetési riasztások (watchdog, worker, újraindítás, beragadt munkamenet). Üresen (alapértelmezés) a mostani út: ALERT_CHAT_ID, vagy a tulajdonos chatje. "main-agent": a fő ügynök inboxába mennek, és ő dönti el, mi megy tovább a tulajdonosnak. Kivétel: a fő ügynök saját munkamenetéről szóló riasztás (eltűnt, beragadt, süket, újraindul, az újraindítása nem sikerült, a tulajdonos üzenetei nem jutnak el hozzá) mindig a chatre megy, mert azt a fő ügynök nem tudná elolvasni. Az engedélykérésről szóló riasztás (egy ügynök emberi döntésre vár) szintén mindig a chatre megy; a fő ügynök erről külön üzenetet kap. Amíg a fő ügynök nem fut, az inboxába irányított riasztás ott vár, és csak az indulása után jut el bárkihez; magát a kiesést a tulajdonos kapja meg a chaten. A biztonsági értesítések (jelszó, 2FA, eszközkulcs, a plusz hookok változása) mindig a gazdához mennek, az EXTRA_HOOKS_MAIN_AGENT_WRITE mindkét állásában. Újraindítás nélkül él.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    // ALERTINBOX1128: it takes alerts off the owner's chat, so it is overrides-only (a .env line never counts),
+    // like NOTIFY_SLACK_ALERT_TARGET.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
+  {
     key: 'NOTIFY_TELEGRAM',
     type: 'boolean',
     default: '1',

@@ -162,16 +162,28 @@ export interface AlertMeta {
   agent?: string | null
   /** Which case raised it, e.g. 'permission-prompt'. */
   kind: string
+  /** ALERTINBOX1128: the alert is about the main agent's own session (it is gone, wedged, deaf or being restarted,
+   *  its restart did not take, or the owner's messages do not reach it), or its text was written for the owner's
+   *  chat (it carries conversation content), or it asks for a human decision (a permission prompt, which the
+   *  main agent is told about separately). It never goes to the main agent's inbox, whatever ALERT_ROUTE says:
+   *  it stays on the owner/alert chat. */
+  ownerDirect?: boolean
 }
 
-type AlertRecipient = 'owner' | 'alert-chat'
+type AlertRecipient = 'owner' | 'alert-chat' | 'main-agent'
 type AlertOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'relayed' | 'queued'
 
-// True when operational alerts go to a chat other than the owner's. Callers
-// must then leave owner/partner conversation content (e.g. a preview of a
-// parked input line) out of the alert text.
-export function alertIsRedirected(): boolean {
-  return normalizeChatId(ALERT_CHAT_ID) !== null
+// True when this operational alert goes somewhere other than the owner's chat:
+// ALERT_CHAT_ID is set, or ALERT_ROUTE=main-agent takes it to the main agent's
+// inbox (ALERTINBOX1128; an ownerDirect alert never takes that route, so pass
+// the SAME meta the send gets). Callers must then leave owner/partner
+// conversation content (e.g. a preview of a parked input line) out of the
+// alert text. A caller that keeps such content on a false must send with
+// ownerDirect, so a route switched on between this answer and the send cannot
+// carry the content into the inbox. Never throws.
+export async function alertIsRedirected(meta?: AlertMeta): Promise<boolean> {
+  if (normalizeChatId(ALERT_CHAT_ID) !== null) return true
+  return alertTakesMainAgentRoute(meta)
 }
 
 // Operational alert (watchdogs, restarts, stuck sessions). Goes to
@@ -181,6 +193,7 @@ export function alertIsRedirected(): boolean {
 // route. Never throws; fire-and-forget callers may ignore the result, a caller
 // that records "alert sent" (dedupe, retry) should record it only on true.
 export async function notifyChannel(text: string, meta?: AlertMeta): Promise<boolean> {
+  if (await relayAlertToMainAgent(text, meta)) return true
   return deliverWithSlack('alert', text, () => {
     const alertChat = normalizeChatId(ALERT_CHAT_ID)
     // sendToChat reports a ChannelSendResult; deliverWithSlack takes the
@@ -188,6 +201,42 @@ export async function notifyChannel(text: string, meta?: AlertMeta): Promise<boo
     if (alertChat) return sendToChat(alertChat, text, 'alert', { meta, recipient: 'alert-chat' }).then((r) => r.sent)
     return telegramOwner(text, meta)
   })
+}
+
+// ALERTINBOX1128: ALERT_ROUTE=main-agent sends the operational alerts to the main agent's inbox instead of a chat,
+// so the main agent decides what reaches the owner (owner request 2026-11-28: no plumbing messages, least of all at
+// night). Read per send (settings store, like NOTIFY_SLACK_TARGET), so a Settings change applies without a restart.
+// Three cases keep the chat path: ALERT_ROUTE unset (the default, unchanged behaviour); an alert marked ownerDirect
+// (about the main agent's own health, which it could not read); and a process with no inbox sink (only the dashboard
+// registers one, web.ts). A sink that throws also falls back to the chat: an alert is never dropped by this route.
+export const ALERT_INBOX_PREFIX_HU = '[ops-alert] Gépi üzemeltetési riasztás (nem ment ki a tulajdonosnak). Te döntöd el, továbbítod-e neki: '
+export const ALERT_INBOX_PREFIX_EN = '[ops-alert] An operational alert (it did not go to the owner). You decide whether to pass it on: '
+let alertInboxSink: OwnerChatMissingSink | null = null
+export function setAlertInboxSink(sink: OwnerChatMissingSink | null): void {
+  alertInboxSink = sink
+}
+export function alertRouteIsMainAgent(get: SettingFn): boolean {
+  return get('ALERT_ROUTE').toLowerCase() === 'main-agent'
+}
+/** Also used by the command-task alerts (src/web/command-task.ts), which send straight to a chat, not through
+ *  notifyChannel: true = the main agent got it, do not send it to the chat as well. */
+// The one decision both the relay and alertIsRedirected() read: does this alert go to the main agent's inbox?
+async function alertTakesMainAgentRoute(meta?: AlertMeta): Promise<boolean> {
+  if (meta?.ownerDirect || !alertInboxSink) return false
+  return alertRouteIsMainAgent(await loadSetting())
+}
+export async function relayAlertToMainAgent(text: string, meta?: AlertMeta): Promise<boolean> {
+  if (!(await alertTakesMainAgentRoute(meta)) || !alertInboxSink) return false
+  let lang: 'hu' | 'en' = 'hu'
+  try { lang = relayLang() } catch { /* the default */ }
+  try {
+    alertInboxSink((lang === 'en' ? ALERT_INBOX_PREFIX_EN : ALERT_INBOX_PREFIX_HU) + text)
+    logAlertDelivery(meta, 'main-agent', 'relayed')
+    return true
+  } catch (err) {
+    logger.warn({ err }, 'alert inbox relay failed; the alert goes to the chat instead')
+    return false
+  }
 }
 
 // Card 3ed09d25 (71263d15): a message with no resolvable owner chat is not dropped in
