@@ -129,7 +129,8 @@ describe('owner alerts on a gromzo install go through the main agent', () => {
     expect(cm.match(/flushGromzoPendingOwnerAlerts\(\)/g)?.length).toBe(1)
     // cleared on every not-alive path of the main agent: no claude pid, gromzo-pending, a dead plugin
     expect(cm.match(/setGromzoMainLive\(false\)/g)?.length).toBe(3)
-    expect(cm).toMatch(/if \(t\.isMarveen\) \{\n\s+\/\/ GROMZONOPROVIDER1108 \(Dani 73601\): no claude[^\n]*\n\s+if \(t\.provider === 'gromzo'\) setGromzoMainLive\(false\)\n\s+\/\/ The claude pid is gone/)
+    // SLACKNOTIFYGROMZO1218: with no claude the flag is cleared whatever the primary (a Gromzo channel beside it dies too)
+    expect(cm).toMatch(/if \(t\.isMarveen\) \{\n\s+\/\/ GROMZONOPROVIDER1108 \(Dani 73601\): no claude[^\n]*\n(?:\s+\/\/[^\n]*\n)*\s+setGromzoMainLive\(false\)\n\s+\/\/ The claude pid is gone/)
     expect(cm).toMatch(/if \(t\.isMarveen\) \{\n(?:\s+\/\/[^\n]*\n)\s+if \(t\.provider === 'gromzo'\) setGromzoMainLive\(false\)\n\s+if \(shouldEscalateMarveenDown\(\)\)/)
   })
 })

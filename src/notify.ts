@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { mainGromzoPrimaryReady } from './web/main-gromzo-launch.js'
 import { MAIN_AGENT_ID } from './config.js'
 import { markIfTestRun } from './test-run-marker.js'
+import { GROMZO_LIVE_FILE, GROMZO_PENDING_ALERTS_FILE, GROMZO_PENDING_ALERTS_MAX, GROMZO_SCRIPT_PENDING_FILE, deliveredPendingText, deliveredScriptLineText, formatPendingLine, parsePendingLine } from './gromzo-pending-line.js'
 import type { sendSlackNotification as SendSlack } from './slack-notify.js'
 
 // SLACKATALLAS1006: the Slack side of this funnel. 'owner' = owner-facing
@@ -42,18 +43,32 @@ export async function deliverWithSlack(
   text: string,
   telegram: () => Promise<boolean | void>,
   send?: typeof SendSlack,
+  gromzo: GromzoRelay = gromzoOwnerRelay,
 ): Promise<boolean> {
   // Resolves true when the message reached a channel (Slack, or the Telegram
   // callback when it did not report a failure), false when it was lost.
   const setting = await loadSetting()
   const noFallback = setting('NOTIFY_TELEGRAM_FALLBACK') === '0'
+  // SLACKNOTIFYGROMZO1218: NOTIFY_GROMZO 'on' = the main agent's Gromzo channel first, the chain below only when the
+  // relay does not take it; 'fallback' = the chain first, the relay only where the chain would lose the message.
+  const gromzoMode = setting('NOTIFY_GROMZO')
+  if (gromzoMode === 'on' && gromzo(markIfTestRun(text), false)) return true
+  const viaGromzo = (why: GromzoMissReason): boolean => {
+    if (gromzoMode !== 'fallback') return false
+    let lang: 'hu' | 'en' = 'hu'
+    try { lang = relayLang() } catch { /* the default */ }
+    if (!gromzo(markIfTestRun(`(${GROMZO_MISS_NOTE[why][lang]}) ${text}`), true)) return false
+    logger.warn({ kind, why }, 'Ertesites a Gromzon at ment ki (NOTIFY_GROMZO=fallback)')
+    return true
+  }
   const target = await slackTargetFor(kind, setting)
   if (!target) {
     if (noFallback) {
+      if (viaGromzo('no_target')) return true
       logger.error({ kind }, 'Ertesites ELVESZETT: nincs Slack-cel, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
       return false
     }
-    return (await telegram()) !== false
+    return (await telegram()) !== false || viaGromzo('no_target_telegram_failed')
   }
   let sendFn: typeof SendSlack
   try {
@@ -63,23 +78,56 @@ export async function deliverWithSlack(
     // A half-finished build must not cost the notification: Telegram instead,
     // unless the owner switched the Telegram fallback off.
     if (noFallback) {
+      if (viaGromzo('slack_module')) return true
       logger.error({ err: msg }, 'Ertesites ELVESZETT: a Slack modul nem toltheto be, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
       return false
     }
     logger.warn({ err: msg }, 'Slack modul nem toltheto be; Telegram tartalek')
-    return (await telegram()) !== false
+    return (await telegram()) !== false || viaGromzo('slack_and_telegram_failed')
   }
   const r = await sendFn(target, markIfTestRun(text), { ownerUserId: setting('SLACK_OWNER_USER_ID') })
   if (!r.ok && noFallback) {
+    if (viaGromzo('slack_failed')) return true
     logger.error({ target, error: r.error }, 'Ertesites ELVESZETT: a Slack-kuldes bukott, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
     return false
   }
   if (!r.ok) logger.warn({ target, error: r.error }, 'Slack ertesites nem ment ki; Telegram tartalek')
   if (!r.ok || setting('NOTIFY_TELEGRAM') !== '0') {
     const tg = (await telegram()) !== false
-    return r.ok ? true : tg
+    return r.ok ? true : tg || viaGromzo('slack_and_telegram_failed')
   }
   return true
+}
+
+/** SLACKNOTIFYGROMZO1218: hands an owner notification to the main agent's Gromzo channel; false = not taken.
+ *  keepWhenDown: take it into the pending file when the channel is not seen alive (the fallback: nothing else is left). */
+type GromzoRelay = (text: string, keepWhenDown: boolean) => boolean
+
+/** Why the chain did not deliver, said in front of a notification the Gromzo fallback carries (agent-text language). */
+type GromzoMissReason = 'no_target' | 'no_target_telegram_failed' | 'slack_module' | 'slack_failed' | 'slack_and_telegram_failed'
+const GROMZO_MISS_NOTE: Record<GromzoMissReason, { hu: string; en: string }> = {
+  no_target: { hu: 'Nincs Slack-cél, a Telegram-tartalék ki van kapcsolva.', en: 'No Slack target, and the Telegram fallback is off.' },
+  no_target_telegram_failed: { hu: 'Nincs Slack-cél, és a Telegram-küldés nem ment ki.', en: 'No Slack target, and the Telegram send failed.' },
+  slack_module: { hu: 'A Slack-értesítés nem ment ki: a Slack-modul nem tölthető be.', en: 'The Slack notification failed: the Slack module did not load.' },
+  slack_failed: { hu: 'A Slack-értesítés nem ment ki.', en: 'The Slack notification failed.' },
+  slack_and_telegram_failed: { hu: 'A Slack-értesítés nem ment ki, és a Telegram-tartalék sem.', en: 'The Slack notification failed, and so did the Telegram fallback.' },
+}
+
+/**
+ * The real relay: only when the main agent HAS a Gromzo channel (mxd's socket, the main agent enrolled, the plugin
+ * registered), so an install without Gromzo never parks alerts in the pending file. While the plugin is not seen alive
+ * in the main session (the dashboard sweep's verdict; a process that is not the dashboard never sees one) the alert is
+ * taken only with keepWhenDown: then the relay keeps it in the pending file, with an error line, and the sweep hands it
+ * over once the channel lives. Without keepWhenDown ('on') it is not taken, and the Slack/Telegram chain carries it.
+ */
+function gromzoOwnerRelay(text: string, keepWhenDown: boolean): boolean {
+  let ready = false
+  try { ready = mainGromzoPrimaryReady(MAIN_AGENT_ID) } catch { ready = false }
+  if (!ready) return false
+  let down = true
+  try { down = pendingCheck() } catch { down = true }
+  if (down && !keepWhenDown) return false
+  return relayOwnerViaMainAgent(text)
 }
 
 /**
@@ -217,17 +265,29 @@ export function setOwnerRelaySink(sink: OwnerChatMissingSink | null): void {
 // GROMZONOPROVIDER1108 (Samu 73588): while the install is gromzo-pending the main agent has no Gromzo channel, so it
 // could not deliver a relayed alert. The alert is kept, durable, in the store (one JSON line each, 0600, the newest
 // GROMZO_PENDING_ALERTS_MAX), and flushGromzoPendingOwnerAlerts() hands them to the main agent once it is live (the
-// dashboard sweep calls it). Never dropped in silence.
-export const GROMZO_PENDING_ALERTS_FILE = 'gromzo-owner-alerts.pending.jsonl'
-const GROMZO_PENDING_ALERTS_MAX = 50
+// dashboard sweep calls it). Never dropped in silence. SLACKNOTIFYGROMZO1218: the line format and both file names live
+// in gromzo-pending-line.ts; scripts (notify.sh) append to their own file, which only the flush takes.
+export { GROMZO_PENDING_ALERTS_FILE, GROMZO_SCRIPT_PENDING_FILE } from './gromzo-pending-line.js'
 // Dani 73601: "ready" (mxd's socket + the main agent enrolled) is not yet delivery. channels.sh notices it on its own
 // 60 s poll and restarts the unit, and only the NEW session loads the Gromzo plugin; a relay before that lands in the
 // old session, which has no Gromzo tool and is then replaced. So an alert goes out only while the dashboard sweep has
 // SEEN the Gromzo plugin alive in the main session (setGromzoMainLive); otherwise it is kept. A process that is not
 // the dashboard never sees the sweep, so it keeps its alerts too, and the dashboard flushes them.
 let gromzoMainLive = false
+// SLACKNOTIFYGROMZO1218: the dashboard registers where each verdict is recorded for scripts (web.ts); null elsewhere.
+let gromzoLiveSink: ((live: boolean) => void) | null = null
+export function setGromzoLiveSink(sink: ((live: boolean) => void) | null): void {
+  gromzoLiveSink = sink
+}
+/** The dashboard's sink: the verdict to store/GROMZO_LIVE_FILE (0600), whole, by a rename; scripts read it. */
+export function gromzoLiveFileSink(live: boolean): void {
+  const f = join(STORE_DIR, GROMZO_LIVE_FILE)
+  writeFileSync(`${f}.tmp`, JSON.stringify({ live, at: new Date().toISOString() }) + '\n', { mode: 0o600 })
+  renameSync(`${f}.tmp`, f)
+}
 export function setGromzoMainLive(live: boolean): void {
   gromzoMainLive = live
+  try { gromzoLiveSink?.(live) } catch (err) { logger.warn({ err }, 'gromzo live verdict could not be recorded') }
 }
 const defaultPendingCheck = (): boolean => !gromzoMainLive || !mainGromzoPrimaryReady(MAIN_AGENT_ID)
 let pendingCheck: () => boolean = defaultPendingCheck
@@ -240,9 +300,13 @@ export function setGromzoPendingCheck(fn: (() => boolean) | null): void {
 function queueGromzoOwnerAlert(text: string): boolean {
   try {
     const p = join(STORE_DIR, GROMZO_PENDING_ALERTS_FILE)
-    appendFileSync(p, JSON.stringify({ at: new Date().toISOString(), text }) + '\n', { mode: 0o600 })
+    appendFileSync(p, formatPendingLine({ at: new Date().toISOString(), text }), { mode: 0o600 })
     const lines = readFileSync(p, 'utf-8').split('\n').filter(Boolean)
-    if (lines.length > GROMZO_PENDING_ALERTS_MAX) writeFileSync(p, lines.slice(-GROMZO_PENDING_ALERTS_MAX).join('\n') + '\n', { mode: 0o600 })
+    if (lines.length > GROMZO_PENDING_ALERTS_MAX) {
+      writeFileSync(p, lines.slice(-GROMZO_PENDING_ALERTS_MAX).join('\n') + '\n', { mode: 0o600 })
+      logger.error({ dropped: lines.length - GROMZO_PENDING_ALERTS_MAX, max: GROMZO_PENDING_ALERTS_MAX },
+        'Ertesites ELVESZETT: a Gromzo pending-fajl tele, a legregebbi kiesett (a Gromzo-csatorna regota nem el)')
+    }
     return true
   } catch (err) {
     logger.warn({ err }, 'gromzo pending owner alert could not be kept')
@@ -250,23 +314,76 @@ function queueGromzoOwnerAlert(text: string): boolean {
   }
 }
 
+// SLACKNOTIFYGROMZO1218 (Samu 103584): a kept alert that only waits must not look delivered: an error line, at most
+// once per window, while the Gromzo channel is down and something waits.
+const GROMZO_WAITING_SIGNAL_MS = 60 * 60 * 1000
+let lastGromzoWaitingSignalAt = 0
+
+function keptLineCount(): number {
+  let n = 0
+  for (const name of [GROMZO_PENDING_ALERTS_FILE, GROMZO_SCRIPT_PENDING_FILE]) {
+    for (const f of [join(STORE_DIR, name), join(STORE_DIR, `${name}.flushing`)]) {
+      try { n += readFileSync(f, 'utf-8').split('\n').filter(Boolean).length } catch { /* absent */ }
+    }
+  }
+  return n
+}
+
+/**
+ * The dashboard sweep's verdict on the main agent's Gromzo channel when Gromzo is NOT its primary (CHANNEL_PLUGINS_EXTRA):
+ * alive = the relay may deliver, and what waits goes now; down = kept alerts wait, said in an error line; unknown (the
+ * probe failed) changes nothing. The primary case is the sweep's own branch (channel-monitor).
+ * With NOTIFY_GROMZO off (or unreadable) this route does nothing at all (Samu, review 6416514726): no flag, no file read,
+ * no flush, so nothing written into the kept files reaches the main agent through a Gromzo channel beside the primary.
+ */
+export async function noteGromzoColistenLiveness(liveness: 'alive' | 'down' | 'unknown', now: number = Date.now()): Promise<void> {
+  if (liveness === 'unknown') return
+  const mode = (await loadSetting())('NOTIFY_GROMZO')
+  if (mode !== 'on' && mode !== 'fallback') return
+  setGromzoMainLive(liveness === 'alive')
+  if (liveness === 'alive') {
+    lastGromzoWaitingSignalAt = 0
+    try { flushGromzoPendingOwnerAlerts() } catch (err) { logger.warn({ err }, 'gromzo pending alerts flush failed') }
+    return
+  }
+  if (now - lastGromzoWaitingSignalAt < GROMZO_WAITING_SIGNAL_MS) return
+  const waiting = keptLineCount()
+  if (waiting === 0) return
+  lastGromzoWaitingSignalAt = now
+  logger.error({ waiting }, 'Ertesites NEM ment ki, var: a fo ugynok Gromzo-csatornaja nem el, a pending-fajlban var, es akkor megy ki, amikor a csatorna el')
+}
+
+/** Takes one kept file for the flush: a `.flushing` file left by a crash goes first and is never overwritten. */
+function takeKept(name: string): string | null {
+  const p = join(STORE_DIR, name)
+  const taken = `${p}.flushing`
+  if (existsSync(taken)) return taken
+  if (!existsSync(p)) return null
+  try { renameSync(p, taken); return taken } catch { return null }
+}
+
 /** Hands every kept alert to the main agent (through the relay sink) once it is live, as ONE message (one main-agent
  *  round, not one per alert); returns how many alerts it carried. A `.flushing` file left by a crash between the two
- *  renames goes first and is never overwritten; a relay that fails keeps it for the next sweep (Dani 73601). */
+ *  renames goes first and is never overwritten; a relay that fails keeps it for the next sweep (Dani 73601). A script's
+ *  line names its origin, as data (deliveredPendingText); a line that does not parse is skipped. */
 export function flushGromzoPendingOwnerAlerts(): number {
   if (!ownerRelaySink || pendingCheck()) return 0
-  const p = join(STORE_DIR, GROMZO_PENDING_ALERTS_FILE)
-  const taken = `${p}.flushing`
-  if (!existsSync(taken)) {
-    if (!existsSync(p)) return 0
-    try { renameSync(p, taken) } catch { return 0 }
-  }
+  const taken = [GROMZO_PENDING_ALERTS_FILE, GROMZO_SCRIPT_PENDING_FILE].map((name) => ({ name, file: takeKept(name) }))
+  const takenFiles = taken.map((t) => t.file).filter((f): f is string => f !== null)
+  if (takenFiles.length === 0) return 0
+  let lang: 'hu' | 'en' = 'hu'
+  try { lang = relayLang() } catch { /* the default */ }
   const texts: string[] = []
-  for (const line of readFileSync(taken, 'utf-8').split('\n').filter(Boolean)) {
-    try {
-      const { text } = JSON.parse(line) as { text: string }
-      if (typeof text === 'string') texts.push(text)
-    } catch { /* a broken line is skipped, the rest still goes */ }
+  for (const { name, file } of taken) {
+    if (file === null) continue
+    let raw = ''
+    try { raw = readFileSync(file, 'utf-8') } catch { continue }
+    for (const line of raw.split('\n').filter(Boolean)) {
+      const kept = parsePendingLine(line)
+      if (!kept) continue
+      // A line from the scripts' file is always framed as a script's text, with or without an origin of its own.
+      texts.push(name === GROMZO_SCRIPT_PENDING_FILE ? deliveredScriptLineText(kept, lang) : deliveredPendingText(kept, lang))
+    }
   }
   if (texts.length > 0) {
     const combined = texts.length === 1 ? texts[0] : texts.map((t, i) => `(${i + 1}/${texts.length}) ${t}`).join('\n')
@@ -275,7 +392,7 @@ export function flushGromzoPendingOwnerAlerts(): number {
       return 0
     }
   }
-  try { renameSync(taken, `${taken}.done`) } catch { /* best-effort */ }
+  for (const taken of takenFiles) { try { renameSync(taken, `${taken}.done`) } catch { /* best-effort */ } }
   logger.info({ delivered: texts.length }, 'gromzo: the alerts kept while pending went to the main agent')
   return texts.length
 }
@@ -286,7 +403,8 @@ function relayOwnerViaMainAgent(text: string, meta?: AlertMeta): boolean {
   if (pending) {
     const kept = queueGromzoOwnerAlert(text)
     logAlertDelivery(meta, 'owner', kept ? 'queued' : 'failed')
-    if (kept) logger.warn('Owner alert kept: the install is gromzo-pending (no Gromzo channel yet); it goes out when the main agent is live')
+    // SLACKNOTIFYGROMZO1218 (Samu 103584): kept is not delivered, so an error line that says so, not a warning.
+    if (kept) logger.error('Ertesites NEM ment ki, var: a fo ugynok Gromzo-csatornaja nem el (gromzo-pending, vagy a plugin nem latszik elonek); a pending-fajlban var, es akkor megy ki, amikor a csatorna el')
     return kept
   }
   if (!ownerRelaySink) {
