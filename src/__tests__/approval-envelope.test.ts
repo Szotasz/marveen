@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson, oneLine, type MailEnvelope } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX } from './helpers/envelope-one-line-fields.js'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'hooks', 'email-approval-gate.py')
 
@@ -322,13 +322,27 @@ describe('envelopeText: every field value is one line (ENVTEXTONELINE1218)', () 
     }
   })
 
-  it('oneLine escapes every C0, DEL, C1 and line/paragraph separator, and nothing else', () => {
-    for (let c = 0; c < 0x2030; c++) {
+  for (const [group, raw, shown] of BIDI_GROUPS) {
+    it(`a text-direction control (${group}) in a field shows in a visible form (Samu 103355)`, () => {
+      const env: MailEnvelope = { ...base, signature: { files: [{ name: 'sig.html', sha256: 'cd'.repeat(32) }], old_address: `x${raw}@example.hu` } }
+      for (const lang of ['hu', 'en'] as const) {
+        const s = envelopeText(env, 'h', lang)
+        expect(s).not.toMatch(BIDI_RX)
+        expect(s).toContain(`x${shown}@example.hu`)
+      }
+    })
+  }
+
+  it('oneLine escapes every C0, DEL, C1, line/paragraph separator and text-direction control, and nothing else', () => {
+    for (let c = 0; c < 0x2100; c++) {
       const ch = String.fromCharCode(c)
       const control = c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029
+        || c === 0x061c || c === 0x200e || c === 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
       expect(oneLine(ch) === ch).toBe(!control)
       if (control) expect(oneLine(ch)).toMatch(/^\\(n|r|t|u[0-9a-f]{4})$/)
     }
     expect(oneLine('ékezet 😀 "q" <a> \\')).toBe('ékezet 😀 "q" <a> \\')
+    // the zero-width characters stay as they are (Samu 103355)
+    expect(oneLine('a\u200bb\u200cc\u200dd\ufeffe')).toBe('a\u200bb\u200cc\u200dd\ufeffe')
   })
 })

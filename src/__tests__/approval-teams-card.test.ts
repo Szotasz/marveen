@@ -10,7 +10,7 @@ import {
   type TeamsCardDeps,
 } from '../web/approval-teams-card.js'
 import { contentAnchor } from '../approval-envelope.js'
-import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL } from './helpers/envelope-one-line-fields.js'
+import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX } from './helpers/envelope-one-line-fields.js'
 import type { TeamsCreds } from '../teams-send.js'
 
 const OWNER = '6f1c2d3e-0000-4000-8000-000000000001'
@@ -330,6 +330,17 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
         })
       }
     }
+  }
+  for (const [group, raw, shown] of BIDI_GROUPS) {
+    it(`a text-direction control (${group}) in a fact shows in a visible form (Samu 103355)`, () => {
+      const env = { ...ENV, attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32) }] }
+      for (const lang of ['hu', 'en'] as const) {
+        const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', lang)
+        const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
+        for (const f of facts) expect(f.value).not.toMatch(BIDI_RX)
+        expect(facts.some((f) => f.value.startsWith(`a${shown}b.pdf`))).toBe(true)
+      }
+    })
   }
   it('the letter\'s text block keeps its line breaks', () => {
     const card = renderApprovalCard(request(), ENV, contentAnchor(ENV), 'e', 'n', 'hu')

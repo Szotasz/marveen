@@ -28,3 +28,11 @@ export const ONE_LINE_FIELDS: Field[] = [
   ['attachments', (v) => ({ attachments: [{ name: 'a.pdf' + v, sha256: 'cd'.repeat(32) }] })],
 ]
 export const CONTROL_RX = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/
+// Samu 103355: the text-direction controls, by group (one test per group); the escaped form each must show as.
+export const BIDI_GROUPS: Array<[string, string, string]> = [
+  ['U+061C', '\u061c', '\\u061c'],
+  ['U+200E, U+200F', '\u200e\u200f', '\\u200e\\u200f'],
+  ['U+202A-U+202E', '\u202a\u202b\u202c\u202d\u202e', '\\u202a\\u202b\\u202c\\u202d\\u202e'],
+  ['U+2066-U+2069', '\u2066\u2067\u2068\u2069', '\\u2066\\u2067\\u2068\\u2069'],
+]
+export const BIDI_RX = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
