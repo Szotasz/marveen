@@ -112,8 +112,9 @@ create the swap file or call sudo for it (the administrator command does it, see
 
 The administrator runs that command once. It installs ONLY the machine-level prerequisites:
 - the missing packages;
-- Node.js 20 or newer: on apt systems by running NodeSource's setup script as root, which adds the NodeSource apt
-  repository and key (fallback: the distro's nodejs and npm, if 20 or newer);
+- Node.js 20 or newer: on apt systems the distro's own nodejs and npm when its candidate is 20 or newer (Debian 13);
+  otherwise the NodeSource apt repository (node_22.x), added by the installer's own steps: the signing key is
+  accepted only if its fingerprint matches the one pinned in the installer, and no NodeSource script is run;
 - on a machine with less than 2 GB of RAM plus swap and less than 1 GB of swap, after a prompt (default yes;
   `MARVEEN_SWAP` when non-interactive): a 2 GB `/swapfile`, added to `/etc/fstab`;
 - the managed-settings channel gate;
