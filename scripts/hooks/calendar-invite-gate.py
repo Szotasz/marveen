@@ -295,7 +295,9 @@ def main():
          "Jovahagyas kerese:\n"
          f"  bash {HELPER} approval-request <agent> {category} 1800 <leiras-fajl> "
          f"--content-hash {anchor} --payload-file <payload-fajl>\n"
-         "Jovahagyas UTAN PONTOSAN ugyanezt a hivast kuldd ujra: a horgony csak azonos bemenetre egyezik, "
+         + ("A --payload-file KOTELEZO: nelkule a keres nem jelenik meg a gazda Gromzo-appjaban "
+            "(GPERMCHGSILENT1218).\n" if category == PERM else "")
+         + "Jovahagyas UTAN PONTOSAN ugyanezt a hivast kuldd ujra: a horgony csak azonos bemenetre egyezik, "
          f"a jovahagyas egyszer hasznalhato, {WINDOW_S // 60} percig ervenyes.")
 
 
