@@ -51,6 +51,11 @@ describe('launch arguments', () => {
     expect(ab.agentBrowserArgs('/p', 9401, { DISPLAY: ':0' }, 'linux')).not.toContain('--headless=new')
     expect(ab.agentBrowserArgs('/p', 9401, {}, 'linux')).toContain('--headless=new')
   })
+  it('--no-sandbox only as root on Linux (Chrome refuses to run as root otherwise)', () => {
+    expect(ab.agentBrowserArgs('/p', 9401, {}, 'linux', 0)).toContain('--no-sandbox')
+    expect(ab.agentBrowserArgs('/p', 9401, {}, 'linux', 1000)).not.toContain('--no-sandbox')
+    expect(ab.agentBrowserArgs('/p', 9401, {}, 'darwin', 0)).not.toContain('--no-sandbox')
+  })
 })
 
 describe('the password manager is off in the profile', () => {

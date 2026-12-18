@@ -690,6 +690,10 @@ const PYTHON = /^python(3(\.\d+t?)?)?$/i
 // (NODE_INTERPRETERS, maintainer decision) is unchanged on purpose.
 const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx)$/i
 const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
+// REPOMAILSEND930: an install's own mail script (a name with mail/smtp in it) is a
+// sender when its FIRST positional argument is `send`; `search`, `read`, a draft
+// subcommand pass. Twin: _REPO_MAILPY in scripts/hooks/outgoing-copy-gate.py.
+const REPO_MAILPY = /^[a-z0-9_-]*(mail|smtp)[a-z0-9_-]*\.(py|mjs|js|ts)$/i
 const WRAPPER_SHELL = /^(sh|bash|zsh|dash)$/i
 const CURLISH = /^(curl|wget|http)$/i
 const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$|\s)/i // EVALXARGSMAIL1126 (M3): a blank after the host, as in the python twin
@@ -1604,6 +1608,13 @@ function headIsSend(toks, depth) {
   const scriptTok = pythonScriptOperand(rest).script // the script position (interpreter options, redirections skipped), not a data argument
   if (UNDECIDABLE_PATH.test(toks[0]) && (undecidableRecipientSends(rest)
       || (scriptTok != null && SENDPY.test(basename(scriptTok)) && rest.some((t) => recipientFlag(t))))) return true
+  // an install's own mail script with the `send` subcommand (REPOMAILSEND930)
+  if (candidates.some((c) => REPO_MAILPY.test(c))) {
+    let positional = rest.filter((t) => !t.startsWith('-'))
+    // After a runner the first positional is the script itself, not the subcommand.
+    if (positional.length && REPO_MAILPY.test(basename(positional[0]))) positional = positional.slice(1)
+    if (positional.length && positional[0].toLowerCase() === 'send') return true
+  }
   if (toks.some((t) => GRAPHMAIL.test(basename(t))) && rest.includes('send')) return true
   // RESENDGETTWIN1010: only an actual send (POST/PUT/..., or a body) fires; a
   // read-only GET/HEAD passes; an undecidable method stays fail-closed.
