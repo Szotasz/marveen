@@ -472,6 +472,20 @@ def main():
             ("reply card authentication text (shown on the sign-in prompt)", "reply",
              {"conversation_id": "a:1", "text": CLEAN_HU_OK,
               "card": {"body": [], "authentication": {"text": "Lépj be — kérlek", "buttons": [{"type": "signin", "title": "Belépés"}]}}}),
+            # Iris's #3631 review: a button's data.dialog opens its card under its title (plugin cardAction.ts buildDialogTask).
+            ("reply card dialog title", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+              "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                                    "data": {"msteams": {"type": "task/fetch"}, "dialog": {"title": "Űrlap — kitöltés", "card": {"body": []}}}}]}}),
+            ("reply card dialog card text", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+              "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                                    "data": {"msteams": {"type": "task/fetch"},
+                                             "dialog": {"card": {"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": BAD}]}}}}]}}),
+            ("reply user_cards dialog card text", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": {"body": []},
+              "user_cards": [{"aad_object_id": "u1", "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                              "data": {"dialog": {"title": "Űrlap — kitöltés", "card": {"body": [{"type": "TextBlock", "text": BAD}]}}}}]}}]}),
             ("reply card as a string (read as it is)", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": BAD}),
         ]
         for label, t, inp in tcg2:
@@ -486,8 +500,10 @@ def main():
                               {"type": "Input.ChoiceSet", "id": "c", "choices": [{"title": "Igen, mehet", "value": "1"}]}],
                      "actions": [{"type": "Action.Submit", "title": "Elküldöm", "data": {"text": "a — b", "title": "x — y"}},
                                  {"type": "Action.OpenUrl", "title": "Megnyitás", "url": "https://example.invalid/a—b"}],
-                     "msteams": {"entities": [{"type": "mention", "text": "<at>a — b</at>"}]},
+                     "msteams": {"entities": [{"type": "mention", "text": "<at>a — b</at>"}], "dialog": {"title": "a — b"}},
                      "refresh": {"action": {"type": "Action.Execute", "title": "a — b", "verb": "r"}}}
+        dialog_ok = {"msteams": {"type": "task/fetch"}, "x": {"text": "a — b"},
+                     "dialog": {"title": "Űrlap", "width": "medium", "card": {"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": CLEAN_HU_OK}]}}}
         tcg2_ok = [
             ("dm_member", {"aad_object_id": "u1", "text": CLEAN_HU_OK}),
             ("post_to_channel", {"channel_id": "19:c", "text": CLEAN_HU_OK}),
@@ -497,6 +513,11 @@ def main():
             ("reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": good_card,
                        "citations": [{"name": "Forrás", "abstract": "rövid kivonat", "url": "https://example.invalid/—",
                                       "keywords": ["számla"], "position": 1}]}),
+            # A clean dialog passes; the rest of data stays hidden, next to a dialog too, on both card paths.
+            ("reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                       "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás", "data": dialog_ok}]},
+                       "user_cards": [{"aad_object_id": "u1", "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                                                                                    "data": dialog_ok}]}}]}),
         ]
         for t, inp in tcg2_ok:
             code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)

@@ -6590,6 +6590,14 @@ def _teams_card_texts(node, out: list, depth: int = 0) -> None:
     if isinstance(node, dict):
         for k, v in node.items():
             if k in TEAMS_CARD_HIDDEN:
+                # Iris's #3631 review: a button's data.dialog (the plugin's task/fetch dialog) opens its card under its
+                # title for the person who clicks: only that documented shape of the data subtree is read.
+                dialog = v.get("dialog") if k == "data" and isinstance(v, dict) else None
+                if isinstance(dialog, dict):
+                    title = dialog.get("title")
+                    if isinstance(title, str) and title.strip():
+                        out.append(title)
+                    _teams_card_texts(dialog.get("card"), out, depth + 1)
                 continue
             if k in TEAMS_CARD_SHOWN and isinstance(v, str):
                 if v.strip():
