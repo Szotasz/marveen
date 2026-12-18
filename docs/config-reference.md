@@ -705,6 +705,15 @@ Mikor kapcsold be: több-felhasználós (több megbízós) telepítésen, ágens
 
 A `skillOverrides` mező (opcionális) az ágens saját Claude Code skill-listázása: skill-név -> `"name-only"` (név leírás nélkül, a skill hívható marad), `"user-invocable-only"` vagy `"off"`. Indításkor skill-név szerint fésülődik a közös `~/.claude/settings.json` `skillOverrides`-ára, ütközésnél az ágensé nyer. Írása: `PUT /api/agents/<név>` `{"skillOverrides": {...}}` (null törli); csak `"name-only"` értékkel a közös tokennel is, `"off"` vagy `"user-invocable-only"` értékkel tulajdonosi bejelentkezéssel. A fő ágensre nem vonatkozik. Új indításkor lép életbe.
 
+Az `extraPlugins` mező (opcionális) az ágens saját, nem-csatorna Claude Code pluginjei: `"<plugin>@<marketplace>"` azonosítók tömbje, pl. `"extraPlugins": ["shopify-ai-toolkit@claude-plugins-official"]`.
+- Indításkor ezek `true`-ra kerülnek az ágens izolált `settings.json`-jának `enabledPlugins`-ében, a közös `~/.claude/settings.json`-ból örökölt lista fölé. Mindez a csatorna-szűkítés után történik.
+- Erre azért van szükség, mert a saját `settings.json` `enabledPlugins`-e indításkor nem öröklődik. Ezért egy csak ennek az ágensnek futtatott `claude plugin install` bekapcsolása a következő indításkor elveszne.
+- Csatorna-plugin azonosítója (telegram, slack, discord, googlechat, teams) nem adható meg, azt a csatorna-beállítás dönti el. Ha a mező hibás (nem tömb, rossz azonosító vagy csatorna-plugin), az egész mező figyelmen kívül marad, és a napló figyelmeztet.
+- A mező csak bekapcsol, telepíteni nem telepít. A plugint egyszer telepíteni kell az ágens config-mappájába: `CLAUDE_CONFIG_DIR=<agents/<név>/.claude-config> claude plugin install <id>`. Az ágens saját `installed_plugins.json`-ja ezt megőrzi.
+- Kikapcsolás: töröld az azonosítót a listából, és a következő indításkor kikapcsol.
+- Csak az izolált config-mappájú ágensekre hat: a saját `claudeConfigDir`-rel futó ágensre és a fő ágensre nem. Az írása az `agent-config.json` fájlban történik, a `PUT /api/agents/<név>` nem kezeli.
+- A pluginon belüli egyetlen skill nem kapcsolható ki ezzel. A `skillOverrides` a marketplace-ről telepített pluginek skilljeire nem hat: a Claude Code dokumentációja szerint ezeket csak a plugin egészével lehet ki- és bekapcsolni.
+
 ---
 
 ## Linux OAuth-token race + CLAUDE_CREDENTIALS_GUARD

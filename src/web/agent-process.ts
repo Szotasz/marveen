@@ -50,7 +50,7 @@ import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from 
 import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
 import { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 import { startTelegramCodexBridge, stopTelegramCodexBridge } from './telegram-codex-bridge.js'
-import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentExtraPlugins, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -1464,6 +1464,14 @@ function provisionIsolatedConfigDir(
     // case -- they are its channels, and forcing them false is what silently
     // kills the second bot on every restart.
     for (const pid of extraPluginIds) scopedPlugins[pid] = true
+    // AGENTEXTRAPLUGINS1218: the agent's own non-channel plugins (agent-config.json extraPlugins). The own
+    // enabledPlugins below is never inherited, so this list is the only way an agent-only plugin stays on across
+    // restarts. Channel ids are refused by the reader, so this cannot undo the channel scope above.
+    const ownExtraPlugins = readAgentExtraPlugins(name)
+    if (ownExtraPlugins) {
+      for (const pid of ownExtraPlugins) scopedPlugins[pid] = true
+      logger.info({ name, plugins: ownExtraPlugins }, 'isolated-config: enabled the agent\'s extraPlugins')
+    }
     settings.enabledPlugins = scopedPlugins
     // Keys the isolated file already carries that the shared file never
     // mentions must SURVIVE this rewrite. The rewrite runs on every main-agent
