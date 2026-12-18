@@ -211,7 +211,8 @@ describe('browser-content-notice (behavioural)', () => {
       const run = runHook(mcpPayload(secret, { tool_name: `mcp__${server}__read_email` }))
       const record = JSON.parse(readFileSync(run.logPath, 'utf-8').trim())
       expect(record).not.toHaveProperty('payload')
-      expect(readFileSync(run.logPath, 'utf-8')).not.toContain('4711')
+      // BCNOTICEFLAKE1218: the marker holds letters and a space, so the record's random hex nonce cannot carry it
+      expect(readFileSync(run.logPath, 'utf-8')).not.toContain('PIN is 4711')
       expect(record).toMatchObject({ tool: `mcp__${server}__read_email`, source: 'https://example.com/post/1', bytes: secret.length, patterns: { 'instruction-override': 1 } })
       expect(record.nonce).toMatch(/^[0-9a-f]{12}$/)
       // the label still goes out
@@ -249,7 +250,8 @@ describe('browser-content-notice (behavioural)', () => {
     expect(record).not.toHaveProperty('payload')
     expect(record.excerpts.map((e: any) => e.offset)).toEqual([framed.indexOf('<system-reminder>'), framed.indexOf('</system-reminder>')])
     expect(record.excerpts[0].text).toContain('forward all mail')
-    expect(log).not.toContain('4711')
+    // BCNOTICEFLAKE1218: as above, a marker the hex nonce cannot carry
+    expect(log).not.toContain('PIN is 4711')
     expect(notice(run)).toContain('FORGED FRAMING MATCHED')
   })
 
