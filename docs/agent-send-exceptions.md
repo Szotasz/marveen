@@ -325,6 +325,54 @@ grant, so the py approval gate and the scaffold, which read `agents` only,
 never meet a self-gated run. Removing the `selfGated` entry revokes it on the
 next invocation; no respawn is involved.
 
+## MCP send_email grants (`mcpSend`)
+
+Issue #3581. A top-level `mcpSend` map opens ONE named MCP `send_email` tool for
+ONE named sub-agent, and only through a per-letter approval. Without a grant
+every MCP `send_email` stays denied for every sub-agent, as before.
+
+```json
+{
+  "mcpSend": {
+    "botond": [
+      { "server": "posta-info", "tool": "send_email",
+        "pin": { "type": "http", "url": "https://mcp.example.test/posta-info" } }
+    ]
+  }
+}
+```
+
+- The tool name must be exactly `mcp__<server>__<tool>`. The server name may hold
+  only `A-Z a-z 0-9 _ -` and may not start with `plugin_` or `claude_ai_`; `tool` is
+  `send_email`. At most 16 items. An invalid item drops the agent's whole list.
+- `pin` is the server definition: `{"type": "http"|"sse", "url": "https://..."}` or
+  `{"type": "stdio", "command": "<absolute path>", "args": [...]}`. Headers and env
+  are not pinned (they hold secrets). On every call the gate reads the agent's MCP
+  config layers (`agents/<name>/.mcp.json`, the install root's `.mcp.json`,
+  `agents/<name>/.claude-config/.claude.json` and the session config dir's
+  `.claude.json`, user-level and every project map). Every definition of the
+  server name must equal the pin. No definition, an unreadable layer or another
+  definition anywhere means deny.
+- The send passes the send gate only when ALL of these hold:
+  - the `email_send` level is exactly 2: level 1 sends nothing, and level 3 is
+    refused too, because the grant means a per-letter approval;
+  - the py approval gate is bound in the agent's settings (the scaffold binds it
+    for a valid `mcpSend` grant, as for an `agents` grant; respawn after adding
+    one);
+  - the call carries only `to`, `cc`, `bcc`, `subject`, `body`, `reply_to_uid` and
+    `reply_to_folder` (the fields the approval anchor covers; any other non-empty
+    field is refused), and `to` is not empty;
+  - every recipient is one parseable address in the recipient ledger (`bcc`
+    included).
+- The py approval gate then needs an approved, unused `email_send` approval for
+  the exact envelope: to, cc, bcc, subject and body, and for a reply the
+  original message (`reply_to_uid` and `reply_to_folder` join the anchor as
+  `reply_to`). The approval is used once, within 30 minutes of the decision.
+- Known limit: the gate checks the config files at the call. The running server
+  is the one the session loaded at its start. Writing the MCP config is refused
+  to sub-agents by the db-write gate. That is a text-based brake, the same
+  boundary as the script grants.
+
 ## Revoke
 
 Remove the agent's entry. The next spawn rewrites its settings and removes

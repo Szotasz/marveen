@@ -1990,6 +1990,34 @@ with tempfile.TemporaryDirectory() as td:
           code == 2 and "KIMENO-SZOVEG" in err
           and not os.path.exists(os.path.join(store, "email-standing-sends.log")), f"exit={code} err={err[:200]!r}")
 
+# MCPSENDGRANT3581: an IMAP-connector send_email (the tool an mcpSend grant opens for a sub-agent) at level 2.
+# The approval binds the letter AND the message it answers: the same text as a new letter, as a reply to another
+# message or in another folder needs its own approval; the exact letter consumes its approval once.
+with tempfile.TemporaryDirectory() as td:
+    def posta(**extra):
+        ti = {"to": "a@b.hu", "subject": "Teszt tárgy", "body": "Kedves Ügyfelünk! Törzs."}
+        ti.update(extra)
+        return {"tool_name": "mcp__posta-info__send_email", "tool_input": ti}
+
+    store = make_store(os.path.join(td, "posta"), level=2)
+    reply = posta(reply_to_uid=42, reply_to_folder="INBOX")
+    code, _, err = run_gate(store, reply)
+    anchor = anchor_from_stderr(err)
+    check("MCPSENDGRANT3581: a posta reply without approval -> DENIED with its anchor",
+          code == 2 and "NINCS jovahagyas" in err and anchor is not None, f"exit={code} err={err[:150]!r}")
+    approve(store, anchor)
+    for name, other in (("the same text as a new letter", posta()),
+                        ("a reply to another message", posta(reply_to_uid=43, reply_to_folder="INBOX")),
+                        ("a reply in another folder", posta(reply_to_uid=42, reply_to_folder="Archive"))):
+        code, _, err = run_gate(store, other)
+        check(f"MCPSENDGRANT3581: the reply's approval does not cover {name}", code == 2 and "NINCS jovahagyas" in err,
+              f"exit={code} err={err[:150]!r}")
+    code, out, _ = run_gate(store, reply)
+    check("MCPSENDGRANT3581: the exact reply consumes its approval", code == 0 and "felhasznalva" in out and unconsumed_rows(store) == 0,
+          f"exit={code} out={out[:150]!r}")
+    code, _, err = run_gate(store, reply)
+    check("MCPSENDGRANT3581: ... once (the replay is denied as used)", code == 2 and "FEL LETT HASZNALVA" in err, f"exit={code}")
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)

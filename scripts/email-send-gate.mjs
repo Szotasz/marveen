@@ -176,6 +176,43 @@ export function validSelfGatedException(entry) {
     && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
 }
 
+// MCPSENDGRANT3581 (issue #3581, owner decision 2026-12-18): a top-level "mcpSend" map opens ONE named MCP
+// send_email tool for ONE named sub-agent, and only through a per-letter approval (email_send level 2, the py
+// approval gate bound). Shape: { "<agent>": [ { "server": "<name>", "tool": "send_email", "pin": <definition> } ] }.
+// The pin is the server's definition as the agent's MCP config must hold it: {"type": "http"|"sse", "url": "https://..."}
+// or {"type": "stdio", "command": "<absolute path>", "args": [...]}. An invalid entry grants nothing (the whole agent's
+// list is dropped); the twin validator is validMcpSendGrant in src/web/agent-scaffold.ts.
+export const MCP_SEND_SERVER_RX = /^[A-Za-z0-9_-]{1,64}$/
+export const MCP_SEND_TOOLS = new Set(['send_email'])
+export const MCP_SEND_MAX_ITEMS = 16
+function validMcpSendPin(pin) {
+  if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false
+  const keys = Object.keys(pin).sort().join(',')
+  if (pin.type === 'http' || pin.type === 'sse') {
+    return keys === 'type,url' && typeof pin.url === 'string' && /^https:\/\/[^\s]+$/.test(pin.url)
+  }
+  if (pin.type === 'stdio') {
+    return keys === 'args,command,type' && canonicalAbsolutePath(pin.command)
+      && Array.isArray(pin.args) && pin.args.every(a => typeof a === 'string')
+  }
+  return false
+}
+export function validMcpSendGrant(list) {
+  if (!Array.isArray(list) || list.length === 0 || list.length > MCP_SEND_MAX_ITEMS) return false
+  const names = new Set()
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    if (Object.keys(item).sort().join(',') !== 'pin,server,tool') return false
+    if (typeof item.server !== 'string' || !MCP_SEND_SERVER_RX.test(item.server)
+      || item.server.startsWith('plugin_') || item.server.startsWith('claude_ai_')) return false
+    if (typeof item.tool !== 'string' || !MCP_SEND_TOOLS.has(item.tool) || !validMcpSendPin(item.pin)) return false
+    const full = `mcp__${item.server}__${item.tool}`
+    if (names.has(full)) return false
+    names.add(full)
+  }
+  return true
+}
+
 export function readAgentSendExceptions() {
   try {
     const config = JSON.parse(readFileSync(AGENT_SEND_EXCEPTIONS_PATH, 'utf8'))
@@ -188,8 +225,97 @@ export function readAgentSendExceptions() {
       out.selfGated = Object.fromEntries(Object.entries(sg).filter(([name, e]) =>
         !(agentsOk && Object.hasOwn(config.agents, name)) && validSelfGatedException(e)))
     }
+    const ms = config.mcpSend
+    if (ms && typeof ms === 'object' && !Array.isArray(ms)) {
+      out.mcpSend = Object.fromEntries(Object.entries(ms).filter(([, l]) => validMcpSendGrant(l)))
+    }
     return out
   } catch { return {} }
+}
+
+// MCPSENDGRANT3581: the grant item for this exact tool name, or null.
+export function agentMcpSendGrant(toolName, agentName, config) {
+  if (!agentName || !Object.hasOwn(config?.mcpSend ?? {}, agentName)) return null
+  return config.mcpSend[agentName].find((i) => toolName === `mcp__${i.server}__${i.tool}`) ?? null
+}
+
+// MCPSENDGRANT3581: the MCP config layers a sub-agent's session reads a server definition from (its project
+// .mcp.json, the install root's, and its config dir's .claude.json: the user-level and every project's map). The hook
+// payload names the server only by the tool name, so a same-named server with another definition would pass as this
+// one: every definition of the name must equal the pin, a layer that exists but cannot be read fails closed, and no
+// definition at all fails too. Known limit (docs/agent-send-exceptions.md): this reads the files now, the running
+// server is what the session loaded at its start; writing these files is refused to sub-agents by the db-write gate.
+export function mcpConfigLayers(agentName, root = join(dirname(fileURLToPath(import.meta.url)), '..'), env = process.env) {
+  const configDir = env.CLAUDE_CONFIG_DIR
+  const layers = [
+    { path: join(root, 'agents', agentName, '.mcp.json'), kind: 'project' },
+    { path: join(root, '.mcp.json'), kind: 'project' },
+    { path: join(root, 'agents', agentName, '.claude-config', '.claude.json'), kind: 'user' },
+    { path: configDir ? join(configDir, '.claude.json') : join(homedir(), '.claude.json'), kind: 'user' },
+  ]
+  return layers.filter((l, i) => layers.findIndex((o) => o.path === l.path) === i)
+}
+function definitionMatchesPin(def, pin) {
+  if (!def || typeof def !== 'object' || Array.isArray(def)) return false
+  const type = def.type ?? (typeof def.command === 'string' ? 'stdio' : undefined)
+  if (type !== pin.type) return false
+  if (pin.type === 'stdio') {
+    const args = def.args ?? []
+    return def.command === pin.command && Array.isArray(args) && args.length === pin.args.length
+      && args.every((a, i) => a === pin.args[i])
+  }
+  return def.url === pin.url
+}
+/** { ok: true } when every definition of `server` in the agent's MCP config layers equals the pin; else a reason. */
+export function mcpServerPinHolds(server, pin, agentName, layers = mcpConfigLayers(agentName)) {
+  let found = 0
+  for (const { path, kind } of layers) {
+    let text
+    try { text = readFileSync(path, 'utf8') } catch (e) {
+      if (e?.code === 'ENOENT') continue
+      return { ok: false, reason: `${path} nem olvashato` }
+    }
+    let cfg
+    try { cfg = JSON.parse(text) } catch { return { ok: false, reason: `${path} nem ervenyes JSON` } }
+    const maps = [cfg?.mcpServers]
+    if (kind === 'user' && cfg?.projects && typeof cfg.projects === 'object') {
+      for (const p of Object.values(cfg.projects)) maps.push(p?.mcpServers)
+    }
+    for (const m of maps) {
+      if (!m || typeof m !== 'object' || !Object.hasOwn(m, server)) continue
+      found++
+      if (!definitionMatchesPin(m[server], pin)) return { ok: false, reason: `${path}: a "${server}" szerver definicioja nem a rogzitett` }
+    }
+  }
+  return found ? { ok: true } : { ok: false, reason: `a "${server}" szerver egyik MCP-konfigban sincs definialva` }
+}
+
+// MCPSENDGRANT3581: the fields the email_send anchor covers for a granted send (to, cc, bcc and subject + body as the
+// text; reply_to_uid with its folder as reply_to, email_extract.py). Any other non-empty field could change the letter
+// without changing the anchor, so it is refused.
+export const MCP_SEND_FIELDS = new Set(['to', 'cc', 'bcc', 'subject', 'body', 'reply_to_uid', 'reply_to_folder'])
+
+/** The gate's verdict on a send through an mcpSend grant (never a bare allow without the approval gate bound). */
+export function mcpSendDecision(grant, toolInput, agentName, verify, readEmailLevel = readEmailSendLevel, pinCheck = mcpServerPinHolds, gateBound = agentApprovalGateBound) {
+  const level = readEmailLevel()
+  if (level !== 2) return { deny: true, kind: 'mcp-send-level', addresses: [String(level)] }
+  if (!gateBound(agentName)) return { deny: true, kind: 'approval-gate-unbound' }
+  if (!isPlainObject(toolInput)) return { deny: true, kind: 'mcp-send-field', addresses: ['(nem objektum)'] }
+  const extra = Object.keys(toolInput).filter((k) => !MCP_SEND_FIELDS.has(k)
+    && !(toolInput[k] === undefined || toolInput[k] === null || toolInput[k] === ''))
+  if (extra.length) return { deny: true, kind: 'mcp-send-field', addresses: extra }
+  if (Object.hasOwn(toolInput, 'reply_to_folder') && !Object.hasOwn(toolInput, 'reply_to_uid')
+    && !(toolInput.reply_to_folder === undefined || toolInput.reply_to_folder === null || toolInput.reply_to_folder === '')) {
+    return { deny: true, kind: 'mcp-send-field', addresses: ['reply_to_folder (reply_to_uid nelkul)'] }
+  }
+  const unparseable = unparseableRecipients(toolInput)
+  if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
+  if (!parseAddresses(toolInput.to ?? '').addresses.length) return { deny: true, kind: 'mcp-send-field', addresses: ['to (ures)'] }
+  const bad = unverifiedRecipients(toolInput, verify)
+  if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
+  const pin = pinCheck(grant.server, grant.pin, agentName)
+  if (!pin.ok) return { deny: true, kind: 'mcp-send-pin', addresses: [pin.reason] }
+  return { deny: false, kind: 'mcp-send-grant' }
 }
 
 // SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the effective email_send
@@ -5077,7 +5203,13 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // guards the paths where an address can be typed from memory: drafting and
   // manage_email.
   const mailKind = classifyMailTool(name)
-  if (mailKind === 'send_email') return { deny: true, kind: 'send_email' }
+  if (mailKind === 'send_email') {
+    // MCPSENDGRANT3581: an owner grant for exactly this tool and agent narrows the deny to a per-letter approved send
+    // (mcpSendDecision); every other send_email tool keeps the unconditional deny (and the thread-reply narrowing).
+    const grant = agentMcpSendGrant(name, agentName, readExceptionConfig())
+    if (grant) return mcpSendDecision(grant, toolInput, agentName, verify, readEmailLevel)
+    return { deny: true, kind: 'send_email' }
+  }
   // The claude.ai Gmail connector (mcp__claude_ai_Gmail__*) has no send_email:
   // its sends are send_message / reply / forward. Drafts stay allowed and the
   // reads are not sends, only the three send-shaped tools are denied
@@ -5239,6 +5371,26 @@ export function buildApprovalGateUnboundMsg() {
     '(respawn), hogy a scaffold bekotse az email-approval-gate.py hookot; a draft-mode ' +
     'hivasokat ez nem erinti.'
   )
+}
+
+// MCPSENDGRANT3581: the deny wording of a send through an mcpSend grant. Each names the fix the agent (or the owner)
+// can make; none of them is lifted by rewording the same call.
+export function buildMcpSendMsg(kind, details = []) {
+  const d = details.join(', ')
+  if (kind === 'mcp-send-level') {
+    return 'EMAIL-KAPU: TILTVA. Az MCP-kuldesi kivetel csak levelenkenti jovahagyassal kuld, vagyis csak ' +
+      `email_send = 2 szinten; most a szint ${d}. Javitas: a szintet a gazda allitja; addig irj piszkozatot.`
+  }
+  if (kind === 'mcp-send-field') {
+    return 'EMAIL-KAPU: TILTVA. Az MCP-kuldesi kivetelnel a hivas csak a to, cc, bcc, subject, body, reply_to_uid es ' +
+      `reply_to_folder mezot viheti (a jovahagyas horgonya ezeket fedi), es a to nem lehet ures. Gond: ${d}. ` +
+      'Javitas: kuldd ugyanezt a levelet csak ezekkel a mezokkel.'
+  }
+  if (kind === 'mcp-send-pin') {
+    return 'EMAIL-KAPU: TILTVA. Az MCP-kuldesi kivetel egy rogzitett szerver-definiciohoz kotott, es az MCP-konfig ' +
+      `ettol elter vagy nem olvashato (${d}). Ezt nem te javitod: jelezd a fo ugynoknek, a gazda donti el.`
+  }
+  return buildApprovalGateUnboundMsg()
 }
 
 // SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): mirror of the py gate's level-1
@@ -5516,6 +5668,7 @@ if (isInvokedDirectly()) {
     if (kind === 'script-send') deny(buildScriptSendMsg(botName, ownerName))
     if (kind === 'approval-gate-unbound') deny(buildApprovalGateUnboundMsg())
     if (kind === 'self-gated-level-1') deny(buildSelfGatedLevel1Msg())
+    if (kind === 'mcp-send-level' || kind === 'mcp-send-field' || kind === 'mcp-send-pin') deny(buildMcpSendMsg(kind, addresses ?? []))
     // Thread-scoped narrowing: only when the scaffold wired this agent's hook
     // command with the flag (capability-driven, regenerated on every spawn),
     // and only for the direct send_email tool. Bash send routes and
