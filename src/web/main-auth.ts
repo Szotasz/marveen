@@ -581,7 +581,63 @@ export function prepareMainAuth(cfgKind: MainCfgKind, cfgDir: string | null, sto
     const detail = result.failed.join(',')
     throw new MainAuthMarkedStop('marker-write-failed', 'shared', `main-auth: subscription marker: launch stopped (marker-write-failed: ${detail})`, detail)
   }
+  // SUBMARKER1217 (review): a launch that is not stopped re-arms the owner notice of the next stop.
+  clearMarkedStopNotice(storeDir)
   return { decision, result }
+}
+
+/** SUBMARKER1217 (review): the last marked stop announced to the owner, in the store dir. */
+export const MARKED_STOP_NOTICE_STATE = '.main-auth-stop-notice.json'
+export function markedStopNoticePath(storeDir: string = STORE_DIR): string {
+  return join(storeDir, MARKED_STOP_NOTICE_STATE)
+}
+
+/** SUBMARKER1217 (review): the owner text of a marked stop. Never a credential value (reason and detail carry none). */
+export function markedStopNotice(reason: MainAuthConflict, detail: string, where: 'launch' | 'respawn'): string {
+  return `🔒 [Biztonság] ${where === 'respawn' ? 'A fő ügynök újraindítása elmaradt, a futó session megmarad' : 'A fő ügynök nem indult el'} (SUBMARKER1217): ${mainAuthConflictText(reason) ?? reason}. Ok: ${reason}${detail ? ` (${detail})` : ''}. Amíg ez fennáll, a fő ügynök ${where === 'respawn' ? 'nem indul újra' : 'nem indul el'}; a részletek a channels-failures.log-ban.`
+}
+
+/** SUBMARKER1217 (review): send at most one notice per distinct stop (reason + detail) until a launch is not stopped.
+ *  The notice goes first: a record that cannot be written means the next stop announces again, never silence. */
+export function announceMarkedStop(reason: MainAuthConflict, detail: string, opts: {
+  where: 'launch' | 'respawn'; storeDir?: string;
+  notify: (text: string) => void | Promise<void>;
+  write?: (p: string, data: string) => void; onError?: (err: unknown) => void
+}): { notice: string | null; recorded: boolean } {
+  const onError = (err: unknown): void => { try { opts.onError?.(err) } catch { /* never throws */ } }
+  try {
+    const statePath = markedStopNoticePath(opts.storeDir ?? STORE_DIR)
+    try {
+      const prev = JSON.parse(readFileSync(statePath, 'utf-8')) as unknown
+      if (prev && typeof prev === 'object' && !Array.isArray(prev)
+        && (prev as Record<string, unknown>).reason === reason && (prev as Record<string, unknown>).detail === detail) {
+        return { notice: null, recorded: false }
+      }
+    } catch { /* none, unreadable or corrupt: announce */ }
+    const text = markedStopNotice(reason, detail, opts.where)
+    try {
+      const r = opts.notify(text)
+      if (r && typeof (r as Promise<void>).then === 'function') (r as Promise<void>).then(undefined, onError)
+    } catch (err) { onError(err) }
+    let recorded = false
+    try {
+      ;(opts.write ?? atomicWriteFileSync)(statePath, JSON.stringify({ reason, detail }))
+      recorded = true
+    } catch (err) { onError(err) }
+    return { notice: text, recorded }
+  } catch (err) {
+    onError(err)
+    return { notice: null, recorded: false }
+  }
+}
+
+export function clearMarkedStopNotice(storeDir: string = STORE_DIR): void {
+  try { rmSync(markedStopNoticePath(storeDir), { force: true }) } catch { /* ignore */ }
+}
+
+/** SUBMARKER1217 (review): the default owner notifier. A dynamic import: this module stays light for the helper script. */
+export function defaultMarkedStopNotifier(text: string): Promise<void> {
+  return import('../notify.js').then((m) => m.notifySecurityEvent(text))
 }
 
 /** The owner-facing reason a configured api mode did not take effect (null when it did, or was not asked for). */

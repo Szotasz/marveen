@@ -6,14 +6,25 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildMainSessionRespawnCmd, mainRespawnConfigWithAuth, PANE_AUTH_PATH, PANE_AUTH_POST_PATH, respawnCustomProviderEnv } from '../web/channel-monitor.js'
 import { applyMainAuth, decideMainAuth, mainAuthPaths, MainAuthMarkedStop, type MainAuthDecision } from '../web/main-auth.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
+import { notifySecurityEvent } from '../notify.js'
+
+// Guard: a refusal must never reach the real owner notifier from a test.
+vi.mock('../notify.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../notify.js')>()), notifySecurityEvent: vi.fn(async () => {}) }))
 
 const dirs: string[] = []
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  expect(vi.mocked(notifySecurityEvent)).not.toHaveBeenCalled()
+  vi.mocked(notifySecurityEvent).mockClear()
+})
 const tmp = (p = 'mauth-r-') => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d }
+
+// Default deps for calls that may refuse: no real notifier, no real store dir.
+const quiet = () => ({ notify: (_t: string) => {}, storeDir: tmp('mauth-r-store-') })
 
 const SELECTED = 'fake-selected-oauth-token'
 const decision = (effective: MainAuthDecision['effective']) => ({ configured: 'shared', effective, conflict: null }) as unknown as MainAuthDecision
@@ -26,7 +37,7 @@ describe('mainRespawnConfigWithAuth with a subscription marker', () => {
   it('marked: the same config, marked, and nothing is logged as a failure', () => {
     const { log } = setup()
     const seen: unknown[] = []
-    const r = mainRespawnConfigWithAuth({
+    const r = mainRespawnConfigWithAuth({ ...quiet(),
       resolve: () => config, failuresLog: log, hasMarker: () => true,
       prepare: (kind, dir) => { seen.push([kind, dir]); return answer('marked')() },
     })
@@ -40,7 +51,7 @@ describe('mainRespawnConfigWithAuth with a subscription marker', () => {
     const stop = new MainAuthMarkedStop('marker-token', 'shared', 'main-auth: subscription marker: launch stopped (marker-token)')
     let err: unknown
     try {
-      mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: () => { throw stop } })
+      mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: () => { throw stop } })
     } catch (e) { err = e }
     expect(err).toBe(stop)
     const lines = readFileSync(log, 'utf-8').trimEnd().split('\n')
@@ -52,33 +63,56 @@ describe('mainRespawnConfigWithAuth with a subscription marker', () => {
     const stop = new MainAuthMarkedStop('marker-settings-credential', 'shared',
       'main-auth: subscription marker: launch stopped (marker-settings-credential: user settings: apiKeyHelper)', 'user settings: apiKeyHelper')
     let err: unknown
-    try { mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: () => { throw stop } }) } catch (e) { err = e }
+    try { mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: () => { throw stop } }) } catch (e) { err = e }
     expect(err).toBe(stop)
     expect(readFileSync(log, 'utf-8')).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d main-auth: subscription marker: respawn refused, the running session is kept \(marker-settings-credential: user settings: apiKeyHelper\)\n$/)
   })
   it('the marker exists but the decision threw something else: marker-undecided, not a fallback', () => {
     const { log } = setup()
-    expect(() => mainRespawnConfigWithAuth({
+    expect(() => mainRespawnConfigWithAuth({ ...quiet(),
       resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: () => { throw new Error('dist is older') },
     })).toThrow(expect.objectContaining({ code: 'marked-stop', reason: 'marker-undecided' }))
     expect(readFileSync(log, 'utf-8')).toContain('respawn refused, the running session is kept (marker-undecided)')
   })
   it('the marker exists but the decision is not marked: marker-undecided', () => {
     const { log } = setup()
-    expect(() => mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: answer('subscription') }))
+    expect(() => mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: answer('subscription') }))
       .toThrow(expect.objectContaining({ reason: 'marker-undecided' }))
   })
   it('no marker: unchanged, the same object back, an error still swallowed, no failures-log line', () => {
     const { log } = setup()
-    const r = mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => false, prepare: answer('subscription') })
+    const r = mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => false, prepare: answer('subscription') })
     expect(r).toBe(config)
     expect('marked' in r).toBe(false)
-    expect(mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => false, prepare: () => { throw new Error('x') } })).toBe(config)
+    expect(mainRespawnConfigWithAuth({ ...quiet(), resolve: () => config, failuresLog: log, hasMarker: () => false, prepare: () => { throw new Error('x') } })).toBe(config)
     expect(existsSync(log)).toBe(false)
+  })
+  it('a refused respawn tells the owner once; a repeat stays quiet; the error and log line are unchanged', () => {
+    const { log } = setup()
+    const storeDir = tmp('mauth-r-store-')
+    const texts: string[] = []
+    const stop = new MainAuthMarkedStop('marker-token', 'shared', 'main-auth: subscription marker: launch stopped (marker-token)')
+    const run = () => { try { mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: () => { throw stop }, notify: (t) => { texts.push(t) }, storeDir }) } catch (e) { return e } }
+    expect(run()).toBe(stop)
+    expect(texts).toHaveLength(1)
+    expect(JSON.parse(readFileSync(join(storeDir, '.main-auth-stop-notice.json'), 'utf-8'))).toEqual({ reason: 'marker-token', detail: '' })
+    expect(texts[0]).toContain('marker-token')
+    expect(texts[0]).toContain('újraindítása elmaradt')
+    expect(run()).toBe(stop)
+    expect(texts).toHaveLength(1)
+    const lines = readFileSync(log, 'utf-8').trimEnd().split('\n')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toMatch(/main-auth: subscription marker: respawn refused, the running session is kept \(marker-token\)$/)
+  })
+  it('a respawn that is not refused does not notify', () => {
+    const { log } = setup()
+    const texts: string[] = []
+    mainRespawnConfigWithAuth({ resolve: () => config, failuresLog: log, hasMarker: () => true, prepare: answer('marked'), notify: (t) => { texts.push(t) }, storeDir: tmp('mauth-r-store-') })
+    expect(texts).toEqual([])
   })
   it('an unwritable failures log does not swallow the stop', () => {
     const stop = new MainAuthMarkedStop('marker-api-mode', 'api', 'stopped')
-    expect(() => mainRespawnConfigWithAuth({
+    expect(() => mainRespawnConfigWithAuth({ ...quiet(),
       resolve: () => config, failuresLog: join(tmp(), 'no-such-dir', 'x.log'), hasMarker: () => true, prepare: () => { throw stop },
     })).toThrow(stop)
   })

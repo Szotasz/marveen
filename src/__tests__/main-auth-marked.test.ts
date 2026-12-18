@@ -381,3 +381,64 @@ describe('scripts/main-agent-auth.mjs: the stop line', () => {
     expect(run('api', 'marker-api-mode')).toMatch(/^main-auth\tapi\tstopped\tmarker-api-mode\t-\nrc=0\n/)
   })
 })
+
+describe('scripts/main-agent-auth.mjs: the owner notice on a stop', () => {
+  const stub = (notifyBody: string, announceBody = "opts.notify('TEXT-' + reason)") => `export const cfgKindFromHelperMode = () => 'shared'
+import { appendFileSync } from 'node:fs'
+const log = (o) => appendFileSync(process.env.STUB_NOTICE_LOG, JSON.stringify(o) + '\\n')
+export function prepareMainAuth() {
+  const e = new Error('stop')
+  e.code = 'marked-stop'; e.reason = process.env.STUB_REASON; e.configured = 'shared'
+  if (process.env.STUB_DETAIL) e.detail = process.env.STUB_DETAIL
+  throw e
+}
+export function announceMarkedStop(reason, detail, opts) { log({ fn: 'announce', reason, detail, where: opts.where }); ${announceBody} }
+export function defaultMarkedStopNotifier(t) { ${notifyBody} }
+`
+  const run = (src: string, env: Record<string, string> = {}) => {
+    const root = tmp('mauth-root-')
+    mkdirSync(join(root, 'scripts'))
+    copyFileSync(join(REPO, 'scripts', 'main-agent-auth.mjs'), join(root, 'scripts', 'main-agent-auth.mjs'))
+    mkdirSync(join(root, 'dist', 'web'), { recursive: true })
+    writeFileSync(join(root, 'dist', 'web', 'main-auth.js'), src)
+    const logFile = join(root, 'notice.log')
+    const t0 = Date.now()
+    const out = execFileSync('/bin/bash', ['-c', 'MARVEEN_CONTRACT_FD=3 node "$1" "" "" 3>&1 1>/dev/null 2>"$2"; echo "rc=$?"', 'bash', join(root, 'scripts', 'main-agent-auth.mjs'), join(root, 'err.log')],
+      { encoding: 'utf-8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', STUB_REASON: 'marker-token', STUB_NOTICE_LOG: logFile, ...env } })
+    const lines = existsSync(logFile) ? readFileSync(logFile, 'utf-8').trimEnd().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+    return { out, err: readFileSync(join(root, 'err.log'), 'utf-8'), lines, ms: Date.now() - t0 }
+  }
+  const CONTRACT = 'main-auth\tshared\tstopped\tmarker-token\t-\nrc=0\n'
+  const logNotify = "log({ fn: 'notify', text: t })"
+
+  it('announces once with where=launch and sends through the default notifier', () => {
+    const r = run(stub(logNotify))
+    expect(r.out).toBe(CONTRACT)
+    expect(r.err).toBe('main-agent-auth: subscription marker: launch stopped (marker-token)\n')
+    expect(r.lines).toEqual([{ fn: 'announce', reason: 'marker-token', detail: '', where: 'launch' }, { fn: 'notify', text: 'TEXT-marker-token' }])
+  })
+  it('passes the stop detail on', () => {
+    const r = run(stub(logNotify), { STUB_DETAIL: 'user settings: apiKeyHelper' })
+    expect(r.lines[0]).toEqual({ fn: 'announce', reason: 'marker-token', detail: 'user settings: apiKeyHelper', where: 'launch' })
+  })
+  it('a stub without announceMarkedStop: no notice failure line', () => {
+    const r = run(STUB_STOP)
+    expect(r.out).toBe(CONTRACT)
+    expect(r.err).not.toContain('owner notice failed')
+  })
+  it('a notifier that never settles is capped by the timeout', () => {
+    const r = run(stub('return new Promise(() => {})'), { MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS: '300' })
+    expect(r.out).toBe(CONTRACT)
+    expect(r.ms).toBeLessThan(5000)
+  })
+  it('a rejecting notifier is reported on stderr, exit 0', () => {
+    const r = run(stub("return Promise.reject(new Error('boom'))"))
+    expect(r.out).toBe(CONTRACT)
+    expect(r.err).toContain('main-agent-auth: owner notice failed (')
+  })
+  it('a throwing announceMarkedStop is reported on stderr, exit 0', () => {
+    const r = run(stub(logNotify, "throw new Error('kaboom')"))
+    expect(r.out).toBe(CONTRACT)
+    expect(r.err).toContain('owner notice failed')
+  })
+})

@@ -46,7 +46,7 @@ import { cancelRestartWake } from './restart-wake.js'
 import { paneRunsClaude, scheduleHardRestartVerify } from './hard-restart-verify.js'
 import { freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, runningChannelsSupervisorsAsync, supervisorWaitDecision, type SupervisorWait } from './channels-supervisor.js'
 import { resolveMainConfigDecision, type MainConfigDecision } from './main-config-decision.js'
-import { cfgKindFromDecision, hasSubscriptionMarker, mainAuthConflictText, MainAuthMarkedStop, prepareMainAuth } from './main-auth.js'
+import { announceMarkedStop, defaultMarkedStopNotifier, cfgKindFromDecision, hasSubscriptionMarker, mainAuthConflictText, MainAuthMarkedStop, prepareMainAuth } from './main-auth.js'
 import { mainCustomProviderLaunchEnv, MainCustomProviderBroken } from './main-custom-provider-env.js'
 import { runMainContinueRestart, type ContinueRestartResult } from './main-rotation-continue.js'
 import { withSessionSendLock } from './session-send-lock.js'
@@ -146,12 +146,14 @@ export type MainRespawnAuthDeps = {
   prepare?: (kind: ReturnType<typeof cfgKindFromDecision>, dir: string | null) => ReturnType<typeof prepareMainAuth>
   hasMarker?: () => boolean
   failuresLog?: string
+  notify?: (text: string) => void | Promise<void>
+  storeDir?: string
 }
 
 /** SUBMARKER1217: the refusal of a marked respawn, in the dashboard log and in channels-failures.log (the file every
  *  launch path names its failures in). Never a value: the reason and its detail (a settings file kind and key, the
  *  files not written). */
-function refuseMarkedRespawn(stop: MainAuthMarkedStop, failuresLog: string): never {
+function refuseMarkedRespawn(stop: MainAuthMarkedStop, failuresLog: string, notify: (text: string) => void | Promise<void>, storeDir?: string): never {
   const line = `main-auth: subscription marker: respawn refused, the running session is kept (${stop.reason}${stop.detail ? `: ${stop.detail}` : ''})`
   logger.error({ reason: stop.reason, detail: stop.detail, configured: stop.configured }, line)
   try {
@@ -159,6 +161,7 @@ function refuseMarkedRespawn(stop: MainAuthMarkedStop, failuresLog: string): nev
   } catch (err) {
     logger.error({ err }, 'main-auth: could not write channels-failures.log')
   }
+  announceMarkedStop(stop.reason, stop.detail ?? '', { where: 'respawn', notify, storeDir, onError: (err) => logger.warn({ err }, 'main-auth: the owner notice of a refused respawn could not be sent') })
   throw stop
 }
 
@@ -182,13 +185,13 @@ export function mainRespawnConfigWithAuth(deps: MainRespawnAuthDeps = {}): MainR
       logger.info({ configured: decision.configured, effective: decision.effective }, 'main-auth applied for the respawn')
     }
   } catch (err) {
-    if (err instanceof MainAuthMarkedStop) refuseMarkedRespawn(err, failuresLog)
+    if (err instanceof MainAuthMarkedStop) refuseMarkedRespawn(err, failuresLog, deps.notify ?? defaultMarkedStopNotifier, deps.storeDir)
     logger.error({ err }, 'main-auth: could not decide the main agent credential; the respawn keeps the files of the last launch')
   }
   // SUBMARKER1217: the marker is on disk, but the decision did not come back marked (it threw something else): the
   // files of the last launch are not this launch's credential, so it does not start.
   if (!marked && (deps.hasMarker ?? (() => hasSubscriptionMarker(PROJECT_ROOT)))()) {
-    refuseMarkedRespawn(new MainAuthMarkedStop('marker-undecided', 'shared', 'main-auth: subscription marker: launch stopped (marker-undecided)'), failuresLog)
+    refuseMarkedRespawn(new MainAuthMarkedStop('marker-undecided', 'shared', 'main-auth: subscription marker: launch stopped (marker-undecided)'), failuresLog, deps.notify ?? defaultMarkedStopNotifier, deps.storeDir)
   }
   return marked ? { ...config, marked: true } : config
 }

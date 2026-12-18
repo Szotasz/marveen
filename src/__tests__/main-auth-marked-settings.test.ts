@@ -3,7 +3,7 @@
 // post-file's unset cannot reach it, and an apiKeyHelper or a cloud-provider switch outranks CLAUDE_CODE_OAUTH_TOKEN.
 // Throwaway dirs only: the vault and the agent config are mocked, and no test reads the machine's settings files.
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,6 +18,7 @@ vi.mock('../web/agent-config.js', async (orig) => ({
 const {
   decideMainAuth, gatherMainAuthInputs, mainAuthPaths, MainAuthMarkedStop, MARKER_SETTINGS_ENV_KEYS, MARKER_SETTINGS_HELPER_KEYS, markerSettingsFiles,
   mainAuthConflictText, prepareMainAuth, settingsCredentialSource, storedLoginPresent,
+  announceMarkedStop, clearMarkedStopNotice, markedStopNotice, markedStopNoticePath,
 } = await import('../web/main-auth.js')
 const { managedSettingsPath } = await import('../web/org-managed-settings.js')
 type MainAuthInputs = import('../web/main-auth.js').MainAuthInputs
@@ -380,5 +381,98 @@ describe('stored Claude login (.credentials.json) in the checked config dir', ()
     const t = mainAuthConflictText('marker-stored-login')
     expect(t).toContain('.credentials.json')
     expect(t).not.toContain('/')
+  })
+})
+
+describe('owner notice of a marked stop', () => {
+  const recorder = () => { const calls: string[] = []; return { calls, notify: (t: string) => { calls.push(t) } } }
+  const state = (store: string) => JSON.parse(readFileSync(markedStopNoticePath(store), 'utf-8'))
+
+  it('markedStopNotice: launch and respawn wording, reason and detail, no stray slash', () => {
+    const store = tmp('mauth-n-')
+    const l = markedStopNotice('marker-settings-credential', 'user settings: apiKeyHelper', 'launch')
+    const r = markedStopNotice('marker-token', '', 'respawn')
+    expect(l).toContain('A fő ügynök nem indult el')
+    expect(l).toContain('marker-settings-credential')
+    expect(l).toContain('(user settings: apiKeyHelper)')
+    expect(r).toContain('újraindítása elmaradt')
+    expect(r).toContain('marker-token')
+    expect(r).not.toContain('()')
+    for (const t of [l, r]) {
+      expect(t.replace('channels-failures.log', '')).not.toContain('/')
+      expect(t).not.toContain(store)
+    }
+  })
+  it('announceMarkedStop: once per distinct stop', () => {
+    const store = tmp('mauth-n-')
+    const { calls, notify } = recorder()
+    const go = (reason: 'marker-token' | 'marker-api-mode', detail: string) => announceMarkedStop(reason, detail, { where: 'launch', storeDir: store, notify })
+    const first = go('marker-token', '')
+    expect(calls).toEqual([markedStopNotice('marker-token', '', 'launch')])
+    expect(first).toEqual({ notice: calls[0], recorded: true })
+    expect(state(store)).toEqual({ reason: 'marker-token', detail: '' })
+    expect(go('marker-token', '')).toEqual({ notice: null, recorded: false })
+    expect(calls).toHaveLength(1)
+    go('marker-token', 'x')
+    expect(calls).toHaveLength(2)
+    go('marker-api-mode', 'x')
+    expect(calls).toHaveLength(3)
+  })
+  it('a corrupt or wrong-shaped state file is announced', () => {
+    for (const bad of ['{', '[]']) {
+      const store = tmp('mauth-n-')
+      put(markedStopNoticePath(store), bad)
+      const { calls, notify } = recorder()
+      announceMarkedStop('marker-token', '', { where: 'launch', storeDir: store, notify })
+      expect(calls, bad).toHaveLength(1)
+      expect(state(store)).toEqual({ reason: 'marker-token', detail: '' })
+    }
+  })
+  it('a notify that throws or rejects goes to onError; the state is still written', async () => {
+    const store = tmp('mauth-n-')
+    const errs: unknown[] = []
+    const r = announceMarkedStop('marker-token', '', { where: 'launch', storeDir: store, notify: () => { throw new Error('boom') }, onError: (e) => errs.push(e) })
+    expect(errs).toHaveLength(1)
+    expect(r.recorded).toBe(true)
+    expect(state(store).reason).toBe('marker-token')
+    const store2 = tmp('mauth-n-')
+    announceMarkedStop('marker-token', '', { where: 'launch', storeDir: store2, notify: () => Promise.reject(new Error('rej')), onError: (e) => errs.push(e) })
+    await new Promise((res) => setTimeout(res, 10))
+    expect(errs).toHaveLength(2)
+  })
+  it('a write that throws: the notice is sent, recorded false, onError called', () => {
+    const store = tmp('mauth-n-')
+    const { calls, notify } = recorder()
+    const errs: unknown[] = []
+    const r = announceMarkedStop('marker-token', '', { where: 'launch', storeDir: store, notify, write: () => { throw new Error('ro') }, onError: (e) => errs.push(e) })
+    expect(calls).toHaveLength(1)
+    expect(r).toEqual({ notice: calls[0], recorded: false })
+    expect(errs).toHaveLength(1)
+  })
+  it('clearMarkedStopNotice removes the file and is quiet without one', () => {
+    const store = tmp('mauth-n-')
+    put(markedStopNoticePath(store), '{}')
+    clearMarkedStopNotice(store)
+    expect(existsSync(markedStopNoticePath(store))).toBe(false)
+    expect(() => clearMarkedStopNotice(store)).not.toThrow()
+  })
+  it('prepareMainAuth: a stop keeps the state, a marked launch clears it, then the same stop is announced again', () => {
+    const root = tmp('mauth-n-root-')
+    const projectRoot = join(root, 'project')
+    mkdirSync(join(projectRoot, 'store'), { recursive: true })
+    writeFileSync(join(projectRoot, '.env'), `CLAUDE_CODE_OAUTH_TOKEN=${SELECTED}\n`)
+    writeFileSync(join(projectRoot, '.env.sub-required'), hex(SELECTED))
+    const opts = { projectRoot, mainAgentId: 'm', home: join(root, 'home'), managedSettings: join(root, 'managed', 'managed-settings.json') }
+    const store = tmp('mauth-n-store-')
+    const { calls, notify } = recorder()
+    const stop = () => announceMarkedStop('marker-own-login', '', { where: 'launch', storeDir: store, notify })
+    stop()
+    const before = readFileSync(markedStopNoticePath(store), 'utf-8')
+    expect(() => prepareMainAuth('own-login', join(root, 'own'), store, opts)).toThrow(MainAuthMarkedStop)
+    expect(readFileSync(markedStopNoticePath(store), 'utf-8')).toBe(before)
+    expect(prepareMainAuth('shared', null, store, opts).decision.effective).toBe('marked')
+    expect(existsSync(markedStopNoticePath(store))).toBe(false)
+    stop()
+    expect(calls).toHaveLength(2)
   })
 })

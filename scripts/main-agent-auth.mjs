@@ -21,6 +21,8 @@
 // (reason: marker-unreadable, marker-token, marker-api-mode, marker-own-login, marker-custom-provider,
 // marker-base-url, marker-settings-credential, marker-stored-login or marker-write-failed); every caller then refuses to start the pane. A caller that sees a marker
 // but no 'marked' line (no node, no dist, an older dist) refuses too (marker-undecided): the marker never falls back.
+// A stop is announced once to the owner (notifySecurityEvent); repeated stops with the same reason stay quiet until a
+// launch is not stopped.
 // Nothing at all when the dist modules cannot load: the caller then keeps its own fallback. Never a credential value.
 
 import { join, dirname } from 'node:path'
@@ -57,6 +59,29 @@ try {
   if (e && e.code === 'marked-stop') {
     writeSync(CONTRACT_FD, ['main-auth', e.configured === 'api' ? 'api' : 'shared', 'stopped', String(e.reason), '-'].join('\t') + '\n')
     process.stderr.write(`main-agent-auth: subscription marker: launch stopped (${e.reason})\n`)
+    if (typeof mod.announceMarkedStop === 'function') {
+      let sent = null
+      try {
+        mod.announceMarkedStop(e.reason, e.detail ?? '', {
+          where: 'launch',
+          notify: (t) => {
+            sent = Promise.resolve().then(() => (typeof mod.defaultMarkedStopNotifier === 'function' ? mod.defaultMarkedStopNotifier(t) : undefined))
+            return sent
+          },
+        })
+        if (sent) {
+          const cap = Number(process.env.MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS) > 0 ? Number(process.env.MARVEEN_MAIN_AUTH_NOTICE_TIMEOUT_MS) : 8000
+          let timer
+          await Promise.race([
+            sent.catch((err) => { process.stderr.write(`main-agent-auth: owner notice failed (${err && err.message})\n`) }),
+            new Promise((res) => { timer = setTimeout(res, cap) }),
+          ])
+          clearTimeout(timer)
+        }
+      } catch (err) {
+        process.stderr.write(`main-agent-auth: owner notice failed (${err && err.message})\n`)
+      }
+    }
     process.exit(0)
   }
   if (e && e.code === 'vault-unreadable') {
