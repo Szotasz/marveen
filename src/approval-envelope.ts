@@ -222,11 +222,12 @@ function escapeNonAscii(value: string): string {
 /** ONELINECONFUSE1218 (point 3, the owner's decision A): an address field value (to, cc, bcc, reply_to, account, from,
  *  signature old_address) through oneLine, and its address token with every non-ASCII character escaped too, so a
  *  Cyrillic letter in a local part or a domain shows as \u0430. The address token is a run holding an @, bounded by
- *  whitespace, <, >, a comma, a semicolon or a quote; the display name around it stays readable. A value that cannot
+ *  an ASCII space, tab, line break or carriage return, <, >, a comma, a semicolon or a quote (ASCII only: a non-ASCII
+ *  space stays in the token and is escaped with it); the display name around it stays readable. A value that cannot
  *  be cut cleanly (two @ in one run, a < without its >, a > without its <, a < inside a <) shows every non-ASCII
  *  character escaped. Display only, as oneLine. */
 export function addressLine(value: string): string {
-  const parts = value.split(/([\s<>,;"]+)/u)
+  const parts = value.split(/([ \t\n\r<>,;"]+)/u)
   let open = false
   let clean = true
   for (const c of value) {
