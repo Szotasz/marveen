@@ -6590,16 +6590,18 @@ TEAMS_CARD_HIDDEN = frozenset({"data", "msteams", "refresh"})
 TEAMS_CARD_RAW_VALUE_TYPES = frozenset({"input.choice", "input.choiceset", "input.toggle", "input.date", "input.time"})
 
 
-def _teams_card_texts(node, out: list, depth: int = 0, raw_value: bool = False) -> None:
+def _teams_card_texts(node, out: list, depth: int = 0, raw_value: bool = False, fact: bool = False) -> None:
     """The shown strings of an Adaptive Card. A RichTextBlock's inlines may be bare strings: read as text. Past a
     depth of 64 the rest is read as it is (the loud side), so a deep card cannot hide text from the gate.
-    raw_value: the node is an element of a ChoiceSet's `choices`, whose `value` is not shown."""
+    raw_value: the node is an element of a ChoiceSet's `choices`, whose `value` is not shown.
+    fact: the node is an element of a FactSet's `facts`, whose `value` is shown whatever its own `type` says
+    (Samu's #3632 review: a fact marked "type": "Input.Time" must not hide its value)."""
     if depth > 64:
         out.append(str(node))
         return
     if isinstance(node, dict):
         typ = node.get("type")
-        if isinstance(typ, str) and typ.lower() in TEAMS_CARD_RAW_VALUE_TYPES:
+        if not fact and isinstance(typ, str) and typ.lower() in TEAMS_CARD_RAW_VALUE_TYPES:
             raw_value = True
         for k, v in node.items():
             kl = k.lower() if isinstance(k, str) else k
@@ -6628,6 +6630,9 @@ def _teams_card_texts(node, out: list, depth: int = 0, raw_value: bool = False) 
                             out.append(i)
                     else:
                         _teams_card_texts(i, out, depth + 1)
+            elif kl == "facts" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, fact=True)
             elif kl == "choices" and isinstance(v, (list, tuple)):
                 for i in v:
                     _teams_card_texts(i, out, depth + 1, raw_value=True)

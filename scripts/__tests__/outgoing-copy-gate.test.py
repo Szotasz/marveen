@@ -542,6 +542,9 @@ def main():
              card_of(actions=[{"type": "Action.Submit", "title": "Küldés", "tooltip": "Elküldi — azonnal"}])),
             ("reply card key in another case", "reply", card_of({"type": "TextBlock", "Text": BAD})),
             ("reply card Input.Text value (shown)", "reply", card_of({"type": "Input.Text", "id": "t", "value": "a — b"})),
+            # Samu's #3632 review: a fact's value is shown whatever type the fact carries.
+            ("reply card fact value under a raw-value type", "reply",
+             card_of({"type": "FactSet", "facts": [{"type": "Input.Time", "title": "Ár", "value": "10 — 20"}]})),
             ("reply card dialog key in another case", "reply",
              card_of(actions=[{"type": "Action.Submit", "title": "Megnyitás",
                                "Data": {"Dialog": {"Title": "Űrlap — kitöltés", "Card": {"body": []}}}}])),
@@ -563,6 +566,8 @@ def main():
                               {"type": "Input.Toggle", "id": "g", "title": "Értesítést kérek", "value": RAW,
                                "valueOn": RAW, "valueOff": RAW},
                               {"type": "Input.Date", "id": "d", "value": RAW}, {"type": "Input.Time", "id": "h", "value": RAW},
+                              # a FactSet with a clean fact next to them: its value is read, and clean, so it passes
+                              {"type": "FactSet", "facts": [{"type": "Input.Time", "title": "Határidő", "value": "holnap délben"}]},
                               actions=[{"type": "Action.Submit", "title": "Küldés", "tooltip": "Elküldi most"}])),
         ]
         for t, inp in tcg3_ok:
