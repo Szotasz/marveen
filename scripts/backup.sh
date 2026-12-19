@@ -61,9 +61,15 @@ mkdir -p "${BACKUP_DIR}"
 cd "${REPO_ROOT}"
 
 # Checkpoint WAL into the main DB file so the snapshot is self-contained.
-# Tolerate a missing sqlite3 CLI -- just fall back to copying the files as-is.
-if [[ -f store/claudeclaw.db ]] && command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 store/claudeclaw.db 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null || true
+# The sqlite3 CLI first, as before; python3's stdlib is the fallback (a host
+# without the CLI skipped the checkpoint and archived a DB whose recent writes
+# sat only in the -wal file). With neither, copy the files as-is.
+if [[ -f store/claudeclaw.db ]]; then
+  if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 store/claudeclaw.db 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null || true
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()' store/claudeclaw.db >/dev/null || true
+  fi
 fi
 
 # --- Build the two path lists (each relative to its own base). -------------
