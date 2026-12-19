@@ -31,7 +31,7 @@ import { WEB_PORT } from '../../config.js'
 import { validateBridgeServicePorts, extractServicePorts, COMMENT_PREFIX, ACCEPTED_KEY_TYPE } from '../../remote-enroll-core.js'
 import { updateEnrolledServicePorts } from '../../remote-enroll-fs.js'
 import { bridgeListenLimit } from '../../bridge-listen-limit.js'
-import { getDeviceKey } from '../auth-device-keys.js'
+import { getDeviceKey, DEVICE_NAME_RE } from '../auth-device-keys.js'
 import { sshDirOverride, resolveSshDir as resolveSshDirShared, isSshDirGuardError } from '../../ssh-dir.js'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
@@ -217,6 +217,9 @@ export async function tryHandleBridgeServicePorts(ctx: RouteContext): Promise<bo
     }
 
     const label = (p: number) => (names.has(p) ? `${names.get(p)}:${p}` : String(p))
+    // BRIDGEPORTNAMECHARSET1219: the name is free text from the device; the owner's notice shows it only in the device
+    // name character set (DEVICE_NAME_RE), else the port number alone (no line break, bidi mark or bracket reaches it).
+    const noticeLabel = (p: number) => { const n = names.get(p); return n !== undefined && DEVICE_NAME_RE.test(n) ? `${n}:${p}` : String(p) }
     const added = result.after.filter((p) => !result.before.includes(p))
     const removed = result.before.filter((p) => !result.after.includes(p))
     if (added.length || removed.length) {
@@ -247,7 +250,7 @@ export async function tryHandleBridgeServicePorts(ctx: RouteContext): Promise<bo
           : ''
       void notifySecurityEvent(
         `🔌 Bridge port-lista változott (${auth!.kind === 'device' ? 'a Bridge-ből' : 'a dashboardról'}): ` +
-          (added.length ? `+ ${added.map(label).join(', ')} ` : '') +
+          (added.length ? `+ ${added.map(noticeLabel).join(', ')} ` : '') +
           (removed.length ? `- ${removed.join(', ')} ` : '') +
           `-- az eszköz SSH-kulcsa mostantól ezekre a helyi portokra forwardolhat. Ha nem te voltál, vond vissza a párosítást a Biztonság fülön -- ez minden TOVÁBBI kapcsolódást megakadályoz; a már élő kapcsolat a saját megszakadásáig él.` +
           narrowingLatency,
