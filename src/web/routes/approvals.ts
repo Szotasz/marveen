@@ -360,24 +360,33 @@ async function gromzoOutcomeWithin(post: Promise<unknown>, ms: number): Promise<
  *  routes/gromzo.ts) is written only after mxd says "added", i.e. the owner approved it in the app; or the channel
  *  provider is Gromzo itself. Unreadable: no Gromzo (today's notice). A seam for the tests. */
 export const gromzoInstallDeps = {
-  usesGromzo: (): boolean => {
+  /** Which switch says the install has Gromzo (Dani 104859: named in the main agent's row, so a stale switch shows),
+   *  or null for none. */
+  gromzoSource: (): string | null => {
     try {
-      if (CHANNEL_PROVIDER === 'gromzo') return true
+      if (CHANNEL_PROVIDER === 'gromzo') return 'provider'
       const main = readMainGromzoToken(PROJECT_ROOT)
-      if (main.ok && main.on) return true
-      return listAgentNames().some((n) => n !== MAIN_AGENT_ID && readAgentGromzo(n))
-    } catch { return false }
+      if (main.ok && main.on) return 'main_env'
+      const agent = listAgentNames().find((n) => n !== MAIN_AGENT_ID && readAgentGromzo(n))
+      return agent === undefined ? null : `agent:${isForAgentName(agent) ? agent : '<not an agent name>'}`
+    } catch { return null }
   },
 }
 
 /** GCALGROMZOKIND1219 (the owner's rule, 2026-12-17 and 12-19: an owner approval goes to the Gromzo app only, never to
  *  Slack): a request whose Gromzo card did not go out is not sent to the owner's Slack either; the main agent gets it,
- *  to bring it to the owner on the Gromzo Decisions tab. Every requester, the main agent too: no other notice reaches
+ *  to have the requester file it again once Gromzo is back (a request filed again gets its card; the owner approves in
+ *  Gromzo only, never on the dashboard, Iris 47198). A decision card of the agent's own does not approve the request
+ *  (no path ties one to an approval row). Every requester, the main agent too: no other notice reaches
  *  the owner. Only plain values go into the row (approvalNoticeFields, the outcome word). */
-function gromzoMissedToMain(approval: Approval, outcome: string): void {
+function gromzoMissedToMain(approval: Approval, outcome: string, source: string): void {
   try {
-    const content = [`[APPROVAL_REQUEST][OWNER_UNREACHED gromzo_${outcome}]`, ...approvalNoticeFields(approval),
-      'A kérés Gromzo-kártyája nem ment ki, és Slackre nem küldöm: vidd a gazda elé a Gromzo Döntések fülén.'].join(' ')
+    // Samu 104872: on 'timeout' the card may still go out, so that row does not say it did not.
+    const what = outcome === 'timeout'
+      ? 'A kérés Gromzo-kártyájáról a várakozási időn belül nem jött visszaigazolás, ezért Slackre sem megy; a kártya még kimehet. A gazdát ne küldd a dashboardra: ha a gazda nem látja a kártyát, szólj a kérő ügynöknek, hogy adja be újra a kérést, mert az újra beadott kérés Gromzo-kártyát kap.'
+      : 'A kérés Gromzo-kártyája nem ment ki, és Slackre sem megy. A gazdát ne küldd a dashboardra: szólj a kérő ügynöknek, hogy amikor a Gromzo újra elérhető, adja be újra a kérést, mert az újra beadott kérés Gromzo-kártyát kap.'
+    const content = [`[APPROVAL_REQUEST][OWNER_UNREACHED gromzo_${outcome}]`, ...approvalNoticeFields(approval), `gromzo_by=${source}`,
+      what, 'Egy saját Gromzo-döntéskártya nem hagyja jóvá a kérést.'].join(' ')
     createAgentMessage('system', MAIN_AGENT_ID, content)
   } catch (err) {
     logger.warn({ err, approvalId: approval.id }, 'approval Gromzo-miss notice to the main agent failed -- the request is only visible on the dashboard')
@@ -431,14 +440,15 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // the reaction prompt nor the DM) on an install that has Gromzo. Posted: the card is the owner's notice. Any other
     // outcome (unavailable and the wait running out included): the main agent gets it instead. An install without
     // Gromzo keeps today's notice; a Telegram, Teams or other provider notice is not Slack: unchanged.
-    if (gromzo !== null && (gromzo === 'posted' || gromzoInstallDeps.usesGromzo()) && await reactionDeps.ownerTarget()) {
+    const gromzoBy = gromzo === null || gromzo === 'posted' ? null : gromzoInstallDeps.gromzoSource()
+    if (gromzo !== null && (gromzo === 'posted' || gromzoBy !== null) && await reactionDeps.ownerTarget()) {
       if (gromzo === 'posted') {
         delivered()
         logger.info({ approvalId: approval.id, provider: 'gromzo' }, 'approval owner notification: the Gromzo card went out; no Slack notice')
         return
       }
       logger.warn({ approvalId: approval.id, outcome: gromzo }, 'approval owner notification: the Gromzo card did not go out; not sent to Slack, the main agent is told')
-      gromzoMissedToMain(approval, gromzo)
+      gromzoMissedToMain(approval, gromzo, gromzoBy as string)
       return
     }
     if (!informative && (reactionsOn(reactionDeps.setting) || repliesOn(reactionDeps.setting))) {

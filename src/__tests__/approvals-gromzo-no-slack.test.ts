@@ -20,9 +20,12 @@ const h = vi.hoisted(() => ({
   mainOn: false,
   agents: [] as string[],
   gromzoAgents: new Set<string>(),
+  posts: 0,
+  channel: 'slack',
+  agentsThrow: false,
 }))
 
-vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), CHANNEL_PROVIDER: 'slack', TELEGRAM_BOT_TOKEN: '', MAIN_AGENT_ID: 'marveen' }))
+vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), get CHANNEL_PROVIDER() { return h.channel }, TELEGRAM_BOT_TOKEN: '', MAIN_AGENT_ID: 'marveen' }))
 vi.mock('../notify.js', async (orig) => ({
   ...(await orig<typeof import('../notify.js')>()),
   sendOwnerSlackDm: async (text: string) => {
@@ -40,14 +43,14 @@ vi.mock('../db.js', async (orig) => {
 vi.mock('../web/agent-config.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-config.js')>()),
   isKnownAgent: () => true,
-  listAgentNames: () => h.agents,
+  listAgentNames: () => { if (h.agentsThrow) throw new Error('unreadable'); return h.agents },
   readAgentGromzo: (name: string) => h.gromzoAgents.has(name),
 }))
 vi.mock('../web/main-gromzo.js', async (orig) => ({
   ...(await orig<typeof import('../web/main-gromzo.js')>()),
   readMainGromzoToken: () => ({ ok: true, on: h.mainOn, ids: [] }),
 }))
-const outcome = () => (h.outcome === 'never' ? new Promise(() => {}) : Promise.resolve(h.outcome))
+const outcome = () => (h.posts++, h.outcome === 'never' ? new Promise(() => {}) : h.outcome === 'reject' ? Promise.reject(new Error('post failed')) : Promise.resolve(h.outcome))
 vi.mock('../web/agent-create-gromzo.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-create-gromzo.js')>()),
   postAgentCreateToGromzo: () => outcome(),
@@ -112,6 +115,9 @@ beforeEach(() => {
   h.mainOn = true
   h.agents = ['samu']
   h.gromzoAgents = new Set()
+  h.posts = 0
+  h.channel = 'slack'
+  h.agentsThrow = false
   routes._setAgentCreateNotifierForTest(null)
   routes._setPermissionChangeGromzoPosterForTest(() => outcome())
   routes._setGromzoNoticeWaitMsForTest(null)
@@ -140,6 +146,11 @@ for (const kind of Object.keys(FILERS)) {
         expect(rows[0]).toContain(`[APPROVAL_REQUEST][OWNER_UNREACHED gromzo_${o}]`)
         expect(rows[0]).toContain(`id=${id}`)
         expect(rows[0]).toContain(`category=${kind}`)
+        expect(rows[0]).toContain('adja be újra a kérést')
+        expect(rows[0]).toContain('nem ment ki')
+        expect(rows[0]).not.toContain('Jóváhagyások oldalán')
+        expect(rows[0]).toContain('gromzo_by=main_env')
+        expect(rows[0]).not.toContain('Döntések fülén')
         expect(notifiedAt(id)).toBeNull()
       })
     }
@@ -151,6 +162,8 @@ for (const kind of Object.keys(FILERS)) {
       expect(h.dms).toEqual([])
       expect(missed()).toHaveLength(1)
       expect(missed()[0]).toContain('[OWNER_UNREACHED gromzo_timeout]')
+      expect(missed()[0]).toContain('a kártya még kimehet')
+      expect(missed()[0]).not.toContain('nem ment ki')
     })
     it('without Gromzo (no agent switched on), unavailable: today\'s Slack DM, letter for letter; no main-agent row', async () => {
       h.mainOn = false
@@ -185,16 +198,49 @@ describe('"has Gromzo" is the agents\' Gromzo switches, never the post\'s outcom
     h.mainOn = false
     h.agents = ['marveen', 'samu']
     h.gromzoAgents = new Set(['marveen'])
-    expect(routes.gromzoInstallDeps.usesGromzo()).toBe(false)
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBeNull()
     h.gromzoAgents = new Set(['samu'])
-    expect(routes.gromzoInstallDeps.usesGromzo()).toBe(true)
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBe('agent:samu')
+  })
+  it('the Gromzo provider counts on its own', () => {
+    h.mainOn = false
+    h.agents = []
+    h.channel = 'gromzo'
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBe('provider')
+    h.channel = 'slack'
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBeNull()
+  })
+  it('an unreadable state counts as no Gromzo: a not-posted request keeps today\'s Slack DM, no main-agent row', async () => {
+    h.mainOn = false
+    h.agentsThrow = true
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBeNull()
+    h.outcome = 'unavailable'
+    await FILERS.calendar_invite()
+    await settle()
+    expect(h.dms).toHaveLength(1)
+    expect(missed()).toEqual([])
+  })
+  it('voice_action: a post that rejects takes the not-posted branch (main-agent row, no Slack DM, not notified)', async () => {
+    h.outcome = 'reject'
+    const id = await FILERS.voice_action()
+    await settle()
+    expect(h.dms).toEqual([])
+    expect(missed()).toHaveLength(1)
+    expect(missed()[0]).toContain('[OWNER_UNREACHED gromzo_error]')
+    expect(notifiedAt(id)).toBeNull()
+  })
+  it('voice_action: fileVoiceAction itself turns a rejecting post into the outcome error (the layer under the route)', async () => {
+    const { fileVoiceAction } = await import('../web/voice-action-approval.js')
+    const r = fileVoiceAction('samu', { text: `Holnap tízkor hívd vissza a könyvelőt. ${n++}`, requested_by: 'samu' }, 'hu', () => Promise.reject(new Error('post failed')))
+    expect(r.status).toBe(201)
+    await expect(r.gromzoPost).resolves.toBe('error')
   })
   it('the main agent\'s .env switch counts on its own', () => {
     h.agents = []
     h.mainOn = true
-    expect(routes.gromzoInstallDeps.usesGromzo()).toBe(true)
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBe('main_env')
     h.mainOn = false
-    expect(routes.gromzoInstallDeps.usesGromzo()).toBe(false)
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBeNull()
   })
   it('a sub-agent switched on, a not-posted email_send: the main agent gets it, no Slack DM', async () => {
     h.mainOn = false
@@ -204,7 +250,30 @@ describe('"has Gromzo" is the agents\' Gromzo switches, never the post\'s outcom
     await settle()
     expect(h.dms).toEqual([])
     expect(missed()).toHaveLength(1)
+    expect(missed()[0]).toContain('gromzo_by=agent:samu')
   })
+})
+
+// Iris 47198: the main agent's row tells the requester to file again once Gromzo is back. Measured here: a request
+// filed again on the filing path posts its own card (permission_change and agent_create re-filing the same call get
+// the open row reposted instead, approvals-permission-change-gromzo.test.ts).
+describe('filed again after a miss, with Gromzo back: the new request gets its card', () => {
+  for (const kind of ['calendar_invite', 'email_send', 'permission_change', 'voice_action']) {
+    it(kind, async () => {
+      h.outcome = 'unavailable'
+      await FILERS[kind]()
+      await settle()
+      expect(missed()).toHaveLength(1)
+      const before = h.posts
+      h.outcome = 'posted'
+      const again = await FILERS[kind]()
+      await settle()
+      expect(h.posts).toBe(before + 1)
+      expect(notifiedAt(again)).not.toBeNull()
+      expect(missed()).toHaveLength(1)
+      expect(h.dms).toEqual([])
+    })
+  }
 })
 
 describe('a kind without a Gromzo card (schedule_change, data_delete, second_review): unchanged', () => {
