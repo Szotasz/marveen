@@ -71,6 +71,15 @@ const UPLOADER_WORDS = new Set(['upload', 'uploads', 'attach', 'attachment', 'at
 export function isUploader(tool) {
   return UPLOAD_KEYS.has(String(tool ?? '').toLowerCase()) || toolWords(tool).some((w) => UPLOADER_WORDS.has(w))
 }
+// ...and a generic name on one known server only (Dani 47499): a channel plugin's reply sends its `files` (absolute
+// paths) as attachments, and the telegram 0.0.6 and discord 0.0.4 plugins guard only their own state dir
+// (server.ts assertSendable); slack-channel 0.1.0 has its own root allowlist, judged here too. "reply" alone is on
+// many servers, so the pair names it, as INBOX_DOWNLOADERS does below.
+const UPLOAD_PAIRS = new Map([
+  ['plugin_telegram_telegram__reply', ['files']],
+  ['plugin_discord_discord__reply', ['files']],
+  ['plugin_slack-channel_slack__reply', ['files']],
+])
 
 // A channel plugin's download_attachment (MCPWRITEGATE1104 regression, Iris 70079) shares the Gmail tool's name but
 // takes no path at all: it writes into the plugin's own inbox under a name the plugin builds (Slack:
@@ -215,13 +224,17 @@ export function mcpFileTargets(toolName, toolInput) {
   const dbNamed = values.some((v) => /(?:^|\/)claudeclaw\.db(?:-wal|-shm|-journal)?$/i.test(fileUriPath(v.trim())))
   // an uploader's sources: its known keys' values (a bare name too: '.env' is relative to the server's cwd), and every
   // leaf that would be a writer's path candidate, whatever its key. A missing source is no deny (no local file read).
-  const uploader = isUploader(parsed.tool)
+  const pair = `${parsed.server}__${parsed.tool}`.toLowerCase()
+  const uploader = isUploader(parsed.tool) || UPLOAD_PAIRS.has(pair)
   const uploads = []
   if (uploader) {
-    const want = new Set((UPLOAD_KEYS.get(parsed.tool.toLowerCase()) ?? []).map(keyNorm))
+    const want = new Set((UPLOAD_KEYS.get(parsed.tool.toLowerCase()) ?? UPLOAD_PAIRS.get(pair) ?? []).map(keyNorm))
     const own = toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)
       ? Object.entries(toolInput).filter(([k]) => want.has(keyNorm(k))).flatMap(([, v]) => (Array.isArray(v) ? v : [v])) : []
-    for (const v of [...own.filter((x) => typeof x === 'string' && x.trim()), ...values.filter((x) => looksLikePath(x, 'writer'))]) {
+    // a leaf outside the known keys counts only with no whitespace: a message or a letter body that MENTIONS a path
+    // ("store/... ne masold") is text, not a source; a known key's value counts whatever it holds
+    const leafPaths = values.filter((x) => !/\s/.test(x) && looksLikePath(x, 'writer'))
+    for (const v of [...own.filter((x) => typeof x === 'string' && x.trim()), ...leafPaths]) {
       const p = fileUriPath(String(v).trim())
       if (p && !uploads.includes(p)) uploads.push(p)
     }

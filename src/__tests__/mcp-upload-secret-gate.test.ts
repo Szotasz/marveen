@@ -8,7 +8,7 @@ import { gateDecision, uploadSourceIsSecret, MCP_SECRET_UPLOAD_MSG } from '../..
 // @ts-expect-error -- plain .mjs module, no types
 import { mcpFileTargets, isUploader } from '../../scripts/hooks/mcp-file-targets.mjs'
 import * as scaffold from '../web/agent-scaffold.js'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
 
@@ -55,6 +55,12 @@ describe('every known uploader, both callers: a secret source is denied, a free 
     join(homedir(), '.gnupg', 'secring.gpg'),
     join(homedir(), '.config', 'gh', 'hosts.yml'),
     join(out, '.env'), join(out, '.env.local'), join(out, 'cfg', '.credentials.json'), join(out, 'id_rsa'), join(out, 'k.pem'),
+    // Dani 47499: the product's own Google logins, and the other login files by name
+    join(homedir(), '.config', 'google-calendar-mcp', 'tokens.json'), join(homedir(), '.gmail-mcp', 'gcp-oauth.keys.json'),
+    join(homedir(), '.gmail-mcp', 'credentials.json'), join(homedir(), '.config', 'google-drive-mcp', 'tokens.json'),
+    join(homedir(), '.config', 'gcloud', 'application_default_credentials.json'), join(homedir(), '.docker', 'config.json'),
+    join(homedir(), '.config', 'marveen', 'google-service-account.json'),
+    join(out, '.git-credentials'), join(out, '.netrc'), join(out, '.npmrc'), join(out, '.pypirc'), join(out, 'gcp-oauth.keys.json'),
   ]
   for (const [tool, input] of UPLOADERS) {
     for (const [mode, sub] of MODES) {
@@ -81,6 +87,39 @@ describe('the path is read as the OS reads it', () => {
     expect(up('id_rsa', out)).toEqual(DENY) // a bare known-key value with no dot is a source too
     expect(up(`file://${join(store, '.vault-key')}`)).toEqual(DENY)
     expect(up(join(root, 'STORE', '.Vault-Key'))).toEqual(DENY) // a case-insensitive volume reads it as store/.vault-key
+  })
+})
+
+describe('a "~/" source is expanded to the home dir (Dani 47499 M7: paths the name rule does not catch)', () => {
+  it.each(MODES)('%s', (_m, sub) => {
+    for (const p of ['~/.aws/credentials', '~/.config/gh/hosts.yml', '~/.gnupg/pubring.kbx', '~/.config/google-drive-mcp/tokens.json',
+      '~/.docker/config.json']) {
+      expect(gateDecision('mcp__google-drive__uploadFile', { localPath: p }, opts(sub)), p).toEqual(DENY)
+      expect(gateDecision('mcp__server-gmail-autoauth-mcp__send_email', { to: ['a@b.hu'], body: 'Szia.', attachments: [p] }, opts(sub)), p).toEqual(DENY)
+    }
+    expect(gateDecision('mcp__google-drive__uploadFile', { localPath: '~/Documents/report.pdf' }, opts(sub))).toEqual({ deny: false })
+  })
+})
+
+describe('a channel plugin\'s reply files (Dani 47499): by server + tool, the files key', () => {
+  const REPLIES = ['mcp__plugin_telegram_telegram__reply', 'mcp__plugin_discord_discord__reply', 'mcp__plugin_slack-channel_slack__reply']
+  it.each(REPLIES.flatMap((t) => MODES.map(([m, sub]) => [t, m, sub] as const)))('%s (%s)', (tool, _m, sub) => {
+    const reply = (files: string[], text = 'Kesz.') => gateDecision(tool, { chat_id: '1', text, files }, opts(sub))
+    expect(reply([join(store, '.vault-key')])).toEqual(DENY)
+    expect(reply([join(agent, 'work', 'report.pdf'), join(homedir(), '.ssh', 'id_ed25519')])).toEqual(DENY)
+    expect(reply([join(agent, 'work', 'report.pdf')])).toEqual({ deny: false })
+    // a files entry counts whatever it holds, a space too (only the known key reads it, a free leaf would not)
+    expect(reply([join(store, 'old notes', 'token.txt')])).toEqual(DENY)
+    // the text MENTIONS a secret's path: text, not a source
+    expect(reply([], 'A store/.vault-key fajlt ne kuldd el, a ~/.ssh mappat se.')).toEqual({ deny: false })
+  })
+  it('"reply" on any other server is not an uploader (the name alone is too common)', () => {
+    expect(gateDecision('mcp__whatever__reply', { text: 'x', files: [join(store, '.vault-key')] }, opts(false))).toEqual({ deny: false })
+  })
+  it('a letter body that mentions a path is text too; a path-only leaf still counts', () => {
+    const send = (body: string) => gateDecision('mcp__server-gmail-autoauth-mcp__send_email', { to: ['a@b.hu'], subject: 's', body }, opts(false, root))
+    expect(send('store/.vault-key: ezt a fajlt soha ne csatold.')).toEqual({ deny: false })
+    expect(send(join(store, '.vault-key'))).toEqual(DENY)
   })
 })
 
@@ -147,6 +186,14 @@ describe('drift: the scaffold\'s Read() rules are all inside the upload set', ()
     .filter((r): r is string => typeof r === 'string' && r.startsWith('Read('))
   it('the scaffold has Read() rules to pin', () => {
     expect(reads.length).toBeGreaterThanOrEqual(8)
+  })
+  // ...and the three Google logins the product itself names (src/google-api.ts): read from the source, not retyped
+  it('the Google login paths of src/google-api.ts are inside the set', () => {
+    const src = readFileSync(join(__dirname, '..', 'google-api.ts'), 'utf-8')
+    const paths = [...src.matchAll(/^const \w+_PATH = join\(homedir\(\), ((?:'[^']+'(?:, )?)+)\)/gm)]
+      .map((m) => join(homedir(), ...m[1].split(', ').map((x) => x.slice(1, -1))))
+    expect(paths.length).toBe(3)
+    for (const p of paths) for (const [, sub] of MODES) expect(uploadSourceIsSecret(p, opts(sub)), p).toBe(true)
   })
   it.each(reads)('%s', (rule) => {
     const p = rule.slice(5, -1)

@@ -5065,13 +5065,20 @@ function mcpVerdict(m, opts) {
 //     lives there (deliverables are under workspace/ and agents/*/work);
 //   - the Read() floor: ~/.ssh, ~/.aws, ~/.gnupg, and a .env (or .env.*) by name anywhere;
 //   - the sub-agent Read() names under any store/ directory (the //**/store/<name> form);
-//   - a Claude login (.credentials.json in any config dir), the gh login (~/.config/gh), and private key files by name.
+//   - a Claude login (.credentials.json in any config dir), the gh, gcloud and docker logins, the product's Google
+//     logins (~/.gmail-mcp, ~/.config/google-drive-mcp, ~/.config/google-calendar-mcp, the service-account key
+//     ~/.config/marveen/google-service-account.json), and by name .git-credentials,
+//     .netrc, .npmrc, .pypirc, gcp-oauth.keys.json and private key files.
 // Judged on the real path (a symlink or a "..", the deepest existing ancestor resolved) AND on the given spelling, from
 // the payload cwd, the project dir and the install root (a relative source is relative to the SERVER's cwd, which this
 // gate cannot see). Stated limit: a path rule cannot see a COPY of a secret under a free name.
-const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', join('.config', 'gh')]
+// the product's own Google logins (src/google-api.ts, the Gmail and Drive MCP token dirs) and the gcloud and docker
+// logins too (Dani 47499); a file entry is matched exactly, a directory with everything under it
+const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', join('.config', 'gh'), '.gmail-mcp', join('.config', 'google-drive-mcp'),
+  join('.config', 'google-calendar-mcp'), join('.config', 'gcloud'), join('.docker', 'config.json'),
+  join('.config', 'marveen', 'google-service-account.json')]
 const SECRET_STORE_NAMES = new Set(['.dashboard-totp.json', '.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.slack-config-rescue.json'])
-const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
+const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
 function secretForms(abs) {
   // pathKey resolves the deepest existing ancestor natively: given the raw spelling, a ".." after a symlink is read
   // from the link's target, as the OS reads it
@@ -5801,8 +5808,9 @@ export const MCP_PATH_GATE_MSG =
 // GDRIVELOCALPATHSECRET1219: a secret's path as an upload or attachment source; no approval releases it.
 export const MCP_SECRET_UPLOAD_MSG =
   'Titok-fajl feltoltese vagy csatolasa TILTOTT (GDRIVELOCALPATHSECRET1219, minden ugynokre, a fo ugynokre is): egy ' +
-  'feltolto MCP-eszkoz (Drive-feltoltes, kep a Doc-ba vagy a diara, level-csatolmany) helyi forras-utja a telepites store/ ' +
-  'mappajara, a ~/.ssh, ~/.aws, ~/.gnupg vagy ~/.config/gh ala, egy .env vagy .credentials.json fajlra, vagy privat ' +
+  'feltolto MCP-eszkoz (Drive-feltoltes, kep a Doc-ba vagy a diara, level-csatolmany, csatorna-valasz files) helyi forras-utja a telepites store/ ' +
+  'mappajara, a ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.config/gcloud ala, egy Google-, Gmail- vagy Drive-MCP tokenre, ~/.docker/config.json-ra, ' +
+  'egy .env, .credentials.json, .git-credentials, .netrc, .npmrc vagy .pypirc fajlra, vagy privat ' +
   'kulcsfajlra mutat (a valodi utat nezi, symlink es .. utan is). Jovahagyas sem oldja fel: titkot kifele kuldeni nincs ' +
   'rendes eset. Ha a feladathoz fajl kell, a szallitando anyag a workspace/ vagy a sajat work/ mappad alatt legyen.' + LIMIT_MSG
 
