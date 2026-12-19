@@ -663,6 +663,12 @@ with tempfile.TemporaryDirectory() as td:
             check(f"public link: {name}, {who} -> the owner summary says NYILVANOS and names the local file",
                   bool(block) and "\nNYILVANOS: " in block and '\nhelyi fajl: "/tmp/k.png"' in block
                   and "mezo.localImagePath" not in block, repr(block))
+    # Dani 47467 (3): an empty or null localImagePath is still a key, so it still asks.
+    for label, value in (("empty", ""), ("null", None)):
+        code, _, err = run(pub, call("mcp__google-drive__replaceSlideImage",
+                                     {"presentationId": "p1", "imageObjectId": "i1", "localImagePath": value}))
+        check(f"public link: replaceSlideImage, {label} localImagePath -> DENIED as permission_change",
+              code == 2 and "(permission_change)" in err, f"exit={code} {err[:200]!r}")
     for name, tool, ti in (
             ("insertLocalImage, makePublic absent", "mcp__google-drive__insertLocalImage",
              {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1}),
