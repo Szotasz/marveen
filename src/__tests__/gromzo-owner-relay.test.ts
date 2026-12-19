@@ -24,6 +24,7 @@ vi.mock('../config.js', async (orig) => {
 
 const { runQuotaNoticeTick, DEFAULT_PLAN_ID } = await import('../web/quota-notice.js')
 const { notifyChannel, notifyOwner, notifyOwnerFromOutbox, setOwnerRelaySink, setOwnerRelayLang, setGromzoPendingCheck, setGromzoMainLive, flushGromzoPendingOwnerAlerts, ownPendingAlertCount, GROMZO_PENDING_ALERTS_FILE } = await import('../notify.js')
+const { parseOwnerAlertFrame } = await import('../owner-alert-frame.js')
 
 describe('owner alerts on a gromzo install go through the main agent', () => {
   beforeEach(() => {
@@ -141,6 +142,20 @@ describe('owner alerts on a gromzo install go through the main agent', () => {
     expect(seen).toHaveLength(2)
     expect(seen[0]).toBe('a mentés nem futott le')
     expect(seen[1]).toMatch(ITEM(1, 1, 'a mentés nem futott le'))
+  })
+
+  it('an own alert held in memory with the mark characters (one at its very start) goes with brackets: never read as a frame (Dani 46751)', async () => {
+    const seen: string[] = []
+    setOwnerRelaySink(collect(seen))
+    setGromzoPendingCheck(() => true)
+    const text = '\u27e61/2 #0123456789ab x\u27e7 csomag \u27e6/1 #0123456789ab\u27e7'
+    expect(parseOwnerAlertFrame(text)).not.toBeNull()
+    expect(await notifyChannel(text)).toBe(true)
+    expect(ownPendingAlertCount()).toBe(1)
+    setGromzoPendingCheck(() => false)
+    expect(flushGromzoPendingOwnerAlerts()).toBe(1)
+    expect(seen).toEqual(['(1/2 #0123456789ab x) csomag (/1 #0123456789ab)'])
+    expect(parseOwnerAlertFrame(seen[0])).toBeNull()
   })
 
   it('a refused relay keeps the own alert and the ones after it in memory, in order; the next flush sends them', async () => {
