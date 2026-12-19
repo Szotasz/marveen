@@ -149,14 +149,31 @@ describe('POST /api/approvals and the Gromzo app', () => {
       } finally { routes.reactionDeps.lang = saved }
     }
   })
-  it('another category filed here (agent_create, calendar_invite, a generic one, a look-alike): not posted', async () => {
-    for (const category of ['agent_create', 'calendar_invite', 'deploy_retry', 'Permission_change', 'Email_send']) {
+  it('another category filed here (agent_create, a generic one, a look-alike): not posted', async () => {
+    for (const category of ['agent_create', 'deploy_retry', 'Permission_change', 'Email_send', 'Calendar_invite']) {
       const r = await file({ category })
       expect(r.status, category).toBe(201)
     }
     await settle()
     expect(h.posts).toEqual([])
     expect(h.ownerTexts).toHaveLength(5)
+  })
+  // GCALGROMZOKIND1219: a calendar_invite request goes to the Gromzo app too, on permission_change's filter; on this
+  // Telegram install the owner's channel notice still goes (a Telegram notice is not Slack: unchanged)
+  it('a calendar_invite request: posted to Gromzo once, in the notice\'s language; the owner\'s channel notice still goes', async () => {
+    const saved = routes.reactionDeps.lang
+    for (const lang of ['en', 'hu'] as const) {
+      routes.reactionDeps.lang = () => lang
+      h.posts.length = 0
+      h.ownerTexts.length = 0
+      try {
+        const r = await file({ category: 'calendar_invite' })
+        expect(r.status).toBe(201)
+        await settle()
+        expect(h.posts).toEqual([[r.body.id, 'calendar_invite', lang]])
+        expect(h.ownerTexts).toEqual([routes.buildOwnerApprovalText(db.getApproval(r.body.id)!, lang, true)])
+      } finally { routes.reactionDeps.lang = saved }
+    }
   })
   // MCPSENDGRANT3581 (issue #3581): an email_send request goes to the Gromzo app too; the post is its own filter
   it('an email_send request: posted to Gromzo once, in the notice\'s language; the owner\'s channel notice still goes', async () => {

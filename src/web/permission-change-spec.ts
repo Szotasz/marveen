@@ -28,6 +28,24 @@ export const PERMISSION_OPS: Readonly<Record<string, string | null>> = {
   'cocal.manage-accounts': null,
 }
 
+/** GCALGROMZOKIND1219: the gate's calendar ops (WRITE_TOOLS entries whose category is calendar_invite), with their
+ *  NOTIFY_DEFAULT, the same way. A calendar_invite request goes to the Gromzo app on the same filter as a
+ *  permission_change one (verifiedCalendarInvite); the parity test pins this table to the gate too. */
+export const CALENDAR_INVITE_CATEGORY = 'calendar_invite'
+export const CALENDAR_OPS: Readonly<Record<string, string | null>> = {
+  'gdrive.createCalendarEvent': 'none',
+  'gdrive.updateCalendarEvent': 'none',
+  'gdrive.deleteCalendarEvent': 'none',
+  'calendar.create_event': 'ALL',
+  'calendar.update_event': 'ALL',
+  'calendar.delete_event': 'ALL',
+  'calendar.respond_to_event': 'EXTERNAL_ONLY',
+  'cocal.create-event': null,
+  'cocal.update-event': 'all',
+  'cocal.delete-event': 'all',
+  'cocal.respond-to-event': 'none',
+}
+
 export const GATE_BLOCK_START = '[NAPTAR-KAPU OSSZEFOGLALO]'
 export const GATE_BLOCK_END = '[/NAPTAR-KAPU OSSZEFOGLALO]'
 /** The longest part of the agent's own text shown on the card (characters); the rest is on the dashboard. */
@@ -132,14 +150,23 @@ export function gateSummaryBlock(op: string, ti: Record<string, unknown>, anchor
   return lines.join('\n')
 }
 
-export interface VerifiedPermissionChange { op: string; input: Record<string, unknown>; block: string; agentText: string; agent: string }
+export interface VerifiedPermissionChange { op: string; input: Record<string, unknown>; block: string; agentText: string; agent: string; category: string }
 
 /** The approval's call, only when it is the gate's own form, for one of the gate's permission ops, hashing to the
  *  approval's content hash, with the gate's block in the description, filed by an agent name (isRequesterName). Null
  *  for anything else. Never throws. */
 export function verifiedPermissionChange(approval: Approval): VerifiedPermissionChange | null {
+  return verifiedGateCall(approval, PERMISSION_CHANGE_CATEGORY, PERMISSION_OPS)
+}
+
+/** GCALGROMZOKIND1219: the same filter for a calendar_invite request, over the gate's calendar ops. */
+export function verifiedCalendarInvite(approval: Approval): VerifiedPermissionChange | null {
+  return verifiedGateCall(approval, CALENDAR_INVITE_CATEGORY, CALENDAR_OPS)
+}
+
+function verifiedGateCall(approval: Approval, category: string, ops: Readonly<Record<string, string | null>>): VerifiedPermissionChange | null {
   try {
-    if (approval.category !== PERMISSION_CHANGE_CATEGORY || !approval.content_hash || typeof approval.action_payload !== 'string') return null
+    if (approval.category !== category || !approval.content_hash || typeof approval.action_payload !== 'string') return null
     if (!isRequesterName(approval.agent_id)) return null
     const p: unknown = JSON.parse(approval.action_payload)
     if (p === null || typeof p !== 'object' || Array.isArray(p)) return null
@@ -147,18 +174,18 @@ export function verifiedPermissionChange(approval: Approval): VerifiedPermission
     // the gate's _payload_matches: the payload re-dumped is exactly canonical(op, input), so no other key
     if (Object.keys(o).sort().join(',') !== 'input,op') return null
     const { op, input } = o
-    if (typeof op !== 'string' || !Object.prototype.hasOwnProperty.call(PERMISSION_OPS, op)) return null
+    if (typeof op !== 'string' || !Object.prototype.hasOwnProperty.call(ops, op)) return null
     if (input === null || typeof input !== 'object' || Array.isArray(input)) return null
     const ti = input as Record<string, unknown>
     if (!Object.keys(ti).every((k) => KEY_RE.test(k))) return null
     const anchor = createHash('sha256').update(gateCanonical({ op, input: ti }), 'utf8').digest('hex')
     if (anchor !== approval.content_hash) return null
-    const block = gateSummaryBlock(op, ti, anchor, PERMISSION_OPS[op])
+    const block = gateSummaryBlock(op, ti, anchor, ops[op])
     const desc = approval.action_description ?? ''
     if (!desc.includes(block)) return null
     const agentText = desc.split(block).join('\n').trim()
     if (mimicsGateBlock(agentText, anchor)) return null
-    return { op, input: ti, block, agentText, agent: approval.agent_id }
+    return { op, input: ti, block, agentText, agent: approval.agent_id, category }
   } catch {
     return null
   }
@@ -231,12 +258,17 @@ const T = {
 
 export function permissionChangeTitle(lang: ApprovalLang): string { return T[lang].title }
 
+/** GCALGROMZOKIND1219: the calendar_invite card's title (the rest of the card is the permission_change card's). */
+const CALENDAR_TITLE: Record<ApprovalLang, string> = { hu: 'Naptár-művelet', en: 'Calendar action' }
+export function calendarInviteTitle(lang: ApprovalLang): string { return CALENDAR_TITLE[lang] }
+
 /** The card's body: the public warning first (anyone or domain), then the gate's block, then the agent's own text,
  *  labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
 export function renderPermissionChange(v: VerifiedPermissionChange, lang: ApprovalLang): string {
   const t = T[lang]
   const lines: string[] = []
-  if (isPublicShare(v.input)) lines.push(t.publicWarning)
+  // the warning speaks of a shared file; a calendar call's public visibility is the block's own NYILVANOS line
+  if (v.category === PERMISSION_CHANGE_CATEGORY && isPublicShare(v.input)) lines.push(t.publicWarning)
   lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
   const text = Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
   if (text.join('').trim()) {

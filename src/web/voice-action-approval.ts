@@ -37,7 +37,7 @@ const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approva
  * Files a proposal. requestedBy: who asked, as the route resolved it (self-declared on the shared token: the owner's
  * text says it is not verified). post: the Gromzo post (a seam for the tests); it never blocks the filing.
  */
-export function fileVoiceAction(requestedBy: string, body: unknown, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown> } {
+export function fileVoiceAction(requestedBy: string, body: unknown, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.text !== 'string') return { status: 400, body: { error: 'body must be {"text": "<text>", "requested_by": "<agent>", "conv_ref": "<optional ref>"}' } }
   if (typeof body.requested_by !== 'string' || !REQUESTER_RX.test(body.requested_by)) return { status: 400, body: { error: 'requested_by must be an agent name (1-64 chars: letters, digits, _ or -)' } }
   if (!REQUESTER_RX.test(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
@@ -67,13 +67,16 @@ export function fileVoiceAction(requestedBy: string, body: unknown, lang: Approv
   })()
   if (!filed) return { status: 429, body: { error: 'Too many open voice_action proposals; wait for the owner to decide the open ones.' } }
   logger.info({ approvalId: id, requestedBy, convRef: spec.conv_ref ?? null }, 'voice_action proposal filed; waiting for the owner')
+  // GCALGROMZOKIND1219: the post's outcome goes back with the filing (the owner's notice waits for it); a post that
+  // throws or fails is the outcome 'error', never a lost notice.
+  let gromzoPost: Promise<unknown> = Promise.resolve('error')
   try {
     const approval = getDb().prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Approval | undefined
-    if (approval) void post(approval, lang).catch((err) => logger.error({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'voice_action: the Gromzo post failed'))
+    if (approval) gromzoPost = post(approval, lang).catch((err) => { logger.error({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'voice_action: the Gromzo post failed'); return 'error' })
   } catch (err) {
     logger.error({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'voice_action: the Gromzo post failed')
   }
-  return { status: 201, body: { ok: true, approvalId: id, contentHash: hash } }
+  return { status: 201, body: { ok: true, approvalId: id, contentHash: hash }, gromzoPost }
 }
 
 /** The stored outcome of a proposal (delivered, rejected, refused:..., failed:..., interrupted), null while none. */

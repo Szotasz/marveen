@@ -37,7 +37,7 @@ vi.mock('../web/approval-telegram-bot.js', async (importOriginal) => {
   }
 })
 
-const { _notifyOwnerForTest, _runAgentCreateNotifierForTest, _setAgentCreateNotifierForTest, approvalsPageUrl } = await import('../web/routes/approvals.js')
+const { _notifyOwnerForTest, _runAgentCreateNotifierForTest, _setAgentCreateNotifierForTest, approvalsPageUrl, reactionDeps } = await import('../web/routes/approvals.js')
 const { OWNER_TEXT } = await import('../web/approval-texts.js')
 
 let n = 0
@@ -75,14 +75,20 @@ describe('an agent_create request in the owner\'s Slack DM', () => {
 })
 
 describe('the default agent_create notifier', () => {
-  it('asks the owner\'s channels AND posts to the Gromzo app AND with the Telegram approval bot (APPROVALTGBOT1128)', async () => {
+  // GCALGROMZOKIND1219 (Samu 47141): the card went out, so the owner's Slack gets nothing (the owner's rule: an
+  // approval goes to the Gromzo app only); the Telegram approval bot is not Slack and still posts.
+  it('posts to the Gromzo app AND with the Telegram approval bot (APPROVALTGBOT1128); the card went out: no Slack DM', async () => {
     _setAgentCreateNotifierForTest(null)
-    const a = agentCreate('Új ügynök létrehozása, jóváhagyásra:\n- azonosító: kutato')
-    _runAgentCreateNotifierForTest(a, 'hu')
-    await settle()
-    expect(slackTexts).toHaveLength(1)
-    expect(gromzoPosts).toEqual([[a.id, 'hu']])
-    expect(telegramBotPosts).toEqual([[a.id, 'hu']])
+    const saved = reactionDeps.ownerTarget
+    reactionDeps.ownerTarget = async () => 'D0OWNERDM1'
+    try {
+      const a = agentCreate('Új ügynök létrehozása, jóváhagyásra:\n- azonosító: kutato')
+      _runAgentCreateNotifierForTest(a, 'hu')
+      await settle()
+      expect(slackTexts).toEqual([])
+      expect(gromzoPosts).toEqual([[a.id, 'hu']])
+      expect(telegramBotPosts).toEqual([[a.id, 'hu']])
+    } finally { reactionDeps.ownerTarget = saved }
   })
   it('a plain server-filed request (not the agent_create notifier) is never posted with the approval bot', async () => {
     const a = agentCreate('Új ügynök létrehozása, jóváhagyásra:\n- azonosító: kutato')

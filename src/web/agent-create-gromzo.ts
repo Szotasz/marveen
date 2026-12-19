@@ -21,13 +21,15 @@
 // MCPSENDGRANT3581: email_send joins (issue #3581, the owner's rule: a sub-agent's letter is decided on the Gromzo
 // Decisions tab). The row is rendered only from an envelope the server re-hashes to the request's content_hash
 // (verifiedEnvelope); the py gate consumes the approval when the agent sends the letter again.
+// GCALGROMZOKIND1219: calendar_invite joins, on permission_change's filter (the calendar gate is the same gate, its
+// calendar ops: verifiedCalendarInvite) and with its card; the gate consumes the approval on the call sent again.
 import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
-import { PERMISSION_CHANGE_CATEGORY, permissionChangeTitle, renderPermissionChange, verifiedPermissionChange, isRequesterName } from './permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, verifiedPermissionChange, verifiedCalendarInvite, isRequesterName } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
 import type { ApprovalLang } from './approval-texts.js'
@@ -41,6 +43,7 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   // the gate consumes the approval when the agent sends the call again; the watcher only spends mxd's row (Samu 45412 e)
   email_send: { kind: 'email_send', gate: 'email_send', label: 'email_send', notDone: 'a levél NEM kapott jóváhagyást', title: { hu: 'Levélküldés', en: 'Send an email' } },
   permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a jogosultság-változás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
+  calendar_invite: { kind: CALENDAR_INVITE_CATEGORY, gate: CALENDAR_INVITE_CATEGORY, label: CALENDAR_INVITE_CATEGORY, notDone: 'a naptár-művelet NEM kapott jóváhagyást', title: { hu: calendarInviteTitle('hu'), en: calendarInviteTitle('en') } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -77,6 +80,10 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
     const call = verifiedPermissionChange(approval)
     return call ? renderPermissionChange(call, lang) : null
   }
+  if (approval.category === CALENDAR_INVITE_CATEGORY) {
+    const call = verifiedCalendarInvite(approval)
+    return call ? renderPermissionChange(call, lang) : null
+  }
   if (approval.category === 'email_send') {
     // the requester's name stands above the letter, so only an agent-name requester (as on a permission_change card)
     if (!isRequesterName(approval.agent_id)) return null
@@ -94,7 +101,7 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
 async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps): Promise<'not_verifiable'> {
   const category = /^[a-z0-9_]{1,64}$/.test(approval.category) ? approval.category : '(ismeretlen)'
   const label = GROMZO_KINDS[approval.category]?.label ?? category
-  const noPayload = (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === 'email_send') && approval.action_payload == null
+  const noPayload = (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send') && approval.action_payload == null
   const requester = isRequesterName(approval.agent_id) ? approval.agent_id : '(nem azonosítható)'
   logger.warn({ approvalId: approval.id, category, noPayload }, `${label}: the request cannot be verified; not posted to the Gromzo app (the dashboard decides)`)
   if (await probeDecisions(deps.call) !== 'ready') return 'not_verifiable'
