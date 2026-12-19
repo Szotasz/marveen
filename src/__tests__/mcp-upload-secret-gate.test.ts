@@ -60,6 +60,8 @@ describe('every known uploader, both callers: a secret source is denied, a free 
     join(homedir(), '.gmail-mcp', 'credentials.json'), join(homedir(), '.config', 'google-drive-mcp', 'tokens.json'),
     join(homedir(), '.config', 'gcloud', 'application_default_credentials.json'), join(homedir(), '.docker', 'config.json'),
     join(homedir(), '.config', 'marveen', 'google-service-account.json'),
+    // Dani 47533: the MCP servers' env keys live in the home's .claude.json; its backups by name too
+    join(homedir(), '.claude.json'), join(out, '.claude.json.backup'),
     join(out, '.git-credentials'), join(out, '.netrc'), join(out, '.npmrc'), join(out, '.pypirc'), join(out, 'gcp-oauth.keys.json'),
   ]
   for (const [tool, input] of UPLOADERS) {
@@ -112,6 +114,10 @@ describe('a channel plugin\'s reply files (Dani 47499): by server + tool, the fi
     expect(reply([join(store, 'old notes', 'token.txt')])).toEqual(DENY)
     // the text MENTIONS a secret's path: text, not a source
     expect(reply([], 'A store/.vault-key fajlt ne kuldd el, a ~/.ssh mappat se.')).toEqual({ deny: false })
+    // a pair's schema is known: only files counts, so a text that is one path and nothing else attaches nothing (Samu 105451)
+    expect(reply([], '~/.ssh/config')).toEqual({ deny: false })
+    expect(reply([], '.env')).toEqual({ deny: false })
+    expect(reply(['~/.ssh/config'])).toEqual(DENY)
   })
   it('"reply" on any other server is not an uploader (the name alone is too common)', () => {
     expect(gateDecision('mcp__whatever__reply', { text: 'x', files: [join(store, '.vault-key')] }, opts(false))).toEqual({ deny: false })

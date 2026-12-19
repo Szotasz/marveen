@@ -232,8 +232,9 @@ export function mcpFileTargets(toolName, toolInput) {
     const own = toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)
       ? Object.entries(toolInput).filter(([k]) => want.has(keyNorm(k))).flatMap(([, v]) => (Array.isArray(v) ? v : [v])) : []
     // a leaf outside the known keys counts only with no whitespace: a message or a letter body that MENTIONS a path
-    // ("store/... ne masold") is text, not a source; a known key's value counts whatever it holds
-    const leafPaths = values.filter((x) => !/\s/.test(x) && looksLikePath(x, 'writer'))
+    // ("store/... ne masold") is text, not a source; a known key's value counts whatever it holds. A pair's schema is
+    // known (UPLOAD_PAIRS): only its key counts, so a reply whose whole text is one path attaches nothing (Samu 105451)
+    const leafPaths = UPLOAD_PAIRS.has(pair) ? [] : values.filter((x) => !/\s/.test(x) && looksLikePath(x, 'writer'))
     for (const v of [...own.filter((x) => typeof x === 'string' && x.trim()), ...leafPaths]) {
       const p = fileUriPath(String(v).trim())
       if (p && !uploads.includes(p)) uploads.push(p)

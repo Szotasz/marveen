@@ -176,13 +176,14 @@ it (this gate reads none). A secret is:
   the service-account key `~/.config/marveen/google-service-account.json` (every login path of `src/google-api.ts` is
   pinned inside the set by a test that reads that file);
 - `~/.docker/config.json`;
-- by name anywhere: `.env`, `.env.*`, `.credentials.json`, `.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`,
+- by name anywhere: `.env`, `.env.*`, `.credentials.json`, `.claude.json` and `.claude.json.*` (the MCP servers'
+  env keys live in the home's copy), `.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`,
   `gcp-oauth.keys.json`, `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519`, `*.pem`, `*.p12`, `*.pfx`, and the sub-agent
   Read() names under any `store/` directory.
 
 A `~/` path is expanded before it is judged. Which values are sources: every value of the tool's known source key
-(`localPath`, `attachments`, `files`, ...), whatever it holds; any other string leaf only when it reads as a path and
-holds no whitespace, so a message or a letter body that MENTIONS a secret's path is text, not a source. Stated
+(`localPath`, `attachments`, `files`, ...), whatever it holds; on a channel `reply` (a known schema) nothing else;
+on any other uploader any other string leaf only when it reads as a path and holds no whitespace, so a message or a letter body that MENTIONS a secret's path is text, not a source. Stated
 limit of that rule: a source path with a space under a key the gate does not know is not seen.
 
 The path is judged as given and as the OS reads it (a symlink, a `..` after one), from the payload cwd, the project

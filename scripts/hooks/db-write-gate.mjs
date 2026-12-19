@@ -5067,7 +5067,8 @@ function mcpVerdict(m, opts) {
 //   - the sub-agent Read() names under any store/ directory (the //**/store/<name> form);
 //   - a Claude login (.credentials.json in any config dir), the gh, gcloud and docker logins, the product's Google
 //     logins (~/.gmail-mcp, ~/.config/google-drive-mcp, ~/.config/google-calendar-mcp, the service-account key
-//     ~/.config/marveen/google-service-account.json), and by name .git-credentials,
+//     ~/.config/marveen/google-service-account.json), and by name .claude.json (and its .claude.json.* backups: the
+//     MCP servers' env keys live there, Dani 47533), .git-credentials,
 //     .netrc, .npmrc, .pypirc, gcp-oauth.keys.json and private key files.
 // Judged on the real path (a symlink or a "..", the deepest existing ancestor resolved) AND on the given spelling, from
 // the payload cwd, the project dir and the install root (a relative source is relative to the SERVER's cwd, which this
@@ -5078,7 +5079,7 @@ const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', join('.config', 'gh'), '.gma
   join('.config', 'google-calendar-mcp'), join('.config', 'gcloud'), join('.docker', 'config.json'),
   join('.config', 'marveen', 'google-service-account.json')]
 const SECRET_STORE_NAMES = new Set(['.dashboard-totp.json', '.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.slack-config-rescue.json'])
-const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
+const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.claude\.json(?:\..*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
 function secretForms(abs) {
   // pathKey resolves the deepest existing ancestor natively: given the raw spelling, a ".." after a symlink is read
   // from the link's target, as the OS reads it
