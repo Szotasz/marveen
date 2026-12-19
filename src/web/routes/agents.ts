@@ -27,7 +27,7 @@ import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from '../code-mode-caveats.js'
 
-import { measureClaudeCliVersion } from '../claude-cli-version.js'
+import { cachedClaudeCliVersion, measureClaudeCliVersion } from '../claude-cli-version.js'
 import { hasLaunchTrace, hasPackageManifestFile, startsWithPackageShell } from '../agent-package/marker.js'
 import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, packageSummaryField } from '../agent-package/install.js'
 import { readUpdatingTrace } from '../agent-package/update.js'
@@ -1650,6 +1650,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       } catch { return 0 }
     }
 
+    const cliSupport = claudeSupportForCli(cachedClaudeCliVersion())
     const names = withoutMainAgent(listAgentNames())
     const results = [MAIN_AGENT_ID, ...names].map(name => {
       const dir = agentDir(name)
@@ -1677,7 +1678,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         mcpServerCount: mcpServerCount(name),
       }
 
-      return suggestForAgent(name, currentModel, personaText, contextTokens, signals)
+      return suggestForAgent(name, currentModel, personaText, contextTokens, signals, cliSupport)
     })
     json(res, { results })
     return true
