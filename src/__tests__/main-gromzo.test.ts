@@ -9,7 +9,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, 
 import { execFileSync } from 'node:child_process'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
 import {
   readMainGromzoToken, setMainGromzoToken, switchMainGromzoOn, switchMainGromzoOff,
   restartMainAfterMxdReload, restartMainForGromzoNow, mainGromzoLaunchState, resetMainGromzoLaunchState,
@@ -231,12 +232,18 @@ describe('the shell launcher helpers and their TS twin', () => {
     expect(rows).toBe(2 * 4 * mains.length * idSets.length)
   })
 
-  it('MXDAGENTSOCKID1106: the token path goes in with the tokens dir, and nothing without it', () => {
-    expect(sh('main_gromzo_env', sock, 'x-1', [GZ])).toBe('export MXD_AGENT="x-1" && export MXD_SCOPE="both" && ')
-    mkdirSync(join(dir, 'tokens'))
+  it('MXDTOKENPATHEXPORT1214: the token path goes in with AND without the tokens dir (sh and TS), a bad slug gets nothing', () => {
     const want = `export MXD_AGENT="x-1" && export MXD_SCOPE="both" && export MXD_AGENT_TOKEN_FILE="${join(dir, 'tokens', 'x-1.token')}" && `
+    // before mxd's first start: no tokens dir yet
     expect(sh('main_gromzo_env', sock, 'x-1', [GZ])).toBe(want)
     expect(mainGromzoEnv('x-1', [GZ], sock)).toBe(want)
+    mkdirSync(join(dir, 'tokens'))
+    expect(sh('main_gromzo_env', sock, 'x-1', [GZ])).toBe(want)
+    expect(mainGromzoEnv('x-1', [GZ], sock)).toBe(want)
+    for (const bad of ['Marveen', 'a'.repeat(33), 'bad name']) {
+      expect(sh('main_gromzo_env', sock, bad, [GZ]), bad).toBe('')
+      expect(mainGromzoEnv(bad, [GZ], sock), bad).toBe('')
+    }
   })
 
   it('the slug rule holds under the C locale too', () => {
@@ -245,8 +252,8 @@ describe('the shell launcher helpers and their TS twin', () => {
 
   it('a usable socket and a good slug keep the id and export the slug', () => {
     expect(filterMainGromzoIds('', [SLACK, GZ], sock)).toEqual([SLACK, GZ])
-    // The test's own socket, never the default: on a host with a live mxd the default's tokens dir adds the token path.
-    expect(mainGromzoEnv('', [GZ], sock)).toBe('export MXD_AGENT="marveen" && export MXD_SCOPE="both" && ')
+    // The test's own socket, never the default: the token path is next to the socket.
+    expect(mainGromzoEnv('', [GZ], sock)).toBe(`export MXD_AGENT="marveen" && export MXD_SCOPE="both" && export MXD_AGENT_TOKEN_FILE="${join(dir, 'tokens', 'marveen.token')}" && `)
   })
 
   it('no socket, or a bad slug, drops only the gromzo id', () => {
@@ -279,8 +286,14 @@ describe('the recovery respawn (channel-monitor)', () => {
       expect(at).toBeGreaterThan(cmd.indexOf('export MXD_AGENT="x-1"'))
       expect(at).toBeLessThan(cmd.indexOf('/usr/local/bin/claude'))
     }
-    // No tokens dir (an older mxd): no path, so the plugin never waits for a file that does not come.
+    // No token file given (null: a slug mxd refuses): no path.
     expect(buildMainSessionRespawnCmd({ ...base, extraPluginIds: [GZ], mainAgentId: 'x-1', gromzoTokenFile: null })).not.toContain('MXD_AGENT_TOKEN_FILE')
+  })
+
+  it('MXDTOKENPATHEXPORT1214: with no token file given, the path next to the default socket, whatever the host has there', () => {
+    const cmd = buildMainSessionRespawnCmd({ ...base, extraPluginIds: [GZ], mainAgentId: 'x-1' })
+    expect(cmd).toContain(`export MXD_AGENT_TOKEN_FILE="${join(dirname(MXD_AGENT_SOCK_DEFAULT), 'tokens', 'x-1.token')}"`)
+    expect(buildMainSessionRespawnCmd({ ...base, extraPluginIds: [GZ], mainAgentId: 'Bad' })).not.toContain('MXD_AGENT_TOKEN_FILE')
   })
 
   it('without it, or with a bad slug: no MXD_ export at all', () => {

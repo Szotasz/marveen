@@ -22,9 +22,9 @@
 // plugin does it for a Claude agent: on when the owner's message is handed to the agent, refreshed, off when the reply
 // goes out, at most TYPING_MAX_MS. The agent's own typing tool stays.
 
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import net from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { PROJECT_ROOT } from '../config.js'
 import { createAgentMessage, getDb } from '../db.js'
@@ -403,11 +403,38 @@ function readToken(file: string): string | null {
   } catch { return null }
 }
 
+/** MXDTOKENPATHEXPORT1214: whether the token file's dir (mxd's `tokens`) is CERTAINLY not there: lstat says ENOENT.
+ *  Any other answer, a dir, a file in its place or an error, is false: only a certain "no" may lead to a tokenless
+ *  hello, everything else waits. The twin of the gromzo-channel plugin's tokenDirAbsent (marveen-mxd #130). */
+export function tokenDirAbsent(file: string): boolean {
+  try {
+    lstatSync(dirname(file))
+    return false
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+}
+
 async function connect(b: Bridge, sockPath: string): Promise<string | null> {
   const tokenFile = gromzoTokenFile(b.agent, sockPath)
-  const token = tokenFile === null ? undefined : readToken(tokenFile)
-  if (token === null) return 'token_not_ready'
-  await b.conn.open()
+  let token = tokenFile === null ? undefined : readToken(tokenFile)
+  if (token === null) {
+    // MXDTOKENPATHEXPORT1214 (Samu 42282): gromzoTokenFile gives the path also when mxd's tokens dir is not there, so
+    // an OLDER mxd (one that never makes it) is judged here, on the REAL connection, as the plugin does: mxd makes
+    // `tokens` before it binds any socket, so a live agent.sock with no tokens dir is an mxd that asks for no token.
+    // The dir is looked at again AFTER the connect (a new mxd starting in between has made it by then). A missing
+    // file in a present dir, or anything but a certain "no", waits: token_not_ready, never a tokenless hello.
+    if (tokenFile === null || !tokenDirAbsent(tokenFile)) return 'token_not_ready'
+    await b.conn.open()
+    if (!tokenDirAbsent(tokenFile)) {
+      b.conn.close()
+      return 'token_not_ready'
+    }
+    logger.warn({ agent: b.agent, tokenFile }, 'gromzo codex bridge: no tokens dir while agent.sock answers (an older mxd): hello without a token')
+    token = undefined
+  } else {
+    await b.conn.open()
+  }
   const r = await b.conn.call(token === undefined ? { verb: 'hello', agent: b.agent } : { verb: 'hello', agent: b.agent, token })
   if (r.ok !== true) {
     b.conn.close()

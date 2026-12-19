@@ -25,7 +25,7 @@
  * state dir contributes nothing, so a half-configured field cannot start a
  * plugin that would fall back to some other bot's token.
  */
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { channelStateDir, channelStateDirEnvVar, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
@@ -72,19 +72,17 @@ export function wantsGromzo(raw: unknown): boolean {
 
 /**
  * MXDAGENTSOCKID1106: the agent's token file, `<agent.sock's dir>/tokens/<slug>.token`, which mxd writes at each
- * start (marveen-mxd agent_tokens). Only when the `tokens` dir is there: an older mxd has none, and the plugin
- * must then get no path at all (with a path it waits for the file and never connects). The file itself may be
- * missing for a moment at an mxd start: the plugin waits for it. Every launcher of a Gromzo agent exports this,
- * or a protected agent's hello is refused (token_required).
+ * start (marveen-mxd agent_tokens). Every launcher of a Gromzo agent exports this, or a protected agent's hello is
+ * refused (token_required).
+ * MXDTOKENPATHEXPORT1214 (Samu 42282): ALWAYS for a good slug, also when the `tokens` dir is not there yet. An agent
+ * that started before mxd's first start used to get no path and stayed tokenless until its next restart. The plugin
+ * now tells an older mxd (one that never makes a tokens dir) apart on its real connection (marveen-mxd #130) and
+ * falls back to a tokenless hello there; a new mxd's file is waited for. RELEASE ORDER: that plugin first; with an
+ * older plugin and an older mxd, an exported path waits for a file that never comes.
  */
 export function gromzoTokenFile(slug: string, sockPath: string = MXD_AGENT_SOCK_DEFAULT): string | null {
   if (!MXD_SLUG_RE.test(slug)) return null
-  const dir = join(dirname(sockPath), 'tokens')
-  try {
-    return statSync(dir).isDirectory() ? join(dir, `${slug}.token`) : null
-  } catch {
-    return null
-  }
+  return join(dirname(sockPath), 'tokens', `${slug}.token`)
 }
 
 /** The launch-command export of the token path (absolute; no quote or $ can be in it), or ''. */
