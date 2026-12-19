@@ -90,7 +90,7 @@
     },
     {
       "key": "calendar_invite",
-      "label": "Naptar-meghivo (resztvevos esemeny)",
+      "label": "Naptar-iras (meghivo, modositas, torles, valasz)",
       "level": 2,
       "locked": false,
       "maxLevel": 3
