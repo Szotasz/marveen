@@ -259,6 +259,16 @@ describe("the scripts' file: one notify-script message per line, neutralized, th
     expect(notify.flushGromzoPendingOwnerAlerts()).toBe(2)
     expect(seen).toEqual(['2', '3'])
   })
+  it('N stored items in one flush: ONE owner-alert row, never one per item (the rank holds on it, Dani 46713)', () => {
+    const seen: { from: string; text: string }[] = []
+    notify.setOwnerRelaySink((f, t) => { seen.push({ from: f, text: t }); return true })
+    notify.setGromzoPendingCheck(() => false)
+    writeFileSync(nodeFile(), ['egy', 'kettő', 'három'].map((t) => fmt.formatPendingLine({ at: 'x', text: t })).join(''), { mode: 0o600 })
+    expect(notify.flushGromzoPendingOwnerAlerts()).toBe(3)
+    expect(seen.map((s) => s.from)).toEqual(['owner-alert'])
+    expect(seen[0].text.split('\n')).toHaveLength(3)
+    expect(seen[0].text).toMatch(/^\u27e61\/3 #/)
+  })
   it('the node file: one owner-alert message, every item labelled and closed by the same fresh nonce', () => {
     const seen: { from: string; text: string }[] = []
     notify.setOwnerRelaySink((f, t) => { seen.push({ from: f, text: t }); return true })
