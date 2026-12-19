@@ -250,10 +250,13 @@ describe('a permission_change request asked again, and the open cap', () => {
     expect(routes.PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER).toBe(3)
   })
   it('a row born approved in the chat counts for nothing and is never reused', async () => {
+    // three open requests of the main agent, one of them for the very same call: the chat-approved row is still its own
+    for (const c of ['a', '1', '2']) expect((await pc('marveen', H(c))).status).toBe(201)
     const ids = new Set<string>()
     for (let i = 0; i < 4; i++) {
       const r = await call({ agent_id: 'marveen', category: 'permission_change', action_description: 'x', content_hash: H('a'), owner_approved_message_id: 4242 + i })
       expect(r.status).toBe(201)
+      expect(r.body.status).toBe('approved')
       ids.add(r.body.id)
     }
     expect(ids.size).toBe(4)
