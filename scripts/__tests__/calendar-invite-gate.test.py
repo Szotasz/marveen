@@ -639,6 +639,56 @@ with tempfile.TemporaryDirectory() as td:
           code == 2 and not os.path.exists(os.path.join(nodb3, "store", "claudeclaw.db")),
           f"exit={code} err={err[:200]!r} db_exists={os.path.exists(os.path.join(nodb3, 'store', 'claudeclaw.db'))}")
 
+    # GSHAREDFOLDERGATE1219 (Marveen 105299): three google-drive image tools can make a public link without a
+    # permission tool. A public call needs the permission_change approval; the same tool without one passes.
+    pub = make_root(os.path.join(td, "pub"))
+    PUBLIC = [
+        ("insertLocalImage, makePublic true", "mcp__google-drive__insertLocalImage",
+         {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1, "makePublic": True}),
+        ("insertLocalImage, makePublic a string", "mcp__google-drive__insertLocalImage",
+         {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1, "makePublic": "true"}),
+        ("insertSlidesLocalImage", "mcp__google-drive__insertSlidesLocalImage",
+         {"presentationId": "p1", "pageObjectId": "s1", "localImagePath": "/tmp/k.png"}),
+        ("replaceSlideImage, local image", "mcp__google-drive__replaceSlideImage",
+         {"presentationId": "p1", "imageObjectId": "i1", "localImagePath": "/tmp/k.png"}),
+        ("replaceSlideImage, local image and a URL", "mcp__google-drive__replaceSlideImage",
+         {"presentationId": "p1", "imageObjectId": "i1", "localImagePath": "/tmp/k.png", "imageUrl": "https://pelda.hu/k.png"}),
+    ]
+    for name, tool, ti in PUBLIC:
+        for who, runner in (("sub-agent", run), ("main session", run_main)):
+            code, _, err = runner(pub, call(tool, ti))
+            anchor, block, canon = parse_deny(err)
+            check(f"public link: {name}, {who} -> DENIED as permission_change, approval asked",
+                  code == 2 and "(permission_change)" in err and anchor and block, f"exit={code} {err[:200]!r}")
+            check(f"public link: {name}, {who} -> the owner summary says NYILVANOS and names the local file",
+                  bool(block) and "\nNYILVANOS: " in block and "/tmp/k.png" in block, repr(block))
+    for name, tool, ti in (
+            ("insertLocalImage, makePublic absent", "mcp__google-drive__insertLocalImage",
+             {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1}),
+            ("insertLocalImage, makePublic false", "mcp__google-drive__insertLocalImage",
+             {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1, "makePublic": False}),
+            ("replaceSlideImage, URL only", "mcp__google-drive__replaceSlideImage",
+             {"presentationId": "p1", "imageObjectId": "i1", "imageUrl": "https://pelda.hu/k.png"})):
+        code, out, err = run(pub, call(tool, ti))
+        check(f"no public link: {name} -> passes, no approval asked", code == 0 and not err, f"exit={code} {err[:200]!r}")
+    # The approval path: the approved summary lets exactly that call through, once.
+    tool, ti = PUBLIC[2][1], PUBLIC[2][2]
+    code, _, err = run(pub, call(tool, ti))
+    anchor, block, canon = parse_deny(err)
+    approve(pub, anchor, block, canon, category="permission_change")
+    code, _, err = run(pub, call(tool, dict(ti, localImagePath="/tmp/masik.png")))
+    check("public link: other file under the same approval -> DENIED, approval left unused",
+          code == 2 and "NINCS jovahagyas" in err and unconsumed(pub) == 1, f"exit={code}")
+    code, out, err = run(pub, call(tool, ti))
+    check("public link: the approved call -> allowed, approval consumed",
+          code == 0 and "felhasznalva" in out and unconsumed(pub) == 0, f"exit={code} {err[:200]!r}")
+    code, _, err = run(pub, call(tool, ti))
+    check("public link: the same call again -> DENIED (one-shot)", code == 2, f"exit={code}")
+    # Routing: the names are generic, so only the google-drive server's tools reach the gate.
+    for t in ("insertLocalImage", "insertSlidesLocalImage", "replaceSlideImage"):
+        check(f"settings matcher: mcp__google-drive__{t} is routed", bool(rx and rx.search(f"mcp__google-drive__{t}")))
+        check(f"settings matcher: another server's {t} is not routed", not (rx and rx.search(f"mcp__x__{t}")))
+
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
     code, _, err = run(nodb, call(NEW_CREATE, INVITE))

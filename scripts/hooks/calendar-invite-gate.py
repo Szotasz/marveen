@@ -35,6 +35,12 @@ scope (mcp__google-drive__shareFile, mcp__calendar-google__create_event).
 A name in neither table below is denied: a new write tool must be classified
 here before it can run, never pass by default.
 
+Three google-drive image tools upload a local image and can grant "anyone with
+the link" read on it without a permission tool (PUBLIC_LINK_TOOLS,
+GSHAREDFOLDERGATE1219, Marveen 105299): a call that makes the link public needs
+the permission_change approval; the same tool without one is not this gate's.
+Their names are generic, so the matcher routes them under google-drive__ only.
+
 The approval binds the exact call: anchor = sha256 of the canonical JSON
 {"op": <op>, "input": tool_input}. The owner's channel shows the approval's
 DESCRIPTION, not its payload (src/web/routes/approvals.ts buildOwnerApprovalText),
@@ -97,6 +103,17 @@ WRITE_TOOLS = {
 # one-level owner summary would state them falsely. One create-event per event instead.
 DENIED_TOOLS = frozenset({"create-events"})
 CREATE_TOOLS = frozenset({"createCalendarEvent", "create_event", "create-event"})
+# suffix -> (op, whether the call makes a public link). @piotr-agier/google-drive-mcp 2.16.0 dist/index.js:
+# uploadImageToDrive grants role reader, type anyone when makePublic (:5758-5762); insertLocalImage takes makePublic,
+# default false (:7772); insertSlidesLocalImage always passes makePublic true (:15056-15057); replaceSlideImage does
+# with a localImagePath (:15135-15137), and with an imageUrl alone uploads nothing. Anything but an absent or false
+# makePublic, or any localImagePath key, counts as public: a value the server would reject still asks.
+PUBLIC_LINK_TOOLS = {
+    "insertLocalImage": ("gdrive.insertLocalImage", lambda ti: ti.get("makePublic", False) is not False),
+    "insertSlidesLocalImage": ("gdrive.insertSlidesLocalImage", lambda ti: True),
+    "replaceSlideImage": ("gdrive.replaceSlideImage", lambda ti: "localImagePath" in ti),
+}
+PUBLIC_LINK_OPS = frozenset(op for op, _ in PUBLIC_LINK_TOOLS.values())
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
 READ_ONLY = frozenset({
     "list_events", "get_event", "list_calendars", "suggest_time", "search_events",
@@ -198,6 +215,8 @@ def summary_block(op, ti, anchor):
             lines.append(f"{label}: {_show(ti[key])}")
     if str(ti.get("type", "")).lower() in ("anyone", "domain") or str(ti.get("visibility", "")).lower() == "public":
         lines.append("NYILVANOS")
+    if op in PUBLIC_LINK_OPS:
+        lines.append("NYILVANOS: a feltoltott kep \"barki, akinek megvan a link\" olvasasi jogot kap")
     # Every other field (description, responseComment, location, endTime...) is
     # outgoing content the anchor binds, so the owner must see it too.
     shown = set(SHOWN_KEYS) | {"startTime" if "startTime" in ti else "start"}
@@ -387,9 +406,16 @@ def main():
         deny(f"{tool}: a kotegelt letrehozas jovahagyassal sem mehet: az events[] elemei felulirhatjak a "
              "naptarat, a fiokot, a resztvevoket, a lathatosagot es az ertesitest, amit a gazda-osszefoglalo "
              "nem mutatna. Esemenyenkent a create-event eszkozt hasznald.")
-    if suffix not in WRITE_TOOLS:
+    if suffix in PUBLIC_LINK_TOOLS:
+        op, makes_public = PUBLIC_LINK_TOOLS[suffix]
+        if not makes_public(tool_input):
+            sys.exit(0)  # no public link: placing the image is GSHAREDFOLDERGATE1219's, not this gate's
+        category = PERM
+    elif suffix not in WRITE_TOOLS:
         deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
              "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
+    else:
+        op, category = WRITE_TOOLS[suffix]
     bad_keys = [k for k in tool_input if not KEY_RE.fullmatch(k)]
     if bad_keys:
         deny(f"{tool}: a tool_input kulcsa nem [A-Za-z0-9_] ({_show(bad_keys[:3])}) -- "
@@ -403,7 +429,6 @@ def main():
         # Marveen 105103): a sub-agent's test event landed in the owner's calendar unasked on 2026-12-19.
         sys.exit(0)
 
-    op, category = WRITE_TOOLS[suffix]
     level_note = None
     if category == CAL:  # permission_change never follows a level: always the approval below
         level, level_note = read_calendar_level()
