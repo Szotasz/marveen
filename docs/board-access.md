@@ -19,7 +19,7 @@ Two kinds of caller use the scoped board:
 Code: `src/web/board-access.ts` (config, visibility, gate),
 `src/web/routes/board.ts` (routes), wired in `src/web.ts`. Tests:
 `src/__tests__/board-access.test.ts`, `src/__tests__/colleague-login.test.ts`,
-`src/__tests__/colleague-board-links.test.ts`.
+`src/__tests__/colleague-board-links.test.ts`, `src/__tests__/colleague-board-filter.test.ts`.
 
 ## Prerequisite: per-agent tokens
 
@@ -222,6 +222,12 @@ On the page, the links in a card's description and comments are clickable
 Docs link of the description is a button on the card itself. The shared
 labels (`sharedLabels` above) show on the card in the owner's colours, and
 the card details let the person put one on or take it off.
+
+Above the board, three filters narrow what is shown, kept per browser: a
+project or offer number, a shared label, and a due-date view ("today" or
+"this week", Monday to Sunday). The day and week views keep an overdue open
+card in sight; a done card shows only when its due day falls inside the
+window. The filters are the page's own: the API answers the same cards.
 
 Code: `src/web/colleague-accounts.ts` (accounts), `src/web/colleague-sessions.ts`
 (sessions), `src/web/colleague-gate.ts` (the path fence),

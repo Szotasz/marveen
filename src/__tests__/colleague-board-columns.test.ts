@@ -74,8 +74,10 @@ describe('colleague board view switch', () => {
 
   it('render() picks the list or the columns by the current view, and marks the pressed button', () => {
     const body = fnBody(js, 'function render(cards)')
-    expect(body).toContain("if (view === 'list') renderList(root, cards, statuses)")
-    expect(body).toContain('else renderColumns(root, cards, statuses)')
+    // The filtered cards (cardMatches) are what either view renders.
+    expect(body).toContain('const shown = cards.filter((c) => cardMatches(c, filter, now))')
+    expect(body).toContain("if (view === 'list') renderList(root, shown, statuses)")
+    expect(body).toContain('else renderColumns(root, shown, statuses)')
     expect(body).toContain("root.classList.toggle('cb-list', view === 'list')")
     expect(body).toContain("$('cb-view-list').setAttribute('aria-pressed', String(view === 'list'))")
   })

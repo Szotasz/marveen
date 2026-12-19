@@ -13,6 +13,8 @@
   .cb-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
   .cb-head h1 { font-size: 1.25rem; margin: 0; }
   .cb-head .spacer { flex: 1; }
+  .cb-filters { gap: 8px; margin: -6px 0 14px; }
+  .cb-filters select { max-width: 260px; }
   .cb-muted { color: var(--text-muted); font-size: 0.85rem; }
   .cb-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 12px; box-shadow: var(--shadow-sm); }
   .cb-card h2 { font-size: 1rem; margin: 0 0 10px; }
@@ -121,6 +123,16 @@
       </select>
       <button class="cb-btn" id="cb-refresh" type="button" data-i18n="colleague.refresh">Frissítés</button>
       <button class="cb-btn" id="cb-logout" type="button" data-i18n="colleague.logout">Kilépés</button>
+    </div>
+    <div class="cb-row cb-filters" role="group" data-i18n-aria="colleague.filter.label">
+      <select class="cb-input" id="cb-f-when" data-i18n-aria="colleague.filter.when" data-i18n-title="colleague.filter.when">
+        <option value="all" data-i18n="colleague.filter.when_all">Minden határidő</option>
+        <option value="today" data-i18n="colleague.filter.when_today">Mai nap</option>
+        <option value="week" data-i18n="colleague.filter.when_week">Ez a hét</option>
+      </select>
+      <select class="cb-input" id="cb-f-project" data-i18n-aria="colleague.filter.project" data-i18n-title="colleague.filter.project"></select>
+      <select class="cb-input" id="cb-f-label" data-i18n-aria="colleague.filter.label_pick" data-i18n-title="colleague.filter.label_pick" hidden></select>
+      <span class="cb-muted" id="cb-f-count"></span>
     </div>
     <p class="cb-msg err" id="cb-fatal" hidden></p>
 

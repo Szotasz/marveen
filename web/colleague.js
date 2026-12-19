@@ -164,6 +164,30 @@
     return typeof color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color.trim()) ? color.trim() : null
   }
 
+  // The filter: when ('all', 'today' = the day view, 'week' = this Monday to Sunday), project ('' = any) and label
+  // ('' = any). An open card due on or before the end of the window is shown (so an overdue one is never hidden
+  // by the day or week view); a done card only when its due day falls inside the window. "Today" is the viewer's
+  // local calendar day; the due day is the UTC day dueText shows.
+  function cardMatches(c, f, nowMs) {
+    if (f.project && (typeof c.project !== 'string' || c.project.trim() !== f.project)) return false
+    if (f.label && !(Array.isArray(c.labels) && c.labels.some((l) => l && l.id === f.label))) return false
+    if (f.when !== 'today' && f.when !== 'week') return true
+    const due = c.due_date
+    if (typeof due !== 'number' || !Number.isFinite(due) || due <= 0) return false
+    const now = new Date(nowMs)
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+    const day = Date.parse(new Date(due * 1000).toISOString().slice(0, 10))
+    let start = today
+    let end = today
+    if (f.when === 'week') {
+      const fromMonday = (new Date(today).getUTCDay() + 6) % 7
+      start = today - fromMonday * 86400000
+      end = start + 6 * 86400000
+    }
+    if (c.status === 'done') return day >= start && day <= end
+    return day <= end
+  }
+
   const PROJECT_HUES = 6
   function projectHue(project) {
     if (typeof project !== 'string') return -1
@@ -316,6 +340,46 @@
     render(lastCards)
   }
 
+  // The filter (cardMatches), kept per browser. An unreadable stored value is no filter; a project or label that
+  // is no longer on the board falls back to any when the choices are filled.
+  const FILTER_KEY = 'marveen.colleague.filter'
+  let filter = { when: 'all', project: '', label: '' }
+  try {
+    const saved = JSON.parse(localStorage.getItem(FILTER_KEY) || 'null')
+    if (saved && typeof saved === 'object') {
+      filter = {
+        when: saved.when === 'today' || saved.when === 'week' ? saved.when : 'all',
+        project: typeof saved.project === 'string' ? saved.project : '',
+        label: typeof saved.label === 'string' ? saved.label : '',
+      }
+    }
+  } catch { /* storage blocked or unreadable */ }
+
+  function setFilter(part) {
+    filter = { ...filter, ...part }
+    try { localStorage.setItem(FILTER_KEY, JSON.stringify(filter)) } catch { /* storage blocked: lasts for this page only */ }
+    render(lastCards)
+  }
+
+  function fillFilterChoices(cards) {
+    $('cb-f-when').value = filter.when
+    const projects = [...new Set(cards.map((c) => (typeof c.project === 'string' ? c.project.trim() : '')).filter(Boolean))]
+    projects.sort((a, b) => a.localeCompare(b))
+    if (filter.project && !projects.includes(filter.project)) filter.project = ''
+    const ps = $('cb-f-project')
+    const anyP = el('option', t('colleague.filter.project_all'))
+    anyP.value = ''
+    ps.replaceChildren(anyP, ...projects.map((p) => { const o = el('option', p); o.value = p; return o }))
+    ps.value = filter.project
+    const ls = $('cb-f-label')
+    if (filter.label && !sharedLabels.some((l) => l.id === filter.label)) filter.label = ''
+    ls.hidden = sharedLabels.length === 0
+    const anyL = el('option', t('colleague.filter.label_all'))
+    anyL.value = ''
+    ls.replaceChildren(anyL, ...sharedLabels.map((l) => { const o = el('option', l.name); o.value = l.id; return o }))
+    ls.value = filter.label
+  }
+
   function sortedIn(cards, status) {
     return cards.filter((c) => c.status === status).sort(sortMode === 'manual' ? manualCompare : priorityDueCompare)
   }
@@ -340,15 +404,20 @@
     $('cb-view-list').setAttribute('aria-pressed', String(view === 'list'))
     $('cb-sort').value = sortMode
     fillProjectChoices(cards)
+    fillFilterChoices(cards)
+    const now = Date.now()
+    const shown = cards.filter((c) => cardMatches(c, filter, now))
+    const filtered = shown.length !== cards.length
+    $('cb-f-count').textContent = filtered ? t('colleague.filter.count', { shown: shown.length, total: cards.length }) : ''
     const root = $('cb-groups')
     root.replaceChildren()
     root.classList.toggle('cb-list', view === 'list')
     const statuses = (me && me.statuses) || ['planned', 'in_progress', 'testing', 'waiting', 'done']
     const empty = $('cb-empty')
-    empty.textContent = t('colleague.empty')
-    empty.hidden = cards.length > 0
-    if (view === 'list') renderList(root, cards, statuses)
-    else renderColumns(root, cards, statuses)
+    empty.textContent = t(cards.length && filtered ? 'colleague.filter.none' : 'colleague.empty')
+    empty.hidden = shown.length > 0
+    if (view === 'list') renderList(root, shown, statuses)
+    else renderColumns(root, shown, statuses)
   }
 
   /** The list view: a section per status that has cards; moving is the select's job, there is no drag. */
@@ -629,6 +698,9 @@
   $('cb-view-columns').addEventListener('click', () => setView('columns'))
   $('cb-view-list').addEventListener('click', () => setView('list'))
   $('cb-sort').addEventListener('change', (e) => setSort(e.target.value))
+  $('cb-f-when').addEventListener('change', (e) => setFilter({ when: e.target.value }))
+  $('cb-f-project').addEventListener('change', (e) => setFilter({ project: e.target.value }))
+  $('cb-f-label').addEventListener('change', (e) => setFilter({ label: e.target.value }))
 
   $('cb-new-form').addEventListener('submit', async (e) => {
     e.preventDefault()
