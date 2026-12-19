@@ -178,7 +178,8 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
     try { got = await getDecision(deps.call, id) } catch { out.push({ approvalId: id, outcome: 'unreachable' }); continue }
     // GDECSTALECORE1218 (Samu 45733 3, 45776): the request's time is checked after mxd's answer is read, for every kind.
     // An expired request's row is still read (an mxd without expires_in keeps it answerable), and never spent.
-    const expired = row.timeout_at != null && row.timeout_at <= Math.floor(Date.now() / 1000)
+    // A request already timed out (the sweep, or a PATCH before its timeout_at: Dani 6421956631) is expired whatever its time.
+    const expired = row.approval_status !== 'pending' || (row.timeout_at != null && row.timeout_at <= Math.floor(Date.now() / 1000))
     if (!got.ok) {
       // mxd dropped the row (its own expiry and prune): nothing more can come for an expired request
       if (expired && got.code === 'unknown_id') { moveApprovalGromzoPost(id, 'pending', 'expired', 'gone'); out.push({ approvalId: id, outcome: 'expired_gone' }); continue }
@@ -207,6 +208,8 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
       out.push({ approvalId: id, outcome: 'expired_approved' })
       continue
     }
+    // Known gap (Dani 6421956631): a request that times out between the check above and decideApproval below is still
+    // spent at mxd; the core then refuses it (not pending), so nothing runs.
     // 1. ours: pending -> consuming
     if (!moveApprovalGromzoPost(id, 'pending', 'consuming')) { out.push({ approvalId: id, outcome: 'taken' }); continue }
     // 2. mxd spends it

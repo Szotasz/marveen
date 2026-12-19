@@ -5,7 +5,7 @@
 // in memory; mxd is a fake call.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost, moveApprovalGromzoPost, expireTimedOutApprovals, pendingApprovalGromzoPosts, GROMZO_EXPIRED_WATCH_S, type Approval } from '../db.js'
+import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost, moveApprovalGromzoPost, expireTimedOutApprovals, pendingApprovalGromzoPosts, resolveApproval, GROMZO_EXPIRED_WATCH_S, type Approval } from '../db.js'
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
@@ -679,6 +679,18 @@ describe('a Gromzo row and its request\'s time', () => {
       expect(f.alerts).toEqual([])
     })
   }
+  it('a request PATCHed to timeout before its timeout_at, then approved on the phone: not spent, one alert (Dani 6421956631)', async () => {
+    const a = withLife(request(), 3600)
+    expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
+    vi.setSystemTime(T0 + 60 * 1000)
+    expect(resolveApproval(a.id, 'timeout', 'dashboard')).toBe(true)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : { ok: true }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_approved' }])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+    expect(f.alerts).toHaveLength(1)
+    expect(getApproval(a.id)!.status).toBe('timeout')
+    expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'approved_after_expiry' })
+  })
   it('postDecision sends expires_in only in mxd\'s range (60 s to 7 days, whole seconds); outside it nothing is called', async () => {
     for (const bad of [59, 7 * 86400 + 1, 60.5, Number.NaN, -1]) {
       const f = fake(accepts)

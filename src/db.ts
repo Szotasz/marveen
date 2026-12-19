@@ -9367,7 +9367,7 @@ export function decideApprovalFromSlack(p: {
 
 // AGENTCREATEPR3-1119: the Gromzo approval rows (see the table's comment).
 /** category: the approval's category, joined from approvals (VOICEACTION1204; null when the approval row is gone). */
-export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null; category?: string | null; timeout_at?: number | null }
+export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null; category?: string | null; timeout_at?: number | null; approval_status?: string | null }
 export function recordApprovalGromzoPost(approvalId: string, mxdHash: string, specHash: string): boolean {
   return db.prepare('INSERT OR IGNORE INTO approval_gromzo_posts (approval_id, mxd_hash, spec_hash, state, posted_at) VALUES (?, ?, ?, ?, ?)')
     .run(approvalId, mxdHash, specHash, 'pending', Math.floor(Date.now() / 1000)).changes > 0
@@ -9377,11 +9377,12 @@ export function recordApprovalGromzoPost(approvalId: string, mxdHash: string, sp
  *  never spent (Samu 45733 3). */
 export const GROMZO_EXPIRED_WATCH_S = 8 * 24 * 3600
 /** The rows waiting for the owner's answer: their approval still pending, or timed out within GROMZO_EXPIRED_WATCH_S
- *  (with timeout_at, so the watcher can tell the two apart; the live ones first). */
+ *  (with timeout_at and the approval's status, so the watcher can tell the two apart: a request PATCHed to timeout
+ *  before its timeout_at is expired too, Dani 6421956631; the live ones first). */
 export function pendingApprovalGromzoPosts(limit = 50): ApprovalGromzoPost[] {
   const now = Math.floor(Date.now() / 1000)
   return db.prepare(`
-    SELECT g.*, a.category AS category, a.timeout_at AS timeout_at FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
+    SELECT g.*, a.category AS category, a.timeout_at AS timeout_at, a.status AS approval_status FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
     WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status = 'timeout' AND a.timeout_at > ?))
     ORDER BY (a.status = 'pending') DESC, g.posted_at ASC LIMIT ?
   `).all(now - GROMZO_EXPIRED_WATCH_S, limit) as ApprovalGromzoPost[]
