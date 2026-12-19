@@ -57,7 +57,8 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 ARCHIVE="${BACKUP_DIR}/claudeclaw-${STAMP}.tar.gz"
 # Retention count; BACKUP_KEEP overrides it (a nightly cron on a small disk keeps fewer).
 KEEP="${BACKUP_KEEP:-14}"
-[[ "${KEEP}" =~ ^[1-9][0-9]*$ ]] || { echo "backup: BACKUP_KEEP must be a positive integer, got '${KEEP}'" >&2; exit 2; }
+# At most 4 digits: a 20-digit value wraps $((KEEP + 1)) in bash and tail would then list every archive for deletion.
+[[ "${KEEP}" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "backup: BACKUP_KEEP must be a positive integer up to 9999, got '${KEEP}'" >&2; exit 2; }
 
 mkdir -p "${BACKUP_DIR}"
 cd "${REPO_ROOT}"

@@ -20,7 +20,7 @@ seed; check "BACKUP_KEEP=2 exits 0" "$(run env BACKUP_KEEP=2)" "0"
 check "BACKUP_KEEP=2 leaves 2 archives" "$(count)" "2"
 seed; check "default run exits 0" "$(run env)" "0"
 check "default keeps all 6 (below 14)" "$(count)" "6"
-for bad in 0 abc -1; do
+for bad in 0 abc -1 10000 18446744073709551615 18446744073709551616; do
   seed; check "BACKUP_KEEP='$bad' exits 2" "$(run env "BACKUP_KEEP=$bad")" "2"
   check "  ... and prunes nothing" "$(count)" "5"
 done
