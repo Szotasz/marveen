@@ -66,9 +66,9 @@ ok(seen and seen[0]['agent'] == 'spirit-kreativ', 'X-Agent-Id is the caller', st
 ok(seen and seen[0]['body'] == {'task': 'some-task', 'changes': {'cron': '0 9 * * 1'}}, 'body is {task, changes}', str(seen))
 
 p, seen = run('{"cron": "0 9 * * 1"}', status=429, body='{"error":"Too many open schedule_change proposals"}')
-ok(p.returncode == 3 and 'HTTP 429' in p.stderr, '429: exit 3 with the server text', f'rc={p.returncode} {p.stderr}')
+ok(p.returncode == 4 and 'HTTP 429' in p.stderr, '429: exit 4 with the server text', f'rc={p.returncode} {p.stderr}')
 p, seen = run('{"cron": "0 9 * * 1"}', status=404, body='{"error":"Schedule not found"}')
-ok(p.returncode == 1, '404: exit 1 (only the slot limit is 3)', f'rc={p.returncode}')
+ok(p.returncode == 1, '404: exit 1 (only the slot limit is 4)', f'rc={p.returncode}')
 
 for bad in ('not json', '{}', '[1]'):
     p, seen = run(bad)

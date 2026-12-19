@@ -16,7 +16,8 @@ Entry point: scripts/marveen-api.sh (the allow-listed command), which runs this 
 `message` verb is handled there, by the existing scripts/agent-msg.sh.
 
 Exit codes: 0 = HTTP 2xx; 1 = the server answered with a non-2xx status (the body is printed to
-stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer.
+stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer;
+4 = schedule-propose only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
 """
 import datetime
 import json
@@ -131,7 +132,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   schedules-list
   schedule-propose <agent> <task> <changes-json-file>
                 (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
-                 of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 3 when the caller's
+                 of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
@@ -656,7 +657,7 @@ def build_request(verb, args):
         if not isinstance(changes, dict) or not changes:
             fail_usage('schedule-propose: the file must hold a non-empty JSON object of the changes')
         headers['X-Agent-Id'] = agent
-        return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit3_on': 429}
+        return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
         # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.
@@ -1319,7 +1320,7 @@ def main(argv):
                 return 1
         return 0
     print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
-    return 3 if status == flags.get('exit3_on') else 1
+    return 4 if status == flags.get('exit4_on') else 1
 
 
 if __name__ == '__main__':
