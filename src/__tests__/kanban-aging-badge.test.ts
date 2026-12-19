@@ -36,9 +36,9 @@ describe('the age badge of a kanban card', () => {
   })
 
   it('its tooltip has the real date in it', () => {
-    for (const lang of ['hu', 'en'] as const) {
+    for (const [lang, says] of [['hu', /^Utolsó státuszváltás: .*2026/], ['en', /^Last status change: .*2026/]] as const) {
       const title = /title="([^"]*)"/.exec(aging(lang, { last_status_at: NOW - 100 * H })!.html)![1]
-      expect(title).toContain('2026')
+      expect(title).toMatch(says)
       expect(title).not.toContain('{')
     }
   })
