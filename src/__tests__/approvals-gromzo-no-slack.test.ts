@@ -151,6 +151,7 @@ for (const kind of Object.keys(FILERS)) {
         expect(rows[0]).not.toContain('Jóváhagyások oldalán')
         expect(rows[0]).toContain('gromzo_by=main_env')
         expect(rows[0]).not.toContain('Döntések fülén')
+        expect(rows[0]).toContain('Egy saját Gromzo-döntéskártya nem hagyja jóvá a kérést.')
         expect(notifiedAt(id)).toBeNull()
       })
     }
@@ -164,6 +165,7 @@ for (const kind of Object.keys(FILERS)) {
       expect(missed()[0]).toContain('[OWNER_UNREACHED gromzo_timeout]')
       expect(missed()[0]).toContain('a kártya még kimehet')
       expect(missed()[0]).not.toContain('nem ment ki')
+      expect(missed()[0]).toContain('Egy saját Gromzo-döntéskártya nem hagyja jóvá a kérést.')
     })
     it('without Gromzo (no agent switched on), unavailable: today\'s Slack DM, letter for letter; no main-agent row', async () => {
       h.mainOn = false
@@ -201,6 +203,12 @@ describe('"has Gromzo" is the agents\' Gromzo switches, never the post\'s outcom
     expect(routes.gromzoInstallDeps.gromzoSource()).toBeNull()
     h.gromzoAgents = new Set(['samu'])
     expect(routes.gromzoInstallDeps.gromzoSource()).toBe('agent:samu')
+  })
+  it('a sub-agent folder name outside the agent alphabet is not echoed into the row (Dani 104920)', () => {
+    h.mainOn = false
+    h.agents = ['marveen', 'bad name;x']
+    h.gromzoAgents = new Set(['bad name;x'])
+    expect(routes.gromzoInstallDeps.gromzoSource()).toBe('agent:<not an agent name>')
   })
   it('the Gromzo provider counts on its own', () => {
     h.mainOn = false
