@@ -2874,7 +2874,7 @@ window._i18n.hu = {
   'kanban.btn.breakdown':        'AI szétbont',
   'kanban.label.filter_tooltip': 'Szűrés: #{name}',
   'kanban.label.overflow_tooltip': '{n} további címke',
-  'kanban.aging.tooltip':        'Utoljára módosítva: {date}',
+  'kanban.aging.tooltip':        'Utolsó oszlopváltás: {date}',
   'kanban.filter.owner_tooltip': 'Csak a rám (a board felelőse) váró kártyák',
   'kanban.filter.project_label': 'Projekt:',
   'kanban.filter.group_label':   'Csoportosítás:',

@@ -2871,7 +2871,7 @@ window._i18n.en = {
   'kanban.btn.breakdown':        'AI breakdown',
   'kanban.label.filter_tooltip': 'Filter: #{name}',
   'kanban.label.overflow_tooltip': '{n} more labels',
-  'kanban.aging.tooltip':        'Last modified: {date}',
+  'kanban.aging.tooltip':        'Last moved: {date}',
   'kanban.filter.owner_tooltip': 'Only cards waiting for me (board owner)',
   'kanban.filter.project_label': 'Project:',
   'kanban.filter.group_label':   'Group by:',
