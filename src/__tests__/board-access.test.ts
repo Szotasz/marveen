@@ -368,7 +368,7 @@ describe('/api/board routes', () => {
   })
 
   it('moves a visible card (audited with the person as actor); strict body', async () => {
-    expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'in_progress', sort_order: 1 } })).status).toBe(400)
+    expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'in_progress', priority: 'high' } })).status).toBe(400)
     expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'bogus' } })).status).toBe(400)
     const r = await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'in_progress' } })
     expect(r.status).toBe(200)
@@ -445,6 +445,37 @@ describe('/api/board routes', () => {
     expect(closed.body).toMatchObject({ ok: true, status: 'done' })
     expect(closed.body.evidence_required).toBeUndefined()
     expect(getKanbanCard('c-alice')!.status).toBe('done')
+  })
+
+  // The colleague board drags a card inside its column: the move carries the drop point's sort_order.
+  it('move: sort_order sets the position; without it the card keeps its own; a bad value is refused', async () => {
+    getDb().prepare("UPDATE kanban_cards SET sort_order = 7 WHERE id = 'c-alice'").run()
+    const kept = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting' } })
+    expect(kept.status).toBe(200)
+    expect(getKanbanCard('c-alice')!).toMatchObject({ status: 'waiting', sort_order: 7 })
+    const placed = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting', sort_order: 2.5 } })
+    expect(placed.status).toBe(200)
+    expect(getKanbanCard('c-alice')!).toMatchObject({ status: 'waiting', sort_order: 2.5 })
+    for (const bad of ['3', 1e13, -1e13, true, {}]) {
+      const r = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting', sort_order: bad } })
+      expect(r.status, String(bad)).toBe(400)
+      expect(r.body.error).toMatch(/sort_order/)
+    }
+    expect(getKanbanCard('c-alice')!.sort_order).toBe(2.5)
+  })
+
+  it('a reorder inside the done column is not a closing: an agent is not held at testing for it', async () => {
+    getDb().prepare("UPDATE kanban_cards SET status = 'done', sort_order = 1 WHERE id = 'c-alice'").run()
+    const r = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'done', sort_order: 4 } })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ ok: true, status: 'done' })
+    expect(r.body.evidence_required).toBeUndefined()
+    expect(getKanbanCard('c-alice')!).toMatchObject({ status: 'done', sort_order: 4 })
+  })
+
+  it('a reorder inside in_progress does not wake the assignee again; a move into in_progress does', () => {
+    const src = readFileSync(join(__dirname, '..', 'web', 'routes', 'board.ts'), 'utf-8')
+    expect(src).toContain("if (effectiveStatus === 'in_progress' && card.status !== 'in_progress') fireKanbanDispatch(card.id, actor)")
   })
 
   it('move 409 path: a card that became invisible between the read and the compare-and-set answers 404, not 409', async () => {

@@ -114,7 +114,7 @@ Runs in `web.ts` after authentication and before any route handler:
 | `GET /api/board/cards/:id` | | the card plus `comments`; 404 when missing, archived OR invisible (one answer for all three) |
 | `POST /api/board/cards` | `{ title, description?, assignee?, priority?, due_date?, project? }` | new `planned` card; `title` at most 300 characters (400 above that); `assignee` defaults to the person's first assignee and must be inside the visible set (403 otherwise) |
 | `POST /api/board/cards/:id/comments` | `{ content }` | comment authored by the person's `name`, set server-side; a `#hex8` card reference becomes `#seq` only for a card the person can see |
-| `POST /api/board/cards/:id/move` | `{ status, evidence? }` | moved with the person's `name` as audit actor (a colleague session: `colleague:<account>`); compare-and-set on the status read (409 on a concurrent change); an agent's `done` without `evidence` is held at `testing` |
+| `POST /api/board/cards/:id/move` | `{ status, evidence?, sort_order? }` | moved with the person's `name` as audit actor (a colleague session: `colleague:<account>`); compare-and-set on the status read (409 on a concurrent change); an agent's `done` without `evidence` is held at `testing`. Without `sort_order` the card keeps its own place; with it, the card takes that place in the column (a reorder inside `done` is not held at `testing`, a reorder inside `in_progress` does not re-dispatch) |
 | `GET /api/board/report` | `?date=YYYY-MM-DD` (optional, default today in `APP_TZ`) | `{ person, date, timezone, groups, text }` |
 
 Bodies are strict: an unknown field, a non-object body or an unknown query

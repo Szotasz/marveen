@@ -44,7 +44,9 @@ const PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const
 const NOT_FOUND = 'card not found'
 
 const CREATE_FIELDS = ['title', 'description', 'assignee', 'priority', 'due_date', 'project'] as const
-const MOVE_FIELDS = ['status', 'evidence'] as const
+const MOVE_FIELDS = ['status', 'evidence', 'sort_order'] as const
+// sort_order is a REAL column; a value this far out is a client bug, not a position.
+const SORT_ORDER_MAX = 1e12
 const COMMENT_FIELDS = ['content'] as const
 
 function header(ctx: RouteContext, name: string): string | undefined {
@@ -409,6 +411,16 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `evidence must be a string of at most ${KANBAN_EVIDENCE_MAX_CHARS} characters` }, 400)
       return true
     }
+    // The position inside the column (a drag on the colleague board). Without it the card keeps its own place: a
+    // status change from the select used to reset it to 0, which threw away the order the owner set on the kanban.
+    let sortOrder = Number.isFinite(card.sort_order) ? card.sort_order : 0
+    if (body.sort_order !== undefined && body.sort_order !== null) {
+      if (typeof body.sort_order !== 'number' || !Number.isFinite(body.sort_order) || Math.abs(body.sort_order) > SORT_ORDER_MAX) {
+        json(res, { error: `sort_order must be a finite number between -${SORT_ORDER_MAX} and ${SORT_ORDER_MAX}` }, 400)
+        return true
+      }
+      sortOrder = body.sort_order
+    }
     const evidence = typeof body.evidence === 'string' && body.evidence.trim() ? body.evidence : undefined
     // A colleague session is the human writer: the actor on the status event is colleague:<account> (the form
     // principal() builds), so the card's history shows which colleague moved it, and a colleague account can never
@@ -416,17 +428,19 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     const actor = p.humanAccount !== undefined ? `colleague:${p.humanAccount}` : p.person.name
     // The done-gate of /api/kanban/:id/move, for agents only: an agent's close without evidence is held at testing.
     // A colleague session is a human, and a human on /api/kanban is not held (isAgentActor); neither is it here.
-    const needsEvidence = status === 'done' && !evidence && p.humanAccount === undefined
+    // A reorder inside the done column is not a closing, so it is not held either.
+    const needsEvidence = status === 'done' && card.status !== 'done' && !evidence && p.humanAccount === undefined
     const effectiveStatus: KanbanCard['status'] = needsEvidence ? 'testing' : status
     // Compare-and-set on the status this request saw: a concurrent change answers 409, never a blind overwrite.
-    if (!moveKanbanCard(card.id, effectiveStatus, 0, actor, { expectedStatus: card.status, ...(evidence ? { evidence } : {}) })) {
+    if (!moveKanbanCard(card.id, effectiveStatus, sortOrder, actor, { expectedStatus: card.status, ...(evidence ? { evidence } : {}) })) {
       const now = getKanbanCard(card.id)
       if (!now || now.archived_at != null || !cardVisible(p.visible, now)) { json(res, { error: NOT_FOUND }, 404); return true }
       json(res, { error: 'status_conflict', current_status: now.status }, 409)
       return true
     }
     logger.info({ id: card.id, agent: p.agent, person: p.person.id, status: effectiveStatus }, 'board: card moved')
-    if (effectiveStatus === 'in_progress') fireKanbanDispatch(card.id, actor)
+    // Only a real move into in_progress wakes the assignee: a reorder inside the column is not a new start.
+    if (effectiveStatus === 'in_progress' && card.status !== 'in_progress') fireKanbanDispatch(card.id, actor)
     const moved = getKanbanCard(card.id)
     if (card.status !== 'done' && moved?.status === 'done') notifyUnblockedCards(card.id, actor)
     json(res, {

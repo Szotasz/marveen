@@ -26,12 +26,13 @@ describe('colleague board columns', () => {
     expect(body).toContain('wireDrop(body, s)')
   })
 
-  it('a drop moves the card through move(), with the card\'s own select', () => {
+  it('a drop moves the card through move(), with the card\'s own select and the drop point\'s sort_order', () => {
     const body = fnBody(js, 'function wireDrop(body, status)')
     expect(body).toContain('d.sel.value = status')
-    expect(body).toContain('move(d.card, status, d.sel)')
-    // Dropping into the card's own column is not a move.
-    expect(body).toContain('d.card.status === status')
+    expect(body).toMatch(/move\(d\.card, status, d\.sel, so, /)
+    expect(body).toContain('dropSortOrder(sortMode, d.card, prev, next)')
+    // Dropped back where it was (same column, same position): nothing is sent.
+    expect(body).toContain('d.card.status === status && so === Number(d.card.sort_order)')
   })
 
   it('a card is draggable, but not while the pointer is on one of its controls', () => {
