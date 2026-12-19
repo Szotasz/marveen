@@ -122,14 +122,14 @@ const GROMZO_MISS_NOTE: Record<GromzoMissReason, { hu: string; en: string }> = {
  * taken only with keepWhenDown: then the relay keeps it in the pending file, with an error line, and the sweep hands it
  * over once the channel lives. Without keepWhenDown ('on') it is not taken, and the Slack/Telegram chain carries it.
  */
-function gromzoOwnerRelay(text: string, keepWhenDown: boolean, stored = false): boolean {
+function gromzoOwnerRelay(text: string, keepWhenDown: boolean, stored = false, keep = true): boolean {
   let ready = false
   try { ready = mainGromzoPrimaryReady(MAIN_AGENT_ID) } catch { ready = false }
   if (!ready) return false
   let down = true
   try { down = pendingCheck() } catch { down = true }
   if (down && !keepWhenDown) return false
-  return relayOwnerViaMainAgent(text, undefined, stored)
+  return relayOwnerViaMainAgent(text, undefined, stored, keep)
 }
 
 /** NOTIFYGROMZOFOLLOW1218 (PR-B, plan v2 V1): an owner-alert outbox file's text (quota-notice.ts). Any process of this
@@ -360,6 +360,8 @@ export function noteOwnPendingAlertsAtShutdown(): void {
 // once per window, while the Gromzo channel is down and something waits.
 const GROMZO_WAITING_SIGNAL_MS = 60 * 60 * 1000
 let lastGromzoWaitingSignalAt = 0
+// NOTIFYOWNMEMQ1219: the same window for the "not kept, the caller retries" line (relayOwnerViaMainAgent).
+let lastNotKeptSignalAt = 0
 
 function keptLineCount(): number {
   let n = ownPendingAlerts.length
@@ -543,10 +545,21 @@ export function flushGromzoPendingOwnerAlerts(): number {
 // (the delivery prefix of an 'owner-alert' row); re-exported here for the callers that read them from this module.
 export { OWNER_ALERT_RULE_EN, OWNER_ALERT_RULE_HU }
 
-/** `stored`: the text came from a file (the outbox): it is kept for the flush, never relayed as the dashboard's own. */
-function relayOwnerViaMainAgent(text: string, meta?: AlertMeta, stored = false): boolean {
+/** `stored`: the text came from a file (the outbox): it is kept for the flush, never relayed as the dashboard's own.
+ *  `keep` false (OwnerSendOptions): while the channel is down the own alert is not kept at all; the caller tries again. */
+function relayOwnerViaMainAgent(text: string, meta?: AlertMeta, stored = false, keep = true): boolean {
   let pending = false
   try { pending = pendingCheck() } catch { pending = false }
+  if (pending && !stored && !keep) {
+    logAlertDelivery(meta, 'owner', 'skipped')
+    // Dani 46748: a caller that retries every tick must not raise this line every tick; once per window.
+    const now = Date.now()
+    if (now - lastNotKeptSignalAt >= GROMZO_WAITING_SIGNAL_MS) {
+      lastNotKeptSignalAt = now
+      logger.error({ kind: meta?.kind ?? null }, 'Ertesites NEM ment ki: a fo ugynok Gromzo-csatornaja nem el; nem tartottam meg, a hivo a kovetkezo probalkozasaval kuldi, amikor a csatorna el')
+    }
+    return false
+  }
   if (pending || stored) {
     // NOTIFYOWNMEMQ1219: the dashboard's own alert (this process holds the relay sink) waits in memory; a stored text
     // (the outbox), and any alert of a process that is not the dashboard (no sink: only the dashboard flushes), go to
@@ -603,15 +616,24 @@ function signalOwnerChatMissing(text: string, reason: string): void {
 
 // Owner-facing content (heartbeat digest, security events): always the owner
 // chat, never rerouted by ALERT_CHAT_ID.
-export async function notifyOwner(text: string, meta?: AlertMeta): Promise<boolean> {
-  return deliverWithSlack('owner', text, () => telegramOwner(text, meta))
+export async function notifyOwner(text: string, meta?: AlertMeta, opts?: OwnerSendOptions): Promise<boolean> {
+  const keep = opts?.keepWhenDown !== false
+  return deliverWithSlack('owner', text, () => telegramOwner(text, meta, keep), undefined,
+    keep ? undefined : (t, keepWhenDown) => gromzoOwnerRelay(t, keepWhenDown, false, false))
 }
 
-async function telegramOwner(text: string, meta?: AlertMeta): Promise<boolean> {
+/** NOTIFYOWNMEMQ1219 (Dani 46748, the 4th way): `keepWhenDown: false` = a caller that tries again by itself (the quota
+ *  notice, every tick, recording a window only when delivered) asks that nothing be kept while the main agent's Gromzo
+ *  channel is down: the send reports false, and the next try goes out on the in-process path once the channel lives. */
+export interface OwnerSendOptions {
+  keepWhenDown?: boolean
+}
+
+async function telegramOwner(text: string, meta?: AlertMeta, keep = true): Promise<boolean> {
   // GROMZONOPROVIDER1108: a gromzo install has no bot token and no owner chat id: the owner lives in the Gromzo app,
   // reached through the MAIN agent (its Gromzo channel has the owner DM). The alert goes to the main agent's inbox
   // with a relay instruction; without a registered sink (a process that never opens the database) the log line is it.
-  if (CHANNEL_PROVIDER === 'gromzo') return relayOwnerViaMainAgent(text, meta)
+  if (CHANNEL_PROVIDER === 'gromzo') return relayOwnerViaMainAgent(text, meta, false, keep)
   // CHATID0 -- resolveAlertDeliveryChat (resolveAlertOwnerChat with the owner's OWNER_ALERT_CHAT_ID in front,
   // ISSUE2556X), not a truthiness test on the raw .env
   // value. The installer writes ALLOWED_CHAT_ID=0 as its placeholder, and "0"

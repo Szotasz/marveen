@@ -110,6 +110,16 @@ describe('the real Gromzo route of deliverWithSlack', () => {
     expect(notify.ownPendingAlertCount()).toBe(0)
     expect(LOG.error.some((m) => m.includes('NEM ment ki, var') && m.includes('pending-fajlban'))).toBe(true)
   })
+  it("keepWhenDown false beside another primary ('fallback'): not kept, one error line per window, not per try (Dani 46748)", async () => {
+    SETTINGS.v = { NOTIFY_GROMZO: 'fallback', NOTIFY_TELEGRAM_FALLBACK: '0' }
+    notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
+    notify.setGromzoPendingCheck(() => true)
+    expect(await notify.notifyOwner('kvota', { kind: 'quota-notice' }, { keepWhenDown: false })).toBe(false)
+    expect(await notify.notifyOwner('kvota', { kind: 'quota-notice' }, { keepWhenDown: false })).toBe(false)
+    expect(lines(nodeFile())).toEqual([])
+    expect(notify.ownPendingAlertCount()).toBe(0)
+    expect(LOG.error.filter((m) => m.includes('nem tartottam meg')).length).toBe(1)
+  })
   it('the shutdown line: the count of the own alerts lost with the process, no text; nothing waits -> no line', async () => {
     notify.noteOwnPendingAlertsAtShutdown()
     expect(LOG.error.some((m) => m.includes('leallassal elvesztek'))).toBe(false)

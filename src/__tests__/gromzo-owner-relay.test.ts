@@ -22,7 +22,8 @@ vi.mock('../config.js', async (orig) => {
   return { ...a, CHANNEL_PROVIDER: 'gromzo' as const, CHANNEL_TOKEN: '', CHANNEL_CHAT_ID: '', ALERT_CHAT_ID: '', STORE_DIR: STORE.dir }
 })
 
-const { notifyChannel, notifyOwnerFromOutbox, setOwnerRelaySink, setOwnerRelayLang, setGromzoPendingCheck, setGromzoMainLive, flushGromzoPendingOwnerAlerts, ownPendingAlertCount, GROMZO_PENDING_ALERTS_FILE } = await import('../notify.js')
+const { runQuotaNoticeTick, DEFAULT_PLAN_ID } = await import('../web/quota-notice.js')
+const { notifyChannel, notifyOwner, notifyOwnerFromOutbox, setOwnerRelaySink, setOwnerRelayLang, setGromzoPendingCheck, setGromzoMainLive, flushGromzoPendingOwnerAlerts, ownPendingAlertCount, GROMZO_PENDING_ALERTS_FILE } = await import('../notify.js')
 
 describe('owner alerts on a gromzo install go through the main agent', () => {
   beforeEach(() => {
@@ -156,6 +157,62 @@ describe('owner alerts on a gromzo install go through the main agent', () => {
     setOwnerRelaySink(collect(seen))
     expect(flushGromzoPendingOwnerAlerts()).toBe(2)
     expect(seen).toEqual(['egy', 'kettő', 'három'])
+  })
+
+  it('keepWhenDown false (the quota notice, Dani 46748): down -> false, nothing kept anywhere; live -> sent on the in-process path', async () => {
+    const seen: string[] = []
+    setOwnerRelaySink(collect(seen))
+    setGromzoPendingCheck(() => true)
+    expect(await notifyOwner('⚠️ AI-keret 91%', { kind: 'quota-notice' }, { keepWhenDown: false })).toBe(false)
+    expect(existsSync(join(STORE.dir, GROMZO_PENDING_ALERTS_FILE))).toBe(false)
+    expect(ownPendingAlertCount()).toBe(0)
+    expect(flushGromzoPendingOwnerAlerts()).toBe(0)
+    setGromzoPendingCheck(() => false)
+    expect(flushGromzoPendingOwnerAlerts()).toBe(0)
+    expect(seen).toEqual([])
+    expect(await notifyOwner('⚠️ AI-keret 91%', { kind: 'quota-notice' }, { keepWhenDown: false })).toBe(true)
+    expect(seen).toEqual(['⚠️ AI-keret 91%'])
+    // without the option the same alert is kept, as every other own alert
+    setGromzoPendingCheck(() => true)
+    expect(await notifyOwner('más riasztás', { kind: 'x' })).toBe(true)
+    expect(ownPendingAlertCount()).toBe(1)
+  })
+
+  it('the quota tick through the real relay: down -> not recorded, nothing kept; the tick after the channel returns sends unlabelled and records', async () => {
+    const NOW = 1_795_700_000
+    const seen: string[] = []
+    setOwnerRelaySink(collect(seen))
+    let state: { notified: Record<string, Record<string, number>> } = { notified: {} }
+    const deps = {
+      now: () => NOW * 1000,
+      config: { noticeEnabled: true, noticePct: 90, dryRun: false },
+      lang: () => 'hu' as const,
+      plans: () => [{ planId: DEFAULT_PLAN_ID, label: 'alap', snap: { status: 'ok' as const, ageSec: 60, maxAgeSec: 2700, fiveHour: { usedPercentage: 92, resetsAt: NOW + 3600, expired: false }, sevenDay: { usedPercentage: 10, resetsAt: NOW + 86400, expired: false } } }],
+      limitMonitor: () => ({ lastRunSec: null, stamp: [] }),
+      notifyOwner: (text: string) => notifyOwner(text, { kind: 'quota-notice' }, { keepWhenDown: false }),
+      loadState: () => JSON.parse(JSON.stringify(state)),
+      saveState: (s: typeof state) => { state = s },
+    }
+    setGromzoPendingCheck(() => true)
+    await runQuotaNoticeTick(deps as never)
+    await runQuotaNoticeTick(deps as never)
+    expect(state.notified[DEFAULT_PLAN_ID]?.five_hour).toBeUndefined()
+    expect(existsSync(join(STORE.dir, GROMZO_PENDING_ALERTS_FILE))).toBe(false)
+    expect(ownPendingAlertCount()).toBe(0)
+    expect(seen).toEqual([])
+    setGromzoPendingCheck(() => false)
+    await runQuotaNoticeTick(deps as never)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toContain('92')
+    expect(seen[0]).not.toContain('tárolt riasztás')
+    expect(state.notified[DEFAULT_PLAN_ID]?.five_hour).toBe(NOW + 3600)
+    await runQuotaNoticeTick(deps as never)
+    expect(seen).toHaveLength(1)
+  })
+
+  it('the live quota wiring asks for keepWhenDown false (quota-notice.ts liveQuotaNoticeDeps)', () => {
+    const src = readFileSync(join(__dirname, '..', 'web', 'quota-notice.ts'), 'utf8')
+    expect(src).toContain("\n    notifyOwner: (text) => notifyOwner(text, { kind: 'quota-notice' }, { keepWhenDown: false }),\n")
   })
 
   it('the memory queue is bounded like the file: past it the oldest goes', async () => {
