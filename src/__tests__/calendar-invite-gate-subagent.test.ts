@@ -189,11 +189,10 @@ describe('the generated command, run from a sub-agent project dir (no live call:
     expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
     expect(r.status).toBe(0)
   })
-  it('a plain event without attendees on the primary calendar passes, as in the main session', () => {
-    const r = run('mcp__server-google-calendar-mcp__create-event', {
+  // GCALSUBNOATT1219 (Marveen 105103): the main session's exemption for a plain event does not reach a sub-agent.
+  it('a plain event without attendees on the primary calendar is denied by the gate itself, unlike the main session', () => {
+    expectGateDenied(run('mcp__server-google-calendar-mcp__create-event', {
       calendarId: 'primary', summary: 'probe', start: '2030-01-01T10:00:00', end: '2030-01-01T11:00:00',
-    })
-    expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
-    expect(r.status).toBe(0)
+    }))
   })
 })

@@ -24,8 +24,10 @@ tool and a non-[A-Za-z0-9_] key are denied at every level. The one exemption: cr
 attendees on the primary calendar (calendarId absent or exactly "primary"),
 carrying only the plain event keys of EXEMPT_KEYS (no account alias, visibility,
 guest flags or eventType: an outOfOffice/focusTime event auto-declines other
-people's invites), which only writes the owner's own calendar; a shared
-calendar's readers would see it. With several cocal accounts "primary" is the
+people's invites), from the main session only (its marker and the install-root
+cwd, as for level 3), which only writes the owner's own calendar; a shared
+calendar's readers would see it. A sub-agent's plain event follows the level
+(GCALSUBNOATT1219). With several cocal accounts "primary" is the
 FIRST account's primary calendar (cocal 2.8.1 build/index.js:2163-2168).
 
 Scope is the tool name's suffix after the last `__`, so any server prefix is in
@@ -303,8 +305,8 @@ def _attendee_count(ti):
     return n
 
 
-def level3_refusal(payload, ti):
-    """None when level 3 may let this calendar call through, else why it falls back to level 2."""
+def main_session_refusal(payload):
+    """None when the call comes from the main session (its marker and the install-root cwd), else why not."""
     marker = (os.environ.get("MARVEEN_MAIN_SESSION_ID") or "").strip()
     if not marker:
         return "nem a fo session (MARVEEN_MAIN_SESSION_ID hianyzik vagy ures)"
@@ -313,6 +315,14 @@ def level3_refusal(payload, ti):
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd or os.path.realpath(cwd) != os.path.realpath(_ROOT):
         return "a hivas munkakonyvtara nem a telepites gyokere"
+    return None
+
+
+def level3_refusal(payload, ti):
+    """None when level 3 may let this calendar call through, else why it falls back to level 2."""
+    refusal = main_session_refusal(payload)
+    if refusal is not None:
+        return refusal
     n = _attendee_count(ti)
     if n is None:
         return "a resztvevo-mezo nem lista, nem megszamolhato"
@@ -386,8 +396,12 @@ def main():
              "egy ilyen kulcs hamis sort irhatna a gazda-osszefoglaloba, fail-closed.")
     if (suffix in CREATE_TOOLS and set(tool_input) <= EXEMPT_KEYS  # no account, visibility, eventType...
             and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
-            and tool_input.get("calendarId", "primary") == "primary"):
-        sys.exit(0)  # plain event, no attendee, primary calendar of the default account: only the owner's calendar
+            and tool_input.get("calendarId", "primary") == "primary"
+            and main_session_refusal(payload) is None):
+        # Plain event, no attendee, primary calendar of the default account, from the main session: only the owner's
+        # calendar. A sub-agent's plain event follows the calendar_invite level like any other write (GCALSUBNOATT1219,
+        # Marveen 105103): a sub-agent's test event landed in the owner's calendar unasked on 2026-12-19.
+        sys.exit(0)
 
     op, category = WRITE_TOOLS[suffix]
     level_note = None
