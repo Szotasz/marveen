@@ -7,6 +7,7 @@ import { PLATFORM, resolveFromPath } from '../platform.js'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { FLEET_OAUTH_TOKEN_PATH } from './agent-process.js'
+import { readMainLoginAuthSetting } from './main-auth.js'
 
 // --- Linux shared-credentials race guard (opt-in) ----------------------------
 //
@@ -314,12 +315,16 @@ export async function fleetTokenBootPass(claudeBin?: string): Promise<FleetToken
  */
 export type CredentialsGuardResult =
   | 'disabled' | 'not-linux' | 'no-credentials' | 'already-renamed'
-  | 'token-invalid' | 'renamed' | 'error'
+  | 'token-invalid' | 'renamed' | 'error' | 'main-login-auth'
 
 export function renameSharedCredentialsIfSafe(claudeBin?: string): CredentialsGuardResult {
   try {
     if (!credentialsGuardEnabled()) return 'disabled'
     if (PLATFORM === 'macos') return 'not-linux'
+    // MAINLOGINAUTH1127: with MAIN_AGENT_LOGIN_AUTH=1 the main pane runs on the /login session, which IS
+    // ~/.claude/.credentials.json. Retiring it would leave the main agent with neither the token (withheld by
+    // design) nor a login, stuck at "Not logged in" (maintainer review on PR #3185). The workers keep the token.
+    if (readMainLoginAuthSetting()) return 'main-login-auth'
     if (!existsSync(HOME_CREDENTIALS)) {
       // Nothing to rename. If a .bak already exists this is the steady state.
       return existsSync(BAK_CREDENTIALS) ? 'already-renamed' : 'no-credentials'
