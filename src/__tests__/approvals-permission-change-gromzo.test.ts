@@ -78,9 +78,10 @@ describe('the owner\'s notice says where to decide (Samu 102413)', () => {
     }
   })
   it('any other outcome: today\'s text, letter for letter', async () => {
-    for (const outcome of ['not_verifiable', 'unavailable', 'old_mxd', 'refused', 'reserved_kind', undefined]) {
+    for (const outcome of ['not_verifiable', 'unavailable', 'old_mxd', 'refused', 'reserved_kind', 'expired', undefined]) {
       h.ownerTexts.length = 0
-      const id = await fileWith(async () => outcome)
+      // GDECSTALECORE1218 (Samu): 'expired' times the request out, as the real post does; the notice still goes out
+      const id = await fileWith(async (a) => { if (outcome === 'expired') db.resolveApproval(a.id, 'timeout', 'gromzo_post_expired'); return outcome })
       await settle()
       expect(h.ownerTexts, String(outcome)).toEqual([todays(id, 'hu')])
       // GDECSTALECORE1218: one requester keeps at most 3 open; each round's request is closed before the next
@@ -201,7 +202,14 @@ describe('a permission_change request asked again, and the open cap', () => {
   const pc = (agent: string, hash: string) => call({ agent_id: agent, category: 'permission_change', action_description: 'Megosztás a könyvelővel.', content_hash: hash })
   const expire = (id: string) => db.getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 1, id)
   const reject = (id: string) => db.decideApproval({ approvalId: id, status: 'rejected', evidence: { channel: 'test', mode: 'x' } })
+  // a poster that does what the real one does on 'posted': it records the request's Gromzo row
+  const recording = (outcome: string) => routes._setPermissionChangeGromzoPosterForTest(async (a, lang) => {
+    h.posts.push([a.id, a.category, lang])
+    if (outcome === 'posted') db.recordApprovalGromzoPost(a.id, 'd'.repeat(64), a.content_hash ?? '')
+    return outcome
+  })
   it('the same requester and content_hash while open: the open request (200), no second card, no second notice', async () => {
+    recording('posted')
     const first = await pc('samu', H('a'))
     expect(first.status).toBe(201)
     await settle()
@@ -213,6 +221,27 @@ describe('a permission_change request asked again, and the open cap', () => {
     expect(h.ownerTexts).toHaveLength(1)
     expect(db.listApprovals({ category: 'permission_change', limit: 50 })).toHaveLength(1)
   })
+  for (const failed of ['unavailable', 'refused', 'old_mxd']) {
+    it(`the first post said ${failed}: asked again, the same request (200) is posted again, the notice not repeated (Samu PRR_kwDOR8_v088AAAABfsgYOA)`, async () => {
+      recording(failed)
+      const first = await pc('samu', H('a'))
+      expect(first.status).toBe(201)
+      await settle()
+      recording('posted')
+      const again = await pc('samu', H('a'))
+      expect(again.status).toBe(200)
+      expect(again.body.id).toBe(first.body.id)
+      await settle()
+      expect(h.posts.map((p) => p[0])).toEqual([first.body.id, first.body.id])
+      expect(db.getApprovalGromzoPost(first.body.id)).toBeDefined()
+      expect(h.ownerTexts).toHaveLength(1)
+      // the row is there now: a third ask posts nothing more
+      expect((await pc('samu', H('a'))).status).toBe(200)
+      await settle()
+      expect(h.posts).toHaveLength(2)
+      expect(db.listApprovals({ category: 'permission_change', limit: 50 })).toHaveLength(1)
+    })
+  }
   it('another hash, another requester, or a closed earlier request: a new request', async () => {
     const first = await pc('samu', H('a'))
     expect((await pc('samu', H('b'))).body.id).not.toBe(first.body.id)

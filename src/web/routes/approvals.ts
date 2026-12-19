@@ -11,7 +11,7 @@ import {
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
   createApproval, getApproval, resolveApproval, listApprovals, expireTimedOutApprovals,
   createAgentMessage, pushApprovalDecision, setApprovalTelegramMessageId, decideApproval, markApprovalNotified,
-  getDb,
+  getDb, getApprovalGromzoPost,
   type Approval,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -322,6 +322,13 @@ export function _setGromzoNoticeWaitMsForTest(ms: number | null): void { gromzoN
 /** Starts a Gromzo post; a poster that throws (at once or later) only means "not posted", never a lost notice. */
 function startGromzoPost(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): Promise<unknown> {
   try { return post(approval, lang).catch(() => 'error') } catch { return Promise.resolve('error') }
+}
+
+/** GDECSTALECORE1218 (Samu PRR_kwDOR8_v088AAAABfsgYOA): an open request handed back to its requester again whose Gromzo
+ *  row never landed (the post at filing said unavailable, refused or old_mxd) is posted again, the post only: no second
+ *  owner or main-agent notice. A request that has its row is returned as it is. */
+function repostIfNeverPosted(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): void {
+  if (!getApprovalGromzoPost(approval.id)) void startGromzoPost(post, approval, lang)
 }
 
 /** True only when the post said 'posted' within the wait. */
@@ -656,6 +663,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       } catch (err) {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'agent_create request filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
       }
+    } else if (r.status === 200 && typeof r.body.approvalId === 'string') {
+      const approval = getApproval(r.body.approvalId)
+      if (approval) repostIfNeverPosted(postAgentCreateToGromzo, approval, lang)
     }
     json(res, r.body, r.status)
     return true
@@ -856,6 +866,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
     if ('reused' in filed) {
       logger.info({ id: filed.reused.id, agent_id }, 'permission_change request already open for this call; the open one is returned')
+      repostIfNeverPosted(permissionChangeGromzoPoster, filed.reused, (reactionDeps.lang ?? approvalTextLang)())
       json(res, filed.reused, 200)
       return true
     }

@@ -731,6 +731,13 @@ describe('a Gromzo row and its request\'s time', () => {
     expect(await gromzoDecisionTick(f.deps)).toEqual([])
     expect(getApprovalGromzoPost(a.id)!.state).toBe('pending')
   })
+  it('the 8-day window counts from the request\'s timeout, not the post: posted 8.5 days ago, timed out 7.5 days ago: still read (Samu)', async () => {
+    const a = withLife(request(), 86400)
+    expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
+    vi.setSystemTime(T0 + 8.5 * 86400 * 1000)
+    expect(expireTimedOutApprovals()).toBe(1)
+    expect(pendingApprovalGromzoPosts().map((r) => r.approval_id)).toEqual([a.id])
+  })
   it('live rows are read before expired ones', async () => {
     const old = await postedThenExpired(true)
     const live = withLife(request(), 3600)
