@@ -31,6 +31,14 @@
 // Same caveat as channels.sh: while the keystrokes are being delivered the
 // session cannot accept other input, but the helper runs in a setTimeout off
 // the recovery thread and only fires once per respawn, so the cost is bounded.
+//
+// UNLOCKASYNCSLEEP1218: the settle waits between keystrokes are awaited timers,
+// not a synchronous sleep child. The full sequence waits ~10.5 s in total, and
+// as a blocking sleep that froze the whole dashboard event loop for the
+// duration (measured 2026-12-17: every unlock run was followed by an
+// event-loop-lag BLOCKED window, maxMs 10637-10737). The pane's send lane is
+// still held across the whole sequence, so a delivery to the same session waits
+// for it (the same as before); every other session and route keeps running.
 
 import { tmuxStderr } from './tmux-stderr.js'
 import { execFileSync } from 'node:child_process'
@@ -71,6 +79,23 @@ const KEYSTROKE_SETTLE_MS = 1500
 // first Escape can be swallowed by the toast dismiss instead of backing
 // out of the action menu.
 const POST_UNLOCK_SETTLE_MS = 3000
+
+// Non-blocking settle wait (UNLOCKASYNCSLEEP1218). Never a synchronous sleep:
+// this module runs inside the dashboard process.
+const settle = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
+
+// Sessions with an unlock keystroke sequence in flight. While the settle waits
+// were synchronous nothing else in the dashboard could run mid-sequence; now
+// the monitor's menu pass can tick while /mcp is open on purpose, and its
+// recovery Escape would close the menu under us -- the next Up would then
+// recall the prompt history and Enter would submit it. The menu pass skips a
+// session listed here (UNLOCKASYNCSLEEP1218).
+const unlockInFlight = new Set<string>()
+
+/** True while an unlock keystroke sequence is being typed into `session`. */
+export function isUnlockSequenceInFlight(session: string): boolean {
+  return unlockInFlight.has(session)
+}
 
 // Sessions whose most recent unlock probe found the channel plugin ABSENT from
 // the /mcp list -- i.e. the plugin MCP server never loaded at all (distinct from
@@ -256,12 +281,32 @@ function captureColouredPane(session: string): string | null {
   }
 }
 
-function sendUnlockKeystrokes(session: string, provider: ChannelProviderType): void {
+// UNLOCKPIDRECHECK1219: the claude process the probe judged is the only one the
+// keystrokes are meant for. Now that the settle waits are awaited timers, the
+// session can be respawned or exit between two keystrokes (a watchdog restart,
+// a context-guard handoff); the next key would then land in a fresh claude --
+// Up recalls its prompt history and Enter submits it. After every settle the
+// pane's claude pid is read again; changed or gone -> log and stop, with no
+// further key (not even an Escape: the pane now belongs to another process).
+// What is left is the window between this check and the send-keys that follows
+// it: two short child processes, milliseconds, not the ~10 s of the sequence.
+function claudeStillSame(session: string, expectedClaudePid: number, step: string): boolean {
+  const claudePid = getSessionClaudePid(session)
+  if (claudePid === expectedClaudePid) return true
+  logger.warn(
+    { site: 'channel-plugin-unlock.sendUnlockKeystrokes', session, expectedClaudePid, claudePid, step },
+    'channel-plugin-unlock: claude pid changed mid-sequence (respawn or exit) -- stopping, no further keys',
+  )
+  return false
+}
+
+async function sendUnlockKeystrokes(session: string, provider: ChannelProviderType, claudePid: number): Promise<void> {
   try {
     // Open the MCP dialog. Claude renders the server list within ~2s; the
     // 3s settle ensures the cursor is on the first item before we move.
     execFileSync(TMUX, ['send-keys', '-t', exactTmuxTarget(session), '/mcp', 'Enter'], { timeout: 5000 })
-    execFileSync('/bin/sleep', [String(MCP_OPEN_SETTLE_MS / 1000)], { timeout: MCP_OPEN_SETTLE_MS + 2000 })
+    await settle(MCP_OPEN_SETTLE_MS)
+    if (!claudeStillSame(session, claudePid, 'after /mcp open')) return
 
     // Safety gate: check whether the channel plugin appears in the /mcp list
     // before navigating to it. When the CC regression prevents the plugin from
@@ -303,11 +348,13 @@ function sendUnlockKeystrokes(session: string, provider: ChannelProviderType): v
       // double Escape is not a no-op in Claude Code. Still not idle -> skip,
       // never type blind.
       try {
-        execFileSync('/bin/sleep', [String(KEYSTROKE_SETTLE_MS / 1000)], { timeout: KEYSTROKE_SETTLE_MS + 2000 })
+        await settle(KEYSTROKE_SETTLE_MS)
+        if (!claudeStillSame(session, claudePid, 'after absent-plugin Escape')) return
         let idle = unlockPaneInputIdle(captureColouredPane(session))
         if (!idle) {
           execFileSync(TMUX, ['send-keys', '-t', exactTmuxTarget(session), 'Escape'], { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
-          execFileSync('/bin/sleep', [String(KEYSTROKE_SETTLE_MS / 1000)], { timeout: KEYSTROKE_SETTLE_MS + 2000 })
+          await settle(KEYSTROKE_SETTLE_MS)
+          if (!claudeStillSame(session, claudePid, 'after second absent-plugin Escape')) return
           idle = unlockPaneInputIdle(captureColouredPane(session))
         }
         if (!idle) {
@@ -326,10 +373,12 @@ function sendUnlockKeystrokes(session: string, provider: ChannelProviderType): v
     // (claude lists them last). Built-in MCPs are above Plugin MCPs in the
     // sort order, so the bottommost entry is the channel plugin we want.
     execFileSync(TMUX, ['send-keys', '-t', exactTmuxTarget(session), 'Up'], { timeout: 5000 })
-    execFileSync('/bin/sleep', [String(KEYSTROKE_SETTLE_MS / 1000)], { timeout: KEYSTROKE_SETTLE_MS + 2000 })
+    await settle(KEYSTROKE_SETTLE_MS)
+    if (!claudeStillSame(session, claudePid, 'after Up')) return
     // First Enter opens the action menu for the selected MCP server.
     execFileSync(TMUX, ['send-keys', '-t', exactTmuxTarget(session), 'Enter'], { timeout: 5000 })
-    execFileSync('/bin/sleep', [String(KEYSTROKE_SETTLE_MS / 1000)], { timeout: KEYSTROKE_SETTLE_MS + 2000 })
+    await settle(KEYSTROKE_SETTLE_MS)
+    if (!claudeStillSame(session, claudePid, 'after first Enter')) return
     // Second Enter activates the first action - "Enable" for disabled,
     // "Reconnect" for failed. Both revive the plugin.
     execFileSync(TMUX, ['send-keys', '-t', exactTmuxTarget(session), 'Enter'], { timeout: 5000 })
@@ -343,9 +392,11 @@ function sendUnlockKeystrokes(session: string, provider: ChannelProviderType): v
     // back out of both menu levels (action menu -> server list -> idle
     // prompt), with a settle between so the first Escape lands before
     // the second arrives.
-    execFileSync('/bin/sleep', [String(POST_UNLOCK_SETTLE_MS / 1000)], { timeout: POST_UNLOCK_SETTLE_MS + 2000 })
+    await settle(POST_UNLOCK_SETTLE_MS)
+    if (!claudeStillSame(session, claudePid, 'after second Enter')) return
     execFileSync(TMUX, ['send-keys', '-t', exactTmuxTarget(session), 'Escape'], { timeout: 5000 })
-    execFileSync('/bin/sleep', [String(KEYSTROKE_SETTLE_MS / 1000)], { timeout: KEYSTROKE_SETTLE_MS + 2000 })
+    await settle(KEYSTROKE_SETTLE_MS)
+    if (!claudeStillSame(session, claudePid, 'after first Escape')) return
     execFileSync(TMUX, ['send-keys', '-t', exactTmuxTarget(session), 'Escape'], { timeout: 5000 })
     logger.warn({ session }, 'channel-plugin-unlock: sent /mcp+Up+Enter+Enter+Esc+Esc unlock sequence')
   } catch (err) {
@@ -412,11 +463,16 @@ function runUnlockProbe(state: UnlockProbeState): void {
     { session: state.session, claudePid, provider: state.provider },
     'channel-plugin-unlock: plugin poller child absent after cold-start window, firing /mcp unlock sequence',
   )
-  try {
-    sendUnlockKeystrokes(state.session, state.provider)
-  } finally {
-    releaseLane()
-  }
+  // The lane stays held until the whole keystroke sequence has settled, then is
+  // released however it ended. sendUnlockKeystrokes logs its own failures; the
+  // catch only keeps a surprise rejection from going unhandled.
+  unlockInFlight.add(state.session)
+  sendUnlockKeystrokes(state.session, state.provider, claudePid)
+    .catch(err => logger.error({ err, session: state.session }, 'channel-plugin-unlock: unlock sequence rejected'))
+    .finally(() => {
+      unlockInFlight.delete(state.session)
+      releaseLane()
+    })
 }
 
 /**
