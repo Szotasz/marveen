@@ -70,4 +70,23 @@ describe('one CLI probe at a time', () => {
     expect((await old).version).toBe('2.1.110')
     expect(cachedClaudeCliVersion()).toBe('2.1.120')
   })
+
+  it('an overtaken probe that ends first leaves the `fresh` one shared: a read in between starts no child', async () => {
+    fakeClaude('2.1.110', 0.3)
+    const old = measureClaudeCliVersion()
+    await vi.waitFor(() => expect(starts()).toBe(1))
+    rmSync(join(DIR, 'claude'))
+    fakeClaude('2.1.120', 1.5)
+    const fresh = measureClaudeCliVersion({ fresh: true })
+    let freshEnded = false
+    void fresh.then(() => { freshEnded = true })
+    expect((await old).version).toBe('2.1.110')
+    // The old probe's clean-up runs right after its result; let it finish before reading.
+    await new Promise(resolve => setImmediate(resolve))
+    expect(freshEnded).toBe(false)
+    expect(cachedClaudeCliVersion()).toBeNull()
+    expect((await measureClaudeCliVersion()).version).toBe('2.1.120')
+    expect((await fresh).version).toBe('2.1.120')
+    expect(starts()).toBe(2)
+  })
 })
