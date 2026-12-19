@@ -43,6 +43,7 @@ import { startMessageRouter } from './web/message-router.js'
 import { countDashboardUsers, createAgentMessage } from './db.js'
 import { gromzoLiveFileSink, setGromzoLiveSink, setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from './notify.js'
 import { approvalTextLang } from './web/agent-text-lang.js'
+import { ownerAlertRelaySink } from './web/owner-alert-relay.js'
 import { startUpdateChecker } from './web/update-checker.js'
 import { startScheduleRunner, startHeartbeatGapGuard } from './web/schedule-runner.js'
 import { startPromiseRunner } from './web/promise-runner.js'
@@ -590,7 +591,7 @@ export function startWebServer(port = 3420): http.Server {
   // agent's inbox (once an hour) instead of vanishing; the log line fires every time.
   if (!servicesOff) setOwnerChatMissingSink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
   // GROMZONOPROVIDER1108: on a gromzo install every owner alert goes to the main agent, which relays it over Gromzo.
-  if (!servicesOff) setOwnerRelaySink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
+  if (!servicesOff) setOwnerRelaySink(ownerAlertRelaySink)
   // SLACKNOTIFYGROMZO1218: the sweep's Gromzo verdict, recorded for scripts/notify.sh (NOTIFY_GROMZO=on).
   if (!servicesOff) setGromzoLiveSink(gromzoLiveFileSink)
   setOwnerRelayLang(() => approvalTextLang())
