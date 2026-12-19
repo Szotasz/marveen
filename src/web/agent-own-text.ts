@@ -27,7 +27,37 @@ const COPIED_SECTIONS = [
   'fleet rules',
 ]
 
-const GENERATED_BLOCK = /<!-- BEGIN GENERATED: (?!soul\b)([\w-]+)[^\n]*-->[\s\S]*?<!-- END GENERATED: \1 -->\n?/g
+/** The id in a generated block's marker line, or null for any other line. */
+function markerId(line: string, kind: 'BEGIN' | 'END'): string | null {
+  const start = `<!-- ${kind} GENERATED: `
+  if (!line.startsWith(start) || !line.includes('-->')) return null
+  return /^[\w-]+/.exec(line.slice(start.length))?.[0] ?? null
+}
+
+/**
+ * The lines outside the generated blocks, the soul block kept. A begin marker whose end is missing drops nothing.
+ * Line by line, not one pattern over the whole file: this runs on the dashboard's event loop, and a broken marker made
+ * such a pattern backtrack for seconds.
+ */
+function withoutGeneratedBlocks(lines: string[]): string[] {
+  const lastEnd = new Map<string, number>()
+  lines.forEach((line, i) => {
+    const id = markerId(line, 'END')
+    if (id) lastEnd.set(id, i)
+  })
+  const kept: string[] = []
+  let block: string | null = null
+  lines.forEach((line, i) => {
+    if (block) {
+      if (markerId(line, 'END') === block) block = null
+      return
+    }
+    const id = markerId(line, 'BEGIN')
+    if (id && id !== 'soul' && (lastEnd.get(id) ?? -1) > i) block = id
+    else kept.push(line)
+  })
+  return kept
+}
 
 /** Lower case without accents: older agents carry both "Memoria" and "Memória". */
 function foldHeading(heading: string): string {
@@ -38,7 +68,7 @@ export function agentOwnText(claudeMd: string): string {
   const own: string[] = []
   let inFence = false
   let copied = false
-  for (const line of claudeMd.replace(GENERATED_BLOCK, '').split('\n')) {
+  for (const line of withoutGeneratedBlocks(claudeMd.split('\n'))) {
     if (/^\s*```/.test(line)) inFence = !inFence
     const heading = inFence ? null : /^#{1,2} (.*)$/.exec(line)
     if (heading) {

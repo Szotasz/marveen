@@ -55,6 +55,42 @@ describe('agentOwnText', () => {
     const md = '## Szerep\n<!-- BEGIN GENERATED: evidence-rule (x) -->\nsajat'
     expect(agentOwnText(md)).toBe(md)
   })
+
+  it('a block ends at the first end marker with its own name, and an end marker before it does not count', () => {
+    const end = (id: string) => `<!-- END GENERATED: ${id} -->`
+    const md = [
+      end('a'), 'sajat1', '<!-- BEGIN GENERATED: a (x) -->', 'kozos', end('b'), 'kozos2', end('a'), 'sajat2',
+      end('b'), '<!-- BEGIN GENERATED: b (x) -->', 'sajat3',
+    ].join('\n')
+    const own = agentOwnText(md)
+    for (const kept of ['sajat1', 'sajat2', 'sajat3']) expect(own).toContain(kept)
+    expect(own).not.toContain('kozos')
+  })
+
+  // The route runs this on the dashboard's event loop. CPU time, not wall clock, so a loaded machine does not fail it;
+  // a pattern over the whole file took seconds on both inputs, the line walk takes milliseconds.
+  describe('stays linear on broken markers', () => {
+    const cpuMs = (fn: () => void) => {
+      const from = process.cpuUsage()
+      fn()
+      const used = process.cpuUsage(from)
+      return (used.user + used.system) / 1000
+    }
+
+    it('one very long marker line that is never closed', () => {
+      const md = `<!-- BEGIN GENERATED: ${'a'.repeat(80_000)}\nsajat`
+      let own = ''
+      expect(cpuMs(() => { own = agentOwnText(md) })).toBeLessThan(1000)
+      expect(own).toBe(md)
+    })
+
+    it('many begin markers without an end', () => {
+      const md = '<!-- BEGIN GENERATED: x (auto-generated) -->\n'.repeat(40_000) + 'sajat'
+      let own = ''
+      expect(cpuMs(() => { own = agentOwnText(md) })).toBeLessThan(1000)
+      expect(own).toBe(md)
+    })
+  })
 })
 
 describe('the suggestion reads only the agent\'s own text', () => {
