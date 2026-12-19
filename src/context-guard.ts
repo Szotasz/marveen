@@ -106,6 +106,14 @@ export interface ContextGuardConfig {
    *  sweep and a single card closing while others stay open does not fire.
    *  Independent of `enabled` and default FALSE, like the other tiers. */
   taskCloseHandoffEnabled: boolean
+  /** BGWORKDEFER1219: how long (minutes) one restart sequence may be held
+   *  while the idle-looking pane still runs background work (a background
+   *  shell, a Monitor or a sub-agent on the live footer). A restart kills the
+   *  session's process tree and that work with it (measured 2026-12-18/19:
+   *  eleven restarts killed long background test runs). Measured from the
+   *  first sweep of the sequence that held for background work; past it the
+   *  restart goes ahead and says it killed the work. 0 = never hold. */
+  backgroundWorkDeferMaxMinutes: number
 }
 
 export const DEFAULT_CONTEXT_GUARD: ContextGuardConfig = {
@@ -173,6 +181,12 @@ export const DEFAULT_CONTEXT_GUARD: ContextGuardConfig = {
   // nothing at all", not the much larger expensive-session threshold.
   periodicHandoffMinTokens: 50_000,
   taskCloseHandoffEnabled: false,
+  // 90 minutes: twice heavyJobDeferMaxMinutes, because a background run is not
+  // queued behind the heavy-job gate and the measured killed runs were full
+  // test suites (tens of minutes each, often two in a row). Bounded so a
+  // wedged agent whose footer keeps a stuck shell count cannot hold its
+  // restart for good; the saturation net is never held at all.
+  backgroundWorkDeferMaxMinutes: 90,
 }
 
 /**
@@ -247,6 +261,12 @@ export function normalizeContextGuardConfig(raw: unknown): ContextGuardConfig {
         ? Math.floor(o.periodicHandoffMinTokens)
         : DEFAULT_CONTEXT_GUARD.periodicHandoffMinTokens,
     taskCloseHandoffEnabled: o.taskCloseHandoffEnabled === true, // default-off (opt-in), like the other tiers
+    // Same shape as heavyJobDeferMaxMinutes: 0 is a real value (never hold),
+    // capped at a day so a typo cannot park a restart indefinitely.
+    backgroundWorkDeferMaxMinutes:
+      (typeof o.backgroundWorkDeferMaxMinutes === 'number' && Number.isFinite(o.backgroundWorkDeferMaxMinutes) && o.backgroundWorkDeferMaxMinutes >= 0)
+        ? Math.min(o.backgroundWorkDeferMaxMinutes, 24 * 60)
+        : DEFAULT_CONTEXT_GUARD.backgroundWorkDeferMaxMinutes,
   }
 }
 
@@ -516,6 +536,12 @@ export interface GuardState {
    *  Optional, and absent from every state literal that starts a sequence, so
    *  each new handoff sequence may report once again. */
   busyOverdueWarned?: boolean
+  /** await-handoff only (BGWORKDEFER1219): when this sequence first held a
+   *  restart because the idle pane still ran background work. The cap
+   *  (backgroundWorkDeferMaxMinutes) counts from here, however often the work
+   *  comes and goes within the sequence. Absent from every state literal that
+   *  starts or ends a sequence, so each sequence gets a fresh budget. */
+  backgroundDeferSinceMs?: number
 }
 
 export const INITIAL_GUARD_STATE: GuardState = {
@@ -925,6 +951,14 @@ export const TASK_CLOSE_REASON_PREFIX = 'task-close'
  * prefix to log a warning, once per handoff sequence.
  */
 export const BUSY_OVERDUE_REASON_PREFIX = 'busy-overdue'
+
+/**
+ * BGWORKDEFER1219: marker in the reason of a restart that went ahead although
+ * the pane still ran background work, because the sequence had already held it
+ * for backgroundWorkDeferMaxMinutes. The runner matches it to tell the
+ * supervisor, in the restart notice, that the background work was killed.
+ */
+export const BACKGROUND_WORK_CAP_REASON_MARKER = 'background-work-cap'
 
 /**
  * Reason for giving up on the resume injection: the restarted session did not
@@ -1485,13 +1519,33 @@ export function decideGuard(
   // A busy pane is never restarted (both await-handoff deferrals wait for the
   // turn to end). Once per handoff sequence, a whole handoffTimeoutMinutes past
   // the deadline, the deferral says so: same action, same state otherwise.
-  const deferBusy = (reason: string): GuardDecision => {
-    if (!state.busyOverdueWarned && nowMs >= state.deadlineMs + cfg.handoffTimeoutMinutes * 60_000) {
-      const minutes = Math.floor((nowMs - state.deadlineMs) / 60_000)
-      return none(`${BUSY_OVERDUE_REASON_PREFIX}: ${reason} (${minutes}m past the handoff deadline)`, { ...state, busyOverdueWarned: true })
+  const deferBusy = (reason: string, next: GuardState = state): GuardDecision => {
+    if (!next.busyOverdueWarned && nowMs >= next.deadlineMs + cfg.handoffTimeoutMinutes * 60_000) {
+      const minutes = Math.floor((nowMs - next.deadlineMs) / 60_000)
+      return none(`${BUSY_OVERDUE_REASON_PREFIX}: ${reason} (${minutes}m past the handoff deadline)`, { ...next, busyOverdueWarned: true })
     }
-    return none(reason)
+    return none(reason, next)
   }
+
+  // BGWORKDEFER1219: background work holds an await-handoff restart the way a
+  // busy pane does, but only while it is POSITIVELY observed on an idle pane
+  // (the runner also sets paneBackgroundWork when it could not capture the
+  // pane; that unknown must not shield a wedged pane from its only way out),
+  // and only up to backgroundWorkDeferMaxMinutes per sequence. Past the cap
+  // the restart goes ahead and its reason says it kills the work.
+  const bgSinceMs = state.backgroundDeferSinceMs ?? nowMs
+  const bgObserved = inputs.paneIdle && inputs.paneBackgroundWork && cfg.backgroundWorkDeferMaxMinutes > 0
+  const bgHolds = bgObserved && nowMs - bgSinceMs < cfg.backgroundWorkDeferMaxMinutes * 60_000
+  const deferBackground = (reason: string): GuardDecision =>
+    deferBusy(
+      `${reason} but background work (shell/monitor/sub-agent) still running -- deferring restart`,
+      { ...state, backgroundDeferSinceMs: bgSinceMs },
+    )
+  const bgCapped = (reason: string): string =>
+    bgObserved
+      ? `${reason} -- ${BACKGROUND_WORK_CAP_REASON_MARKER}: held ${Math.floor((nowMs - bgSinceMs) / 60_000)}m for running ` +
+        `background work (cap ${cfg.backgroundWorkDeferMaxMinutes}m), the restart KILLS it`
+      : reason
 
   if (!cfg.enabled && !cfg.saturationRestart && !cfg.idleFlushEnabled && !cfg.dailyHandoffEnabled && !cfg.periodicHandoffEnabled && !cfg.taskCloseHandoffEnabled) {
     return none('disabled', INITIAL_GUARD_STATE)
@@ -1672,16 +1726,22 @@ export function decideGuard(
             },
           }
         }
+        // The handoff is ready, but the idle pane still runs background work
+        // (a test run in a background shell, a Monitor, a sub-agent): the
+        // restart would kill it. Wait for it, up to the cap.
+        if (bgHolds) return deferBackground('handoff written')
         // Refresh budget spent (or never applicable): ship what we have. Saying
         // the budget is spent out loud matters -- the previous behaviour looked
         // identical in the log to "the agent never answered", which is the
         // opposite diagnosis.
         return restartDecision(
           nowMs,
-          typeof staleMin === 'number'
-            ? `handoff written but STALE (~${staleMin}m of work after it)` +
-              (refreshBudgetLeft ? '' : ` -- ${state.staleRefreshCount} refresh(es) already requested, accepting as-is`)
-            : 'handoff written',
+          bgCapped(
+            typeof staleMin === 'number'
+              ? `handoff written but STALE (~${staleMin}m of work after it)` +
+                (refreshBudgetLeft ? '' : ` -- ${state.staleRefreshCount} refresh(es) already requested, accepting as-is`)
+              : 'handoff written',
+          ),
           staleMin,
         )
       }
@@ -1692,15 +1752,17 @@ export function decideGuard(
       // mid-flight is caught by the paneSaturated branch above.
       if (inputs.pct !== null && inputs.pct >= cfg.hardPct) {
         if (inputs.paneBusy) return deferBusy('hard threshold during await-handoff but agent mid-turn -- deferring restart')
-        return restartDecision(nowMs, 'hard threshold during await-handoff', handoffStaleMinutes(inputs))
+        if (bgHolds) return deferBackground('hard threshold during await-handoff')
+        return restartDecision(nowMs, bgCapped('hard threshold during await-handoff'), handoffStaleMinutes(inputs))
       }
       if (nowMs >= state.deadlineMs) {
         if (inputs.paneBusy) return deferBusy('handoff timeout but agent mid-turn -- deferring restart')
+        if (bgHolds) return deferBackground('handoff timeout')
         // No handoff in time (agent wedged or ignored the prompt). Restart
         // anyway: taskstate + kanban + hot memories are the fallback context.
         // An OLD HANDOFF.md may still exist; measure how far behind it is so
         // the resume prompt does not present it as current.
-        return restartDecision(nowMs, 'handoff timeout -- force restart', handoffStaleMinutes(inputs))
+        return restartDecision(nowMs, bgCapped('handoff timeout -- force restart'), handoffStaleMinutes(inputs))
       }
       return none(handoffWritten ? 'handoff written, waiting for idle pane' : 'waiting for handoff')
     }
@@ -1783,6 +1845,19 @@ function decideWedgeTiers(
         nowMs, inputs, cfg,
         `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but agent mid-turn -- requesting handoff, the restart waits for the turn`,
       )
+    }
+    // BGWORKDEFER1219: an idle pane that still runs background work (a test
+    // run in a background shell, a Monitor, a sub-agent) is not wedged either,
+    // and the restart would kill that work. Same answer as for a busy pane:
+    // ask for the handoff and let await-handoff hold the restart, bounded by
+    // backgroundWorkDeferMaxMinutes from now. Positive observation only (an
+    // idle pane): an uncaptured pane must not shield a wedged one.
+    if (inputs.paneIdle && inputs.paneBackgroundWork && cfg.backgroundWorkDeferMaxMinutes > 0) {
+      const req = handoffRequest(
+        nowMs, inputs, cfg,
+        `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but background work (shell/monitor/sub-agent) still running -- requesting handoff, the restart waits for it`,
+      )
+      return { ...req, nextState: { ...req.nextState, backgroundDeferSinceMs: nowMs } }
     }
     return restartDecision(
       nowMs,
@@ -1899,7 +1974,7 @@ function handoffRequest(
  *   - a switch going from on to off: enabled, saturationRestart, idleFlushEnabled, dailyHandoffEnabled,
  *     periodicHandoffEnabled, taskCloseHandoffEnabled;
  *   - a number going up (the guard acts later, waits longer or holds longer): actPct, hardPct, cooldownMinutes,
- *     handoffTimeoutMinutes, idleFlushTokens, idleMinutes, heavyJobDeferMaxMinutes, periodicHandoffMinutes,
+ *     handoffTimeoutMinutes, idleFlushTokens, idleMinutes, heavyJobDeferMaxMinutes, backgroundWorkDeferMaxMinutes, periodicHandoffMinutes,
  *     periodicHandoffMinTokens (a higher floor means the periodic tier skips more slots);
  *   - limitTokens changing in any way except to a smaller explicit number (null means "infer from the model", which
  *     may be a larger window, so clearing it is treated as weakening);
@@ -1910,7 +1985,7 @@ export function contextGuardWeakenings(before: ContextGuardConfig, after: Contex
   for (const k of ['enabled', 'saturationRestart', 'idleFlushEnabled', 'dailyHandoffEnabled', 'periodicHandoffEnabled', 'taskCloseHandoffEnabled'] as const) {
     if (before[k] === true && after[k] !== true) out.push(k)
   }
-  for (const k of ['actPct', 'hardPct', 'cooldownMinutes', 'handoffTimeoutMinutes', 'idleFlushTokens', 'idleMinutes', 'heavyJobDeferMaxMinutes', 'periodicHandoffMinutes', 'periodicHandoffMinTokens'] as const) {
+  for (const k of ['actPct', 'hardPct', 'cooldownMinutes', 'handoffTimeoutMinutes', 'idleFlushTokens', 'idleMinutes', 'heavyJobDeferMaxMinutes', 'backgroundWorkDeferMaxMinutes', 'periodicHandoffMinutes', 'periodicHandoffMinTokens'] as const) {
     if (after[k] > before[k]) out.push(k)
   }
   if (after.limitTokens !== before.limitTokens) {
@@ -1937,6 +2012,7 @@ export const CONTEXT_GUARD_FIELD_KIND: Record<keyof ContextGuardConfig, 'switch'
   idleMinutes: 'value',
   dailyHandoffTime: 'value',
   heavyJobDeferMaxMinutes: 'value',
+  backgroundWorkDeferMaxMinutes: 'value',
   periodicHandoffEnabled: 'switch',
   periodicHandoffMinutes: 'value',
   periodicHandoffMinTokens: 'value',

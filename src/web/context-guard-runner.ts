@@ -24,7 +24,7 @@ import { sendResumeWithDrain } from './resume-queue-drain.js'
 import { deliverWhenReady, RESUME_DELIVERY_OPTIONS } from './resume-delivery.js'
 import { notifyChannel } from '../notify.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
-import { detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
+import { detectBackgroundWork, detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
 import { readContextTokensFromProjectDir, readAutoCompactPointFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
 import { readContextGuardConfig } from './context-guard-store.js'
 import { agentHeavyJobs, gateAlive, heavyJobPaths, liveHeavyJobDeps, sessionPanePids, type GatedJob } from './heavy-job-owner.js'
@@ -82,6 +82,7 @@ import {
   READY_TIMEOUT_MS,
   RESUME_GIVE_UP_REASON,
   BUSY_OVERDUE_REASON_PREFIX,
+  BACKGROUND_WORK_CAP_REASON_MARKER,
   STALE_REFRESH_REASON_PREFIX,
   SATURATION_CREDIBLE_MIN_PCT,
   saturationBannerCredible,
@@ -644,6 +645,30 @@ export function heavyJobResumeText(note: HeavyJobNote | null | undefined, logPat
       `az eredményt a feladat saját kimeneti fájljai. `
   }
   return out
+}
+
+/**
+ * BGWORKDEFER1219: the restart-notice line for a restart that went ahead while
+ * the pane still ran background work, because the sequence had already held it
+ * for backgroundWorkDeferMaxMinutes. Empty for every other restart. The counts
+ * come from the pane captured on this sweep (the live footer), so the
+ * supervisor knows what died with the session and can have it re-run.
+ */
+export function backgroundWorkKilledLine(reason: string, pane: string | null, capMinutes: number): string {
+  if (!reason.includes(BACKGROUND_WORK_CAP_REASON_MARKER)) return ''
+  const w = detectBackgroundWork(pane)
+  const parts = w
+    ? [
+        w.shells > 0 ? `${w.shells} shell` : '',
+        w.monitors > 0 ? `${w.monitors} monitor` : '',
+        w.agents > 0 ? `${w.agents} sub-agent` : '',
+      ].filter(Boolean)
+    : []
+  return (
+    ` FIGYELEM: a restart LEALLITOTTA a futo HATTERMUNKAT` +
+    (parts.length > 0 ? ` (${parts.join(', ')})` : '') +
+    `: ${capMinutes} percig tartottam vissza miatta, tovabb nem. Az eredmenye NINCS meg; ha a futas meg kell, inditsatok ujra.`
+  )
 }
 
 /** The gate's JSONL log as the prompt names it: relative to the install root
@@ -1696,6 +1721,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
                   ? ` a restart LEALLITOTTA: ${heavyNote.killed.map((k) => `${quoteLabel(k.label)} (${k.state})`).join(', ')} (legfeljebb ~${heavyNote.heldMinutes} percig tartottam miattuk).`
                   : '')
               : '') +
+            backgroundWorkKilledLine(decision.reason, pane, cfg.backgroundWorkDeferMaxMinutes) +
             (snapshotPath ? ` Pane-snapshot a restart elotti allapotrol: ${snapshotPath}` : ''),
             'context-guard restart notice',
           )

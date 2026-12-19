@@ -196,6 +196,8 @@ describe('checkConfigPutFields', () => {
       // Periodic and task-close tiers (CTXGUARDTIERS1107), same reason as daily.
       'periodicHandoffEnabled', 'periodicHandoffMinutes', 'periodicHandoffMinTokens',
       'taskCloseHandoffEnabled',
+      // Background-work restart hold bound (BGWORKDEFER1219).
+      'backgroundWorkDeferMaxMinutes',
     ])
   })
 })
