@@ -1234,6 +1234,141 @@ class TestSetupTokenInstall(unittest.TestCase):
         self.assertTrue(result["auth_error"].startswith("HTTP 403 (env_file token): not available on this auth mode"), result["auth_error"])
 
 
+class TestExpiredKeychainLogin(unittest.TestCase):
+    """KEYCHAINEXPIRY1219, measured 2026-12-19 on macOS: the Keychain held the owner's own interactive login with an
+    expiresAt already past. _read_keychain_token() handed it out anyway, the usage call spent a 401 on it, and the
+    rate-limit header probe ran with the same dead token, so the setup-token never got a try and the quota gate saw
+    only the estimate. No network, no node, no real Keychain: subprocess.run and the token readers are stand-ins."""
+
+    def _keychain(self, oauth):
+        payload = json.dumps({"claudeAiOauth": oauth})
+        with patch.object(uc.sys, "platform", "darwin"), \
+             patch.object(uc.subprocess, "run", return_value=MagicMock(returncode=0, stdout=payload)):
+            return uc._read_keychain_token()
+
+    def test_expired_keychain_login_is_skipped(self):
+        past_ms = int((datetime.now(timezone.utc) - timedelta(minutes=30)).timestamp() * 1000)
+        self.assertIsNone(self._keychain({"accessToken": "kc-tok", "expiresAt": past_ms}))
+
+    def test_unexpired_keychain_login_is_used(self):
+        future_ms = int((datetime.now(timezone.utc) + timedelta(hours=2)).timestamp() * 1000)
+        self.assertEqual(self._keychain({"accessToken": "kc-tok", "expiresAt": future_ms}), "kc-tok")
+
+    def test_keychain_login_without_expiry_is_not_judged(self):
+        self.assertEqual(self._keychain({"accessToken": "kc-tok"}), "kc-tok")
+
+    # The header probe: a 401 refuses that source, the next one gets one try, the setup-token file comes last.
+
+    def _probe(self, tokens, answers, setup_token="setup-tok"):
+        """tokens: source -> token, in _read_claude_token's order; answers: token -> the entry's JSON reply."""
+        calls = []
+
+        def read_token(skip=()):
+            for name, tok in tokens.items():
+                if name not in skip:
+                    return tok, name
+            return None, None
+
+        def run(argv, **kw):
+            tok = kw["env"]["CLAUDE_RATELIMIT_TOKEN"]
+            calls.append(tok)
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(answers[tok]) + "\n", stderr="")
+
+        real_isfile = os.path.isfile
+        with patch.object(uc, "_read_claude_token", side_effect=read_token), \
+             patch.object(uc, "_read_setup_token", return_value=setup_token), \
+             patch.object(uc.os.path, "isfile", side_effect=lambda p: p == uc.RATELIMIT_ENTRY or real_isfile(p)), \
+             patch.object(uc.subprocess, "run", side_effect=run):
+            windows, err = uc._collect_claude_ratelimit_headers()
+        return windows, err, calls
+
+    OK = {"ok": True, "windows": {"five_hour": {"used_percent": 7.0}}}
+    DEAD = {"ok": False, "reason": "invalid_token (HTTP 401)"}
+
+    def test_a_401_falls_through_to_the_setup_token_file(self):
+        windows, err, calls = self._probe({"keychain": "kc-tok"}, {"kc-tok": self.DEAD, "setup-tok": self.OK})
+        self.assertEqual(calls, ["kc-tok", "setup-tok"])
+        self.assertEqual(windows, self.OK["windows"])
+        self.assertIsNone(err)
+
+    def test_a_401_falls_through_to_the_next_source_first(self):
+        windows, _, calls = self._probe({"keychain": "kc-tok", "env_file": "env-tok"},
+                                        {"kc-tok": self.DEAD, "env-tok": self.OK, "setup-tok": self.OK})
+        self.assertEqual(calls, ["kc-tok", "env-tok"])
+        self.assertEqual(windows, self.OK["windows"])
+
+    def test_the_same_token_is_not_probed_twice(self):
+        # The .env token and the setup-token file usually hold the same value: one 401 is enough.
+        windows, err, calls = self._probe({"env_file": "setup-tok"}, {"setup-tok": self.DEAD})
+        self.assertEqual(calls, ["setup-tok"])
+        self.assertIsNone(windows)
+        self.assertEqual(err, "invalid_token (HTTP 401) (env_file token)")
+
+    def test_every_source_401_names_them_all(self):
+        windows, err, calls = self._probe({"keychain": "kc-tok"}, {"kc-tok": self.DEAD, "setup-tok": self.DEAD})
+        self.assertEqual(calls, ["kc-tok", "setup-tok"])
+        self.assertIsNone(windows)
+        self.assertEqual(err, "invalid_token (HTTP 401) (keychain token); invalid_token (HTTP 401) (setup_token_file token)")
+
+    def test_other_failures_do_not_fall_through(self):
+        # A 429 or the rotation skip is an answer about the account, not the token: no second probe.
+        for reply in ({"ok": False, "reason": "rate_limited (HTTP 429)"},
+                      {"ok": False, "reason": "plan rotation in effect: the host login may not be the active plan"}):
+            windows, err, calls = self._probe({"keychain": "kc-tok"}, {"kc-tok": reply, "setup-tok": self.OK})
+            self.assertEqual(calls, ["kc-tok"])
+            self.assertIsNone(windows)
+            self.assertEqual(err, f"{reply['reason']} (keychain token)")
+
+    def test_no_token_anywhere(self):
+        windows, err, calls = self._probe({}, {}, setup_token=None)
+        self.assertEqual((windows, err, calls), (None, "no oauth token available", []))
+
+    def test_measured_case_end_to_end(self):
+        """The 2026-12-19 state: darwin, no credentials file, an expired Keychain login, the setup-token in .env. The
+        dead login is never sent; the usage call gets the setup-token (403 by design), the header probe reads it."""
+        tmp = tempfile.mkdtemp(prefix="kcexp-")
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        env = os.path.join(tmp, ".env")
+        with open(env, "w") as f:
+            f.write("CLAUDE_CODE_OAUTH_TOKEN=setup-tok\n")
+        entry = os.path.join(tmp, "entry.js")
+        with open(entry, "w") as f:
+            f.write("//")
+        past_ms = int((datetime.now(timezone.utc) - timedelta(minutes=30)).timestamp() * 1000)
+        keychain = json.dumps({"claudeAiOauth": {"accessToken": "dead-tok", "expiresAt": past_ms}})
+        calls = []
+
+        def urlopen(req, timeout=10):
+            tok = req.headers["Authorization"].split(" ", 1)[1]
+            calls.append(("usage", tok))
+            raise urllib.error.HTTPError(req.full_url, 401 if tok == "dead-tok" else 403, "x", {}, None)
+
+        def run(argv, **kw):
+            if argv[:1] == ["security"]:
+                return subprocess.CompletedProcess(argv, 0, stdout=keychain, stderr="")
+            if argv[:1] == ["claude"]:
+                return subprocess.CompletedProcess(argv, 0, stdout="2.1.0 (Claude Code)\n", stderr="")
+            tok = kw["env"]["CLAUDE_RATELIMIT_TOKEN"]
+            calls.append(("headers", tok))
+            out = self.OK if tok == "setup-tok" else self.DEAD
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(out) + "\n", stderr="")
+
+        missing = os.path.join(tmp, "no-credentials.json")
+        real_expanduser = os.path.expanduser
+        with patch.object(uc.sys, "platform", "darwin"), \
+             patch.object(uc.os.path, "expanduser", side_effect=lambda p: missing if p.endswith(".credentials.json") else real_expanduser(p)), \
+             patch.object(uc, "ENV_PATH", env), \
+             patch.object(uc, "SETUP_TOKEN_PATH", os.path.join(tmp, "no-setup-token")), \
+             patch.object(uc, "RATELIMIT_ENTRY", entry), \
+             patch.object(uc, "_read_claude_statusline", return_value=(None, None)), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch.object(uc.subprocess, "run", side_effect=run):
+            result = uc.collect_claude()
+        self.assertEqual(calls, [("usage", "setup-tok"), ("headers", "setup-tok")])
+        self.assertEqual(result["source"], "ratelimit_headers")
+        self.assertEqual(result["windows"], self.OK["windows"])
+
+
 class TestCodexSnapshotFreshness(unittest.TestCase):
     """USAGE401DIAG910 (c): the Codex numbers come from a rollout file on disk,
     which can be hours or months old. collect_codex() must capture the event's
