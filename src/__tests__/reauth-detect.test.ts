@@ -287,3 +287,87 @@ describe('detectStartupNotices (GAGENTAUTHHONESTY1218)', () => {
     }
   })
 })
+
+// GAUTH401CACHED1219 (card comment 46603, Samu's decision 46606): two real Claude Code 2.1.353 captures of a config
+// that was signed in before, running on a rejected token (fixtures/claude-code-2.1.353-auth/README.md).
+const FAILED_TURN_2_1_353 = readFileSync(new URL('./fixtures/claude-code-2.1.353-auth/failed-turn.txt', import.meta.url), 'utf8')
+const POLICY_WAIT_2_1_353 = readFileSync(new URL('./fixtures/claude-code-2.1.353-auth/startup-policy-wait.txt', import.meta.url), 'utf8')
+const BOX_2_1_353 = [
+  '──────────────────────────────────────────────────────────────────────────────── Boni ─',
+  '❯ ',
+  '────────────────────────────────────────────────────────────────────────────────',
+  '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+]
+const turn353 = (reply: string[]) => ['❯ say hi', '', ...reply, '', ...BOX_2_1_353].join('\n')
+// The idle-compaction notice, verbatim from Boni's 2.1.353 pane (2026-12-19): the same "∷" system-line glyph.
+const COMPACTED_IDLE = [
+  '∷ Compacted while idle, before the prompt cache expired · turn off with',
+  '  "idleCompaction": false in settings.json',
+]
+const POLICY_PAIR = [
+  "  --dangerously-load-development-channels waiting for your organization's policy (plugin:msgprobe@msgloss-mkt)",
+  '  Messages are dropped until it loads',
+]
+
+describe('detectReauthNeeded: the "∷" failed-turn line of 2.1.353 (GAUTH401CACHED1219 A)', () => {
+  it('the real failed turn: needs a sign-in, by the turn\'s own line; the Gromzo row reads it too', () => {
+    expect(FAILED_TURN_2_1_353).toContain('∷ Please run /login · API Error: 401 Invalid bearer token')
+    expect(detectReauthNeeded(FAILED_TURN_2_1_353)).toEqual({ needsReauth: true, reason: 'Please run /login' })
+    expect(detectStartupNotices(FAILED_TURN_2_1_353)).toEqual({ authRejected: true, channelsIgnored: false })
+    expect(paneSignalsOf(FAILED_TURN_2_1_353, detectReauthNeeded, detectStartupNotices)).toEqual({ needsReauth: true, channelDown: false })
+  })
+  it('every last-turn marker takes the "∷" lead', () => {
+    expect(detectReauthNeeded(turn353(['∷ OAuth token revoked · Please run /login']))).toEqual({ needsReauth: true, reason: 'OAuth token revoked' })
+    expect(detectReauthNeeded(turn353(['∷ OAuth token has expired · Please run /login']))).toEqual({ needsReauth: true, reason: 'OAuth token expired' })
+    expect(detectReauthNeeded(turn353(['∷ Not logged in · Please run /login']))).toEqual({ needsReauth: true, reason: 'Please run /login' })
+    expect(detectReauthNeeded(turn353(['∷ API Error: 401 {"type":"error","error":{"type":"authentication_error"}}'])))
+      .toEqual({ needsReauth: true, reason: 'API Error: 401' })
+  })
+  it('the idle-compaction "∷" line does not fire: as the last turn\'s first line, after a turn, or right above the box', () => {
+    expect(detectReauthNeeded(turn353(COMPACTED_IDLE)).needsReauth).toBe(false)
+    const afterTurn = ['❯ say hi', '', '⏺ Kész.', '', '✻ Brewed for 4m 22s · done 22:53', '', ...COMPACTED_IDLE, '', ...BOX_2_1_353]
+    expect(detectReauthNeeded(afterTurn.join('\n')).needsReauth).toBe(false)
+    expect(detectReauthNeeded([...COMPACTED_IDLE, ...BOX_2_1_353].join('\n')).needsReauth).toBe(false)
+  })
+  it('a reply that quotes the line reads as before: behind ⏺, indented, or under an intro line it does not fire', () => {
+    const line = '∷ Please run /login · API Error: 401 Invalid bearer token'
+    expect(detectReauthNeeded(turn353([`⏺ ${line}`])).needsReauth).toBe(false)
+    expect(detectReauthNeeded(turn353([`  ${line}`])).needsReauth).toBe(false)
+    expect(detectReauthNeeded(turn353(['⏺ Ezt láttam a panelen:', `  ${line}`])).needsReauth).toBe(false)
+    expect(detectReauthNeeded(turn353([line, '⏺ (the agent kept talking)'])).needsReauth).toBe(false)
+    // Unchanged: the ⏺-led error as the whole reply fires, as it did on 2.1.325.
+    expect(detectReauthNeeded(turn353(['⏺ Please run /login · API Error: 401 OAuth access token is invalid.'])).needsReauth).toBe(true)
+  })
+})
+
+describe('detectStartupNotices: the channel held for the organization\'s policy (GAUTH401CACHED1219 B)', () => {
+  it('the real startup pane: sign-in rejected and the channel down, so the row needs a sign-in; the agent card\'s detector stays as it is', () => {
+    expect(detectReauthNeeded(POLICY_WAIT_2_1_353).needsReauth).toBe(false)
+    expect(detectStartupNotices(POLICY_WAIT_2_1_353)).toEqual({ authRejected: true, channelsIgnored: true })
+    expect(paneSignalsOf(POLICY_WAIT_2_1_353, detectReauthNeeded, detectStartupNotices)).toEqual({ needsReauth: true, channelDown: true })
+  })
+  it('the pair without the 401 notice: the channel is down, no sign-in claim', () => {
+    const pane = POLICY_WAIT_2_1_353.replace(/^⚠ Remote managed settings failed to load.*$/m, '')
+    expect(detectStartupNotices(pane)).toEqual({ authRejected: false, channelsIgnored: true })
+    expect(paneSignalsOf(pane, detectReauthNeeded, detectStartupNotices)).toEqual({ needsReauth: false, channelDown: true })
+  })
+  it('the --channels spelling counts too (the VM loads with it; that shape is not measured)', () => {
+    const pane = [POLICY_PAIR[0].replace('--dangerously-load-development-channels', '--channels'), POLICY_PAIR[1], ...BOX_2_1_353].join('\n')
+    expect(detectStartupNotices(pane).channelsIgnored).toBe(true)
+  })
+  it('only the pair counts: one line alone, or the two apart, does not', () => {
+    expect(detectStartupNotices([POLICY_PAIR[0], ...BOX_2_1_353].join('\n')).channelsIgnored).toBe(false)
+    expect(detectStartupNotices([POLICY_PAIR[1], ...BOX_2_1_353].join('\n')).channelsIgnored).toBe(false)
+    expect(detectStartupNotices([POLICY_PAIR[0], '', POLICY_PAIR[1], ...BOX_2_1_353].join('\n')).channelsIgnored).toBe(false)
+  })
+  it('a quote does not count: after the first prompt line, or behind another lead', () => {
+    expect(detectStartupNotices(turn353(['⏺ Ezt láttam induláskor:', ...POLICY_PAIR])).channelsIgnored).toBe(false)
+    for (const lead of ['⏺ ', '   ', '  ⎿  ', '▎ ']) {
+      const quoted = POLICY_PAIR.map((l) => lead + l.trimStart())
+      for (const pair of [quoted, [quoted[0], POLICY_PAIR[1]], [POLICY_PAIR[0], quoted[1]]]) {
+        const pane = [...pair, ...BOX_2_1_353].join('\n')
+        expect(detectStartupNotices(pane).channelsIgnored, JSON.stringify(pair)).toBe(false)
+      }
+    }
+  })
+})
