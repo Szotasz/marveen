@@ -134,10 +134,25 @@ describe('unlock sequence stops when the claude pid changes mid-sequence (UNLOCK
     expectStoppedCleanly()
   })
 
+  // Needs the ps-based claude lookup of develop (claudePidFromPsTable, #3604):
+  // the pane leader stays, only the claude under it is gone.
   it('claude exits (no claude under the pane any more): stops, never types blind', async () => {
     afterKey = key => { if (key === '/mcp Enter') claudeExits() }
     await runWholeSequence()
     expect(keys).toEqual(['/mcp Enter'])
+    expectStoppedCleanly()
+  })
+
+  it('the session is gone (tmux list-panes fails): stops, never types blind', async () => {
+    let gone = false
+    const base = mocked.getMockImplementation()!
+    mocked.mockImplementation(((file: string, args: readonly string[] = []) => {
+      if (gone && args[0] === 'list-panes') throw Object.assign(new Error("can't find session"), { stderr: Buffer.from("can't find session") })
+      return (base as (f: string, a: readonly string[]) => unknown)(file, args)
+    }) as unknown as typeof execFileSync)
+    afterKey = key => { if (key === 'Up') gone = true }
+    await runWholeSequence()
+    expect(keys).toEqual(['/mcp Enter', 'Up'])
     expectStoppedCleanly()
   })
 
