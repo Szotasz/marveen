@@ -46,6 +46,8 @@ beforeEach(() => {
     if (file === '/bin/sleep') { sleepChildren++; return '' }
     if (file === '/usr/bin/pgrep') throw Object.assign(new Error('no match'), { status: 1 })
     if (args[0] === 'list-panes') return '4242\n'
+    // UNLOCKPANEPID1217: the pane leader 4242 is claude itself (direct shape).
+    if (file === '/bin/ps') return '    1     0 init\n 4242     1 claude\n'
     if (args[0] === 'capture-pane') return PANE
     if (args[0] === 'send-keys') { keys.push(args.slice(3).join(' ')); return '' }
     throw new Error(`unexpected child process in test: ${file} ${args.join(' ')}`)
