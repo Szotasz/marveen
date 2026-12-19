@@ -11,6 +11,7 @@ import {
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
   createApproval, getApproval, resolveApproval, listApprovals, expireTimedOutApprovals,
   createAgentMessage, pushApprovalDecision, setApprovalTelegramMessageId, decideApproval, markApprovalNotified,
+  getDb, getApprovalGromzoPost,
   type Approval,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -78,11 +79,20 @@ function readCategoryTimeoutMinutes(category: string): number | null {
   }
 }
 
+/** GDECSTALECORE1218 (the owner's decision): a permission_change request lives 24 hours, whatever the requester sends. */
+export const PERMISSION_CHANGE_TIMEOUT_S = 24 * 3600
+/** GDECSTALECORE1218 (Samu 45733 5): the open permission_change requests, per requester and in all (agent_create's). */
+export const PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER = 3
+export const PERMISSION_CHANGE_MAX_OPEN = 20
+
 // Pure + exported for tests. `timeoutSeconds` is the request-body value as
 // received (unknown): the scaffolded agent instructions have always told
 // agents to send timeout_seconds, but the old handler never read it.
+// GDECSTALECORE1218 (Samu 45733 1): a permission_change request ignores it silently (no 400), so an agent on the old
+// recipe keeps working. Trimmed as the stored category is (the route passes the body's value as sent).
 export function computeTimeoutAt(category: string, timeoutSeconds: unknown, nowMs: number = Date.now()): number {
   const now = Math.floor(nowMs / 1000)
+  if (category.trim() === PERMISSION_CHANGE_CATEGORY) return now + PERMISSION_CHANGE_TIMEOUT_S
   if (typeof timeoutSeconds === 'number' && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0) {
     return now + Math.min(Math.floor(timeoutSeconds), MAX_TIMEOUT_SECONDS)
   }
@@ -312,6 +322,22 @@ export function _setGromzoNoticeWaitMsForTest(ms: number | null): void { gromzoN
 /** Starts a Gromzo post; a poster that throws (at once or later) only means "not posted", never a lost notice. */
 function startGromzoPost(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): Promise<unknown> {
   try { return post(approval, lang).catch(() => 'error') } catch { return Promise.resolve('error') }
+}
+
+/** GDECSTALECORE1218 (Samu PRR_kwDOR8_v088AAAABfsgYOA): an open request handed back to its requester again whose Gromzo
+ *  row never landed (the post at filing said unavailable, refused or old_mxd) is posted again, the post only: no second
+ *  owner or main-agent notice. A request that has its row is returned as it is. Dani 6422180728: at most one repost per
+ *  request in REPOST_WINDOW_MS, so a requester re-filing in a loop neither wakes the main agent with the post's own
+ *  alert (old_mxd, refused, not verifiable) nor probes mxd once per call. */
+export const REPOST_WINDOW_MS = 10 * 60_000
+const lastRepostAt = new Map<string, number>()
+function repostIfNeverPosted(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): void {
+  if (getApprovalGromzoPost(approval.id)) return
+  const now = Date.now()
+  for (const [id, at] of lastRepostAt) if (now - at >= REPOST_WINDOW_MS) lastRepostAt.delete(id)
+  if (lastRepostAt.has(approval.id)) return
+  lastRepostAt.set(approval.id, now)
+  void startGromzoPost(post, approval, lang)
 }
 
 /** True only when the post said 'posted' within the wait. */
@@ -646,6 +672,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       } catch (err) {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'agent_create request filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
       }
+    } else if (r.status === 200 && typeof r.body.approvalId === 'string') {
+      const approval = getApproval(r.body.approvalId)
+      if (approval) repostIfNeverPosted(postAgentCreateToGromzo, approval, lang)
     }
     json(res, r.body, r.status)
     return true
@@ -814,16 +843,43 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
     const id = randomUUID()
     const timeout_at = computeTimeoutAt(category, timeout_seconds)
-    let approval = createApproval({
-      id,
-      agent_id: agent_id.trim(),
-      category: category.trim(),
-      action_description: action_description.trim(),
-      action_payload: typeof action_payload === 'string' ? action_payload : null,
-      timeout_at,
-      content_hash: typeof content_hash === 'string' ? content_hash : null,
-      for_agent: forAgent,
-    })
+    // GDECSTALECORE1218 (Samu 45733 4-5): a permission_change request lives 24 hours, so a retrying agent must not fill
+    // the owner's Decisions tab. The same requester asking for the same call (content_hash) while it is open gets the
+    // open request back (200, no second card, no second notice); the open ones are capped per requester and in all. The
+    // count and the insert in ONE synchronous transaction (as agent_create's), nothing awaited in between.
+    const capped = chatApprovedMessageId == null && category.trim() === PERMISSION_CHANGE_CATEGORY
+    const filed = getDb().transaction((): Approval | 'capped' | { reused: Approval } => {
+      if (capped) {
+        const open = getDb().prepare(`
+          SELECT id, agent_id, content_hash FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+        `).all(PERMISSION_CHANGE_CATEGORY, Math.floor(Date.now() / 1000)) as Array<{ id: string; agent_id: string; content_hash: string | null }>
+        const same = typeof content_hash === 'string' ? open.find((o) => o.agent_id === agent_id.trim() && o.content_hash === content_hash) : undefined
+        const reused = same ? getApproval(same.id) : undefined
+        if (reused) return { reused }
+        if (open.length >= PERMISSION_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === agent_id.trim()).length >= PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) return 'capped'
+      }
+      return createApproval({
+        id,
+        agent_id: agent_id.trim(),
+        category: category.trim(),
+        action_description: action_description.trim(),
+        action_payload: typeof action_payload === 'string' ? action_payload : null,
+        timeout_at,
+        content_hash: typeof content_hash === 'string' ? content_hash : null,
+        for_agent: forAgent,
+      })
+    })()
+    if (filed === 'capped') {
+      json(res, { error: 'Too many open permission_change requests; wait for the owner to decide the open ones.' }, 429)
+      return true
+    }
+    if ('reused' in filed) {
+      logger.info({ id: filed.reused.id, agent_id }, 'permission_change request already open for this call; the open one is returned')
+      repostIfNeverPosted(permissionChangeGromzoPoster, filed.reused, (reactionDeps.lang ?? approvalTextLang)())
+      json(res, filed.reused, 200)
+      return true
+    }
+    let approval = filed
     if (chatApprovedMessageId != null) {
       // Same resolve path as PATCH, so the row is indistinguishable from a
       // PATCH-approved one for every reader (e.g. the email-approval-gate).
