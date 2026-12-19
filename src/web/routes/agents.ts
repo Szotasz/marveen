@@ -216,6 +216,7 @@ import {
 } from '../agent-bundle.js'
 import type { RouteContext } from './types.js'
 import { suggestForAgent, type AgentSignals } from '../model-suggest.js'
+import { agentOwnText } from '../agent-own-text.js'
 import {
   contextAvgPerCallMap,
   kanbanLoadMap,
@@ -1653,7 +1654,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const names = withoutMainAgent(listAgentNames())
     const results = [MAIN_AGENT_ID, ...names].map(name => {
       const dir = agentDir(name)
-      const claudeMd = readFileOr(join(dir, 'CLAUDE.md'), '')
+      // MODELSUGGESTOWNTEXT1219: not the shared rules; they alone hold two Opus keywords, so every agent read as Opus.
+      const claudeMd = agentOwnText(readFileOr(join(dir, 'CLAUDE.md'), ''))
       const personaPath = join(PROJECT_ROOT, 'personas', `${name}.md`)
       const personaMd = existsSync(personaPath) ? readFileSync(personaPath, 'utf-8') : ''
       const personaText = [claudeMd, personaMd].filter(Boolean).join('\n')
