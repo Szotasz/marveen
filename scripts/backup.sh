@@ -55,7 +55,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKUP_DIR="${BACKUP_DIR:-${REPO_ROOT}/backups}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 ARCHIVE="${BACKUP_DIR}/claudeclaw-${STAMP}.tar.gz"
-KEEP=14
+# Retention count; BACKUP_KEEP overrides it (a nightly cron on a small disk keeps fewer).
+KEEP="${BACKUP_KEEP:-14}"
+# At most 4 digits: a 20-digit value wraps $((KEEP + 1)) in bash and tail would then list every archive for deletion.
+[[ "${KEEP}" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "backup: BACKUP_KEEP must be a positive integer up to 9999, got '${KEEP}'" >&2; exit 2; }
 
 mkdir -p "${BACKUP_DIR}"
 cd "${REPO_ROOT}"
