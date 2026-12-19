@@ -90,6 +90,7 @@ import { runPendingWrite } from './web/pending-write.js'
 import { tryHandleCustomCommands } from './web/routes/custom-commands.js'
 import { startCapabilitySummaryRunner } from './web/federation/capability-runner.js'
 import { ensureFederationClaudeMdSection } from './web/federation/onboarding.js'
+import { ensureOwnerAlertRuleSection } from './web/owner-alert-rule-section.js'
 import { tryHandleAgentTerminal } from './web/routes/agent-terminal.js'
 import { tryHandleAgentConversation } from './web/routes/agent-conversation.js'
 import { tryHandleAgentTaskState } from './web/routes/agent-taskstate.js'
@@ -863,6 +864,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensurePaneAtEscapeSection(MAIN_AGENT_ID)
     // SOULNOLOAD1114: the root SOUL.md's text, copied in with its at-signs neutralized (never an import).
     ensureSoulSection(MAIN_AGENT_ID)
+    // TEMPLATEREGENREACH1218: the #3641 owner-alert rule, main agent only (the templates no longer carry it).
+    ensureOwnerAlertRuleSection()
   }
 
   // Owner slash commands (CMD920, spec D-4): the registry the main session's
