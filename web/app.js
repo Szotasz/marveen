@@ -4283,7 +4283,10 @@ async function confirmWizardClose() {
     : await confirmUnsavedInputClose(agentWizardOverlay)
   if (!ok) return false
   wizardRun++
-  if (wizardStep !== 2 && wizardCreatedName) reportWizardAgentLeft(wizardCreatedName)
+  // While Create is still saving the texts and starting the agent (its button is disabled), Create reports how it
+  // ended: a "did not start" here would be followed a moment later by "created".
+  const creating = !!document.getElementById('wizardCreateBtn')?.disabled
+  if (wizardStep !== 2 && wizardCreatedName && !creating) reportWizardAgentLeft(wizardCreatedName)
   return true
 }
 
