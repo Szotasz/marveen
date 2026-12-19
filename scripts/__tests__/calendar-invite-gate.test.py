@@ -465,6 +465,13 @@ with tempfile.TemporaryDirectory() as td:
           f"rows={new}")
     check("L3 pass consumes no approval", unconsumed(lvl) == 0, f"unconsumed={unconsumed(lvl)}")
 
+    # Samu 47117 (b): a level above 3 in the config is cut to 3, not dropped to the approval path.
+    set_level(4, maxLevel=4)
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE))
+    check("level 4 with maxLevel 4 in the config -> read as 3: allowed, one log row", code == 0 and len(new) == 1,
+          f"exit={code} err={err[:200]!r} rows={new}")
+    set_level(3)
+
     for name, marker in (("a sub-agent's marker", "samu"), ("no marker", None), ("an empty marker", ""), ("a blank marker", "  ")):
         code, out, err, new = l3_run(at(NEW_CREATE, THREE), marker=marker)
         check(f"L3, {name} -> approval needed (level 2), no log row",
@@ -581,6 +588,16 @@ with tempfile.TemporaryDirectory() as td:
     code, out, err = run(lvl, at(NEW_CREATE, THREE), env=env_with("marveen"))
     check("L3, the action-log row cannot be written -> approval needed", code == 2 and "horgony:" in err
           and "naplosor" in err, f"exit={code} err={err[:240]!r}")
+
+    # Samu 47117 (a): level 3 with no database: no pass, and no empty database file left behind (mode=rw).
+    nodb3 = make_root(os.path.join(td, "nodb3"), db=False)
+    os.makedirs(os.path.join(nodb3, "store"), exist_ok=True)
+    with open(os.path.join(nodb3, "store", "autonomy-config.json"), "w") as fh:
+        json.dump({"categories": [{"key": "calendar_invite", "level": 3, "locked": False, "maxLevel": 3}]}, fh)
+    code, out, err = run(nodb3, {"tool_name": NEW_CREATE, "tool_input": THREE, "cwd": nodb3}, env=env_with("marveen"))
+    check("L3 with no database -> not allowed, and no database file created",
+          code == 2 and not os.path.exists(os.path.join(nodb3, "store", "claudeclaw.db")),
+          f"exit={code} err={err[:200]!r} db_exists={os.path.exists(os.path.join(nodb3, 'store', 'claudeclaw.db'))}")
 
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
