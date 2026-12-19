@@ -200,6 +200,13 @@ describe('the decision and the consumer', () => {
     expect(specRow(body.approvalId)!.consumed_at).toBeNull()
   })
 
+  it('GDECSTALECORE1218: a filed request lives exactly 24 hours (the owner\'s decision)', async () => {
+    const { body } = await file()
+    const t = db.getDb().prepare('SELECT a.timeout_at AS timeout_at, s.requested_at AS requested_at FROM approvals a JOIN agent_create_specs s ON s.approval_id = a.id WHERE a.id = ?')
+      .get(body.approvalId) as { timeout_at: number; requested_at: number }
+    expect(t.timeout_at - t.requested_at).toBe(86400)
+  })
+
   it('an expired request is not approved', async () => {
     const { body } = await file()
     db.getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 1, body.approvalId)
@@ -409,6 +416,31 @@ describe('the owner is asked on the channels after the filing', () => {
       expect(db.getApproval(r.body.approvalId)!.status).toBe('pending')
       await settle()
       expect(h.creates).toEqual([])
+    } finally { _setAgentCreateNotifierForTest(null) }
+  })
+  it('GDECSTALECORE1218 (Samu 45733 4): the same spec asked again by the same requester while open: the open request (200), asked once', async () => {
+    const seen: string[] = []
+    _setAgentCreateNotifierForTest((a) => { seen.push(a.id) })
+    try {
+      const first = await file()
+      expect(first.status).toBe(201)
+      const again = await file()
+      expect(again.status).toBe(200)
+      expect(again.body).toEqual({ ok: true, approvalId: first.body.approvalId, contentHash: first.body.contentHash })
+      expect(seen).toEqual([first.body.approvalId])
+      expect(db.listApprovals({ category: 'agent_create' })).toHaveLength(1)
+      // another requester, or the first one closed: a new request
+      const plain = { ...SPEC, channel: undefined }
+      const byGeri = await call('POST', '/api/agent-specs', plain, { kind: 'token', agent: 'geri' })
+      expect(byGeri.status).toBe(201)
+      const bySamu = await call('POST', '/api/agent-specs', plain)
+      expect(bySamu.status).toBe(201)
+      expect(bySamu.body.contentHash).toBe(byGeri.body.contentHash)
+      expect(bySamu.body.approvalId).not.toBe(byGeri.body.approvalId)
+      db.decideApproval({ approvalId: first.body.approvalId, status: 'rejected', evidence: OWNER })
+      const after = await file()
+      expect(after.status).toBe(201)
+      expect(after.body.approvalId).not.toBe(first.body.approvalId)
     } finally { _setAgentCreateNotifierForTest(null) }
   })
   it('a refused spec asks nobody', async () => {

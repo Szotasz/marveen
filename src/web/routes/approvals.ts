@@ -11,6 +11,7 @@ import {
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
   createApproval, getApproval, resolveApproval, listApprovals, expireTimedOutApprovals,
   createAgentMessage, pushApprovalDecision, setApprovalTelegramMessageId, decideApproval, markApprovalNotified,
+  getDb,
   type Approval,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -78,11 +79,20 @@ function readCategoryTimeoutMinutes(category: string): number | null {
   }
 }
 
+/** GDECSTALECORE1218 (the owner's decision): a permission_change request lives 24 hours, whatever the requester sends. */
+export const PERMISSION_CHANGE_TIMEOUT_S = 24 * 3600
+/** GDECSTALECORE1218 (Samu 45733 5): the open permission_change requests, per requester and in all (agent_create's). */
+export const PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER = 3
+export const PERMISSION_CHANGE_MAX_OPEN = 20
+
 // Pure + exported for tests. `timeoutSeconds` is the request-body value as
 // received (unknown): the scaffolded agent instructions have always told
 // agents to send timeout_seconds, but the old handler never read it.
+// GDECSTALECORE1218 (Samu 45733 1): a permission_change request ignores it silently (no 400), so an agent on the old
+// recipe keeps working. Trimmed as the stored category is (the route passes the body's value as sent).
 export function computeTimeoutAt(category: string, timeoutSeconds: unknown, nowMs: number = Date.now()): number {
   const now = Math.floor(nowMs / 1000)
+  if (category.trim() === PERMISSION_CHANGE_CATEGORY) return now + PERMISSION_CHANGE_TIMEOUT_S
   if (typeof timeoutSeconds === 'number' && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0) {
     return now + Math.min(Math.floor(timeoutSeconds), MAX_TIMEOUT_SECONDS)
   }
@@ -814,16 +824,42 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
     const id = randomUUID()
     const timeout_at = computeTimeoutAt(category, timeout_seconds)
-    let approval = createApproval({
-      id,
-      agent_id: agent_id.trim(),
-      category: category.trim(),
-      action_description: action_description.trim(),
-      action_payload: typeof action_payload === 'string' ? action_payload : null,
-      timeout_at,
-      content_hash: typeof content_hash === 'string' ? content_hash : null,
-      for_agent: forAgent,
-    })
+    // GDECSTALECORE1218 (Samu 45733 4-5): a permission_change request lives 24 hours, so a retrying agent must not fill
+    // the owner's Decisions tab. The same requester asking for the same call (content_hash) while it is open gets the
+    // open request back (200, no second card, no second notice); the open ones are capped per requester and in all. The
+    // count and the insert in ONE synchronous transaction (as agent_create's), nothing awaited in between.
+    const capped = chatApprovedMessageId == null && category.trim() === PERMISSION_CHANGE_CATEGORY
+    const filed = getDb().transaction((): Approval | 'capped' | { reused: Approval } => {
+      if (capped) {
+        const open = getDb().prepare(`
+          SELECT id, agent_id, content_hash FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+        `).all(PERMISSION_CHANGE_CATEGORY, Math.floor(Date.now() / 1000)) as Array<{ id: string; agent_id: string; content_hash: string | null }>
+        const same = typeof content_hash === 'string' ? open.find((o) => o.agent_id === agent_id.trim() && o.content_hash === content_hash) : undefined
+        const reused = same ? getApproval(same.id) : undefined
+        if (reused) return { reused }
+        if (open.length >= PERMISSION_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === agent_id.trim()).length >= PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) return 'capped'
+      }
+      return createApproval({
+        id,
+        agent_id: agent_id.trim(),
+        category: category.trim(),
+        action_description: action_description.trim(),
+        action_payload: typeof action_payload === 'string' ? action_payload : null,
+        timeout_at,
+        content_hash: typeof content_hash === 'string' ? content_hash : null,
+        for_agent: forAgent,
+      })
+    })()
+    if (filed === 'capped') {
+      json(res, { error: 'Too many open permission_change requests; wait for the owner to decide the open ones.' }, 429)
+      return true
+    }
+    if ('reused' in filed) {
+      logger.info({ id: filed.reused.id, agent_id }, 'permission_change request already open for this call; the open one is returned')
+      json(res, filed.reused, 200)
+      return true
+    }
+    let approval = filed
     if (chatApprovedMessageId != null) {
       // Same resolve path as PATCH, so the row is indistinguishable from a
       // PATCH-approved one for every reader (e.g. the email-approval-gate).

@@ -3,14 +3,14 @@
 // all three branches: mxd spends and the core decides (done); mxd refuses (back to pending, nothing decided); mxd spends
 // but the core does not decide (failed, alerted, nothing decided). A rejection, a hash mismatch, an open row. The DB is
 // in memory; mxd is a fake call.
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost, moveApprovalGromzoPost, type Approval } from '../db.js'
+import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost, moveApprovalGromzoPost, expireTimedOutApprovals, pendingApprovalGromzoPosts, GROMZO_EXPIRED_WATCH_S, type Approval } from '../db.js'
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
 import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, renderPermissionChange, verifiedPermissionChange } from '../web/permission-change-spec.js'
-import type { MxdDashRequest, MxdDashReply } from '../web/mxd-dash.js'
+import { postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 import { logger } from '../logger.js'
 
@@ -562,5 +562,168 @@ describe('email_send on the owner\'s Gromzo app', () => {
     await gromzoDecisionTick(f.deps)
     expect(getApproval(a.id)!.status).toBe('rejected')
     expect(f.calls.some((c) => c.verb === 'decision_consume')).toBe(false)
+  })
+  it('GDECSTALECORE1218 (Samu 45776): an expired letter request approved on the phone: nothing spent, one alert', async () => {
+    const a = mailRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 1, a.id)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : { ok: true }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_approved' }])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0].startsWith('[email_send]')).toBe(true)
+    expect(getApproval(a.id)!.status).toBe('pending')
+    expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'approved_after_expiry' })
+  })
+})
+
+// GDECSTALECORE1218: the row lives as long as the request (expires_in from the capability probe's "accepts"), and an
+// expired request's row is still read but never spent (Samu 45733, 45776, 46567; marveen-mxd #149).
+describe('a Gromzo row and its request\'s time', () => {
+  const T0 = 1_797_660_000_000
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0) })
+  afterEach(() => { vi.useRealTimers() })
+  const accepts: Script = (r) => (r.verb === 'decision_get' && String(r.id).startsWith('probe-') ? { ok: false, error: 'unknown_id', accepts: ['expires_in'] } : r.verb === 'decision_post' ? { ok: true, id: r.id, hash: MXD_HASH } : { ok: false, error: 'unexpected' })
+  const answered = (choice: string): MxdDashReply => ({ ok: true, state: 'answered', choice, note: '', hash: MXD_HASH, consumed: false })
+  const withLife = (a: Approval, lifeS: number) => {
+    getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) + lifeS, a.id)
+    return getApproval(a.id)!
+  }
+  const postOf = (calls: MxdDashRequest[]) => calls.filter((c) => c.verb === 'decision_post')
+
+  it('an mxd that names expires_in in "accepts": the post carries the request\'s remaining time', async () => {
+    const a = withLife(request(), 86400)
+    const f = fake(accepts)
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    expect(postOf(f.calls)).toHaveLength(1)
+    expect(postOf(f.calls)[0].expires_in).toBe(86400)
+  })
+  it('the probe\'s "accepts" also counts on an ok answer; a list without expires_in does not', async () => {
+    const okAccepts = fake((r) => (r.verb === 'decision_get' ? { ok: true, state: 'open', hash: MXD_HASH, accepts: ['expires_in'] } : { ok: true, id: r.id, hash: MXD_HASH }))
+    expect(await postApprovalToGromzo(withLife(request(), 600), 'hu', okAccepts.deps)).toBe('posted')
+    expect(postOf(okAccepts.calls)[0].expires_in).toBe(600)
+    const other = fake((r) => (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id', accepts: ['something_else'] } : { ok: true, id: r.id, hash: MXD_HASH }))
+    expect(await postApprovalToGromzo(withLife(request(), 600), 'hu', other.deps)).toBe('posted')
+    expect('expires_in' in postOf(other.calls)[0]).toBe(false)
+  })
+  it('an mxd without "accepts": posted as today, without an expiry, and the log says so', async () => {
+    const warn = vi.spyOn(logger, 'warn')
+    try {
+      const a = withLife(request(), 86400)
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+      expect('expires_in' in postOf(f.calls)[0]).toBe(false)
+      expect(warn.mock.calls.some((c) => String(c[1]).includes('without its own expiry'))).toBe(true)
+    } finally { warn.mockRestore() }
+  })
+  it('59 s left: expired, no post, the request timed out; 60 s left: posted with 60 (Samu 46567 1)', async () => {
+    const late = withLife(request(), 59)
+    const f = fake(accepts)
+    expect(await postApprovalToGromzo(late, 'hu', f.deps)).toBe('expired')
+    expect(postOf(f.calls)).toEqual([])
+    expect(getApproval(late.id)!.status).toBe('timeout')
+    expect(getApprovalGromzoPost(late.id)).toBeUndefined()
+    const ok = withLife(request(), 60)
+    const g = fake(accepts)
+    expect(await postApprovalToGromzo(ok, 'hu', g.deps)).toBe('posted')
+    expect(postOf(g.calls)[0].expires_in).toBe(60)
+    expect(getApproval(ok.id)!.status).toBe('pending')
+  })
+  it('past mxd\'s maximum (7 days): the row\'s expiry is cut to it, the request keeps its own time', async () => {
+    const a = withLife(request(), 10 * 86400)
+    const f = fake(accepts)
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    expect(postOf(f.calls)[0].expires_in).toBe(7 * 86400)
+    expect(getApproval(a.id)!.timeout_at).toBe(Math.floor(T0 / 1000) + 10 * 86400)
+  })
+  it('mxd refuses the row with its expiry: refused and alerted, never posted again without it', async () => {
+    const a = withLife(request(), 86400)
+    const f = fake((r) => (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id', accepts: ['expires_in'] } : { ok: false, error: 'bad_request' }))
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('refused')
+    expect(postOf(f.calls)).toHaveLength(1)
+    expect(f.alerts).toHaveLength(1)
+    expect(getApproval(a.id)!.status).toBe('pending')
+  })
+
+  async function postedThenExpired(sweep: boolean) {
+    const a = withLife(request(), 3600)
+    expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
+    vi.setSystemTime(T0 + 3600 * 1000)
+    if (sweep) expect(expireTimedOutApprovals()).toBe(1)
+    return a
+  }
+  for (const sweep of [false, true]) {
+    const when = sweep ? 'after the timeout sweep' : 'before the timeout sweep'
+    it(`${when}: the owner approved an expired request: not spent, nothing decided, one alert over two rounds`, async () => {
+      const a = await postedThenExpired(sweep)
+      const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : { ok: true }))
+      expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_approved' }])
+      expect(await gromzoDecisionTick(f.deps)).toEqual([])
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+      expect(f.alerts).toHaveLength(1)
+      for (const want of ['[agent_create]', a.id, 'lejárt', 'nem hajtottam végre']) expect(f.alerts[0]).toContain(want)
+      expect(getApproval(a.id)!.status).toBe(sweep ? 'timeout' : 'pending')
+      expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'approved_after_expiry' })
+    })
+    it(`${when}: an open expired row is read again, never posted again (Samu 46567 2); gone from mxd: closed`, async () => {
+      const a = await postedThenExpired(sweep)
+      const f = fake((r) => (r.verb === 'decision_get' ? { ok: true, state: 'open', hash: MXD_HASH } : { ok: true, id: r.id, hash: MXD_HASH }))
+      expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_open' }])
+      expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_open' }])
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get', 'decision_get'])
+      expect(getApprovalGromzoPost(a.id)!.state).toBe('pending')
+      const gone = fake(() => ({ ok: false, error: 'unknown_id' }))
+      expect(await gromzoDecisionTick(gone.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_gone' }])
+      expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'gone' })
+      expect(await gromzoDecisionTick(gone.deps)).toEqual([])
+      expect(f.alerts).toEqual([])
+    })
+  }
+  it('postDecision sends expires_in only in mxd\'s range (60 s to 7 days, whole seconds); outside it nothing is called', async () => {
+    for (const bad of [59, 7 * 86400 + 1, 60.5, Number.NaN, -1]) {
+      const f = fake(accepts)
+      expect(await postDecision(f.deps.call, 'row-00000001', 'create_agent', { title: 't' }, bad), String(bad)).toEqual({ ok: false, code: 'bad_request' })
+      expect(f.calls).toEqual([])
+    }
+    for (const good of [60, 7 * 86400]) {
+      const f = fake(accepts)
+      expect((await postDecision(f.deps.call, 'row-00000001', 'create_agent', { title: 't' }, good)).ok).toBe(true)
+      expect(f.calls).toEqual([{ verb: 'decision_post', id: 'row-00000001', row: 'approval', kind: 'create_agent', fields: { title: 't' }, expires_in: good }])
+    }
+  })
+  it('probeDecisionsAccepts: unknown_verb and an unreachable mxd never take expires_in', async () => {
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_verb', accepts: ['expires_in'] })).deps.call)).toEqual({ cap: 'old_mxd', expiresIn: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unavailable', accepts: ['expires_in'] })).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false })
+    expect(await probeDecisionsAccepts(fake(() => new Error('timeout')).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_id', accepts: 'expires_in' })).deps.call)).toEqual({ cap: 'ready', expiresIn: false })
+  })
+  it('a live request\'s unknown_id stays a read error, never closes the row', async () => {
+    const a = withLife(request(), 3600)
+    expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
+    const gone = fake(() => ({ ok: false, error: 'unknown_id' }))
+    expect(await gromzoDecisionTick(gone.deps)).toEqual([{ approvalId: a.id, outcome: 'get_unknown_id' }])
+    expect(getApprovalGromzoPost(a.id)!.state).toBe('pending')
+  })
+  it('a live request one second before its time is still spent and approved (the boundary)', async () => {
+    const a = withLife(request(), 3600)
+    expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
+    vi.setSystemTime(T0 + 3599 * 1000)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : r.verb === 'decision_consume' ? { ok: true } : { ok: false, error: 'x' }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'approved' }])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get', 'decision_consume'])
+  })
+  it('a request timed out longer ago than mxd keeps a row is no longer read', async () => {
+    const a = await postedThenExpired(true)
+    vi.setSystemTime(T0 + 3600 * 1000 + GROMZO_EXPIRED_WATCH_S * 1000)
+    const f = fake(() => ({ ok: true, state: 'open', hash: MXD_HASH }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([])
+    expect(getApprovalGromzoPost(a.id)!.state).toBe('pending')
+  })
+  it('live rows are read before expired ones', async () => {
+    const old = await postedThenExpired(true)
+    const live = withLife(request(), 3600)
+    expect(await postApprovalToGromzo(live, 'hu', fake(accepts).deps)).toBe('posted')
+    expect(pendingApprovalGromzoPosts().map((r) => r.approval_id)).toEqual([live.id, old.id])
+    expect(pendingApprovalGromzoPosts(1).map((r) => r.approval_id)).toEqual([live.id])
   })
 })

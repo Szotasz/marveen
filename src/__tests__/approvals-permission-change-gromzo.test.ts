@@ -83,6 +83,8 @@ describe('the owner\'s notice says where to decide (Samu 102413)', () => {
       const id = await fileWith(async () => outcome)
       await settle()
       expect(h.ownerTexts, String(outcome)).toEqual([todays(id, 'hu')])
+      // GDECSTALECORE1218: one requester keeps at most 3 open; each round's request is closed before the next
+      db.decideApproval({ approvalId: id, status: 'rejected', evidence: { channel: 'test', mode: 'x' } })
     }
   })
   it('a post that throws at once, or rejects: today\'s text, and the notice is not lost', async () => {
@@ -189,5 +191,76 @@ describe('POST /api/approvals and the Gromzo app', () => {
     expect(r.status).toBe(400)
     await settle()
     expect(h.posts).toEqual([])
+  })
+})
+
+// GDECSTALECORE1218 (Samu 45733 4-5): a request lives 24 hours, so the same call asked again while it is open is the
+// open request, and the open ones are capped per requester (3) and in all (20).
+describe('a permission_change request asked again, and the open cap', () => {
+  const H = (c: string) => c.repeat(64)
+  const pc = (agent: string, hash: string) => call({ agent_id: agent, category: 'permission_change', action_description: 'Megosztás a könyvelővel.', content_hash: hash })
+  const expire = (id: string) => db.getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 1, id)
+  const reject = (id: string) => db.decideApproval({ approvalId: id, status: 'rejected', evidence: { channel: 'test', mode: 'x' } })
+  it('the same requester and content_hash while open: the open request (200), no second card, no second notice', async () => {
+    const first = await pc('samu', H('a'))
+    expect(first.status).toBe(201)
+    await settle()
+    const again = await pc('samu', H('a'))
+    expect(again.status).toBe(200)
+    expect(again.body.id).toBe(first.body.id)
+    await settle()
+    expect(h.posts.map((p) => p[0])).toEqual([first.body.id])
+    expect(h.ownerTexts).toHaveLength(1)
+    expect(db.listApprovals({ category: 'permission_change', limit: 50 })).toHaveLength(1)
+  })
+  it('another hash, another requester, or a closed earlier request: a new request', async () => {
+    const first = await pc('samu', H('a'))
+    expect((await pc('samu', H('b'))).body.id).not.toBe(first.body.id)
+    expect((await pc('geri', H('a'))).body.id).not.toBe(first.body.id)
+    reject(first.body.id)
+    const after = await pc('samu', H('a'))
+    expect(after.status).toBe(201)
+    expect(after.body.id).not.toBe(first.body.id)
+  })
+  it('an expired earlier request is not reused', async () => {
+    const first = await pc('samu', H('a'))
+    expire(first.body.id)
+    const after = await pc('samu', H('a'))
+    expect(after.status).toBe(201)
+    expect(after.body.id).not.toBe(first.body.id)
+  })
+  it('the 4th open request of one requester: 429, nothing filed; a decided one frees a place', async () => {
+    const ids: string[] = []
+    for (const c of ['1', '2', '3']) { const r = await pc('samu', H(c)); expect(r.status).toBe(201); ids.push(r.body.id) }
+    await settle()
+    const posts = h.posts.length
+    const fourth = await pc('samu', H('4'))
+    expect(fourth.status).toBe(429)
+    await settle()
+    expect(h.posts.length).toBe(posts)
+    expect(db.listApprovals({ category: 'permission_change', limit: 50 })).toHaveLength(3)
+    expect((await pc('geri', H('4'))).status).toBe(201)
+    reject(ids[0])
+    expect((await pc('samu', H('4'))).status).toBe(201)
+  })
+  it('20 open in all: the 21st is 429, whoever asks', async () => {
+    for (let i = 0; i < 20; i++) expect((await pc(`agent${Math.floor(i / 3)}`, 'c'.repeat(62) + String(i).padStart(2, '0'))).status).toBe(201)
+    expect((await pc('newagent', H('f'))).status).toBe(429)
+    expect(routes.PERMISSION_CHANGE_MAX_OPEN).toBe(20)
+    expect(routes.PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER).toBe(3)
+  })
+  it('a row born approved in the chat counts for nothing and is never reused', async () => {
+    const ids = new Set<string>()
+    for (let i = 0; i < 4; i++) {
+      const r = await call({ agent_id: 'marveen', category: 'permission_change', action_description: 'x', content_hash: H('a'), owner_approved_message_id: 4242 + i })
+      expect(r.status).toBe(201)
+      ids.add(r.body.id)
+    }
+    expect(ids.size).toBe(4)
+  })
+  it('another category is neither reused nor capped here', async () => {
+    const ids = new Set<string>()
+    for (let i = 0; i < 4; i++) { const r = await call({ agent_id: 'samu', category: 'skill_patch', action_description: 'x', content_hash: H('a') }); expect(r.status).toBe(201); ids.add(r.body.id) }
+    expect(ids.size).toBe(4)
   })
 })
