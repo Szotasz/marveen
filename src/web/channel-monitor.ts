@@ -53,7 +53,7 @@ import { runMainContinueRestart, type ContinueRestartResult } from './main-rotat
 import { withSessionSendLock } from './session-send-lock.js'
 import { reapChannelOrphans, reapDetachedChannelClaudes, collectPollerEvidence, reapForeignMainPollers, reapGromzoOrphans, scheduleGromzoOrphanReap } from './channel-poller-reap.js'
 import { probeTelegramConflict } from './channel-conflict-probe.js'
-import { schedulePluginUnlockAfterRespawn, wasPluginConfirmedAbsent, clearPluginAbsent } from './channel-plugin-unlock.js'
+import { schedulePluginUnlockAfterRespawn, wasPluginConfirmedAbsent, clearPluginAbsent, isUnlockSequenceInFlight } from './channel-plugin-unlock.js'
 import { getInjectedPrompt, matchesInjectedPrompt } from './injected-prompt-registry.js'
 import {
   detectPaneState, idleConsideringDimGhost, detectQuotaWall, decidePaneErrorAlert, detectsBlockingMenu, detectsPermissionDialog, detectsFirstRunGate, detectsModelConsentDialog, type PaneErrorAlertState, type PaneState,
@@ -95,7 +95,7 @@ import { beginMainRespawn } from './main-respawn-hold.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, mainGromzoSlug, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { mainChannelUnconfigured, mainSessionRunsUnconfigured } from './main-channel-configured.js'
-import { flushGromzoPendingOwnerAlerts, setGromzoMainLive } from '../notify.js'
+import { flushGromzoPendingOwnerAlerts, noteGromzoColistenLiveness, setGromzoMainLive } from '../notify.js'
 import { gromzoTokenExport, gromzoTokenFile } from './agent-extra-channels.js'
 
 // Lazily resolved (see makeLazyBinResolver): a module-level `resolveFromPath`
@@ -1242,6 +1242,8 @@ export function buildMainSessionRespawnCmd(opts: {
     // FLEETVENV923: same venv-first PATH as startAgentProcess and channels.sh.
     `export PATH="${fleetVenvPathPrefix()}/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"`,
     `&& export ${opts.channelStateEnv.name}=${shSingleQuote(opts.channelStateEnv.dir)}`,
+    // GCALMAINAGENTID1219: the main session's own agent id, the raw .env value as channels.sh exports it.
+    `&& export MARVEEN_MAIN_SESSION_ID=${shSingleQuote(opts.mainAgentId || MAIN_AGENT_ID || 'marveen')}`,
     // MCP startup-batch tuning (parity with channels.sh + startAgentProcess):
     // the --channels plugin is a stdio MCP server; the main session runs the
     // most MCP servers (filesystem/playwright/chrome + claude.ai connectors +
@@ -2980,6 +2982,8 @@ async function checkMainColistenChannels(claudePid: number): Promise<void> {
     log: (level, fields, msg) => logger[level](fields, msg),
     restart: () => resumeMarveenSession(),
     botName: BOT_NAME,
+    // SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary decides the owner relay as the primary one does.
+    onLiveness: (p, l) => { if (p === 'gromzo') void noteGromzoColistenLiveness(l).catch((err) => { logger.warn({ err }, 'gromzo co-listen liveness could not be applied (NOTIFY_GROMZO route)') }) },
   })
 }
 
@@ -3168,6 +3172,11 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
       }
     })
     for (const t of menuTargets) {
+      // UNLOCKASYNCSLEEP1218: the plugin unlock opens /mcp on purpose and types
+      // into it over ~10 s without blocking the event loop. Neither count that
+      // menu as a sighting nor Escape it: skip the session, keeping its spell
+      // state as it was, until the sequence is done.
+      if (isUnlockSequenceInFlight(t.session)) continue
       const pane = capturePane(t.session)
       menuTargetsWalked++
       // First-run gates (fresh-install folder-trust / bypass acceptance /
@@ -3338,7 +3347,8 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
         }
         if (t.isMarveen) {
           // GROMZONOPROVIDER1108 (Dani 73601): no claude, so no live Gromzo plugin either -> owner alerts are kept.
-          if (t.provider === 'gromzo') setGromzoMainLive(false)
+          // SLACKNOTIFYGROMZO1218: the same for a Gromzo channel beside the primary (it lives in that claude too).
+          setGromzoMainLive(false)
           // The claude pid is gone. WHY decides recovery: a session that no
           // longer exists at all must be recreated from scratch (respawn-pane,
           // the only tool the down-cascade has on Linux, cannot resurrect a

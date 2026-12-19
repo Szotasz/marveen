@@ -160,7 +160,7 @@ function compactLines(id: string, name: string): string[] {
       '## Autonómia és jóváhagyás',
       'Önálló lépés előtt nézd meg a kategória szintjét a store/autonomy-config.json-ban: a Read eszközzel vagy grep-pel (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a fájl útját pythonnak vagy más értelmezőnek átadó parancsot a db-write-gate (APPROVALDBGATE1030) tiltja.',
       '- 1: csak jelzel a fő ágensnek inter-agent üzenetben, a műveletet nem végzed el, és megállsz.',
-      '- 2: cselekvés előtt jóváhagyást kérsz a segéddel (`approval-request`, majd `approval-status`); jóváhagyás után `approval-consume`, és csak 0-s kilépési kódnál cselekszel. Elutasítás, lejárat, 403 vagy 409 esetén nem cselekszel. Kivétel: email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A permission_change kérést a kapu tiltó üzenetében álló teljes paranccsal kérd, a `--payload-file`-lal együtt: nélküle a kérés nem jelenik meg a gazda Gromzo-appjában. A résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják.',
+      '- 2: cselekvés előtt jóváhagyást kérsz a segéddel (`approval-request`, majd `approval-status`); jóváhagyás után `approval-consume`, és csak 0-s kilépési kódnál cselekszel. Elutasítás, lejárat, 403 vagy 409 esetén nem cselekszel. Kivétel: email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A permission_change és a calendar_invite kérést a kapu tiltó üzenetében álló teljes paranccsal kérd, a `--payload-file`-lal együtt: nélküle a kérés nem jelenik meg a gazda Gromzo-appjában. A fő ügynök sessionjéből a résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják; sub-ügynök sessionjéből ez is a calendar_invite szintje szerint megy. Minden más naptár-írásról (résztvevős esemény, meglévő esemény módosítása vagy törlése, meghívóra adott válasz) a calendar_invite szintje dönt: 1-es szinten a kapu tilt, 2-esen jóváhagyást kér, 3-as szinten a fő ügynök legfeljebb 10 résztvevős új eseményét jóváhagyás nélkül átengedi és naplózza, minden más esetben jóváhagyást kér.',
       '- 3: elvégzed, majd jelented a fő ágensnek.',
     ]
     case 'skills-path-trap': return name === MAIN_AGENT_ID ? [
@@ -1588,12 +1588,17 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (agentGetsGovernanceGates(name)) injectDbWriteGate(existing)
   // (f) mxd's run dir, the MXD env names, the gromzo-channel entry points (MXDAGENTSOCKID1106): every sub-agent
   if (agentGetsGovernanceGates(name)) injectMxdPathGate(existing)
+  // (g) Calendar writes and Drive sharing need the owner's one-shot approval (GCALGATESUB1219): every sub-agent; the
+  // main agent's entry is repo-shipped in the tracked .claude/settings.json.
+  if (agentGetsGovernanceGates(name)) injectCalendarInviteGate(existing)
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
   }
   if (agentGetsTelegramCopyGate(name)) injectTelegramCopyGate(existing)
   if (agentGetsSlackCopyGate(name)) injectSlackCopyGate(existing)
+  if (agentGetsTeamsCopyGate(name)) injectTeamsCopyGate(existing)
+  if (agentGetsGromzoCopyGate(name)) injectGromzoCopyGate(existing)
   const senderRolePolicy = agentGetsSenderRoleGate(name) ? readAgentSenderRoleGatePolicy(name) : null
   if (senderRolePolicy) {
     injectSenderRoleGate(existing, senderRolePolicy)
@@ -2781,6 +2786,31 @@ export function injectMxdPathGate(existing: Record<string, unknown>): void {
   ]
 }
 
+// Idempotently wire the calendar and sharing gate (GCALGATESUB1219): a Calendar write (an event with attendees, a
+// change, a deletion, a reply) and a Drive share need the owner's one-shot approval, as in the main session, whose
+// entry is repo-shipped in the tracked .claude/settings.json. Before this, only the main session ran the gate, so a
+// sub-agent with a Calendar or Drive MCP server wrote and shared unasked (measured 2026-12-19). The matcher is the
+// tracked entry's, verbatim (a test compares the two); the command is absolute, because a sub-agent's
+// $CLAUDE_PROJECT_DIR is agents/<name>, which has no scripts/ (ISSUE3426). Level 3 cannot apply here: the gate checks
+// the main session's id and the install-root cwd (calendar-invite-gate.py level3_refusal).
+export const CALENDAR_INVITE_GATE_MATCHER = '^mcp__(.*[-_])?(google-drive__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission)|calendar-google__.*|google-calendar__.*|drive-google__request_access)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events)$'
+export function injectCalendarInviteGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'calendar-invite-gate.py'))
+  if (isUnsafeHookCommand(command)) {
+    logger.error({ command }, 'calendar-invite-gate not wired: its script is missing (GCALGATESUB1219)')
+    return
+  }
+  const entry = { matcher: CALENDAR_INVITE_GATE_MATCHER, hooks: [gateHookHandler(command)] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('calendar-invite-gate.py')),
+    entry,
+  ]
+}
+
 // Which agents are subject to the kanban-write gate: ONLY the hidden heartbeat
 // worker (HBFUTTATOIR824). Its skill has forbidden board writes in prompt text
 // since 2026-08-22 ("A FUTTATO A TABLARA NEM IR. SEMMIT.") with zero
@@ -2911,6 +2941,27 @@ export const TELEGRAM_COPY_GATE_MATCHER =
 export const SLACK_COPY_GATE_MATCHER =
   'mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message'
 
+// TEAMSCOPYGATE2-1218. The Teams tools that send text of ours, the same list as the main agent's committed project
+// settings (.claude/settings.json). Measured 2026-12-18: no sub-agent on this host owns a Teams bot yet; the matcher is
+// wired anyway, so the next install that gives one a Teams bot does not start without the gate.
+export const TEAMS_COPY_GATE_MATCHER =
+  'mcp__plugin_teams_teams__reply|mcp__plugin_teams_teams__edit_message|mcp__plugin_teams_teams__create_poll'
+  + '|mcp__plugin_teams_teams__dm_member|mcp__plugin_teams_teams__post_to_channel|mcp__plugin_teams_teams__send_file'
+  + '|mcp__plugin_teams_teams__send_activity_notification|mcp__plugin_teams_teams__status_update'
+  + '|mcp__plugin_teams_teams__create_planner_task|mcp__plugin_teams_teams__create_channel'
+
+// GROMZOCOPYGATE1218. The gromzo-channel plugin's tools that send text of ours (typing, download_attachment and history
+// carry none). Measured 2026-12-18: no settings file on this host, nor this scaffold, routed it to the gate, so a
+// Claude agent's Gromzo reply went out unaudited; the hook's gromzo branch already read it (the Codex relay's path).
+// GROMZODECISIONCOPYGATE1218: decision_post too, the decision card's title, body and options (plugin 0.3.11).
+export const GROMZO_COPY_GATE_MATCHER = 'mcp__plugin_gromzo-channel_gromzo__reply|mcp__plugin_gromzo-channel_gromzo__decision_post'
+
+// A copy-gate entry whose matcher names only gromzo-channel tools: this matcher, or an older one of #3635 (the reply
+// alone), which the injector replaces instead of leaving a second entry beside it.
+function isGromzoOnlyMatcher(m: unknown): boolean {
+  return typeof m === 'string' && m.split('|').every((t) => t.startsWith('mcp__plugin_gromzo-channel_gromzo__'))
+}
+
 // Which agents get the outgoing-copy gate on their Telegram send tools: every
 // sub-agent. The MAIN agent is exempt HERE only because it already carries the
 // same hook in its own committed project settings (.claude/settings.json);
@@ -2931,6 +2982,16 @@ export function agentGetsTelegramCopyGate(name: string): boolean {
 // Same rule for Slack: every sub-agent. The main agent carries both matchers in
 // its own committed project settings.
 export function agentGetsSlackCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID
+}
+
+// Same rule for Teams (TEAMSCOPYGATE2-1218): every sub-agent.
+export function agentGetsTeamsCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID
+}
+
+// Same rule for Gromzo (GROMZOCOPYGATE1218): every sub-agent.
+export function agentGetsGromzoCopyGate(name: string): boolean {
   return name !== MAIN_AGENT_ID
 }
 
@@ -2980,6 +3041,58 @@ export function injectSlackCopyGate(existing: Record<string, unknown>): void {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
       return (e as { matcher?: unknown })?.matcher !== SLACK_COPY_GATE_MATCHER
+    }),
+    entry,
+  ]
+}
+
+// TEAMSCOPYGATE3-1218: a copy-gate entry whose matcher names Teams tools only is an earlier Teams list, which the
+// current one replaces (else every widening would leave the older entry behind and the gate would run twice).
+function isTeamsOnlyMatcher(m: unknown): boolean {
+  return typeof m === 'string' && m.split('|').every((t) => t.startsWith('mcp__plugin_teams_teams__'))
+}
+
+// Same shape as injectTelegramCopyGate, for the Teams send tools (TEAMSCOPYGATE2-1218).
+export function injectTeamsCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: TEAMS_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return !isTeamsOnlyMatcher((e as { matcher?: unknown })?.matcher)
+    }),
+    entry,
+  ]
+}
+
+// Same shape as injectSlackCopyGate, for the Gromzo send tool (GROMZOCOPYGATE1218).
+export function injectGromzoCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: GROMZO_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return !isGromzoOnlyMatcher((e as { matcher?: unknown })?.matcher)
     }),
     entry,
   ]
@@ -3473,6 +3586,48 @@ export function ensureSlackCopyGate(name: string): boolean {
   return true
 }
 
+// Same migration for the Teams send tools (TEAMSCOPYGATE2-1218).
+export function ensureTeamsCopyGate(name: string): boolean {
+  if (!agentGetsTeamsCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === TEAMS_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectTeamsCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Gromzo send tool (GROMZOCOPYGATE1218).
+export function ensureGromzoCopyGate(name: string): boolean {
+  if (!agentGetsGromzoCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === GROMZO_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectGromzoCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
 // Idempotent migration: ensure every agent's settings.json carries the egress
 // gate hook. Called at server startup (alongside ensureAgentStalenessHook) so
 // the hook is applied to both existing and newly-created agents without a full
@@ -3904,6 +4059,10 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const mxdGateStale = ptu.some((e) => JSON.stringify(e).includes('mxd-path-gate.mjs')
     && (e as { matcher?: unknown })?.matcher !== MXD_PATH_GATE_MATCHER)
   const needMxdGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, mxdGateCmd) || mxdGateStale)
+  const calGateCmd = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'calendar-invite-gate.py'))
+  const calGateStale = ptu.some((e) => JSON.stringify(e).includes('calendar-invite-gate.py')
+    && (e as { matcher?: unknown })?.matcher !== CALENDAR_INVITE_GATE_MATCHER)
+  const needCalGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, calGateCmd) || calGateStale)
   // The destructive gate has the same two failure modes, plus a third that is
   // specific to it: it was hand-wired on 2026-09-08, so an install can carry a
   // correct-looking entry this code never wrote. Treat a stale matcher as
@@ -3927,7 +4086,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     && (!hookCommandWired(ptuJson, reviewerCmd) || reviewerStale)
   // Off with an entry still wired: the entry goes (see removeSecondReviewerGate).
   const dropReviewer = !agentGetsSecondReviewer(name, profile) && hasSecondReviewerHook(ptu)
-  if (!needApproval && !needEmail && !needPace && !needDbGate && !needMxdGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
+  if (!needApproval && !needEmail && !needPace && !needDbGate && !needMxdGate && !needCalGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needApproval) {
@@ -3938,6 +4097,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (needPace) injectSelfPaceGate(settings)
   if (needDbGate) injectDbWriteGate(settings)
   if (needMxdGate) injectMxdPathGate(settings)
+  if (needCalGate) injectCalendarInviteGate(settings)
   if (needDestructive) injectDestructiveGate(settings)
   if (needCredential) injectCredentialGate(settings)
   if (needReviewer) injectSecondReviewerGate(settings)
@@ -4573,7 +4733,7 @@ function autonomyLevel2Strict(name: string): string[] {
     'Csak 0-s kilépési kód (HTTP 200) után végezd el a műveletet. 409 (already_consumed, expired, not_approved, hash_mismatch) = NE csináld: kérj új jóváhagyást.',
     // AGENT_TOKENS: the helper sends the agent's OWN token (PR-A0), so the same 403 as the curl recipe's applies.
     ...(ownToken ? [ownTokenConsume403(name)] : []),
-    'Ha a kérésben content_hash volt (`--content-hash <h>`), a felhasználásban is ugyanazt add meg (`--content-hash <h>`). Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A permission_change kérést a kapu tiltó üzenetében álló teljes paranccsal kérd, a `--payload-file`-lal együtt: nélküle a kérés nem jelenik meg a gazda Gromzo-appjában. A résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják.',
+    'Ha a kérésben content_hash volt (`--content-hash <h>`), a felhasználásban is ugyanazt add meg (`--content-hash <h>`). Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A permission_change és a calendar_invite kérést a kapu tiltó üzenetében álló teljes paranccsal kérd, a `--payload-file`-lal együtt: nélküle a kérés nem jelenik meg a gazda Gromzo-appjában. A fő ügynök sessionjéből a résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják; sub-ügynök sessionjéből ez is a calendar_invite szintje szerint megy. Minden más naptár-írásról (résztvevős esemény, meglévő esemény módosítása vagy törlése, meghívóra adott válasz) a calendar_invite szintje dönt: 1-es szinten a kapu tilt, 2-esen jóváhagyást kér, 3-as szinten a fő ügynök legfeljebb 10 résztvevős új eseményét jóváhagyás nélkül átengedi és naplózza, minden más esetben jóváhagyást kér.',
   ]
 }
 
@@ -4635,7 +4795,7 @@ export function buildAutonomyBody(name: string, helper = true, strict = false): 
       // one), so the way out is a new row the main agent files, not a grant of
       // this id. Only said where the recipe really uses the agent's own token.
       ...(tokenPath === mainTokenPath() ? [] : [ownTokenConsume403(name)]),
-      'Ha a kérésben content_hash volt, a felhasználásban is ugyanazt add meg. Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A permission_change kérést a kapu tiltó üzenetében álló teljes paranccsal kérd, a `--payload-file`-lal együtt: nélküle a kérés nem jelenik meg a gazda Gromzo-appjában. A résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják.',
+      'Ha a kérésben content_hash volt, a felhasználásban is ugyanazt add meg. Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A permission_change és a calendar_invite kérést a kapu tiltó üzenetében álló teljes paranccsal kérd, a `--payload-file`-lal együtt: nélküle a kérés nem jelenik meg a gazda Gromzo-appjában. A fő ügynök sessionjéből a résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják; sub-ügynök sessionjéből ez is a calendar_invite szintje szerint megy. Minden más naptár-írásról (résztvevős esemény, meglévő esemény módosítása vagy törlése, meghívóra adott válasz) a calendar_invite szintje dönt: 1-es szinten a kapu tilt, 2-esen jóváhagyást kér, 3-as szinten a fő ügynök legfeljebb 10 résztvevős új eseményét jóváhagyás nélkül átengedi és naplózza, minden más esetben jóváhagyást kér.',
     ]),
     '',
     '**Level 3 (autonóm)**: elvégzed a műveletet, majd utána jelented a főágensnek.',
@@ -5247,8 +5407,18 @@ export function ensureFleetBaseRulesSection(name: string, driveFolder: string): 
 // ensure*Section passes; a file already on the current root is not rewritten.
 // Returns true when the file changed, so the caller can log which agents were
 // re-anchored and from which foreign roots.
+//
+// HOSTMOVEMAINMD1218: the main agent's CLAUDE.md is the one at the project
+// root (as in ensureSoulSection), not agents/<main>/CLAUDE.md, which does not
+// exist. Before this the web.ts boot loop called the function for the main agent
+// too, but it looked in the empty agents/<main>/ dir and returned false, so the
+// main CLAUDE.md never followed a host move. Measured 2026-12-18 on a Linux
+// install moved from another home: its skill-lint line still named the old
+// home, which this user cannot read, so the email-approval gate (correctly,
+// fail-closed) counted `node <unreadable script>` as a possible send and denied
+// the linter run the CLAUDE.md makes mandatory after every skill edit.
 export function ensureProjectRootInClaudeMd(name: string): boolean {
-  const claudeMdPath = join(agentDir(name), 'CLAUDE.md')
+  const claudeMdPath = join(name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return false
   let existing: string
   try {

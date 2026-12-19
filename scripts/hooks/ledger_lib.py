@@ -377,9 +377,37 @@ def recent(agent_id, limit=RECENT_LIMIT):
 MAX_PROCESSING_LAG = 15 * 60
 
 
+# LEDGERSLACKTS1218: the Slack plugin's ts is Slack's own message timestamp ("1797407594.332289", epoch seconds and a
+# fraction), stored as written (it is also the row's message_id, the plugin's contract). Only this exact shape counts:
+# ASCII digits, an optional dot and fraction, nothing around it, inside a plausible range.
+_EPOCH_TS_RX = re.compile(r"([0-9]{9,11})(?:\.[0-9]{1,9})?")
+_EPOCH_TS_MIN = 946684800    # 2000-01-01T00:00:00Z
+_EPOCH_TS_MAX = 4102444800   # 2100-01-01T00:00:00Z
+
+
+def epoch_ts(ts):
+    """Whole epoch seconds of a channel ts in the Slack form, or None for anything else (an ISO ts, garbage, a
+    non-string). Never raises."""
+    if not isinstance(ts, str):
+        return None
+    m = _EPOCH_TS_RX.fullmatch(ts)
+    if not m:
+        return None
+    sec = int(m.group(1))
+    return sec if _EPOCH_TS_MIN <= sec < _EPOCH_TS_MAX else None
+
+
+def display_ts(ts):
+    """A row's ts as the replay shows it: a Slack-form ts in the outbound rows' ISO form (log_outbound), anything
+    else unchanged. Display only: the stored value is never rewritten."""
+    sec = epoch_ts(ts)
+    return ts if sec is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sec))
+
+
 def _arrival_epoch(ts, logged_at):
     """Unix epoch of an inbound's channel timestamp ("2026-09-11T08:40:21.000Z",
-    always UTC), clamped into [logged_at - MAX_PROCESSING_LAG, logged_at].
+    always UTC, or a Slack-form "1797407594.332289", epoch_ts), clamped into
+    [logged_at - MAX_PROCESSING_LAG, logged_at].
     Falls back to the ledger write time when ts is missing or does not parse.
 
     Both bounds matter. A ts skewed into the FUTURE is cut at logged_at (a
@@ -388,11 +416,13 @@ def _arrival_epoch(ts, logged_at):
     skew: an outbound sent a month before the inbound was logged would count as
     answering it. The lower bound limits that widening to the processing lag."""
     logged_at = int(logged_at)
-    try:
-        base = str(ts).strip().rstrip("Z").split(".")[0]
-        parsed = calendar.timegm(time.strptime(base, "%Y-%m-%dT%H:%M:%S"))
-    except Exception:
-        return logged_at
+    parsed = epoch_ts(ts)
+    if parsed is None:
+        try:
+            base = str(ts).strip().rstrip("Z").split(".")[0]
+            parsed = calendar.timegm(time.strptime(base, "%Y-%m-%dT%H:%M:%S"))
+        except Exception:
+            return logged_at
     return max(min(parsed, logged_at), logged_at - MAX_PROCESSING_LAG)
 
 

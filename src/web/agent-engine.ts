@@ -284,7 +284,8 @@ export function codexLoginMissingError(home: string): string {
     'It does not start until the Codex login is done for this agent.'
 }
 
-export const CHANNEL_SCRUB_VARS = ['TELEGRAM_BOT_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'DISCORD_BOT_TOKEN', 'TELEGRAM_STATE_DIR', 'SLACK_STATE_DIR', 'DISCORD_STATE_DIR', 'GOOGLECHAT_STATE_DIR', 'TEAMS_STATE_DIR'] as const
+// GCALMAINAGENTID1219: MARVEEN_MAIN_SESSION_ID marks the main session (channels.sh); a sub-agent never carries it.
+export const CHANNEL_SCRUB_VARS = ['TELEGRAM_BOT_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'DISCORD_BOT_TOKEN', 'TELEGRAM_STATE_DIR', 'SLACK_STATE_DIR', 'DISCORD_STATE_DIR', 'GOOGLECHAT_STATE_DIR', 'TEAMS_STATE_DIR', 'MARVEEN_MAIN_SESSION_ID'] as const
 export const CHANNEL_TOKEN_UNSET = `unset ${CHANNEL_SCRUB_VARS.join(' ')}`
 
 /** Options shared by both Codex renderers (and their preflight/scaffold wrappers). */

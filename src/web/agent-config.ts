@@ -9,6 +9,7 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 import { parseExtraChannels, wantsGromzo } from './agent-extra-channels.js'
 import { channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { logger } from '../logger.js'
+import { LAUNCHER_CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { safeJoin } from './sanitize.js'
 import { hasPackageManifestFile, isHiddenByInstallMarker, startsWithPackageShell } from './agent-package/marker.js'
 import { isValidModelId, InvalidModelIdError } from '../model-id.js'
@@ -577,6 +578,44 @@ export function readAgentSkillOverrides(name: string): Record<string, string> | 
     if (skillOverridesError(value) === null && Object.keys(value).length) return value as Record<string, string>
   } catch { /* fall through */ }
   return null
+}
+
+// Per-agent extra Claude Code plugins (AGENTEXTRAPLUGINS1218): plugin ids ("<plugin>@<marketplace>") that are
+// switched on in this agent's isolated settings.json on every provision, on top of what the shared
+// ~/.claude/settings.json enables. Without it an agent-only `claude plugin install` lost its enabledPlugins entry
+// at the next start, because the provision copies enabledPlugins from the shared file and never inherits the
+// agent's own. A channel plugin is refused: those stay decided by the channel scope, extraChannels and the Gromzo
+// setting. The check is by plugin NAME, not only by exact id: the same channel plugin from another marketplace
+// ("telegram@<other>") runs the same code, and an enabled channel plugin starts its own poller (heartbeat.ts,
+// 2026-06-02: a second Telegram poller on the same bot token took the main channel down).
+export const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/
+const LAUNCHER_CHANNEL_PLUGIN_NAMES: ReadonlySet<string> = new Set(LAUNCHER_CHANNEL_PLUGIN_IDS.map(id => id.split('@')[0]))
+
+/** null when valid, else the reason. An empty array is valid (it clears the field). */
+export function extraPluginsError(value: unknown): string | null {
+  if (!Array.isArray(value)) return 'extraPlugins must be an array of "<plugin>@<marketplace>" ids'
+  for (const id of value) {
+    if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id)) return `extraPlugins: ${JSON.stringify(id)} is not a "<plugin>@<marketplace>" id`
+    if (LAUNCHER_CHANNEL_PLUGIN_NAMES.has(id.split('@')[0])) return `extraPlugins: ${id} is a channel plugin, set it through the channel config`
+  }
+  return null
+}
+
+// An invalid field is ignored as a whole (no plugin from it is enabled) and said out loud, so a typo cannot pass
+// for "the plugin is on".
+export function readAgentExtraPlugins(name: string): string[] | null {
+  let value: unknown
+  try {
+    value = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).extraPlugins
+  } catch { return null }
+  if (value === undefined || value === null) return null
+  const error = extraPluginsError(value)
+  if (error) {
+    logger.warn({ name, error }, 'agent-config: extraPlugins ignored')
+    return null
+  }
+  const ids = [...new Set(value as string[])]
+  return ids.length ? ids : null
 }
 
 // An empty object or null removes the key.

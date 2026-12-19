@@ -456,6 +456,12 @@ def _read_keychain_token():
     except Exception:
         return None
     oauth = data.get("claudeAiOauth") or {}
+    # KEYCHAINEXPIRY1219: the Keychain entry is the owner's own interactive login, refreshed only while a `claude`
+    # session uses it. Once its expiresAt has passed the token answers 401 everywhere, and handing it out hid the
+    # setup-token from both the usage call and the rate-limit header probe (measured 2026-12-19: source "estimate").
+    # Skipped the same way an expired credentials file is (ISSUE3159).
+    if _oauth_expired(oauth):
+        return None
     return oauth.get("accessToken") or data.get("accessToken") or None
 
 
@@ -754,16 +760,8 @@ def _read_claude_statusline(max_age_minutes, now_utc=None, path=None):
 RATELIMIT_ENTRY = os.path.join(REPO_ROOT, "dist", "claude-ratelimit-reading.js")
 
 
-def _collect_claude_ratelimit_headers():
-    """Return (windows_dict, None) or (None, reason). The token travels to the
-    entry in its environment only, never in argv; no reason string contains it."""
-    token, token_source = _read_claude_token()
-    if not token:
-        token, token_source = _read_setup_token(), "setup_token_file"
-    if not token:
-        return None, "no oauth token available"
-    if not os.path.isfile(RATELIMIT_ENTRY):
-        return None, "dist/claude-ratelimit-reading.js not built"
+def _ratelimit_entry_reading(token):
+    """One run of the entry with `token` in its environment: (out_dict, None) or (None, exception type name)."""
     try:
         # 10 s: the entry's own probe timeout is 8 s; with the 10 s usage call and the
         # 5 s `claude --version` this stays inside the seed task's 30 s timeoutMs.
@@ -771,13 +769,49 @@ def _collect_claude_ratelimit_headers():
             ["node", RATELIMIT_ENTRY], capture_output=True, text=True, timeout=10,
             env={**os.environ, "CLAUDE_RATELIMIT_TOKEN": token},
         )
-        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        return json.loads(proc.stdout.strip().splitlines()[-1]), None
     except Exception as e:
         # The exception text is dropped: only its type is safe to record.
         return None, type(e).__name__
-    if out.get("ok") is True and isinstance(out.get("windows"), dict):
-        return out["windows"], None
-    return None, f"{out.get('reason', 'no reading')} ({token_source} token)"
+
+
+def _collect_claude_ratelimit_headers():
+    """Return (windows_dict, None) or (None, reason). The token travels to the
+    entry in its environment only, never in argv; no reason string contains it.
+
+    KEYCHAINEXPIRY1219: a 401 refuses that SOURCE, as in the usage call
+    (USAGE401FALLBACK1123): the next source gets one try, and the fleet's
+    setup-token file comes last, so a dead login cannot hide it. Any other
+    answer (429, rotation skip, a crash) ends the run as before."""
+    if not os.path.isfile(RATELIMIT_ENTRY):
+        return None, "dist/claude-ratelimit-reading.js not built"
+    tried = []
+    tried_tokens = []
+    refused = []
+    while True:
+        token, token_source = _read_claude_token(skip=tuple(tried))
+        if not token or token_source in tried:
+            token, token_source = _read_setup_token(), "setup_token_file"
+            if not token or token_source in tried:
+                if refused:
+                    return None, "; ".join(refused)
+                return None, "no oauth token available"
+        tried.append(token_source)
+        # The .env token and the setup-token file usually hold the same value: a refused value is not sent again.
+        if token in tried_tokens:
+            continue
+        tried_tokens.append(token)
+        out, crash = _ratelimit_entry_reading(token)
+        if crash is not None:
+            return None, crash
+        if not isinstance(out, dict):
+            return None, "; ".join(refused + [f"unexpected entry output ({token_source} token)"])
+        if out.get("ok") is True and isinstance(out.get("windows"), dict):
+            return out["windows"], None
+        reason = f"{out.get('reason', 'no reading')} ({token_source} token)"
+        if "(HTTP 401)" not in str(out.get("reason", "")):
+            return None, "; ".join(refused + [reason])
+        refused.append(reason)
 
 
 def _claude_transcript_globs():

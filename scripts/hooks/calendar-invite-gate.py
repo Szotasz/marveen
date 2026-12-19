@@ -4,13 +4,30 @@
 An event with attendees, a change to an existing event, an RSVP, a share or
 permission change and a Drive access request all reach other people (an
 invitation, a notification email, a new reader). Owner decision (Marveen
-20966/20971): every such call needs a live, one-shot owner approval, whatever
-the autonomy level says. The one exemption: creating an event with NO
+20966/20971): every such call needs a live, one-shot owner approval. Since
+GCALAUTONOMY1219 a calendar call (category calendar_invite) follows that
+category's autonomy level, read like email_send's (missing category or an
+unreadable config: level 2; maxLevel caps it, locked keeps it at 1): level 1
+denies, level 2 is the one-shot approval above, level 3 lets the call through
+and writes one calendar_invite_sent action-log row, but ONLY when all hold:
+the call creates a new event (CREATE_TOOLS: a change, a deletion or a reply
+also notifies the event's existing guests, whom the call does not name), the
+session is the main session (MARVEEN_MAIN_SESSION_ID, which only the main
+launchers export, equals the install's MAIN_AGENT_ID, both trimmed; it is an
+environment variable, so it marks the main session's process tree, and a
+sub-agent launch unsets it), the hook payload's cwd resolves to the install
+root, the call names at most 10 attendees across attendees, attendeeEmails,
+addedAttendees and addedAttendeeEmails, and the row is written. Anything else
+at level 3 falls back to level 2. A Drive share or permission change
+(permission_change) always needs the approval, and DENIED_TOOLS, an unknown
+tool and a non-[A-Za-z0-9_] key are denied at every level. The one exemption: creating an event with NO
 attendees on the primary calendar (calendarId absent or exactly "primary"),
 carrying only the plain event keys of EXEMPT_KEYS (no account alias, visibility,
 guest flags or eventType: an outOfOffice/focusTime event auto-declines other
-people's invites), which only writes the owner's own calendar; a shared
-calendar's readers would see it. With several cocal accounts "primary" is the
+people's invites), from the main session only (its marker and the install-root
+cwd, as for level 3), which only writes the owner's own calendar; a shared
+calendar's readers would see it. A sub-agent's plain event follows the level
+(GCALSUBNOATT1219). With several cocal accounts "primary" is the
 FIRST account's primary calendar (cocal 2.8.1 build/index.js:2163-2168).
 
 Scope is the tool name's suffix after the last `__`, so any server prefix is in
@@ -33,6 +50,8 @@ import os
 import re
 import sqlite3
 import sys
+import time
+import urllib.parse
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))
@@ -40,6 +59,10 @@ _ROOT = os.path.dirname(os.path.dirname(_HERE))
 STORE_DIR = os.path.join(_ROOT, "store")
 DB_PATH = os.path.join(STORE_DIR, "claudeclaw.db")
 HELPER = os.path.join(_ROOT, "scripts", "marveen-api.sh")
+CONFIG_PATH = os.path.join(STORE_DIR, "autonomy-config.json")
+# Level 3 (GCALAUTONOMY1219): the most addresses one call may name without an approval.
+MAX_ATTENDEES_L3 = 10
+COUNTED_ATTENDEE_KEYS = ("attendees", "attendeeEmails", "addedAttendees", "addedAttendeeEmails")
 # Same fixed window as the email gate and the dashboard (APPROVAL_WINDOW_S).
 WINDOW_S = 1800
 # strftime, not unixepoch(): the host python's SQLite can predate 3.38.
@@ -234,6 +257,116 @@ def find_and_consume(category, anchor, block, canon):
         con.close()
 
 
+def read_calendar_level():
+    """(level, note), like email-approval-gate.py read_email_level. Missing category or an
+    unreadable config: level 2 (today's approval, fail-closed but recoverable). maxLevel caps
+    the level; locked keeps it at 1 (the dashboard's rule, src/web/routes/autonomy.ts)."""
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        for cat in cfg.get("categories") or []:
+            if cat.get("key") == CAL:
+                level = int(cat.get("level"))
+                mx = cat.get("maxLevel")
+                if isinstance(mx, int):
+                    level = min(level, mx)
+                if cat.get("locked") is True:
+                    level = min(level, 1)
+                return max(1, min(3, level)), None
+        return 2, "a calendar_invite kategoria hianyzik az autonomy-configbol -> 2-es szint"
+    except Exception as exc:  # noqa: BLE001 -- unreadable config is a fail-closed input
+        return 2, f"az autonomy-config nem olvashato ({exc!r}) -> 2-es szint"
+
+
+def configured_main_id():
+    """The install's MAIN_AGENT_ID from <root>/.env, trimmed; unset or empty is marveen, as the
+    launchers do. Never os.environ: a sub-agent's environment must not name the main agent."""
+    try:
+        with open(os.path.join(_ROOT, ".env"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MAIN_AGENT_ID="):
+                    val = line.split("=", 1)[1].strip()
+                    return val or "marveen"
+    except OSError:
+        pass
+    return "marveen"
+
+
+def _attendee_count(ti):
+    """Addresses across COUNTED_ATTENDEE_KEYS; None when a present value is not a list (not countable)."""
+    n = 0
+    for key in COUNTED_ATTENDEE_KEYS:
+        v = ti.get(key)
+        if v is None:
+            continue
+        if not isinstance(v, list):
+            return None
+        n += len(v)
+    return n
+
+
+def main_session_refusal(payload):
+    """None when the call comes from the main session (its marker and the install-root cwd), else why not."""
+    marker = (os.environ.get("MARVEEN_MAIN_SESSION_ID") or "").strip()
+    if not marker:
+        return "nem a fo session (MARVEEN_MAIN_SESSION_ID hianyzik vagy ures)"
+    if marker != configured_main_id():
+        return "nem a fo session (MARVEEN_MAIN_SESSION_ID nem a beallitott fo azonosito)"
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not cwd or os.path.realpath(cwd) != os.path.realpath(_ROOT):
+        return "a hivas munkakonyvtara nem a telepites gyokere"
+    return None
+
+
+def level3_refusal(payload, ti):
+    """None when level 3 may let this calendar call through, else why it falls back to level 2."""
+    refusal = main_session_refusal(payload)
+    if refusal is not None:
+        return refusal
+    n = _attendee_count(ti)
+    if n is None:
+        return "a resztvevo-mezo nem lista, nem megszamolhato"
+    if n > MAX_ATTENDEES_L3:
+        return f"{n} resztvevo, a 3-as szint legfeljebb {MAX_ATTENDEES_L3}-et enged"
+    return None
+
+
+def _address_of(a):
+    if isinstance(a, dict):
+        a = a.get("email")
+    return a if isinstance(a, str) else ""
+
+
+def record_invite(op, ti, agent):
+    """One calendar_invite_sent action-log row, the mail_sent pattern (sender_check.py record_sent):
+    no address in the clear, only the count and the domains. Returns whether the row was written."""
+    try:
+        domains = []
+        for key in COUNTED_ATTENDEE_KEYS:
+            for a in ti.get(key) or []:
+                addr = _address_of(a).strip().lower()
+                d = addr.rpartition("@")[2] if "@" in addr else "?"
+                if d not in domains:
+                    domains.append(d)
+        start = ti.get("startTime", ti.get("start"))
+        keys = {"op": op, "attendee_count": _attendee_count(ti), "attendee_domains": ", ".join(domains),
+                "start": start if isinstance(start, (str, dict)) else None}
+        # mode=rw: a missing database is an error here, never created
+        con = sqlite3.connect("file:" + urllib.parse.quote(DB_PATH) + "?mode=rw", uri=True, timeout=5)
+        try:
+            with con:
+                con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary)"
+                            " VALUES (?, 'calendar_invite_sent', ?, ?, ?)",
+                            (int(time.time()), agent, json.dumps(keys, ensure_ascii=False),
+                             f"calendar {op} to {keys['attendee_domains'] or 'no attendee'}"))
+        finally:
+            con.close()
+        return True
+    except Exception as exc:  # noqa: BLE001 -- no row, no level-3 pass: the caller falls back to level 2
+        sys.stderr.write(f"action-log: calendar_invite_sent row not written ({exc!r})\n")
+        return False
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -263,10 +396,34 @@ def main():
              "egy ilyen kulcs hamis sort irhatna a gazda-osszefoglaloba, fail-closed.")
     if (suffix in CREATE_TOOLS and set(tool_input) <= EXEMPT_KEYS  # no account, visibility, eventType...
             and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
-            and tool_input.get("calendarId", "primary") == "primary"):
-        sys.exit(0)  # plain event, no attendee, primary calendar of the default account: only the owner's calendar
+            and tool_input.get("calendarId", "primary") == "primary"
+            and main_session_refusal(payload) is None):
+        # Plain event, no attendee, primary calendar of the default account, from the main session: only the owner's
+        # calendar. A sub-agent's plain event follows the calendar_invite level like any other write (GCALSUBNOATT1219,
+        # Marveen 105103): a sub-agent's test event landed in the owner's calendar unasked on 2026-12-19.
+        sys.exit(0)
 
     op, category = WRITE_TOOLS[suffix]
+    level_note = None
+    if category == CAL:  # permission_change never follows a level: always the approval below
+        level, level_note = read_calendar_level()
+        if level == 1:
+            deny(f"{tool} ({category}): a calendar_invite autonomia-szintje 1 (csak jelez), a hivas nem mehet. "
+                 "Jelezd a fo ugynoknek, mit akartal kuldeni.")
+        if level == 3:
+            # Only a new event: a change, a deletion or a reply also notifies the event's existing guests,
+            # whom the call does not name, so neither the limit nor the log row would count them.
+            level_note = (level3_refusal(payload, tool_input) if suffix in CREATE_TOOLS
+                          else "nem uj esemeny (modositas, torles vagy valasz a meglevo vendegeket is ertesiti)")
+            if level_note is None:
+                if record_invite(op, tool_input, configured_main_id()):
+                    msg = (f"calendar-invite-gate: calendar_invite 3-as szint, a fo session hivasa "
+                           f"({_attendee_count(tool_input)} resztvevo) jovahagyas nelkul mehet, naplozva.")
+                    print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse", "additionalContext": msg}}))
+                    sys.exit(0)
+                level_note = "a naplosor nem irodott ki"
+            level_note = "3-as szint, de " + level_note + " -> 2-es szint (jovahagyas)"
     canon = canonical(op, tool_input)
     anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
     block = summary_block(op, tool_input, anchor)
@@ -289,14 +446,15 @@ def main():
         "none": "Ehhez a hivashoz NINCS jovahagyas.",
     }
     deny(f"{tool} ({category}): {reasons[verdict]}\n"
-         f"Horgony (sha256 a kanonikus {{op, input}} JSON-ra): {anchor}\n"
+         + (f"Szint: {level_note}\n" if level_note else "")
+         + f"Horgony (sha256 a kanonikus {{op, input}} JSON-ra): {anchor}\n"
          f"Gazda-osszefoglalo (a leirasba SZO SZERINT, valtoztatas nelkul):\n{block}\n"
          f"Kanonikus JSON (a payload-fajlba pontosan ez):\n{canon}\n"
          "Jovahagyas kerese:\n"
          f"  bash {HELPER} approval-request <agent> {category} 1800 <leiras-fajl> "
          f"--content-hash {anchor} --payload-file <payload-fajl>\n"
-         + ("A --payload-file KOTELEZO: nelkule a keres nem jelenik meg a gazda Gromzo-appjaban "
-            "(GPERMCHGSILENT1218).\n" if category == PERM else "")
+         + "A --payload-file KOTELEZO: nelkule a keres nem jelenik meg a gazda Gromzo-appjaban "
+         "(GPERMCHGSILENT1218, GCALGROMZOKIND1219).\n"
          + "Jovahagyas UTAN PONTOSAN ugyanezt a hivast kuldd ujra: a horgony csak azonos bemenetre egyezik, "
          f"a jovahagyas egyszer hasznalhato, {WINDOW_S // 60} percig ervenyes.")
 

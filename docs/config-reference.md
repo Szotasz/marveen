@@ -169,6 +169,33 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `AGENT_TOKENS` | boolean | `0` (ki) | Saját dashboard-token minden al-ügynöknek (`agents/<név>/.dashboard-token`), szerveroldali hatókörrel és azonosság-kötéssel; lásd `agens-azonositas-api.md` 8. fejezet | nem (az al-ügynök következő indításakor lép életbe) |
 | `SKILL_QUARANTINE` | boolean | `0` (ki) | Skill-karantén. Be: minden új vagy javított skill (javaslat, generálás, import) a gazda jóváhagyásáig vár. Ki (alapértelmezés): azonnal élesedik, a scan, a hash-kötés és egy auditsor (`store/skills-audit.jsonl`) mellett; ami a scan számára nem mutatható teljesen (például mert a találati lista elérte a felső korlátját), vagy amiben a scan erős mintát talál (hamisított címke vagy fejléc, utasítás-felülírás, láthatatlan Unicode, letöltött kód futtatása, hosszú kódolt blob), az jóváhagyásra vár. Kikapcsolni az API-n csak a dashboard-belépéssel lehet | nem |
 
+**Registry -- Ügynökök modul (részlet):**
+
+| Kulcs | Típus | Alapérték | Leírás | Újraindítás |
+|-------|-------|-----------|--------|-------------|
+| `MODEL_UPGRADE_NOTIFY` | boolean | `1` (be) | Egyszeri üzenet a gazdának a dashboard indulása után, ha egy al-ügynök régebbi Claude-modellen fut, mint amit a családjából a dashboard kínál | igen (a dashboard következő indításakor) |
+
+#### `MODEL_UPGRADE_NOTIFY`: jelzés újabb Claude-modellről
+
+Ha egy al-ügynöknél konkrét Claude-modell van rögzítve (például `claude-sonnet-4-6`), és a
+dashboard modellválasztójában ugyanabból a családból (Opus, Sonnet, Haiku, Fable) újabb is van,
+az ügynök kártyáján egy „↑ Sonnet 5.5” jelvény jelenik meg, a beállításaiban pedig a modellválasztó
+alatt egy sor „Átváltás” gombbal. A gomb csak kiválasztja az újabb modellt, a mentés a meglévő
+Mentés gombbal megy. Ha a telepített Claude CLI az újabb modellt még nem tudja elindítani, a jelzés
+ezt mondja, és gombot nem kínál; Telegram-üzenet ilyenkor nem megy, csak a CLI frissítése utáni
+első induláskor. Ha az újabb modell elveszítené a mostani 1M-es kontextust, a sor ezt is kimondja.
+
+Bekapcsolva (alapértelmezés) a dashboard indulása után két perccel egyetlen összesítő üzenet is
+megy a gazdának (`notifyOwner`, a tulajdonosi üzenetek nyelvén). Minden ügynök és új modell
+párosról csak egyszer szól: a már jelzett párokat a `store/model-upgrade-notified.json` tartja
+nyilván. Ha a küldés nem sikerül, nem jegyzi fel, és a következő induláskor újra próbálja. Ha később
+még újabb modell jelenik meg, arról ismét szól. A kapcsoló csak az üzenetet érinti, a kártya és a
+beállítások jelzését nem.
+
+Nem kap jelzést a fő ügynök (a modellje a telepítés alapbeállítását követi), az öröklött (`inherit`)
+modellű, a modellprofilt használó, a Codex-motoros és az egyéni szolgáltatón futó ügynök. Semmi nem vált át
+magától. Kikapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=0`, vagy a Beállítások oldalon.
+
 **Registry -- Heartbeat modul:**
 
 | Kulcs | Típus | Alapérték | Korlát | Újraindítás |
@@ -704,6 +731,15 @@ A `memoryIsolation` mező (opcionális, alapértelmezés: kikapcsolva) az ágens
 Mikor kapcsold be: több-felhasználós (több megbízós) telepítésen, ágensenként, hogy az egyes megbízók memóriái ne szivárogjanak át egymáshoz. Egy-felhasználós telepítésen hagyd kikapcsolva: ott a közös MEMORY.md a flotta-szabályok szándékolt terítő-csatornája. Életbe lépés: az ágens következő (újra)indítása. Visszavonás: a mező törlése és az `agents/<név>/.git` stub eltávolítása. A fő ágensre nem alkalmazható (a dashboard el is rejti ott a kapcsolót).
 
 A `skillOverrides` mező (opcionális) az ágens saját Claude Code skill-listázása: skill-név -> `"name-only"` (név leírás nélkül, a skill hívható marad), `"user-invocable-only"` vagy `"off"`. Indításkor skill-név szerint fésülődik a közös `~/.claude/settings.json` `skillOverrides`-ára, ütközésnél az ágensé nyer. Írása: `PUT /api/agents/<név>` `{"skillOverrides": {...}}` (null törli); csak `"name-only"` értékkel a közös tokennel is, `"off"` vagy `"user-invocable-only"` értékkel tulajdonosi bejelentkezéssel. A fő ágensre nem vonatkozik. Új indításkor lép életbe.
+
+Az `extraPlugins` mező (opcionális) az ágens saját, nem-csatorna Claude Code pluginjei: `"<plugin>@<marketplace>"` azonosítók tömbje, pl. `"extraPlugins": ["shopify-ai-toolkit@claude-plugins-official"]`.
+- Indításkor ezek `true`-ra kerülnek az ágens izolált `settings.json`-jának `enabledPlugins`-ében, a közös `~/.claude/settings.json`-ból örökölt lista fölé. Mindez a csatorna-szűkítés után történik.
+- Erre azért van szükség, mert a saját `settings.json` `enabledPlugins`-e indításkor nem öröklődik. Ezért egy csak ennek az ágensnek futtatott `claude plugin install` bekapcsolása a következő indításkor elveszne.
+- Csatorna-plugin nem adható meg (telegram, slack-channel, discord, googlechat, teams, gromzo-channel), azt a csatorna-beállítás, illetve a Gromzo-beállítás dönti el. A tiltás a plugin nevére szól, bármelyik marketplace-ről jön: egy másik marketplace-ről telepített `telegram@...` ugyanaz a kód, és bekapcsolva a saját pollerét indítaná. Ha a mező hibás (nem tömb, rossz azonosító vagy csatorna-plugin), az egész mező figyelmen kívül marad, és a napló figyelmeztet.
+- A mező csak bekapcsol, telepíteni nem telepít. A plugint egyszer telepíteni kell az ágens config-mappájába: `CLAUDE_CONFIG_DIR=<agents/<név>/.claude-config> claude plugin install <id>`. Az ágens saját `installed_plugins.json`-ja ezt megőrzi.
+- Kikapcsolás: töröld az azonosítót a listából, és a következő indításkor kikapcsol.
+- Csak az izolált config-mappájú ágensekre hat: a saját `claudeConfigDir`-rel futó ágensre és a fő ágensre nem. Az írása az `agent-config.json` fájlban történik, a `PUT /api/agents/<név>` nem kezeli.
+- A pluginon belüli egyetlen skill nem kapcsolható ki ezzel. A `skillOverrides` a marketplace-ről telepített pluginek skilljeire nem hat: a Claude Code dokumentációja szerint ezeket csak a plugin egészével lehet ki- és bekapcsolni.
 
 ---
 

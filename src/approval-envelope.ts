@@ -189,11 +189,65 @@ const ENVELOPE_LABELS = {
     senderTool: 'Sending tool', signature: 'Signature', signatureSwap: 'Signature old address (replaced by the account address)' },
 }
 
+/** ENVTEXTONELINE1218: a field value as the owner reads it: one line, every control character (C0, DEL, C1, U+2028,
+ *  U+2029) and every text-direction control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069; Samu 103355) in a
+ *  visible escaped form (\n, \u2028, \u202e), so a value can add no line to the decision text or the card, nor reorder
+ *  how it reads. APPROVALAGENTID1218 (Dani's #3624 review): the zero-width and invisible characters too (U+00AD,
+ *  U+200B-U+200D, U+2060, U+FEFF), so an address carrying one cannot look identical to another. ONELINEDEFIGN1218 (Dani's
+ *  #3627 review): and every Default_Ignorable_Code_Point and Cf character, by property, not by hand (variation
+ *  selectors, the tag block, the Hangul fillers ...); one above the BMP shows as \u{e0067}. ONELINECONFUSE1218 (Dani's
+ *  #3633 review): every space but U+0020 (Zs), U+2800, private use (Co), unassigned (Cn) and a lone surrogate (Cs) too;
+ *  and the backslash itself (\\), so a real U+200B and the six characters "\u200b" never show alike. Not idempotent:
+ *  call it once on a raw value. Display only: the anchor is taken from the envelope, never from this. The letter's text
+ *  is not a field value. */
+export function oneLine(value: string): string {
+  return value.replace(/[\\\u0000-\u001f\u007f-\u009f\u00ad\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\u2800\ufeff\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zs}\p{Co}\p{Cn}\p{Cs}]/gu, (c) => {
+    if (c === ' ') return c
+    if (c === '\\') return '\\\\'
+    if (c === '\n') return '\\n'
+    if (c === '\r') return '\\r'
+    if (c === '\t') return '\\t'
+    const cp = c.codePointAt(0)!
+    return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`
+  })
+}
+
+function escapeNonAscii(value: string): string {
+  return value.replace(/[^\u0000-\u007f]/gu, (c) => {
+    const cp = c.codePointAt(0)!
+    return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`
+  })
+}
+
+/** ONELINECONFUSE1218 (point 3, the owner's decision A): an address field value (to, cc, bcc, reply_to, account, from,
+ *  signature old_address) through oneLine, and its address token with every non-ASCII character escaped too, so a
+ *  Cyrillic letter in a local part or a domain shows as \u0430. The address token is a run holding an @, bounded by
+ *  <, >, a comma or a semicolon only (Dani 46391: a sender reads past a space, a tab, a line break or a quote inside an
+ *  address, so none of them ends the token; they stay in it and the non-ASCII after them is escaped too); the display
+ *  name before a < stays readable. A value that cannot be cut cleanly (two @ in one run, a < without its >, a >
+ *  without its <, a < inside a <) shows every non-ASCII character escaped. Display only, as oneLine. */
+export function addressLine(value: string): string {
+  const parts = value.split(/([<>,;]+)/u)
+  let open = false
+  let clean = true
+  for (const c of value) {
+    if (c === '<') { if (open) clean = false; open = true } else if (c === '>') { if (!open) clean = false; open = false }
+  }
+  if (open || parts.some((p, i) => i % 2 === 0 && p.split('@').length > 2)) clean = false
+  if (!clean) return escapeNonAscii(oneLine(value))
+  return parts.map((p, i) => (i % 2 === 0 && p.includes('@') ? escapeNonAscii(oneLine(p)) : oneLine(p))).join('')
+}
+
+/** An address list as one line: each value through addressLine, joined. */
+export function addressList(values: Array<string | number>, separator: string): string {
+  return values.map((v) => addressLine(String(v))).join(separator)
+}
+
 /** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
  * other than Python's str(True) is shown as the raw field, not as "reply to all": the owner reads what was sent. */
 export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Array<{ title: string; value: string }> {
   const l = ENVELOPE_LABELS[lang]
-  const out: Array<{ title: string; value: string }> = []
+  const out: Array<{ title: string; value: string; address?: true }> = []
   // MCPSENDANCHOR1218: which granted MCP server sends the letter (bound by the anchor).
   if (truthy(env.sender_tool)) out.push({ title: l.senderTool, value: env.sender_tool! })
   if (truthy(env.mcp_op)) out.push({ title: l.op, value: env.mcp_op! })
@@ -201,7 +255,7 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
   if (truthy(env.reply_all)) out.push(env.reply_all === 'True' ? { title: l.replyAll, value: lang === 'hu' ? 'igen' : 'yes' }
     : { title: l.replyAllField, value: env.reply_all! })
   // PR #3247 review: the Gmail MCP fields, for the text and the Teams card alike.
-  if (truthy(env.from)) out.push({ title: l.from, value: env.from! })
+  if (truthy(env.from)) out.push({ title: l.from, value: env.from!, address: true })
   if (truthy(env.mime_type)) out.push({ title: l.mimeType, value: env.mime_type! })
   if (truthy(env.thread_id)) out.push({ title: l.threadId, value: env.thread_id! })
   if (truthy(env.in_reply_to)) out.push({ title: l.inReplyTo, value: env.in_reply_to! })
@@ -210,23 +264,25 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
   // ENVSIGNATURE1218: the graph-mail --signature digest, for the text and the Teams card alike.
   if (truthy(env.signature)) {
     out.push({ title: l.signature, value: env.signature!.files.map((f) => `${f.name} (sha256 ${f.sha256})`).join(', ') })
-    if (truthy(env.signature!.old_address)) out.push({ title: l.signatureSwap, value: env.signature!.old_address })
+    if (truthy(env.signature!.old_address)) out.push({ title: l.signatureSwap, value: env.signature!.old_address, address: true })
   }
-  return out
+  return out.map((f) => ({ title: f.title, value: f.address ? addressLine(f.value) : oneLine(f.value) }))
 }
 
 /** The letter as the owner reads it before deciding: every field the anchor covers, the full text. */
 export function envelopeText(env: MailEnvelope, contentHash: string, lang: 'hu' | 'en' = 'hu'): string {
   const l = ENVELOPE_LABELS[lang]
-  const lines = [`${l.to}: ${env.to.join(', ') || l.none}`, `${l.cc}: ${env.cc.join(', ') || '-'}`]
-  if (truthy(env.bcc)) lines.push(`${l.bcc}: ${env.bcc!.join(', ')}`)
-  if (truthy(env.account)) lines.push(`${l.account}: ${env.account}`)
-  if (truthy(env.reply_to)) lines.push(`${l.replyTo}: ${env.reply_to!.join(' / ')}`)
+  // ENVTEXTONELINE1218: every field value through oneLine (connectorFacts already is); the text below stays as written.
+  // ONELINECONFUSE1218: an address field through addressLine instead.
+  const lines = [`${l.to}: ${addressList(env.to, ', ') || l.none}`, `${l.cc}: ${addressList(env.cc, ', ') || '-'}`]
+  if (truthy(env.bcc)) lines.push(`${l.bcc}: ${addressList(env.bcc!, ', ')}`)
+  if (truthy(env.account)) lines.push(`${l.account}: ${addressLine(env.account!)}`)
+  if (truthy(env.reply_to)) lines.push(`${l.replyTo}: ${addressList(env.reply_to!, ' / ')}`)
   for (const f of connectorFacts(env, lang)) lines.push(`${f.title}: ${f.value}`)
-  if (truthy(env.render)) lines.push(`${l.render}: ${env.render}`)
-  if (truthy(env.body_format)) lines.push(`${l.format}: ${env.body_format}`)
-  if (truthy(env.html_sha256)) lines.push(`HTML sha256: ${env.html_sha256}`)
-  if (truthy(env.attachments)) lines.push(`${l.attachment}: ${env.attachments!.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', ')}`)
+  if (truthy(env.render)) lines.push(`${l.render}: ${oneLine(env.render!)}`)
+  if (truthy(env.body_format)) lines.push(`${l.format}: ${oneLine(env.body_format!)}`)
+  if (truthy(env.html_sha256)) lines.push(`HTML sha256: ${oneLine(env.html_sha256!)}`)
+  if (truthy(env.attachments)) lines.push(`${l.attachment}: ${oneLine(env.attachments!.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', '))}`)
   lines.push(`${l.text}:`, env.text, `${l.anchor}: ${contentHash}`)
   return lines.join('\n')
 }

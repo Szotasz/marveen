@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { MAIN_AGENT_ID } from '../config.js'
 import {
   CHECK_GAP_MS, checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, EXPIRY_FINAL_CHECK_MS, FAST_CHECK_WINDOW_MS,
-  LAST_RESULT_TTL_MS, LATE_FAST_WINDOW_MS, listGromzoAgents, needsReauthOfPane,
+  LAST_RESULT_TTL_MS, LATE_FAST_WINDOW_MS, listGromzoAgents, paneSignalsOf,
   listGromzoAgentsWithStatus, pendingGromzoConsentSlug, protectionOf, resetPendingGromzoConsents, resetProtectionClockForTest,
   restorePendingGromzoConsents, sendGromzoAvatar, setPendingConsentStore, slugRefusal, SLOW_CHECK_GAP_MS, statusFactsOf,
   UNPROTECTED_AFTER_MS, USED_VERIFY_MS, watcherDelayMs, type GromzoAgentDeps, type MxdProtection, type PendingConsentStore,
@@ -272,22 +272,40 @@ describe('D1: the rows carry the last final answer and the main session\'s sign-
     expect(main.pendingUntil).toBeNull()
   })
   // Dani 72997 m3: no pane is unknown, never "signed in".
-  it('needsReauthOfPane: no pane -> null; a pane -> the detector\'s answer', () => {
+  it('paneSignalsOf: no pane -> null; a pane -> the detector and the startup notices', () => {
     const detect = (p: string | null) => ({ needsReauth: p === 'Not logged in' })
-    expect(needsReauthOfPane(null, detect)).toBeNull()
-    expect(needsReauthOfPane('Not logged in', detect)).toBe(true)
-    expect(needsReauthOfPane('ready', detect)).toBe(false)
-    expect(needsReauthOfPane('', detect)).toBe(false)
+    const notices = (p: string | null) => ({
+      authRejected: p === 'rejected' || p === 'rejected alone',
+      channelsIgnored: p === 'rejected' || p === 'ignored',
+    })
+    expect(paneSignalsOf(null, detect, notices)).toBeNull()
+    expect(paneSignalsOf('Not logged in', detect, notices)).toEqual({ needsReauth: true, channelDown: false })
+    // GAGENTAUTHHONESTY1218: the rejected-sign-in notice WITH ignored channels needs a sign-in; ignored channels
+    // alone are a channel down; the rejected-sign-in notice alone changes nothing (Samu's review 6418525965).
+    expect(paneSignalsOf('rejected', detect, notices)).toEqual({ needsReauth: true, channelDown: true })
+    expect(paneSignalsOf('rejected alone', detect, notices)).toEqual({ needsReauth: false, channelDown: false })
+    expect(paneSignalsOf('ignored', detect, notices)).toEqual({ needsReauth: false, channelDown: true })
+    expect(paneSignalsOf('ready', detect, notices)).toEqual({ needsReauth: false, channelDown: false })
+    expect(paneSignalsOf('', detect, notices)).toEqual({ needsReauth: false, channelDown: false })
   })
-  it('needsReauth: the main row from the pane check, null without it; other rows always null', async () => {
+  it('pane signals: every row whose switch is on, the main row always; unknown (null) without the check', async () => {
     const w = world()
     let rows = await listGromzoAgents(w.deps)
-    expect(rows.find((r) => r.main)?.needsReauth).toBeNull()
-    for (const v of [true, false, null]) {
-      w.deps.mainNeedsReauth = () => v
+    expect(rows.every((r) => r.needsReauth === null && r.channelDown === null)).toBe(true)
+    const asked: string[] = []
+    w.deps.readFlag = (slug) => slug === 'zara'
+    for (const v of [{ needsReauth: true, channelDown: true }, { needsReauth: false, channelDown: false }, null]) {
+      asked.length = 0
+      w.deps.paneSignals = (slug) => { asked.push(slug); return v }
       rows = await listGromzoAgents(w.deps)
-      expect(rows.find((r) => r.main)?.needsReauth).toBe(v)
-      expect(rows.filter((r) => !r.main).every((r) => r.needsReauth === null)).toBe(true)
+      const main = rows.find((r) => r.main)!, zara = rows.find((r) => r.slug === 'zara')!
+      expect(main.needsReauth).toBe(v ? v.needsReauth : null)
+      expect(main.channelDown).toBe(v ? v.channelDown : null)
+      expect(zara.needsReauth).toBe(v ? v.needsReauth : null)
+      expect(zara.channelDown).toBe(v ? v.channelDown : null)
+      // A row with its switch off: no capture, unknown.
+      expect(rows.filter((r) => !r.main && r.slug !== 'zara').every((r) => r.needsReauth === null && r.channelDown === null)).toBe(true)
+      expect(asked.sort()).toEqual([MAIN_AGENT_ID, 'zara'].sort())
     }
   })
 })

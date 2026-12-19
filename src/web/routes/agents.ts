@@ -27,12 +27,14 @@ import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from '../code-mode-caveats.js'
 
-import { measureClaudeCliVersion } from '../claude-cli-version.js'
+import { cachedClaudeCliVersion, measureClaudeCliVersion } from '../claude-cli-version.js'
 import { hasLaunchTrace, hasPackageManifestFile, startsWithPackageShell } from '../agent-package/marker.js'
 import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, packageSummaryField } from '../agent-package/install.js'
 import { readUpdatingTrace } from '../agent-package/update.js'
 
-import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
+import { claudeSupportForCli } from '../../claude-cli-support.js'
+import { CLAUDE_PICKER_MODELS, type NewerModel } from '../claude-models.js'
+import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
@@ -214,6 +216,7 @@ import {
 } from '../agent-bundle.js'
 import type { RouteContext } from './types.js'
 import { suggestForAgent, type AgentSignals } from '../model-suggest.js'
+import { agentOwnText } from '../agent-own-text.js'
 import {
   contextAvgPerCallMap,
   kanbanLoadMap,
@@ -604,6 +607,10 @@ export interface AgentSummary {
   /** A model saved as the picker value ("custom:<id>") with no customProvider beside it: no model a provider knows,
    *  and the provider is on no record (the new-agent wizard saved it so before it sent the two apart), else null. */
   brokenCustomModel: string | null
+  /** MODELUPGRADEHINT1216: a newer Claude model of the same family, when this sub-agent pins an older one
+   *  (never for the main agent, an inherited model, a model profile or a custom provider), else null.
+   *  Drives the "↑" badge on the card and the row under the model picker; nothing switches by itself. */
+  newerModel: NewerModel | null
 }
 
 interface AgentDetail extends AgentSummary {
@@ -762,6 +769,7 @@ function getAgentSummary(name: string): AgentSummary {
     sharedEnvAuthKeys: sharedEnvAuthKeysCopiedTo(name),
     missingCustomProvider: (() => { const id = readAgentCustomProvider(name); return id && !loadCustomProvider(id) ? id : null })(),
     brokenCustomModel: typeof agentModelConfig.model === 'string' && agentModelConfig.model.startsWith('custom:') && !readAgentCustomProvider(name) ? agentModelConfig.model : null,
+    newerModel: agentNewerModel(name),
   }
 }
 
@@ -1318,21 +1326,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     json(res, {
       cli: { version: cli.version, measuredAt: cli.measuredAt, error: cli.error, source: cli.source },
       claudeSupport,
-      claude: [
-        { id: 'claude-fable-5-2', label: 'Fable 5.2 (legújabb Fable)', minCli: CLAUDE_MODEL_MIN_CLI['claude-fable-5-2'].minCli },
-        { id: 'claude-fable-5-1', label: 'Fable 5.1', minCli: CLAUDE_MODEL_MIN_CLI['claude-fable-5-1'].minCli },
-        // Opus 5.5: ONLY the 1M variant (owner decision 2026-09-23). The gate table is keyed on the
-        // base id, so the [1m] variant inherits the 2.1.280 minimum -- pinned in picker-cli-gate.test.ts.
-        { id: 'claude-opus-5-5[1m]', label: 'Opus 5.5 (1M kontextus, legújabb Opus)', minCli: CLAUDE_MODEL_MIN_CLI['claude-opus-5-5'].minCli },
-        { id: 'claude-opus-5', label: 'Opus 5' },
-        { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5 (legújabb Sonnet)', minCli: CLAUDE_MODEL_MIN_CLI['claude-sonnet-5-5'].minCli },
-        { id: 'claude-sonnet-5', label: 'Sonnet 5' },
-        { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6' },
-        { id: 'claude-fable-5', label: 'Fable 5' },
-        { id: 'claude-opus-4-8[1m]', label: 'Opus 4.8 (1M kontextus)' },
-        { id: 'claude-haiku-5-5', label: 'Haiku 5.5 (legújabb Haiku, leggyorsabb)', minCli: CLAUDE_MODEL_MIN_CLI['claude-haiku-5-5'].minCli },
-        { id: 'claude-haiku-4-5', label: 'Haiku 4.5' },
-      ],
+      claude: CLAUDE_PICKER_MODELS.map(({ id, label, minCli }) => (minCli ? { id, label, minCli } : { id, label })),
       deepseek: hasDeepseek
         ? [
             { id: 'deepseek-v4-pro', label: 'DeepSeek-V4-Pro (1M kontextus, erősebb)' },
@@ -1657,10 +1651,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       } catch { return 0 }
     }
 
+    const cliSupport = claudeSupportForCli(cachedClaudeCliVersion())
     const names = withoutMainAgent(listAgentNames())
     const results = [MAIN_AGENT_ID, ...names].map(name => {
       const dir = agentDir(name)
-      const claudeMd = readFileOr(join(dir, 'CLAUDE.md'), '')
+      // MODELSUGGESTOWNTEXT1219: not the shared rules; they alone hold two Opus keywords, so every agent read as Opus.
+      const claudeMd = agentOwnText(readFileOr(join(dir, 'CLAUDE.md'), ''))
       const personaPath = join(PROJECT_ROOT, 'personas', `${name}.md`)
       const personaMd = existsSync(personaPath) ? readFileSync(personaPath, 'utf-8') : ''
       const personaText = [claudeMd, personaMd].filter(Boolean).join('\n')
@@ -1684,7 +1680,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         mcpServerCount: mcpServerCount(name),
       }
 
-      return suggestForAgent(name, currentModel, personaText, contextTokens, signals)
+      return suggestForAgent(name, currentModel, personaText, contextTokens, signals, cliSupport)
     })
     json(res, { results })
     return true

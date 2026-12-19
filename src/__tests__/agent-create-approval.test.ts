@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   onCreate: null as null | (() => void),
   acl: {} as Record<string, string[]>,
   starts: [] as string[],
+  gromzoPost: null as null | ((a: { id: string }) => Promise<unknown>),
 }))
 h.root = mkdtempSync(join(tmpdir(), 'agent-create-appr-'))
 afterAll(() => { rmSync(h.root, { recursive: true, force: true }) })
@@ -42,6 +43,12 @@ vi.mock('../web/routes/agents.js', async (orig) => ({
 }))
 vi.mock('../web/vault-acl.js', async (orig) => ({ ...(await orig<typeof import('../web/vault-acl.js')>()), readVaultAcl: () => h.acl }))
 vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: (k: string) => h.settings[k] ?? '' }))
+// GDECSTALECORE1218: the Gromzo post the route makes itself (a recorder when a test sets one; else the real one, which
+// the mxd test guard keeps off the live controller)
+vi.mock('../web/agent-create-gromzo.js', async (orig) => {
+  const real = await orig<typeof import('../web/agent-create-gromzo.js')>()
+  return { ...real, postAgentCreateToGromzo: (a: any, lang: any, deps?: any) => (h.gromzoPost ? h.gromzoPost(a) : real.postAgentCreateToGromzo(a, lang, deps)) }
+})
 vi.mock('../db.js', async (orig) => {
   const real = await orig<typeof import('../db.js')>()
   return { ...real, createAgentMessage: (_f: string, _t: string, text: string) => { h.alerts.push(text); return 0 as never } }
@@ -81,6 +88,7 @@ beforeEach(() => {
   h.starts.length = 0
   h.onCreate = null
   h.acl = { 'TG-KUTATO': ['samu'] }
+  h.gromzoPost = null
 })
 
 describe('POST /api/agent-specs files a request, never an agent', () => {
@@ -198,6 +206,13 @@ describe('the decision and the consumer', () => {
     await settle()
     expect(h.creates).toEqual([])
     expect(specRow(body.approvalId)!.consumed_at).toBeNull()
+  })
+
+  it('GDECSTALECORE1218: a filed request lives exactly 24 hours (the owner\'s decision)', async () => {
+    const { body } = await file()
+    const t = db.getDb().prepare('SELECT a.timeout_at AS timeout_at, s.requested_at AS requested_at FROM approvals a JOIN agent_create_specs s ON s.approval_id = a.id WHERE a.id = ?')
+      .get(body.approvalId) as { timeout_at: number; requested_at: number }
+    expect(t.timeout_at - t.requested_at).toBe(86400)
   })
 
   it('an expired request is not approved', async () => {
@@ -410,6 +425,65 @@ describe('the owner is asked on the channels after the filing', () => {
       await settle()
       expect(h.creates).toEqual([])
     } finally { _setAgentCreateNotifierForTest(null) }
+  })
+  it('GDECSTALECORE1218 (Samu 45733 4): the same spec asked again by the same requester while open: the open request (200), asked once', async () => {
+    const seen: string[] = []
+    _setAgentCreateNotifierForTest((a) => { seen.push(a.id) })
+    try {
+      const first = await file()
+      expect(first.status).toBe(201)
+      const again = await file()
+      expect(again.status).toBe(200)
+      expect(again.body).toEqual({ ok: true, approvalId: first.body.approvalId, contentHash: first.body.contentHash })
+      expect(seen).toEqual([first.body.approvalId])
+      expect(db.listApprovals({ category: 'agent_create' })).toHaveLength(1)
+      // another requester, or the first one closed: a new request
+      const plain = { ...SPEC, channel: undefined }
+      const byGeri = await call('POST', '/api/agent-specs', plain, { kind: 'token', agent: 'geri' })
+      expect(byGeri.status).toBe(201)
+      const bySamu = await call('POST', '/api/agent-specs', plain)
+      expect(bySamu.status).toBe(201)
+      expect(bySamu.body.contentHash).toBe(byGeri.body.contentHash)
+      expect(bySamu.body.approvalId).not.toBe(byGeri.body.approvalId)
+      db.decideApproval({ approvalId: first.body.approvalId, status: 'rejected', evidence: OWNER })
+      const after = await file()
+      expect(after.status).toBe(201)
+      expect(after.body.approvalId).not.toBe(first.body.approvalId)
+    } finally { _setAgentCreateNotifierForTest(null) }
+  })
+  // GDECSTALECORE1218 (Samu PRR_kwDOR8_v088AAAABfsgYOA): the notifier stands in for the filing's notice and post; the
+  // post records the request's Gromzo row only on 'posted', as the real one does
+  async function askedTwice(firstOutcome: string) {
+    const posts: string[] = []
+    const seen: string[] = []
+    let outcome = firstOutcome
+    h.gromzoPost = async (a) => { posts.push(a.id); if (outcome === 'posted') db.recordApprovalGromzoPost(a.id, 'd'.repeat(64), 'h'); return outcome }
+    _setAgentCreateNotifierForTest((a) => { seen.push(a.id); void h.gromzoPost!(a) })
+    try {
+      const first = await file()
+      expect(first.status).toBe(201)
+      await settle()
+      outcome = 'posted'
+      const again = await file()
+      expect(again.status).toBe(200)
+      expect(again.body.approvalId).toBe(first.body.approvalId)
+      await settle()
+      expect(seen).toEqual([first.body.approvalId])
+      expect(db.listApprovals({ category: 'agent_create' })).toHaveLength(1)
+      return { id: first.body.approvalId as string, posts }
+    } finally { _setAgentCreateNotifierForTest(null) }
+  }
+  for (const failed of ['unavailable', 'refused', 'old_mxd']) {
+    it(`GDECSTALECORE1218: the first post said ${failed}: asked again, the same request is posted again, the owner not asked again`, async () => {
+      const { id, posts } = await askedTwice(failed)
+      expect(posts).toEqual([id, id])
+      expect(db.getApprovalGromzoPost(id)).toBeDefined()
+      expect(h.alerts).toEqual([])
+    })
+  }
+  it('GDECSTALECORE1218: the first post went out: asked again, nothing is posted again', async () => {
+    const { id, posts } = await askedTwice('posted')
+    expect(posts).toEqual([id])
   })
   it('a refused spec asks nobody', async () => {
     const seen: string[] = []

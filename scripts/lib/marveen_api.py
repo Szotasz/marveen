@@ -16,7 +16,8 @@ Entry point: scripts/marveen-api.sh (the allow-listed command), which runs this 
 `message` verb is handled there, by the existing scripts/agent-msg.sh.
 
 Exit codes: 0 = HTTP 2xx; 1 = the server answered with a non-2xx status (the body is printed to
-stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer.
+stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer;
+4 = schedule-propose only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
 """
 import datetime
 import json
@@ -129,6 +130,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
+  schedule-propose <agent> <task> <changes-json-file>
+                (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
+                 of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
+                 open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -639,6 +644,20 @@ def build_request(verb, args):
                 fail_usage(f'invalid max age seconds: {max_age!r} (at most {CONSUME_MAX_WINDOW_S})')
             body['max_age_seconds'] = int(max_age)
         return 'POST', f'/api/approvals/{approval_id}/consume', body, headers, {}
+    if verb == 'schedule-propose':
+        # SCHEDPROPOSAL1126: the route takes a sub-agent's own token (it files an owner approval, writes nothing). The
+        # caller's token and name go as for every verb, so the proposal counts against the CALLER's open slots.
+        agent, task, changes_file = positional(args, 3, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(task, NAME_RE, 'task name')
+        try:
+            changes = json.loads(read_text(changes_file))
+        except ValueError as e:
+            fail_usage(f'schedule-propose: {changes_file} is not valid JSON ({e})')
+        if not isinstance(changes, dict) or not changes:
+            fail_usage('schedule-propose: the file must hold a non-empty JSON object of the changes')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
         # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.
@@ -1301,7 +1320,7 @@ def main(argv):
                 return 1
         return 0
     print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
-    return 1
+    return 4 if status == flags.get('exit4_on') else 1
 
 
 if __name__ == '__main__':

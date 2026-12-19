@@ -49,6 +49,7 @@ def _make_ledger_lib_stub():
     mod.sender_label = sender_label
     mod.untrusted_block = LEDGER_LIB.untrusted_block
     mod.escape_untrusted = LEDGER_LIB.escape_untrusted
+    mod.display_ts = LEDGER_LIB.display_ts
     return mod
 
 
@@ -314,6 +315,23 @@ class TestLedgerReplayCompact(unittest.TestCase):
                 self.assertIn('\n  [10:02] Owner: "a "b" <c> & d &quot;"', ctx)
                 self.assertNotIn("<untrusted", ctx)
                 self.assertNotIn("FIGYELEM:", ctx)
+
+    def test_a_slack_form_ts_shows_in_iso_in_every_mode(self):
+        # LEDGERSLACKTS1218: a Slack row's ts ("epoch.fraction") shows in the outbound rows' ISO form, owner and
+        # non-owner rows alike; an ISO ts and any other value are shown as before.
+        iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1797407594))
+        rows = [
+            ("in", "D0SLACK", "owner slack row", "1797407594.332289", None, None, "owner", "Owner"),
+            ("in", "D0SLACK", "paired slack row", "1797407594.332289", None, None, "paired", "Kolléga"),
+            ("out", "D0SLACK", "own reply", "2026-12-16T10:00:00Z", None, None, None, None),
+        ]
+        for raw_in in ['{"source":"compact"}', json.dumps({"source": "startup"}), json.dumps({})]:
+            with self.subTest(raw_in=raw_in):
+                ctx = self._run_main(raw_in, rows=rows)["hookSpecificOutput"]["additionalContext"]
+                self.assertNotIn("1797407594", ctx)
+                self.assertIn(f'\n  [{iso}] Owner: "owner slack row"', ctx)
+                self.assertIn(f"[{iso}] Paired(Kolléga)", ctx)
+                self.assertIn("[2026-12-16T10:00:00Z] Te:", ctx)
 
     def test_compact_outbound_row_is_escaped_once(self):
         # Samu's condition 4: text that already holds an entity is escaped exactly once (its "&" becomes "&amp;").

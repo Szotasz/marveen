@@ -2516,6 +2516,39 @@ function kanbanAgentLiveBadge(card) {
   return `<span class="kanban-card-agent-live kanban-agent-live-${escapeAttr(level)}" data-agent-state="${escapeAttr(row.state)}" title="${escapeAttr(tip)}"><span class="kanban-agent-live-dot"></span>${escapeHtml(label)}</span>`
 }
 
+// How long ago the card last moved, as a level and its colour; null for a fresh or done card. Config thresholds and
+// colours come from window._marveen.kanbanAging.
+function kanbanAging(card) {
+  const cfg = window._marveen?.kanbanAging
+  // Age from the last STATUS CHANGE, not from updated_at. A comment sets
+  // updated_at (see addKanbanComment in src/db.ts), so a card that has not
+  // moved in weeks used to look fresh as soon as anyone wrote on it -- and the
+  // main agent writes on cards more than anyone. Falls back to updated_at only
+  // if the API is older than this field.
+  const basis = card.last_status_at ?? card.updated_at
+  if (!cfg || !basis || card.status === 'done') return null
+  const ageSec = Date.now() / 1000 - basis
+  const hoursOld = ageSec / 3600
+  let level = null
+  let color = null
+  if (hoursOld >= cfg.criticalH) {
+    level = 'critical'; color = cfg.criticalColor
+  } else if (hoursOld >= cfg.cautionH) {
+    level = 'caution'; color = cfg.cautionColor
+  } else if (hoursOld >= cfg.warnH) {
+    level = 'warn'; color = cfg.warnColor
+  }
+  if (!level) return null
+  return { level, color, basis, ageSec }
+}
+
+function kanbanAgingBadge(card) {
+  const aging = kanbanAging(card)
+  if (!aging) return ''
+  const date = new Date(aging.basis * 1000).toLocaleString(_lang === 'en' ? 'en-US' : 'hu-HU')
+  return `<span class="kanban-card-aging-badge kanban-card-aging-${escapeAttr(aging.level)}" style="color:${escapeHtml(safeCssColor(aging.color))}" title="${escapeAttr(t('kanban.aging.tooltip', { date }))}">⏳ ${escapeHtml(formatDurationShort(aging.ageSec))}</span>`
+}
+
 function createCardEl(card, embeddedChildren = []) {
   const el = document.createElement('div')
   el.className = 'kanban-card'
@@ -2603,35 +2636,11 @@ function createCardEl(card, embeddedChildren = []) {
     ? `<span class="kanban-card-wait ${waitReason ? `kind-${escapeHtml(waitReason.kind)}` : 'missing'} ${waitReason?.expired ? 'expired' : ''}"${waitReason?.note && waitReason.kind !== 'external' ? ` title="${escapeHtml(waitReason.note)}"` : ''}>${escapeHtml(kanbanWaitReasonText(card, waitReason))}</span>`
     : ''
 
-  // Card aging: left stripe + top-right badge based on hours since last update.
-  // Skipped for done cards. Config thresholds and colours come from window._marveen.kanbanAging.
-  let agingBadgeHtml = ''
-  const agingCfg = window._marveen?.kanbanAging
-  // Age from the last STATUS CHANGE, not from updated_at. A comment sets
-  // updated_at (see addKanbanComment in src/db.ts), so a card that has not
-  // moved in weeks used to look fresh as soon as anyone wrote on it -- and the
-  // main agent writes on cards more than anyone. Falls back to updated_at only
-  // if the API is older than this field.
-  const agingBasis = card.last_status_at ?? card.updated_at
-  if (agingCfg && agingBasis && card.status !== 'done') {
-    const hoursOld = (Date.now() / 1000 - agingBasis) / 3600
-    let agingLevel = null
-    let agingColor = null
-    if (hoursOld >= agingCfg.criticalH) {
-      agingLevel = 'critical'; agingColor = agingCfg.criticalColor
-    } else if (hoursOld >= agingCfg.cautionH) {
-      agingLevel = 'caution'; agingColor = agingCfg.cautionColor
-    } else if (hoursOld >= agingCfg.warnH) {
-      agingLevel = 'warn'; agingColor = agingCfg.warnColor
-    }
-    if (agingLevel) {
-      const days = Math.floor(hoursOld / 24)
-      const ageLabel = days >= 1 ? `${days}d` : `${Math.floor(hoursOld)}h`
-      const exact = new Date(agingBasis * 1000).toLocaleString('hu-HU')
-      agingBadgeHtml = `<span class="kanban-card-aging-badge kanban-card-aging-${agingLevel}" style="color:${escapeHtml(safeCssColor(agingColor))}" title="${t('kanban.aging.tooltip', { exact })}">⏳ ${ageLabel}</span>`
-      el.dataset.aging = agingLevel
-      el.style.setProperty('--card-aging-color', safeCssColor(agingColor))
-    }
+  // Card aging: left stripe here, top-right badge from kanbanAgingBadge().
+  const aging = kanbanAging(card)
+  if (aging) {
+    el.dataset.aging = aging.level
+    el.style.setProperty('--card-aging-color', safeCssColor(aging.color))
   }
 
   // Embedded subtasks: rendered as mini-cards below a divider when the subtask
@@ -2657,6 +2666,7 @@ function createCardEl(card, embeddedChildren = []) {
     : ''
 
   el.innerHTML = `
+    ${kanbanAgingBadge(card)}
     <div class="kanban-card-title">${seqHtml}${escapeHtml(card.title)}</div>
     <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${waitHtml}${blockedHtml}${evidenceHtml}</div>
     ${labelsHtml}
@@ -2664,7 +2674,6 @@ function createCardEl(card, embeddedChildren = []) {
     <div class="kanban-card-actions">
       <button class="card-breakdown-btn" title="${t('kanban.btn.breakdown')}" aria-label="${t('kanban.btn.breakdown')}">⚡</button>
     </div>
-    ${agingBadgeHtml}
     <div class="kanban-subtask-badge" style="display:none"></div>
     ${embeddedHtml}
   `
@@ -4283,7 +4292,10 @@ async function confirmWizardClose() {
     : await confirmUnsavedInputClose(agentWizardOverlay)
   if (!ok) return false
   wizardRun++
-  if (wizardStep !== 2 && wizardCreatedName) reportWizardAgentLeft(wizardCreatedName)
+  // While Create is still saving the texts and starting the agent (its button is disabled), Create reports how it
+  // ended: a "did not start" here would be followed a moment later by "created".
+  const creating = !!document.getElementById('wizardCreateBtn')?.disabled
+  if (wizardStep !== 2 && wizardCreatedName && !creating) reportWizardAgentLeft(wizardCreatedName)
   return true
 }
 
@@ -5016,13 +5028,15 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
     if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
     else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : engineStartErrorText(notStarted) }), { kind: 'warn', duration: 12000 })
     await loadAgents()
-    // Drop the operator straight into the Telegram tab of the new agent so
-    // the pairing step is in front of them -- easy to miss otherwise.
+    // CREATEOVERVIEW1219: the new agent opens on its Overview. A channel is optional, so it is a notice there with a
+    // button to the Channel tab, not the tab itself (whose footer Delete read as if it deleted the channel).
     // CODEXAGENTUX1214: a Codex agent has no channel and starts only after its own Codex login: that is its next step.
     try {
       await openAgentDetail(name)
-      if (currentAgent && currentAgent.name === name && currentAgent.engine === 'codex') showCodexLoginStep()
-      else switchAgentTab('channel')
+      if (currentAgent && currentAgent.name === name) {
+        if (currentAgent.engine === 'codex') showCodexLoginStep()
+        else if (!agentOwnChannelConnected(currentAgent)) document.getElementById('agentNoChannelNotice').hidden = false
+      }
     } catch { /* detail open failed, list refresh already happened */ }
   } catch (err) {
     showToast(`${t('common.error')}: ${err.message}`, 'error')
@@ -5166,6 +5180,51 @@ function formatContextTokens(n) {
 // Empty string when there is nothing to show (guard disabled, agent not
 // running, or the measurement genuinely failed) -- no badge is better than a
 // misleading "0%".
+// MODELUPGRADEHINT1216: a sub-agent pinned to an older Claude model gets a "↑ <newer model>" badge on its card
+// (agent.newerModel comes from the server: same family, strictly newer, Claude only). Nothing switches by itself.
+function agentNewerModelBadge(agent) {
+  const nm = agent && agent.newerModel
+  if (!nm) return ''
+  const title = t(nm.cliTooOld ? 'agents.model.newer_title_cli' : 'agents.model.newer_title', { label: nm.label })
+  return `<span class="agent-model-badge newer" title="${escapeHtml(title)}">${escapeHtml(t('agents.model.newer_badge', { label: nm.label }))}</span>`
+}
+
+// The same hint under the model picker in the agent settings. The button only SELECTS the newer model; the
+// existing Save button saves it. With a CLI too old to start the newer model it says so, and offers no button.
+// Both open paths call it right after applyMarveenReadonlyMode (null for the main agent), so the row never shows
+// another agent's hint while the model lists load; the select fill calls it again once the value is set.
+function renderNewerModelRow(agent) {
+  const row = document.getElementById('editAgentNewerModel')
+  if (!row) return
+  const nm = agent && agent.role !== 'main' ? agent.newerModel : null
+  row.textContent = ''
+  if (!nm) { row.hidden = true; return }
+  row.hidden = false
+  const oneM = /\[1m\]$/i
+  const nowOneM = oneM.test(String(agent.model || ''))
+  const key = nm.cliTooOld
+    ? 'agents.model.newer_title_cli'
+    : oneM.test(nm.id) && !nowOneM ? 'agents.model.newer_row_1m'
+      : !oneM.test(nm.id) && nowOneM ? 'agents.model.newer_row_no1m'
+        : 'agents.model.newer_row'
+  const text = document.createElement('span')
+  text.textContent = t(key, { label: nm.label })
+  row.appendChild(text)
+  if (nm.cliTooOld) return
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'btn-secondary'
+  btn.textContent = t('agents.model.newer_switch')
+  btn.addEventListener('click', () => {
+    const sel = document.getElementById('editAgentModel')
+    if (!sel) return
+    sel.value = nm.id
+    sel.dispatchEvent(new Event('change'))
+    showToast(t('agents.model.newer_switch_hint'))
+  })
+  row.appendChild(btn)
+}
+
 function contextPctBadgeHtml(agentName) {
   const pct = contextGuardPct[agentName]
   if (typeof pct !== 'number' || !isFinite(pct) || pct < 0) return ''
@@ -5509,6 +5568,7 @@ async function openMarveenDetail() {
     }
   } catch {}
   applyMarveenReadonlyMode(true)
+  renderNewerModelRow(null)
   // The main agent's voice reply section stayed blank: only the sub-agent detail loaded it (#2848).
   loadVoiceConfig(mainAgentId())
 
@@ -5527,6 +5587,7 @@ async function openMarveenDetail() {
   document.getElementById('deleteAgentBtn').style.display = 'none'
 
   document.getElementById('detailAvatarGallery').hidden = true
+  document.getElementById('agentNoChannelNotice').hidden = true
   switchAgentTab('overview')
   openModal(agentDetailOverlay)
 }
@@ -5805,6 +5866,7 @@ function renderAgents() {
               ? t('agents.model.provider_missing_card', { id: agent.missingCustomProvider })
               : t('agents.model.custom_model_broken', { model: agent.brokenCustomModel }))}">⚠ ${escapeHtml(modelLabel)}</span>`
           : `<span class="agent-model-badge ${escapeHtml(modelClass)}">${escapeHtml(modelLabel)}</span>`}
+        ${agentNewerModelBadge(agent)}
         ${contextPctBadgeHtml(agent.name)}
         <span class="process-indicator" title="${escapeHtml(processTip(isRunning))}"><span class="process-dot ${runDotClass}"></span>${runLabel}</span>
         <span class="tg-status" title="${escapeHtml(channelTip(chConnected))}"><span class="tg-dot ${chDotClass}"></span>${chLabel}</span>
@@ -6109,6 +6171,7 @@ async function openAgentDetail(agentName) {
     if (lastAvailableModelsData) applyClaudeCliGate(lastAvailableModelsData)
     updateCustomModelIdRow(sel)
     markMissingCustomProvider(sel, customProviderId, customProviderId ? null : (mv.startsWith('custom:') ? mv : null))
+    renderNewerModelRow(currentAgent)
   })
   populateProfileSelect(
     document.getElementById('editAgentProfile'),
@@ -6151,6 +6214,7 @@ async function openAgentDetail(agentName) {
 
   // Restore editable Settings (Marveen detail flips this to read-only).
   applyMarveenReadonlyMode(false)
+  renderNewerModelRow(currentAgent)
   // HOSTINGERRETEST1125: a subscription login started on another agent's page is not shown on this one.
   setAgentPlanLoginState({})
 
@@ -6221,6 +6285,8 @@ async function openAgentDetail(agentName) {
 
   // Reset to first tab, hide avatar gallery
   document.getElementById('detailAvatarGallery').hidden = true
+  // Only the create shows it, after this function: an agent left without a channel on purpose is not nagged.
+  document.getElementById('agentNoChannelNotice').hidden = true
   switchAgentTab('overview')
   openModal(agentDetailOverlay)
 }
@@ -6767,6 +6833,14 @@ document.getElementById('agentTabNav').addEventListener('click', (e) => {
   const btn = e.target.closest('.tab-btn')
   if (!btn) return
   switchAgentTab(btn.dataset.tab)
+})
+
+// CREATEOVERVIEW1219: the new agent's "no channel" notice on the Overview tab
+document.getElementById('agentNoChannelConnect').addEventListener('click', () => {
+  switchAgentTab('channel')
+})
+document.getElementById('agentNoChannelClose').addEventListener('click', () => {
+  document.getElementById('agentNoChannelNotice').hidden = true
 })
 
 let currentChannelProvider = 'telegram'
@@ -8382,6 +8456,8 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
     })
     if (!res.ok) throw new Error()
     currentAgent.model = newModel
+    // MODELUPGRADEHINT1216: the newer model is saved now, so the row stops offering it.
+    if (currentAgent.newerModel && currentAgent.newerModel.id === newModel) { currentAgent.newerModel = null; renderNewerModelRow(currentAgent) }
     markFieldSaved(customModelInput)
     const triggeredAt = Math.floor(Date.now() / 1000)
     document.getElementById('agentDetailModelRestarting').hidden = false
@@ -8642,6 +8718,8 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
         if (!confirmed) return
         createBtn.disabled = true
         createBtn.textContent = t('agents.model.creating_cards')
+        // MODELCARDOWNER1219: the install's own main agent; before /api/marveen answers, mainAgentId() is only a fallback.
+        await ensureMarveenLoaded()
         let created = 0
         for (const r of changes) {
           try {
@@ -8652,7 +8730,7 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
               body: JSON.stringify({
                 title: t('agents.model.card_title', { agent: r.agent }),
                 description: t('agents.model.card_desc', { current: r.currentModel, suggested: r.suggestedModel, reason: r.reason }),
-                assignee: 'marveen',
+                assignee: mainAgentId(),
                 priority: 'normal',
                 status: 'planned',
               }),
@@ -26947,6 +27025,10 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       return { cls: 'is-pending', text: t('gromzo.agents.state.pending', { min }) }
     }
     if (row.held) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+    // GAGENTAUTHHONESTY1218: "on" only without an error sign from the agent's own session (the server reads its pane):
+    // a session without a valid Claude sign-in, or whose channels never started, gets nothing from Gromzo.
+    if (row.gromzo && row.needsReauth === true) return { cls: 'is-error', text: t('gromzo.agents.state.needs_login') }
+    if (row.gromzo && row.channelDown === true) return { cls: 'is-error', text: t('gromzo.agents.state.channel_down') }
     if (row.main) return mainStateOf(row)
     return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
   }

@@ -2408,6 +2408,22 @@ def sl_fifo(td, W):
     not fit into 3000 MB; K2 (256M, needs 2856) would fit, but must not pass K1.
     Neither starts beside the holder; after the release K1 then K2, one at a time."""
     q = SL(td, W, avail_mb=3000)
+    # HEAVYJOBMUTFLAKE1218: K1's failed side attempt holds a slot lock for an instant every round, and a held slot
+    # whose record names no measurable scope counts as SIDE_MAX_MB (fail closed). A K2 round that met it saw
+    # need 3880 > 3000, so under load the sl-no-fifo mutant could miss every round of the window (CI run
+    # 50390985563; 3 of 50 loaded runs had a missed first round). Each slot file keeps the record of an ended side
+    # job (the gate does not clear it); here that record names a measured scope with 0 headroom, so a slot held
+    # for an instant counts 0, and the memory K2 sees no longer depends on the timing of K1's rounds.
+    idle = os.path.join(os.path.dirname(q.scope), "heavy-job-3-3.scope")
+    os.makedirs(idle)
+    for name, body in (("memory.current", "%d\n" % (512 * MB)), ("memory.max", "%d\n" % (512 * MB)),
+                       ("memory.stat", "anon %d\nfile 0\n" % (512 * MB))):
+        with open(os.path.join(idle, name), "w") as f:
+            f.write(body)
+    for s in (".side", ".side2", ".side3"):
+        sfd = os.open(q.E.lock + s, os.O_RDWR | os.O_CREAT, 0o600)
+        os.write(sfd, b"token=t pid=1 unit=heavy-job-3-3 since=x label=ended\n")
+        os.close(sfd)
     q.hold()
     k1 = q.go("K1", SMALL)
     q.wait_line("K1")

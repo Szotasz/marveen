@@ -60,29 +60,32 @@ const ENGINE_START_TEXT = (() => {
 })()
 
 type Reply = { ok: boolean; data?: Record<string, unknown> } | Error
-async function wizardCreate(lang: 'hu' | 'en', put: Reply, start: Reply, current: { name: string; engine?: string } | null = null) {
+async function wizardCreate(lang: 'hu' | 'en', put: Reply, start: Reply, current: { name: string; engine?: string; connected?: boolean } | null = { name: 'anna', engine: 'claude' }) {
   const calls: string[] = []
   const toasts: Array<[string, unknown]> = []
   const after: string[] = []
   const part = { hidden: false }
   const btn = { disabled: false, querySelector: () => part }
   const field = { value: '' }
+  // CREATEOVERVIEW1219: the "no channel" notice on the Overview tab; only the create shows it.
+  const notice = { set hidden(v: boolean) { if (!v) after.push('no-channel-notice') } }
   const reply = (r: Reply) => {
     if (r instanceof Error) throw r
     return { ok: r.ok, json: async () => r.data ?? {} }
   }
   const handler = new Function(
     'wizardCreatedName', 'wizardTextsLoaded', 'agentName', 'document', 'fetch', 't', 'showToast', 'closeModal', 'agentWizardOverlay',
-    'loadAgents', 'openAgentDetail', 'switchAgentTab', 'currentAgent', 'showCodexLoginStep', 'engineStartErrorText', `return ${WIZARD_CREATE}`,
+    'loadAgents', 'openAgentDetail', 'switchAgentTab', 'currentAgent', 'showCodexLoginStep', 'engineStartErrorText', 'agentOwnChannelConnected', `return ${WIZARD_CREATE}`,
   )(
-    'anna', true, field, { getElementById: (id: string) => (id === 'wizardCreateBtn' ? btn : field) },
+    'anna', true, field, { getElementById: (id: string) => (id === 'wizardCreateBtn' ? btn : id === 'agentNoChannelNotice' ? notice : field) },
     async (url: string, init: { method: string }) => {
       calls.push(`${init.method} ${url}`)
       return reply(init.method === 'PUT' ? put : start)
     },
     makeT(lang), (m: string, o: unknown) => { toasts.push([m, o]) }, () => { after.push('close') }, {},
-    async () => { after.push('list') }, async () => { after.push('detail') }, () => { after.push('channel-tab') },
+    async () => { after.push('list') }, async () => { after.push('detail') }, (tab: string) => { after.push(`tab ${tab}`) },
     current, () => { after.push('codex-login') }, new Function('t', `return ${ENGINE_START_TEXT}`)(makeT(lang)),
+    (a: { connected?: boolean }) => !!a.connected,
   ) as () => Promise<void>
   await handler()
   return { calls, toasts, after }
@@ -93,11 +96,11 @@ const NO_AUTH = 'no-claude-auth: this install has no Claude subscription login. 
 describe('the wizard starts the new agent after step 3', () => {
   it('the handler was found', () => { expect(WIZARD_CREATE).not.toBe('') })
 
-  it('saves the texts first, then starts the agent through /start; created toast, then the channel tab', async () => {
+  it('saves the texts first, then starts the agent through /start; created toast, then the Overview with the no-channel notice', async () => {
     const r = await wizardCreate('hu', { ok: true }, { ok: true })
     expect(r.calls).toEqual(['PUT /api/agents/anna', 'POST /api/agents/anna/start'])
-    expect(r.toasts).toEqual([['Ügynök létrehozva. Kösd be a csatornáját a párosításhoz.', 'success']])
-    expect(r.after).toEqual(['close', 'list', 'detail', 'channel-tab'])
+    expect(r.toasts).toEqual([['Ügynök létrehozva.', 'success']])
+    expect(r.after).toEqual(['close', 'list', 'detail', 'no-channel-notice'])
   })
 
   it('a failed save of the texts: no start, and the toast says the agent was not started', async () => {
@@ -114,7 +117,7 @@ describe('the wizard starts the new agent after step 3', () => {
     const r = await wizardCreate(lang, { ok: true }, { ok: false, data: { error: 'Agent dir broken' } })
     expect(r.calls).toEqual(['PUT /api/agents/anna', 'POST /api/agents/anna/start'])
     expect(r.toasts).toEqual([[want, { kind: 'warn', duration: 12000 }]])
-    expect(r.after).toEqual(['close', 'list', 'detail', 'channel-tab'])
+    expect(r.after).toEqual(['close', 'list', 'detail', 'no-channel-notice'])
   })
 
   it.each([
@@ -128,24 +131,29 @@ describe('the wizard starts the new agent after step 3', () => {
   it('a start answer lost on the network is a warning too, not an error', async () => {
     const r = await wizardCreate('en', { ok: true }, new Error('net down'))
     expect(r.toasts).toEqual([['The agent was created, but it did not start. net down', { kind: 'warn', duration: 12000 }]])
-    expect(r.after).toEqual(['close', 'list', 'detail', 'channel-tab'])
+    expect(r.after).toEqual(['close', 'list', 'detail', 'no-channel-notice'])
   })
 
   it('an agent already running (the monitor was quicker) counts as started', async () => {
     const r = await wizardCreate('en', { ok: true }, { ok: false, data: { error: 'Agent is already running' } })
-    expect(r.toasts).toEqual([['Agent created. Connect its channel to pair it.', 'success']])
+    expect(r.toasts).toEqual([['Agent created.', 'success']])
   })
 
-  it('a Codex agent lands on its Codex login, not the channel tab; its missing login is said in the owner\'s words', async () => {
+  it('a Codex agent lands on its Codex login, with no channel notice; its missing login is said in the owner\'s words', async () => {
     expect(ENGINE_START_TEXT).not.toBe('')
     const missing = 'The Codex agent has no login yet: its Codex home /x/agents/anna/.codex-home holds no auth.json. It does not start until the Codex login is done for this agent.'
     const r = await wizardCreate('hu', { ok: true }, { ok: false, data: { error: missing } }, { name: 'anna', engine: 'codex' })
     expect(r.toasts).toEqual([['Az ügynök létrejött, de nem indult el. ' + I18N.hu['agents.engineStart.login_missing'], { kind: 'warn', duration: 12000 }]])
     expect(r.after).toEqual(['close', 'list', 'detail', 'codex-login'])
     const claude = await wizardCreate('hu', { ok: true }, { ok: true }, { name: 'anna', engine: 'claude' })
-    expect(claude.after).toEqual(['close', 'list', 'detail', 'channel-tab'])
-    const other = await wizardCreate('hu', { ok: true }, { ok: true }, { name: 'bela', engine: 'codex' })
-    expect(other.after).toEqual(['close', 'list', 'detail', 'channel-tab'])
+    expect(claude.after).toEqual(['close', 'list', 'detail', 'no-channel-notice'])
+  })
+
+  it('an agent that already has a channel gets no notice; nor does another agent, or none, when the detail did not open', async () => {
+    for (const current of [{ name: 'anna', engine: 'claude', connected: true }, { name: 'bela', engine: 'claude' }, { name: 'bela', engine: 'codex' }, null]) {
+      const r = await wizardCreate('hu', { ok: true }, { ok: true }, current)
+      expect(r.after, JSON.stringify(current)).toEqual(['close', 'list', 'detail'])
+    }
   })
 
   it('a start error with no text falls back to "unknown"', async () => {
