@@ -333,6 +333,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // outgoing mail that no email gate reads, so one written address would be an open channel. Owner-written only.
   { rel: 'store/email-signature', dir: true },
   { rel: 'store/calendar-invite-allowlist.json' },
+  // GSHAREDFOLDERGATE1219 (Dani 47451 (a), 47484): the Drive folders a file may be placed in without an approval
+  // (calendar-invite-gate.py read_allowed_folders). Owner-written only: no agent, tool or script writes it.
+  { rel: 'store/drive-allowed-folders.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -769,7 +772,7 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
   // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
-  'email-signature', 'calendar-invite-allowlist.json',
+  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
   'plugins', 'marveen-local-plugins', 'gromzo',
   // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
