@@ -15,7 +15,10 @@ describe('missing autonomy config or key: the fallback is level 1', () => {
   it('the seed-config still ships every category at level 1 (the level the fallback matches)', () => {
     const seed = JSON.parse(read('seed-config/autonomy-config.json')) as { categories: { key: string; level: number }[] }
     expect(seed.categories.length).toBeGreaterThan(0)
-    expect(seed.categories.filter((c) => c.level !== 1).map((c) => c.key)).toEqual([])
+    // GCALAUTONOMY1219: calendar_invite is read by its gate only (scripts/hooks/calendar-invite-gate.py), whose own
+    // fallback is level 2, the one-shot approval it asked for before the category existed; level 1 would deny every
+    // invite on an install where an approval used to let it through. It ships at that level 2, never higher.
+    expect(seed.categories.filter((c) => c.level !== 1).map((c) => [c.key, c.level])).toEqual([['calendar_invite', 2]])
   })
 
   it('docs/heartbeat-autonomy.md states level 1, not level 3', () => {

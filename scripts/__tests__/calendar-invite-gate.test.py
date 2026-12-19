@@ -62,10 +62,13 @@ def make_root(td, db=True):
     return td
 
 
-def run(root, payload, raw=None):
+def run(root, payload, raw=None, env=None):
     gate = os.path.join(root, "scripts", "hooks", "calendar-invite-gate.py")
     data = raw if raw is not None else json.dumps(payload).encode()
-    p = subprocess.run([sys.executable, "-I", "-S", gate], input=data, capture_output=True)
+    # The main-session marker never leaks in from the shell that runs this suite (GCALAUTONOMY1219).
+    if env is None:
+        env = {k: v for k, v in os.environ.items() if k != "MARVEEN_MAIN_SESSION_ID"}
+    p = subprocess.run([sys.executable, "-I", "-S", gate], input=data, capture_output=True, env=env)
     return p.returncode, p.stdout.decode(), p.stderr.decode()
 
 
@@ -397,6 +400,167 @@ with tempfile.TemporaryDirectory() as td:
             if not (rx and rx.search(t))]
     check("settings matcher: a known calendar server's other tools still reach the gate (unknown write -> deny)",
           not kept, f"not routed={kept}")
+
+    # GCALAUTONOMY1219: the calendar_invite autonomy level (Dani 46879 / 46973, Samu 47024).
+    lvl = make_root(os.path.join(td, "lvl"))
+    os.makedirs(os.path.join(lvl, "agents", "samu"))
+    lcon = sqlite3.connect(os.path.join(lvl, "store", "claudeclaw.db"))
+    lcon.execute("CREATE TABLE action_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,"
+                 " type TEXT NOT NULL, agent_id TEXT, keys TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL, dedup TEXT)")
+    lcon.commit()
+    lcon.close()
+
+    def set_level(level, missing=False, **extra):
+        cat = {"key": "calendar_invite", "level": level, "locked": False, "maxLevel": 3}
+        cat.update(extra)
+        cats = [{"key": "email_send", "level": 3, "locked": False, "maxLevel": 3}] + ([] if missing else [cat])
+        with open(os.path.join(lvl, "store", "autonomy-config.json"), "w") as fh:
+            json.dump({"categories": cats}, fh)
+
+    def set_env_file(text):
+        p = os.path.join(lvl, ".env")
+        if text is None:
+            if os.path.exists(p):
+                os.unlink(p)
+            return
+        with open(p, "w") as fh:
+            fh.write(text)
+
+    def env_with(marker):
+        e = {k: v for k, v in os.environ.items() if k != "MARVEEN_MAIN_SESSION_ID"}
+        if marker is not None:
+            e["MARVEEN_MAIN_SESSION_ID"] = marker
+        return e
+
+    def at(tool, ti, cwd=lvl):
+        p = {"tool_name": tool, "tool_input": ti}
+        if cwd is not None:
+            p["cwd"] = cwd
+        return p
+
+    def log_rows():
+        c = sqlite3.connect(os.path.join(lvl, "store", "claudeclaw.db"))
+        rows = c.execute("SELECT type, agent_id, keys, summary FROM action_log ORDER BY id").fetchall()
+        c.close()
+        return rows
+
+    def l3_run(payload, marker="marveen"):
+        before = len(log_rows())
+        code, out, err = run(lvl, payload, env=env_with(marker))
+        return code, out, err, log_rows()[before:]
+
+    THREE = dict(INVITE, attendees=[{"email": "a@pelda.hu"}, {"email": "b@masik.hu"}, "c@pelda.hu"])
+    set_env_file(None)
+    set_level(3)
+
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE))
+    keys = json.loads(new[0][2]) if len(new) == 1 else {}
+    check("L3 + main session + 3 attendees -> allowed without approval, one calendar_invite_sent row",
+          code == 0 and "jovahagyas nelkul" in out and len(new) == 1 and new[0][0] == "calendar_invite_sent"
+          and new[0][1] == "marveen" and keys.get("attendee_count") == 3 and keys.get("attendee_domains") == "pelda.hu, masik.hu"
+          and keys.get("op") == "calendar.create_event" and keys.get("start") == THREE["startTime"],
+          f"exit={code} out={out[:160]!r} err={err[:200]!r} rows={new}")
+    check("L3 log row: no address in the clear (only the count and the domains)",
+          len(new) == 1 and "a@pelda.hu" not in new[0][2] + new[0][3] and "b@masik.hu" not in new[0][2] + new[0][3],
+          f"rows={new}")
+    check("L3 pass consumes no approval", unconsumed(lvl) == 0, f"unconsumed={unconsumed(lvl)}")
+
+    for name, marker in (("a sub-agent's marker", "samu"), ("no marker", None), ("an empty marker", ""), ("a blank marker", "  ")):
+        code, out, err, new = l3_run(at(NEW_CREATE, THREE), marker=marker)
+        check(f"L3, {name} -> approval needed (level 2), no log row",
+              code == 2 and "horgony:" in err and "nem a fo session" in err and not new, f"exit={code} err={err[:240]!r} rows={new}")
+
+    for name, cwd in (("a sub-agent folder", os.path.join(lvl, "agents", "samu")), ("no cwd", None),
+                      ("an empty cwd", ""), ("the store folder", os.path.join(lvl, "store"))):
+        code, out, err, new = l3_run(at(NEW_CREATE, THREE, cwd=cwd))
+        check(f"L3, main marker but cwd {name} -> approval needed, no log row",
+              code == 2 and "horgony:" in err and "munkakonyvtara" in err and not new, f"exit={code} err={err[:240]!r}")
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE, cwd=os.path.join(lvl, "agents", "samu", "..", "..")))
+    check("L3, cwd naming the root through .. -> allowed (realpath)", code == 0 and len(new) == 1, f"exit={code} err={err[:200]!r}")
+
+    ten = {"eventId": "e1", "addedAttendees": [{"email": f"a{i}@pelda.hu"} for i in range(4)],
+           "addedAttendeeEmails": [f"b{i}@pelda.hu" for i in range(3)], "attendees": [f"c{i}@pelda.hu" for i in range(2)],
+           "attendeeEmails": ["d0@pelda.hu"]}
+    code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__update-event", ten))
+    check("L3, 10 attendees across the four keys -> allowed", code == 0 and len(new) == 1
+          and json.loads(new[0][2]).get("attendee_count") == 10, f"exit={code} err={err[:200]!r}")
+    for key in ("attendees", "attendeeEmails", "addedAttendees", "addedAttendeeEmails"):
+        eleven = dict(ten)
+        eleven[key] = list(ten[key]) + ["x@pelda.hu"]
+        code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__update-event", eleven))
+        check(f"L3, 11 attendees (the 11th in {key}) -> approval needed", code == 2 and "horgony:" in err
+              and "11 resztvevo" in err and not new, f"exit={code} err={err[:240]!r}")
+    code, out, err, new = l3_run(at(NEW_CREATE, dict(INVITE, attendees="a@pelda.hu")))
+    check("L3, attendees not a list -> approval needed", code == 2 and "horgony:" in err and not new, f"exit={code} err={err[:200]!r}")
+
+    code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__create-events", {"events": [THREE]}))
+    check("L3, create-events -> DENIED, no approval path, no log row", code == 2 and "kotegelt" in err and "horgony:" not in err
+          and not new, f"exit={code} err={err[:200]!r}")
+    code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__brand-new-writer", THREE))
+    check("L3, an unknown write tool -> DENIED", code == 2 and "ismeretlen eszkoz" in err and not new, f"exit={code}")
+    code, out, err, new = l3_run(at(NEW_CREATE, dict(THREE, **{"bad-key": 1})))
+    check("L3, a non-[A-Za-z0-9_] key -> DENIED", code == 2 and "nem [A-Za-z0-9_]" in err and not new, f"exit={code}")
+    for tool, ti in (("mcp__google-drive__shareFile", {"fileId": "f1", "emailAddress": "a@pelda.hu", "role": "reader"}),
+                     ("mcp__server-google-calendar-mcp__manage-accounts", {"action": "add", "account_id": "x"})):
+        code, out, err, new = l3_run(at(tool, ti))
+        check(f"L3 calendar_invite, permission_change {tool.rsplit('__', 1)[-1]} -> approval needed, no level note",
+              code == 2 and "horgony:" in err and "Szint:" not in err and not new, f"exit={code} err={err[:200]!r}")
+
+    # The configured main id is the install .env's MAIN_AGENT_ID (trimmed), never the environment.
+    set_env_file("MAIN_AGENT_ID=fonok\n")
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE), marker="marveen")
+    check("L3, MAIN_AGENT_ID=fonok in .env, marker marveen -> approval needed", code == 2 and "nem a beallitott" in err
+          and not new, f"exit={code} err={err[:200]!r}")
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE), marker="fonok")
+    check("L3, MAIN_AGENT_ID=fonok in .env, marker fonok -> allowed, the row names fonok",
+          code == 0 and len(new) == 1 and new[0][1] == "fonok", f"exit={code} err={err[:200]!r}")
+    e = env_with("fonok")
+    e["MAIN_AGENT_ID"] = "samu"
+    code, out, err = run(lvl, at(NEW_CREATE, THREE), env=e)
+    check("L3, MAIN_AGENT_ID in the environment is ignored (the .env decides)", code == 0, f"exit={code} err={err[:200]!r}")
+    set_env_file("MAIN_AGENT_ID= fonok \r\n")
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE), marker="fonok\r")
+    check("L3, a CR/space-padded .env value and marker -> both trimmed, allowed", code == 0 and len(new) == 1,
+          f"exit={code} err={err[:200]!r}")
+    set_env_file("MAIN_AGENT_ID=\n")
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE), marker="marveen")
+    check("L3, an empty MAIN_AGENT_ID in .env is marveen, as the launchers do", code == 0 and len(new) == 1,
+          f"exit={code} err={err[:200]!r}")
+    set_env_file(None)
+
+    # Level reading, the email_send pattern.
+    set_level(3, missing=True)
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE))
+    check("calendar_invite missing from the config -> level 2 (approval), said so", code == 2 and "horgony:" in err
+          and "hianyzik" in err and not new, f"exit={code} err={err[:200]!r}")
+    with open(os.path.join(lvl, "store", "autonomy-config.json"), "w") as fh:
+        fh.write("{not json")
+    code, out, err, new = l3_run(at(NEW_CREATE, THREE))
+    check("unreadable autonomy config -> level 2 (approval)", code == 2 and "horgony:" in err and not new, f"exit={code}")
+    for name, kw in (("maxLevel 2", {"maxLevel": 2}), ("level 2", {"level": 2})):
+        set_level(**dict({"level": 3}, **kw))
+        code, out, err, new = l3_run(at(NEW_CREATE, THREE))
+        check(f"{name} -> approval needed, no log row", code == 2 and "horgony:" in err and not new, f"exit={code}")
+    for name, kw in (("level 1", {"level": 1}), ("locked, level 3", {"level": 3, "locked": True}), ("maxLevel 1", {"level": 3, "maxLevel": 1})):
+        set_level(**kw)
+        code, out, err, new = l3_run(at(NEW_CREATE, THREE))
+        check(f"{name} -> DENIED, no approval path", code == 2 and "szintje 1" in err and "horgony:" not in err and not new,
+              f"exit={code} err={err[:200]!r}")
+    set_level(1)
+    code, out, err = run(lvl, at(NEW_CREATE, {"summary": "Saját"}), env=env_with("marveen"))
+    check("level 1: the attendee-free primary create stays exempt (it reaches no one)", code == 0, f"exit={code} err={err[:200]!r}")
+    code, out, err, new = l3_run(at("mcp__google-drive__shareFile", {"fileId": "f1", "emailAddress": "a@pelda.hu", "role": "reader"}))
+    check("calendar_invite level 1 does not touch permission_change (approval path)", code == 2 and "horgony:" in err, f"exit={code}")
+
+    # No log row, no level-3 pass.
+    set_level(3)
+    lc = sqlite3.connect(os.path.join(lvl, "store", "claudeclaw.db"))
+    lc.execute("ALTER TABLE action_log RENAME TO action_log_gone")
+    lc.commit()
+    lc.close()
+    code, out, err = run(lvl, at(NEW_CREATE, THREE), env=env_with("marveen"))
+    check("L3, the action-log row cannot be written -> approval needed", code == 2 and "horgony:" in err
+          and "naplosor" in err, f"exit={code} err={err[:240]!r}")
 
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)

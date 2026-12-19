@@ -141,6 +141,14 @@ describe('a sub-agent never carries it', () => {
     expect(ap).toContain('const command = `${CHANNEL_TOKEN_UNSET} && ')
   })
 
+  it('the heartbeat workers (agent-worker.ts) unset it before claude (GCALAUTONOMY1219, Dani 47021)', () => {
+    const src = read('src/web/agent-worker.ts')
+    const launch = src.slice(src.indexOf('const launch ='), src.indexOf("execFileSync(TMUX, ['new-session'"))
+    expect(launch).toContain('`unset MARVEEN_MAIN_SESSION_ID; ` +')
+    expect(launch.indexOf('unset MARVEEN_MAIN_SESSION_ID')).toBeLessThan(launch.indexOf('shArg(claudeLaunchBin)'))
+    expect(exported('unset MARVEEN_MAIN_SESSION_ID;', { MARVEEN_MAIN_SESSION_ID: 'marveen' })).toBe('<unset>')
+  })
+
   it('the sub-agent respawn (watchdog.sh) unsets it before claude', () => {
     const sh = read('scripts/watchdog.sh')
     const cmd = sh.split('\n').find((l) => l.trim().startsWith('CMD="${ISO_ENV}'))
@@ -152,7 +160,7 @@ describe('a sub-agent never carries it', () => {
 describe('the name has no other reader, and the main session still does not set MARVEEN_AGENT_ID (Dani 46973)', () => {
   const ALLOWED = new Set([
     'scripts/channels.sh', 'scripts/channel-watchdog.sh', 'scripts/stuck-modal-guard.sh', 'scripts/watchdog.sh',
-    'src/web/channel-monitor.ts', 'src/web/agent-engine.ts',
+    'src/web/channel-monitor.ts', 'src/web/agent-engine.ts', 'src/web/agent-worker.ts',
     // the gate that will compare it with the main agent id (GCALAUTONOMY1219)
     'scripts/hooks/calendar-invite-gate.py',
   ])

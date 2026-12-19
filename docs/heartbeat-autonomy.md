@@ -41,9 +41,11 @@ level 2  → nem cselekszik magától; üzenetben javasolja, és vár a jóváha
 level 1  → csak listázza/jelzi, semmit nem tesz
 ```
 
-Hiányzó, olvashatatlan config vagy hiányzó kulcs esetén a default az 1. szint (csak jelez): ugyanaz, amit a `seed-config` minden kategóriára szállít. Így egy törölt vagy sérült config nem a legmegengedőbb szintre billenti a feladatot. (A levélkapu, `scripts/hooks/email-approval-gate.py`, ugyanerre a 2. szintet adja: ott a kimenő levél jóváhagyással még elmehet.)
+Hiányzó, olvashatatlan config vagy hiányzó kulcs esetén a default az 1. szint (csak jelez): ugyanaz, amit a `seed-config` minden kategóriára szállít (egy kivétel, a `calendar_invite`: lent). Így egy törölt vagy sérült config nem a legmegengedőbb szintre billenti a feladatot. (A levélkapu, `scripts/hooks/email-approval-gate.py`, ugyanerre a 2. szintet adja: ott a kimenő levél jóváhagyással még elmehet.)
 
-A legtöbb szintet az ágens promptja olvassa. Kettőt a szerver vagy egy hook is kikényszerít: az `email_send`-et a levélkapu (`scripts/hooks/email-approval-gate.py`), a `data_delete`-et a memória-törlés végpontja (`DELETE /api/memories/:id`, 3-as szint alatt csak jóváhagyott, egyszer felhasználható azonosítóval; lásd `docs/security-hardening.md`).
+A legtöbb szintet az ágens promptja olvassa. Hármat a szerver vagy egy hook is kikényszerít: az `email_send`-et a levélkapu (`scripts/hooks/email-approval-gate.py`), a `data_delete`-et a memória-törlés végpontja (`DELETE /api/memories/:id`, 3-as szint alatt csak jóváhagyott, egyszer felhasználható azonosítóval; lásd `docs/security-hardening.md`), a `calendar_invite`-ot a naptár-kapu (`scripts/hooks/calendar-invite-gate.py`).
+
+- `calendar_invite`: minden naptár-írás a mentes, résztvevő nélküli elsődleges-naptár esemény kivételével (résztvevős esemény, meglévő esemény módosítása vagy törlése, meghívóra adott válasz). A `seed-config` ezt egyedül 2-es szinten szállítja, mert a kapu tartaléka is 2: a kategória előtt minden ilyen hívás egyszeri gazda-jóváhagyást kért, és ez maradt a 2-es szint. Az 1-es szint tilt. A 3-as szinten a kapu jóváhagyás nélkül átengedi és egy `calendar_invite_sent` sort ír az action logba, de csak a fő ügynök sessionjének hívását (a fő indítók által exportált `MARVEEN_MAIN_SESSION_ID` egyezik a `.env` `MAIN_AGENT_ID`-jével, és a hívás munkakönyvtára a telepítés gyökere), és csak legfeljebb 10 résztvevővel; minden más hívás a 2-es szintre esik. A Drive-megosztás (`permission_change`) nem a szint alatt van, mindig jóváhagyást kér.
 
 ### Config-séma
 
