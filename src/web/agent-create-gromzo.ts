@@ -91,7 +91,10 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
     // the requester's name stands above the letter, so only an agent-name requester (as on a permission_change card)
     if (!isRequesterName(approval.agent_id)) return null
     const env = verifiedEnvelope(approval)
-    return env ? `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` : null
+    // GEMAILDEADLINE1220: the deadline on the card only, as on agent_create (the stored description, the envelope hash
+    // and the Slack/Teams text stay as they are)
+    const deadline = decisionDeadline(approval.timeout_at, lang)
+    return env ? `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` + (deadline ? `\n\n${deadline}` : '') : null
   }
   return null
 }
