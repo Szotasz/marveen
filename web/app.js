@@ -5019,13 +5019,15 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
     if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
     else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : engineStartErrorText(notStarted) }), { kind: 'warn', duration: 12000 })
     await loadAgents()
-    // Drop the operator straight into the Telegram tab of the new agent so
-    // the pairing step is in front of them -- easy to miss otherwise.
+    // CREATEOVERVIEW1219: the new agent opens on its Overview. A channel is optional, so it is a notice there with a
+    // button to the Channel tab, not the tab itself (whose footer Delete read as if it deleted the channel).
     // CODEXAGENTUX1214: a Codex agent has no channel and starts only after its own Codex login: that is its next step.
     try {
       await openAgentDetail(name)
-      if (currentAgent && currentAgent.name === name && currentAgent.engine === 'codex') showCodexLoginStep()
-      else switchAgentTab('channel')
+      if (currentAgent && currentAgent.name === name) {
+        if (currentAgent.engine === 'codex') showCodexLoginStep()
+        else if (!agentOwnChannelConnected(currentAgent)) document.getElementById('agentNoChannelNotice').hidden = false
+      }
     } catch { /* detail open failed, list refresh already happened */ }
   } catch (err) {
     showToast(`${t('common.error')}: ${err.message}`, 'error')
@@ -5576,6 +5578,7 @@ async function openMarveenDetail() {
   document.getElementById('deleteAgentBtn').style.display = 'none'
 
   document.getElementById('detailAvatarGallery').hidden = true
+  document.getElementById('agentNoChannelNotice').hidden = true
   switchAgentTab('overview')
   openModal(agentDetailOverlay)
 }
@@ -6273,6 +6276,8 @@ async function openAgentDetail(agentName) {
 
   // Reset to first tab, hide avatar gallery
   document.getElementById('detailAvatarGallery').hidden = true
+  // Only the create shows it, after this function: an agent left without a channel on purpose is not nagged.
+  document.getElementById('agentNoChannelNotice').hidden = true
   switchAgentTab('overview')
   openModal(agentDetailOverlay)
 }
@@ -6819,6 +6824,14 @@ document.getElementById('agentTabNav').addEventListener('click', (e) => {
   const btn = e.target.closest('.tab-btn')
   if (!btn) return
   switchAgentTab(btn.dataset.tab)
+})
+
+// CREATEOVERVIEW1219: the new agent's "no channel" notice on the Overview tab
+document.getElementById('agentNoChannelConnect').addEventListener('click', () => {
+  switchAgentTab('channel')
+})
+document.getElementById('agentNoChannelClose').addEventListener('click', () => {
+  document.getElementById('agentNoChannelNotice').hidden = true
 })
 
 let currentChannelProvider = 'telegram'

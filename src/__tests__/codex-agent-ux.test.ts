@@ -99,9 +99,10 @@ describe('a Codex agent\'s settings tab', () => {
 })
 
 describe('after a Codex agent\'s create', () => {
-  it('the page opens the Codex login on the Settings tab, a Claude agent still the channel tab', () => {
+  it('the page opens the Codex login on the Settings tab, a Claude agent stays on the Overview', () => {
     const create = fnSource("document.getElementById('wizardCreateBtn').addEventListener('click', async () => {")
-    expect(create).toContain("if (currentAgent && currentAgent.name === name && currentAgent.engine === 'codex') showCodexLoginStep()\n      else switchAgentTab('channel')")
+    expect(create).toContain("if (currentAgent.engine === 'codex') showCodexLoginStep()")
+    expect(create).not.toContain('switchAgentTab(')
     const calls: string[] = []
     const document = {
       getElementById: (id: string) => ({

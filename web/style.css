@@ -2402,6 +2402,14 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-color: rgba(200, 140, 40, 0.3);
 }
 .tg-notice-warn svg { color: #c88c28; }
+/* A new agent's Overview: no channel yet (text, button to the Channel tab, close). */
+.agent-no-channel-notice { align-items: center; margin: 0 0 16px; padding: 10px 14px; }
+.agent-no-channel-notice span { flex: 1 1 180px; min-width: 0; }
+.agent-no-channel-notice button { flex-shrink: 0; width: auto; }
+@media (max-width: 600px) {
+  .agent-no-channel-notice { flex-wrap: wrap; }
+  .agent-no-channel-notice .btn-secondary { order: 1; }
+}
 
 .tg-pairing-section {
   margin-top: 20px;

@@ -2824,6 +2824,11 @@
 
         <!-- Tab: Overview -->
         <div class="tab-panel" id="tabOverview">
+          <div class="tg-notice agent-no-channel-notice" id="agentNoChannelNotice" role="status" hidden>
+            <span data-i18n="agents.no_channel.text">Nincs csatorna bekötve. Az ügynök enélkül is használható, de Telegramról vagy más csatornáról nem lehet neki írni.</span>
+            <button type="button" class="btn-secondary btn-compact" id="agentNoChannelConnect" data-i18n="agents.no_channel.connect">Csatorna bekötése</button>
+            <button type="button" class="modal-close" id="agentNoChannelClose" aria-label="Bezárás" data-i18n-aria-label="common.btn.close">&times;</button>
+          </div>
           <div class="detail-top">
             <div class="detail-avatar-wrap">
               <div class="detail-avatar" id="agentDetailAvatar"></div>

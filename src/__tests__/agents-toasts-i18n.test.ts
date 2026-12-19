@@ -103,9 +103,9 @@ describe('the Agents page toasts come from the language files', () => {
       return toasts
     }
 
-    it('says the agent was created and its channel is to be connected, in both languages', async () => {
-      expect(await create('hu', { ok: true, data: {} })).toEqual(['Ügynök létrehozva. Kösd be a csatornáját a párosításhoz.'])
-      expect(await create('en', { ok: true, data: {} })).toEqual(['Agent created. Connect its channel to pair it.'])
+    it('says the agent was created, in both languages', async () => {
+      expect(await create('hu', { ok: true, data: {} })).toEqual(['Ügynök létrehozva.'])
+      expect(await create('en', { ok: true, data: {} })).toEqual(['Agent created.'])
     })
 
     it('a failure without a server error falls back to "unknown" in the dashboard language', async () => {
