@@ -60,6 +60,7 @@ import { startTeamsCredentialMonitor } from './web/teams-credential-monitor.js'
 import { startStuckInputWatcher } from './web/stuck-input-watcher.js'
 import { startMessageSeenSweep } from './web/message-seen-sweep.js'
 import { startMidTurnCommandWatcher } from './web/midturn-commands.js'
+import { scheduleModelUpgradeNotice } from './web/model-upgrade-notify.js'
 import { startInboxNudgeWatcher } from './web/inbox-nudge-watcher.js'
 import { startStuckToolCallWatcher } from './web/stuck-tool-call-watcher.js'
 import { startReauthHealer } from './web/reauth-healer.js'
@@ -710,6 +711,9 @@ export function startWebServer(port = 3420): http.Server {
 
   const midTurnCommandInterval = servicesOff ? undefined : startMidTurnCommandWatcher()
   if (!servicesOff) logger.info('Mid-turn command watcher started (3s poll)')
+
+  // MODELUPGRADEHINT1216: one owner message, two minutes after the start, about sub-agents on an older Claude model.
+  if (!servicesOff) scheduleModelUpgradeNotice()
 
   const stuckToolCallInterval = servicesOff ? undefined : startStuckToolCallWatcher()
   if (!servicesOff) logger.info('Stuck-tool-call watcher started (30s poll, 35s offset)')

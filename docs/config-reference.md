@@ -169,6 +169,33 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `AGENT_TOKENS` | boolean | `0` (ki) | Saját dashboard-token minden al-ügynöknek (`agents/<név>/.dashboard-token`), szerveroldali hatókörrel és azonosság-kötéssel; lásd `agens-azonositas-api.md` 8. fejezet | nem (az al-ügynök következő indításakor lép életbe) |
 | `SKILL_QUARANTINE` | boolean | `0` (ki) | Skill-karantén. Be: minden új vagy javított skill (javaslat, generálás, import) a gazda jóváhagyásáig vár. Ki (alapértelmezés): azonnal élesedik, a scan, a hash-kötés és egy auditsor (`store/skills-audit.jsonl`) mellett; ami a scan számára nem mutatható teljesen (például mert a találati lista elérte a felső korlátját), vagy amiben a scan erős mintát talál (hamisított címke vagy fejléc, utasítás-felülírás, láthatatlan Unicode, letöltött kód futtatása, hosszú kódolt blob), az jóváhagyásra vár. Kikapcsolni az API-n csak a dashboard-belépéssel lehet | nem |
 
+**Registry -- Ügynökök modul (részlet):**
+
+| Kulcs | Típus | Alapérték | Leírás | Újraindítás |
+|-------|-------|-----------|--------|-------------|
+| `MODEL_UPGRADE_NOTIFY` | boolean | `1` (be) | Egyszeri üzenet a gazdának a dashboard indulása után, ha egy al-ügynök régebbi Claude-modellen fut, mint amit a családjából a dashboard kínál | igen (a dashboard következő indításakor) |
+
+#### `MODEL_UPGRADE_NOTIFY`: jelzés újabb Claude-modellről
+
+Ha egy al-ügynöknél konkrét Claude-modell van rögzítve (például `claude-sonnet-4-6`), és a
+dashboard modellválasztójában ugyanabból a családból (Opus, Sonnet, Haiku, Fable) újabb is van,
+az ügynök kártyáján egy „↑ Sonnet 5.5” jelvény jelenik meg, a beállításaiban pedig a modellválasztó
+alatt egy sor „Átváltás” gombbal. A gomb csak kiválasztja az újabb modellt, a mentés a meglévő
+Mentés gombbal megy. Ha a telepített Claude CLI az újabb modellt még nem tudja elindítani, a jelzés
+ezt mondja, és gombot nem kínál; Telegram-üzenet ilyenkor nem megy, csak a CLI frissítése utáni
+első induláskor. Ha az újabb modell elveszítené a mostani 1M-es kontextust, a sor ezt is kimondja.
+
+Bekapcsolva (alapértelmezés) a dashboard indulása után két perccel egyetlen összesítő üzenet is
+megy a gazdának (`notifyOwner`, a tulajdonosi üzenetek nyelvén). Minden ügynök és új modell
+párosról csak egyszer szól: a már jelzett párokat a `store/model-upgrade-notified.json` tartja
+nyilván. Ha a küldés nem sikerül, nem jegyzi fel, és a következő induláskor újra próbálja. Ha később
+még újabb modell jelenik meg, arról ismét szól. A kapcsoló csak az üzenetet érinti, a kártya és a
+beállítások jelzését nem.
+
+Nem kap jelzést a fő ügynök (a modellje a telepítés alapbeállítását követi), az öröklött (`inherit`)
+modellű, a modellprofilt használó, a Codex-motoros és az egyéni szolgáltatón futó ügynök. Semmi nem vált át
+magától. Kikapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=0`, vagy a Beállítások oldalon.
+
 **Registry -- Heartbeat modul:**
 
 | Kulcs | Típus | Alapérték | Korlát | Újraindítás |

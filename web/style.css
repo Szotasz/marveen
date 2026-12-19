@@ -2018,6 +2018,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .agent-model-badge.haiku { background: var(--success-soft); color: var(--success); }
 /* The agent's custom provider was deleted: it will not start until it gets another model. */
 .agent-model-badge.provider-missing { background: var(--danger-soft); color: var(--danger); }
+/* MODELUPGRADEHINT1216: a newer Claude model of the same family is available (the tooltip says which). */
+.agent-model-badge.newer { background: transparent; border: 1px solid var(--accent); color: var(--accent); cursor: help; }
+/* The same hint under the model picker in the agent settings, with its "Switch" button. */
+.model-newer-row:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; font-size: 12px; color: var(--accent); }
+.model-newer-row .btn-secondary { width: auto; padding: 2px 10px; font-size: 12px; }
 
 /* Context-window-used badge (Agents grid card). Tiers mirror context-guard's
    own default actPct/hardPct (90%/97%) -- see contextPctBadgeHtml in app.js. */

@@ -1322,6 +1322,17 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
   {
+    // MODELUPGRADEHINT1216: one owner message after a dashboard start when a sub-agent pins an older Claude model
+    // than the dashboard offers in its family (src/web/model-upgrade-notify.ts). Read once, at the start.
+    key: 'MODEL_UPGRADE_NOTIFY',
+    type: 'boolean',
+    default: '1',
+    description: 'Modellfrissítés-jelzés: bekapcsolva a dashboard indulása után két perccel egyetlen üzenet megy a gazdának, ha egy al-ügynök rögzített Claude-modellen fut, és ugyanabból a családból újabb is választható (például Sonnet 4.6 helyett Sonnet 5.5). Minden ügynök és új modell párosról csak egyszer szól (store/model-upgrade-notified.json); ha a küldés nem sikerül, a következő indításkor újra próbálja. Olyan modellről, amit a telepített Claude CLI még nem tud elindítani, csak a CLI frissítése után szól. Semmit nem vált át magától: váltani az ügynök beállításaiban lehet. A kártyán látható jelzést ez a kapcsoló nem érinti. A fő ügynök, az öröklött modell, a Codex-motor és az egyéni szolgáltató kimarad. Alapértelmezés: bekapcsolva. A módosítás a dashboard következő indításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: true,
+  },
+  {
     // AGENTCREATEPR2-1119: a new way to create an agent (a request the owner approves in a channel), so off by default
     // and switching it on needs the owner's session.
     key: 'AGENT_CREATE_VIA_APPROVAL',
