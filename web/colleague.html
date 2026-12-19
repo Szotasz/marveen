@@ -72,6 +72,13 @@
   .cb-due.overdue { color: var(--danger); font-weight: 600; }
   .cb-due.soon { color: #d97706; font-weight: 600; }
   .cb-due.none { font-style: italic; }
+  /* Shared labels: the colour of the owner's label set as a left edge, so the page stays readable in both themes. */
+  .cb-labels { gap: 4px; margin: 4px 0; }
+  .cb-label { display: inline-block; border-radius: var(--radius-sm); padding: 0 6px; font-size: 0.75rem; background: var(--bg-input); color: var(--text); border-left: 4px solid var(--border); }
+  .cb-label-toggle { border: 1px dashed var(--border); background: transparent; border-radius: var(--radius-sm); padding: 2px; cursor: pointer; opacity: 0.55; }
+  .cb-label-toggle[aria-pressed="true"] { border-style: solid; opacity: 1; }
+  .cb-drive { font-size: 0.85rem; font-weight: 600; }
+  .cb-desc a, .cb-comment a { overflow-wrap: anywhere; }
   .cb-new .cb-project { flex: 0 1 200px; }
   .cb-detail { margin-top: 8px; padding: 8px 10px; background: var(--bg-input); border-radius: var(--radius-sm); }
   .cb-desc { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; font-size: 0.85rem; }

@@ -18,10 +18,10 @@ vi.mock('../web/board-access.js', async (orig) => {
   return { ...real, readBoardAccess: (p?: string) => real.readBoardAccess(p ?? CFG_FILE) }
 })
 
-import { initDatabase, createKanbanCard, getKanbanCard, getKanbanComments, archiveKanbanCard, getDb } from '../db.js'
+import { initDatabase, createKanbanCard, getKanbanCard, getKanbanComments, archiveKanbanCard, getDb, createLabel, addLabelToCard, getLabelsForCard } from '../db.js'
 import {
   normaliseBoardAccess, readBoardAccess, visibleAssignees, cardVisible, resolveBoardPerson, boardGateDecision,
-  isKanbanFamilyPath, ALL_CARDS, type BoardAccessConfig,
+  isKanbanFamilyPath, sharedLabelsFor, ALL_CARDS, type BoardAccessConfig,
 } from '../web/board-access.js'
 import { gateRequest, isAgentAllowed } from '../web/auth-gate.js'
 import { tryHandleBoard, buildBoardReport, cardDueDay } from '../web/routes/board.js'
@@ -522,6 +522,72 @@ describe('/api/board routes', () => {
   it('a broken config closes the routes too', async () => {
     writeCfg('{oops')
     expect((await call('GET', '/api/board/cards', { agent: 'alice-bot' })).status).toBe(403)
+  })
+})
+
+describe('shared labels (board-access.json sharedLabels)', () => {
+  beforeAll(() => { initDatabase(':memory:') })
+  beforeEach(() => {
+    getDb().prepare('DELETE FROM kanban_card_labels').run()
+    getDb().prepare('DELETE FROM labels').run()
+    getDb().prepare('DELETE FROM kanban_cards').run()
+    createLabel({ id: 'lab-offer', name: 'Offer', color: '#3b82f6' })
+    createLabel({ id: 'lab-site', name: 'Site work', color: '#10b981' })
+    createLabel({ id: 'lab-private', name: 'Private', color: '#64748b' })
+    createKanbanCard({ id: 'c-alice', title: 'Alice task', assignee: 'alice' })
+    createKanbanCard({ id: 'c-bob', title: 'Bob task', assignee: 'bob' })
+    addLabelToCard('c-alice', 'lab-offer')
+    addLabelToCard('c-alice', 'lab-private')
+    // Default share by name (case-insensitive) and id; bob has his own list, which replaces the default.
+    writeCfg({ ...RAW, sharedLabels: ['offer', 'lab-site', 'no such label'], people: { ...RAW.people, bob: { ...RAW.people.bob, sharedLabels: ['Private'] } } })
+  })
+
+  it('sharedLabelsFor: default list by id or name, a person list replaces it, an empty person list shares nothing', () => {
+    const all = [{ id: 'a', name: 'Offer' }, { id: 'b', name: 'Site' }, { id: 'c', name: 'Private' }]
+    const c = normaliseBoardAccess({ ...RAW, sharedLabels: ['site', 'a'], people: { ...RAW.people, dave: { ...RAW.people.dave, sharedLabels: [] }, bob: { ...RAW.people.bob, sharedLabels: ['c'] } } })
+    expect(sharedLabelsFor(c, 'alice', all).map((l) => l.id)).toEqual(['a', 'b'])
+    expect(sharedLabelsFor(c, 'bob', all).map((l) => l.id)).toEqual(['c'])
+    expect(sharedLabelsFor(c, 'dave', all)).toEqual([])
+    expect(sharedLabelsFor(c, 'ghost', all)).toEqual([])
+    expect(sharedLabelsFor(cfg(), 'alice', all)).toEqual([]) // no sharedLabels at all: nothing shared
+  })
+
+  it('the list and the card show only the shared labels; the response names the shared set', async () => {
+    const r = await call('GET', '/api/board/cards', { agent: 'alice-bot' })
+    expect(r.status).toBe(200)
+    expect((r.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-offer', 'lab-site'])
+    const card = (r.body.cards as Array<{ id: string; labels: Array<{ id: string }> }>).find((c) => c.id === 'c-alice')!
+    expect(card.labels.map((l) => l.id)).toEqual(['lab-offer'])
+    const one = await call('GET', '/api/board/cards/c-alice', { agent: 'alice-bot' })
+    expect((one.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-offer'])
+  })
+
+  it('puts on and takes off a shared label; an unshared or unknown label is the same 404 and changes nothing', async () => {
+    const on = await call('POST', '/api/board/cards/c-alice/labels', { agent: 'alice-bot', body: { label_id: 'lab-site' } })
+    expect(on.status).toBe(200)
+    expect((on.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-offer', 'lab-site'])
+    const off = await call('DELETE', '/api/board/cards/c-alice/labels/lab-offer', { agent: 'alice-bot' })
+    expect(off.status).toBe(200)
+    for (const label_id of ['lab-private', 'nope']) {
+      const add = await call('POST', '/api/board/cards/c-alice/labels', { agent: 'alice-bot', body: { label_id } })
+      expect(add.status, label_id).toBe(404)
+      expect(add.body).toEqual({ error: 'label not found' })
+      expect((await call('DELETE', `/api/board/cards/c-alice/labels/${label_id}`, { agent: 'alice-bot' })).status).toBe(404)
+    }
+    // The unshared label stays on the card, untouched by the colleague.
+    expect(getLabelsForCard('c-alice').map((l) => l.id).sort()).toEqual(['lab-private', 'lab-site'])
+  })
+
+  it('an invisible card is a 404 for labels too; the body is strict', async () => {
+    expect((await call('POST', '/api/board/cards/c-bob/labels', { agent: 'alice-bot', body: { label_id: 'lab-site' } })).status).toBe(404)
+    expect((await call('DELETE', '/api/board/cards/c-bob/labels/lab-site', { agent: 'alice-bot' })).status).toBe(404)
+    expect((await call('POST', '/api/board/cards/c-alice/labels', { agent: 'alice-bot', body: { label_id: 'lab-site', color: '#000' } })).status).toBe(400)
+    expect(getLabelsForCard('c-bob')).toEqual([])
+  })
+
+  it('a person with their own list sees that list, not the default', async () => {
+    const r = await call('GET', '/api/board/cards', { agent: 'team-bot', headers: { 'x-board-person': 'bob' } })
+    expect((r.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-private'])
   })
 })
 

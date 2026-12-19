@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import {
   listKanbanCards, getKanbanCard, createKanbanCard, moveKanbanCard, addKanbanComment, getKanbanComments,
   getKanbanSeqByIdPrefix, normaliseCardDate, KANBAN_STATUSES, type KanbanCard,
+  listLabels, getLabelsForCard, getLabelsForAllCards, addLabelToCard, removeLabelFromCard, type Label,
 } from '../../db.js'
 import { APP_TZ } from '../../config.js'
 import { logger } from '../../logger.js'
@@ -28,7 +29,7 @@ import { firstDisallowedBoardTextChar } from '../../board-text.js'
 import { json, readBodyOrRefuse } from '../http-helpers.js'
 import {
   readBoardAccess, resolveBoardPerson, visibleAssignees, cardVisible, assigneeAllowed, isScopedBoardAgent,
-  BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
+  sharedLabelsFor, BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
 } from '../board-access.js'
 import { fireKanbanDispatch, notifyUnblockedCards, statusChangeExtras, KANBAN_EVIDENCE_MAX_CHARS } from './kanban.js'
 import type { RouteContext } from './types.js'
@@ -48,6 +49,9 @@ const MOVE_FIELDS = ['status', 'evidence', 'sort_order'] as const
 // sort_order is a REAL column; a value this far out is a client bug, not a position.
 const SORT_ORDER_MAX = 1e12
 const COMMENT_FIELDS = ['content'] as const
+const LABEL_FIELDS = ['label_id'] as const
+// One answer for a label that does not exist and one that is not shared with this person.
+const LABEL_NOT_FOUND = 'label not found'
 
 function header(ctx: RouteContext, name: string): string | undefined {
   const v = ctx.req.headers[name]
@@ -63,6 +67,15 @@ interface Principal {
    * the move from the done-gate and is the actor on the status event. Every token path leaves it undefined.
    */
   humanAccount?: string
+  /** The labels board-access.json shares with this person (sharedLabelsFor), registry order. */
+  shared: Label[]
+}
+
+/** Only the shared labels of a card: an unshared label stays on the card, unseen here. */
+function sharedOf(p: Principal, labels: readonly Label[] | undefined): Array<Pick<Label, 'id' | 'name' | 'color'>> {
+  if (!labels?.length || !p.shared.length) return []
+  const ids = new Set(p.shared.map((l) => l.id))
+  return labels.filter((l) => ids.has(l.id)).map((l) => ({ id: l.id, name: l.name, color: l.color }))
 }
 
 /**
@@ -82,7 +95,7 @@ function principal(ctx: RouteContext): Principal | null {
       json(ctx.res, { error: 'the board is not available for this account', rule: 'board-scope' }, 403)
       return null
     }
-    return { agent: `colleague:${ctx.auth.colleague}`, person, visible: visibleAssignees(cfg, person.id), humanAccount: ctx.auth.colleague }
+    return { agent: `colleague:${ctx.auth.colleague}`, person, visible: visibleAssignees(cfg, person.id), humanAccount: ctx.auth.colleague, shared: sharedLabelsFor(cfg, person.id, listLabels()) }
   }
   const agent = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
   const cfg = readBoardAccess()
@@ -95,7 +108,7 @@ function principal(ctx: RouteContext): Principal | null {
     json(ctx.res, { error: r.error, rule: 'board-person' }, r.status)
     return null
   }
-  return { agent, person: r.person, visible: visibleAssignees(cfg, r.person.id) }
+  return { agent, person: r.person, visible: visibleAssignees(cfg, r.person.id), shared: sharedLabelsFor(cfg, r.person.id, listLabels()) }
 }
 
 /** The card when it exists, is not archived and is visible; else undefined (one answer for all three). */
@@ -277,8 +290,12 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     }
     const p = principal(ctx)
     if (!p) return true
-    const cards = listKanbanCards({ includeArchived: false, ...(statuses ? { statuses } : {}) }).filter((c) => cardVisible(p.visible, c))
-    json(res, { person: { id: p.person.id, name: p.person.name }, cards })
+    const byCard = p.shared.length ? getLabelsForAllCards() : new Map<string, Label[]>()
+    const cards = listKanbanCards({ includeArchived: false, ...(statuses ? { statuses } : {}) })
+      .filter((c) => cardVisible(p.visible, c))
+      .map((c) => ({ ...c, labels: sharedOf(p, byCard.get(c.id)) }))
+    const labels = p.shared.map((l) => ({ id: l.id, name: l.name, color: l.color }))
+    json(res, { person: { id: p.person.id, name: p.person.name }, cards, labels })
     return true
   }
 
@@ -366,7 +383,41 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     if (!p) return true
     const card = visibleCard(p, cardMatch[1]!)
     if (!card) { json(res, { error: NOT_FOUND }, 404); return true }
-    json(res, { ...card, comments: getKanbanComments(card.id) })
+    json(res, { ...card, labels: sharedOf(p, getLabelsForCard(card.id)), comments: getKanbanComments(card.id) })
+    return true
+  }
+
+  // A shared label on or off a visible card. Only a label board-access.json shares with this person; any other
+  // label id (absent or not shared) gets the same 404, so the answer never says which labels exist.
+  const cardLabelsMatch = path.match(/^\/api\/board\/cards\/([^/]+)\/labels$/)
+  if (cardLabelsMatch && method === 'POST') {
+    const p = principal(ctx)
+    if (!p) return true
+    const card = visibleCard(p, cardLabelsMatch[1]!)
+    if (!card) { json(res, { error: NOT_FOUND }, 404); return true }
+    const body = await strictBody(ctx, LABEL_FIELDS)
+    if (!body) return true
+    const label = typeof body.label_id === 'string' ? p.shared.find((l) => l.id === body.label_id) : undefined
+    if (!label) { json(res, { error: LABEL_NOT_FOUND }, 404); return true }
+    addLabelToCard(card.id, label.id)
+    logger.info({ id: card.id, label: label.id, agent: p.agent, person: p.person.id }, 'board: label added')
+    json(res, { ok: true, labels: sharedOf(p, getLabelsForCard(card.id)) })
+    return true
+  }
+  const cardLabelMatch = path.match(/^\/api\/board\/cards\/([^/]+)\/labels\/([^/]+)$/)
+  if (cardLabelMatch && method === 'DELETE') {
+    if (unknownParams(ctx, [])) return true
+    const p = principal(ctx)
+    if (!p) return true
+    const card = visibleCard(p, cardLabelMatch[1]!)
+    if (!card) { json(res, { error: NOT_FOUND }, 404); return true }
+    let labelId: string
+    try { labelId = decodeURIComponent(cardLabelMatch[2]!) } catch { labelId = '' }
+    const label = p.shared.find((l) => l.id === labelId)
+    if (!label) { json(res, { error: LABEL_NOT_FOUND }, 404); return true }
+    removeLabelFromCard(card.id, label.id)
+    logger.info({ id: card.id, label: label.id, agent: p.agent, person: p.person.id }, 'board: label removed')
+    json(res, { ok: true, labels: sharedOf(p, getLabelsForCard(card.id)) })
     return true
   }
 

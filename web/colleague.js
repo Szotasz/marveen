@@ -127,6 +127,43 @@
   // A project that looks like an offer or project number (letters, then a digit: ELSYS2026/P-281, PAB2026/A-12)
   // gets a colour picked by its leading letters, so every number of one company shares a colour without the page
   // knowing any company. A plain category (no digit) stays neutral. Returns 0..5, or -1 for neutral.
+  // The pieces of a text as plain strings and links: only http(s) URLs become links, and the punctuation that
+  // usually closes a sentence after a URL stays text. Returns [{ text }] and [{ url }] in order.
+  function linkParts(text) {
+    const out = []
+    if (typeof text !== 'string' || !text) return out
+    const re = /https?:\/\/[^\s<>"']+/gi
+    let last = 0
+    let m
+    while ((m = re.exec(text)) !== null) {
+      let url = m[0]
+      while (/[.,;:!?)\]]$/.test(url)) url = url.slice(0, -1)
+      if (m.index > last) out.push({ text: text.slice(last, m.index) })
+      out.push({ url })
+      last = m.index + url.length
+      re.lastIndex = last
+    }
+    if (last < text.length) out.push({ text: text.slice(last) })
+    return out
+  }
+
+  // The first Google Drive or Docs link in a text, or null: the card shows it as a one-tap button.
+  function driveLink(text) {
+    for (const part of linkParts(text)) {
+      if (!part.url) continue
+      try {
+        const host = new URL(part.url).hostname.toLowerCase()
+        if (host === 'drive.google.com' || host === 'docs.google.com') return part.url
+      } catch { /* not a URL after all */ }
+    }
+    return null
+  }
+
+  // A label colour from the server is used only when it reads as a CSS hex colour; anything else stays neutral.
+  function labelColor(color) {
+    return typeof color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color.trim()) ? color.trim() : null
+  }
+
   const PROJECT_HUES = 6
   function projectHue(project) {
     if (typeof project !== 'string') return -1
@@ -227,7 +264,34 @@
     const r = await api('GET', '/api/board/cards')
     if (sessionLost(r)) return
     if (!r.ok || !r.data) { msg('cb-fatal', t('colleague.err.generic', { code: r.status }), 'err'); return }
+    sharedLabels = Array.isArray(r.data.labels) ? r.data.labels : []
     render(r.data.cards || [])
+  }
+
+  // The labels the owner shares with this person (board-access.json): the only ones shown and the only ones
+  // the person may put on or take off. The page never creates or recolours a label.
+  let sharedLabels = []
+
+  // A text with its links clickable: every piece goes in as a text node or an <a> with the URL as both
+  // href and text, so nothing from the server is parsed as HTML.
+  function linkified(tag, text, cls) {
+    const e = el(tag, null, cls)
+    for (const part of linkParts(text)) {
+      if (part.text !== undefined) { e.append(document.createTextNode(part.text)); continue }
+      const a = el('a', part.url)
+      a.href = part.url
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      e.append(a)
+    }
+    return e
+  }
+
+  function labelPill(l) {
+    const pill = el('span', l.name, 'cb-label')
+    const color = labelColor(l.color)
+    if (color) pill.style.borderColor = color
+    return pill
   }
 
   // The card being dragged: its record and its status select, so a drop goes through the same move() as the select.
@@ -377,6 +441,12 @@
       box.append(badge)
     }
     box.append(el('span', c.title, 'cb-task-title'))
+    const labels = Array.isArray(c.labels) ? c.labels : []
+    if (labels.length) {
+      const row = el('div', null, 'cb-row cb-labels')
+      for (const l of labels) row.append(labelPill(l))
+      box.append(row)
+    }
     const meta = el('div', null, 'cb-row cb-task-meta')
     if (c.priority && c.priority !== 'normal') meta.append(el('span', priorityLabel(c.priority), `cb-badge ${c.priority}`))
     const due = dueText(c.due_date)
@@ -386,6 +456,14 @@
       meta.append(el('span', t(key, { date: due }), `cb-due${state === 'overdue' || state === 'soon' ? ` ${state}` : ''}`))
     } else if (c.status !== 'done') {
       meta.append(el('span', t('colleague.card.no_due'), 'cb-due none'))
+    }
+    const drive = driveLink(c.description)
+    if (drive) {
+      const a = el('a', t('colleague.card.drive'), 'cb-drive')
+      a.href = drive
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      meta.append(a)
     }
     if (meta.childElementCount) box.append(meta)
     const top = el('div', null, 'cb-row cb-task-actions')
@@ -445,14 +523,41 @@
     if (!r.ok || !r.data) { detail.replaceChildren(el('p', t('colleague.err.generic', { code: r.status }), 'cb-msg err')); return }
     const card = r.data
     detail.replaceChildren()
-    if (card.description) detail.append(el('p', card.description, 'cb-desc'))
+    if (card.description) detail.append(linkified('p', card.description, 'cb-desc'))
+    if (sharedLabels.length) {
+      detail.append(el('strong', t('colleague.card.labels')))
+      const on = new Set((Array.isArray(card.labels) ? card.labels : []).map((l) => l.id))
+      const row = el('div', null, 'cb-row cb-labels')
+      const lout = el('p', null, 'cb-msg err')
+      lout.hidden = true
+      for (const l of sharedLabels) {
+        const b = el('button', null, 'cb-label-toggle')
+        b.type = 'button'
+        b.setAttribute('aria-pressed', String(on.has(l.id)))
+        b.append(labelPill(l))
+        b.addEventListener('click', async () => {
+          b.disabled = true
+          const path = `/api/board/cards/${encodeURIComponent(id)}/labels`
+          const res = on.has(l.id)
+            ? await api('DELETE', `${path}/${encodeURIComponent(l.id)}`)
+            : await api('POST', path, { label_id: l.id })
+          b.disabled = false
+          if (sessionLost(res)) return
+          if (!res.ok) { lout.textContent = t('colleague.err.generic', { code: res.status }); lout.hidden = false; return }
+          // The list carries the labels too: reload it, and the open card is shown again by renderCard.
+          load()
+        })
+        row.append(b)
+      }
+      detail.append(row, lout)
+    }
     detail.append(el('strong', t('colleague.card.comments')))
     const comments = Array.isArray(card.comments) ? card.comments : []
     if (!comments.length) detail.append(el('p', t('colleague.card.no_comments'), 'cb-muted'))
     for (const cm of comments) {
       const p = el('p', null, 'cb-comment')
       const when = typeof cm.created_at === 'number' ? new Date(cm.created_at * 1000).toLocaleString(lang) : ''
-      p.append(el('span', `${cm.author || ''} ${when}`.trim(), 'cb-muted'), document.createTextNode(cm.content || ''))
+      p.append(el('span', `${cm.author || ''} ${when}`.trim(), 'cb-muted'), linkified('span', cm.content || ''))
       detail.append(p)
     }
     const form = el('form', null, 'cb-row')

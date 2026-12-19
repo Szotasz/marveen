@@ -3469,6 +3469,8 @@ window._i18n.en = {
   'colleague.card.comment_submit': 'Comment',
   'colleague.card.open': 'Details',
   'colleague.card.close': 'Close',
+  'colleague.card.labels': 'Labels',
+  'colleague.card.drive': 'Drive folder',
   'colleague.err.conflict': 'Someone changed this task in the meantime. The list was refreshed.',
   'colleague.err.session': 'Your session has ended. Please sign in again.',
   'colleague.err.generic': 'That did not work ({code}).',

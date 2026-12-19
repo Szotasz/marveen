@@ -18,7 +18,8 @@ Two kinds of caller use the scoped board:
 
 Code: `src/web/board-access.ts` (config, visibility, gate),
 `src/web/routes/board.ts` (routes), wired in `src/web.ts`. Tests:
-`src/__tests__/board-access.test.ts`, `src/__tests__/colleague-login.test.ts`.
+`src/__tests__/board-access.test.ts`, `src/__tests__/colleague-login.test.ts`,
+`src/__tests__/colleague-board-links.test.ts`.
 
 ## Prerequisite: per-agent tokens
 
@@ -57,6 +58,16 @@ scoped, whatever `X-Agent-Id` it carries.
 - `senderIds`: chat sender ids (strings; numbers are accepted and converted)
   that identify the person when one agent serves several people.
 - `agents`: the sub-agents that are scoped, and the people each one serves.
+- `sharedLabels` (optional, top level and per person): the part of the owner's
+  ONE label set (the kanban `labels` table) that the board shows. An entry is a
+  label id or a label name (case-insensitive); one that names no label is
+  ignored. The top-level list is the default for everyone; a person's own
+  `sharedLabels` replaces it for that person, and an empty list shares nothing.
+  Without either, no label is shared. A colleague sees only the shared labels
+  of a card and may put on or take off only those; an unshared label stays on
+  the card, unseen and untouched. The board never creates, renames or
+  recolours a label: that stays on the owner's dashboard, so the colours stay
+  one set.
 
 Normalisation is fail-closed:
 
@@ -110,11 +121,13 @@ Runs in `web.ts` after authentication and before any route handler:
 
 | Method and path | Body / query | Result |
 |---|---|---|
-| `GET /api/board/cards` | `?status=planned,in_progress` (optional) | `{ person, cards }`, visible non-archived cards |
-| `GET /api/board/cards/:id` | | the card plus `comments`; 404 when missing, archived OR invisible (one answer for all three) |
+| `GET /api/board/cards` | `?status=planned,in_progress` (optional) | `{ person, cards, labels }`, visible non-archived cards, each with its shared `labels`; the top-level `labels` is the set shared with the person |
+| `GET /api/board/cards/:id` | | the card plus its shared `labels` and `comments`; 404 when missing, archived OR invisible (one answer for all three) |
 | `POST /api/board/cards` | `{ title, description?, assignee?, priority?, due_date?, project? }` | new `planned` card; `title` at most 300 characters (400 above that); `assignee` defaults to the person's first assignee and must be inside the visible set (403 otherwise) |
 | `POST /api/board/cards/:id/comments` | `{ content }` | comment authored by the person's `name`, set server-side; a `#hex8` card reference becomes `#seq` only for a card the person can see |
 | `POST /api/board/cards/:id/move` | `{ status, evidence?, sort_order? }` | moved with the person's `name` as audit actor (a colleague session: `colleague:<account>`); compare-and-set on the status read (409 on a concurrent change); an agent's `done` without `evidence` is held at `testing`. Without `sort_order` the card keeps its own place; with it, the card takes that place in the column (a reorder inside `done` is not held at `testing`, a reorder inside `in_progress` does not re-dispatch) |
+| `POST /api/board/cards/:id/labels` | `{ label_id }` | puts a shared label on the card; `{ ok, labels }`. A label that does not exist and one not shared with the person are the same 404 (`label not found`) |
+| `DELETE /api/board/cards/:id/labels/:labelId` | | takes a shared label off; same 404 rule |
 | `GET /api/board/report` | `?date=YYYY-MM-DD` (optional, default today in `APP_TZ`) | `{ person, date, timezone, groups, text }` |
 
 Bodies are strict: an unknown field, a non-object body or an unknown query
@@ -203,6 +216,12 @@ a browser and see only the board cards their `board-access.json` person may
 see, with read and write: list, create a card, comment, change status. Nothing
 else of the dashboard is reachable with that login: no agents, memory,
 settings, schedules, messages, owner kanban, or other people's cards.
+
+On the page, the links in a card's description and comments are clickable
+(http and https only, opened in a new tab), and the first Google Drive or
+Docs link of the description is a button on the card itself. The shared
+labels (`sharedLabels` above) show on the card in the owner's colours, and
+the card details let the person put one on or take it off.
 
 Code: `src/web/colleague-accounts.ts` (accounts), `src/web/colleague-sessions.ts`
 (sessions), `src/web/colleague-gate.ts` (the path fence),
