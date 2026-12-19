@@ -1585,6 +1585,9 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (agentGetsGovernanceGates(name)) injectDbWriteGate(existing)
   // (f) mxd's run dir, the MXD env names, the gromzo-channel entry points (MXDAGENTSOCKID1106): every sub-agent
   if (agentGetsGovernanceGates(name)) injectMxdPathGate(existing)
+  // (g) Calendar writes and Drive sharing need the owner's one-shot approval (GCALGATESUB1219): every sub-agent; the
+  // main agent's entry is repo-shipped in the tracked .claude/settings.json.
+  if (agentGetsGovernanceGates(name)) injectCalendarInviteGate(existing)
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
@@ -2776,6 +2779,31 @@ export function injectMxdPathGate(existing: Record<string, unknown>): void {
   const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
   hooks.PreToolUse = [
     ...prev.filter((e) => !JSON.stringify(e).includes('mxd-path-gate.mjs')),
+    entry,
+  ]
+}
+
+// Idempotently wire the calendar and sharing gate (GCALGATESUB1219): a Calendar write (an event with attendees, a
+// change, a deletion, a reply) and a Drive share need the owner's one-shot approval, as in the main session, whose
+// entry is repo-shipped in the tracked .claude/settings.json. Before this, only the main session ran the gate, so a
+// sub-agent with a Calendar or Drive MCP server wrote and shared unasked (measured 2026-12-19). The matcher is the
+// tracked entry's, verbatim (a test compares the two); the command is absolute, because a sub-agent's
+// $CLAUDE_PROJECT_DIR is agents/<name>, which has no scripts/ (ISSUE3426). Level 3 cannot apply here: the gate checks
+// the main session's id and the install-root cwd (calendar-invite-gate.py level3_refusal).
+export const CALENDAR_INVITE_GATE_MATCHER = '^mcp__(.*[-_])?(google-drive__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission)|calendar-google__.*|google-calendar__.*|drive-google__request_access)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events)$'
+export function injectCalendarInviteGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'calendar-invite-gate.py'))
+  if (isUnsafeHookCommand(command)) {
+    logger.error({ command }, 'calendar-invite-gate not wired: its script is missing (GCALGATESUB1219)')
+    return
+  }
+  const entry = { matcher: CALENDAR_INVITE_GATE_MATCHER, hooks: [gateHookHandler(command)] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('calendar-invite-gate.py')),
     entry,
   ]
 }
@@ -4028,6 +4056,10 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const mxdGateStale = ptu.some((e) => JSON.stringify(e).includes('mxd-path-gate.mjs')
     && (e as { matcher?: unknown })?.matcher !== MXD_PATH_GATE_MATCHER)
   const needMxdGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, mxdGateCmd) || mxdGateStale)
+  const calGateCmd = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'calendar-invite-gate.py'))
+  const calGateStale = ptu.some((e) => JSON.stringify(e).includes('calendar-invite-gate.py')
+    && (e as { matcher?: unknown })?.matcher !== CALENDAR_INVITE_GATE_MATCHER)
+  const needCalGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, calGateCmd) || calGateStale)
   // The destructive gate has the same two failure modes, plus a third that is
   // specific to it: it was hand-wired on 2026-09-08, so an install can carry a
   // correct-looking entry this code never wrote. Treat a stale matcher as
@@ -4051,7 +4083,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     && (!hookCommandWired(ptuJson, reviewerCmd) || reviewerStale)
   // Off with an entry still wired: the entry goes (see removeSecondReviewerGate).
   const dropReviewer = !agentGetsSecondReviewer(name, profile) && hasSecondReviewerHook(ptu)
-  if (!needApproval && !needEmail && !needPace && !needDbGate && !needMxdGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
+  if (!needApproval && !needEmail && !needPace && !needDbGate && !needMxdGate && !needCalGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needApproval) {
@@ -4062,6 +4094,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (needPace) injectSelfPaceGate(settings)
   if (needDbGate) injectDbWriteGate(settings)
   if (needMxdGate) injectMxdPathGate(settings)
+  if (needCalGate) injectCalendarInviteGate(settings)
   if (needDestructive) injectDestructiveGate(settings)
   if (needCredential) injectCredentialGate(settings)
   if (needReviewer) injectSecondReviewerGate(settings)
