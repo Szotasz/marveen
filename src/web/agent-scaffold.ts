@@ -5371,8 +5371,18 @@ export function ensureFleetBaseRulesSection(name: string, driveFolder: string): 
 // ensure*Section passes; a file already on the current root is not rewritten.
 // Returns true when the file changed, so the caller can log which agents were
 // re-anchored and from which foreign roots.
+//
+// HOSTMOVEMAINMD1218: the main agent's CLAUDE.md is the one at the project
+// root (as in ensureSoulSection), not agents/<main>/CLAUDE.md, which does not
+// exist. Before this the web.ts boot loop called the function for the main agent
+// too, but it looked in the empty agents/<main>/ dir and returned false, so the
+// main CLAUDE.md never followed a host move. Measured 2026-12-18 on a Linux
+// install moved from another home: its skill-lint line still named the old
+// home, which this user cannot read, so the email-approval gate (correctly,
+// fail-closed) counted `node <unreadable script>` as a possible send and denied
+// the linter run the CLAUDE.md makes mandatory after every skill edit.
 export function ensureProjectRootInClaudeMd(name: string): boolean {
-  const claudeMdPath = join(agentDir(name), 'CLAUDE.md')
+  const claudeMdPath = join(name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return false
   let existing: string
   try {
