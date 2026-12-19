@@ -81,16 +81,19 @@ print(int((time.time() - t) * 1000))
       'echo$(a)'.repeat(2000) + ' | bash',
       Array(2000).fill('eval `echo ls`').join('; '),
     ]
-    const t0 = Date.now()
+    // CPU time, not wall clock: the loop costs ~3s on an idle machine, so a 5s wall-clock ceiling went red whenever the
+    // suite shared the CPU with other jobs. A super-linear regression still burns CPU far past the ceiling.
+    const t0 = process.cpuUsage()
     for (const c of cmds) unverifiableSendConstruction(c, dir)
-    expect(Date.now() - t0).toBeLessThan(5000)
+    const cpu = process.cpuUsage(t0)
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(5000)
     const pyMs = Number(execFileSync('python3', ['-c', `
 import importlib.util, json, sys, time
 spec = importlib.util.spec_from_file_location("gate", ${JSON.stringify(GATE_PY)})
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
-t = time.time()
+t = time.process_time()
 for c in json.loads(sys.stdin.read()): g.unverifiable_send_construction(c, sys.argv[1])
-print(int((time.time() - t) * 1000))
+print(int((time.process_time() - t) * 1000))
 `, dir], { encoding: 'utf-8', input: JSON.stringify(cmds) }).trim())
     expect(pyMs).toBeLessThan(5000)
   })
