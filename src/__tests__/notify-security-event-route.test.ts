@@ -55,7 +55,8 @@ const EVENTS: Array<[string, string]> = [
   ['bridge ports', '🔌 Bridge port-lista változott (a dashboardról): + 5432 -- az eszköz SSH-kulcsa mostantól ezekre a helyi portokra forwardolhat.'],
 ]
 
-const sink = vi.fn()
+// PR-B: the sink reports whether the row was queued; a queued row is logged as relayed.
+const sink = vi.fn((_from: string, _content: string) => true)
 beforeEach(() => {
   lines.length = 0
   sink.mockClear()
@@ -72,7 +73,9 @@ describe('notifySecurityEvent on an install with no Telegram owner chat and no S
     cfg.provider = 'gromzo'; cfg.token = ''; cfg.chatId = ''
     await notifySecurityEvent(text)
     expect(sink).toHaveBeenCalledTimes(1)
-    expect(String(sink.mock.calls[0]![0])).toContain(text)
+    // NOTIFYGROMZOFOLLOW1218 PR-B: the sink takes (sender id, content); a security event goes as the owner-alert relay.
+    expect(sink.mock.calls[0]![0]).toBe('owner-alert')
+    expect(String(sink.mock.calls[0]![1])).toContain(text)
     expect(lines.some((l) => l.includes('"outcome":"relayed"'))).toBe(true)
     expect(lines.some((l) => l.includes(text))).toBe(false)
   })
@@ -117,7 +120,7 @@ describe('what the relayed notices carry', () => {
   it('the extra-hooks notice carries a 12-character digest prefix, never the full digest', async () => {
     cfg.provider = 'gromzo'; cfg.token = ''
     await notifySecurityEvent(EVENTS[3]![1])
-    const relayed = String(sink.mock.calls[0]![0])
+    const relayed = String(sink.mock.calls[0]![1])
     expect(relayed).toContain(BEFORE.slice(0, 12))
     expect(relayed).not.toContain(BEFORE)
     expect(relayed).not.toContain(AFTER)

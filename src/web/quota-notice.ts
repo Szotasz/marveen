@@ -577,7 +577,8 @@ export interface QuotaNoticeCycleDeps {
   notice: QuotaNoticeDeps
   /** store/owner-alert-outbox of this install. */
   outboxDir: string
-  /** Delivers one limit-monitor alert on the owner route (notifyOwner with kind 'limit-monitor'). */
+  /** Delivers one limit-monitor alert on the owner route (notifyOwnerFromOutbox with kind 'limit-monitor': on the
+   *  Gromzo relay a file's text is kept and framed as stored, never relayed as the dashboard's own; NOTIFYGROMZOFOLLOW1218). */
   ownerAlert: (text: string) => Promise<boolean>
   /** The per-plan probe wiring (quota-plan-probe.ts); `enabled` is the switch the probe round checks. */
   probeDeps: (enabled: () => boolean) => Promise<QuotaPlanProbeDeps>
@@ -613,7 +614,7 @@ export function startQuotaNotice(): void {
     running = true
     try {
       const deps = await liveQuotaNoticeDeps()
-      const [{ notifyOwner }, { liveQuotaPlanProbeDeps }, settings, agentConfig, plansState] = await Promise.all([
+      const [{ notifyOwnerFromOutbox }, { liveQuotaPlanProbeDeps }, settings, agentConfig, plansState] = await Promise.all([
         import('../notify.js'), import('./quota-plan-probe.js'), import('../settings-store.js'), import('./agent-config.js'),
         import('./claude-plans-state.js'),
       ])
@@ -623,7 +624,7 @@ export function startQuotaNotice(): void {
         notice: deps,
         // The same store dir limit-monitor.sh writes ($INSTALL_DIR/store).
         outboxDir: join(PROJECT_ROOT, 'store', OWNER_ALERT_OUTBOX),
-        ownerAlert: (text) => notifyOwner(text, { kind: 'limit-monitor' }),
+        ownerAlert: (text) => notifyOwnerFromOutbox(text, { kind: 'limit-monitor' }),
         probeDeps: (enabled) => liveQuotaPlanProbeDeps(
           enabled, () => Number(settings.getEffectiveSettingValue('QUOTA_PLAN_PROBE_MIN')) || 15,
           planOf, () => [MAIN_AGENT_ID, ...agentConfig.listAgentNames().filter((n) => n !== MAIN_AGENT_ID)],
