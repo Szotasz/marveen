@@ -15,7 +15,16 @@
 //   { "enabled": true,
 //     "people": { "<personId>": { "name": "...", "assignees": ["..."], "role": "self|lead|all",
 //                                 "reports": ["<personId>"], "senderIds": ["<chat sender id>"] } },
-//     "agents": { "<agentId>": { "people": ["<personId>"] } } }
+//     "agents": { "<agentId>": { "people": ["<personId>"] } },
+//     "sharedLabels": ["<label id or name>"] }
+//
+// Shared labels: the owner keeps ONE label set (the kanban `labels` table) and shares
+// a part of it with the colleague board. `sharedLabels` at the top is the default for
+// everyone; a person's own `sharedLabels` list replaces it for that person (an empty
+// list shares nothing). An entry is a label id or a label name (case-insensitive);
+// an entry that names no label is ignored. A colleague sees only the shared labels
+// of a card and may put on or take off only those; the rest stay on the card,
+// unseen, and the colleague board never creates or recolours a label.
 //
 // Normalisation is FAIL-CLOSED:
 //   - a missing file, or `enabled` anything but literal true -> the feature is off:
@@ -56,6 +65,8 @@ export interface BoardPerson {
    * agent name is kept; anything else reads as null (no vault section for the person).
    */
   vaultAgent: string | null
+  /** The person's own shared-label list (ids or names), or null to use the top-level default. */
+  sharedLabels: string[] | null
 }
 
 export interface BoardAccessConfig {
@@ -65,6 +76,8 @@ export interface BoardAccessConfig {
   people: Map<string, BoardPerson>
   /** agentId -> personIds (only ids present in `people`). */
   agents: Map<string, string[]>
+  /** The default shared-label list (label ids or names); a person's own list replaces it. */
+  sharedLabels: string[]
 }
 
 const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/
@@ -72,7 +85,7 @@ const TEXT_MAX = 200
 const LIST_MAX = 200
 
 export function defaultBoardAccess(): BoardAccessConfig {
-  return { enabled: false, broken: false, people: new Map(), agents: new Map() }
+  return { enabled: false, broken: false, people: new Map(), agents: new Map(), sharedLabels: [] }
 }
 
 function brokenBoardAccess(): BoardAccessConfig {
@@ -127,6 +140,7 @@ export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
       reports: stringList(p.reports),
       senderIds: stringList(p.senderIds, { allowNumbers: true }),
       vaultAgent: typeof p.vaultAgent === 'string' && VAULT_AGENT_RE.test(p.vaultAgent.trim()) ? p.vaultAgent.trim() : null,
+      sharedLabels: Array.isArray(p.sharedLabels) ? stringList(p.sharedLabels) : null,
     })
   }
   // Second pass: references must name a known person (exact id), never itself.
@@ -141,7 +155,26 @@ export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
     const people = isPlainObject(a) ? stringList(a.people).filter((pid) => out.people.has(pid)) : []
     out.agents.set(agentId, people)
   }
+  out.sharedLabels = stringList(raw.sharedLabels)
   return out
+}
+
+/**
+ * The labels shared with this person, in the order of `all` (the label registry). A person's own list replaces
+ * the default; an entry matches a label by exact id first, else by name (case-insensitive). An unknown person
+ * gets none.
+ */
+export function sharedLabelsFor<L extends { id: string; name: string }>(cfg: BoardAccessConfig, personId: string, all: readonly L[]): L[] {
+  const person = cfg.people.get(personId)
+  if (!person) return []
+  const entries = person.sharedLabels ?? cfg.sharedLabels
+  if (!entries.length) return []
+  const ids = new Set<string>()
+  for (const entry of entries) {
+    const hit = all.find((l) => l.id === entry) ?? all.find((l) => l.name.trim().toLowerCase() === entry.toLowerCase())
+    if (hit) ids.add(hit.id)
+  }
+  return all.filter((l) => ids.has(l.id))
 }
 
 export function readBoardAccess(path: string = BOARD_ACCESS_PATH): BoardAccessConfig {
