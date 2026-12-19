@@ -402,8 +402,8 @@ function setAsideOversized(name: string, file: string): boolean {
     let lang: 'hu' | 'en' = 'hu'
     try { lang = relayLang() } catch { /* the default */ }
     relayOwnerViaMainAgent(lang === 'en'
-      ? `A kept Gromzo alert file (${name}) was over 1 MiB, so it was not forwarded; it is set aside as ${name}.overflow.`
-      : `Egy várakozó Gromzo-riasztásfájl (${name}) 1 MiB-nál nagyobb volt, ezért nem továbbítottam; ${name}.overflow néven félretettem.`)
+      ? `A file of waiting alerts (${name}) grew over 1 MiB, so the alerts in it were not forwarded; the file is set aside as ${name}.overflow.`
+      : `Egy várakozó riasztásokat tartalmazó fájl (${name}) 1 MiB-nál nagyobb lett, ezért a benne lévő riasztásokat nem továbbítottam; a fájlt ${name}.overflow néven félretettem.`)
   }
   return true
 }

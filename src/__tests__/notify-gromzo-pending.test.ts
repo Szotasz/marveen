@@ -315,7 +315,7 @@ describe('the flush reads a bounded amount (plan v2 V3, Dani 46474 3a / 46489 1-
     expect(existsSync(scriptFile())).toBe(false)
     expect(existsSync(`${scriptFile()}.overflow`)).toBe(true)
     expect(seenTexts).toHaveLength(1)
-    expect(seenTexts[0]).toBe(`Egy várakozó Gromzo-riasztásfájl (${fmt.GROMZO_SCRIPT_PENDING_FILE}) 1 MiB-nál nagyobb volt, ezért nem továbbítottam; ${fmt.GROMZO_SCRIPT_PENDING_FILE}.overflow néven félretettem.`)
+    expect(seenTexts[0]).toBe(`Egy várakozó riasztásokat tartalmazó fájl (${fmt.GROMZO_SCRIPT_PENDING_FILE}) 1 MiB-nál nagyobb lett, ezért a benne lévő riasztásokat nem továbbítottam; a fájlt ${fmt.GROMZO_SCRIPT_PENDING_FILE}.overflow néven félretettem.`)
     // a second oversized file the same day: set aside again, no second alert
     writeFileSync(scriptFile(), big, { mode: 0o600 })
     expect(notify.flushGromzoPendingOwnerAlerts()).toBe(0)
