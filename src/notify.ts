@@ -339,7 +339,13 @@ function keptLineCount(): number {
 export async function noteGromzoColistenLiveness(liveness: 'alive' | 'down' | 'unknown', now: number = Date.now()): Promise<void> {
   if (liveness === 'unknown') return
   const mode = (await loadSetting())('NOTIFY_GROMZO')
-  if (mode !== 'on' && mode !== 'fallback') return
+  if (mode !== 'on' && mode !== 'fallback') {
+    // NOTIFYGROMZOFOLLOW1218 (2): off records no verdict, so a live flag left from before the switch went off would
+    // still say "alive" right after it is switched on again, until the next sweep. Clear it once: nothing is read or
+    // flushed, and an install that never switched the route on writes nothing.
+    if (gromzoMainLive) setGromzoMainLive(false)
+    return
+  }
   setGromzoMainLive(liveness === 'alive')
   if (liveness === 'alive') {
     lastGromzoWaitingSignalAt = 0
