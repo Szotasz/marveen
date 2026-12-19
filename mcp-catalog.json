@@ -250,5 +250,19 @@
     "authType": "none",
     "authNote": "Nincs auth. Headed mode-hoz adjuk hozzá az --headed flag-et az args-hoz.",
     "infoUrl": "https://github.com/microsoft/playwright-mcp"
+  },
+  {
+    "id": "health-vietnam",
+    "name": "Health Vietnam",
+    "description": "Zero-auth Streamable HTTP MCP: 12 read-only tools covering evidence-based medical guides, condition knowledge graphs, 16 core WHO Asia-Pacific clinical calculators (37 stateless formulas callable via MCP), methodology citations, and a 15-language healthcare directory. / Ingyenes, kulcs nélküli egészségügyi tudástár, WHO-alapú klinikai kalkulátorok és 15 nyelvű orvosi katalógus.",
+    "type": "remote",
+    "transport": "http",
+    "category": "search",
+    "icon": "🩺",
+    "url": "https://healthvietnam.com/mcp",
+    "env": {},
+    "authType": "none",
+    "authNote": "Zero-auth Streamable HTTP (no API key or OAuth required). Read-only reference tools; do not send personal patient data (PII/PHI). / Nem igényel API kulcsot vagy OAuth belépést; csak anonimizált paraméterek küldendők.",
+    "infoUrl": "https://github.com/healthvietnam/healthvietnam.com"
   }
 ]
