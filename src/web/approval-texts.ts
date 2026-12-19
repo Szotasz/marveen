@@ -23,8 +23,8 @@ export function formatExpiry(timeoutAt: number | null | undefined, lang: Approva
 export function decisionDeadline(timeoutAt: number | null | undefined, lang: ApprovalLang): string | null {
   if (!timeoutAt) return null
   return lang === 'en'
-    ? `Decide by: ${formatExpiry(timeoutAt, lang)}. After that the request expires and can no longer be approved.`
-    : `Döntési határidő: ${formatExpiry(timeoutAt, lang)}. Utána a kérés lejár, és már nem hagyható jóvá.`
+    ? `Decide by: ${formatExpiry(timeoutAt, lang)}. After that the request expires, and an approval no longer takes effect.`
+    : `Döntési határidő: ${formatExpiry(timeoutAt, lang)}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`
 }
 
 /** A wall-clock moment in an owner alert (the notify.ts tamper alerts): hu exactly as before. */

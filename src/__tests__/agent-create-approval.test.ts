@@ -178,7 +178,7 @@ describe('the vault entry a spec may name (Dani #2922 B1) and the open-request c
     const capped = await call('POST', '/api/agent-specs', { ...SPEC, name: 'Kutato9' })
     const t = db.getApproval(ids[1])!.timeout_at as number
     expect(capped.status).toBe(429)
-    expect(capped.body).toEqual({ error: `Too many open agent_create requests; a place frees up when the owner decides one, or at ${new Date(t * 1000).toISOString()} at the latest, when the oldest of them expires.`, frees_at: t })
+    expect(capped.body).toEqual({ error: `Too many of your open agent_create requests; a place frees up when the owner decides one of yours, or at ${new Date(t * 1000).toISOString()} at the latest, when the oldest of yours expires.`, frees_at: t })
     db.decideApproval({ approvalId: ids[0], status: 'rejected', evidence: OWNER })
     expect((await call('POST', '/api/agent-specs', { ...SPEC, name: 'Kutato9' })).status).toBe(201)
   })
@@ -191,7 +191,8 @@ describe('openCapRefusal (GDECSTALECORE1218)', () => {
     expect(openCapRefusal('x', open, 'samu', 3).frees_at).toBe(200)
     expect(openCapRefusal('x', open, 'samu', 4).frees_at).toBe(100)
     expect(openCapRefusal('x', open, 'bence', 3).frees_at).toBe(100)
-    expect(openCapRefusal('x', [{ agent_id: 'samu', timeout_at: null }], 'samu', 1)).toEqual({ error: 'Too many open x requests; a place frees up when the owner decides one.', frees_at: null })
+    expect(openCapRefusal('x', [{ agent_id: 'samu', timeout_at: null }], 'samu', 1)).toEqual({ error: 'Too many of your open x requests; a place frees up when the owner decides one of yours.', frees_at: null })
+    expect(openCapRefusal('x', [{ agent_id: 'geri', timeout_at: null }], 'samu', 1)).toEqual({ error: 'Too many open x requests; a place frees up when the owner decides one of them.', frees_at: null })
   })
 })
 

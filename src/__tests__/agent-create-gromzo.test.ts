@@ -74,7 +74,7 @@ describe('the capability probe, before every post', () => {
     expect(await postAgentCreateToGromzo(a, 'en', f.deps)).toBe('posted')
     const post = f.calls.find((c) => c.verb === 'decision_post')!
     // GDECSTALECORE1218: the card ends with the decision deadline as a moment (the stored description does not)
-    const deadline = `Decide by: ${formatExpiry(a.timeout_at, 'en')}. After that the request expires and can no longer be approved.`
+    const deadline = `Decide by: ${formatExpiry(a.timeout_at, 'en')}. After that the request expires, and an approval no longer takes effect.`
     expect(post).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'create_agent', fields: { title: 'New agent', body: `${renderAgentSpec(SPEC, a.content_hash!, 'en')}\n\n${deadline}`, spec_hash: a.content_hash } })
     expect(getApproval(a.id)!.action_description).not.toContain('Decide by')
     expect(JSON.stringify(post)).not.toContain('AZ ÜGYNÖK SAJÁT LEÍRÁSA')

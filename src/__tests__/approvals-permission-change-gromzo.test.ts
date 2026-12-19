@@ -327,7 +327,7 @@ describe('a permission_change request asked again, and the open cap', () => {
     const fourth = await pc('samu', H('4'))
     expect(fourth.status).toBe(429)
     expect(fourth.body).toEqual({
-      error: `Too many open permission_change requests; a place frees up when the owner decides one, or at ${new Date((now + 1000) * 1000).toISOString()} at the latest, when the oldest of them expires.`,
+      error: `Too many of your open permission_change requests; a place frees up when the owner decides one of yours, or at ${new Date((now + 1000) * 1000).toISOString()} at the latest, when the oldest of yours expires.`,
       frees_at: now + 1000,
     })
   })
@@ -337,7 +337,7 @@ describe('a permission_change request asked again, and the open cap', () => {
     expect(full.status).toBe(429)
     // the cap in all: the earliest expiry among all of them (each was filed with 24 hours)
     const all = db.listApprovals({ category: 'permission_change', limit: 50 }).map((r) => r.timeout_at as number)
-    expect(full.body.frees_at).toBe(Math.min(...all))
+    expect(full.body).toEqual({ error: `Too many open permission_change requests; a place frees up when the owner decides one of them, or at ${new Date(Math.min(...all) * 1000).toISOString()} at the latest, when the oldest of them expires.`, frees_at: Math.min(...all) })
     expect(routes.PERMISSION_CHANGE_MAX_OPEN).toBe(20)
     expect(routes.PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER).toBe(3)
   })

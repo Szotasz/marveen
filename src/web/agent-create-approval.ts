@@ -41,10 +41,13 @@ export const AGENT_CREATE_MAX_OPEN = 20
  *  requester's own are among all, so one of them expiring frees both). The owner deciding one frees a place sooner. */
 export function openCapRefusal(category: string, open: ReadonlyArray<{ agent_id: string; timeout_at: number | null }>, requester: string, perRequesterMax: number): { error: string; frees_at: number | null } {
   const own = open.filter((o) => o.agent_id === requester)
-  const times = (own.length >= perRequesterMax ? own : open).map((o) => o.timeout_at).filter((t): t is number => typeof t === 'number' && t > 0)
+  // Iris 47463: when the requester's own cap is full, only one of its own frees a place, and the text says so
+  const mine = own.length >= perRequesterMax
+  const times = (mine ? own : open).map((o) => o.timeout_at).filter((t): t is number => typeof t === 'number' && t > 0)
   const freesAt = times.length ? Math.min(...times) : null
-  const when = freesAt ? `, or at ${new Date(freesAt * 1000).toISOString()} at the latest, when the oldest of them expires` : ''
-  return { error: `Too many open ${category} requests; a place frees up when the owner decides one${when}.`, frees_at: freesAt }
+  const whose = mine ? 'yours' : 'them'
+  const when = freesAt ? `, or at ${new Date(freesAt * 1000).toISOString()} at the latest, when the oldest of ${whose} expires` : ''
+  return { error: `Too many ${mine ? 'of your ' : ''}open ${category} requests; a place frees up when the owner decides one of ${whose}${when}.`, frees_at: freesAt }
 }
 
 export async function fileAgentSpecRequest(body: unknown, requestedBy: string, deps: { setting: (k: string) => string; lang: 'hu' | 'en'; vaultReadable: VaultReadable }): Promise<FileResult> {

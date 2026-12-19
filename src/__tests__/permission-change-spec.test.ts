@@ -378,11 +378,11 @@ describe('the card\'s body', () => {
     const t = 1797789600
     const withT = (lang: 'hu' | 'en') => renderPermissionChange(verifiedPermissionChange({ ...filed(0), timeout_at: t } as Approval)!, lang)
     const hu = withT('hu').split('\n')
-    const huAt = hu.indexOf(`Döntési határidő: ${formatExpiry(t, 'hu')}. Utána a kérés lejár, és már nem hagyható jóvá.`)
+    const huAt = hu.indexOf(`Döntési határidő: ${formatExpiry(t, 'hu')}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`)
     expect(huAt).toBeGreaterThan(0)
     expect(hu[huAt + 1]).toMatch(/^A jóváhagyást az ügynök a megadása után /)
     const en = withT('en').split('\n')
-    const enAt = en.indexOf(`Decide by: ${formatExpiry(t, 'en')}. After that the request expires and can no longer be approved.`)
+    const enAt = en.indexOf(`Decide by: ${formatExpiry(t, 'en')}. After that the request expires, and an approval no longer takes effect.`)
     expect(enAt).toBeGreaterThan(0)
     expect(en[enAt + 1]).toMatch(/^The agent can use the approval once/)
     expect(body(0)).not.toContain('Döntési határidő')
