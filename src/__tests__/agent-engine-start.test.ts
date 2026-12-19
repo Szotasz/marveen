@@ -13,7 +13,7 @@ const harness = vi.hoisted(() => ({
   launcherError: null as Error | null,
   tmuxError: null as Error | null,
   // command is the expected tmux command; launcherOutput is the unsanitized launcher result.
-  command: 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR && export CODEX_HOME=/x && exec codex',
+  command: 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR MARVEEN_MAIN_SESSION_ID && export CODEX_HOME=/x && exec codex',
   launcherOutput: 'export CODEX_HOME=/x && exec codex',
 }))
 // Hoisted: agent-engine.ts imports settings-store.ts (CODEXRELAYMAINCFG1213), which reads STORE_DIR at import time,

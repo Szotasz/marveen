@@ -1242,6 +1242,8 @@ export function buildMainSessionRespawnCmd(opts: {
     // FLEETVENV923: same venv-first PATH as startAgentProcess and channels.sh.
     `export PATH="${fleetVenvPathPrefix()}/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"`,
     `&& export ${opts.channelStateEnv.name}=${shSingleQuote(opts.channelStateEnv.dir)}`,
+    // GCALMAINAGENTID1219: the main session's own agent id, the raw .env value as channels.sh exports it.
+    `&& export MARVEEN_MAIN_SESSION_ID=${shSingleQuote(opts.mainAgentId || MAIN_AGENT_ID || 'marveen')}`,
     // MCP startup-batch tuning (parity with channels.sh + startAgentProcess):
     // the --channels plugin is a stdio MCP server; the main session runs the
     // most MCP servers (filesystem/playwright/chrome + claude.ai connectors +

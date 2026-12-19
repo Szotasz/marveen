@@ -375,12 +375,15 @@ case "$CHANNEL_PROVIDER" in
   whatsapp) STATE_ENV_VAR="WHATSAPP_STATE_DIR" ;;
   teams)    STATE_ENV_VAR="TEAMS_STATE_DIR" ;;
   discord)  STATE_ENV_VAR="DISCORD_STATE_DIR" ;;
-  gromzo)   STATE_ENV_VAR="GROMZO_STATE_DIR" ;;  # no state dir: STATE_DIR_ENV stays empty (no .env)
+  gromzo)   STATE_ENV_VAR="GROMZO_STATE_DIR" ;;  # no state dir: no state-dir export (no .env)
   *)        STATE_ENV_VAR="TELEGRAM_STATE_DIR" ;;
 esac
 MAIN_CHAN_DIR="$INSTALL_DIR/.claude/channels/$CHANNEL_PROVIDER"
 STATE_DIR_ENV=""
 [ -f "$MAIN_CHAN_DIR/.env" ] && STATE_DIR_ENV="export ${STATE_ENV_VAR}=$(sh_single_quote "$MAIN_CHAN_DIR") && "
+# GCALMAINAGENTID1219: the main session's own agent id, the raw .env value as channels.sh exports it (MAIN_AGENT_ID
+# above is stripped for the session name).
+STATE_DIR_ENV="${STATE_DIR_ENV}export MARVEEN_MAIN_SESSION_ID=$(sh_single_quote "${_GZ_MAIN_ID:-marveen}") && "
 # FLEETVENV923: the fleet venv's bin/ first, exactly as channels.sh boots the
 # session -- a respawn must not hand it a different python3 (#1626 review).
 . "$INSTALL_DIR/scripts/fleet-venv-prefix.sh" 2>/dev/null || fleet_venv_prefix() { :; }

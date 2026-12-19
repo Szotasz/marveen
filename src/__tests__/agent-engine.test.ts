@@ -234,7 +234,7 @@ describe('Codex review regressions', () => {
   })
 
   it('T6 preserves the exact channel scrub command', () => {
-    expect(CHANNEL_TOKEN_UNSET).toBe('unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR')
+    expect(CHANNEL_TOKEN_UNSET).toBe('unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR MARVEEN_MAIN_SESSION_ID')
   })
 
   it('T8 never writes a sensitive value: no expansion, withheld names refused even forwarded, plain forwarding kept', () => {
