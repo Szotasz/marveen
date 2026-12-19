@@ -326,9 +326,18 @@ function startGromzoPost(post: (approval: Approval, lang: ApprovalLang) => Promi
 
 /** GDECSTALECORE1218 (Samu PRR_kwDOR8_v088AAAABfsgYOA): an open request handed back to its requester again whose Gromzo
  *  row never landed (the post at filing said unavailable, refused or old_mxd) is posted again, the post only: no second
- *  owner or main-agent notice. A request that has its row is returned as it is. */
+ *  owner or main-agent notice. A request that has its row is returned as it is. Dani 6422180728: at most one repost per
+ *  request in REPOST_WINDOW_MS, so a requester re-filing in a loop neither wakes the main agent with the post's own
+ *  alert (old_mxd, refused, not verifiable) nor probes mxd once per call. */
+export const REPOST_WINDOW_MS = 10 * 60_000
+const lastRepostAt = new Map<string, number>()
 function repostIfNeverPosted(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): void {
-  if (!getApprovalGromzoPost(approval.id)) void startGromzoPost(post, approval, lang)
+  if (getApprovalGromzoPost(approval.id)) return
+  const now = Date.now()
+  for (const [id, at] of lastRepostAt) if (now - at >= REPOST_WINDOW_MS) lastRepostAt.delete(id)
+  if (lastRepostAt.has(approval.id)) return
+  lastRepostAt.set(approval.id, now)
+  void startGromzoPost(post, approval, lang)
 }
 
 /** True only when the post said 'posted' within the wait. */

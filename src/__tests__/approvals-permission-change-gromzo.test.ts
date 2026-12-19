@@ -221,6 +221,33 @@ describe('a permission_change request asked again, and the open cap', () => {
     expect(h.ownerTexts).toHaveLength(1)
     expect(db.listApprovals({ category: 'permission_change', limit: 50 })).toHaveLength(1)
   })
+  it('a request that never gets its row, re-filed three times with the real poster: one repost and one main-agent alert in the window, one more after it (Dani 6422180728)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const { postApprovalToGromzo } = await import('../web/agent-create-gromzo.js')
+      const calls: string[] = []
+      // a capable mxd, and a request filed without its payload: every post ends not_verifiable with the main-agent alert
+      routes._setPermissionChangeGromzoPosterForTest((a, lang) => postApprovalToGromzo(a, lang, {
+        call: async (r) => { calls.push(String(r.verb)); return { ok: false, error: 'unknown_id' } },
+        alert: (text) => { db.createAgentMessage('system', 'marveen', text) },
+      }))
+      const alerts = () => (db.getDb().prepare("SELECT COUNT(*) AS n FROM agent_messages WHERE from_agent = 'system' AND to_agent = 'marveen' AND content LIKE '%NEM jelent meg a Gromzo-appban%'").get() as { n: number }).n
+      const first = await pc('samu', H('a'))
+      await settle()
+      expect(alerts()).toBe(1)
+      for (let i = 0; i < 3; i++) {
+        expect((await pc('samu', H('a'))).body.id).toBe(first.body.id)
+        await settle()
+      }
+      expect(alerts()).toBe(2)
+      expect(calls).toHaveLength(2)
+      vi.setSystemTime(Date.now() + routes.REPOST_WINDOW_MS)
+      await pc('samu', H('a'))
+      await settle()
+      expect(alerts()).toBe(3)
+      expect(h.ownerTexts).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
   for (const failed of ['unavailable', 'refused', 'old_mxd']) {
     it(`the first post said ${failed}: asked again, the same request (200) is posted again, the notice not repeated (Samu PRR_kwDOR8_v088AAAABfsgYOA)`, async () => {
       recording(failed)
