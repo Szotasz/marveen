@@ -14,7 +14,7 @@ import ts from 'typescript'
 
 const INSTALL = vi.hoisted(() => ({ root: '' }))
 const READY = vi.hoisted(() => ({ v: true }))
-const LOG = vi.hoisted(() => ({ error: [] as string[], warn: [] as string[] }))
+const LOG = vi.hoisted(() => ({ error: [] as string[], warn: [] as string[], errorArgs: [] as { obj: unknown; msg: string }[] }))
 const SETTINGS = vi.hoisted(() => ({ v: {} as Record<string, string> }))
 vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (k: string) => SETTINGS.v[k] ?? '' }))
 vi.mock('../web/main-gromzo-launch.js', async (orig) => {
@@ -33,7 +33,10 @@ vi.mock('../config.js', async (orig) => {
 vi.mock('../logger.js', async (orig) => {
   const a = await orig<typeof import('../logger.js')>()
   const wrap = Object.create(a.logger) as typeof a.logger
-  wrap.error = ((...args: unknown[]) => { LOG.error.push(String(args[args.length - 1])) }) as typeof a.logger.error
+  wrap.error = ((...args: unknown[]) => {
+    LOG.error.push(String(args[args.length - 1]))
+    if (args.length === 2) LOG.errorArgs.push({ obj: args[0], msg: String(args[1]) })
+  }) as typeof a.logger.error
   wrap.warn = ((...args: unknown[]) => { LOG.warn.push(`${JSON.stringify((args[0] as { file?: string })?.file ?? null)} ${String(args[args.length - 1])}`) }) as typeof a.logger.warn
   return { ...a, logger: wrap }
 })
@@ -47,6 +50,8 @@ const liveFile = () => join(STORE(), fmt.GROMZO_LIVE_FILE)
 const lines = (f: string) => (existsSync(f) ? readFileSync(f, 'utf-8').split('\n').filter(Boolean) : [])
 
 beforeEach(() => {
+  // NOTIFYOWNMEMQ1219: the dashboard's own held alerts live in the module; drain what a test left
+  notify.setOwnerRelaySink(() => true); notify.setGromzoPendingCheck(() => false); notify.flushGromzoPendingOwnerAlerts()
   notify.setOwnerRelaySink(null); notify.setOwnerRelayLang(() => 'hu'); notify.setGromzoPendingCheck(null)
   notify.setGromzoLiveSink(null); notify.setGromzoMainLive(false); READY.v = true; LOG.error.length = 0; LOG.warn.length = 0; SETTINGS.v = {}
   for (const f of [nodeFile(), scriptFile()]) for (const x of [f, `${f}.flushing`, `${f}.flushing.done`]) rmSync(x, { force: true })
@@ -82,14 +87,39 @@ describe('the real Gromzo route of deliverWithSlack', () => {
     expect(seen).toHaveLength(1)
     expect(seen[0]).toBe('[TESZT] proba')
   })
-  it("'fallback', the chain lost it and the channel is not alive -> kept, with a NEM ment ki error line", async () => {
+  it("'fallback', the chain lost it and the channel is not alive -> kept in the dashboard's memory (not the file), with a NEM ment ki error line", async () => {
     SETTINGS.v = { NOTIFY_GROMZO: 'fallback', NOTIFY_TELEGRAM_FALLBACK: '0' }
     notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
+    expect(await notify.deliverWithSlack('owner', 'proba', tg())).toBe(true)
+    expect(lines(nodeFile())).toEqual([])
+    expect(notify.ownPendingAlertCount()).toBe(1)
+    expect(LOG.error.some((m) => m.includes('NEM ment ki, var') && m.includes('memoriajaban'))).toBe(true)
+    const seen: string[] = []
+    notify.setOwnerRelaySink((_f, t) => { seen.push(t); return true })
+    notify.setGromzoPendingCheck(() => false)
+    expect(notify.flushGromzoPendingOwnerAlerts()).toBe(1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatch(/^(\[TESZT\] )?\(Nincs Slack-cél, a Telegram-tartalék ki van kapcsolva\.\) proba$/)
+  })
+  it("'fallback' in a process that is not the dashboard (no relay sink) -> kept in the file, with a NEM ment ki error line", async () => {
+    SETTINGS.v = { NOTIFY_GROMZO: 'fallback', NOTIFY_TELEGRAM_FALLBACK: '0' }
     expect(await notify.deliverWithSlack('owner', 'proba', tg())).toBe(true)
     const kept = lines(nodeFile())
     expect(kept).toHaveLength(1)
     expect(fmt.parsePendingLine(kept[0])!.text).toContain('(Nincs Slack-cél, a Telegram-tartalék ki van kapcsolva.) proba')
-    expect(LOG.error.some((m) => m.includes('NEM ment ki, var'))).toBe(true)
+    expect(notify.ownPendingAlertCount()).toBe(0)
+    expect(LOG.error.some((m) => m.includes('NEM ment ki, var') && m.includes('pending-fajlban'))).toBe(true)
+  })
+  it('the shutdown line: the count of the own alerts lost with the process, no text; nothing waits -> no line', async () => {
+    notify.noteOwnPendingAlertsAtShutdown()
+    expect(LOG.error.some((m) => m.includes('leallassal elvesztek'))).toBe(false)
+    SETTINGS.v = { NOTIFY_GROMZO: 'fallback', NOTIFY_TELEGRAM_FALLBACK: '0' }
+    notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
+    expect(await notify.deliverWithSlack('owner', 'titkos szoveg', tg())).toBe(true)
+    LOG.errorArgs.length = 0
+    notify.noteOwnPendingAlertsAtShutdown()
+    expect(LOG.errorArgs).toEqual([{ obj: { dropped: 1 }, msg: 'Ertesites ELVESZETT: a dashboard sajat, a memoriaban varo riasztasai a leallassal elvesztek (a Gromzo-csatorna nem elt)' }])
+    expect(JSON.stringify(LOG.errorArgs)).not.toContain('titkos')
   })
   it("'fallback', no Gromzo channel at all -> lost (false), ELVESZETT, nothing kept", async () => {
     SETTINGS.v = { NOTIFY_GROMZO: 'fallback', NOTIFY_TELEGRAM_FALLBACK: '0' }
@@ -157,6 +187,23 @@ describe('noteGromzoColistenLiveness: the co-listen probe decides the relay, bot
     await notify.noteGromzoColistenLiveness('alive', 0)
     await notify.noteGromzoColistenLiveness('down', 10_000_000)
     expect(LOG.error).toEqual([])
+  })
+  it('down with only an own alert waiting in memory -> the error line counts it (NOTIFYOWNMEMQ1219)', async () => {
+    SETTINGS.v = { NOTIFY_GROMZO: 'fallback', NOTIFY_TELEGRAM_FALLBACK: '0' }
+    notify.setOwnerRelaySink(() => false)
+    notify.setGromzoPendingCheck(() => true)
+    expect(await notify.deliverWithSlack('owner', 'var', vi.fn(async () => true))).toBe(true)
+    expect(notify.ownPendingAlertCount()).toBe(1)
+    await notify.noteGromzoColistenLiveness('alive', 0)
+    LOG.errorArgs.length = 0
+    await notify.noteGromzoColistenLiveness('down', 10_000_000)
+    expect(LOG.errorArgs.filter((e) => e.msg.includes('NEM ment ki, var')).map((e) => e.obj)).toEqual([{ waiting: 1 }])
+  })
+  it('the dashboard shutdown says how many own alerts were lost (index.ts, the shutdown handler)', () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../index.ts'), 'utf8')
+    const body = src.slice(src.indexOf('const shutdown = (): void => {'), src.indexOf('const hardKill = setTimeout('))
+    expect(body.length).toBeGreaterThan(0)
+    expect(body).toContain("    try { noteOwnPendingAlertsAtShutdown() } catch (err) { logger.warn({ err }, 'noteOwnPendingAlertsAtShutdown threw during shutdown') }\n")
   })
 })
 

@@ -33,7 +33,7 @@ import { startWebServer } from './web.js'
 import { removeCredentialTmpLeftovers } from './web/agent-package/remote.js'
 import { flushPendingPackageNotices, reapInterruptedPackageInstalls } from './web/agent-package/install.js'
 import { removeOrphanUpdatingTraces } from './web/agent-package/update.js'
-import { notifyOwner } from './notify.js'
+import { noteOwnPendingAlertsAtShutdown, notifyOwner } from './notify.js'
 import { endAllDetachedGroups } from './web/detached-groups.js'
 import { logger } from './logger.js'
 import { sweepBranchReflog } from './action-log.js'
@@ -453,6 +453,8 @@ const shutdown = (): void => {
     try { stopInviteMonitor() } catch (err) { logger.warn({ err }, 'stopInviteMonitor threw during shutdown') }
     try { stopChannelRequestWatcher() } catch (err) { logger.warn({ err }, 'stopChannelRequestWatcher threw during shutdown') }
     try { stopStoreWatcher() } catch (err) { logger.warn({ err }, 'stopStoreWatcher threw during shutdown') }
+    // NOTIFYOWNMEMQ1219: the dashboard's own alerts held in memory end with the process; the count goes to the log.
+    try { noteOwnPendingAlertsAtShutdown() } catch (err) { logger.warn({ err }, 'noteOwnPendingAlertsAtShutdown threw during shutdown') }
     if (stopDecaySweep) stopDecaySweep()
     if (digestTimer) clearTimeout(digestTimer)
     if (logRotationInterval) clearInterval(logRotationInterval)
