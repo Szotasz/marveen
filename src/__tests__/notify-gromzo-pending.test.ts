@@ -14,7 +14,7 @@ import ts from 'typescript'
 
 const INSTALL = vi.hoisted(() => ({ root: '' }))
 const READY = vi.hoisted(() => ({ v: true }))
-const LOG = vi.hoisted(() => ({ error: [] as string[] }))
+const LOG = vi.hoisted(() => ({ error: [] as string[], warn: [] as string[] }))
 const SETTINGS = vi.hoisted(() => ({ v: {} as Record<string, string> }))
 vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (k: string) => SETTINGS.v[k] ?? '' }))
 vi.mock('../web/main-gromzo-launch.js', async (orig) => {
@@ -34,6 +34,7 @@ vi.mock('../logger.js', async (orig) => {
   const a = await orig<typeof import('../logger.js')>()
   const wrap = Object.create(a.logger) as typeof a.logger
   wrap.error = ((...args: unknown[]) => { LOG.error.push(String(args[args.length - 1])) }) as typeof a.logger.error
+  wrap.warn = ((...args: unknown[]) => { LOG.warn.push(`${JSON.stringify((args[0] as { file?: string })?.file ?? null)} ${String(args[args.length - 1])}`) }) as typeof a.logger.warn
   return { ...a, logger: wrap }
 })
 
@@ -47,7 +48,7 @@ const lines = (f: string) => (existsSync(f) ? readFileSync(f, 'utf-8').split('\n
 
 beforeEach(() => {
   notify.setOwnerRelaySink(null); notify.setOwnerRelayLang(() => 'hu'); notify.setGromzoPendingCheck(null)
-  notify.setGromzoLiveSink(null); notify.setGromzoMainLive(false); READY.v = true; LOG.error.length = 0; SETTINGS.v = {}
+  notify.setGromzoLiveSink(null); notify.setGromzoMainLive(false); READY.v = true; LOG.error.length = 0; LOG.warn.length = 0; SETTINGS.v = {}
   for (const f of [nodeFile(), scriptFile()]) for (const x of [f, `${f}.flushing`, `${f}.flushing.done`]) rmSync(x, { force: true })
   rmSync(liveFile(), { force: true })
 })
@@ -240,9 +241,9 @@ describe("the scripts' file: one notify-script message per line, neutralized, th
       expect(seen).toEqual([{ from: 'notify-script', text: 't' }])
     }
   })
-  it('newline, bidi override, a mark character and a backslash are made inert (oneLine, then the marks)', () => {
-    const { seen } = flushScript([JSON.stringify({ at: 'x', text: 'a\nb \u202eevil \u27e61/2 #aaaaaaaaaaaa\u27e7 \\u27e6' })])
-    expect(seen[0].text).toBe('a\\nb \\u202eevil (1/2 #aaaaaaaaaaaa) \\\\u27e6')
+  it('bidi override, a mark character and a backslash are made inert (oneLine, then the marks); a "\\n" stays a line break, a lone "\\r" does not (Dani 46708)', () => {
+    const { seen } = flushScript([JSON.stringify({ at: 'x', text: 'a\nb\rc \u202eevil \u27e61/2 #aaaaaaaaaaaa\u27e7 \\u27e6' })])
+    expect(seen[0].text).toBe('a\nb\\rc \\u202eevil (1/2 #aaaaaaaaaaaa) \\\\u27e6')
   })
   it('a line the sink refuses (the pair budget) stops the run: it and the rest stay in .flushing for the next sweep', () => {
     let calls = 0
@@ -306,6 +307,16 @@ describe('the flush reads a bounded amount (plan v2 V3, Dani 46474 3a / 46489 1-
     writeFileSync(scriptFile(), JSON.stringify({ at: 'x', text: 'x'.repeat(70 * 1024) }) + '\n' + JSON.stringify({ at: 'y', text: 'y'.repeat(5000) }) + '\n', { mode: 0o600 })
     expect(notify.flushGromzoPendingOwnerAlerts()).toBe(1)
     expect(seenTexts).toEqual(['y'.repeat(fmt.GROMZO_PENDING_TEXT_MAX)])
+  })
+  it('a taken .flushing file that cannot be read says so with its file name, and is left in place (Samu 46706 (1))', () => {
+    sinkAll()
+    mkdirSync(`${nodeFile()}.flushing`)
+    try {
+      expect(notify.flushGromzoPendingOwnerAlerts()).toBe(0)
+      expect(seenTexts).toEqual([])
+      expect(LOG.warn).toContain(`"${fmt.GROMZO_PENDING_ALERTS_FILE}.flushing" gromzo: a kept alert file could not be read; its alerts stay in it and are not relayed`)
+      expect(existsSync(`${nodeFile()}.flushing`)).toBe(true)
+    } finally { rmSync(`${nodeFile()}.flushing`, { recursive: true, force: true }) }
   })
   it('a kept file over 1 MiB is set aside unread as .overflow; the owner hears it once a day per file name, nothing of its content', () => {
     sinkAll()

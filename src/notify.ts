@@ -331,7 +331,6 @@ function queueGromzoOwnerAlert(text: string, origin?: string): boolean {
   }
 }
 
-
 // SLACKNOTIFYGROMZO1218 (Samu 103584): a kept alert that only waits must not look delivered: an error line, at most
 // once per window, while the Gromzo channel is down and something waits.
 const GROMZO_WAITING_SIGNAL_MS = 60 * 60 * 1000
@@ -422,7 +421,11 @@ function takeKept(name: string): string | null {
 interface KeptRead { items: { raw: string; line: GromzoPendingLine }[]; rest: string[] }
 function readKeptBounded(file: string): KeptRead | null {
   let all: string[]
-  try { all = readFileSync(file, 'utf-8').split('\n').filter(Boolean) } catch { return null }
+  try { all = readFileSync(file, 'utf-8').split('\n').filter(Boolean) } catch (err) {
+    // Samu 46706 (1): an unreadable taken file is never overwritten, so its alerts stop for good: say so, by name.
+    logger.warn({ err, file: file.split('/').pop() }, 'gromzo: a kept alert file could not be read; its alerts stay in it and are not relayed')
+    return null
+  }
   const items: KeptRead['items'] = []
   let bytes = 0
   let skipped = 0
