@@ -159,8 +159,9 @@ describe('a valid own token', () => {
     expect(launches).toHaveLength(1)
     const launch = launches[0][1][launches[0][1].length - 1]
     // no fleet token in this test root: the old line starts with the config-dir export, nothing own-token before it
+    // (GCALAUTONOMY1219: the line's own "unset MARVEEN_MAIN_SESSION_ID" is not an own-token piece)
     expect(launch.startsWith('export CLAUDE_CONFIG_DIR=')).toBe(true)
-    expect(launch).not.toMatch(/_wt=|unset /)
+    expect(launch).not.toMatch(/_wt=|unset (CLAUDE_CODE_OAUTH_TOKEN|_wt)\b/)
     expect(rec.alerts).toEqual([])
   })
 
