@@ -217,9 +217,13 @@ def summary_block(op, ti, anchor):
         lines.append("NYILVANOS")
     if op in PUBLIC_LINK_OPS:
         lines.append("NYILVANOS: a feltoltott kep \"barki, akinek megvan a link\" olvasasi jogot kap")
+        if "localImagePath" in ti:
+            lines.append(f"helyi fajl: {_show(ti['localImagePath'])}")
     # Every other field (description, responseComment, location, endTime...) is
     # outgoing content the anchor binds, so the owner must see it too.
     shown = set(SHOWN_KEYS) | {"startTime" if "startTime" in ti else "start"}
+    if op in PUBLIC_LINK_OPS:
+        shown.add("localImagePath")  # its own line above; on any other op it stays a mezo line
     for key in sorted(k for k in ti if k not in shown):
         lines.append(f"mezo.{key}: {_show(ti[key])}")  # prefixed: a key named like a label is not a gate line
     lines += [f"horgony: {anchor}", BLOCK_END]

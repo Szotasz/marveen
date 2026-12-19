@@ -661,7 +661,8 @@ with tempfile.TemporaryDirectory() as td:
             check(f"public link: {name}, {who} -> DENIED as permission_change, approval asked",
                   code == 2 and "(permission_change)" in err and anchor and block, f"exit={code} {err[:200]!r}")
             check(f"public link: {name}, {who} -> the owner summary says NYILVANOS and names the local file",
-                  bool(block) and "\nNYILVANOS: " in block and "/tmp/k.png" in block, repr(block))
+                  bool(block) and "\nNYILVANOS: " in block and '\nhelyi fajl: "/tmp/k.png"' in block
+                  and "mezo.localImagePath" not in block, repr(block))
     for name, tool, ti in (
             ("insertLocalImage, makePublic absent", "mcp__google-drive__insertLocalImage",
              {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1}),
@@ -671,6 +672,11 @@ with tempfile.TemporaryDirectory() as td:
              {"presentationId": "p1", "imageObjectId": "i1", "imageUrl": "https://pelda.hu/k.png"})):
         code, out, err = run(pub, call(tool, ti))
         check(f"no public link: {name} -> passes, no approval asked", code == 0 and not err, f"exit={code} {err[:200]!r}")
+    code, _, err = run(pub, call("mcp__google-drive__shareFile", {"fileId": "f1", "emailAddress": "a@pelda.hu",
+                                                                 "role": "reader", "localImagePath": "/tmp/x"}))
+    _, block, _ = parse_deny(err)
+    check("another op with a localImagePath key: still shown as a mezo line", bool(block) and
+          'mezo.localImagePath: "/tmp/x"' in block and "helyi fajl:" not in block, repr(block))
     # The approval path: the approved summary lets exactly that call through, once.
     tool, ti = PUBLIC[2][1], PUBLIC[2][2]
     code, _, err = run(pub, call(tool, ti))
