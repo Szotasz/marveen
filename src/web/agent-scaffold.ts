@@ -2790,7 +2790,7 @@ export function injectMxdPathGate(existing: Record<string, unknown>): void {
 // tracked entry's, verbatim (a test compares the two); the command is absolute, because a sub-agent's
 // $CLAUDE_PROJECT_DIR is agents/<name>, which has no scripts/ (ISSUE3426). Level 3 cannot apply here: the gate checks
 // the main session's id and the install-root cwd (calendar-invite-gate.py level3_refusal).
-export const CALENDAR_INVITE_GATE_MATCHER = '^mcp__(.*[-_])?(google-drive__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|insertLocalImage|insertSlidesLocalImage|replaceSlideImage)|calendar-google__.*|google-calendar__.*|drive-google__request_access)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events)$'
+export const CALENDAR_INVITE_GATE_MATCHER = '^mcp__(.*[-_])?(google-drive__.*|calendar-google__.*|google-calendar__.*|drive-google__.*)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events)$'
 export function injectCalendarInviteGate(existing: Record<string, unknown>): void {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
     ? existing.hooks

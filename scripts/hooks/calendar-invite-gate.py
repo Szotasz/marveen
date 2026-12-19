@@ -38,8 +38,19 @@ here before it can run, never pass by default.
 Three google-drive image tools upload a local image and can grant "anyone with
 the link" read on it without a permission tool (PUBLIC_LINK_TOOLS,
 GSHAREDFOLDERGATE1219, Marveen 105299): a call that makes the link public needs
-the permission_change approval; the same tool without one is not this gate's.
-Their names are generic, so the matcher routes them under google-drive__ only.
+the permission_change approval.
+
+Every google-drive tool reaches the gate (GSHAREDFOLDERGATE1219, the matcher's
+google-drive__.*) and is judged by GDRIVE_TOOLS, not by its suffix: a name not in
+the table is denied, and a key outside the tool's measured key set asks for the
+permission_change approval, so a server update cannot open a gap silently. A tool
+that puts a new or existing file into a folder (G_PLACE) passes without an
+approval only when it makes new content from the call itself and names one
+folder ID, exactly, from the owner-written store/drive-allowed-folders.json; a
+path, a missing target, a local file or existing content always asks. The
+drive-google server's known readers pass by name; its other tools are denied.
+Tools that edit an existing file in place pass (a stated limit: the file's
+sharing was decided when it was shared).
 
 The approval binds the exact call: anchor = sha256 of the canonical JSON
 {"op": <op>, "input": tool_input}. The owner's channel shows the approval's
@@ -118,7 +129,177 @@ PUBLIC_LINK_TOOLS = {
     "insertSlidesLocalImage": ("gdrive.insertSlidesLocalImage", lambda ti: True),
     "replaceSlideImage": ("gdrive.replaceSlideImage", lambda ti: "localImagePath" in ti),
 }
-PUBLIC_LINK_OPS = frozenset(op for op, _ in PUBLIC_LINK_TOOLS.values())
+# GSHAREDFOLDERGATE1219: every tool of @piotr-agier/google-drive-mcp 2.16.0 -> (class, its input keys). The class comes
+# from the package's TOOL_META opKind (dist/index.js:15801-15941: read and admin -> G_READ, manage_accounts aside) and,
+# for a write, from what it does: G_WRITE = WRITE_TOOLS (permission and calendar), G_PUBLIC = PUBLIC_LINK_TOOLS, G_PLACE = puts a file into a
+# folder, G_COMMENT = a comment whose text can mention a third party, G_EDIT = edits an existing file in place, and
+# G_ACCOUNT = manage_accounts (admin in TOOL_META, but add/remove/set_default change which Google account the tools act
+# as: like cocal's manage-accounts, an approval; list only reads). The keys are the inputSchema properties;
+# scripts/__tests__/fixtures/google-drive-mcp-tools.json pins both (scripts/gdrive-mcp-fixture.py regenerates it).
+G_READ, G_WRITE, G_PUBLIC, G_PLACE, G_COMMENT, G_EDIT, G_ACCOUNT = (
+    "read", "write", "public", "place", "comment", "edit", "account")
+GDRIVE_TOOLS = {
+    "addComment": (G_COMMENT, "commentText documentId endIndex matchInstance startIndex tabId textToFind"),
+    "addDataValidation": (G_EDIT, "conditionType range showCustomUi spreadsheetId strict values"),
+    "addDimensionGroup": (G_EDIT, "dimension endIndex sheetId spreadsheetId startIndex"),
+    "addDocumentTab": (G_EDIT, "documentId title"),
+    "addGoogleSheetConditionalFormat": (G_EDIT, "condition format range spreadsheetId"),
+    "addNamedRange": (G_EDIT, "name range spreadsheetId"),
+    "addPermission": (G_WRITE, "allowFileDiscovery domain emailAddress emailMessage fileId role sendNotificationEmail type"),
+    "addSheet": (G_EDIT, "spreadsheetId title"),
+    "addSpreadsheetSheet": (G_EDIT, "sheetTitle spreadsheetId"),
+    "appendSpreadsheetRows": (G_EDIT, "range spreadsheetId valueInputOption values"),
+    "applyParagraphStyle": (G_EDIT, ""),
+    "applyTextStyle": (G_EDIT, "backgroundColor baselineOffset bold documentId endIndex fontFamily fontSize foregroundColor ifRevisionId italic linkUrl matchInstance startIndex strikethrough tabId textToFind underline"),
+    "authGetStatus": (G_READ, "checkApis"),
+    "authListScopes": (G_READ, ""),
+    "authTestFileAccess": (G_READ, "fileId"),
+    "autoResizeColumns": (G_EDIT, "endColumn sheetId spreadsheetId startColumn"),
+    "autoResizeRows": (G_EDIT, "endRow sheetId spreadsheetId startRow"),
+    "batchUpdateGoogleSheetValues": (G_EDIT, "spreadsheetId updates valueInputOption"),
+    "bulkConvertFolderPdfs": (G_PLACE, "continueOnError folderId maxResults"),
+    "convertPdfToGoogleDoc": (G_PLACE, "fileId newName parentFolderId"),
+    "copyFile": (G_PLACE, "fileId newName parentFolderId"),
+    "createCalendarEvent": (G_WRITE, "attachments attendees calendarId conferenceType description end location recurrence sendUpdates start summary visibility"),
+    "createDocFromHTML": (G_PLACE, "html name parentFolderId"),
+    "createFolder": (G_PLACE, "name parent"),
+    "createFootnote": (G_EDIT, "content documentId endOfSegment ifRevisionId index tabId"),
+    "createGoogleDoc": (G_PLACE, "content name parentFolderId"),
+    "createGoogleSheet": (G_PLACE, "data name parentFolderId valueInputOption"),
+    "createGoogleSlides": (G_PLACE, "name parentFolderId slides"),
+    "createGoogleSlidesShape": (G_EDIT, "backgroundColor height pageObjectId presentationId shapeType width x y"),
+    "createGoogleSlidesTextBox": (G_EDIT, "bold fontSize height italic pageObjectId presentationId text width x y"),
+    "createParagraphBullets": (G_EDIT, "bulletPreset documentId endIndex ifRevisionId matchInstance startIndex tabId textToFind"),
+    "createShortcut": (G_PLACE, "parentFolderId shortcutName targetFileId"),
+    "createTextFile": (G_PLACE, "content name parentFolderId"),
+    "deleteCalendarEvent": (G_WRITE, "calendarId eventId sendUpdates"),
+    "deleteComment": (G_EDIT, "commentId documentId"),
+    "deleteDimensionGroup": (G_EDIT, "dimension endIndex sheetId spreadsheetId startIndex"),
+    "deleteGoogleSlide": (G_EDIT, "presentationId slideObjectId"),
+    "deleteItem": (G_EDIT, "itemId"),
+    "deleteRange": (G_EDIT, "documentId endIndex ifRevisionId matchInstance startIndex tabId textToFind"),
+    "deleteSheet": (G_EDIT, "sheetId spreadsheetId"),
+    "deleteSlideElement": (G_EDIT, "objectId presentationId"),
+    "describeGoogleDocRange": (G_READ, "documentId endIndex matchInstance startIndex tabId textToFind"),
+    "downloadFile": (G_READ, "exportMimeType fileId localPath overwrite"),
+    "duplicateSlide": (G_EDIT, "presentationId slideObjectId"),
+    "editTableCell": (G_EDIT, "alignment bold columnIndex documentId fontSize ifRevisionId italic rowIndex tabId tableStartIndex textContent"),
+    "exportSlideThumbnail": (G_READ, "mimeType presentationId size slideObjectId"),
+    "findAndReplaceInDoc": (G_EDIT, "documentId dryRun expectedCount findText ifRevisionId matchCase replaceText tabId"),
+    "formatGoogleDocParagraph": (G_EDIT, ""),
+    "formatGoogleDocText": (G_EDIT, "backgroundColor baselineOffset bold documentId endIndex fontFamily fontSize foregroundColor ifRevisionId italic linkUrl matchInstance startIndex strikethrough tabId textToFind underline"),
+    "formatGoogleSheetCells": (G_EDIT, "backgroundColor horizontalAlignment range spreadsheetId verticalAlignment wrapStrategy"),
+    "formatGoogleSheetNumbers": (G_EDIT, "pattern range spreadsheetId type"),
+    "formatGoogleSheetText": (G_EDIT, "bold fontFamily fontSize foregroundColor italic range spreadsheetId strikethrough underline"),
+    "formatGoogleSlidesParagraph": (G_EDIT, "alignment bulletStyle lineSpacing objectId presentationId"),
+    "formatGoogleSlidesText": (G_EDIT, "bold endIndex fontFamily fontSize foregroundColor italic objectId presentationId startIndex strikethrough underline"),
+    "getCalendarEvent": (G_READ, "calendarId eventId"),
+    "getCalendarEvents": (G_READ, "calendarId maxResults orderBy query singleEvents timeMax timeMin"),
+    "getComment": (G_READ, "commentId documentId"),
+    "getDocumentInfo": (G_READ, "documentId"),
+    "getGoogleDocContent": (G_READ, "documentId includeFormatting"),
+    "getGoogleDocContentPaginated": (G_READ, "documentId includeFormatting limit offset"),
+    "getGoogleDocImage": (G_READ, "documentId inlineObjectId outputFormat"),
+    "getGoogleDocStyleSummary": (G_READ, "documentId tabId"),
+    "getGoogleSheetCells": (G_READ, "fields includeEmpty maxBytes maxCells ranges sheetMetadata spreadsheetId"),
+    "getGoogleSheetContent": (G_READ, "range spreadsheetId valueRenderOption"),
+    "getGoogleSlidesContent": (G_READ, "presentationId slideIndex"),
+    "getGoogleSlidesSpeakerNotes": (G_READ, "presentationId slideIndex"),
+    "getRevisions": (G_READ, "fileId pageSize pageToken"),
+    "getSlideElementInfo": (G_READ, "presentationId slideObjectId"),
+    "getSpreadsheetInfo": (G_READ, "spreadsheetId"),
+    "hideSheetDimension": (G_EDIT, "dimension endIndex sheetId spreadsheetId startIndex"),
+    "insertImageFromUrl": (G_EDIT, "documentId height imageUrl index width"),
+    "insertLocalImage": (G_PUBLIC, "documentId height index localImagePath makePublic uploadToSameFolder width"),
+    "insertSheetDimension": (G_EDIT, "dimension endIndex inheritFromBefore sheetId spreadsheetId startIndex"),
+    "insertSlidesImageFromUrl": (G_EDIT, "height imageUrl pageObjectId presentationId width x y"),
+    "insertSlidesLocalImage": (G_PUBLIC, "height localImagePath pageObjectId presentationId width x y"),
+    "insertSmartChip": (G_EDIT, "chipType documentId ifRevisionId index personEmail tabId"),
+    "insertTable": (G_EDIT, "columns documentId ifRevisionId index rows tabId"),
+    "insertText": (G_EDIT, "documentId ifRevisionId index matchInstance position tabId text textToFind"),
+    "listCalendars": (G_READ, "showHidden"),
+    "listComments": (G_READ, "documentId includeDeleted pageSize pageToken"),
+    "listDimensionGroups": (G_READ, "sheetId spreadsheetId"),
+    "listDocumentTabs": (G_READ, "documentId includeContent"),
+    "listFolder": (G_READ, "folderId pageSize pageToken"),
+    "listGoogleDocs": (G_READ, "maxResults orderBy query"),
+    "listGoogleSheets": (G_READ, "maxResults orderBy query"),
+    "listPermissions": (G_READ, "fileId"),
+    "listSharedDrives": (G_READ, "pageSize pageToken"),
+    "listSheets": (G_READ, "spreadsheetId"),
+    "lockFile": (G_EDIT, "fileId ownerRestricted reason"),
+    "manage_accounts": (G_ACCOUNT, "account_id action"),
+    "mergeGoogleSheetCells": (G_EDIT, "mergeType range spreadsheetId"),
+    "moveItem": (G_PLACE, "destinationFolderId itemId"),
+    "moveSlideElement": (G_EDIT, "height objectId presentationId width x y"),
+    "protectRange": (G_EDIT, "description range spreadsheetId warningOnly"),
+    "readGoogleDoc": (G_READ, "documentId format maxLength tabId"),
+    "readGoogleDocPaginated": (G_READ, "documentId format limit offset tabId"),
+    "readSmartChips": (G_READ, "documentId"),
+    "readTextFile": (G_READ, "fileId maxLength"),
+    "removePermission": (G_WRITE, "emailAddress fileId permissionId"),
+    "renameDocumentTab": (G_EDIT, "documentId tabId title"),
+    "renameItem": (G_EDIT, "itemId newName"),
+    "renameSheet": (G_EDIT, "newTitle sheetId spreadsheetId"),
+    "reorderSlides": (G_EDIT, "insertionIndex presentationId slideObjectIds"),
+    "replaceAllTextInSlides": (G_EDIT, "containsText expectedCount matchCase presentationId replaceText"),
+    "replaceSlideImage": (G_PUBLIC, "imageObjectId imageUrl localImagePath presentationId replaceMethod"),
+    "replyToComment": (G_COMMENT, "commentId documentId replyText resolve"),
+    "restoreRevision": (G_EDIT, "confirm fileId revisionId"),
+    "search": (G_READ, "orderBy pageSize pageToken query rawQuery"),
+    "setColumnWidth": (G_EDIT, "endColumn pixelSize sheetId spreadsheetId startColumn"),
+    "setElementText": (G_EDIT, "objectId presentationId text"),
+    "setElementZOrder": (G_EDIT, "operation pageElementObjectIds presentationId"),
+    "setGoogleSheetBorders": (G_EDIT, "bottom color innerHorizontal innerVertical left range right spreadsheetId style top width"),
+    "setGoogleSlidesBackground": (G_EDIT, "backgroundColor pageObjectIds presentationId"),
+    "setRowHeight": (G_EDIT, "endRow pixelSize sheetId spreadsheetId startRow"),
+    "setSlideVisibility": (G_EDIT, "presentationId skipped slideObjectIds"),
+    "shareFile": (G_WRITE, "emailAddress emailMessage fileId role sendNotificationEmail"),
+    "showSheetDimension": (G_EDIT, "dimension endIndex sheetId spreadsheetId startIndex"),
+    "styleDocTable": (G_EDIT, "backgroundColor borderBottom borderLeft borderRight borderTop columnIndex columnIndices columnSpan columnWidth contentAlignment documentId ifRevisionId minRowHeight padding removeBackground removeBorders rowIndex rowIndices rowSpan tabId tableStartIndex"),
+    "styleGoogleSlidesShape": (G_EDIT, "backgroundColor objectId outlineColor outlineDashStyle outlineWeight presentationId"),
+    "unlockFile": (G_EDIT, "fileId"),
+    "updateCalendarEvent": (G_WRITE, "attachments attendees calendarId description end eventId location sendUpdates start summary"),
+    "updateDimensionGroup": (G_EDIT, "collapsed depth dimension endIndex sheetId spreadsheetId startIndex"),
+    "updateGoogleDoc": (G_EDIT, "content documentId ifRevisionId tabId"),
+    "updateGoogleSheet": (G_EDIT, "data range spreadsheetId valueInputOption"),
+    "updateGoogleSheetIfUnchanged": (G_EDIT, "dryRun expectedFingerprint guardRanges maxBytes maxCells spreadsheetId updates valueInputOption"),
+    "updateGoogleSlides": (G_EDIT, "presentationId slides"),
+    "updateGoogleSlidesSpeakerNotes": (G_EDIT, "notes presentationId slideIndex"),
+    "updatePermission": (G_WRITE, "fileId permissionId role"),
+    "updateTextFile": (G_EDIT, "content fileId name"),
+    "uploadFile": (G_PLACE, "contentBase64 convertToGoogleFormat fileId localPath mimeType name parentFolderId"),
+    "uploadPdfWithSplit": (G_PLACE, "localPath maxPagesPerChunk namePrefix parentFolderId split"),
+}
+GDRIVE_RX = re.compile(r"mcp__(?:.*[-_])?google-drive__.+")
+# G_PLACE tool -> the key naming its target folder. A missing target is the server's own default (the root, or for
+# copyFile the source's folder), which the gate cannot see.
+PLACE_TARGET = {
+    "createTextFile": "parentFolderId", "createFolder": "parent", "moveItem": "destinationFolderId",
+    "copyFile": "parentFolderId", "uploadFile": "parentFolderId", "convertPdfToGoogleDoc": "parentFolderId",
+    "bulkConvertFolderPdfs": "folderId", "uploadPdfWithSplit": "parentFolderId", "createShortcut": "parentFolderId",
+    "createGoogleDoc": "parentFolderId", "createDocFromHTML": "parentFolderId", "createGoogleSheet": "parentFolderId",
+    "createGoogleSlides": "parentFolderId",
+}
+# They place content that already exists (a file, a folder's PDFs, a shortcut to a file): always the approval (D6).
+PLACE_EXISTING = frozenset({"moveItem", "copyFile", "convertPdfToGoogleDoc", "bulkConvertFolderPdfs", "createShortcut"})
+# A local file's bytes are not in the anchor, only its path: an upload always asks (D5, GDRIVELOCALPATHSECRET1219).
+LOCAL_FILE_KEYS = ("localPath", "localImagePath")
+# Content the anchor binds in full; the owner summary shows its length and sha256, not the raw text.
+CONTENT_KEYS = ("content", "contentBase64", "html", "data", "slides")
+COMMENT_TEXT_KEYS = ("commentText", "replyText")
+# An address or a +name / @name mention in a comment notifies that person (D8, Marveen 105388; not measured live).
+MENTION_RX = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+|(?:^|\s)[+@]\S")
+FOLDER_ID_RX = re.compile(r"[A-Za-z0-9_-]{10,100}")  # fullmatch
+ALLOWED_FOLDERS_PATH = os.path.join(STORE_DIR, "drive-allowed-folders.json")
+# drive-google's measured readers, by name on that server only: the shared READ_ONLY suffix table mixes servers, so a
+# drive-google writer named like another server's reader would pass there (Dani 47484). Anything else but
+# request_access is denied: its write schemas are not inventoried, so no faithful owner summary exists (D4).
+DRIVE_GOOGLE_RX = re.compile(r"mcp__(?:.*[-_])?drive-google__.+")
+DRIVE_GOOGLE_READ = frozenset({
+    "download_file_content", "get_file_metadata", "get_file_permissions", "get_shared_drive_metadata",
+    "list_file_revisions", "list_recent_files", "list_shared_drives", "read_file_content", "search_files",
+})
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
 READ_ONLY = frozenset({
     "list_events", "get_event", "list_calendars", "suggest_time", "search_events",
@@ -192,8 +373,13 @@ def _addresses(v):
     return ", ".join(_show(a) for a in v)
 
 
-def summary_block(op, ti, anchor):
-    lines = [BLOCK_START, f"muvelet: {op}"]
+def _digest(v):
+    text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return f"{len(text)} karakter, sha256 {hashlib.sha256(text.encode('utf-8')).hexdigest()}"
+
+
+def summary_block(op, ti, anchor, notes=(), gdrive=False):
+    lines = [BLOCK_START, f"muvelet: {op}", *notes]
     for key, label in (("calendarId", "naptar"), ("eventId", "esemeny"), ("fileId", "fajl"),
                        ("permissionId", "jogosultsag"), ("summary", "cim")):
         if key in ti:
@@ -220,15 +406,18 @@ def summary_block(op, ti, anchor):
             lines.append(f"{label}: {_show(ti[key])}")
     if str(ti.get("type", "")).lower() in ("anyone", "domain") or str(ti.get("visibility", "")).lower() == "public":
         lines.append("NYILVANOS")
-    if op in PUBLIC_LINK_OPS:
-        lines.append("NYILVANOS: a feltoltott kep \"barki, akinek megvan a link\" olvasasi jogot kap")
-        if "localImagePath" in ti:
-            lines.append(f"helyi fajl: {_show(ti['localImagePath'])}")
     # Every other field (description, responseComment, location, endTime...) is
     # outgoing content the anchor binds, so the owner must see it too.
     shown = set(SHOWN_KEYS) | {"startTime" if "startTime" in ti else "start"}
-    if op in PUBLIC_LINK_OPS:
-        shown.add("localImagePath")  # its own line above; on any other op it stays a mezo line
+    if gdrive:  # a google-drive tool the gate asks about by its class: on any other op these stay mezo lines
+        for key in LOCAL_FILE_KEYS:
+            if key in ti:
+                lines.append(f"helyi fajl: {_show(ti[key])}")
+                shown.add(key)
+        for key in CONTENT_KEYS:
+            if key in ti:
+                lines.append(f"tartalom.{key}: {_digest(ti[key])}")
+                shown.add(key)
     for key in sorted(k for k in ti if k not in shown):
         lines.append(f"mezo.{key}: {_show(ti[key])}")  # prefixed: a key named like a label is not a gate line
     lines += [f"horgony: {anchor}", BLOCK_END]
@@ -283,6 +472,84 @@ def find_and_consume(category, anchor, block, canon):
         return ("none", None)
     finally:
         con.close()
+
+
+def read_allowed_folders():
+    """The owner-written folder IDs of store/drive-allowed-folders.json, {"folders": [{"id": ..., "note": ...}]}.
+    Empty on any problem with the file (missing, unreadable, another shape, an extra key, a non-ID or a repeated
+    id): fail-closed, every placement then asks. No tool or script writes it (db-write-gate PROTECTED_INSTALL_PATHS)."""
+    try:
+        with open(ALLOWED_FOLDERS_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or set(data) != {"folders"} or not isinstance(data["folders"], list):
+            return frozenset()
+        ids = []
+        for e in data["folders"]:
+            if not isinstance(e, dict) or "id" not in e or not set(e) <= {"id", "note"}:
+                return frozenset()
+            fid = e["id"]
+            if not isinstance(fid, str) or not FOLDER_ID_RX.fullmatch(fid) or fid in ids:
+                return frozenset()
+            if not isinstance(e.get("note", ""), str):
+                return frozenset()
+            ids.append(fid)
+        return frozenset(ids)
+    except Exception:  # noqa: BLE001 -- an unreadable list is the empty list
+        return frozenset()
+
+
+def gdrive_verdict(name, ti):
+    """A google-drive tool by its GDRIVE_TOOLS class: None (not in the table), ("pass",), ("write",) for the
+    WRITE_TOOLS path, or ("ask", notes) for the permission_change approval, the notes saying why."""
+    entry = GDRIVE_TOOLS.get(name)
+    if entry is None:
+        return None
+    cls, keys = entry
+    if cls == G_WRITE:
+        return ("write",)
+    extra = sorted(k for k in ti if k not in keys.split())
+    if extra:
+        return ("ask", [f"ok: a {name} hivasaban a kapu tablajan kivuli kulcs all ({_show(extra[:5])}): "
+                        "a szerver ujabb lehet, mint a kapu meresei"])
+    if cls == G_PUBLIC:
+        if PUBLIC_LINK_TOOLS[name][1](ti):
+            return ("ask", ['NYILVANOS: a feltoltott kep "barki, akinek megvan a link" olvasasi jogot kap'])
+        if "localImagePath" in ti:
+            return ("ask", ["ok: helyi fajl feltoltese a Drive-ra"])
+        return ("pass",)
+    if cls == G_ACCOUNT:
+        if ti.get("action") == "list":
+            return ("pass",)
+        return ("ask", ["ok: Google-fiok hozzaadasa, eltavolitasa vagy alapertelmezett fiok valtasa"])
+    if cls == G_COMMENT:
+        texts = [ti[k] for k in COMMENT_TEXT_KEYS if k in ti]
+        if any(not isinstance(t, str) or MENTION_RX.search(t) for t in texts):
+            return ("ask", ["ok: a megjegyzesben cim vagy +/@ emlites all, ami harmadik felet ertesithet"])
+        return ("pass",)
+    if cls != G_PLACE:
+        return ("pass",)  # G_READ; G_EDIT writes a file that already sits where it is (a stated limit)
+    key = PLACE_TARGET[name]
+    target = ti.get(key)
+    present = not _empty(target)
+    tline = f"cel ({key}): " + (_show(target) if present else "(nincs megadva, a szerver alapertelmezett helye)")
+    if any(k in ti for k in LOCAL_FILE_KEYS):
+        return ("ask", [tline, "ok: helyi fajl feltoltese a Drive-ra"])
+    if name in PLACE_EXISTING:
+        return ("ask", [tline, "ok: meglevo tartalom kerul a celmappaba"])
+    fid = ti.get("fileId")
+    if (name == "uploadFile" and key not in ti and "convertToGoogleFormat" not in ti
+            and isinstance(fid, str) and fid.strip()):
+        return ("pass",)  # a new version of an existing file, which stays where it is
+    if not present:
+        return ("ask", [tline, "ok: nincs celmappa megadva"])
+    if not isinstance(target, str) or not FOLDER_ID_RX.fullmatch(target):
+        notes = [tline, "ok: a cel nem mappa-ID (ut, URL, root vagy mas alak)"]
+        if isinstance(target, str) and "/" in target:
+            notes.append("UT: a szerver a hianyzo mappakat letre is hozhatja")
+        return ("ask", notes)
+    if target in read_allowed_folders():
+        return ("pass",)
+    return ("ask", [tline, "ok: a celmappa nincs az engedett listan (store/drive-allowed-folders.json)"])
 
 
 def read_calendar_level():
@@ -409,21 +676,31 @@ def main():
     if not isinstance(tool_input, dict):
         deny(f"{tool}: a tool_input nem objektum -- fail-closed.")
     suffix = tool.rsplit("__", 1)[-1]
-    if suffix in READ_ONLY:
-        sys.exit(0)
-    if suffix in DENIED_TOOLS:
-        deny(f"{tool}: a kotegelt letrehozas jovahagyassal sem mehet: az events[] elemei felulirhatjak a "
-             "naptarat, a fiokot, a resztvevoket, a lathatosagot es az ertesitest, amit a gazda-osszefoglalo "
-             "nem mutatna. Esemenyenkent a create-event eszkozt hasznald.")
-    if suffix in PUBLIC_LINK_TOOLS:
-        op, makes_public = PUBLIC_LINK_TOOLS[suffix]
-        if not makes_public(tool_input):
-            sys.exit(0)  # no public link: placing the image is GSHAREDFOLDERGATE1219's, not this gate's
-        category = PERM
-    elif suffix not in WRITE_TOOLS:
-        deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
-             "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
-    else:
+    notes, gdrive = (), False
+    if GDRIVE_RX.fullmatch(tool):  # the google-drive server: its own table, never the shared suffix tables
+        verdict = gdrive_verdict(suffix, tool_input)
+        if verdict is None:
+            deny(f"{tool}: ismeretlen eszkoz, nincs a google-drive MCP kapu-tablajaban (GDRIVE_TOOLS). Fail-closed: "
+                 "egy szerver-frissites uj eszkozet elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
+        if verdict[0] == "pass":
+            sys.exit(0)
+        if verdict[0] == "ask":
+            op, category, notes, gdrive = f"gdrive.{suffix}", PERM, verdict[1], True
+    elif DRIVE_GOOGLE_RX.fullmatch(tool) and suffix != "request_access":
+        if suffix in DRIVE_GOOGLE_READ:
+            sys.exit(0)
+        deny(f"{tool}: ismeretlen eszkoz a drive-google szerveren: az iro eszkozei nincsenek felmerve, ezert "
+             "jovahagyassal sem mehetnek. Ha kell, elobb a kapuba kell besorolni.")
+    if not gdrive:
+        if suffix in READ_ONLY:
+            sys.exit(0)
+        if suffix in DENIED_TOOLS:
+            deny(f"{tool}: a kotegelt letrehozas jovahagyassal sem mehet: az events[] elemei felulirhatjak a "
+                 "naptarat, a fiokot, a resztvevoket, a lathatosagot es az ertesitest, amit a gazda-osszefoglalo "
+                 "nem mutatna. Esemenyenkent a create-event eszkozt hasznald.")
+        if suffix not in WRITE_TOOLS:
+            deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
+                 "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
         op, category = WRITE_TOOLS[suffix]
     bad_keys = [k for k in tool_input if not KEY_RE.fullmatch(k)]
     if bad_keys:
@@ -460,7 +737,7 @@ def main():
             level_note = "3-as szint, de " + level_note + " -> 2-es szint (jovahagyas)"
     canon = canonical(op, tool_input)
     anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-    block = summary_block(op, tool_input, anchor)
+    block = summary_block(op, tool_input, anchor, notes, gdrive)
     try:
         verdict, detail = find_and_consume(category, anchor, block, canon)
     except Exception as exc:  # noqa: BLE001 -- DB unreachable is fail-closed
