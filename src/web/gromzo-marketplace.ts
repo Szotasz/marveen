@@ -17,9 +17,10 @@
 // other key and the file's mode.
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { GROMZO_CHANNEL_PLUGIN_ID } from './plugin-ids.js'
 
 export const GROMZO_MARKETPLACE = 'gromzo-local'
-export const GROMZO_PLUGIN_KEY = 'gromzo-channel@gromzo-local'
+export const GROMZO_PLUGIN_KEY = GROMZO_CHANNEL_PLUGIN_ID
 
 export type GromzoMarketplaceResult = 'present' | 'registered' | 'no_plugin' | 'other_path' | 'failed'
 
