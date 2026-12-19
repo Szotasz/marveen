@@ -89,6 +89,13 @@
       "maxLevel": 1
     },
     {
+      "key": "calendar_invite",
+      "label": "Naptar-meghivo (resztvevos esemeny)",
+      "level": 2,
+      "locked": false,
+      "maxLevel": 3
+    },
+    {
       "key": "permission_change",
       "label": "Jogosultsag-valtoztatas / megosztas",
       "level": 1,
