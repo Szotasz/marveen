@@ -1049,6 +1049,10 @@ describe('the gate itself', () => {
     expect(cp).toMatch(/^Telepitesi kapu-fajl irasa TILTOTT [^.]*\. Elkapva: [^.]*autonomy-config\.json/)
     const git = reason({ tool_name: 'Bash', cwd: REPO, tool_input: { command: 'git status && git reset --hard HEAD~1' } })
     expect(git).toMatch(/^Git-iras a telepitesben TILTOTT [^.]*\. Elkapva: git status \| git reset --hard HEAD~1\. Helyes ut: /)
+    // a credentialed push URL is echoed without its userinfo
+    const url = reason({ tool_name: 'Bash', cwd: REPO, tool_input: { command: 'git push https://bot:s3cretTok3n@github.com/o/r.git main' } })
+    expect(url).toContain('Elkapva: git push https://***@github.com/o/r.git main')
+    expect(url).not.toContain('s3cretTok3n')
     const a = run({ tool_name: 'Bash', cwd: REPO, tool_input: { command: 'ls -la' } })
     expect(a.status).toBe(0)
     expect(a.stdout).toBe('')
