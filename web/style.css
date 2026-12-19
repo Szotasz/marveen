@@ -1473,15 +1473,14 @@ main {
    AFTER that block: both selectors have the same specificity. */
 .kanban-card[data-aging] { border-left-color: var(--card-aging-color); }
 
-/* Aging badge: hourglass + day/hour counter, top-right (left of the ⚡ action) */
+/* Aging badge: hourglass + day/hour counter, top-right. It floats, so the title
+   wraps beside it; the right margin leaves room for the ⚡ action. */
 .kanban-card-aging-badge {
-  position: absolute;
-  top: 6px;
-  right: 28px;
+  float: right;
+  margin: 2px 24px 0 8px;
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
-  pointer-events: none;
   white-space: nowrap;
 }
 

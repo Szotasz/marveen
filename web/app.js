@@ -2516,6 +2516,39 @@ function kanbanAgentLiveBadge(card) {
   return `<span class="kanban-card-agent-live kanban-agent-live-${escapeAttr(level)}" data-agent-state="${escapeAttr(row.state)}" title="${escapeAttr(tip)}"><span class="kanban-agent-live-dot"></span>${escapeHtml(label)}</span>`
 }
 
+// How long ago the card last moved, as a level and its colour; null for a fresh or done card. Config thresholds and
+// colours come from window._marveen.kanbanAging.
+function kanbanAging(card) {
+  const cfg = window._marveen?.kanbanAging
+  // Age from the last STATUS CHANGE, not from updated_at. A comment sets
+  // updated_at (see addKanbanComment in src/db.ts), so a card that has not
+  // moved in weeks used to look fresh as soon as anyone wrote on it -- and the
+  // main agent writes on cards more than anyone. Falls back to updated_at only
+  // if the API is older than this field.
+  const basis = card.last_status_at ?? card.updated_at
+  if (!cfg || !basis || card.status === 'done') return null
+  const ageSec = Date.now() / 1000 - basis
+  const hoursOld = ageSec / 3600
+  let level = null
+  let color = null
+  if (hoursOld >= cfg.criticalH) {
+    level = 'critical'; color = cfg.criticalColor
+  } else if (hoursOld >= cfg.cautionH) {
+    level = 'caution'; color = cfg.cautionColor
+  } else if (hoursOld >= cfg.warnH) {
+    level = 'warn'; color = cfg.warnColor
+  }
+  if (!level) return null
+  return { level, color, basis, ageSec }
+}
+
+function kanbanAgingBadge(card) {
+  const aging = kanbanAging(card)
+  if (!aging) return ''
+  const date = new Date(aging.basis * 1000).toLocaleString(_lang === 'en' ? 'en-US' : 'hu-HU')
+  return `<span class="kanban-card-aging-badge kanban-card-aging-${escapeAttr(aging.level)}" style="color:${escapeHtml(safeCssColor(aging.color))}" title="${escapeAttr(t('kanban.aging.tooltip', { date }))}">⏳ ${escapeHtml(formatDurationShort(aging.ageSec))}</span>`
+}
+
 function createCardEl(card, embeddedChildren = []) {
   const el = document.createElement('div')
   el.className = 'kanban-card'
@@ -2603,35 +2636,11 @@ function createCardEl(card, embeddedChildren = []) {
     ? `<span class="kanban-card-wait ${waitReason ? `kind-${escapeHtml(waitReason.kind)}` : 'missing'} ${waitReason?.expired ? 'expired' : ''}"${waitReason?.note && waitReason.kind !== 'external' ? ` title="${escapeHtml(waitReason.note)}"` : ''}>${escapeHtml(kanbanWaitReasonText(card, waitReason))}</span>`
     : ''
 
-  // Card aging: left stripe + top-right badge based on hours since last update.
-  // Skipped for done cards. Config thresholds and colours come from window._marveen.kanbanAging.
-  let agingBadgeHtml = ''
-  const agingCfg = window._marveen?.kanbanAging
-  // Age from the last STATUS CHANGE, not from updated_at. A comment sets
-  // updated_at (see addKanbanComment in src/db.ts), so a card that has not
-  // moved in weeks used to look fresh as soon as anyone wrote on it -- and the
-  // main agent writes on cards more than anyone. Falls back to updated_at only
-  // if the API is older than this field.
-  const agingBasis = card.last_status_at ?? card.updated_at
-  if (agingCfg && agingBasis && card.status !== 'done') {
-    const hoursOld = (Date.now() / 1000 - agingBasis) / 3600
-    let agingLevel = null
-    let agingColor = null
-    if (hoursOld >= agingCfg.criticalH) {
-      agingLevel = 'critical'; agingColor = agingCfg.criticalColor
-    } else if (hoursOld >= agingCfg.cautionH) {
-      agingLevel = 'caution'; agingColor = agingCfg.cautionColor
-    } else if (hoursOld >= agingCfg.warnH) {
-      agingLevel = 'warn'; agingColor = agingCfg.warnColor
-    }
-    if (agingLevel) {
-      const days = Math.floor(hoursOld / 24)
-      const ageLabel = days >= 1 ? `${days}d` : `${Math.floor(hoursOld)}h`
-      const exact = new Date(agingBasis * 1000).toLocaleString('hu-HU')
-      agingBadgeHtml = `<span class="kanban-card-aging-badge kanban-card-aging-${agingLevel}" style="color:${escapeHtml(safeCssColor(agingColor))}" title="${t('kanban.aging.tooltip', { exact })}">⏳ ${ageLabel}</span>`
-      el.dataset.aging = agingLevel
-      el.style.setProperty('--card-aging-color', safeCssColor(agingColor))
-    }
+  // Card aging: left stripe here, top-right badge from kanbanAgingBadge().
+  const aging = kanbanAging(card)
+  if (aging) {
+    el.dataset.aging = aging.level
+    el.style.setProperty('--card-aging-color', safeCssColor(aging.color))
   }
 
   // Embedded subtasks: rendered as mini-cards below a divider when the subtask
@@ -2657,6 +2666,7 @@ function createCardEl(card, embeddedChildren = []) {
     : ''
 
   el.innerHTML = `
+    ${kanbanAgingBadge(card)}
     <div class="kanban-card-title">${seqHtml}${escapeHtml(card.title)}</div>
     <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${waitHtml}${blockedHtml}${evidenceHtml}</div>
     ${labelsHtml}
@@ -2664,7 +2674,6 @@ function createCardEl(card, embeddedChildren = []) {
     <div class="kanban-card-actions">
       <button class="card-breakdown-btn" title="${t('kanban.btn.breakdown')}" aria-label="${t('kanban.btn.breakdown')}">⚡</button>
     </div>
-    ${agingBadgeHtml}
     <div class="kanban-subtask-badge" style="display:none"></div>
     ${embeddedHtml}
   `
