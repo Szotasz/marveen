@@ -12,7 +12,7 @@ cp "$SRC" "$T/scripts/backup.sh"; cp "$HERE/../lib/archive-list-has.sh" "$T/scri
 git -C "$T" init -q && git -C "$T" add -A && git -C "$T" -c user.name=t -c user.email=t@t commit -qm init
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; pass=$((pass+1)); else echo "FAIL $1 -- got '$2', want '$3'"; fail=$((fail+1)); fi; }
-seed() { rm -f "$T"/bk/claudeclaw-*.tar.gz; for i in 1 2 3 4 5; do touch -d "2020-01-0$i" "$T/bk/claudeclaw-2020010$i-000000.tar.gz"; done; }
+seed() { rm -f "$T"/bk/claudeclaw-*.tar.gz; for i in 1 2 3 4 5; do touch -t "2020010${i}0000" "$T/bk/claudeclaw-2020010$i-000000.tar.gz"; done; }
 run() { ( cd "$T" && HOME="$T/home" BACKUP_DIR="$T/bk" "$@" bash scripts/backup.sh >"$T/out.log" 2>&1 ); echo $?; }
 count() { ls "$T"/bk/claudeclaw-*.tar.gz | wc -l | tr -d ' '; }
 
