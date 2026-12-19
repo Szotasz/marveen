@@ -8709,6 +8709,8 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
         if (!confirmed) return
         createBtn.disabled = true
         createBtn.textContent = t('agents.model.creating_cards')
+        // MODELCARDOWNER1219: the install's own main agent; before /api/marveen answers, mainAgentId() is only a fallback.
+        await ensureMarveenLoaded()
         let created = 0
         for (const r of changes) {
           try {
@@ -8719,7 +8721,7 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
               body: JSON.stringify({
                 title: t('agents.model.card_title', { agent: r.agent }),
                 description: t('agents.model.card_desc', { current: r.currentModel, suggested: r.suggestedModel, reason: r.reason }),
-                assignee: 'marveen',
+                assignee: mainAgentId(),
                 priority: 'normal',
                 status: 'planned',
               }),
