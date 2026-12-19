@@ -96,6 +96,7 @@ describe('the Bridge port-list notice shows a port name only in the device name 
   it('the ledger row is not narrowed by this change (it keeps the trimmed name)', async () => {
     expect(await putPorts([{ name: 'db [x]', port: 5432 }])).toBe(200)
     const row = getRecentConfigChanges(5).find((r) => r.key === 'security.bridge_service_ports')
-    expect(row?.new_value).toContain('added=[db [x]:5432]')
+    // The whole value: the after list and the added list both keep the name (Samu 104119).
+    expect(row?.new_value).toBe(`[db [x]:5432] (install ${ID}) added=[db [x]:5432] sshdir_override=1`)
   })
 })
