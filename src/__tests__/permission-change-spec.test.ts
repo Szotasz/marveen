@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import type { Approval } from '../db.js'
 import {
   PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, AGENT_LINE_COLS, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
-  renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN,
+  renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN, CALENDAR_OPS, calendarInviteTitle, verifiedCalendarInvite,
 } from '../web/permission-change-spec.js'
 
 const GATE_PY = join(__dirname, '..', '..', 'scripts', 'hooks', 'calendar-invite-gate.py')
@@ -32,26 +32,35 @@ const CALLS: Array<{ op: string; input: Record<string, unknown> }> = [
   { op: 'cocal.manage-accounts', input: { action: 'add', account_id: 'work', options: { scopes: ['a', 'b'], n: 3 } } },
   { op: 'gdrive.shareFile', input: { fileId: '1', emailAddress: ['a@b.c', 'd@e.f'], role: 'reader', type: 'user', zzz: [], aaa: {} } },
   { op: 'gdrive.addPermission', input: { fileId: 'a\u007fb', emailAddress: 'a@b.hu', role: 'reader', type: 'user', emailMessage: 'a\u007fb', extra: { k: 'a\u007fb' } } },
+  // GCALGROMZOKIND1219: the calendar ops (with and without a notification field, a default and a schema without one);
+  // an attendee object in sorted key order, as NESTED_UNSORTED says why
+  { op: 'cocal.create-event', input: { calendarId: 'primary', summary: 'Könyvelés 🙂', start: '2026-12-22T10:00:00+01:00', attendees: [{ displayName: 'Á', email: 'a@b.hu' }], visibility: 'public' } },
+  { op: 'cocal.update-event', input: { calendarId: 'primary', eventId: 'e1', addedAttendeeEmails: ['x@y.z'], removedAttendeeEmails: [] } },
+  { op: 'calendar.create_event', input: { summary: 'x', startTime: '10:00', attendeeEmails: ['a@b.c'], notificationLevel: 'NONE' } },
+  { op: 'calendar.respond_to_event', input: { eventId: 'e2', responseStatus: 'accepted', responseComment: 'Ott leszek.\u2028' } },
+  { op: 'gdrive.deleteCalendarEvent', input: { eventId: 'e3', sendUpdates: 'all' } },
 ]
+const opDefault = (op: string): string | null => (Object.prototype.hasOwnProperty.call(PERMISSION_OPS, op) ? PERMISSION_OPS[op] : CALENDAR_OPS[op])
 
 /** The call whose nested object is not in sorted key order (CALLS[9]). */
 const NESTED_UNSORTED = 9
 /** The call with DEL (0x7f) in shown, unshown and nested string values (CALLS[11]). */
 const DEL_IN_VALUE = 11
 
-let py: { ops: Record<string, string | null>; rows: Array<{ canon: string; anchor: string; block: string }>; window: number }
+let py: { ops: Record<string, string | null>; cal_ops: Record<string, string | null>; rows: Array<{ canon: string; anchor: string; block: string }>; window: number }
 beforeAll(() => {
   const out = execFileSync('python3', ['-I', '-c', `
 import importlib.util, json, sys, hashlib
 spec = importlib.util.spec_from_file_location("gate", ${JSON.stringify(GATE_PY)})
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 ops = {op: g.NOTIFY_DEFAULT.get(op) for (op, cat) in g.WRITE_TOOLS.values() if cat == g.PERM}
+cal_ops = {op: g.NOTIFY_DEFAULT.get(op) for (op, cat) in g.WRITE_TOOLS.values() if cat == g.CAL}
 rows = []
 for c in json.load(sys.stdin):
     canon = g.canonical(c["op"], c["input"])
     anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
     rows.append({"canon": canon, "anchor": anchor, "block": g.summary_block(c["op"], c["input"], anchor)})
-print(json.dumps({"ops": ops, "rows": rows, "window": g.WINDOW_S}))
+print(json.dumps({"ops": ops, "cal_ops": cal_ops, "rows": rows, "window": g.WINDOW_S}))
 `], { encoding: 'utf-8', input: JSON.stringify(CALLS) })
   py = JSON.parse(out.trim())
 })
@@ -72,12 +81,18 @@ describe('the port is the gate (python3 runs the gate\'s own functions)', () => 
     expect(PERMISSION_OPS).toEqual(py.ops)
     expect(Object.keys(PERMISSION_OPS)).toHaveLength(6)
   })
+  // GCALGROMZOKIND1219: the calendar ops too (calendar_invite's card goes out on the same filter)
+  it('the calendar ops and their notification defaults are the gate\'s', () => {
+    expect(CALENDAR_OPS).toEqual(py.cal_ops)
+    expect(Object.keys(CALENDAR_OPS)).toHaveLength(11)
+    expect(calendarInviteTitle('hu')).not.toBe(permissionChangeTitle('hu'))
+  })
   CALLS.forEach((c, i) => {
     it(`${c.op} #${i}: canonical JSON, anchor and block are byte-equal`, () => {
       const canon = gateCanonical({ op: c.op, input: c.input })
       expect(canon).toBe(py.rows[i].canon)
       expect(sha(canon)).toBe(py.rows[i].anchor)
-      expect(gateSummaryBlock(c.op, c.input, py.rows[i].anchor, PERMISSION_OPS[c.op])).toBe(py.rows[i].block)
+      expect(gateSummaryBlock(c.op, c.input, py.rows[i].anchor, opDefault(c.op))).toBe(py.rows[i].block)
     })
   })
 })
@@ -88,7 +103,15 @@ describe('verifiedPermissionChange: only the gate\'s own form goes out', () => {
     expect(v).not.toBeNull()
     expect(v!.block).toBe(py.rows[0].block)
     expect(v!.agentText).toBe('Előtte.\n\n\nUtána.')
-    CALLS.forEach((_, i) => { if (i !== NESTED_UNSORTED) expect(verifiedPermissionChange(filed(i)), `call #${i}`).not.toBeNull() })
+    CALLS.forEach((c, i) => {
+      if (i === NESTED_UNSORTED) return
+      // GCALGROMZOKIND1219: a calendar op is verified as calendar_invite only, a permission op as permission_change only
+      const cal = Object.prototype.hasOwnProperty.call(CALENDAR_OPS, c.op)
+      const row = { ...filed(i), category: cal ? 'calendar_invite' : 'permission_change' } as Approval
+      expect((cal ? verifiedCalendarInvite : verifiedPermissionChange)(row), `call #${i}`).not.toBeNull()
+      expect((cal ? verifiedPermissionChange : verifiedCalendarInvite)(row), `call #${i} as the other category`).toBeNull()
+      expect((cal ? verifiedPermissionChange : verifiedCalendarInvite)({ ...row, category: cal ? 'permission_change' : 'calendar_invite' } as Approval), `call #${i} filed under the other category`).toBeNull()
+    })
   })
   it('a nested object whose keys the call did not send sorted: not verifiable (the stored canonical payload lost the order the gate printed), so it stays on the dashboard', () => {
     expect(CALLS[NESTED_UNSORTED].input.options).toEqual({ scopes: ['a', 'b'], n: 3 })

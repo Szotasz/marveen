@@ -9,7 +9,7 @@ import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
-import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, renderPermissionChange, verifiedPermissionChange } from '../web/permission-change-spec.js'
+import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, CALENDAR_OPS, renderPermissionChange, verifiedPermissionChange, verifiedCalendarInvite } from '../web/permission-change-spec.js'
 import { postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 import { logger } from '../logger.js'
@@ -473,6 +473,60 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
 
 // MCPSENDGRANT3581 (issue #3581): a sub-agent's letter on the owner's Gromzo Decisions tab, rendered only from an
 // envelope the server re-hashes to the request's content_hash.
+// GCALGROMZOKIND1219: a calendar_invite request goes out on permission_change's filter, over the gate's calendar ops,
+// with its own kind, gate and title; a row without its payload or out of the gate's form is not posted, and alerted.
+describe('calendar_invite on the owner\'s Gromzo app', () => {
+  const INPUT = { calendarId: 'primary', summary: 'Könyvelés', start: '2026-12-22T10:00:00+01:00', attendees: ['konyvelo@example.com'] }
+  function calRequest(input: Record<string, unknown> = INPUT, op = 'cocal.create-event', payload: 'canon' | null = 'canon', category = 'calendar_invite'): Approval {
+    const canon = gateCanonical({ op, input })
+    const block = gateSummaryBlock(op, input, sha(canon), CALENDAR_OPS[op] ?? PERMISSION_OPS[op] ?? null)
+    return createApproval({ id: `ci-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'marveen', category, action_description: `Meghívó a könyvelőnek.\n${block}`, action_payload: payload === 'canon' ? canon : null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(canon) })
+  }
+  it('a request in the gate\'s form: posted with kind calendar_invite, the calendar title and the rendered body', async () => {
+    for (const lang of ['hu', 'en'] as const) {
+      const a = calRequest()
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, lang, f.deps)).toBe('posted')
+      expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'calendar_invite', fields: {
+        title: lang === 'hu' ? 'Naptár-művelet' : 'Calendar action', body: renderPermissionChange(verifiedCalendarInvite(a)!, lang), spec_hash: a.content_hash,
+      } })
+      expect(f.alerts).toEqual([])
+    }
+  })
+  it('every calendar op of the gate is verifiable in its own form', () => {
+    for (const op of Object.keys(CALENDAR_OPS)) expect(verifiedCalendarInvite(calRequest({ eventId: 'e1', summary: 'x' }, op)), op).not.toBeNull()
+  })
+  it('a permission op filed as calendar_invite, a calendar op filed as permission_change: not verifiable either way', () => {
+    expect(verifiedCalendarInvite(calRequest({ fileId: '1', role: 'reader', type: 'user' }, 'gdrive.shareFile'))).toBeNull()
+    expect(verifiedPermissionChange(calRequest(INPUT, 'cocal.create-event', 'canon', 'permission_change'))).toBeNull()
+  })
+  it('filed without its payload: not posted, ONE alert with the calendar_invite label naming the missing payload', async () => {
+    const a = calRequest(INPUT, 'cocal.create-event', null)
+    const f = fake(ready)
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('not_verifiable')
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+    expect(getApprovalGromzoPost(a.id)).toBeUndefined()
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0].startsWith('[calendar_invite]')).toBe(true)
+    for (const want of [a.id, 'payload nélkül', '--payload-file']) expect(f.alerts[0]).toContain(want)
+  })
+  it('a public event: no file-share warning line (the block\'s own NYILVANOS line says it)', async () => {
+    const a = calRequest({ ...INPUT, visibility: 'public' })
+    const body = renderPermissionChange(verifiedCalendarInvite(a)!, 'hu')
+    expect(body).not.toMatch(/^FIGYELEM/)
+    expect(body).toContain('\nNYILVANOS\n')
+  })
+  it('approved on the phone: mxd spends its row (kind and gate calendar_invite), the core approves; the approval stays unconsumed for the gate', async () => {
+    const a = calRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    const f = fake((r) => (r.verb === 'decision_get' ? { ok: true, state: 'answered', choice: 'approve', note: '', hash: MXD_HASH, consumed: false } : r.verb === 'decision_consume' ? { ok: true } : { ok: false, error: 'x' }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'approved' }])
+    expect(f.calls.find((c) => c.verb === 'decision_consume')).toEqual({ verb: 'decision_consume', kind: 'calendar_invite', hash: MXD_HASH, gate: 'calendar_invite' })
+    expect(getApproval(a.id)!.status).toBe('approved')
+    expect(getApproval(a.id)!.consumed_at ?? null).toBeNull()
+  })
+})
+
 describe('email_send on the owner\'s Gromzo app', () => {
   const ENV: MailEnvelope = { to: ['anna@example.hu'], cc: [], text: 'Tárgy: Szia\n\nSzöveg', reply_to: ['INBOX', '42'] }
   function mailRequest(env: MailEnvelope | null = ENV, o: { agent?: string; payload?: string | null; hash?: string } = {}): Approval {

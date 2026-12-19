@@ -200,9 +200,10 @@ with tempfile.TemporaryDirectory() as td:
         cat = "permission_change" if re.search(r"(Permission|shareFile|request_access)$", tool) else "calendar_invite"
         check(f"{tool} without approval -> DENIED ({cat})",
               code == 2 and "NINCS jovahagyas" in err and f"approval-request <agent> {cat} " in err, f"exit={code} err={err[:200]!r}")
-        # GPERMCHGSILENT1218: the sharing denial says the payload file is required (without it no Gromzo card)
-        check(f"{tool}: the '--payload-file KOTELEZO' line only on a permission_change denial",
-              ("A --payload-file KOTELEZO" in err) == (cat == "permission_change"), err[-300:])
+        # GPERMCHGSILENT1218, GCALGROMZOKIND1219: every denial says the payload file is required (without it no
+        # Gromzo card), the calendar's as well as the sharing's
+        check(f"{tool}: the '--payload-file KOTELEZO' line on the {cat} denial",
+              "A --payload-file KOTELEZO" in err, err[-300:])
 
     for tool in ("mcp__calendar-google__list_events", "mcp__calendar-google__get_event",
                  "mcp__calendar-google__suggest_time", "mcp__drive-google__get_file_permissions",

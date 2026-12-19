@@ -1,5 +1,5 @@
 import { postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
-import { PERMISSION_CHANGE_CATEGORY } from '../permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY } from '../permission-change-spec.js'
 import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
 import { getSecret } from '../vault.js'
 import { randomUUID } from 'node:crypto'
@@ -25,7 +25,8 @@ import { reactionRoute, reactionsOn, repliesOn, dashboardOnlyLine, postReactionP
 import { OWNER_TEXT, formatExpiry, type ApprovalLang } from '../approval-texts.js'
 import { approvalTextLang } from '../agent-text-lang.js'
 import { sendTelegramMessage, parseTelegramToken } from '../telegram.js'
-import { listAllAgentNames, isKnownAgent } from '../agent-config.js'
+import { listAllAgentNames, listAgentNames, isKnownAgent, readAgentGromzo } from '../agent-config.js'
+import { readMainGromzoToken } from '../main-gromzo.js'
 import { teamsCardRoute, teamsCardsOn, postApprovalCard, handleTeamsCardAction, type TeamsCardDeps } from '../approval-teams-card.js'
 import { sendTeamsMessage } from '../../teams-send.js'
 import { readTeamsCreds, channelStateDir } from '../../channel-provider.js'
@@ -340,15 +341,56 @@ function repostIfNeverPosted(post: (approval: Approval, lang: ApprovalLang) => P
   void startGromzoPost(post, approval, lang)
 }
 
-/** True only when the post said 'posted' within the wait. */
-async function gromzoPostedWithin(post: Promise<unknown>, ms: number): Promise<boolean> {
+/** The post's outcome within the wait: 'posted' only when the post said so; 'timeout' when the wait ran out; 'error'
+ *  for a post that failed; any other answer as a plain outcome word, else 'unknown'. */
+async function gromzoOutcomeWithin(post: Promise<unknown>, ms: number): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined
+  const word = (o: unknown): string => (typeof o === 'string' && /^[a-z_]{1,32}$/.test(o) ? o : 'unknown')
   try {
     return await Promise.race([
-      post.then((o) => o === 'posted', () => false),
-      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms) }),
+      post.then(word, () => 'error'),
+      new Promise<string>((resolve) => { timer = setTimeout(() => resolve('timeout'), ms) }),
     ])
   } finally { if (timer) clearTimeout(timer) }
+}
+
+/** GCALGROMZOKIND1219 (Samu 104778, measured 47153): whether this install HAS Gromzo, from durable state only, never
+ *  from the post's outcome (mxd removes dash.sock on a clean stop, so a stopped mxd looks like none at all). An agent's
+ *  Gromzo switch (the main agent's .env gromzo-channel id, a sub-agent's agent-config "gromzo": true: the readFlag of
+ *  routes/gromzo.ts) is written only after mxd says "added", i.e. the owner approved it in the app; or the channel
+ *  provider is Gromzo itself. Unreadable: no Gromzo (today's notice). A seam for the tests. */
+export const gromzoInstallDeps = {
+  /** Which switch says the install has Gromzo (Dani 104859: named in the main agent's row, so a stale switch shows),
+   *  or null for none. */
+  gromzoSource: (): string | null => {
+    try {
+      if (CHANNEL_PROVIDER === 'gromzo') return 'provider'
+      const main = readMainGromzoToken(PROJECT_ROOT)
+      if (main.ok && main.on) return 'main_env'
+      const agent = listAgentNames().find((n) => n !== MAIN_AGENT_ID && readAgentGromzo(n))
+      return agent === undefined ? null : `agent:${isForAgentName(agent) ? agent : '<not an agent name>'}`
+    } catch { return null }
+  },
+}
+
+/** GCALGROMZOKIND1219 (the owner's rule, 2026-12-17 and 12-19: an owner approval goes to the Gromzo app only, never to
+ *  Slack): a request whose Gromzo card did not go out is not sent to the owner's Slack either; the main agent gets it,
+ *  to have the requester file it again once Gromzo is back (a request filed again gets its card; the owner approves in
+ *  Gromzo only, never on the dashboard, Iris 47198). A decision card of the agent's own does not approve the request
+ *  (no path ties one to an approval row). Every requester, the main agent too: no other notice reaches
+ *  the owner. Only plain values go into the row (approvalNoticeFields, the outcome word). */
+function gromzoMissedToMain(approval: Approval, outcome: string, source: string): void {
+  try {
+    // Samu 104872: on 'timeout' the card may still go out, so that row does not say it did not.
+    const what = outcome === 'timeout'
+      ? 'A kérés Gromzo-kártyájáról a várakozási időn belül nem jött visszaigazolás, ezért Slackre sem megy; a kártya még kimehet. A gazdát ne küldd a dashboardra: ha a gazda nem látja a kártyát, szólj a kérő ügynöknek, hogy adja be újra a kérést, mert az újra beadott kérés Gromzo-kártyát kap.'
+      : 'A kérés Gromzo-kártyája nem ment ki, és Slackre sem megy. A gazdát ne küldd a dashboardra: szólj a kérő ügynöknek, hogy amikor a Gromzo újra elérhető, adja be újra a kérést, mert az újra beadott kérés Gromzo-kártyát kap.'
+    const content = [`[APPROVAL_REQUEST][OWNER_UNREACHED gromzo_${outcome}]`, ...approvalNoticeFields(approval), `gromzo_by=${source}`,
+      what, 'Egy saját Gromzo-döntéskártya nem hagyja jóvá a kérést.'].join(' ')
+    createAgentMessage('system', MAIN_AGENT_ID, content)
+  } catch (err) {
+    logger.warn({ err, approvalId: approval.id }, 'approval Gromzo-miss notice to the main agent failed -- the request is only visible on the dashboard')
+  }
 }
 function notifyAgentCreateOwner(approval: Approval, lang: ApprovalLang): void { agentCreateNotifier(approval, lang) }
 /** Test seam: the owner's channel ask of one request, as a server-filed one. */
@@ -382,7 +424,8 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
   void (async () => {
     // GROMZOPERMCHG1217 (Samu 102413): when the request's card went out to the owner's Gromzo app (bounded wait), the
     // decision line names the app; any other outcome, an error or the wait running out: today's text, letter for letter.
-    if (!informative && gromzoPost && await gromzoPostedWithin(gromzoPost, gromzoNoticeWaitMs)) text = buildOwnerApprovalText(approval, lang, true)
+    const gromzo = !informative && gromzoPost ? await gromzoOutcomeWithin(gromzoPost, gromzoNoticeWaitMs) : null
+    if (gromzo === 'posted') text = buildOwnerApprovalText(approval, lang, true)
     // APPROVALSLACK1030 (2): the owner decides with a Slack reaction the server itself checks, when this request may
     // (approval-slack-route.ts); otherwise the normal DM below, saying the decision is on the dashboard.
     // APPROVALSLACK1030 B: with APPROVAL_SLACK_REPLIES on, the same one-message path, and the owner's typed reply decides.
@@ -392,6 +435,21 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
       const route = teamsCardRoute(approval, teamsCardDeps)
       if (route.ok && await postApprovalCard(approval, route, formatExpiry(approval.timeout_at, lang), lang, teamsCardDeps)) { delivered(); return }
       text += '\n' + OWNER_TEXT[lang].teamsCardOnly(route.ok ? 'teams_post_failed' : route.reason)
+    }
+    // GCALGROMZOKIND1219 (Samu 47141, 104778): a request with a Gromzo kind never goes to the owner's Slack (neither
+    // the reaction prompt nor the DM) on an install that has Gromzo. Posted: the card is the owner's notice. Any other
+    // outcome (unavailable and the wait running out included): the main agent gets it instead. An install without
+    // Gromzo keeps today's notice; a Telegram, Teams or other provider notice is not Slack: unchanged.
+    const gromzoBy = gromzo === null || gromzo === 'posted' ? null : gromzoInstallDeps.gromzoSource()
+    if (gromzo !== null && (gromzo === 'posted' || gromzoBy !== null) && await reactionDeps.ownerTarget()) {
+      if (gromzo === 'posted') {
+        delivered()
+        logger.info({ approvalId: approval.id, provider: 'gromzo' }, 'approval owner notification: the Gromzo card went out; no Slack notice')
+        return
+      }
+      logger.warn({ approvalId: approval.id, outcome: gromzo }, 'approval owner notification: the Gromzo card did not go out; not sent to Slack, the main agent is told')
+      gromzoMissedToMain(approval, gromzo, gromzoBy as string)
+      return
     }
     if (!informative && (reactionsOn(reactionDeps.setting) || repliesOn(reactionDeps.setting))) {
       const expires = formatExpiry(approval.timeout_at, lang)
@@ -724,7 +782,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     if (r.status === 201 && typeof r.body.approvalId === 'string') {
       try {
         const approval = getApproval(r.body.approvalId)
-        if (approval) notifyOwner(approval, null, true, lang)
+        // GCALGROMZOKIND1219 (Samu 47141 ii): the notice waits for the card's outcome, as agent_create's does
+        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
       } catch (err) {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'voice_action proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
       }
@@ -892,7 +951,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // notice: it waits for the outcome, bounded; a row born approved in the chat is not asked again). Narrow on purpose:
     // no other category is posted from here. MCPSENDGRANT3581: email_send too (issue #3581); the post is its own filter
     // (only an envelope that re-hashes to content_hash, from an agent-name requester, goes out).
-    if (chatApprovedMessageId == null && (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === 'email_send')) {
+    // GCALGROMZOKIND1219: calendar_invite too, on permission_change's filter (verifiedCalendarInvite).
+    if (chatApprovedMessageId == null && (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send')) {
       const lang = (reactionDeps.lang ?? approvalTextLang)()
       notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang))
     } else {
