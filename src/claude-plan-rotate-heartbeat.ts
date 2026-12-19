@@ -6,7 +6,7 @@
 // quota-gate.ts's decision logic lives under src/ instead of inside a script.
 import { parseQuotaSnapshot } from './quota-snapshot.js'
 import { oneLineField } from './heartbeat-line.js'
-import { decideRotationAction, candidateFromObservation, effectiveUsedPct, IDLE_PROBE_GATE, type RotationCandidate, type ObservedWindow } from './claude-plan-rotation.js'
+import { decideRotationAction, candidateFromObservation, effectiveUsedPct, nearLimitThresholds, type RotationCandidate, type ObservedWindow } from './claude-plan-rotation.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import {
   recordObservation,
@@ -140,11 +140,13 @@ export function exhaustedReadingFrom429(input: {
  * quota. Takes the same reading the decision gets, so the two cannot disagree
  * about which account they are looking at.
  */
-export function activeReadingNearLimit(reading: ActiveReading | null, nowMs: number): boolean {
+export function activeReadingNearLimit(reading: ActiveReading | null, nowMs: number, capPercent?: number): boolean {
   if (!reading) return false
-  if (effectiveUsedPct(reading.fiveHour, nowMs) >= IDLE_PROBE_GATE.fiveHourPercent) return true
+  // A capped active plan is near ITS limit earlier (PLANUSAGECAP1213, nearLimitThresholds).
+  const near = nearLimitThresholds(capPercent)
+  if (effectiveUsedPct(reading.fiveHour, nowMs) >= near.fiveHourPercent) return true
   if (!reading.sevenDay) return false
-  return effectiveUsedPct(reading.sevenDay, nowMs) >= IDLE_PROBE_GATE.sevenDayPercent
+  return effectiveUsedPct(reading.sevenDay, nowMs) >= near.sevenDayPercent
 }
 
 /**
@@ -221,7 +223,7 @@ export function decideAndRecord(input: {
   // landing spot however fresh its 5h window looks.
   const candidates: RotationCandidate[] = plans
     .filter((p) => p.id !== activePlanId && p.channelsAllowed && !reserved.has(p.id))
-    .map((p) => candidateFromObservation(p.id, stateWithObservation.plans[p.id], nowMs))
+    .map((p) => candidateFromObservation(p.id, stateWithObservation.plans[p.id], nowMs, p.usageCapPercent))
     .filter((c): c is RotationCandidate => c !== null)
 
   const activeSevenDay = observed.windows.seven_day
@@ -231,6 +233,8 @@ export function decideAndRecord(input: {
     ...(activeSevenDay ? { activeSevenDay } : {}),
     candidates,
     nowMs,
+    // PLANUSAGECAP1213: the active plan is left at its own cap, when it has one.
+    ...(activePlan.usageCapPercent !== undefined ? { activeCapPercent: activePlan.usageCapPercent } : {}),
   })
 
   const resetsInMin = roundMin(fiveHour.resetsAt * 1000 - nowMs)

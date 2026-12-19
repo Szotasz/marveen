@@ -29,7 +29,7 @@
 // IO-injected (SubAgentRotationDeps): no tmux, vault or network in the tests.
 import { decideAndRecord, activeReadingFromProbe, type ActiveReading } from './claude-plan-rotate-heartbeat.js'
 import { AGENT_NAME_RE } from './config-registry.js'
-import { IDLE_PROBE_GATE } from './claude-plan-rotation.js'
+import { nearLimitThresholds } from './claude-plan-rotation.js'
 import {
   observationFromProbe, selectPlansToProbe, usageFromProbe, PROBE_SOURCE, type ProbeResult,
 } from './claude-plan-usage-probe.js'
@@ -65,21 +65,23 @@ export interface SubAgentRotationResult {
   state: ClaudePlansState
 }
 
-function belowIdleGate(obs: ObservedPlanState | undefined, nowMs: number): boolean {
+function belowIdleGate(obs: ObservedPlanState | undefined, nowMs: number, capPercent?: number): boolean {
   if (!obs) return false
   const five = obs.windows.five_hour
   const seven = obs.windows.seven_day
   const live = (w: { usedPercent: number; resetsAt: number } | undefined) =>
     w && w.resetsAt * 1000 > nowMs ? w.usedPercent : 0
   if (!five) return false
-  return live(five) < IDLE_PROBE_GATE.fiveHourPercent && (seven ? live(seven) < IDLE_PROBE_GATE.sevenDayPercent : true)
+  // PLANUSAGECAP1213: a capped plan's quiet zone ends earlier (nearLimitThresholds).
+  const near = nearLimitThresholds(capPercent)
+  return live(five) < near.fiveHourPercent && (seven ? live(seven) < near.sevenDayPercent : true)
 }
 
 /** Pure: may this tick reuse the plan's last reading instead of probing (Samu 75502 (3))? */
-export function reusesLastReading(obs: ObservedPlanState | undefined, nowMs: number): boolean {
+export function reusesLastReading(obs: ObservedPlanState | undefined, nowMs: number, capPercent?: number): boolean {
   if (!obs || obs.source !== PROBE_SOURCE) return false
   if (nowMs - obs.observedAt >= SUBAGENT_QUIET_PROBE_MS) return false
-  return belowIdleGate(obs, nowMs)
+  return belowIdleGate(obs, nowMs, capPercent)
 }
 
 /** Pure: a window at or above 100% -- the agent cannot work anyway, so a busy pane does not hold the switch. */
@@ -174,7 +176,7 @@ export async function runSubAgentRotation(input: {
     try {
       // The measurement: reused below the gate while fresh, else a probe with the agent's own token.
       const last = state.plans[plan.id]
-      if (last && reusesLastReading(last, nowMs)) {
+      if (last && reusesLastReading(last, nowMs, plan.usageCapPercent)) {
         // Quiet and fresh (below the gate, measured within the half hour): nothing can be due.
         state = setSubAgentRecord(state, name, null)
         continue
@@ -190,8 +192,9 @@ export async function runSubAgentRotation(input: {
       for (const [planId, owner] of owners) if (owner !== name) reserved.add(planId)
 
       // Idle candidates measured on demand, as for the main agent (only when this plan is near a limit).
-      const nearLimit = reading.fiveHour.usedPercent >= IDLE_PROBE_GATE.fiveHourPercent ||
-        (reading.sevenDay ? reading.sevenDay.usedPercent >= IDLE_PROBE_GATE.sevenDayPercent : false)
+      const near = nearLimitThresholds(plan.usageCapPercent)
+      const nearLimit = reading.fiveHour.usedPercent >= near.fiveHourPercent ||
+        (reading.sevenDay ? reading.sevenDay.usedPercent >= near.sevenDayPercent : false)
       if (nearLimit) {
         const due = selectPlansToProbe({ plans, state: { ...state, activePlanByAgent: { ...state.activePlanByAgent, [name]: plan.id } }, activeAgentId: name, nowMs, reservedPlanIds: reserved })
         for (const idle of due) state = (await measure(idle, state, nowMs, deps)).state

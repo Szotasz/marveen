@@ -183,6 +183,34 @@ describe('tryHandleClaudePlans', () => {
     }
   })
 
+  it('usageCapPercent (PLANUSAGECAP1213): stored, kept by an edit that omits it, removed by null, a bad value is a 400', async () => {
+    const created = fakeCtx('POST', '/api/claude-plans', plan({ usageCapPercent: 50 }))
+    await tryHandleClaudePlans(created.ctx)
+    expect(created.out.status).toBe(201)
+    expect(readClaudePlans()[0].usageCapPercent).toBe(50)
+    // An API caller that does not name the cap keeps it.
+    await tryHandleClaudePlans(fakeCtx('PUT', '/api/claude-plans/pro', plan({ label: 'Renamed' })).ctx)
+    expect(readClaudePlans()[0]).toMatchObject({ label: 'Renamed', usageCapPercent: 50 })
+    // A bad value is refused (not silently dropped), and the stored plan is unchanged.
+    for (const bad of [0, 101, '50', 12.5]) {
+      const r = fakeCtx('PUT', '/api/claude-plans/pro', plan({ usageCapPercent: bad }))
+      await tryHandleClaudePlans(r.ctx)
+      expect(r.out.status, String(bad)).toBe(400)
+      expect(readClaudePlans()[0].usageCapPercent, String(bad)).toBe(50)
+    }
+    // The form's "empty" is an explicit null: the cap goes, the plan stays.
+    const cleared = fakeCtx('PUT', '/api/claude-plans/pro', plan({ usageCapPercent: null }))
+    await tryHandleClaudePlans(cleared.ctx)
+    expect(cleared.out.status).toBe(200)
+    expect(readClaudePlans()[0].usageCapPercent).toBeUndefined()
+    // POST refuses a bad cap too, writing nothing.
+    rmSync(CLAUDE_PLANS_PATH)
+    const badPost = fakeCtx('POST', '/api/claude-plans', plan({ usageCapPercent: 150 }))
+    await tryHandleClaudePlans(badPost.ctx)
+    expect(badPost.out.status).toBe(400)
+    expect(existsSync(CLAUDE_PLANS_PATH)).toBe(false)
+  })
+
   it('PUT on an unknown id returns 404', async () => {
     const { ctx, out } = fakeCtx('PUT', '/api/claude-plans/nope', plan())
     await tryHandleClaudePlans(ctx)

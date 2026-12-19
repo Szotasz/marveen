@@ -35,6 +35,7 @@ import {
   listAgentNames,
 } from './agent-config.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
+import { validUsageCapPercent } from '../claude-plan-rotation.js'
 
 export const CLAUDE_PLANS_PATH = join(PROJECT_ROOT, 'store', 'claude-plans.json')
 
@@ -84,6 +85,12 @@ export interface ClaudePlan {
    * model-limit line on the right card (src/web/model-limit-watch.ts planForAgent). Set by the owner.
    */
   tokenFile?: string
+  /**
+   * PLANUSAGECAP1213: owner-set usage cap, an integer 1..100, on both quota windows (5h and 7d). Rotation leaves
+   * this plan when either window reaches it and never rotates onto it at/over it (src/claude-plan-rotation.ts
+   * switchThresholds). Absent = the global ROTATION_GATE (90%). Set by the owner on the plan card.
+   */
+  usageCapPercent?: number
 }
 
 // Same shape rule as an agent's oauthTokenFile (agent-oauth-token-file.ts): absolute, plain characters, no "..".
@@ -175,7 +182,22 @@ export function validatePlan(raw: unknown, homeDir: string): ClaudePlan | null {
   // An invalid tokenFile is dropped, not fatal: the plan itself stays usable, only the card mapping is lost.
   const tf = validPlanTokenFile(o.tokenFile)
   if (tf) plan.tokenFile = tf
+  // Same rule on read: an invalid cap is dropped (the global gate applies), the plan stays usable. The write
+  // routes refuse an invalid cap before this (usageCapFieldError), so the owner never loses one silently.
+  const cap = validUsageCapPercent(o.usageCapPercent)
+  if (cap !== null) plan.usageCapPercent = cap
   return plan
+}
+
+/**
+ * PLANUSAGECAP1213, write side: null when the body's usageCapPercent is absent, null/'' (= no cap) or valid;
+ * otherwise the error text. The routes call it before validatePlan, which would only drop a bad value.
+ */
+export function usageCapFieldError(body: Record<string, unknown>): string | null {
+  if (!Object.prototype.hasOwnProperty.call(body, 'usageCapPercent')) return null
+  const v = body.usageCapPercent
+  if (v === null || v === '' || validUsageCapPercent(v) !== null) return null
+  return 'Invalid plan: usageCapPercent must be a whole number from 1 to 100, or null for no cap'
 }
 
 // Pure resolver: raw JSON text (array) + homeDir -> validated plans. Invalid
