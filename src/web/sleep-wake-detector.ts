@@ -167,6 +167,14 @@ export function systemSleptBetween(fromMs: number, toMs: number = Date.now()): b
   return sleptInWindow(wakeEvents, fromMs, toMs)
 }
 
+// The most recent wake recorded by this process, or null if none (detector not
+// started, or no sleep inside the retention window). Consumers use it to give
+// suspended producers (launchd StartInterval jobs, timers) a short grace after
+// the host comes back, instead of judging them on the wall-clock age alone.
+export function lastWakeAtMs(): number | null {
+  return wakeEvents.length ? wakeEvents[wakeEvents.length - 1].wakeMs : null
+}
+
 // Idempotent: both the schedule runner and the channel-plugin monitor call
 // this from their start functions; whichever runs first owns the timer.
 // unref() so a lingering detector never keeps a test process alive.
