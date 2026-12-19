@@ -3,7 +3,7 @@
 // tells it: the description must hold the gate's owner summary block verbatim, the payload is the canonical
 // {"op", "input"} call, and the content hash is sha256 of that canonical JSON. The gate lets the call through only for
 // such a row. This file is the ONLY filter of the Gromzo post (Samu 45420, 1): a row goes out only when the stored
-// payload is exactly the gate's form for one of the gate's six permission tools, hashes to the approval's content
+// payload is exactly the gate's form for one of the gate's nine permission tools, hashes to the approval's content
 // hash, and the description holds the block the gate would render for it. Anything else is not_verifiable (null).
 //
 // The block is rendered here by a port of the gate's summary_block, never cut out of the description: the owner sees
@@ -16,7 +16,7 @@ import type { ApprovalLang } from './approval-texts.js'
 
 export const PERMISSION_CHANGE_CATEGORY = 'permission_change'
 
-/** The gate's permission ops (WRITE_TOOLS entries whose category is permission_change), with the notification default
+/** The gate's permission ops (WRITE_TOOLS entries whose category is permission_change, and PUBLIC_LINK_TOOLS), with the notification default
  *  the gate prints when the call omits the field (NOTIFY_DEFAULT; null = none in the schema). The parity test pins both
  *  to the gate. The Slack app scopes form (slack-app-scopes.ts) is not among them: it stays on the dashboard. */
 export const PERMISSION_OPS: Readonly<Record<string, string | null>> = {
@@ -26,7 +26,14 @@ export const PERMISSION_OPS: Readonly<Record<string, string | null>> = {
   'gdrive.removePermission': null,
   'drive.request_access': null,
   'cocal.manage-accounts': null,
+  // GSHAREDFOLDERGATE1219: the gate's PUBLIC_LINK_TOOLS (an image upload that makes an "anyone with the link" share);
+  // permission_change, no notification field in their schema
+  'gdrive.insertLocalImage': null,
+  'gdrive.insertSlidesLocalImage': null,
+  'gdrive.replaceSlideImage': null,
 }
+/** The gate's PUBLIC_LINK_OPS: the block names the public link and the local file on their own lines. */
+export const PUBLIC_LINK_OPS: ReadonlySet<string> = new Set(['gdrive.insertLocalImage', 'gdrive.insertSlidesLocalImage', 'gdrive.replaceSlideImage'])
 
 /** GCALGROMZOKIND1219: the gate's calendar ops (WRITE_TOOLS entries whose category is calendar_invite), with their
  *  NOTIFY_DEFAULT, the same way. A calendar_invite request goes to the Gromzo app on the same filter as a
@@ -143,7 +150,12 @@ export function gateSummaryBlock(op: string, ti: Record<string, unknown>, anchor
     if (has(key)) lines.push(`${label}: ${gateShow(ti[key])}`)
   }
   if (isPublicShare(ti)) lines.push('NYILVANOS')
+  if (PUBLIC_LINK_OPS.has(op)) {
+    lines.push('NYILVANOS: a feltoltott kep "barki, akinek megvan a link" olvasasi jogot kap')
+    if (has('localImagePath')) lines.push(`helyi fajl: ${gateShow(ti.localImagePath)}`)
+  }
   const shown = new Set([...SHOWN_KEYS, has('startTime') ? 'startTime' : 'start'])
+  if (PUBLIC_LINK_OPS.has(op)) shown.add('localImagePath') // its own line above; on any other op it stays a mezo line
   // Python's sorted() on str keys: code point order; every key here is [A-Za-z0-9_] (checked before), so JS sort agrees
   for (const key of Object.keys(ti).filter((k) => !shown.has(k)).sort()) lines.push(`mezo.${key}: ${gateShow(ti[key])}`)
   lines.push(`horgony: ${anchor}`, GATE_BLOCK_END)
@@ -267,8 +279,9 @@ export function calendarInviteTitle(lang: ApprovalLang): string { return CALENDA
 export function renderPermissionChange(v: VerifiedPermissionChange, lang: ApprovalLang): string {
   const t = T[lang]
   const lines: string[] = []
-  // the warning speaks of a shared file; a calendar call's public visibility is the block's own NYILVANOS line
-  if (v.category === PERMISSION_CHANGE_CATEGORY && isPublicShare(v.input)) lines.push(t.publicWarning)
+  // the warning speaks of a shared file; a calendar call's public visibility is the block's own NYILVANOS line. An
+  // image upload of PUBLIC_LINK_OPS is a public share of the uploaded image (Samu 105425, 3)
+  if (v.category === PERMISSION_CHANGE_CATEGORY && (isPublicShare(v.input) || PUBLIC_LINK_OPS.has(v.op))) lines.push(t.publicWarning)
   lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
   const text = Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
   if (text.join('').trim()) {

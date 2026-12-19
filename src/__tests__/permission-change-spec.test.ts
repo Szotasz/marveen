@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { Approval } from '../db.js'
 import {
-  PERMISSION_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, AGENT_LINE_COLS, GATE_BLOCK_START, gateCanonical, gateSummaryBlock, verifiedPermissionChange,
+  PERMISSION_OPS, PUBLIC_LINK_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, AGENT_LINE_COLS, GATE_BLOCK_START, gateCanonical, gateShow, gateSummaryBlock, verifiedPermissionChange,
   renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN, CALENDAR_OPS, calendarInviteTitle, verifiedCalendarInvite,
 } from '../web/permission-change-spec.js'
 
@@ -39,7 +39,16 @@ const CALLS: Array<{ op: string; input: Record<string, unknown> }> = [
   { op: 'calendar.create_event', input: { summary: 'x', startTime: '10:00', attendeeEmails: ['a@b.c'], notificationLevel: 'NONE' } },
   { op: 'calendar.respond_to_event', input: { eventId: 'e2', responseStatus: 'accepted', responseComment: 'Ott leszek.\u2028' } },
   { op: 'gdrive.deleteCalendarEvent', input: { eventId: 'e3', sendUpdates: 'all' } },
+  // a localImagePath on any other op stays a mezo line (the gate shows it under its own label on the three below only)
+  { op: 'gdrive.shareFile', input: { fileId: '1', emailAddress: 'a@b.hu', role: 'reader', type: 'user', localImagePath: '/tmp/k.png' } },
+  // GSHAREDFOLDERGATE1219 (Samu 105425): the gate's PUBLIC_LINK_TOOLS, one per tool; a non-ASCII local path, and the
+  // localImagePath key on its own line, not a mezo line
+  { op: 'gdrive.insertLocalImage', input: { documentId: 'd1', localImagePath: '/Users/x/work/ábra 1.png', makePublic: true, index: 5 } },
+  { op: 'gdrive.insertSlidesLocalImage', input: { presentationId: 'p1', pageObjectId: 'g1', localImagePath: '/tmp/k.png' } },
+  { op: 'gdrive.replaceSlideImage', input: { presentationId: 'p1', imageObjectId: 'i1', localImagePath: '/tmp/k.png' } },
 ]
+/** The calls of the gate's PUBLIC_LINK_TOOLS (the last three). */
+const PUBLIC_LINK_CALLS = [CALLS.length - 3, CALLS.length - 2, CALLS.length - 1]
 const opDefault = (op: string): string | null => (Object.prototype.hasOwnProperty.call(PERMISSION_OPS, op) ? PERMISSION_OPS[op] : CALENDAR_OPS[op])
 
 /** The call whose nested object is not in sorted key order (CALLS[9]). */
@@ -47,20 +56,21 @@ const NESTED_UNSORTED = 9
 /** The call with DEL (0x7f) in shown, unshown and nested string values (CALLS[11]). */
 const DEL_IN_VALUE = 11
 
-let py: { ops: Record<string, string | null>; cal_ops: Record<string, string | null>; rows: Array<{ canon: string; anchor: string; block: string }>; window: number }
+let py: { ops: Record<string, string | null>; cal_ops: Record<string, string | null>; public_ops: string[]; rows: Array<{ canon: string; anchor: string; block: string }>; window: number }
 beforeAll(() => {
   const out = execFileSync('python3', ['-I', '-c', `
 import importlib.util, json, sys, hashlib
 spec = importlib.util.spec_from_file_location("gate", ${JSON.stringify(GATE_PY)})
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 ops = {op: g.NOTIFY_DEFAULT.get(op) for (op, cat) in g.WRITE_TOOLS.values() if cat == g.PERM}
+ops.update({op: g.NOTIFY_DEFAULT.get(op) for (op, _) in g.PUBLIC_LINK_TOOLS.values()})
 cal_ops = {op: g.NOTIFY_DEFAULT.get(op) for (op, cat) in g.WRITE_TOOLS.values() if cat == g.CAL}
 rows = []
 for c in json.load(sys.stdin):
     canon = g.canonical(c["op"], c["input"])
     anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
     rows.append({"canon": canon, "anchor": anchor, "block": g.summary_block(c["op"], c["input"], anchor)})
-print(json.dumps({"ops": ops, "cal_ops": cal_ops, "rows": rows, "window": g.WINDOW_S}))
+print(json.dumps({"ops": ops, "cal_ops": cal_ops, "public_ops": sorted(g.PUBLIC_LINK_OPS), "rows": rows, "window": g.WINDOW_S}))
 `], { encoding: 'utf-8', input: JSON.stringify(CALLS) })
   py = JSON.parse(out.trim())
 })
@@ -79,7 +89,18 @@ function filed(i: number, opts: { before?: string; after?: string } = {}): Appro
 describe('the port is the gate (python3 runs the gate\'s own functions)', () => {
   it('the permission ops and their notification defaults are the gate\'s', () => {
     expect(PERMISSION_OPS).toEqual(py.ops)
-    expect(Object.keys(PERMISSION_OPS)).toHaveLength(6)
+    expect(Object.keys(PERMISSION_OPS)).toHaveLength(9)
+  })
+  // GSHAREDFOLDERGATE1219 (Samu 105425, 2): the image uploads that make a public link, read from PUBLIC_LINK_TOOLS
+  it('the public-link ops are the gate\'s, and each has a call in the parity table', () => {
+    expect([...PUBLIC_LINK_OPS].sort()).toEqual(py.public_ops)
+    expect(py.public_ops).toHaveLength(3)
+    expect(PUBLIC_LINK_CALLS.map((i) => CALLS[i].op).sort()).toEqual(py.public_ops)
+    for (const i of PUBLIC_LINK_CALLS) {
+      expect(py.rows[i].block).toContain('\nNYILVANOS: a feltoltott kep')
+      expect(py.rows[i].block).toContain(`\nhelyi fajl: ${gateShow(CALLS[i].input.localImagePath)}`)
+      expect(py.rows[i].block).not.toContain('mezo.localImagePath')
+    }
   })
   // GCALGROMZOKIND1219: the calendar ops too (calendar_invite's card goes out on the same filter)
   it('the calendar ops and their notification defaults are the gate\'s', () => {
@@ -280,8 +301,8 @@ describe('the card\'s body', () => {
     expect(b).not.toContain('NYILVÁNOS')
     expect(b.indexOf(GATE_BLOCK_START)).toBeLessThan(b.indexOf('nem ellenőrzött'))
   })
-  it('anyone and domain (any case): the public warning is the FIRST line, in both languages', () => {
-    for (const i of [1, 2, 5]) {
+  it('anyone and domain (any case), and an image upload that makes a public link: the public warning is the FIRST line, in both languages', () => {
+    for (const i of [1, 2, 5, ...PUBLIC_LINK_CALLS]) {
       expect(body(i).split('\n')[0]).toMatch(/^FIGYELEM: NYILVÁNOS megosztás/)
       expect(body(i, 'en').split('\n')[0]).toMatch(/^WARNING: PUBLIC share/)
     }
