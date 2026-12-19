@@ -18,6 +18,15 @@ export function formatExpiry(timeoutAt: number | null | undefined, lang: Approva
     : d.toLocaleString('hu-HU', { timeZone: APP_TZ })
 }
 
+/** GDECSTALECORE1218 (Samu 46567 6, Ábel 46941): the decision deadline on a Gromzo card, as a moment (no app shows the
+ *  request's expiry before it passes); null when the request has none. */
+export function decisionDeadline(timeoutAt: number | null | undefined, lang: ApprovalLang): string | null {
+  if (!timeoutAt) return null
+  return lang === 'en'
+    ? `Decide by: ${formatExpiry(timeoutAt, lang)}. After that the request expires, and an approval no longer takes effect.`
+    : `Döntési határidő: ${formatExpiry(timeoutAt, lang)}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`
+}
+
 /** A wall-clock moment in an owner alert (the notify.ts tamper alerts): hu exactly as before. */
 export function formatMoment(d: Date, lang: ApprovalLang): string {
   return lang === 'en'

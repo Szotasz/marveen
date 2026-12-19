@@ -124,6 +124,7 @@ function autonomyLevel2HelperEn(name: string, f: ScaffoldFrags): string[] {
   return [
     `Requesting approval: write the description (what you plan to do and why) to this file with the Write tool: ${file}, then:`,
     `${f.apiHelper} approval-request ${name} CATEGORY_KEY 3600 ${file}`,
+    'The number is the request\'s life in seconds (the time the owner has to decide); a permission_change request ignores it and lives 24 hours.',
     ONE_FILE_ONE_SEND_REF_EN,
     'Use the id in the response to look up the decision.',
     '',

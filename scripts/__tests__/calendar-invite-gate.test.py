@@ -228,6 +228,13 @@ with tempfile.TemporaryDirectory() as td:
         # Gromzo card), the calendar's as well as the sharing's
         check(f"{tool}: the '--payload-file KOTELEZO' line on the {cat} denial",
               "A --payload-file KOTELEZO" in err, err[-300:])
+        # GDECSTALECORE1218: the recipe's number is the request's real life (a permission_change one lives 24 hours,
+        # whatever it is filed with), and the 30 minutes read as the time after the approval
+        life = 86400 if cat == "permission_change" else 1800
+        check(f"{tool}: the recipe files the {cat} request with {life}",
+              f"approval-request <agent> {cat} {life} <leiras-fajl>" in err, err[-400:])
+        check(f"{tool}: the use window is counted from the approval",
+              "a jovahagyas egyszer hasznalhato, a MEGADASA UTAN 30 percig." in err, err[-200:])
 
     for tool in ("mcp__calendar-google__list_events", "mcp__calendar-google__get_event",
                  "mcp__calendar-google__suggest_time", "mcp__drive-google__get_file_permissions",

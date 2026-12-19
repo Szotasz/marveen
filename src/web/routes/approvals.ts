@@ -33,7 +33,7 @@ import { readTeamsCreds, channelStateDir } from '../../channel-provider.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
-import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
+import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY, openCapRefusal } from '../agent-create-approval.js'
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
 import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
@@ -907,15 +907,17 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // open request back (200, no second card, no second notice); the open ones are capped per requester and in all. The
     // count and the insert in ONE synchronous transaction (as agent_create's), nothing awaited in between.
     const capped = chatApprovedMessageId == null && category.trim() === PERMISSION_CHANGE_CATEGORY
-    const filed = getDb().transaction((): Approval | 'capped' | { reused: Approval } => {
+    const filed = getDb().transaction((): Approval | { capped: ReturnType<typeof openCapRefusal> } | { reused: Approval } => {
       if (capped) {
         const open = getDb().prepare(`
-          SELECT id, agent_id, content_hash FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
-        `).all(PERMISSION_CHANGE_CATEGORY, Math.floor(Date.now() / 1000)) as Array<{ id: string; agent_id: string; content_hash: string | null }>
+          SELECT id, agent_id, content_hash, timeout_at FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+        `).all(PERMISSION_CHANGE_CATEGORY, Math.floor(Date.now() / 1000)) as Array<{ id: string; agent_id: string; content_hash: string | null; timeout_at: number | null }>
         const same = typeof content_hash === 'string' ? open.find((o) => o.agent_id === agent_id.trim() && o.content_hash === content_hash) : undefined
         const reused = same ? getApproval(same.id) : undefined
         if (reused) return { reused }
-        if (open.length >= PERMISSION_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === agent_id.trim()).length >= PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) return 'capped'
+        if (open.length >= PERMISSION_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === agent_id.trim()).length >= PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) {
+          return { capped: openCapRefusal(PERMISSION_CHANGE_CATEGORY, open, agent_id.trim(), PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) }
+        }
       }
       return createApproval({
         id,
@@ -928,8 +930,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         for_agent: forAgent,
       })
     })()
-    if (filed === 'capped') {
-      json(res, { error: 'Too many open permission_change requests; wait for the owner to decide the open ones.' }, 429)
+    if ('capped' in filed) {
+      json(res, filed.capped, 429)
       return true
     }
     if ('reused' in filed) {
