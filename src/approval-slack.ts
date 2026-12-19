@@ -162,8 +162,9 @@ function noteOwnerSubtypes(post: ApprovalSlackPost, msgs: Msg[], where: Binding)
   }
 }
 
-/** A plain message the owner typed: their user id, no subtype, no bot or app behind it. */
-function byOwner(m: Msg, owner: string): boolean {
+/** A plain message the owner typed: their user id, no subtype, no bot or app behind it. Also the owner check of the
+ * Slack command write evidence (web/slack-command-evidence.ts, SLACKCMD1211). */
+export function byOwner(m: Msg, owner: string): boolean {
   return m.user === owner && m.subtype === undefined && m.bot_id === undefined && m.app_id === undefined
 }
 

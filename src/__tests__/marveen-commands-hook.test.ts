@@ -30,7 +30,7 @@ mkdirSync(join(LEDGER_ROOT, 'store'))
 symlinkSync(join(ROOT, 'scripts'), join(LEDGER_ROOT, 'scripts'))
 const RUN_HOOK = join(LEDGER_ROOT, 'scripts', 'hooks', 'marveen-commands.py')
 
-interface Call { path: string; body: any }
+interface Call { path: string; body: any; auth?: string }
 let calls: Call[] = []
 let dispatchReply: (body: any) => { status: number; body: unknown; delayMs?: number } = () => ({ status: 200, body: { handled: false } })
 // true = the stub never answers /api/commands/dispatch (a hung dashboard)
@@ -40,6 +40,8 @@ let menuStatus = 200
 let failSends = 0
 let base = ''
 let install = ''
+let slackPostReply: () => unknown = () => ({ ok: true, ts: '1765450099.000200' })
+let slackDeleteReply: () => unknown = () => ({ ok: true })
 let stateDir = ''
 let ledgerDb = ''
 let ledgerDir = ''
@@ -50,7 +52,7 @@ beforeAll(async () => {
     req.on('data', c => chunks.push(c))
     req.on('end', () => {
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null
-      calls.push({ path: req.url ?? '', body })
+      calls.push({ path: req.url ?? '', body, auth: req.headers.authorization })
       if (req.url === '/api/commands/menu') {
         res.writeHead(menuStatus, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ commands: [{ command: 'status', description: 'x' }, { command: 'gyors', description: 'y' }] }))
@@ -70,6 +72,17 @@ beforeAll(async () => {
         failSends--
         res.writeHead(502, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ ok: false }))
+        return
+      }
+      if (req.url === '/chat.postMessage') {
+        // SLACKCMD1211: the Slack Web API stub (slack_progress.py stores the placeholder's ts)
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(slackPostReply()))
+        return
+      }
+      if (req.url === '/chat.delete') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(slackDeleteReply()))
         return
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -933,3 +946,304 @@ describe('marveen-commands.py: Discord slash commands (DCEXT1111 F1s)', () => {
   })
 })
 
+
+// SLACKCMD1211: the owner's "!word" in the MAIN bot's Slack DM. The plugin delivers it as an ordinary message; the hook
+// hands it to the dashboard as "/word" with provider "slack" and answers over the Slack Web API (the stub here) with
+// the main bot token, then blocks the turn. Main session, explicit SLACK_OWNER_USER_ID, 1:1 DM, plain message only.
+describe('marveen-commands.py: Slack owner commands (SLACKCMD1211)', () => {
+  const SOWNER = 'U0OWNER01'
+  const DM = 'D0OWNERDM1'
+  const TS = '1765450000.000100'
+  const TOKEN = 'xoxb-hk7Qz9' // below the secret-gate's token shape on purpose
+  const OVERRIDES = () => join(install, 'store', ['config', 'overrides.json'].join('-'))
+  let slState = ''
+  beforeAll(() => {
+    slState = mkdtempSync(join(tmpdir(), 'mcmd-slack-state-'))
+    writeFileSync(join(slState, '.env'), `SLACK_BOT_TOKEN=${TOKEN}\n`)
+  })
+  afterAll(() => {
+    rmSync(OVERRIDES(), { force: true })
+    if (slState) safeRmTmp(slState)
+  })
+  beforeEach(() => {
+    writeFileSync(OVERRIDES(), JSON.stringify({ SLACK_OWNER_USER_ID: ` ${SOWNER}` }))
+    slackPostReply = () => ({ ok: true, ts: '1765450099.000200' })
+    slackDeleteReply = () => ({ ok: true })
+  })
+
+  const slAttrs = (o: { chat?: string; user?: string; ts?: string; extra?: string } = {}) =>
+    `source="plugin:slack-channel:slack" chat_id="${o.chat ?? DM}" message_id="${o.ts ?? TS}" user_id="${o.user ?? SOWNER}" user="Péter" ts="${o.ts ?? TS}"${o.extra ?? ''}`
+  const sl = (body: string, o: Parameters<typeof slAttrs>[0] = {}) => channel(body, slAttrs(o))
+  const env = { SLACK_STATE_DIR: '', SLACK_API_BASE: '' }
+  const run = (prompt: string, agent = 'marveen', apiBase = base, args: string[] = [], extra: Record<string, string> = {}) =>
+    runHook(prompt, apiBase, agent, args, { ...env, SLACK_STATE_DIR: slState, SLACK_API_BASE: base, ...extra })
+  const posts = () => calls.filter(c => c.path === '/chat.postMessage')
+  const slackLog = () => { try { return readFileSync(join(slState, 'progress', 'commands-hook.log'), 'utf-8') } catch { return '' } }
+
+  it('the owner\'s !status in the DM: dispatched as slack, answered in the DM with the main bot token, the turn blocked', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['minden rendben'] } })
+    const r = await run(sl('!status'))
+    expect(r.code).toBe(2)
+    expect(r.stdout).toBe('')
+    expect(dispatches().map(d => d.body)).toEqual([{
+      text: '/status', chatId: DM, mainSession: true, deferWrites: true, forwarded: false, messageId: TS,
+      provider: 'slack', userId: SOWNER, threadTs: null,
+    }])
+    expect(posts().map(p => p.body)).toEqual([{ channel: DM, text: 'minden rendben', mrkdwn: false, unfurl_links: false, unfurl_media: false }])
+    expect(posts()[0].auth).toBe(`Bearer ${TOKEN}`)
+    expect(sends()).toEqual([]) // nothing on Telegram
+  })
+
+  it('parity: the same command from Telegram makes the same dispatch apart from the Slack fields', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    await runHook(channel('/status'))
+    await run(sl('!status'))
+    const [tg, s] = dispatches().map(x => x.body)
+    const { provider, userId, threadTs, chatId: _c, messageId: _m, ...rest } = s
+    const { chatId: _c2, messageId: _m2, ...tgRest } = tg
+    expect(rest).toEqual(tgRest)
+    expect([provider, userId, threadTs]).toEqual(['slack', SOWNER, null])
+  })
+
+  it('a literal /word delivered as text takes the same path; arguments ride along unchanged', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    expect((await run(sl('/usage 3'))).code).toBe(2)
+    expect((await run(sl('!board w me'))).code).toBe(2)
+    expect(dispatches().map(d => d.body.text)).toEqual(['/usage 3', '/board w me'])
+  })
+
+  it('a command in a thread of the DM: the thread rides along and the answer goes back into it', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    await run(sl('!queue', { extra: ' thread_ts="1765440000.000100"' }))
+    expect(dispatches()[0].body.threadTs).toBe('1765440000.000100')
+    expect(posts().map(p => p.body.thread_ts)).toEqual(['1765440000.000100'])
+  })
+
+  it('the reply is Slack-escaped plain text, in parts of at most 3500 characters', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['<@U999> & <!channel>\n' + 'sor\n'.repeat(1200)] } })
+    await run(sl('!board'))
+    const parts = posts().map(p => p.body.text as string)
+    expect(parts.length).toBe(2)
+    expect(parts[0].startsWith('&lt;@U999&gt; &amp; &lt;!channel&gt;')).toBe(true)
+    expect(parts.join('')).not.toMatch(/<[@!#]/)
+  })
+
+  it.each([
+    ['another Slack user (a team member, or a bot user)', () => sl('!status', { user: 'U0SOMEONE' })],
+    ['a channel', () => sl('!status', { chat: 'C0CHANNEL1' })],
+    ['a group DM', () => sl('!status', { chat: 'G0GROUPDM1' })],
+    ['a message with an attachment', () => sl('!status', { extra: ' attachment_count="1"' })],
+    ['an answer-button press', () => sl('!status', { extra: ' via="answer_button"' })],
+    ['a second line', () => sl('!status\nés még valami')],
+    ['two messages in one prompt', () => sl('!status') + '\n' + sl('szia', { ts: '1765450001.000100' })],
+    ['plain text', () => sl('mi a helyzet?')],
+    ['"! status" with a space', () => sl('! status')],
+    // review F5: over 64 KiB as the hook's ASCII JSON, it used to come back as "the dashboard is down", turn blocked
+    ['a body over 4096 characters', () => sl('!board ' + '\u{1F600}'.repeat(6000))],
+  ])('passed through untouched, nothing dispatched or sent: %s', async (_label, prompt) => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['x'] } })
+    const r = await run(prompt())
+    expect(r.code).toBe(0)
+    expect(r.stdout).toBe('')
+    expect(dispatches()).toEqual([])
+    expect(posts()).toEqual([])
+  })
+
+  it('no SLACK_OWNER_USER_ID (or a malformed one): passed through; the allowFrom file is never a fallback', async () => {
+    mkdirSync(join(slState), { recursive: true })
+    writeFileSync(join(slState, 'access.json'), JSON.stringify({ dmPolicy: 'allowlist', allowFrom: [SOWNER] }))
+    try {
+      for (const ov of [{}, { SLACK_OWNER_USER_ID: '' }, { SLACK_OWNER_USER_ID: 'péter' }]) {
+        calls = []
+        writeFileSync(OVERRIDES(), JSON.stringify(ov))
+        const r = await run(sl('!status'))
+        expect(r.code, JSON.stringify(ov)).toBe(0)
+        expect(dispatches()).toEqual([])
+      }
+    } finally { rmSync(join(slState, 'access.json'), { force: true }) }
+  })
+
+  it('a sub-agent session: its Slack DM is unchanged in v1 (passed through, nothing dispatched)', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['x'] } })
+    const r = await run(sl('!status'), 'nova')
+    expect(r.code).toBe(0)
+    expect(dispatches()).toEqual([])
+  })
+
+  it('"!status" from Telegram is NOT a command (the Telegram path is unchanged): passed through', async () => {
+    const r = await runHook(channel('!status'))
+    expect(r.code).toBe(0)
+    expect(dispatches()).toEqual([])
+  })
+
+  it('not a registry command on the dashboard: passed to the model, logged', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: false, outcome: 'unknown', replies: [] } })
+    const r = await run(sl('!fontos'))
+    expect(r.code).toBe(0)
+    expect(posts()).toEqual([])
+    expect(slackLog()).toMatch(/slack \/fontos: not a registry command \(unknown\), passed to the model/)
+  })
+
+  it('the server\'s one-line refusal of a write (switch off / no read-back) is sent on Slack and the turn blocked', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'slack-writes-off', replies: ['!model Slackről most nem fut'] } })
+    const r = await run(sl('!model opus 2h'))
+    expect(r.code).toBe(2)
+    expect(posts().map(p => p.body.text)).toEqual(['!model Slackről most nem fut'])
+  })
+
+  it('a deferred write: the hook exits, the watcher re-sends it ONCE as a Slack command and answers on Slack', async () => {
+    dispatchReply = (body) => body.deferWrites
+      ? { status: 200, body: { handled: true, outcome: 'deferred', replies: [] } }
+      : { status: 200, body: { handled: true, outcome: 'ran', replies: ['átváltva'] } }
+    const seenLine = () => slackLog().split('\n').filter(l => l.includes('/model deferred write answered')).length
+    const seen = seenLine()
+    const r = await run(sl('!model opus 2h', { extra: ' thread_ts="1765440000.000100"' }))
+    expect(r.code).toBe(2)
+    const deadline = Date.now() + 6000
+    while (seenLine() === seen && Date.now() < deadline) await new Promise(res => setTimeout(res, 50))
+    const d = dispatches()
+    expect(d).toHaveLength(2)
+    expect(d[1].body).toEqual({
+      text: '/model opus 2h', chatId: DM, mainSession: true, deferWrites: false, forwarded: false, messageId: TS,
+      provider: 'slack', userId: SOWNER, threadTs: '1765440000.000100',
+    })
+    expect(posts().map(p => [p.body.channel, p.body.text, p.body.thread_ts])).toEqual([[DM, 'átváltva', '1765440000.000100']])
+    expect(sends()).toEqual([])
+  })
+
+  // Review F1: the chat comes from the prompt; the dashboard decides whether it is the owner's IM.
+  it('the dashboard does not confirm the chat as the owner\'s IM: passed through, nothing posted there', async () => {
+    for (const outcome of ['not-owner-dm', 'owner-dm-unverified']) {
+      calls = []
+      dispatchReply = () => ({ status: 200, body: { handled: false, outcome, replies: [] } })
+      const r = await run(sl('!usage', { chat: 'D0OTHERDM9' }))
+      expect(r.code, outcome).toBe(0)
+      expect(r.stdout).toBe('')
+      expect(dispatches().map(d => d.body.chatId)).toEqual(['D0OTHERDM9'])
+      expect(posts()).toEqual([])
+    }
+  })
+
+  it('dashboard down, !usage: only the content-free line, no local quota text (the chat is not confirmed)', async () => {
+    const r = await run(sl('!usage'), 'marveen', 'http://127.0.0.1:9')
+    expect(r.code).toBe(2)
+    expect(posts().map(p => p.body.text)).toHaveLength(1)
+    expect(posts()[0].body.text).toMatch(/^Nem futott: .usage, mert a dashboard nem érhető el/)
+    expect(posts()[0].body.text).not.toMatch(/5 órás|keret/)
+  })
+
+  it('dashboard down: a builtin gets the one-line error on Slack, blocked; an unknown word goes to the model', async () => {
+    let r = await run(sl('!status'), 'marveen', 'http://127.0.0.1:9')
+    expect(r.code).toBe(2)
+    // review F4: named as typed on Slack, and the log named as the Slack state dir's (no path into Slack)
+    expect(posts()[0].body.text).toMatch(/^Nem futott: !status, mert a dashboard nem érhető el \(\w+\)\. A parancs nem ment tovább a modellhez\. Napló: progress\/commands-hook\.log \(a Slack-csatorna állapotmappájában\)$/)
+    expect(posts()[0].body.text).not.toContain(slState)
+    calls = []
+    r = await run(sl('!fontos'), 'marveen', 'http://127.0.0.1:9')
+    expect(r.code).toBe(0)
+    expect(posts()).toEqual([])
+  })
+
+  it('a deferred write whose watcher cannot start: the line names !model, on Slack', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'deferred', replies: [] } })
+    const r = await runHook(sl('!model opus 2h'), base, 'marveen', [], { ...env, SLACK_STATE_DIR: slState, SLACK_API_BASE: base }, HOOK_WITHOUT_DEFERRED_SPAWN)
+    expect(r.code).toBe(2)
+    expect(posts().map(p => p.body.text)).toEqual(['Nem futott: !model -- a késleltetett végrehajtás nem indult el. Napló: progress/commands-hook.log (a Slack-csatorna állapotmappájában)'])
+    expect(sends()).toEqual([])
+  })
+
+  it('a deferred write the dashboard does not answer in time: "maybe it ran", with !model and !status', async () => {
+    dispatchReply = (b) => b.deferWrites
+      ? { status: 200, body: { handled: true, outcome: 'deferred', replies: [] } }
+      : { status: 200, body: { handled: true, outcome: 'ran', replies: ['kész'] }, delayMs: 1500 }
+    const seenLine = () => slackLog().split('\n').filter(l => l.includes('/model deferred write answered')).length
+    const seen = seenLine()
+    await run(sl('!model opus 2h'), 'marveen', base, [], { MARVEEN_CMD_DEFERRED_TIMEOUT: '0.5' })
+    const deadline = Date.now() + 6000
+    while (seenLine() === seen && Date.now() < deadline) await new Promise(res => setTimeout(res, 50))
+    expect(posts().map(p => p.body.text)).toEqual(['!model: elküldtem, de a dashboard 0 mp alatt sem válaszolt, lehet, hogy lefutott. Nézd meg !status-szal, mielőtt újra kiadod.'])
+  })
+
+  it('a transient Slack failure is retried; a hard error (channel_not_found) is not', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    let n = 0
+    slackPostReply = () => (++n === 1 ? { ok: false, error: 'ratelimited' } : { ok: true, ts: '1' })
+    await run(sl('!runs'))
+    expect(posts()).toHaveLength(2)
+    calls = []
+    slackPostReply = () => ({ ok: false, error: 'channel_not_found' })
+    const r = await run(sl('!runs'))
+    expect(r.code).toBe(2)
+    expect(posts()).toHaveLength(1)
+    expect(slackLog()).toMatch(/slack send rejected \(attempt 1\/3\): channel_not_found/)
+  })
+
+  it('the slack_progress placeholder for this message is deleted; another message\'s entry stays', async () => {
+    mkdirSync(join(slState, 'progress'), { recursive: true })
+    const other = { chat_id: DM, ts: '1765440001.000001', src_ts: '1765440000.000001' }
+    writeFileSync(join(slState, 'progress', 'sid-1.json'), JSON.stringify([{ chat_id: DM, ts: '1765450099.000200', src_ts: TS }, other]))
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    await run(sl('!help'))
+    expect(calls.filter(c => c.path === '/chat.delete').map(c => c.body)).toEqual([{ channel: DM, ts: '1765450099.000200' }])
+    expect(JSON.parse(readFileSync(join(slState, 'progress', 'sid-1.json'), 'utf-8'))).toEqual([other])
+    rmSync(join(slState, 'progress', 'sid-1.json'), { force: true })
+  })
+
+  it('a delete that fails retryably stays, marked "replied" (no delivery demand later); a gone one is dropped', async () => {
+    mkdirSync(join(slState, 'progress'), { recursive: true })
+    const p = join(slState, 'progress', 'sid-1.json')
+    writeFileSync(p, JSON.stringify([{ chat_id: DM, ts: '1765450099.000200', src_ts: TS }]))
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    slackDeleteReply = () => ({ ok: false, error: 'ratelimited' })
+    await run(sl('!help'))
+    expect(JSON.parse(readFileSync(p, 'utf-8'))).toEqual([{ chat_id: DM, ts: '1765450099.000200', src_ts: TS, replied: true }])
+    slackDeleteReply = () => ({ ok: false, error: 'message_not_found' })
+    await run(sl('!help'))
+    expect(existsSync(p)).toBe(false)
+  })
+
+  it('placeholder stored AFTER the command hook cleared: slack_progress.py removes it via the marker', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    const ts2 = '1765450005.000500'
+    await run(sl('!status', { ts: ts2 }))
+    expect(existsSync(join(slState, 'progress', `cmd-sid-1-${ts2}.handled`))).toBe(true)
+    calls = []
+    const code = await new Promise<number | null>((resolve) => {
+      const p = spawn('python3', [join(ROOT, 'scripts', 'hooks', 'slack_progress.py')], {
+        env: { ...process.env, SLACK_STATE_DIR: slState, SLACK_API_BASE: base },
+      })
+      p.on('close', c => resolve(c))
+      p.stdin.end(JSON.stringify({ prompt: sl('!status', { ts: ts2 }), session_id: 'sid-1' }))
+    })
+    expect(code).toBe(0)
+    expect(posts()).toHaveLength(1) // the placeholder went up...
+    expect(calls.filter(c => c.path === '/chat.delete').map(c => c.body)).toEqual([{ channel: DM, ts: '1765450099.000200' }]) // ...and came down
+    expect(existsSync(join(slState, 'progress', 'sid-1.json'))).toBe(false)
+    expect(existsSync(join(slState, 'progress', `cmd-sid-1-${ts2}.handled`))).toBe(false)
+  })
+
+  it('an ordinary Slack turn (no marker): slack_progress.py keeps its placeholder for the Stop hook', async () => {
+    const code = await new Promise<number | null>((resolve) => {
+      const p = spawn('python3', [join(ROOT, 'scripts', 'hooks', 'slack_progress.py')], {
+        env: { ...process.env, SLACK_STATE_DIR: slState, SLACK_API_BASE: base },
+      })
+      p.on('close', c => resolve(c))
+      p.stdin.end(JSON.stringify({ prompt: sl('mesélj', { ts: '1765450007.000700' }), session_id: 'sid-7' }))
+    })
+    expect(code).toBe(0)
+    expect(calls.some(c => c.path === '/chat.delete')).toBe(false)
+    expect(JSON.parse(readFileSync(join(slState, 'progress', 'sid-7.json'), 'utf-8'))).toEqual([{ chat_id: DM, ts: '1765450099.000200', src_ts: '1765450007.000700' }])
+    rmSync(join(slState, 'progress', 'sid-7.json'), { force: true })
+  })
+
+  it('the bot token never reaches a log line, an argument or the dispatch body', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    slackPostReply = () => ({ ok: false, error: 'invalid_auth' })
+    await run(sl('!status'))
+    await run(sl('!status'), 'marveen', 'http://127.0.0.1:9')
+    const logs = [slackLog(), (() => { try { return readFileSync(join(slState, 'progress', 'debug.log'), 'utf-8') } catch { return '' } })()].join('\n')
+    expect(logs).not.toContain(TOKEN)
+    expect(JSON.stringify(dispatches())).not.toContain(TOKEN)
+    expect(readFileSync(HOOK, 'utf-8')).not.toMatch(/argv.*SLACK_BOT_TOKEN|SLACK_BOT_TOKEN.*argv/)
+  })
+})

@@ -83,6 +83,18 @@ describe('inbox-drain.py and an owner command prompt', () => {
     expect(r.stdout).toContain('a beküldött prompt')
   })
 
+  // SLACKCMD1211: the owner's "!word" in the main bot's Slack DM is a command prompt too (the same function decides)
+  it('a Slack !command in a DM: no drain call (the command hook may block it); in a channel it is drained', async () => {
+    const sl = (body: string, chat: string) => `<channel source="plugin:slack-channel:slack" chat_id="${chat}" message_id="1765450000.000100" user_id="U0OWNER01" user="o" ts="1765450000.000100">${body}</channel>`
+    let r = await run(sl('!status', 'D0OWNERDM1'))
+    expect(r.code).toBe(0)
+    expect(requests).toBe(0)
+    expect(r.stdout).toBe('')
+    r = await run(sl('!status', 'C0CHANNEL1'))
+    expect(reserves).toBe(1)
+    expect(r.stdout).toContain('a beküldött prompt')
+  })
+
   it('a scheduled-task prompt that merely MENTIONS a channel block is drained (not a command)', async () => {
     const r = await run('SCHEDULED TASK NOTICE\n' + cmd('/status') + '\nmásik ' + cmd('x'))
     expect(reserves).toBe(1)

@@ -55,6 +55,34 @@ export function readDiscordOwnerSetting(path: string = OVERRIDES_FILE): string |
   }
 }
 
+// SLACKCMD1211: the Slack owner for the "!word" commands in the main bot's DM -- ONLY the explicit SLACK_OWNER_USER_ID
+// (an overrides-only registry key whose every change needs the owner's session and is announced to the old id; the
+// same key the Slack approvals trust). No allowFrom fallback: that file is the agent's own, never an approver.
+export const SLACK_OWNER_KEY = 'SLACK_OWNER_USER_ID'
+export const SLACK_USER_ID_RX = /^[UW][A-Z0-9]{6,}$/
+export function readSlackOwnerSetting(path: string = OVERRIDES_FILE): string | null {
+  try {
+    const v = (JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>)[SLACK_OWNER_KEY]
+    const s = typeof v === 'string' ? v.trim() : ''
+    return SLACK_USER_ID_RX.test(s) ? s : null
+  } catch {
+    return null
+  }
+}
+
+// SLACKCMD1211: the owner's switch for WRITE commands from Slack (/model, /context clear, /stop). Off by default; an
+// overrides-only key whose switching on needs the owner's session (config-registry.ts). Read from the overrides file as
+// the store answers it: only an explicit "on" counts.
+export const SLACK_COMMAND_WRITES_KEY = 'SLACK_OWNER_COMMAND_WRITES'
+export function readSlackCommandWritesSetting(path: string = OVERRIDES_FILE): boolean {
+  try {
+    const v = (JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>)[SLACK_COMMAND_WRITES_KEY]
+    return typeof v === 'string' && v.trim().toLowerCase() === 'on'
+  } catch {
+    return false
+  }
+}
+
 export type OwnerIdentity =
   | { chatId: string; source: 'setting' | 'allowed-chat-id' | 'sole-dm'; ambiguous?: undefined }
   | { chatId: null; source: null; ambiguous: boolean; reason: string }
