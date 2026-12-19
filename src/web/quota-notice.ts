@@ -564,7 +564,9 @@ export async function liveQuotaNoticeDeps(): Promise<QuotaNoticeDeps> {
     },
     // The same store dir limit-monitor.sh writes ($INSTALL_DIR/store).
     limitMonitor: () => readLimitMonitorSignal(join(PROJECT_ROOT, 'store')),
-    notifyOwner: (text) => notifyOwner(text, { kind: 'quota-notice' }),
+    // NOTIFYOWNMEMQ1219 (Dani 46748): nothing kept while the main agent's Gromzo channel is down; the tick retries
+    // ("a lost one is tried again next tick") and the window is recorded only on a real delivery.
+    notifyOwner: (text) => notifyOwner(text, { kind: 'quota-notice' }, { keepWhenDown: false }),
     loadState: () => loadQuotaNoticeState(),
     saveState: (s) => saveQuotaNoticeState(s),
   }
