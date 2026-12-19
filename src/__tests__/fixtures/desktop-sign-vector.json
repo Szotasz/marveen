@@ -1,0 +1,75 @@
+{
+  "note": "Shared test vector of the desktop request signing (Szotasz review 3), in both repos. Test seeds only. ed25519 is deterministic: both sides must reproduce these signatures byte for byte, and every negative case must fail to verify.",
+  "serverSeed": "1111111111111111111111111111111111111111111111111111111111111111",
+  "serverSignKey": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=",
+  "deviceSeed": "2222222222222222222222222222222222222222222222222222222222222222",
+  "deviceLineBody": "AAAAC3NzaC1lZDI1NTE5AAAAIKCapfR6Z1mAL/lV+NwtKhSlyZ0jvpf4ZBJ/+Tg0VaTw",
+  "installId": "6f1c2a3b-4d5e-4f60-8a71-0b2c3d4e5f60",
+  "challenge": "REREREREREREREREREREREREREREREREREREREREREQ",
+  "nonce": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+  "chalSig": "BpbQsemU6YAbn+qWXNMB1Vv1ue1q7gB9fnY0z6oQcGhzY/pU3Bvrr4ucFin3cM9Wa+PNZ0WQIIXHFdh0Hv+MCg==",
+  "method": "POST",
+  "path": "/mcp",
+  "agent": "geri",
+  "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"click\",\"arguments\":{\"x\":1}}}",
+  "reqSig": "FOTDL0R3c1uvXG67eEqdN2Ed7Y2aHPLGD0vu0KJa5eZ8w7R1zVpOjx4Ij1l7/asvuj5t3vQNv7S7XN4ex3xJCw==",
+  "status": 200,
+  "respBody": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}",
+  "respSig": "Wy6aWNTSCm+2pKcDPK4OLH4huLj69dkLhrrGIeq7sc2IwlUdS6sHraLyohQcxzO+SCt9JgIMPV5NCKDA67MxCw==",
+  "negatives": {
+    "request": [
+      {
+        "name": "another machine",
+        "installId": "00000000-0000-4000-8000-000000000001"
+      },
+      {
+        "name": "another nonce",
+        "nonce": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU"
+      },
+      {
+        "name": "another method",
+        "method": "GET"
+      },
+      {
+        "name": "another path",
+        "path": "/mcp/x"
+      },
+      {
+        "name": "another agent",
+        "agent": "dani"
+      },
+      {
+        "name": "another body",
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"click\",\"arguments\":{\"x\":1}}} "
+      }
+    ],
+    "challenge": [
+      {
+        "name": "another machine",
+        "installId": "00000000-0000-4000-8000-000000000001"
+      },
+      {
+        "name": "another challenge",
+        "challenge": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY"
+      },
+      {
+        "name": "another nonce",
+        "nonce": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU"
+      }
+    ],
+    "response": [
+      {
+        "name": "another nonce",
+        "nonce": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU"
+      },
+      {
+        "name": "another status",
+        "status": 500
+      },
+      {
+        "name": "another body",
+        "respBody": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}} "
+      }
+    ]
+  }
+}

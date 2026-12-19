@@ -364,6 +364,15 @@ describe('vault: write-only', () => {
     expect(r.raw).not.toContain('sk-SECRET')
   })
 
+  it('the list hides a desktop endpoint entry in any letter case (DESKTOPLEASE1206)', async () => {
+    h.secrets.set('OPENAI_KEY', { label: 'OpenAI', value: 'sk-SECRET' })
+    h.secrets.set('desktop-endpoint-lab', { label: 'Desktop lab endpoint', value: 'https://lab.example/mcp' })
+    h.secrets.set('DESKTOP-ENDPOINT-Old', { label: 'Desktop old endpoint', value: 'https://old.example/mcp' })
+    const r = await call('GET', '/api/operator/vault')
+    expect(r.body.secrets.map((s: { id: string }) => s.id)).toEqual(['OPENAI_KEY'])
+    expect(r.raw).not.toMatch(/desktop-endpoint-/i)
+  })
+
   it('a write stores the value, never echoes it, audits it, and tells the owner without the value', async () => {
     h.secrets.set('OPENAI_KEY', { label: 'OpenAI', value: 'old' })
     const r = await call('PUT', '/api/operator/vault/OPENAI_KEY', { body: { value: 'sk-NEW-VALUE' } })
