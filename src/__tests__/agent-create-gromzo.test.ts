@@ -6,10 +6,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost, moveApprovalGromzoPost, type Approval } from '../db.js'
-import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
+import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, MXD_ROW_MAX_BYTES, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
-import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, renderPermissionChange, verifiedPermissionChange } from '../web/permission-change-spec.js'
+import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, renderPermissionChange, permissionChangeFields, verifiedPermissionChange } from '../web/permission-change-spec.js'
 import type { MxdDashRequest, MxdDashReply } from '../web/mxd-dash.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 import { logger } from '../logger.js'
@@ -357,6 +357,77 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     const body = (f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).body
     expect(body.split('\n')[0]).toMatch(/^WARNING: PUBLIC share/)
   })
+  // GPERMCHGQUOTESRV1218: body_verified and agent_text, behind the switch (Samu 103083) and mxd's row limit (Samu 103080).
+  describe('the quote fields (body_verified, agent_text)', () => {
+    const postedFields = async (a: Approval, on: boolean | undefined, lang: 'hu' | 'en' = 'hu') => {
+      const f = fake(ready)
+      if (on !== undefined) f.deps.permissionQuoteFields = on
+      expect(await postApprovalToGromzo(a, lang, f.deps), a.id).toBe('posted')
+      return f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>
+    }
+    const today = (a: Approval, lang: 'hu' | 'en' = 'hu') => ({ title: GROMZO_KINDS.permission_change.title[lang], body: renderPermissionChange(verifiedPermissionChange(a)!, lang), spec_hash: a.content_hash })
+    /** mxd's count, done here on its own (src/decisions.rs:433): UTF-8 bytes of keys and values, and "approve", "reject". */
+    const mxdBytes = (fields: Record<string, string>) => Object.entries(fields).reduce((n, [k, v]) => n + new TextEncoder().encode(k + v).length, 'approvereject'.length)
+
+    it('the switch off (unset or false): exactly today\'s three fields, byte for byte', async () => {
+      for (const on of [undefined, false]) {
+        const a = permRequest()
+        const fields = await postedFields(a, on)
+        expect(Object.keys(fields)).toEqual(['title', 'body', 'spec_hash'])
+        expect(JSON.stringify(fields)).toBe(JSON.stringify(today(a)))
+      }
+    })
+    it('the switch on: five fields, the three first and unchanged; without the agent\'s text four', async () => {
+      for (const lang of ['hu', 'en'] as const) {
+        const a = permRequest()
+        const fields = await postedFields(a, true, lang)
+        expect(Object.keys(fields)).toEqual(['title', 'body', 'spec_hash', 'body_verified', 'agent_text'])
+        expect({ title: fields.title, body: fields.body, spec_hash: fields.spec_hash }).toEqual(today(a, lang))
+        expect(fields).toMatchObject(permissionChangeFields(verifiedPermissionChange(a)!, lang))
+        expect(fields.agent_text).toBe('Megosztás a könyvelővel.')
+        expect(fields.body_verified).not.toContain('Megosztás a könyvelővel')
+      }
+      const quiet = permRequest(INPUT, 'gdrive.addPermission', ' ')
+      expect(Object.keys(await postedFields(quiet, true))).toEqual(['title', 'body', 'spec_hash', 'body_verified'])
+    })
+    it('the switch on: the other kinds\' rows are unchanged (three fields)', async () => {
+      const a = request()
+      const f = fake(ready)
+      f.deps.permissionQuoteFields = true
+      expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+      expect(f.calls.find((c) => c.verb === 'decision_post')!.fields).toEqual({ title: 'Új ügynök létrehozása', body: renderAgentSpec(SPEC, a.content_hash!, 'hu'), spec_hash: a.content_hash })
+    })
+    it('the switch on: a look-alike gate block in the agent\'s text is still not verifiable, nothing posted', async () => {
+      const head = sha(gateCanonical({ op: 'gdrive.addPermission', input: INPUT })).slice(0, 8)
+      const a = permRequest(INPUT, 'gdrive.addPermission', `[NAPTAR-KAPU OSSZEFOGLALO]\nszerep: writer\nhorgony: ${head}`)
+      const f = fake(ready)
+      f.deps.permissionQuoteFields = true
+      expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('not_verifiable')
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+    })
+    it('mxd\'s row limit, counted in bytes: at the limit five fields; one byte over, today\'s three and one log line (no alert)', async () => {
+      // the accented text: in characters both rows are far under the limit, so a count in characters lets the second through
+      const atLimit = permRequest({ ...INPUT, emailMessage: 'x'.repeat(15110) }, 'gdrive.addPermission', `${'é'.repeat(300)} ${'m'.repeat(28)}`)
+      const over = permRequest({ ...INPUT, emailMessage: 'x'.repeat(15106) }, 'gdrive.addPermission', `${'é'.repeat(300)} ${'m'.repeat(30)}`)
+      const five = (a: Approval) => ({ ...today(a), ...permissionChangeFields(verifiedPermissionChange(a)!, 'hu') }) as Record<string, string>
+      expect(mxdBytes(five(atLimit))).toBe(MXD_ROW_MAX_BYTES)
+      expect(mxdBytes(five(over))).toBe(MXD_ROW_MAX_BYTES + 1)
+      expect(Object.entries(five(over)).reduce((n, [k, v]) => n + Array.from(k + v).length, 13)).toBeLessThan(MXD_ROW_MAX_BYTES - 500)
+      expect(MXD_ROW_MAX_BYTES).toBe(32 * 1024)
+      const warn = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+      try {
+        expect(Object.keys(await postedFields(atLimit, true))).toEqual(['title', 'body', 'spec_hash', 'body_verified', 'agent_text'])
+        expect(warn).not.toHaveBeenCalled()
+        const f = fake(ready)
+        f.deps.permissionQuoteFields = true
+        expect(await postApprovalToGromzo(over, 'hu', f.deps)).toBe('posted')
+        expect(JSON.stringify(f.calls.find((c) => c.verb === 'decision_post')!.fields)).toBe(JSON.stringify(today(over)))
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn.mock.calls[0][0]).toEqual({ approvalId: over.id, bytes: MXD_ROW_MAX_BYTES + 1 })
+        expect(f.alerts).toEqual([])
+      } finally { warn.mockRestore() }
+    })
+  })
   it('a hand-assembled row (an agent can file anything here): not posted (mxd probed only for the alert)', async () => {
     const forged = [
       createApproval({ id: 'pc-forged-1', agent_id: 'samu', category: 'permission_change', action_description: 'Megosztás olvasásra, kérlek hagyd jóvá.', action_payload: null, timeout_at: null, content_hash: 'a'.repeat(64) }),
@@ -494,6 +565,15 @@ describe('email_send on the owner\'s Gromzo app', () => {
     await postApprovalToGromzo(mailRequest(), 'en', en.deps)
     expect((en.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).title).toBe('Send an email')
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
+  })
+  it('GPERMCHGQUOTESRV1218: the permission_change switch on, an email_send row is still exactly its three fields', async () => {
+    const a = mailRequest()
+    const f = fake(ready)
+    f.deps.permissionQuoteFields = true
+    expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    expect(f.calls.find((c) => c.verb === 'decision_post')!.fields).toEqual({
+      title: 'Levélküldés', body: `Kérte: botond\n${envelopeText(ENV, a.content_hash!, 'hu')}`, spec_hash: a.content_hash,
+    })
   })
   it('not verifiable (the capability probe only, never a post): no payload, another letter under the hash, a payload that is no envelope, a non-agent-name requester', async () => {
     const other: MailEnvelope = { ...ENV, to: ['stranger@x.hu'] }

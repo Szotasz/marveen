@@ -231,14 +231,26 @@ const T = {
 
 export function permissionChangeTitle(lang: ApprovalLang): string { return T[lang].title }
 
-/** The card's body: the public warning first (anyone or domain), then the gate's block, then the agent's own text,
- *  labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
-export function renderPermissionChange(v: VerifiedPermissionChange, lang: ApprovalLang): string {
+/** The verified part of the card: the public warning (anyone or domain), the requester, the gate's block, the window. */
+function verifiedLines(v: VerifiedPermissionChange, lang: ApprovalLang): string[] {
   const t = T[lang]
   const lines: string[] = []
   if (isPublicShare(v.input)) lines.push(t.publicWarning)
   lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
-  const text = Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
+  return lines
+}
+
+/** The agent's own text as shown on the card, character by character (controls dropped, wide symbols "?"). */
+function agentChars(v: VerifiedPermissionChange): string[] {
+  return Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
+}
+
+/** The card's body: the public warning first (anyone or domain), then the gate's block, then the agent's own text,
+ *  labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
+export function renderPermissionChange(v: VerifiedPermissionChange, lang: ApprovalLang): string {
+  const t = T[lang]
+  const lines = verifiedLines(v, lang)
+  const text = agentChars(v)
   if (text.join('').trim()) {
     // Every line of the agent's text carries AGENT_LINE_MARK, which the gate's block never uses (Dani 6400664620, Samu
     // 102788): a look-alike block in it shows the mark on each line, whatever letters it uses. After UNSAFE_RX the only
@@ -248,4 +260,20 @@ export function renderPermissionChange(v: VerifiedPermissionChange, lang: Approv
     lines.push('', t.agentText, shown + (text.length > PERMISSION_AGENT_TEXT_MAX ? `\n${t.more(text.length - PERMISSION_AGENT_TEXT_MAX)}` : ''))
   }
   return lines.join('\n')
+}
+
+/** GPERMCHGQUOTESRV1218: the two extra fields of the row, for an app that draws the agent's text in its own quote
+ *  element with its own label (Samu's plan on GPERMCHGQUOTE1217). body_verified is the body up to the agent's text: no
+ *  label, no text. agent_text is the agent's text filtered as on the card (UNSAFE_RX, WIDE_RX, cut to
+ *  PERMISSION_AGENT_TEXT_MAX with the "more" line), with no mark and no break of ours: the app wraps it. No text of the
+ *  agent: no agent_text. The body itself stays the marked, broken card an older app draws. */
+export interface PermissionChangeFields { body_verified: string; agent_text?: string }
+export function permissionChangeFields(v: VerifiedPermissionChange, lang: ApprovalLang): PermissionChangeFields {
+  const t = T[lang]
+  const out: PermissionChangeFields = { body_verified: verifiedLines(v, lang).join('\n') }
+  const text = agentChars(v)
+  if (text.join('').trim()) {
+    out.agent_text = text.slice(0, PERMISSION_AGENT_TEXT_MAX).join('') + (text.length > PERMISSION_AGENT_TEXT_MAX ? `\n${t.more(text.length - PERMISSION_AGENT_TEXT_MAX)}` : '')
+  }
+  return out
 }
