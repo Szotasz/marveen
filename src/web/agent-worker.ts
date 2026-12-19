@@ -1113,10 +1113,13 @@ export function startWorkerSessionFor(ctx: WorkerCtx): void {
   const oauthExport = ownToken.kind === 'own'
     ? workerOauthTokenExport(ownToken.path)
     : hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : ''
+  // GCALAUTONOMY1219: the unset below: a worker is never the main session, also when the tmux server inherited
+  // the main marker.
   const launch =
     oauthExport +
     `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
     autoUpdaterEnv +
+    `unset MARVEEN_MAIN_SESSION_ID; ` +
     `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
     // CHANSPARE925: no Agent view (Left would background the worker into the daemon).
     `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
