@@ -1,5 +1,6 @@
 import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /** A successful open checks the whole path, including ancestors, symlinks and ACLs.
@@ -134,12 +135,21 @@ export interface ApiHelperLaunchContext {
 }
 
 function readRuleMayMatch(rule: string, target: string, launch: ApiHelperLaunchContext): boolean {
+  // N5: an MCP rule names a server tool, never a built-in. Server names may
+  // hold '-', so the earlier simple-name test did not cover them.
+  if (/^mcp__[A-Za-z0-9_-]+(?:__[A-Za-z0-9_*-]*)?$/.test(rule)) return false
   const tool = rule.split('(')[0]
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tool) && tool !== 'Read') return false
   if (tool !== 'Read' || rule === 'Read') return true
   if (!rule.endsWith(')')) return true
   const pattern = rule.slice(5, -1)
-  if (!pattern || pattern === '*' || /[{}\[\]!?\\]/.test(pattern)) return true
+  // A leading '!' negates the whole glob, and extglob, classes and '?'
+  // make the last segment prove nothing: the whole-pattern guard decides first.
+  // Any parenthesis, well-formed extglob such as '@(a|b)' or a malformed group,
+  // is checked on the whole pattern before the last segment: a literal tail like
+  // '@(docs|reference)/never-match' says nothing about the components before it.
+  if (!pattern || pattern === '*' || /[{}\[\]!?\\()]/.test(pattern)) return true
+  if (pattern && !readRuleLastSegmentMayMatch(pattern, target)) return false
   // Relative gitignore rules can match at any depth; a single slash also
   // depends on settings-source provenance, absent from the merged policy.
   // Keep the complete inline fallback rather than prove access incorrectly.
@@ -156,6 +166,180 @@ function readRuleMayMatch(rule: string, target: string, launch: ApiHelperLaunchC
     if ([...candidates].some(p => suffix.test(toPosix(p)))) return true
   }
   return [...candidates].some(p => re.test(toPosix(p)))
+}
+
+/** N4: a Read pattern whose last segment is a plain literal (with single '*'
+ * wildcards) can only match a path having a component of that name: the
+ * settings globber matches the basename or a parent directory. When no
+ * component of either the logical or the real path matches, the rule cannot
+ * apply to the target. Complex segments, and any error, fall through to the
+ * conservative rule. Matching is case-insensitive because the globber is.
+ * The segment is examined only if it is a whitelist match: letters, digits,
+ * '_', '.', '*', '-'; not dots only; no '**'. Anything else ('~', '.', '..',
+ * extglob such as '@(a|b)', spaces, other characters) may match.
+ */
+function readRuleLastSegmentMayMatch(pattern: string, target: string): boolean {
+  try {
+    const trimmed = pattern.replace(/\/$/, '')
+    const segment = trimmed.slice(trimmed.lastIndexOf('/') + 1)
+    if (segment === '' || segment.includes('**') || /[?{}\[\]!\\]/.test(segment)) return true
+    if (!/^[A-Za-z0-9_.*-]+$/.test(segment) || /^\.+$/.test(segment)) return true
+    const body = segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\*/g, '[^/]*')
+    const re = new RegExp(`^${body}$`, 'i')
+    for (const path of new Set([resolve(target), realpathSync(target)])) {
+      if (toPosix(path).split('/').some(component => component !== '' && re.test(component))) return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** N2: the owner's attestation that a Read hook is exactly the listed command
+ * running a script with the listed hash. It is an allowlist the owner writes
+ * and maintains deliberately; this module never runs the hook.
+ * Anything but the exact shape yields an empty allowlist, without throwing.
+ */
+function readAttestedHookAllowlist(launch: ApiHelperLaunchContext): { command: string; script: string; sha256: string }[] {
+  try {
+    const read = readStrictJsonObject(join(launch.projectRoot, 'store', 'api-helper-hook-allowlist.json'))
+    if (read.status !== 'ok') return []
+    const value = read.value
+    if (Object.keys(value).some(k => !['version', 'hooks'].includes(k)) || value.version !== 1 || !Array.isArray(value.hooks)) return []
+    const out: { command: string; script: string; sha256: string }[] = []
+    for (const item of value.hooks as unknown[]) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+      const record = item as Record<string, unknown>
+      if (Object.keys(record).some(k => !['command', 'script', 'sha256'].includes(k))) return []
+      if (typeof record.command !== 'string' || typeof record.script !== 'string' || !isAbsolute(record.script)) return []
+      if (typeof record.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(record.sha256)) return []
+      out.push({ command: record.command, script: record.script, sha256: record.sha256 })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+function attestedScriptHash(entry: { script: string; sha256: string }): string | null {
+  try {
+    const real = realpathSync(entry.script)
+    // Open once, then check and read through the descriptor, so a FIFO, socket
+    // or device standing in for the script is never opened for a blocking read.
+    const fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      if (!fstatSync(fd).isFile()) return null
+      return createHash('sha256').update(readFileSync(fd)).digest('hex')
+    } finally { closeSync(fd) }
+  } catch {
+    return null
+  }
+}
+
+/** Every hook command must have at least one allowlist row, and EVERY row
+ * carrying that command must hold the listed hash; one stale duplicate row
+ * fails the entry. Anything but the exact shape is not attested, without throwing.
+ */
+function hookEntryIsAttested(entry: Record<string, unknown>, allowlist: { command: string; script: string; sha256: string }[]): boolean {
+  if (!Array.isArray(entry.hooks) || entry.hooks.length === 0) return false
+  const commands: string[] = []
+  for (const item of entry.hooks as unknown[]) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const hook = item as Record<string, unknown>
+    if (Object.keys(hook).some(k => !['type', 'command', 'timeout'].includes(k))) return false
+    if (hook.type !== 'command' || typeof hook.command !== 'string') return false
+    if (hook.timeout !== undefined && typeof hook.timeout !== 'number') return false
+    commands.push(hook.command)
+  }
+  return commands.every(command => {
+    const rows = allowlist.filter(a => a.command === command)
+    return rows.length > 0 && rows.every(row => attestedScriptHash(row) === row.sha256)
+  })
+}
+
+/** N1: a matcher that is a real regex matching neither 'Read' nor 'read'
+ * cannot select the Read tool, so the hook is unrelated to it. Literal
+ * alternations matched case-sensitive substrings before; the regex test
+ * covers them and more (anchors, character classes) and stays closed for
+ * '', '*', non-strings and patterns that fail to compile. A matcher with
+ * leading or trailing whitespace or a backslash may select Read as well.
+ */
+function hookMatcherUnrelatedToRead(matcher: unknown): boolean {
+  if (typeof matcher !== 'string' || matcher === '' || matcher === '*' || matcher !== matcher.trim() || matcher.includes('\\')) return false
+  try {
+    return !new RegExp(matcher).test('Read') && !new RegExp(matcher, 'i').test('Read')
+  } catch {
+    return false
+  }
+}
+
+/** N3: a plugin without any hooks cannot veto a Read. The key must be
+ * 'plugin@marketplace' (letters, digits, '.', '_', '-' only). Every install
+ * record must have an absolute installPath inside the plugin cache, ship no
+ * hooks directory and declare no hooks in its manifest. The marketplace
+ * manifest must exist and be well formed, with no hooks entry for the plugin,
+ * and the marketplace must be installed at plugins/marketplaces/<marketplace>.
+ * Any missing, malformed or unreadable evidence keeps the plugin disqualifying.
+ */
+function enabledPluginShipsNoHooks(key: string, launch: ApiHelperLaunchContext): boolean {
+  try {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)) return false
+    const at = key.indexOf('@')
+    const plugin = key.slice(0, at)
+    const marketplace = key.slice(at + 1)
+    const pluginsDir = join(launch.configDir, 'plugins')
+    const cacheReal = realpathSync(join(pluginsDir, 'cache'))
+    const registry = readStrictJsonObject(join(pluginsDir, 'installed_plugins.json'))
+    if (registry.status !== 'ok' || registry.value.version !== 2) return false
+    const all = registry.value.plugins
+    if (!all || typeof all !== 'object' || Array.isArray(all)) return false
+    const records = (all as Record<string, unknown>)[key]
+    if (!Array.isArray(records) || records.length === 0) return false
+    for (const record of records) {
+      if (!record || typeof record !== 'object' || Array.isArray(record)) return false
+      const installPath = (record as Record<string, unknown>).installPath
+      if (typeof installPath !== 'string' || !installPath || !isAbsolute(installPath)) return false
+      const real = realpathSync(installPath)
+      if (!statSync(real).isDirectory() || !isStrictDescendant(cacheReal, real)) return false
+      try {
+        lstatSync(join(real, 'hooks'))
+        return false
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false
+      }
+      const manifest = readStrictJsonObject(join(real, '.claude-plugin', 'plugin.json'))
+      if (manifest.status === 'invalid' || (manifest.status === 'ok' && 'hooks' in manifest.value)) return false
+    }
+    const entry = readStrictJsonObject(join(pluginsDir, 'marketplaces', marketplace, '.claude-plugin', 'marketplace.json'))
+    if (entry.status !== 'ok') return false
+    const listed = entry.value.plugins
+    if (!Array.isArray(listed)) return false
+    for (const item of listed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item) || typeof (item as Record<string, unknown>).name !== 'string') return false
+    }
+    if (listed.some(item => (item as Record<string, unknown>).name === plugin && 'hooks' in item)) return false
+    const known = readStrictJsonObject(join(pluginsDir, 'known_marketplaces.json'))
+    if (known.status !== 'ok') return false
+    const knownEntry = known.value[marketplace]
+    if (!isPlainObject(knownEntry) || typeof knownEntry.installLocation !== 'string' || !isAbsolute(knownEntry.installLocation)) return false
+    if (realpathSync(knownEntry.installLocation) !== realpathSync(join(pluginsDir, 'marketplaces', marketplace))) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function extraMarketplacesAreRemote(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  for (const entry of Object.values(value)) {
+    if (!isPlainObject(entry) || !isPlainObject(entry.source)) return false
+    if (entry.source.source !== 'github' && entry.source.source !== 'git') return false
+  }
+  return true
 }
 
 function settingsAllowRead(settings: Record<string, unknown>, target: string, launch: ApiHelperLaunchContext): boolean {
@@ -181,10 +365,22 @@ function settingsAllowRead(settings: Record<string, unknown>, target: string, la
   }
   // Hooks and plugins can veto/replace a Read even in bypass mode. Do not execute
   // arbitrary hooks as a probe, nor guess their outcome from their command text.
+  // Narrowings N1-N3 only lift entries proven unable to touch Read.
   if (settings.enabledPlugins !== undefined) {
     if (!settings.enabledPlugins || typeof settings.enabledPlugins !== 'object' || Array.isArray(settings.enabledPlugins)) return false
-    if (Object.values(settings.enabledPlugins).some(v => v !== false)) return false
+    const enabled = settings.enabledPlugins as Record<string, unknown>
+    // Only exactly `false` (disabled) or exactly `true` plus proof of no hooks (N3) pass; any other value fails.
+    if (Object.keys(enabled).some(key => {
+      if (enabled[key] === false) return false
+      if (enabled[key] !== true) return true
+      return !enabledPluginShipsNoHooks(key, launch)
+    })) return false
   }
+  // An extra known marketplace may reinstall a plugin from elsewhere; only
+  // github/git sources keep it where the checks above look. Any other shape fails.
+  if (settings.extraKnownMarketplaces !== undefined && !extraMarketplacesAreRemote(settings.extraKnownMarketplaces)) return false
+
+  let allowlist: { command: string; script: string; sha256: string }[] | null = null
   if (settings.hooks !== undefined) {
     if (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks)) return false
     for (const event of ['PreToolUse', 'PermissionRequest']) {
@@ -194,9 +390,10 @@ function settingsAllowRead(settings: Record<string, unknown>, target: string, la
       for (const entry of entries) {
         if (!entry || typeof entry !== 'object') return false
         const matcher = (entry as Record<string, unknown>).matcher
-        // Literal regex alternatives match substrings, so Rea/Re/ad can match
-        // Read too. Only this simple subset can prove a hook is unrelated.
-        if (typeof matcher !== 'string' || !/^[A-Za-z_]+(?:\|[A-Za-z_]+)*$/.test(matcher) || matcher.split('|').some(part => 'Read'.includes(part))) return false
+        if (hookMatcherUnrelatedToRead(matcher)) continue
+        // The matcher may select Read. Only the owner's attestation (N2) accepts it.
+        if (allowlist === null) allowlist = readAttestedHookAllowlist(launch)
+        if (!hookEntryIsAttested(entry as Record<string, unknown>, allowlist)) return false
       }
     }
   }
