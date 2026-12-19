@@ -65,6 +65,11 @@ MAX_ATTENDEES_L3 = 10
 COUNTED_ATTENDEE_KEYS = ("attendees", "attendeeEmails", "addedAttendees", "addedAttendeeEmails")
 # Same fixed window as the email gate and the dashboard (APPROVAL_WINDOW_S).
 WINDOW_S = 1800
+# GDECSTALECORE1218: a permission_change request lives 24 hours whatever number it is filed with (the dashboard's
+# PERMISSION_CHANGE_TIMEOUT_S); the recipe prints that number so it does not read as 30 minutes. A calendar_invite
+# request lives as long as the number says.
+PERM_REQUEST_S = 24 * 3600
+CAL_REQUEST_S = 1800
 # strftime, not unixepoch(): the host python's SQLite can predate 3.38.
 NOW_S = "CAST(strftime('%s','now') AS INTEGER)"
 
@@ -451,12 +456,12 @@ def main():
          f"Gazda-osszefoglalo (a leirasba SZO SZERINT, valtoztatas nelkul):\n{block}\n"
          f"Kanonikus JSON (a payload-fajlba pontosan ez):\n{canon}\n"
          "Jovahagyas kerese:\n"
-         f"  bash {HELPER} approval-request <agent> {category} 1800 <leiras-fajl> "
+         f"  bash {HELPER} approval-request <agent> {category} {PERM_REQUEST_S if category == PERM else CAL_REQUEST_S} <leiras-fajl> "
          f"--content-hash {anchor} --payload-file <payload-fajl>\n"
          + "A --payload-file KOTELEZO: nelkule a keres nem jelenik meg a gazda Gromzo-appjaban "
          "(GPERMCHGSILENT1218, GCALGROMZOKIND1219).\n"
          + "Jovahagyas UTAN PONTOSAN ugyanezt a hivast kuldd ujra: a horgony csak azonos bemenetre egyezik, "
-         f"a jovahagyas egyszer hasznalhato, {WINDOW_S // 60} percig ervenyes.")
+         f"a jovahagyas egyszer hasznalhato, a MEGADASA UTAN {WINDOW_S // 60} percig.")
 
 
 if __name__ == "__main__":

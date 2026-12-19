@@ -4719,6 +4719,7 @@ function autonomyLevel2Strict(name: string): string[] {
   return [
     `Jóváhagyás kérése: a leírást (mit tervezel elvégezni és miért) a Write eszközzel írd ide: ${file}, majd:`,
     `${apiHelper} approval-request ${name} CATEGORY_KEY 3600 ${file}`,
+    'A szám a kérés élete másodpercben (ennyi ideje van a gazdának dönteni); a permission_change kérésnél nem számít, az 24 óráig él.',
     ONE_FILE_ONE_SEND_REF,
     'A válaszban kapott id-vel kérdezheted le a döntést.',
     '',

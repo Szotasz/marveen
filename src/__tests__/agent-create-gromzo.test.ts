@@ -13,6 +13,7 @@ import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, CALENDAR_OPS, renderPe
 import { postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 import { logger } from '../logger.js'
+import { formatExpiry } from '../web/approval-texts.js'
 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 const MXD_HASH = 'd'.repeat(64)
@@ -72,7 +73,10 @@ describe('the capability probe, before every post', () => {
     const f = fake(ready)
     expect(await postAgentCreateToGromzo(a, 'en', f.deps)).toBe('posted')
     const post = f.calls.find((c) => c.verb === 'decision_post')!
-    expect(post).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'create_agent', fields: { title: 'New agent', body: renderAgentSpec(SPEC, a.content_hash!, 'en'), spec_hash: a.content_hash } })
+    // GDECSTALECORE1218: the card ends with the decision deadline as a moment (the stored description does not)
+    const deadline = `Decide by: ${formatExpiry(a.timeout_at, 'en')}. After that the request expires and can no longer be approved.`
+    expect(post).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'create_agent', fields: { title: 'New agent', body: `${renderAgentSpec(SPEC, a.content_hash!, 'en')}\n\n${deadline}`, spec_hash: a.content_hash } })
+    expect(getApproval(a.id)!.action_description).not.toContain('Decide by')
     expect(JSON.stringify(post)).not.toContain('AZ ÜGYNÖK SAJÁT LEÍRÁSA')
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
   })

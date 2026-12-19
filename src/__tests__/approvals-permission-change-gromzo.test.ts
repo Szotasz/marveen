@@ -316,9 +316,28 @@ describe('a permission_change request asked again, and the open cap', () => {
     reject(ids[0])
     expect((await pc('samu', H('4'))).status).toBe(201)
   })
+  it('GDECSTALECORE1218: the 429 says when a place frees up at the latest: the requester\'s own earliest expiry when its cap is full', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const at = (id: string, t: number) => db.getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(t, id)
+    const other = await pc('geri', H('9'))
+    at(other.body.id, now + 50)  // another requester's, earlier: not the place this requester waits for
+    const ids: string[] = []
+    for (const c of ['1', '2', '3']) ids.push((await pc('samu', H(c))).body.id)
+    at(ids[0], now + 3000); at(ids[1], now + 1000); at(ids[2], now + 2000)
+    const fourth = await pc('samu', H('4'))
+    expect(fourth.status).toBe(429)
+    expect(fourth.body).toEqual({
+      error: `Too many open permission_change requests; a place frees up when the owner decides one, or at ${new Date((now + 1000) * 1000).toISOString()} at the latest, when the oldest of them expires.`,
+      frees_at: now + 1000,
+    })
+  })
   it('20 open in all: the 21st is 429, whoever asks', async () => {
     for (let i = 0; i < 20; i++) expect((await pc(`agent${Math.floor(i / 3)}`, 'c'.repeat(62) + String(i).padStart(2, '0'))).status).toBe(201)
-    expect((await pc('newagent', H('f'))).status).toBe(429)
+    const full = await pc('newagent', H('f'))
+    expect(full.status).toBe(429)
+    // the cap in all: the earliest expiry among all of them (each was filed with 24 hours)
+    const all = db.listApprovals({ category: 'permission_change', limit: 50 }).map((r) => r.timeout_at as number)
+    expect(full.body.frees_at).toBe(Math.min(...all))
     expect(routes.PERMISSION_CHANGE_MAX_OPEN).toBe(20)
     expect(routes.PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER).toBe(3)
   })

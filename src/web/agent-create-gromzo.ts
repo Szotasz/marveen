@@ -32,7 +32,7 @@ import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, verifiedPermissionChange, verifiedCalendarInvite, isRequesterName } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
-import type { ApprovalLang } from './approval-texts.js'
+import { decisionDeadline, type ApprovalLang } from './approval-texts.js'
 
 /** One category's mxd row: kind and gate (never starting with MXD_RESERVED_KIND_PREFIX), the alert label, what an
  *  alert says did not happen when the request was not approved, and the row's fixed title. */
@@ -70,7 +70,10 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
   if (!approval.content_hash) return null
   if (approval.category === 'agent_create') {
     const spec = verifiedAgentSpec(approval)
-    return spec ? renderAgentSpec(spec, approval.content_hash, lang) : null
+    if (!spec) return null
+    // GDECSTALECORE1218: the deadline on the card only (the stored description and the Slack/Teams text stay as they are)
+    const deadline = decisionDeadline(approval.timeout_at, lang)
+    return renderAgentSpec(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '')
   }
   if (approval.category === 'voice_action') {
     const spec = verifiedVoiceAction(approval)
