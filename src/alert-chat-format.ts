@@ -4,6 +4,11 @@
 // carry the same patterns (src/__tests__/owner-chat-parity.test.ts holds the three to one table).
 export const OWNER_ALERT_CHAT_KEY = 'OWNER_ALERT_CHAT_ID'
 
+// OWNERCC1204: the comma-separated second readers of the owner's ALERTS (owner-chat.ts ownerAlertCcChatIds). It lives
+// here, beside the key above, for the same reason: the settings registry validates it and may not import config.ts,
+// which owner-chat.ts does. Each entry is checked with ALERT_CHAT_FORMATS, so a group id is refused here too.
+export const OWNER_ALERT_CC_KEY = 'OWNER_ALERT_CC_CHAT_IDS'
+
 export type AlertChatProvider = 'telegram' | 'slack' | 'discord' | 'googlechat' | 'teams'
 
 // One PERSONAL chat id shape per provider (Samu 71847: the owner's alerts and the approval text never go to a group,

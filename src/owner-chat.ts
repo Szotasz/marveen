@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url'
 import { ALLOWED_CHAT_ID, CHANNEL_CHAT_ID, CHANNEL_PROVIDER, MAIN_AGENT_ID } from './config.js'
 import { channelStateDir, type ChannelProviderType } from './channel-provider.js'
 import { logger } from './logger.js'
-import { alertChatFormatError, alertChatValue, OWNER_ALERT_CHAT_KEY } from './alert-chat-format.js'
+import { alertChatFormatError, alertChatValue, OWNER_ALERT_CHAT_KEY, OWNER_ALERT_CC_KEY } from './alert-chat-format.js'
 
 /**
  * The .env value that names the owner chat for a given provider. ALLOWED_CHAT_ID
@@ -303,4 +303,67 @@ export function resolveAlertDeliveryChat(
  *  Never for deciding who the owner is. */
 export function ownerAlertChatOverride(provider: ChannelProviderType = 'telegram'): string | null {
   return readOwnerAlertChat(provider).chatId
+}
+
+// ---------------------------------------------------------------- OWNER_ALERT_CC_CHAT_IDS (OWNERCC1204)
+//
+// A SECOND reader for the owner's ALERTS, and for nothing else.
+//
+// Why it exists: on an install handed over to someone new, the person who built it is often still the
+// one who can fix a stuck session, a full disk or an expired token -- but every resolver above answers
+// with exactly ONE chat, so naming the new owner as the alert target silently makes the alerts stop
+// reaching anyone who can act on them. Asked for in those words by the owner of a handed-over install
+// (2026-12-04): "let the alert come to me too, so I can help if needed".
+//
+// THREE THINGS THIS DELIBERATELY IS NOT:
+//   1. It is not an owner. Like OWNER_ALERT_CHAT_ID it is a DELIVERY setting, so it never widens who
+//      may run a chat command, who may decide an approval, or whose words are an instruction. Those
+//      are owner-identity.ts and the approval gate, and neither reads this key.
+//   2. It is not a second recipient for everything. ONLY the alert path (notify.ts telegramOwner, i.e.
+//      notifyOwner / notifyChannel) copies to it: quota, security, disk, a stuck session, the gates.
+//      The approval REQUEST is pointedly not copied -- the owner who hands an install over usually
+//      wants out of that loop, and a copy of every request would put them back in it.
+//   3. It is not a group. Each entry is checked with the same per-provider PERSONAL chat shape as
+//      OWNER_ALERT_CHAT_ID (alert-chat-format.ts, Samu 71847), so a group id is refused here too.
+//
+// Unset (the default, and every install today), nothing extra is sent and the alert path is
+// byte-identical to before.
+//
+// OWNER_ALERT_CC_KEY itself lives in alert-chat-format.ts, beside OWNER_ALERT_CHAT_KEY: the settings
+// registry validates with it and may not import this module (it imports config.ts).
+
+const reportedCcChatErrors = new Set<string>()
+
+/**
+ * The extra chats an ALERT is copied to on `provider`: validated, de-duplicated, in the order written.
+ *
+ * An entry in the wrong shape for the provider is DROPPED, not fatal, and logged once per value: one
+ * mistyped id must not stop the alert reaching the others, and must never stop the primary send.
+ * Another provider's call, a gromzo install, an unset or unreadable value: the empty list.
+ */
+export function ownerAlertCcChatIds(
+  provider: ChannelProviderType = CHANNEL_PROVIDER,
+  read: () => unknown = () => readOverrideValue(OWNER_ALERT_CC_KEY),
+  installProvider: ChannelProviderType = CHANNEL_PROVIDER,
+): string[] {
+  if (provider !== installProvider) return []
+  // gromzo has no alert chat at all (GROMZONOPROVIDER1108), so it has no second one either.
+  if (provider === 'gromzo') return []
+  let raw: unknown
+  try { raw = read() } catch { return [] }
+  const value = alertChatValue(raw)
+  if (value === null) return []
+  const out: string[] = []
+  for (const part of value.split(',')) {
+    const id = alertChatValue(part)
+    if (id === null || out.includes(id)) continue
+    const err = alertChatFormatError(provider, id)
+    if (!err) { out.push(id); continue }
+    const seen = `${provider}\u0000${id}`
+    if (!reportedCcChatErrors.has(seen)) {
+      reportedCcChatErrors.add(seen)
+      logger.error({ key: OWNER_ALERT_CC_KEY, provider }, `${OWNER_ALERT_CC_KEY} holds an entry that is not a ${provider} chat id -- that ONE entry is skipped, the others still get the copy`)
+    }
+  }
+  return out
 }
