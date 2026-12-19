@@ -1661,6 +1661,12 @@ export "$STATE_ENV_VAR"="$MAIN_CHAN_DIR"
 STATE_DIR_ENV="export ${STATE_ENV_VAR}=$(sh_single_quote "$MAIN_CHAN_DIR") && "
 # gromzo has no channel state dir (no token, no access.json): nothing to export (GROMZONOPROVIDER1108).
 [ "$CHANNEL_PROVIDER" = "gromzo" ] && STATE_DIR_ENV=""
+# GCALMAINAGENTID1219: the main session always carries its own agent id in MARVEEN_MAIN_SESSION_ID, so a hook can tell
+# it from a sub-agent (a sub-agent launch unsets it: CHANNEL_SCRUB_VARS, watchdog.sh). Its own name, not
+# MARVEEN_AGENT_ID: that one is read by the vault client as the claimed agent (vault-dashboard-client.mjs), and the
+# main session does not set it. The raw .env value, as channel-watchdog.sh, stuck-modal-guard.sh and
+# buildMainSessionRespawnCmd export it; unset or empty is marveen.
+STATE_DIR_ENV="${STATE_DIR_ENV}export MARVEEN_MAIN_SESSION_ID=$(sh_single_quote "${MAIN_AGENT_ID:-marveen}") && "
 # TEAMSAPPROVECARD1118: the main agent's Teams plugin (0.3.3+) forwards a click on the dashboard's email approval card
 # to this URL and never hands it to the session (claude-channel-teams docs/approval-cards.md). The plugin accepts only a
 # loopback URL (127.0.0.1, [::1], localhost), so the URL names the loopback address the dashboard listens on for its
