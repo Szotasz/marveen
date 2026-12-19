@@ -76,6 +76,18 @@ def call(tool, ti):
     return {"tool_name": tool, "tool_input": ti}
 
 
+def main_env():
+    """The main session's environment: its marker set to the default MAIN_AGENT_ID (no .env in a tmp install)."""
+    e = {k: v for k, v in os.environ.items() if k != "MARVEEN_MAIN_SESSION_ID"}
+    e["MARVEEN_MAIN_SESSION_ID"] = "marveen"
+    return e
+
+
+def run_main(root, payload):
+    """A call from the main session: its marker and the install root as the hook's cwd."""
+    return run(root, dict(payload, cwd=root), env=main_env())
+
+
 def parse_deny(err):
     anchor = re.search(r"Horgony[^:]*: ([0-9a-f]{64})", err)
     block = re.search(r"(\[NAPTAR-KAPU OSSZEFOGLALO\].*?\[/NAPTAR-KAPU OSSZEFOGLALO\])", err, re.S)
@@ -130,8 +142,20 @@ with tempfile.TemporaryDirectory() as td:
                      ("new, attendees []", call(NEW_CREATE, {"summary": "Saját", "attendees": []})),
                      ("new, attendeeEmails null", call(NEW_CREATE, {"summary": "Saját", "attendeeEmails": None})),
                      ("new, calendarId primary", call(NEW_CREATE, {"summary": "Saját", "calendarId": "primary"}))):
+        code, out, err = run_main(root, ti)
+        check(f"create with no attendees ({name}), main session -> allowed, no approval", code == 0 and not err, f"exit={code} err={err[:200]!r}")
+        # GCALSUBNOATT1219 (Marveen 105103): outside the main session the plain event follows the level (here 2).
         code, out, err = run(root, ti)
-        check(f"create with no attendees ({name}) -> allowed, no approval", code == 0 and not err, f"exit={code} err={err[:200]!r}")
+        check(f"create with no attendees ({name}), no main marker -> DENIED, approval asked", code == 2 and "horgony:" in err, f"exit={code} err={err[:200]!r}")
+    plain = call(NEW_CREATE, {"summary": "Saját"})
+    sub_dir = os.path.join(root, "agents", "helper")
+    for name, payload, env in (("marker, sub-agent cwd", dict(plain, cwd=sub_dir), main_env()),
+                               ("marker, no cwd", plain, main_env()),
+                               ("another agent's marker, root cwd", dict(plain, cwd=root),
+                                dict(main_env(), MARVEEN_MAIN_SESSION_ID="samu"))):
+        code, out, err = run(root, payload, env=env)
+        check(f"plain create, {name} -> DENIED, approval asked (not the main session)",
+              code == 2 and "horgony:" in err, f"exit={code} err={err[:200]!r}")
     # A shared calendar's readers see the event: only the primary one is exempt (Marveen 21000).
     for name, ti in (("new, shared calendarId", call(NEW_CREATE, {"summary": "Saját", "calendarId": "csapat@group.calendar.google.com"})),
                      ("old, shared calendarId", call("mcp__google-drive__createCalendarEvent", {"summary": "Saját", "calendarId": "x@group.calendar.google.com"})),
@@ -280,8 +304,14 @@ with tempfile.TemporaryDirectory() as td:
                              "attendees": []}),
                            ("cocal list-events", "mcp__google-calendar__list-events", {"calendarId": "primary"}),
                            ("cocal get-current-time", "mcp__google-calendar__get-current-time", {})):
+        code, _, err = run_main(root, call(tool, ti))
+        check(f"{name}, main session -> allowed", code == 0 and not err, f"exit={code} {err[:200]!r}")
+    for name, tool, ti in (("cocal list-events", "mcp__google-calendar__list-events", {"calendarId": "primary"}),
+                           ("cocal get-current-time", "mcp__google-calendar__get-current-time", {})):
         code, _, err = run(root, call(tool, ti))
-        check(f"{name} -> allowed", code == 0 and not err, f"exit={code} {err[:200]!r}")
+        check(f"{name}, no main marker -> allowed (a read)", code == 0 and not err, f"exit={code} {err[:200]!r}")
+    code, _, err = run(root, call("mcp__google-calendar__create-event", {"summary": "x", "start": "2026-12-02", "end": "2026-12-03"}))
+    check("cocal create-event, bare, no main marker -> DENIED, approval asked", code == 2 and "horgony:" in err, f"exit={code} {err[:200]!r}")
 
     # s2-k1 (review a4f1188): the owner summary must not say anything false or leave a notification out.
     import importlib.util
@@ -577,6 +607,15 @@ with tempfile.TemporaryDirectory() as td:
     set_level(1)
     code, out, err = run(lvl, at(NEW_CREATE, {"summary": "Saját"}), env=env_with("marveen"))
     check("level 1: the attendee-free primary create stays exempt (it reaches no one)", code == 0, f"exit={code} err={err[:200]!r}")
+    # GCALSUBNOATT1219: a sub-agent's attendee-free primary create follows the level, at 1 it is denied.
+    code, out, err = run(lvl, at(NEW_CREATE, {"summary": "Saját"}, cwd=os.path.join(lvl, "agents", "helper")), env=env_with(None))
+    check("level 1, sub-agent: the attendee-free primary create -> DENIED", code == 2 and "szintje 1" in err, f"exit={code} err={err[:200]!r}")
+    set_level(3)
+    before = log_rows()
+    code, out, err = run(lvl, at(NEW_CREATE, {"summary": "Saját"}, cwd=os.path.join(lvl, "agents", "helper")), env=env_with(None))
+    check("level 3, sub-agent: the attendee-free primary create -> approval asked, no log row",
+          code == 2 and "horgony:" in err and "nem a fo session" in err and log_rows() == before, f"exit={code} err={err[:300]!r}")
+    set_level(1)
     code, out, err, new = l3_run(at("mcp__google-drive__shareFile", {"fileId": "f1", "emailAddress": "a@pelda.hu", "role": "reader"}))
     check("calendar_invite level 1 does not touch permission_change (approval path)", code == 2 and "horgony:" in err, f"exit={code}")
 
