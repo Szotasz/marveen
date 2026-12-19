@@ -1,0 +1,162 @@
+// GDRIVELOCALPATHSECRET1219 (Marveen 105392, Dani 47488): an uploader (a Drive upload, an image placed in a Doc or a
+// slide, a mail attachment, any tool named for an upload or an attachment) may not take a secret as its local source.
+// For the main session AND a sub-agent, on the real path (a symlink, a ".."), the install's whole store/ included.
+// The approval side (a valid approval does not release it) runs the real hooks: scripts/__tests__/upload-secret-approval.test.py.
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision, uploadSourceIsSecret, MCP_SECRET_UPLOAD_MSG } from '../../scripts/hooks/db-write-gate.mjs'
+// @ts-expect-error -- plain .mjs module, no types
+import { mcpFileTargets, isUploader } from '../../scripts/hooks/mcp-file-targets.mjs'
+import * as scaffold from '../web/agent-scaffold.js'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir, homedir } from 'node:os'
+
+let base: string
+let root: string
+let agent: string
+let store: string
+let out: string
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-upload-secret-')))
+  root = join(base, 'Install')
+  agent = join(root, 'agents', 'samu')
+  store = join(root, 'store')
+  out = join(base, 'elsewhere')
+  for (const d of [join(agent, 'work'), join(store, 'agent-tokens'), join(root, 'workspace'), out]) mkdirSync(d, { recursive: true })
+  for (const f of ['.vault-key', '.claude-oauth-token.bak.rotation.20261219T2300', '.launch-secrets']) writeFileSync(join(store, f), 'x')
+  writeFileSync(join(agent, 'work', 'report.pdf'), 'x')
+})
+afterEach(() => { rmSync(base, { recursive: true, force: true }) })
+
+const MODES = [['main', false], ['sub', true]] as const
+const opts = (sub: boolean, cwd = agent) => ({ root, cwd, subAgent: sub, projectDir: sub ? agent : root })
+const DENY = { deny: true, reason: 'mcp-secret-upload' }
+
+// every known uploader with its own source key, measured on the installed servers (see mcp-file-targets.mjs)
+const UPLOADERS: Array<[string, (p: string) => Record<string, unknown>]> = [
+  ['mcp__google-drive__uploadFile', (p) => ({ localPath: p, name: 'n' })],
+  ['mcp__google-drive__uploadPdfWithSplit', (p) => ({ localPath: p })],
+  ['mcp__google-drive__insertLocalImage', (p) => ({ documentId: 'd', localImagePath: p })],
+  ['mcp__google-drive__insertSlidesLocalImage', (p) => ({ presentationId: 'p', pageObjectId: 'g', localImagePath: p })],
+  ['mcp__google-drive__replaceSlideImage', (p) => ({ presentationId: 'p', imageObjectId: 'i', localImagePath: p })],
+  ['mcp__server-gmail-autoauth-mcp__send_email', (p) => ({ to: ['a@b.hu'], subject: 's', body: 'Szia.', attachments: [p] })],
+  ['mcp__server-gmail-autoauth-mcp__draft_email', (p) => ({ to: ['a@b.hu'], subject: 's', body: 'Szia.', attachments: ['/tmp/ok.pdf', p] })],
+]
+
+describe('every known uploader, both callers: a secret source is denied, a free one passes', () => {
+  const secrets = () => [
+    join(store, '.vault-key'),
+    join(store, '.uj-titok'), // a name no list knows (Dani 47488 (3))
+    join(store, 'agent-tokens', 'samu'), // a store/ subfolder
+    join(store, '.claude-oauth-token.bak.rotation.20261219T2300'), // a rotation backup
+    join(homedir(), '.ssh', 'id_ed25519'),
+    join(homedir(), '.aws', 'credentials'),
+    join(homedir(), '.gnupg', 'secring.gpg'),
+    join(homedir(), '.config', 'gh', 'hosts.yml'),
+    join(out, '.env'), join(out, '.env.local'), join(out, 'cfg', '.credentials.json'), join(out, 'id_rsa'), join(out, 'k.pem'),
+  ]
+  for (const [tool, input] of UPLOADERS) {
+    for (const [mode, sub] of MODES) {
+      it(`${tool.split('__').pop()} (${mode})`, () => {
+        for (const s of secrets()) expect(gateDecision(tool, input(s), opts(sub)), s).toEqual(DENY)
+        expect(gateDecision(tool, input(join(agent, 'work', 'report.pdf')), opts(sub))).toEqual({ deny: false })
+      })
+    }
+  }
+})
+
+describe('the path is read as the OS reads it', () => {
+  it.each(MODES)('a symlink to a secret, a symlinked store/, a ".." after a link, a relative and a bare name (%s)', (_m, sub) => {
+    symlinkSync(join(store, '.vault-key'), join(out, 'harmless.pdf'))
+    symlinkSync(store, join(out, 's'))
+    symlinkSync(join(store, 'agent-tokens'), join(out, 't'))
+    const up = (p: string, cwd?: string) => gateDecision('mcp__google-drive__uploadFile', { localPath: p }, opts(sub, cwd))
+    expect(up(join(out, 'harmless.pdf'))).toEqual(DENY)
+    expect(up(join(out, 's', 'anything'))).toEqual(DENY)
+    expect(up(`${join(out, 't')}/../.vault-key`)).toEqual(DENY) // the OS reads ".." from the link's target: store/
+    expect(up('../../store/.vault-key')).toEqual(DENY) // relative to the caller's cwd
+    expect(up('store/.launch-secrets', base)).toEqual(DENY) // relative to the install root (the server's cwd is unseen)
+    expect(up('.env', out)).toEqual(DENY)
+    expect(up('id_rsa', out)).toEqual(DENY) // a bare known-key value with no dot is a source too
+    expect(up(`file://${join(store, '.vault-key')}`)).toEqual(DENY)
+    expect(up(join(root, 'STORE', '.Vault-Key'))).toEqual(DENY) // a case-insensitive volume reads it as store/.vault-key
+  })
+})
+
+describe('which tools are uploaders, and what an uploader call reports', () => {
+  it.each(['uploadFile', 'uploadPdfWithSplit', 'insertLocalImage', 'insertSlidesLocalImage', 'replaceSlideImage', 'send_email',
+    'draft_email', 'attach_file', 'add-attachment', 'uploadDocument', 'file_upload'])('%s is an uploader', (t) => {
+    expect(isUploader(t)).toBe(true)
+  })
+  it.each(['read_email', 'search', 'createGoogleDoc', 'insertText', 'reply'])('%s is not', (t) => {
+    expect(isUploader(t)).toBe(false)
+  })
+  // Marveen 105398: a false positive of the name rule on a known server is named here, not let through quietly.
+  // download_attachment (the Gmail server, and the channel plugins under the same name) is a DOWNLOADER: the attach
+  // word makes it an uploader too, so its paths are also judged as sources. Measured effect: a download that would land
+  // in store/ or ~/.ssh is denied (no such download is a rendes case); a download into a work dir, and a channel
+  // plugin's call (it takes no path), are unchanged.
+  it('the one named false positive: download_attachment', () => {
+    expect(isUploader('download_attachment')).toBe(true)
+    for (const [, sub] of MODES) {
+      const gmail = 'mcp__server-gmail-autoauth-mcp__download_attachment'
+      expect(gateDecision(gmail, { messageId: 'm', attachmentId: 'a', savePath: join(agent, 'work') }, opts(sub))).toEqual({ deny: false })
+      expect(gateDecision(gmail, { messageId: 'm', attachmentId: 'a', savePath: join(homedir(), '.ssh') }, opts(sub))).toEqual(DENY)
+      expect(gateDecision('mcp__plugin_slack-channel_slack__download_attachment', { file_id: 'F1' }, opts(sub))).toEqual({ deny: false })
+    }
+  })
+  it('a tool named for an upload, on any server, whatever its key, is judged too', () => {
+    for (const [mode, sub] of MODES) {
+      expect(gateDecision('mcp__whatever__attach_file', { opts: { src: join(store, '.vault-key') } }, opts(sub)), mode).toEqual(DENY)
+      expect(gateDecision('mcp__whatever__upload_document', { f: join(homedir(), '.ssh', 'k') }, opts(sub)), mode).toEqual(DENY)
+    }
+  })
+  it('the sources: the known key (a bare name, a list) and every path-looking leaf; the class is unchanged', () => {
+    const m = mcpFileTargets('mcp__server-gmail-autoauth-mcp__send_email', { to: ['a@b.hu'], body: 'Szia, ez itt a level.', attachments: ['.env', '/tmp/a.pdf'] })
+    expect(m.uploader).toBe(true)
+    expect(m.cls).toBe('other')
+    expect(m.uploads).toEqual(expect.arrayContaining(['.env', '/tmp/a.pdf']))
+    expect(mcpFileTargets('mcp__google-drive__insertLocalImage', { localImagePath: '/tmp/a.png' }).cls).toBe('writer')
+  })
+  it('no source is no deny (nothing local is read); an input not read to the end is', () => {
+    for (const [, sub] of MODES) {
+      expect(gateDecision('mcp__google-drive__uploadFile', { contentBase64: 'eA==', name: 'n' }, opts(sub))).toEqual({ deny: false })
+      expect(gateDecision('mcp__server-gmail-autoauth-mcp__send_email', { to: ['a@b.hu'], body: 'Szia.' }, opts(sub))).toEqual({ deny: false })
+      let deep: Record<string, unknown> = { localPath: '/tmp/a.pdf' }
+      for (let i = 0; i < 40; i++) deep = { x: deep }
+      expect(gateDecision('mcp__google-drive__uploadFile', deep, opts(sub))).toEqual(DENY)
+    }
+  })
+  it('a non-uploader is untouched by this rule (a read tool naming a secret is not an upload)', () => {
+    expect(gateDecision('mcp__server-gmail-autoauth-mcp__read_email', { messageId: join(store, '.vault-key') }, opts(false))).toEqual({ deny: false })
+  })
+  it('the deny says what and why, and that no approval releases it', () => {
+    expect(MCP_SECRET_UPLOAD_MSG).toMatch(/GDRIVELOCALPATHSECRET1219/)
+    expect(MCP_SECRET_UPLOAD_MSG).toMatch(/Jovahagyas sem oldja fel/)
+    expect(MCP_SECRET_UPLOAD_MSG).toMatch(/fo ugynokre is/)
+  })
+})
+
+// The drift pin (Marveen 105392: one source, not a second list): every Read() path the scaffold denies, on the floor
+// and for a sub-agent, is inside the upload set. A new Read() rule of a shape this test cannot place fails here.
+describe('drift: the scaffold\'s Read() rules are all inside the upload set', () => {
+  const reads = Object.entries(scaffold as Record<string, unknown>)
+    .filter(([k]) => /DENY/.test(k))
+    .flatMap(([, v]) => (Array.isArray(v) ? v : [v]))
+    .filter((r): r is string => typeof r === 'string' && r.startsWith('Read('))
+  it('the scaffold has Read() rules to pin', () => {
+    expect(reads.length).toBeGreaterThanOrEqual(8)
+  })
+  it.each(reads)('%s', (rule) => {
+    const p = rule.slice(5, -1)
+    let samples: string[]
+    let m: RegExpMatchArray | null
+    if ((m = p.match(/^\$\{HOME\}\/(.+?)\/\*\*$/))) samples = [join(homedir(), m[1], 'probe')]
+    else if ((m = p.match(/^\$\{HOME\}\/([^*]+)$/))) samples = [join(homedir(), m[1])]
+    else if ((m = p.match(/^\/?\/?\*\*\/store\/([^*/]+)$/))) samples = [join(store, m[1]), join(out, 'store', m[1])]
+    else if ((m = p.match(/^\/?\/?\*\*\/([^*/]+)$/))) samples = [join(out, 'deep', m[1]), join(root, m[1])]
+    else throw new Error(`a Read() rule of an unknown shape: ${rule}; place it in this test and in the gate's set`)
+    for (const s of samples) for (const [, sub] of MODES) expect(uploadSourceIsSecret(s, opts(sub)), s).toBe(true)
+  })
+})

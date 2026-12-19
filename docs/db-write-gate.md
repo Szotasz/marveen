@@ -161,6 +161,26 @@ own script, a container or another host does with the file is not read: a script
 a container that mounts the install, passes. The
 owner's approval becomes trustworthy only once GROMZODONTES1030 (F1-F3) moves the decision to the mxd store.
 
+## Secret files as an upload or attachment source (GDRIVELOCALPATHSECRET1219)
+
+An uploader reads a local file and sends it off the machine: a Drive upload (`uploadFile`, `uploadPdfWithSplit`), an
+image placed in a Doc or a slide (`insertLocalImage`, `insertSlidesLocalImage`, `replaceSlideImage`), a mail attachment
+(the Gmail server's `send_email` and `draft_email` `attachments`), and any MCP tool whose name holds an upload or
+attach word. The classifier (`scripts/hooks/mcp-file-targets.mjs`, `isUploader`) reports its source paths apart; the
+gate denies the call when a source is a secret, for the main session and a sub-agent alike, and no approval releases
+it (this gate reads none). A secret is:
+- anything in the install's `store/`, its subfolders included;
+- anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`;
+- by name anywhere: `.env`, `.env.*`, `.credentials.json`, `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519`, `*.pem`,
+  `*.p12`, `*.pfx`, and the sub-agent Read() names under any `store/` directory.
+
+The path is judged as given and as the OS reads it (a symlink, a `..` after one), from the payload cwd, the project
+dir and the install root. A source the call does not give is no deny; an input the gate could not read to the end is.
+Every Read() rule of `src/web/agent-scaffold.ts` is pinned inside this set (`src/__tests__/mcp-upload-secret-gate.test.ts`).
+
+**The limit.** A path rule cannot see a copy of a secret under a free name; that is the local-upload approval's part
+(GSHAREDFOLDERGATE1219 D5), not this gate's.
+
 ## Vész-helyreállítás
 
 When the install's working tree is broken (a failed update, a half-applied merge, a wrong branch), the agents cannot
