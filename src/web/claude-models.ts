@@ -1,5 +1,4 @@
 import { baseModelId, CLAUDE_MODEL_MIN_CLI, type ClaudeSupportSummary } from '../claude-cli-support.js'
-import { humanModelLabel } from './model-suggest.js'
 
 /**
  * The Claude models the dashboard offers, newest first within each family.
@@ -51,6 +50,33 @@ export function claudeFamilyVersion(model: string): { family: ClaudeFamily; vers
 
 function compareVersion(a: [number, number], b: [number, number]): number {
   return a[0] - b[0] || a[1] - b[1]
+}
+
+// Human label for the reason texts, derived from the constant so a future
+// model bump rewrites the prose too: 'claude-opus-5[1m]' -> 'Opus 5 (1M)'.
+// CAVEAT: only sane for family-major ids (opus/sonnet/fable tiers). A dated id
+// like 'claude-haiku-4-5-20251001' would yield a nonsense label -- today this
+// is only called with picker ids and undated ones; extend the parser before any
+// general-purpose use.
+export function humanModelLabel(model: string): string {
+  const oneM = /\[1m\]$/i.test(model)
+  const base = model.replace(/\[.*\]$/, '').replace(/^claude-/, '')
+  const words = base.split('-').map(w => (/^\d/.test(w) ? w.replace(/-/g, '.') : w.charAt(0).toUpperCase() + w.slice(1)))
+  const label = words.join(' ').replace(/(\d) (\d)/g, '$1.$2')
+  return oneM ? `${label} (1M)` : label
+}
+
+/**
+ * The newest picker model of a family that the installed CLI can launch. An
+ * unmeasured CLI fails open, as the picker does; when every model of the family
+ * is too new for the CLI, the newest one is returned.
+ */
+export function newestClaudeModel(family: ClaudeFamily, support: ClaudeSupportSummary | null = null): string {
+  const models = CLAUDE_PICKER_MODELS
+    .filter(m => claudeFamilyVersion(m.id)?.family === family)
+    .sort((a, b) => compareVersion(claudeFamilyVersion(b.id)!.version, claudeFamilyVersion(a.id)!.version))
+  const tooNew = new Set(support?.measured ? support.unsupported.map(u => u.id) : [])
+  return (models.find(m => !tooNew.has(baseModelId(m.id))) ?? models[0]).id
 }
 
 /**

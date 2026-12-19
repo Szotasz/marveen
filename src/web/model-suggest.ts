@@ -12,20 +12,11 @@
 // around the boundary, and this module's own cost table prices the variants
 // identically.
 import { DISTRIBUTION_DEFAULT_AGENT_MODEL } from '../config-registry.js'
+import type { ClaudeSupportSummary } from '../claude-cli-support.js'
+import { humanModelLabel, newestClaudeModel } from './claude-models.js'
 
-// Human label for the reason texts, derived from the constant so a future
-// model bump rewrites the prose too: 'claude-opus-5[1m]' -> 'Opus 5 (1M)'.
-// CAVEAT: only sane for family-major ids (opus/sonnet/fable tiers). A dated id
-// like 'claude-haiku-4-5-20251001' would yield a nonsense label -- today this
-// is only ever called with TOP_TIER_MODEL; extend the parser before any
-// general-purpose use.
-export function humanModelLabel(model: string): string {
-  const oneM = /\[1m\]$/i.test(model)
-  const base = model.replace(/\[.*\]$/, '').replace(/^claude-/, '')
-  const words = base.split('-').map(w => (/^\d/.test(w) ? w.replace(/-/g, '.') : w.charAt(0).toUpperCase() + w.slice(1)))
-  const label = words.join(' ').replace(/(\d) (\d)/g, '$1.$2')
-  return oneM ? `${label} (1M)` : label
-}
+// Moved to claude-models.ts, which this module now reads; still exported here for its importers.
+export { humanModelLabel }
 
 const TOP_TIER_MODEL = DISTRIBUTION_DEFAULT_AGENT_MODEL
 const TOP_TIER_LABEL = humanModelLabel(TOP_TIER_MODEL)
@@ -333,17 +324,19 @@ export function classifyPersona(
   }
 
   if (haikuHits >= 2 && opusHits === 0) {
+    const haiku = newestClaudeModel('haiku')
     return {
-      suggestedModel: 'claude-haiku-4-5',
-      reason: `A persona rövid, ismétlődő vagy fizikai/adminisztratív feladatokra utal (${haikuHits} egyező jelző) -- Haiku 4.5 elegendő és olcsóbb.`,
+      suggestedModel: haiku,
+      reason: `A persona rövid, ismétlődő vagy fizikai/adminisztratív feladatokra utal (${haikuHits} egyező jelző) -- ${humanModelLabel(haiku)} elegendő és olcsóbb.`,
       changeAdvised: true,
     }
   }
 
   // Default: Sonnet is the balanced general-purpose choice
+  const sonnet = newestClaudeModel('sonnet')
   return {
-    suggestedModel: 'claude-sonnet-5',
-    reason: 'Általános célú ágens -- Sonnet 5 ajánlott (egyensúly minőség és sebesség között).',
+    suggestedModel: sonnet,
+    reason: `Általános célú ágens -- ${humanModelLabel(sonnet)} ajánlott (egyensúly minőség és sebesség között).`,
     changeAdvised: true, // caller compares to currentModel to decide final changeAdvised
   }
 }
@@ -352,6 +345,7 @@ export function classifyPersona(
  * Full multi-signal suggestion for a single agent.
  * classifyPersona handles persona keywords; signals add runtime observations.
  * All I/O (token queries, DB, filesystem) happens in the caller -- this stays pure.
+ * MODELSUGGESTNEWEST1219: Sonnet and Haiku are the newest ones `cliSupport` can launch, never a literal (see the top-tier note).
  */
 export function suggestForAgent(
   agentName: string,
@@ -359,6 +353,7 @@ export function suggestForAgent(
   personaText: string,
   contextTokens = 0,
   signals?: AgentSignals,
+  cliSupport: ClaudeSupportSummary | null = null,
 ): AgentSuggestionResult {
   const s = signals ?? {}
 
@@ -393,8 +388,8 @@ export function suggestForAgent(
 
   let suggestedModel: ModelId
   if (totalOpus >= 2) suggestedModel = TOP_TIER_MODEL
-  else if (totalHaiku >= 2 && totalOpus === 0) suggestedModel = 'claude-haiku-4-5'
-  else suggestedModel = 'claude-sonnet-5'
+  else if (totalHaiku >= 2 && totalOpus === 0) suggestedModel = newestClaudeModel('haiku', cliSupport)
+  else suggestedModel = newestClaudeModel('sonnet', cliSupport)
 
   const changeAdvised = normalize(suggestedModel) !== normalize(currentModel)
 
