@@ -76,6 +76,11 @@ own agent directory stays free: an agent writes its own skills, rules and CLAUDE
 through the skill proposal. The caller is read from CLAUDE_PROJECT_DIR; without it every agent directory counts as
 another's.
 
+The same list holds the temp file an atomic write of such a CLAUDE.md renames from (`CLAUDE.md.<pid>.<ms>[.<hex>].tmp`,
+beside the root's and every other agent's CLAUDE.md), and store/api-helper-restore/, the receipts the launch fallback
+(scripts/api-helper-restore.cjs) puts a CLAUDE.md's api-helper block back from (APIHELPERRECEIPT1216). Only the dashboard
+writes them and the launch fallback marks one as restored, neither a tool call; the main agent stays free.
+
 **A file the command writes and then runs** (INSTRWRITEEXEC1105) is judged as the commands it holds. GATEOPENFORMS1118
 widened what counts as running it: a copy of it under another name (a copier, a link, a redirect or a pipe that takes
 its text), a run behind a wrapper, a leading assignment or a compound command's reserved word, a shell start-up variable

@@ -532,6 +532,12 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // answer 200 for a launch that failed. Written by the dashboard and by the launched shell's resolve-plan-token-env.mjs
   // (neither is a tool call), never by a sub-agent: the whole directory, as a directory.
   { rel: 'store/plan-token-launch', dir: true },
+  // APIHELPERRECEIPT1216 (Dani's review of #3497 head 3bbd1bad): the launch fallback's receipts. When a launch's
+  // api-helper preflight cannot run, scripts/api-helper-restore.cjs writes a receipt's `full` text into that CLAUDE.md's
+  // generated block, the root CLAUDE.md included, so a receipt a sub-agent wrote would put its text into what every
+  // session loads. Only the dashboard writes them (src/web/api-helper-restore-receipt.ts) and the restore marks one as
+  // restored, neither a tool call: the whole directory, as a directory; the main agent stays free.
+  { rel: 'store/api-helper-restore', dir: true },
   // WEBASSETWRITE1203 (Dani's #3283 delta review, Marveen 89266): the files the dashboard SERVES from the running
   // install, the owner's own interface. A sub-agent that wrote one (Write, Edit, a redirect, cp/mv/ln) would change what
   // the owner reads and approves on (a CSS rule can hide or rewrite text, a script runs in the owner's session), and a
@@ -547,6 +553,12 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   ...['marveen-avatar', 'owner-avatar'].flatMap((n) => ['.png', '.jpg', '.jpeg', '.webp'].map((e) => ({ rel: `store/${n}${e}` }))),
   // INSTRSURFACE1118: the instruction surfaces other sessions load (see instructionSurfaceTargets)
   ...instructionSurfaceTargets(),
+  // APIHELPERRECEIPT1216 (same review, fix 2): the temp file an atomic write of a CLAUDE.md renames from (the dashboard's
+  // atomicWriteFileSync and scripts/api-helper-restore.cjs: CLAUDE.md.<pid>.<ms>[.<hex>].tmp), beside the root's and every
+  // other agent's CLAUDE.md: text written into it before the rename lands in the CLAUDE.md. The caller's own agent
+  // directory stays free, as for its CLAUDE.md.
+  { rel: 'CLAUDE.md.*.tmp', pattern: true, quotedGlobFree: true },
+  { rel: 'agents/*/CLAUDE.md.*.tmp', pattern: true, notCaller: true, quotedGlobFree: true },
   // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).
   ...MAIN_EXTRA_HOOKS_ENTRIES,
 ]
