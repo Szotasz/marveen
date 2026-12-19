@@ -478,18 +478,38 @@ with tempfile.TemporaryDirectory() as td:
     code, out, err, new = l3_run(at(NEW_CREATE, THREE, cwd=os.path.join(lvl, "agents", "samu", "..", "..")))
     check("L3, cwd naming the root through .. -> allowed (realpath)", code == 0 and len(new) == 1, f"exit={code} err={err[:200]!r}")
 
-    ten = {"eventId": "e1", "addedAttendees": [{"email": f"a{i}@pelda.hu"} for i in range(4)],
+    # The count is over the four keys whatever the creating tool names; level 3 is for a new event only (below).
+    ten = {"summary": "x", "startTime": "2026-12-02T10:00:00", "endTime": "2026-12-02T11:00:00",
+           "addedAttendees": [{"email": f"a{i}@pelda.hu"} for i in range(4)],
            "addedAttendeeEmails": [f"b{i}@pelda.hu" for i in range(3)], "attendees": [f"c{i}@pelda.hu" for i in range(2)],
            "attendeeEmails": ["d0@pelda.hu"]}
-    code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__update-event", ten))
+    code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__create-event", ten))
     check("L3, 10 attendees across the four keys -> allowed", code == 0 and len(new) == 1
           and json.loads(new[0][2]).get("attendee_count") == 10, f"exit={code} err={err[:200]!r}")
     for key in ("attendees", "attendeeEmails", "addedAttendees", "addedAttendeeEmails"):
         eleven = dict(ten)
         eleven[key] = list(ten[key]) + ["x@pelda.hu"]
-        code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__update-event", eleven))
+        code, out, err, new = l3_run(at("mcp__server-google-calendar-mcp__create-event", eleven))
         check(f"L3, 11 attendees (the 11th in {key}) -> approval needed", code == 2 and "horgony:" in err
               and "11 resztvevo" in err and not new, f"exit={code} err={err[:240]!r}")
+    # Dani 104716: a change, a deletion or a reply reaches the event's existing guests, whom the call does not name
+    # (0 attendees counted): at level 3, from the main session, still the approval, and no log row.
+    for name, tool, ti in (
+            ("cocal delete-event (sendUpdates all)", "mcp__server-google-calendar-mcp__delete-event",
+             {"calendarId": "primary", "eventId": "e1", "sendUpdates": "all"}),
+            ("cocal update-event, a new description only", "mcp__server-google-calendar-mcp__update-event",
+             {"calendarId": "primary", "eventId": "e1", "description": "uj leiras"}),
+            ("gdrive deleteCalendarEvent (sendUpdates all)", "mcp__google-drive__deleteCalendarEvent",
+             {"eventId": "e1", "sendUpdates": "all"}),
+            ("gdrive updateCalendarEvent (sendUpdates all)", "mcp__google-drive__updateCalendarEvent",
+             {"eventId": "e1", "description": "uj leiras", "sendUpdates": "all"}),
+            ("respond_to_event", "mcp__calendar-google__respond_to_event", {"eventId": "e1", "responseStatus": "accepted"}),
+            ("cocal update-event with 1 attendee", "mcp__server-google-calendar-mcp__update-event",
+             {"calendarId": "primary", "eventId": "e1", "attendees": [{"email": "a@pelda.hu"}]})):
+        code, out, err, new = l3_run(at(tool, ti))
+        check(f"L3, main session, {name} -> approval needed (not a new event), no log row",
+              code == 2 and "horgony:" in err and "nem uj esemeny" in err and not new and unconsumed(lvl) == 0,
+              f"exit={code} out={out[:120]!r} err={err[:240]!r} rows={new}")
     code, out, err, new = l3_run(at(NEW_CREATE, dict(INVITE, attendees="a@pelda.hu")))
     check("L3, attendees not a list -> approval needed", code == 2 and "horgony:" in err and not new, f"exit={code} err={err[:200]!r}")
 

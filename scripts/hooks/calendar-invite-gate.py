@@ -10,7 +10,9 @@ category's autonomy level, read like email_send's (missing category or an
 unreadable config: level 2; maxLevel caps it, locked keeps it at 1): level 1
 denies, level 2 is the one-shot approval above, level 3 lets the call through
 and writes one calendar_invite_sent action-log row, but ONLY when all hold:
-the session is the main session (MARVEEN_MAIN_SESSION_ID, which only the main
+the call creates a new event (CREATE_TOOLS: a change, a deletion or a reply
+also notifies the event's existing guests, whom the call does not name), the
+session is the main session (MARVEEN_MAIN_SESSION_ID, which only the main
 launchers export, equals the install's MAIN_AGENT_ID, both trimmed; it is an
 environment variable, so it marks the main session's process tree, and a
 sub-agent launch unsets it), the hook payload's cwd resolves to the install
@@ -395,7 +397,10 @@ def main():
             deny(f"{tool} ({category}): a calendar_invite autonomia-szintje 1 (csak jelez), a hivas nem mehet. "
                  "Jelezd a fo ugynoknek, mit akartal kuldeni.")
         if level == 3:
-            level_note = level3_refusal(payload, tool_input)
+            # Only a new event: a change, a deletion or a reply also notifies the event's existing guests,
+            # whom the call does not name, so neither the limit nor the log row would count them.
+            level_note = (level3_refusal(payload, tool_input) if suffix in CREATE_TOOLS
+                          else "nem uj esemeny (modositas, torles vagy valasz a meglevo vendegeket is ertesiti)")
             if level_note is None:
                 if record_invite(op, tool_input, configured_main_id()):
                     msg = (f"calendar-invite-gate: calendar_invite 3-as szint, a fo session hivasa "
