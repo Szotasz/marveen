@@ -1455,10 +1455,11 @@ describe('the agent and fleet questions use it', () => {
       const dialogs: Array<Record<string, unknown>> = []
       const posts: string[] = []
       const btn = { disabled: false, textContent: '' }
-      const handler = new Function('confirmDialog', 't', 'fetch', 'showToast', 'createBtn', 'changes', `return ${CARDS}`)(
+      const handler = new Function('confirmDialog', 't', 'fetch', 'showToast', 'createBtn', 'changes', 'ensureMarveenLoaded', 'mainAgentId', `return ${CARDS}`)(
         async (o: Record<string, unknown>) => { dialogs.push(o); return answer },
         tr, async (url: string) => { posts.push(url); return { ok: true } }, () => {}, btn,
         [{ agent: 'a', currentModel: 'x', suggestedModel: 'y', reason: 'r' }, { agent: 'b', currentModel: 'x', suggestedModel: 'y', reason: 'r' }],
+        async () => {}, () => 'zoe',
       ) as () => Promise<void>
       await handler()
       return { dialogs, posts }
