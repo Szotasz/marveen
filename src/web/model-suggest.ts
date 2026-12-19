@@ -113,7 +113,7 @@ const OPUS_KEYWORDS = [
   'mikroszolgáltatás', 'microservice',
   'komplex', 'complex', 'összetett',
   'koordinál', 'orchestrat', 'stratégi',
-  'dönt', 'decision', 'vezető', 'leader',
+  'dönt', 'decision', '(?<!be)vezető', 'leader',
   'multi.step', 'agentic', 'multi-agent',
   'senior',
 ]
