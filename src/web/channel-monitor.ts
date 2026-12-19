@@ -53,7 +53,7 @@ import { runMainContinueRestart, type ContinueRestartResult } from './main-rotat
 import { withSessionSendLock } from './session-send-lock.js'
 import { reapChannelOrphans, reapDetachedChannelClaudes, collectPollerEvidence, reapForeignMainPollers, reapGromzoOrphans, scheduleGromzoOrphanReap } from './channel-poller-reap.js'
 import { probeTelegramConflict } from './channel-conflict-probe.js'
-import { schedulePluginUnlockAfterRespawn, wasPluginConfirmedAbsent, clearPluginAbsent } from './channel-plugin-unlock.js'
+import { schedulePluginUnlockAfterRespawn, wasPluginConfirmedAbsent, clearPluginAbsent, isUnlockSequenceInFlight } from './channel-plugin-unlock.js'
 import { getInjectedPrompt, matchesInjectedPrompt } from './injected-prompt-registry.js'
 import {
   detectPaneState, idleConsideringDimGhost, detectQuotaWall, decidePaneErrorAlert, detectsBlockingMenu, detectsPermissionDialog, detectsFirstRunGate, detectsModelConsentDialog, type PaneErrorAlertState, type PaneState,
@@ -3170,6 +3170,11 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
       }
     })
     for (const t of menuTargets) {
+      // UNLOCKASYNCSLEEP1218: the plugin unlock opens /mcp on purpose and types
+      // into it over ~10 s without blocking the event loop. Neither count that
+      // menu as a sighting nor Escape it: skip the session, keeping its spell
+      // state as it was, until the sequence is done.
+      if (isUnlockSequenceInFlight(t.session)) continue
       const pane = capturePane(t.session)
       menuTargetsWalked++
       // First-run gates (fresh-install folder-trust / bypass acceptance /
