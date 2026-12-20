@@ -334,7 +334,9 @@ export function agentIsolatedConfigDir(name: string, projectRootOverride?: strin
 // `projectRootOverride` exists for the tests: the isolated dir is found by
 // probing the filesystem, so the probe root has to be redirectable to a
 // fixture. Production callers pass nothing.
-export function resolveAgentConfigDirForRead(name: string, projectRootOverride?: string): string | null {
+// `opts.history` is for a reader of what the agent WROTE, not of where it runs now (token-usage.ts): a dir the launcher
+// left behind still holds the usage of its time, so that reader gets the probed dir whatever the launch record says.
+export function resolveAgentConfigDirForRead(name: string, projectRootOverride?: string, opts: { history?: boolean } = {}): string | null {
   const configured = resolveAgentConfigDir(name, projectRootOverride).configDir
   if (configured) return configured
   const isolated = agentIsolatedConfigDir(name, projectRootOverride)
@@ -346,6 +348,7 @@ export function resolveAgentConfigDirForRead(name: string, projectRootOverride?:
   // to a non-Claude model without a channel runs on the shared root). The launcher records the projects root of the
   // last launch; when that record names another root than this dir's, the dir is stale and the shared root is read.
   // No record (a launch before the record existed) keeps the probe's answer.
+  if (opts.history) return isolated
   const launched = launchedProjectsRoot(name, projectRootOverride)
   if (launched !== null && resolvedPath(launched) !== resolvedPath(join(isolated, 'projects'))) return null
   return isolated

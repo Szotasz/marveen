@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveAgentConfigDirForRead } from '../web/claude-plans.js'
@@ -44,6 +44,14 @@ describe('resolveAgentConfigDirForRead: the launch record beats the probe', () =
   it('the record names another root (the shared one): not the stale isolated dir', () => {
     config({ projectsRootLaunched: shared })
     expect(resolveAgentConfigDirForRead(AGENT, root)).toBeNull()
+  })
+
+  it('a history reader (the token monitor) still gets the stale isolated dir: its usage lives only there', () => {
+    config({ projectsRootLaunched: shared })
+    expect(resolveAgentConfigDirForRead(AGENT, root, { history: true })).toBe(isolated)
+    // Geri on #3706: token-usage.ts skips an agent on null, so it must ask for the history.
+    const usage = readFileSync(new URL('../web/token-usage.ts', import.meta.url), 'utf-8')
+    expect(usage).toContain('resolveAgentConfigDirForRead(name, projectRootOverride, { history: true })')
   })
 
   it('an isolated projects that is a symlink to the recorded root is still the isolated dir', () => {
