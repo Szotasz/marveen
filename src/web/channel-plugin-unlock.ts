@@ -441,6 +441,25 @@ function runUnlockProbe(state: UnlockProbeState): void {
     return
   }
 
+  // UNLOCKSTUCKENTER1219: the idle footer says the TUI takes input, not that the
+  // input box is empty. With text parked in the box (a draft, a paste the
+  // stuck-input pass has not cleared) the sequence would type "/mcp" after it
+  // and submit both. A non-empty box holds the unlock on the same not-idle
+  // ladder: no lane, no key, a retry every UNLOCK_PROBE_RETRY_DELAY_MS, and the
+  // ladder's end is logged. The ladder bounds the log to one line per probe.
+  if (!unlockPaneInputIdle(captureColouredPane(state.session))) {
+    if (state.retriesLeft > 0) {
+      logger.info(
+        { session: state.session, retriesLeft: state.retriesLeft },
+        'channel-plugin-unlock: parked input in the box, retrying',
+      )
+      setTimeout(() => runUnlockProbe({ ...state, retriesLeft: state.retriesLeft - 1 }), UNLOCK_PROBE_RETRY_DELAY_MS)
+      return
+    }
+    logger.warn({ session: state.session }, 'channel-plugin-unlock: parked input never cleared, abandoning')
+    return
+  }
+
   // PANEWRITERS805: the unlock sequence is direct keystrokes (/mcp, Up, Enter)
   // into a pane that also receives locked deliveries. Fail-closed on a busy
   // send lane, reusing the existing not-idle retry ladder: a delivery finishes
