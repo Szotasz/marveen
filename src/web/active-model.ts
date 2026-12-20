@@ -294,7 +294,15 @@ export function readContextTokensFromProjectDir(workingDir: string, configDir?: 
         .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs }))
         .sort((a, b) => b.mtime - a.mtime)
       if (jsonls.length > 0) {
-        value = lastAnswerInTranscript<number>('context-tokens', join(dir, jsonls[0].f), (entry) => {
+        value = lastAnswerInTranscript<number | null>('context-tokens', join(dir, jsonls[0].f), (entry) => {
+          // COMPACTCTX1220: a compaction written after the last usage line ends that reading. Until the next turn's
+          // usage the session holds the compacted context, so the boundary's postTokens is the size, or null
+          // (unmeasurable) when it carries none; the pre-compaction usage would read near 100% against the
+          // compaction point (measured 2026-12-20: 312 364 / 313 007 on a session that held 124 669).
+          if (entry?.type === 'system' && entry?.subtype === 'compact_boundary') {
+            const post = Number(entry?.compactMetadata?.postTokens)
+            return Number.isFinite(post) && post > 0 ? post : null
+          }
           const u = entry?.message?.usage
           if (!u || typeof u !== 'object') return undefined
           const inp = Number(u.input_tokens) || 0
