@@ -663,8 +663,10 @@ function receivedPlace(p, home) {
 
 // Samu H8 (#3694, 4th round): env(1) takes every word with a `=` as an assignment, also one whose name is no shell
 // identifier (`env X-Y=1 npx pkg`, `env "npm_config_@scope:registry=<url>" npx pkg`); the shared commandIndex stops on
-// it, so the command after it is found here. ASSIGN_WORD: such an assignment, the identifier form included.
-const ASSIGN_WORD = /^[^-=\s][^=]*=/
+// it, so the command after it is found here. ASSIGN_WORD: such an assignment, the identifier form included. Samu H8b
+// (5th round): env takes a name that starts with a blank or is empty as well (`env " a=1" npx pkg`): any word with a
+// `=` that does not start with `-`.
+const ASSIGN_WORD = /^(?!-)[^=]*=/
 function commandIndexEnv(words) {
   let ci = commandIndex(words)
   while (ci < words.length && ASSIGN_WORD.test(words[ci]) && words.slice(0, ci).some((w) => lc(basename(w)) === 'env')) {
@@ -770,7 +772,13 @@ function textsOf(command) {
     for (const p of parsed) {
       if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1 })
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
-        for (const w of p.words) if (/\s/.test(w)) queue.push({ text: w, depth: depth + 1 })
+        // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
+        // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
+        const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
+        for (const w of p.words) {
+          if (!/\s/.test(w)) continue
+          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1 })
+        }
       }
     }
     for (const d of functionDefs(lift.stripped)) if (d.name) out.funcs.add(d.name)
@@ -1065,7 +1073,14 @@ function setsSteeringEnv(p) {
   if (p.cmd === '.' || p.cmd === 'source') return true
   if (p.bare && p.env.some((w) => steeringName(envName(w)))) return true
   if (['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd)) {
-    return p.args.some((x) => !x.startsWith('-') && steeringName(x.includes('=') ? envName(x) : x))
+    // Samu H7b (5th round): a NAME the shell computes (`export $K=x`, `export $(cat f)`, a loop variable) may be a
+    // steering name; a `$` on the value side (`export PATH=$PATH:/x`) is not. A backtick substitution reaches here
+    // lifted, as `$`.
+    return p.args.some((x) => {
+      if (x.startsWith('-')) return false
+      const name = x.includes('=') ? envName(x) : x
+      return name.includes('$') || steeringName(name)
+    })
   }
   if (p.cmd === 'read') return p.args.some((x) => !x.startsWith('-') && steeringName(x))
   if (p.cmd === 'printf') return p.args.some((x, k) => p.args[k - 1] === '-v' && steeringName(x))
