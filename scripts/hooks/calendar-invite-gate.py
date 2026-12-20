@@ -300,6 +300,11 @@ DRIVE_GOOGLE_READ = frozenset({
     "download_file_content", "get_file_metadata", "get_file_permissions", "get_shared_drive_metadata",
     "list_file_revisions", "list_recent_files", "list_shared_drives", "read_file_content", "search_files",
 })
+PUBLIC_LINK_OPS = frozenset(op for op, _ in PUBLIC_LINK_TOOLS.values())
+# GSHAREDFOLDERGATE1219: op -> (category, whether the call makes a public link; None = asks whatever the input), the
+# two tables above turned around, for --render-block: the dashboard files an {op, input} payload, not a tool name.
+GATE_OPS = {**{op: (cat, None) for op, cat in WRITE_TOOLS.values()},
+            **{op: (PERM, makes_public) for op, makes_public in PUBLIC_LINK_TOOLS.values()}}
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
 READ_ONLY = frozenset({
     "list_events", "get_event", "list_calendars", "suggest_time", "search_events",
@@ -363,7 +368,9 @@ def canonical(op, tool_input):
 def _show(v):
     # JSON-quoted and ASCII-escaped, so no newline or U+2028/U+2029/U+0085 in a
     # value can forge a summary line; the anchor (canonical) is not affected.
-    return json.dumps(v, ensure_ascii=True)
+    # Sorted keys: the dashboard renders the filed (sorted canonical) payload, so a nested object must read the same
+    # whatever key order the call used (GSHAREDFOLDERGATE1219).
+    return json.dumps(v, ensure_ascii=True, sort_keys=True)
 
 
 def _addresses(v):
@@ -422,6 +429,77 @@ def summary_block(op, ti, anchor, notes=(), gdrive=False):
         lines.append(f"mezo.{key}: {_show(ti[key])}")  # prefixed: a key named like a label is not a gate line
     lines += [f"horgony: {anchor}", BLOCK_END]
     return "\n".join(lines)
+
+
+def recipe(op, ti, notes=(), gdrive=False):
+    """(canonical JSON, anchor, owner summary block) of one call. The hook's deny recipe and --render-block both take
+    it from here, so the dashboard checks a filed request against the very block this gate will look for."""
+    canon = canonical(op, ti)
+    anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    return canon, anchor, summary_block(op, ti, anchor, notes, gdrive)
+
+
+def is_public(op, ti):
+    """The block's NYILVANOS lines: an anyone/domain share, a public visibility, or an image upload with a public link."""
+    return (str(ti.get("type", "")).lower() in ("anyone", "domain") or str(ti.get("visibility", "")).lower() == "public"
+            or op in PUBLIC_LINK_OPS)
+
+
+def _no_constant(name):
+    raise ValueError(f"non-finite number literal {name}")
+
+
+def _unique_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {k!r}")
+        out[k] = v
+    return out
+
+
+def render_block(raw):
+    """--render-block (GSHAREDFOLDERGATE1219): the dashboard's check of a filed request. `raw` is the request's stored
+    action_payload, byte for byte. Returns {"ok": true, category, anchor, block, canon, public} or {"ok": false, code,
+    detail}; code is one of bad_payload, unknown_op, bad_key, not_gated, internal. Reads no file, no DB, no level."""
+    def no(code, detail):
+        return {"ok": False, "code": code, "detail": detail}
+    try:
+        # NaN/Infinity and a repeated key are refused, so the JS and the python reading cannot part (Dani 47607 K2).
+        p = json.loads(raw.decode("utf-8"), parse_constant=_no_constant, object_pairs_hook=_unique_pairs)
+    except (UnicodeDecodeError, ValueError) as exc:
+        return no("bad_payload", f"not a JSON object: {exc}")
+    if not isinstance(p, dict) or set(p) != {"op", "input"}:
+        return no("bad_payload", "the payload is not exactly {op, input}")
+    op, ti = p["op"], p["input"]
+    if not isinstance(op, str) or not isinstance(ti, dict):
+        return no("bad_payload", "op is not a string or input is not an object")
+    if op not in GATE_OPS:
+        return no("unknown_op", f"not an op of this gate: {_show(op)}")
+    bad_keys = [k for k in ti if not KEY_RE.fullmatch(k)]
+    if bad_keys:
+        return no("bad_key", f"an input key is not [A-Za-z0-9_]: {_show(bad_keys[:3])}")
+    category, makes_public = GATE_OPS[op]
+    if makes_public is not None and not makes_public(ti):
+        return no("not_gated", "this call makes no public link: the gate lets it through without an approval")
+    try:
+        canon, anchor, block = recipe(op, ti)
+    except UnicodeEncodeError as exc:  # a lone surrogate: the hook could never hash this call either
+        return no("bad_payload", f"not encodable as UTF-8: {exc.reason}")
+    return {"ok": True, "category": category, "anchor": anchor, "block": block, "canon": canon,
+            "public": is_public(op, ti)}
+
+
+def render_main():
+    """Exactly one ASCII JSON line on stdout and exit 0, whatever happens: the dashboard reads anything else as a
+    broken renderer."""
+    try:
+        out = render_block(sys.stdin.buffer.read())
+    except Exception as exc:  # noqa: BLE001
+        out = {"ok": False, "code": "internal", "detail": repr(exc)[:200]}
+    sys.stdout.write(json.dumps(out, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
+    return 0
 
 
 def _payload_matches(raw, expected):
@@ -735,9 +813,7 @@ def main():
                     sys.exit(0)
                 level_note = "a naplosor nem irodott ki"
             level_note = "3-as szint, de " + level_note + " -> 2-es szint (jovahagyas)"
-    canon = canonical(op, tool_input)
-    anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-    block = summary_block(op, tool_input, anchor, notes, gdrive)
+    canon, anchor, block = recipe(op, tool_input, notes, gdrive)
     try:
         verdict, detail = find_and_consume(category, anchor, block, canon)
     except Exception as exc:  # noqa: BLE001 -- DB unreachable is fail-closed
@@ -771,6 +847,18 @@ def main():
 
 
 if __name__ == "__main__":
+    # --render-block is the dashboard's check, not a hook run through the launcher: it leaves no verdict mark
+    if sys.argv[1:] == ["--render-block"]:
+        sys.exit(render_main())
+    # HOOKVERDICT1202 (GCALGATEVERDICT1220): the main branch ran. The launcher lets an exit 0 through only with this
+    # mark. The own (protected) hooks dir goes to the END of sys.path, so it shadows nothing the gate imports.
+    # A missing helper leaves no mark (the launcher then denies); it never breaks the gate itself.
+    sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+    try:
+        import gate_verdict
+        gate_verdict.mark_entered()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         main()
     except SystemExit:

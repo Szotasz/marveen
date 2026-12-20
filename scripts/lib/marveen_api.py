@@ -622,7 +622,8 @@ def build_request(verb, args):
             if not isinstance(payload, dict) or not payload:
                 fail_usage('approval-request: the payload file must hold a non-empty JSON object')
             body['action_payload'] = json.dumps(payload, ensure_ascii=False)
-        return 'POST', '/api/approvals', body, headers, {}
+        # GSHAREDFOLDERGATE1219: a gate-shaped request the dashboard refuses (422/503) is printed in full, recipe included
+        return 'POST', '/api/approvals', body, headers, {'gate_refusal': True}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')
@@ -1117,6 +1118,34 @@ def verb_usage(verb):
     return 'verbs: ' + ', '.join(re.findall(r'^ {2}([a-z-]+)(?= |$)', USAGE, re.M))
 
 
+def gate_refusal_report(status, text):
+    """GSHAREDFOLDERGATE1219: a 422/503 of POST /api/approvals that the sharing gate's check gave, in full (the
+    recipe's block is longer than the usual 500-character cut, and the agent files again from it). False when the body
+    is not that answer: the caller then prints it as any other failure."""
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(answer, dict) or not isinstance(answer.get('code'), str):
+        return False
+    lines = [f'FAIL: HTTP {status}: {answer["code"]} (retry: {"yes" if answer.get("retry") is True else "no"})']
+    if isinstance(answer.get('message'), str):
+        lines.append(answer['message'])
+    recipe = answer.get('recipe')
+    if isinstance(recipe, dict):
+        if isinstance(recipe.get('anchor'), str):
+            lines.append(f'Anchor (--content-hash): {recipe["anchor"]}')
+        if isinstance(recipe.get('block'), str):
+            lines.append('Owner summary block (into the description VERBATIM):')
+            lines.append(recipe['block'])
+        if isinstance(recipe.get('canon'), str):
+            lines.append('Canonical JSON (the --payload-file content):')
+            lines.append(recipe['canon'])
+    lines.append('Nothing was filed; the description and payload files were kept.')
+    print('\n'.join(lines), file=sys.stderr)
+    return True
+
+
 def card_rows(text):
     """One card per row: 'id status assignee priority title' (title whole); anything but a JSON list as it came."""
     try:
@@ -1319,6 +1348,8 @@ def main(argv):
                 print('FAIL: sig_ok is not true: the dashboard did not sign this row, so it is not a verified directive.', file=sys.stderr)
                 return 1
         return 0
+    if flags.get('gate_refusal') and status in (422, 503) and gate_refusal_report(status, text):
+        return 1
     print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
     return 4 if status == flags.get('exit4_on') else 1
 

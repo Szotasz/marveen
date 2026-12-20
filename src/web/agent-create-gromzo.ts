@@ -22,14 +22,15 @@
 // Decisions tab). The row is rendered only from an envelope the server re-hashes to the request's content_hash
 // (verifiedEnvelope); the py gate consumes the approval when the agent sends the letter again.
 // GCALGROMZOKIND1219: calendar_invite joins, on permission_change's filter (the calendar gate is the same gate, its
-// calendar ops: verifiedCalendarInvite) and with its card; the gate consumes the approval on the call sent again.
+// calendar ops) and with its card; the gate consumes the approval on the call sent again.
+// GSHAREDFOLDERGATE1219: both are verified by the gate's own render (verifyGateRow), once per post (Samu 105586 S1).
 import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
-import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, verifiedPermissionChange, verifiedCalendarInvite, isRequesterName } from './permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
 import { decisionDeadline, type ApprovalLang } from './approval-texts.js'
@@ -65,27 +66,31 @@ const defaultDeps: GromzoDecisionDeps = {
 
 export type GromzoPostOutcome = 'posted' | 'old_mxd' | 'unavailable' | 'not_verifiable' | 'refused' | 'reserved_kind' | 'expired'
 
-/** The row text of a request whose stored spec still hashes to its content hash; null when it cannot be verified. */
-function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
+/** The row text of a request whose stored spec still hashes to its content hash; null when it cannot be verified.
+ *  [rowClosesAt]: when mxd closes the row (its expires_in), if that comes before the request's own timeout_at, the card's
+ *  deadline says that moment (GEMAILDEADLINE1220, Dani 47572 (1)). [gate]: a permission_change or calendar_invite
+ *  request's call as the gate verified it (verifyGateRow, run once by the post), null when it did not verify. */
+function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: number, gate?: VerifiedPermissionChange | null): string | null {
   if (!approval.content_hash) return null
+  const deadlineAt = approval.timeout_at != null && rowClosesAt != null ? Math.min(approval.timeout_at, rowClosesAt) : approval.timeout_at
   if (approval.category === 'agent_create') {
     const spec = verifiedAgentSpec(approval)
     if (!spec) return null
     // GDECSTALECORE1218: the deadline on the card only (the stored description and the Slack/Teams text stay as they are)
-    const deadline = decisionDeadline(approval.timeout_at, lang)
+    const deadline = decisionDeadline(deadlineAt, lang)
     return renderAgentSpec(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '')
   }
   if (approval.category === 'voice_action') {
     const spec = verifiedVoiceAction(approval)
-    return spec ? renderVoiceAction(spec, approval.content_hash, lang) : null
+    // GEMAILDEADLINE1220 (Samu 105499 3): the deadline here too, the request lives 24 hours
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return spec ? renderVoiceAction(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
   }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
-    const call = verifiedPermissionChange(approval)
-    return call ? renderPermissionChange(call, lang) : null
+    return gate ? renderPermissionChange(gate, lang) : null
   }
   if (approval.category === CALENDAR_INVITE_CATEGORY) {
-    const call = verifiedCalendarInvite(approval)
-    return call ? renderPermissionChange(call, lang) : null
+    return gate ? renderPermissionChange({ ...gate, timeoutAt: deadlineAt ?? null }, lang) : null
   }
   if (approval.category === 'email_send') {
     // the requester's name stands above the letter, so only an agent-name requester (as on a permission_change card)
@@ -93,7 +98,7 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
     const env = verifiedEnvelope(approval)
     // GEMAILDEADLINE1220: the deadline on the card only, as on agent_create (the stored description, the envelope hash
     // and the Slack/Teams text stay as they are)
-    const deadline = decisionDeadline(approval.timeout_at, lang)
+    const deadline = decisionDeadline(deadlineAt, lang)
     return env ? `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` + (deadline ? `\n\n${deadline}` : '') : null
   }
   return null
@@ -104,22 +109,28 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
  *  install without a reachable mxd, or with an old one, stays as it was, log only). Once per request: a post runs once
  *  per filed request, and a row that was never posted is never read by the watcher. Only plain values go into the
  *  text: the id (the server's), the category and the requester when each is a plain name. */
-async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps): Promise<'not_verifiable'> {
+async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps, transient = false): Promise<'not_verifiable'> {
   const category = /^[a-z0-9_]{1,64}$/.test(approval.category) ? approval.category : '(ismeretlen)'
   const label = GROMZO_KINDS[approval.category]?.label ?? category
   const noPayload = (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send') && approval.action_payload == null
   const requester = isRequesterName(approval.agent_id) ? approval.agent_id : '(nem azonosítható)'
-  logger.warn({ approvalId: approval.id, category, noPayload }, `${label}: the request cannot be verified; not posted to the Gromzo app (the dashboard decides)`)
+  logger.warn({ approvalId: approval.id, category, noPayload, transient }, `${label}: the request cannot be verified; not posted to the Gromzo app (the dashboard decides)`)
   if (await probeDecisions(deps.call) !== 'ready') return 'not_verifiable'
-  const why = noPayload
-    ? 'payload nélkül jött be (az approval-request --payload-file nélkül futott), ezért a kapu összefoglalója nem igazolható'
-    : 'a tárolt adata nem igazolható a horgonyhoz (a payload, a hash vagy a leírás nem a kapu formája)'
+  // GGATEPOSTRETRY1220 (Samu 105620): a renderer failure says so, not that the stored data is wrong; the same request
+  // filed again (the same files) is handed back and posted again (repostIfNeverPosted)
+  const why = transient
+    ? 'a kapu-ellenőrzés átmenetileg nem futott le (a renderelő foglalt volt, nem válaszolt időben, vagy nincs python3); ha az ügynök ugyanezt a kérést ugyanazokkal a fájlokkal újra beadja, a kártya újra megpróbál kimenni'
+    : noPayload
+      ? 'payload nélkül jött be (az approval-request --payload-file nélkül futott), ezért a kapu összefoglalója nem igazolható'
+      : 'a tárolt adata nem igazolható a horgonyhoz (a payload, a hash vagy a leírás nem a kapu formája)'
   deps.alert(`[${label}] A kérés (${approval.id}, ${category}, kérő: ${requester}) NEM jelent meg a Gromzo-appban: ${why}. A dashboardon dönthető el.`)
   return 'not_verifiable'
 }
 
-/** Posts the approval to the owner's Gromzo app. Never throws; the outcome says why it did not go out. */
-export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLang, deps: GromzoDecisionDeps = defaultDeps): Promise<GromzoPostOutcome> {
+/** Posts the approval to the owner's Gromzo app. Never throws; the outcome says why it did not go out. [filed]: a
+ *  permission_change / calendar_invite request's call as POST /api/approvals verified it a moment ago (GGATEPOSTRETRY1220,
+ *  Samu 105620): the post builds on it without a second render, when it is this row's (requester, category, block). */
+export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLang, deps: GromzoDecisionDeps = defaultDeps, filed?: VerifiedPermissionChange): Promise<GromzoPostOutcome> {
   const k = GROMZO_KINDS[approval.category]
   const label = k?.label ?? approval.category
   try {
@@ -128,8 +139,16 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
       logger.error({ approvalId: approval.id, kind: k.kind, gate: k.gate }, `${label}: the mxd kind is reserved for the agent path; not posted (the dashboard decides)`)
       return 'reserved_kind'
     }
-    const text = gromzoRowText(approval, lang)
-    if (!text || !approval.content_hash) return await notVerifiable(approval, deps)
+    // Samu 105586 S1: ONE gate render per post (one python start), none when the filing's own check is given and is this
+    // row's (GGATEPOSTRETRY1220); the first text and the rowClosesAt one below are both built from this result
+    const gateKind = approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY
+    const fromFiling = gateKind && filed && filed.agent === approval.agent_id && filed.category === approval.category
+      && (approval.action_description ?? '').includes(filed.block)
+    const check = !gateKind ? { verified: null, transient: false }
+      : fromFiling ? { verified: { ...filed, timeoutAt: approval.timeout_at ?? null }, transient: false } : await checkGateRow(approval)
+    const gate = check.verified
+    const text = gromzoRowText(approval, lang, undefined, gate)
+    if (!text || !approval.content_hash) return await notVerifiable(approval, deps, check.transient)
     const { cap, expiresIn: takesExpiry } = await probeDecisionsAccepts(deps.call)
     if (cap === 'old_mxd') {
       logger.error({ approvalId: approval.id }, `${label}: this mxd has no decisions verbs (older than 84ef8fe): the Gromzo approval is OFF, decide on the dashboard`)
@@ -145,20 +164,24 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     // past mxd's maximum the row closes first (the request outlives it, never the other way). An mxd without the field
     // gets the row as today, without an expiry, and says so in the log.
     let expiresIn: number | undefined
+    let body = text
     if (takesExpiry && approval.timeout_at != null) {
-      const left = approval.timeout_at - Math.floor(Date.now() / 1000)
+      const now = Math.floor(Date.now() / 1000)
+      const left = approval.timeout_at - now
       if (left < DECISION_EXPIRES_IN_MIN_S) {
         resolveApproval(approval.id, 'timeout', 'gromzo_post_expired')
         logger.warn({ approvalId: approval.id, left }, `${label}: the request has under ${DECISION_EXPIRES_IN_MIN_S} s left; not posted, expired`)
         return 'expired'
       }
       expiresIn = Math.min(left, DECISION_EXPIRES_IN_MAX_S)
+      // the row closes first: the card says when (the same verified text, only the deadline moment differs)
+      if (expiresIn < left) body = gromzoRowText(approval, lang, now + expiresIn, gate) ?? text
     } else {
       logger.warn({ approvalId: approval.id, takesExpiry, timeoutAt: approval.timeout_at }, `${label}: the Gromzo row is posted without its own expiry (the mxd does not take expires_in, or the request has no timeout)`)
     }
     const r = await postDecision(deps.call, approval.id, k.kind, {
       title: k.title[lang],
-      body: text,
+      body,
       spec_hash: approval.content_hash,
     }, expiresIn)
     if (!r.ok) {

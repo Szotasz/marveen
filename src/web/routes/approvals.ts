@@ -1,5 +1,6 @@
 import { postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
-import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY } from '../permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, verifyGateFiling, type GateFilingResult, type VerifiedPermissionChange } from '../permission-change-spec.js'
+import { SLACK_APP_SCOPES_OP } from '../slack-app-scopes.js'
 import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
 import { getSecret } from '../vault.js'
 import { randomUUID } from 'node:crypto'
@@ -85,6 +86,45 @@ export const PERMISSION_CHANGE_TIMEOUT_S = 24 * 3600
 /** GDECSTALECORE1218 (Samu 45733 5): the open permission_change requests, per requester and in all (agent_create's). */
 export const PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER = 3
 export const PERMISSION_CHANGE_MAX_OPEN = 20
+
+/** GSHAREDFOLDERGATE1219 (Samu 105586 S3): the largest POST /api/approvals body of a gate-shaped request (the 32 KiB
+ *  payload, \uXXXX-escaped, with its description). Only for those: any other request keeps readBody's limit. */
+export const GATE_REQUEST_MAX_BODY = 256 * 1024
+/** GSHAREDFOLDERGATE1219 (Dani 47607 K4): the resolved_by of an open request closed because the same requester filed
+ *  the same call (content_hash) again with the gate's current block: the system's close, not the owner's decision. */
+export const SUPERSEDED_GATE_BLOCK = 'superseded_gate_block'
+
+/** GSHAREDFOLDERGATE1219: a request the sharing gate's renderer checks at filing: permission_change or calendar_invite,
+ *  with a non-empty payload that is not the Slack app scopes form (slack-app-scopes.ts, also permission_change, its own
+ *  anchor). A request without a payload keeps today's path (Marveen 105560 D1(a), GPERMNOPAYLOAD1220). Anything else with
+ *  a payload (not JSON, not an object) is gate-shaped too: the gate then refuses it with its own code. */
+export function isGateShapedRequest(category: string, payload: unknown): payload is string {
+  const c = category.trim()
+  if ((c !== PERMISSION_CHANGE_CATEGORY && c !== CALENDAR_INVITE_CATEGORY) || typeof payload !== 'string' || payload === '') return false
+  try {
+    const p: unknown = JSON.parse(payload)
+    return !(c === PERMISSION_CHANGE_CATEGORY && p !== null && typeof p === 'object' && !Array.isArray(p) && (p as Record<string, unknown>).op === SLACK_APP_SCOPES_OP)
+  } catch {
+    return true
+  }
+}
+
+/** GDECSTALECORE1218: the requester's open permission_change request for the same call (reused), or the cap's
+ *  refusal. One read; the filing runs it before the gate render (Samu 105586: a capped requester spends no python start)
+ *  and again inside its transaction. [except]: a request this filing closes (superseded), not counted. */
+function permissionChangeOpen(agent: string, contentHash: unknown, except?: string): { reused?: Approval; capped?: ReturnType<typeof openCapRefusal> } {
+  const open = (getDb().prepare(`
+    SELECT id, agent_id, content_hash, timeout_at FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+  `).all(PERMISSION_CHANGE_CATEGORY, Math.floor(Date.now() / 1000)) as Array<{ id: string; agent_id: string; content_hash: string | null; timeout_at: number | null }>)
+    .filter((o) => o.id !== except)
+  const same = except === undefined && typeof contentHash === 'string' ? open.find((o) => o.agent_id === agent && o.content_hash === contentHash) : undefined
+  const reused = same ? getApproval(same.id) : undefined
+  if (reused) return { reused }
+  if (open.length >= PERMISSION_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === agent).length >= PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) {
+    return { capped: openCapRefusal(PERMISSION_CHANGE_CATEGORY, open, agent, PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) }
+  }
+  return {}
+}
 
 // Pure + exported for tests. `timeoutSeconds` is the request-body value as
 // received (unknown): the scaffolded agent instructions have always told
@@ -301,16 +341,17 @@ export const teamsCardDeps: TeamsCardDeps = {
 const notifyAgentCreateDefault = (approval: Approval, lang: ApprovalLang): void => {
   // AGENTCREATEPR3-1119: also on the owner's Gromzo app when mxd can take decisions (never blocks; logged when not).
   // GROMZOPERMCHG1217: the owner's notice waits for its outcome (bounded) to say where to decide.
-  notifyOwner(approval, null, true, lang, startGromzoPost(postAgentCreateToGromzo, approval, lang))
+  notifyOwner(approval, null, true, lang, startGromzoPost((a, l) => postAgentCreateToGromzo(a, l), approval, lang))
   // APPROVALTGBOT1128: also with the separate Telegram approval bot when it is switched on (never blocks; logged when not)
   void postAgentCreateToTelegramBot(approval, lang, telegramApprovalDeps)
 }
 let agentCreateNotifier = notifyAgentCreateDefault
 /** GROMZOPERMCHG1217: the Gromzo post of an agent-filed permission_change request (a seam for the tests). The post is its
  *  own filter: only a stored call the sharing gate would accept goes out (permission-change-spec.ts). */
-let permissionChangeGromzoPoster = (approval: Approval, lang: ApprovalLang): Promise<unknown> => postApprovalToGromzo(approval, lang)
-export function _setPermissionChangeGromzoPosterForTest(fn: ((approval: Approval, lang: ApprovalLang) => Promise<unknown>) | null): void {
-  permissionChangeGromzoPoster = fn ?? ((approval, lang) => postApprovalToGromzo(approval, lang))
+type GateRequestPoster = (approval: Approval, lang: ApprovalLang, filed?: VerifiedPermissionChange) => Promise<unknown>
+let permissionChangeGromzoPoster: GateRequestPoster = (approval, lang, filed) => postApprovalToGromzo(approval, lang, undefined, filed)
+export function _setPermissionChangeGromzoPosterForTest(fn: GateRequestPoster | null): void {
+  permissionChangeGromzoPoster = fn ?? ((approval, lang, filed) => postApprovalToGromzo(approval, lang, undefined, filed))
 }
 
 /** GROMZOPERMCHG1217 (Samu 102413): the longest the owner's channel notice waits for the Gromzo post's outcome. One post
@@ -321,8 +362,8 @@ let gromzoNoticeWaitMs = GROMZO_NOTICE_WAIT_MS
 export function _setGromzoNoticeWaitMsForTest(ms: number | null): void { gromzoNoticeWaitMs = ms ?? GROMZO_NOTICE_WAIT_MS }
 
 /** Starts a Gromzo post; a poster that throws (at once or later) only means "not posted", never a lost notice. */
-function startGromzoPost(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): Promise<unknown> {
-  try { return post(approval, lang).catch(() => 'error') } catch { return Promise.resolve('error') }
+function startGromzoPost(post: GateRequestPoster, approval: Approval, lang: ApprovalLang, filed?: VerifiedPermissionChange): Promise<unknown> {
+  try { return post(approval, lang, filed).catch(() => 'error') } catch { return Promise.resolve('error') }
 }
 
 /** GDECSTALECORE1218 (Samu PRR_kwDOR8_v088AAAABfsgYOA): an open request handed back to its requester again whose Gromzo
@@ -795,8 +836,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   // POST /api/approvals -- create new approval request
   if (path === '/api/approvals' && method === 'POST') {
     let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown; for_agent?: unknown }
+    let rawLength = 0
     try {
-      body = JSON.parse((await readBody(req)).toString())
+      const raw = await readBody(req)
+      rawLength = raw.length
+      body = JSON.parse(raw.toString())
     } catch {
       json(res, { error: 'Invalid JSON' }, 400)
       return true
@@ -907,16 +951,55 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // open request back (200, no second card, no second notice); the open ones are capped per requester and in all. The
     // count and the insert in ONE synchronous transaction (as agent_create's), nothing awaited in between.
     const capped = chatApprovedMessageId == null && category.trim() === PERMISSION_CHANGE_CATEGORY
-    const filed = getDb().transaction((): Approval | { capped: ReturnType<typeof openCapRefusal> } | { reused: Approval } => {
+
+    // GSHAREDFOLDERGATE1219 (F2): on an install that has Gromzo (Marveen 105560 D3: the owner's notice's own signal), a
+    // gate-shaped request that is not chat-approved is checked against the gate's own render BEFORE anything is stored.
+    // A refusal answers the agent with the failed check, the fix and the gate's recipe, and files no row: a request that
+    // could not reach the owner's Gromzo app is never left for a dashboard decision. Without Gromzo: today's path.
+    let gate: Extract<GateFilingResult, { ok: true }> | null = null
+    if (chatApprovedMessageId == null && isGateShapedRequest(category, action_payload) && gromzoInstallDeps.gromzoSource() !== null) {
+      if (rawLength > GATE_REQUEST_MAX_BODY) {
+        json(res, { error: `Request body too large for a gate-shaped request (max ${GATE_REQUEST_MAX_BODY} bytes)`, code: 'too_large', message: 'A kérés túl nagy: a kapu-alakú kérés törzse legfeljebb 256 KiB. Egy hívás, egy kérés.', retry: false }, 422)
+        return true
+      }
+      // a requester at its cap gets today's 429 without a python start (read-only; the transaction repeats it)
       if (capped) {
-        const open = getDb().prepare(`
-          SELECT id, agent_id, content_hash, timeout_at FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
-        `).all(PERMISSION_CHANGE_CATEGORY, Math.floor(Date.now() / 1000)) as Array<{ id: string; agent_id: string; content_hash: string | null; timeout_at: number | null }>
-        const same = typeof content_hash === 'string' ? open.find((o) => o.agent_id === agent_id.trim() && o.content_hash === content_hash) : undefined
-        const reused = same ? getApproval(same.id) : undefined
-        if (reused) return { reused }
-        if (open.length >= PERMISSION_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === agent_id.trim()).length >= PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) {
-          return { capped: openCapRefusal(PERMISSION_CHANGE_CATEGORY, open, agent_id.trim(), PERMISSION_CHANGE_MAX_OPEN_PER_REQUESTER) }
+        const pre = permissionChangeOpen(agent_id.trim(), content_hash)
+        if (pre.capped) { json(res, pre.capped, 429); return true }
+      }
+      const v = await verifyGateFiling({
+        category, agentId: agent_id.trim(), description: action_description.trim(), payload: action_payload,
+        contentHash: typeof content_hash === 'string' ? content_hash : null, checkMimics: true,
+      })
+      if (!v.ok) {
+        logger.warn({ agent_id, category, code: v.code }, 'gate-shaped approval request refused: it does not verify against the gate\'s own block; nothing filed')
+        json(res, { error: `The request does not verify against the sharing gate (${v.code}); nothing was filed`, code: v.code, message: v.message, retry: v.retry, ...(v.recipe ? { recipe: v.recipe } : {}) }, v.status)
+        return true
+      }
+      gate = v
+    }
+    let superseded: string | null = null
+    const filed = getDb().transaction((): Approval | { capped: ReturnType<typeof openCapRefusal> } | { reused: Approval } => {
+      superseded = null
+      if (capped) {
+        const found = permissionChangeOpen(agent_id.trim(), content_hash)
+        const reused = found.reused
+        // GSHAREDFOLDERGATE1219 (the B1 BLOCKER, Dani 47607 K4, Samu 105586 S6): an open request of the same call is
+        // returned only when it is the one this verified filing would make: the same stored payload and the gate's
+        // current block in its description, decided on the very render whose recipe a refusal would carry. Otherwise
+        // (an older block, a row filed before this check, without its payload) it is closed here, in this synchronous
+        // transaction, as the system's close (resolveApproval: no owner decision, no notice, no decision push), and the
+        // new request replaces it. Only after a verified filing: a refused one returned above and closed nothing.
+        if (reused && gate && !(reused.action_payload === action_payload && reused.action_description.includes(gate.render.block))) {
+          // the cap without the row it replaces (one for one, so it does not bind): checked first, so a capped filing
+          // never closes the old row
+          const after = permissionChangeOpen(agent_id.trim(), content_hash, reused.id)
+          if (after.capped) return { capped: after.capped }
+          resolveApproval(reused.id, 'timeout', SUPERSEDED_GATE_BLOCK)
+          superseded = reused.id
+        } else {
+          if (reused) return { reused }
+          if (found.capped) return { capped: found.capped }
         }
       }
       return createApproval({
@@ -940,6 +1023,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       json(res, filed.reused, 200)
       return true
     }
+    if (superseded !== null) {
+      // GROMZOWITHDRAW1220: a card of the closed request already on the owner's Gromzo app is not withdrawn yet, so the
+      // owner sees two cards until then; the watcher reads the closed one as expired (agent-create-gromzo.ts
+      // gromzoDecisionTick): an approval on it is not spent, nothing runs, the main agent is told once
+      logger.info({ superseded, id: filed.id, agent_id }, 'permission_change request filed again with the gate\'s current block; the open one is closed as superseded')
+    }
     let approval = filed
     if (chatApprovedMessageId != null) {
       // Same resolve path as PATCH, so the row is indistinguishable from a
@@ -953,10 +1042,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // notice: it waits for the outcome, bounded; a row born approved in the chat is not asked again). Narrow on purpose:
     // no other category is posted from here. MCPSENDGRANT3581: email_send too (issue #3581); the post is its own filter
     // (only an envelope that re-hashes to content_hash, from an agent-name requester, goes out).
-    // GCALGROMZOKIND1219: calendar_invite too, on permission_change's filter (verifiedCalendarInvite).
+    // GCALGROMZOKIND1219: calendar_invite too, on permission_change's filter (verifyGateRow).
     if (chatApprovedMessageId == null && (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send')) {
       const lang = (reactionDeps.lang ?? approvalTextLang)()
-      notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang))
+      // GGATEPOSTRETRY1220 (Samu 105620): the post builds on this filing's own check (no second render, so a renderer
+      // that is busy a moment later cannot keep the verified request's card off Gromzo)
+      notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang, gate?.verified))
     } else {
       notifyOwner(approval, chatApprovedMessageId)
     }
