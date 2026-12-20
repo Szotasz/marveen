@@ -53,9 +53,9 @@ afterAll(() => { process.env.HOME = realHome; rmSync(tmpHome, { recursive: true,
 const db = await import('../db.js')
 const { MAIN_AGENT_ID } = await import('../config.js')
 const io = await import('../web/scheduled-tasks-io.js')
-const { tryHandleApprovals } = await import('../web/routes/approvals.js')
+const { tryHandleApprovals, _setEmailSendTelegramPosterForTest } = await import('../web/routes/approvals.js')
 const { agentScopeDenial } = await import('../web/auth-gate.js')
-const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, renderScheduleChange, PRECHECK_TEXT_MAX_BYTES } = await import('../web/schedule-change-approval.js')
+const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, renderScheduleChange, verifiedScheduleChangeText, PRECHECK_TEXT_MAX_BYTES } = await import('../web/schedule-change-approval.js')
 registerScheduleChangeConsumer()
 
 const TASK = 'nightly-check'
@@ -115,6 +115,17 @@ describe('filing (a sub-agent may propose; nothing is written to the task)', () 
     await new Promise((res) => setTimeout(res, 20))
     expect(h.ownerTexts.some((t) => t.includes('- preCheckTimeoutSeconds: null -> 30'))).toBe(true)
     expect(task().contentHash).toBe(before)
+  })
+
+  it('SCHEDBOT1220: the filed proposal also goes to the Telegram approval bot, once, and what it posts verifies against the stored spec', async () => {
+    const posted: string[] = []
+    _setEmailSendTelegramPosterForTest(async (a) => { posted.push(a.id); return verifiedScheduleChangeText(a) })
+    try {
+      const r = await file()
+      expect(r.status).toBe(201)
+      expect(posted).toEqual([r.body.approvalId])
+      expect(verifiedScheduleChangeText(db.getApproval(r.body.approvalId)!)).toBe(db.getApproval(r.body.approvalId)!.action_description)
+    } finally { _setEmailSendTelegramPosterForTest(null) }
   })
 
   it('refused: an unknown field, a missing task, an invalid cron, a non-scalar value', async () => {

@@ -457,7 +457,8 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
   const lang = filedLang ?? (reactionDeps.lang ?? approvalTextLang)()
   // EMAILTGBOT1201: an email_send request whose letter the server can verify also goes to the separate Telegram
   // approval bot when it is switched on (never blocks; the normal notice below still goes, a decision is made once).
-  if (!informative && approval.category === 'email_send') void emailSendTelegramPoster(approval, lang)
+  // SCHEDBOT1220: a schedule_change request goes the same way (the post is its own filter: the stored spec must hash to it).
+  if (!informative && (approval.category === 'email_send' || approval.category === SCHEDULE_CHANGE_CATEGORY)) void emailSendTelegramPoster(approval, lang)
   let text = informative
     ? buildOwnerChatApprovedText(approval, chatApprovedMessageId, lang)
     : buildOwnerApprovalText(approval, lang)
