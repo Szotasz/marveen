@@ -419,13 +419,36 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     expect(await postApprovalToGromzo(a, 'hu', fake(ready).deps)).toBe('posted')
     expect(keys).toEqual(['post:marveen'])
   })
-  it('a gate render that fails (busy, timeout, unavailable): not posted, not_verifiable', async () => {
+  it('a gate render that fails (busy, timeout, unavailable): not posted, not_verifiable; the alert names a passing failure, not the stored data (GGATEPOSTRETRY1220)', async () => {
     for (const code of ['busy', 'timeout', 'unavailable'] as const) {
       const a = permRequest()
       _setGateRendererForTest(async () => ({ ok: false, code }))
       const f = fake(ready)
       expect(await postApprovalToGromzo(a, 'hu', f.deps), code).toBe('not_verifiable')
       expect(f.calls.filter((c) => c.verb === 'decision_post'), code).toEqual([])
+      expect(f.alerts, code).toHaveLength(1)
+      expect(f.alerts[0], code).toContain('átmenetileg')
+      expect(f.alerts[0], code).not.toContain('tárolt adata nem igazolható')
+    }
+  })
+  it('a post given the filing\'s own check (GGATEPOSTRETRY1220, Samu 105620): no render, the card from that result', async () => {
+    const a = permRequest()
+    const { block } = gateRecipe('gdrive.addPermission', INPUT)
+    const filed = { block, agentText: 'Megosztás a könyvelővel.', agent: a.agent_id, category: a.category, timeoutAt: null, public: false }
+    gateRenders = 0
+    const f = fake(ready)
+    expect(await postApprovalToGromzo(a, 'hu', f.deps, filed)).toBe('posted')
+    expect(gateRenders).toBe(0)
+    expect(String((f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).body)).toContain(block)
+  })
+  it('a filing check that is not this row\'s (another requester, category, or a block the row does not hold): the post renders the row itself', async () => {
+    const { block } = gateRecipe('gdrive.addPermission', INPUT)
+    const base = { block, agentText: 'x', agent: 'marveen', category: 'permission_change', timeoutAt: null, public: false }
+    for (const filed of [{ ...base, agent: 'samu' }, { ...base, category: 'calendar_invite' }, { ...base, block: `${block}x` }]) {
+      const a = permRequest()
+      gateRenders = 0
+      expect(await postApprovalToGromzo(a, 'hu', fake(ready).deps, filed)).toBe('posted')
+      expect(gateRenders).toBe(1)
     }
   })
   it('a hand-assembled row (an agent can file anything here): not posted (mxd probed only for the alert)', async () => {

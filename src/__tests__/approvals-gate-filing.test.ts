@@ -116,10 +116,10 @@ describe('which request is gate-shaped', () => {
 describe('a gate-shaped request on an install with Gromzo', () => {
   it('verified: one row, filed as sent, and the Gromzo post carries the gate\'s block', async () => {
     const mxd: Array<Record<string, unknown>> = []
-    routes._setPermissionChangeGromzoPosterForTest((a, lang) => postApprovalToGromzo(a, lang, {
+    routes._setPermissionChangeGromzoPosterForTest((a, lang, filed) => postApprovalToGromzo(a, lang, {
       call: async (r) => { mxd.push(r as Record<string, unknown>); return r.verb === 'decision_post' ? { ok: true, id: r.id, hash: 'd'.repeat(64) } : { ok: false, error: 'unknown_id' } },
       alert: () => {},
-    }))
+    }, filed))
     const body = gateBody()
     const r = await call(body)
     expect(r.status).toBe(201)
@@ -128,8 +128,25 @@ describe('a gate-shaped request on an install with Gromzo', () => {
     await settle()
     const post = mxd.find((c) => c.verb === 'decision_post')!
     expect((post.fields as Record<string, string>).body).toContain(recipe('gdrive.addPermission', INPUT).block)
-    // one render to file, one for the post (the stored row is rendered again, as every repost is)
-    expect(renders).toEqual([body.action_payload, body.action_payload])
+    // GGATEPOSTRETRY1220 (Samu 105620): one render in all: the post builds on the filing's own check
+    expect(renders).toEqual([body.action_payload])
+  })
+  it('a renderer that fails after the filing does not keep the verified request\'s card off Gromzo (GGATEPOSTRETRY1220)', async () => {
+    for (const code of ['busy', 'timeout', 'unavailable'] as const) {
+      const mxd: Array<Record<string, unknown>> = []
+      const alerts: string[] = []
+      let n = 0
+      _setGateRendererForTest(async (payload) => { renders.push(payload); return n++ === 0 ? gateAnswer(payload) : { ok: false, code } })
+      routes._setPermissionChangeGromzoPosterForTest((a, lang, filed) => postApprovalToGromzo(a, lang, {
+        call: async (r) => { mxd.push(r as Record<string, unknown>); return r.verb === 'decision_post' ? { ok: true, id: r.id, hash: 'd'.repeat(64) } : { ok: false, error: 'unknown_id' } },
+        alert: (t) => { alerts.push(t) },
+      }, filed))
+      const r = await call(gateBody({}, 'gdrive.shareFile', { ...INPUT, fileId: `f-${code}` }))
+      expect(r.status, code).toBe(201)
+      await settle()
+      expect(mxd.filter((c) => c.verb === 'decision_post'), code).toHaveLength(1)
+      expect(alerts, code).toEqual([])
+    }
   })
   it('a calendar_invite request is checked the same way, with no cap and no reuse (today\'s scope)', async () => {
     const input = { calendarId: 'primary', summary: 'Könyvelés', attendees: ['a@b.hu'] }
