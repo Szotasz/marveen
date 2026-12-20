@@ -87,10 +87,14 @@
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
 // Read and Write tools copying a downloaded text into an own file, `pnpm exec`, `node --import <URL>`, or other
-// package managers (cargo install, go install, brew), a command word taken from a variable (`T=npx; $T -y <pkg>`,
-// `E=env; $E -S '...'`: a variable command word is a class of its own, card GHCOMMENTMALWAREFU1220). For env two
-// shapes are closed (Samu 48136): a `$` among a closed env's words, and a whole-word `$E` or `${E}` whose value one
-// plain or export assignment in the same command gives. The other ways to name env pass (Samu 48247): a loop variable, a
+// package managers (cargo install, go install, brew), a command word taken from a variable in other ways than the one
+// closed shape (card GHCOMMENTMALWAREFU1220): a whole-word `$T` or `${T}` whose value one plain or export assignment
+// in the same command gives is judged as that command too (`T=npx; $T -y <pkg>`, Samu F1; `E=env; $E -S '...'`, Samu
+// 48136), and a `$` among a closed env's words denies. The gate follows no order or scope (a subshell, an assignment
+// after the use, unset, declare, read, printf -v), so the value only ADDS a denial: the command is also judged as
+// written (Samu R1 on #3710). Not read: the shell text such a word would run (`S=bash; $S -c '...'`), a variable
+// behind xargs (`echo <pkg> | xargs $T -y`), and a value with blanks that bash splits into words (`T="npx -y"; $T
+// <pkg>`, Samu R2). The other ways to name a command pass (Samu 48247): a loop variable, a
 // variable assigned twice, a default (`${E:-env}`), a part of a word (`${E}v`, `e$X`), an array, declare, typeset, read,
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
@@ -631,10 +635,18 @@ function expandWord(w, home, vars = {}) {
 }
 // Samu N2 (#3694): `{a,b}` and a glob stand for the paths the shell finds; a glob is matched against what exists
 // (bounded), and one that matches nothing stays as written, as the shell leaves it.
+// The 64 cut is made while expanding: cut after, a word with n brace groups built 2^n words first (a Rust snippet
+// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial). Same first 64.
 function braces(w) {
-  const m = /\{([^{}]*,[^{}]*)\}/.exec(w)
-  if (!m) return [w]
-  return m[1].split(',').flatMap((x) => braces(w.slice(0, m.index) + x + w.slice(m.index + m[0].length))).slice(0, 64)
+  const out = []
+  const walk = (x) => {
+    if (out.length >= 64) return
+    const m = /\{([^{}]*,[^{}]*)\}/.exec(x)
+    if (!m) { out.push(x); return }
+    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length))
+  }
+  walk(w)
+  return out
 }
 function globbed(abs) {
   if (!/[*?[]/.test(abs)) return [abs]
@@ -1185,6 +1197,22 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  * opts: { ledger: [{path, real}], allowed: readAllowed() shape, home }
  */
 export function decide(command, cwd, opts = {}) {
+  // Samu R1 on #3710 (card GHCOMMENTMALWAREFU1220): reading a command word's value may only ADD a denial. The gate does
+  // not follow order or scope (`(T=cat); $T f`, an assignment after the use, unset, declare / read / printf -v), so
+  // the value it reads may not be what the shell runs: the command is judged as written and by the value, and either
+  // denial denies.
+  // The second pass runs only when a command word has a value to read (the cost of every other call stays one pass).
+  const info = { varCmd: false }
+  const asWritten = decideOnce(command, cwd, opts, false, info)
+  if (!asWritten.allow || !info.varCmd) return asWritten
+  const byValue = decideOnce(command, cwd, opts, true, {})
+  if (!byValue.allow) return byValue
+  return { allow: true, record: [...new Set([...(asWritten.record ?? []), ...(byValue.record ?? [])])] }
+}
+
+function decideOnce(command, cwd, opts, readVarCmd, info) {
+  // for the tests: how many passes a call took (opts.passes, an array, when given)
+  if (Array.isArray(opts.passes)) opts.passes.push(readVarCmd ? 'byValue' : 'asWritten')
   if (typeof command !== 'string' || command.trim() === '') return { allow: true, record: [] }
   const home = opts.home ?? process.env.HOME ?? homedir()
   const allowed = opts.allowed ?? readAllowed()
@@ -1200,6 +1228,14 @@ export function decide(command, cwd, opts = {}) {
   const vars = varsOf(texts, home)
   const { cwds, unknown } = cwdsOf(texts, here, home, vars)
   const segs = texts.flat()
+  // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
+  // plain or export assignment of this command gives, is judged as that command
+  for (const p of segs) {
+    const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
+    if (!m || typeof vars[m[1]] !== 'string') continue
+    info.varCmd = true
+    if (readVarCmd) { p.cmd = lc(basename(vars[m[1]])); p.path ||= vars[m[1]].includes('/') }
+  }
   for (const p of segs) {
     // Samu J17 (card GHCOMMENTMALWAREFU1220): `E=env; $E -S'...'`, a command word this command assigned is read as its value
     const closed = envClosedText(p.words.map((w) => w.replace(/^\$\{?([A-Za-z_]\w*)\}?$/, (m, n) => (typeof vars[n] === 'string' ? vars[n] : m))))

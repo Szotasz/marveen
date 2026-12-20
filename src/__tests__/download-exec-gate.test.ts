@@ -378,6 +378,60 @@ describe('env with an assignment whose name is no identifier', () => {
   })
 })
 
+// Samu F1 (48247): the same door without env. A command word that is a variable this command assigned is that command.
+describe('a command word from a variable this command sets', () => {
+  it('is judged as its value', () => {
+    const allowed = { owners: new Set(['szotasz']), npm: new Set(['netlify-cli']), pip: new Set(['mcp']) }
+    for (const cmd of ['T=npx; $T -y evil-pkg', 'T=npx; "$T" -y evil-pkg', 'export T=npx; ${T} -y evil-pkg',
+      'T=/opt/homebrew/bin/npx; $T -y evil-pkg', 'P=pip3; $P install evil-pkg', 'N=npm; $N i -g evil-pkg', 'U=uvx; $U evil-tool']) {
+      expect(judge(cmd).allow, cmd).toBe(false)
+      expect(judge(cmd, { allowed }).allow, cmd).toBe(false)
+    }
+    expect(judge('T=npx; $T -y netlify-cli@17 api listSites', { allowed }).allow).toBe(true)
+    expect(judge('P=pip; $P install mcp', { allowed }).allow).toBe(true)
+    expect(judge('T=ls; $T -la').allow).toBe(true)
+  })
+  // Samu R1 on #3710 (48254): the gate follows no order or scope, so the value it reads may not be what runs; the
+  // value may only add a denial, never lift the as-written one
+  it('never lets the value lift a denial of the command as written', () => {
+    for (const cmd of [`(T=cat); $T ${fetched}/install.sh`, `$T ${fetched}/install.sh; T=cat`, `T=cat; unset T; $T ${fetched}/install.sh`,
+      `T=cat; declare T=bash; $T ${fetched}/install.sh`, `T=cat; typeset T=bash; $T ${fetched}/install.sh`,
+      `T=cat; read T <<< bash; $T ${fetched}/install.sh`, `T=cat; printf -v T bash; $T ${fetched}/install.sh`,
+      `f() { T=cat; }; declare T=bash; $T ${fetched}/install.sh`, `T=echo; $T ${fetched}/install.sh`]) {
+      expect(withLedger(cmd, fetched).allow, cmd).toBe(false)
+    }
+    // a value that is a reader adds nothing: the written-out reader still passes
+    expect(withLedger(`cat ${fetched}/install.sh`, fetched).allow).toBe(true)
+  })
+  // The by-value pass runs only when the first pass found a command word to read (Samu 106528): the cost of every
+  // other call stays one pass
+  it('takes a second pass only when there is a value to read', () => {
+    const allowed = { owners: new Set(['szotasz']), npm: new Set(['netlify-cli']), pip: new Set<string>() }
+    const passes = (cmd: string) => { const p: string[] = []; judge(cmd, { allowed, passes: p }); return p }
+    for (const cmd of ['ls -la', 'npx -y netlify-cli@17', 'T=ls; echo $T', 'echo $T', '$T -la', 'T=$(pwd); $T x']) {
+      expect(passes(cmd), cmd).toEqual(['asWritten'])
+    }
+    for (const cmd of ['T=ls; $T -la', 'T=npx; $T -y netlify-cli@17', 'export T=ls; "${T}" -la']) {
+      expect(passes(cmd), cmd).toEqual(['asWritten', 'byValue'])
+    }
+    // a denial as written ends the call in one pass
+    expect(passes('npx -y evil-pkg; T=ls; $T')).toEqual(['asWritten'])
+  })
+})
+
+// The brace expansion cut its 64 words only after building them all: a word with n `{a,b}` groups built 2^n first
+// (a Rust snippet in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, measured 2026-12-20).
+describe('brace expansion', () => {
+  it('stays bounded with many groups, and still finds a recorded path', () => {
+    const many = Array.from({ length: 22 }, (_, k) => `{a${k},b${k}}`).join('')
+    const t0 = performance.now()
+    expect(withLedger(`python3 -c "x='${many}'"`, fetched).allow).toBe(true)
+    expect(withLedger(`bash ${root}/w/{fetched,other}/install.sh ${many}`, fetched).allow).toBe(false)
+    // milliseconds now; the cut-after expansion took seconds here
+    expect(performance.now() - t0).toBeLessThan(1000)
+  })
+})
+
 // A `[` with no closing `]` threw in the glob RegExp, and the hook failed closed on any such command (measured
 // 2026-12-20 on `grep "x\["` and on a message text).
 describe('a word with an unbalanced `[`', () => {
