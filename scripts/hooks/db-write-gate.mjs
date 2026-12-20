@@ -333,6 +333,10 @@ export const PROTECTED_INSTALL_PATHS = [
   // outgoing mail that no email gate reads, so one written address would be an open channel. Owner-written only.
   { rel: 'store/email-signature', dir: true },
   { rel: 'store/calendar-invite-allowlist.json' },
+  // GHCOMMENTMALWARE1220: the download-exec-gate's ledger (what a foreign download wrote, written by the gate only: an
+  // emptied ledger lets a downloaded file run) and the owner's list of extra GitHub owners and packages (owner-written).
+  { rel: 'store/download-ledger.jsonl' },
+  { rel: 'store/download-allowed.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -770,6 +774,8 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   'agent-config.json',
   // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
   'email-signature', 'calendar-invite-allowlist.json',
+  // GHCOMMENTMALWARE1220: the download ledger and the owner's download list, from their parent (`cd store && rm download-ledger.jsonl`)
+  'download-ledger.jsonl', 'download-allowed.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
   'plugins', 'marveen-local-plugins', 'gromzo',
   // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
