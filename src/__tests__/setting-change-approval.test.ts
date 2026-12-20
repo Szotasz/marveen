@@ -531,7 +531,16 @@ describe('the owner\'s card', () => {
       alert,
     })
     expect(notSpent).toEqual([{ approvalId: c.id, outcome: 'consume_expired' }])
-    expect(alerts).toHaveLength(3)
+    // GDASHREPOSTEXPIRED1220: the row expired at mxd while the request is open: the card went out, reject, then file again
+    db.initDatabase(':memory:')
+    const d = db.getApproval(filed(A))!
+    expect(await realGromzo.postApprovalToGromzo(d, 'hu', deps().deps)).toBe('posted')
+    const mxdExpired = await realGromzo.gromzoDecisionTick({
+      call: async (r: any) => (r.verb === 'decision_get' ? { ok: true, state: 'expired', hash: MXD_HASH } : { ok: false, error: 'x' }) as any,
+      alert,
+    })
+    expect(mxdExpired).toEqual([{ approvalId: d.id, outcome: 'mxd_expired' }])
+    expect(alerts).toHaveLength(4)
     for (const t of alerts) {
       expect(t, t).toContain(NO_DASHBOARD)
       expect(t, t).not.toContain('A dashboardon dönthető el')
@@ -539,6 +548,8 @@ describe('the owner\'s card', () => {
     }
     expect(alerts[0]).toContain('add be újra, és a nyitott kérés kártyája újra megpróbál kimenni')
     expect(alerts[2]).toContain('a dashboardon utasítsd el, és add be újra')
+    expect(alerts[3]).toContain('a dashboardon utasítsd el, és add be újra')
+    expect(alerts[3]).toContain('lejárt az mxd-ben')
   })
 })
 
