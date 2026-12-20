@@ -69,7 +69,9 @@
 // FILES (both under the install's store/, on the db-write-gate protected list):
 // - download-ledger.jsonl: one JSON line per recorded path, written by this gate only.
 // - download-allowed.json: the owner's list, {"owners": ["MyOrg"], "npm": ["pkg"], "pip": ["pkg"]}. Missing = none.
-//   The product's own GitHub owner (Szotasz) is always own.
+//   The product's own GitHub owner (Szotasz) is always own. Built in by the owner's Gromzo decision
+//   (agent-marveen-ea01e6b349e8fb59, 2026-12-20, "Mindhárom mehet"): npm netlify-cli and @openai/codex, pip mcp, with
+//   the same rules as a listed name (default registry only, a plain spec, no steering).
 //
 // LIMITS (stated, not hidden): a text-based brake, not isolation. It does not see code a script file or an
 // interpreter one-liner builds at run time from a path it computes (a ledger path written out in the one-liner is
@@ -102,6 +104,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const LEDGER_FILE = process.env.DOWNLOAD_EXEC_LEDGER_FILE || join(ROOT, 'store', 'download-ledger.jsonl')
 export const ALLOWED_FILE = process.env.DOWNLOAD_EXEC_ALLOWED_FILE || join(ROOT, 'store', 'download-allowed.json')
 export const OWN_OWNERS = Object.freeze(['szotasz'])
+// The owner's Gromzo decision (agent-marveen-ea01e6b349e8fb59, 2026-12-20): three recurring uses the 14-day measurement
+// found, always on the list (no agent writes download-allowed.json, and the owner approves in Gromzo only).
+export const OWNER_NPM = Object.freeze(['netlify-cli', '@openai/codex'])
+export const OWNER_PIP = Object.freeze(['mcp'])
 const TAG = 'download-exec-gate (GHCOMMENTMALWARE1220)'
 const MAX_TEXTS = 200
 const MAX_DEPTH = 8
@@ -154,7 +160,7 @@ export function readAllowed(file = ALLOWED_FILE) {
   let j = {}
   try { j = JSON.parse(readFileSync(file, 'utf8')) } catch { /* missing or broken: nothing extra */ }
   const list = (k) => (Array.isArray(j?.[k]) ? j[k].filter((x) => typeof x === 'string').map(lc) : [])
-  return { owners: new Set([...OWN_OWNERS, ...list('owners')]), npm: new Set(list('npm')), pip: new Set(list('pip')) }
+  return { owners: new Set([...OWN_OWNERS, ...list('owners')]), npm: new Set([...OWNER_NPM, ...list('npm')]), pip: new Set([...OWNER_PIP, ...list('pip')]) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
