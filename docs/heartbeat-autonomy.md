@@ -57,7 +57,7 @@ Az engedett mappák listáját csak a gazda tölti ki (Dani 47484); ügynök, es
 
 Az `id` 10-100 karakter, csak betű, szám, `_` és `-`; a `note` szöveg, elhagyható. Egyetlen rossz elem (más kulcs, nem ID-alakú vagy ismétlődő `id`) az egész listát üressé teszi, és akkor minden elhelyezés jóváhagyást kér. Ha egy ügynöktől kapsz mappa-ID-t vagy kész sort a listába, beírás előtt nyisd meg a fenti címen a böngészőben, és nézd meg, hogy az a mappa, amelyre gondolsz, és úgy van megosztva, ahogy kell: a listán álló mappába a kapu jóváhagyás nélkül enged új fájlt, a fő ügynöknek és a sub-ügynököknek is.
 
-A listán kívül a gazda munkamappája is engedett mappa: az `OWNER_DRIVE_FOLDER` beállítás értéke, ahogy a `store/config-overrides.json` tartja (a gazda döntése, 2026-12-20). Ez a kulcs csak a gazda dashboard-belépésével állítható, a `.env`-ben álló értéke nem számít, és a kapu csak akkor veszi engedett mappának, ha az érték pontosan egy mappa-ID (fent); bármi más esetén a munkamappába helyezés is jóváhagyást kér. A kettőt a kapu külön olvassa: egy sérült lista nem veszi el a munkamappát, és fordítva.
+A listán kívül a gazda munkamappája is engedett mappa: az `OWNER_DRIVE_FOLDER` beállítás értéke, ahogy a `store/config-overrides.json` tartja (a gazda döntése, 2026-12-20). Ez a kulcs csak a gazda dashboard-belépésével, vagy a gazda Gromzóban jóváhagyott `setting_change` kérésével állítható (ezt a fő ügynök adja be, a szerver írja be), a `.env`-ben álló értéke nem számít, és a kapu csak akkor veszi engedett mappának, ha az érték pontosan egy mappa-ID (fent); bármi más esetén a munkamappába helyezés is jóváhagyást kér. A kettőt a kapu külön olvassa: egy sérült lista nem veszi el a munkamappát, és fordítva.
 
 ### Config-séma
 

@@ -171,6 +171,21 @@ function validAbsoluteHttpUrlOrEmpty(v: string): string | null {
     : 'Üres érték vagy teljes http(s) URL szükséges, sémával együtt (pl. https://marveen.example.com vagy http://localhost:3420).'
 }
 
+/**
+ * GSETTINGGROMZO1220: a Google Drive folder ID, the very shape the calendar gate takes as OWNER_DRIVE_FOLDER
+ * (scripts/hooks/calendar-invite-gate.py FOLDER_ID_RX, matched in full after a strip; a parity test pins the two).
+ * A value of any other shape would be saved and then silently ignored by the gate.
+ */
+export const DRIVE_FOLDER_ID_RX = /^[A-Za-z0-9_-]{10,100}$/
+
+// A '' (unset) or a Drive folder ID (the part of the folder URL after /folders/).
+function validDriveFolderIdOrEmpty(v: string): string | null {
+  const s = v.trim()
+  return s === '' || DRIVE_FOLDER_ID_RX.test(s)
+    ? null
+    : 'Üres érték vagy Google Drive mappa-ID szükséges (a mappa-URL /folders/ utáni része: 10-100 betű, szám, _ vagy -).'
+}
+
 // A '' (use the default) or a number in [0, 1], e.g. a cosine-similarity threshold.
 function validUnitFraction(v: string): string | null {
   const t = v.trim()
@@ -834,6 +849,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     // Where the owner's deliverables go: any change re-routes them, so it is overrides-only and a .env line never
     // counts (ENVRELAXGATE1104 follow-up, Samu 68119).
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+    validate: validDriveFolderIdOrEmpty,
   },
   // --- Heartbeat module (hot-reload via settings-store) ---
   {

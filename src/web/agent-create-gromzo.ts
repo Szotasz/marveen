@@ -30,6 +30,7 @@ import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
+import { SETTING_CHANGE_CATEGORY, renderSettingChange, verifiedSettingChange } from './setting-change-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
@@ -45,6 +46,8 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   email_send: { kind: 'email_send', gate: 'email_send', label: 'email_send', notDone: 'a levél NEM kapott jóváhagyást', title: { hu: 'Levélküldés', en: 'Send an email' } },
   permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a jogosultság-változás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
   calendar_invite: { kind: CALENDAR_INVITE_CATEGORY, gate: CALENDAR_INVITE_CATEGORY, label: CALENDAR_INVITE_CATEGORY, notDone: 'a naptár-művelet NEM kapott jóváhagyást', title: { hu: calendarInviteTitle('hu'), en: calendarInviteTitle('en') } },
+  // GSETTINGGROMZO1220: approved only here (db.ts GROMZO_ONLY_APPROVAL_CATEGORIES); the consumer writes the setting
+  setting_change: { kind: SETTING_CHANGE_CATEGORY, gate: SETTING_CHANGE_CATEGORY, label: SETTING_CHANGE_CATEGORY, notDone: 'a beállítás NEM változott', title: { hu: 'Munkamappa módosítása', en: 'Change the work folder' } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -85,6 +88,11 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
     // GEMAILDEADLINE1220 (Samu 105499 3): the deadline here too, the request lives 24 hours
     const deadline = decisionDeadline(deadlineAt, lang)
     return spec ? renderVoiceAction(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
+  }
+  if (approval.category === SETTING_CHANGE_CATEGORY) {
+    const spec = verifiedSettingChange(approval)
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return spec ? renderSettingChange(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
   }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     return gate ? renderPermissionChange(gate, lang) : null

@@ -12,7 +12,7 @@ import {
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
   createApproval, getApproval, resolveApproval, listApprovals, expireTimedOutApprovals,
   createAgentMessage, pushApprovalDecision, setApprovalTelegramMessageId, decideApproval, markApprovalNotified,
-  getDb, getApprovalGromzoPost,
+  getDb, getApprovalGromzoPost, GROMZO_ONLY_APPROVAL_CATEGORIES,
   type Approval,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -37,6 +37,7 @@ import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY, openCapRefusal } from '../agent-create-approval.js'
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
 import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
+import { fileSettingChange, SETTING_CHANGE_CATEGORY } from '../setting-change-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -465,6 +466,18 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // decision line names the app; any other outcome, an error or the wait running out: today's text, letter for letter.
     const gromzo = !informative && gromzoPost ? await gromzoOutcomeWithin(gromzoPost, gromzoNoticeWaitMs) : null
     if (gromzo === 'posted') text = buildOwnerApprovalText(approval, lang, true)
+    // GSETTINGGROMZO1220 (D2): a Gromzo-only request is never sent on any other channel: posted, the card is the
+    // owner's notice; otherwise the main agent gets it (no reaction prompt, no DM, no in-band fallback).
+    if (!informative && GROMZO_ONLY_APPROVAL_CATEGORIES.has(approval.category)) {
+      if (gromzo === 'posted') {
+        delivered()
+        logger.info({ approvalId: approval.id, provider: 'gromzo' }, 'approval owner notification: the Gromzo card went out (a Gromzo-only request)')
+        return
+      }
+      logger.warn({ approvalId: approval.id, outcome: gromzo }, 'approval owner notification: the Gromzo card of a Gromzo-only request did not go out; the main agent is told')
+      gromzoMissedToMain(approval, gromzo ?? 'none', gromzoInstallDeps.gromzoSource() ?? 'none')
+      return
+    }
     // APPROVALSLACK1030 (2): the owner decides with a Slack reaction the server itself checks, when this request may
     // (approval-slack-route.ts); otherwise the normal DM below, saying the decision is on the dashboard.
     // APPROVALSLACK1030 B: with APPROVAL_SLACK_REPLIES on, the same one-message path, and the owner's typed reply decides.
@@ -831,6 +844,39 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // POST /api/setting-proposals -- GSETTINGGROMZO1220: the main agent proposes the owner's work folder
+  // (OWNER_DRIVE_FOLDER) set or cleared. The server validates and stores it and opens a setting_change approval bound
+  // to its hash, approved only on the owner's Gromzo app; only that approval writes the setting.
+  // D4: a sub-agent's own token is refused; on the shared token requested_by is self-declared (a registered agent's
+  // name), and the card says it is not verified. This is not a security boundary: the owner's decision is.
+  if (path === '/api/setting-proposals' && method === 'POST') {
+    if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) {
+      json(res, { error: 'A setting_change is proposed by the main agent only; a sub-agent token cannot file one' }, 403)
+      return true
+    }
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 4 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const field = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).requested_by : undefined
+    if (typeof field !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(field) || !isKnownAgent(field)) {
+      json(res, { error: 'requested_by must be a registered agent name' }, 400)
+      return true
+    }
+    const lang = approvalTextLang()
+    const r = fileSettingChange(field, body, gromzoInstallDeps.gromzoSource(), lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'setting_change proposal filed, but the owner could NOT be notified')
+      }
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/approvals -- create new approval request
   if (path === '/api/approvals' && method === 'POST') {
     let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown; for_agent?: unknown }
@@ -863,7 +909,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // exact call as payload. A caller-filed row could carry a call's hash under a harmless text.
     // SCHEDPROPOSAL1126: likewise schedule_change (filed by POST /api/schedule-proposals with its stored spec).
     // VOICEACTION1204: likewise voice_action (filed by POST /api/voice-actions with its stored text).
-    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY) {
+    // GSETTINGGROMZO1220: likewise setting_change (filed by POST /api/setting-proposals with its stored spec).
+    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY
+      || category.trim() === SETTING_CHANGE_CATEGORY) {
       json(res, { error: `category ${category.trim()} is reserved for the server` }, 403)
       return true
     }
@@ -1195,6 +1243,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       return true
     }
     const msgId = typeof telegram_message_id === 'number' ? telegram_message_id : null
+    // GSETTINGGROMZO1220 (D1): a Gromzo-only request is approved in the Gromzo app only, never here (the decision core
+    // and resolveApproval refuse it too; this is the clear answer). Rejecting it here stays possible.
+    if (status === 'approved' && GROMZO_ONLY_APPROVAL_CATEGORIES.has(getApproval(idMatch[1])?.category ?? '')) {
+      json(res, { error: 'gromzo_only', message: 'This request can only be approved in the Gromzo app.' }, 409)
+      return true
+    }
 
     // DELEGAPPROVER1123: a delegated approver decides (approve or reject) through the decision core only, within a
     // live, non-owner-only scope (mayApprove), never as the owner: the evidence names the mode 'approver' and the login,

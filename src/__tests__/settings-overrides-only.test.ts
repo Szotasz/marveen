@@ -620,6 +620,9 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/hooks/persona-change-notify.py': 1,
     // DISCORDVOICE1204: a comment naming DISCORD_VOICE; the switch is read by scripts/patch-discord-plugin.py
     'scripts/install-voice.sh': 1,
+    // GSETTINGGROMZO1220: the setting-propose usage names OWNER_DRIVE_FOLDER; the helper files a proposal, it never reads
+    // or writes the setting (the server checks the key)
+    'scripts/lib/marveen_api.py': 1,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

@@ -42,6 +42,9 @@ TASK_RUNS_MAX_LIMIT = 5000  # src/web/routes/schedules.ts TASK_RUNS_MAX_LIMIT
 DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
+SETTING_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]{1,63}$')
+# GSETTINGGROMZO1220: the gate's FOLDER_ID_RX (scripts/hooks/calendar-invite-gate.py) and config-registry.ts DRIVE_FOLDER_ID_RX
+DRIVE_FOLDER_ID_RE = re.compile(r'^[A-Za-z0-9_-]{10,100}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
 MAX_AGE_RE = re.compile(r'^[1-9][0-9]{0,5}$')
 # kanban-stuck --planned-days / --active-days: a positive whole number of days (the route takes any positive number)
@@ -134,6 +137,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
                  of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear)
+                (POST /api/setting-proposals, the main agent only; today the one key is OWNER_DRIVE_FOLDER, the value a Drive
+                 folder ID, --clear to remove the setting. Nothing is written here: only the owner's Gromzo approval writes it)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -659,6 +665,18 @@ def build_request(verb, args):
             fail_usage('schedule-propose: the file must hold a non-empty JSON object of the changes')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
+    if verb == 'setting-propose':
+        # GSETTINGGROMZO1220: the server checks the key and the value's shape; the owner approves in the Gromzo app
+        if take_flag(args, '--clear'):
+            agent, key = positional(args, 2, verb)
+            value = ''
+        else:
+            agent, key, value = positional(args, 3, verb)
+            check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
+        check(agent, NAME_RE, 'agent name')
+        check(key, SETTING_KEY_RE, 'setting key')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/setting-proposals', {'key': key, 'value': value, 'requested_by': agent}, headers, {}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
         # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.

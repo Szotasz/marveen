@@ -2111,6 +2111,22 @@ export function initDatabase(dbPathOverride?: string): void {
       outcome_at INTEGER
     )
   `)
+  // GSETTINGGROMZO1220: the stored change behind a setting_change approval (setting-change-approval.ts). spec_json is
+  // the canonical {key, from, to, requested_by} the owner was shown, content_hash its sha256 (equal to the approvals
+  // row's), setting_key the key (one open proposal per key). A security table, like agent_create_specs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS setting_change_specs (
+      approval_id TEXT PRIMARY KEY,
+      setting_key TEXT NOT NULL,
+      spec_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      outcome TEXT,
+      outcome_at INTEGER
+    )
+  `)
   // A security table: the db-write-gate denies an agent's write on it, like approvals.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_teams_cards (
@@ -9113,6 +9129,11 @@ export function getApproval(id: string): Approval | undefined {
 
 export function resolveApproval(id: string, status: 'approved' | 'rejected' | 'timeout', resolvedBy: string, telegramMessageId?: number | null): boolean {
   const now = Math.floor(Date.now() / 1000)
+  // GSETTINGGROMZO1220 (Samu F2): a plain status write never approves a Gromzo-only category (decideApprovalInTx).
+  if (status === 'approved') {
+    const row = db.prepare('SELECT category FROM approvals WHERE id = ?').get(id) as { category: string } | undefined
+    if (row && GROMZO_ONLY_APPROVAL_CATEGORIES.has(row.category)) return false
+  }
   return db.prepare(`
     UPDATE approvals
     SET status = ?, resolved_at = ?, resolved_by = ?,
@@ -9163,7 +9184,7 @@ export function approvalResolvedBy(e: ApprovalEvidence): string {
   return [`${e.channel}_${e.mode}`, ...(e.trail ?? [])].join(':')
 }
 
-export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed' | 'expired'
+export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed' | 'expired' | 'channel_refused'
 
 /**
  * The core's one write, run INSIDE the caller's transaction. In this order: the request must be pending; when the
@@ -9175,7 +9196,19 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * request is approved only when it carries a content hash AND the adapter showed the owner exactly that hash; a missing
  * hash on either side is never an approval. A rejection needs neither.
  */
-export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action'])
+export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'setting_change'])
+
+/**
+ * GSETTINGGROMZO1220 (the owner's rule: approval only in Gromzo, never on the dashboard; Samu F2): categories approved
+ * ONLY by a Gromzo decision. It is decided here, in the core, and in resolveApproval's refusal: the two writers of an
+ * approval's status. A Gromzo decision is recognised by what only the watcher produces (agent-create-gromzo.ts
+ * gromzoDecisionTick): the resolver 'gromzo_decision' AND, in the same transaction, the request's approval_gromzo_posts
+ * row in state 'consuming' (moved there by the watcher after mxd answered on the row it posted, before mxd spends it)
+ * with the very spec hash the decision is bound to. No route passes a caller's resolver into this core, and the posts
+ * table is a security table no agent writes.
+ */
+export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change'])
+export const GROMZO_DECISION_RESOLVER = 'gromzo_decision'
 
 function decideApprovalInTx(p: {
   approvalId: string; status: 'approved' | 'rejected'; resolvedBy: string; expectedContentHash?: string; now: number
@@ -9188,6 +9221,12 @@ function decideApprovalInTx(p: {
   if (checksHash && (p.expectedContentHash === null || before.content_hash !== p.expectedContentHash)) return 'content_changed'
   if (p.status === 'approved' && HASH_BOUND_APPROVAL_CATEGORIES.has(before.category)
     && (!checksHash || typeof before.content_hash !== 'string' || !before.content_hash)) return 'content_changed'
+  if (p.status === 'approved' && GROMZO_ONLY_APPROVAL_CATEGORIES.has(before.category)) {
+    if (p.resolvedBy !== GROMZO_DECISION_RESOLVER) return 'channel_refused'
+    const post = db.prepare('SELECT state, spec_hash FROM approval_gromzo_posts WHERE approval_id = ?').get(p.approvalId) as
+      { state: string; spec_hash: string } | undefined
+    if (!post || post.state !== 'consuming' || post.spec_hash !== p.expectedContentHash) return 'channel_refused'
+  }
   if (p.status === 'approved' && before.timeout_at != null && before.timeout_at <= p.now) return 'expired'
   const changed = db.prepare(`
     UPDATE approvals SET status = ?, resolved_at = ?, resolved_by = ?
@@ -9534,7 +9573,7 @@ export function getApprovalTeamsCard(approvalId: string): ApprovalTeamsCard | un
   return db.prepare('SELECT * FROM approval_teams_cards WHERE approval_id = ?').get(approvalId) as ApprovalTeamsCard | undefined
 }
 
-export type TeamsCardDecisionOutcome = 'decided' | 'card_already_used' | 'not_pending' | 'expired' | 'content_changed'
+export type TeamsCardDecisionOutcome = 'decided' | 'card_already_used' | 'not_pending' | 'expired' | 'content_changed' | 'channel_refused'
 
 /**
  * One owner click on the server-posted Teams card, in ONE transaction: the card row closes once (the click's activity
@@ -9703,7 +9742,8 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // calendar_invite: scripts/hooks/calendar-invite-gate.py consumes it at the tool call.
 // permission_change is NOT listed on purpose: the Slack app-scopes route consumes it through consumeCategoryApproval
 // (routes/slack-app-scopes.ts), so listing it would refuse that consumer; its rows are anchor-bound (content_hash).
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite']
+// setting_change: its consumer writes the approved setting (setting-change-approval.ts), the same way.
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite', 'setting_change']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it
