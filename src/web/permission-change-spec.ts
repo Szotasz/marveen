@@ -116,8 +116,14 @@ export const GATE_POST_RENDER_KEY_PREFIX = 'post:'
 /** The stored row's call, only when the gate verifies it (verifyGateFiling, the mimics check included: the result goes
  *  to the owner's Gromzo app). Null for anything else, a row of another category or without a payload too. */
 export async function verifyGateRow(approval: Approval): Promise<VerifiedPermissionChange | null> {
-  if (approval.category !== PERMISSION_CHANGE_CATEGORY && approval.category !== CALENDAR_INVITE_CATEGORY) return null
-  if (!approval.content_hash || typeof approval.action_payload !== 'string') return null
+  return (await checkGateRow(approval)).verified
+}
+
+/** verifyGateRow with the reason it gave none: [transient] when the renderer failed (a 503 code: busy, timeout,
+ *  unavailable, bad_output), so the same row may verify on a later try; false for a row that does not verify. */
+export async function checkGateRow(approval: Approval): Promise<{ verified: VerifiedPermissionChange | null; transient: boolean }> {
+  if (approval.category !== PERMISSION_CHANGE_CATEGORY && approval.category !== CALENDAR_INVITE_CATEGORY) return { verified: null, transient: false }
+  if (!approval.content_hash || typeof approval.action_payload !== 'string') return { verified: null, transient: false }
   const v = await verifyGateFiling({
     category: approval.category, agentId: approval.agent_id, description: approval.action_description ?? '',
     payload: approval.action_payload, contentHash: approval.content_hash, checkMimics: true, timeoutAt: approval.timeout_at ?? null,
@@ -125,7 +131,7 @@ export async function verifyGateRow(approval: Approval): Promise<VerifiedPermiss
     // a post follows only a verified filing, so a requester holds at most one filing and one post slot (Dani 47607 K3)
     renderKey: `${GATE_POST_RENDER_KEY_PREFIX}${approval.agent_id}`,
   })
-  return v.ok ? v.verified : null
+  return v.ok ? { verified: v.verified, transient: false } : { verified: null, transient: v.status === 503 }
 }
 
 // Controls (a line break kept), bidi controls and invisible characters: dropped from the agent's text on the card, so

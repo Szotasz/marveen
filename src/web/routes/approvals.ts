@@ -1,5 +1,5 @@
 import { postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
-import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, verifyGateFiling, type GateFilingResult } from '../permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, verifyGateFiling, type GateFilingResult, type VerifiedPermissionChange } from '../permission-change-spec.js'
 import { SLACK_APP_SCOPES_OP } from '../slack-app-scopes.js'
 import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
 import { getSecret } from '../vault.js'
@@ -341,16 +341,17 @@ export const teamsCardDeps: TeamsCardDeps = {
 const notifyAgentCreateDefault = (approval: Approval, lang: ApprovalLang): void => {
   // AGENTCREATEPR3-1119: also on the owner's Gromzo app when mxd can take decisions (never blocks; logged when not).
   // GROMZOPERMCHG1217: the owner's notice waits for its outcome (bounded) to say where to decide.
-  notifyOwner(approval, null, true, lang, startGromzoPost(postAgentCreateToGromzo, approval, lang))
+  notifyOwner(approval, null, true, lang, startGromzoPost((a, l) => postAgentCreateToGromzo(a, l), approval, lang))
   // APPROVALTGBOT1128: also with the separate Telegram approval bot when it is switched on (never blocks; logged when not)
   void postAgentCreateToTelegramBot(approval, lang, telegramApprovalDeps)
 }
 let agentCreateNotifier = notifyAgentCreateDefault
 /** GROMZOPERMCHG1217: the Gromzo post of an agent-filed permission_change request (a seam for the tests). The post is its
  *  own filter: only a stored call the sharing gate would accept goes out (permission-change-spec.ts). */
-let permissionChangeGromzoPoster = (approval: Approval, lang: ApprovalLang): Promise<unknown> => postApprovalToGromzo(approval, lang)
-export function _setPermissionChangeGromzoPosterForTest(fn: ((approval: Approval, lang: ApprovalLang) => Promise<unknown>) | null): void {
-  permissionChangeGromzoPoster = fn ?? ((approval, lang) => postApprovalToGromzo(approval, lang))
+type GateRequestPoster = (approval: Approval, lang: ApprovalLang, filed?: VerifiedPermissionChange) => Promise<unknown>
+let permissionChangeGromzoPoster: GateRequestPoster = (approval, lang, filed) => postApprovalToGromzo(approval, lang, undefined, filed)
+export function _setPermissionChangeGromzoPosterForTest(fn: GateRequestPoster | null): void {
+  permissionChangeGromzoPoster = fn ?? ((approval, lang, filed) => postApprovalToGromzo(approval, lang, undefined, filed))
 }
 
 /** GROMZOPERMCHG1217 (Samu 102413): the longest the owner's channel notice waits for the Gromzo post's outcome. One post
@@ -361,8 +362,8 @@ let gromzoNoticeWaitMs = GROMZO_NOTICE_WAIT_MS
 export function _setGromzoNoticeWaitMsForTest(ms: number | null): void { gromzoNoticeWaitMs = ms ?? GROMZO_NOTICE_WAIT_MS }
 
 /** Starts a Gromzo post; a poster that throws (at once or later) only means "not posted", never a lost notice. */
-function startGromzoPost(post: (approval: Approval, lang: ApprovalLang) => Promise<unknown>, approval: Approval, lang: ApprovalLang): Promise<unknown> {
-  try { return post(approval, lang).catch(() => 'error') } catch { return Promise.resolve('error') }
+function startGromzoPost(post: GateRequestPoster, approval: Approval, lang: ApprovalLang, filed?: VerifiedPermissionChange): Promise<unknown> {
+  try { return post(approval, lang, filed).catch(() => 'error') } catch { return Promise.resolve('error') }
 }
 
 /** GDECSTALECORE1218 (Samu PRR_kwDOR8_v088AAAABfsgYOA): an open request handed back to its requester again whose Gromzo
@@ -1044,7 +1045,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // GCALGROMZOKIND1219: calendar_invite too, on permission_change's filter (verifyGateRow).
     if (chatApprovedMessageId == null && (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send')) {
       const lang = (reactionDeps.lang ?? approvalTextLang)()
-      notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang))
+      // GGATEPOSTRETRY1220 (Samu 105620): the post builds on this filing's own check (no second render, so a renderer
+      // that is busy a moment later cannot keep the verified request's card off Gromzo)
+      notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang, gate?.verified))
     } else {
       notifyOwner(approval, chatApprovedMessageId)
     }
