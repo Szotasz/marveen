@@ -403,6 +403,20 @@ describe('a command word from a variable this command sets', () => {
     // a value that is a reader adds nothing: the written-out reader still passes
     expect(withLedger(`cat ${fetched}/install.sh`, fetched).allow).toBe(true)
   })
+  // The by-value pass runs only when the first pass found a command word to read (Samu 106528): the cost of every
+  // other call stays one pass
+  it('takes a second pass only when there is a value to read', () => {
+    const allowed = { owners: new Set(['szotasz']), npm: new Set(['netlify-cli']), pip: new Set<string>() }
+    const passes = (cmd: string) => { const p: string[] = []; judge(cmd, { allowed, passes: p }); return p }
+    for (const cmd of ['ls -la', 'npx -y netlify-cli@17', 'T=ls; echo $T', 'echo $T', '$T -la', 'T=$(pwd); $T x']) {
+      expect(passes(cmd), cmd).toEqual(['asWritten'])
+    }
+    for (const cmd of ['T=ls; $T -la', 'T=npx; $T -y netlify-cli@17', 'export T=ls; "${T}" -la']) {
+      expect(passes(cmd), cmd).toEqual(['asWritten', 'byValue'])
+    }
+    // a denial as written ends the call in one pass
+    expect(passes('npx -y evil-pkg; T=ls; $T')).toEqual(['asWritten'])
+  })
 })
 
 // A `[` with no closing `]` threw in the glob RegExp, and the hook failed closed on any such command (measured

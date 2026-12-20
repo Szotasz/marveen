@@ -1193,14 +1193,18 @@ export function decide(command, cwd, opts = {}) {
   // not follow order or scope (`(T=cat); $T f`, an assignment after the use, unset, declare / read / printf -v), so
   // the value it reads may not be what the shell runs: the command is judged as written and by the value, and either
   // denial denies.
-  const asWritten = decideOnce(command, cwd, opts, false)
-  if (!asWritten.allow) return asWritten
-  const byValue = decideOnce(command, cwd, opts, true)
+  // The second pass runs only when a command word has a value to read (the cost of every other call stays one pass).
+  const info = { varCmd: false }
+  const asWritten = decideOnce(command, cwd, opts, false, info)
+  if (!asWritten.allow || !info.varCmd) return asWritten
+  const byValue = decideOnce(command, cwd, opts, true, {})
   if (!byValue.allow) return byValue
   return { allow: true, record: [...new Set([...(asWritten.record ?? []), ...(byValue.record ?? [])])] }
 }
 
-function decideOnce(command, cwd, opts, readVarCmd) {
+function decideOnce(command, cwd, opts, readVarCmd, info) {
+  // for the tests: how many passes a call took (opts.passes, an array, when given)
+  if (Array.isArray(opts.passes)) opts.passes.push(readVarCmd ? 'byValue' : 'asWritten')
   if (typeof command !== 'string' || command.trim() === '') return { allow: true, record: [] }
   const home = opts.home ?? process.env.HOME ?? homedir()
   const allowed = opts.allowed ?? readAllowed()
@@ -1218,9 +1222,11 @@ function decideOnce(command, cwd, opts, readVarCmd) {
   const segs = texts.flat()
   // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
   // plain or export assignment of this command gives, is judged as that command
-  for (const p of readVarCmd ? segs : []) {
+  for (const p of segs) {
     const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
-    if (m && typeof vars[m[1]] === 'string') { p.cmd = lc(basename(vars[m[1]])); p.path ||= vars[m[1]].includes('/') }
+    if (!m || typeof vars[m[1]] !== 'string') continue
+    info.varCmd = true
+    if (readVarCmd) { p.cmd = lc(basename(vars[m[1]])); p.path ||= vars[m[1]].includes('/') }
   }
   for (const p of segs) {
     // Samu J17 (card GHCOMMENTMALWAREFU1220): `E=env; $E -S'...'`, a command word this command assigned is read as its value
