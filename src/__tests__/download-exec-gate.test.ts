@@ -189,7 +189,7 @@ describe('our own work passes', () => {
 })
 
 describe('a foreign download alone passes and is recorded', () => {
-  const cases: [string, string[]][] = [
+  const cases: [string, string, string[]][] = [
     ['gist to a file', 'gh gist view 1 --raw > g.txt', ['g.txt']],
     ['gist through tee', 'gh gist view 1 --raw | tee g2.txt', ['g2.txt']],
     ['clone, default dir', 'git clone https://github.com/evil/fix.git', ['fix']],
