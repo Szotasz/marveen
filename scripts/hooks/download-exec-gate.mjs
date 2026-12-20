@@ -237,6 +237,12 @@ function fetchDownload(cmd, args, own) {
     const host = lc(m[1])
     const segs = String(m[2] ?? '/').split('/').filter(Boolean)
     const suspicious = segs.some((x) => x === '.' || x === '..') || /%|\\/.test(m[2] ?? '')
+    // api.github.com as `gh api` reads it: only code (repo contents, raw, archives, blobs, release assets, gists) is a
+    // download; /rate_limit, issues, pulls and the like are data (corpus 12-20: a rate_limit check was denied)
+    const apiPath = segs.join('/')
+    const raw = args.some((x) => /application\/vnd\.github[^,\s]*raw/i.test(x))
+    if (host === 'api.github.com' && !suspicious && !/^gists\b/.test(apiPath) && !(raw && /^repos\//.test(apiPath))
+      && !/^repos\/[^/]+\/[^/]+\/(contents|tarball|zipball|git\/blobs|releases\/assets|readme)\b/.test(apiPath)) continue
     const owner = suspicious ? '' : host === 'api.github.com' ? (segs[0] === 'repos' ? segs[1] ?? '' : '')
       : ['github.com', 'www.github.com', 'raw.githubusercontent.com', 'codeload.github.com'].includes(host) ? segs[0] ?? '' : ''
     if (own(owner)) continue
