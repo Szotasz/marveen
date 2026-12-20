@@ -2657,6 +2657,8 @@ window._i18n.en = {
 
   // --- Connector toasts ---
   'connectors.toast.mcp_refreshed': 'MCP list refreshed ({n} global connectors)',
+  'connectors.toast.path_not_absolute': 'Enter the full path of the folder, starting with a slash (/)',
+  'connectors.toast.path_not_found': 'There is no such folder on this machine',
   'connectors.toast.deleted':    'Connector deleted',
   'connectors.toast.assignment_updated': 'Agent assignment updated',
   'connectors.toast.assignment_error': 'Assignment error',

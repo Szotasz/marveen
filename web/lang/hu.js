@@ -2660,6 +2660,8 @@ window._i18n.hu = {
 
   // --- Connector toasts ---
   'connectors.toast.mcp_refreshed': 'MCP lista frissítve ({n} globális connector)',
+  'connectors.toast.path_not_absolute': 'A mappa teljes útvonalát add meg, perjellel (/) az elején',
+  'connectors.toast.path_not_found': 'Nincs ilyen mappa ezen a gépen',
   'connectors.toast.deleted':    'Connector törölve',
   'connectors.toast.assignment_updated': 'Ügynök-hozzárendelés frissítve',
   'connectors.toast.assignment_error': 'Hiba a hozzárendelés során',

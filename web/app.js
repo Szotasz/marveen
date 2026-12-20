@@ -12800,6 +12800,8 @@ function trashIcon() {
 
 const connectorGrid = document.getElementById('connectorGrid')
 const connectorStats = document.getElementById('connectorStats')
+// Lives inside connectorGrid, which every load empties: kept here, because the page cannot find it once it is out.
+const externalPathsPanel = document.getElementById('externalPathsSection')
 const connectorModalOverlay = document.getElementById('connectorModalOverlay')
 const connectorDetailOverlay = document.getElementById('connectorDetailOverlay')
 const catalogInstallOverlay = document.getElementById('catalogInstallOverlay')
@@ -13172,10 +13174,6 @@ if (document.readyState === 'loading') {
 }
 
 function renderConnectors() {
-  // Detach panels that live inside connectorGrid before innerHTML wipes them
-  const _extPathsPanel = document.getElementById('externalPathsSection')
-  if (_extPathsPanel) _extPathsPanel.remove()
-
   // Stats
   if (connectors.length === 0 && connectorCacheWarming) {
     connectorStats.innerHTML = ''
@@ -13347,13 +13345,13 @@ function renderConnectors() {
   }
 
   // === Külső projektek ===
-  if (externalProjectScopes.length > 0 || _extPathsPanel) {
+  if (externalProjectScopes.length > 0 || externalPathsPanel) {
     const extHeading = document.createElement('div')
     extHeading.className = 'connector-group-heading'
     extHeading.textContent = t('connectors.heading.external')
     connectorGrid.appendChild(extHeading)
 
-    if (_extPathsPanel) connectorGrid.appendChild(_extPathsPanel)
+    if (externalPathsPanel) connectorGrid.appendChild(externalPathsPanel)
 
     for (const ps of externalProjectScopes) {
       const projLabel = ps.slice('project:external/'.length)
@@ -15109,7 +15107,11 @@ async function loadExternalPaths() {
       body: JSON.stringify({ path: val }),
     })
     const data = await res.json()
-    if (data.error) { showToast(data.error, 'error'); return }
+    if (data.error) {
+      const known = data.code === 'path_not_absolute' || data.code === 'path_not_found'
+      showToast(known ? t('connectors.toast.' + data.code) : data.error, 'error')
+      return
+    }
     input.value = ''
     loadExternalPaths()
     loadConnectors()

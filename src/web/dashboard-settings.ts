@@ -46,10 +46,11 @@ export function getExternalProjectPaths(): string[] {
   return read().externalProjectPaths || []
 }
 
-export function addExternalProjectPath(raw: string): { paths: string[], error?: string } {
-  if (!raw || !isAbsolute(raw)) return { paths: getExternalProjectPaths(), error: 'Absolute path required' }
+/** `code` names the reason of a refusal for the page, which tells it in its own language. */
+export function addExternalProjectPath(raw: string): { paths: string[], error?: string, code?: 'path_not_absolute' | 'path_not_found' } {
+  if (!raw || !isAbsolute(raw)) return { paths: getExternalProjectPaths(), error: 'Absolute path required', code: 'path_not_absolute' }
   const p = resolve(raw)
-  if (!existsSync(p) || !statSync(p).isDirectory()) return { paths: getExternalProjectPaths(), error: 'Directory does not exist' }
+  if (!existsSync(p) || !statSync(p).isDirectory()) return { paths: getExternalProjectPaths(), error: 'Directory does not exist', code: 'path_not_found' }
   const s = read()
   const list = s.externalProjectPaths || []
   if (list.includes(p)) return { paths: list }
