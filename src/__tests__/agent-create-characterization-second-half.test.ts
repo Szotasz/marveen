@@ -117,6 +117,9 @@ describe('POST /api/agents after the base writes: the personality', () => {
     })
     expect(read(name, 'CLAUDE.md')).toContain('leírás X')
     expect(read(name, 'CLAUDE.md')).toContain(`# ${name}`)
+    // The shared rules come with the template: nothing adds them later.
+    const sc = await vi.importActual<typeof import('../web/agent-scaffold.js')>('../web/agent-scaffold.js')
+    expect(read(name, 'CLAUDE.md')).toContain(`\n\n${await sc.claudeMdFixedSections(name)}\n\n<!-- BEGIN GENERATED: fleet-roster `)
     expect(existsSync(file(name, 'SOUL.md'))).toBe(true)
     expect(read(name, PERSONALITY_PENDING_SENTINEL)).toMatch(/\nllm timeout\n$/)
   })
