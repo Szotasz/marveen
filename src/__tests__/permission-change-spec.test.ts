@@ -37,8 +37,8 @@ const CALLS: Array<{ op: string; input: Record<string, unknown> }> = [
   { op: 'gdrive.shareFile', input: { fileId: '1', emailAddress: ['a@b.c', 'd@e.f'], role: 'reader', type: 'user', zzz: [], aaa: {} } },
   { op: 'gdrive.addPermission', input: { fileId: 'a\u007fb', emailAddress: 'a@b.hu', role: 'reader', type: 'user', emailMessage: 'a\u007fb', extra: { k: 'a\u007fb' } } },
   // GCALGROMZOKIND1219: the calendar ops (with and without a notification field, a default and a schema without one);
-  // an attendee object in sorted key order, as NESTED_UNSORTED says why
-  { op: 'cocal.create-event', input: { calendarId: 'primary', summary: 'Könyvelés 🙂', start: '2026-12-22T10:00:00+01:00', attendees: [{ displayName: 'Á', email: 'a@b.hu' }], visibility: 'public' } },
+  // an attendee object not in sorted key order (the gate shows it sorted, as NESTED_UNSORTED says)
+  { op: 'cocal.create-event', input: { calendarId: 'primary', summary: 'Könyvelés 🙂', start: '2026-12-22T10:00:00+01:00', attendees: [{ email: 'a@b.hu', displayName: 'Á' }], visibility: 'public' } },
   { op: 'cocal.update-event', input: { calendarId: 'primary', eventId: 'e1', addedAttendeeEmails: ['x@y.z'], removedAttendeeEmails: [] } },
   { op: 'calendar.create_event', input: { summary: 'x', startTime: '10:00', attendeeEmails: ['a@b.c'], notificationLevel: 'NONE' } },
   { op: 'calendar.respond_to_event', input: { eventId: 'e2', responseStatus: 'accepted', responseComment: 'Ott leszek.\u2028' } },
@@ -131,7 +131,6 @@ describe('parity with the gate: the real python renderer (F3, Samu 105586 S2/S5)
     expect(v.ok && v.verified.block).toBe(py.rows[0].block)
     expect(v.ok && v.verified.agentText).toBe('Előtte.\n\n\nUtána.')
     for (const [i, c] of CALLS.entries()) {
-      if (i === NESTED_UNSORTED) continue
       const row = filed(i)
       const other = row.category === 'calendar_invite' ? 'permission_change' : 'calendar_invite'
       expect(code(await filing(row)), `call #${i} ${c.op}`).toBe('ok')
@@ -140,12 +139,10 @@ describe('parity with the gate: the real python renderer (F3, Samu 105586 S2/S5)
       expect(await verifyGateRow({ ...row, category: other } as Approval), `call #${i} as the other category`).toBeNull()
     }
   })
-  it('a nested object whose keys the call did not send sorted: the stored canonical payload shows them sorted, so the hook-made block is not found; the refusal carries the block of the stored payload', async () => {
-    expect(CALLS[NESTED_UNSORTED].input.options).toEqual({ scopes: ['a', 'b'], n: 3 })
-    const r = await filing(filed(NESTED_UNSORTED))
-    expect(code(r)).toBe('block_missing')
-    expect(!r.ok && r.recipe!.anchor).toBe(py.rows[NESTED_UNSORTED].anchor)
-    expect(!r.ok && r.recipe!.block).toContain('mezo.options: {"n": 3, "scopes": ["a", "b"]}')
+  it('a nested object whose keys the call did not send sorted: the gate shows it sorted, as the stored canonical payload renders it, so the filing verifies', async () => {
+    expect(Object.keys(CALLS[NESTED_UNSORTED].input.options as object)).toEqual(['scopes', 'n'])
+    expect(py.rows[NESTED_UNSORTED].block).toContain('mezo.options: {"n": 3, "scopes": ["a", "b"]}')
+    expect(code(await filing(filed(NESTED_UNSORTED)))).toBe('ok')
   })
   it('a DEL (0x7f) in a string value, filed exactly as the gate says: verified (Samu 3600 review asked; measured)', async () => {
     expect(py.rows[DEL_IN_VALUE].block).toContain('"a\\u007fb"')

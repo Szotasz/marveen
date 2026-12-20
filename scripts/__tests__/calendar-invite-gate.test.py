@@ -733,7 +733,15 @@ with tempfile.TemporaryDirectory() as td:
         ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "colorId": -0.0}),
         ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "summary": "Új\u2028sor \U0001F600 ő"}),
     ]
-    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS:
+    # A nested object in the call's own key order: the filed payload is the sorted canonical JSON, so the hook's block
+    # must not depend on the call's key order, or the dashboard renders another block and refuses the filing.
+    NESTED_CALLS = [
+        ("mcp__google-drive__createCalendarEvent", {"summary": "x", "attendees": [
+            {"email": "v@pelda.hu", "displayName": "Vendeg Elek", "additionalGuests": 2}]}),
+        ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "reminders": {
+            "useDefault": False, "overrides": [{"minutes": 10, "method": "popup"}]}}),
+    ]
+    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS:
         code, _, err = run(root, call(tool, ti))
         anchor, block, canon = parse_deny(err)
         suffix = tool.rsplit("__", 1)[-1]

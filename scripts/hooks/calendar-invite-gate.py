@@ -186,7 +186,9 @@ def canonical(op, tool_input):
 def _show(v):
     # JSON-quoted and ASCII-escaped, so no newline or U+2028/U+2029/U+0085 in a
     # value can forge a summary line; the anchor (canonical) is not affected.
-    return json.dumps(v, ensure_ascii=True)
+    # Sorted keys: the dashboard renders the filed (sorted canonical) payload, so a nested object must read the same
+    # whatever key order the call used (GSHAREDFOLDERGATE1219).
+    return json.dumps(v, ensure_ascii=True, sort_keys=True)
 
 
 def _addresses(v):
