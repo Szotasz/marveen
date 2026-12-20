@@ -143,6 +143,20 @@ describe('the child process', () => {
       expect(parseGateRenderLine(`${JSON.stringify(bad)}\n`), JSON.stringify(bad)).toEqual({ ok: false, code: 'bad_output' })
     }
   })
+  it('a valid object JSON.parse would still take over more than one line is bad_output: the form is exactly one line', () => {
+    // The mutation run Samu asked for (105715, on fc18246e): with only the trailing-newline check left, no test failed, because two
+    // full lines already fail JSON.parse. These do not: JSON.parse skips the whitespace around one object.
+    const good = { ok: true, category: 'permission_change', anchor: A64, block: 'b', canon: 'c', public: false }
+    const line = JSON.stringify(good)
+    for (const [name, out] of [
+      ['a trailing blank line', `${line}\n\n`],
+      ['a leading blank line', `\n${line}\n`],
+      ['pretty-printed', `${JSON.stringify(good, null, 2)}\n`],
+    ]) {
+      expect(JSON.parse(out), name).toEqual(good)
+      expect(parseGateRenderLine(out), name).toEqual({ ok: false, code: 'bad_output' })
+    }
+  })
 })
 
 describe('the limits', () => {
