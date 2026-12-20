@@ -11,7 +11,7 @@ import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-c
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
 import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END, SUPERSEDED_GATE_BLOCK } from '../web/permission-change-spec.js'
 import { _setGateRendererForTest, type GateRenderResult } from '../web/gate-block-render.js'
-import { postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
+import { getDecision, postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 import { logger } from '../logger.js'
 import { formatExpiry } from '../web/approval-texts.js'
@@ -957,7 +957,34 @@ describe('a Gromzo row and its request\'s time', () => {
       expect(await gromzoDecisionTick(gone.deps)).toEqual([])
       expect(f.alerts).toEqual([])
     })
+    it(`${when}: mxd says the row expired (GDASHREPOSTEXPIRED1220): closed, no alert, never read again`, async () => {
+      const a = await postedThenExpired(sweep)
+      const f = fake((r) => (r.verb === 'decision_get' ? { ok: true, state: 'expired', hash: MXD_HASH } : { ok: true }))
+      expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_closed' }])
+      expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'mxd_expired' })
+      expect(await gromzoDecisionTick(f.deps)).toEqual([])
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+      expect(f.alerts).toEqual([])
+    })
   }
+  it('GDASHREPOSTEXPIRED1220: a live request whose row mxd expired first: closed, one alert, the request stays open, nothing spent', async () => {
+    const a = withLife(request(), 3600)
+    expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
+    const f = fake((r) => (r.verb === 'decision_get' ? { ok: true, state: 'expired', hash: MXD_HASH } : { ok: true }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'mxd_expired' }])
+    expect(await gromzoDecisionTick(f.deps)).toEqual([])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+    expect(f.alerts).toHaveLength(1)
+    for (const want of ['[agent_create]', a.id, 'lejárt az mxd-ben', 'A dashboardon dönthető el.']) expect(f.alerts[0]).toContain(want)
+    expect(getApproval(a.id)!.status).toBe('pending')
+    expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'mxd_expired' })
+  })
+  it('getDecision: an expired row needs its hash like any other; an unknown state is still bad_reply', async () => {
+    const get = (reply: Record<string, unknown>) => getDecision(fake(() => reply).deps.call, 'row-00000001')
+    expect(await get({ ok: true, state: 'expired', hash: MXD_HASH })).toEqual({ ok: true, state: 'expired', hash: MXD_HASH })
+    expect(await get({ ok: true, state: 'expired' })).toEqual({ ok: false, code: 'bad_reply' })
+    expect(await get({ ok: true, state: 'withdrawn', hash: MXD_HASH })).toEqual({ ok: false, code: 'bad_reply' })
+  })
   it('a request PATCHed to timeout before its timeout_at, then approved on the phone: not spent, one alert (Dani 6421956631)', async () => {
     const a = withLife(request(), 3600)
     expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
