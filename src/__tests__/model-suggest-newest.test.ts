@@ -42,6 +42,12 @@ describe('the suggested Sonnet and Haiku are the newest ones the picker offers',
     expect(suggestForAgent('a', 'claude-opus-5', GENERAL, 0, {}, claudeSupportForCli(null)).suggestedModel).toBe('claude-sonnet-5-5')
   })
 
+  it('a CLI too old for every model of the family still gets the newest one', () => {
+    const none = { ...claudeSupportForCli('2.1.200'), unsupported: CLAUDE_PICKER_MODELS.map(m => ({ id: m.id.replace('[1m]', ''), minCli: '9.9.9' })) }
+    expect(newestClaudeModel('sonnet', none)).toBe(newestClaudeModel('sonnet'))
+    expect(newestClaudeModel('haiku', none)).toBe(newestClaudeModel('haiku'))
+  })
+
   it('the route hands the installed CLI to the suggestion', () => {
     const route = readFileSync(new URL('../web/routes/agents.ts', import.meta.url), 'utf-8')
     const body = route.slice(route.indexOf("path === '/api/agents/model-suggest'"), route.indexOf("path === '/api/agents' && method === 'POST'"))
