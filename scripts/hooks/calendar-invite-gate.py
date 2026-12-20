@@ -46,8 +46,9 @@ the table is denied, and a key outside the tool's measured key set asks for the
 permission_change approval, so a server update cannot open a gap silently. A tool
 that puts a new or existing file into a folder (G_PLACE) passes without an
 approval only when it makes new content from the call itself and names one
-folder ID, exactly, from the owner-written store/drive-allowed-folders.json; a
-path, a missing target, a local file or existing content always asks. The
+folder ID, exactly, from the owner-written store/drive-allowed-folders.json or
+the owner's work folder (the OWNER_DRIVE_FOLDER setting); a path, a missing
+target, a local file or existing content always asks. The
 drive-google server's known readers pass by name; its other tools are denied.
 Tools that edit an existing file in place pass (a stated limit: the file's
 sharing was decided when it was shared).
@@ -300,6 +301,7 @@ ACCOUNT_ALIAS_RX = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # fullmatch
 MENTION_RX = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+|(?:^|\s)[+@]\S")
 FOLDER_ID_RX = re.compile(r"[A-Za-z0-9_-]{10,100}")  # fullmatch
 ALLOWED_FOLDERS_PATH = os.path.join(STORE_DIR, "drive-allowed-folders.json")
+OVERRIDES_PATH = os.path.join(STORE_DIR, "config-overrides.json")
 # drive-google's measured readers, by name on that server only: the shared READ_ONLY suffix table mixes servers, so a
 # drive-google writer named like another server's reader would pass there (Dani 47484). Anything else but
 # request_access is denied: its write schemas are not inventoried, so no faithful owner summary exists (D4).
@@ -474,8 +476,9 @@ def _unique_pairs(pairs):
 def render_block(raw):
     """--render-block (GSHAREDFOLDERGATE1219): the dashboard's check of a filed request. `raw` is the request's stored
     action_payload, byte for byte. Returns {"ok": true, category, anchor, block, canon, public} or {"ok": false, code,
-    detail}; code is one of bad_payload, unknown_op, bad_key, not_gated, internal. Reads no DB and no level; the one file
-    it may read is the allowed-folder list (read_allowed_folders), for a placement, as the hook does."""
+    detail}; code is one of bad_payload, unknown_op, bad_key, not_gated, internal. Reads no DB and no level; the files it
+    may read are the allowed-folder list and the owner's work folder (read_allowed_folders, read_owner_work_folder), for
+    a placement, as the hook does."""
     def no(code, detail):
         return {"ok": False, "code": code, "detail": detail}
     try:
@@ -594,6 +597,24 @@ def read_allowed_folders():
         return frozenset()
 
 
+def read_owner_work_folder():
+    """GSHAREDFOLDERGATE1219 D2 (the owner, 2026-12-20: the work folder is an exception already): the OWNER_DRIVE_FOLDER
+    folder ID as store/config-overrides.json holds it, or None. The key is overrides-only (its registry `loosens`,
+    src/config-registry.ts): only an owner session sets it through the Settings route (src/web/routes/settings.ts), no
+    tool or script writes the file (db-write-gate PROTECTED_INSTALL_PATHS), and a .env line never counts, so none is
+    read here. Any problem (missing or unreadable file, another shape, a value that is not one folder ID): None, the
+    placement asks. Read apart from the list, so a damaged list does not drop the work folder, nor the other way round."""
+    try:
+        with open(OVERRIDES_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+        v = data.get("OWNER_DRIVE_FOLDER") if isinstance(data, dict) else None
+        if isinstance(v, str) and FOLDER_ID_RX.fullmatch(v.strip()):
+            return v.strip()
+    except Exception:  # noqa: BLE001 -- an unreadable setting is no exception
+        pass
+    return None
+
+
 def gdrive_verdict(name, ti):
     """A google-drive tool by its GDRIVE_TOOLS class: None (not in the table), ("pass",), ("write",) for the
     WRITE_TOOLS path, or ("ask", notes) for the permission_change approval, the notes saying why."""
@@ -644,9 +665,10 @@ def gdrive_verdict(name, ti):
         if isinstance(target, str) and "/" in target:
             notes.append("UT: a szerver a hianyzo mappakat letre is hozhatja")
         return ("ask", notes)
-    if target in read_allowed_folders():
+    if target in read_allowed_folders() or target == read_owner_work_folder():
         return ("pass",)
-    return ("ask", [tline, "ok: a celmappa nincs az engedett listan (store/drive-allowed-folders.json)"])
+    return ("ask", [tline, "ok: a celmappa nincs az engedett listan (store/drive-allowed-folders.json),"
+                           " es nem a gazda munkamappaja (OWNER_DRIVE_FOLDER)"])
 
 
 def read_calendar_level():

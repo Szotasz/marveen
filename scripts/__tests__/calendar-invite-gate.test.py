@@ -823,6 +823,56 @@ with tempfile.TemporaryDirectory() as td:
           asked(gd("uploadFile", {"fileId": "f1", "contentBase64": "eA==", "convertToGoogleFormat": True})))
     check("place: uploadFile, a new file into the allowed folder -> passes",
           passed(gd("uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": FID})))
+
+    # D2 (the owner, 2026-12-20): the work folder, the OWNER_DRIVE_FOLDER setting as the owner's overrides file holds
+    # it, is an allowed folder too, read apart from the list.
+    WORK = "1WoRkFoLdEr_-0123"
+    ov = os.path.join(pl, "store", "config-overrides.json")
+
+    def set_overrides(text):
+        with open(ov, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    set_list(json.dumps({"folders": []}))
+    check("D2 place: no overrides file -> a doc into the work folder ID asks",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK)), "nem a gazda munkamappaja (OWNER_DRIVE_FOLDER)"))
+    set_overrides(json.dumps({"OWNER_DRIVE_FOLDER": WORK, "DASHBOARD_LANG": "hu"}))
+    for who_name, who in (("sub-agent", run), ("main session", run_main)):
+        check(f"D2 place: a new doc into the work folder, empty list, {who_name} -> passes",
+              passed(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK), who)))
+    check("D2 place: uploadFile, a new file into the work folder -> passes",
+          passed(gd("uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": WORK})))
+    r = gd("createGoogleDoc", dict(DOC, parentFolderId=OTHER))
+    check("D2 place: another folder still asks, the reason names the list and the work folder",
+          asked(r, "nincs az engedett listan (store/drive-allowed-folders.json), es nem a gazda munkamappaja"), r[3][:300])
+    for label, tool, ti in (("moveItem", "moveItem", {"itemId": "f1", "destinationFolderId": WORK}),
+                            ("a local upload", "uploadFile", {"localPath": "/tmp/a.pdf", "parentFolderId": WORK})):
+        check(f"D2 place: {label} into the work folder -> still asks (D5/D6)", asked(gd(tool, ti)))
+    check("D2 place: the work folder ID with a suffix -> asks (exact ID only)",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK + "x"))))
+    set_list("{nem json")
+    check("D2 place: a damaged list does not drop the work folder",
+          passed(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK))))
+    set_list(json.dumps({"folders": [{"id": FID}]}))
+    set_overrides(json.dumps({"OWNER_DRIVE_FOLDER": f"  {WORK}\n"}))
+    check("D2 place: the setting with surrounding whitespace counts as the ID",
+          passed(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK))))
+    for label, text in (("not JSON", "{nem json"), ("not an object", json.dumps([WORK])),
+                        ("the key missing", json.dumps({"DASHBOARD_LANG": "hu"})), ("empty", json.dumps({"OWNER_DRIVE_FOLDER": ""})),
+                        ("a number", json.dumps({"OWNER_DRIVE_FOLDER": 12345678901})),
+                        ("a list", json.dumps({"OWNER_DRIVE_FOLDER": [WORK]})),
+                        ("an URL", json.dumps({"OWNER_DRIVE_FOLDER": f"https://drive.google.com/drive/folders/{WORK}"})),
+                        ("two IDs", json.dumps({"OWNER_DRIVE_FOLDER": f"{WORK},{OTHER}"}))):
+        set_overrides(text)
+        r = gd("createGoogleDoc", dict(DOC, parentFolderId=WORK))
+        check(f"D2 place: setting {label} -> the work folder asks, the list still works",
+              asked(r, "nem a gazda munkamappaja") and passed(gd("createGoogleDoc", dict(DOC, parentFolderId=FID))), r[2][:200])
+    os.remove(ov)
+    with open(os.path.join(pl, ".env"), "w", encoding="utf-8") as fh:
+        fh.write(f"OWNER_DRIVE_FOLDER={WORK}\n")
+    check("D2 place: a .env line never counts (overrides-only key) -> asks",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK)), "nem a gazda munkamappaja"))
+    os.remove(os.path.join(pl, ".env"))
     # T6: a key outside the measured set asks, whatever the class.
     for label, tool, ti in (("a placement", "createGoogleDoc", dict(DOC, parentFolderId=FID, folderPath="/x")),
                             ("an in-place edit", "insertText", {"documentId": "d1", "text": "x", "index": 1, "parentFolderId": FID}),
@@ -980,6 +1030,16 @@ with tempfile.TemporaryDirectory() as td:
           out.get("ok") is False and out.get("code") == "not_gated", repr(out)[:200])
     code, _, _ = run(pr_root, call("mcp__google-drive__uploadFile", into["input"]))
     check("hook: that placement into the listed folder -> allowed", code == 0, f"exit={code}")
+    # D2: the render reads the work folder as the hook does.
+    work_into = {"op": "gdrive.uploadFile", "input": {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": "1WoRkFoLdEr_-0123"}}
+    _, out, _ = render(json.dumps(work_into).encode(), pr_root)
+    check("render: a placement into the work folder with no setting -> rendered",
+          out.get("ok") is True and "nem a gazda munkamappaja" in out.get("block", ""), repr(out)[:200])
+    with open(os.path.join(pr_root, "store", "config-overrides.json"), "w", encoding="utf-8") as fh:
+        json.dump({"OWNER_DRIVE_FOLDER": "1WoRkFoLdEr_-0123"}, fh)
+    _, out, _ = render(json.dumps(work_into).encode(), pr_root)
+    check("render: the same placement once the work folder is set -> not_gated, as the hook lets it through",
+          out.get("ok") is False and out.get("code") == "not_gated", repr(out)[:200])
 
     good = {"op": "gdrive.shareFile", "input": {"fileId": "f1"}}
     for name, raw, code in (
