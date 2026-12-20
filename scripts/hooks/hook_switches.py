@@ -62,6 +62,7 @@ DEFAULT_NON_DISABLEABLE = frozenset({
     "credential-gate",
     "destructive-gate",
     "npm-symlink-gate",         # no package install through a symlinked node_modules (NPMSYMLINK1020)
+    "download-exec-gate",       # nothing fetched from a foreign source is run (GHCOMMENTMALWARE1220)
     "shell-rescan-guard",       # a Bash command whose own text the shell would re-scan
     "secret-gate",
     "sender-role-gate",
