@@ -90,10 +90,12 @@ function refuse(code: GateFilingCode, recipe?: GateRecipe): Extract<GateFilingRe
 export async function verifyGateFiling(f: {
   category: string; agentId: string; description: string; payload: string; contentHash: string | null | undefined
   checkMimics: boolean; timeoutAt?: number | null
+  /** the renderer's per-requester slot; default the requester (a filing) */
+  renderKey?: string
 }): Promise<GateFilingResult> {
   if (!isRequesterName(f.agentId)) return refuse('bad_requester')
   let render
-  try { render = await renderGateBlock(f.payload, f.agentId) } catch { render = { ok: false as const, code: 'bad_output' as const } }
+  try { render = await renderGateBlock(f.payload, f.renderKey ?? f.agentId) } catch { render = { ok: false as const, code: 'bad_output' as const } }
   // the gate's internal error is the renderer's failure to the agent: 503, try again (the plan's table)
   if (!render.ok) return refuse(render.code === 'internal' ? 'bad_output' : render.code)
   const recipe: GateRecipe = { block: render.block, canon: render.canon, anchor: render.anchor }
@@ -108,6 +110,9 @@ export async function verifyGateFiling(f: {
   }
 }
 
+/** verifyGateRow's renderer slot: this prefix and the requester (a requester name has no ':', so no filing shares it). */
+export const GATE_POST_RENDER_KEY_PREFIX = 'post:'
+
 /** The stored row's call, only when the gate verifies it (verifyGateFiling, the mimics check included: the result goes
  *  to the owner's Gromzo app). Null for anything else, a row of another category or without a payload too. */
 export async function verifyGateRow(approval: Approval): Promise<VerifiedPermissionChange | null> {
@@ -116,6 +121,9 @@ export async function verifyGateRow(approval: Approval): Promise<VerifiedPermiss
   const v = await verifyGateFiling({
     category: approval.category, agentId: approval.agent_id, description: approval.action_description ?? '',
     payload: approval.action_payload, contentHash: approval.content_hash, checkMimics: true, timeoutAt: approval.timeout_at ?? null,
+    // the post's own slot: the same requester filing its next request at once must not leave this card unposted ('busy');
+    // a post follows only a verified filing, so a requester holds at most one filing and one post slot (Dani 47607 K3)
+    renderKey: `${GATE_POST_RENDER_KEY_PREFIX}${approval.agent_id}`,
   })
   return v.ok ? v.verified : null
 }

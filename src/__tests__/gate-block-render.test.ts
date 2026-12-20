@@ -169,6 +169,10 @@ describe('the limits', () => {
     expect((await renderGateBlock('{}', 'b')).ok).toBe(true)
     expect((await first).ok).toBe(true)
     expect((await renderGateBlock('{}', 'a')).ok).toBe(true)
+    // a Gromzo post's slot (verifyGateRow: 'post:' + the requester) is not the requester's filing slot
+    const filing = renderGateBlock('{}', 'a')
+    expect((await renderGateBlock('{}', 'post:a')).ok).toBe(true)
+    expect((await filing).ok).toBe(true)
   }, 20_000)
   it('the test seam replaces the whole render', async () => {
     _setGateRendererForTest(async (payload, requester) => ({ ok: false, code: payload === requester ? 'busy' : 'timeout' }))

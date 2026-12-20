@@ -412,6 +412,13 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     expect(gateRenders).toBe(1)
     expect(f.calls.find((c) => c.verb === 'decision_post')!.expires_in).toBe(7 * 86400)
   })
+  it('the post renders in its own slot, not the requester\'s filing slot: the same agent filing its next request at once does not leave this card unposted', async () => {
+    const a = permRequest()
+    const keys: string[] = []
+    _setGateRendererForTest(async (payload, requester) => { keys.push(requester); return fakeGateRender(payload) })
+    expect(await postApprovalToGromzo(a, 'hu', fake(ready).deps)).toBe('posted')
+    expect(keys).toEqual(['post:marveen'])
+  })
   it('a gate render that fails (busy, timeout, unavailable): not posted, not_verifiable', async () => {
     for (const code of ['busy', 'timeout', 'unavailable'] as const) {
       const a = permRequest()
