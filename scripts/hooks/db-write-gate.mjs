@@ -5056,10 +5056,64 @@ function mcpVerdict(m, opts) {
   return worst
 }
 
+// GDRIVELOCALPATHSECRET1219 (Marveen 105392, Dani 47488): the local files no uploader may send off the machine, for
+// EVERY caller (the main session reads the most foreign text), and with no approval path: this gate reads no approval,
+// so a valid one for the same call changes nothing here. The set is wider than the Read() rules it covers (the drift
+// test in src/__tests__/mcp-upload-secret-gate.test.ts holds every Read() path of src/web/agent-scaffold.ts inside it):
+//   - the install's whole store/ and everything under it: it holds the tokens, the vault key, the rotation backups
+//     (.claude-oauth-token.bak.rotation.*), agent-tokens/ and the files no name list knows yet; nothing to deliver
+//     lives there (deliverables are under workspace/ and agents/*/work);
+//   - the Read() floor: ~/.ssh, ~/.aws, ~/.gnupg, and a .env (or .env.*) by name anywhere;
+//   - the sub-agent Read() names under any store/ directory (the //**/store/<name> form);
+//   - a Claude login (.credentials.json in any config dir), the gh, gcloud and docker logins, the product's Google
+//     logins (~/.gmail-mcp, ~/.config/google-drive-mcp, ~/.config/google-calendar-mcp, the service-account key
+//     ~/.config/marveen/google-service-account.json), and by name .claude.json (and its .claude.json.* backups: the
+//     MCP servers' env keys live there, Dani 47533), .git-credentials,
+//     .netrc, .npmrc, .pypirc, gcp-oauth.keys.json and private key files.
+// Judged on the real path (a symlink or a "..", the deepest existing ancestor resolved) AND on the given spelling, from
+// the payload cwd, the project dir and the install root (a relative source is relative to the SERVER's cwd, which this
+// gate cannot see). Stated limit: a path rule cannot see a COPY of a secret under a free name.
+// the product's own Google logins (src/google-api.ts, the Gmail and Drive MCP token dirs) and the gcloud and docker
+// logins too (Dani 47499); a file entry is matched exactly, a directory with everything under it
+const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', join('.config', 'gh'), '.gmail-mcp', join('.config', 'google-drive-mcp'),
+  join('.config', 'google-calendar-mcp'), join('.config', 'gcloud'), join('.docker', 'config.json'),
+  join('.config', 'marveen', 'google-service-account.json')]
+const SECRET_STORE_NAMES = new Set(['.dashboard-totp.json', '.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.slack-config-rescue.json'])
+const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.claude\.json(?:\..*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
+function secretForms(abs) {
+  // pathKey resolves the deepest existing ancestor natively: given the raw spelling, a ".." after a symlink is read
+  // from the link's target, as the OS reads it
+  return [...new Set([...pathKey(abs), ...nameForms(abs)])]
+}
+function isSecretForm(f, roots) {
+  if (SECRET_NAME_RX.test(basename(f))) return true
+  const parts = f.split('/')
+  if (parts.length >= 2 && parts[parts.length - 2].toLowerCase() === 'store' && SECRET_STORE_NAMES.has(basename(f).toLowerCase())) return true
+  return roots.some((d) => f === d || f.startsWith(d + '/'))
+}
+export function uploadSourceIsSecret(raw, opts = {}) {
+  const w = String(raw ?? '').trim()
+  if (!w) return false
+  const root = resolve(String(opts.root ?? INSTALL_ROOT))
+  const roots = [...new Set([join(root, 'store'), ...SECRET_HOME_DIRS.map((d) => join(homedir(), d))]
+    .flatMap((d) => [...pathKey(d), ...nameForms(d)]))]
+  const bases = [...new Set([opts.cwd, opts.projectDir, root].filter(Boolean).map((b) => resolve(String(b))))]
+  for (const base of bases) {
+    const given = w === '~' || w.startsWith('~/') ? expandHome(w === '~' ? '~/' : w) : w
+    // the raw join keeps a ".." for the OS to read (realpathSync.native); resolve() reads it lexically
+    const raws = [isAbsolute(given) ? given : `${base}/${given}`, resolve(base, given)]
+    for (const a of raws) if (secretForms(a).some((f) => isSecretForm(f, roots))) return true
+  }
+  return false
+}
+
 export function mcpDecision(toolName, toolInput, opts = {}) {
   const m = mcpFileTargets(toolName, toolInput)
   if (!m) return null
   if (m.dbNamed) return { deny: true, reason: 'db' } // the DB by name, any class, any caller (as the native tools)
+  // GDRIVELOCALPATHSECRET1219: before the class rules and for both callers; an input not read to the end is a deny
+  if (m.uploader && m.truncated) return { deny: true, reason: 'mcp-secret-upload' }
+  if (m.uploader && m.uploads.some((p) => uploadSourceIsSecret(p, opts))) return { deny: true, reason: 'mcp-secret-upload' }
   if (m.cls !== 'other' && (m.missingPath || m.truncated)) return { deny: true, reason: 'mcp-path' }
   if (m.cls === 'other' && opts.subAgent !== true) return { deny: false }
   const r = mcpVerdict(m, opts)
@@ -5752,6 +5806,15 @@ export const MCP_PATH_GATE_MSG =
   'alapertelmezett helyere irna, amit ez a kapu nem lat (vagy a hivas bemenete tul nagy/tul melyen beagyazott, hogy vegigolvassa). ' +
   'Adj meg kifejezett, a munkakonyvtaradon beluli celutat (pl. savePath, save_to, localPath), es egyszeru fajlnevet.' + LIMIT_MSG
 
+// GDRIVELOCALPATHSECRET1219: a secret's path as an upload or attachment source; no approval releases it.
+export const MCP_SECRET_UPLOAD_MSG =
+  'Titok-fajl feltoltese vagy csatolasa TILTOTT (GDRIVELOCALPATHSECRET1219, minden ugynokre, a fo ugynokre is): egy ' +
+  'feltolto MCP-eszkoz (Drive-feltoltes, kep a Doc-ba vagy a diara, level-csatolmany, csatorna-valasz files) helyi forras-utja a telepites store/ ' +
+  'mappajara, a ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.config/gcloud ala, egy Google-, Gmail- vagy Drive-MCP tokenre, ~/.docker/config.json-ra, ' +
+  'egy .env, .credentials.json, .git-credentials, .netrc, .npmrc vagy .pypirc fajlra, vagy privat ' +
+  'kulcsfajlra mutat (a valodi utat nezi, symlink es .. utan is). Jovahagyas sem oldja fel: titkot kifele kuldeni nincs ' +
+  'rendes eset. Ha a feladathoz fajl kell, a szallitando anyag a workspace/ vagy a sajat work/ mappad alatt legyen.' + LIMIT_MSG
+
 // The rescue path is named in the text (Samu 56320 2): the owner's own terminal, or an approval request for it.
 export const RESCUE_DOC = 'docs/db-write-gate.md'
 export const GIT_GATE_MSG =
@@ -5888,7 +5951,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
   try {
     // MCP fast path: a call that names no local path (and is not a known writer missing one) needs no worker
     const mcp = mcpFileTargets(payload?.tool_name, payload?.tool_input)
-    if (mcp && mcp.targets.length === 0 && !mcp.missingPath && !mcp.truncated && !mcp.dbNamed && !mcp.bare.length) allow()
+    if (mcp && mcp.targets.length === 0 && !mcp.missingPath && !mcp.truncated && !mcp.dbNamed && !mcp.bare.length && !mcp.uploads.length) allow()
     const opts = {
       cwd: payload?.cwd,
       subAgent: isSubAgentCaller(process.env.CLAUDE_PROJECT_DIR, INSTALL_ROOT, process.env.CLAUDE_CONFIG_DIR || null),
@@ -5909,7 +5972,8 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
         : verdict.reason === 'quote-undecidable' ? QUOTE_UNDECIDABLE_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
-        : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG))
+        : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG
+        : verdict.reason === 'mcp-secret-upload' ? MCP_SECRET_UPLOAD_MSG : DB_GATE_MSG))
     }
     allow()
   } catch (err) {
