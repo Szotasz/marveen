@@ -665,6 +665,44 @@ function globbed(abs, ledger = null) {
   }
   return globWalk(abs, null)
 }
+// Samu F8 (48386) / card F2: a bracket class is read as the shell reads it. `[!x]` and `[^x]` negate (as a RegExp the
+// `!` was a member and the `^` was escaped to one, so the class matched the opposite of the shell's), a leading `]` is a
+// member, and `[:alpha:]` and the other POSIX names stand for their sets; an unknown name throws, so the part matches
+// every entry (the strict side). Outside a class the translation is the one before.
+const POSIX_CLASS = {
+  alpha: 'a-zA-Z', digit: '0-9', alnum: 'a-zA-Z0-9', upper: 'A-Z', lower: 'a-z', xdigit: '0-9A-Fa-f', space: '\\s',
+  blank: ' \\t', word: '\\w', punct: '!-\\/:-@\\[-`{-~', cntrl: '\\x00-\\x1f\\x7f', print: '\\x20-\\x7e', graph: '\\x21-\\x7e',
+}
+function globRx(lone) {
+  let out = ''
+  for (let i = 0; i < lone.length; i++) {
+    const c = lone[i]
+    if (c === '\\') { if (lone[i + 1] === '[') { out += '\\['; i++ } else out += '\\\\'; continue }
+    if (c === '[') {
+      let j = i + 1
+      const neg = lone[j] === '!' || lone[j] === '^'
+      if (neg) j++
+      let body = ''
+      if (lone[j] === ']') { body += '\\]'; j++ }
+      while (j < lone.length && lone[j] !== ']') {
+        if (lone.startsWith('[:', j)) {
+          const k = lone.indexOf(':]', j + 2)
+          const set = k === -1 ? undefined : POSIX_CLASS[lone.slice(j + 2, k)]
+          if (set === undefined) throw new Error('unknown class')
+          body += set; j = k + 2; continue
+        }
+        body += /[\\\]\[^]/.test(lone[j]) ? '\\' + lone[j] : lone[j]
+        j++
+      }
+      if (j >= lone.length) { out += '\\['; continue } // no closing `]`: a literal `[`, as to the shell
+      out += '[' + (neg ? '^' : '') + body + ']'
+      i = j
+      continue
+    }
+    out += /[.+^${}()|]/.test(c) ? '\\' + c : c === '*' ? '.*' : c === '?' ? '.' : c
+  }
+  return out
+}
 function globWalk(abs, ledger) {
   let walked = 0
   let found = ['/']
@@ -676,9 +714,7 @@ function globWalk(abs, ledger) {
     // gate errs to the strict side.
     const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
     let rx
-    // One pass (GLOBESCAPE1220): escaped in two, the second doubled the first's backslash, so a part with a `.` (`*.sh`)
-    // matched no entry and a recorded file behind it passed (#3708 to here).
-    try { rx = new RegExp('^' + lone.replace(/\\(?!\[)|[.+^${}()|]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') } catch { rx = { test: () => true, any: true } }
+    try { rx = new RegExp('^' + globRx(lone) + '$') } catch { rx = { test: () => true, any: true } }
     found = found.flatMap((d) => {
       let names
       try { names = readdirSync(d) } catch { return [] }
