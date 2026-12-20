@@ -87,10 +87,11 @@
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
 // Read and Write tools copying a downloaded text into an own file, `pnpm exec`, `node --import <URL>`, or other
-// package managers (cargo install, go install, brew), a command word taken from a variable (`T=npx; $T -y <pkg>`,
-// `E=env; $E -S '...'`: a variable command word is a class of its own, card GHCOMMENTMALWAREFU1220). For env two
-// shapes are closed (Samu 48136): a `$` among a closed env's words, and a whole-word `$E` or `${E}` whose value one
-// plain or export assignment in the same command gives. The other ways to name env pass (Samu 48247): a loop variable, a
+// package managers (cargo install, go install, brew), a command word taken from a variable in other ways than the one
+// closed shape (card GHCOMMENTMALWAREFU1220): a whole-word `$T` or `${T}` whose value one plain or export assignment
+// in the same command gives is judged as that command (`T=npx; $T -y <pkg>`, Samu F1; `E=env; $E -S '...'`, Samu
+// 48136), and a `$` among a closed env's words denies. The shell text such a word would run (`S=bash; $S -c '...'`)
+// is not read. The other ways to name a command pass (Samu 48247): a loop variable, a
 // variable assigned twice, a default (`${E:-env}`), a part of a word (`${E}v`, `e$X`), an array, declare, typeset, read,
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
@@ -1200,6 +1201,12 @@ export function decide(command, cwd, opts = {}) {
   const vars = varsOf(texts, home)
   const { cwds, unknown } = cwdsOf(texts, here, home, vars)
   const segs = texts.flat()
+  // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
+  // plain or export assignment of this command gives, is judged as that command
+  for (const p of segs) {
+    const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
+    if (m && typeof vars[m[1]] === 'string') { p.cmd = lc(basename(vars[m[1]])); p.path ||= vars[m[1]].includes('/') }
+  }
   for (const p of segs) {
     // Samu J17 (card GHCOMMENTMALWAREFU1220): `E=env; $E -S'...'`, a command word this command assigned is read as its value
     const closed = envClosedText(p.words.map((w) => w.replace(/^\$\{?([A-Za-z_]\w*)\}?$/, (m, n) => (typeof vars[n] === 'string' ? vars[n] : m))))

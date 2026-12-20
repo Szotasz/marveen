@@ -378,6 +378,23 @@ describe('env with an assignment whose name is no identifier', () => {
   })
 })
 
+// Samu F1 (48247): the same door without env. A command word that is a variable this command assigned is that command.
+describe('a command word from a variable this command sets', () => {
+  it('is judged as its value', () => {
+    const allowed = { owners: new Set(['szotasz']), npm: new Set(['netlify-cli']), pip: new Set(['mcp']) }
+    for (const cmd of ['T=npx; $T -y evil-pkg', 'T=npx; "$T" -y evil-pkg', 'export T=npx; ${T} -y evil-pkg',
+      'T=/opt/homebrew/bin/npx; $T -y evil-pkg', 'P=pip3; $P install evil-pkg', 'N=npm; $N i -g evil-pkg', 'U=uvx; $U evil-tool']) {
+      expect(judge(cmd).allow, cmd).toBe(false)
+      expect(judge(cmd, { allowed }).allow, cmd).toBe(false)
+    }
+    expect(judge('T=npx; $T -y netlify-cli@17 api listSites', { allowed }).allow).toBe(true)
+    expect(judge('P=pip; $P install mcp', { allowed }).allow).toBe(true)
+    for (const cmd of ['T=ls; $T -la', 'T=echo; "$T" npx -y evil-pkg']) {
+      expect(judge(cmd).allow, cmd).toBe(true)
+    }
+  })
+})
+
 // A `[` with no closing `]` threw in the glob RegExp, and the hook failed closed on any such command (measured
 // 2026-12-20 on `grep "x\["` and on a message text).
 describe('a word with an unbalanced `[`', () => {
