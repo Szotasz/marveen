@@ -48,20 +48,20 @@ export function renderSettingChange(spec: SettingChangeSpec, hash: string, lang:
   const clear = spec.to === ''
   return [
     clear
-      ? (hu ? `A munkamappa beállítás törlése (Google Drive, ${spec.key})` : `Clear the work folder setting (Google Drive, ${spec.key})`)
+      ? (hu ? `A munkamappa-beállítás törlése (Google Drive, ${spec.key})` : `Clear the work folder setting (Google Drive, ${spec.key})`)
       : (hu ? `Új munkamappa beállítása (Google Drive, ${spec.key})` : `Set a new work folder (Google Drive, ${spec.key})`),
     hu
-      ? `Kérte: ${spec.requested_by} (nem igazolt: a kérő nevét semmi nem igazolja).`
+      ? `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`
       : `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
     ...(clear ? [] : folderLines(hu ? 'Új mappa' : 'New folder', spec.to, hu)),
     ...folderLines(hu ? 'Mostani mappa' : 'Current folder', spec.from, hu),
     clear
       ? (hu
-          ? 'Ha jóváhagyod: a mostani mappába is csak külön jóváhagyással kerül új fájl, és az újrainduló ügynökök nem kapnak munkamappát.'
-          : 'If you approve: a new file goes into the current folder only with a separate approval too, and agents that restart get no work folder.')
+          ? 'Ha jóváhagyod: a mostani mappába is csak külön jóváhagyással kerül új fájl, és az új és az újrainduló ügynökök nem kapnak munkamappát.'
+          : 'If you approve: a new file goes into the current folder only with a separate approval too, and new and restarting agents get no work folder.')
       : (hu
-          ? 'Ha jóváhagyod: az ügynökök ebbe a mappába külön kérdés nélkül hozhatnak létre új fájlt, és az újrainduló ügynökök ide mentik az eredményeiket.'
-          : 'If you approve: agents may create new files in this folder without asking again, and agents that restart save their results here.'),
+          ? 'Ha jóváhagyod: az ügynökök ebbe a mappába külön kérdés nélkül hozhatnak létre új fájlt, és aki a mappát látja, ezeket a fájlokat is látni fogja. Az új és az újrainduló ügynökök ezt a mappát kapják meg az eredményeik helyéül.'
+          : 'If you approve: agents may create new files in this folder without asking again, and anyone who can see the folder will see these files too. New and restarting agents get this folder as the place for their results.'),
     `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`,
   ].join('\n')
 }

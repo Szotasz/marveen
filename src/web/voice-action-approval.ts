@@ -93,8 +93,8 @@ function alertMain(text: string): void {
   try { createAgentMessage('system', MAIN_AGENT_ID, text) } catch (err) { logger.error({ err }, 'voice_action alert to the main agent failed') }
 }
 
-/** Where the owner decided, from the decision's audit value (resolved_by). setting-change-approval.ts uses it too. */
-export function decidedWhere(resolvedBy: string | null): string {
+/** Where the owner decided, from the decision's audit value (resolved_by). */
+function decidedWhere(resolvedBy: string | null): string {
   const r = resolvedBy ?? ''
   if (r.startsWith('gromzo_')) return 'egy aláírt Gromzo-eszközön'
   if (r.startsWith('dashboard_')) return 'a dashboardon'

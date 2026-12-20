@@ -301,7 +301,7 @@ describe('the consumer (after the Gromzo approval)', () => {
     expect(log).toEqual([{ key: KEY, old_value: '', new_value: A, actor: `approval:${id}:gromzo_decision` }])
     expect(db.getApproval(id)!.consumed_by).toBe('setting_change')
     expect(toMain()).toEqual([sc.settingChangeAppliedMessage(db.getApproval(id)!, { key: KEY, from: '', to: A, requested_by: 'marveen' })])
-    expect(toMain()[0]).toContain('egy aláírt Gromzo-eszközön')
+    expect(toMain()[0]).toContain('A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a munkamappa beállítását, és a szerver beírta.')
     expect(toMain()[0]).toContain('újraindulásukig')
     expect(toMain()[0]).not.toContain(A)
   })
@@ -313,6 +313,10 @@ describe('the consumer (after the Gromzo approval)', () => {
     expect(gromzoApprove(id).outcome).toBe('decided')
     expect(overrides()).toEqual({ KANBAN_WIP_WARN_PCT: 50 })
     expect(sc.settingChangeOutcome(id)).toBe('applied')
+    expect(toMain()).toHaveLength(1)
+    expect(toMain()[0]).toContain('A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a munkamappa-beállítás törlését, és a szerver törölte.')
+    expect(toMain()[0]).not.toContain('beírta')
+    expect(toMain()[0]).not.toContain(A)
   })
 
   it('once: a second run of the step is refused and writes nothing', () => {
@@ -433,17 +437,17 @@ describe('the owner\'s card', () => {
     const spec = verifiedSettingChange(a)!
     expect(post).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'setting_change', fields: { title: 'Munkamappa módosítása', body: `${renderSettingChange(spec, a.content_hash!, 'hu')}\n\n${decisionDeadline(a.timeout_at, 'hu')}`, spec_hash: a.content_hash } })
     const body: string = post.fields.body
-    for (const s of [`Új mappa: ${A}`, driveFolderUrl(A), `Mostani mappa: ${B}`, driveFolderUrl(B), 'Kérte: marveen (nem igazolt', 'külön kérdés nélkül hozhatnak létre új fájlt', `Ellenőrző kód: ${a.content_hash!.slice(0, 8)}`]) {
+    for (const s of [`Új mappa: ${A}`, driveFolderUrl(A), `Mostani mappa: ${B}`, driveFolderUrl(B), 'Kérte: marveen (nem ellenőrzött', 'külön kérdés nélkül hozhatnak létre új fájlt', 'aki a mappát látja, ezeket a fájlokat is látni fogja', 'Az új és az újrainduló ügynökök ezt a mappát kapják meg', `Ellenőrző kód: ${a.content_hash!.slice(0, 8)}`]) {
       expect(body, s).toContain(s)
     }
   })
 
   it('clear: its own title line and effect, no new folder; an unset current value says so', () => {
     const clear = renderSettingChange({ key: KEY, from: A, to: '', requested_by: 'marveen' }, 'a'.repeat(64), 'hu')
-    expect(clear).toContain('A munkamappa beállítás törlése')
+    expect(clear).toContain('A munkamappa-beállítás törlése')
     expect(clear).not.toContain('Új mappa')
     expect(clear).toContain(`Mostani mappa: ${A}`)
-    expect(clear).toContain('csak külön jóváhagyással kerül új fájl')
+    expect(clear).toContain('csak külön jóváhagyással kerül új fájl, és az új és az újrainduló ügynökök nem kapnak munkamappát')
     expect(renderSettingChange({ key: KEY, from: '', to: A, requested_by: 'marveen' }, 'a'.repeat(64), 'en')).toContain('Current folder: not set')
     // a stored value of another shape is named, never printed
     expect(renderSettingChange({ key: KEY, from: 'zz <b>', to: A, requested_by: 'marveen' }, 'a'.repeat(64), 'hu')).not.toContain('<b>')

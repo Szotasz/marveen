@@ -19,7 +19,6 @@ import { getEffectiveSettingValue, getOverridesFileState, setOverride, clearOver
 import { setStoreWriteActor } from '../store-watcher.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
-import { decidedWhere } from './voice-action-approval.js'
 import { SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
 import { isRequesterName } from './permission-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
@@ -112,11 +111,14 @@ function alertMain(text: string): void {
   try { createAgentMessage('system', MAIN_AGENT_ID, text) } catch (err) { logger.error({ err }, 'setting_change alert to the main agent failed') }
 }
 
-/** The one message the main agent gets for an applied change: a fixed shape (id, key, where it was decided), no value. */
-export function settingChangeAppliedMessage(approval: Pick<Approval, 'id' | 'resolved_by'>, spec: SettingChangeSpec): string {
+/** The one message the main agent gets for an applied change: a fixed shape (id, key), no value. The place of the
+ *  decision is fixed text: a setting_change is decided on the Gromzo app only (GROMZO_ONLY_APPROVAL_CATEGORIES). */
+export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec: SettingChangeSpec): string {
   return [
     `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
-    `A gazda ${decidedWhere(approval.resolved_by)} jóváhagyta a munkamappa ${spec.to === '' ? 'törlését' : 'beállítását'}, és a szerver beírta. Az új érték a Beállítások oldalon olvasható. A futó ügynökök CLAUDE.md-je az újraindulásukig még a régi mappát nevezi meg.`,
+    spec.to === ''
+      ? 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a munkamappa-beállítás törlését, és a szerver törölte. A futó ügynökök CLAUDE.md-je az újraindulásukig még a régi mappát nevezi meg.'
+      : 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a munkamappa beállítását, és a szerver beírta. Az új érték a Beállítások oldalon olvasható. A futó ügynökök CLAUDE.md-je az újraindulásukig még a régi mappát nevezi meg.',
   ].join('\n')
 }
 
