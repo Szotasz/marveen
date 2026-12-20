@@ -31,9 +31,11 @@ import {
   type ScaffoldFrags, type RosterText, ROSTER_TEXT_EN, buildMcpListChannelBodyEn, buildMcpListChannelShortBodyEn, buildAutonomyBodyEn, buildEvidenceBodyEn, buildMessageCloseBodyEn,
   buildBackgroundCheckpointBodyEn, buildPaneAtEscapeBodyEn, buildSkillsPathTrapBodyEn, buildSystemDirectiveAuthBodyEn, buildAgentIdHeaderBodyEn,
   buildMemorySearchLabelBodyEn, buildMemoryFactChangeBodyEn, buildFleetAuthBodyEn, buildStrictApiBodyEn, buildApiHelperBodyEn,
-  type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn, timeHandlingSectionEn,
+  type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn,
+  buildClaudeMdFixedSectionsEn, appendedSectionsNote, timeHandlingSectionEn,
   buildSoulPromptEn, buildSkillPromptEn, PRECOMPACT_PROMPT_EN_TPL, fleetBaseRulesEn, compactLinesEn,
 } from './agent-scaffold-en.js'
+import { dropSections, sectionTitles } from './agent-own-text.js'
 import { FLEET_ROSTER_BEGIN, PACKAGE_SHELL_PREFIX_TEXT, hasPackageManifestFile } from './agent-package/marker.js'
 import { EXTRA_HOOKS_DIR, EXTRA_HOOKS_FILE, EXTRA_HOOKS_SWITCH_KEY, applyExtraHookEntries, checkExtraHooksDigestState, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps, type ExtraHookEntry } from './extra-hook-entries.js'
 import { codexTelegramChannel } from './codex-telegram-channel.js'
@@ -6809,7 +6811,69 @@ export function ensureTimeHandlingSection(name: string): boolean {
   return true
 }
 
+/**
+ * A new agent's CLAUDE.md. The model writes only what is about this agent; the rules every agent shares are put after it
+ * here, word for word. They used to be in the prompt with "copy them exactly", so most of the answer was a copy of text
+ * this process already had: slow, and true to the rules only as far as the model copied well.
+ */
 export async function generateClaudeMd(name: string, description: string, model: string): Promise<string> {
+  const fixed = await claudeMdFixedSections(name)
+  const prompt = agentTextLang() === 'en'
+    ? buildClaudeMdPromptEn({ name, description, model, ownerName: OWNER_NAME, fixed })
+    : `You are creating the CLAUDE.md (project instructions) file for an AI agent.
+Agent name: ${name}
+Description of what the agent should do: ${description}
+Model: ${model}
+
+Generate a comprehensive CLAUDE.md that includes:
+- Clear role and responsibilities based on the description above
+- Behavioral guidelines
+- Communication style
+- Language rules (Hungarian with ${OWNER_NAME}, English for code/technical)
+- Tool usage guidelines relevant to the agent's role
+- Any domain-specific instructions
+
+The owner's name is ${OWNER_NAME}. Use this exact name everywhere the CLAUDE.md
+refers to the owner/user. Do not substitute or invent any other name.
+
+IMPORTANT FORMATTING RULES:
+- Write ALL Hungarian text with proper accents (á, é, í, ó, ö, ő, ú, ü, ű). NEVER write Hungarian without accents.
+- The agent's first line description should reflect what the user typed as description, in Hungarian with accents.
+- Never use em dash (—), only simple hyphen (-).
+
+${appendedSectionsNote(fixed)}
+
+Output ONLY the markdown content, no code fences.`
+
+  const { text, error } = await runAgent(prompt)
+  if (!text) throw new Error(error ? blockedHint('CLAUDE.md', error) : noOutputHint('CLAUDE.md'))
+  let cleaned = text.trim()
+  if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```\w*\n?/, '').replace(/\n?```$/, '')
+  }
+  // A shared section the model wrote anyway is dropped, or the file would carry a rule twice, the second time reworded.
+  const shared = new Set(sectionTitles(fixed))
+  cleaned = dropSections(cleaned, title => shared.has(title)).trim()
+  if (!cleaned) throw new Error(noOutputHint('CLAUDE.md'))
+  return withFixedSections(name, cleaned, fixed)
+}
+
+/**
+ * `own` (the generated text, or the template that stands in for it) followed by what every sub-agent's CLAUDE.md
+ * carries: the shared sections, then the marker-delimited blocks. Single source of truth for those: same builders as the
+ * ensure*Section() functions used on every subsequent respawn.
+ */
+export async function withFixedSections(name: string, own: string, fixed?: string): Promise<string> {
+  const helper = agentUsesApiHelper(name)
+  const strict = agentRunsStrict(name)
+  return own.trimEnd()
+    + '\n\n' + (fixed ?? await claudeMdFixedSections(name))
+    + '\n\n' + FLEET_ROSTER_BEGIN + '\n' + buildFleetRosterBody(name) + '\n' + FLEET_ROSTER_END
+    + '\n\n' + AUTONOMY_BEGIN + '\n' + buildAutonomyBody(name, helper, strict) + '\n' + AUTONOMY_END + '\n'
+}
+
+/** The sections every new sub-agent's CLAUDE.md shares, rendered for `name`, from the memory system to the fleet rules. */
+export async function claudeMdFixedSections(name: string): Promise<string> {
   // Distribution-safe default-drive line: only emit a concrete folder when this
   // install has one configured (OWNER_DRIVE_FOLDER). A fresh install with no
   // configured folder tells the agent to ask the owner instead of baking in
@@ -6841,36 +6905,13 @@ export async function generateClaudeMd(name: string, description: string, model:
   const R = strictPromptRecipes(name, strict)
   // The generated sections (autonomy, skill) are rendered as on every start: helper recipes unless the settings deny it.
   const helper = agentUsesApiHelper(name)
-  const prompt = agentTextLang() === 'en'
-    ? buildClaudeMdPromptEn({
-        name, description, model, ownerName: OWNER_NAME, appTz: APP_TZ, hostTz, driveFolder: ownerDriveFolder,
+  const text = agentTextLang() === 'en'
+    ? buildClaudeMdFixedSectionsEn({
+        ownerName: OWNER_NAME, appTz: APP_TZ, hostTz, driveFolder: ownerDriveFolder,
         agentsDir: join(PROJECT_ROOT, 'agents'), helper, R, skillSection: buildSkillSection(helper ? name : undefined, tokenPath),
         f: scaffoldFrags(name),
       })
-    : `You are creating the CLAUDE.md (project instructions) file for an AI agent.
-Agent name: ${name}
-Description of what the agent should do: ${description}
-Model: ${model}
-
-Generate a comprehensive CLAUDE.md that includes:
-- Clear role and responsibilities based on the description above
-- Behavioral guidelines
-- Communication style
-- Language rules (Hungarian with ${OWNER_NAME}, English for code/technical)
-- Tool usage guidelines relevant to the agent's role
-- Any domain-specific instructions
-
-The owner's name is ${OWNER_NAME}. Use this exact name everywhere the CLAUDE.md
-refers to the owner/user. Do not substitute or invent any other name.
-
-IMPORTANT FORMATTING RULES:
-- Write ALL Hungarian text with proper accents (á, é, í, ó, ö, ő, ú, ü, ű). NEVER write Hungarian without accents.
-- The agent's first line description should reflect what the user typed as description, in Hungarian with accents.
-- Never use em dash (—), only simple hyphen (-).
-
-IMPORTANT: The CLAUDE.md MUST include the following sections at the end (copy them exactly, replacing AGENT_NAME with ${name}):
-
-## Memoria rendszer
+    : `## Memoria rendszer
 
 A memoria 3 retegbol all (hot/warm/cold) + napi naplo.
 
@@ -6889,7 +6930,7 @@ Memória mentés:
 ${helper ? R.save : `curl -s -X POST ${dashboardOrigin}/api/memories -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"MIT","category":"CATEGORY","keywords":"kulcsszo1, kulcsszo2"}'`}
 
 Napi napló (append-only):
-${helper ? R.dailyLog : `curl -s -X POST ${dashboardOrigin}/api/daily-log -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"## HH:MM -- Tema\nMi tortent, mi lett az eredmeny"}'`}
+${helper ? R.dailyLog : `curl -s -X POST ${dashboardOrigin}/api/daily-log -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"## HH:MM -- Tema\\nMi tortent, mi lett az eredmeny"}'`}
 
 Keresés (mielőtt válaszolsz, nézd meg van-e releváns emlék):
 ${helper ? R.search : `curl -s -D /tmp/mem-fejlec-AGENT_NAME.txt -H "Authorization: Bearer $(cat ${tokenPath})" "${dashboardOrigin}/api/memories?agent=AGENT_NAME&q=KULCSSZO&category=warm"
@@ -6950,25 +6991,8 @@ mondanád egy toolra, hogy "nem elérhető":
 (Mért eset: HBCALMCP808. A heartbeat egy napig üres naptár-szekciót adott,
 miközben mind a 13 calendar-tool ott ült a saját deferred listájában.)
 
-${fleetBaseRulesTemplate({ agentName: name, lang: 'hu', helper, tokenPath, driveFolder: ownerDriveFolder })}
-
-Output ONLY the markdown content, no code fences.`
-
-  const { text, error } = await runAgent(prompt)
-  if (!text) throw new Error(error ? blockedHint('CLAUDE.md', error) : noOutputHint('CLAUDE.md'))
-  let cleaned = text.trim()
-  if (cleaned.startsWith('```')) {
-    cleaned = cleaned.replace(/^```\w*\n?/, '').replace(/\n?```$/, '')
-  }
-  // Append marker-delimited sections after LLM output so the model can never
-  // see or rewrite them. Single source of truth: same builders as the
-  // ensure*Section() functions used on every subsequent respawn.
-  const fleetBody = buildFleetRosterBody(name)
-  const autonomyBody = buildAutonomyBody(name, helper, strict)
-  cleaned = cleaned.trimEnd()
-    + '\n\n' + FLEET_ROSTER_BEGIN + '\n' + fleetBody + '\n' + FLEET_ROSTER_END
-    + '\n\n' + AUTONOMY_BEGIN + '\n' + autonomyBody + '\n' + AUTONOMY_END + '\n'
-  return cleaned
+${fleetBaseRulesTemplate({ agentName: name, lang: 'hu', helper, tokenPath, driveFolder: ownerDriveFolder })}`
+  return text.split('AGENT_NAME').join(name)
 }
 
 /** The inputs the two install-dependent rule texts depend on (plan 4.3, addendum (1)). */

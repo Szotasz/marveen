@@ -16,7 +16,7 @@ import { isModelUnsupportedByCli, CLAUDE_MODEL_MIN_CLI } from '../claude-cli-sup
 import { measureClaudeCliVersion } from './claude-cli-version.js'
 import { loadCustomProvider } from './custom-providers.js'
 import { agentDir, writeAgentModel, writeAgentCustomProvider, writeAgentSecurityProfile, writeAgentDisplayName, resolveModelId, listAgentNames, DEFAULT_MODEL, readJsonObjectForWrite } from './agent-config.js'
-import { scaffoldAgentDir, writeAgentSettingsFromProfile, generateClaudeMd, generateSoulMd, inheritedMcpConfigForNewAgent } from './agent-scaffold.js'
+import { scaffoldAgentDir, writeAgentSettingsFromProfile, generateClaudeMd, generateSoulMd, inheritedMcpConfigForNewAgent, withFixedSections } from './agent-scaffold.js'
 import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngineConfig } from './agent-engine.js'
 import { recordFromEngineConfig, writeEngineBoundaryRecord } from './agent-engine-boundary.js'
 import { agentTextLang } from './agent-text-lang.js'
@@ -345,8 +345,15 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
     // here: a placeholder has nothing worth keeping.
     let templateWritten = false
     try {
+      // The template carries the shared rules too: nothing adds them later, so without this the agent would run without
+      // the fleet rules (no mail goes out without approval) for good.
+      const template = fallbackClaudeMd(name, description, model)
+      const claudeMdTemplate = await withFixedSections(name, template).catch(rulesErr => {
+        logger.error({ err: rulesErr, name }, 'The shared rules could not be added to the template CLAUDE.md')
+        return template
+      })
       for (const [f, content] of [
-        [claudeMdFile, fallbackClaudeMd(name, description, model)],
+        [claudeMdFile, claudeMdTemplate],
         [soulMdFile, fallbackSoulMd(name, description)],
       ] as const) {
         if (personaWrittenByUs.has(f.file)) continue

@@ -1,11 +1,11 @@
 /**
  * The part of an agent's CLAUDE.md that is about this agent: without the rules Marveen puts into every one.
  *
- * Those come in two shapes: `<!-- BEGIN GENERATED: ... -->` blocks refreshed on every start, and sections copied word for
- * word from the creation prompt (agent-scaffold.ts, agent-scaffold-en.ts), known by their headings. The soul block is the
+ * Those come in two shapes: `<!-- BEGIN GENERATED: ... -->` blocks refreshed on every start, and sections put after
+ * the agent's own text at creation (claudeMdFixedSections in agent-scaffold.ts), known by their headings. The soul block is the
  * exception: it is marked as generated, but holds the agent's own SOUL.md.
  *
- * model-suggest-own-text.test.ts runs the list below against both creation prompts, so a new copied section that is
+ * model-suggest-own-text.test.ts runs the list below against those sections in both languages, so a new one that is
  * missing here fails there.
  */
 const COPIED_SECTIONS = [
@@ -64,18 +64,27 @@ function foldHeading(heading: string): string {
   return heading.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()
 }
 
-export function agentOwnText(claudeMd: string): string {
-  const own: string[] = []
+/** The heading texts of a markdown text's "# " and "## " sections, folded; a "#" line inside a code fence is no heading. */
+export function sectionTitles(md: string): string[] {
+  const titles: string[] = []
+  dropSections(md, title => { titles.push(title); return false })
+  return titles
+}
+
+/** `md` without the "# " and "## " sections whose folded heading `drop` answers true for, each up to the next heading. */
+export function dropSections(md: string, drop: (title: string) => boolean): string {
+  const kept: string[] = []
   let inFence = false
-  let copied = false
-  for (const line of withoutGeneratedBlocks(claudeMd.split('\n'))) {
+  let dropping = false
+  for (const line of md.split('\n')) {
     if (/^\s*```/.test(line)) inFence = !inFence
     const heading = inFence ? null : /^#{1,2} (.*)$/.exec(line)
-    if (heading) {
-      const title = foldHeading(heading[1])
-      copied = COPIED_SECTIONS.some(s => title.startsWith(s))
-    }
-    if (!copied) own.push(line)
+    if (heading) dropping = drop(foldHeading(heading[1]))
+    if (!dropping) kept.push(line)
   }
-  return own.join('\n')
+  return kept.join('\n')
+}
+
+export function agentOwnText(claudeMd: string): string {
+  return dropSections(withoutGeneratedBlocks(claudeMd.split('\n')).join('\n'), title => COPIED_SECTIONS.some(s => title.startsWith(s)))
 }
