@@ -601,8 +601,9 @@ def read_allowed_folders():
 def read_owner_work_folder():
     """GSHAREDFOLDERGATE1219 D2 (the owner, 2026-12-20: the work folder is an exception already): the OWNER_DRIVE_FOLDER
     folder ID as store/config-overrides.json holds it, or None. The key is overrides-only (its registry `loosens`,
-    src/config-registry.ts): only an owner session sets it through the Settings route (src/web/routes/settings.ts), no
-    tool or script writes the file (db-write-gate PROTECTED_INSTALL_PATHS), and a .env line never counts, so none is
+    src/config-registry.ts): only an owner session sets it through the Settings route (src/web/routes/settings.ts), or
+    the server after the owner approved a setting_change in the Gromzo app (src/web/setting-change-approval.ts,
+    GSETTINGGROMZO1220); no tool or script writes the file (db-write-gate PROTECTED_INSTALL_PATHS), and a .env line never counts, so none is
     read here. Any problem (missing or unreadable file, another shape, a value that is not one folder ID): None, the
     placement asks. Read apart from the list, so a damaged list does not drop the work folder, nor the other way round."""
     try:

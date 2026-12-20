@@ -809,6 +809,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "promise-list": ["dani"],',
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '        "schedule-propose": ["dani", "t", j],',
+    '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
@@ -827,6 +828,21 @@ describe('marveen-api.sh: schedules are read only', () => {
       env: { PATH: process.env.PATH!, MARVEEN_API_BASE: `http://127.0.0.1:${port(api)}`, MARVEEN_TOKEN_FILE: tokenFile },
       timeout: 20_000,
     }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, stdout, stderr }))
+  })
+
+  it('setting-propose: a POST of {key, value, requested_by}; --clear sends an empty value; a value that is not a folder ID never leaves (GSETTINGGROMZO1220)', async () => {
+    const r = await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', '1AaaaFolder_-00001'])
+    expect(r.code, r.stderr).toBe(0)
+    const c = await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', '--clear'])
+    expect(c.code, c.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'OWNER_DRIVE_FOLDER', value: '1AaaaFolder_-00001', requested_by: 'marveen' }],
+      ['POST', '/api/setting-proposals', { key: 'OWNER_DRIVE_FOLDER', value: '', requested_by: 'marveen' }],
+    ])
+    for (const bad of [['marveen', 'OWNER_DRIVE_FOLDER', 'https://drive.google.com/x'], ['marveen', 'owner_drive', '1AaaaFolder_-00001'], ['marveen', 'OWNER_DRIVE_FOLDER']]) {
+      expect((await run(['setting-propose', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
   })
 
   it('schedules-list: a GET of the schedule list with the token header, nothing else', async () => {

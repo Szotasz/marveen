@@ -24,12 +24,13 @@
 // GCALGROMZOKIND1219: calendar_invite joins, on permission_change's filter (the calendar gate is the same gate, its
 // calendar ops) and with its card; the gate consumes the approval on the call sent again.
 // GSHAREDFOLDERGATE1219: both are verified by the gate's own render (verifyGateRow), once per post (Samu 105586 S1).
-import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, type Approval } from '../db.js'
+import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
+import { SETTING_CHANGE_CATEGORY, renderSettingChange, verifiedSettingChange } from './setting-change-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
@@ -45,6 +46,8 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   email_send: { kind: 'email_send', gate: 'email_send', label: 'email_send', notDone: 'a levél NEM kapott jóváhagyást', title: { hu: 'Levélküldés', en: 'Send an email' } },
   permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a jogosultság-változás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
   calendar_invite: { kind: CALENDAR_INVITE_CATEGORY, gate: CALENDAR_INVITE_CATEGORY, label: CALENDAR_INVITE_CATEGORY, notDone: 'a naptár-művelet NEM kapott jóváhagyást', title: { hu: calendarInviteTitle('hu'), en: calendarInviteTitle('en') } },
+  // GSETTINGGROMZO1220: approved only here (db.ts GROMZO_ONLY_APPROVAL_CATEGORIES); the consumer writes the setting
+  setting_change: { kind: SETTING_CHANGE_CATEGORY, gate: SETTING_CHANGE_CATEGORY, label: SETTING_CHANGE_CATEGORY, notDone: 'a beállítás NEM változott', title: { hu: 'Munkamappa módosítása', en: 'Change the work folder' } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -86,6 +89,11 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
     const deadline = decisionDeadline(deadlineAt, lang)
     return spec ? renderVoiceAction(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
   }
+  if (approval.category === SETTING_CHANGE_CATEGORY) {
+    const spec = verifiedSettingChange(approval)
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return spec ? renderSettingChange(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
+  }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     return gate ? renderPermissionChange(gate, lang) : null
   }
@@ -102,6 +110,17 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
     return env ? `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` + (deadline ? `\n\n${deadline}` : '') : null
   }
   return null
+}
+
+/** GSETTINGGROMZO1220 (Samu 6430191578 4): where a request the Gromzo app did not decide can still be decided. A
+ *  Gromzo-only one (db.ts GROMZO_ONLY_APPROVAL_CATEGORIES) is never approved on the dashboard. Its card did not go out:
+ *  filed again, the open request's card is posted again (routes/approvals.ts repostIfNeverPosted). Its card went out
+ *  but cannot be used: the dashboard can still reject it, and then it can be filed again. */
+function decideElsewhere(category: string | null | undefined, cardWentOut: boolean, dashboard: string): string {
+  if (!GROMZO_ONLY_APPROVAL_CATEGORIES.has(category ?? '')) return dashboard
+  return cardWentOut
+    ? 'Ez a kérés csak a Gromzo-appban hagyható jóvá, a dashboardon nem: ha még kell, a dashboardon utasítsd el, és add be újra.'
+    : 'Ez a kérés csak a Gromzo-appban hagyható jóvá, a dashboardon nem: ha még kell, add be újra, és a nyitott kérés kártyája újra megpróbál kimenni.'
 }
 
 /** GPERMCHGSILENT1218: a request that cannot be verified does not reach the Gromzo app. Always one log line; the main
@@ -123,7 +142,7 @@ async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps, trans
     : noPayload
       ? 'payload nélkül jött be (az approval-request --payload-file nélkül futott), ezért a kapu összefoglalója nem igazolható'
       : 'a tárolt adata nem igazolható a horgonyhoz (a payload, a hash vagy a leírás nem a kapu formája)'
-  deps.alert(`[${label}] A kérés (${approval.id}, ${category}, kérő: ${requester}) NEM jelent meg a Gromzo-appban: ${why}. A dashboardon dönthető el.`)
+  deps.alert(`[${label}] A kérés (${approval.id}, ${category}, kérő: ${requester}) NEM jelent meg a Gromzo-appban: ${why}. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}`)
   return 'not_verifiable'
 }
 
@@ -186,7 +205,7 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     }, expiresIn)
     if (!r.ok) {
       logger.warn({ approvalId: approval.id, code: r.code }, `${label}: mxd refused the Gromzo approval row (the dashboard decides)`)
-      deps.alert(`[${label}] Az mxd visszautasította a Gromzo-jóváhagyás kiküldését (${r.code}), ezért a kérés (${approval.id}) nem jelent meg a Gromzo-appban. A dashboardon dönthető el.`)
+      deps.alert(`[${label}] Az mxd visszautasította a Gromzo-jóváhagyás kiküldését (${r.code}), ezért a kérés (${approval.id}) nem jelent meg a Gromzo-appban. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}`)
       return 'refused'
     }
     recordApprovalGromzoPost(approval.id, r.hash, approval.content_hash)
@@ -267,7 +286,7 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
         logger.warn({ approvalId: id, code: spent.code }, `${k.label}: mxd could not be asked to spend the Gromzo approval now; nothing decided, it stays pending`)
       } else {
         moveApprovalGromzoPost(id, 'consuming', 'failed', `consume_${spent.code}`)
-        deps.alert(`[${k.label}] A Gromzo-jóváhagyást az mxd nem költötte el (${spent.code}), ezért a kérést (${id}) nem hagytam jóvá: ${k.notDone}. Nézd meg a dashboardon, és ha kell, döntsd el ott.`)
+        deps.alert(`[${k.label}] A Gromzo-jóváhagyást az mxd nem költötte el (${spent.code}), ezért a kérést (${id}) nem hagytam jóvá: ${k.notDone}. ${decideElsewhere(row.category, true, 'Nézd meg a dashboardon, és ha kell, döntsd el ott.')}`)
       }
       out.push({ approvalId: id, outcome: `consume_${spent.code}` })
       continue
@@ -285,7 +304,7 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
       // Samu 81801: a request the owner already decided elsewhere (the dashboard, another channel) is named as such
       deps.alert(outcome === 'not_pending'
         ? `[${k.label}] A Gromzo-jóváhagyást az mxd elköltötte, de a kérésről (${id}) közben már máshol (dashboard vagy másik csatorna) döntöttek; ez a Gromzo-válasz nem hozott létre semmit.`
-        : `[${k.label}] A Gromzo-jóváhagyást az mxd elköltötte, de a kérést (${id}) nem tudtam jóváhagyni (${outcome}): ${k.notDone}. Nézd meg a dashboardon.`)
+        : `[${k.label}] A Gromzo-jóváhagyást az mxd elköltötte, de a kérést (${id}) nem tudtam jóváhagyni (${outcome}): ${k.notDone}. ${decideElsewhere(row.category, true, 'Nézd meg a dashboardon.')}`)
       out.push({ approvalId: id, outcome: `commit_${outcome}` })
     }
   }
