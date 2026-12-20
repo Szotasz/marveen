@@ -87,7 +87,8 @@
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
 // Read and Write tools copying a downloaded text into an own file, `pnpm exec`, `node --import <URL>`, or other
-// package managers (cargo install, go install, brew).
+// package managers (cargo install, go install, brew). A local requirements or constraints file (`pip install -r f`,
+// `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies.
 
@@ -472,9 +473,9 @@ function denoRemote(args, npmOk) {
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   const home = ctx.home ?? homedir()
   const npmSteered = () => args.some((a) => NPM_STEER_ARG.test(a)) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
-    || ctx.configWrite || configFileSteers(npmConfigFiles(cwds, home), NPM_CONFIG_LINE) !== null
+    || ctx.configWrite || ctx.envSteered || configFileSteers(npmConfigFiles(cwds, home), NPM_CONFIG_LINE) !== null
   const pipSteered = () => args.some((a) => PIP_STEER_ARG.test(a)) || env.some((w) => PIP_STEER_ENV.test(w) || PROXY_ENV.test(w))
-    || ctx.configWrite || configFileSteers(pipConfigFiles(cwds, home), PIP_CONFIG_LINE) !== null
+    || ctx.configWrite || ctx.envSteered || configFileSteers(pipConfigFiles(cwds, home), PIP_CONFIG_LINE) !== null
   const npmOk = (s) => isLocalSpec(s) || (allowed.npm.has(pkgName(s)) && plainNpmSpec(s) && !npmSteered())
   const pipOk = (s) => isLocalSpec(s) || (allowed.pip.has(pkgName(s)) && plainPipSpec(s) && !pipSteered())
   const isNpmish = ['npx', 'bunx', 'pnpx', 'npm', 'pnpm', 'yarn', 'bun'].includes(cmd)
@@ -660,6 +661,20 @@ function receivedPlace(p, home) {
 // ---------------------------------------------------------------------------------------------------------------
 // Parsing
 
+// Samu H8 (#3694, 4th round): env(1) takes every word with a `=` as an assignment, also one whose name is no shell
+// identifier (`env X-Y=1 npx pkg`, `env "npm_config_@scope:registry=<url>" npx pkg`); the shared commandIndex stops on
+// it, so the command after it is found here. ASSIGN_WORD: such an assignment, the identifier form included.
+const ASSIGN_WORD = /^[^-=\s][^=]*=/
+function commandIndexEnv(words) {
+  let ci = commandIndex(words)
+  while (ci < words.length && ASSIGN_WORD.test(words[ci]) && words.slice(0, ci).some((w) => lc(basename(w)) === 'env')) {
+    let j = ci
+    while (j < words.length && ASSIGN_WORD.test(words[j])) j++
+    ci = j >= words.length ? j : j + commandIndex(words.slice(j))
+  }
+  return ci
+}
+
 // A segment's words, split into argument words and redirection targets.
 function segmentParts(seg) {
   let words
@@ -693,9 +708,9 @@ function segmentParts(seg) {
     plain.push(w)
     plainDyn.push(flags[k])
   }
-  const ci = commandIndex(plain)
+  const ci = commandIndexEnv(plain)
   const cmd = lc(basename(plain[ci] ?? ''))
-  const env = plain.slice(0, ci).filter((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
+  const env = plain.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))
   return { words: plain, ci, cmd, args: plain.slice(ci + 1), dyn: plainDyn.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/'),
     bare: plain[ci] === undefined }
 }
@@ -1041,6 +1056,22 @@ function writesPkgConfig(p) {
   return [...p.outs, ...(writerDests(p) ?? [])].some((w) => w !== null && CONFIG_WRITE_NAME.test(basename(String(w))))
 }
 
+// Samu H7 (#3694, 4th round): a segment that may leave a package manager's registry, index, config or proxy steered
+// for a later command of the same command line (a subshell and `bash -c` are segments here too): an export, declare,
+// typeset, readonly or local of a steering name, a plain assignment of one (it may be exported already, or by `set -a`),
+// `read` or `printf -v` into one, and `.` / `source` (an environment the gate cannot read). Only a listed name meets it.
+const steeringName = (n) => NPM_STEER_ENV.test(n) || PIP_STEER_ENV.test(n) || REGISTRY_ENV.test(n + '=') || PROXY_ENV.test(n + '=')
+function setsSteeringEnv(p) {
+  if (p.cmd === '.' || p.cmd === 'source') return true
+  if (p.bare && p.env.some((w) => steeringName(envName(w)))) return true
+  if (['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd)) {
+    return p.args.some((x) => !x.startsWith('-') && steeringName(x.includes('=') ? envName(x) : x))
+  }
+  if (p.cmd === 'read') return p.args.some((x) => !x.startsWith('-') && steeringName(x))
+  if (p.cmd === 'printf') return p.args.some((x, k) => p.args[k - 1] === '-v' && steeringName(x))
+  return false
+}
+
 // The command a wrapper starts: `xargs <cmd>`, `find -exec <cmd> ;`, `corepack <pm>` (Samu N4)
 const XARGS_VALUE = new Set(['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--max-args',
   '--max-procs', '--delimiter', '--replace', '--max-lines', '--max-chars', '--eof'])
@@ -1048,8 +1079,8 @@ function innerCommands(p) {
   const out = []
   const as = (words) => {
     if (!words.length) return
-    const ci = commandIndex(words)
-    if (words[ci] !== undefined) out.push({ cmd: lc(basename(words[ci])), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) })
+    const ci = commandIndexEnv(words)
+    if (words[ci] !== undefined) out.push({ cmd: lc(basename(words[ci])), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w)) })
   }
   if (p.cmd === 'xargs' || p.cmd === 'parallel') {
     let k = 0
@@ -1203,11 +1234,13 @@ export function decide(command, cwd, opts = {}) {
   segs.forEach((p, i) => { tainted[i] = hitsOf[i].length ? hitsOf[i][0].e : pipedIn(i) ? tainted[i - 1] : undefined })
   const cwdHit = ledger.length ? cwds.map((c) => under(c, ledger)).find(Boolean) : undefined
   const configWrite = segs.some(writesPkgConfig)
+  // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
+  const envSteered = segs.some(setsSteeringEnv)
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
     for (const q of [p, ...innerCommands(p)]) {
-      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite })
+      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered })
       if (pkg !== null) {
         return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
       }
