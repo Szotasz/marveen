@@ -254,11 +254,13 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     // PR #2929: the colleague logins of the scoped board, the same class as B1.
     'store/colleague-accounts.json',
     // PR #2983 (Dani B2/B4): the outgoing-mail signature (a file under the folder) and the calendar invite allowlist
-    'store/email-signature/signature.html', 'store/calendar-invite-allowlist.json']
+    'store/email-signature/signature.html', 'store/calendar-invite-allowlist.json',
+    // GSHAREDFOLDERGATE1219: the Drive folders a file may be placed in without an approval
+    'store/drive-allowed-folders.json']
   it('the protected list is the decided one', () => {
     expect(PROTECTED_INSTALL_PATHS.map((t: { rel?: string, home?: string }) => t.rel ?? `~/${t.home}`)).toEqual(['.claude/settings.json',
       '.claude/settings.local.json', 'scripts/hooks', 'scripts/self-pace-gate.mjs', 'store/autonomy-config.json',
-      'store/agent-sender-role-gates.json', 'store/agent-engine-boundary.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/.extra-hooks-digest.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.slack-config-rescue.json', 'store/.dashboard-node', 'store/.platform', 'store/.gate-run-v2', 'store/.gate-crash-failopen', 'store/.hook-python', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', 'store/colleague-vault-keys.json', 'store/email-signature', 'store/calendar-invite-allowlist.json',
+      'store/agent-sender-role-gates.json', 'store/agent-engine-boundary.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/.extra-hooks-digest.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.slack-config-rescue.json', 'store/.dashboard-node', 'store/.platform', 'store/.gate-run-v2', 'store/.gate-crash-failopen', 'store/.hook-python', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', 'store/colleague-vault-keys.json', 'store/email-signature', 'store/calendar-invite-allowlist.json', 'store/drive-allowed-folders.json',
       // GHCOMMENTMALWARE1220: the download-exec-gate's ledger and the owner's download list
       'store/download-ledger.jsonl', 'store/download-allowed.json',
       '.git/config', '.git/packed-refs', '.git/refs/remotes', '.git/hooks', '~/.gitconfig', '~/git/config',
@@ -375,6 +377,21 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     expect(bash(`cd store && rm -r email-signature`)).toEqual(DENY_FILE)
     expect(bash(`cat ${sig} ${list}`)).toEqual(ALLOW)
     expect(file('Write', join(wt, 'store', 'calendar-invite-allowlist.json'), wt)).toEqual(ALLOW)
+  })
+  // GSHAREDFOLDERGATE1219 (Dani 47451 (a), 47484 (1)): the allowed-folder list decides where a Drive file lands without
+  // the owner; no tool call writes it, the main agent's and a sub-agent's alike, nor a Drive download onto it.
+  it('the Drive allowed-folder list: no write from a tool, a shell or a download, main or sub-agent; reads pass', () => {
+    const list = join(root, 'store', 'drive-allowed-folders.json')
+    writeFileSync(list, '{"folders":[]}')
+    const sub = { cwd: join(root, 'agents', 'soma'), root, subAgent: true }
+    for (const opts of [{ cwd: root, root }, sub]) {
+      for (const tool of ['Write', 'Edit']) expect(gateDecision(tool, { file_path: list, content: '{}' }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: `echo '{"folders":[{"id":"1AbCdEfGhIjK"}]}' > ${list}` }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: 'cd store && cp /tmp/x.json drive-allowed-folders.json' }, { ...opts, cwd: root }).deny).toBe(true)
+      expect(gateDecision('mcp__google-drive__downloadFile', { fileId: 'f1', localPath: list }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: `cat ${list}` }, opts)).toEqual(ALLOW)
+    }
+    expect(file('Write', join(wt, 'store', 'drive-allowed-folders.json'), wt)).toEqual(ALLOW)
   })
   it('another file of the install is not protected', () => {
     expect(file('Write', join(root, 'scripts', 'other.py'))).toEqual(ALLOW)

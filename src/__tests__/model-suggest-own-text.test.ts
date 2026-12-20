@@ -56,6 +56,12 @@ describe('agentOwnText', () => {
     expect(agentOwnText(md)).toBe(md)
   })
 
+  it('a marker line that is not closed is no marker, neither the begin nor the end', () => {
+    const begin = '<!-- BEGIN GENERATED: a (x)'
+    const end = '<!-- END GENERATED: a'
+    for (const md of [`${begin}\nsajat\n${end} -->`, `${begin} -->\nsajat\n${end}`]) expect(agentOwnText(md)).toBe(md)
+  })
+
   it('a block ends at the first end marker with its own name, and an end marker before it does not count', () => {
     const end = (id: string) => `<!-- END GENERATED: ${id} -->`
     const md = [
