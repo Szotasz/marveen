@@ -93,7 +93,8 @@
 // 48136), and a `$` among a closed env's words denies. The gate follows no order or scope (a subshell, an assignment
 // after the use, unset, declare, read, printf -v), so the value only ADDS a denial: the command is also judged as
 // written (Samu R1 on #3710). Such a word that names a shell or eval has its text read as that shell's
-// (`S=bash; $S -c '...'`). Not read: a variable behind xargs (`echo <pkg> | xargs $T -y`), and a value with blanks that bash splits into words (`T="npx -y"; $T
+// (`S=bash; $S -c '...'`), also when that text sets the next such word (Samu R1 on #3711). Not read: a `\$` escaped
+// inside a double-quoted text, which is read as a blank (`sh -c "T=npx; \$T -y <pkg>"`, Samu N5 on #3711); a variable behind xargs (`echo <pkg> | xargs $T -y`), and a value with blanks that bash splits into words (`T="npx -y"; $T
 // <pkg>`, Samu R2). The other ways to name a command pass (Samu 48247): a loop variable, a
 // variable assigned twice, a default (`${E:-env}`), a part of a word (`${E}v`, `e$X`), an array, declare, typeset, read,
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
@@ -1233,11 +1234,22 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   }
   let vars = varsOf(texts, home)
   if (readVarCmd) {
-    try { texts = textsOf(command, vars) } catch (e) {
-      if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
-      return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
+    // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
+    // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
+    // keeps the first value it was read with, also when a later text assigns it again and varsOf drops it, so a text
+    // once read as a shell's stays read (`S=bash; $S -c 'S=sh; ...'`).
+    const read = {}
+    for (let round = 0; ; round++) {
+      const fresh = Object.entries(vars).filter(([n, v]) => typeof v === 'string' && !(n in read))
+      if (!fresh.length) break
+      if (round >= MAX_DEPTH) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
+      for (const [n, v] of fresh) read[n] = v
+      try { texts = textsOf(command, read) } catch (e) {
+        if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
+        return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
+      }
+      vars = varsOf(texts, home)
     }
-    vars = varsOf(texts, home)
   }
   const { cwds, unknown } = cwdsOf(texts, here, home, vars)
   const segs = texts.flat()
