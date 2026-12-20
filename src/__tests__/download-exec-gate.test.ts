@@ -389,9 +389,19 @@ describe('a command word from a variable this command sets', () => {
     }
     expect(judge('T=npx; $T -y netlify-cli@17 api listSites', { allowed }).allow).toBe(true)
     expect(judge('P=pip; $P install mcp', { allowed }).allow).toBe(true)
-    for (const cmd of ['T=ls; $T -la', 'T=echo; "$T" npx -y evil-pkg']) {
-      expect(judge(cmd).allow, cmd).toBe(true)
+    expect(judge('T=ls; $T -la').allow).toBe(true)
+  })
+  // Samu R1 on #3710 (48254): the gate follows no order or scope, so the value it reads may not be what runs; the
+  // value may only add a denial, never lift the as-written one
+  it('never lets the value lift a denial of the command as written', () => {
+    for (const cmd of [`(T=cat); $T ${fetched}/install.sh`, `$T ${fetched}/install.sh; T=cat`, `T=cat; unset T; $T ${fetched}/install.sh`,
+      `T=cat; declare T=bash; $T ${fetched}/install.sh`, `T=cat; typeset T=bash; $T ${fetched}/install.sh`,
+      `T=cat; read T <<< bash; $T ${fetched}/install.sh`, `T=cat; printf -v T bash; $T ${fetched}/install.sh`,
+      `f() { T=cat; }; declare T=bash; $T ${fetched}/install.sh`, `T=echo; $T ${fetched}/install.sh`]) {
+      expect(withLedger(cmd, fetched).allow, cmd).toBe(false)
     }
+    // a value that is a reader adds nothing: the written-out reader still passes
+    expect(withLedger(`cat ${fetched}/install.sh`, fetched).allow).toBe(true)
   })
 })
 
