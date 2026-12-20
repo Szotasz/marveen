@@ -17,4 +17,10 @@ describe('the google-drive catalog entry', () => {
     const pkg = entry!.args.filter((a) => a.startsWith('@piotr-agier/google-drive-mcp'))
     expect(pkg).toEqual(['@piotr-agier/google-drive-mcp@2.16.0'])
   })
+  // GSHAREDFOLDERGATE1219: the gate's GDRIVE_TOOLS table is checked against this fixture, so the catalog pins the
+  // version the fixture was made from; a bump that misses the fixture (and so the table) fails here
+  it('is the package and version the gate\'s tool fixture was made from', () => {
+    const fixture = JSON.parse(readFileSync(join(__dirname, '..', '..', 'scripts', '__tests__', 'fixtures', 'google-drive-mcp-tools.json'), 'utf-8')) as { package: string; version: string }
+    expect(entry!.args).toContain(`${fixture.package}@${fixture.version}`)
+  })
 })

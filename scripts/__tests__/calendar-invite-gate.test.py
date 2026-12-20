@@ -676,15 +676,19 @@ with tempfile.TemporaryDirectory() as td:
                                      {"presentationId": "p1", "imageObjectId": "i1", "localImagePath": value}))
         check(f"public link: replaceSlideImage, {label} localImagePath -> DENIED as permission_change",
               code == 2 and "(permission_change)" in err, f"exit={code} {err[:200]!r}")
-    for name, tool, ti in (
-            ("insertLocalImage, makePublic absent", "mcp__google-drive__insertLocalImage",
-             {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1}),
-            ("insertLocalImage, makePublic false", "mcp__google-drive__insertLocalImage",
-             {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1, "makePublic": False}),
-            ("replaceSlideImage, URL only", "mcp__google-drive__replaceSlideImage",
-             {"presentationId": "p1", "imageObjectId": "i1", "imageUrl": "https://pelda.hu/k.png"})):
-        code, out, err = run(pub, call(tool, ti))
-        check(f"no public link: {name} -> passes, no approval asked", code == 0 and not err, f"exit={code} {err[:200]!r}")
+    # D5 (Marveen 105388): a local file upload asks even without a public link; the summary names the file, no NYILVANOS.
+    for name, ti in (("makePublic absent", {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1}),
+                     ("makePublic false", {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1,
+                                           "makePublic": False})):
+        code, _, err = run(pub, call("mcp__google-drive__insertLocalImage", ti))
+        _, block, _ = parse_deny(err)
+        check(f"no public link: insertLocalImage, {name} -> DENIED as permission_change (local upload, D5)",
+              code == 2 and "(permission_change)" in err and bool(block) and "ok: helyi fajl feltoltese" in block
+              and '\nhelyi fajl: "/tmp/k.png"' in block and "NYILVANOS" not in block, f"exit={code} {err[:300]!r}")
+    code, out, err = run(pub, call("mcp__google-drive__replaceSlideImage",
+                                   {"presentationId": "p1", "imageObjectId": "i1", "imageUrl": "https://pelda.hu/k.png"}))
+    check("no public link: replaceSlideImage, URL only -> passes, no approval asked", code == 0 and not err,
+          f"exit={code} {err[:200]!r}")
     code, _, err = run(pub, call("mcp__google-drive__shareFile", {"fileId": "f1", "emailAddress": "a@pelda.hu",
                                                                  "role": "reader", "localImagePath": "/tmp/x"}))
     _, block, _ = parse_deny(err)
@@ -708,9 +712,246 @@ with tempfile.TemporaryDirectory() as td:
         check(f"settings matcher: mcp__google-drive__{t} is routed", bool(rx and rx.search(f"mcp__google-drive__{t}")))
         check(f"settings matcher: another server's {t} is not routed", not (rx and rx.search(f"mcp__x__{t}")))
 
+    # GSHAREDFOLDERGATE1219 PR-1: every google-drive tool by its GDRIVE_TOOLS class (terv v2, T1-T15). A file lands
+    # in a folder without an approval only as new content from the call, into an exact allowed folder ID.
+    pl = make_root(os.path.join(td, "place"))
+    FID, OTHER = "1AbCdEfGhIjKlMnOp", "1ZyXwVuTsRqPoNmLk"
+    lst = os.path.join(pl, "store", "drive-allowed-folders.json")
+
+    def set_list(text):
+        with open(lst, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def gd(tool, ti, who=run, server="google-drive"):
+        code, out, err = who(pl, call(f"mcp__{server}__{tool}", ti))
+        _, blk, _ = parse_deny(err)
+        return code, out, err, blk or ""
+
+    def asked(r, note=None):
+        code, _, err, blk = r
+        return code == 2 and "(permission_change)" in err and bool(blk) and (note is None or note in blk)
+
+    def passed(r):
+        return r[0] == 0 and not r[2]
+
+    DOC = {"name": "Jegyzet", "content": "titkos tervezet"}
+    check("place: no list file -> a doc into a folder ID asks (empty list, fail-closed)",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=FID)), "nincs az engedett listan"))
+    set_list(json.dumps({"folders": [{"id": FID, "note": "munkamappa"}]}))
+    for who_name, who in (("sub-agent", run), ("main session", run_main)):
+        check(f"place: a new doc into the allowed folder ID, {who_name} -> passes",
+              passed(gd("createGoogleDoc", dict(DOC, parentFolderId=FID), who)))
+    # Dani 6428419843: the account key the server adds to every non-admin tool. A string of its alias form is a known
+    # key (the class decides as without it); when the call asks, the block names it on its own line; any other shape asks.
+    check("account: a reader with an alias -> passes", passed(gd("readGoogleDoc", {"documentId": "d1", "account": "default"})))
+    check("account: an EDIT tool with an alias -> passes",
+          passed(gd("updateGoogleDoc", {"documentId": "d1", "content": "x", "account": "masik_fiok-2"})))
+    check("account: a new doc into the allowed folder with an alias -> passes",
+          passed(gd("createGoogleDoc", dict(DOC, parentFolderId=FID, account="default"))))
+    r = gd("createGoogleDoc", dict(DOC, parentFolderId="1ZzZzZzZzZzZzZzZzZ", account="masik"))
+    check("account: into a folder not on the list -> asks for the list, the block names the account on its own line",
+          asked(r, "nincs az engedett listan") and "\nfiok: \"masik\"\n" in r[3] and "mezo.account" not in r[3]
+          and "tablajan kivuli kulcs" not in r[3], r[3][:300])
+    r = gd("createGoogleDoc", dict(DOC, parentFolderId="1ZzZzZzZzZzZzZzZzZ"))
+    check("account: without the key, no fiok line", asked(r) and "fiok:" not in r[3], r[3][:300])
+    for label, value in (("an array (fan-out)", ["default", "masik"]), ("a number", 7), ("upper case", "Masik"),
+                         ("a leading hyphen", "-x"), ("33 characters", "a" * 33), ("an empty string", "")):
+        check(f"account: {label} on a reader -> asks as a key outside the table",
+              asked(gd("readGoogleDoc", {"documentId": "d1", "account": value}), "tablajan kivuli kulcs"))
+    check("account: on an admin tool (the server adds none) -> asks as a key outside the table",
+          asked(gd("authGetStatus", {"account": "default"}), "tablajan kivuli kulcs"))
+    for name, tool, ti in (("createFolder", "createFolder", {"name": "Uj", "parent": FID}),
+                           ("createGoogleSheet", "createGoogleSheet", {"name": "T", "data": [["a"]], "parentFolderId": FID}),
+                           ("createDocFromHTML", "createDocFromHTML", {"name": "H", "html": "<p>x</p>", "parentFolderId": FID})):
+        check(f"place: {name} into the allowed folder ID -> passes", passed(gd(tool, ti)))
+    r = gd("createGoogleDoc", dict(DOC, parentFolderId=OTHER))
+    check("place: a folder not on the list -> asks, the summary names the target and the reason",
+          asked(r, f'cel (parentFolderId): "{OTHER}"') and "nincs az engedett listan" in r[3])
+    check("place: the summary shows the content as length and sha256, not raw",
+          asked(r) and "tartalom.content: 15 karakter, sha256 " in r[3] and "titkos tervezet" not in r[3], r[3])
+    # T1: only a full, exact ID match.
+    for label, v in (("an URL holding the ID", f"https://drive.google.com/drive/folders/{FID}"),
+                     ("the ID with a suffix", FID + "x"), ("the ID cut short", FID[:-1]), ("a leading space", " " + FID),
+                     ("upper-cased", FID.upper())):
+        check(f"T1 place: {label} -> asks", asked(gd("createGoogleDoc", dict(DOC, parentFolderId=v))))
+    # T2: a path always asks, and the summary says the server may create the folders.
+    for v in ("/Munka/Projekt", "Munka/x"):
+        check(f"T2 place: path {v!r} -> asks with the UT line",
+              asked(gd("createGoogleDoc", dict(DOC, parentFolderId=v)), "UT: a szerver a hianyzo mappakat"))
+    for v in ("root", "My Drive"):
+        check(f"place: {v!r} -> asks", asked(gd("createGoogleDoc", dict(DOC, parentFolderId=v)), "nem mappa-ID"))
+    # T3: a missing target is the server's default place.
+    for label, ti in (("absent", DOC), ("null", dict(DOC, parentFolderId=None)), ("empty", dict(DOC, parentFolderId=""))):
+        check(f"T3 place: target {label} -> asks", asked(gd("createGoogleDoc", ti), "nincs celmappa megadva"))
+    check("place: createFolder with no parent -> asks", asked(gd("createFolder", {"name": "Uj"}), "nincs celmappa"))
+    # T4: no 2.16.0 tool takes a folder array; a list value is not an ID, even of allowed IDs.
+    check("T4 place: a list target, every element allowed -> asks",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=[FID])), "nem mappa-ID"))
+    # T5: a damaged list is the empty list, never its readable part.
+    for label, text in (("not JSON", "{nem json"), ("folders not a list", json.dumps({"folders": {}})),
+                        ("an extra top-level key", json.dumps({"folders": [{"id": FID}], "x": 1})),
+                        ("an entry with an extra key", json.dumps({"folders": [{"id": FID}, {"id": OTHER, "x": 1}]})),
+                        ("an entry that is not an ID", json.dumps({"folders": [{"id": FID}, {"id": "rovid"}]})),
+                        ("a repeated ID", json.dumps({"folders": [{"id": FID}, {"id": FID}]})),
+                        ("a non-string note", json.dumps({"folders": [{"id": FID, "note": 1}]})),
+                        ("an entry without id", json.dumps({"folders": [{"id": FID}, {"note": "x"}]}))):
+        set_list(text)
+        check(f"T5 place: list {label} -> the allowed ID asks too",
+              asked(gd("createGoogleDoc", dict(DOC, parentFolderId=FID)), "nincs az engedett listan"))
+    set_list(json.dumps({"folders": [{"id": FID}]}))
+    check("place: an entry without a note is valid", passed(gd("createGoogleDoc", dict(DOC, parentFolderId=FID))))
+    # D5 / D6: a local file or existing content asks, even into the allowed folder.
+    for label, tool, ti, note in (
+            ("uploadFile from a local path", "uploadFile", {"localPath": "/tmp/a.pdf", "parentFolderId": FID}, "helyi fajl feltoltese"),
+            ("uploadPdfWithSplit", "uploadPdfWithSplit", {"localPath": "/tmp/a.pdf", "parentFolderId": FID}, "helyi fajl feltoltese"),
+            ("moveItem", "moveItem", {"itemId": "f1", "destinationFolderId": FID}, "meglevo tartalom"),
+            ("copyFile", "copyFile", {"fileId": "f1", "parentFolderId": FID}, "meglevo tartalom"),
+            ("convertPdfToGoogleDoc", "convertPdfToGoogleDoc", {"fileId": "f1", "parentFolderId": FID}, "meglevo tartalom"),
+            ("bulkConvertFolderPdfs", "bulkConvertFolderPdfs", {"folderId": FID}, "meglevo tartalom"),
+            ("createShortcut", "createShortcut", {"targetFileId": "f1", "parentFolderId": FID}, "meglevo tartalom")):
+        r = gd(tool, ti)
+        check(f"D5/D6 place: {label} into the allowed folder -> asks", asked(r, note), r[2][:200])
+    r = gd("uploadFile", {"localPath": "/tmp/a.pdf", "parentFolderId": FID})
+    check("D5 place: the summary names the local file on its own line",
+          '\nhelyi fajl: "/tmp/a.pdf"' in r[3] and "mezo.localPath" not in r[3], r[3])
+    # T9: uploadFile with a fileId and no target is a new version in place.
+    check("T9 place: uploadFile, fileId and content, no target -> passes (in place)",
+          passed(gd("uploadFile", {"fileId": "f1", "contentBase64": "eA=="})))
+    check("T9 place: uploadFile, an empty fileId -> asks (it would land in the root)",
+          asked(gd("uploadFile", {"fileId": "", "contentBase64": "eA=="}), "nincs celmappa"))
+    check("T9 place: uploadFile, fileId with convertToGoogleFormat -> asks",
+          asked(gd("uploadFile", {"fileId": "f1", "contentBase64": "eA==", "convertToGoogleFormat": True})))
+    check("place: uploadFile, a new file into the allowed folder -> passes",
+          passed(gd("uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": FID})))
+
+    # D2 (the owner, 2026-12-20): the work folder, the OWNER_DRIVE_FOLDER setting as the owner's overrides file holds
+    # it, is an allowed folder too, read apart from the list.
+    WORK = "1WoRkFoLdEr_-0123"
+    ov = os.path.join(pl, "store", "config-overrides.json")
+
+    def set_overrides(text):
+        with open(ov, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    set_list(json.dumps({"folders": []}))
+    check("D2 place: no overrides file -> a doc into the work folder ID asks",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK)), "nem a gazda munkamappaja (OWNER_DRIVE_FOLDER)"))
+    set_overrides(json.dumps({"OWNER_DRIVE_FOLDER": WORK, "DASHBOARD_LANG": "hu"}))
+    for who_name, who in (("sub-agent", run), ("main session", run_main)):
+        check(f"D2 place: a new doc into the work folder, empty list, {who_name} -> passes",
+              passed(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK), who)))
+    check("D2 place: uploadFile, a new file into the work folder -> passes",
+          passed(gd("uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": WORK})))
+    r = gd("createGoogleDoc", dict(DOC, parentFolderId=OTHER))
+    check("D2 place: another folder still asks, the reason names the list and the work folder",
+          asked(r, "nincs az engedett listan (store/drive-allowed-folders.json), es nem a gazda munkamappaja"), r[3][:300])
+    for label, tool, ti in (("moveItem", "moveItem", {"itemId": "f1", "destinationFolderId": WORK}),
+                            ("a local upload", "uploadFile", {"localPath": "/tmp/a.pdf", "parentFolderId": WORK})):
+        check(f"D2 place: {label} into the work folder -> still asks (D5/D6)", asked(gd(tool, ti)))
+    check("D2 place: the work folder ID with a suffix -> asks (exact ID only)",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK + "x"))))
+    set_list("{nem json")
+    check("D2 place: a damaged list does not drop the work folder",
+          passed(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK))))
+    set_list(json.dumps({"folders": [{"id": FID}]}))
+    set_overrides(json.dumps({"OWNER_DRIVE_FOLDER": f"  {WORK}\n"}))
+    check("D2 place: the setting with surrounding whitespace counts as the ID",
+          passed(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK))))
+    for label, text in (("not JSON", "{nem json"), ("not an object", json.dumps([WORK])),
+                        ("the key missing", json.dumps({"DASHBOARD_LANG": "hu"})), ("empty", json.dumps({"OWNER_DRIVE_FOLDER": ""})),
+                        ("a number", json.dumps({"OWNER_DRIVE_FOLDER": 12345678901})),
+                        ("a list", json.dumps({"OWNER_DRIVE_FOLDER": [WORK]})),
+                        ("an URL", json.dumps({"OWNER_DRIVE_FOLDER": f"https://drive.google.com/drive/folders/{WORK}"})),
+                        ("two IDs", json.dumps({"OWNER_DRIVE_FOLDER": f"{WORK},{OTHER}"}))):
+        set_overrides(text)
+        r = gd("createGoogleDoc", dict(DOC, parentFolderId=WORK))
+        check(f"D2 place: setting {label} -> the work folder asks, the list still works",
+              asked(r, "nem a gazda munkamappaja") and passed(gd("createGoogleDoc", dict(DOC, parentFolderId=FID))), r[2][:200])
+    os.remove(ov)
+    with open(os.path.join(pl, ".env"), "w", encoding="utf-8") as fh:
+        fh.write(f"OWNER_DRIVE_FOLDER={WORK}\n")
+    check("D2 place: a .env line never counts (overrides-only key) -> asks",
+          asked(gd("createGoogleDoc", dict(DOC, parentFolderId=WORK)), "nem a gazda munkamappaja"))
+    os.remove(os.path.join(pl, ".env"))
+    # T6: a key outside the measured set asks, whatever the class.
+    for label, tool, ti in (("a placement", "createGoogleDoc", dict(DOC, parentFolderId=FID, folderPath="/x")),
+                            ("an in-place edit", "insertText", {"documentId": "d1", "text": "x", "index": 1, "parentFolderId": FID}),
+                            ("a read", "listFolder", {"folderId": FID, "shareWith": "a@pelda.hu"})):
+        check(f"T6 {label} with an unknown key -> asks", asked(gd(tool, ti), "kapu tablajan kivuli kulcs"))
+    check("read: readGoogleDoc -> passes", passed(gd("readGoogleDoc", {"documentId": "d1"})))
+    check("edit: insertText -> passes (a stated limit, Dani 6)", passed(gd("insertText", {"documentId": "d1", "text": "x", "index": 1})))
+    # T15: a comment that can mention a third party asks (D8).
+    for label, tool, ti in (("an address", "addComment", {"documentId": "d1", "commentText": "Lásd anna@pelda.hu"}),
+                            ("a +mention", "addComment", {"documentId": "d1", "commentText": "kérdés +bela"}),
+                            ("an @mention", "replyToComment", {"documentId": "d1", "commentId": "c1", "replyText": "@bela ok"}),
+                            ("a non-string text", "addComment", {"documentId": "d1", "commentText": ["x"]})):
+        check(f"T15 comment with {label} -> asks", asked(gd(tool, ti), "harmadik felet"))
+    check("T15 a plain comment -> passes", passed(gd("addComment", {"documentId": "d1", "commentText": "jó így, 5+3 = 8"})))
+    # manage_accounts: list reads; add, remove and set_default change the account the tools act as.
+    check("account: manage_accounts list -> passes", passed(gd("manage_accounts", {"action": "list"})))
+    for action in ("add", "remove", "set_default", None):
+        check(f"account: manage_accounts {action} -> asks",
+              asked(gd("manage_accounts", {"action": action, "account_id": "masik"}), "Google-fiok"))
+    # T13: a google-drive name outside the table is denied, never asked.
+    code, _, err, _ = gd("shareFolderWithEveryone", {})
+    check("T13 an unknown google-drive tool -> DENIED", code == 2 and "ismeretlen eszkoz" in err and "Horgony" not in err)
+    # T14: drive-google readers by their own list; a reader name of another server is not one.
+    check("T14 drive-google search_files -> passes", passed(gd("search_files", {"query": "x"}, server="drive-google")))
+    code, _, err, _ = gd("listPermissions", {"fileId": "f1"}, server="drive-google")
+    check("T14 drive-google listPermissions (another server's reader) -> DENIED", code == 2 and "ismeretlen eszkoz" in err)
+    check("drive-google request_access -> asks", asked(gd("request_access", {"fileId": "f1"}, server="drive-google")))
+    # The approval binds the placement: the approved call passes once, another target does not.
+    ti = dict(DOC, parentFolderId=OTHER)
+    code, _, err, _ = gd("createGoogleDoc", ti)
+    anchor, blk, canon = parse_deny(err)
+    approve(pl, anchor, blk, canon, category="permission_change")
+    check("place: the approval does not carry to another target",
+          asked(gd("createGoogleDoc", dict(ti, parentFolderId="1QqQqQqQqQqQqQq"))) and unconsumed(pl) == 1)
+    code, out, _, _ = gd("createGoogleDoc", ti)
+    check("place: the approved placement -> allowed once", code == 0 and "felhasznalva" in out and unconsumed(pl) == 0)
+    # T7 / T8: the table classifies exactly the pinned 2.16.0 tools with exactly their keys.
+    with open(os.path.join(HERE, "fixtures", "google-drive-mcp-tools.json"), encoding="utf-8") as fh:
+        fx = json.load(fh)["tools"]
+    check("T7 GDRIVE_TOOLS names = the fixture's", set(cig.GDRIVE_TOOLS) == set(fx),
+          f"{sorted(set(cig.GDRIVE_TOOLS) ^ set(fx))[:5]}")
+    # the table lists each tool's own keys; the account key the server adds to every non-admin tool is one rule
+    bad = [n for n in fx if n in cig.GDRIVE_TOOLS and sorted(set(cig.GDRIVE_TOOLS[n][1].split())
+           | ({"account"} if n not in cig.GDRIVE_ADMIN_TOOLS else set())) != fx[n]["keys"]]
+    check("T7 every tool's key set = the fixture's", not bad, f"{bad[:5]}")
+    check("T7 GDRIVE_ADMIN_TOOLS = the fixture's admin tools",
+          cig.GDRIVE_ADMIN_TOOLS == {n for n in fx if fx[n]["opKind"] == "admin"}, f"{sorted(cig.GDRIVE_ADMIN_TOOLS)}")
+    # Samu 105647 (1): an empty key list is only a schema the package writes as an empty properties literal (measured in
+    # 2.16.0: authListScopes); a schema held in a variable is resolved by the generator, never left empty.
+    empty = sorted(n for n in fx if not fx[n]["keys"])
+    check("T7 an empty key list only for the measured parameterless tools", empty == ["authListScopes"], f"{empty}")
+    check("T7 applyParagraphStyle (a variable schema): its documentId call is EDIT, it passes",
+          passed(gd("applyParagraphStyle", {"documentId": "d1", "alignment": "CENTER"})))
+    check("T7 formatGoogleDocParagraph (the same variable schema): passes",
+          passed(gd("formatGoogleDocParagraph", {"documentId": "d1", "textToFind": "x", "spaceAbove": 6})))
+    cls = {n: c for n, (c, _) in cig.GDRIVE_TOOLS.items()}
+    check("T7 read and admin tools are G_READ, and only they (manage_accounts is G_ACCOUNT)",
+          all((fx[n]["opKind"] in ("read", "admin") and n != "manage_accounts") == (cls.get(n) == cig.G_READ) for n in fx)
+          and cls.get("manage_accounts") == cig.G_ACCOUNT)
+    check("T7 G_WRITE = the WRITE_TOOLS names, G_PUBLIC = PUBLIC_LINK_TOOLS, G_PLACE = PLACE_TARGET",
+          {n for n, c in cls.items() if c == cig.G_WRITE} <= set(cig.WRITE_TOOLS)
+          and {n for n, c in cls.items() if c == cig.G_PUBLIC} == set(cig.PUBLIC_LINK_TOOLS)
+          and {n for n, c in cls.items() if c == cig.G_PLACE} == set(cig.PLACE_TARGET)
+          and all(cig.PLACE_TARGET[n] in fx[n]["keys"] for n in cig.PLACE_TARGET))
+    FOLDER_KEYS = {"parentFolderId", "destinationFolderId", "parent", "parents", "folderId"}  # Dani 47451 (2)
+    READ_FOLDER_EXCEPTIONS = {"listFolder"}
+    stray = [n for n in fx if FOLDER_KEYS & set(fx[n]["keys"]) and cls.get(n) != cig.G_PLACE and n not in READ_FOLDER_EXCEPTIONS]
+    check("T8 every tool with a folder key is G_PLACE (listFolder only reads)", not stray
+          and all(cls[n] == cig.G_READ for n in READ_FOLDER_EXCEPTIONS), f"{stray}")
+    # T11: the matcher routes every google-drive and drive-google name, and no other server's generic names.
+    missed = [n for n in fx if not (rx and rx.search(f"mcp__google-drive__{n}"))]
+    check("T11 settings matcher: every google-drive tool is routed", not missed, f"{missed[:5]}")
+    check("T11 settings matcher: drive-google's any tool is routed", bool(rx and rx.search("mcp__drive-google__create_file")))
+    leaked = [f"mcp__x__{n}" for n in ("uploadFile", "copyFile", "createFolder", "moveItem", "createGoogleDoc", "readGoogleDoc")
+              if rx and rx.search(f"mcp__x__{n}")]
+    check("T11 settings matcher: another server's generic names are not routed", not leaked, f"{leaked}")
     # GSHAREDFOLDERGATE1219: --render-block, started exactly as the dashboard starts it (src/web/gate-block-render.ts).
-    def render(raw):
-        gate = os.path.join(root, "scripts", "hooks", "calendar-invite-gate.py")
+    def render(raw, r=None):
+        gate = os.path.join(r or root, "scripts", "hooks", "calendar-invite-gate.py")
         p = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", gate, "--render-block"], input=raw,
                            capture_output=True, env={"PATH": "/usr/bin:/bin"})
         lines = p.stdout.decode("ascii").splitlines()
@@ -741,7 +982,18 @@ with tempfile.TemporaryDirectory() as td:
         ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "reminders": {
             "useDefault": False, "overrides": [{"minutes": 10, "method": "popup"}]}}),
     ]
-    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS:
+    # PR-1: a placement and the other google-drive asks; their block carries the hook's notes (target, reason).
+    PLACE_CALLS = [
+        ("mcp__google-drive__uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": "1ZyXwVuTsRqPoNmLk"}),
+        ("mcp__google-drive__uploadFile", {"name": "a.txt", "localPath": "/tmp/a.txt"}),
+        ("mcp__google-drive__createFolder", {"name": "x", "parent": "Projektek/Uj"}),
+        ("mcp__google-drive__moveItem", {"itemId": "f1", "destinationFolderId": "1AbCdEfGhIjKlMnOp"}),
+        ("mcp__google-drive__createGoogleDoc", {"name": "d", "content": "titok", "parentFolderId": "1AbCdEfGhIjKlMnOp"}),
+        ("mcp__google-drive__addComment", {"documentId": "d1", "commentText": "szia @valaki"}),
+        ("mcp__google-drive__manage_accounts", {"action": "add", "account_id": "a2"}),
+        ("mcp__google-drive__readGoogleDoc", {"documentId": "d1", "uj_kulcs": 1}),
+    ]
+    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS + PLACE_CALLS:
         code, _, err = run(root, call(tool, ti))
         anchor, block, canon = parse_deny(err)
         suffix = tool.rsplit("__", 1)[-1]
@@ -759,6 +1011,35 @@ with tempfile.TemporaryDirectory() as td:
     check("render: an anyone share says public", out.get("ok") is True and out.get("public") is True, repr(out))
     _, out, _ = render(json.dumps({"op": "gdrive.shareFile", "input": {"fileId": "f1", "emailAddress": "a@pelda.hu"}}).encode())
     check("render: a share to one address is not public", out.get("ok") is True and out.get("public") is False, repr(out))
+    # D5: a local upload without a public link asks, so it renders, and it is not public.
+    _, out, _ = render(json.dumps({"op": "gdrive.insertLocalImage", "input": {
+        "documentId": "d1", "localImagePath": "/tmp/k.png", "makePublic": False}}).encode())
+    check("render: a local image upload with no public link -> rendered, not public, says the local upload",
+          out.get("ok") is True and out.get("public") is False and "ok: helyi fajl feltoltese" in out.get("block", "")
+          and "az uton allo fajl megy fel" in out.get("block", ""), repr(out))
+    # A placement reads the allowed-folder list as the hook does: into a listed folder ID nothing is asked, so nothing renders.
+    pr_root = make_root(os.path.join(td, "render-place"))
+    into = {"op": "gdrive.uploadFile", "input": {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": "1AbCdEfGhIjKlMnOp"}}
+    _, out, _ = render(json.dumps(into).encode(), pr_root)
+    check("render: a placement into a folder not on the list -> rendered, the block names the list",
+          out.get("ok") is True and "nincs az engedett listan" in out.get("block", ""), repr(out)[:200])
+    with open(os.path.join(pr_root, "store", "drive-allowed-folders.json"), "w", encoding="utf-8") as fh:
+        json.dump({"folders": [{"id": "1AbCdEfGhIjKlMnOp"}]}, fh)
+    _, out, _ = render(json.dumps(into).encode(), pr_root)
+    check("render: the same placement once the folder is on the list -> not_gated, as the hook lets it through",
+          out.get("ok") is False and out.get("code") == "not_gated", repr(out)[:200])
+    code, _, _ = run(pr_root, call("mcp__google-drive__uploadFile", into["input"]))
+    check("hook: that placement into the listed folder -> allowed", code == 0, f"exit={code}")
+    # D2: the render reads the work folder as the hook does.
+    work_into = {"op": "gdrive.uploadFile", "input": {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": "1WoRkFoLdEr_-0123"}}
+    _, out, _ = render(json.dumps(work_into).encode(), pr_root)
+    check("render: a placement into the work folder with no setting -> rendered",
+          out.get("ok") is True and "nem a gazda munkamappaja" in out.get("block", ""), repr(out)[:200])
+    with open(os.path.join(pr_root, "store", "config-overrides.json"), "w", encoding="utf-8") as fh:
+        json.dump({"OWNER_DRIVE_FOLDER": "1WoRkFoLdEr_-0123"}, fh)
+    _, out, _ = render(json.dumps(work_into).encode(), pr_root)
+    check("render: the same placement once the work folder is set -> not_gated, as the hook lets it through",
+          out.get("ok") is False and out.get("code") == "not_gated", repr(out)[:200])
 
     good = {"op": "gdrive.shareFile", "input": {"fileId": "f1"}}
     for name, raw, code in (
@@ -775,12 +1056,15 @@ with tempfile.TemporaryDirectory() as td:
             ("input not an object", json.dumps({"op": "gdrive.shareFile", "input": ["x"]}).encode(), "bad_payload"),
             ("op not a string", json.dumps({"op": 1, "input": {}}).encode(), "bad_payload"),
             ("empty stdin", b"", "bad_payload"),
-            ("an unknown op", json.dumps({"op": "gdrive.deleteItem", "input": {}}).encode(), "unknown_op"),
+            ("an unknown op", json.dumps({"op": "gdrive.noSuchTool", "input": {}}).encode(), "unknown_op"),
+            ("a google-drive write-table tool by its gdrive op", json.dumps({"op": "gdrive.deleteItem", "input": {
+                "itemId": "f1"}}).encode(), "not_gated"),
+            ("a reading call", json.dumps({"op": "gdrive.readGoogleDoc", "input": {"documentId": "d1"}}).encode(), "not_gated"),
             ("a tool name, not an op", json.dumps({"op": "shareFile", "input": {}}).encode(), "unknown_op"),
             ("the denied batch create", json.dumps({"op": "cocal.create-events", "input": {}}).encode(), "unknown_op"),
             ("a forging key", json.dumps({"op": "gdrive.shareFile", "input": {"muvelet: x\nfoo": 1}}).encode(), "bad_key"),
-            ("an image upload without a public link", json.dumps({"op": "gdrive.insertLocalImage", "input": {
-                "documentId": "d1", "localImagePath": "/tmp/k.png", "makePublic": False}}).encode(), "not_gated"),
+            ("an image insert with no local file and no public link", json.dumps({"op": "gdrive.insertLocalImage",
+                "input": {"documentId": "d1", "makePublic": False}}).encode(), "not_gated"),
             ("an image url swap", json.dumps({"op": "gdrive.replaceSlideImage", "input": {
                 "presentationId": "p1", "imageObjectId": "i1", "imageUrl": "https://x"}}).encode(), "not_gated")):
         shape, out, p = render(raw)
