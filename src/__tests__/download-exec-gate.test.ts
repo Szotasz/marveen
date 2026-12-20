@@ -382,7 +382,9 @@ describe('env with an assignment whose name is no identifier', () => {
 // 2026-12-20 on `grep "x\["` and on a message text).
 describe('a word with an unbalanced `[`', () => {
   it('is read as a literal, not a crash', () => {
-    for (const cmd of [`grep -n "vars\\[" scripts/x.mjs`, `echo 'a [ b'`, `ls x[`, `grep -n "[z-a" f`]) {
+    // Bence's case (Samu 48233): an inline python text with an invalid class ("Range out of order")
+    for (const cmd of [`grep -n "vars\\[" scripts/x.mjs`, `echo 'a [ b'`, `ls x[`, `grep -n "[z-a" f`,
+      `python3 -c "import sys; print(sys.argv[0],c[z-a])"`]) {
       expect(() => judge(cmd), cmd).not.toThrow()
       expect(judge(cmd).allow, cmd).toBe(true)
     }
