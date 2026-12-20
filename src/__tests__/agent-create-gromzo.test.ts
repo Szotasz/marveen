@@ -545,12 +545,18 @@ describe('email_send on the owner\'s Gromzo app', () => {
     const a = mailRequest()
     const f = fake(ready)
     expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    // GEMAILDEADLINE1220: the card ends with the decision deadline as a moment (the stored description does not)
+    const deadline = `Döntési határidő: ${formatExpiry(a.timeout_at, 'hu')}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`
     expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'email_send', fields: {
-      title: 'Levélküldés', body: `Kérte: botond\n${envelopeText(ENV, a.content_hash!, 'hu')}`, spec_hash: a.content_hash,
+      title: 'Levélküldés', body: `Kérte: botond\n${envelopeText(ENV, a.content_hash!, 'hu')}\n\n${deadline}`, spec_hash: a.content_hash,
     } })
+    expect(getApproval(a.id)!.action_description).not.toContain('Döntési határidő')
     const en = fake(ready)
-    await postApprovalToGromzo(mailRequest(), 'en', en.deps)
-    expect((en.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).title).toBe('Send an email')
+    const b = mailRequest()
+    await postApprovalToGromzo(b, 'en', en.deps)
+    const enFields = en.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>
+    expect(enFields.title).toBe('Send an email')
+    expect(enFields.body).toBe(`Requested by: botond\n${envelopeText(ENV, b.content_hash!, 'en')}\n\nDecide by: ${formatExpiry(b.timeout_at, 'en')}. After that the request expires, and an approval no longer takes effect.`)
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
   })
   it('not verifiable (the capability probe only, never a post): no payload, another letter under the hash, a payload that is no envelope, a non-agent-name requester', async () => {
