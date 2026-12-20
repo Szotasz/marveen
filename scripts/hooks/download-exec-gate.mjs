@@ -12,20 +12,32 @@
 // WHAT IS JUDGED, per Bash command (every text it carries: $(...) and backtick bodies, function bodies, heredocs fed
 // to a shell, the quoted text of `bash -c` / `eval` and the like):
 // (a) A FOREIGN DOWNLOAD: `gh gist view|clone`, `gh api` of repo contents / raw / tarball / zipball / blobs / release
-//     assets / gists, `gh release download` and `gh run download` with -R/--repo or GH_REPO, `gh repo clone`,
-//     `git clone` of a URL, and `curl` / `wget` from a GitHub code host (GITHUB_CODE_HOSTS: github.com, its api,
-//     gist and codeload hosts, and raw, gist, objects and release-assets .githubusercontent.com). Foreign = a gist (its owner is
-//     not visible), a non-GitHub URL, a GitHub path with `.`/`..` segments, `%` or `\`, or a GitHub owner not on the
-//     own-owner list. A foreign download and anything that RUNS in the same command: DENIED. RUNS = a shell, an
-//     interpreter, a builder or package tool, eval, expect, `awk -f`, a command word made by a substitution or a
-//     variable, a path word, or an env assignment that steers what runs (PATH=, PYTHONPATH=, BASH_ENV= and the like).
+//     assets / gists / build artifacts, any repo path with a raw, diff or patch media type (a commit's patch, a PR's
+//     diff), a GraphQL file `object(...)`, `gh release download` and `gh run download` with -R/--repo or GH_REPO,
+//     `gh repo clone`, `gh extension install`, `git clone` of a URL, and `curl` / `wget` from a GitHub code host
+//     (GITHUB_CODE_HOSTS: github.com, its api, gist and codeload hosts, raw.github.com, the raw, gist, objects,
+//     release-assets, media and patch-diff .githubusercontent.com hosts, and <owner>.github.io). Foreign = a gist (its
+//     owner is not visible), a non-GitHub URL, a GitHub path with `.`/`..` segments, or `%` or `\` in its owner part,
+//     a GitHub owner not on the own-owner list, and a clone whose URL a `-c`/`--config`/GIT_CONFIG_* setting can
+//     rewrite. Variables set earlier in the command are put into gh's words before the owner is read.
+//     A foreign download next to any segment that is not a known READER (cat, grep, head, `sed -n`, jq, shasum, a
+//     list or test of an archive and the like) or plain structure: DENIED. A known WRITER (cp, tee, sort -o, tar c -f,
+//     base64 -o...) passes, and every file the command writes (its redirections and the writers' destinations) goes
+//     into the ledger. So a shell off the usual list (tcsh, csh, ash, tclsh, xonsh...), a scheduler (crontab, at,
+//     batch, launchctl), ssh or `sqlite3 .shell` next to a download is denied too. RUNS (for the rules below) = a
+//     shell, an interpreter, a builder or package tool, a scheduler, eval, expect, `awk -f`, a command word made by a
+//     substitution or a variable, a path word, or an env assignment that steers what runs (PATH=, PYTHONPATH=,
+//     BASH_ENV= and the like); also the command xargs, `find -exec` and corepack run.
 //     A substitution body that downloads, or reads a ledger path, next to anything that runs: DENIED (eval "$(...)",
 //     `bash <(...)`, a here-string, `x=$(...); bash -c "$x"`). Alone, a download passes, and the file or directory it
 //     writes goes into the download ledger. A destination the gate cannot read (a variable, `gh release download`
-//     without -D/-O, `tar x` without -C): DENIED, write it literally.
-// (b) Running from a ledger path in a later command: a running segment whose cwd, or any of whose words (globs and
-//     braces expanded against the disk, `if=`/`--x=` values and env assignment values included), lies under a ledger
-//     path: DENIED. A subshell `(cd x; make)` counts as a cd. A copy out of a ledger path (cp, mv, rsync, ditto, ln,
+//     without -D/-O, `tar x` without -C): DENIED, write it literally. `git config url.*.insteadOf` and a
+//     `<helper>::` remote (ext::...) are DENIED outright.
+// (b) A ledger path in a later command: a segment whose cwd, or any of whose words (globs and braces expanded
+//     against the disk, `if=`/`--x=` values, glued `-X<p>` values, `file://` URLs, env assignment values, and a
+//     ledger path written inside a longer word) lies under a ledger path, or that is piped from one, must be a
+//     known reader or a recorded writer; anything else: DENIED. A subshell `(cd x; make)` counts as a cd. git in a
+//     ledger repo whose own .git/config runs a program or which brings its own hooks: DENIED. A copy out of a ledger path (cp, mv, rsync, ditto, ln,
 //     install, an output redirection of a segment that names a ledger path, `tar x -C`, `unzip -d`, `dd of=`,
 //     `pax -r`, `cpio`, `7z -o`, a decompressor's output) puts the copy into the ledger too. A file written with the Write tool is
 //     never in the ledger, so our own scripts are not touched. Paths that no longer exist drop out of the ledger.
@@ -37,9 +49,16 @@
 //     `python -mpip`, `python -m pipx`, `pip -r|-c <URL>`, `pip -e <VCS or URL>`, `uv add`, `uv run --with`. A listed
 //     name passes only as itself (a bare name, a version, a range or a tag): an alias, a URL or git spec, a registry
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
-//     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass.
+//     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
+//     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
+//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. The list holds
+//     only for the default source: a registry, index or proxy option or env var, a config written in the same
+//     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
 //     scratchpad, /tmp/claude-*): DENIED. A patch made with `git diff` in our own worktree passes.
+// (f) No recorded file may land where it is loaded or run without being named: shell startup files (~/.zshrc and
+//     the like), .git/hooks and .git/config, .claude, .husky, node_modules, site-packages, a launch agent, a PATH
+//     dir, or the cwd or home itself as a download dir: DENIED.
 //
 // FILES (both under the install's store/, on the db-write-gate protected list):
 // - download-ledger.jsonl: one JSON line per recorded path, written by this gate only.
@@ -47,12 +66,14 @@
 //   The product's own GitHub owner (Szotasz) is always own.
 //
 // LIMITS (stated, not hidden): a text-based brake, not isolation. It does not see code a script file or an
-// interpreter one-liner builds at run time (`python3 -c "exec(open(f).read())"`, `awk '{system($0)}'`, `sed e`,
-// `osascript -e 'do shell script ...'`), a curl / wget download from a host other than GitHub's (the egress gates
-// judge those), a `PATH` set by `export` in an earlier segment, issue or PR comment text piped to an interpreter
-// (`gh api .../comments | sh`, `gh issue view --comments | sh`), a fork PR's code fetched with `git fetch`,
-// `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the Read and Write tools
-// copying a downloaded text into an own file, or other package managers (cargo install, go install, brew).
+// interpreter one-liner builds at run time from a path it computes (a ledger path written out in the one-liner is
+// caught by (b); `awk '{system($0)}'` and `sed e` on our own files pass), a curl / wget download from a host other
+// than GitHub's (the egress gates judge those), a `PATH` set by `export` in an earlier segment, issue or PR comment
+// or search text piped to an interpreter (`gh api .../comments | sh`, `gh issue view --comments | sh`; the egress
+// gates judge those pipes), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
+// fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
+// Read and Write tools copying a downloaded text into an own file, `pnpm exec`, `node --import <URL>`, or other
+// package managers (cargo install, go install, brew).
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies.
 
@@ -73,7 +94,12 @@ const TAG = 'download-exec-gate (GHCOMMENTMALWARE1220)'
 const MAX_TEXTS = 200
 const MAX_DEPTH = 8
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'busybox'])
+// Samu N1 (#3694, 2nd round): every shell found on a Mac or a common Linux, not only the usual ones
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'busybox', 'tcsh', 'csh', 'ash', 'tclsh',
+  'wish', 'elvish', 'nu', 'xonsh', 'rc', 'es', 'yash', 'posh', 'oksh', 'pdksh', 'osh', 'ysh', 'ion', 'sash', 'zsh5'])
+// Commands that run a text later: a cron table, an at job, a launchd job (others that run what they read, ssh or
+// sqlite3 `.shell`, are no known reader, so the reader rule below stops them next to foreign content)
+const SCHEDULERS = new Set(['crontab', 'at', 'batch', 'launchctl'])
 // Commands whose quoted arguments are shell text of their own.
 const SHELL_TEXT_CMDS = new Set([...SHELLS, 'eval', 'su', 'xargs', 'watch', 'parallel', 'trap', 'script', 'tmux',
   'screen', 'sudo', 'env', 'nohup', 'setsid', 'timeout', 'exec', 'command', 'builtin', 'stdbuf', 'nice', 'time'])
@@ -138,8 +164,10 @@ export function sourceOwner(src) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^[^/@\s]+@[^/:\s]+:/.test(s)) return ''
   return null
 }
-// `owner/repo` -> owner (the repo part may be a variable: the owner is what decides)
-const repoOwner = (ownerRepo) => (/^([A-Za-z0-9_.-]+)\/\S+$/.exec(String(ownerRepo ?? ''))?.[1] ?? '')
+// `owner/repo` -> owner (the repo part may be a variable: the owner is what decides). A dot segment, `%` or `\`
+// makes it foreign, as in sourceOwner (Samu 47828: gh rejects the form today; the gate does not count on that).
+const dotty = (s) => String(s ?? '').split('/').some((x) => x === '.' || x === '..') || /%|\\/.test(String(s ?? ''))
+const repoOwner = (ownerRepo) => (dotty(ownerRepo) ? '' : /^([A-Za-z0-9_.-]+)\/\S+$/.exec(String(ownerRepo ?? ''))?.[1] ?? '')
 
 function optValue(args, names) {
   for (let k = 0; k < args.length; k++) {
@@ -180,14 +208,21 @@ function gitSub(args) {
 
 // A foreign download this segment makes: { what, dests: [word|null], stdout } or null.
 // `dests` are the paths it writes (null = cannot be read); `stdout` = it prints the content.
-export function foreignDownload(cmd, args, allowed, env = []) {
+export function foreignDownload(cmd, args, allowed, env = [], gitSteered = false) {
   const own = (o) => o !== '' && allowed.owners.has(lc(o))
   if (cmd === 'curl' || cmd === 'wget') return fetchDownload(cmd, args, own)
   if (cmd === 'git') {
     const { sub, rest } = gitSub(args)
     if (sub !== 'clone') return null
     const [src, dir] = positionals(rest, GIT_CLONE_VALUE)
-    const owner = sourceOwner(src)
+    let owner = sourceOwner(src)
+    // Samu N5 (#3694, 2nd round): a config given to this git (`-c url.<foreign>.insteadOf=<ours>`, `--config-env`,
+    // the clone's own -c/--config, or GIT_CONFIG_* in the command) can turn our URL into another one: the source
+    // cannot be judged by its text, so it counts as foreign
+    const globals = args.slice(0, args.length - rest.length - 1)
+    const configured = gitSteered || globals.some((a) => a === '-c' || a.startsWith('--config-env'))
+      || rest.some((a) => a === '-c' || a === '--config' || a.startsWith('--config=') || /^-c./.test(a))
+    if (owner !== null && configured) owner = ''
     if (owner === null || own(owner)) return null
     return { what: `git clone ${src}`, dests: [dir ?? basename(String(src).replace(/\/+$/, '')).replace(/\.git$/, '')], stdout: false }
   }
@@ -215,13 +250,21 @@ export function foreignDownload(cmd, args, allowed, env = []) {
   }
   if (group === 'api') {
     const path = String(verb ?? '').replace(/^https?:\/\/api\.github\.com/i, '').replace(/^\/+/, '')
-    const raw = args.some((a) => /application\/vnd\.github[^,\s]*raw/i.test(a))
+    // a raw, diff or patch media type makes any repo path code (a commit's patch, a PR's diff: Samu 47828)
+    const raw = args.some((a) => RAW_ACCEPT.test(a))
     if (/^gists\b/.test(path)) return { what: `gh api ${path}`, dests: [], stdout: true }
-    const m = /^repos\/([^/]+)\/[^/]+\/(contents|tarball|zipball|git\/blobs|releases\/assets|readme)\b/.exec(path)
-    if ((m || (raw && /^repos\//.test(path))) && !own(m ? m[1] : path.split('/')[1])) return { what: `gh api ${path}`, dests: [], stdout: true }
+    // GraphQL reads a file's text with `object(expression: "<ref>:<path>")`; its owner is inside the query
+    if (path === 'graphql' && args.some((a) => /\bobject\s*\(/.test(a))) return { what: 'gh api graphql (a file object)', dests: [], stdout: true }
+    const m = API_CODE.exec(path)
+    const owner = apiPathForeign(path) ? '' : m ? m[1] : path.split('/')[1]
+    if ((m || ((raw || owner === '') && /^repos\//.test(path))) && !own(owner)) return { what: `gh api ${path}`, dests: [], stdout: true }
   }
   return null
 }
+const apiPathForeign = (path) => { const segs = path.split('?')[0].split('/'); return segs.some((x) => x === '.' || x === '..') || /%|\\/.test(segs.slice(0, 3).join('/')) }
+const RAW_ACCEPT = /application\/vnd\.github[^,\s]*(?:raw|diff|patch)/i
+// Repo API paths that return code: contents, archives, blobs, release assets, and build artifacts (Samu 47828)
+const API_CODE = /^repos\/([^/]+)\/[^/]+\/(contents|tarball|zipball|git\/blobs|releases\/assets|readme|actions\/artifacts)\b/
 
 // Samu K1 (#3694): curl / wget from a GitHub code host. The Bash egress gates judge every other host; these hosts
 // were granted on the vendor list before (a temporary github.com grant, 2026-12-10), and while one is listed, a
@@ -229,22 +272,27 @@ export function foreignDownload(cmd, args, allowed, env = []) {
 // GitHub host, so the egress gates deny these curls first.
 const GITHUB_CODE_HOSTS = new Set(['github.com', 'www.github.com', 'raw.githubusercontent.com', 'codeload.github.com',
   'api.github.com', 'gist.github.com', 'gist.githubusercontent.com', 'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com'])
+  'release-assets.githubusercontent.com', 'raw.github.com', 'media.githubusercontent.com',
+  'patch-diff.githubusercontent.com'])
+// `<owner>.github.io` pages are GitHub-hosted code too (Samu 47828)
+const githubHost = (h) => GITHUB_CODE_HOSTS.has(h) || /^[a-z0-9-]+\.github\.io$/.test(h)
 function fetchDownload(cmd, args, own) {
   for (const a of args) {
     const m = /^https?:\/\/(?:[^@/]+@)?([^/:?#]+)(?::\d+)?(\/[^?#]*)?/i.exec(a)
-    if (!m || !GITHUB_CODE_HOSTS.has(lc(m[1]))) continue
+    if (!m || !githubHost(lc(m[1]))) continue
     const host = lc(m[1])
     const segs = String(m[2] ?? '/').split('/').filter(Boolean)
     const suspicious = segs.some((x) => x === '.' || x === '..') || /%|\\/.test(m[2] ?? '')
     // api.github.com as `gh api` reads it: only code (repo contents, raw, archives, blobs, release assets, gists) is a
     // download; /rate_limit, issues, pulls and the like are data (corpus 12-20: a rate_limit check was denied)
     const apiPath = segs.join('/')
-    const raw = args.some((x) => /application\/vnd\.github[^,\s]*raw/i.test(x))
+    const raw = args.some((x) => RAW_ACCEPT.test(x))
     if (host === 'api.github.com' && !suspicious && !/^gists\b/.test(apiPath) && !(raw && /^repos\//.test(apiPath))
-      && !/^repos\/[^/]+\/[^/]+\/(contents|tarball|zipball|git\/blobs|releases\/assets|readme)\b/.test(apiPath)) continue
+      && !API_CODE.test(apiPath)) continue
     const owner = suspicious ? '' : host === 'api.github.com' ? (segs[0] === 'repos' ? segs[1] ?? '' : '')
-      : ['github.com', 'www.github.com', 'raw.githubusercontent.com', 'codeload.github.com'].includes(host) ? segs[0] ?? '' : ''
+      : ['github.com', 'www.github.com', 'raw.githubusercontent.com', 'codeload.github.com', 'raw.github.com'].includes(host) ? segs[0] ?? ''
+        : host === 'media.githubusercontent.com' && segs[0] === 'media' ? segs[1] ?? ''
+          : host.endsWith('.github.io') ? host.slice(0, -'.github.io'.length) : ''
     if (own(owner)) continue
     const name = basename(String(m[2] ?? '')) || null
     // a short-option bundle ending in the output letter takes the next word (`-sLo f`, `-qO-`, `-qO f`); a bundle
@@ -282,6 +330,10 @@ function fetchDownload(cmd, args, own) {
 // ---------------------------------------------------------------------------------------------------------------
 // What runs
 
+// `ext::<command>` and the other `<helper>::` remotes, where git talks to a remote (not a `git grep "a::b"` pattern)
+const GIT_REMOTE_SUBS = new Set(['clone', 'fetch', 'pull', 'push', 'ls-remote', 'remote', 'submodule', 'archive'])
+const helperRemote = (sub, rest) => GIT_REMOTE_SUBS.has(sub) && rest.some((a) => /^[a-z][a-z0-9+.-]*::\S/i.test(a))
+
 // Does this segment run code (a shell, an interpreter, a build, a package script, a file by path, a patch)?
 export function runs(cmd, args) {
   if (!cmd) return false
@@ -294,7 +346,9 @@ export function runs(cmd, args) {
     if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn') return !['view', 'info', 'show', 'ls', 'list', 'outdated', 'audit', 'help', 'config', 'whoami', 'search', 'pack', '--version', '-v'].includes(args.find((a) => !a.startsWith('-')) ?? args[0] ?? '')
     return true
   }
-  if (cmd === 'git') { const { sub } = gitSub(args); return sub === 'apply' || sub === 'am' }
+  if (SCHEDULERS.has(cmd)) return true
+  // `ext::<command>` and the other `<helper>::` transports run a program as the remote (Samu 47828, O10/O11)
+  if (cmd === 'git') { const { sub, rest } = gitSub(args); return sub === 'apply' || sub === 'am' || helperRemote(sub, rest) }
   if (cmd === 'chmod') return args.some((a) => /^(?:[ugoa]*\+[rwX]*x|[0-7]*[1357][0-7]{0,2})$/.test(a) && !a.startsWith('-'))
   if (cmd === 'xargs' || cmd === 'parallel' || cmd === 'watch') return true
   if (cmd === 'find') return args.some((a) => ['-exec', '-execdir', '-ok', '-okdir'].includes(a))
@@ -342,24 +396,88 @@ const REGISTRY_ENV = /^(?:npm_config_(?:@[^=]*:)?registry|NPM_CONFIG_REGISTRY|YA
 // `npm init x` / `npm create x` / `yarn create x` run the package create-x (an `@scope` alone is @scope/create).
 const createPkg = (s) => (s.startsWith('@') ? (s.includes('/') ? s.replace(/\/(?=[^/]*$)/, '/create-') : `${s}/create`) : `create-${s}`)
 
-// -> the package spec (d) denies, or null.
-export function unlockedPackage(cmd, args, cwds, allowed, env = []) {
-  const npmOk = (s) => isLocalSpec(s) || (allowed.npm.has(pkgName(s)) && plainNpmSpec(s))
-  const pipOk = (s) => isLocalSpec(s) || (allowed.pip.has(pkgName(s)) && plainPipSpec(s))
+// The list precondition (Samu 47828): a listed name is the listed package only from the default source. A config
+// file, a proxy, a CA or a registry the command, its environment, a config write in the same command, or a config
+// file on disk names can serve another package under that name.
+const PROXY_ENV = /^(?:https?|all|no)_proxy=|^(?:NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE)=/i
+const NPM_STEER_ARG = /^--(?:userconfig|globalconfig|proxy|https-proxy|noproxy|cafile|ca|strict-ssl|registry)(?:=|$)|^--@[^:]+:registry/
+const NPM_STEER_ENV = /^(?:npm_config_|yarn_|pnpm_|bun_config_|bunfig)/i
+const PIP_STEER_ARG = /^--(?:proxy|cert|client-cert|trusted-host|index-url|extra-index-url|find-links|index|default-index|config-file|config-setting)(?:=|$)/
+const PIP_STEER_ENV = /^(?:PIP_|UV_|PYTHONHTTPSVERIFY)/i
+const NPM_CONFIG_FILES = ['.npmrc', '.yarnrc', '.yarnrc.yml', 'bunfig.toml', '.bunfig.toml']
+const NPM_CONFIG_LINE = /^\s*(?:@[^:\s]+:)?registry\s*[=:]|^\s*(?:https?-)?proxy\s*[=:]|^\s*(?:npmRegistryServer|httpsProxy|httpProxy|cafile|ca|strict-ssl|npmScopes)\s*[=:]|^\s*\[install(?:\.scopes)?\]/mi
+const PIP_CONFIG_LINE = /^\s*(?:extra-)?index(?:-url)?\s*=|^\s*(?:find-links|proxy|trusted-host|cert|client-cert)\s*=|^\s*\[\[(?:tool\.uv\.)?index\]\]/mi
+const CONFIG_WRITE_NAME = /^(?:\.npmrc|npmrc|\.yarnrc(?:\.yml)?|\.?bunfig\.toml|pip\.conf|pip\.ini|uv\.toml|pyproject\.toml)$/
+function configFileSteers(files, rx) {
+  for (const f of files) {
+    try { if (rx.test(readFileSync(f, 'utf8'))) return f } catch { /* missing: nothing */ }
+  }
+  return null
+}
+function ancestors(cwds) {
+  const out = []
+  for (const c of cwds) for (let d = c; ; d = dirname(d)) { out.push(d); if (dirname(d) === d) break }
+  return [...new Set(out)]
+}
+export function npmConfigFiles(cwds, home) {
+  return [...ancestors(cwds).flatMap((d) => NPM_CONFIG_FILES.map((n) => join(d, n))), ...NPM_CONFIG_FILES.map((n) => join(home, n)),
+    '/opt/homebrew/etc/npmrc', '/usr/local/etc/npmrc', '/etc/npmrc']
+}
+export function pipConfigFiles(cwds, home) {
+  return [join(home, '.config', 'pip', 'pip.conf'), join(home, '.pip', 'pip.conf'), join(home, 'Library', 'Application Support', 'pip', 'pip.conf'),
+    '/etc/pip.conf', '/Library/Application Support/pip/pip.conf', join(home, '.config', 'uv', 'uv.toml'), '/etc/uv/uv.toml',
+    ...ancestors(cwds).flatMap((d) => [join(d, 'uv.toml'), join(d, 'pip.conf')])]
+}
+
+const DENO_VALUE = new Set(['-c', '--config', '--import-map', '--lock', '--cert', '--location', '--seed', '-L', '--log-level',
+  '--ext', '-n', '--name', '--root', '-o', '--output', '--target', '--include', '--exclude', '--env-file'])
+const DENO_REMOTE = /^(?:https?:|npm:|jsr:|data:)/i
+// `deno run|compile|x <script>` runs the first positional; `deno install|i|add|cache <specs>` fetches every one;
+// `deno <script>` is `deno run <script>`. An `npm:` name passes only as a listed package; a URL, `jsr:` or `data:`
+// is another source. A remote config or import map steers every import.
+function denoRemote(args, npmOk) {
+  const pos = positionals(args, DENO_VALUE)
+  const steer = optValue(args, ['--config', '-c', '--import-map'])
+  if (steer && DENO_REMOTE.test(steer)) return steer
+  const sub = pos[0] ?? ''
+  const one = ['run', 'compile', 'x', 'serve', 'bench', 'test'].includes(sub) ? pos.slice(1, 2) : ['install', 'i', 'add', 'cache'].includes(sub) ? pos.slice(1) : DENO_REMOTE.test(sub) ? [sub] : []
+  for (const s of one) {
+    if (!DENO_REMOTE.test(s)) continue
+    if (/^npm:/i.test(s) && npmOk(s.slice(4))) continue
+    return s
+  }
+  return null
+}
+
+// -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
+// home }; the steering checks run only when a name passes because it is on the owner's list.
+export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
+  const home = ctx.home ?? homedir()
+  const npmSteered = () => args.some((a) => NPM_STEER_ARG.test(a)) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
+    || ctx.configWrite || configFileSteers(npmConfigFiles(cwds, home), NPM_CONFIG_LINE) !== null
+  const pipSteered = () => args.some((a) => PIP_STEER_ARG.test(a)) || env.some((w) => PIP_STEER_ENV.test(w) || PROXY_ENV.test(w))
+    || ctx.configWrite || configFileSteers(pipConfigFiles(cwds, home), PIP_CONFIG_LINE) !== null
+  const npmOk = (s) => isLocalSpec(s) || (allowed.npm.has(pkgName(s)) && plainNpmSpec(s) && !npmSteered())
+  const pipOk = (s) => isLocalSpec(s) || (allowed.pip.has(pkgName(s)) && plainPipSpec(s) && !pipSteered())
   const isNpmish = ['npx', 'bunx', 'pnpx', 'npm', 'pnpm', 'yarn', 'bun'].includes(cmd)
   // `python3 -mpip` is `python3 -m pip` (Samu B6)
   if (/^python[0-9.]*$/.test(cmd)) args = args.flatMap((a) => (/^-m[a-z]/.test(a) ? ['-m', a.slice(2)] : [a]))
-  if (/^python[0-9.]*$/.test(cmd) && args[args.indexOf('-m') + 1] === 'pipx' && args.includes('-m')) return unlockedPackage('pipx', args.slice(args.indexOf('-m') + 2), cwds, allowed, env)
-  // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx
+  if (/^python[0-9.]*$/.test(cmd) && args[args.indexOf('-m') + 1] === 'pipx' && args.includes('-m')) return unlockedPackage('pipx', args.slice(args.indexOf('-m') + 2), cwds, allowed, env, ctx)
+  // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
+  if (cmd === 'deno') return denoRemote(args, npmOk)
+  // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
+  // after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`, `bun --bun x x`)
   let execArgs = null
-  const npmSub = args.find((a, k) => !a.startsWith('-') && !NPM_VALUE.has(args[k - 1]))
+  const subAt = args.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(args[k - 1]))
+  const npmSub = args[subAt]
   if (cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpx') execArgs = args
-  else if (cmd === 'npm' && ['exec', 'x'].includes(npmSub)) execArgs = args.slice(args.indexOf(npmSub) + 1)
-  else if ((cmd === 'pnpm' || cmd === 'yarn') && args[0] === 'dlx') execArgs = args.slice(1)
-  else if (cmd === 'bun' && args[0] === 'x') execArgs = args.slice(1)
+  else if (cmd === 'npm' && ['exec', 'x'].includes(npmSub)) execArgs = args.slice(subAt + 1)
+  else if ((cmd === 'pnpm' || cmd === 'yarn') && npmSub === 'dlx') execArgs = args.slice(subAt + 1)
+  else if (cmd === 'bun' && npmSub === 'x') execArgs = args.slice(subAt + 1)
   // a registry or index other than the default one, in the command or its environment: the spec is from elsewhere
   const exec = execArgs !== null
-  const installing = exec || (NPM_INSTALL[cmd] && NPM_INSTALL[cmd].has(positionals(cmd === 'yarn' && args[0] === 'global' ? args.slice(1) : args, NPM_VALUE)[0]))
+  const yarnGlobal = cmd === 'yarn' && npmSub === 'global'
+  const installing = exec || (NPM_INSTALL[cmd] && NPM_INSTALL[cmd].has(positionals(yarnGlobal ? args.slice(subAt + 1) : args, NPM_VALUE)[0]))
   if (isNpmish && installing && (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
   if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
     const pos = positionals(args, NPM_VALUE)
@@ -389,7 +507,7 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = []) {
   }
   if (NPM_INSTALL[cmd]) {
     let rest = args
-    if (cmd === 'yarn' && args[0] === 'global') rest = args.slice(1)
+    if (yarnGlobal) rest = args.slice(subAt + 1)
     const pos = positionals(rest, NPM_VALUE)
     if (!NPM_INSTALL[cmd].has(pos[0])) return null
     return pos.slice(1).find((p) => !npmOk(p)) ?? null
@@ -563,13 +681,18 @@ function textsOf(command) {
   const queue = [{ text: String(command ?? ''), depth: 0 }]
   const seen = new Set()
   const out = []
+  out.funcs = new Set()
   while (queue.length) {
-    const { text, depth } = queue.shift()
-    if (seen.has(text)) continue
-    seen.add(text)
+    const { text, depth, arith } = queue.shift()
+    // an arithmetic text is judged apart: the same text in backticks is a command
+    if (seen.has((arith ? '$((' : '') + text)) continue
+    seen.add((arith ? '$((' : '') + text)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
     const lift = liftSubstitutions(text)
-    for (const inner of lift.inners) queue.push({ text: inner, depth: depth + 1 })
+    lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, arith: text.startsWith('$((', lift.innerAts[k]) }))
+    // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
+    // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
+    if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
     for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1 })
     const quoted = shellSegments(lift.stripped)
     const segs = quoted
@@ -583,6 +706,7 @@ function textsOf(command) {
         for (const w of p.words) if (/\s/.test(w)) queue.push({ text: w, depth: depth + 1 })
       }
     }
+    for (const d of functionDefs(lift.stripped)) if (d.name) out.funcs.add(d.name)
     out.push(parsed)
   }
   return out
@@ -675,9 +799,205 @@ function extractDests(p) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Readers and writers (Samu 47828, the structural proposal for N1-N3)
+//
+// What receives foreign content (every other segment of a command that downloads, and every segment that names a
+// ledger path, is fed one through a pipe, or runs in a ledger directory) may only be a known READER, a known
+// WRITER whose destination the gate records, or shell structure. Anything else may run what it reads (tcsh,
+// crontab, ssh, sqlite3 `.shell`), or write it where the gate cannot record it (sort -o, sed w, awk print >,
+// base64 -o, split, sponge): it is denied with "read it in a call of its own". The lists name what is safe, so a
+// command missing from them is denied, not let through.
+
+const STRUCTURAL = new Set(['', 'for', 'do', 'done', 'while', 'until', 'if', 'then', 'else', 'elif', 'fi', 'case', 'esac',
+  '{', '}', '!', 'select', 'export', 'unset', 'local', 'declare', 'typeset', 'readonly', 'cd', 'pushd', 'popd', 'dirs',
+  'mkdir', 'rmdir', 'rm', 'mktemp', 'touch', 'set', 'shift', 'return', 'exit', 'wait', 'break', 'continue', 'read',
+  'true', 'false', ':', 'test', '[', '[[', ']]', 'sleep', 'pwd', 'echo', 'printf', 'date', 'basename', 'dirname',
+  'realpath', 'readlink', 'which', 'whoami', 'hostname', 'uname', 'id', 'type', 'hash', 'umask'])
+const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'jq', 'yq',
+  'wc', 'cmp', 'comm', 'diff', 'colordiff', 'shasum', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum', 'md5',
+  'md5sum', 'cksum', 'b2sum', 'file', 'ls', 'stat', 'du', 'df', 'tree', 'strings', 'hexdump', 'od', 'nl', 'cut', 'tr',
+  'fold', 'column', 'rev', 'tac', 'expand', 'unexpand', 'fmt', 'paste', 'iconv', 'zipinfo', 'otool', 'nm', 'lipo',
+  'zcat', 'gzcat', 'bzcat', 'xzcat', 'zstdcat', 'lzcat', 'look', 'bat'])
+const GIT_READ = new Set(['log', 'show', 'diff', 'status', 'grep', 'ls-files', 'ls-tree', 'ls-remote', 'rev-parse', 'rev-list',
+  'blame', 'branch', 'tag', 'describe', 'shortlog', 'cat-file', 'remote', 'reflog', 'whatchanged', 'show-ref', 'name-rev',
+  'merge-base', 'count-objects', 'config', 'fetch'])
+// gh groups that do not run local code (an extension, an alias, `gh config set pager`, a codespace shell do)
+const GH_READ = new Set(['pr', 'issue', 'repo', 'run', 'release', 'api', 'search', 'gist', 'workflow', 'label', 'auth',
+  'browse', 'status', 'cache', 'ruleset', 'secret', 'variable', 'project', 'org', 'attestation'])
+// sed that only prints, deletes or substitutes (no w, W, e, r, R command or flag): `sed -n 1,40p`, `sed 's/a/b/g'`
+const SED_ADDR = String.raw`(?:\d+|\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|\$+|\/(?:[^\/\\]|\\.)*\/)`
+const SED_PRINT = new RegExp(String.raw`^\s*(?:${SED_ADDR}(?:\s*,\s*${SED_ADDR})?\s*!?\s*)?[pdq=]\s*$`)
+const SED_SUBST = new RegExp(String.raw`^\s*(?:${SED_ADDR}(?:\s*,\s*${SED_ADDR})?\s*)?s(.)(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpiI0-9]*\s*$`)
+const sedReads = (script) => script.split(/[;\n]/).every((c) => c.trim() === '' || SED_PRINT.test(c) || SED_SUBST.test(c))
+const COPY_VALUE = new Set(['-t', '--target-directory', '-m', '--mode', '-o', '--owner', '-g', '--group', '-S', '--suffix',
+  '--exclude', '--include', '-f', '--filter', '-T'])
+const COPIERS_WRITE = new Set(['cp', 'mv', 'rsync', 'ditto', 'ln', 'install'])
+
+// -> the archive file a `tar c` writes (null = it cannot be read), or undefined when the segment is no tar create
+function tarCreateFile(p) {
+  if (!['tar', 'bsdtar', 'gtar'].includes(p.cmd)) return undefined
+  const a = p.args
+  const at = a.findIndex((x) => (/^-?[a-zA-Z]+$/.test(x) && !x.startsWith('--') && x.includes('c') && (x.startsWith('-') || x === a[0])))
+  if (at === -1 && !a.includes('--create')) return undefined
+  const long = optValue(a, ['--file'])
+  if (long !== null) return long
+  for (let k = 0; k < a.length; k++) {
+    const x = a[k]
+    if (x === '-f') return a[k + 1] ?? null
+    if (/^-?[a-zA-Z]+$/.test(x) && !x.startsWith('--') && x.includes('f') && (x.startsWith('-') || k === 0)) return x.endsWith('f') ? a[k + 1] ?? null : null
+  }
+  return null
+}
+
+/** Where a writer segment writes, as words (null = it cannot be read), or null when it is no known writer. */
+export function writerDests(p) {
+  const a = p.args
+  if (p.cmd === 'tee') return a.filter((x) => !x.startsWith('-'))
+  if (p.cmd === 'base64') { const o = optValue(a, ['-o', '--output']); return o === null ? null : [o] }
+  if (p.cmd === 'dd') return a.filter((x) => x.startsWith('of='))
+    .map((x) => x.slice(3))
+  // `tar c` writes its archive to -f (`czf <file>`, `-czf <file>`, `-f <file>`); `-f -` is stdout ([])
+  const tarCreate = tarCreateFile(p)
+  if (tarCreate !== undefined) return tarCreate === '-' ? [] : [tarCreate]
+  if (COPIERS_WRITE.has(p.cmd)) {
+    const t = optValue(a, ['-t', '--target-directory'])
+    const pos = positionals(a, COPY_VALUE)
+    return [t ?? (pos.length >= 2 ? pos[pos.length - 1] : null)]
+  }
+  const x = extractDests(p)
+  return x.length ? x : null
+}
+
+/** 'structural' | 'reader' | 'writer' | null: what a segment that receives foreign content may be. */
+export function safeKind(p, funcs = new Set()) {
+  const a = p.args
+  const bundle = (letter) => a.some((x) => /^-[a-zA-Z]+$/.test(x) && x.includes(letter))
+  if (p.path || /[$`]/.test(p.cmd)) return null
+  if (p.cmd === 'exec' && !a.length) return 'structural'
+  if (STRUCTURAL.has(p.cmd) || funcs.has(p.cmd) || /^[A-Za-z_][\w.-]*\(\)/.test(p.cmd) || p.cmd === 'function') return 'structural'
+  // `x --version`, `x -h`, `command -v x`: prints, runs nothing
+  if ((a.length === 1 && /^(?:--version|-v|-V|--help|-h)$/.test(a[0])) || (p.words[0] === 'command' && /^-[vV]$/.test(p.words[1] ?? ''))) return 'structural'
+  if (READERS.has(p.cmd)) return 'reader'
+  switch (p.cmd) {
+    case 'sort': return a.some((x) => x.startsWith('--output') || /^-[a-zA-Z]*o/.test(x)) ? null : 'reader'
+    case 'uniq': return positionals(a, new Set(['-f', '-s', '-w'])).length <= 1 ? 'reader' : null
+    case 'base64': if (!a.some((x) => x === '-o' || x.startsWith('--output'))) return 'reader'
+      break
+    case 'xxd': return bundle('r') || a.includes('-revert') || positionals(a, new Set(['-c', '-g', '-l', '-s', '-o', '-n', '-C'])).length > 1 ? null : 'reader'
+    case 'find': return a.some((x) => /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/.test(x)) ? null : 'reader'
+    case 'sed': {
+      if (a.some((x) => /^-(?:i|I|f|s)/.test(x) || /^--(?:in-place|file|separate)/.test(x) || (/^-[a-zA-Z]+$/.test(x) && /[iIf]/.test(x)))) return null
+      const scripts = []
+      for (let k = 0; k < a.length; k++) if (a[k] === '-e' || a[k] === '--expression') scripts.push(a[++k] ?? '')
+      if (!scripts.length) { const pos = positionals(a, new Set()); if (pos.length) scripts.push(pos[0]) }
+      return scripts.length && scripts.every(sedReads) ? 'reader' : null
+    }
+    case 'plutil': return a.some((x) => /^-(?:convert|insert|replace|remove|create|extract|o)$/.test(x)) ? null : 'reader'
+    case 'codesign': return a.some((x) => /^--(?:sign|remove-signature|force)$/.test(x) || (/^-[a-zA-Z]+$/.test(x) && /[sf]/.test(x))) ? null : 'reader'
+    case 'git': {
+      if (a.slice(0, a.length - gitSub(a).rest.length - 1).some((x) => x === '-c' || x.startsWith('--config-env') || x.startsWith('--exec-path'))) return null
+      const { sub, rest } = gitSub(a)
+      if (sub === 'config') return rest.some((x) => /^--(?:get|get-all|get-regexp|list)$|^-l$/.test(x)) ? 'reader' : null
+      return GIT_READ.has(sub) && !rest.some((x) => /^--(?:ext-diff|textconv|output)(?:=|$)/.test(x)) ? 'reader' : null
+    }
+    case 'gh': return GH_READ.has(positionals(a, GH_VALUE)[0] ?? '') ? 'reader' : null
+    case 'awk': case 'gawk': case 'nawk': case 'mawk': {
+      if (a.some((x) => /^-(?:f|i|l|E)$|^--(?:file|include|load|exec|source)/.test(x) || /^-[a-zA-Z]*[fiE]$/.test(x) && x !== '-F')) return null
+      const prog = positionals(a, new Set(['-F', '-v', '--field-separator', '--assign']))[0] ?? ''
+      return /system|getline|@include|@load|close\s*\(|fflush|\bprintf?\b[^;{}]*>/.test(prog) || /\|/.test(prog.replace(/\|\|/g, '')) ? null : 'reader'
+    }
+    case 'unzip': return bundle('l') || bundle('t') || bundle('v') || bundle('p') || bundle('Z') ? 'reader' : 'writer'
+    case 'tar': case 'bsdtar': case 'gtar': {
+      const mode = a[0] && !a[0].startsWith('-') ? a[0] : ''
+      if (mode.includes('t') || bundle('t') || a.includes('--list')) return 'reader'
+      break
+    }
+    case 'rsync': if (a.some((x) => x === '-e' || x.startsWith('--rsh'))) return null
+  }
+  if (/^(?:gunzip|unxz|bunzip2|unzstd|gzip|xz|bzip2|zstd)$/.test(p.cmd) && (bundle('l') || bundle('t') || a.some((x) => /^--(?:list|test)$/.test(x)))) return 'reader'
+  const w = writerDests(p)
+  if (w !== null) return 'writer'
+  if (/^(?:gunzip|unxz|bunzip2|unzstd|gzip|xz|bzip2|zstd)$/.test(p.cmd) && (bundle('c') || bundle('l') || bundle('t') || a.some((x) => /^--(?:stdout|to-stdout|list|test)$/.test(x)))) return 'reader'
+  return null
+}
+
+// Samu N6 (#3694, 2nd round): a place that is loaded or run without anyone naming its path later: a shell profile,
+// a git hook or config, ssh's rc and keys, a launchd agent, the agent settings and skills, a PATH directory,
+// node_modules (a later `npx` or `npm run` takes its bins), a Python site directory. Foreign content never lands
+// there, recorded or not.
+export function autoLoadPlace(p, home) {
+  const h = (x) => join(home, x)
+  const rel = p.startsWith(home + '/') ? p.slice(home.length + 1) : null
+  if (rel !== null) {
+    if (/^\.(?:zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|mkshrc|cshrc|tcshrc|login|logout|xprofile|xinitrc|gitconfig|npmrc|yarnrc|yarnrc\.yml|bunfig\.toml|curlrc|wgetrc|netrc|pythonrc|pythonstartup|irbrc|pryrc|psqlrc|sqliterc|lldbinit|gdbinit|vimrc|exrc|inputrc|envrc)$/.test(rel)) return h(rel)
+    if (/^(?:\.ssh|\.config\/(?:fish|zsh|git|autostart|systemd|environment\.d|pip|uv|direnv|nushell|xonsh|elvish)|\.oh-my-zsh|\.zsh|Library\/LaunchAgents|\.claude|\.codex|\.local\/bin|bin|\.npm-global\/bin|\.bun\/bin|\.cargo\/bin|go\/bin|\.deno\/bin|\.pyenv\/shims)(?:\/|$)/.test(rel)) return h(rel)
+  }
+  if (/(?:^|\/)\.git\/(?:hooks(?:\/|$)|config$|info\/attributes$)/.test(p)) return p
+  if (/(?:^|\/)(?:\.husky|\.claude|\.githooks|node_modules|site-packages|dist-packages)(?:\/|$)/.test(p)) return p
+  if (/(?:^|\/)(?:\.envrc|\.mcp\.json|\.gitattributes|\.npmrc|\.yarnrc(?:\.yml)?|bunfig\.toml|pip\.conf|uv\.toml|sitecustomize\.py|usercustomize\.py|[^/]+\.pth)$/.test(p)) return p
+  if (/^\/(?:private\/)?etc\/|^\/Library\/(?:LaunchAgents|LaunchDaemons|StartupItems)\/|^\/usr\/local\/bin\/|^\/opt\/homebrew\/bin\/|^\/usr\/local\/sbin\//.test(p)) return p
+  for (const d of String(process.env.PATH ?? '').split(':')) if (d.startsWith('/') && d !== '/' && (p === d || p.startsWith(d.replace(/\/+$/, '') + '/'))) return p
+  return null
+}
+
+// A package-manager config written in the command (`npm config set registry x && npm i -g <listed>`): the list
+// precondition (Samu 47828).
+function writesPkgConfig(p) {
+  const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(p.cmd) || isPip(p.cmd)
+  const pos = positionals(p.args, NPM_VALUE)
+  if (pm && pos[0] === 'config' && !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? '')) return true
+  if (/^python[0-9.]*$/.test(p.cmd) && p.args.includes('-m') && isPip(p.args[p.args.indexOf('-m') + 1] ?? '') && p.args.includes('config')) return true
+  return [...p.outs, ...(writerDests(p) ?? [])].some((w) => w !== null && CONFIG_WRITE_NAME.test(basename(String(w))))
+}
+
+// The command a wrapper starts: `xargs <cmd>`, `find -exec <cmd> ;`, `corepack <pm>` (Samu N4)
+const XARGS_VALUE = new Set(['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--max-args',
+  '--max-procs', '--delimiter', '--replace', '--max-lines', '--max-chars', '--eof'])
+function innerCommands(p) {
+  const out = []
+  const as = (words) => {
+    if (!words.length) return
+    const ci = commandIndex(words)
+    if (words[ci] !== undefined) out.push({ cmd: lc(basename(words[ci])), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) })
+  }
+  if (p.cmd === 'xargs' || p.cmd === 'parallel') {
+    let k = 0
+    while (k < p.args.length && p.args[k].startsWith('-')) k += XARGS_VALUE.has(p.args[k]) ? 2 : 1
+    // xargs appends what it reads: `echo <pkg> | xargs npx -y` names the package only on stdin
+    as([...p.args.slice(k), '<xargs input>'])
+  }
+  if (p.cmd === 'find') {
+    for (let k = 0; k < p.args.length; k++) {
+      if (!['-exec', '-execdir', '-ok', '-okdir'].includes(p.args[k])) continue
+      const end = p.args.findIndex((x, j) => j > k && (x === ';' || x === '\\;' || x === '+'))
+      as(p.args.slice(k + 1, end === -1 ? undefined : end))
+    }
+  }
+  if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as(p.args)
+  return out
+}
+
+// A ledger repository whose own git config runs a program on a read (core.fsmonitor on `git status`, a pager, an
+// external diff or textconv, a filter): an unpacked archive brings its .git/config with it (Samu 47828, note 4).
+const GIT_RUNS_KEY = /^\s*(?:fsmonitor|hookspath|pager|editor|external|textconv|sshcommand|askpass|gitproxy|program|helper|clean|smudge|process|command|cmd)\s*=|^\s*\[(?:filter|alias|diff|pager)\b/mi
+function ledgerGitConfigRuns(dirs, ledger) {
+  for (const c of dirs) {
+    if (!under(c, ledger)) continue
+    for (let d = c; ; d = dirname(d)) {
+      try { if (GIT_RUNS_KEY.test(readFileSync(join(d, '.git', 'config'), 'utf8'))) return join(d, '.git', 'config') } catch { /* none here */ }
+      try { const h = readdirSync(join(d, '.git', 'hooks')).find((n) => !n.endsWith('.sample')); if (h) return join(d, '.git', 'hooks', h) } catch { /* none here */ }
+      if (dirname(d) === d) break
+    }
+  }
+  return null
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Decision
 
 const deny = (reason) => ({ allow: false, reason: `${TAG}: ${reason}` })
+const nameOf = (p) => p.cmd || p.words[p.ci] || p.words[0] || '?'
+const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, diff, tee, cp, tar x...): it may run what it reads, schedule it, or write it where the gate cannot record it. Read the content in a call of its own (cat, less, the Read tool).'
 
 /**
  * -> { allow: true, record: [abs paths] } or { allow: false, reason }.
@@ -699,50 +1019,82 @@ export function decide(command, cwd, opts = {}) {
   const vars = varsOf(texts, home)
   const { cwds, unknown } = cwdsOf(texts, here, home, vars)
   const segs = texts.flat()
-  const downloads = []
+  // Samu N5 (#3694, 2nd round): a git config or transport given through the environment steers every clone
+  const gitSteered = /\bGIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM)=|\bGIT_CONFIG=|\bGIT_(?:SSH|SSH_COMMAND|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR|ALLOW_PROTOCOL)=/.test(command)
   for (const p of segs) {
-    const d = foreignDownload(p.cmd, p.args, allowed, p.env)
-    if (d) downloads.push({ ...d, p })
-  }
-  // (a)/(c): a foreign download and anything that runs, in one command
-  // a command run with PATH set before it may be found in any of those directories (Samu N3)
-  const runsHere = (p) => runs(p.cmd, p.args) || p.path || p.env.some((w) => w.startsWith('PATH='))
-  const runner = segs.find(runsHere)
-  if (downloads.length && runner) {
-    return deny(`\`${downloads[0].what}\` fetches from a source outside our own GitHub owners, and the same command runs code (\`${runner.cmd || runner.words[runner.ci]}\`). Nothing fetched from a foreign source is run: a fix offered in an issue or PR comment is written again in our own code, with our own review. To read it, download it in a call of its own; the path then goes into the download ledger and can be read, not run.`)
-  }
-  const record = []
-  for (const d of downloads) {
-    const targets = [...d.dests, ...d.p.outs]
-    if (d.stdout) {
-      // piped on (`| base64 -d | grep x`, `| tee f`): reading passes (a runner in the command was denied above);
-      // every file the pipeline writes holds foreign content and is recorded
-      for (let k = segs.indexOf(d.p); k < segs.length - 1 && ['|', '|&', '?'].includes(segs[k].sep); k++) {
-        const next = segs[k + 1]
-        if (next.cmd === 'tee') targets.push(...next.args.filter((a) => !a.startsWith('-')))
-        targets.push(...next.outs, ...extractDests(next))
+    // ... and a URL rewrite saved for later calls makes a foreign source look like ours in every later clone
+    if (p.cmd === 'git' && gitSub(p.args).sub === 'config' && !p.args.some((a) => /^--(?:get|get-all|get-regexp|list|unset|unset-all)$|^-l$/.test(a))
+      && p.args.some((a) => /^url\..+\.(?:push)?insteadof(?:=|$)/i.test(a))) {
+      return deny('`git config url.<x>.insteadOf` rewrites a GitHub URL, so a foreign source would look like one of our own owners in every later clone. URL rewrites are not set by an agent; ask the owner if one is needed.')
+    }
+    // `git clone 'ext::<command>'` and the other `<helper>::` transports run a program as the remote (Samu 47828)
+    if (p.cmd === 'git' && helperRemote(gitSub(p.args).sub, gitSub(p.args).rest)) {
+      return deny('git with a `<helper>::` remote (`ext::<command>` and the like) runs a program as the remote. Use an https or ssh URL.')
+    }
+    // `gh extension install <repo>` installs a program that runs on every `gh <name>`
+    if (p.cmd === 'gh') {
+      const [g, v, src] = positionals(p.args, GH_VALUE)
+      if (['extension', 'extensions', 'ext'].includes(g) && v === 'install' && src && !isLocalSpec(src) && src !== '.') {
+        const o = sourceOwner(src) ?? repoOwner(src)
+        if (!(o && allowed.owners.has(lc(o)))) return deny(`\`gh extension install ${src}\` installs a program from outside our own GitHub owners; it would run on every \`gh\` call of its name. Ask the owner to add the owner to the list if it is needed.`)
       }
     }
+  }
+  const downloads = []
+  for (const p of segs) {
+    const d = foreignDownload(p.cmd, p.args.map((w) => w.replace(new RegExp(VAR_RX.source, 'g'), (m, n) => (typeof vars[n] === 'string' ? vars[n] : m))), allowed, p.env, gitSteered)
+    if (d) downloads.push({ ...d, p })
+  }
+  // a command run with PATH set before it may be found in any of those directories (Samu N3)
+  const runsHere = (p) => runs(p.cmd, p.args) || p.path || p.env.some((w) => w.startsWith('PATH='))
+    || (p.cmd === 'rsync' && p.args.some((a) => a === '-e' || a.startsWith('--rsh')))
+  const record = []
+  const recordTargets = (targets, what) => {
     for (const t of targets) {
       const c = t === null ? null : candidates(t, cwds, home, vars)
       if (c === null || (unknown && !String(t).startsWith('/') && !String(t).startsWith('~'))) {
-        return deny(`cannot tell where \`${d.what}\` writes (a variable, a substitution, a cd the gate cannot follow, or no -D/-O), so it cannot record the path. Write the destination literally.`)
+        return deny(`cannot tell where ${what} writes (a variable, a substitution, a cd the gate cannot follow, no -D/-O, or an unpacking without -C/-d), so it cannot record the path. Write the destination literally.`)
       }
-      record.push(...c)
+      record.push(...c.filter((x) => !/^\/dev\//.test(x)))
+    }
+    return null
+  }
+  // (a)/(c): a foreign download and, in the same command, anything that runs or is no known reader or writer
+  if (downloads.length) {
+    const runner = segs.find(runsHere)
+    if (runner) {
+      return deny(`\`${downloads[0].what}\` fetches from a source outside our own GitHub owners, and the same command runs code (\`${nameOf(runner)}\`). Nothing fetched from a foreign source is run: a fix offered in an issue or PR comment is written again in our own code, with our own review. To read it, download it in a call of its own; the path then goes into the download ledger and can be read, not run.`)
+    }
+    const dl = new Set(downloads.map((d) => d.p))
+    const other = segs.find((p) => !dl.has(p) && !safeKind(p, texts.funcs))
+    if (other) return deny(`\`${downloads[0].what}\` fetches from a source outside our own GitHub owners, and the same command also runs \`${nameOf(other)}\`, ${NOT_READER}`)
+    // Samu N2 (#3694, 2nd round): the content may reach any file the command writes (a group, a loop or an exec
+    // redirection, a substitution echoed into a file, a writer in a pipe): every one of them is recorded
+    for (const d of downloads) { const r = recordTargets([...d.dests, ...d.p.outs], `\`${d.what}\``); if (r) return r }
+    for (const p of segs) {
+      if (dl.has(p)) continue
+      const r = recordTargets([...p.outs, ...(safeKind(p, texts.funcs) === 'writer' ? writerDests(p) : [])], `\`${nameOf(p)}\` (next to \`${downloads[0].what}\`)`)
+      if (r) return r
     }
   }
   // The words of a segment that may be paths: its arguments after the subcommand (git's own), input redirections,
-  // and the command word itself when it is a path.
+  // the command word itself when it is a path, option values (`--x=<p>`, `if=<p>`, and glued `-C<p>`: Samu N7),
+  // `file://` URLs, and env assignment values.
   const pathWordsOf = (p) => {
     const args = p.cmd === 'git' ? gitSub(p.args).rest : p.args
-    // `dd if=<file>`, `--file=<file>`: the value is a path too
-    const values = args.map((w) => /^(?:if|--?[a-z][a-z-]*)=(.+)$/.exec(w)?.[1]).filter(Boolean)
+    const values = args.map((w) => /^(?:if|--?[a-z][a-z-]*)=(.+)$/.exec(w)?.[1] ?? /^-[A-Za-z]([^=-].*)$/.exec(w)?.[1]).filter(Boolean)
+    const urls = args.map((w) => /^file:\/\/(\/.*)$/i.exec(w)?.[1]).filter(Boolean)
     // Samu N3: an assignment before the command (`PATH=<dir>:$PATH`, `PYTHONPATH=<dir>`, `BASH_ENV=<file>`) loads
     // code from its paths
     const envPaths = p.env.flatMap((w) => w.slice(w.indexOf('=') + 1).split(':')).filter((x) => x && !x.includes('$'))
-    return [...args, ...values, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : [])].filter((w) => !/^-/.test(w))
+    return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : [])].filter((w) => !/^-/.test(w))
   }
   const pipedIn = (i) => i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep)
+  // A ledger path written out inside a longer word (`python3 -c "exec(open('<p>').read())"`, `".shell sh <p>"`)
+  const literalHit = (p) => ledger.find((e) => [e.path, e.real].some((x) => {
+    const rx = new RegExp(x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=$|[/\\s\'"`);:,])')
+    return p.words.some((w) => rx.test(w))
+  }))
   // Ledger hits per segment, and whether foreign content reaches it through a pipe (`cat <ledger file> | bash`).
   const hitsOf = segs.map((p) => {
     const hits = []
@@ -750,18 +1102,23 @@ export function decide(command, cwd, opts = {}) {
     for (const w of pathWordsOf(p)) {
       for (const c of candidates(w, cwds, home, vars) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
+    const lit = literalHit(p)
+    if (lit) hits.push({ w: lit.path, e: lit })
     return hits
   })
   const tainted = []
   segs.forEach((p, i) => { tainted[i] = hitsOf[i].length ? hitsOf[i][0].e : pipedIn(i) ? tainted[i - 1] : undefined })
+  const cwdHit = ledger.length ? cwds.map((c) => under(c, ledger)).find(Boolean) : undefined
+  const configWrite = segs.some(writesPkgConfig)
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
-    // (d) a package that is not a locked dependency
-    const pkg = unlockedPackage(p.cmd, p.args, cwds, allowed, p.env)
-    if (pkg !== null) {
-      return deny(`\`${p.cmd} ${p.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+    // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
+    for (const q of [p, ...innerCommands(p)]) {
+      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite })
+      if (pkg !== null) {
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+      }
     }
-    if (!isRun && !COPIERS.has(p.cmd) && !p.outs.length && !extractDests(p).length) continue
     // (e) a patch from a received place
     const patching = (p.cmd === 'git' && ['apply', 'am'].includes(gitSub(p.args).sub)) || p.cmd === 'patch'
     if (patching) {
@@ -776,31 +1133,38 @@ export function decide(command, cwd, opts = {}) {
     }
     // (b) running from a ledger path (as a word, as the cwd, or fed through a pipe), and copies out of one
     if (!ledger.length) continue
+    const e = tainted[i] ?? cwdHit
     if (isRun) {
-      const e = tainted[i] ?? cwds.map((c) => under(c, ledger)).find(Boolean)
-      if (e) return deny(`\`${p.cmd || p.words[p.ci]}\` would run code from ${e.path}, which was fetched from a foreign source (download ledger). It may be read (cat, less, the Read tool), not run, built, installed or sourced.`)
+      if (e) return deny(`\`${nameOf(p)}\` would run code from ${e.path}, which was fetched from a foreign source (download ledger). It may be read (cat, less, the Read tool), not run, built, installed or sourced.`)
       if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable or substitution) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
     }
-    if (tainted[i]) {
-      // a copy out of a ledger path is still foreign: its destination joins the ledger
-      const pw = pathWordsOf(p)
-      const dests = p.cmd === 'tee' ? p.args.filter((a) => !a.startsWith('-'))
-        : COPIERS.has(p.cmd) && hitsOf[i].length ? [optValue(p.args, ['-t', '--target-directory']) ?? pw[pw.length - 1]] : []
-      for (const t of [...dests, ...extractDests(p), ...p.outs]) {
-        const c = t === null ? null : candidates(t, cwds, home, vars)
-        if (c === null) return deny(`\`${p.cmd}\` copies or unpacks from ${tainted[i].path} (download ledger) to a place the gate cannot read (a variable, or the current directory: give tar -C, unzip -d). Write the destination literally.`)
-        record.push(...c)
-      }
+    if (!e) continue
+    const kind = safeKind(p, texts.funcs)
+    if (!kind) return deny(`\`${nameOf(p)}\` takes ${e.path} (download ledger, fetched from a foreign source), ${NOT_READER}`)
+    if (p.cmd === 'git') {
+      const cfg = ledgerGitConfigRuns([...cwds, ...hitsOf[i].map((h) => resolve(here, h.w))], ledger)
+      if (cfg) return deny(`\`git ${gitSub(p.args).sub}\` in ${e.path} (download ledger) would read ${cfg}, which came with the foreign content and names a program git runs (fsmonitor, a pager, a diff driver, a filter). Read the files with cat or the Read tool instead.`)
     }
+    // a copy out of a ledger path is still foreign: its destination joins the ledger
+    const r = recordTargets([...(kind === 'writer' ? writerDests(p) : []), ...p.outs], `\`${nameOf(p)}\` (copying or unpacking from ${e.path}, download ledger)`)
+    if (r) return r
   }
   // Samu B2 (#3694): ledger content read in a command that also runs something can reach the runner through a
   // substitution, a variable or a here-string (`eval "$(cat f)"`, `x=$(cat f); bash -c "$x"`, `bash <<< "$(cat f)"`)
   const read = hitsOf.findIndex((h) => h.length)
   const runnerAt = segs.findIndex(runsHere)
   if (read !== -1 && runnerAt !== -1) {
-    return deny(`the command reads ${hitsOf[read][0].e.path} (download ledger, fetched from a foreign source) and also runs \`${segs[runnerAt].cmd || segs[runnerAt].words[segs[runnerAt].ci]}\`: what it read can reach what runs. Read the file in a call of its own (cat, less, the Read tool); it is not run.`)
+    return deny(`the command reads ${hitsOf[read][0].e.path} (download ledger, fetched from a foreign source) and also runs \`${nameOf(segs[runnerAt])}\`: what it read can reach what runs. Read the file in a call of its own (cat, less, the Read tool); it is not run.`)
   }
-  return { allow: true, record: [...new Set(record)] }
+  const out = [...new Set(record)]
+  // Samu N6 (#3694, 2nd round): never into a place that is loaded or run without naming it
+  for (const p of out) {
+    const place = autoLoadPlace(p, home)
+    if (place) return deny(`the command writes foreign content (a download, or a copy out of the download ledger) to ${place}, a place that is loaded or run without anyone naming it (a shell profile, a git hook or config, a launch agent, the agent settings, a PATH directory, node_modules, a Python site directory). Write it into a plain directory and read it there.`)
+    // the current directory or home in the ledger would make every later command there foreign
+    if (p === here || here.startsWith(p + '/') || p === home) return deny(`the command would record ${p} as foreign content: it is the current directory or one of its parents (a download or unpacking into \`.\`), and every later command there would count as running foreign code. Download into a fresh directory of its own.`)
+  }
+  return { allow: true, record: out }
 }
 
 export function appendLedger(paths, file = LEDGER_FILE, meta = {}) {
