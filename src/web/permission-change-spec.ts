@@ -12,7 +12,7 @@
 // a block the gate would not check; the parity test (permission-change-spec.test.ts) runs both on the same inputs.
 import { createHash } from 'node:crypto'
 import type { Approval } from '../db.js'
-import type { ApprovalLang } from './approval-texts.js'
+import { decisionDeadline, type ApprovalLang } from './approval-texts.js'
 
 export const PERMISSION_CHANGE_CATEGORY = 'permission_change'
 
@@ -162,7 +162,7 @@ export function gateSummaryBlock(op: string, ti: Record<string, unknown>, anchor
   return lines.join('\n')
 }
 
-export interface VerifiedPermissionChange { op: string; input: Record<string, unknown>; block: string; agentText: string; agent: string; category: string }
+export interface VerifiedPermissionChange { op: string; input: Record<string, unknown>; block: string; agentText: string; agent: string; category: string; timeoutAt: number | null }
 
 /** The approval's call, only when it is the gate's own form, for one of the gate's permission ops, hashing to the
  *  approval's content hash, with the gate's block in the description, filed by an agent name (isRequesterName). Null
@@ -197,7 +197,7 @@ function verifiedGateCall(approval: Approval, category: string, ops: Readonly<Re
     if (!desc.includes(block)) return null
     const agentText = desc.split(block).join('\n').trim()
     if (mimicsGateBlock(agentText, anchor)) return null
-    return { op, input: ti, block, agentText, agent: approval.agent_id, category }
+    return { op, input: ti, block, agentText, agent: approval.agent_id, category, timeoutAt: approval.timeout_at ?? null }
   } catch {
     return null
   }
@@ -255,7 +255,7 @@ const T = {
     verified: 'A kapu összefoglalója (ez a hívás, a horgony köti):',
     agentText: 'Az ügynök indoklása (nem ellenőrzött):',
     more: (n: number) => `(+${n} karakter: a teljes szöveg a dashboardon)`,
-    once: `A jóváhagyás egyszer használható, és utána ${GATE_WINDOW_MIN} percig érvényes: az ügynök ugyanezt a hívást küldi el újra.`,
+    once: `A jóváhagyást az ügynök a megadása után ${GATE_WINDOW_MIN} percen belül, egyszer használhatja fel: ugyanezt a hívást küldi el újra.`,
   },
   en: {
     title: 'Permission change',
@@ -264,7 +264,7 @@ const T = {
     verified: 'The gate\'s summary (this call, bound by the anchor):',
     agentText: 'The agent\'s reasoning (not verified):',
     more: (n: number) => `(+${n} characters: the full text is on the dashboard)`,
-    once: `The approval can be used once, in the ${GATE_WINDOW_MIN} minutes after it is given: the agent sends this same call again.`,
+    once: `The agent can use the approval once, within ${GATE_WINDOW_MIN} minutes after you give it: it sends this same call again.`,
   },
 }
 
@@ -274,15 +274,16 @@ export function permissionChangeTitle(lang: ApprovalLang): string { return T[lan
 const CALENDAR_TITLE: Record<ApprovalLang, string> = { hu: 'Naptár-művelet', en: 'Calendar action' }
 export function calendarInviteTitle(lang: ApprovalLang): string { return CALENDAR_TITLE[lang] }
 
-/** The card's body: the public warning first (anyone or domain), then the gate's block, then the agent's own text,
- *  labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
+/** The card's body: the public warning first (anyone or domain), then the gate's block, the decision deadline and the
+ *  approval's use window, then the agent's own text, labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
 export function renderPermissionChange(v: VerifiedPermissionChange, lang: ApprovalLang): string {
   const t = T[lang]
   const lines: string[] = []
   // the warning speaks of a shared file; a calendar call's public visibility is the block's own NYILVANOS line. An
   // image upload of PUBLIC_LINK_OPS is a public share of the uploaded image (Samu 105425, 3)
   if (v.category === PERMISSION_CHANGE_CATEGORY && (isPublicShare(v.input) || PUBLIC_LINK_OPS.has(v.op))) lines.push(t.publicWarning)
-  lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
+  const deadline = decisionDeadline(v.timeoutAt, lang)
+  lines.push(t.requester(v.agent), '', t.verified, v.block, '', ...(deadline ? [deadline] : []), t.once)
   const text = Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
   if (text.join('').trim()) {
     // Every line of the agent's text carries AGENT_LINE_MARK, which the gate's block never uses (Dani 6400664620, Samu

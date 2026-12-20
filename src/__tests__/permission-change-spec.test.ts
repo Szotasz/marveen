@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { Approval } from '../db.js'
+import { formatExpiry } from '../web/approval-texts.js'
 import {
   PERMISSION_OPS, PUBLIC_LINK_OPS, PERMISSION_AGENT_TEXT_MAX, AGENT_LINE_MARK, AGENT_LINE_COLS, GATE_BLOCK_START, gateCanonical, gateShow, gateSummaryBlock, verifiedPermissionChange,
   renderPermissionChange, permissionChangeTitle, isRequesterName, GATE_WINDOW_MIN, CALENDAR_OPS, calendarInviteTitle, verifiedCalendarInvite,
@@ -390,8 +391,22 @@ describe('the card\'s body', () => {
   })
   it('the requester line is the verified agent name; the window the card states is the gate\'s WINDOW_S', () => {
     expect(py.window).toBe(GATE_WINDOW_MIN * 60)
-    expect(body(0)).toContain(`utána ${GATE_WINDOW_MIN} percig érvényes`)
-    expect(body(0, 'en')).toContain(`in the ${GATE_WINDOW_MIN} minutes after it is given`)
+    expect(body(0)).toContain(`A jóváhagyást az ügynök a megadása után ${GATE_WINDOW_MIN} percen belül, egyszer használhatja fel: ugyanezt a hívást küldi el újra.`)
+    expect(body(0, 'en')).toContain(`The agent can use the approval once, within ${GATE_WINDOW_MIN} minutes after you give it: it sends this same call again.`)
     expect(body(0, 'en').split('\n')[0]).toBe('Requesting agent: marveen')
+  })
+  it('GDECSTALECORE1218: the decision deadline as a moment, right above the use window; none without a timeout_at', () => {
+    const t = 1797789600
+    const withT = (lang: 'hu' | 'en') => renderPermissionChange(verifiedPermissionChange({ ...filed(0), timeout_at: t } as Approval)!, lang)
+    const hu = withT('hu').split('\n')
+    const huAt = hu.indexOf(`Döntési határidő: ${formatExpiry(t, 'hu')}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`)
+    expect(huAt).toBeGreaterThan(0)
+    expect(hu[huAt + 1]).toMatch(/^A jóváhagyást az ügynök a megadása után /)
+    const en = withT('en').split('\n')
+    const enAt = en.indexOf(`Decide by: ${formatExpiry(t, 'en')}. After that the request expires, and an approval no longer takes effect.`)
+    expect(enAt).toBeGreaterThan(0)
+    expect(en[enAt + 1]).toMatch(/^The agent can use the approval once/)
+    expect(body(0)).not.toContain('Döntési határidő')
+    expect(body(0, 'en')).not.toContain('Decide by')
   })
 })
