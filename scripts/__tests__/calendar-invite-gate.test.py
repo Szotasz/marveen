@@ -993,7 +993,13 @@ with tempfile.TemporaryDirectory() as td:
         ("mcp__google-drive__manage_accounts", {"action": "add", "account_id": "a2"}),
         ("mcp__google-drive__readGoogleDoc", {"documentId": "d1", "uj_kulcs": 1}),
     ]
-    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS + PLACE_CALLS:
+    # GISPUBLICONE1220: a public share and a public calendar event, so the parity below covers both categories' NYILVANOS
+    SHARE_PUBLIC_CALLS = [
+        ("mcp__google-drive__addPermission", {"fileId": "f1", "type": "anyone", "role": "reader"}),
+        ("mcp__google-drive__addPermission", {"fileId": "f1", "type": "domain", "domain": "pelda.hu", "role": "reader"}),
+        (NEW_CREATE, dict(INVITE, visibility="public")),
+    ]
+    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS + PLACE_CALLS + SHARE_PUBLIC_CALLS:
         code, _, err = run(root, call(tool, ti))
         anchor, block, canon = parse_deny(err)
         suffix = tool.rsplit("__", 1)[-1]
@@ -1004,6 +1010,11 @@ with tempfile.TemporaryDirectory() as td:
               code == 2 and shape and out.get("ok") is True and out.get("block") == block and out.get("anchor") == anchor
               and out.get("canon") == canon and out.get("category") == want_cat,
               f"hook exit={code} render={p.stdout[:200]!r}")
+        # GISPUBLICONE1220: the card's public warning and the owner's block cannot part: public is true exactly when
+        # the block the hook showed has a NYILVANOS line.
+        nyilvanos = any(ln == "NYILVANOS" or ln.startswith("NYILVANOS:") for ln in (block or "").split("\n"))
+        check(f"render parity: {suffix} {sorted(ti)} -> public exactly when the block has a NYILVANOS line",
+              out.get("public") is nyilvanos, f"public={out.get('public')!r} nyilvanos={nyilvanos}")
     _, out, _ = render(filed(parse_deny(run(root, call(*PUBLIC_CALLS[0]))[2])[2]))
     check("render: an image upload with a public link says public", out.get("public") is True, repr(out))
     share = {"fileId": "f1", "type": "anyone", "role": "reader"}
