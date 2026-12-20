@@ -30,7 +30,7 @@ import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
-import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
 import { decisionDeadline, type ApprovalLang } from './approval-texts.js'
@@ -239,7 +239,14 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
     if (expired) {
       // the owner approved a request whose time was up: mxd's answer is not spent, nothing runs; said once
       if (moveApprovalGromzoPost(id, 'pending', 'expired', 'approved_after_expiry')) {
-        deps.alert(`[${k.label}] A gazda egy már lejárt kérést (${id}) hagyott jóvá a Gromzóban; nem hajtottam végre: ${k.notDone}. Ha még kell, kérd újra.`)
+        // GROMZOWITHDRAW1220 (Samu 105620 3, Marveen 105648): the alert names why the request closed. A request the gate
+        // replaced did not run out, its new request has its own card; one decided outside Gromzo keeps that decision.
+        const status = row.approval_status
+        deps.alert(status === 'approved' || status === 'rejected'
+          ? `[${k.label}] A gazda egy már eldöntött kérés kártyáját (${id}) hagyta jóvá a Gromzóban: a kérést a Gromzón kívül (például a dashboardon) már ${status === 'approved' ? 'jóváhagyták' : 'elutasították'}, és ez a döntés marad. A Gromzo-választ nem használtam fel.`
+          : row.approval_resolved_by === SUPERSEDED_GATE_BLOCK
+          ? `[${k.label}] A gazda egy lecserélt kérés régi kártyáját (${id}) hagyta jóvá a Gromzóban: ugyanerre a hívásra a kapu friss blokkjával új kérés került a helyére, az a saját kártyáján dönthető. Ezt nem hajtottam végre: ${k.notDone}.`
+          : `[${k.label}] A gazda egy már lejárt kérést (${id}) hagyott jóvá a Gromzóban; nem hajtottam végre: ${k.notDone}. Ha még kell, kérd újra.`)
       }
       out.push({ approvalId: id, outcome: 'expired_approved' })
       continue

@@ -9,7 +9,7 @@ import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
-import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END } from '../web/permission-change-spec.js'
+import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END, SUPERSEDED_GATE_BLOCK } from '../web/permission-change-spec.js'
 import { _setGateRendererForTest, type GateRenderResult } from '../web/gate-block-render.js'
 import { postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
@@ -797,6 +797,48 @@ describe('email_send on the owner\'s Gromzo app', () => {
     expect(f.alerts[0].startsWith('[email_send]')).toBe(true)
     expect(getApproval(a.id)!.status).toBe('pending')
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'approved_after_expiry' })
+    expect(f.alerts[0]).toContain('már lejárt kérést')
+  })
+  it('GROMZOWITHDRAW1220 (Samu 105620 3): a request the gate replaced, approved on its old card: nothing spent, the alert says replaced, not expired', async () => {
+    const a = mailRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    resolveApproval(a.id, 'timeout', SUPERSEDED_GATE_BLOCK)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : { ok: true }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_approved' }])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0]).toContain(a.id)
+    expect(f.alerts[0]).toContain('lecserélt kérés')
+    expect(f.alerts[0]).not.toContain('lejárt')
+    expect(getApproval(a.id)!.status).toBe('timeout')
+  })
+  for (const status of ['approved', 'rejected'] as const) {
+    it(`GROMZOWITHDRAW1220 (Marveen 105648): a request already ${status} outside Gromzo, approved on its card: read, nothing spent, the decision stands, the alert says decided`, async () => {
+      const a = mailRequest()
+      await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+      resolveApproval(a.id, status, 'dashboard')
+      const f = fake((r) => (r.verb === 'decision_get' ? answered('approve') : { ok: true }))
+      expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'expired_approved' }])
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+      expect(f.alerts).toHaveLength(1)
+      expect(f.alerts[0]).toContain(a.id)
+      expect(f.alerts[0]).toContain('már eldöntött kérés')
+      expect(f.alerts[0]).not.toContain('lejárt')
+      expect(getApproval(a.id)!.status).toBe(status)
+      // said once: the next round has nothing more to read for it
+      expect(await gromzoDecisionTick(f.deps)).toEqual([])
+      expect(f.alerts).toHaveLength(1)
+    })
+  }
+  it('GROMZOWITHDRAW1220: a request approved outside Gromzo, rejected on its card: the approval stands, nothing spent', async () => {
+    const a = mailRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    resolveApproval(a.id, 'approved', 'dashboard')
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('reject') : { ok: true }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'rejected:not_pending' }])
+    expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+    expect(getApproval(a.id)!.status).toBe('approved')
+    expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'done', note: 'rejected:not_pending' })
   })
 })
 

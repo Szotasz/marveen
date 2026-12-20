@@ -319,6 +319,9 @@ describe('the same call filed again, and the cap', () => {
     expect(db.getApproval(r.body.id)!.status).toBe('pending')
     expect(alerts).toHaveLength(1)
     expect(alerts[0]).toContain(old.id)
+    // the alert names the replacement, not an expiry (Samu 105620 3)
+    expect(alerts[0]).toContain('lecserélt kérés')
+    expect(alerts[0]).not.toContain('lejárt')
   })
 })
 

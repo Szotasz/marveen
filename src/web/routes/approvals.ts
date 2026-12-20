@@ -1,5 +1,5 @@
 import { postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
-import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, verifyGateFiling, type GateFilingResult, type VerifiedPermissionChange } from '../permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, verifyGateFiling, type GateFilingResult, type VerifiedPermissionChange } from '../permission-change-spec.js'
 import { SLACK_APP_SCOPES_OP } from '../slack-app-scopes.js'
 import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
 import { getSecret } from '../vault.js'
@@ -90,9 +90,7 @@ export const PERMISSION_CHANGE_MAX_OPEN = 20
 /** GSHAREDFOLDERGATE1219 (Samu 105586 S3): the largest POST /api/approvals body of a gate-shaped request (the 32 KiB
  *  payload, \uXXXX-escaped, with its description). Only for those: any other request keeps readBody's limit. */
 export const GATE_REQUEST_MAX_BODY = 256 * 1024
-/** GSHAREDFOLDERGATE1219 (Dani 47607 K4): the resolved_by of an open request closed because the same requester filed
- *  the same call (content_hash) again with the gate's current block: the system's close, not the owner's decision. */
-export const SUPERSEDED_GATE_BLOCK = 'superseded_gate_block'
+export { SUPERSEDED_GATE_BLOCK }
 
 /** GSHAREDFOLDERGATE1219: a request the sharing gate's renderer checks at filing: permission_change or calendar_invite,
  *  with a non-empty payload that is not the Slack app scopes form (slack-app-scopes.ts, also permission_change, its own
