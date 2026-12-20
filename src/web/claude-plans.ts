@@ -24,7 +24,7 @@
 // kept pure (raw JSON string + homeDir in, validated array out) so it unit-
 // tests without the fs, mirroring resolveClaudeConfigDir in agent-config.ts.
 
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { atomicWriteFileSync } from './atomic-write.js'
@@ -334,13 +334,35 @@ export function agentIsolatedConfigDir(name: string, projectRootOverride?: strin
 // `projectRootOverride` exists for the tests: the isolated dir is found by
 // probing the filesystem, so the probe root has to be redirectable to a
 // fixture. Production callers pass nothing.
-export function resolveAgentConfigDirForRead(name: string, projectRootOverride?: string): string | null {
+// `opts.history` is for a reader of what the agent WROTE, not of where it runs now (token-usage.ts): a dir the launcher
+// left behind still holds the usage of its time, so that reader gets the probed dir whatever the launch record says.
+export function resolveAgentConfigDirForRead(name: string, projectRootOverride?: string, opts: { history?: boolean } = {}): string | null {
   const configured = resolveAgentConfigDir(name, projectRootOverride).configDir
   if (configured) return configured
   const isolated = agentIsolatedConfigDir(name, projectRootOverride)
   // `projects` is what a transcript reader is after. Requiring it (rather than
   // just the directory) keeps a half-provisioned dir from shadowing the shared
   // root that the agent may genuinely still be using.
-  if (existsSync(join(isolated, 'projects'))) return isolated
-  return null
+  if (!existsSync(join(isolated, 'projects'))) return null
+  // ISSUE3679CGUARD1220 (marveen#3679): the dir also stays behind after the launcher stops using it (an agent moved
+  // to a non-Claude model without a channel runs on the shared root). The launcher records the projects root of the
+  // last launch; when that record names another root than this dir's, the dir is stale and the shared root is read.
+  // No record (a launch before the record existed) keeps the probe's answer.
+  if (opts.history) return isolated
+  const launched = launchedProjectsRoot(name, projectRootOverride)
+  if (launched !== null && resolvedPath(launched) !== resolvedPath(join(isolated, 'projects'))) return null
+  return isolated
+}
+
+/** agent-config.json projectsRootLaunched (agent-config.ts writes it at launch), read under the probe's own root. */
+function launchedProjectsRoot(name: string, projectRootOverride?: string): string | null {
+  try {
+    const v = JSON.parse(readFileSync(join(projectRootOverride ?? PROJECT_ROOT, 'agents', name, 'agent-config.json'), 'utf-8')).projectsRootLaunched
+    return typeof v === 'string' && v !== '' ? v : null
+  } catch { return null }
+}
+
+/** Compared resolved, as the launcher records it (channel-continue-policy.ts resolvedProjectsRoot). */
+function resolvedPath(p: string): string {
+  try { return realpathSync(p) } catch { return p }
 }
