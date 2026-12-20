@@ -9,7 +9,8 @@ import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
-import { gateCanonical, gateSummaryBlock, PERMISSION_OPS, CALENDAR_OPS, renderPermissionChange, verifiedPermissionChange, verifiedCalendarInvite } from '../web/permission-change-spec.js'
+import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END } from '../web/permission-change-spec.js'
+import { _setGateRendererForTest, type GateRenderResult } from '../web/gate-block-render.js'
 import { postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 import { logger } from '../logger.js'
@@ -48,7 +49,39 @@ async function posted() {
   return a
 }
 
-beforeEach(() => { initDatabase(':memory:') })
+beforeEach(() => { initDatabase(':memory:'); _setGateRendererForTest(fakeGateRender) })
+afterEach(() => { _setGateRendererForTest(null) })
+
+// GSHAREDFOLDERGATE1219 (Samu 105586 S5): the gate's render is a seam here; the real gate's parity is pinned in
+// permission-change-spec.test.ts. This fake answers in the gate's form: {op, input} only, a known op, a block that names
+// the call and the anchor, a public flag (anyone/domain or a public visibility), and counts its starts (S1).
+const FAKE_CAL_OPS = ['gdrive.createCalendarEvent', 'gdrive.updateCalendarEvent', 'gdrive.deleteCalendarEvent', 'calendar.create_event', 'calendar.update_event',
+  'calendar.delete_event', 'calendar.respond_to_event', 'cocal.create-event', 'cocal.update-event', 'cocal.delete-event', 'cocal.respond-to-event']
+const FAKE_PERM_OPS = ['gdrive.shareFile', 'gdrive.addPermission', 'gdrive.updatePermission', 'gdrive.removePermission', 'drive.request_access', 'cocal.manage-accounts']
+let gateRenders = 0
+const sortedJson = (v: unknown): string => (v !== null && typeof v === 'object' && !Array.isArray(v)
+  ? `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${sortedJson((v as Record<string, unknown>)[k])}`).join(',')}}`
+  : Array.isArray(v) ? `[${v.map(sortedJson).join(',')}]` : JSON.stringify(v))
+function fakeRenderSync(payload: string): GateRenderResult {
+  let p: unknown
+  try { p = JSON.parse(payload) } catch { return { ok: false, code: 'bad_payload' } }
+  if (p === null || typeof p !== 'object' || Object.keys(p).sort().join(',') !== 'input,op') return { ok: false, code: 'bad_payload' }
+  const { op, input } = p as { op: string; input: Record<string, unknown> }
+  const category = FAKE_CAL_OPS.includes(op) ? 'calendar_invite' : FAKE_PERM_OPS.includes(op) ? 'permission_change' : null
+  if (!category) return { ok: false, code: 'unknown_op' }
+  const canon = sortedJson({ op, input })
+  const anchor = sha(canon)
+  const pub = ['anyone', 'domain'].includes(String(input.type ?? '').toLowerCase()) || String(input.visibility ?? '').toLowerCase() === 'public'
+  const block = [GATE_BLOCK_START, `muvelet: ${op}`, `mezo: ${sortedJson(input)}`, ...(pub ? ['NYILVANOS'] : []), `horgony: ${anchor}`, GATE_BLOCK_END].join('\n')
+  return { ok: true, category, anchor, block, canon, public: pub }
+}
+async function fakeGateRender(payload: string): Promise<GateRenderResult> { gateRenders++; return fakeRenderSync(payload) }
+/** The gate's answer for one call (the fake's), as an agent files it from the gate's recipe. */
+function gateRecipe(op: string, input: Record<string, unknown>): { canon: string; anchor: string; block: string } {
+  const r = fakeRenderSync(JSON.stringify({ op, input }))
+  if (!r.ok) return { canon: sortedJson({ op, input }), anchor: sha(sortedJson({ op, input })), block: `${GATE_BLOCK_START}\nmuvelet: ${op}\n${GATE_BLOCK_END}` }
+  return r
+}
 
 describe('the capability probe, before every post', () => {
   it('unknown_verb: an mxd older than the decisions verbs; the adapter stays off, loudly; no row', async () => {
@@ -343,20 +376,22 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
 
   const INPUT = { fileId: '1AbC', emailAddress: 'konyvelo@example.com', role: 'reader', type: 'user' }
   function permRequest(input: Record<string, unknown> = INPUT, op = 'gdrive.addPermission', agentText = 'Megosztás a könyvelővel.'): Approval {
-    const canon = gateCanonical({ op, input })
-    const block = gateSummaryBlock(op, input, sha(canon), PERMISSION_OPS[op] ?? null)
-    return createApproval({ id: `pc-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'marveen', category: 'permission_change', action_description: `${agentText}\n${block}`, action_payload: canon, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(canon) })
+    const { canon, anchor, block } = gateRecipe(op, input)
+    return createApproval({ id: `pc-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'marveen', category: 'permission_change', action_description: `${agentText}\n${block}`, action_payload: canon, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: anchor })
   }
   const answered = (choice: string): MxdDashReply => ({ ok: true, state: 'answered', choice, note: '', hash: MXD_HASH, consumed: false })
   // #3588: the decision is pushed to the acting agent through the core; on the card's path it must go out once
   const decisionPushes = (id: string) => (getDb().prepare("SELECT to_agent, content FROM agent_messages WHERE from_agent = 'system' AND content LIKE ?").all(`[APPROVAL_DECISION] id=${id} %`) as Array<{ to_agent: string; content: string }>)
 
-  it('a request in the gate\'s form: posted with kind permission_change, the title and the rendered body', async () => {
+  it('a request in the gate\'s form: posted with kind permission_change, the title and the rendered body; ONE gate render (Samu 105586 S1)', async () => {
     const a = permRequest()
     const f = fake(ready)
+    const want = renderPermissionChange((await verifyGateRow(a))!, 'hu')
+    gateRenders = 0
     expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    expect(gateRenders).toBe(1)
     expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'permission_change', fields: {
-      title: 'Jogosultság-változás', body: renderPermissionChange(verifiedPermissionChange(a)!, 'hu'), spec_hash: a.content_hash,
+      title: 'Jogosultság-változás', body: want, spec_hash: a.content_hash,
     } })
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
     expect(f.alerts).toEqual([])
@@ -368,12 +403,37 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
     const body = (f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).body
     expect(body.split('\n')[0]).toMatch(/^WARNING: PUBLIC share/)
   })
+  it('a request that outlives mxd\'s 7 days: the row closes first, and the post still starts the gate ONCE (Samu 105586 S1)', async () => {
+    const a = permRequest()
+    getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) + 10 * 86400, a.id)
+    const f = fake((r) => (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id', accepts: ['expires_in'] } : { ok: true, id: r.id, hash: MXD_HASH }))
+    gateRenders = 0
+    expect(await postApprovalToGromzo(getApproval(a.id)!, 'hu', f.deps)).toBe('posted')
+    expect(gateRenders).toBe(1)
+    expect(f.calls.find((c) => c.verb === 'decision_post')!.expires_in).toBe(7 * 86400)
+  })
+  it('the post renders in its own slot, not the requester\'s filing slot: the same agent filing its next request at once does not leave this card unposted', async () => {
+    const a = permRequest()
+    const keys: string[] = []
+    _setGateRendererForTest(async (payload, requester) => { keys.push(requester); return fakeGateRender(payload) })
+    expect(await postApprovalToGromzo(a, 'hu', fake(ready).deps)).toBe('posted')
+    expect(keys).toEqual(['post:marveen'])
+  })
+  it('a gate render that fails (busy, timeout, unavailable): not posted, not_verifiable', async () => {
+    for (const code of ['busy', 'timeout', 'unavailable'] as const) {
+      const a = permRequest()
+      _setGateRendererForTest(async () => ({ ok: false, code }))
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, 'hu', f.deps), code).toBe('not_verifiable')
+      expect(f.calls.filter((c) => c.verb === 'decision_post'), code).toEqual([])
+    }
+  })
   it('a hand-assembled row (an agent can file anything here): not posted (mxd probed only for the alert)', async () => {
     const forged = [
       createApproval({ id: 'pc-forged-1', agent_id: 'samu', category: 'permission_change', action_description: 'Megosztás olvasásra, kérlek hagyd jóvá.', action_payload: null, timeout_at: null, content_hash: 'a'.repeat(64) }),
       createApproval({ id: 'pc-forged-2', agent_id: 'samu', category: 'permission_change', action_description: 'x', action_payload: JSON.stringify({ op: 'gdrive.shareFile', input: INPUT }), timeout_at: null, content_hash: 'b'.repeat(64) }),
       // the hash and the payload agree, the description does not hold the gate's block
-      (() => { const canon = gateCanonical({ op: 'gdrive.shareFile', input: INPUT }); return createApproval({ id: 'pc-forged-3', agent_id: 'samu', category: 'permission_change', action_description: 'muvelet: gdrive.shareFile, szerep: reader', action_payload: canon, timeout_at: null, content_hash: sha(canon) }) })(),
+      (() => { const { canon, anchor } = gateRecipe('gdrive.shareFile', INPUT); return createApproval({ id: 'pc-forged-3', agent_id: 'samu', category: 'permission_change', action_description: 'muvelet: gdrive.shareFile, szerep: reader', action_payload: canon, timeout_at: null, content_hash: anchor }) })(),
       // an op outside the gate's six, hashed right, with its block
       permRequest(INPUT, 'gdrive.deleteFile'),
     ]
@@ -423,9 +483,8 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
   // GPERMCHGSILENT1218 (Marveen 103041, the first live event): a request filed with --content-hash only (no
   // --payload-file) used to stay off the Gromzo app with no log line and no alert.
   it('filed without its payload (only the content hash): not posted, one log line and ONE alert naming id, category, requester and the missing payload; watcher rounds add none', async () => {
-    const canon = gateCanonical({ op: 'gdrive.addPermission', input: INPUT })
-    const block = gateSummaryBlock('gdrive.addPermission', INPUT, sha(canon), PERMISSION_OPS['gdrive.addPermission'])
-    const a = createApproval({ id: 'pc-nopayload-1', agent_id: 'marveen', category: 'permission_change', action_description: `Megosztás a könyvelővel.\n${block}`, action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(canon) })
+    const { anchor, block } = gateRecipe('gdrive.addPermission', INPUT)
+    const a = createApproval({ id: 'pc-nopayload-1', agent_id: 'marveen', category: 'permission_change', action_description: `Megosztás a könyvelővel.\n${block}`, action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: anchor })
     const warn = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
     try {
       const f = fake(ready)
@@ -489,22 +548,24 @@ describe('every kind has a title; permission_change on the owner\'s Gromzo app',
 describe('calendar_invite on the owner\'s Gromzo app', () => {
   const INPUT = { calendarId: 'primary', summary: 'Könyvelés', start: '2026-12-22T10:00:00+01:00', attendees: ['konyvelo@example.com'] }
   function calRequest(input: Record<string, unknown> = INPUT, op = 'cocal.create-event', payload: 'canon' | null = 'canon', category = 'calendar_invite'): Approval {
-    const canon = gateCanonical({ op, input })
-    const block = gateSummaryBlock(op, input, sha(canon), CALENDAR_OPS[op] ?? PERMISSION_OPS[op] ?? null)
-    return createApproval({ id: `ci-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'marveen', category, action_description: `Meghívó a könyvelőnek.\n${block}`, action_payload: payload === 'canon' ? canon : null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(canon) })
+    const { canon, anchor, block } = gateRecipe(op, input)
+    return createApproval({ id: `ci-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'marveen', category, action_description: `Meghívó a könyvelőnek.\n${block}`, action_payload: payload === 'canon' ? canon : null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: anchor })
   }
   it('a request in the gate\'s form: posted with kind calendar_invite, the calendar title and the rendered body', async () => {
     for (const lang of ['hu', 'en'] as const) {
       const a = calRequest()
       const f = fake(ready)
+      const want = renderPermissionChange((await verifyGateRow(a))!, lang)
+      gateRenders = 0
       expect(await postApprovalToGromzo(a, lang, f.deps)).toBe('posted')
+      expect(gateRenders).toBe(1)
       expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'calendar_invite', fields: {
-        title: lang === 'hu' ? 'Naptár-művelet' : 'Calendar action', body: renderPermissionChange(verifiedCalendarInvite(a)!, lang), spec_hash: a.content_hash,
+        title: lang === 'hu' ? 'Naptár-művelet' : 'Calendar action', body: want, spec_hash: a.content_hash,
       } })
       expect(f.alerts).toEqual([])
     }
   })
-  it('a request that outlives mxd\'s 7 days: the card\'s deadline is when the row closes (GEMAILDEADLINE1220, Dani 47572 (1))', async () => {
+  it('a request that outlives mxd\'s 7 days: the card\'s deadline is when the row closes (GEMAILDEADLINE1220, Dani 47572 (1)); both texts from ONE gate render (Samu 105586 S1)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(1_797_660_000_000)
@@ -512,21 +573,26 @@ describe('calendar_invite on the owner\'s Gromzo app', () => {
       const a = calRequest()
       getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(now + 10 * 86400, a.id)
       const f = fake((r) => (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id', accepts: ['expires_in'] } : { ok: true, id: r.id, hash: MXD_HASH }))
+      const verified = (await verifyGateRow(getApproval(a.id)!))!
+      gateRenders = 0
       expect(await postApprovalToGromzo(getApproval(a.id)!, 'hu', f.deps)).toBe('posted')
+      expect(gateRenders).toBe(1)
       const post = f.calls.find((c) => c.verb === 'decision_post')!
       expect(post.expires_in).toBe(7 * 86400)
       const body = (post.fields as Record<string, string>).body
       expect(body).toContain(`Döntési határidő: ${formatExpiry(now + 7 * 86400, 'hu')}.`)
       expect(body).not.toContain(formatExpiry(now + 10 * 86400, 'hu'))
-      expect(body).toBe(renderPermissionChange({ ...verifiedCalendarInvite(getApproval(a.id)!)!, timeoutAt: now + 7 * 86400 }, 'hu'))
+      expect(body).toBe(renderPermissionChange({ ...verified, timeoutAt: now + 7 * 86400 }, 'hu'))
     } finally { vi.useRealTimers() }
   })
-  it('every calendar op of the gate is verifiable in its own form', () => {
-    for (const op of Object.keys(CALENDAR_OPS)) expect(verifiedCalendarInvite(calRequest({ eventId: 'e1', summary: 'x' }, op)), op).not.toBeNull()
+  it('every calendar op is verifiable in its own form (the category is the gate\'s answer)', async () => {
+    for (const op of FAKE_CAL_OPS) expect(await verifyGateRow(calRequest({ eventId: 'e1', summary: 'x' }, op)), op).not.toBeNull()
   })
-  it('a permission op filed as calendar_invite, a calendar op filed as permission_change: not verifiable either way', () => {
-    expect(verifiedCalendarInvite(calRequest({ fileId: '1', role: 'reader', type: 'user' }, 'gdrive.shareFile'))).toBeNull()
-    expect(verifiedPermissionChange(calRequest(INPUT, 'cocal.create-event', 'canon', 'permission_change'))).toBeNull()
+  it('a permission op filed as calendar_invite, a calendar op filed as permission_change: not verifiable either way, not posted', async () => {
+    expect(await verifyGateRow(calRequest({ fileId: '1', role: 'reader', type: 'user' }, 'gdrive.shareFile'))).toBeNull()
+    const wrong = calRequest(INPUT, 'cocal.create-event', 'canon', 'permission_change')
+    expect(await verifyGateRow(wrong)).toBeNull()
+    expect(await postApprovalToGromzo(wrong, 'hu', fake(ready).deps)).toBe('not_verifiable')
   })
   it('filed without its payload: not posted, ONE alert with the calendar_invite label naming the missing payload', async () => {
     const a = calRequest(INPUT, 'cocal.create-event', null)
@@ -540,7 +606,9 @@ describe('calendar_invite on the owner\'s Gromzo app', () => {
   })
   it('a public event: no file-share warning line (the block\'s own NYILVANOS line says it)', async () => {
     const a = calRequest({ ...INPUT, visibility: 'public' })
-    const body = renderPermissionChange(verifiedCalendarInvite(a)!, 'hu')
+    const v = (await verifyGateRow(a))!
+    expect(v.public).toBe(true)
+    const body = renderPermissionChange(v, 'hu')
     expect(body).not.toMatch(/^FIGYELEM/)
     expect(body).toContain('\nNYILVANOS\n')
   })

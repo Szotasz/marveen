@@ -708,6 +708,95 @@ with tempfile.TemporaryDirectory() as td:
         check(f"settings matcher: mcp__google-drive__{t} is routed", bool(rx and rx.search(f"mcp__google-drive__{t}")))
         check(f"settings matcher: another server's {t} is not routed", not (rx and rx.search(f"mcp__x__{t}")))
 
+    # GSHAREDFOLDERGATE1219: --render-block, started exactly as the dashboard starts it (src/web/gate-block-render.ts).
+    def render(raw):
+        gate = os.path.join(root, "scripts", "hooks", "calendar-invite-gate.py")
+        p = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", gate, "--render-block"], input=raw,
+                           capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        lines = p.stdout.decode("ascii").splitlines()
+        ok_shape = p.returncode == 0 and len(lines) == 1 and p.stdout.endswith(b"\n")
+        return ok_shape, (json.loads(lines[0]) if lines else None), p
+
+    def filed(canon):
+        # what scripts/lib/marveen_api.py files: json.dumps of the payload file's object, default separators
+        return json.dumps(json.loads(canon), ensure_ascii=False).encode("utf-8")
+
+    PUBLIC_CALLS = [
+        ("mcp__google-drive__insertLocalImage", {"documentId": "d1", "localImagePath": "/tmp/kep.png", "makePublic": True}),
+        ("mcp__google-drive__insertSlidesLocalImage", {"presentationId": "p1", "pageObjectId": "s1",
+                                                       "localImagePath": "/tmp/kép.png"}),
+        ("mcp__google-drive__replaceSlideImage", {"presentationId": "p1", "imageObjectId": "i1", "localImagePath": "/tmp/k.png"}),
+    ]
+    NUMBER_CALLS = [
+        ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "colorId": 1.0}),
+        ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "colorId": 2 ** 53 + 1}),
+        ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "colorId": -0.0}),
+        ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "summary": "Új\u2028sor \U0001F600 ő"}),
+    ]
+    # A nested object in the call's own key order: the filed payload is the sorted canonical JSON, so the hook's block
+    # must not depend on the call's key order, or the dashboard renders another block and refuses the filing.
+    NESTED_CALLS = [
+        ("mcp__google-drive__createCalendarEvent", {"summary": "x", "attendees": [
+            {"email": "v@pelda.hu", "displayName": "Vendeg Elek", "additionalGuests": 2}]}),
+        ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "reminders": {
+            "useDefault": False, "overrides": [{"minutes": 10, "method": "popup"}]}}),
+    ]
+    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS:
+        code, _, err = run(root, call(tool, ti))
+        anchor, block, canon = parse_deny(err)
+        suffix = tool.rsplit("__", 1)[-1]
+        cat = re.search(r"\((calendar_invite|permission_change)\): ", err)  # the hook's deny names its category
+        want_cat = cat.group(1) if cat else None
+        shape, out, p = render(filed(canon) if canon else b"")
+        check(f"render parity: {suffix} {sorted(ti)} -> the hook's own block, anchor, canonical JSON and category",
+              code == 2 and shape and out.get("ok") is True and out.get("block") == block and out.get("anchor") == anchor
+              and out.get("canon") == canon and out.get("category") == want_cat,
+              f"hook exit={code} render={p.stdout[:200]!r}")
+    _, out, _ = render(filed(parse_deny(run(root, call(*PUBLIC_CALLS[0]))[2])[2]))
+    check("render: an image upload with a public link says public", out.get("public") is True, repr(out))
+    share = {"fileId": "f1", "type": "anyone", "role": "reader"}
+    _, out, _ = render(json.dumps({"op": "gdrive.addPermission", "input": share}).encode())
+    check("render: an anyone share says public", out.get("ok") is True and out.get("public") is True, repr(out))
+    _, out, _ = render(json.dumps({"op": "gdrive.shareFile", "input": {"fileId": "f1", "emailAddress": "a@pelda.hu"}}).encode())
+    check("render: a share to one address is not public", out.get("ok") is True and out.get("public") is False, repr(out))
+
+    good = {"op": "gdrive.shareFile", "input": {"fileId": "f1"}}
+    for name, raw, code in (
+            ("not JSON", b"{not json", "bad_payload"),
+            ("invalid UTF-8", b'{"op":"gdrive.shareFile","input":{"fileId":"\xff"}}', "bad_payload"),
+            ("a lone surrogate", b'{"op":"gdrive.shareFile","input":{"fileId":"\\ud800"}}', "bad_payload"),
+            ("NaN", b'{"op":"gdrive.shareFile","input":{"x":NaN}}', "bad_payload"),
+            ("Infinity", b'{"op":"gdrive.shareFile","input":{"x":-Infinity}}', "bad_payload"),
+            ("a repeated key", b'{"op":"gdrive.shareFile","op":"gdrive.addPermission","input":{}}', "bad_payload"),
+            ("a repeated input key", b'{"op":"gdrive.shareFile","input":{"fileId":"a","fileId":"b"}}', "bad_payload"),
+            ("a list", b"[1]", "bad_payload"),
+            ("an extra key", json.dumps(dict(good, x=1)).encode(), "bad_payload"),
+            ("no input", json.dumps({"op": "gdrive.shareFile"}).encode(), "bad_payload"),
+            ("input not an object", json.dumps({"op": "gdrive.shareFile", "input": ["x"]}).encode(), "bad_payload"),
+            ("op not a string", json.dumps({"op": 1, "input": {}}).encode(), "bad_payload"),
+            ("empty stdin", b"", "bad_payload"),
+            ("an unknown op", json.dumps({"op": "gdrive.deleteItem", "input": {}}).encode(), "unknown_op"),
+            ("a tool name, not an op", json.dumps({"op": "shareFile", "input": {}}).encode(), "unknown_op"),
+            ("the denied batch create", json.dumps({"op": "cocal.create-events", "input": {}}).encode(), "unknown_op"),
+            ("a forging key", json.dumps({"op": "gdrive.shareFile", "input": {"muvelet: x\nfoo": 1}}).encode(), "bad_key"),
+            ("an image upload without a public link", json.dumps({"op": "gdrive.insertLocalImage", "input": {
+                "documentId": "d1", "localImagePath": "/tmp/k.png", "makePublic": False}}).encode(), "not_gated"),
+            ("an image url swap", json.dumps({"op": "gdrive.replaceSlideImage", "input": {
+                "presentationId": "p1", "imageObjectId": "i1", "imageUrl": "https://x"}}).encode(), "not_gated")):
+        shape, out, p = render(raw)
+        check(f"render refuses {name} -> {code}, exit 0, one line",
+              shape and out.get("ok") is False and out.get("code") == code, f"rc={p.returncode} {p.stdout[:200]!r}")
+    # The render mode never touches the store: a missing DB changes nothing, and nothing is written.
+    nodb_r = make_root(os.path.join(td, "render-nodb"), db=False)
+    gate_n = os.path.join(nodb_r, "scripts", "hooks", "calendar-invite-gate.py")
+    p = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", gate_n, "--render-block"],
+                       input=json.dumps(good).encode(), capture_output=True, env={"PATH": "/usr/bin:/bin"})
+    check("render: no approvals DB -> still rendered, the store left empty",
+          json.loads(p.stdout).get("ok") is True and os.listdir(os.path.join(nodb_r, "store")) == [], repr(p.stdout[:120]))
+    # Without the flag the gate is the hook, as before: the same payload on stdin is a bad hook payload.
+    code, _, err = run(root, None, raw=json.dumps(good).encode())
+    check("hook mode unchanged: an {op, input} payload without --render-block -> DENIED", code == 2, f"exit={code}")
+
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
     code, _, err = run(nodb, call(NEW_CREATE, INVITE))

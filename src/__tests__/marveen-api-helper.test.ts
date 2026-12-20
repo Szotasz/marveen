@@ -558,6 +558,36 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     expect(seen.length).toBe(before)
   })
 
+  // GSHAREDFOLDERGATE1219: the dashboard refuses a gate-shaped request with the failed check and the gate's recipe; the
+  // block is longer than the usual 500-character cut, and the agent files again from it.
+  it('approval-request refused by the gate check (422/503): code, retry, message and the whole recipe; exit 1; both files kept', async () => {
+    const block = `[NAPTAR-KAPU OSSZEFOGLALO]\nmuvelet: gdrive.addPermission\n${'mezo.x: "y"\n'.repeat(60)}horgony: ${'b'.repeat(64)}\n[/NAPTAR-KAPU OSSZEFOGLALO]`
+    expect(block.length).toBeGreaterThan(600)
+    const canon = '{"input":{"fileId":"1"},"op":"gdrive.addPermission"}'
+    reply = { status: 422, body: JSON.stringify({ error: 'The request does not verify against the sharing gate (block_missing); nothing was filed', code: 'block_missing', message: 'A leírás nem tartalmazza szó szerint a kapu összefoglalóját.', retry: true, recipe: { block, canon, anchor: 'b'.repeat(64) } }) }
+    const d = file('gate-desc.txt', 'Megosztás')
+    const p = file('gate-payload.json', canon)
+    const r = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--content-hash', 'b'.repeat(64), '--payload-file', p])
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain('FAIL: HTTP 422: block_missing (retry: yes)')
+    expect(r.stderr).toContain('A leírás nem tartalmazza szó szerint a kapu összefoglalóját.')
+    expect(r.stderr).toContain(`Anchor (--content-hash): ${'b'.repeat(64)}`)
+    expect(r.stderr).toContain(`\n${block}\n`)
+    expect(r.stderr).toContain(`\n${canon}\n`)
+    expect(content(d)).toBe('Megosztás')
+    expect(content(p)).toBe(canon)
+    reply = { status: 503, body: JSON.stringify({ error: 'x', code: 'busy', message: 'Kérd újra ugyanezekkel a fájlokkal.', retry: true }) }
+    const busy = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--payload-file', p])
+    expect(busy.code).toBe(1)
+    expect(busy.stderr).toContain('FAIL: HTTP 503: busy (retry: yes)')
+    expect(busy.stderr).not.toContain('Anchor')
+    expect(content(p)).toBe(canon)
+    // any other failure body: as before, cut at 500
+    reply = { status: 422, body: 'x'.repeat(900) }
+    const other = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--payload-file', p])
+    expect(other.stderr).toContain(`FAIL: HTTP 422: ${'x'.repeat(500)}\n`)
+  })
+
   it('every payload verb of the recipes empties it: message-close --result-file, approval-request, memory-update', async () => {
     const r = file('api-eredmeny.txt', 'kész')
     expect((await run(['message-close', '7', '--result-file', r])).code).toBe(0)
