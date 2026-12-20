@@ -582,6 +582,33 @@ describe('a recorded path written in another case or Unicode form', () => {
 
 // Samu F8 (48386) / card F2: a bracket class read as the shell reads it. As a RegExp `[!d]` and `[^d]` matched `d` and
 // the sign (the opposite of the shell's), and `[[:alpha:]]` matched no name, so a recorded folder behind them passed.
+// Samu F9 (48386): zsh (the Bash tool's shell) reads `**/` as zero or more folder levels; the gate read one, so a
+// recorded folder three levels down passed.
+describe('a recursive ** in a glob', () => {
+  it('reaches a recorded path at any depth, and at none', () => {
+    const few = join(W, 'fewrec'); const deep = join(few, 'zz', 'x', 'deep'); mkdirSync(deep, { recursive: true })
+    for (const n of ['a1', 'b2']) mkdirSync(join(few, n))
+    writeFileSync(join(deep, 'install.sh'), 'echo hi')
+    try {
+      for (const cmd of [`bash ${few}/**/install.sh`, `cat ${few}/**/install.sh | bash`, `bash ${few}/zz/**/deep/install.sh`,
+        `bash ${deep}/**/install.sh`, `for f in ${few}/**/*.sh; do bash $f; done`]) {
+        expect(withLedger(cmd, deep).allow, cmd).toBe(false)
+      }
+      // zero levels, against a recorded file (an unmatched pattern stays as written and is not under it)
+      const run = join(few, 'zz', 'run.sh'); writeFileSync(run, 'echo hi')
+      expect(withLedger(`bash ${few}/zz/**/run.sh`, run).allow).toBe(false)
+      // bash without globstar reads `**/` as `*/`, which takes a symlinked folder at the first level
+      const real = join(W, 'realrec'); mkdirSync(real); writeFileSync(join(real, 'install.sh'), 'echo hi')
+      symlinkSync(real, join(few, 'lnk'))
+      expect(withLedger(`bash ${few}/**/install.sh`, real).allow).toBe(false)
+      rmSync(join(few, 'lnk')); rmSync(real, { recursive: true, force: true })
+      // a reader, and a ** that reaches no recorded path, pass
+      expect(withLedger(`ls ${few}/**/install.sh`, deep).allow).toBe(true)
+      expect(withLedger(`bash ${few}/a1/**/install.sh`, deep).allow).toBe(true)
+    } finally { rmSync(few, { recursive: true, force: true }) }
+  })
+})
+
 describe('a bracket class in a glob', () => {
   it('negates and names sets as the shell does', () => {
     const few = join(W, 'fewcls'); for (const n of ['a1', 'd1', 'zz']) mkdirSync(join(few, n), { recursive: true })

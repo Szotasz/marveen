@@ -706,7 +706,29 @@ function globRx(lone) {
 function globWalk(abs, ledger) {
   let walked = 0
   let found = ['/']
-  for (const part of abs.split('/').filter(Boolean)) {
+  const parts = abs.split('/').filter(Boolean)
+  for (let pi = 0; pi < parts.length; pi++) {
+    const part = parts[pi]
+    if (part === '**' && pi < parts.length - 1) {
+      // Samu F9 (48386): zsh, the Bash tool's shell, reads `**/` as zero or more folder levels (no hidden folder, no
+      // symlink below the first level); bash without globstar reads it as `*/`, one level, symlinks too. Both are
+      // covered: the first level takes a symlinked folder as well. The walk counts against GLOB_WALK as any other.
+      const all = []
+      let level = found
+      for (let depth = 0; level.length; depth++) {
+        all.push(...level)
+        level = level.flatMap((d) => {
+          let ents
+          try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
+          walked += ents.length
+          if (ledger && walked > GLOB_WALK) throw new WalkedOut()
+          return ents.filter((e) => !e.name.startsWith('.') && (e.isDirectory() || (depth === 0 && e.isSymbolicLink()))).map((e) => join(d, e.name))
+        })
+        if (!ledger && (all.length >= 64 || walked > GLOB_WALK)) break
+      }
+      found = ledger ? all : all.slice(0, 64)
+      continue
+    }
     if (!/[*?[]/.test(part)) { found = found.map((d) => join(d, part)); continue }
     // a `[` with no `]` after it is a literal character to the shell, and the other glob characters around it still
     // expand (`d*[` finds `d[`, Samu R1 48247); as a RegExp it threw, and the hook failed closed on the whole command
