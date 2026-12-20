@@ -677,6 +677,38 @@ function commandIndexEnv(words) {
   return ci
 }
 
+// The tools this gate judges, by name anywhere in a text (Samu N6: an unreadable command; H8c: a closed env).
+const JUDGED_TOOL = /\b(?:gh|git|curl|wget|npx|npm|pnpm|pnpx|yarn|bunx?|pip[0-9.]*|pipx|uvx?|python[0-9.]*)\b/
+// Samu H8c (#3694, 6th round, card comment 48081): env is closed, not read shape by shape. Its plain forms
+// (NAME=value, -i, -, --ignore-environment, -u NAME, --unset=NAME, --) stay on the usual path. Any other option
+// (-S, --split-string, -P, -C, an unknown one) or a backslash among its words: the gate does not find the command,
+// and the rest of the segment, its escapes (\_ \t \n ...) read as blanks, is the text judged by name. -> that text,
+// or null when every env of the segment is plain.
+function envClosedText(words) {
+  for (let k = 0; k < words.length; k++) {
+    if (lc(basename(words[k])) !== 'env') continue
+    let j = k + 1
+    let closed = false
+    while (j < words.length && !closed) {
+      const w = words[j]
+      if (w.includes('\\')) closed = true
+      else if (w === '--') { j++; break }
+      else if (w === '-u' || w === '--unset') j += 2
+      else if (/^(?:-i|-|--ignore-environment|-u.+|--unset=.*)$/.test(w) || ASSIGN_WORD.test(w)) j++
+      else if (w.startsWith('-')) closed = true
+      else break
+    }
+    if (!closed && j < words.length && words[j].includes('\\')) closed = true
+    // a glued option value (`-S<text>`, `-P<dir>`, `--split-string=<text>`) is read without its option, and the
+    // names in lower case (a Mac file system finds NPX as npx)
+    if (closed) {
+      return lc(words.slice(k + 1).map((w) => w.replace(/^--[a-z-]+=/, '').replace(/^-[A-Za-z](?=.)/, '')).join(' ')
+        .replace(/\\([_tnvfr])/g, ' ').replace(/\\(.)/g, '$1'))
+    }
+  }
+  return null
+}
+
 // A segment's words, split into argument words and redirection targets.
 function segmentParts(seg) {
   let words
@@ -1150,12 +1182,16 @@ export function decide(command, cwd, opts = {}) {
   try { texts = textsOf(command) } catch (e) {
     if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
     // Samu N6 (#3694): an unreadable command passes only when it names nothing this gate judges
-    if (/\b(?:gh|git|curl|wget|npx|npm|pnpm|pnpx|yarn|bunx?|pip[0-9.]*|pipx|uvx?|python[0-9.]*)\b/.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
+    if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     return { allow: true, record: [] }
   }
   const vars = varsOf(texts, home)
   const { cwds, unknown } = cwdsOf(texts, here, home, vars)
   const segs = texts.flat()
+  for (const p of segs) {
+    const closed = envClosedText(p.words)
+    if (closed !== null && JUDGED_TOOL.test(closed)) return deny('`env` is used with an option the gate does not read (-S, --split-string, -P or another) or with a backslash among its words, and its words name a download or package tool. Write the command without env, or as `env NAME=value <command>`.')
+  }
   // what a segment reads on stdin through a pipe (safeKind: a program fed one is never "prints only")
   segs.forEach((p, i) => { p.piped = i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep) })
   // Samu N5 (#3694, 2nd round): a git config or transport given through the environment steers every clone
