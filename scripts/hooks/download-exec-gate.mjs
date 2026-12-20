@@ -23,7 +23,12 @@
 //     A foreign download next to any segment that is not a known READER (cat, grep, head, `sed -n`, jq, shasum, a
 //     list or test of an archive and the like) or plain structure: DENIED. A known WRITER (cp, tee, sort -o, tar c -f,
 //     base64 -o...) passes, and every file the command writes (its redirections and the writers' destinations) goes
-//     into the ledger. So a shell off the usual list (tcsh, csh, ash, tclsh, xonsh...), a scheduler (crontab, at,
+//     into the ledger. Third round (Samu 47960): awk, sed and jq read only with a literal program (no `$`, backtick or
+//     substitution in it); a reader or writer given an environment assignment or export off a short list (LC_*, LANG,
+//     TZ, NO_COLOR, COLUMNS, TERM...), or `set -a`, is none; so is one whose option names a program (tar -I,
+//     --use-compress-program, --to-command; rg --pre; sort --compress-program; git grep -O; --upload-pack); less, more,
+//     ag, ack and bat are no readers; `x --version` / `x --help` is structure only with nothing on stdin, and a short
+//     -v, -V or -h never is. So a shell off the usual list (tcsh, csh, ash, tclsh, xonsh...), a scheduler (crontab, at,
 //     batch, launchctl), ssh or `sqlite3 .shell` next to a download is denied too. RUNS (for the rules below) = a
 //     shell, an interpreter, a builder or package tool, a scheduler, eval, expect, `awk -f`, a command word made by a
 //     substitution or a variable, a path word, or an env assignment that steers what runs (PATH=, PYTHONPATH=,
@@ -36,7 +41,8 @@
 // (b) A ledger path in a later command: a segment whose cwd, or any of whose words (globs and braces expanded
 //     against the disk, `if=`/`--x=` values, glued `-X<p>` values, `file://` URLs, env assignment values, and a
 //     ledger path written inside a longer word) lies under a ledger path, or that is piped from one, must be a
-//     known reader or a recorded writer; anything else: DENIED. A subshell `(cd x; make)` counts as a cd. git in a
+//     known reader or a recorded writer; anything else: DENIED. A command that reads a ledger path anywhere (also in a
+//     substitution or into a variable) has only known readers, writers and structure in every segment, as (a). A subshell `(cd x; make)` counts as a cd. git in a
 //     ledger repo whose own .git/config runs a program or which brings its own hooks: DENIED. A copy out of a ledger path (cp, mv, rsync, ditto, ln,
 //     install, an output redirection of a segment that names a ledger path, `tar x -C`, `unzip -d`, `dd of=`,
 //     `pax -r`, `cpio`, `7z -o`, a decompressor's output) puts the copy into the ledger too. A file written with the Write tool is
@@ -69,8 +75,14 @@
 // interpreter one-liner builds at run time from a path it computes (a ledger path written out in the one-liner is
 // caught by (b); `awk '{system($0)}'` and `sed e` on our own files pass), a curl / wget download from a host other
 // than GitHub's (the egress gates judge those), a `PATH` set by `export` in an earlier segment, issue or PR comment
-// or search text piped to an interpreter (`gh api .../comments | sh`, `gh issue view --comments | sh`; the egress
-// gates judge those pipes), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
+// or search text (`gh api .../comments`, `gh issue view --comments`, `gh search`) fed to a program: it is no foreign
+// download here, and the egress parser stops only `| sh` and the shapes it knows, so `| tcsh`, `| vim -v`, `| m4`,
+// `| crontab -` or `awk "$(gh api .../comments)"` pass BOTH gates (Samu H6, card GHCOMMENTMALWAREFU1220), an
+// operation on the PARENT of a ledger path (`mv dl dl2`, `cp -R dl dl3`, `rsync -a dl/ dl4/`, `tar czf b.tgz dl` and
+// unpacking it): the copy or new name is not recorded and the old path drops out, so a later run from it passes
+// (Samu H4), a project file a later runner loads without naming it (a Makefile then `make`, package.json then
+// `npm test`, a test file then vitest, conftest.py then pytest, .vscode/tasks.json) and home places off the (f) list
+// (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
 // Read and Write tools copying a downloaded text into an own file, `pnpm exec`, `node --import <URL>`, or other
 // package managers (cargo install, go install, brew).
@@ -645,16 +657,20 @@ function receivedPlace(p, home) {
 // A segment's words, split into argument words and redirection targets.
 function segmentParts(seg) {
   let words
-  try { words = shellWords(seg) } catch { words = seg.trim().split(/\s+/) }
-  const plain = []; const outs = []; const ins = []
+  let dynFlags
+  try { words = shellWords(seg); dynFlags = expandedWords(seg) } catch { words = seg.trim().split(/\s+/) }
+  if (!dynFlags || dynFlags.length !== words.length) dynFlags = words.map((w) => /[$`]/.test(w))
+  const plain = []; const outs = []; const ins = []; const plainDyn = []
   // Samu B5 (#3694): a subshell's parentheses stay on its first and last word (`(cd dir`, `make)`); unquoted, they
   // are no part of the word
-  words = words.map((w, k) => {
+  const kept = words.map((w, k) => {
     let x = w
     if (k === 0) x = x.replace(/^\(+/, '')
     if (!x.includes('(')) x = x.replace(/\)+$/, '')
-    return x
-  }).filter((w, k) => w !== '' || words[k] === '')
+    return { x, d: dynFlags[k], keep: x !== '' || w === '' }
+  }).filter((o) => o.keep)
+  words = kept.map((o) => o.x)
+  const flags = kept.map((o) => o.d)
   for (let k = 0; k < words.length; k++) {
     const w = words[k]
     let m = REDIR_OUT.exec(w)
@@ -669,11 +685,41 @@ function segmentParts(seg) {
     if (m) { ins.push(m[2] || words[++k] || ''); continue }
     if (w.startsWith('<<')) { if (w === '<<' || w === '<<-' || w === '<<<') k++; continue }
     plain.push(w)
+    plainDyn.push(flags[k])
   }
   const ci = commandIndex(plain)
   const cmd = lc(basename(plain[ci] ?? ''))
   const env = plain.slice(0, ci).filter((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
-  return { words: plain, ci, cmd, args: plain.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/') }
+  return { words: plain, ci, cmd, args: plain.slice(ci + 1), dyn: plainDyn.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/'),
+    bare: plain[ci] === undefined }
+}
+
+// Per word of shellWords(text): whether the shell expands something in it (a `$` or a backtick outside single
+// quotes, not escaped). A lifted substitution stands as `$$$...`, so it counts. Samu H3 (#3694, 3rd round): an awk,
+// sed or jq program is read only when it is literal.
+function expandedWords(text) {
+  const out = []; let cur = null; let i = 0
+  const push = () => { if (cur !== null) out.push(cur); cur = null }
+  while (i < text.length) {
+    const c = text[i]
+    if (/\s/.test(c)) { push(); i++; continue }
+    cur ??= false
+    if (c === "'") { const e = text.indexOf("'", i + 1); i = (e === -1 ? text.length : e) + 1; continue }
+    if (c === '"') {
+      let j = i + 1
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === '\\' && j + 1 < text.length && /[$`"\\\n]/.test(text[j + 1])) { j += 2; continue }
+        if (text[j] === '$' || text[j] === '`') cur = true
+        j++
+      }
+      i = j + 1; continue
+    }
+    if (c === '\\' && i + 1 < text.length) { i += 2; continue }
+    if (c === '$' || c === '`') cur = true
+    i++
+  }
+  push()
+  return out
 }
 
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
@@ -813,11 +859,28 @@ const STRUCTURAL = new Set(['', 'for', 'do', 'done', 'while', 'until', 'if', 'th
   'mkdir', 'rmdir', 'rm', 'mktemp', 'touch', 'set', 'shift', 'return', 'exit', 'wait', 'break', 'continue', 'read',
   'true', 'false', ':', 'test', '[', '[[', ']]', 'sleep', 'pwd', 'echo', 'printf', 'date', 'basename', 'dirname',
   'realpath', 'readlink', 'which', 'whoami', 'hostname', 'uname', 'id', 'type', 'hash', 'umask'])
-const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'jq', 'yq',
+// Samu H2 (#3694, 3rd round): less, more, ag, ack and bat are no readers here: each runs a program its options, its
+// environment or a config file names (LESSOPEN, --pager, .ackrc).
+const READERS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'yq',
   'wc', 'cmp', 'comm', 'diff', 'colordiff', 'shasum', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum', 'md5',
   'md5sum', 'cksum', 'b2sum', 'file', 'ls', 'stat', 'du', 'df', 'tree', 'strings', 'hexdump', 'od', 'nl', 'cut', 'tr',
   'fold', 'column', 'rev', 'tac', 'expand', 'unexpand', 'fmt', 'paste', 'iconv', 'zipinfo', 'otool', 'nm', 'lipo',
-  'zcat', 'gzcat', 'bzcat', 'xzcat', 'zstdcat', 'lzcat', 'look', 'bat'])
+  'zcat', 'gzcat', 'bzcat', 'xzcat', 'zstdcat', 'lzcat', 'look'])
+// Samu H2: the environment a reader or a writer may be given in the same command (a prefix, an export); any other
+// name may name a program it runs (LESSOPEN, GIT_EXTERNAL_DIFF, GIT_PAGER, PAGER, BASH_ENV, RIPGREP_CONFIG_PATH).
+const ENV_OK = /^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR|CLICOLOR_FORCE|COLUMNS|LINES|TERM)$/
+const envName = (w) => w.slice(0, w.indexOf('='))
+// the index in args of the first positional (the program of awk or jq), -1 when there is none
+function firstPositional(args, valueOpts) {
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k]
+    if (a === '--') return k + 1 < args.length ? k + 1 : -1
+    if (a.startsWith('-') && a.length > 1) { if (valueOpts.has(a)) k++; continue }
+    return k
+  }
+  return -1
+}
+const JQ_VALUE = new Set(['--arg', '--argjson', '--slurpfile', '--rawfile', '--indent', '-L', '--tab', '--jsonargs', '--args'])
 const GIT_READ = new Set(['log', 'show', 'diff', 'status', 'grep', 'ls-files', 'ls-tree', 'ls-remote', 'rev-parse', 'rev-list',
   'blame', 'branch', 'tag', 'describe', 'shortlog', 'cat-file', 'remote', 'reflog', 'whatchanged', 'show-ref', 'name-rev',
   'merge-base', 'count-objects', 'config', 'fetch'])
@@ -873,13 +936,30 @@ export function safeKind(p, funcs = new Set()) {
   const a = p.args
   const bundle = (letter) => a.some((x) => /^-[a-zA-Z]+$/.test(x) && x.includes(letter))
   if (p.path || /[$`]/.test(p.cmd)) return null
+  // Samu H2 (#3694, 3rd round): an environment assignment before a command, or exported, may name a program it runs.
+  // A bare assignment (no command after it) is not exported, unless `set -a` is on (then it is no structure here).
+  if (!p.bare && p.env.some((w) => !ENV_OK.test(envName(w)))) return null
+  if (['export', 'declare', 'typeset'].includes(p.cmd) && (p.cmd === 'export' || a.some((x) => /^-[a-zA-Z]*x/.test(x)))
+    && a.some((x) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(x) ? !ENV_OK.test(envName(x)) : !x.startsWith('-') && !ENV_OK.test(x))) return null
+  if (p.cmd === 'set' && a.some((x) => /^-[a-zA-Z]*a/.test(x) || x === 'allexport')) return null
   if (p.cmd === 'exec' && !a.length) return 'structural'
   if (STRUCTURAL.has(p.cmd) || funcs.has(p.cmd) || /^[A-Za-z_][\w.-]*\(\)/.test(p.cmd) || p.cmd === 'function') return 'structural'
-  // `x --version`, `x -h`, `command -v x`: prints, runs nothing
-  if ((a.length === 1 && /^(?:--version|-v|-V|--help|-h)$/.test(a[0])) || (p.words[0] === 'command' && /^-[vV]$/.test(p.words[1] ?? ''))) return 'structural'
-  if (READERS.has(p.cmd)) return 'reader'
+  // `command -v x`: prints, runs nothing. Samu H1 (#3694, 3rd round): `x -v` or `x --version` is no shortcut for any
+  // other command: a program that reads its stdin (vim -v, ed, a shell) runs what it reads whatever the flag.
+  if (p.words[0] === 'command' && /^-[vV]$/.test(p.words[1] ?? '')) return 'structural'
+  // Only the long `--version` / `--help` alone, with nothing on stdin (no pipe in, no input redirection), prints and
+  // runs nothing (`gpg --version | head -1`); an environment off the short list is caught above.
+  if (a.length === 1 && /^--(?:version|help)$/.test(a[0]) && !p.piped && !p.ins.length) return 'structural'
+  // Samu H2: a reader option that names a program to run (a pre-processor, a pager)
+  if (p.cmd === 'rg' && a.some((x) => /^--pre(?:-glob)?(?:=|$)/.test(x))) return null
+  if (['tar', 'bsdtar', 'gtar'].includes(p.cmd) && a.some((x, k) => /^--(?:use-compress-program|compress-program|to-command|checkpoint-action|rsh-command|info-script|new-volume-script)(?:=|$)/.test(x)
+    || (/^-[a-zA-Z]+/.test(x) && !x.startsWith('--') && /[IF]/.test(x.slice(1).replace(/[^a-zA-Z].*$/, ''))) || (k === 0 && !x.startsWith('-') && /[IF]/.test(x)))) return null
+  // Samu H3: awk, sed and jq read only with a literal program; an expansion in it may carry foreign text
+  const dynAt = (k) => k !== -1 && (p.dyn?.[k] ?? false)
+  if (READERS.has(p.cmd) && !['jq', 'yq'].includes(p.cmd)) return 'reader'
   switch (p.cmd) {
-    case 'sort': return a.some((x) => x.startsWith('--output') || /^-[a-zA-Z]*o/.test(x)) ? null : 'reader'
+    case 'jq': case 'yq': return dynAt(firstPositional(a, JQ_VALUE)) ? null : 'reader'
+    case 'sort': return a.some((x) => x.startsWith('--output') || /^-[a-zA-Z]*o/.test(x) || /^--compress-program(?:=|$)/.test(x)) ? null : 'reader'
     case 'uniq': return positionals(a, new Set(['-f', '-s', '-w'])).length <= 1 ? 'reader' : null
     case 'base64': if (!a.some((x) => x === '-o' || x.startsWith('--output'))) return 'reader'
       break
@@ -887,23 +967,28 @@ export function safeKind(p, funcs = new Set()) {
     case 'find': return a.some((x) => /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/.test(x)) ? null : 'reader'
     case 'sed': {
       if (a.some((x) => /^-(?:i|I|f|s)/.test(x) || /^--(?:in-place|file|separate)/.test(x) || (/^-[a-zA-Z]+$/.test(x) && /[iIf]/.test(x)))) return null
-      const scripts = []
-      for (let k = 0; k < a.length; k++) if (a[k] === '-e' || a[k] === '--expression') scripts.push(a[++k] ?? '')
-      if (!scripts.length) { const pos = positionals(a, new Set()); if (pos.length) scripts.push(pos[0]) }
-      return scripts.length && scripts.every(sedReads) ? 'reader' : null
+      const scripts = []; const at = []
+      for (let k = 0; k < a.length; k++) if (a[k] === '-e' || a[k] === '--expression') { at.push(k + 1); scripts.push(a[++k] ?? '') }
+      if (!scripts.length) { const k = firstPositional(a, new Set()); if (k !== -1) { at.push(k); scripts.push(a[k]) } }
+      return scripts.length && scripts.every(sedReads) && !at.some(dynAt) ? 'reader' : null
     }
     case 'plutil': return a.some((x) => /^-(?:convert|insert|replace|remove|create|extract|o)$/.test(x)) ? null : 'reader'
     case 'codesign': return a.some((x) => /^--(?:sign|remove-signature|force)$/.test(x) || (/^-[a-zA-Z]+$/.test(x) && /[sf]/.test(x))) ? null : 'reader'
     case 'git': {
       if (a.slice(0, a.length - gitSub(a).rest.length - 1).some((x) => x === '-c' || x.startsWith('--config-env') || x.startsWith('--exec-path'))) return null
       const { sub, rest } = gitSub(a)
+      // Samu H2: `git grep -O<pager>`, `git fetch|ls-remote --upload-pack=<cmd>` run a program
+      if ((sub === 'grep' && rest.some((x) => /^(?:-O|--open-files-in-pager)/.test(x)))
+        || rest.some((x) => /^--(?:upload-pack|receive-pack|exec)(?:=|$)/.test(x)) || (sub === 'ls-remote' && rest.some((x) => /^-u/.test(x)))) return null
       if (sub === 'config') return rest.some((x) => /^--(?:get|get-all|get-regexp|list)$|^-l$/.test(x)) ? 'reader' : null
       return GIT_READ.has(sub) && !rest.some((x) => /^--(?:ext-diff|textconv|output)(?:=|$)/.test(x)) ? 'reader' : null
     }
     case 'gh': return GH_READ.has(positionals(a, GH_VALUE)[0] ?? '') ? 'reader' : null
     case 'awk': case 'gawk': case 'nawk': case 'mawk': {
       if (a.some((x) => /^-(?:f|i|l|E)$|^--(?:file|include|load|exec|source)/.test(x) || /^-[a-zA-Z]*[fiE]$/.test(x) && x !== '-F')) return null
-      const prog = positionals(a, new Set(['-F', '-v', '--field-separator', '--assign']))[0] ?? ''
+      const progAt = firstPositional(a, new Set(['-F', '-v', '--field-separator', '--assign']))
+      if (dynAt(progAt)) return null
+      const prog = progAt === -1 ? '' : a[progAt]
       return /system|getline|@include|@load|close\s*\(|fflush|\bprintf?\b[^;{}]*>/.test(prog) || /\|/.test(prog.replace(/\|\|/g, '')) ? null : 'reader'
     }
     case 'unzip': return bundle('l') || bundle('t') || bundle('v') || bundle('p') || bundle('Z') ? 'reader' : 'writer'
@@ -997,7 +1082,7 @@ function ledgerGitConfigRuns(dirs, ledger) {
 
 const deny = (reason) => ({ allow: false, reason: `${TAG}: ${reason}` })
 const nameOf = (p) => p.cmd || p.words[p.ci] || p.words[0] || '?'
-const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, diff, tee, cp, tar x...): it may run what it reads, schedule it, or write it where the gate cannot record it. Read the content in a call of its own (cat, less, the Read tool).'
+const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, diff, tee, cp, tar x...): it may run what it reads, schedule it, or write it where the gate cannot record it. Read the content in a call of its own (cat, head, the Read tool).'
 
 /**
  * -> { allow: true, record: [abs paths] } or { allow: false, reason }.
@@ -1019,6 +1104,8 @@ export function decide(command, cwd, opts = {}) {
   const vars = varsOf(texts, home)
   const { cwds, unknown } = cwdsOf(texts, here, home, vars)
   const segs = texts.flat()
+  // what a segment reads on stdin through a pipe (safeKind: a program fed one is never "prints only")
+  segs.forEach((p, i) => { p.piped = i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep) })
   // Samu N5 (#3694, 2nd round): a git config or transport given through the environment steers every clone
   const gitSteered = /\bGIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM)=|\bGIT_CONFIG=|\bGIT_(?:SSH|SSH_COMMAND|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR|ALLOW_PROTOCOL)=/.test(command)
   for (const p of segs) {
@@ -1135,7 +1222,7 @@ export function decide(command, cwd, opts = {}) {
     if (!ledger.length) continue
     const e = tainted[i] ?? cwdHit
     if (isRun) {
-      if (e) return deny(`\`${nameOf(p)}\` would run code from ${e.path}, which was fetched from a foreign source (download ledger). It may be read (cat, less, the Read tool), not run, built, installed or sourced.`)
+      if (e) return deny(`\`${nameOf(p)}\` would run code from ${e.path}, which was fetched from a foreign source (download ledger). It may be read (cat, head, the Read tool), not run, built, installed or sourced.`)
       if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable or substitution) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
     }
     if (!e) continue
@@ -1150,11 +1237,14 @@ export function decide(command, cwd, opts = {}) {
     if (r) return r
   }
   // Samu B2 (#3694): ledger content read in a command that also runs something can reach the runner through a
-  // substitution, a variable or a here-string (`eval "$(cat f)"`, `x=$(cat f); bash -c "$x"`, `bash <<< "$(cat f)"`)
+  // substitution, a variable or a here-string (`eval "$(cat f)"`, `x=$(cat f); bash -c "$x"`, `bash <<< "$(cat f)"`).
+  // Samu H3 (3rd round): as (A), every other segment of such a command is a known reader, writer or structure, not
+  // only "no known runner" (`x=$(cat f); echo "$x" | m4`, `emulate sh -c "$x"`, `awk "$x"`).
   const read = hitsOf.findIndex((h) => h.length)
   const runnerAt = segs.findIndex(runsHere)
-  if (read !== -1 && runnerAt !== -1) {
-    return deny(`the command reads ${hitsOf[read][0].e.path} (download ledger, fetched from a foreign source) and also runs \`${nameOf(segs[runnerAt])}\`: what it read can reach what runs. Read the file in a call of its own (cat, less, the Read tool); it is not run.`)
+  const unsafeAt = read === -1 ? -1 : segs.findIndex((p) => !safeKind(p, texts.funcs))
+  if (read !== -1 && (runnerAt !== -1 || unsafeAt !== -1)) {
+    return deny(`the command reads ${hitsOf[read][0].e.path} (download ledger, fetched from a foreign source) and also runs \`${nameOf(segs[runnerAt !== -1 ? runnerAt : unsafeAt])}\`, which is no known reader or writer: what it read can reach what runs. Read the file in a call of its own (cat, head, the Read tool); it is not run.`)
   }
   const out = [...new Set(record)]
   // Samu N6 (#3694, 2nd round): never into a place that is loaded or run without naming it
