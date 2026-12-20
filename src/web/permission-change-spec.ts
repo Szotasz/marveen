@@ -36,6 +36,11 @@ export const AGENT_LINE_COLS = 32
  *  test pins it to the gate. */
 export const GATE_WINDOW_MIN = 30
 
+/** GSHAREDFOLDERGATE1219 (Dani 47607 K4): the resolved_by of an open request closed because the same requester filed
+ *  the same call (content_hash) again with the gate's current block: the system's close, not the owner's decision.
+ *  Here, not in routes/approvals.ts, so the Gromzo watcher can name it (that route imports the watcher). */
+export const SUPERSEDED_GATE_BLOCK = 'superseded_gate_block'
+
 /** The requesting agent's name: the alphabet of routes/approvals.ts isForAgentName (that file imports this one, so it
  *  is repeated here, as approver-access.ts isScopeAgent does); a test pins the two together. A row whose agent_id is
  *  anything else is not_verifiable: the name stands on the card above the verified block (Samu 3600 review). */
