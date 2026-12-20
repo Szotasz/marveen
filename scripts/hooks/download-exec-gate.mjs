@@ -676,7 +676,9 @@ function globWalk(abs, ledger) {
     // gate errs to the strict side.
     const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
     let rx
-    try { rx = new RegExp('^' + lone.replace(/[.+^${}()|]/g, '\\$&').replace(/\\(?!\[)/g, '\\\\').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') } catch { rx = { test: () => true, any: true } }
+    // One pass (GLOBESCAPE1220): escaped in two, the second doubled the first's backslash, so a part with a `.` (`*.sh`)
+    // matched no entry and a recorded file behind it passed (#3708 to here).
+    try { rx = new RegExp('^' + lone.replace(/\\(?!\[)|[.+^${}()|]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') } catch { rx = { test: () => true, any: true } }
     found = found.flatMap((d) => {
       let names
       try { names = readdirSync(d) } catch { return [] }

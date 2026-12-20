@@ -526,6 +526,24 @@ describe('a glob over more than 64 entries', () => {
   })
 })
 
+// GLOBESCAPE1220: the glob part was escaped in two passes since #3708, the second doubled the first's backslash, so
+// `*.sh` matched no entry and a recorded file behind it passed.
+describe('a glob part with a RegExp character', () => {
+  it('still finds a recorded file', () => {
+    const dl = join(W, 'dlesc'); mkdirSync(dl)
+    const file = join(dl, 'install.sh'); writeFileSync(file, 'echo hi')
+    const plus = join(dl, 'a+b.sh'); writeFileSync(plus, 'echo hi')
+    try {
+      for (const cmd of [`bash ${dl}/*.sh`, `bash ${dl}/inst*.sh`, `cat ${dl}/*.sh | bash`, `for f in ${dl}/*.sh; do bash $f; done`]) {
+        expect(withLedger(cmd, file).allow, cmd).toBe(false)
+      }
+      expect(withLedger(`bash ${dl}/a+*`, plus).allow).toBe(false)
+      // a glob that reaches no recorded file still passes
+      expect(withLedger(`bash ${dl}/*.py`, file).allow).toBe(true)
+    } finally { rmSync(dl, { recursive: true, force: true }) }
+  })
+})
+
 describe('sourceOwner', () => {
   it('reads the GitHub owner, marks other remotes foreign, and ignores local paths', () => {
     expect(sourceOwner('https://github.com/Szotasz/marveen.git')).toBe('Szotasz')
