@@ -569,8 +569,18 @@ def main():
 
 
 if __name__ == "__main__":
+    # --render-block is the dashboard's check, not a hook run through the launcher: it leaves no verdict mark
     if sys.argv[1:] == ["--render-block"]:
         sys.exit(render_main())
+    # HOOKVERDICT1202 (GCALGATEVERDICT1220): the main branch ran. The launcher lets an exit 0 through only with this
+    # mark. The own (protected) hooks dir goes to the END of sys.path, so it shadows nothing the gate imports.
+    # A missing helper leaves no mark (the launcher then denies); it never breaks the gate itself.
+    sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+    try:
+        import gate_verdict
+        gate_verdict.mark_entered()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         main()
     except SystemExit:
