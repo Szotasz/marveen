@@ -88,20 +88,25 @@ describe('the Connectors page has no native alert() left', () => {
     expect(btn.disabled).toBe(false)
   })
 
-  it('a failed external path shows the server error in a toast and keeps what was typed', async () => {
+  it.each([
+    [{ error: 'path refused' }, 'path refused'],
+    // The two refusals of the form itself come in the language of the page.
+    [{ error: 'Absolute path required', code: 'path_not_absolute' }, 'connectors.toast.path_not_absolute'],
+    [{ error: 'Directory does not exist', code: 'path_not_found' }, 'connectors.toast.path_not_found'],
+  ])('a failed external path (%o) is told in a toast and what was typed stays', async (answer, toast) => {
     const toasts: string[] = []
     const reloads: string[] = []
     const els: Record<string, ReturnType<typeof el>> = {
       externalPathsToggle: el(), externalPathsBody: el(), externalPathAddBtn: el(), externalPathInput: el({ value: '/srv/x' }),
     }
-    new Function('document', 'fetch', 'showToast', 'loadExternalPaths', 'loadConnectors', EXTERNAL)(
+    new Function('document', 'fetch', 'showToast', 'loadExternalPaths', 'loadConnectors', 't', EXTERNAL)(
       { getElementById: (id: string) => els[id] },
-      async () => ({ json: async () => ({ error: 'path refused' }) }),
+      async () => ({ json: async () => answer }),
       (m: string) => { toasts.push(m) },
-      () => { reloads.push('paths') }, () => { reloads.push('connectors') },
+      () => { reloads.push('paths') }, () => { reloads.push('connectors') }, tr,
     )
     await els.externalPathAddBtn.listeners.click()
-    expect(toasts).toEqual(['path refused'])
+    expect(toasts).toEqual([toast])
     expect(els.externalPathInput.value).toBe('/srv/x')
     expect(reloads).toEqual([])
   })

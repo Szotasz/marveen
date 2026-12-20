@@ -358,7 +358,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { path: p } = JSON.parse(body.toString()) as { path: string }
     const result = addExternalProjectPath(p)
-    if (result.error) { json(res, { error: result.error }, 400); return true }
+    if (result.error) { json(res, { error: result.error, code: result.code }, 400); return true }
     json(res, { ok: true, paths: result.paths })
     return true
   }
