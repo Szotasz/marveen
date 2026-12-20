@@ -241,20 +241,21 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
       out.push({ approvalId: id, outcome: `get_${got.code}` }); continue
     }
     if (got.state === 'open') { out.push({ approvalId: id, outcome: expired ? 'expired_open' : 'open' }); continue }
-    if (got.state === 'expired') {
-      // GDASHREPOSTEXPIRED1220: mxd closed the row unanswered, nothing more can come from it. A request still open here
-      // (its row closed first: mxd's 7-day cap) can no longer be decided in the app; said once.
-      if (moveApprovalGromzoPost(id, 'pending', 'expired', 'mxd_expired') && !expired) {
-        deps.alert(`[${k.label}] A kérés (${id}) Gromzo-kártyája lejárt az mxd-ben, a kérés viszont még nyitott: a Gromzo-appban már nem dönthető el. ${decideElsewhere(row.category, true, 'A dashboardon dönthető el.')}`)
-      }
-      out.push({ approvalId: id, outcome: expired ? 'expired_closed' : 'mxd_expired' })
-      continue
-    }
     if (got.hash !== row.mxd_hash) {
       // the row mxd answered is not the one we posted: never decide from it
       moveApprovalGromzoPost(id, 'pending', 'failed', 'hash_mismatch')
       deps.alert(`[${k.label}] A Gromzo-válasz (${id}) nem az általunk kiküldött sorra jött (hash-eltérés); nem döntöttem.`)
       out.push({ approvalId: id, outcome: 'hash_mismatch' })
+      continue
+    }
+    if (got.state === 'expired') {
+      // GDASHREPOSTEXPIRED1220: mxd closed the row unanswered, nothing more can come from it. A request still open here
+      // (its row closed first: mxd's 7-day cap) can no longer be decided in the app; said once. Only our own row
+      // (GDASHEXPIREDHASH1220, Samu 106347): a foreign hash is a mismatch above, never closed as expired.
+      if (moveApprovalGromzoPost(id, 'pending', 'expired', 'mxd_expired') && !expired) {
+        deps.alert(`[${k.label}] A kérés (${id}) Gromzo-kártyája lejárt az mxd-ben, a kérés viszont még nyitott: a Gromzo-appban már nem dönthető el. ${decideElsewhere(row.category, true, 'A dashboardon dönthető el.')}`)
+      }
+      out.push({ approvalId: id, outcome: expired ? 'expired_closed' : 'mxd_expired' })
       continue
     }
     if (got.choice === 'reject') {
