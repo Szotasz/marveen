@@ -68,6 +68,12 @@ describe('the matcher', () => {
       expect(fires(`mcp__google-drive__${t}`)).toBe(true)
     }
   })
+  it('fires on the google-drive image tools that can make a public link, and on no other server\'s (GSHAREDFOLDERGATE1219)', () => {
+    for (const t of ['insertLocalImage', 'insertSlidesLocalImage', 'replaceSlideImage']) {
+      expect(fires(`mcp__google-drive__${t}`)).toBe(true)
+      expect(fires(`mcp__x__${t}`)).toBe(false)
+    }
+  })
   it('does not fire on a read or an unrelated Drive tool', () => {
     for (const t of ['mcp__server-google-calendar-mcp__list-events', 'mcp__server-google-calendar-mcp__get-event',
       'mcp__google-drive__listPermissions', 'mcp__google-drive__readGoogleDoc', 'Bash']) expect(fires(t)).toBe(false)

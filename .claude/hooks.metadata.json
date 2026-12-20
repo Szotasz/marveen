@@ -359,7 +359,7 @@
         "hook": "calendar-invite-gate",
         "gate": true,
         "purpose": "Calendar-invite and Drive-sharing approval gate (PreToolUse, fail-closed).",
-        "fingerprint": "3728f554868409c2cab14bf73e92ba2041d23e69337680df5e8bbe48ef600518"
+        "fingerprint": "99630a706a913f58587ae369a4a8459c7ad0d3f00cdf3cfa87e3540e98655568"
       },
       {
         "index": 21,
