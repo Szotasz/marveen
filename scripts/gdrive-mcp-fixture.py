@@ -5,7 +5,8 @@ calendar-invite-gate.py classifies every google-drive tool by its table (GDRIVE_
 to scripts/__tests__/fixtures/google-drive-mcp-tools.json. The server runs unpinned (npx), so an update can add a tool
 or a key. Live, the gate then denies the new tool and asks for an approval on the new key: friction, not a silent gap.
 This script shows the difference before that happens. It reads the package's dist/index.js as text (the TOOL_META
-opKind table and each tool's inputSchema properties) and never runs it.
+opKind table and each tool's inputSchema properties, a schema held in a variable resolved, plus the "account" key the
+server adds to every non-admin tool at registration) and never runs it.
 
 Run: python3 -I scripts/gdrive-mcp-fixture.py <path to the package's dist/index.js> [--write]
 Exit 0 = the same tools and keys; 1 = a difference (printed); 2 = the file could not be read or parsed.
@@ -36,12 +37,29 @@ def parse(index_js):
         if not m or m.group(2) not in meta or not any("inputSchema" in x for x in lines[i + 1:i + 4]):
             continue
         ind, keys = len(m.group(1)), []
-        for x in lines[i + 1:]:
-            if re.match(r"^\s{%d}\}" % (ind - 2), x):  # the tool object's own closing brace
-                break
-            k = re.match(r"^\s{%d}([A-Za-z0-9_]+): " % (ind + 4), x)
-            if k:
-                keys.append(k.group(1))
+        ref = next((r.group(1) for x in lines[i + 1:i + 4] for r in [re.match(r"^\s*inputSchema: ([A-Za-z0-9_$]+),?$", x)] if r),
+                   None)
+        if ref is not None:  # the schema is a variable (Samu 105647 1): its own top-level block, keys one level in
+            at = next((j for j, x in enumerate(lines) if x == f"var {ref} = {{"), None)
+            if at is None:
+                raise ValueError(f"{m.group(2)}: inputSchema {ref} has no top-level var block")
+            for x in lines[at + 1:]:
+                if x.startswith("};"):
+                    break
+                k = re.match(r"^\s{4}([A-Za-z0-9_]+): ", x)
+                if k:
+                    keys.append(k.group(1))
+        else:
+            for x in lines[i + 1:]:
+                if re.match(r"^\s{%d}\}" % (ind - 2), x):  # the tool object's own closing brace
+                    break
+                k = re.match(r"^\s{%d}([A-Za-z0-9_]+): " % (ind + 4), x)
+                if k:
+                    keys.append(k.group(1))
+        if not keys and not any("properties: {}" in x for x in lines[i + 1:i + 4]):
+            raise ValueError(f"{m.group(2)}: no input key found, and its schema is not an empty properties literal")
+        if meta[m.group(2)] != "admin":  # withAccountParam: the server adds "account" to every non-admin tool
+            keys.append("account")
         tools[m.group(2)] = {"opKind": meta[m.group(2)], "keys": sorted(set(keys))}
     missing = sorted(set(meta) - set(tools))
     if missing:

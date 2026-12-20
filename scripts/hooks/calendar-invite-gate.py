@@ -149,7 +149,7 @@ GDRIVE_TOOLS = {
     "addSheet": (G_EDIT, "spreadsheetId title"),
     "addSpreadsheetSheet": (G_EDIT, "sheetTitle spreadsheetId"),
     "appendSpreadsheetRows": (G_EDIT, "range spreadsheetId valueInputOption values"),
-    "applyParagraphStyle": (G_EDIT, ""),
+    "applyParagraphStyle": (G_EDIT, "alignment avoidWidowAndOrphan borderBetween borderBottom borderLeft borderRight borderTop documentId endIndex ifRevisionId indentEnd indentFirstLine indentStart indexWithinParagraph keepLinesTogether keepWithNext matchInstance namedStyleType pageBreakBefore removeBorders removeShading shading spaceAbove spaceBelow startIndex tabId textToFind"),
     "applyTextStyle": (G_EDIT, "backgroundColor baselineOffset bold documentId endIndex fontFamily fontSize foregroundColor ifRevisionId italic linkUrl matchInstance startIndex strikethrough tabId textToFind underline"),
     "authGetStatus": (G_READ, "checkApis"),
     "authListScopes": (G_READ, ""),
@@ -186,7 +186,7 @@ GDRIVE_TOOLS = {
     "editTableCell": (G_EDIT, "alignment bold columnIndex documentId fontSize ifRevisionId italic rowIndex tabId tableStartIndex textContent"),
     "exportSlideThumbnail": (G_READ, "mimeType presentationId size slideObjectId"),
     "findAndReplaceInDoc": (G_EDIT, "documentId dryRun expectedCount findText ifRevisionId matchCase replaceText tabId"),
-    "formatGoogleDocParagraph": (G_EDIT, ""),
+    "formatGoogleDocParagraph": (G_EDIT, "alignment avoidWidowAndOrphan borderBetween borderBottom borderLeft borderRight borderTop documentId endIndex ifRevisionId indentEnd indentFirstLine indentStart indexWithinParagraph keepLinesTogether keepWithNext matchInstance namedStyleType pageBreakBefore removeBorders removeShading shading spaceAbove spaceBelow startIndex tabId textToFind"),
     "formatGoogleDocText": (G_EDIT, "backgroundColor baselineOffset bold documentId endIndex fontFamily fontSize foregroundColor ifRevisionId italic linkUrl matchInstance startIndex strikethrough tabId textToFind underline"),
     "formatGoogleSheetCells": (G_EDIT, "backgroundColor horizontalAlignment range spreadsheetId verticalAlignment wrapStrategy"),
     "formatGoogleSheetNumbers": (G_EDIT, "pattern range spreadsheetId type"),
@@ -285,9 +285,17 @@ PLACE_TARGET = {
 PLACE_EXISTING = frozenset({"moveItem", "copyFile", "convertPdfToGoogleDoc", "bulkConvertFolderPdfs", "createShortcut"})
 # A local file's bytes are not in the anchor, only its path: an upload always asks (D5, GDRIVELOCALPATHSECRET1219).
 LOCAL_FILE_KEYS = ("localPath", "localImagePath")
+# Dani 6428393478 (2): the anchor binds the path, not the bytes, so the note says which file goes up.
+LOCAL_UPLOAD_NOTE = "ok: helyi fajl feltoltese a Drive-ra (a hivas pillanataban az uton allo fajl megy fel)"
 # Content the anchor binds in full; the owner summary shows its length and sha256, not the raw text.
 CONTENT_KEYS = ("content", "contentBase64", "html", "data", "slides")
 COMMENT_TEXT_KEYS = ("commentText", "replyText")
+# The server adds an "account" key to every tool but its admin ones (2.16.0 dist withAccountParam, ADMIN_TOOLS = the
+# TOOL_META "admin" tools). Dani 6428419843: it is a known key only as a string of the server's alias form
+# (ALIAS_PATTERN); it picks a stored account, a new one comes only by manage_accounts add, which asks. Any other value
+# (an array fans out on a read tool) is a key outside the table and asks.
+GDRIVE_ADMIN_TOOLS = frozenset({"authGetStatus", "authListScopes", "authTestFileAccess", "manage_accounts"})
+ACCOUNT_ALIAS_RX = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # fullmatch
 # An address or a +name / @name mention in a comment notifies that person (D8, Marveen 105388; not measured live).
 MENTION_RX = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+|(?:^|\s)[+@]\S")
 FOLDER_ID_RX = re.compile(r"[A-Za-z0-9_-]{10,100}")  # fullmatch
@@ -418,6 +426,9 @@ def summary_block(op, ti, anchor, notes=(), gdrive=False):
     # outgoing content the anchor binds, so the owner must see it too.
     shown = set(SHOWN_KEYS) | {"startTime" if "startTime" in ti else "start"}
     if gdrive:  # a google-drive tool the gate asks about by its class: on any other op these stay mezo lines
+        if "account" in ti:  # the account the call acts as (Dani 6428419843 (2)); no line without the key
+            lines.append(f"fiok: {_show(ti['account'])}")
+            shown.add("account")
         for key in LOCAL_FILE_KEYS:
             if key in ti:
                 lines.append(f"helyi fajl: {_show(ti[key])}")
@@ -592,7 +603,8 @@ def gdrive_verdict(name, ti):
     cls, keys = entry
     if cls == G_WRITE:
         return ("write",)
-    extra = sorted(k for k in ti if k not in keys.split())
+    extra = sorted(k for k in ti if k not in keys.split() and not (
+        k == "account" and name not in GDRIVE_ADMIN_TOOLS and isinstance(ti[k], str) and ACCOUNT_ALIAS_RX.fullmatch(ti[k])))
     if extra:
         return ("ask", [f"ok: a {name} hivasaban a kapu tablajan kivuli kulcs all ({_show(extra[:5])}): "
                         "a szerver ujabb lehet, mint a kapu meresei"])
@@ -600,7 +612,7 @@ def gdrive_verdict(name, ti):
         if PUBLIC_LINK_TOOLS[name][1](ti):
             return ("ask", ['NYILVANOS: a feltoltott kep "barki, akinek megvan a link" olvasasi jogot kap'])
         if "localImagePath" in ti:
-            return ("ask", ["ok: helyi fajl feltoltese a Drive-ra"])
+            return ("ask", [LOCAL_UPLOAD_NOTE])
         return ("pass",)
     if cls == G_ACCOUNT:
         if ti.get("action") == "list":
@@ -618,7 +630,7 @@ def gdrive_verdict(name, ti):
     present = not _empty(target)
     tline = f"cel ({key}): " + (_show(target) if present else "(nincs megadva, a szerver alapertelmezett helye)")
     if any(k in ti for k in LOCAL_FILE_KEYS):
-        return ("ask", [tline, "ok: helyi fajl feltoltese a Drive-ra"])
+        return ("ask", [tline, LOCAL_UPLOAD_NOTE])
     if name in PLACE_EXISTING:
         return ("ask", [tline, "ok: meglevo tartalom kerul a celmappaba"])
     fid = ti.get("fileId")

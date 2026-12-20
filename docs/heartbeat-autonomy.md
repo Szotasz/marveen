@@ -49,6 +49,14 @@ A legtöbb szintet az ágens promptja olvassa. Hármat a szerver vagy egy hook i
 
 A `permission_change` a google-drive MCP-n (GSHAREDFOLDERGATE1219): a megosztás-kapu a szerver minden eszközét a saját táblájából ítéli meg. Új fájl vagy mappa jóváhagyás nélkül csak akkor kerül egy Drive-mappába, ha a tartalmat maga a hívás adja, és a cél egy mappa-ID, pontosan úgy, ahogy a `store/drive-allowed-folders.json` listán áll. A listát ügynök nem írja; amíg üres, minden elhelyezés jóváhagyást kér. Mindig jóváhagyást kér: az útként, URL-ként megadott vagy hiányzó cél, a helyi fájl feltöltése, egy meglévő fájl áthelyezése, másolása vagy átalakítása, a címet vagy +/@ említést tartalmazó megjegyzés, és a Google-fiók hozzáadása, eltávolítása vagy cseréje. A kapu táblájában nem szereplő eszköz tiltott, a táblán kívüli kulcs jóváhagyást kér. Kimondott korlát: a meglévő fájlt helyben szerkesztő eszközöket (például `updateGoogleDoc`, `insertText`, `appendSpreadsheetRows`, és a `fileId`-s `uploadFile`) a kapu nem nézi. Ezek egy már megosztott fájl tartalmát írják, a megosztásáról korábban született döntés. A drive-google szerverről csak a felmért olvasó eszközök futnak, a `request_access` jóváhagyást kér, minden más tiltott.
 
+Az engedett mappák listáját csak a gazda tölti ki (Dani 47484); ügynök, eszköz vagy szkript nem írhatja, és amíg nincs rá gazda-oldali írási út, a lista üres. A mappa-ID a mappa böngészős címének utolsó része: `https://drive.google.com/drive/folders/<mappa-ID>`. A `store/drive-allowed-folders.json` alakja:
+
+```json
+{"folders": [{"id": "<mappa-ID>", "note": "mire való"}]}
+```
+
+Az `id` 10-100 karakter, csak betű, szám, `_` és `-`; a `note` szöveg, elhagyható. Egyetlen rossz elem (más kulcs, nem ID-alakú vagy ismétlődő `id`) az egész listát üressé teszi, és akkor minden elhelyezés jóváhagyást kér. Ha egy ügynöktől kapsz mappa-ID-t vagy kész sort a listába, beírás előtt nyisd meg a fenti címen a böngészőben, és nézd meg, hogy az a mappa, amelyre gondolsz, és úgy van megosztva, ahogy kell: a listán álló mappába a kapu jóváhagyás nélkül enged új fájlt, a fő ügynöknek és a sub-ügynököknek is.
+
 ### Config-séma
 
 ```json

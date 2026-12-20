@@ -741,6 +741,25 @@ with tempfile.TemporaryDirectory() as td:
     for who_name, who in (("sub-agent", run), ("main session", run_main)):
         check(f"place: a new doc into the allowed folder ID, {who_name} -> passes",
               passed(gd("createGoogleDoc", dict(DOC, parentFolderId=FID), who)))
+    # Dani 6428419843: the account key the server adds to every non-admin tool. A string of its alias form is a known
+    # key (the class decides as without it); when the call asks, the block names it on its own line; any other shape asks.
+    check("account: a reader with an alias -> passes", passed(gd("readGoogleDoc", {"documentId": "d1", "account": "default"})))
+    check("account: an EDIT tool with an alias -> passes",
+          passed(gd("updateGoogleDoc", {"documentId": "d1", "content": "x", "account": "masik_fiok-2"})))
+    check("account: a new doc into the allowed folder with an alias -> passes",
+          passed(gd("createGoogleDoc", dict(DOC, parentFolderId=FID, account="default"))))
+    r = gd("createGoogleDoc", dict(DOC, parentFolderId="1ZzZzZzZzZzZzZzZzZ", account="masik"))
+    check("account: into a folder not on the list -> asks for the list, the block names the account on its own line",
+          asked(r, "nincs az engedett listan") and "\nfiok: \"masik\"\n" in r[3] and "mezo.account" not in r[3]
+          and "tablajan kivuli kulcs" not in r[3], r[3][:300])
+    r = gd("createGoogleDoc", dict(DOC, parentFolderId="1ZzZzZzZzZzZzZzZzZ"))
+    check("account: without the key, no fiok line", asked(r) and "fiok:" not in r[3], r[3][:300])
+    for label, value in (("an array (fan-out)", ["default", "masik"]), ("a number", 7), ("upper case", "Masik"),
+                         ("a leading hyphen", "-x"), ("33 characters", "a" * 33), ("an empty string", "")):
+        check(f"account: {label} on a reader -> asks as a key outside the table",
+              asked(gd("readGoogleDoc", {"documentId": "d1", "account": value}), "tablajan kivuli kulcs"))
+    check("account: on an admin tool (the server adds none) -> asks as a key outside the table",
+          asked(gd("authGetStatus", {"account": "default"}), "tablajan kivuli kulcs"))
     for name, tool, ti in (("createFolder", "createFolder", {"name": "Uj", "parent": FID}),
                            ("createGoogleSheet", "createGoogleSheet", {"name": "T", "data": [["a"]], "parentFolderId": FID}),
                            ("createDocFromHTML", "createDocFromHTML", {"name": "H", "html": "<p>x</p>", "parentFolderId": FID})):
@@ -845,8 +864,20 @@ with tempfile.TemporaryDirectory() as td:
         fx = json.load(fh)["tools"]
     check("T7 GDRIVE_TOOLS names = the fixture's", set(cig.GDRIVE_TOOLS) == set(fx),
           f"{sorted(set(cig.GDRIVE_TOOLS) ^ set(fx))[:5]}")
-    bad = [n for n in fx if n in cig.GDRIVE_TOOLS and sorted(cig.GDRIVE_TOOLS[n][1].split()) != fx[n]["keys"]]
+    # the table lists each tool's own keys; the account key the server adds to every non-admin tool is one rule
+    bad = [n for n in fx if n in cig.GDRIVE_TOOLS and sorted(set(cig.GDRIVE_TOOLS[n][1].split())
+           | ({"account"} if n not in cig.GDRIVE_ADMIN_TOOLS else set())) != fx[n]["keys"]]
     check("T7 every tool's key set = the fixture's", not bad, f"{bad[:5]}")
+    check("T7 GDRIVE_ADMIN_TOOLS = the fixture's admin tools",
+          cig.GDRIVE_ADMIN_TOOLS == {n for n in fx if fx[n]["opKind"] == "admin"}, f"{sorted(cig.GDRIVE_ADMIN_TOOLS)}")
+    # Samu 105647 (1): an empty key list is only a schema the package writes as an empty properties literal (measured in
+    # 2.16.0: authListScopes); a schema held in a variable is resolved by the generator, never left empty.
+    empty = sorted(n for n in fx if not fx[n]["keys"])
+    check("T7 an empty key list only for the measured parameterless tools", empty == ["authListScopes"], f"{empty}")
+    check("T7 applyParagraphStyle (a variable schema): its documentId call is EDIT, it passes",
+          passed(gd("applyParagraphStyle", {"documentId": "d1", "alignment": "CENTER"})))
+    check("T7 formatGoogleDocParagraph (the same variable schema): passes",
+          passed(gd("formatGoogleDocParagraph", {"documentId": "d1", "textToFind": "x", "spaceAbove": 6})))
     cls = {n: c for n, (c, _) in cig.GDRIVE_TOOLS.items()}
     check("T7 read and admin tools are G_READ, and only they (manage_accounts is G_ACCOUNT)",
           all((fx[n]["opKind"] in ("read", "admin") and n != "manage_accounts") == (cls.get(n) == cig.G_READ) for n in fx)
@@ -934,7 +965,8 @@ with tempfile.TemporaryDirectory() as td:
     _, out, _ = render(json.dumps({"op": "gdrive.insertLocalImage", "input": {
         "documentId": "d1", "localImagePath": "/tmp/k.png", "makePublic": False}}).encode())
     check("render: a local image upload with no public link -> rendered, not public, says the local upload",
-          out.get("ok") is True and out.get("public") is False and "ok: helyi fajl feltoltese" in out.get("block", ""), repr(out))
+          out.get("ok") is True and out.get("public") is False and "ok: helyi fajl feltoltese" in out.get("block", "")
+          and "az uton allo fajl megy fel" in out.get("block", ""), repr(out))
     # A placement reads the allowed-folder list as the hook does: into a listed folder ID nothing is asked, so nothing renders.
     pr_root = make_root(os.path.join(td, "render-place"))
     into = {"op": "gdrive.uploadFile", "input": {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": "1AbCdEfGhIjKlMnOp"}}
