@@ -974,7 +974,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     const limitRaw = url.searchParams.get('limit')
     const limit = limitRaw ? Math.min(parseInt(limitRaw, 10) || 100, 500) : 100
 
-    const items = listApprovals({ agent_id, category, status, limit })
+    // A sub-agent's own token (AGENT_TOKENS) lists only the rows it filed or was
+    // granted (for_agent); ?agent= naming another agent narrows that set, it never
+    // widens it. The shared token, the owner session and the approver are unchanged.
+    const caller = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
+    const items = listApprovals({ agent_id, category, status, limit, visible_to: caller })
     json(res, items)
     return true
   }
@@ -1062,6 +1066,13 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   const idMatch = path.match(/^\/api\/approvals\/([^/]+)$/)
   if (idMatch && method === 'GET') {
     const approval = getApproval(idMatch[1])
+    // A sub-agent's own token reads only a row it filed or was granted; a foreign
+    // and an unknown id get the same 403 as consume, so nothing says the row exists.
+    const caller = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
+    if (caller && approval?.agent_id !== caller && approval?.for_agent !== caller) {
+      json(res, identityDenialBody(caller, MAIN_AGENT_ID, approvalNotGrantedReason(caller)), 403)
+      return true
+    }
     // DELEGAPPROVER1123: an approver reads only a request it may decide; anything else is not found for it.
     if (ctx.auth?.kind === 'approver' && !mayApprove(ctx.auth, approval, req)) {
       json(res, { error: 'Not found' }, 404)

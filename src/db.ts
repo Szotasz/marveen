@@ -9587,9 +9587,12 @@ export function listApprovals(opts: {
   category?: string
   status?: string
   limit?: number
+  /** Only rows this agent filed or was granted (for_agent); in the SQL, so the limit counts visible rows only. */
+  visible_to?: string
 }): Approval[] {
   const conditions: string[] = []
   const params: unknown[] = []
+  if (opts.visible_to) { conditions.push('(agent_id = ? OR for_agent = ?)'); params.push(opts.visible_to, opts.visible_to) }
   if (opts.agent_id) { conditions.push('agent_id = ?'); params.push(opts.agent_id) }
   if (opts.category) { conditions.push('category = ?'); params.push(opts.category) }
   if (opts.status) { conditions.push('status = ?'); params.push(opts.status) }
