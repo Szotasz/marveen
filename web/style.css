@@ -6845,6 +6845,21 @@ a.oss-inv-name:hover { text-decoration: underline; }
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.confirm-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 18px;
+  padding: 8px 10px;
+  font-size: 14px;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.confirm-dialog p.confirm-dialog-hint {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
 .settings-reset-confirm-keys {
   list-style: none;
   margin: 0 0 20px;
@@ -6902,6 +6917,17 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 0;
   padding: 10px 20px;
   font-size: 14px;
+}
+/* Three buttons of that width do not fit a phone: Cancel hung out of the dialog. */
+@media (max-width: 480px) {
+  .confirm-dialog-actions-three { flex-wrap: wrap; }
+  .confirm-dialog-actions-three .btn-primary,
+  .confirm-dialog-actions-three .btn-danger,
+  .confirm-dialog-actions-three .btn-secondary {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 10px 12px;
+  }
 }
 .settings-group-actions {
   display: flex;

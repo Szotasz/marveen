@@ -83,7 +83,7 @@ describe('Notes page opened first: the writes still name the owner', () => {
     const els: Record<string, ReturnType<typeof el>> = {}
     for (const id of ['notesForm', 'notesAssignee', 'notesContent', 'notesDue', 'notesAddBtn', 'notesTbody']) els[id] = el(id)
     const writes: { url: string; body: Record<string, unknown> }[] = []
-    const win: Record<string, unknown> = { prompt: () => 'done' }
+    const win: Record<string, unknown> = {}
     const ctx: Record<string, unknown> = {
       window: win,
       document: { getElementById: (id: string) => els[id] || null },
@@ -93,6 +93,8 @@ describe('Notes page opened first: the writes still name the owner', () => {
         return { ok: true, json: async () => ({ ok: true }) }
       },
       t: (k: string) => k,
+      confirmDialogInput: () => ({ value: 'done' }),
+      confirmDialog: async () => true,
       showToast: () => {},
       loadNotesPage: () => {},
     }
