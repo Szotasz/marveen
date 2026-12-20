@@ -92,8 +92,9 @@
 // in the same command gives is judged as that command too (`T=npx; $T -y <pkg>`, Samu F1; `E=env; $E -S '...'`, Samu
 // 48136), and a `$` among a closed env's words denies. The gate follows no order or scope (a subshell, an assignment
 // after the use, unset, declare, read, printf -v), so the value only ADDS a denial: the command is also judged as
-// written (Samu R1 on #3710). Not read: the shell text such a word would run (`S=bash; $S -c '...'`), a variable
-// behind xargs (`echo <pkg> | xargs $T -y`), and a value with blanks that bash splits into words (`T="npx -y"; $T
+// written (Samu R1 on #3710). Such a word that names a shell or eval has its text read as that shell's
+// (`S=bash; $S -c '...'`), also when that text sets the next such word (Samu R1 on #3711). Not read: a `\$` escaped
+// inside a double-quoted text, which is read as a blank (`sh -c "T=npx; \$T -y <pkg>"`, Samu N5 on #3711); a variable behind xargs (`echo <pkg> | xargs $T -y`), and a value with blanks that bash splits into words (`T="npx -y"; $T
 // <pkg>`, Samu R2). The other ways to name a command pass (Samu 48247): a loop variable, a
 // variable assigned twice, a default (`${E:-env}`), a part of a word (`${E}v`, `e$X`), an array, declare, typeset, read,
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
@@ -802,7 +803,9 @@ function expandedWords(text) {
 }
 
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
-function textsOf(command) {
+// cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
+// read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
+function textsOf(command, cmdVars = null) {
   const queue = [{ text: String(command ?? ''), depth: 0 }]
   const seen = new Set()
   const out = []
@@ -824,6 +827,10 @@ function textsOf(command) {
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
       : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
     const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep }))
+    for (const p of cmdVars ? parsed : []) {
+      const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
+      if (m && typeof cmdVars[m[1]] === 'string') p.cmd = lc(basename(cmdVars[m[1]]))
+    }
     const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
     for (const p of parsed) {
       if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1 })
@@ -1225,7 +1232,25 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     return { allow: true, record: [] }
   }
-  const vars = varsOf(texts, home)
+  let vars = varsOf(texts, home)
+  if (readVarCmd) {
+    // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
+    // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
+    // keeps the first value it was read with, also when a later text assigns it again and varsOf drops it, so a text
+    // once read as a shell's stays read (`S=bash; $S -c 'S=sh; ...'`).
+    const read = {}
+    for (let round = 0; ; round++) {
+      const fresh = Object.entries(vars).filter(([n, v]) => typeof v === 'string' && !(n in read))
+      if (!fresh.length) break
+      if (round >= MAX_DEPTH) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
+      for (const [n, v] of fresh) read[n] = v
+      try { texts = textsOf(command, read) } catch (e) {
+        if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
+        return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
+      }
+      vars = varsOf(texts, home)
+    }
+  }
   const { cwds, unknown } = cwdsOf(texts, here, home, vars)
   const segs = texts.flat()
   // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
