@@ -135,10 +135,11 @@ PUBLIC_LINK_TOOLS = {
 # for a write, from what it does: G_WRITE = WRITE_TOOLS (permission and calendar), G_PUBLIC = PUBLIC_LINK_TOOLS, G_PLACE = puts a file into a
 # folder, G_COMMENT = a comment whose text can mention a third party, G_EDIT = edits an existing file in place, and
 # G_ACCOUNT = manage_accounts (admin in TOOL_META, but add/remove/set_default change which Google account the tools act
-# as: like cocal's manage-accounts, an approval; list only reads). The keys are the inputSchema properties;
+# as: like cocal's manage-accounts, an approval; list only reads), G_DELETE = deleteItem (GDRIVEDELETEASK1220, Marveen
+# 105662: it moves the item to the Drive trash, dist/index.js:4507-4531, so it asks). The keys are the inputSchema properties;
 # scripts/__tests__/fixtures/google-drive-mcp-tools.json pins both (scripts/gdrive-mcp-fixture.py regenerates it).
-G_READ, G_WRITE, G_PUBLIC, G_PLACE, G_COMMENT, G_EDIT, G_ACCOUNT = (
-    "read", "write", "public", "place", "comment", "edit", "account")
+G_READ, G_WRITE, G_PUBLIC, G_PLACE, G_COMMENT, G_EDIT, G_ACCOUNT, G_DELETE = (
+    "read", "write", "public", "place", "comment", "edit", "account", "delete")
 GDRIVE_TOOLS = {
     "addComment": (G_COMMENT, "commentText documentId endIndex matchInstance startIndex tabId textToFind"),
     "addDataValidation": (G_EDIT, "conditionType range showCustomUi spreadsheetId strict values"),
@@ -177,7 +178,7 @@ GDRIVE_TOOLS = {
     "deleteComment": (G_EDIT, "commentId documentId"),
     "deleteDimensionGroup": (G_EDIT, "dimension endIndex sheetId spreadsheetId startIndex"),
     "deleteGoogleSlide": (G_EDIT, "presentationId slideObjectId"),
-    "deleteItem": (G_EDIT, "itemId"),
+    "deleteItem": (G_DELETE, "itemId"),
     "deleteRange": (G_EDIT, "documentId endIndex ifRevisionId matchInstance startIndex tabId textToFind"),
     "deleteSheet": (G_EDIT, "sheetId spreadsheetId"),
     "deleteSlideElement": (G_EDIT, "objectId presentationId"),
@@ -639,6 +640,8 @@ def gdrive_verdict(name, ti):
         if ti.get("action") == "list":
             return ("pass",)
         return ("ask", ["ok: Google-fiok hozzaadasa, eltavolitasa vagy alapertelmezett fiok valtasa"])
+    if cls == G_DELETE:
+        return ("ask", ["ok: torles: az elem (fajl vagy mappa) a Drive lomtarba kerul, onnan visszaallithato"])
     if cls == G_COMMENT:
         texts = [ti[k] for k in COMMENT_TEXT_KEYS if k in ti]
         if any(not isinstance(t, str) or MENTION_RX.search(t) for t in texts):

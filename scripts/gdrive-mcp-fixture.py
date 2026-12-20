@@ -43,8 +43,14 @@ def parse(index_js):
             at = next((j for j, x in enumerate(lines) if x == f"var {ref} = {{"), None)
             if at is None:
                 raise ValueError(f"{m.group(2)}: inputSchema {ref} has no top-level var block")
-            for x in lines[at + 1:]:
-                if x.startswith("};"):
+            # Only the block's own properties (Dani 105667): a second object in it, additionalProperties or the like,
+            # must never add a key, since a key on the fixture is one the gate takes as known.
+            props = next((j for j in range(at + 1, len(lines)) if lines[j].startswith("};") or lines[j] == "  properties: {"),
+                         None)
+            if props is None or lines[props] != "  properties: {":
+                raise ValueError(f"{m.group(2)}: inputSchema {ref} has no properties block")
+            for x in lines[props + 1:]:
+                if re.match(r"^\s{2}\}", x):  # the properties block's own closing brace
                     break
                 k = re.match(r"^\s{4}([A-Za-z0-9_]+): ", x)
                 if k:

@@ -892,6 +892,14 @@ with tempfile.TemporaryDirectory() as td:
     for action in ("add", "remove", "set_default", None):
         check(f"account: manage_accounts {action} -> asks",
               asked(gd("manage_accounts", {"action": action, "account_id": "masik"}), "Google-fiok"))
+    # GDRIVEDELETEASK1220 (Marveen 105662): deleteItem moves the item to the Drive trash (2.16.0 dist/index.js:4507-4531,
+    # files.update trashed=true), so it asks, as placing existing content does; its block says what happens.
+    for who_name, who in (("sub-agent", run), ("main session", run_main)):
+        check(f"delete: deleteItem, {who_name} -> asks, the block names the trash",
+              asked(gd("deleteItem", {"itemId": "f1"}, who), "lomtarba kerul"))
+    check("delete: deleteItem with an off-table key -> asks with the off-table note",
+          asked(gd("deleteItem", {"itemId": "f1", "uj_kulcs": 1}), "kapu tablajan kivuli kulcs"))
+    check("delete: renameItem still passes (an in-place edit)", passed(gd("renameItem", {"itemId": "f1", "newName": "x"})))
     # T13: a google-drive name outside the table is denied, never asked.
     code, _, err, _ = gd("shareFolderWithEveryone", {})
     check("T13 an unknown google-drive tool -> DENIED", code == 2 and "ismeretlen eszkoz" in err and "Horgony" not in err)
@@ -932,6 +940,7 @@ with tempfile.TemporaryDirectory() as td:
     check("T7 read and admin tools are G_READ, and only they (manage_accounts is G_ACCOUNT)",
           all((fx[n]["opKind"] in ("read", "admin") and n != "manage_accounts") == (cls.get(n) == cig.G_READ) for n in fx)
           and cls.get("manage_accounts") == cig.G_ACCOUNT)
+    check("T7 G_DELETE is deleteItem only", {n for n, c in cls.items() if c == cig.G_DELETE} == {"deleteItem"})
     check("T7 G_WRITE = the WRITE_TOOLS names, G_PUBLIC = PUBLIC_LINK_TOOLS, G_PLACE = PLACE_TARGET",
           {n for n, c in cls.items() if c == cig.G_WRITE} <= set(cig.WRITE_TOOLS)
           and {n for n, c in cls.items() if c == cig.G_PUBLIC} == set(cig.PUBLIC_LINK_TOOLS)
@@ -991,6 +1000,7 @@ with tempfile.TemporaryDirectory() as td:
         ("mcp__google-drive__createGoogleDoc", {"name": "d", "content": "titok", "parentFolderId": "1AbCdEfGhIjKlMnOp"}),
         ("mcp__google-drive__addComment", {"documentId": "d1", "commentText": "szia @valaki"}),
         ("mcp__google-drive__manage_accounts", {"action": "add", "account_id": "a2"}),
+        ("mcp__google-drive__deleteItem", {"itemId": "f1"}),
         ("mcp__google-drive__readGoogleDoc", {"documentId": "d1", "uj_kulcs": 1}),
     ]
     for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS + PLACE_CALLS:
@@ -1057,8 +1067,8 @@ with tempfile.TemporaryDirectory() as td:
             ("op not a string", json.dumps({"op": 1, "input": {}}).encode(), "bad_payload"),
             ("empty stdin", b"", "bad_payload"),
             ("an unknown op", json.dumps({"op": "gdrive.noSuchTool", "input": {}}).encode(), "unknown_op"),
-            ("a google-drive write-table tool by its gdrive op", json.dumps({"op": "gdrive.deleteItem", "input": {
-                "itemId": "f1"}}).encode(), "not_gated"),
+            ("a google-drive in-place edit by its gdrive op", json.dumps({"op": "gdrive.renameItem", "input": {
+                "itemId": "f1", "newName": "x"}}).encode(), "not_gated"),
             ("a reading call", json.dumps({"op": "gdrive.readGoogleDoc", "input": {"documentId": "d1"}}).encode(), "not_gated"),
             ("a tool name, not an op", json.dumps({"op": "shareFile", "input": {}}).encode(), "unknown_op"),
             ("the denied batch create", json.dumps({"op": "cocal.create-events", "input": {}}).encode(), "unknown_op"),
