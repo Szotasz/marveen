@@ -635,10 +635,18 @@ function expandWord(w, home, vars = {}) {
 }
 // Samu N2 (#3694): `{a,b}` and a glob stand for the paths the shell finds; a glob is matched against what exists
 // (bounded), and one that matches nothing stays as written, as the shell leaves it.
+// The 64 cut is made while expanding: cut after, a word with n brace groups built 2^n words first (a Rust snippet
+// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial). Same first 64.
 function braces(w) {
-  const m = /\{([^{}]*,[^{}]*)\}/.exec(w)
-  if (!m) return [w]
-  return m[1].split(',').flatMap((x) => braces(w.slice(0, m.index) + x + w.slice(m.index + m[0].length))).slice(0, 64)
+  const out = []
+  const walk = (x) => {
+    if (out.length >= 64) return
+    const m = /\{([^{}]*,[^{}]*)\}/.exec(x)
+    if (!m) { out.push(x); return }
+    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length))
+  }
+  walk(w)
+  return out
 }
 function globbed(abs) {
   if (!/[*?[]/.test(abs)) return [abs]

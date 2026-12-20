@@ -419,6 +419,19 @@ describe('a command word from a variable this command sets', () => {
   })
 })
 
+// The brace expansion cut its 64 words only after building them all: a word with n `{a,b}` groups built 2^n first
+// (a Rust snippet in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, measured 2026-12-20).
+describe('brace expansion', () => {
+  it('stays bounded with many groups, and still finds a recorded path', () => {
+    const many = Array.from({ length: 22 }, (_, k) => `{a${k},b${k}}`).join('')
+    const t0 = performance.now()
+    expect(withLedger(`python3 -c "x='${many}'"`, fetched).allow).toBe(true)
+    expect(withLedger(`bash ${root}/w/{fetched,other}/install.sh ${many}`, fetched).allow).toBe(false)
+    // milliseconds now; the cut-after expansion took seconds here
+    expect(performance.now() - t0).toBeLessThan(1000)
+  })
+})
+
 // A `[` with no closing `]` threw in the glob RegExp, and the hook failed closed on any such command (measured
 // 2026-12-20 on `grep "x\["` and on a message text).
 describe('a word with an unbalanced `[`', () => {
