@@ -300,11 +300,12 @@ DRIVE_GOOGLE_READ = frozenset({
     "download_file_content", "get_file_metadata", "get_file_permissions", "get_shared_drive_metadata",
     "list_file_revisions", "list_recent_files", "list_shared_drives", "read_file_content", "search_files",
 })
-PUBLIC_LINK_OPS = frozenset(op for op, _ in PUBLIC_LINK_TOOLS.values())
-# GSHAREDFOLDERGATE1219: op -> (category, whether the call makes a public link; None = asks whatever the input), the
-# two tables above turned around, for --render-block: the dashboard files an {op, input} payload, not a tool name.
-GATE_OPS = {**{op: (cat, None) for op, cat in WRITE_TOOLS.values()},
-            **{op: (PERM, makes_public) for op, makes_public in PUBLIC_LINK_TOOLS.values()}}
+# GSHAREDFOLDERGATE1219: op -> category, for --render-block (the dashboard files an {op, input} payload, not a tool
+# name): the WRITE_TOOLS ops, and every google-drive tool the hook asks about by its GDRIVE_TOOLS class (its op is
+# "gdrive.<name>", permission_change). GDRIVE_ASK_OPS: those google-drive ops, op -> tool name; their block takes the
+# notes gdrive_verdict gives, exactly as the hook's.
+GDRIVE_ASK_OPS = {f"gdrive.{name}": name for name, (cls, _) in GDRIVE_TOOLS.items() if cls != G_WRITE}
+GATE_OPS = {**{op: cat for op, cat in WRITE_TOOLS.values()}, **{op: PERM for op in GDRIVE_ASK_OPS}}
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
 READ_ONLY = frozenset({
     "list_events", "get_event", "list_calendars", "suggest_time", "search_events",
@@ -439,10 +440,11 @@ def recipe(op, ti, notes=(), gdrive=False):
     return canon, anchor, summary_block(op, ti, anchor, notes, gdrive)
 
 
-def is_public(op, ti):
-    """The block's NYILVANOS lines: an anyone/domain share, a public visibility, or an image upload with a public link."""
-    return (str(ti.get("type", "")).lower() in ("anyone", "domain") or str(ti.get("visibility", "")).lower() == "public"
-            or op in PUBLIC_LINK_OPS)
+def is_public(block):
+    """Whether the block has a NYILVANOS line (an anyone/domain share, a public visibility, an image upload with a public
+    link): read from the block itself, so the card's warning and the block the owner reads cannot part. Only the gate
+    writes a line that starts so: a field's value is a JSON-quoted mezo line."""
+    return any(line == "NYILVANOS" or line.startswith("NYILVANOS:") for line in block.split("\n"))
 
 
 def _no_constant(name):
@@ -461,7 +463,8 @@ def _unique_pairs(pairs):
 def render_block(raw):
     """--render-block (GSHAREDFOLDERGATE1219): the dashboard's check of a filed request. `raw` is the request's stored
     action_payload, byte for byte. Returns {"ok": true, category, anchor, block, canon, public} or {"ok": false, code,
-    detail}; code is one of bad_payload, unknown_op, bad_key, not_gated, internal. Reads no file, no DB, no level."""
+    detail}; code is one of bad_payload, unknown_op, bad_key, not_gated, internal. Reads no DB and no level; the one file
+    it may read is the allowed-folder list (read_allowed_folders), for a placement, as the hook does."""
     def no(code, detail):
         return {"ok": False, "code": code, "detail": detail}
     try:
@@ -479,15 +482,19 @@ def render_block(raw):
     bad_keys = [k for k in ti if not KEY_RE.fullmatch(k)]
     if bad_keys:
         return no("bad_key", f"an input key is not [A-Za-z0-9_]: {_show(bad_keys[:3])}")
-    category, makes_public = GATE_OPS[op]
-    if makes_public is not None and not makes_public(ti):
-        return no("not_gated", "this call makes no public link: the gate lets it through without an approval")
+    category, notes, gdrive = GATE_OPS[op], (), False
+    if op in GDRIVE_ASK_OPS:  # the hook's own verdict on the call: "ask" with its notes, else no approval is needed
+        verdict = gdrive_verdict(GDRIVE_ASK_OPS[op], ti)
+        if verdict[0] != "ask":
+            return no("not_gated", "the gate lets this call through without an approval (no public link, an allowed "
+                      "folder, or a reading call)")
+        notes, gdrive = verdict[1], True
     try:
-        canon, anchor, block = recipe(op, ti)
+        canon, anchor, block = recipe(op, ti, notes, gdrive)
     except UnicodeEncodeError as exc:  # a lone surrogate: the hook could never hash this call either
         return no("bad_payload", f"not encodable as UTF-8: {exc.reason}")
     return {"ok": True, "category": category, "anchor": anchor, "block": block, "canon": canon,
-            "public": is_public(op, ti)}
+            "public": is_public(block)}
 
 
 def render_main():

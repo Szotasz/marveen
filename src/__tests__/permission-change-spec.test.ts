@@ -71,10 +71,12 @@ g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 rows = []
 renders = {}
 for c in json.load(sys.stdin):
-    canon = g.canonical(c["op"], c["input"])
-    anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-    rows.append({"canon": canon, "anchor": anchor, "block": g.summary_block(c["op"], c["input"], anchor),
-                 "category": g.GATE_OPS[c["op"]][0], "public": g.is_public(c["op"], c["input"])})
+    op, ti, notes, gdrive = c["op"], c["input"], (), False
+    if op in g.GDRIVE_ASK_OPS:  # as the hook's main() builds a google-drive call: its verdict's notes, its block lines
+        notes, gdrive = g.gdrive_verdict(g.GDRIVE_ASK_OPS[op], ti)[1], True
+    canon, anchor, block = g.recipe(op, ti, notes, gdrive)
+    rows.append({"canon": canon, "anchor": anchor, "block": block,
+                 "category": g.GATE_OPS[op], "public": g.is_public(block)})
     renders[canon] = g.render_block(canon.encode("utf-8"))
 print(json.dumps({"rows": rows, "window": g.WINDOW_S, "renders": renders}))
 `], { encoding: 'utf-8', input: JSON.stringify(CALLS) })
@@ -124,6 +126,8 @@ describe('parity with the gate: the real python renderer (F3, Samu 105586 S2/S5)
       // the payload as the call was written (JSON.stringify keeps the key order the gate's block shows)
       const r = await renderGateBlock(JSON.stringify({ op: c.op, input: c.input }), 'samu')
       expect(r).toEqual({ ok: true, ...py.rows[i] })
+      // GISPUBLICONE1220: the public flag is true exactly when the block the owner reads has a NYILVANOS line
+      expect(py.rows[i].public).toBe(/^NYILVANOS(:|$)/m.test(py.rows[i].block))
     })
   })
   it('a row filed as the gate says verifies, under its own category only; the block is the gate\'s, the agent\'s text is the rest', async () => {
@@ -184,7 +188,7 @@ describe('parity with the gate: the real python renderer (F3, Samu 105586 S2/S5)
     ['an input key the gate refuses (a line break)', (a) => ({ action_payload: JSON.stringify({ op: 'gdrive.shareFile', input: { ...JSON.parse(a.action_payload!).input, 'role\nszerep': 'owner' } }) }), 'bad_key'],
     ['an input key the gate refuses (a label look-alike)', (a) => ({ action_payload: JSON.stringify({ op: 'gdrive.shareFile', input: { ...JSON.parse(a.action_payload!).input, 'mezo.x': 1 } }) }), 'bad_key'],
     ['an input that is a list', () => ({ action_payload: JSON.stringify({ op: 'gdrive.shareFile', input: ['1'] }) }), 'bad_payload'],
-    ['an image upload that makes no public link (the gate does not ask)', () => ({ action_payload: JSON.stringify({ op: 'gdrive.insertLocalImage', input: { documentId: 'd', localImagePath: '/tmp/x.png' } }) }), 'not_gated'],
+    ['a google-drive reading call (the gate does not ask)', () => ({ action_payload: JSON.stringify({ op: 'gdrive.readGoogleDoc', input: { documentId: 'd' } }) }), 'not_gated'],
     ['a hand-written description without the block', () => ({ action_description: 'Megosztás olvasásra a könyvelővel. Kérlek, hagyd jóvá.' }), 'block_missing'],
     ['a hand-assembled block with one line changed', (a) => ({ action_description: a.action_description!.replace('szerep: "reader"', 'szerep: "writer"') }), 'block_missing'],
     ['a block of another call in the description', () => ({ action_description: py.rows[1].block }), 'block_missing'],

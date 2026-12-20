@@ -869,8 +869,8 @@ with tempfile.TemporaryDirectory() as td:
               if rx and rx.search(f"mcp__x__{n}")]
     check("T11 settings matcher: another server's generic names are not routed", not leaked, f"{leaked}")
     # GSHAREDFOLDERGATE1219: --render-block, started exactly as the dashboard starts it (src/web/gate-block-render.ts).
-    def render(raw):
-        gate = os.path.join(root, "scripts", "hooks", "calendar-invite-gate.py")
+    def render(raw, r=None):
+        gate = os.path.join(r or root, "scripts", "hooks", "calendar-invite-gate.py")
         p = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", gate, "--render-block"], input=raw,
                            capture_output=True, env={"PATH": "/usr/bin:/bin"})
         lines = p.stdout.decode("ascii").splitlines()
@@ -901,7 +901,18 @@ with tempfile.TemporaryDirectory() as td:
         ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "reminders": {
             "useDefault": False, "overrides": [{"minutes": 10, "method": "popup"}]}}),
     ]
-    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS:
+    # PR-1: a placement and the other google-drive asks; their block carries the hook's notes (target, reason).
+    PLACE_CALLS = [
+        ("mcp__google-drive__uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": "1ZyXwVuTsRqPoNmLk"}),
+        ("mcp__google-drive__uploadFile", {"name": "a.txt", "localPath": "/tmp/a.txt"}),
+        ("mcp__google-drive__createFolder", {"name": "x", "parent": "Projektek/Uj"}),
+        ("mcp__google-drive__moveItem", {"itemId": "f1", "destinationFolderId": "1AbCdEfGhIjKlMnOp"}),
+        ("mcp__google-drive__createGoogleDoc", {"name": "d", "content": "titok", "parentFolderId": "1AbCdEfGhIjKlMnOp"}),
+        ("mcp__google-drive__addComment", {"documentId": "d1", "commentText": "szia @valaki"}),
+        ("mcp__google-drive__manage_accounts", {"action": "add", "account_id": "a2"}),
+        ("mcp__google-drive__readGoogleDoc", {"documentId": "d1", "uj_kulcs": 1}),
+    ]
+    for tool, ti in WRITE_CALLS + PUBLIC_CALLS + NUMBER_CALLS + NESTED_CALLS + PLACE_CALLS:
         code, _, err = run(root, call(tool, ti))
         anchor, block, canon = parse_deny(err)
         suffix = tool.rsplit("__", 1)[-1]
@@ -919,6 +930,24 @@ with tempfile.TemporaryDirectory() as td:
     check("render: an anyone share says public", out.get("ok") is True and out.get("public") is True, repr(out))
     _, out, _ = render(json.dumps({"op": "gdrive.shareFile", "input": {"fileId": "f1", "emailAddress": "a@pelda.hu"}}).encode())
     check("render: a share to one address is not public", out.get("ok") is True and out.get("public") is False, repr(out))
+    # D5: a local upload without a public link asks, so it renders, and it is not public.
+    _, out, _ = render(json.dumps({"op": "gdrive.insertLocalImage", "input": {
+        "documentId": "d1", "localImagePath": "/tmp/k.png", "makePublic": False}}).encode())
+    check("render: a local image upload with no public link -> rendered, not public, says the local upload",
+          out.get("ok") is True and out.get("public") is False and "ok: helyi fajl feltoltese" in out.get("block", ""), repr(out))
+    # A placement reads the allowed-folder list as the hook does: into a listed folder ID nothing is asked, so nothing renders.
+    pr_root = make_root(os.path.join(td, "render-place"))
+    into = {"op": "gdrive.uploadFile", "input": {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": "1AbCdEfGhIjKlMnOp"}}
+    _, out, _ = render(json.dumps(into).encode(), pr_root)
+    check("render: a placement into a folder not on the list -> rendered, the block names the list",
+          out.get("ok") is True and "nincs az engedett listan" in out.get("block", ""), repr(out)[:200])
+    with open(os.path.join(pr_root, "store", "drive-allowed-folders.json"), "w", encoding="utf-8") as fh:
+        json.dump({"folders": [{"id": "1AbCdEfGhIjKlMnOp"}]}, fh)
+    _, out, _ = render(json.dumps(into).encode(), pr_root)
+    check("render: the same placement once the folder is on the list -> not_gated, as the hook lets it through",
+          out.get("ok") is False and out.get("code") == "not_gated", repr(out)[:200])
+    code, _, _ = run(pr_root, call("mcp__google-drive__uploadFile", into["input"]))
+    check("hook: that placement into the listed folder -> allowed", code == 0, f"exit={code}")
 
     good = {"op": "gdrive.shareFile", "input": {"fileId": "f1"}}
     for name, raw, code in (
@@ -935,12 +964,15 @@ with tempfile.TemporaryDirectory() as td:
             ("input not an object", json.dumps({"op": "gdrive.shareFile", "input": ["x"]}).encode(), "bad_payload"),
             ("op not a string", json.dumps({"op": 1, "input": {}}).encode(), "bad_payload"),
             ("empty stdin", b"", "bad_payload"),
-            ("an unknown op", json.dumps({"op": "gdrive.deleteItem", "input": {}}).encode(), "unknown_op"),
+            ("an unknown op", json.dumps({"op": "gdrive.noSuchTool", "input": {}}).encode(), "unknown_op"),
+            ("a google-drive write-table tool by its gdrive op", json.dumps({"op": "gdrive.deleteItem", "input": {
+                "itemId": "f1"}}).encode(), "not_gated"),
+            ("a reading call", json.dumps({"op": "gdrive.readGoogleDoc", "input": {"documentId": "d1"}}).encode(), "not_gated"),
             ("a tool name, not an op", json.dumps({"op": "shareFile", "input": {}}).encode(), "unknown_op"),
             ("the denied batch create", json.dumps({"op": "cocal.create-events", "input": {}}).encode(), "unknown_op"),
             ("a forging key", json.dumps({"op": "gdrive.shareFile", "input": {"muvelet: x\nfoo": 1}}).encode(), "bad_key"),
-            ("an image upload without a public link", json.dumps({"op": "gdrive.insertLocalImage", "input": {
-                "documentId": "d1", "localImagePath": "/tmp/k.png", "makePublic": False}}).encode(), "not_gated"),
+            ("an image insert with no local file and no public link", json.dumps({"op": "gdrive.insertLocalImage",
+                "input": {"documentId": "d1", "makePublic": False}}).encode(), "not_gated"),
             ("an image url swap", json.dumps({"op": "gdrive.replaceSlideImage", "input": {
                 "presentationId": "p1", "imageObjectId": "i1", "imageUrl": "https://x"}}).encode(), "not_gated")):
         shape, out, p = render(raw)
