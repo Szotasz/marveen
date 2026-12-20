@@ -43,7 +43,13 @@ function oldContextTokens(content: string): number | null {
     const line = lines[i].trim()
     if (!line) continue
     try {
-      const u = JSON.parse(line)?.message?.usage
+      const entry = JSON.parse(line)
+      // COMPACTCTX1220: a compaction after the last usage ends that reading (its postTokens, or null without one).
+      if (entry?.type === 'system' && entry?.subtype === 'compact_boundary') {
+        const post = Number(entry?.compactMetadata?.postTokens)
+        return Number.isFinite(post) && post > 0 ? post : null
+      }
+      const u = entry?.message?.usage
       if (u && typeof u === 'object') {
         const total = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0)
         if (total > 0) return total
@@ -76,7 +82,10 @@ function randomLine(r: (n: number) => number): string {
     case 5: return r(2) ? '' : '   '
     case 6: return `  ${JSON.stringify({ type: 'assistant', timestamp: ts, message: { usage: { cache_creation_input_tokens: r(4) * 7 } } })}  `
     case 7: return JSON.stringify({ type: 'user', timestamp: ts, message: { content: 'x'.repeat(r(4) === 0 ? 300_000 + r(1000) : r(100)) } })
-    default: return JSON.stringify({ type: 'system', timestamp: ts, content: 'bookkeeping' })
+    default:
+      // COMPACTCTX1220: now and then a compaction, with a postTokens (0 included) or without one
+      if (r(4) === 0) return JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: ts, compactMetadata: r(2) ? { trigger: 'auto', preTokens: 300_000, postTokens: r(3) * 1000 } : { trigger: 'manual', preTokens: 300_000 } })
+      return JSON.stringify({ type: 'system', timestamp: ts, content: 'bookkeeping' })
   }
 }
 
