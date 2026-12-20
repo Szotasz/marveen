@@ -132,7 +132,14 @@ export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep
     const row = db.prepare('SELECT spec_json, content_hash FROM setting_change_specs WHERE approval_id = ?').get(approvalId) as SpecRow | undefined
     if (!row) return { go: false, reason: 'no_spec' }
     const c = consumeApproval({ id: approvalId, contentHash: row.content_hash, consumer: SETTING_CHANGE_CATEGORY, messageId: approvalId, windowSeconds: SETTING_CHANGE_CONSUME_WINDOW_S, category: SETTING_CHANGE_CATEGORY })
-    if (!c.ok) return { go: false, reason: `consume_refused:${c.reason}` }
+    if (!c.ok) {
+      // Samu 6430191578 (1): a refusal is the request's outcome (an approval past its window is never applied), so the
+      // start-up sweep does not take it again; already_consumed belongs to the run that consumed it, never overwritten
+      if (c.reason !== 'already_consumed') {
+        db.prepare('UPDATE setting_change_specs SET outcome = ?, outcome_at = ? WHERE approval_id = ? AND outcome IS NULL').run(`refused:consume_${c.reason}`, Math.floor(Date.now() / 1000), approvalId)
+      }
+      return { go: false, reason: `consume_refused:${c.reason}` }
+    }
     const stamped = db.prepare('UPDATE setting_change_specs SET consumed_at = ? WHERE approval_id = ? AND consumed_at IS NULL').run(Math.floor(Date.now() / 1000), approvalId).changes
     if (stamped !== 1) throw new Error('setting_change spec already consumed while its approval was not')
     const refuse = (reason: string): SettingConsumeStep => { setOutcome(approvalId, `refused:${reason}`); return { go: false, reason } }
@@ -197,7 +204,7 @@ export function sweepSettingChangeOnStart(): { consumed: number; interrupted: nu
   const db = getDb()
   const pending = db.prepare(`
     SELECT a.* FROM approvals a JOIN setting_change_specs s ON s.approval_id = a.id
-    WHERE a.category = ? AND a.status = 'approved' AND a.consumed_at IS NULL AND s.consumed_at IS NULL
+    WHERE a.category = ? AND a.status = 'approved' AND a.consumed_at IS NULL AND s.consumed_at IS NULL AND s.outcome IS NULL
   `).all(SETTING_CHANGE_CATEGORY) as Approval[]
   const interrupted = db.prepare('SELECT approval_id, spec_json FROM setting_change_specs WHERE consumed_at IS NOT NULL AND outcome IS NULL').all() as Array<{ approval_id: string; spec_json: string }>
   for (const r of interrupted) {

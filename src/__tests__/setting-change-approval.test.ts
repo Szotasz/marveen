@@ -255,6 +255,15 @@ describe('Gromzo only (Samu F2): every path that can approve, refused unless it 
     expect(overrides()[KEY]).toBe(A)
   })
 
+  it('Samu 6430191578 (3): the core: the watcher\'s consuming row must carry the very spec hash the decision is bound to', () => {
+    const id = filed(A)
+    const hash = db.getApproval(id)!.content_hash!
+    db.recordApprovalGromzoPost(id, MXD_HASH, 'f'.repeat(64))
+    db.moveApprovalGromzoPost(id, 'pending', 'consuming')
+    expect(db.decideApproval({ approvalId: id, status: 'approved', evidence: { channel: 'gromzo', mode: 'decision' }, expectedContentHash: hash }).outcome).toBe('channel_refused')
+    expect([db.getApproval(id)!.status, overrides()]).toEqual(['pending', {}])
+  })
+
   it('Slack (reaction or reply), Telegram and Teams adapters: the core refuses, nothing written', () => {
     const id = filed(A)
     const hash = db.getApproval(id)!.content_hash!
@@ -288,6 +297,29 @@ describe('Gromzo only (Samu F2): every path that can approve, refused unless it 
     expect(toMain()).toHaveLength(1)
     expect(toMain()[0]).toContain('[OWNER_UNREACHED gromzo_unavailable]')
     expect(toMain()[0]).toContain(m.body.approvalId)
+  })
+
+  it('Samu 6430191578 (2): filed again while the open request\'s card never went out: 409 with the open id, and its card is posted again; a card that went out is not', async () => {
+    h.postOutcome = 'unavailable'
+    const first = await propose(A)
+    const id = first.body.approvalId as string
+    await new Promise((res) => setTimeout(res, 50))
+    expect(h.posts).toEqual([id])
+    const again = await propose(B)
+    expect([again.status, again.body.error, again.body.approvalId]).toEqual([409, 'open_proposal_exists', id])
+    await new Promise((res) => setTimeout(res, 50))
+    expect(h.posts).toEqual([id, id])
+    expect(db.getApproval(id)!.status).toBe('pending')
+    db.initDatabase(':memory:')
+    h.posts.length = 0
+    h.postOutcome = 'posted'
+    const posted = await propose(A)
+    const pid = posted.body.approvalId as string
+    db.recordApprovalGromzoPost(pid, MXD_HASH, db.getApproval(pid)!.content_hash!)
+    await new Promise((res) => setTimeout(res, 50))
+    expect((await propose(B)).status).toBe(409)
+    await new Promise((res) => setTimeout(res, 50))
+    expect(h.posts).toEqual([pid])
   })
 })
 
@@ -395,6 +427,10 @@ describe('the consumer (after the Gromzo approval)', () => {
     expect(overrides()).toEqual({})
     expect(toMain()[0]).toContain('consume_refused:expired')
     expect(hash).toBeTruthy()
+    // Samu 6430191578 (1): the refusal is the outcome, so the next start does not take it again (one alert, not one per start)
+    expect(sc.settingChangeOutcome(id)).toBe('refused:consume_expired')
+    expect(sc.sweepSettingChangeOnStart()).toEqual({ consumed: 0, interrupted: 0 })
+    expect(toMain()).toHaveLength(1)
   })
 })
 
@@ -471,6 +507,38 @@ describe('the owner\'s card', () => {
     })
     expect(tick).toEqual([{ approvalId: a.id, outcome: 'approved' }])
     expect([sc.settingChangeOutcome(a.id), overrides()[KEY]]).toEqual(['applied', A])
+  })
+
+  it('Samu 6430191578 (4): the watcher\'s alerts never send a Gromzo-only request to the dashboard for a decision', async () => {
+    const NO_DASHBOARD = 'csak a Gromzo-appban hagyható jóvá, a dashboardon nem'
+    const alerts: string[] = []
+    const alert = (t: string) => { alerts.push(t) }
+    // the post refused by mxd: the card did not go out, filing again posts it again
+    const a = db.getApproval(filed(A))!
+    const refused = async (r: any) => (r.verb === 'decision_post' ? { ok: false, error: 'bad_request' } : ready(r)) as any
+    expect(await realGromzo.postApprovalToGromzo(a, 'hu', { call: refused, alert })).toBe('refused')
+    // not verifiable: the card did not go out either
+    db.initDatabase(':memory:')
+    const b = db.getApproval(filed(A))!
+    db.getDb().prepare('UPDATE setting_change_specs SET spec_json = ? WHERE approval_id = ?').run('{}', b.id)
+    expect(await realGromzo.postApprovalToGromzo(b, 'hu', { call: async (r: any) => ready(r) as any, alert })).toBe('not_verifiable')
+    // mxd did not spend the owner's approve: the card went out, the dashboard may reject, then file again
+    db.initDatabase(':memory:')
+    const c = db.getApproval(filed(A))!
+    expect(await realGromzo.postApprovalToGromzo(c, 'hu', deps().deps)).toBe('posted')
+    const notSpent = await realGromzo.gromzoDecisionTick({
+      call: async (r: any) => (r.verb === 'decision_get' ? { ok: true, state: 'answered', choice: 'approve', note: '', hash: MXD_HASH, consumed: false } : { ok: false, error: 'expired' }) as any,
+      alert,
+    })
+    expect(notSpent).toEqual([{ approvalId: c.id, outcome: 'consume_expired' }])
+    expect(alerts).toHaveLength(3)
+    for (const t of alerts) {
+      expect(t, t).toContain(NO_DASHBOARD)
+      expect(t, t).not.toContain('A dashboardon dönthető el')
+      expect(t, t).not.toContain('döntsd el ott')
+    }
+    expect(alerts[0]).toContain('add be újra, és a nyitott kérés kártyája újra megpróbál kimenni')
+    expect(alerts[2]).toContain('a dashboardon utasítsd el, és add be újra')
   })
 })
 

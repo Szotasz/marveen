@@ -872,6 +872,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       } catch (err) {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'setting_change proposal filed, but the owner could NOT be notified')
       }
+    } else if (r.status === 409 && r.body.error === 'open_proposal_exists' && typeof r.body.approvalId === 'string') {
+      // Samu 6430191578 (2): the open request is the only one that can be approved; a card that never went out is
+      // posted again, as for agent_create and permission_change (a Gromzo-only request has no other place to be decided)
+      const open = getApproval(r.body.approvalId)
+      if (open?.status === 'pending') repostIfNeverPosted((a, l) => postApprovalToGromzo(a, l), open, lang)
     }
     json(res, r.body, r.status)
     return true
