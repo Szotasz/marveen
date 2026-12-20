@@ -87,9 +87,12 @@
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
 // Read and Write tools copying a downloaded text into an own file, `pnpm exec`, `node --import <URL>`, or other
-// package managers (cargo install, go install, brew), a command word taken from a variable this command does not set
-// (`$E -S '...'` with E from the environment: a variable command word is a class of its own, not env's; a closed env
-// with a `$` among its words, and one named through a variable this command sets, are denied, Samu 48136). A local requirements or constraints file (`pip install -r f`,
+// package managers (cargo install, go install, brew), a command word taken from a variable (`T=npx; $T -y <pkg>`,
+// `E=env; $E -S '...'`: a variable command word is a class of its own, card GHCOMMENTMALWAREFU1220). For env two
+// shapes are closed (Samu 48136): a `$` among a closed env's words, and a whole-word `$E` or `${E}` whose value one
+// plain or export assignment in the same command gives. The other ways to name env pass (Samu 48247): a loop variable, a
+// variable assigned twice, a default (`${E:-env}`), a part of a word (`${E}v`, `e$X`), an array, declare, typeset, read,
+// a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies.
@@ -638,10 +641,13 @@ function globbed(abs) {
   let found = ['/']
   for (const part of abs.split('/').filter(Boolean)) {
     if (!/[*?[]/.test(part)) { found = found.map((d) => join(d, part)); continue }
-    // a `[` with no closing `]` is a literal character to the shell; as a RegExp it threw, and the hook failed
-    // closed on the whole command (`grep "x\["`, measured 2026-12-20)
+    // a `[` with no `]` after it is a literal character to the shell, and the other glob characters around it still
+    // expand (`d*[` finds `d[`, Samu R1 48247); as a RegExp it threw, and the hook failed closed on the whole command
+    // (`grep "x\["`, measured 2026-12-20). A pattern that still does not compile (`[z-a]`) matches every entry: the
+    // gate errs to the strict side.
+    const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
     let rx
-    try { rx = new RegExp('^' + part.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') } catch { rx = { test: (n) => n === part } }
+    try { rx = new RegExp('^' + lone.replace(/[.+^${}()|]/g, '\\$&').replace(/\\(?!\[)/g, '\\\\').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') } catch { rx = { test: () => true } }
     found = found.flatMap((d) => { try { return readdirSync(d).filter((n) => rx.test(n)).map((n) => join(d, n)) } catch { return [] } }).slice(0, 64)
   }
   return found.length ? found : [abs]

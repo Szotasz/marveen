@@ -390,6 +390,21 @@ describe('a word with an unbalanced `[`', () => {
     }
     expect(withLedger(`bash ${fetched}/install.sh "x["`, fetched).allow).toBe(false)
   })
+  // Samu R1 (48247): the other glob characters next to a lone `[` still expand, so a recorded `d[` is found
+  it('keeps the other glob characters around it live', () => {
+    const lb = join(W, 'd['); mkdirSync(lb, { recursive: true }); writeFileSync(join(lb, 'install.sh'), 'echo hi')
+    try {
+      for (const cmd of [`bash ${W}/d*[/install.sh`, `bash ${W}/*[/install.sh`, `bash ${W}/?[/install.sh`, `bash ${W}/[d]\\[/install.sh`,
+        `cd ${W}/d*[ && bash install.sh`, `. ${W}/d*[/install.sh`, `bash ${W}/d[/install.sh`]) {
+        expect(withLedger(cmd, lb).allow, cmd).toBe(false)
+      }
+      expect(withLedger(`cat ${W}/d*[/install.sh`, lb).allow).toBe(true)
+      // the lone `[` is literal, not "anything": a pattern that finds no recorded path passes
+      expect(withLedger(`bash ${W}/e*[/x.sh`, lb).allow).toBe(true)
+      // a pattern that does not compile matches every entry (the strict side)
+      expect(withLedger(`bash ${W}/[z-a]/install.sh`, lb).allow).toBe(false)
+    } finally { rmSync(lb, { recursive: true, force: true }) }
+  })
 })
 
 describe('sourceOwner', () => {
