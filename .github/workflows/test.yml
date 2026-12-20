@@ -298,7 +298,8 @@ jobs:
           set -e
           for t in scripts/__tests__/credential-gate.test.py scripts/__tests__/hook-load-watch.test.py \
                    scripts/__tests__/mail-api-send-cases.test.py \
-                   scripts/__tests__/email-approval-gate*.test.py scripts/__tests__/outgoing-copy-gate*.test.py; do
+                   scripts/__tests__/email-approval-gate*.test.py scripts/__tests__/outgoing-copy-gate*.test.py \
+                   scripts/__tests__/calendar-invite-gate.test.py; do
             echo "== $t"
             python3 "$t"
           done
