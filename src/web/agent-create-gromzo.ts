@@ -65,19 +65,24 @@ const defaultDeps: GromzoDecisionDeps = {
 
 export type GromzoPostOutcome = 'posted' | 'old_mxd' | 'unavailable' | 'not_verifiable' | 'refused' | 'reserved_kind' | 'expired'
 
-/** The row text of a request whose stored spec still hashes to its content hash; null when it cannot be verified. */
-function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
+/** The row text of a request whose stored spec still hashes to its content hash; null when it cannot be verified.
+ *  [rowClosesAt]: when mxd closes the row (its expires_in), if that comes before the request's own timeout_at, the card's
+ *  deadline says that moment (GEMAILDEADLINE1220, Dani 47572 (1)). */
+function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: number): string | null {
   if (!approval.content_hash) return null
+  const deadlineAt = approval.timeout_at != null && rowClosesAt != null ? Math.min(approval.timeout_at, rowClosesAt) : approval.timeout_at
   if (approval.category === 'agent_create') {
     const spec = verifiedAgentSpec(approval)
     if (!spec) return null
     // GDECSTALECORE1218: the deadline on the card only (the stored description and the Slack/Teams text stay as they are)
-    const deadline = decisionDeadline(approval.timeout_at, lang)
+    const deadline = decisionDeadline(deadlineAt, lang)
     return renderAgentSpec(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '')
   }
   if (approval.category === 'voice_action') {
     const spec = verifiedVoiceAction(approval)
-    return spec ? renderVoiceAction(spec, approval.content_hash, lang) : null
+    // GEMAILDEADLINE1220 (Samu 105499 3): the deadline here too, the request lives 24 hours
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return spec ? renderVoiceAction(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
   }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     const call = verifiedPermissionChange(approval)
@@ -85,7 +90,7 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
   }
   if (approval.category === CALENDAR_INVITE_CATEGORY) {
     const call = verifiedCalendarInvite(approval)
-    return call ? renderPermissionChange(call, lang) : null
+    return call ? renderPermissionChange({ ...call, timeoutAt: deadlineAt ?? null }, lang) : null
   }
   if (approval.category === 'email_send') {
     // the requester's name stands above the letter, so only an agent-name requester (as on a permission_change card)
@@ -93,7 +98,7 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang): string | null {
     const env = verifiedEnvelope(approval)
     // GEMAILDEADLINE1220: the deadline on the card only, as on agent_create (the stored description, the envelope hash
     // and the Slack/Teams text stay as they are)
-    const deadline = decisionDeadline(approval.timeout_at, lang)
+    const deadline = decisionDeadline(deadlineAt, lang)
     return env ? `${lang === 'hu' ? 'Kérte' : 'Requested by'}: ${approval.agent_id}\n${envelopeText(env, approval.content_hash, lang)}` + (deadline ? `\n\n${deadline}` : '') : null
   }
   return null
@@ -145,20 +150,24 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     // past mxd's maximum the row closes first (the request outlives it, never the other way). An mxd without the field
     // gets the row as today, without an expiry, and says so in the log.
     let expiresIn: number | undefined
+    let body = text
     if (takesExpiry && approval.timeout_at != null) {
-      const left = approval.timeout_at - Math.floor(Date.now() / 1000)
+      const now = Math.floor(Date.now() / 1000)
+      const left = approval.timeout_at - now
       if (left < DECISION_EXPIRES_IN_MIN_S) {
         resolveApproval(approval.id, 'timeout', 'gromzo_post_expired')
         logger.warn({ approvalId: approval.id, left }, `${label}: the request has under ${DECISION_EXPIRES_IN_MIN_S} s left; not posted, expired`)
         return 'expired'
       }
       expiresIn = Math.min(left, DECISION_EXPIRES_IN_MAX_S)
+      // the row closes first: the card says when (the same verified text, only the deadline moment differs)
+      if (expiresIn < left) body = gromzoRowText(approval, lang, now + expiresIn) ?? text
     } else {
       logger.warn({ approvalId: approval.id, takesExpiry, timeoutAt: approval.timeout_at }, `${label}: the Gromzo row is posted without its own expiry (the mxd does not take expires_in, or the request has no timeout)`)
     }
     const r = await postDecision(deps.call, approval.id, k.kind, {
       title: k.title[lang],
-      body: text,
+      body,
       spec_hash: approval.content_hash,
     }, expiresIn)
     if (!r.ok) {

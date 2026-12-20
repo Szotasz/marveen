@@ -272,11 +272,18 @@ describe('voice_action on the owner\'s Gromzo app', () => {
   }
   const answered = (choice: string): MxdDashReply => ({ ok: true, state: 'answered', choice, note: '', hash: MXD_HASH, consumed: false })
 
-  it('posted with kind voice_action and the stored text rendered', async () => {
+  it('posted with kind voice_action and the stored text rendered, the decision deadline last (GEMAILDEADLINE1220)', async () => {
     const a = voiceRequest()
     const f = fake(ready)
     expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
-    expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'voice_action', fields: { title: 'Javaslat egy beszélgetésből', body: renderVoiceAction(VSPEC, a.content_hash!, 'hu'), spec_hash: a.content_hash } })
+    const deadline = `Döntési határidő: ${formatExpiry(a.timeout_at, 'hu')}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`
+    expect(f.calls.find((c) => c.verb === 'decision_post')).toEqual({ verb: 'decision_post', id: a.id, row: 'approval', kind: 'voice_action', fields: { title: 'Javaslat egy beszélgetésből', body: `${renderVoiceAction(VSPEC, a.content_hash!, 'hu')}\n\n${deadline}`, spec_hash: a.content_hash } })
+    expect(getApproval(a.id)!.action_description).toBe('x')
+    const b = voiceRequest()
+    const en = fake(ready)
+    await postApprovalToGromzo(b, 'en', en.deps)
+    expect((en.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>).body)
+      .toBe(`${renderVoiceAction(VSPEC, b.content_hash!, 'en')}\n\nDecide by: ${formatExpiry(b.timeout_at, 'en')}. After that the request expires, and an approval no longer takes effect.`)
   })
   it('a tampered stored text is not posted', async () => {
     const a = voiceRequest()
@@ -497,6 +504,23 @@ describe('calendar_invite on the owner\'s Gromzo app', () => {
       expect(f.alerts).toEqual([])
     }
   })
+  it('a request that outlives mxd\'s 7 days: the card\'s deadline is when the row closes (GEMAILDEADLINE1220, Dani 47572 (1))', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1_797_660_000_000)
+      const now = Math.floor(Date.now() / 1000)
+      const a = calRequest()
+      getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(now + 10 * 86400, a.id)
+      const f = fake((r) => (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id', accepts: ['expires_in'] } : { ok: true, id: r.id, hash: MXD_HASH }))
+      expect(await postApprovalToGromzo(getApproval(a.id)!, 'hu', f.deps)).toBe('posted')
+      const post = f.calls.find((c) => c.verb === 'decision_post')!
+      expect(post.expires_in).toBe(7 * 86400)
+      const body = (post.fields as Record<string, string>).body
+      expect(body).toContain(`Döntési határidő: ${formatExpiry(now + 7 * 86400, 'hu')}.`)
+      expect(body).not.toContain(formatExpiry(now + 10 * 86400, 'hu'))
+      expect(body).toBe(renderPermissionChange({ ...verifiedCalendarInvite(getApproval(a.id)!)!, timeoutAt: now + 7 * 86400 }, 'hu'))
+    } finally { vi.useRealTimers() }
+  })
   it('every calendar op of the gate is verifiable in its own form', () => {
     for (const op of Object.keys(CALENDAR_OPS)) expect(verifiedCalendarInvite(calRequest({ eventId: 'e1', summary: 'x' }, op)), op).not.toBeNull()
   })
@@ -558,6 +582,50 @@ describe('email_send on the owner\'s Gromzo app', () => {
     expect(enFields.title).toBe('Send an email')
     expect(enFields.body).toBe(`Requested by: botond\n${envelopeText(ENV, b.content_hash!, 'en')}\n\nDecide by: ${formatExpiry(b.timeout_at, 'en')}. After that the request expires, and an approval no longer takes effect.`)
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
+  })
+  it('a letter that outlives mxd\'s 7 days: the card\'s deadline is when the row closes (GEMAILDEADLINE1220, Dani 47572 (1))', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1_797_660_000_000)
+      const now = Math.floor(Date.now() / 1000)
+      const a = mailRequest()
+      getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(now + 10 * 86400, a.id)
+      const f = fake((r) => (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id', accepts: ['expires_in'] } : { ok: true, id: r.id, hash: MXD_HASH }))
+      expect(await postApprovalToGromzo(getApproval(a.id)!, 'hu', f.deps)).toBe('posted')
+      const post = f.calls.find((c) => c.verb === 'decision_post')!
+      expect(post.expires_in).toBe(7 * 86400)
+      expect((post.fields as Record<string, string>).body)
+        .toBe(`Kérte: botond\n${envelopeText(ENV, a.content_hash!, 'hu')}\n\nDöntési határidő: ${formatExpiry(now + 7 * 86400, 'hu')}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`)
+    } finally { vi.useRealTimers() }
+  })
+  // Dani 47572 (2): no length check before the post. A letter card that fits mxd's row limit (marveen-mxd decisions.rs
+  // MAX_ROW_BYTES, 32 KiB, counted over the field names and values) without the deadline line and not with it is refused
+  // by mxd (too_large): refused and alerted, the request stays pending for the dashboard, nothing is lost silently.
+  it('a letter card the deadline line pushes over mxd\'s 32 KiB row limit: refused and alerted, never silently lost', async () => {
+    const LIMIT = 32 * 1024
+    const rowBytes = (fields: Record<string, string>) => Object.entries(fields).reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 0)
+    const sized = (pad: number) => mailRequest({ ...ENV, text: `Tárgy: Szia\n\n${'x'.repeat(pad)}` })
+    const probe = fake(ready)
+    await postApprovalToGromzo(sized(1000), 'hu', probe.deps)
+    const f0 = probe.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>
+    const lineBytes = Buffer.byteLength(f0.body.slice(f0.body.lastIndexOf('\n\nDöntési határidő:')))
+    const a = sized(1000 + LIMIT - rowBytes(f0) + Math.floor(lineBytes / 2))
+    const posted: Record<string, string>[] = []
+    const limited = fake((r) => {
+      if (r.verb === 'decision_get') return { ok: false, error: 'unknown_id' }
+      if (r.verb !== 'decision_post') return { ok: false, error: 'unexpected' }
+      posted.push(r.fields as Record<string, string>)
+      return rowBytes(r.fields as Record<string, string>) > LIMIT ? { ok: false, error: 'too_large' } : { ok: true, id: r.id, hash: MXD_HASH }
+    })
+    expect(await postApprovalToGromzo(a, 'hu', limited.deps)).toBe('refused')
+    expect(posted).toHaveLength(1)
+    expect(rowBytes(posted[0])).toBeGreaterThan(LIMIT)
+    expect(rowBytes(posted[0]) - lineBytes).toBeLessThanOrEqual(LIMIT)
+    expect(limited.alerts).toHaveLength(1)
+    expect(limited.alerts[0]).toContain('too_large')
+    expect(limited.alerts[0]).toContain(a.id)
+    expect(getApprovalGromzoPost(a.id)).toBeUndefined()
+    expect(getApproval(a.id)!.status).toBe('pending')
   })
   it('not verifiable (the capability probe only, never a post): no payload, another letter under the hash, a payload that is no envelope, a non-agent-name requester', async () => {
     const other: MailEnvelope = { ...ENV, to: ['stranger@x.hu'] }
@@ -699,6 +767,20 @@ describe('a Gromzo row and its request\'s time', () => {
     expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
     expect(postOf(f.calls)[0].expires_in).toBe(7 * 86400)
     expect(getApproval(a.id)!.timeout_at).toBe(Math.floor(T0 / 1000) + 10 * 86400)
+    // GEMAILDEADLINE1220 (Dani 47572 (1)): the card says the earlier moment, when the row closes
+    expect((postOf(f.calls)[0].fields as Record<string, string>).body)
+      .toBe(`${renderAgentSpec(SPEC, a.content_hash!, 'hu')}\n\nDöntési határidő: ${formatExpiry(Math.floor(T0 / 1000) + 7 * 86400, 'hu')}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`)
+  })
+  it('within mxd\'s 7 days, and on an mxd without expires_in: the card says the request\'s own time', async () => {
+    const own = (a: Approval) => `${renderAgentSpec(SPEC, a.content_hash!, 'hu')}\n\nDöntési határidő: ${formatExpiry(a.timeout_at, 'hu')}. Utána a kérés lejár, és a jóváhagyás már nem lép érvénybe.`
+    const week = withLife(request(), 7 * 86400)
+    const f = fake(accepts)
+    await postApprovalToGromzo(week, 'hu', f.deps)
+    expect((postOf(f.calls)[0].fields as Record<string, string>).body).toBe(own(week))
+    const long = withLife(request(), 10 * 86400)
+    const g = fake(ready)
+    await postApprovalToGromzo(long, 'hu', g.deps)
+    expect((postOf(g.calls)[0].fields as Record<string, string>).body).toBe(own(long))
   })
   it('mxd refuses the row with its expiry: refused and alerted, never posted again without it', async () => {
     const a = withLife(request(), 86400)
