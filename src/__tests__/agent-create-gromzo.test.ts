@@ -979,6 +979,24 @@ describe('a Gromzo row and its request\'s time', () => {
     expect(getApproval(a.id)!.status).toBe('pending')
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'expired', note: 'mxd_expired' })
   })
+  for (const sweep of [null, false, true]) {
+    const when = sweep === null ? 'a live request' : sweep ? 'an expired request, after the timeout sweep' : 'an expired request, before the timeout sweep'
+    it(`GDASHEXPIREDHASH1220 (Samu 106347): ${when}: an expired answer on a row with another hash is a mismatch, never closed as expired`, async () => {
+      let a: Approval
+      if (sweep === null) {
+        a = withLife(request(), 3600)
+        expect(await postApprovalToGromzo(a, 'hu', fake(accepts).deps)).toBe('posted')
+      } else {
+        a = await postedThenExpired(sweep)
+      }
+      const f = fake((r) => (r.verb === 'decision_get' ? { ok: true, state: 'expired', hash: 'e'.repeat(64) } : { ok: true }))
+      expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'hash_mismatch' }])
+      expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
+      expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'failed', note: 'hash_mismatch' })
+      expect(f.alerts).toHaveLength(1)
+      expect(f.alerts[0]).toContain('hash-eltérés')
+    })
+  }
   it('getDecision: an expired row needs its hash like any other; an unknown state is still bad_reply', async () => {
     const get = (reply: Record<string, unknown>) => getDecision(fake(() => reply).deps.call, 'row-00000001')
     expect(await get({ ok: true, state: 'expired', hash: MXD_HASH })).toEqual({ ok: true, state: 'expired', hash: MXD_HASH })
