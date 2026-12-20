@@ -6,7 +6,7 @@
 // case is executed, every path lives in a scratch dir, and the ledger is a scratch file.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -485,6 +485,44 @@ describe('a word with an unbalanced `[`', () => {
       // a pattern that does not compile matches every entry (the strict side)
       expect(withLedger(`bash ${W}/[z-a]/install.sh`, lb).allow).toBe(false)
     } finally { rmSync(lb, { recursive: true, force: true }) }
+  })
+})
+
+// Samu F4 (48249, decided B in 106573): a glob cut its matches at 64, so a recorded path sorted after the 64th passed
+// (`for f in many/*/install.sh; do bash $f; done` in a folder of 82). The ledger question now walks the glob whole and
+// keeps the matches at or under a ledger path.
+describe('a glob over more than 64 entries', () => {
+  it('finds a recorded path wherever it sorts', () => {
+    const many = join(W, 'many82'); for (let k = 0; k < 82; k++) mkdirSync(join(many, 'd' + String(k).padStart(3, '0')), { recursive: true })
+    try {
+      for (const name of ['d000x', 'd040x', 'zz']) {
+        const L = join(many, name); mkdirSync(L); writeFileSync(join(L, 'install.sh'), 'echo hi')
+        for (const cmd of [`for f in ${many}/*/install.sh; do bash $f; done`, `cat ${many}/*/install.sh | bash`,
+          `cat ${many}/{a,*}/install.sh | bash`, `cat ${many}/**/install.sh | bash`]) {
+          expect(withLedger(cmd, L).allow, `${name}: ${cmd}`).toBe(false)
+        }
+        // a reader only, and a glob that reaches no recorded path, pass as before
+        expect(withLedger(`ls ${many}/*`, L).allow, name).toBe(true)
+        expect(withLedger(`cat ${many}/d01*/install.sh | bash`, L).allow, name).toBe(true)
+        rmSync(L, { recursive: true, force: true })
+      }
+      // reached through a symlink: the recorded real path counts
+      const real = join(W, 'realfetched82'); mkdirSync(real); writeFileSync(join(real, 'install.sh'), 'echo hi')
+      symlinkSync(real, join(many, 'zzlink'))
+      expect(withLedger(`cat ${many}/*/install.sh | bash`, real).allow).toBe(false)
+      rmSync(join(many, 'zzlink')); rmSync(real, { recursive: true, force: true })
+      // a recorded path below a later glob level
+      const deep = join(many, 'zz', 'x', 'deep'); mkdirSync(deep, { recursive: true }); writeFileSync(join(deep, 'install.sh'), 'echo hi')
+      expect(withLedger(`bash ${many}/*/x/*/install.sh`, deep).allow).toBe(false)
+      // NOT closed (a limit, Samu 106573 (4)): a brace word past 64 words is still cut; checked in a runner it denied
+      // inline code texts (12 on the 14-day corpus)
+      const items = Array.from({ length: 70 }, (_, k) => 'x' + k).join(',')
+      const zz = join(many, 'zz'); writeFileSync(join(zz, 'install.sh'), 'echo hi')
+      expect(withLedger(`cat ${many}/{${items},zz}/install.sh | bash`, zz).allow).toBe(true)
+      // a pattern that does not compile matches every entry and keeps the cut at 64, as before: walked whole, it read
+      // every level of the tree under an inline code text (1.5 s on the corpus)
+      expect(withLedger(`bash ${many}/[z-a]/install.sh`, zz).allow).toBe(true)
+    } finally { rmSync(many, { recursive: true, force: true }) }
   })
 })
 

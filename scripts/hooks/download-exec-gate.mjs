@@ -86,7 +86,9 @@
 // `npm test`, a test file then vitest, conftest.py then pytest, .vscode/tasks.json) and home places off the (f) list
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
-// Read and Write tools copying a downloaded text into an own file, `pnpm exec`, `node --import <URL>`, or other
+// Read and Write tools copying a downloaded text into an own file, a brace word that stands for more than 64 paths (cut
+// at 64: a recorded path after it passes; checked in a runner it denied inline code texts, Samu F4 / 106573) and a glob
+// whose walk reads more than GLOB_WALK entries (it falls back to the walk cut at 64), `pnpm exec`, `node --import <URL>`, or other
 // package managers (cargo install, go install, brew), a command word taken from a variable in other ways than the one
 // closed shape (card GHCOMMENTMALWAREFU1220): a whole-word `$T` or `${T}` whose value one plain or export assignment
 // in the same command gives is judged as that command too (`T=npx; $T -y <pkg>`, Samu F1; `E=env; $E -S '...'`, Samu
@@ -649,8 +651,22 @@ function braces(w) {
   walk(w)
   return out
 }
-function globbed(abs) {
+// Samu F4 (48249, decided B in 106573): with `ledger` (the question "does it reach a ledger path", hitsOf only), no
+// level is cut at 64, since a recorded path sorted after the 64th was never checked (`bash many/*/install.sh` in a
+// folder of 82). The last level's matches are kept only when they lie at or under a ledger path (under(), the real
+// path too), so the list is as long as the hits. Earlier levels are not narrowed by the ledger: a folder may reach it
+// through a symlink further down. A walk past GLOB_WALK entries falls back to the cut walk (as before, a limit).
+const GLOB_WALK = 20000
+class WalkedOut extends Error {}
+function globbed(abs, ledger = null) {
   if (!/[*?[]/.test(abs)) return [abs]
+  if (ledger) {
+    try { return globWalk(abs, ledger) } catch (e) { if (!(e instanceof WalkedOut)) throw e }
+  }
+  return globWalk(abs, null)
+}
+function globWalk(abs, ledger) {
+  let walked = 0
   let found = ['/']
   for (const part of abs.split('/').filter(Boolean)) {
     if (!/[*?[]/.test(part)) { found = found.map((d) => join(d, part)); continue }
@@ -660,15 +676,26 @@ function globbed(abs) {
     // gate errs to the strict side.
     const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
     let rx
-    try { rx = new RegExp('^' + lone.replace(/[.+^${}()|]/g, '\\$&').replace(/\\(?!\[)/g, '\\\\').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') } catch { rx = { test: () => true } }
-    found = found.flatMap((d) => { try { return readdirSync(d).filter((n) => rx.test(n)).map((n) => join(d, n)) } catch { return [] } }).slice(0, 64)
+    try { rx = new RegExp('^' + lone.replace(/[.+^${}()|]/g, '\\$&').replace(/\\(?!\[)/g, '\\\\').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') } catch { rx = { test: () => true, any: true } }
+    found = found.flatMap((d) => {
+      let names
+      try { names = readdirSync(d) } catch { return [] }
+      walked += names.length
+      if (ledger && walked > GLOB_WALK) throw new WalkedOut()
+      return names.filter((n) => rx.test(n)).map((n) => join(d, n))
+    })
+    // a pattern that does not compile matches every entry: it keeps the cut at 64 here too, as before (Samu 106573 (2))
+    if (!ledger || rx.any) found = found.slice(0, 64)
   }
-  return found.length ? found : [abs]
+  if (!found.length) return [abs]
+  return ledger ? found.filter((x) => under(x, ledger)) : found
 }
-function candidates(word, cwds, home, vars = {}) {
+// ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
+function candidates(word, cwds, home, vars = {}, ledger = null) {
   const ws = expandWord(word, home, vars)
   if (ws === null) return null
-  return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(c, w)))).flatMap(globbed)
+  return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(c, w))))
+    .flatMap((a) => globbed(a, ledger))
 }
 function under(p, ledger) {
   let real = p
@@ -1352,7 +1379,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const hits = []
     if (!ledger.length) return hits
     for (const w of pathWordsOf(p)) {
-      for (const c of candidates(w, cwds, home, vars) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
+      for (const c of candidates(w, cwds, home, vars, ledger) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
     const lit = literalHit(p)
     if (lit) hits.push({ w: lit.path, e: lit })
