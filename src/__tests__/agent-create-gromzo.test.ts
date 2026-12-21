@@ -89,7 +89,7 @@ describe('the capability probe, before every post', () => {
     const f = fake(() => ({ ok: false, error: 'unknown_verb' }))
     expect(await postAgentCreateToGromzo(a, 'hu', f.deps)).toBe('old_mxd')
     expect(f.alerts).toHaveLength(1)
-    expect(f.alerts[0]).toContain('a dashboardon dönthető el')  // not a Gromzo-only category: the dashboard still decides
+    expect(f.alerts[0]).toContain('A dashboardon dönthető el.')  // not a Gromzo-only category: the dashboard still decides
     expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
     expect(getApprovalGromzoPost(a.id)).toBeUndefined()
   })
