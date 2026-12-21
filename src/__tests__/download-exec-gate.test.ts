@@ -816,11 +816,17 @@ describe('a zsh glob qualifier', () => {
     const q = `${dl()}/d/*.sh(e:'source $REPLY':)`
     for (const cmd of [`zsh -c "print ${q}"`, `sudo zsh -c "print ${q}"`, `eval "print ${q}"`, `x=$(print ${q})`,
       `bash -c "zsh -c \\"print ${q}\\""`, `echo "print ${q}" | zsh`, `zsh <<'E'\nprint ${q}\nE`,
-      `bash -c "print ${q}"; zsh -c "print ${q}"`, `tmux new -d "print ${q}"`, `f() { print ${q} }; f`]) {
+      `bash -c "print ${q}"; zsh -c "print ${q}"`, `tmux new -d "print ${q}"`, `f() { print ${q} }; f`,
+      `timeout 5 zsh -c "print ${q}"`, `xargs -0 "print ${q}" < /dev/null`]) {
       expect(withLedger(cmd, rec).allow, cmd).toBe(false)
     }
     for (const cmd of [`bash -c "print ${q}"`, `sh scripts/q.sh P "select max(created_at), to_char(created_at,'YYYY-MM') from t"`,
-      `bash <<'E'\necho max(created_at) x\nE`, `bash -c 'x=$(echo max(created_at) y)'`, `bash -c 'f() { echo max(created_at); }; f'`]) {
+      `bash <<'E'\necho max(created_at) x\nE`, `bash -c 'x=$(echo max(created_at) y)'`, `bash -c 'f() { echo max(created_at); }; f'`,
+      // corpus36: a program behind a wrapper takes the quoted word as an argument; a function in a here-document fed to
+      // another program is no zsh text; a word piped into bash is bash's; eval in a bash text is bash's
+      `timeout 110 scripts/q.sh P "select left(user_id::text,8) u, count(1) from t"`,
+      `cat > w.js <<'E'\nfunction prune() {\n  keep.push(resetTimes[i])\n}\nE`, `python3 - <<'E'\nfunc f() { XCTAssertNil(plan.keep) }\nE`,
+      `echo "print ${q}" | bash`, `bash -c "eval \\"print ${q}\\""`]) {
       expect(withLedger(cmd, rec).allow, cmd).toBe(true)
     }
   }))
