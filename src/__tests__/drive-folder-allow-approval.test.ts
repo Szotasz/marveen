@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 
@@ -139,6 +139,14 @@ describe('filing a target request (POST /api/drive-folder-allow)', () => {
     expect(u).toContain('"/x/<U+00AB><U+00BB><U+201C><U+201D><U+201E><U+201F><U+2033><U+FF02>"')
     // each agent-given line holds exactly one pair of ASCII quotes, so nothing after it reads as outside the quote
     for (const line of [t, s, u].flatMap((x) => x.split('\n')).filter((l) => l.includes('"'))) expect(line.split('"').length, line).toBe(3)
+  })
+
+  it('every Quotation_Mark character and the double-prime look-alikes are escaped too (Dani 6441593125)', () => {
+    const more = ['\u2E42', '\u301D', '\u301E', '\u301F', '\u2036', '\u02BA', '\u02DD', '\u3003', '\u05F4', '\u2018', '\u201A', '\u2039', '\u300C', '\uFF62']
+    const v = renderDriveFolderAllow({ list: 'source', path: `/x/${more.join('')}`, name: `n${more.join(' ok ')}`, requested_by: 'marveen' }, 'h', 'en')
+    for (const c of more) expect(v, `U+${c.codePointAt(0)!.toString(16)}`).not.toContain(c)
+    expect(v).toContain('"/x/<U+2E42><U+301D><U+301E><U+301F><U+2036><U+02BA><U+02DD><U+3003><U+05F4><U+2018><U+201A><U+2039><U+300C><U+FF62>"')
+    for (const line of v.split('\n').filter((l) => l.includes('"'))) expect(line.split('"').length, line).toBe(3)
   })
 
   it('12 IDs go, 13 do not; a repeated ID and an already listed ID are refused by name', async () => {
@@ -283,6 +291,27 @@ describe('a source request (Samu 48842)', () => {
     refused.push(join(SANDBOX, 'link'))
     for (const p of refused) expect((await source(p)).status, p).toBe(400)
     expect(db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 })
+  })
+
+  it('a linked store outside the install root: a folder above its real place is refused, a folder beside it is not (Samu, Dani 6441593125)', () => {
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'drive-store-elsewhere-')))
+    const realStore = join(elsewhere, 'adat', 'store')
+    const beside = join(elsewhere, 'adat', 'szamlak')
+    mkdirSync(realStore, { recursive: true })
+    mkdirSync(beside, { recursive: true })
+    const kept = `${STORE}.kept`
+    renameSync(STORE, kept)
+    symlinkSync(realStore, STORE)
+    try {
+      expect(dfa.sourceFolderProblem(join(elsewhere, 'adat'))).toEqual({ problem: 'path is a folder above the store' })
+      expect(dfa.sourceFolderProblem(elsewhere)).toEqual({ problem: 'path is a folder above the store' })
+      expect(dfa.sourceFolderProblem(realStore)).toEqual({ problem: 'path is the store or a folder under it' })
+      expect(dfa.sourceFolderProblem(beside)).toEqual({ resolved: beside })
+    } finally {
+      rmSync(STORE)
+      renameSync(kept, STORE)
+      rmSync(elsewhere, { recursive: true, force: true })
+    }
   })
 
   it('a folder replaced by a link after the filing: refused at approval, nothing written', async () => {
