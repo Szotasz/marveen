@@ -1116,6 +1116,23 @@ describe('an array assignment element reaching a recorded path', () => {
     }
   }))
 
+  // Samu 49502: an element that is only a part of the run path, as a plain variable's value is (that pair was refused)
+  it('is refused where an element is a part of the run path', () => inDl((_dir, file) => {
+    for (const cmd of [`a=(${D()}/dl); sh $a/install.sh`, `a=(${D()}/d*); sh $a/install.sh`,
+      `a=(${D()} dl); sh $a[1]/$a[2]/install.sh`, `a=(${D()} dl); sh \${a[1]}/\${a[2]}/install.sh`,
+      `a=(${D()} dl); sh "\${a[0]}/\${a[1]}/install.sh"`, `a=(${D()}/dl); sh "\${a[@]}/install.sh"`,
+      `a=(q ${D()}/dl); sh $a[2]/install.sh`, `a=(dl); sh ${D()}/$a/install.sh`, `a=(install.sh); sh ${D()}/dl/$a`,
+      `local a=(${D()}/dl); sh $a/install.sh`, `a+=(${D()}/dl); sh $a/install.sh`, `a=(q); a+=(${D()}/dl); sh $a/install.sh`, `a=(${D()}/dl); cd $a && sh install.sh`,
+      `a=${D()}/dl; sh $a/install.sh`]) {
+      expect(withLedger(cmd, file).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`a=(${D()}/dl); ls $a/install.sh`, `a=(${D()}/dl); echo $a/install.sh`, `a=(${D()}/x); sh $a/install.sh`,
+      // a scalar's subscript: zsh reads its first character, bash a literal [1]
+      `x=${D()}/dl; sh $x[1]/install.sh`]) {
+      expect(withLedger(cmd, file).allow, cmd).toBe(true)
+    }
+  }))
+
   it('passes a reader, another place, and an argument that only looks like an assignment', () => inDl((_dir, file) => {
     for (const cmd of [`a=('${D()}/d*/install.sh'); echo $a`, `a=(${D()}/d*/install.sh); ls -l $a`,
       `a=(${D()}/x*/install.sh); bash $a`, `a=(foo bar); echo $a`, `a=(foo bar); bash ${D()}/x/install.sh`,
