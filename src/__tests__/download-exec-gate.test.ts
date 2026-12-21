@@ -783,6 +783,88 @@ describe('a bracket class with a collating or equivalence element', () => {
   })
 })
 
+// Samu F10 (106796, route A; each reading measured the same with printf in /bin/bash 3.2.57 and zsh 5.9): a quoted or
+// escaped glob sign is literal, and `\x` inside a class is a literal x. shellWords dropped the quote or backslash
+// before the walk, so `'*'` globbed and `[i\]]` lost its escaped `]`.
+describe('a quoted or escaped glob sign', () => {
+  const dl = () => join(W, 'dlesc')
+  const run = (word: string, rec: string) => withLedger(`bash ${dl()}/${word}`, join(dl(), rec)).allow
+  const inDl = (body: () => void) => {
+    mkdirSync(dl(), { recursive: true }); for (const n of ['install.sh', 'i.sh', 'b.sh', '].sh']) writeFileSync(join(dl(), n), 'echo hi')
+    try { body() } finally { rmSync(dl(), { recursive: true, force: true }) }
+  }
+
+  it('reads a partly quoted word by its quoting', () => inDl(() => {
+    // the shell globs only the unquoted part
+    expect(run(`'*'.sh`, 'install.sh'), `dl/'*'.sh`).toBe(true)
+    expect(run(`"*".sh`, 'install.sh'), `dl/"*".sh`).toBe(true)
+    expect(run(String.raw`\*.sh`, 'install.sh'), String.raw`dl/\*.sh`).toBe(true)
+    expect(withLedger(`bash "${dl()}/"*.sh`, join(dl(), 'install.sh')).allow, `"dl/"*.sh`).toBe(false)
+    expect(run(String.raw`[i\]].sh`, 'i.sh'), String.raw`dl/[i\]].sh`).toBe(false)
+    expect(run(String.raw`[x\]].sh`, '].sh'), String.raw`dl/[x\]].sh`).toBe(false)
+    // a recorded file whose name holds the sign is reached by its literal name, quoted or escaped
+    writeFileSync(join(dl(), '*.sh'), 'echo hi')
+    for (const w of [`'*.sh'`, String.raw`\*.sh`, `"*".sh`]) expect(run(w, '*.sh'), w).toBe(false)
+    // a quoted sign inside a class is literal too
+    expect(run(`[a'-'c].sh`, 'b.sh')).toBe(true)
+    // the same word written quoted and bare in one segment: the bare one still globs
+    expect(withLedger(`cat '${dl()}/*.sh' ${dl()}/*.sh | bash`, join(dl(), 'install.sh')).allow).toBe(false)
+    // an escaped sign next to a bare one: `\**.sh` is a literal `*` and then anything (`*.sh` only)
+    expect(run(String.raw`\**.sh`, '*.sh')).toBe(false)
+    expect(run(String.raw`\**.sh`, 'install.sh')).toBe(true)
+  }))
+
+  it('gives a quoted path without a glob back as written', () => inDl(() => {
+    // a class sign in quotes is escaped in the glob form; the path that reaches the ledger check has no backslash
+    writeFileSync(join(dl(), 'my-tool!^.sh'), 'echo hi')
+    for (const w of [`'my-tool!^.sh'`, `"my-tool!^.sh"`, String.raw`my\-tool\!\^.sh`, `'my-'tool!^.sh`]) expect(run(w, 'my-tool!^.sh'), w).toBe(false)
+    // through `..`, so the word's text is not the recorded path and only the resolved path can reach it
+    expect(run(`../dlesc/'my-tool!^.sh'`, 'my-tool!^.sh')).toBe(false)
+    // an unmatched pattern stays as written (bash; zsh refuses to run it): a recorded name not on disk is that name
+    const gone = join(realpathSync(dl()), 'a-*.sh')
+    expect(judge(`bash ${dl()}/'a-'*.sh`, { ledger: [{ path: gone, real: gone }] }).allow).toBe(false)
+    expect(judge(`bash ${dl()}/../dlesc/'a-'*.sh`, { ledger: [{ path: gone, real: gone }] }).allow).toBe(false)
+    // a `[` whose only `]` is escaped opens no class (bash reads it literally, zsh refuses it as a bad pattern)
+    expect(run(String.raw`[[.i\]nstall.sh`, 'install.sh')).toBe(true)
+  }))
+
+  it('reads \\x as a literal x inside a class and outside it', () => inDl(() => {
+    // outside: an escaped `?` or `[` matches only itself
+    expect(run(String.raw`install\?sh`, 'install.sh')).toBe(true)
+    expect(run(`install?sh`, 'install.sh')).toBe(false)
+    expect(run(String.raw`\[i].sh`, 'i.sh')).toBe(true)
+    // inside: an escaped `-` is no range, an escaped `!` does not negate, an escaped `]` is a member and closes nothing
+    expect(run(String.raw`[a\-c].sh`, 'b.sh')).toBe(true)
+    expect(run(`[a-c].sh`, 'b.sh')).toBe(false)
+    expect(run(String.raw`[\!a].sh`, 'b.sh')).toBe(true)
+    expect(run(`[!a].sh`, 'b.sh')).toBe(false)
+    expect(run(String.raw`[\]].sh`, '].sh')).toBe(false)
+    expect(run(String.raw`[\]]nstall.sh`, 'install.sh')).toBe(true)
+  }))
+
+  // the walk past its budget (#3719) gets the parts in glob form too: a quoted sign in a fixed part or a glob part is
+  // read there as the walk reads it, so the recorded path is still found
+  it('is read the same in a walk past its budget', () => {
+    const big = join(W, 'walk-esc'); mkdirSync(big)
+    try {
+      for (let i = 0; i < 210; i++) { const d = join(big, 'node_modules', String(i).padStart(3, '0')); mkdirSync(d, { recursive: true }); for (let k = 0; k < 100; k++) writeFileSync(join(d, 'o' + k), '') }
+      // behind the 64 entries the cut walk keeps, so only the walk past its budget can find it
+      const deep = join(big, 'node_modules', '209', 'my-x'); mkdirSync(deep, { recursive: true }); const f = join(deep, 'install.sh'); writeFileSync(f, 'echo hi')
+      for (const cmd of [`bash '${big}'/**/install.sh`, `bash ${big}/**/'my-x'/install.sh`, `bash ${big}/**/'my-'*/install.sh`,
+        `cat "${big}"/**/my-x/install.sh | bash`, String.raw`bash ${big}/**/my\-x/install.sh`]) {
+        expect(withLedger(cmd, f).allow, cmd).toBe(false)
+      }
+      // a reader passes; a quoted `*` is a folder named `*`, which the recorded path is not in
+      expect(withLedger(`cat '${big}'/**/install.sh`, f).allow).toBe(true)
+      expect(withLedger(`bash ${big}/**/'*'/install.sh`, f).allow).toBe(true)
+      // a quoted `*` in a fixed part is a name, read as the disk reads it (another case where the disk folds case)
+      const star = join(big, 'node_modules', '209', 'a*b'); mkdirSync(star); const s = join(star, 'run.sh'); writeFileSync(s, 'echo hi')
+      expect(withLedger(`bash ${big}/**/'a*b'/run.sh`, s).allow).toBe(false)
+      if (existsSync(join(big, 'node_modules', '209', 'A*B'))) expect(withLedger(`bash ${big}/**/'A*B'/run.sh`, s).allow).toBe(false)
+    } finally { rmSync(big, { recursive: true, force: true }) }
+  })
+})
+
 describe('sourceOwner', () => {
   it('reads the GitHub owner, marks other remotes foreign, and ignores local paths', () => {
     expect(sourceOwner('https://github.com/Szotasz/marveen.git')).toBe('Szotasz')

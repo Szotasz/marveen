@@ -661,8 +661,35 @@ const GLOB_WALK = 20000
 class WalkedOut extends Error {
   constructor(links) { super('walked out'); this.links = links }
 }
+// Samu F10 (106796, route A): a path reaches the walk in its glob form, where every backslash escapes the next
+// character (globWords): `\*` is a literal `*`, `\\` a literal backslash. hasGlob: an unescaped `*`, `?` or `[`.
+function hasGlob(s) {
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\') i++
+    else if (s[i] === '*' || s[i] === '?' || s[i] === '[') return true
+  }
+  return false
+}
+const unescapeGlob = (s) => s.replace(/\\(.)/gs, '$1')
+// A glob part for globRx: a `[` with no `]` after it is a literal character to the shell, and the other glob characters
+// around it still expand (`d*[` finds `d[`, Samu R1 48247); as a RegExp it threw, and the hook failed closed on the
+// whole command (`grep "x\["`, measured 2026-12-20). Escaped characters are skipped: `\[` is no class opening and `\]`
+// closes none (Samu F10).
+function loneOf(part) {
+  let lone = ''
+  for (let i = 0; i < part.length; i++) {
+    if (part[i] === '\\') { lone += part.slice(i, i + 2); i++; continue }
+    let closes = false
+    for (let k = i + 1; part[i] === '[' && k < part.length; k++) {
+      if (part[k] === '\\') k++
+      else if (part[k] === ']') { closes = true; break }
+    }
+    lone += part[i] === '[' && !closes ? '\\[' : part[i]
+  }
+  return lone
+}
 function globbed(abs, ledger = null) {
-  if (!/[*?[]/.test(abs)) return [abs]
+  if (!hasGlob(abs)) return [unescapeGlob(abs)]
   if (ledger) {
     try { return globWalk(abs, ledger) } catch (e) {
       if (!(e instanceof WalkedOut)) throw e
@@ -682,14 +709,14 @@ function globbed(abs, ledger = null) {
 function walkedOut(abs, ledger, links) {
   const parts = abs.split('/').filter(Boolean)
   const fixed = []
-  for (const part of parts) { if (/[*?[]/.test(part)) break; fixed.push(part) }
+  // the parts are in glob form (Samu F10): an escaped sign is a literal character, as in globWalk
+  for (const part of parts) { if (hasGlob(part)) break; fixed.push(unescapeGlob(part)) }
   const tests = parts.map((part, pi) => {
     if (part === '**' && pi < parts.length - 1) return '**'
     // a fixed part names an entry as the disk reads it (Samu 106886): another case or Unicode form of the same entry,
     // or a link to the same place, is the same name (both resolved, never lowercased)
-    if (!/[*?[]/.test(part)) return (n, dir) => n === part || sameEntry(dir, part, n)
-    const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
-    try { const rx = new RegExp('^' + globRx(lone) + '$'); return (n) => rx.test(n) } catch { return () => true }
+    if (!hasGlob(part)) { const name = unescapeGlob(part); return (n, dir) => n === name || sameEntry(dir, name, n) }
+    try { const rx = new RegExp('^' + globRx(loneOf(part)) + '$'); return (n) => rx.test(n) } catch { return () => true }
   })
   // the pattern with its fixed start in the form the disk stores (the ledger keeps that form as `real`)
   const start = '/' + fixed.join('/')
@@ -741,11 +768,14 @@ const POSIX_CLASS = {
   alpha: 'a-zA-Z', digit: '0-9', alnum: 'a-zA-Z0-9', upper: 'A-Z', lower: 'a-z', xdigit: '0-9A-Fa-f', space: '\\s',
   blank: ' \\t', word: '\\w', punct: '!-\\/:-@\\[-`{-~', cntrl: '\\x00-\\x1f\\x7f', print: '\\x20-\\x7e', graph: '\\x21-\\x7e',
 }
+// Samu F10 (106796 c): `\x` is a literal x, inside a class and outside it, and an escaped `]` does not close a class
+// (`[i\]]` is i or `]`, `[a\-c]` is a, `-` or c, `[\!a]` does not negate: measured the same in /bin/bash and zsh).
+const litRx = (x) => (/[A-Za-z0-9]/.test(x) ? x : '\\' + x)
 function globRx(lone) {
   let out = ''
   for (let i = 0; i < lone.length; i++) {
     const c = lone[i]
-    if (c === '\\') { if (lone[i + 1] === '[') { out += '\\['; i++ } else out += '\\\\'; continue }
+    if (c === '\\') { out += litRx(lone[i + 1] ?? '\\'); i++; continue }
     if (c === '[') {
       let j = i + 1
       const neg = lone[j] === '!' || lone[j] === '^'
@@ -762,6 +792,7 @@ function globRx(lone) {
           if (set === undefined) throw new Error('unknown class')
           body += set; j = k + 2; continue
         }
+        if (lone[j] === '\\') { body += litRx(lone[j + 1] ?? '\\'); j += 2; continue }
         body += /[\\\]\[^]/.test(lone[j]) ? '\\' + lone[j] : lone[j]
         j++
       }
@@ -803,14 +834,10 @@ function globWalk(abs, ledger) {
       found = ledger ? all : all.slice(0, 64)
       continue
     }
-    if (!/[*?[]/.test(part)) { found = found.map((d) => join(d, part)); continue }
-    // a `[` with no `]` after it is a literal character to the shell, and the other glob characters around it still
-    // expand (`d*[` finds `d[`, Samu R1 48247); as a RegExp it threw, and the hook failed closed on the whole command
-    // (`grep "x\["`, measured 2026-12-20). A pattern that still does not compile (`[z-a]`) matches every entry: the
-    // gate errs to the strict side.
-    const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
+    if (!hasGlob(part)) { found = found.map((d) => join(d, unescapeGlob(part))); continue }
+    // A pattern that does not compile (`[z-a]`) matches every entry: the gate errs to the strict side.
     let rx
-    try { rx = new RegExp('^' + globRx(lone) + '$') } catch { rx = { test: () => true } }
+    try { rx = new RegExp('^' + globRx(loneOf(part)) + '$') } catch { rx = { test: () => true } }
     found = found.flatMap((d) => {
       let ents
       try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
@@ -825,12 +852,13 @@ function globWalk(abs, ledger) {
     // reads such a part as matching every name.
     if (!ledger) found = found.slice(0, 64)
   }
-  if (!found.length) return [abs]
+  if (!found.length) return [unescapeGlob(abs)]
   return ledger ? found.filter((x) => under(x, ledger)) : found
 }
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
-function candidates(word, cwds, home, vars = {}, ledger = null) {
-  const ws = expandWord(word, home, vars)
+// glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
+function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined) {
+  const ws = expandWord(glob ?? (typeof word === 'string' ? word.replace(/\\/g, '\\\\') : word), home, vars)
   if (ws === null) return null
   return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(c, w))))
     .flatMap((a) => globbed(a, ledger))
@@ -916,19 +944,33 @@ function envClosedText(words) {
 function segmentParts(seg) {
   let words
   let dynFlags
-  try { words = shellWords(seg); dynFlags = expandedWords(seg) } catch { words = seg.trim().split(/\s+/) }
+  let globs
+  try { words = shellWords(seg); dynFlags = expandedWords(seg); globs = globWords(seg) } catch { words = seg.trim().split(/\s+/) }
   if (!dynFlags || dynFlags.length !== words.length) dynFlags = words.map((w) => /[$`]/.test(w))
+  // a glob form only where it is the word, escapes aside (else the word is read as before: the strict side)
+  if (!globs || globs.length !== words.length) globs = []
   const plain = []; const outs = []; const ins = []; const plainDyn = []
   // Samu B5 (#3694): a subshell's parentheses stay on its first and last word (`(cd dir`, `make)`); unquoted, they
   // are no part of the word
-  const kept = words.map((w, k) => {
+  const unparen = (w, k) => {
     let x = w
     if (k === 0) x = x.replace(/^\(+/, '')
     if (!x.includes('(')) x = x.replace(/\)+$/, '')
-    return { x, d: dynFlags[k], keep: x !== '' || w === '' }
+    return x
+  }
+  const kept = words.map((w, k) => {
+    const x = unparen(w, k)
+    return { x, d: dynFlags[k], g: globs[k] === undefined ? undefined : unparen(globs[k], k), keep: x !== '' || w === '' }
   }).filter((o) => o.keep)
   words = kept.map((o) => o.x)
   const flags = kept.map((o) => o.d)
+  // Samu F10: the word -> its glob form; a word written twice with two different forms keeps none (read as before)
+  const globOf = new Map()
+  for (const o of kept) {
+    if (o.g === undefined || unescapeGlob(o.g) !== o.x) continue
+    globOf.set(o.x, globOf.has(o.x) && globOf.get(o.x) !== o.g ? null : o.g)
+  }
+  for (const [w, g] of globOf) if (g === null) globOf.delete(w)
   for (let k = 0; k < words.length; k++) {
     const w = words[k]
     let m = REDIR_OUT.exec(w)
@@ -949,7 +991,34 @@ function segmentParts(seg) {
   const cmd = lc(basename(plain[ci] ?? ''))
   const env = plain.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))
   return { words: plain, ci, cmd, args: plain.slice(ci + 1), dyn: plainDyn.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/'),
-    bare: plain[ci] === undefined }
+    bare: plain[ci] === undefined, globOf }
+}
+
+// Samu F10 (106796, route A): per word of shellWords(text), its glob form. shellWords drops a quote or a backslash
+// before the glob sees the word, so `'*'`, `"*"` and `\*` reached the walk as a bare `*` and globbed; the shell does
+// not glob them. Here a character that came quoted or escaped keeps a backslash before it when it is a glob sign
+// (`*`, `?`, `[`, `]`, and `!`, `^`, `-` for a class) or a backslash, and every literal backslash is written `\\`:
+// unescapeGlob gives the word back.
+// The walk then reads `\x` as a literal x (hasGlob, globRx).
+function globWords(text) {
+  const out = []; let cur = null; let i = 0
+  const push = () => { if (cur !== null) out.push(cur); cur = null }
+  const lit = (ch) => (/[*?[\]\\!^-]/.test(ch) ? '\\' + ch : ch)
+  while (i < text.length) {
+    const c = text[i]
+    if (/\s/.test(c)) { push(); i++; continue }
+    cur ??= ''
+    if (c === "'") { const e = text.indexOf("'", i + 1); const end = e === -1 ? text.length : e; for (const ch of text.slice(i + 1, end)) cur += lit(ch); i = end + 1; continue }
+    if (c === '"') {
+      let j = i + 1
+      while (j < text.length && text[j] !== '"') { if (text[j] === '\\' && j + 1 < text.length && /[$`"\\\n]/.test(text[j + 1])) { cur += lit(text[j + 1]); j += 2; continue } cur += lit(text[j]); j++ }
+      i = j + 1; continue
+    }
+    if (c === '\\' && i + 1 < text.length) { cur += lit(text[i + 1]); i += 2; continue }
+    cur += c === '\\' ? '\\\\' : c; i++
+  }
+  push()
+  return out
 }
 
 // Per word of shellWords(text): whether the shell expands something in it (a `$` or a backtick outside single
@@ -1066,7 +1135,7 @@ function cwdsOf(texts, cwd, home, vars) {
       if (p.cmd === 'cd' || p.cmd === 'pushd') target = p.args.find((a) => !a.startsWith('-')) ?? home
       else if (p.cmd === 'git' && gitSub(p.args).chdir !== null) target = gitSub(p.args).chdir
       else continue
-      const c = candidates(target, cwds, home, vars)
+      const c = candidates(target, cwds, home, vars, null, p.globOf?.get(target))
       if (c === null) { unknown = true; continue }
       for (const x of c) if (!cwds.includes(x)) cwds.push(x)
     }
@@ -1542,7 +1611,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const hits = []
     if (!ledger.length) return hits
     for (const w of pathWordsOf(p)) {
-      for (const c of candidates(w, cwds, home, vars, ledger) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
+      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w)) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
     const lit = literalHit(p)
     if (lit) hits.push({ w: lit.path, e: lit })
@@ -1569,7 +1638,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
       const from = [...pathWordsOf(p), ...(p.cmd === 'patch' ? [optValue(p.args, ['-i', '--input'])] : [])].filter(Boolean)
       if (pipedIn(i)) from.push(...pathWordsOf(segs[i - 1]))
       for (const w of from) {
-        for (const c of candidates(w, cwds, home, vars) ?? []) {
+        for (const c of candidates(w, cwds, home, vars, null, p.globOf?.get(w) ?? (pipedIn(i) ? segs[i - 1].globOf?.get(w) : undefined)) ?? []) {
           const place = under(c, ledger) ? 'the download ledger' : receivedPlace(c, home)
           if (place) return deny(`\`${p.cmd === 'patch' ? 'patch' : 'git ' + gitSub(p.args).sub}\` applies \`${w}\`, which lies in ${place}. A patch received from outside (a comment, a download) is not applied: write the change in our own worktree and review it. A patch made with \`git diff\` in our own worktree, or kept in the session scratchpad, passes.`)
         }
