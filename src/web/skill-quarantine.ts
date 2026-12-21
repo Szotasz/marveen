@@ -181,6 +181,8 @@ export function targetRoot(target: SkillTarget): string {
 }
 
 const ID_RE = /^[a-z0-9-]{1,80}--[0-9a-f]{12}$/
+/** The pending id's shape (SKILLAPPROVEGZ1221: a skill_approve spec is checked against it). */
+export const PENDING_ID_RE: RegExp = ID_RE
 
 function newId(name: string): string {
   const slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'skill'
@@ -953,7 +955,7 @@ export function quarantineOn(read: () => unknown = () => getEffectiveSettingValu
 
 export type SkillAuditLine = {
   at: string
-  event: 'live_unquarantined' | 'held_unquarantined' | 'superseded_unquarantined' | 'package_install_scanned'
+  event: 'live_unquarantined' | 'held_unquarantined' | 'superseded_unquarantined' | 'package_install_scanned' | 'approved_gromzo'
   id: string
   name: string
   source: PendingSource | 'agent-package'
@@ -967,6 +969,8 @@ export type SkillAuditLine = {
   why?: string
   // superseded_unquarantined only: the proposal that took its place.
   supersededBy?: { id: string; hash: string | null; proposedBy: string | null }
+  // approved_gromzo only (SKILLAPPROVEGZ1221): the owner's Gromzo approval that put it live.
+  approval?: { via: 'gromzo'; id: string }
 }
 
 export function appendSkillAudit(line: SkillAuditLine, file = join(STORE_DIR, SKILL_AUDIT_FILE)): void {

@@ -31,6 +31,7 @@ import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
 import { SETTING_CHANGE_CATEGORY, renderSettingChange, verifiedSettingChange } from './setting-change-spec.js'
+import { SKILL_APPROVE_CATEGORY, skillApproveCardText } from './skill-approve-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
@@ -48,6 +49,8 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   calendar_invite: { kind: CALENDAR_INVITE_CATEGORY, gate: CALENDAR_INVITE_CATEGORY, label: CALENDAR_INVITE_CATEGORY, notDone: 'a naptár-művelet NEM kapott jóváhagyást', title: { hu: calendarInviteTitle('hu'), en: calendarInviteTitle('en') } },
   // GSETTINGGROMZO1220: approved only here (db.ts GROMZO_ONLY_APPROVAL_CATEGORIES); the consumer writes the setting
   setting_change: { kind: SETTING_CHANGE_CATEGORY, gate: SETTING_CHANGE_CATEGORY, label: SETTING_CHANGE_CATEGORY, notDone: 'a beállítás NEM változott', title: { hu: 'Munkamappa módosítása', en: 'Change the work folder' } },
+  // SKILLAPPROVEGZ1221: approved only here, as setting_change; the consumer puts the quarantined skill live
+  skill_approve: { kind: SKILL_APPROVE_CATEGORY, gate: SKILL_APPROVE_CATEGORY, label: SKILL_APPROVE_CATEGORY, notDone: 'a skill NEM élesedett', title: { hu: 'Skill élesítése', en: 'Put a skill live' } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -93,6 +96,12 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
     const spec = verifiedSettingChange(approval)
     const deadline = decisionDeadline(deadlineAt, lang)
     return spec ? renderSettingChange(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
+  }
+  if (approval.category === SKILL_APPROVE_CATEGORY) {
+    // the quarantined skill is read now and must still hash to the request's skill hash (skillApproveCardText)
+    const text = skillApproveCardText(approval, lang)
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return text ? text + (deadline ? `\n\n${deadline}` : '') : null
   }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     return gate ? renderPermissionChange(gate, lang) : null

@@ -38,6 +38,7 @@ import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY, openCapRefusal } from '../
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
 import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
 import { fileSettingChange, SETTING_CHANGE_CATEGORY } from '../setting-change-approval.js'
+import { fileSkillApprove, SKILL_APPROVE_CATEGORY } from '../skill-approve-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -883,6 +884,37 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // POST /api/skills/pending/<id>/request-approval -- SKILLAPPROVEGZ1221: the main agent asks the owner to approve a
+  // quarantined skill on a Gromzo card (the owner's rule: approvals only in Gromzo). The request approves nothing: the
+  // server reads the quarantined skill itself (no body is read) and opens a skill_approve approval bound to its hash,
+  // approved only on the owner's Gromzo app; only that approval puts the skill live (skill-approve-approval.ts). One
+  // skill, one card, one hash; an open request for the same id and hash is handed back. A sub-agent token is refused.
+  const skillApproveMatch = path.match(/^\/api\/skills\/pending\/([^/]+)\/request-approval$/)
+  if (skillApproveMatch && method === 'POST') {
+    if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) {
+      json(res, { error: 'A skill_approve request is filed by the main agent only; a sub-agent token cannot file one' }, 403)
+      return true
+    }
+    let pendingId: string
+    try { pendingId = decodeURIComponent(skillApproveMatch[1]) } catch { json(res, { error: 'Pending skill not found' }, 404); return true }
+    const lang = approvalTextLang()
+    const r = fileSkillApprove(pendingId, gromzoInstallDeps.gromzoSource(), lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'skill_approve request filed, but the owner could NOT be notified')
+      }
+    } else if (r.status === 200 && r.body.existing === true && typeof r.body.approvalId === 'string') {
+      // the open request is the one to approve; a card that never went out is posted again, as for setting_change
+      const open = getApproval(r.body.approvalId)
+      if (open?.status === 'pending') repostIfNeverPosted((a, l) => postApprovalToGromzo(a, l), open, lang)
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/approvals -- create new approval request
   if (path === '/api/approvals' && method === 'POST') {
     let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown; for_agent?: unknown }
@@ -916,8 +948,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // SCHEDPROPOSAL1126: likewise schedule_change (filed by POST /api/schedule-proposals with its stored spec).
     // VOICEACTION1204: likewise voice_action (filed by POST /api/voice-actions with its stored text).
     // GSETTINGGROMZO1220: likewise setting_change (filed by POST /api/setting-proposals with its stored spec).
+    // SKILLAPPROVEGZ1221: likewise skill_approve (filed by POST /api/skills/pending/<id>/request-approval).
     if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY
-      || category.trim() === SETTING_CHANGE_CATEGORY) {
+      || category.trim() === SETTING_CHANGE_CATEGORY || category.trim() === SKILL_APPROVE_CATEGORY) {
       json(res, { error: `category ${category.trim()} is reserved for the server` }, 403)
       return true
     }

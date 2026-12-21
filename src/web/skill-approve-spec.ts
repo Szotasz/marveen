@@ -1,0 +1,114 @@
+// SKILLAPPROVEGZ1221: the stored request behind a skill_approve approval: one quarantined skill (its pending id, name
+// and directory hash), which the owner approves on the Gromzo app only and the server then puts live through
+// approvePending with that very hash. This file holds what the Gromzo post, the filing and the consumer all need (the
+// content check, the owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are
+// in skill-approve-approval.ts. The setting_change pattern (setting-change-spec.ts).
+import { createHash } from 'node:crypto'
+import { getDb, type Approval } from '../db.js'
+import { PENDING_ID_RE, SKILL_HOLD_PATTERNS, getPending, type PendingSkill, type SkillTarget } from './skill-quarantine.js'
+import { isRequesterName } from './permission-change-spec.js'
+
+export const SKILL_APPROVE_CATEGORY = 'skill_approve'
+
+/** id, name, hash: the quarantined skill the owner approves (the hash binds its files). proposed_by: the agent that
+ *  proposed it, null when the proposal carried none. replaces: a replacement of a live skill, not a new one. target:
+ *  where it goes live (who sees it). */
+export interface SkillApproveSpec { id: string; name: string; hash: string; proposed_by: string | null; replaces: boolean; target: SkillTarget }
+
+const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
+const SPEC_FIELDS = ['hash', 'id', 'name', 'proposed_by', 'replaces', 'target']
+const NAME_RE = /^[a-z0-9][a-z0-9_.-]{0,79}$/i
+
+function targetProblem(t: unknown): boolean {
+  if (typeof t !== 'object' || t === null || Array.isArray(t)) return true
+  const o = t as Record<string, unknown>
+  if (o.scope === 'global' || o.scope === 'project') return Object.keys(o).length !== 1
+  return !(o.scope === 'agent' && Object.keys(o).length === 2 && isRequesterName(o.agent))
+}
+
+/** The first problem of a spec's CONTENT as an error text; null when it may be filed or applied (the consumer checks
+ *  this after the hash too, as setting_change does). */
+export function skillApproveSpecProblem(spec: unknown): string | null {
+  if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return 'spec must be an object'
+  const s = spec as Record<string, unknown>
+  if (Object.keys(s).sort().join(',') !== SPEC_FIELDS.join(',')) return 'spec must have exactly id, name, hash, proposed_by, replaces and target'
+  if (typeof s.id !== 'string' || !PENDING_ID_RE.test(s.id)) return 'id must be a pending skill id'
+  if (typeof s.name !== 'string' || !NAME_RE.test(s.name)) return 'name must be a skill name'
+  if (typeof s.hash !== 'string' || !/^[0-9a-f]{64}$/.test(s.hash)) return 'hash must be a sha256 hex'
+  if (s.proposed_by !== null && !isRequesterName(s.proposed_by)) return 'proposed_by must be an agent name or null'
+  if (typeof s.replaces !== 'boolean') return 'replaces must be a boolean'
+  if (targetProblem(s.target)) return 'target must be a skill target'
+  return null
+}
+
+/** The spec of a quarantined skill as getPending read it now. */
+export function skillApproveSpecOf(p: Pick<PendingSkill, 'id' | 'name' | 'hash' | 'proposedBy' | 'replaces' | 'target'>): SkillApproveSpec {
+  const target: SkillTarget = p.target.scope === 'agent' ? { scope: 'agent', agent: p.target.agent } : { scope: p.target.scope }
+  return { id: p.id, name: p.name, hash: p.hash, proposed_by: p.proposedBy ?? null, replaces: !!p.replaces, target }
+}
+
+/** The scan's findings as counts: the strong shapes (SKILL_HOLD_PATTERNS) and the audit-only ones, with the strong
+ *  shapes' names (our own pattern names, never an excerpt or a file's text). */
+export function scanSummary(report: Pick<PendingSkill['report'], 'findings' | 'findingsTruncated'>): { strong: number; audit: number; strongNames: string[]; truncated: boolean } {
+  let strong = 0
+  let audit = 0
+  const names = new Set<string>()
+  for (const f of report.findings) {
+    if (SKILL_HOLD_PATTERNS.has(f.pattern)) { strong++; names.add(f.pattern) } else audit++
+  }
+  return { strong, audit, strongNames: [...names].sort(), truncated: report.findingsTruncated }
+}
+
+function targetText(t: SkillTarget, hu: boolean): string {
+  if (t.scope === 'global') return hu ? 'globális (minden ügynök látja)' : 'global (every agent sees it)'
+  if (t.scope === 'project') return hu ? 'a projekt mappája (minden ügynök látja)' : 'the project folder (every agent sees it)'
+  return hu ? `csak ${t.agent}` : `${t.agent} only`
+}
+
+/** The owner's text: built from the stored spec and the quarantined skill's file list and scan, read when the hash
+ *  still matched (verifiedSkillApprove). The proposal's own words (its reason, SKILL.md) are never on the card. */
+export function renderSkillApprove(spec: SkillApproveSpec, files: string[], report: Pick<PendingSkill['report'], 'findings' | 'findingsTruncated'>, hash: string, lang: 'hu' | 'en'): string {
+  const hu = lang === 'hu'
+  const s = scanSummary(report)
+  const scan = hu
+    ? `Ellenőrzés: ${s.strong + s.audit} lelet (erős: ${s.strong}, csak naplózott: ${s.audit})${s.strongNames.length ? `; erős minták: ${s.strongNames.join(', ')}` : ''}${s.truncated ? '; a lelet-lista csonka' : ''}.`
+    : `Scan: ${s.strong + s.audit} findings (strong: ${s.strong}, audit only: ${s.audit})${s.strongNames.length ? `; strong shapes: ${s.strongNames.join(', ')}` : ''}${s.truncated ? '; the findings list is cut short' : ''}.`
+  return [
+    spec.replaces
+      ? (hu ? `Skill cseréje: ${spec.name}` : `Replace a skill: ${spec.name}`)
+      : (hu ? `Új skill: ${spec.name}` : `New skill: ${spec.name}`),
+    hu
+      ? `Javasolta: ${spec.proposed_by ?? 'nincs megnevezve'}.`
+      : `Proposed by: ${spec.proposed_by ?? 'not named'}.`,
+    `${hu ? 'Hatókör' : 'Scope'}: ${targetText(spec.target, hu)}`,
+    `${hu ? 'Fájlok' : 'Files'} (${files.length}): ${files.join(', ')}`,
+    scan,
+    hu
+      ? 'Ha jóváhagyod: a skill pontosan ezzel a tartalommal élesedik, a karanténban látható fájlokkal. Ha közben megváltozott, nem élesedik.'
+      : 'If you approve: the skill goes live with exactly this content, the files shown in quarantine. If it changed since, it does not go live.',
+    `${hu ? 'Skill-hash' : 'Skill hash'}: ${spec.hash.slice(0, 12)}`,
+    `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`,
+  ].join('\n')
+}
+
+/** The stored spec of a skill_approve approval, only while it still hashes to the approval's content hash and its
+ *  content passes skillApproveSpecProblem. */
+export function verifiedSkillApprove(approval: Approval): SkillApproveSpec | null {
+  if (approval.category !== SKILL_APPROVE_CATEGORY || !approval.content_hash) return null
+  const row = getDb().prepare('SELECT spec_json FROM skill_approve_specs WHERE approval_id = ?').get(approval.id) as { spec_json: string } | undefined
+  if (!row || sha256(row.spec_json) !== approval.content_hash) return null
+  let spec: unknown
+  try { spec = JSON.parse(row.spec_json) } catch { return null }
+  return skillApproveSpecProblem(spec) === null ? spec as SkillApproveSpec : null
+}
+
+/** The card text of a skill_approve request: its verified spec, and the quarantined skill read now, only while the
+ *  skill still hashes to the spec's hash (a skill changed since the filing is never shown under the old hash). */
+export function skillApproveCardText(approval: Approval, lang: 'hu' | 'en'): string | null {
+  const spec = verifiedSkillApprove(approval)
+  if (!spec || !approval.content_hash) return null
+  let p: PendingSkill | null
+  try { p = getPending(spec.id) } catch { p = null }
+  if (!p || p.hash !== spec.hash || p.name !== spec.name) return null
+  return renderSkillApprove(spec, p.report.files.map((f) => f.path), p.report, approval.content_hash, lang)
+}

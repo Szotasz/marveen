@@ -43,6 +43,8 @@ DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
 SETTING_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]{1,63}$')
+# SKILLAPPROVEGZ1221: a quarantined skill's id (src/web/skill-quarantine.ts ID_RE)
+PENDING_SKILL_ID_RE = re.compile(r'^[a-z0-9-]{1,80}--[0-9a-f]{12}$')
 # GSETTINGGROMZO1220: the gate's FOLDER_ID_RX (scripts/hooks/calendar-invite-gate.py) and config-registry.ts DRIVE_FOLDER_ID_RX
 DRIVE_FOLDER_ID_RE = re.compile(r'^[A-Za-z0-9_-]{10,100}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
@@ -130,6 +132,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  without it the server's default window applies)
   skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
                 (each --ref-file goes as references/<its file name>, markdown only)
+  skill-approval-request <pending-skill-id>
+                (POST /api/skills/pending/<id>/request-approval, the main agent only: the owner approves the quarantined
+                 skill on a Gromzo card; the server reads the skill itself. One skill, one card)
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
@@ -677,6 +682,11 @@ def build_request(verb, args):
         check(key, SETTING_KEY_RE, 'setting key')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/setting-proposals', {'key': key, 'value': value, 'requested_by': agent}, headers, {}
+    if verb == 'skill-approval-request':
+        # SKILLAPPROVEGZ1221: no body is sent; the server reads the quarantined skill and its hash itself
+        (pending_id,) = positional(args, 1, verb)
+        check(pending_id, PENDING_SKILL_ID_RE, 'pending skill id')
+        return 'POST', f'/api/skills/pending/{pending_id}/request-approval', {}, headers, {}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
         # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.
