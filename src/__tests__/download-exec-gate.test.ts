@@ -608,6 +608,12 @@ describe('a glob walk past its budget', () => {
       expect(withLedger(`bash ${nm}/**/other.sh`, ext).allow).toBe(false)
       rmSync(zl)
       expect(withLedger(`bash ${nm}/**/sub/run.sh`, h).allow).toBe(true)
+      // Samu F12: `***` follows a link below the first level, past the budget too; `**` does not (the link sorts after
+      // the 64 entries the cut walk keeps)
+      const zl3 = join(big, 'zz', 'l'); symlinkSync(ext, zl3)
+      expect(withLedger(`bash ${big}/***/sub/run.sh`, h).allow).toBe(false)
+      expect(withLedger(`bash ${big}/**/sub/run.sh`, h).allow).toBe(true)
+      rmSync(zl3)
       // KNOWN LIMIT (Samu 106865 a): a symlink outside the recorded content, in a folder the walk had not reached when it
       // stopped, is not seen; this pins today's verdict so a later change moves it on purpose
       mkdirSync(join(nm, 'zzz')); symlinkSync(ext, join(nm, 'zzz', 'l'))
@@ -724,6 +730,32 @@ describe('a recursive ** in a glob', () => {
       expect(withLedger(`ls ${few}/**/install.sh`, deep).allow).toBe(true)
       expect(withLedger(`bash ${few}/a1/**/install.sh`, deep).allow).toBe(true)
     } finally { rmSync(few, { recursive: true, force: true }) }
+  })
+})
+
+// Samu F12 (48386): zsh reads `***/` as `**/` that follows a symlinked folder at every level; the gate read one level.
+describe('a recursive *** in a glob', () => {
+  it('follows a symlinked folder at any depth, and ends in a link loop', () => {
+    const few = join(W, 'fewstar3'); mkdirSync(join(few, 'a', 'b'), { recursive: true })
+    const ext = join(W, 'extstar3'); mkdirSync(join(ext, 'sub'), { recursive: true })
+    const run = join(ext, 'install.sh'); writeFileSync(run, 'echo hi'); const subRun = join(ext, 'sub', 'install.sh'); writeFileSync(subRun, 'echo hi')
+    symlinkSync(ext, join(few, 'a', 'b', 'l'))
+    symlinkSync('..', join(few, 'a', 'loop'))
+    try {
+      for (const cmd of [`bash ${few}/***/install.sh`, `cat ${few}/***/install.sh | bash`, `bash ${few}/a/***/install.sh`,
+        `for f in ${few}/***/*.sh; do bash $f; done`]) {
+        expect(withLedger(cmd, run).allow, cmd).toBe(false)
+      }
+      expect(withLedger(`bash ${few}/***/sub/install.sh`, subRun).allow).toBe(false)
+      expect(withLedger(`bash ${few}/***/install.sh`, ext).allow).toBe(false)
+      // `**` does not follow a link below the first level (zsh), and `***` not followed by a folder part is `*`
+      expect(withLedger(`bash ${few}/**/install.sh`, run).allow).toBe(true)
+      expect(withLedger(`bash ${few}/a/***`, run).allow).toBe(true)
+      expect(withLedger(`bash ${few}/x***/install.sh`, run).allow).toBe(true)
+      // a reader, and a pattern that reaches no recorded path, pass
+      expect(withLedger(`cat ${few}/***/install.sh`, run).allow).toBe(true)
+      expect(withLedger(`bash ${few}/***/other.sh`, run).allow).toBe(true)
+    } finally { rmSync(few, { recursive: true, force: true }); rmSync(ext, { recursive: true, force: true }) }
   })
 })
 
