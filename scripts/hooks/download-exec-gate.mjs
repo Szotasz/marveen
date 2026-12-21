@@ -753,6 +753,9 @@ function globRx(lone) {
       let body = ''
       if (lone[j] === ']') { body += '\\]'; j++ }
       while (j < lone.length && lone[j] !== ']') {
+        // Samu F11 (106762): a collating `[.x.]` or equivalence `[=x=]` element (bash reads it, zsh does not) is read
+        // as an unknown name: the part matches every entry (the strict side)
+        if (lone.startsWith('[.', j) || lone.startsWith('[=', j)) throw new Error('collating element')
         if (lone.startsWith('[:', j)) {
           const k = lone.indexOf(':]', j + 2)
           const set = k === -1 ? undefined : POSIX_CLASS[lone.slice(j + 2, k)]
@@ -807,7 +810,7 @@ function globWalk(abs, ledger) {
     // gate errs to the strict side.
     const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
     let rx
-    try { rx = new RegExp('^' + globRx(lone) + '$') } catch { rx = { test: () => true, any: true } }
+    try { rx = new RegExp('^' + globRx(lone) + '$') } catch { rx = { test: () => true } }
     found = found.flatMap((d) => {
       let ents
       try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
@@ -817,8 +820,10 @@ function globWalk(abs, ledger) {
       if (ledger && walked > GLOB_WALK) throw new WalkedOut(links)
       return hit.map((e) => join(d, e.name))
     })
-    // a pattern that does not compile matches every entry: it keeps the cut at 64 here too, as before (Samu 106573 (2))
-    if (!ledger || rx.any) found = found.slice(0, 64)
+    // a pattern that does not compile matches every entry. With a ledger it is not cut either (Samu F11 review
+    // 6435125121: a recorded path after the 64th passed): the walk is bounded by GLOB_WALK, and past it walkedOut
+    // reads such a part as matching every name.
+    if (!ledger) found = found.slice(0, 64)
   }
   if (!found.length) return [abs]
   return ledger ? found.filter((x) => under(x, ledger)) : found
