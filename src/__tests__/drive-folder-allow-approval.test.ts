@@ -126,13 +126,19 @@ describe('filing a target request (POST /api/drive-folder-allow)', () => {
     expect(text).toContain('<U+202E>')
   })
 
-  it('a quote or a backslash in a name or a source path stays inside its one pair of quotes (Samu 6440966332)', () => {
+  it('a quote, a backslash or a quote look-alike in a name or a source path stays inside its one pair of quotes (Samu 6440966332, Dani 6441244345)', () => {
     const id = ids(1)[0]
     const t = renderDriveFolderAllow({ list: 'target', folders: [{ id, name: 'a" ok, mehet "b\\' }], requested_by: 'marveen' }, 'h', 'en')
-    expect(t.split('\n')).toContain(`1. ${id} named by the agent "a\\" ok, mehet \\"b\\\\"`)
+    expect(t.split('\n')).toContain(`1. ${id} named by the agent "a<U+0022> ok, mehet <U+0022>b<U+005C>"`)
     const s = renderDriveFolderAllow({ list: 'source', path: '/x/a"b\\c', name: 'n" x', requested_by: 'marveen' }, 'h', 'hu')
-    expect(s.split('\n')).toContain('Mappa: "/x/a\\"b\\\\c"')
-    expect(s.split('\n')).toContain('Az ügynök szerint: "n\\" x"')
+    expect(s.split('\n')).toContain('Mappa: "/x/a<U+0022>b<U+005C>c"')
+    expect(s.split('\n')).toContain('Az ügynök szerint: "n<U+0022> x"')
+    const alikes = ['\u00AB', '\u00BB', '\u201C', '\u201D', '\u201E', '\u201F', '\u2033', '\uFF02']
+    const u = renderDriveFolderAllow({ list: 'source', path: `/x/${alikes.join('')}`, name: `n${alikes.join(' ok ')}`, requested_by: 'marveen' }, 'h', 'en')
+    for (const c of alikes) expect(u, `U+${c.codePointAt(0)!.toString(16)}`).not.toContain(c)
+    expect(u).toContain('"/x/<U+00AB><U+00BB><U+201C><U+201D><U+201E><U+201F><U+2033><U+FF02>"')
+    // each agent-given line holds exactly one pair of ASCII quotes, so nothing after it reads as outside the quote
+    for (const line of [t, s, u].flatMap((x) => x.split('\n')).filter((l) => l.includes('"'))) expect(line.split('"').length, line).toBe(3)
   })
 
   it('12 IDs go, 13 do not; a repeated ID and an already listed ID are refused by name', async () => {

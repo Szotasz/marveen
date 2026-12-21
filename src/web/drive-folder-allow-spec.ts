@@ -56,11 +56,14 @@ export function driveFolderAllowSpecProblem(spec: unknown): string | null {
   return 'list must be target or source'
 }
 
-/** An agent-given text on the card: in quotes, every control, separator, bidi or invisible character as <U+XXXX>. A quote
- *  (and the backslash that escapes it) inside it is escaped, so it cannot close the quote and add words that read as the
- *  server's (Samu 6440966332, as cardExcerpt in skill-approve-spec.ts). */
+/** A quote, a backslash, or a character that reads as a quote on the phone (Dani 6441244345). */
+const QUOTE_LIKE_RE = /["\\\u00AB\u00BB\u201C-\u201F\u2033\uFF02]/g
+
+/** An agent-given text on the card: in quotes, every control, separator, bidi or invisible character as <U+XXXX>. A quote,
+ *  a backslash or a quote look-alike inside it is <U+XXXX> too, so it cannot close the quote and add words that read as
+ *  the server's (Samu 6440966332, Dani 6441244345). */
 function quoted(v: string): string {
-  return `"${safeFileName(v.replace(/\\/g, '\\\\').replace(/"/g, '\\"'))}"`
+  return `"${safeFileName(v.replace(QUOTE_LIKE_RE, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`))}"`
 }
 
 /** The owner's text. */
