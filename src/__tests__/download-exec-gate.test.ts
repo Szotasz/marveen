@@ -1085,6 +1085,46 @@ describe('a zsh pattern beyond *, ? and [...]', () => {
   }))
 })
 
+// F19: bash and zsh glob an array assignment's elements, and bash globs `$a` at its use even when the element was
+// quoted (measured bash 3.2 and zsh 5.9, work/ghmalfu zsh-array-glob.sh, zsh-array-quoted.sh). The gate reads an
+// element as a path word of its segment, and the array's values as the variable's (a superset).
+describe('an array assignment element reaching a recorded path', () => {
+  const dl = () => join(W, 'dlarr')
+  const inDl = (body: (dir: string, file: string) => void) => {
+    for (const d of ['dl', 'x']) { mkdirSync(join(dl(), d), { recursive: true }); writeFileSync(join(dl(), d, 'install.sh'), 'echo hi') }
+    try { body(join(dl(), 'dl'), join(dl(), 'dl', 'install.sh')) } finally { rmSync(dl(), { recursive: true, force: true }) }
+  }
+  const D = () => dl()
+
+  it('is refused in a runner, every form and use', () => inDl((dir, file) => {
+    for (const [cmd, rec] of [
+      [`a=(${D()}/d*/install.sh); bash $a`, file], [`a=(${D()}/d*/install.sh); bash $a`, dir],
+      [`a=(${D()}/d*/install.sh); bash $a[1]`, file], [`a=(${D()}/d*/install.sh); bash "\${a[@]}"`, file],
+      [`f=(${D()}/d*/install.sh); for x in $f; do bash $x; done`, file],
+      [`a=(${D()}/(dl|x)/install.sh); bash $a`, dir], [`a=(q ${D()}/d*/install.sh); bash $a[2]`, file],
+      [`a=( ${D()}/d*/install.sh ); bash $a`, file], [`a=(${D()}/d*/install.sh q); bash $a[1]`, file],
+      [`a+=(${D()}/d*/install.sh); bash $a`, file], [`(a=(${D()}/d*/install.sh); bash $a)`, file], [`local a=(${D()}/d*/install.sh); bash $a`, file],
+      [`typeset -a a=(${D()}/d*/install.sh); bash $a`, file], [`declare -a a=(${D()}/d*/install.sh); bash "\${a[0]}"`, file],
+      [`a=(${D()}/d?/install.sh); bash $a`, file], [`a=(${D()}/[d]l/install.sh); bash $a`, file],
+      [`setopt extendedglob; a=(${D()}/(#a1)dl/instal.sh); bash $a`, file],
+      [`zsh -c 'a=(${D()}/d*/install.sh); bash $a'`, file], [`bash -c 'a=(${D()}/d*/install.sh); bash "\${a[0]}"'`, file],
+      // a quoted element: bash globs `$a` where it is used
+      [`bash -c 'a=("${D()}/d*/install.sh"); bash $a'`, file], [`bash -c "a=('${D()}/d*/install.sh'); bash \\$a"`, file],
+      [`bash -c "a=('${D()}/d*/install.sh'); bash \\\${a[0]}"`, file],
+    ] as const) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+  }))
+
+  it('passes a reader, another place, and an argument that only looks like an assignment', () => inDl((_dir, file) => {
+    for (const cmd of [`a=('${D()}/d*/install.sh'); echo $a`, `a=(${D()}/d*/install.sh); ls -l $a`,
+      `a=(${D()}/x*/install.sh); bash $a`, `a=(foo bar); echo $a`, `a=(foo bar); bash ${D()}/x/install.sh`,
+      `print a=(${D()}/x|q)`, `bash -c "a=(${D()}/x); bash \\$a"`]) {
+      expect(withLedger(cmd, file).allow, cmd).toBe(true)
+    }
+  }))
+})
+
 describe('a bracket class in a glob', () => {
   it('negates and names sets as the shell does', () => {
     const few = join(W, 'fewcls'); for (const n of ['a1', 'd1', 'zz']) mkdirSync(join(few, n), { recursive: true })
