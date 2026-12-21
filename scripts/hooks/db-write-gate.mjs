@@ -63,6 +63,8 @@ import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import {
   altReadings,
+  CASE_AT,
+  ESAC_AT,
   commandName,
   cwdAfterSegment,
   substituteDefiniteCommand,
@@ -2936,11 +2938,16 @@ export function liveSubstitutions(cmd) {
     if (c === '$' && s[i + 1] === '(' && s[i + 2] !== '(') {
       let j = i + 2
       let depth = 1
+      // F21: a `)` that ends a case pattern does not end the substitution (self-pace-gate.mjs substEnd)
+      const cases = []
+      const at = (rx) => { rx.lastIndex = j; return rx.test(s) }
       while (j < s.length && depth > 0) {
         if (s[j] === '\\') { j += 2; continue }
         if (s[j] === "'") { const e = s.indexOf("'", j + 1); j = e < 0 ? s.length : e + 1; continue }
         if (s[j] === '(') depth++
-        else if (s[j] === ')') depth--
+        else if (s[j] === ')') { if (cases.at(-1) !== depth) depth-- }
+        else if (s[j] === 'c' && at(CASE_AT)) cases.push(depth)
+        else if (s[j] === 'e' && cases.length && at(ESAC_AT)) cases.pop()
         j++
       }
       const inner = s.slice(i + 2, j - 1)

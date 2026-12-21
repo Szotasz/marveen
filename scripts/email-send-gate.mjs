@@ -2644,10 +2644,16 @@ function heredocSubstBodies(cmd) {
   }
   return out
 }
+// F21: a `)` that ends a case pattern does not end the substitution (the rule of bash-egress-parser.mjs substEnd; the
+// python twin is _dq_close_paren): the depth each case opened at is kept, and it closes at an `esac` in command position.
+const DQ_CASE_AT = /(?<![^\s;&|(])case(?=\s)/y
+const DQ_ESAC_AT = /(?<=[;\n][ \t]*)esac(?![^\s;&|)])/y
 function dqCloseParen(cmd, i) {
   let depth = 1
   let q = null
   const n = cmd.length
+  const cases = []
+  const at = (rx) => { rx.lastIndex = i; return rx.test(cmd) }
   while (i < n) {
     const ch = cmd[i]
     if (q) {
@@ -2660,9 +2666,12 @@ function dqCloseParen(cmd, i) {
     if (ch === "'" || ch === '"') q = ch
     else if (ch === '(') depth++
     else if (ch === ')') {
-      depth--
-      if (depth === 0) return i
-    }
+      if (cases.at(-1) !== depth) {
+        depth--
+        if (depth === 0) return i
+      }
+    } else if (ch === 'c' && at(DQ_CASE_AT)) cases.push(depth)
+    else if (ch === 'e' && cases.length && at(DQ_ESAC_AT)) cases.pop()
     i++
   }
   return n
