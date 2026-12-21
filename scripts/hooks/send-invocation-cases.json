@@ -5013,6 +5013,26 @@
       "name": "the word send inside a search query, not a subcommand",
       "cmd": "python3 scripts/gmail.py search 'subject:send'",
       "expected": false
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a <<- heredoc closed by a tab-indented tag, a later exact tag does not hide it",
+      "cmd": "cat <<-'EOF'\n\tEOF\nsendmail a@example.com < m.txt\ncat <<'EOF'\nEOF",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an indented tag, which ends no body: the exact tag ends it",
+      "cmd": "cat <<'EOF'\n  EOF\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag with a trailing blank, which ends no body",
+      "cmd": "cat <<'EOF'\nEOF \n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221 control: send text in a <<- body closed by a tab-indented tag is data",
+      "cmd": "cat <<-'EOF'\n\tsendmail a@example.com < m.txt\n\tEOF",
+      "expected": false
     }
   ]
 }

@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { altReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, heredocEndRx, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -908,10 +908,10 @@ export function liftSubstitutions(text) {
     // tagged `$s` with no body and gives up. The operator carries no URL and no command: blank it,
     // and the word after it is parsed as ordinary (quoted or live) text.
     if (text.startsWith('<<<', i)) { herestrings.push(i); out += '   '; i += 3; continue }
-    const here = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(text.slice(i))
+    const here = /^<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(text.slice(i))
     if (here) {
-      const tag = here[1] ?? here[2] ?? here[3]
-      const quotedTag = here[1] != null || here[2] != null
+      const tag = here[2] ?? here[3] ?? here[4]
+      const quotedTag = here[2] != null || here[3] != null
       out += here[0]; i += here[0].length
       const nl = text.indexOf('\n', i)
       if (nl === -1) { copyLive(i, text.length); break }
@@ -921,8 +921,7 @@ export function liftSubstitutions(text) {
       out += lineRest.stripped; inners.push(...lineRest.inners); innerAts.push(...lineRest.innerAts.map((p) => p + i))
       innerEnds.push(...lineRest.innerEnds.map((p) => p + i))
       herestrings.push(...lineRest.herestrings.map((p) => p + i)); i = nl + 1
-      const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
-      const rel = endRx.exec(text.slice(i))
+      const rel = heredocEndRx(tag, here[1] === '-').exec(text.slice(i))
       const bodyEnd = rel ? i + rel.index : text.length
       bodies.push([i, bodyEnd])
       if (quotedTag) out += text.slice(i, bodyEnd); else copyLive(i, bodyEnd)
@@ -1360,14 +1359,13 @@ function hereStringWord(text, i) {
 function stdinFeeds(orig, masked, herestrings, env) {
   const feeds = []
   // Heredoc operators are found in the MASKED text, so one inside quotes or another body is not one.
-  for (const m of masked.matchAll(/<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/g)) {
-    const tag = m[1] ?? m[2] ?? m[3]
+  for (const m of masked.matchAll(/<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/g)) {
+    const tag = m[2] ?? m[3] ?? m[4]
     const nl = orig.indexOf('\n', m.index + m[0].length)
     if (nl === -1) continue
-    const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
-    const rel = endRx.exec(orig.slice(nl + 1))
+    const rel = heredocEndRx(tag, m[1] === '-').exec(orig.slice(nl + 1))
     const end = rel ? nl + 1 + rel.index : orig.length
-    feeds.push({ at: m.index, start: nl + 1, end, text: orig.slice(nl + 1, end), expands: m[3] != null })
+    feeds.push({ at: m.index, start: nl + 1, end, text: orig.slice(nl + 1, end), expands: m[4] != null })
   }
   for (const at of herestrings) {
     const raw = hereStringWord(orig, at + 3)

@@ -71,6 +71,7 @@ import {
   expandBraces,
   expandHome,
   globMatchesName,
+  heredocEndRx,
   isReadOnlyFsCommand,
   laterRuns,
   maskInertLiterals,
@@ -2894,11 +2895,12 @@ export function liveSubstitutions(cmd) {
       i = j + 1
       continue
     }
-    const here = /^<<-?\s*(['"])([A-Za-z_]\w*)\1/.exec(s.slice(i))
+    const here = /^<<(-?)\s*(['"])([A-Za-z_]\w*)\2/.exec(s.slice(i))
     if (here) {
+      // the body ends where the shell ends it (HEREDOCTAG1221): a looser end read the body's next lines as live
       const nl = s.indexOf('\n', i)
-      const end = nl < 0 ? -1 : s.slice(nl + 1).search(new RegExp(`^[ \\t]*${here[2]}[ \\t]*$`, 'm'))
-      i = nl < 0 || end < 0 ? s.length : nl + 1 + end + here[2].length
+      const end = nl < 0 ? null : heredocEndRx(here[3], here[1] === '-').exec(s.slice(nl + 1))
+      i = end ? nl + 1 + end.index + end[0].length : s.length
       continue
     }
     if (c === '`') {
@@ -5439,8 +5441,7 @@ export function ansiCSpans(command, hereBodies = null) {
     while (pending.length) {
       const { tag, quoted, tabs } = pending.shift()
       // the end line is the tag alone; after <<- leading tabs are stripped first (the shell's rule, nothing looser)
-      const endRx = new RegExp(`^${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
-      const rel = endRx.exec(src.slice(i))
+      const rel = heredocEndRx(tag, tabs).exec(src.slice(i))
       if (!rel) return -1
       if (!quoted && dquoted(i, i + rel.index) < 0) return -1
       if (!quoted && hereBodies) hereBodies.push([i, i + rel.index])
