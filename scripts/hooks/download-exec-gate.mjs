@@ -1095,6 +1095,8 @@ function receivedPlace(p, home) {
 // (5th round): env takes a name that starts with a blank or is empty as well (`env " a=1" npx pkg`): any word with a
 // `=` that does not start with `-`.
 const ASSIGN_WORD = /^(?!-)[^=]*=/
+// F19: a word that starts an array assignment (`a=(`, `a+=(`, `a[1]=(`)
+const ARRAY_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=\(/
 function commandIndexEnv(words) {
   let ci = commandIndex(words)
   while (ci < words.length && ASSIGN_WORD.test(words[ci]) && words.slice(0, ci).some((w) => lc(basename(w)) === 'env')) {
@@ -1147,6 +1149,7 @@ function segmentParts(seg) {
   if (!dynFlags || dynFlags.length !== words.length) dynFlags = words.map((w) => /[$`]/.test(w))
   // a glob form only where it is the word, escapes aside (else the word is read as before: the strict side)
   if (!globs || globs.length !== words.length) globs = []
+  const rawWords = words; const rawGlobs = globs
   const plain = []; const outs = []; const ins = []; const plainDyn = []
   // Samu B5 (#3694): a subshell's parentheses stay on its first and last word (`(cd dir`, `make)`); unquoted, they
   // are no part of the word
@@ -1169,6 +1172,21 @@ function segmentParts(seg) {
     globOf.set(o.x, globOf.has(o.x) && globOf.get(o.x) !== o.g ? null : o.g)
   }
   for (const [w, g] of globOf) if (g === null) globOf.delete(w)
+  // F19: bash and zsh glob an array assignment's elements (`a=(d*/x.sh)`, `local a=(...)`, `a+=(...)`; measured,
+  // zsh-array-glob.sh), so each one is a path word of the segment: every word from the assignment to the segment's
+  // end (a superset), without the `NAME=(` head and a closing `)`. A quoted glob sign keeps no glob form: bash globs
+  // `$a` where it is used (zsh-array-quoted.sh), so the element is read with its signs live, as an env value is.
+  const arrayEls = []
+  const lead = (w, k) => (k === 0 ? w.replace(/^\(+/, '') : w)
+  const at = rawWords.findIndex((w, k) => ARRAY_ASSIGN.test(lead(w, k)))
+  for (let j = at; at !== -1 && j < rawWords.length; j++) {
+    const x = arrayElementOf(lead(rawWords[j], j))
+    if (x === '') continue
+    arrayEls.push(x)
+    const g = rawGlobs[j] === undefined ? undefined : arrayElementOf(lead(rawGlobs[j], j))
+    if (g !== undefined && unescapeGlob(g) === x && !/\\[*?[]/.test(g)) globOf.set(x, globOf.has(x) && globOf.get(x) !== g ? null : g)
+  }
+  for (const [w, g] of globOf) if (g === null) globOf.delete(w)
   for (let k = 0; k < words.length; k++) {
     const w = words[k]
     let m = REDIR_OUT.exec(w)
@@ -1189,7 +1207,7 @@ function segmentParts(seg) {
   const cmd = lc(basename(plain[ci] ?? ''))
   const env = plain.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))
   return { words: plain, ci, cmd, args: plain.slice(ci + 1), dyn: plainDyn.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/'),
-    bare: plain[ci] === undefined, globOf }
+    bare: plain[ci] === undefined, globOf, arrayEls }
 }
 
 // Samu F10 (106796, route A): per word of shellWords(text), its glob form. shellWords drops a quote or a backslash
@@ -1851,7 +1869,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   }
   // The words of a segment that may be paths: its arguments after the subcommand (git's own), input redirections,
   // the command word itself when it is a path, option values (`--x=<p>`, `if=<p>`, and glued `-C<p>`: Samu N7),
-  // `file://` URLs, and env assignment values.
+  // `file://` URLs, env assignment values, and an array assignment's elements (F19).
   const pathWordsOf = (p) => {
     const args = p.cmd === 'git' ? gitSub(p.args).rest : p.args
     const values = args.map((w) => /^(?:if|--?[a-z][a-z-]*)=(.+)$/.exec(w)?.[1] ?? /^-[A-Za-z]([^=-].*)$/.exec(w)?.[1]).filter(Boolean)
@@ -1859,7 +1877,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     // Samu N3: an assignment before the command (`PATH=<dir>:$PATH`, `PYTHONPATH=<dir>`, `BASH_ENV=<file>`) loads
     // code from its paths
     const envPaths = p.env.flatMap((w) => w.slice(w.indexOf('=') + 1).split(':')).filter((x) => x && !x.includes('$'))
-    return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : [])].filter((w) => !/^-/.test(w))
+    return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : []), ...p.arrayEls].filter((w) => !/^-/.test(w))
   }
   const pipedIn = (i) => i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep)
   // A ledger path written out inside a longer word (`python3 -c "exec(open('<p>').read())"`, `".shell sh <p>"`)
