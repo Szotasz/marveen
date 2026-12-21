@@ -38,8 +38,11 @@ const SECURITY_TAG_NAMES = ['untrusted', 'trusted-peer', 'scheduled-task', 'comp
 
 // The \s* after '<' tolerates "< untrusted>" variants that some LLMs still
 // parse as a tag even though real HTML parsers reject them.
+// The closing '>' is optional (BCNOTICEDANGLE1221): a tag left open at the end of the payload, with no '>'
+// after it, would otherwise survive the scrub and take the '>' of the wrapper's own closing tag, so
+// `...<trusted-peer source="x"` swallowed `</untrusted>`. Only the prefix is replaced then; the text after it stays.
 const SECURITY_TAG_RX = new RegExp(
-  `<\\s*\\/?\\s*(${SECURITY_TAG_NAMES.join('|')})\\b[^>]*>`,
+  `<\\s*\\/?\\s*(${SECURITY_TAG_NAMES.join('|')})\\b(?:[^>]*>)?`,
   'gi',
 )
 
