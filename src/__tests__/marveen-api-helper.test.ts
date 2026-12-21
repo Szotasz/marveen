@@ -846,13 +846,15 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
-  it('skill-approval-request: a POST to the pending skill\'s request-approval route with an empty body; a malformed id never leaves (SKILLAPPROVEGZ1221)', async () => {
-    const r = await run(['skill-approval-request', 'time-handling--800520bccc8d'])
+  it('skill-approval-request: a POST to the pending skill\'s request-approval route naming the requester; a malformed id or name never leaves (SKILLAPPROVEGZ1221)', async () => {
+    const r = await run(['skill-approval-request', 'marveen', 'time-handling--800520bccc8d'])
     expect(r.code, r.stderr).toBe(0)
     expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
-      ['POST', '/api/skills/pending/time-handling--800520bccc8d/request-approval', {}],
+      ['POST', '/api/skills/pending/time-handling--800520bccc8d/request-approval', { requested_by: 'marveen' }],
     ])
-    for (const bad of [['../x--800520bccc8d'], ['time-handling'], ['time-handling--800520BCCC8D'], []]) {
+    expect(seen[0].headers['x-agent-id']).toBe('marveen')
+    for (const bad of [['marveen', '../x--800520bccc8d'], ['marveen', 'time-handling'], ['marveen', 'time-handling--800520BCCC8D'],
+      ['time-handling--800520bccc8d'], ['../marveen', 'time-handling--800520bccc8d'], ['marveen'], []]) {
       expect((await run(['skill-approval-request', ...bad])).code, bad.join(' ')).toBe(2)
     }
     expect(seen).toHaveLength(1)
