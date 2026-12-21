@@ -630,6 +630,9 @@ function expandWord(w, home, vars = {}) {
       let end = m.index + m[0].length
       const sub = Array.isArray(v) && !v.scalar && (m[0].startsWith('${') && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]\}/ : /^\\?\[[^\]]*\]/).exec(x.slice(end))
       if (sub) end += sub[0].length
+      // F25: `${a%x}`, `${a:-x}`, `${a[1]}` on a scalar and the other `${a<op>...}` forms are not the value: unknown
+      // (they were read as the value with the rest left as text, so a destination was recorded under a wrong name)
+      else if (m[0].startsWith('${') && !m[0].endsWith('}')) return [null]
       return (Array.isArray(v) ? v : [v]).map((val) => x.slice(0, m.index) + val + x.slice(end))
     })
     if (out.includes(null)) return null
@@ -1480,6 +1483,10 @@ function textsOf(command, cmdVars = null) {
 
 // The literal values this command assigns (`S=/x/y` or `export S=/x/y` as a segment of its own). A name assigned a
 // non-literal, or two different values, is unknown.
+// F25 (Samu 49728): a value the gate cannot read is one more of the name's values, so the known ones stay (`a=$(x);
+// a=D/dl` reaches D/dl). Returns { vars, reach }: vars without a name that had an unknown value (where an unknown
+// value is the strict answer: a cd, a recorded destination), reach with its known values (where a value is the strict
+// answer: does a word reach a ledger path).
 function varsOf(texts, home) {
   const vars = {}
   const bad = new Set()
@@ -1496,8 +1503,11 @@ function varsOf(texts, home) {
     for (const p of parsed) {
       if (p.words[0] === 'for' && p.words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[1] ?? '')) {
         const vals = p.words.slice(3).map((w) => expandWord(w, home, vars))
-        if (vals.includes(null) || p.words[1] in vars) bad.add(p.words[1])
-        else vars[p.words[1]] = vals.flat()
+        const known = vals.filter((v) => v !== null).flat()
+        if (vals.includes(null)) bad.add(p.words[1])
+        // a name given values before the loop keeps them too (F25)
+        if (p.words[1] in vars) unite(p.words[1], known, false)
+        else if (known.length) vars[p.words[1]] = known
         continue
       }
       // F19 (Samu 49502): an array assignment binds its elements, so `$a/x`, `$a[2]/x` reach the path an element is
@@ -1508,36 +1518,47 @@ function varsOf(texts, home) {
         const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(p.words[ak])[0]
         const els = p.words.slice(ak).map(arrayElementOf).filter((x) => x !== '').map((x) => expandWord(x, home, vars))
         if (els.includes(null)) bad.add(name)
-        else unite(name, els.flat(), false)
+        unite(name, els.filter((x) => x !== null).flat(), false)
         continue
       }
       // F19 r3 (Samu 49641): zsh's `set -A a x y` binds an array as `a=(x y)` does
       if (p.words[0] === 'set' && p.words[1] === '-A' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[2] ?? '')) {
         const els = p.words.slice(3).map((x) => expandWord(x, home, vars))
         if (els.includes(null)) bad.add(p.words[2])
-        else unite(p.words[2], els.flat(), false)
+        unite(p.words[2], els.filter((x) => x !== null).flat(), false)
         continue
       }
-      const ws = p.words[0] === 'export' ? p.words.slice(1) : p.words
-      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(w))) continue
+      // F25: a declaration (`typeset a=1`, `local -x a=1 b`) assigns as a plain assignment does; a bare name in it
+      // gives no value
+      let d = /^(?:export|local|typeset|declare|readonly)$/.test(p.words[0] ?? '') ? 1 : 0
+      while (d && /^[-+][A-Za-z]+$/.test(p.words[d] ?? '')) d++
+      const ws = p.words.slice(d)
+      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(w) || (d && /^[A-Za-z_][A-Za-z0-9_]*$/.test(w)))) continue
       for (const w of ws) {
         const eq = w.indexOf('=')
+        if (eq === -1) continue
         const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(w)[0]
         const v = expandWord(w.slice(eq + 1), home, vars)
-        // an element assignment (`a[1]=x`) adds a value to the array; `+=` on a plain variable appends to each value
+        // an element assignment (`a[1]=x`) adds a value to the array; `+=` appends to each value, and on an array or an
+        // element (`a+=x` on `a=(...)`, `a[1]+=x`) the appended word is also a value of its own (zsh adds an element,
+        // bash appends to the first; a new element is the word alone) (F25)
         const element = w[name.length] === '['
-        const plus = !element && w[eq - 1] === '+'
-        if (v === null || v.length !== 1) bad.add(name)
-        else unite(name, plus ? (name in vars ? [vars[name]].flat() : ['']).map((x) => x + v[0]) : v, !element)
+        const plus = w[eq - 1] === '+'
+        if (v === null || v.length !== 1) { bad.add(name); continue }
+        const had = name in vars ? [vars[name]].flat() : ['']
+        const own = element || arrays.has(name)
+        unite(name, plus ? [...had.map((x) => x + v[0]), ...(own ? v : [])] : v, !element)
       }
     }
   }
+  const reach = { ...vars }
   for (const n of bad) delete vars[n]
-  return vars
+  return { vars, reach }
 }
 
 // The cwds this command may run in: the hook's cwd, then every cd / pushd / -C target against every cwd so far.
-function cwdsOf(texts, cwd, home, vars) {
+// reach (F25): a target unknown by vars is unknown, and the cwds its known values give are added as well
+function cwdsOf(texts, cwd, home, vars, reach = vars) {
   const cwds = [cwd]
   let unknown = false
   for (const parsed of texts) {
@@ -1547,7 +1568,11 @@ function cwdsOf(texts, cwd, home, vars) {
       else if (p.cmd === 'git' && gitSub(p.args).chdir !== null) target = gitSub(p.args).chdir
       else continue
       const c = candidates(target, cwds, home, vars, null, p.globOf?.get(target))
-      if (c === null) { unknown = true; continue }
+      if (c === null) {
+        unknown = true
+        for (const x of candidates(target, cwds, home, reach, null, p.globOf?.get(target)) ?? []) if (!cwds.includes(x)) cwds.push(x)
+        continue
+      }
       for (const x of c) if (!cwds.includes(x)) cwds.push(x)
     }
   }
@@ -1890,7 +1915,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     return { allow: true, record: [] }
   }
-  let vars = varsOf(texts, home)
+  let { vars, reach } = varsOf(texts, home)
   const globSubst = setsGlobSubst(texts)
   const extGlob = setsZshOption(texts, 'extendedglob')
   const starShort = setsZshOption(texts, 'globstarshort')
@@ -1909,10 +1934,10 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }
-      vars = varsOf(texts, home)
+      ;({ vars, reach } = varsOf(texts, home))
     }
   }
-  const { cwds, unknown } = cwdsOf(texts, here, home, vars)
+  const { cwds, unknown } = cwdsOf(texts, here, home, vars, reach)
   const segs = texts.flat()
   // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
   // plain or export assignment of this command gives, is judged as that command
@@ -2025,7 +2050,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const hits = []
     if (!ledger.length) return hits
     for (const w of pathWordsOf(p)) {
-      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w), p.zsh ? { ext: extGlob, short: starShort } : null) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
+      for (const c of candidates(w, cwds, home, reach, ledger, p.globOf?.get(w), p.zsh ? { ext: extGlob, short: starShort } : null) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
     const lit = literalHit(p)
     if (lit) hits.push({ w: lit.path, e: lit })
@@ -2053,7 +2078,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
       const from = [...pathWordsOf(p), ...(p.cmd === 'patch' ? [optValue(p.args, ['-i', '--input'])] : [])].filter(Boolean).map((w) => [w, p])
       if (pipedIn(i)) from.push(...pathWordsOf(segs[i - 1]).map((w) => [w, segs[i - 1]]))
       for (const [w, s] of from) {
-        for (const c of candidates(w, cwds, home, vars, null, s.globOf?.get(w)) ?? []) {
+        for (const c of candidates(w, cwds, home, reach, null, s.globOf?.get(w)) ?? []) {
           const place = under(c, ledger) ? 'the download ledger' : receivedPlace(c, home)
           if (place) return deny(`\`${p.cmd === 'patch' ? 'patch' : 'git ' + gitSub(p.args).sub}\` applies \`${w}\`, which lies in ${place}. A patch received from outside (a comment, a download) is not applied: write the change in our own worktree and review it. A patch made with \`git diff\` in our own worktree, or kept in the session scratchpad, passes.`)
         }
