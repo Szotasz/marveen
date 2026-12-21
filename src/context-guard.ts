@@ -530,6 +530,17 @@ export interface GuardState {
    *  decision reason is "handoff written" and the idle-flush origin is only
    *  here. */
   idleFlushSequence?: boolean
+  /** await-handoff only (CGUARDSTANDDOWN1221): this sequence was started by a
+   *  size threshold (the act tier, or the hard tier asking a busy or
+   *  background-working pane for a handoff). Set when the sequence starts and
+   *  carried by `...state` through stale-refresh and re-send requests, which
+   *  overwrite handoffRequestReason. Absent = not a size sequence, so a
+   *  sequence that started from an older state runs the way it always did. */
+  sizeSequence?: boolean
+  /** await-handoff only (CGUARDSTANDDOWN1221): consecutive sweeps of a size
+   *  sequence that measured the context below the stand-down band. Reset by a
+   *  measurement at or above the band and by an unmeasurable one. */
+  sizeLowStreak?: number
 
   /** await-handoff only: the busy-pane deferral already reported, once, that
    *  the pane stayed busy a whole handoffTimeoutMinutes past the deadline.
@@ -560,6 +571,43 @@ export const INITIAL_GUARD_STATE: GuardState = {
  *  a scrollback quote scrolling through the footer region, a mid-render
  *  frame -- clears by the next sweep. */
 export const SATURATION_CONFIRM_SWEEPS = 2
+
+/** Reason prefixes of the two size-threshold handoff requests (decideWedgeTiers).
+ *  handoffRequest() marks a sequence started by either as a size sequence. */
+export const ACT_THRESHOLD_REASON_PREFIX = 'act threshold ('
+export const HARD_THRESHOLD_REASON_PREFIX = 'hard threshold ('
+
+/**
+ * CGUARDSTANDDOWN1221: how far below actPct a MEASURED context must sit before
+ * a size sequence stands down without a restart. The handoff was asked for
+ * because the context crossed a size threshold; if it has since dropped back
+ * well below it (the session compacted itself while the guard waited), the
+ * reason for the restart is gone, and the restart would only throw away a
+ * working session and whatever background work it still runs.
+ *
+ * Measured 2026-12-21 (dani): handoff requested at 96%, an automatic
+ * compaction took the session from 356k to 34k tokens (10%), and 37 minutes
+ * later the background-work cap restarted it anyway on the old request.
+ * A compaction moves the reading by about 80 points; a 20-point margin is a
+ * quarter of that, so every real compaction is caught, while a reading that
+ * merely hovers near the threshold (70% to 90% with the shipped actPct) keeps
+ * the restart. Tied to actPct, not a fixed number, so a configured threshold
+ * keeps the same distance.
+ */
+export const STAND_DOWN_MARGIN = 0.20
+
+/** Consecutive sweeps that must measure the context below the stand-down band
+ *  before a size sequence stands down. The first low reading holds every
+ *  restart branch for one sweep; a single wrong low reading (a half-written
+ *  transcript line) must not withdraw a real request. */
+export const STAND_DOWN_CONFIRM_SWEEPS = 2
+
+/** Reason prefix of the decision that stands a size sequence down. The runner
+ *  tells the agent, once, with a system directive. */
+export const SIZE_STAND_DOWN_REASON_PREFIX = 'size stand-down:'
+/** Reason prefix of the first low reading, which holds the restart one sweep
+ *  for the confirmation. */
+export const SIZE_STAND_DOWN_PENDING_REASON_PREFIX = 'size stand-down pending:'
 
 /**
  * Below this MEASURED context fraction a PERCENTAGE-shaped saturation banner is
@@ -1674,6 +1722,32 @@ export function decideGuard(
           },
         )
       }
+      // CGUARDSTANDDOWN1221: a size sequence whose context has since been
+      // measured well below the threshold stands down instead of restarting.
+      // Ahead of every restart branch below (the post-limit re-send, the
+      // stale refresh, the background-work cap, the hard threshold and the
+      // timeout). Not for the other tiers (their reason is not the size), not
+      // for the saturation net above, and not on a null reading: an
+      // unmeasurable context keeps today's restart.
+      if (state.sizeSequence) {
+        const band = cfg.actPct - STAND_DOWN_MARGIN
+        if (inputs.pct !== null && inputs.pct < band) {
+          const streak = (state.sizeLowStreak ?? 0) + 1
+          const measured = `${Math.round(inputs.pct * 100)}% < ${Math.round(band * 100)}%`
+          if (streak >= STAND_DOWN_CONFIRM_SWEEPS) {
+            return cooldown(
+              nowMs, cfg,
+              `${SIZE_STAND_DOWN_REASON_PREFIX} context measured below the band for ${streak} sweeps (${measured}) -- ` +
+                `the size handoff request is withdrawn, no restart (${state.handoffRequestReason ?? 'original reason unknown'})`,
+            )
+          }
+          return none(
+            `${SIZE_STAND_DOWN_PENDING_REASON_PREFIX} context measured below the band (${measured}) -- holding the restart for the confirmation sweep`,
+            { ...state, sizeLowStreak: streak },
+          )
+        }
+        if (state.sizeLowStreak) return decideGuard({ ...state, sizeLowStreak: 0 }, inputs, cfg)
+      }
       const handoffWritten =
         inputs.handoffMtime !== null &&
         (state.handoffMtimeAtRequest === null || inputs.handoffMtime > state.handoffMtimeAtRequest)
@@ -1843,7 +1917,7 @@ function decideWedgeTiers(
     if (inputs.paneBusy) {
       return handoffRequest(
         nowMs, inputs, cfg,
-        `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but agent mid-turn -- requesting handoff, the restart waits for the turn`,
+        `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but agent mid-turn -- requesting handoff, the restart waits for the turn`,
       )
     }
     // BGWORKDEFER1219: an idle pane that still runs background work (a test
@@ -1855,18 +1929,18 @@ function decideWedgeTiers(
     if (inputs.paneIdle && inputs.paneBackgroundWork && cfg.backgroundWorkDeferMaxMinutes > 0) {
       const req = handoffRequest(
         nowMs, inputs, cfg,
-        `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but background work (shell/monitor/sub-agent) still running -- requesting handoff, the restart waits for it`,
+        `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but background work (shell/monitor/sub-agent) still running -- requesting handoff, the restart waits for it`,
       )
       return { ...req, nextState: { ...req.nextState, backgroundDeferSinceMs: nowMs } }
     }
     return restartDecision(
       nowMs,
-      `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%)`,
+      `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%)`,
       handoffStaleMinutes(inputs),
     )
   }
   if (pct >= cfg.actPct) {
-    return handoffRequest(nowMs, inputs, cfg, `act threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.actPct * 100)}%)`)
+    return handoffRequest(nowMs, inputs, cfg, `${ACT_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.actPct * 100)}%)`)
   }
   return null
 }
@@ -1963,6 +2037,7 @@ function handoffRequest(
       handoffStaleMinutes: null,
       handoffRequestReason: reason,
       idleFlushSequence: reason.startsWith(IDLE_FLUSH_REASON_PREFIX),
+      sizeSequence: reason.startsWith(ACT_THRESHOLD_REASON_PREFIX) || reason.startsWith(HARD_THRESHOLD_REASON_PREFIX),
     },
   }
 }
