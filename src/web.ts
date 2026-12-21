@@ -135,6 +135,7 @@ import { registerAgentCreateConsumer, sweepAgentCreateOnStart } from './web/agen
 import { registerScheduleChangeConsumer, sweepScheduleChangeOnStart } from './web/schedule-change-approval.js'
 import { registerVoiceActionConsumer, sweepVoiceActionOnStart } from './web/voice-action-approval.js'
 import { registerSettingChangeConsumer, sweepSettingChangeOnStart } from './web/setting-change-approval.js'
+import { registerSkillApproveConsumer, sweepSkillApproveOnStart } from './web/skill-approve-approval.js'
 import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
@@ -786,6 +787,9 @@ export function startWebServer(port = 3420): http.Server {
   try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
   registerSettingChangeConsumer()
   try { sweepSettingChangeOnStart() } catch (err) { logger.error({ err }, 'setting_change start-up sweep failed') }
+  // SKILLAPPROVEGZ1221: the same for a quarantined skill approved in Gromzo
+  registerSkillApproveConsumer()
+  void sweepSkillApproveOnStart().catch((err) => logger.error({ err }, 'skill_approve start-up sweep failed'))
   // AGENTCREATEPR3-1119: the owner's Gromzo answers to agent_create rows, read from mxd every 15 s
   if (!servicesOff) startGromzoDecisionWatch()
   // APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's agent_create posts, every 10 s while one waits

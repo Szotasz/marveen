@@ -53,7 +53,8 @@ describe('reactionRoute with the reply switch', () => {
 
   it('every excluded category stays on the dashboard, server-filed or not', async () => {
     // GSETTINGGROMZO1220: setting_change joins (approved in the Gromzo app only)
-    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'email_standing_recipient', 'setting_change', 'update_rebase'])
+    // SKILLAPPROVEGZ1221: skill_approve joins (approved in the Gromzo app only)
+    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'email_standing_recipient', 'setting_change', 'skill_approve', 'update_rebase'])
     for (const category of REPLY_EXCLUDED_CATEGORIES) {
       for (const serverFiled of [false, true]) {
         const r = await reactionRoute(request({ category, content_hash: 'h' }), serverFiled, deps(), 'x', 'u')

@@ -810,6 +810,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '        "schedule-propose": ["dani", "t", j],',
     '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
+    '        "skill-approval-request": ["time-handling--800520bccc8d"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
@@ -843,6 +844,18 @@ describe('marveen-api.sh: schedules are read only', () => {
       expect((await run(['setting-propose', ...bad])).code, bad.join(' ')).toBe(2)
     }
     expect(seen).toHaveLength(2)
+  })
+
+  it('skill-approval-request: a POST to the pending skill\'s request-approval route with an empty body; a malformed id never leaves (SKILLAPPROVEGZ1221)', async () => {
+    const r = await run(['skill-approval-request', 'time-handling--800520bccc8d'])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/skills/pending/time-handling--800520bccc8d/request-approval', {}],
+    ])
+    for (const bad of [['../x--800520bccc8d'], ['time-handling'], ['time-handling--800520BCCC8D'], []]) {
+      expect((await run(['skill-approval-request', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
   })
 
   it('schedules-list: a GET of the schedule list with the token header, nothing else', async () => {
