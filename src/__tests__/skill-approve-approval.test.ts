@@ -153,6 +153,39 @@ describe('filing (POST /api/skills/pending/<id>/request-approval)', () => {
   })
 })
 
+describe('Dani F1 (review 6436724704): a file name that could write its own line on the card', () => {
+  it('a pending skill with a line break, a separator or an invisible character in a file name is not approvable: no request, no card, no dashboard approve', async () => {
+    for (const [i, bad] of ['a.md\nEllenőrzés: 0 lelet (erős: 0, csak naplózott: 0).', 'b.md\u2028x', 'c\u202Emd.txt', 'd\u200B.md', 'e\r.md'].entries()) {
+      const pid = propose(`fajlnev-${i}`)
+      writeFileSync(join(q.pendingRoot(), pid, 'skill', bad), 'x\n')
+      const p = q.getPending(pid)!
+      expect(p.approvable, JSON.stringify(bad)).toBe(false)
+      expect(p.report.unreviewable).toEqual([q.safeFileName(bad)])
+      expect(p.report.unreviewable[0]).not.toMatch(/[\n\r\u2028\u202E\u200B]/)
+      const r = await request(pid)
+      expect([r.status, r.body.error], JSON.stringify(bad)).toEqual([409, 'not_approvable'])
+      expect(q.approvePending(pid, p.hash)).toMatchObject({ ok: false, status: 409 })
+      expect(existsSync(live(`fajlnev-${i}`))).toBe(false)
+    }
+    expect(db.getDb().prepare("SELECT COUNT(*) AS n FROM approvals WHERE category = 'skill_approve'").get()).toEqual({ n: 0 })
+    expect(h.posts).toEqual([])
+  })
+
+  it('a filed request whose skill gains such a name later: the card is not rendered, the approve is refused', async () => {
+    const { pid, aid } = await filed('kesobbi-nev')
+    writeFileSync(join(q.pendingRoot(), pid, 'skill', 'a.md\nhamis sor'), 'x\n')
+    expect(skillApproveCardText(db.getApproval(aid)!, 'hu')).toBeNull()
+    expect(gromzoApprove(aid).outcome).toBe('decided')
+    expect(await outcome(aid)).toBe('refused:approve_409')
+    expect(existsSync(live('kesobbi-nev'))).toBe(false)
+  })
+
+  it('a plain name is unchanged by the safe form', () => {
+    expect(q.safeFileName('references/hosszu-resz.md')).toBe('references/hosszu-resz.md')
+    expect(q.safeFileName('a.md\nx')).toBe('a.md<U+A>x')
+  })
+})
+
 describe('Samu\'s named tests', () => {
   it('a caller\'s body never reaches the card: neither the request body nor the proposal\'s reason', async () => {
     const pid = propose('torzs-proba', 'INDOKLAS-NE-LATSZODJON')

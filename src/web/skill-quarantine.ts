@@ -697,6 +697,15 @@ function excerpt(line: string, at: number): string {
     .replace(/\u00AD/g, '<U+AD>')
 }
 
+// SKILLAPPROVEGZ1221 F1 (Dani 6436724704): a file name is shown as it is on the owner's card and in the review, so a
+// name with a control character, a line or paragraph separator, or an invisible or bidi character could write a line of
+// its own there. Such a skill is not approvable at all (unreviewable): one check for the Gromzo and the dashboard path.
+const UNSAFE_FILE_NAME_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u2028\u2029\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu
+/** The name in a form that cannot break a line or hide a character: each unsafe one as <U+XXXX>. */
+export function safeFileName(rel: string): string {
+  return rel.replace(UNSAFE_FILE_NAME_RE, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase()}>`)
+}
+
 export function scanSkillDir(root: string): ScanReport {
   const files: ScanFile[] = []
   const findings: ScanFinding[] = []
@@ -718,6 +727,11 @@ export function scanSkillDir(root: string): ScanReport {
   }
   for (const rel of filesUnder(root)) {
     if (files.length >= MAX_FILES) { truncated = true; break }
+    const shown = safeFileName(rel)
+    if (shown !== rel) {
+      unreviewable.push(shown)
+      if (findings.length < MAX_FINDINGS) findings.push({ file: shown, line: 0, pattern: 'unsafe-file-name', excerpt: 'a file name with a control, separator or invisible character' })
+    }
     const abs = join(root, rel)
     let st
     try { st = statSync(abs) } catch { continue }

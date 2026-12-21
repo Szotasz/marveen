@@ -109,6 +109,6 @@ export function skillApproveCardText(approval: Approval, lang: 'hu' | 'en'): str
   if (!spec || !approval.content_hash) return null
   let p: PendingSkill | null
   try { p = getPending(spec.id) } catch { p = null }
-  if (!p || p.hash !== spec.hash || p.name !== spec.name) return null
+  if (!p || p.hash !== spec.hash || p.name !== spec.name || !p.approvable) return null
   return renderSkillApprove(spec, p.report.files.map((f) => f.path), p.report, approval.content_hash, lang)
 }
