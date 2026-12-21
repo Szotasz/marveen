@@ -215,10 +215,10 @@ export function skillListingBudgetFraction(v: string): number | null {
   const n = Number(t)
   return n > 0 && n <= 1 ? n : null
 }
-// What Claude Code 2.1.110 accepts (`/effort [low|medium|high|max|auto]`,
-// measured in the binary): `xhigh` is not there and would fail silently.
+// What Claude Code accepts: 2.1.110 `/effort [low|medium|high|max|auto]` (`xhigh` not there, fails silently);
+// 2.1.354 `low|medium|high|xhigh|max` (measured in the binary, 2026-12-21).
 // Lives here (a leaf module) so the registry can validate AGENT_EFFORT_LEVEL; main-model.ts re-exports it.
-export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 /** AGENT_EFFORT_LEVEL as name -> level ('*' = every agent; a bare level is '*'), or null when it is not valid. */
 function agentEffortLevelMap(v: string): Map<string, string> | null {

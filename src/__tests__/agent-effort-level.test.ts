@@ -58,18 +58,19 @@ it(`${KEY}: grammar -- empty, bare level, pairs, '*', explicit name beats '*', i
   expect(effortLevelFor(' high ', MAIN_AGENT_ID)).toBe('high')
   expect(effortLevelFor('a=low,b=max', 'b')).toBe('max')
   expect(effortLevelFor('a=low', 'b')).toBeNull()
+  expect(effortLevelFor('*=xhigh', 'worker')).toBe('xhigh')
   expect(effortLevelFor('*=medium', 'b')).toBe('medium')
   expect(effortLevelFor('*=medium,uzemelteto=high', 'uzemelteto')).toBe('high')
   expect(effortLevelFor('uzemelteto=high, *=medium', 'uzemelteto')).toBe('high')
   expect(effortLevelFor('*=medium,uzemelteto=high', 'bongeszo')).toBe('medium')
-  for (const bad of ['xhigh', 'HIGH', 'auto', 'a=xhigh', 'a=', '=high', 'a=high,', 'a=high=low', 'a b=high', '*=medium;b=low']) {
+  for (const bad of ['HIGH', 'auto', 'a=xhighest', 'a=', '=high', 'a=high,', 'a=high=low', 'a b=high', '*=medium;b=low']) {
     expect(effortLevelFor(bad, 'a'), bad).toBeNull()
   }
   const def = getSettingDefinition(KEY)!
   expect(def.requiresRestart).toBe(true)
   expect(def.default).toBe('')
-  for (const ok of ['', 'low', 'max', '*=medium,uzemelteto=high', 'a=low']) expect(validateSettingValue(def, ok).ok, ok).toBe(true)
-  for (const bad of ['xhigh', 'a=', 'a=high,', 'medium,high']) expect(validateSettingValue(def, bad).ok, bad).toBe(false)
+  for (const ok of ['', 'low', 'xhigh', 'max', '*=xhigh', '*=medium,uzemelteto=high', 'a=low']) expect(validateSettingValue(def, ok).ok, ok).toBe(true)
+  for (const bad of ['xhighest', 'a=', 'a=high,', 'medium,high']) expect(validateSettingValue(def, bad).ok, bad).toBe(false)
   // a name that breaks AGENT_NAME_RE is refused, also when looked up by that same name
   for (const name of ['a/b', '..', '../x']) {
     expect(effortLevelFor(`${name}=high`, name), name).toBeNull()
