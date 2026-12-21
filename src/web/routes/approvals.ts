@@ -886,9 +886,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
   // POST /api/skills/pending/<id>/request-approval -- SKILLAPPROVEGZ1221: the main agent asks the owner to approve a
   // quarantined skill on a Gromzo card (the owner's rule: approvals only in Gromzo). The request approves nothing: the
-  // server reads the quarantined skill itself (no body is read) and opens a skill_approve approval bound to its hash,
-  // approved only on the owner's Gromzo app; only that approval puts the skill live (skill-approve-approval.ts). One
-  // skill, one card, one hash; an open request for the same id and hash is handed back. A sub-agent token is refused.
+  // server reads the quarantined skill itself (the body names only the requester) and opens a skill_approve approval
+  // bound to its hash, approved only on the owner's Gromzo app; only that approval puts the skill live
+  // (skill-approve-approval.ts). One skill, one card, one hash; an open request for the same id and hash is handed back.
+  // A sub-agent's own token is refused, and that exists only with AGENT_TOKENS: on the fleet's shared token this is not
+  // a boundary (any agent can file, requested_by is self-declared and the card says it is not verified); the boundary
+  // is the owner's decision (Dani 48956, Samu 48960).
   const skillApproveMatch = path.match(/^\/api\/skills\/pending\/([^/]+)\/request-approval$/)
   if (skillApproveMatch && method === 'POST') {
     if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) {
@@ -897,8 +900,17 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
     let pendingId: string
     try { pendingId = decodeURIComponent(skillApproveMatch[1]) } catch { json(res, { error: 'Pending skill not found' }, 404); return true }
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 4 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const requestedBy = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).requested_by : undefined
+    if (typeof requestedBy !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(requestedBy) || !isKnownAgent(requestedBy)) {
+      json(res, { error: 'requested_by must be a registered agent name' }, 400)
+      return true
+    }
     const lang = approvalTextLang()
-    const r = fileSkillApprove(pendingId, gromzoInstallDeps.gromzoSource(), lang)
+    const r = fileSkillApprove(pendingId, requestedBy, gromzoInstallDeps.gromzoSource(), lang)
     if (r.status === 201 && typeof r.body.approvalId === 'string') {
       try {
         const approval = getApproval(r.body.approvalId)

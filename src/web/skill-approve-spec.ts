@@ -4,15 +4,19 @@
 // content check, the owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are
 // in skill-approve-approval.ts. The setting_change pattern (setting-change-spec.ts).
 import { createHash } from 'node:crypto'
+import { lstatSync, readFileSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import { getDb, type Approval } from '../db.js'
-import { PENDING_ID_RE, SKILL_HOLD_PATTERNS, getPending, type PendingSkill, type SkillTarget } from './skill-quarantine.js'
+import { PENDING_ID_RE, SKILL_HOLD_PATTERNS, getPending, pendingRoot, safeFileName, targetRoot, type PendingSkill, type ScanFinding, type SkillTarget } from './skill-quarantine.js'
 import { isRequesterName } from './permission-change-spec.js'
 
 export const SKILL_APPROVE_CATEGORY = 'skill_approve'
 
 /** id, name, hash: the quarantined skill the owner approves (the hash binds its files). proposed_by: the agent that
  *  proposed it, null when the proposal carried none. replaces: a replacement of a live skill, not a new one. target:
- *  where it goes live (who sees it). */
+ *  where it goes live (who sees it). proposed_by is the only card field the skill hash (skillDirHash) does not cover:
+ *  the card shows the proposer recorded at filing (bound by this spec's content hash), and approvePending does not
+ *  compare it, so a proposer changed since does not stop the skill going live. */
 export interface SkillApproveSpec { id: string; name: string; hash: string; proposed_by: string | null; replaces: boolean; target: SkillTarget }
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
@@ -59,6 +63,72 @@ export function scanSummary(report: Pick<PendingSkill['report'], 'findings' | 'f
   return { strong, audit, strongNames: [...names].sort(), truncated: report.findingsTruncated }
 }
 
+/** Item 6 (Samu 48944): the most strong findings shown by their line on the card; the rest counted. */
+export const STRONG_LINES_SHOWN = 5
+/** A strong finding's excerpt on the card: at most this many characters, then "...". */
+export const STRONG_EXCERPT_CHARS = 100
+/** A live (old) file larger than this is not read for the "also in the old version" mark. */
+const OLD_FILE_MAX_BYTES = 1024 * 1024
+
+/** The excerpt as the card shows it: cut by characters first, then every control, separator, bidi or invisible
+ *  character as <U+XXXX> (safeFileName), so the excerpt can never write a line of its own or hide text. */
+export function cardExcerpt(excerpt: string): string {
+  const chars = Array.from(excerpt)
+  const cut = chars.length > STRONG_EXCERPT_CHARS ? `${chars.slice(0, STRONG_EXCERPT_CHARS).join('')}...` : excerpt
+  // Samu 6439053617: the excerpt is the line's last element, in quotes; a quote (and the backslash that escapes it)
+  // inside it is escaped, so it cannot close the quote and add words that read as the server's.
+  return safeFileName(cut.replace(/\\/g, '\\\\').replace(/"/g, '\\"'))
+}
+
+/** A regular file's lines under root/rel, null when rel leaves root, is not a regular file, or is too large. */
+function linesUnder(root: string, rel: string): string[] | null {
+  const base = resolve(root)
+  const file = resolve(base, rel)
+  if (!file.startsWith(base + sep)) return null
+  try {
+    const st = lstatSync(file)
+    if (!st.isFile() || st.size > OLD_FILE_MAX_BYTES) return null
+    return readFileSync(file, 'utf-8').split(/\r?\n/)
+  } catch { return null }
+}
+
+/** For a replacement: the strong findings whose whole line (the quarantined file's line, not the excerpt) is also,
+ *  exactly, a line of the same file in the live skill the replacement would overwrite. Empty for a new skill. */
+export function strongInOld(p: Pick<PendingSkill, 'id' | 'name' | 'replaces' | 'target' | 'report'>): Set<ScanFinding> {
+  const out = new Set<ScanFinding>()
+  if (!p.replaces || !PENDING_ID_RE.test(p.id)) return out
+  const quarantined = join(pendingRoot(), p.id, 'skill')
+  const old = join(targetRoot(p.target), p.name)
+  // Each file is read once, however many findings it has.
+  const newFiles = new Map<string, string[] | null>()
+  const oldFiles = new Map<string, Set<string> | null>()
+  for (const f of p.report.findings) {
+    if (!SKILL_HOLD_PATTERNS.has(f.pattern) || f.line < 1) continue
+    if (!newFiles.has(f.file)) newFiles.set(f.file, linesUnder(quarantined, f.file))
+    const line = newFiles.get(f.file)?.[f.line - 1]
+    if (line === undefined) continue
+    if (!oldFiles.has(f.file)) {
+      const lines = linesUnder(old, f.file)
+      oldFiles.set(f.file, lines ? new Set(lines) : null)
+    }
+    if (oldFiles.get(f.file)?.has(line)) out.add(f)
+  }
+  return out
+}
+
+function strongLines(report: Pick<PendingSkill['report'], 'findings'>, inOld: ReadonlySet<ScanFinding>, hu: boolean): string[] {
+  const strong = report.findings.filter((f) => SKILL_HOLD_PATTERNS.has(f.pattern))
+  const lines = strong.slice(0, STRONG_LINES_SHOWN).map((f) => {
+    const where = f.line > 0 ? `${safeFileName(f.file)}:${f.line}` : safeFileName(f.file)
+    // Everything the server says comes before the excerpt; the excerpt is the line's last element (Samu 6439053617).
+    const old = inOld.has(f) ? (hu ? ' (a régi változatban is megvan)' : ' (also in the old version)') : ''
+    return `${hu ? 'Erős találat' : 'Strong finding'}${old}: ${where} (${f.pattern}): "${cardExcerpt(f.excerpt)}"`
+  })
+  const more = strong.length - STRONG_LINES_SHOWN
+  if (more > 0) lines.push(hu ? `És még ${more} erős találat.` : `And ${more} more strong findings.`)
+  return lines
+}
+
 function targetText(t: SkillTarget, hu: boolean): string {
   if (t.scope === 'global') return hu ? 'globális (minden ügynök látja)' : 'global (every agent sees it)'
   if (t.scope === 'project') return hu ? 'a projekt mappája (minden ügynök látja)' : 'the project folder (every agent sees it)'
@@ -66,8 +136,11 @@ function targetText(t: SkillTarget, hu: boolean): string {
 }
 
 /** The owner's text: built from the stored spec and the quarantined skill's file list and scan, read when the hash
- *  still matched (verifiedSkillApprove). The proposal's own words (its reason, SKILL.md) are never on the card. */
-export function renderSkillApprove(spec: SkillApproveSpec, files: string[], report: Pick<PendingSkill['report'], 'findings' | 'findingsTruncated'>, hash: string, lang: 'hu' | 'en'): string {
+ *  still matched (verifiedSkillApprove). The proposal's own words (its reason, SKILL.md) are never on the card, except
+ *  a strong finding's line, cut and escaped (cardExcerpt), which is part of the hashed skill. requestedBy: who filed
+ *  the request, a registered agent name the caller declared (not verified, as setting_change's); inOld: the strong
+ *  findings also in the old version (strongInOld). */
+export function renderSkillApprove(spec: SkillApproveSpec, files: string[], report: Pick<PendingSkill['report'], 'findings' | 'findingsTruncated'>, hash: string, lang: 'hu' | 'en', requestedBy: string, inOld: ReadonlySet<ScanFinding> = new Set()): string {
   const hu = lang === 'hu'
   const s = scanSummary(report)
   const scan = hu
@@ -80,9 +153,13 @@ export function renderSkillApprove(spec: SkillApproveSpec, files: string[], repo
     hu
       ? `Javasolta: ${spec.proposed_by ?? 'nincs megnevezve'}.`
       : `Proposed by: ${spec.proposed_by ?? 'not named'}.`,
+    hu
+      ? `Kérte: ${requestedBy} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`
+      : `Requested by: ${requestedBy} (not verified: nothing confirms the requester).`,
     `${hu ? 'Hatókör' : 'Scope'}: ${targetText(spec.target, hu)}`,
     `${hu ? 'Fájlok' : 'Files'} (${files.length}): ${files.join(', ')}`,
     scan,
+    ...strongLines(report, inOld, hu),
     hu
       ? 'Ha jóváhagyod: a skill pontosan ezzel a tartalommal élesedik, a karanténban látható fájlokkal. Ha közben megváltozott, nem élesedik.'
       : 'If you approve: the skill goes live with exactly this content, the files shown in quarantine. If it changed since, it does not go live.',
@@ -110,5 +187,5 @@ export function skillApproveCardText(approval: Approval, lang: 'hu' | 'en'): str
   let p: PendingSkill | null
   try { p = getPending(spec.id) } catch { p = null }
   if (!p || p.hash !== spec.hash || p.name !== spec.name || !p.approvable) return null
-  return renderSkillApprove(spec, p.report.files.map((f) => f.path), p.report, approval.content_hash, lang)
+  return renderSkillApprove(spec, p.report.files.map((f) => f.path), p.report, approval.content_hash, lang, approval.agent_id, strongInOld(p))
 }
