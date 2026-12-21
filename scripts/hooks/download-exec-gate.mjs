@@ -626,7 +626,11 @@ function expandWord(w, home, vars = {}) {
       if (!m) return [x]
       const v = vars[m[1]]
       if (v === undefined) return [null]
-      return (Array.isArray(v) ? v : [v]).map((val) => x.slice(0, m.index) + val + x.slice(m.index + m[0].length))
+      // F19 (Samu 49502): a subscript of an array (`$a[2]`, `${a[2]}`, `${a[@]}`) stands for any one of its values
+      let end = m.index + m[0].length
+      const sub = Array.isArray(v) && (m[0].startsWith('${') && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]\}/ : /^\\?\[[^\]]*\]/).exec(x.slice(end))
+      if (sub) end += sub[0].length
+      return (Array.isArray(v) ? v : [v]).map((val) => x.slice(0, m.index) + val + x.slice(end))
     })
     if (out.includes(null)) return null
   }
@@ -1396,6 +1400,18 @@ function varsOf(texts, home) {
         const vals = p.words.slice(3).map((w) => expandWord(w, home, vars))
         if (vals.includes(null) || p.words[1] in vars) bad.add(p.words[1])
         else vars[p.words[1]] = vals.flat()
+        continue
+      }
+      // F19 (Samu 49502): an array assignment binds its elements, so `$a/x`, `$a[2]/x` reach the path an element is
+      // part of; `$a` is read as any one of them (zsh's is all of them, bash's the first). Declaration words before it
+      // (`local`, `typeset -a`) are passed over; `+=` adds to the values.
+      const ak = p.words.findIndex((w) => ARRAY_ASSIGN.test(w))
+      if (ak !== -1 && p.words.slice(0, ak).every((w) => /^(?:export|local|typeset|declare|readonly|-[A-Za-z]+)$/.test(w))) {
+        const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(p.words[ak])[0]
+        const els = p.words.slice(ak).map(arrayElementOf).filter((x) => x !== '').map((x) => expandWord(x, home, vars))
+        const prior = /^[^=]*\+=/.test(p.words[ak]) && name in vars ? [vars[name]].flat() : []
+        if (els.includes(null) || (!prior.length && name in vars)) bad.add(name)
+        else vars[name] = [...prior, ...els.flat()]
         continue
       }
       const ws = p.words[0] === 'export' ? p.words.slice(1) : p.words
