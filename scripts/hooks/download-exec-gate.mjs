@@ -857,10 +857,15 @@ function globWalk(abs, ledger) {
 }
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
+// What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
+// and its glob signs as they are (Samu #3721 review).
 function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined) {
-  const ws = expandWord(glob ?? (typeof word === 'string' ? word.replace(/\\/g, '\\\\') : word), home, vars)
+  const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
+  const gv = {}
+  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
+  const ws = expandWord(glob ?? eb(word), eb(home), gv)
   if (ws === null) return null
-  return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(c, w))))
+  return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
@@ -1635,10 +1640,11 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     // (e) a patch from a received place
     const patching = (p.cmd === 'git' && ['apply', 'am'].includes(gitSub(p.args).sub)) || p.cmd === 'patch'
     if (patching) {
-      const from = [...pathWordsOf(p), ...(p.cmd === 'patch' ? [optValue(p.args, ['-i', '--input'])] : [])].filter(Boolean)
-      if (pipedIn(i)) from.push(...pathWordsOf(segs[i - 1]))
-      for (const w of from) {
-        for (const c of candidates(w, cwds, home, vars, null, p.globOf?.get(w) ?? (pipedIn(i) ? segs[i - 1].globOf?.get(w) : undefined)) ?? []) {
+      // each word is read in its own segment's glob form (Samu #3721 review)
+      const from = [...pathWordsOf(p), ...(p.cmd === 'patch' ? [optValue(p.args, ['-i', '--input'])] : [])].filter(Boolean).map((w) => [w, p])
+      if (pipedIn(i)) from.push(...pathWordsOf(segs[i - 1]).map((w) => [w, segs[i - 1]]))
+      for (const [w, s] of from) {
+        for (const c of candidates(w, cwds, home, vars, null, s.globOf?.get(w)) ?? []) {
           const place = under(c, ledger) ? 'the download ledger' : receivedPlace(c, home)
           if (place) return deny(`\`${p.cmd === 'patch' ? 'patch' : 'git ' + gitSub(p.args).sub}\` applies \`${w}\`, which lies in ${place}. A patch received from outside (a comment, a download) is not applied: write the change in our own worktree and review it. A patch made with \`git diff\` in our own worktree, or kept in the session scratchpad, passes.`)
         }

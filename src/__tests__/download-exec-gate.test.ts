@@ -863,6 +863,40 @@ describe('a quoted or escaped glob sign', () => {
       if (existsSync(join(big, 'node_modules', '209', 'A*B'))) expect(withLedger(`bash ${big}/**/'A*B'/run.sh`, s).allow).toBe(false)
     } finally { rmSync(big, { recursive: true, force: true }) }
   })
+
+  // Samu #3721 review (6435740298): a cwd, a variable's value and the home enter the glob form from outside the word;
+  // a backslash in them is a literal character, not an escape
+  it('keeps a backslash literal in a cwd, a variable and the home', () => {
+    const dl = join(W, 'dlbs'); const bs = join(dl, 'x\\y'); mkdirSync(bs, { recursive: true })
+    const inBs = join(bs, 'install.sh'); writeFileSync(inBs, 'echo hi')
+    const bsFile = join(dl, '\\run.sh'); writeFileSync(bsFile, 'echo hi')
+    const hbs = join(home, 'k\\l'); mkdirSync(hbs); const inHbs = join(hbs, 'install.sh'); writeFileSync(inHbs, 'echo hi')
+    const led = (p: string) => [{ path: p, real: realpathSync(p) }]
+    try {
+      // the session cwd is the folder
+      for (const cmd of ['bash install.sh', 'bash ./install.sh', 'bash *.sh', '. ./install.sh', 'cat install.sh | bash']) {
+        expect(decide(cmd, bs, { home, allowed: none, ledger: led(inBs) }).allow, cmd).toBe(false)
+      }
+      // a cd, pushd or git -C into it, then a relative word
+      for (const cmd of [`cd '${bs}' && bash install.sh`, `cd ${dl}/x\\\\y && bash install.sh`, `pushd '${bs}' && bash install.sh`,
+        `git -C '${bs}' apply install.sh`]) {
+        expect(withLedger(cmd, inBs).allow, cmd).toBe(false)
+      }
+      // a variable holds the folder, or the file name
+      for (const cmd of [`d='${bs}'; bash $d/install.sh`, `d='${bs}'; bash "$d/install.sh"`, `d='${bs}'; bash $d/*.sh`]) {
+        expect(withLedger(cmd, inBs).allow, cmd).toBe(false)
+      }
+      expect(withLedger(`n='\\run.sh'; bash ${dl}/$n`, bsFile).allow).toBe(false)
+      // under the home
+      expect(judge(`cd ~/'k\\l' && bash install.sh`, { ledger: led(inHbs) }).allow).toBe(false)
+      // the home itself holds the backslash
+      for (const cmd of ['bash ~/install.sh', 'bash ~/*.sh']) {
+        expect(decide(cmd, W, { home: hbs, allowed: none, ledger: led(inHbs) }).allow, cmd).toBe(false)
+      }
+      // a reader still passes
+      expect(decide('cat install.sh', bs, { home, allowed: none, ledger: led(inBs) }).allow).toBe(true)
+    } finally { rmSync(dl, { recursive: true, force: true }); rmSync(hbs, { recursive: true, force: true }) }
+  })
 })
 
 describe('sourceOwner', () => {
