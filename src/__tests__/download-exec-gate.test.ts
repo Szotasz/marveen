@@ -1133,6 +1133,23 @@ describe('an array assignment element reaching a recorded path', () => {
     }
   }))
 
+  // Samu 49641: a name given values more than once stands for any of them (it was unknown), and `set -A` and an element
+  // assignment bind values too
+  it('is refused where the array or the variable gets the path another way', () => inDl((_dir, file) => {
+    for (const cmd of [`a=(); a+=(${D()}/dl); sh $a/install.sh`, `a=(x); a=(${D()}/dl); sh $a/install.sh`,
+      `a=(); a=(${D()}/dl); sh $a/install.sh`, `a=1; a=(${D()}/dl); sh $a/install.sh`,
+      `set -A a ${D()}/dl; sh $a/install.sh`, `set -A a ${D()}/dl; sh $a[1]/install.sh`, `set -A a x ${D()}/dl; sh $a[2]/install.sh`,
+      `a[1]=${D()}/dl; sh $a[1]/install.sh`, `a[1]=${D()}/dl; sh $a/install.sh`, `a=(x y); a[2]=${D()}/dl; sh $a[2]/install.sh`,
+      `a=1; a=${D()}/dl; sh $a/install.sh`, `a=${D()}/dl; a=1; sh $a/install.sh`, `a=${D()}; a+=/dl; sh $a/install.sh`]) {
+      expect(withLedger(cmd, file).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`a=1; a=${D()}/x; sh $a/install.sh`, `set -A a ${D()}/dl; ls $a/install.sh`,
+      // a plain variable given two values keeps its subscript literal
+      `x=1; x=${D()}/dl; sh $x[1]/install.sh`]) {
+      expect(withLedger(cmd, file).allow, cmd).toBe(true)
+    }
+  }))
+
   it('passes a reader, another place, and an argument that only looks like an assignment', () => inDl((_dir, file) => {
     for (const cmd of [`a=('${D()}/d*/install.sh'); echo $a`, `a=(${D()}/d*/install.sh); ls -l $a`,
       `a=(${D()}/x*/install.sh); bash $a`, `a=(foo bar); echo $a`, `a=(foo bar); bash ${D()}/x/install.sh`,
