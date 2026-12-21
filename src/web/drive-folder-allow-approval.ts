@@ -114,6 +114,8 @@ export function sourceFolderProblem(given: string): { problem: string } | { reso
   // the home folder, the install root, or any folder above either ("/" included)
   if (within(home, resolved) || within(root, resolved)) return { problem: 'path is the home folder, the install root or a folder above them' }
   if (within(resolved, store)) return { problem: 'path is the store or a folder under it' }
+  // the store's real place may be outside the install root (a linked store): a folder above it holds it
+  if (within(store, resolved)) return { problem: 'path is a folder above the store' }
   for (const d of SECRET_HOME_DIRS) {
     const abs = join(home, d)
     const secret = real(abs) ?? abs

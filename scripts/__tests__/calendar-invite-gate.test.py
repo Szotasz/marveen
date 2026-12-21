@@ -870,8 +870,13 @@ with tempfile.TemporaryDirectory() as td:
             ("Dani 2: with contentBase64", dict(UP, contentBase64="eA==")),
             ("Dani 3: a google-apps mimeType", dict(UP, mimeType="application/vnd.google-apps.document")),
             ("Dani 4: with an account", dict(UP, account="default")),
-            ("with convertToGoogleFormat", dict(UP, convertToGoogleFormat=False))):
+            ("with convertToGoogleFormat", dict(UP, convertToGoogleFormat=False)),
+            ("Samu (a): a Drive name not ending in .pdf", dict(UP, name="szamla.exe")),
+            ("Samu (a): a Drive name with .pdf inside, not at the end", dict(UP, name="szamla.pdf.sh")),
+            ("Samu (a): an empty Drive name", dict(UP, name="")),
+            ("Samu (a): a Drive name that is not a string", dict(UP, name=["a.pdf"]))):
         check(f"srcpdf: {label} -> asks", asked(gd("uploadFile", ti)))
+    check("srcpdf: a Drive name ending in .PDF (any case) -> passes", passed(gd("uploadFile", dict(UP, name="Szamla 2026-12.PDF"))))
     put(os.path.join(outside, "x.pdf"))
     check("srcpdf: a PDF from a folder not on the list -> asks",
           asked(gd("uploadFile", dict(UP, localPath=os.path.join(outside, "x.pdf")))))

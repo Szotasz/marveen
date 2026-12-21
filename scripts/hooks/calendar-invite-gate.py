@@ -640,6 +640,7 @@ def local_pdf_upload_ok(name, ti):
       - the keys are a subset of LOCAL_PDF_KEYS, with localPath and parentFolderId; mimeType absent or "application/pdf";
       - parentFolderId is a folder ID on store/drive-allowed-folders.json (the owner's work folder does not count);
       - localPath is absolute, and its real path is under a folder of store/drive-upload-sources.json;
+      - the name the file gets on Drive (`name`), when given, is a string ending in .pdf (any case);
       - the real path's name ends in .pdf (any case), and the file, opened with O_NOFOLLOW | O_NONBLOCK, is a regular
         file (fstat of the open descriptor) whose first five bytes, read from that descriptor, are %PDF-.
     Anything else, and any error, is False (the call asks). Stated limits: the gate sees the path and the first bytes,
@@ -650,6 +651,8 @@ def local_pdf_upload_ok(name, ti):
         if name != "uploadFile" or not set(ti) <= LOCAL_PDF_KEYS or "localPath" not in ti or "parentFolderId" not in ti:
             return False
         if "mimeType" in ti and ti["mimeType"] != "application/pdf":
+            return False
+        if "name" in ti and (not isinstance(ti["name"], str) or not ti["name"].lower().endswith(".pdf")):
             return False
         target = ti["parentFolderId"]
         if not isinstance(target, str) or not FOLDER_ID_RX.fullmatch(target) or target not in read_allowed_folders():
