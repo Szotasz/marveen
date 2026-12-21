@@ -580,6 +580,26 @@ describe('a recorded path written in another case or Unicode form', () => {
   })
 })
 
+// Samu F8 (48386) / card F2: a bracket class read as the shell reads it. As a RegExp `[!d]` and `[^d]` matched `d` and
+// the sign (the opposite of the shell's), and `[[:alpha:]]` matched no name, so a recorded folder behind them passed.
+describe('a bracket class in a glob', () => {
+  it('negates and names sets as the shell does', () => {
+    const few = join(W, 'fewcls'); for (const n of ['a1', 'd1', 'zz']) mkdirSync(join(few, n), { recursive: true })
+    const zz = join(few, 'zz'); writeFileSync(join(zz, 'install.sh'), 'echo hi')
+    try {
+      for (const cmd of [`bash ${few}/[!d]*/install.sh`, `bash ${few}/[^d]*/install.sh`, `bash ${few}/[[:alpha:]]*/install.sh`,
+        `bash ${few}/[[:lower:]][[:lower:]]/install.sh`, `bash ${few}/[]z]z/install.sh`, `bash ${few}/[!]a]z/install.sh`,
+        `cat ${few}/[^ad]*/install.sh | bash`, `bash ${few}/[[:nosuch:]]*/install.sh`]) {
+        expect(withLedger(cmd, zz).allow, cmd).toBe(false)
+      }
+      // a class that leaves the recorded folder out still passes
+      for (const cmd of [`bash ${few}/[!z]*/install.sh`, `bash ${few}/[^z]*/install.sh`, `bash ${few}/[[:alpha:]][[:digit:]]/install.sh`]) {
+        expect(withLedger(cmd, zz).allow, cmd).toBe(true)
+      }
+    } finally { rmSync(few, { recursive: true, force: true }) }
+  })
+})
+
 describe('sourceOwner', () => {
   it('reads the GitHub owner, marks other remotes foreign, and ignores local paths', () => {
     expect(sourceOwner('https://github.com/Szotasz/marveen.git')).toBe('Szotasz')
