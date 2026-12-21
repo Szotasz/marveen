@@ -875,7 +875,7 @@ function globWalk(abs, ledger) {
 function qualifierOf(g) {
   if (typeof g !== 'string') return null
   const marks = []
-  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if ('()|'.includes(g[i])) marks.push(i) }
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if ('()|\uE000'.includes(g[i])) marks.push(i) }
   let end = g.length
   const quals = []
   while (marks.length >= 2 && marks.at(-1) === end - 1 && g[marks.at(-1)] === ')' && g[marks.at(-2)] === '(') {
@@ -927,7 +927,7 @@ function braceQualifiers(g) {
     else if (g[i] === '(') stack.push(i)
     else if (g[i] === ')' && stack.length) { const o = stack.pop(); if (!stack.length && inBrace) groups.push([o, i]) }
   }
-  const bar = (o, c) => { for (let i = o + 1; i < c; i++) { if (g[i] === '\\') i++; else if (g[i] === '|') return true } return false }
+  const bar = (o, c) => { for (let i = o + 1; i < c; i++) { if (g[i] === '\\') i++; else if (g[i] === '|' || g[i] === GROUP_BAR) return true } return false }
   const sets = []
   for (let k = 0; k < groups.length; k++) {
     if (!',}'.includes(g[groups[k][1] + 1] ?? '') || bar(...groups[k])) continue
@@ -967,24 +967,66 @@ const OPTIONS_WRITE = /(?:^|\$\{)options(?:\[([^\]]*)\])?\+?:{0,2}=/
 // backtick, count.
 const P_ASSIGN = /\$\{\([^)]*P[^)]*\)[^}]*?=/
 const TYPESET_CMDS = new Set(['typeset', 'declare', 'local', 'export', 'readonly', 'integer', 'float', 'private'])
-function setsGlobSubst(texts) {
+// F15: the same reading serves any option (extendedglob too). -> whether the command sets `opt` in a zsh text.
+function setsZshOption(texts, opt) {
   const name = (a) => lc(a).replace(/_/g, '').replace(/^[-+]o/, '').replace(/^no/, '')
+  opt = name(opt)
   const computed = (a) => /[$`*?[]/.test(a)
   const hit = (p) => {
-    if (p.words.some((w) => P_ASSIGN.test(w) || ((m) => m && (m[1] === undefined || computed(m[1]) || name(m[1]) === 'globsubst'))(OPTIONS_WRITE.exec(w)))) return true
+    if (p.words.some((w) => P_ASSIGN.test(w) || ((m) => m && (m[1] === undefined || computed(m[1]) || name(m[1]) === opt))(OPTIONS_WRITE.exec(w)))) return true
     let ci = p.ci ?? 0
     while (ci < p.words.length && OPT_PREFIX.has(lc(p.words[ci]))) ci++
     const cmd = lc(basename(p.words[ci] ?? ''))
     const args = p.words.slice(ci + 1)
-    if (cmd === 'setopt' || cmd === 'unsetopt') return args.some((a) => /[^A-Za-z0-9_-]/.test(a) || name(a) === 'globsubst')
+    if (cmd === 'setopt' || cmd === 'unsetopt') return args.some((a) => /[^A-Za-z0-9_-]/.test(a) || name(a) === opt)
     if (TYPESET_CMDS.has(cmd)) return args.some((a) => !a.startsWith('-') && /[$`]/.test(a.split('=')[0]))
     if (['set', 'emulate', 'zsh', 'zsh5'].includes(cmd)) {
-      return args.some((a, k) => name(a) === 'globsubst'
+      return args.some((a, k) => name(a) === opt
         || ((/^[-+]o$/.test(args[k - 1] ?? '') || /^[-+]o./.test(a)) && computed(a)))
     }
     return false
   }
   return texts.some((t) => t.some((p) => p.zsh && hit(p)))
+}
+const setsGlobSubst = (texts) => setsZshOption(texts, 'globsubst')
+// Samu F15: zsh reads more pattern syntax than `*`, `?` and `[...]`: a group or alternation (`(a|b)`, the ksh forms
+// `@(a|b)`, and a word-ending `(...)` too, which zsh reads as a group when bare qualifiers are off, as in the Bash
+// tool here), a number range (`<1-9>`, `<->`), and with extendedglob `^`, `#`, `~` and the `(#...)` flags. The gate
+// does not translate them; it reads a superset of what zsh finds: a path part holding one matches every name, and
+// from a part where the pattern may go on past it (a group not closed in the part, a `(#...)` flag) the word stands
+// for everything below the parts before it. With extendedglob, `a~b` finds no more than `a`. -> the form, or null.
+function zshPatternOver(g, ext) {
+  let changed = false
+  if (ext) {
+    for (let i = 1; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if (g[i] === '~') { g = g.slice(0, i); changed = true; break } }
+  }
+  // g is an array element already (arrayElementOf: no `NAME=(` head, no closing `)` the word does not open). A `(`
+  // that opens the word and is never closed in it is a subshell (corpus49: `F() { (cd x; ...); }`) or an array's first
+  // element: no group. A group the segmenter cut at a space (`(dl| x)`, `(d l|dl)`) is a group all the same: zsh keeps
+  // it one word (shell-read-f15-lead L2), and only an ARGUMENT group carries a GROUP_BAR (markGroupBars), so a half with
+  // one counts, the first and the second alike. Any name a cut group reaches without a space is one of its
+  // alternatives, so it is whole in one half, between bars and parentheses. A `)` never opened in a word with no
+  // GROUP_BAR is a parse error in zsh, no pattern (corpus48: a heredoc body the segmenter reads as commands, `névvel):`).
+  let open = 0
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if (g[i] === '(') open++; else if (g[i] === ')') open-- }
+  if (g[0] === '(' && open > 0) g = g.slice(1)
+  if (open < 0 && !g.includes(GROUP_BAR)) return null
+  const parts = g.split('/')
+  for (let k = 0; k < parts.length; k++) {
+    const part = parts[k]
+    let depth = 0; let found = false; let flag = false
+    for (let i = 0; i < part.length; i++) {
+      const c = part[i]
+      if (c === '\\') { i++; continue }
+      if (c === '(') { depth++; found = true; if (part[i + 1] === '#') flag = true } else if (c === ')') { depth--; found = true }
+      else if (c === GROUP_BAR) found = true
+      else if (c === '<' && /^<\d*-\d*>/.test(part.slice(i))) found = true
+      else if (ext && (c === '^' || c === '#')) found = true
+    }
+    if (depth !== 0 || flag) return [...parts.slice(0, k), '***', '*'].join('/')
+    if (found) { parts[k] = '*'; changed = true }
+  }
+  return changed ? parts.join('/') : null
 }
 // The qualifier kinds of a written word: the word itself, its array element, and its brace members.
 function qualifierKinds(g) {
@@ -997,7 +1039,9 @@ function qualifierKinds(g) {
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
 // What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
 // and its glob signs as they are (Samu #3721 review).
-function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined) {
+// zsh: for the ledger question in a text zsh reads, { ext } (extendedglob set in the command): its other patterns
+// are read too (zshPatternOver, Samu F15).
+function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined, zsh = null) {
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
   for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
@@ -1007,7 +1051,9 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
   const own = q ? q.rest : g
   // a selecting set that ends a brace member (F13-1): the word without it is walked as well as the word as written
   const { rest } = braceQualifiers(own)
-  const ws = [own, ...(rest !== own ? [rest] : [])].map((f) => expandWord(f, eb(home), gv))
+  // an array assignment's element is the word (Samu F13-1): `a=(x` is no group
+  const over = zsh && ledger && glob !== undefined ? zshPatternOver(arrayElementOf(g), zsh.ext) : null
+  const ws = [own, ...(rest !== own ? [rest] : []), ...(over ? [over] : [])].map((f) => expandWord(f, eb(home), gv))
   if (ws.includes(null)) return null
   return ws.flat().flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
@@ -1153,7 +1199,8 @@ function globWords(text) {
   const out = []; let cur = null; let i = 0
   const push = () => { if (cur !== null) out.push(cur); cur = null }
   // a quoted or escaped `~` is literal too: no home, and no `$~` glob flag (Samu F13-4, corpus43 `'-Pa$~k./nokey'`)
-  const lit = (ch) => (/[*?[\]\\!^()|~-]/.test(ch) ? '\\' + ch : ch)
+  // and a quoted `#`: no extendedglob `#` (Samu F15; a quoted number range is literal already by its escaped `-`)
+  const lit = (ch) => (/[*?[\]\\!^()|~#-]/.test(ch) ? '\\' + ch : ch)
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
@@ -1199,6 +1246,46 @@ function expandedWords(text) {
   return out
 }
 
+// Samu F15: in zsh a `(` that follows a word's text (unquoted, not `$(`, `=(`, `<(`, `>(`) opens a group of that word, and
+// a `|` inside it is part of the word, never a pipe (measured zsh 5.9, shell-read-f15-pipe: `a(b|print X)`,
+// `{x,a(b|print X)}`, `"q"(b|print X)` print themselves). The shared segmenter cuts there; here such a `|` becomes
+// GROUP_BAR (same length, so the offsets hold), which zshPatternOver reads as a bar. A `;`, `&` or line end ends the
+// marking (not measured: left to the segmenter).
+const GROUP_BAR = '\uE000'
+// Dani shell-read-f15-lead (zsh 5.9): a `(` that starts an ARGUMENT word opens a group of that word too (`print --
+// (a|print X)y`, `print -r -- (dl| print X)` print themselves); in command position it is a subshell (after the text
+// start, a line end, `;`, `&`, `|`, `(`, `{`, `!`, a reserved word or an assignment word, which zsh refuses).
+const RESERVED_BEFORE_CMD = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'coproc', 'nocorrect',
+  'noglob', '!', '{', 'exec', 'builtin', 'command', '-'])
+function commandPosition(before) {
+  const tail = /[ \t]*$/.exec(before)[0]
+  const rest = before.slice(0, before.length - tail.length)
+  if (!rest.length || /[;&|({!\n]$/.test(rest)) return true
+  const tok = /\S+$/.exec(rest)[0]
+  return RESERVED_BEFORE_CMD.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(tok)
+}
+function markGroupBars(text) {
+  let out = ''; let q = null; let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (q === "'") { if (c === "'") q = null; out += c; continue }
+    if (c === '\\') { out += text.slice(i, i + 2); i++; continue }
+    if (q === '"') { if (c === '"') q = null; out += c; continue }
+    if (c === "'" || c === '"') { q = c; out += c; continue }
+    if (depth) {
+      if (c === '(') depth++
+      else if (c === ')') depth--
+      else if (c === ';' || c === '&' || c === '\n') depth = 0
+      out += c === '|' && depth ? GROUP_BAR : c
+      continue
+    }
+    if (c === '(' && i > 0 && !/[\s$<>=(|;&`]/.test(text[i - 1])) depth = 1
+    else if (c === '(' && (i === 0 || /[ \t]/.test(text[i - 1])) && !commandPosition(out)) depth = 1
+    out += c
+  }
+  return out
+}
+
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
 // cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
@@ -1222,10 +1309,11 @@ function textsOf(command, cmdVars = null) {
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
-    const quoted = shellSegments(lift.stripped)
+    const read = zsh ? markGroupBars(lift.stripped) : lift.stripped
+    const quoted = shellSegments(read)
     const segs = quoted
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
-      : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
+      : splitSegments(read).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
     // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
     // reads that body only when it is fed to zsh, and then it is judged as a text of its own. Samu F13b: the bodies
     // are where liftSubstitutions found them (the stripped text keeps the offsets), and a `name() {` inside quotes
@@ -1654,6 +1742,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   }
   let vars = varsOf(texts, home)
   const globSubst = setsGlobSubst(texts)
+  const extGlob = setsZshOption(texts, 'extendedglob')
   if (readVarCmd) {
     // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
     // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
@@ -1785,7 +1874,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const hits = []
     if (!ledger.length) return hits
     for (const w of pathWordsOf(p)) {
-      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w)) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
+      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w), p.zsh ? { ext: extGlob } : null) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
     const lit = literalHit(p)
     if (lit) hits.push({ w: lit.path, e: lit })

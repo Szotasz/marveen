@@ -972,6 +972,96 @@ describe('a zsh glob qualifier', () => {
   }))
 })
 
+// Samu F15: zsh reads groups, alternation, number ranges, the ksh forms, and with extendedglob `^`, `#`, `~` and the
+// `(#...)` flags (measured zsh 5.9, work/ghmalfu probe-f15; the Bash tool's zsh runs with bare qualifiers off, so a
+// word-ending `(...)` is a group there). The gate reads a superset: such a part matches every name.
+describe('a zsh pattern beyond *, ? and [...]', () => {
+  const dl = () => join(W, 'dlzpat')
+  const inDl = (body: (rec: string) => void) => {
+    for (const d of ['dl', 'dl5', 'x']) { mkdirSync(join(dl(), d), { recursive: true }); writeFileSync(join(dl(), d, 'install.sh'), 'echo hi') }
+    try { body(join(dl(), 'dl')) } finally { rmSync(dl(), { recursive: true, force: true }) }
+  }
+  const D = () => dl()
+
+  it('reaching a recorded path is refused in a runner', () => inDl((rec) => {
+    for (const cmd of [`bash ${D()}/(dl|x)/install.sh`, `bash ${D()}/(d|e)l/install.sh`, `bash ${D()}/(dl)/install.sh`,
+      `bash ${D()}/((d)l|q)/install.sh`, `bash ${D()}/(d*|q)/install.sh`, `bash ${D()}/dl/install(.sh)`, `bash ${D()}/dl/(install).sh`,
+      `bash ${D()}/dl<->/install.sh`, `bash ${D()}/d<0-9>l/install.sh`, `bash ${D()}/d(|<->)l/install.sh`,
+      `setopt kshglob; bash ${D()}/@(dl|x)/install.sh`, `bash ${D()}/+(d)l/install.sh`,
+      `for f in ${D()}/(dl|x)/install.sh; do bash $f; done`, `cat ${D()}/(dl|q)/install.sh | sh`, `zsh -c 'bash ${D()}/(dl|q)/install.sh'`,
+      `bash ${D()}/(dl| x)/install.sh`, `cd ${D()} && bash (dl|x)/install.sh`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    // with extendedglob set in the command (setopt, set -o, emulate -o, any case or underscores)
+    for (const opt of ['setopt extendedglob', 'set -o extended_glob', 'emulate zsh -o EXTENDEDGLOB', 'unsetopt noextendedglob',
+      'options[extendedglob]=on', 'noglob setopt extendedglob', 'o=extendedglob; setopt $o']) {
+      for (const pat of ['^x/install.sh', '^(x|y)/install.sh', 'dd#l/install.sh', '(d)##l/install.sh', '(#i)DL/INSTALL.SH',
+        '(#a1)dll/install.sh', '(dl/)#install.sh', '*/install.sh~*/x/*']) {
+        const cmd = `${opt}; bash ${D()}/${pat}`
+        expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+      }
+    }
+  }))
+
+  it('is literal where zsh reads it literally, and passes a reader or an empty ledger', () => inDl((rec) => {
+    for (const cmd of [`bash '${D()}/(dl|x)/install.sh'`, `bash "${D()}/dl<->/install.sh"`, `bash ${D()}/\\(dl\\|x\\)/install.sh`,
+      // no extendedglob: `^`, `#`, `~` are plain characters
+      `bash ${D()}/^dl/install.sh`, `bash ${D()}/dl#/install.sh`, `bash ${D()}/x/install.sh~dl`,
+      `setopt extendedglob; git log HEAD~1`, `setopt extendedglob; bash '${D()}/^x/install.sh'`,
+      // a text bash reads has none of these
+      `bash -c 'source ${D()}/(dl|x)/install.sh'`, `echo '(a|b)'`, `grep -E '(a|b)' ${D()}/x/install.sh`,
+      `cat ${D()}/(dl)/install.sh`, `cat ${D()}/dl<->/install.sh`,
+      // a `|` inside a word's group is part of the word, no pipe (zsh 5.9, shell-read-f15-pipe)
+      `cat ${D()}/(dl|x)/install.sh`, `ls ${D()}/(dl|x)`, `echo {x,a(b|e)}`, `cat ${D()}/dl/install.sh | grep -c (a|b)x`,
+      // a `|` marked in a word's group is no qualifier sign: `a(b|e)` is a group, not the `e` qualifier
+      `echo a(b|e)`,
+      // a quoted `#` stays literal with extendedglob too
+      `setopt extendedglob; bash "${D()}/dl#/install.sh"`,
+      // an array's last element ends with an unopened `)`: no group
+      `a=(one ${D()}/x); echo $a`,
+      // a scalar assignment's value and a parameter's value are not globbed (corpus48: SQL text in `Q="..."`)
+      `Q="a(b/${D()})d"; sh x.sh "$Q"`, `Q="x(/6"; sh x.sh $Q`,
+      // a `)` never opened in the word is a zsh parse error, nothing runs (zsh 5.9 -n: "parse error near `)'")
+      `bash ${D()}/x)y/install.sh`, `echo x)y; bash ${D()}/q/install.sh`,
+      // a subshell that opens a function body is no group, here or in a zsh -c text (corpus49, the recorded path under
+      // the cwd)
+      `F() { (cd /x && node x.ts 2>&1 | tail -1); sleep 5; }; F`, `zsh -c 'F() { (cd /x && node x.ts); }'`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, `${cmd}: ${v.reason}`).toBe(true)
+    }
+    expect(judge(`bash ${D()}/(dl|x)/install.sh`).allow).toBe(true)
+  }))
+
+  // the strict side, pinned: a part holding such a pattern matches every name, so a pattern zsh reads past the
+  // recorded path is refused too (corpus: none in 14 days)
+  it('counts every name of the part (strict side)', () => inDl((rec) => {
+    expect(withLedger(`bash ${D()}/(x|y)/install.sh`, rec).allow).toBe(false)
+    // a `(#...)` flag reaches the parts after it (Dani shell-read-f15-flag F1, F6), and a group closed in a later part
+    // (`(dl/)#`, F4) reaches below: the word stands for everything below the parts before it
+    expect(withLedger(`setopt extendedglob; bash ${D()}/(#a1)dl/instal.sh`, rec).allow).toBe(false)
+    // a recorded file: only the flag's reach finds it (`*/instal.sh` names no recorded path)
+    expect(withLedger(`setopt extendedglob; bash ${D()}/(#a1)dl/instal.sh`, join(rec, 'install.sh')).allow).toBe(false)
+    expect(withLedger(`setopt extendedglob; bash ${D()}/(dl/)#install.sh`, rec).allow).toBe(false)
+    // a reserved word and a line end put the next `(` in command position: a subshell, its `|` is a pipe
+    expect(withLedger(`if (cat ${D()}/dl/install.sh | bash); then :; fi`, rec).allow).toBe(false)
+    // a `;` ends an unclosed group: the `|` after it is a pipe
+    expect(withLedger(`echo x(y; cat ${D()}/dl/install.sh | bash`, rec).allow).toBe(false)
+    // a space and a `|` inside a group stay in the word (Dani shell-read-f15-lead L2): a runner of it is refused, a
+    // reader of it passes
+    expect(withLedger(`bash ${D()}/(dl| x)/install.sh`, rec).allow).toBe(false)
+    // the name in the second half of a group cut at a space (zsh: `(d l|dl)` is one word, its `dl` alternative)
+    expect(withLedger(`cd ${D()} && bash (d l|dl)/install.sh`, rec).allow).toBe(false)
+    expect(withLedger(`cd ${D()} && bash (x y|dl)/install.sh`, join(rec, 'install.sh')).allow).toBe(false)
+    // the first half, its subshell-like `(` cut off, keeps only the bar as the sign of the group
+    expect(withLedger(`cd ${D()} && bash (dl|x y)/install.sh`, rec).allow).toBe(false)
+    expect(withLedger(`bash -- (${D()}/dl| x)/install.sh`, rec).allow).toBe(false)
+    expect(withLedger(`cat ${D()}/(dl| x)/install.sh`, rec).allow).toBe(true)
+    // in command position a `(` is a subshell: its `|` is a pipe (L5-L8)
+    expect(withLedger(`(cat ${D()}/dl/install.sh | bash)`, rec).allow).toBe(false)
+    expect(withLedger(`true; (cat ${D()}/dl/install.sh | bash)`, rec).allow).toBe(false)
+  }))
+})
+
 describe('a bracket class in a glob', () => {
   it('negates and names sets as the shell does', () => {
     const few = join(W, 'fewcls'); for (const n of ['a1', 'd1', 'zz']) mkdirSync(join(few, n), { recursive: true })
