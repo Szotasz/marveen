@@ -602,6 +602,12 @@ describe('a recursive ** in a glob', () => {
       symlinkSync(real, join(few, 'lnk'))
       expect(withLedger(`bash ${few}/**/install.sh`, real).allow).toBe(false)
       rmSync(join(few, 'lnk')); rmSync(real, { recursive: true, force: true })
+      // a hidden folder too: `setopt globdots` in the same command makes zsh reach it (Samu G1, 106823: S21, S26)
+      const hid = join(few, '.h'); mkdirSync(hid); writeFileSync(join(hid, 'install.sh'), 'echo hi')
+      const kid = join(few, 'a1', '.k'); mkdirSync(kid); writeFileSync(join(kid, 'install.sh'), 'echo hi')
+      expect(withLedger(`setopt globdots; bash ${few}/**/install.sh`, join(hid, 'install.sh')).allow).toBe(false)
+      expect(withLedger(`setopt globdots; bash ${few}/a1/**/install.sh`, join(kid, 'install.sh')).allow).toBe(false)
+      rmSync(hid, { recursive: true, force: true }); rmSync(kid, { recursive: true, force: true })
       // a reader, and a ** that reaches no recorded path, pass
       expect(withLedger(`ls ${few}/**/install.sh`, deep).allow).toBe(true)
       expect(withLedger(`bash ${few}/a1/**/install.sh`, deep).allow).toBe(true)

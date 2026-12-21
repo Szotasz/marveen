@@ -710,9 +710,10 @@ function globWalk(abs, ledger) {
   for (let pi = 0; pi < parts.length; pi++) {
     const part = parts[pi]
     if (part === '**' && pi < parts.length - 1) {
-      // Samu F9 (48386): zsh, the Bash tool's shell, reads `**/` as zero or more folder levels (no hidden folder, no
-      // symlink below the first level); bash without globstar reads it as `*/`, one level, symlinks too. Both are
-      // covered: the first level takes a symlinked folder as well. The walk counts against GLOB_WALK as any other.
+      // Samu F9 (48386): zsh, the Bash tool's shell, reads `**/` as zero or more folder levels (no symlink below the
+      // first level); bash without globstar reads it as `*/`, one level, symlinks too. Both are covered: the first
+      // level takes a symlinked folder as well. A hidden folder is walked too, since `setopt globdots` in the same
+      // command makes zsh reach it (Samu G1, 106823). The walk counts against GLOB_WALK as any other.
       const all = []
       let level = found
       for (let depth = 0; level.length; depth++) {
@@ -722,7 +723,7 @@ function globWalk(abs, ledger) {
           try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
           walked += ents.length
           if (ledger && walked > GLOB_WALK) throw new WalkedOut()
-          return ents.filter((e) => !e.name.startsWith('.') && (e.isDirectory() || (depth === 0 && e.isSymbolicLink()))).map((e) => join(d, e.name))
+          return ents.filter((e) => e.isDirectory() || (depth === 0 && e.isSymbolicLink())).map((e) => join(d, e.name))
         })
         if (!ledger && (all.length >= 64 || walked > GLOB_WALK)) break
       }
