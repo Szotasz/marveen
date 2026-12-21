@@ -887,6 +887,51 @@ function qualifierOf(g) {
   const kind = quals.some((q) => /e|\+[A-Za-z_]/.test(q.split(':')[0])) ? 'code' : quals.some((q) => /[:P]/.test(q)) ? 'name' : 'select'
   return { rest: g.slice(0, end), kind }
 }
+// Samu F13-1 (review 6436869936): zsh reads a qualifier on each word after its own splitting, not on the written word.
+// An array assignment's element: shellWords splits `a=(x *(+f))` into `a=(x` and `*(+f))`; the element is the word
+// without the `NAME=(` head and without a closing `)` the word does not open.
+function arrayElementOf(g) {
+  let w = g.replace(/^[A-Za-z_][A-Za-z0-9_]*\+?=\(/, '')
+  const depth = (s) => { let d = 0; for (let i = 0; i < s.length; i++) { if (s[i] === '\\') i++; else if (s[i] === '(') d++; else if (s[i] === ')') d-- } return d }
+  while (w.endsWith(')') && w.at(-2) !== '\\' && depth(w) < 0) w = w.slice(0, -1)
+  return w
+}
+// A brace member's qualifier: a `(...)` (and the sets chained before it) that ends a member, so is followed by `,` or
+// `}`. Found by pairing the parentheses, not by braces(): the glob form keeps a quoted or escaped comma unescaped
+// (`{x,*(e:'a,b':)}`), so braces() would cut the qualifier in two, while zsh keeps it whole and runs it (measured
+// zsh 5.9, shell-read-d.sh D14). -> { kinds, rest }: rest is the word without those sets.
+function braceQualifiers(g) {
+  const groups = []
+  const stack = []
+  let inBrace = 0
+  for (let i = 0; i < g.length; i++) {
+    if (g[i] === '\\') { i++; continue }
+    if (g[i] === '{') inBrace++
+    else if (g[i] === '}' && inBrace) inBrace--
+    else if (g[i] === '(') stack.push(i)
+    else if (g[i] === ')' && stack.length) { const o = stack.pop(); if (!stack.length && inBrace) groups.push([o, i]) }
+  }
+  const bar = (o, c) => { for (let i = o + 1; i < c; i++) { if (g[i] === '\\') i++; else if (g[i] === '|') return true } return false }
+  const sets = []
+  for (let k = 0; k < groups.length; k++) {
+    if (!',}'.includes(g[groups[k][1] + 1] ?? '') || bar(...groups[k])) continue
+    let first = k
+    while (first > 0 && groups[first - 1][1] === groups[first][0] - 1 && !bar(...groups[first - 1])) first--
+    if (groups[first][0] === 0 || '{,'.includes(g[groups[first][0] - 1])) continue
+    for (let j = first; j <= k; j++) sets.push(groups[j])
+  }
+  const kinds = sets.map(([o, c]) => g.slice(o + 1, c).replace(/^#q/, ''))
+    .map((q) => (/e|\+[A-Za-z_]/.test(q.split(':')[0]) ? 'code' : /[:P]/.test(q) ? 'name' : 'select'))
+  let rest = g
+  for (const [o, c] of [...sets].reverse()) rest = rest.slice(0, o) + rest.slice(c + 1)
+  return { kinds, rest }
+}
+// The qualifier kinds of a written word: the word itself, its array element, and its brace members.
+function qualifierKinds(g) {
+  if (typeof g !== 'string') return []
+  const el = arrayElementOf(g)
+  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds]
+}
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
 // What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
@@ -895,11 +940,15 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
   for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
-  const q = qualifierOf(glob ?? eb(word))
-  if (q && q.kind !== 'select') return null
-  const ws = expandWord(q ? q.rest : glob ?? eb(word), eb(home), gv)
-  if (ws === null) return null
-  return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
+  const g = glob ?? eb(word)
+  if (qualifierKinds(g).some((k) => k !== 'select')) return null
+  const q = qualifierOf(g)
+  const own = q ? q.rest : g
+  // a selecting set that ends a brace member (F13-1): the word without it is walked as well as the word as written
+  const { rest } = braceQualifiers(own)
+  const ws = [own, ...(rest !== own ? [rest] : [])].map((f) => expandWord(f, eb(home), gv))
+  if (ws.includes(null)) return null
+  return ws.flat().flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
@@ -1709,10 +1758,10 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     if (!ledger.length) continue
     // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one.
     // Only in a text zsh reads: no other shell has qualifiers.
-    const qual = (q, words) => words.find((w) => qualifierOf(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\'))?.kind === 'code')
+    const qual = (q, words) => words.find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('code'))
     const coded = p.zsh ? qual(p, p.words) : undefined
     if (coded) return deny(`\`${coded}\` carries a zsh glob qualifier that runs code for each match, while the download ledger holds foreign downloads. Write the paths literally, without the qualifier.`)
-    const renamed = (q) => !q.zsh ? undefined : pathWordsOf(q).find((w) => qualifierOf(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\'))?.kind === 'name')
+    const renamed = (q) => !q.zsh ? undefined : pathWordsOf(q).find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('name'))
     const opaque = isRun ? renamed(p) ?? (pipedIn(i) ? renamed(segs[i - 1]) : undefined) : undefined
     if (opaque) return deny(`\`${nameOf(p)}\` takes \`${opaque}\`, whose zsh glob qualifier changes the name, so the gate cannot read the path, while the download ledger holds foreign downloads. Write the path literally, without the qualifier.`)
     const e = tainted[i] ?? cwdHit

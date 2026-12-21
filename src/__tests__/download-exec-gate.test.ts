@@ -810,6 +810,36 @@ describe('a zsh glob qualifier', () => {
     expect(withLedger(`a=(single); bash ${dl()}/d/safe.sh`, rec).allow).toBe(true)
   }))
 
+  // Samu F13-1 (review 6436869936; measured with zsh 5.9, Samu shell-read-34, Dani shell-read-d): zsh reads the
+  // qualifier on each word after its own splitting: on a brace member (also with a quoted or escaped comma inside the
+  // set, which zsh keeps whole) and on an element of an array assignment.
+  it('on a brace member selects and runs code as zsh reads it', () => inDl((rec) => {
+    for (const cmd of [`bash {${dl()}/d/*.sh(.),zz}`, `for x in {${dl()}/d/*.sh(.),zz}; do bash $x; done`,
+      `bash {${dl()}/d/*.sh(.[1\\,2]),zz}`, `bash {${dl()}/d/*.sh(".[1,2]"),zz}`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`echo {x,*(+f)}`, `for x in {y,*(+f)}; do echo $x; done`, `echo {x,*(e:'true,1':)}`, `echo {x,*(e{true})}`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    expect(withLedger(`bash {${dl()}/d/install.sh(:A),zz}`, rec).reason).toMatch(/changes the name/)
+    // no qualifier: quoted, a group that is the whole member or holds a bar, a group before a comma outside a brace
+    for (const cmd of [`echo {x,'*(+f)'}`, `echo {x,(e)}`, `echo {x,a(b|e)}`, `echo foo(e),bar`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+  }))
+
+  it('on an array assignment element runs code as zsh reads it', () => inDl((rec) => {
+    for (const cmd of [`a=(*(+f)); echo $a`, `a+=(*(+f)); echo $a`, `a=(x *(+f)); echo $a`, `a=(*(+f) x); echo $a`,
+      `a=(x *(e:'true':) y); echo $a`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    for (const cmd of [`a=(x y z); echo $a`, `(cd ${dl()}/d && ls safe.sh)`]) expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+  }))
+
   // corpus35: 344 harmless commands refused, an SQL `max(created_at)` in the quoted argument of `sh script.sh`, which
   // the gate reads as shell text. Only zsh has qualifiers: a text another shell reads has none.
   it('is read only in a text zsh reads', () => inDl((rec) => {
