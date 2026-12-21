@@ -1574,7 +1574,7 @@ const MAX_DEPTH = 4
 // masked text, which keeps a double-quoted payload's content, so a span can start INSIDE a quoted
 // JSON body; its first word is then no command at all (measured on the fleet's commands: three
 // `-d "..."` payloads read as a computed command word).
-function insideQuote(text, at) {
+export function insideQuote(text, at) {
   let q = null
   for (let k = 0; k < at; k++) {
     const c = text[k]

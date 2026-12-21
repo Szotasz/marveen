@@ -111,7 +111,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, st
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
+import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import { shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -1165,13 +1165,15 @@ function textsOf(command, cmdVars = null) {
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
       : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
     // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
-    // reads that body only when it is fed to zsh, and then it is judged as a text of its own
-    const hereAt = []
-    let from = 0
-    for (const s of segs) for (const b of s.bodies) { const at = lift.stripped.indexOf(b, from); if (at !== -1) { hereAt.push([at, at + b.length]); from = at + b.length } }
-    for (const d of functionDefs(lift.stripped)) {
-      const inHere = hereAt.some(([a, z]) => d.bodyStart >= a && d.bodyStart < z)
-      queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere })
+    // reads that body only when it is fed to zsh, and then it is judged as a text of its own. Samu F13b: the bodies
+    // are where liftSubstitutions found them (the stripped text keeps the offsets), and a `name() {` inside quotes
+    // outside a body (`echo 'fn main() {'`, `grep "f(x) {"`) is no definition at all.
+    const hereAt = lift.bodies ?? []
+    const inHere = (at) => hereAt.some(([a, z]) => at >= a && at < z)
+    const outside = hereAt.reduce((t, [a, z]) => t.slice(0, a) + ' '.repeat(z - a) + t.slice(z), lift.stripped)
+    const defs = functionDefs(lift.stripped).filter((d) => inHere(d.start) || !insideQuote(outside, d.start))
+    for (const d of defs) {
+      queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere(d.bodyStart) })
     }
     const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
     for (const p of cmdVars ? parsed : []) {
@@ -1200,7 +1202,7 @@ function textsOf(command, cmdVars = null) {
         }
       }
     }
-    for (const d of functionDefs(lift.stripped)) if (d.name) out.funcs.add(d.name)
+    for (const d of defs) if (d.name) out.funcs.add(d.name)
     out.push(parsed)
   }
   return out

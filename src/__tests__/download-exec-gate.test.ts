@@ -860,6 +860,26 @@ describe('a zsh glob qualifier', () => {
       expect(withLedger(cmd, rec).allow, cmd).toBe(true)
     }
   }))
+
+  // Samu F13b (107243; corpus37, 4 harmless commands refused): a `name() {` inside quotes is no function, and a
+  // here-document body is where the shell reads it, also when the gate's two readings of the body differ in form.
+  it('is not read in a quoted `name() {`, nor in a here-document a script reads', () => inDl((rec) => {
+    const q = `${dl()}/d/*.sh(e:'source $REPLY':)`
+    for (const cmd of [`grep -n "if key.is_empty() {\\|x" a.rs; grep -n "return !b && reactionRow(event);" b.ts`,
+      `{ echo 'fn main() {'; echo '  b.run()'; echo '    .expect("failed to run the build");'; echo '}'; } > m.rs`,
+      `python3 - <<'E'\nold='''\nf() { # $1 = "$(mktemp -d)"\n'''\nnew='''g'''\ns=s.replace(old,new)\nE`,
+      `python3 - <<'E'\ns=s.replace('''\nf() {\n  if [ "$(up)" -gt 0 ]; then x; fi''', '''y''')\ns=s.replace(old,new)\nE`,
+      // a function in a here-document written to a file, and a quote read past a here-document with an apostrophe
+      `cat > s.sh <<'E'\nf() {\n  d="$(mktemp -d)"\n  s=s.replace(old,new)\n}\nE`,
+      `cat > n.txt <<'E'\ndon't\nE\n{ echo 'fn main() {'; echo '  b.run()'; echo '    .expect("failed to run the build");'; echo '}'; } > m.rs`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+    // a function zsh does read still counts: unquoted, in a zsh here-document, in the text of zsh -c or eval
+    for (const cmd of [`f() { print ${q} }; f`, `zsh <<'E'\nf() { print ${q} }\nf\nE`, `zsh -c "f() { print ${q} }; f"`,
+      `eval "f() { print ${q} }; f"`, `echo 'x'; f() { print ${q} }; f`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+  }))
 })
 
 describe('a bracket class in a glob', () => {
