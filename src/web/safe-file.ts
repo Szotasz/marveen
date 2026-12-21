@@ -28,9 +28,11 @@ import { gzipSync } from 'node:zlib'
 import { etagMatches } from './http-helpers.js'
 import { logger } from '../logger.js'
 
-export type ContainedKind = 'image' | 'js'
+/** 'text': read only, never served (SKILLAPPROVEGZ1221 F1, a live skill's file read for the card). */
+export type ContainedKind = 'image' | 'js' | 'text'
 export const CONTAINED_FILE_MAX_BYTES = 8 * 1024 * 1024
 const JS_TYPE = 'application/javascript; charset=utf-8'
+const TEXT_TYPE = 'text/plain; charset=utf-8'
 
 /** The image type a body starts with, or null. PNG, JPEG and WebP only: no SVG (it can carry a script). */
 export function imageTypeOf(body: Buffer): string | null {
@@ -95,7 +97,7 @@ export function readContainedFile(
       || atPath.isSymbolicLink() || atPath.ino !== st.ino || atPath.dev !== st.dev) {
       return { ok: false, reason: 'changed-while-read' }
     }
-    const type = kind === 'js' ? JS_TYPE : imageTypeOf(body)
+    const type = kind === 'js' ? JS_TYPE : kind === 'text' ? TEXT_TYPE : imageTypeOf(body)
     if (type === null) return { ok: false, reason: 'not-an-image' }
     return { ok: true, body, type, mtime: st.mtime, mtimeMs: st.mtimeMs, size: st.size }
   } catch {
