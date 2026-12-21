@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { altReadings, heredocEndRx, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, HEREDOC_OPEN_AT, heredocEndRx, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -908,7 +908,7 @@ export function liftSubstitutions(text) {
     // tagged `$s` with no body and gives up. The operator carries no URL and no command: blank it,
     // and the word after it is parsed as ordinary (quoted or live) text.
     if (text.startsWith('<<<', i)) { herestrings.push(i); out += '   '; i += 3; continue }
-    const here = /^<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(text.slice(i))
+    const here = HEREDOC_OPEN_AT.exec(text.slice(i))
     if (here) {
       const tag = here[2] ?? here[3] ?? here[4]
       const quotedTag = here[2] != null || here[3] != null
@@ -1359,7 +1359,7 @@ function hereStringWord(text, i) {
 function stdinFeeds(orig, masked, herestrings, env) {
   const feeds = []
   // Heredoc operators are found in the MASKED text, so one inside quotes or another body is not one.
-  for (const m of masked.matchAll(/<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/g)) {
+  for (const m of masked.matchAll(new RegExp(HEREDOC_OPEN_AT.source.slice(1), 'g'))) {
     const tag = m[2] ?? m[3] ?? m[4]
     const nl = orig.indexOf('\n', m.index + m[0].length)
     if (nl === -1) continue

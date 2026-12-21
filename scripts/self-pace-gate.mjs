@@ -1649,10 +1649,16 @@ function dquoteEnd(src, from) {
 // tag alone on its line; after <<- the tag after leading tabs only. A space before it, or a blank after it, does not
 // end the body. A looser end let a body continue as live commands a gate read as text. The one rule for every gate
 // that imports this file; email-send-gate.mjs and hooks/outgoing-copy-gate.py hold twins of it, bound to this one by
-// hooks/heredoc-end-cases.json.
+// hooks/heredoc-end-cases.json. A line ends at \n only: the shell reads \r, U+2028 and U+2029 as characters of the
+// line, so no `m` flag (in JavaScript it ends a line at those too; Samu 49373).
 export function heredocEndRx(tag, tabs) {
-  return new RegExp(`^${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
+  return new RegExp(`(?<![^\\n])${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^\\n])`)
 }
+// HEREDOCTAG1221 (Samu 49373): the tag is the shell's whole word, which ends only at a blank, a newline or a
+// metacharacter. A word that goes on past what a gate reads (a quote, a backslash) is not guessed at.
+export const HEREDOC_TAG_CHARS = `[A-Za-z_][^ \\t\\n;&|()<>'\\"\\\\]*`
+export const heredocTagEnds = (s, at) => at >= s.length || /[ \t\n;&|()<>]/.test(s[at])
+export const HEREDOC_OPEN_AT = new RegExp(`^<<(-?)\\s*(?:'([^']*)'|"([^"]*)"|(${HEREDOC_TAG_CHARS}))`)
 
 export function maskInertLiterals(command, heredocs, lenient = false, comments = null) {
   const src = joinOrSpace(command)
@@ -1674,8 +1680,9 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
     if (src.startsWith('<<<', i)) { cur += '<<<'; i += 3; continue }
 
     // heredoc: <<TAG / <<-TAG / <<'TAG' / <<"TAG"
-    const here = /^<<(-?)\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(src.slice(i))
+    const here = HEREDOC_OPEN_AT.exec(src.slice(i))
     if (here) {
+      if (!heredocTagEnds(src, i + here[0].length)) return null // the tag word goes on: not guessed at
       const tag = here[2] ?? here[3] ?? here[4]
       const quotedTag = here[2] != null || here[3] != null
       const opStart = i
@@ -1909,11 +1916,12 @@ export function stripHeredocBodies(command) {
   if (!/<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*/.test(cmd)) return cmd
   // HEREDOCTAG1221: the body ends where the shell ends it (heredocEndRx), not at a line that only holds the tag among
   // blanks: a looser end left the lines after it out of the check, and a second heredoc there hid live commands.
-  const OPEN = /<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/g
+  const OPEN = new RegExp(`<<(-?)\\s*(['"]?)(${HEREDOC_TAG_CHARS})\\2`, 'g')
   let out = ''
   let last = 0
   for (let m; (m = OPEN.exec(cmd));) {
     const opEnd = m.index + m[0].length
+    if (!heredocTagEnds(cmd, opEnd)) break
     const nl = cmd.indexOf('\n', opEnd)
     if (nl === -1) break
     const rel = heredocEndRx(m[3], m[1] === '-').exec(cmd.slice(nl + 1))
@@ -2666,7 +2674,7 @@ function cdsIntoStoreParent(command) {
 // untouched, and maskInertLiterals then fails closed on it.
 // HEREDOCTAG1221: the closing line is taken as the shell takes it (heredocEndRx): a close with a space, or with tabs
 // after a plain <<, is no close, and such a command is left untouched too.
-const LITERAL_HEREDOC_SUBST_RX = /"\$\(\s*cat\s+<<(-?)\s*(['"])([A-Za-z_]\w*)\2[ \t]*\r?\n([\s\S]*?)\r?\n([ \t]*\3[ \t]*)\r?\n\s*\)"/g
+const LITERAL_HEREDOC_SUBST_RX = /"\$\(\s*cat\s+<<(-?)\s*(['"])([A-Za-z_]\w*)\2[ \t]*\n([\s\S]*?)\n([ \t]*\3[ \t]*)\n\s*\)"/g
 function resolveLiteralHeredocSubst(cmd) {
   return cmd.replace(LITERAL_HEREDOC_SUBST_RX, (full, dash, _q, tag, body, close) => {
     const end = heredocEndRx(tag, dash === '-')

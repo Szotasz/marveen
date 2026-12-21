@@ -1,5 +1,5 @@
 {
-  "_comment": "HEREDOCTAG1221: where a heredoc body ends, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the line that is exactly the tag, after <<- the tag after leading tabs only; a leading space, a trailing blank or a following word is no end. Every case runs through each copy of the rule: heredocEndRx in scripts/self-pace-gate.mjs (the gates that import it: self-pace, bash-egress-parser, db-write-gate, download-exec-gate through bash-egress), heredocEndRx and heredocMatches in scripts/email-send-gate.mjs, _heredoc_end_rx and _heredoc_matches in scripts/hooks/outgoing-copy-gate.py (heredoc-end-conformance.test.ts). `lines` are the lines after the operator line; `end` is the index of the closing line, or null when the body never ends.",
+  "_comment": "HEREDOCTAG1221: where a heredoc body ends, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the line that is exactly the tag, after <<- the tag after leading tabs only; a leading space, a trailing blank or a following word is no end. Every case runs through each copy of the rule: heredocEndRx in scripts/self-pace-gate.mjs (the gates that import it: self-pace, bash-egress-parser, db-write-gate, download-exec-gate through bash-egress), heredocEndRx and heredocMatches in scripts/email-send-gate.mjs, _heredoc_end_rx and _heredoc_matches in scripts/hooks/outgoing-copy-gate.py (heredoc-end-conformance.test.ts). `lines` are the lines after the operator line; `end` is the index of the closing line, or null when the body never ends. A line ends at \n only: \r, U+2028 and U+2029 are characters of the line (Samu 49373). The tag is the shell's whole word; a word that goes on past what a gate reads (a quote, a backslash) is not guessed at: nothing is taken out from there on.",
   "end_cases": [
     {"name": "<<: the tag alone ends", "dash": false, "tag": "EOF", "lines": ["a", "EOF"], "end": 1},
     {"name": "<<: an empty body", "dash": false, "tag": "EOF", "lines": ["EOF"], "end": 0},
@@ -17,11 +17,27 @@
     {"name": "<<-: a trailing blank is no end", "dash": true, "tag": "EOF", "lines": ["\tEOF ", "\tEOF"], "end": 1},
     {"name": "<<-: never ended", "dash": true, "tag": "EOF", "lines": [" \tEOF"], "end": null},
     {"name": "a tag with regex characters is matched literally", "dash": false, "tag": "A_1", "lines": ["A.1", "A_1"], "end": 1}
+,
+    {"name": "<<: a carriage return after the tag is no end", "dash": false, "tag": "EOF", "lines": ["EOF\r", "EOF"], "end": 1},
+    {"name": "<<: a carriage return before the tag is no end", "dash": false, "tag": "EOF", "lines": ["a\rEOF", "EOF"], "end": 1},
+    {"name": "<<: U+2028 after the tag is no end", "dash": false, "tag": "EOF", "lines": ["EOF ", "EOF"], "end": 1},
+    {"name": "<<: U+2028 before the tag is no end", "dash": false, "tag": "EOF", "lines": [" EOF", "EOF"], "end": 1},
+    {"name": "<<: U+2029 after the tag is no end", "dash": false, "tag": "EOF", "lines": ["EOF ", "EOF"], "end": 1},
+    {"name": "<<: U+2029 before the tag is no end", "dash": false, "tag": "EOF", "lines": [" EOF", "EOF"], "end": 1},
+    {"name": "<<-: a carriage return after the tag is no end", "dash": true, "tag": "EOF", "lines": ["\tEOF\r", "\tEOF"], "end": 1},
+    {"name": "a tag that ends in a carriage return ends at that line only", "dash": false, "tag": "EOF\r", "lines": ["EOF", "EOF\r"], "end": 1},
+    {"name": "a dashed tag ends at the whole word only", "dash": false, "tag": "EOF-X", "lines": ["EOF", "EOF-X"], "end": 1}
   ],
   "match_cases": [
     {"name": "the body ends at the exact tag: the second heredoc is inside it", "cmd": "cat <<'EOF'\n  EOF\n: <<'Z'\nEOF\nnext\nZ", "bodies": ["  EOF\n: <<'Z'\n"]},
     {"name": "<<- ends at the tab-indented tag, the next heredoc is its own", "cmd": "cat <<-'EOF'\n\tEOF\nnext\ncat <<'EOF'\nEOF", "bodies": ["", ""]},
     {"name": "a trailing blank does not end it: the body runs to the exact tag", "cmd": "cat <<EOF\nEOF \nnext\nEOF\nafter", "bodies": ["EOF \nnext\n"]},
-    {"name": "a body that never ends is no match", "cmd": "cat <<EOF\n  EOF\nnext", "bodies": []}
+    {"name": "a body that never ends is no match", "cmd": "cat <<EOF\n  EOF\nnext", "bodies": []},
+    {"name": "a carriage return after the tag ends no body (Samu 49373)", "cmd": "cat <<'EOF' >/dev/null\nEOF\r\n: <<'Z'\nEOF\nnext\nZ", "bodies": ["EOF\r\n: <<'Z'\n"]},
+    {"name": "the tag is the whole word: <<EOF-X ends at EOF-X, not at EOF", "cmd": "cat <<EOF-X >/dev/null\nEOF\n: <<'Z'\nEOF-X\nnext\nZ", "bodies": ["EOF\n: <<'Z'\n"]},
+    {"name": "a quoted dashed tag is the whole word too", "cmd": "cat <<'EOF-X'\nEOF\n: <<'Z'\nEOF-X\nnext\nZ", "bodies": ["EOF\n: <<'Z'\n"]},
+    {"name": "an unquoted tag ending in a carriage return ends at that line", "cmd": "cat <<EOF\r\nEOF\nnext\nEOF\r\nafter", "bodies": ["EOF\nnext\n"]},
+    {"name": "a tag word that goes on past its quote: nothing is taken out from there on", "cmd": "cat <<'E'X\nE\n: <<'Z'\nEX\nnext\nZ", "bodies": []},
+    {"name": "a heredoc before a tag word that goes on is still taken out", "cmd": "cat <<'A'\nx\nA\ncat <<'E'X\nE\n: <<'Z'\nEX\nnext\nZ", "bodies": ["x\n"]}
   ]
 }

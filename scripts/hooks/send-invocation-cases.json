@@ -5033,6 +5033,31 @@
       "name": "HEREDOCTAG1221 control: send text in a <<- body closed by a tab-indented tag is data",
       "cmd": "cat <<-'EOF'\n\tsendmail a@example.com < m.txt\n\tEOF",
       "expected": false
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag followed by a carriage return, which ends no body (Samu 49373)",
+      "cmd": "cat <<'EOF' >/dev/null\nEOF\r\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag followed by U+2028, which ends no body",
+      "cmd": "cat <<'EOF'\nEOF \n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a dashed tag word, which ends at the whole word only (Samu 49373)",
+      "cmd": "cat <<EOF-X >/dev/null\nEOF\n: <<'Z'\nEOF-X\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a quoted dashed tag word",
+      "cmd": "cat <<'EOF-X'\nEOF\n: <<'Z'\nEOF-X\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag word that goes on past its quote: nothing is taken out",
+      "cmd": "cat <<'E'X\nE\n: <<'Z'\nEX\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
     }
   ]
 }

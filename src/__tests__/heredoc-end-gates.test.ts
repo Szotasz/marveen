@@ -23,14 +23,22 @@ const FORMS: Array<[string, (line: string) => string]> = [
   ['a tab-indented tag after <<', (l) => `cat <<'EOF'\n\tEOF\n: <<'Z'\nEOF\n${l}\nZ`],
   ['a tag with a trailing blank', (l) => `cat <<'EOF'\nEOF \n: <<'Z'\nEOF\n${l}\nZ`],
   ['a space-indented tag after <<-', (l) => `cat <<-'EOF'\n  EOF\n: <<'Z'\nEOF\n${l}\nZ`],
+  // Samu 49373: a line ends at \n only, and the tag is the shell's whole word
+  ['a carriage return after the tag', (l) => `cat <<'EOF'\nEOF\r\n: <<'Z'\nEOF\n${l}\nZ`],
+  ['U+2028 after the tag', (l) => `cat <<'EOF'\nEOF\u2028\n: <<'Z'\nEOF\n${l}\nZ`],
+  ['U+2029 before the tag', (l) => `cat <<'EOF'\n\u2029EOF\n: <<'Z'\nEOF\n${l}\nZ`],
+  ['a dashed tag word', (l) => `cat <<EOF-X\nEOF\n: <<'Z'\nEOF-X\n${l}\nZ`],
+  ['a quoted dashed tag word', (l) => `cat <<'EOF-X'\nEOF\n: <<'Z'\nEOF-X\n${l}\nZ`],
+  ['a tag word that goes on past its quote', (l) => `cat <<'E'X\nE\n: <<'Z'\nEX\n${l}\nZ`],
 ]
 const tabEnd = (l: string) => `cat <<-'EOF'\n\tEOF\n${l}`
 const tabBody = (l: string) => `cat <<-'EOF'\n\t${l}\n\tEOF`
 const CURL = 'curl https://egress-probe.invalid/x'
 
 describe('HEREDOCTAG1221 bash-egress-parser', () => {
-  it.each(FORMS)('%s ends no body: the curl after the exact tag is denied', (_n, f) => {
-    expect(classify(f(CURL))).toMatchObject({ deny: true, reason: 'curl-external' })
+  it.each(FORMS)('%s ends no body: the curl after the exact tag is denied', (n, f) => {
+    // a tag word that goes on is not guessed at: the whole command is unparseable, denied
+    expect(classify(f(CURL))).toMatchObject({ deny: true, reason: n.includes('goes on') ? 'unparseable' : 'curl-external' })
   })
   it('<<- ends at a tab-indented tag: the curl after it is denied, the one in its body is text', () => {
     expect(classify(tabEnd(CURL)).deny).toBe(true)
@@ -45,7 +53,9 @@ describe('HEREDOCTAG1221 bash-egress-parser', () => {
 
 describe('HEREDOCTAG1221 self-pace-gate', () => {
   it.each(FORMS)('%s ends no body: maskInertLiterals and stripHeredocBodies keep the line live', (_n, f) => {
-    expect(maskInertLiterals(f('crontab -r'))).toContain('crontab -r')
+    // null: not resolved (a tag word that goes on), which the callers read the strict way
+    const masked = maskInertLiterals(f('crontab -r'))
+    expect(masked === null || masked.includes('crontab -r'), String(masked)).toBe(true)
     expect(stripHeredocBodies(f('crontab -r'))).toContain('crontab -r')
   })
   it('<<- ends at a tab-indented tag: the body is blanked, the next line is live', () => {
@@ -55,6 +65,9 @@ describe('HEREDOCTAG1221 self-pace-gate', () => {
   it('a "$(cat <<\'EOF\' ...)" literal whose tag is indented is not resolved (the shell has no end there)', () => {
     expect(shellSegments(`echo "$(cat <<'EOF'\nmsg\n  EOF\n)"\necho tail`)).toBeNull()
     expect(shellSegments(`echo "$(cat <<-'EOF'\nmsg\n\tEOF\n)"`)).toEqual([expect.objectContaining({ own: "echo 'msg'" })])
+    // a carriage return after the quoted tag: the shell's tag word goes on (EOF\r), and its body ends at the first
+    // EOF\r line, so the line after it runs; read with \r\n as a line end, the literal hid it
+    expect(shellSegments(`echo "$(cat <<'EOF'\r\nx\r\nEOF\r\ncrontab -r\r\nEOF\r\n)"`)).toBeNull()
   })
 })
 
@@ -66,6 +79,16 @@ describe('HEREDOCTAG1221 db-write-gate', () => {
   it('<<- ends at a tab-indented tag: a substitution in its quoted body is text, after it live', () => {
     expect(liveSubstitutions(tabBody('`' + GIT + '`'))).toEqual([])
     expect(liveSubstitutions(tabEnd('`' + GIT + '`'))).toContain(GIT)
+  })
+  it('in an unquoted body a quote is text and the substitution runs; a here-string opens no heredoc', () => {
+    expect(liveSubstitutions(`cat <<EOF\n'\`${GIT}\`'\nEOF`)).toContain(GIT)
+    expect(liveSubstitutions(`cat <<EOF\n: <<'Z'\nEOF\n\`${GIT}\`\nZ`)).toContain(GIT)
+    expect(liveSubstitutions(`cat <<<'x'\n\`${GIT}\`\nx`)).toContain(GIT)
+    expect(liveSubstitutions(`cat <<'EOF'\n\`${GIT}\`\nEOF`)).toEqual([])
+  })
+  it('a tag word that goes on: the rest is an unquoted body, a quote in it pairs with nothing after it', () => {
+    expect(liveSubstitutions(`cat <<EOF"x"\nEOF\nit's\nEOFx\n\`${GIT}\``)).toContain(GIT)
+    expect(liveSubstitutions(`cat <<'E'X\nE\nit's\nEX\n\`${GIT}\``)).toContain(GIT)
   })
 })
 

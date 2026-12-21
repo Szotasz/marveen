@@ -84,9 +84,10 @@ def _heredoc_end_rx(tag: str, tabs: bool):
 
 # The heredoc openers: group 1 the intro (the operator to the end of its line), group 2 the dash of <<-, the tag in
 # group 3 (group 4 in _UV_HEREDOC_OPEN, whose quotes must pair).
-_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*'?(\w+)'?[^\n]*)\n")
-_HEREDOC_TABS_OPEN = re.compile(r"(<<(-?)\s*['\"]?(\w+)['\"]?[^\n]*)\n")   # Revizor 5939 P2 b
-_UV_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*(['\"]?)(\w+)\3[^\n]*)\n")
+# The tag is the shell's whole word (Samu 49373): it ends only at a blank, a newline or a metacharacter.
+_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*'?(\w[^ \t\n;&|()<>'\"\\]*)'?[^\n]*)\n")
+_HEREDOC_TABS_OPEN = re.compile(r"(<<(-?)\s*['\"]?(\w[^ \t\n;&|()<>'\"\\]*)['\"]?[^\n]*)\n")   # Revizor 5939 P2 b
+_UV_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*(['\"]?)(\w[^ \t\n;&|()<>'\"\\]*)\3[^\n]*)\n")
 
 
 class _Heredoc:
@@ -115,6 +116,13 @@ def _heredoc_matches(cmd: str, opener=_HEREDOC_OPEN, tag_group: int = 3, tag_as:
     while True:
         m = opener.search(cmd, pos)
         if not m:
+            return out
+        # a tag word that goes on past what the opener read is not guessed at: nothing is taken out from here on
+        lead = re.match(r"<<-?\s*(['\"]?)", m.group(1))
+        tag_end = m.start() + lead.end() + len(m.group(tag_group))
+        if lead.group(1) and cmd[tag_end:tag_end + 1] == lead.group(1):
+            tag_end += 1
+        if tag_end < len(cmd) and cmd[tag_end] not in " \t\n;&|()<>":
             return out
         e = _heredoc_end_rx(m.group(tag_group), m.group(2) == "-").search(cmd, m.end())
         if not e:

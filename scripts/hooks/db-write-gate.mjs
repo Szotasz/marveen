@@ -72,6 +72,7 @@ import {
   expandHome,
   globMatchesName,
   heredocEndRx,
+  heredocTagEnds,
   isReadOnlyFsCommand,
   laterRuns,
   maskInertLiterals,
@@ -2885,17 +2886,36 @@ export function liveSubstitutions(cmd) {
   const out = []
   const s = String(cmd ?? '')
   let i = 0
+  // HEREDOCTAG1221: the body of an unquoted heredoc (bodyFrom..bodyUntil), where a quote is text, a substitution runs,
+  // and no heredoc opens (Samu 49373: `<<EOF-X` read as `<<EOF` took a `: <<'Z'` line of its body for a heredoc and
+  // hid the next line). A tag word that goes on is not guessed at: the rest of the command is read as such a body.
+  let bodyFrom = -1
+  let bodyUntil = -1
   while (i < s.length) {
     const c = s[i]
+    const inBody = i >= bodyFrom && i < bodyUntil
     if (c === '\\') { i += 2; continue }
-    if (c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; continue }
-    if (c === '$' && s[i + 1] === "'") {
+    if (!inBody && s.startsWith('<<<', i)) { i += 3; continue }
+    if (!inBody && c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; continue }
+    if (!inBody && c === '$' && s[i + 1] === "'") {
       let j = i + 2
       while (j < s.length && s[j] !== "'") j += s[j] === '\\' ? 2 : 1
       i = j + 1
       continue
     }
-    const here = /^<<(-?)\s*(['"])([A-Za-z_]\w*)\2/.exec(s.slice(i))
+    const bare = inBody ? null : /^<<(-?)[ \t]*([A-Za-z_][^ \t\n;&|()<>'"\\]*)/.exec(s.slice(i))
+    if (bare) {
+      if (!heredocTagEnds(s, i + bare[0].length)) { bodyFrom = i; bodyUntil = s.length; continue }
+      const nl = s.indexOf('\n', i)
+      const end = nl < 0 ? null : heredocEndRx(bare[2], bare[1] === '-').exec(s.slice(nl + 1))
+      bodyFrom = nl < 0 ? s.length : nl + 1
+      bodyUntil = end ? nl + 1 + end.index : s.length
+      i += bare[0].length
+      continue
+    }
+    const here = inBody ? null : /^<<(-?)\s*(['"])([^'"]*)\2/.exec(s.slice(i))
+    // HEREDOCTAG1221: a tag word that goes on past its quote: the rest of the command is read as an unquoted body
+    if (here && !heredocTagEnds(s, i + here[0].length)) { bodyFrom = i; bodyUntil = s.length; continue }
     if (here) {
       // the body ends where the shell ends it (HEREDOCTAG1221): a looser end read the body's next lines as live
       const nl = s.indexOf('\n', i)

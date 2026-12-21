@@ -833,14 +833,16 @@ const SEND_PATTERNS = [
 // tag alone on its line, after <<- the tag after leading tabs only; a space before it or a blank after it is no end.
 // A twin of heredocEndRx in self-pace-gate.mjs (not imported: that module costs ~26 ms to load on every call) and of
 // _heredoc_end_rx in hooks/outgoing-copy-gate.py; hooks/heredoc-end-cases.json binds the three.
+// A line ends at \n only (no `m` flag: in JavaScript it also ends a line at \r, U+2028 and U+2029; Samu 49373).
 export function heredocEndRx(tag, tabs) {
-  return new RegExp(`^${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
+  return new RegExp(`(?<![^\\n])${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^\\n])`)
 }
 // The heredoc openers: group 1 the intro (the operator to the end of its line), group 2 the dash of <<-, the tag in
 // group 3 (group 4 in UV_HEREDOC_OPEN, whose quotes must pair).
-const HEREDOC_OPEN = /(<<(-?)\s*'?(\w+)'?[^\n]*)\n/g
-const HEREDOC_TABS_OPEN = /(<<(-?)\s*['"]?(\w+)['"]?[^\n]*)\n/g // Revizor 5939 P2 b; see _HEREDOC_TABS_OPEN
-const UV_HEREDOC_OPEN = /(<<(-?)\s*(['"]?)(\w+)\3[^\n]*)\n/g
+// The tag is the shell's whole word (Samu 49373): it ends only at a blank, a newline or a metacharacter.
+const HEREDOC_OPEN = /(<<(-?)\s*'?(\w[^ \t\n;&|()<>'"\\]*)'?[^\n]*)\n/g
+const HEREDOC_TABS_OPEN = /(<<(-?)\s*['"]?(\w[^ \t\n;&|()<>'"\\]*)['"]?[^\n]*)\n/g // Revizor 5939 P2 b; see _HEREDOC_TABS_OPEN
+const UV_HEREDOC_OPEN = /(<<(-?)\s*(['"]?)(\w[^ \t\n;&|()<>'"\\]*)\3[^\n]*)\n/g
 // The heredocs of a command, each as [full, intro, tag] with .index: the full text runs from the operator to the end
 // of its closing tag, the body ending where the shell ends it (heredocEndRx). An opener whose body never ends is
 // skipped, and the search goes on from the next character (as a regex scan would).
@@ -848,6 +850,12 @@ export function heredocMatches(cmd, open = HEREDOC_OPEN, tagGroup = 3) {
   const out = []
   const rx = new RegExp(open.source, 'g')
   for (let m; (m = rx.exec(cmd));) {
+    // a tag word that goes on past what the opener read (a quote, a backslash) is not guessed at: no heredoc is
+    // taken out from here on, the rest is read as written
+    const lead = /^<<-?\s*(['"]?)/.exec(m[1])
+    let tagEnd = m.index + lead[0].length + m[tagGroup].length
+    if (lead[1] && cmd[tagEnd] === lead[1]) tagEnd++
+    if (tagEnd < cmd.length && !/[ \t\n;&|()<>]/.test(cmd[tagEnd])) return out
     const bodyStart = m.index + m[0].length
     const rel = heredocEndRx(m[tagGroup], m[2] === '-').exec(cmd.slice(bodyStart))
     if (!rel) { rx.lastIndex = m.index + 1; continue }
