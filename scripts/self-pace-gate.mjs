@@ -1621,23 +1621,70 @@ export function splitSegments(command) {
 // Index of the `)` closing a `$(` whose body starts at `from`, or -1. Quotes
 // and nested substitutions inside the body are skipped as bash reads them, so
 // `"$(grep -o '"x": "[^"]*"' f)"` closes where bash closes it.
-// F21: a `)` that ends a case pattern does not end the substitution (the rule of bash-egress-parser.mjs substEnd: the
-// depth each case opened at is kept, and the case closes at an `esac` in command position).
-export const CASE_AT = /(?<![^\s;&|(])case(?=\s)/y
-export const ESAC_AT = /(?<=[;\n][ \t]*)esac(?![^\s;&|)])/y
+// F21: which `)` inside a substitution ends a case pattern and not the substitution. Read once here for the readers that
+// find a substitution's end (self-pace, egress / download-exec, db-write); the mail gate and its python twin carry the
+// same rule. A case opens at the word `case` in command position; its head word says how it ends: `in` at an `esac`,
+// zsh's `{` at the matching `}`, each in command position.
+let caseReading = true
+let casePatternRead = false
+const CASE_WORD_AT = /(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))/y
+const ESAC_AFTER = /(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*$/
+// A reader that finds no end with the patterns read looks again without them (read: false): `case x in` was only text.
+export function caseTracker(text, read = true) {
+  const open = []
+  return {
+    // a `)` outside quotes: true when it ends a pattern of the case open at this depth
+    pattern(depth) {
+      while (open.length && open.at(-1).depth > depth) open.pop()
+      if (!open.at(-1)?.end || open.at(-1).depth !== depth) return false
+      casePatternRead = true
+      return true
+    },
+    // any other character outside quotes
+    see(k, depth) {
+      if (!read || !caseReading) return
+      CASE_WORD_AT.lastIndex = k
+      const w = CASE_WORD_AT.exec(text)?.[0]
+      if (!w) return
+      const top = open.at(-1)?.depth === depth ? open.at(-1) : null
+      const before = text.slice(Math.max(0, k - 4096), k)
+      if (w === 'case') { if (commandPosition(before)) open.push({ depth, end: null, groups: 0 }) }
+      else if (!top) return
+      else if (!top.end) { if (w === 'in') top.end = 'esac'; else if (w === '{') top.end = '}' }
+      else if (w === 'esac') { if (top.end === w && (commandPosition(before) || ESAC_AFTER.test(before))) open.pop() }
+      else if (top.end === '}' && w === '{') { if (commandPosition(before)) top.groups++ }
+      else if (top.end === '}' && w === '}' && --top.groups < 0) open.pop()
+    },
+  }
+}
+// F21 (Samu 49796): reading a pattern's `)` may only ADD a denial. The text rules above are no full shell parser, so a
+// command where one was read is judged a second time with every `)` counted, as before F21, and either denial denies.
+export function bothCaseReadings(judge, denies) {
+  if (!caseReading) return judge()
+  const outer = casePatternRead // a judge may call another one: what the inner one read counts for the outer one too
+  casePatternRead = false
+  try {
+    const read = judge()
+    if (denies(read) || !casePatternRead) return read
+    caseReading = false
+    const counted = judge()
+    return denies(counted) ? counted : read
+  } finally {
+    caseReading = true
+    casePatternRead ||= outer
+  }
+}
 function substEnd(src, from) {
   let depth = 1
-  const cases = []
-  const at = (rx, k) => { rx.lastIndex = k; return rx.test(src) }
+  const cases = caseTracker(src)
   for (let k = from; k < src.length; k++) {
     const c = src[k]
     if (c === '\\') { k++; continue }
     if (c === "'") { const e = src.indexOf("'", k + 1); if (e === -1) return -1; k = e; continue }
     if (c === '"') { const e = dquoteEnd(src, k + 1); if (e === -1) return -1; k = e; continue }
     if (c === '(') depth++
-    else if (c === ')') { if (cases.at(-1) !== depth && --depth === 0) return k }
-    else if (c === 'c' && at(CASE_AT, k)) cases.push(depth)
-    else if (c === 'e' && cases.length && at(ESAC_AT, k)) cases.pop()
+    else if (c === ')') { if (!cases.pattern(depth) && --depth === 0) return k }
+    else cases.see(k, depth)
   }
   return -1
 }
@@ -4350,7 +4397,7 @@ export function gateDecision(toolName, toolInput, opts = {}) {
       const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
       if (alt.deny) return alt
     }
-    return decide(toolName, toolInput, opts)
+    return bothCaseReadings(() => decide(toolName, toolInput, opts), (r) => r.deny)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }

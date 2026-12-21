@@ -2452,17 +2452,19 @@ def _subst_bodies(plain) -> list:
     """KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text: inside double quotes (M1),
     of every plain reading and of its _bash_pre, and inside an unquoted heredoc body (J14)."""
     out = []
-    for p in plain:
-        for src in dict.fromkeys((p, _bash_pre(p))):
-            out += _dq_subst_bodies(src)
-        out += _heredoc_subst_bodies(p)
+    # F21 (Samu 49796): with the case patterns read, and with every `)` counted; a send in either reading is a send
+    for read_cases in (True, False):
+        for p in plain:
+            for src in dict.fromkeys((p, _bash_pre(p))):
+                out += _dq_subst_bodies(src, read_cases)
+            out += _heredoc_subst_bodies(p, read_cases)
     return list(dict.fromkeys(out))
 
 
 _HEREDOC_QUOTED = re.compile(r"<<-?\s*['\"\\]")
 
 
-def _heredoc_subst_bodies(cmd: str) -> list:
+def _heredoc_subst_bodies(cmd: str, read_cases: bool) -> list:
     """Revizor 5927 M2 (J14): in an UNQUOTED heredoc body bash expands $( ) and `...`, so their bodies run; quotes in
     the body are plain text there. Twin: heredocSubstBodies."""
     if "<<" not in cmd:
@@ -2478,7 +2480,7 @@ def _heredoc_subst_bodies(cmd: str) -> list:
                 i += 2
                 continue
             if body.startswith("$(", i):
-                j = _dq_close_paren(body, i + 2)
+                j = _dq_close_paren(body, i + 2, read_cases)
                 out.append(body[i + 2:j])
                 i = j + 1
                 continue
@@ -2493,23 +2495,43 @@ def _heredoc_subst_bodies(cmd: str) -> list:
     return out
 
 
-def _dq_case_at(cmd: str, i: int) -> bool:
-    """F21: a `case` word at i in command position (twin of DQ_CASE_AT)."""
-    return cmd.startswith("case", i) and (i == 0 or cmd[i - 1].isspace() or cmd[i - 1] in ";&|(") \
-        and i + 4 < len(cmd) and cmd[i + 4].isspace()
+# F21: twins of DQ_CASE_WORD, DQ_CMD_POS, DQ_ESAC_AFTER and dqCaseWord
+_DQ_CASE_WORD = re.compile(r"(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))")
+_DQ_CMD_POS = re.compile(r"(?:^|[;&|({!\n)]|(?:^|[\s;&|(){}])(?:if|then|else|elif|do|while|until|time|coproc|always|\{)"
+                         r"|(?:^|[\s;&|(){}])[A-Za-z_][A-Za-z0-9_]*\+?=\S*)[ \t]*\Z")
+_DQ_ESAC_AFTER = re.compile(r"(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*\Z")
 
 
-def _dq_esac_at(cmd: str, i: int) -> bool:
-    """F21: an `esac` word at i after `;` or a line end (twin of DQ_ESAC_AT)."""
-    if not cmd.startswith("esac", i) or (i + 4 < len(cmd) and not (cmd[i + 4].isspace() or cmd[i + 4] in ";&|)")):
-        return False
-    k = i - 1
-    while k >= 0 and cmd[k] in " \t":
-        k -= 1
-    return k >= 0 and cmd[k] in ";\n"
+def _dq_case_word(cmd: str, i: int, depth: int, cases: list) -> None:
+    m = _DQ_CASE_WORD.match(cmd, i)
+    if not m:
+        return
+    w = m.group(0)
+    top = cases[-1] if cases and cases[-1]["depth"] == depth else None
+    before = cmd[max(0, i - 4096):i]
+    if w == "case":
+        if _DQ_CMD_POS.search(before):
+            cases.append({"depth": depth, "end": None, "groups": 0})
+    elif top is None:
+        return
+    elif top["end"] is None:
+        if w == "in":
+            top["end"] = "esac"
+        elif w == "{":
+            top["end"] = "}"
+    elif w == "esac":
+        if top["end"] == w and (_DQ_CMD_POS.search(before) or _DQ_ESAC_AFTER.search(before)):
+            cases.pop()
+    elif top["end"] == "}" and w == "{":
+        if _DQ_CMD_POS.search(before):
+            top["groups"] += 1
+    elif top["end"] == "}" and w == "}":
+        top["groups"] -= 1
+        if top["groups"] < 0:
+            cases.pop()
 
 
-def _dq_close_paren(cmd: str, i: int) -> int:
+def _dq_close_paren(cmd: str, i: int, read_cases: bool) -> int:
     # F21: a `)` that ends a case pattern does not end the substitution (twin: dqCloseParen)
     depth, q, n = 1, None, len(cmd)
     cases = []
@@ -2531,19 +2553,19 @@ def _dq_close_paren(cmd: str, i: int) -> int:
         elif ch == "(":
             depth += 1
         elif ch == ")":
-            if not cases or cases[-1] != depth:
+            while cases and cases[-1]["depth"] > depth:
+                cases.pop()
+            if not cases or not cases[-1]["end"] or cases[-1]["depth"] != depth:
                 depth -= 1
                 if depth == 0:
                     return i
-        elif ch == "c" and _dq_case_at(cmd, i):
-            cases.append(depth)
-        elif ch == "e" and cases and _dq_esac_at(cmd, i):
-            cases.pop()
+        elif read_cases:
+            _dq_case_word(cmd, i, depth, cases)
         i += 1
     return n
 
 
-def _dq_subst_bodies(cmd: str) -> list:
+def _dq_subst_bodies(cmd: str, read_cases: bool) -> list:
     """KNOWNLIMITS1127 (M1): the bodies of the $( ) and `...` substitutions that stand inside double quotes (bash runs
     them; the tokenizers kept them as quoted text). Twin: dqSubstBodies."""
     if '"' not in cmd or ("$(" not in cmd and "`" not in cmd):
@@ -2569,7 +2591,7 @@ def _dq_subst_bodies(cmd: str) -> list:
             i += 1
             continue
         if cmd.startswith("$(", i):   # `$((` too: when it is no arithmetic, bash runs it as a substitution
-            j = _dq_close_paren(cmd, i + 2)
+            j = _dq_close_paren(cmd, i + 2, read_cases)
             out.append(cmd[i + 2:j])
             i = j + 1
             continue
