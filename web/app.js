@@ -24159,6 +24159,10 @@ const TU_MODEL_PRICING = {
   'claude-opus-4-6':     { in: 5.0,   out: 25.0,  cw: 6.25,  cr: 0.50 },
   // Opus 4.0 / 4.1 -- the last generation still on the old Opus pricing.
   'claude-opus-4':       { in: 15.0,  out: 75.0,  cw: 18.75, cr: 1.50 },
+  // Opus 5.6 (4 / 20, cache read 0.20) and Sonnet 5.6 (2 / 10, cache read 0.10): official models
+  // overview, read 2026-12-21 (OPUS56SELECTOR1221). The cache-write column is DERIVED (1.25x input), not read.
+  'claude-opus-5-6':     { in: 4.0,   out: 20.0,  cw: 5.00,  cr: 0.20 },
+  'claude-sonnet-5-6':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.10 },
   // Sonnet 5.5: 2 / 10, from the official models overview (2026-09-28).
   'claude-sonnet-5-5':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.20 },
   'claude-sonnet-5':     TU_SONNET5_PRICE,

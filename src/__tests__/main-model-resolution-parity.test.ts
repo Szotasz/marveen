@@ -128,8 +128,8 @@ describe('main-agent model resolution: launch and respawn agree', () => {
 // label, CLI version ('' = unmeasured), .env body, settings.json body, expected
 const GUARD_CASES: Array<[string, string, string | null, string | null, string]> = [
   ['model-less on the AVX-less pin 2.1.110 -> the previous tier', '2.1.110', null, null, DISTRIBUTION_DEFAULT_FALLBACK_MODEL],
-  ['model-less on 2.1.278 -> the previous tier', '2.1.278', null, null, DISTRIBUTION_DEFAULT_FALLBACK_MODEL],
-  ['model-less on 2.1.280 -> the shipped default', '2.1.280', null, null, DISTRIBUTION_DEFAULT_AGENT_MODEL],
+  ['model-less on 2.1.168 -> the previous tier', '2.1.168', null, null, DISTRIBUTION_DEFAULT_FALLBACK_MODEL],
+  ['model-less on 2.1.169 -> the shipped default', '2.1.169', null, null, DISTRIBUTION_DEFAULT_AGENT_MODEL],
   ['model-less, CLI unmeasured -> the shipped default (fail-open)', '', null, null, DISTRIBUTION_DEFAULT_AGENT_MODEL],
   ['explicit MAIN_AGENT_MODEL on 2.1.110 is the operator\'s choice, untouched', '2.1.110', 'MAIN_AGENT_MODEL=claude-opus-5-5[1m]', null, 'claude-opus-5-5[1m]'],
   ['explicit settings.json model on 2.1.110 is untouched', '2.1.110', null, '{"model":"claude-opus-5-5[1m]"}', 'claude-opus-5-5[1m]'],
