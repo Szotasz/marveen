@@ -47,7 +47,8 @@ import { readEnvFile } from './env.js'
 // transition); it recurred because that fix anchored the ceiling to this
 // constant instead of to "whatever the newest tier is", and nothing bumps
 // this constant automatically when a new tier ships.
-export const DISTRIBUTION_DEFAULT_AGENT_MODEL = 'claude-opus-5-5[1m]'
+// OPUS56SELECTOR1221 (owner decision 2026-12-21): the default moves to Opus 5.6.
+export const DISTRIBUTION_DEFAULT_AGENT_MODEL = 'claude-opus-5-6[1m]'
 
 // DEFAULTCLIGUARD927: the tier a MODEL-LESS launch falls back to when the
 // installed Claude Code CLI is measured (claude-cli-support.ts) not to launch
@@ -328,9 +329,12 @@ function validFusionWeight(v: string): string | null {
 // MARVEEN_WORKER_MODEL_FAST so the two pickers can never drift apart (WORKERMODELFAST1109).
 export const AGENT_MODEL_CHOICES: readonly string[] = [
   // Opus 5.5: ONLY the 1M variant is offered (owner decision 2026-09-23, Marveen 28541).
+  // Opus 5.6: ONLY the 1M variant, as for 5.5 (OPUS56SELECTOR1221).
+  'claude-opus-5-6[1m]',
   'claude-opus-5-5[1m]',
   'claude-opus-5',
   'claude-opus-5[1m]',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-fable-5',
