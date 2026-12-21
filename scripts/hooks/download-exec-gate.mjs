@@ -712,7 +712,7 @@ function walkedOut(abs, ledger, links) {
   // the parts are in glob form (Samu F10): an escaped sign is a literal character, as in globWalk
   for (const part of parts) { if (hasGlob(part)) break; fixed.push(unescapeGlob(part)) }
   const tests = parts.map((part, pi) => {
-    if (part === '**' && pi < parts.length - 1) return '**'
+    if ((part === '**' || part === '***') && pi < parts.length - 1) return '**'
     // a fixed part names an entry as the disk reads it (Samu 106886): another case or Unicode form of the same entry,
     // or a link to the same place, is the same name (both resolved, never lowercased)
     if (!hasGlob(part)) { const name = unescapeGlob(part); return (n, dir) => n === name || sameEntry(dir, name, n) }
@@ -812,22 +812,33 @@ function globWalk(abs, ledger) {
   const parts = abs.split('/').filter(Boolean)
   for (let pi = 0; pi < parts.length; pi++) {
     const part = parts[pi]
-    if (part === '**' && pi < parts.length - 1) {
+    if ((part === '**' || part === '***') && pi < parts.length - 1) {
       // Samu F9 (48386): zsh, the Bash tool's shell, reads `**/` as zero or more folder levels (no symlink below the
       // first level); bash without globstar reads it as `*/`, one level, symlinks too. Both are covered: the first
       // level takes a symlinked folder as well. A hidden folder is walked too, since `setopt globdots` in the same
       // command makes zsh reach it (Samu G1, 106823). The walk counts against GLOB_WALK as any other.
+      // Samu F12: zsh reads `***/` the same way, following a symlinked folder at every level; a folder whose real path
+      // the walk has already read is not read again, so a link loop ends.
+      const follow = part === '***'
+      const seen = new Set()
       const all = []
       let level = found
       for (let depth = 0; level.length; depth++) {
         all.push(...level)
         level = level.flatMap((d) => {
+          if (follow) {
+            let r
+            try { r = realpathSync.native(d) } catch { return [] }
+            if (seen.has(r)) return []
+            seen.add(r)
+          }
           let ents
           try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
           walked += ents.length
-          if (depth === 0) for (const e of ents) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi })
+          const takesLinks = depth === 0 || follow
+          if (takesLinks) for (const e of ents) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi })
           if (ledger && walked > GLOB_WALK) throw new WalkedOut(links)
-          return ents.filter((e) => e.isDirectory() || (depth === 0 && e.isSymbolicLink())).map((e) => join(d, e.name))
+          return ents.filter((e) => e.isDirectory() || (takesLinks && e.isSymbolicLink())).map((e) => join(d, e.name))
         })
         if (!ledger && (all.length >= 64 || walked > GLOB_WALK)) break
       }
