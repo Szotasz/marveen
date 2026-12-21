@@ -824,10 +824,47 @@ describe('a zsh glob qualifier', () => {
       expect(v.reason, cmd).toMatch(/runs code.*literally/)
     }
     expect(withLedger(`bash {${dl()}/d/install.sh(:A),zz}`, rec).reason).toMatch(/changes the name/)
-    // no qualifier: quoted, a group that is the whole member or holds a bar, a group before a comma outside a brace
-    for (const cmd of [`echo {x,'*(+f)'}`, `echo {x,(e)}`, `echo {x,a(b|e)}`, `echo foo(e),bar`]) {
+    // no qualifier: quoted, a group that is the whole word built (nothing before it), or holds a bar, a group before a
+    // comma outside a brace
+    for (const cmd of [`echo {x,'*(+f)'}`, `echo {(e),x}`, `echo {,(e)}`, `echo {x,a(b|e)}`, `echo foo(e),bar`]) {
       expect(withLedger(cmd, rec).allow, cmd).toBe(true)
     }
+  }))
+
+  // Samu F13-2 (48972; zsh 5.9, Samu shell-read-35, Dani shell-read-f13-2): a set that OPENS a member is a qualifier
+  // when the built word has text before it, from before the brace (`*{(e:..:),x}`) or before a quoted comma
+  // (`{'x,'(e:..:),y}`, one member to zsh). Each kind: select, name, code.
+  it('opening a brace member qualifies the text before the brace', () => inDl((rec) => {
+    const code = [`ls ${dl()}/d/*{(e:'true':),x}`, `ls ${dl()}/d/*{x,(e:'true':)}`, `f() { true }; ls ${dl()}/d/*{(+f),x}`,
+      `ls ${dl()}/d/{q,{(e:'true':),c}}`, `ls {'x,'(e:'true':),y}`]
+    for (const cmd of code) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    for (const cmd of [`bash ${dl()}/d/*.sh{(.),zz}`, `bash ${dl()}/d/install.sh{(.),zz}`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false) // select: the walk reaches the recorded file
+    }
+    expect(withLedger(`bash ${dl()}/d/install.sh{(:A),zz}`, rec).reason).toMatch(/changes the name/)
+    // controls: a group member outside the ledger, a reader with a selecting set
+    for (const cmd of [`ls ${W}/{(a),b}`, `ls ${dl()}/d/*.sh{(.),zz}`]) expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+  }))
+
+  // Samu F13-3 (48972): the set or its kind letter from a parameter. zsh expands the parameter first, so the letters
+  // cannot be read: refused as code. `${~s}` / `$~s` ending a word or a member globs the value, its qualifier too.
+  it('built by a parameter is not read', () => inDl((rec) => {
+    for (const cmd of [`q=e; ls ${dl()}/d/*($q:'true':)`, `q=+; f() { true }; ls ${dl()}/d/*(\${q}f)`,
+      `s="(e:'true':)"; ls ${dl()}/d/*\${~s}`, `s="(e:'true':)"; ls ${dl()}/d/*$~s`, `s="(.)"; bash ${dl()}/d/*.sh\${~s}`,
+      `s="(e:'true':)"; ls {x,${dl()}/d/*\${~s}}`, `q=e; ls {x,${dl()}/d/*($q:'true':)}`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    // no qualifier: `$s` without `~` stays literal in zsh, `${~s}` mid-word, a parameter in a plain word
+    for (const cmd of [`s="(e:'true':)"; ls ${dl()}/d/*$s`, `s="(e:'true':)"; ls ${dl()}/d/*\${~s}x`, `q=e; ls ${W}/$q`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+    // corpus42 (live transcripts): a parameter inside a set of a double-quoted jq program is no qualifier
+    const jq = `h=$(gh pr view 1 --json headRefOid -q .headRefOid); gh api repos/o/r/pulls/1/reviews -q "[.[]|select(.commit_id==\\"$h\\")|.body[0:60]]"`
+    expect(withLedger(jq, rec).allow, jq).toBe(true)
   }))
 
   it('on an array assignment element runs code as zsh reads it', () => inDl((rec) => {

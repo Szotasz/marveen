@@ -883,9 +883,23 @@ function qualifierOf(g) {
   }
   // an array assignment (`a=(x y)`) is no glob
   if (!quals.length || end === 0 || /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(g.slice(0, end))) return null
-  // the qualifier letters stand before the first `:` (after it: modifiers and their text, `:s/safe/x/`)
-  const kind = quals.some((q) => /e|\+[A-Za-z_]/.test(q.split(':')[0])) ? 'code' : quals.some((q) => /[:P]/.test(q)) ? 'name' : 'select'
+  const kinds = quals.map(qualifierKind)
+  const kind = kinds.includes('code') ? 'code' : kinds.includes('name') ? 'name' : 'select'
   return { rest: g.slice(0, end), kind }
+}
+// One set's kind. The qualifier letters stand before the first `:` (after it: modifiers and their text, `:s/safe/x/`).
+// Samu F13-3: a parameter among the letters (`($q:'true':)`, `(${q}f)`) is expanded first, so the letters cannot be
+// read: such a set counts as one that runs code.
+function qualifierKind(q) {
+  const letters = q.split(':')[0]
+  return /e|\+[A-Za-z_]|\$/.test(letters) ? 'code' : /[:P]/.test(q) ? 'name' : 'select'
+}
+// Samu F13-2: whether the word zsh builds from a brace member may have text before position `at` of the written word
+// (`*{(e:..:),x}` gives `*(e:..:)`). Anything before it but a `{` or a `,` counts, an earlier member's text too: the
+// glob form keeps a quoted comma unescaped, and zsh keeps `{'x,'(e:..:),y}` one member and runs the code (measured
+// zsh 5.9, shell-read-f13-2 E1), so a comma cannot be read as a member's end. Strict side: `{x,(e)}` counts too.
+function textBefore(g, at) {
+  return /[^{,]/.test(g.slice(0, at))
 }
 // Samu F13-1 (review 6436869936): zsh reads a qualifier on each word after its own splitting, not on the written word.
 // An array assignment's element: shellWords splits `a=(x *(+f))` into `a=(x` and `*(+f))`; the element is the word
@@ -917,11 +931,11 @@ function braceQualifiers(g) {
     if (!',}'.includes(g[groups[k][1] + 1] ?? '') || bar(...groups[k])) continue
     let first = k
     while (first > 0 && groups[first - 1][1] === groups[first][0] - 1 && !bar(...groups[first - 1])) first--
-    if (groups[first][0] === 0 || '{,'.includes(g[groups[first][0] - 1])) continue
+    // a set that opens its member is a qualifier too when the built word has text before it (Samu F13-2)
+    if (!textBefore(g, groups[first][0])) continue
     for (let j = first; j <= k; j++) sets.push(groups[j])
   }
-  const kinds = sets.map(([o, c]) => g.slice(o + 1, c).replace(/^#q/, ''))
-    .map((q) => (/e|\+[A-Za-z_]/.test(q.split(':')[0]) ? 'code' : /[:P]/.test(q) ? 'name' : 'select'))
+  const kinds = sets.map(([o, c]) => qualifierKind(g.slice(o + 1, c).replace(/^#q/, '')))
   let rest = g
   for (const [o, c] of [...sets].reverse()) rest = rest.slice(0, o) + rest.slice(c + 1)
   return { kinds, rest }
@@ -930,7 +944,9 @@ function braceQualifiers(g) {
 function qualifierKinds(g) {
   if (typeof g !== 'string') return []
   const el = arrayElementOf(g)
-  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds]
+  // Samu F13-3: `${~s}` / `$~s` ending a word or a member puts the value's own glob signs, a qualifier too, at its end
+  const subst = /\$(?:~[A-Za-z_][A-Za-z0-9_]*|\{~[^{}]*\})(?=$|[,}])/.test(el) ? ['code'] : []
+  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds, ...subst]
 }
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
