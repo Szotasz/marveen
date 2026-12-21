@@ -111,7 +111,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, st
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
+import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import { shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -136,7 +136,8 @@ const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'bus
 const SCHEDULERS = new Set(['crontab', 'at', 'batch', 'launchctl'])
 // Commands whose quoted arguments are shell text of their own.
 const SHELL_TEXT_CMDS = new Set([...SHELLS, 'eval', 'su', 'xargs', 'watch', 'parallel', 'trap', 'script', 'tmux',
-  'screen', 'sudo', 'env', 'nohup', 'setsid', 'timeout', 'exec', 'command', 'builtin', 'stdbuf', 'nice', 'time'])
+  'screen', 'sudo', 'env', 'nohup', 'setsid', 'timeout', 'exec', 'command', 'builtin', 'stdbuf', 'nice', 'time',
+  'emulate'])
 const INTERPRETERS = /^(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell|osascript|tsx|ts-node|lua|rscript|java|swift|dotnet)$/
 const BUILDERS = new Set(['make', 'gmake', 'cmake', 'just', 'rake', 'bundle', 'cargo', 'go', 'gradle', 'gradlew', 'mvn',
   'xcodebuild', 'docker', 'podman', 'open', 'source', '.', 'npx', 'bunx', 'pnpx', 'uvx', 'pipx', 'uv', 'pip', 'pip3',
@@ -940,13 +941,56 @@ function braceQualifiers(g) {
   for (const [o, c] of [...sets].reverse()) rest = rest.slice(0, o) + rest.slice(c + 1)
   return { kinds, rest }
 }
+// Samu F13-3/F13-4 (49036): a parameter expansion with the `~` flag in its head globs the value, a qualifier in it too,
+// and what follows it in the word (an empty `$e`, `{,}`) is built only then: ANYWHERE in the word such an expansion
+// stands, the word cannot be read for a qualifier and counts as code. Heads: `$~s`, `$=~s`, `$^~s`, `$~a[1]`, `${~s}`,
+// `${=~s}`, `${(@)~s}`, `${~${s}}`. `${~~s}` turns it off in zsh; it stays on the strict side. `${(~)s}` (the flag form)
+// does not glob the value (measured, Samu shell-read-36).
+// Samu F13-5 P1: the flag part's delimiter text may hold a `)` (`${(j.).)~a}`), so the head is read over any number of
+// `)`-ended chunks, not to the first `)` alone.
+const GLOB_PARAM = /\$(?:[\^=~]*~[\^=~]*[A-Za-z_0-9@*#?$!-]|\{(?:\((?:[^)]*\))+)?[\^=~]*~)/
+// Samu F13-4 R9: with GLOB_SUBST on, every expanded value is globbed, so a parameter alone builds a qualifier. zsh
+// ignores case and underscores in option names. Read from the segments zsh reads (`setopt`, `set -o`, `emulate -o`,
+// `zsh -o`, `unsetopt no...`), not from text a heredoc or a quoted program carries (corpus43); strict on order and
+// scope: set anywhere in the command, it counts for all of it.
+// Samu F13-5 (49103): the option is read in every form zsh takes, strict on direction: a leading `no` is cut off and
+// either direction counts (`set +o noglobsubst`, `unsetopt glob_subst`, `setopt no_glob_subst` all count); a name zsh
+// computes or matches (`setopt $o`, `setopt -m "globsu*"`) counts: in a setopt name, any sign outside letters, digits,
+// `_` and `-` (`-m` with a plain name matches that name only); an assignment to the `options` array of this key, a
+// computed key or the whole array counts; `noglob`, `nocorrect`, `-`, `builtin`, `command` and `exec` before the
+// command word are stepped over.
+const OPT_PREFIX = new Set(['noglob', 'nocorrect', '-', 'builtin', 'command', 'exec'])
+const OPTIONS_WRITE = /(?:^|\$\{)options(?:\[([^\]]*)\])?\+?:{0,2}=/
+// a parameter named by another's value (Dani shell-read-f13-5 X7, X12): `${(P)n::=on}` and `typeset -g "$n=on"` with
+// n=options[globsubst] set it; any (P) expansion with an assignment sign, and a typeset-family name with `$` or a
+// backtick, count.
+const P_ASSIGN = /\$\{\([^)]*P[^)]*\)[^}]*?=/
+const TYPESET_CMDS = new Set(['typeset', 'declare', 'local', 'export', 'readonly', 'integer', 'float', 'private'])
+function setsGlobSubst(texts) {
+  const name = (a) => lc(a).replace(/_/g, '').replace(/^[-+]o/, '').replace(/^no/, '')
+  const computed = (a) => /[$`*?[]/.test(a)
+  const hit = (p) => {
+    if (p.words.some((w) => P_ASSIGN.test(w) || ((m) => m && (m[1] === undefined || computed(m[1]) || name(m[1]) === 'globsubst'))(OPTIONS_WRITE.exec(w)))) return true
+    let ci = p.ci ?? 0
+    while (ci < p.words.length && OPT_PREFIX.has(lc(p.words[ci]))) ci++
+    const cmd = lc(basename(p.words[ci] ?? ''))
+    const args = p.words.slice(ci + 1)
+    if (cmd === 'setopt' || cmd === 'unsetopt') return args.some((a) => /[^A-Za-z0-9_-]/.test(a) || name(a) === 'globsubst')
+    if (TYPESET_CMDS.has(cmd)) return args.some((a) => !a.startsWith('-') && /[$`]/.test(a.split('=')[0]))
+    if (['set', 'emulate', 'zsh', 'zsh5'].includes(cmd)) {
+      return args.some((a, k) => name(a) === 'globsubst'
+        || ((/^[-+]o$/.test(args[k - 1] ?? '') || /^[-+]o./.test(a)) && computed(a)))
+    }
+    return false
+  }
+  return texts.some((t) => t.some((p) => p.zsh && hit(p)))
+}
 // The qualifier kinds of a written word: the word itself, its array element, and its brace members.
 function qualifierKinds(g) {
   if (typeof g !== 'string') return []
   const el = arrayElementOf(g)
-  // Samu F13-3: `${~s}` / `$~s` ending a word or a member puts the value's own glob signs, a qualifier too, at its end
-  const subst = /\$(?:~[A-Za-z_][A-Za-z0-9_]*|\{~[^{}]*\})(?=$|[,}])/.test(el) ? ['code'] : []
-  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds, ...subst]
+  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds,
+    ...(GLOB_PARAM.test(g) ? ['code'] : [])]
 }
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
@@ -1107,7 +1151,8 @@ function segmentParts(seg) {
 function globWords(text) {
   const out = []; let cur = null; let i = 0
   const push = () => { if (cur !== null) out.push(cur); cur = null }
-  const lit = (ch) => (/[*?[\]\\!^()|-]/.test(ch) ? '\\' + ch : ch)
+  // a quoted or escaped `~` is literal too: no home, and no `$~` glob flag (Samu F13-4, corpus43 `'-Pa$~k./nokey'`)
+  const lit = (ch) => (/[*?[\]\\!^()|~-]/.test(ch) ? '\\' + ch : ch)
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
@@ -1181,13 +1226,15 @@ function textsOf(command, cmdVars = null) {
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
       : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
     // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
-    // reads that body only when it is fed to zsh, and then it is judged as a text of its own
-    const hereAt = []
-    let from = 0
-    for (const s of segs) for (const b of s.bodies) { const at = lift.stripped.indexOf(b, from); if (at !== -1) { hereAt.push([at, at + b.length]); from = at + b.length } }
-    for (const d of functionDefs(lift.stripped)) {
-      const inHere = hereAt.some(([a, z]) => d.bodyStart >= a && d.bodyStart < z)
-      queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere })
+    // reads that body only when it is fed to zsh, and then it is judged as a text of its own. Samu F13b: the bodies
+    // are where liftSubstitutions found them (the stripped text keeps the offsets), and a `name() {` inside quotes
+    // outside a body (`echo 'fn main() {'`, `grep "f(x) {"`) is no definition at all.
+    const hereAt = lift.bodies ?? []
+    const inHere = (at) => hereAt.some(([a, z]) => at >= a && at < z)
+    const outside = hereAt.reduce((t, [a, z]) => t.slice(0, a) + ' '.repeat(z - a) + t.slice(z), lift.stripped)
+    const defs = functionDefs(lift.stripped).filter((d) => inHere(d.start) || !insideQuote(outside, d.start))
+    for (const d of defs) {
+      queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere(d.bodyStart) })
     }
     const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
     for (const p of cmdVars ? parsed : []) {
@@ -1204,7 +1251,7 @@ function textsOf(command, cmdVars = null) {
       // eval or trap in a zsh text, another (su, tmux, xargs, ...) through a shell that may be zsh. A plain program
       // behind a wrapper (`timeout 110 q.sh "select max(x)"`) takes it as an argument.
       const wordsZsh = shellOf !== undefined ? hands
-        : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (p.cmd === 'eval' || p.cmd === 'trap' ? zsh : true))
+        : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (['eval', 'trap', 'emulate'].includes(p.cmd) ? zsh : true))
       if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
@@ -1216,7 +1263,7 @@ function textsOf(command, cmdVars = null) {
         }
       }
     }
-    for (const d of functionDefs(lift.stripped)) if (d.name) out.funcs.add(d.name)
+    for (const d of defs) if (d.name) out.funcs.add(d.name)
     out.push(parsed)
   }
   return out
@@ -1605,6 +1652,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     return { allow: true, record: [] }
   }
   let vars = varsOf(texts, home)
+  const globSubst = setsGlobSubst(texts)
   if (readVarCmd) {
     // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
     // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
@@ -1774,7 +1822,9 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     if (!ledger.length) continue
     // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one.
     // Only in a text zsh reads: no other shell has qualifiers.
-    const qual = (q, words) => words.find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('code'))
+    // With GLOB_SUBST set anywhere in the command (Samu F13-4 R9), any word with a parameter counts as code.
+    const qual = (q, words) => words.find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('code')
+      || (globSubst && w.includes('$')))
     const coded = p.zsh ? qual(p, p.words) : undefined
     if (coded) return deny(`\`${coded}\` carries a zsh glob qualifier that runs code for each match, while the download ledger holds foreign downloads. Write the paths literally, without the qualifier.`)
     const renamed = (q) => !q.zsh ? undefined : pathWordsOf(q).find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('name'))
