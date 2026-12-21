@@ -186,6 +186,24 @@ print(json.dumps(payload))
 PYEOF
 }
 
+# Emit an inbound payload with the hook input's `attachments` (PROMPTATTACH1221,
+# Claude Code 2.1.348+). attachments_json is put in as parsed JSON, so a malformed
+# shape (a string, a dict) can be sent as well; "-" sends no attachments key.
+emit_inbound_attachments() { # chat_id message_id text attachments_json [second_message_id]
+    python3 - "$@" <<'PYEOF'
+import json, sys
+chat_id, message_id, text, att = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+def env(mid):
+    return (f'<channel source="plugin:telegram:telegram" chat_id="{chat_id}" '
+            f'message_id="{mid}" user="x" user_id="5000000001" ts="2026-06-02T14:20:25.000Z">\n{text}\n</channel>')
+block = env(message_id) + ("\n" + env(sys.argv[5]) if len(sys.argv) > 5 else "")
+payload = {"hook_event_name": "UserPromptSubmit", "prompt": block}
+if att != "-":
+    payload["attachments"] = json.loads(att)
+print(json.dumps(payload))
+PYEOF
+}
+
 # Emit a Telegram reply PostToolUse payload.
 emit_reply() { # chat_id text [cwd]
     python3 - "$@" <<'PYEOF'
@@ -283,6 +301,47 @@ DB_A2="$(case_db a2)"
 emit_inbound_replyto 10000000001 2001 "lezarhato" 1999 | run_hook ledger-capture.py "$DB_A2"
 assert_eq "inbound capture: reply_to_message_id recorded" "1999" \
     "$(db_scalar "$DB_A2" "SELECT reply_to_message_id FROM conversation_log")"
+
+# PROMPTATTACH1221: the hook input's `attachments` (Claude Code 2.1.348+, hooks
+# reference: entries of type image|document with an optional media_type and a
+# saved image's file_path) is stored on the row as JSON, cleaned to those keys.
+DB_AT="$(case_db at)"
+emit_inbound_attachments 10000000001 3001 "kep jon" \
+    '[{"type":"image","media_type":"image/png","file_path":"/tmp/img/a.png","extra":"x"},{"type":"document","media_type":"application/pdf"}]' \
+    | run_hook ledger-capture.py "$DB_AT"
+assert_eq "attachments: stored as JSON, unknown keys dropped" \
+    '[{"type": "image", "media_type": "image/png", "file_path": "/tmp/img/a.png"}, {"type": "document", "media_type": "application/pdf"}]' \
+    "$(db_scalar "$DB_AT" "SELECT attachments FROM conversation_log WHERE message_id='3001'")"
+assert_eq "attachments: the text row itself is unchanged" "kep jon" \
+    "$(db_scalar "$DB_AT" "SELECT text FROM conversation_log WHERE message_id='3001'")"
+
+emit_inbound_attachments 10000000001 3002 "nincs csatolmany" - | run_hook ledger-capture.py "$DB_AT"
+assert_eq "attachments: no key (older Claude Code) -> NULL" "NULL" \
+    "$(db_scalar "$DB_AT" "SELECT attachments FROM conversation_log WHERE message_id='3002'")"
+emit_inbound_attachments 10000000001 3003 "ures lista" '[]' | run_hook ledger-capture.py "$DB_AT"
+assert_eq "attachments: empty list -> NULL" "NULL" \
+    "$(db_scalar "$DB_AT" "SELECT attachments FROM conversation_log WHERE message_id='3003'")"
+emit_inbound_attachments 10000000001 3004 "rossz alak" '{"type":"image"}' | run_hook ledger-capture.py "$DB_AT"
+assert_eq "attachments: not a list -> NULL, the row is still stored" "NULL|rossz alak" \
+    "$(db_scalar "$DB_AT" "SELECT coalesce(attachments,'NULL') || '|' || text FROM conversation_log WHERE message_id='3004'")"
+emit_inbound_attachments 10000000001 3005 "csak szemet" \
+    '["s", 7, {"type":"audio","file_path":"/x"}, {"type":"image","file_path":5,"media_type":""}]' \
+    | run_hook ledger-capture.py "$DB_AT"
+assert_eq "attachments: unknown type and non-string values dropped" '[{"type": "image"}]' \
+    "$(db_scalar "$DB_AT" "SELECT attachments FROM conversation_log WHERE message_id='3005'")"
+
+# The list belongs to the prompt: two envelopes in one prompt both carry it.
+emit_inbound_attachments 10000000001 3006 "ket boritek" '[{"type":"image","file_path":"/tmp/img/b.png"}]' 3007 \
+    | run_hook ledger-capture.py "$DB_AT"
+assert_eq "attachments: every row of the prompt carries the list" "2" \
+    "$(db_scalar "$DB_AT" "SELECT count(*) FROM conversation_log WHERE message_id IN ('3006','3007') AND attachments LIKE '%b.png%'")"
+
+# A refused prompt stores nothing, attachments included (the sender gate runs first).
+emit_inbound_attachments 10000000001 3008 "elotte szoveg" '[{"type":"image","file_path":"/tmp/img/c.png"}]' \
+    | python3 -c 'import json,sys; p=json.load(sys.stdin); p["prompt"]="keret "+p["prompt"]; print(json.dumps(p))' \
+    | run_hook ledger-capture.py "$DB_AT"
+assert_eq "attachments: a refused prompt stores no row" "0" \
+    "$(db_scalar "$DB_AT" "SELECT count(*) FROM conversation_log WHERE attachments LIKE '%c.png%'")"
 
 # ---------------------------------------------------------------------------
 # (b) OUTBOUND CAPTURE -> conversation_log direction='out'
