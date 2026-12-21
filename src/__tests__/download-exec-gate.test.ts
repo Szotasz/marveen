@@ -858,13 +858,38 @@ describe('a zsh glob qualifier', () => {
       `s="(e:'true':)"; ls {x,${dl()}/d/*\${~s}}`, `q=e; ls {x,${dl()}/d/*($q:'true':)}`]) {
       expect(withLedger(cmd, rec).allow, cmd).toBe(false)
     }
-    // no qualifier: `$s` without `~` stays literal in zsh, `${~s}` mid-word, a parameter in a plain word
-    for (const cmd of [`s="(e:'true':)"; ls ${dl()}/d/*$s`, `s="(e:'true':)"; ls ${dl()}/d/*\${~s}x`, `q=e; ls ${W}/$q`]) {
+    // no qualifier: `$s` without `~` stays literal in zsh, a parameter in a plain word
+    for (const cmd of [`s="(e:'true':)"; ls ${dl()}/d/*$s`, `q=e; ls ${W}/$q`]) {
       expect(withLedger(cmd, rec).allow, cmd).toBe(true)
     }
+    // strict side since F13-4 (one rule, anywhere in the word): `${~s}x` mid-word, which zsh does not run
+    expect(withLedger(`s="(e:'true':)"; ls ${dl()}/d/*\${~s}x`, rec).allow).toBe(false)
     // corpus42 (live transcripts): a parameter inside a set of a double-quoted jq program is no qualifier
     const jq = `h=$(gh pr view 1 --json headRefOid -q .headRefOid); gh api repos/o/r/pulls/1/reviews -q "[.[]|select(.commit_id==\\"$h\\")|.body[0:60]]"`
     expect(withLedger(jq, rec).allow, jq).toBe(true)
+  }))
+
+  // Samu F13-4 (49036; zsh 5.9, Samu shell-read-36): a `~` flag anywhere in a parameter's head globs the value, and
+  // text built after it (an empty `$e`, `{,}`) does not end the word; with GLOB_SUBST on, a plain parameter globs too.
+  it('a ~ parameter anywhere in the word, or GLOB_SUBST, is not read', () => inDl((rec) => {
+    const s = `s="(e:'true':)"; `
+    for (const cmd of [`${s}e=; ls ${dl()}/d/*\${~s}$e`, `${s}ls ${dl()}/d/*\${~s}{,}`, `s="(.)"; e=; bash ${dl()}/d/*.sh\${~s}$e`,
+      `${s}ls ${dl()}/d/*\${=~s}`, `${s}ls ${dl()}/d/*\${^~s}`, `${s}ls ${dl()}/d/*\${(@)~s}`, `${s}ls ${dl()}/d/*\${~\${s}}`,
+      `a=("(e:'true':)"); ls ${dl()}/d/*$~a[1]`, `${s}ls ${dl()}/d/*$=~s`, `${s}ls ${dl()}/d/*\${~~s}`,
+      `${s}setopt globsubst; ls ${dl()}/d/*$s`, `${s}setopt GLOB_SUBST; ls ${dl()}/d/*$s`, `${s}set -o glob_subst; ls ${dl()}/d/*$s`,
+      `${s}unsetopt no_glob_subst; ls ${dl()}/d/*$s`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    // no glob of the value: the (~) flag, a plain parameter without the option, the option turned off
+    expect(withLedger(`${s}emulate -o globsubst zsh; ls ${dl()}/d/*$s`, rec).allow).toBe(false)
+    expect(withLedger(`${s}set -oglobsubst; ls ${dl()}/d/*$s`, rec).allow).toBe(false) // joined form, zsh 5.9 sets it
+    // the option set in another shell's text does not reach zsh
+    expect(withLedger(`${s}bash -c 'setopt globsubst'; ls ${dl()}/d/*$s`, rec).allow).toBe(true)
+    // corpus43: a quoted `$~` is literal; the option named in a heredoc a program reads is not set
+    for (const cmd of [`${s}ls ${dl()}/d/*\${(~)s}`, `${s}ls ${dl()}/d/*$s`, `${s}setopt no_glob_subst; ls ${dl()}/d/*$s`,
+      `less '-Pa$~k./nokey' ${dl()}/d/x.txt`, `S=${W}; python3 - <<'EOF'\nprint("setopt globsubst")\nEOF\nls $S/p36`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
   }))
 
   it('on an array assignment element runs code as zsh reads it', () => inDl((rec) => {

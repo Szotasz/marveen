@@ -940,13 +940,28 @@ function braceQualifiers(g) {
   for (const [o, c] of [...sets].reverse()) rest = rest.slice(0, o) + rest.slice(c + 1)
   return { kinds, rest }
 }
+// Samu F13-3/F13-4 (49036): a parameter expansion with the `~` flag in its head globs the value, a qualifier in it too,
+// and what follows it in the word (an empty `$e`, `{,}`) is built only then: ANYWHERE in the word such an expansion
+// stands, the word cannot be read for a qualifier and counts as code. Heads: `$~s`, `$=~s`, `$^~s`, `$~a[1]`, `${~s}`,
+// `${=~s}`, `${(@)~s}`, `${~${s}}`. `${~~s}` turns it off in zsh; it stays on the strict side. `${(~)s}` (the flag form)
+// does not glob the value (measured, Samu shell-read-36).
+const GLOB_PARAM = /\$(?:[\^=~]*~[\^=~]*[A-Za-z_0-9@*#?$!-]|\{(?:\([^)]*\))?[\^=~]*~)/
+// Samu F13-4 R9: with GLOB_SUBST on, every expanded value is globbed, so a parameter alone builds a qualifier. zsh
+// ignores case and underscores in option names. Read from the segments zsh reads (`setopt`, `set -o`, `emulate -o`,
+// `zsh -o`, `unsetopt no...`), not from text a heredoc or a quoted program carries (corpus43); strict on order and
+// scope: set anywhere in the command, it counts for all of it.
+function setsGlobSubst(texts) {
+  const opt = (a) => String(a).toLowerCase().replace(/_/g, '').replace(/^[-+]o/, '')
+  return texts.some((t) => t.some((p) => p.zsh && (
+    (['setopt', 'set', 'emulate', 'zsh'].includes(p.cmd) && p.args.some((a) => opt(a) === 'globsubst'))
+    || (p.cmd === 'unsetopt' && p.args.some((a) => opt(a) === 'noglobsubst')))))
+}
 // The qualifier kinds of a written word: the word itself, its array element, and its brace members.
 function qualifierKinds(g) {
   if (typeof g !== 'string') return []
   const el = arrayElementOf(g)
-  // Samu F13-3: `${~s}` / `$~s` ending a word or a member puts the value's own glob signs, a qualifier too, at its end
-  const subst = /\$(?:~[A-Za-z_][A-Za-z0-9_]*|\{~[^{}]*\})(?=$|[,}])/.test(el) ? ['code'] : []
-  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds, ...subst]
+  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds,
+    ...(GLOB_PARAM.test(g) ? ['code'] : [])]
 }
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
@@ -1107,7 +1122,8 @@ function segmentParts(seg) {
 function globWords(text) {
   const out = []; let cur = null; let i = 0
   const push = () => { if (cur !== null) out.push(cur); cur = null }
-  const lit = (ch) => (/[*?[\]\\!^()|-]/.test(ch) ? '\\' + ch : ch)
+  // a quoted or escaped `~` is literal too: no home, and no `$~` glob flag (Samu F13-4, corpus43 `'-Pa$~k./nokey'`)
+  const lit = (ch) => (/[*?[\]\\!^()|~-]/.test(ch) ? '\\' + ch : ch)
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
@@ -1607,6 +1623,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     return { allow: true, record: [] }
   }
   let vars = varsOf(texts, home)
+  const globSubst = setsGlobSubst(texts)
   if (readVarCmd) {
     // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
     // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
@@ -1776,7 +1793,9 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     if (!ledger.length) continue
     // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one.
     // Only in a text zsh reads: no other shell has qualifiers.
-    const qual = (q, words) => words.find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('code'))
+    // With GLOB_SUBST set anywhere in the command (Samu F13-4 R9), any word with a parameter counts as code.
+    const qual = (q, words) => words.find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('code')
+      || (globSubst && w.includes('$')))
     const coded = p.zsh ? qual(p, p.words) : undefined
     if (coded) return deny(`\`${coded}\` carries a zsh glob qualifier that runs code for each match, while the download ledger holds foreign downloads. Write the paths literally, without the qualifier.`)
     const renamed = (q) => !q.zsh ? undefined : pathWordsOf(q).find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('name'))
