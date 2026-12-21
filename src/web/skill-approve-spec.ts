@@ -75,7 +75,9 @@ const OLD_FILE_MAX_BYTES = 1024 * 1024
 export function cardExcerpt(excerpt: string): string {
   const chars = Array.from(excerpt)
   const cut = chars.length > STRONG_EXCERPT_CHARS ? `${chars.slice(0, STRONG_EXCERPT_CHARS).join('')}...` : excerpt
-  return safeFileName(cut)
+  // Samu 6439053617: the excerpt is the line's last element, in quotes; a quote (and the backslash that escapes it)
+  // inside it is escaped, so it cannot close the quote and add words that read as the server's.
+  return safeFileName(cut.replace(/\\/g, '\\\\').replace(/"/g, '\\"'))
 }
 
 /** A regular file's lines under root/rel, null when rel leaves root, is not a regular file, or is too large. */
@@ -97,11 +99,19 @@ export function strongInOld(p: Pick<PendingSkill, 'id' | 'name' | 'replaces' | '
   if (!p.replaces || !PENDING_ID_RE.test(p.id)) return out
   const quarantined = join(pendingRoot(), p.id, 'skill')
   const old = join(targetRoot(p.target), p.name)
+  // Each file is read once, however many findings it has.
+  const newFiles = new Map<string, string[] | null>()
+  const oldFiles = new Map<string, Set<string> | null>()
   for (const f of p.report.findings) {
     if (!SKILL_HOLD_PATTERNS.has(f.pattern) || f.line < 1) continue
-    const line = linesUnder(quarantined, f.file)?.[f.line - 1]
+    if (!newFiles.has(f.file)) newFiles.set(f.file, linesUnder(quarantined, f.file))
+    const line = newFiles.get(f.file)?.[f.line - 1]
     if (line === undefined) continue
-    if (linesUnder(old, f.file)?.includes(line)) out.add(f)
+    if (!oldFiles.has(f.file)) {
+      const lines = linesUnder(old, f.file)
+      oldFiles.set(f.file, lines ? new Set(lines) : null)
+    }
+    if (oldFiles.get(f.file)?.has(line)) out.add(f)
   }
   return out
 }
@@ -110,8 +120,9 @@ function strongLines(report: Pick<PendingSkill['report'], 'findings'>, inOld: Re
   const strong = report.findings.filter((f) => SKILL_HOLD_PATTERNS.has(f.pattern))
   const lines = strong.slice(0, STRONG_LINES_SHOWN).map((f) => {
     const where = f.line > 0 ? `${safeFileName(f.file)}:${f.line}` : safeFileName(f.file)
+    // Everything the server says comes before the excerpt; the excerpt is the line's last element (Samu 6439053617).
     const old = inOld.has(f) ? (hu ? ' (a régi változatban is megvan)' : ' (also in the old version)') : ''
-    return `${hu ? 'Erős találat' : 'Strong finding'}: ${where} (${f.pattern}): "${cardExcerpt(f.excerpt)}"${old}`
+    return `${hu ? 'Erős találat' : 'Strong finding'}${old}: ${where} (${f.pattern}): "${cardExcerpt(f.excerpt)}"`
   })
   const more = strong.length - STRONG_LINES_SHOWN
   if (more > 0) lines.push(hu ? `És még ${more} erős találat.` : `And ${more} more strong findings.`)

@@ -180,9 +180,7 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     const { cap, expiresIn: takesExpiry } = await probeDecisionsAccepts(deps.call)
     if (cap === 'old_mxd') {
       logger.error({ approvalId: approval.id }, `${label}: this mxd has no decisions verbs (older than 84ef8fe): the Gromzo approval is OFF, decide on the dashboard`)
-      deps.alert(`[${label}] A Gromzo-jóváhagyás nem érhető el: a telepített mxd régebbi a döntés-igéknél (84ef8fe). ${GROMZO_ONLY_APPROVAL_CATEGORIES.has(approval.category ?? '')
-        ? `A kérés (${approval.id}) csak a Gromzo-appban hagyható jóvá, a dashboardon nem: az mxd frissítése után add be újra.`
-        : `A kérés (${approval.id}) a dashboardon dönthető el.`}`)
+      deps.alert(`[${label}] A Gromzo-jóváhagyás nem érhető el: a telepített mxd régebbi a döntés-igéknél (84ef8fe). A kérés: ${approval.id}. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}`)
       return 'old_mxd'
     }
     if (cap === 'unavailable') {
@@ -341,9 +339,7 @@ export function sweepGromzoConsumingOnStart(deps: GromzoDecisionDeps = defaultDe
     if (!moveApprovalGromzoPost(row.approval_id, 'consuming', 'failed', 'interrupted')) continue
     swept.push(row.approval_id)
     const k = GROMZO_KINDS[row.category ?? ''] ?? { label: row.category ?? 'gromzo', notDone: 'semmi nem lett jóváhagyva' }
-    deps.alert(`[${k.label}] A Gromzo-jóváhagyás feldolgozása (${row.approval_id}) megszakadt (újraindulás az mxd-költés és a jóváhagyás között): ${k.notDone}. ${GROMZO_ONLY_APPROVAL_CATEGORIES.has(row.category ?? '')
-      ? 'Ez a kérés csak a Gromzo-appban hagyható jóvá: ha még kell, add be újra.'
-      : 'Nézd meg a dashboardon, és ha kell, kérd újra.'}`)
+    deps.alert(`[${k.label}] A Gromzo-jóváhagyás feldolgozása (${row.approval_id}) megszakadt (újraindulás az mxd-költés és a jóváhagyás között): ${k.notDone}. ${decideElsewhere(row.category, true, 'Nézd meg a dashboardon, és ha kell, kérd újra.')}`)
   }
   return swept
 }
