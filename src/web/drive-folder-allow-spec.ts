@@ -56,8 +56,9 @@ export function driveFolderAllowSpecProblem(spec: unknown): string | null {
   return 'list must be target or source'
 }
 
-/** A quote, a backslash, or a character that reads as a quote on the phone (Dani 6441244345). */
-const QUOTE_LIKE_RE = /["\\\u00AB\u00BB\u201C-\u201F\u2033\uFF02]/g
+/** A quote, a backslash, or a character that reads as a quote on the phone (Dani 6441244345): every Quotation_Mark
+ *  character, and the double-prime look-alikes (Dani 6441593125). */
+const QUOTE_LIKE_RE = /["\\\p{Quotation_Mark}\u2033\u2036\u02BA\u02DD\u3003\u05F4]/gu
 
 /** An agent-given text on the card: in quotes, every control, separator, bidi or invisible character as <U+XXXX>. A quote,
  *  a backslash or a quote look-alike inside it is <U+XXXX> too, so it cannot close the quote and add words that read as
