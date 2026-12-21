@@ -1091,42 +1091,49 @@ function expandedWords(text) {
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
 // cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
+// Each segment carries zsh: whether zsh reads its text (the command itself, and what it hands on unless the
+// command is another shell), since only zsh reads glob qualifiers (F13).
 function textsOf(command, cmdVars = null) {
-  const queue = [{ text: String(command ?? ''), depth: 0 }]
+  const queue = [{ text: String(command ?? ''), depth: 0, zsh: true }]
   const seen = new Set()
   const out = []
   out.funcs = new Set()
   while (queue.length) {
-    const { text, depth, arith } = queue.shift()
-    // an arithmetic text is judged apart: the same text in backticks is a command
-    if (seen.has((arith ? '$((' : '') + text)) continue
-    seen.add((arith ? '$((' : '') + text)
+    const { text, depth, arith, zsh } = queue.shift()
+    // an arithmetic text is judged apart: the same text in backticks is a command; a zsh text apart from another
+    // shell's
+    const key = (arith ? '$((' : '') + (zsh ? 'z:' : 'o:') + text
+    if (seen.has(key)) continue
+    seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
     const lift = liftSubstitutions(text)
-    lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, arith: text.startsWith('$((', lift.innerAts[k]) }))
+    lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
-    for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1 })
+    for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh })
     const quoted = shellSegments(lift.stripped)
     const segs = quoted
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
       : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
-    const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep }))
+    const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
     for (const p of cmdVars ? parsed : []) {
       const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
       if (m && typeof cmdVars[m[1]] === 'string') p.cmd = lc(basename(cmdVars[m[1]]))
     }
     const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
     for (const p of parsed) {
-      if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1 })
+      // a text p hands on is read by zsh when p is zsh, or p runs in zsh and is no other shell
+      const shellOf = [p.cmd, lc(basename(p.words[0] ?? ''))].find((c) => SHELLS.has(c))
+      const hands = shellOf === undefined ? zsh : /^zsh5?$/.test(shellOf)
+      if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
         // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
         const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
         for (const w of p.words) {
           if (!/\s/.test(w)) continue
-          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1 })
+          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: hands })
         }
       }
     }
@@ -1686,11 +1693,12 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     }
     // (b) running from a ledger path (as a word, as the cwd, or fed through a pipe), and copies out of one
     if (!ledger.length) continue
-    // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one
+    // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one.
+    // Only in a text zsh reads: no other shell has qualifiers.
     const qual = (q, words) => words.find((w) => qualifierOf(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\'))?.kind === 'code')
-    const coded = qual(p, p.words)
+    const coded = p.zsh ? qual(p, p.words) : undefined
     if (coded) return deny(`\`${coded}\` carries a zsh glob qualifier that runs code for each match, while the download ledger holds foreign downloads. Write the paths literally, without the qualifier.`)
-    const renamed = (q) => pathWordsOf(q).find((w) => qualifierOf(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\'))?.kind === 'name')
+    const renamed = (q) => !q.zsh ? undefined : pathWordsOf(q).find((w) => qualifierOf(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\'))?.kind === 'name')
     const opaque = isRun ? renamed(p) ?? (pipedIn(i) ? renamed(segs[i - 1]) : undefined) : undefined
     if (opaque) return deny(`\`${nameOf(p)}\` takes \`${opaque}\`, whose zsh glob qualifier changes the name, so the gate cannot read the path, while the download ledger holds foreign downloads. Write the path literally, without the qualifier.`)
     const e = tainted[i] ?? cwdHit

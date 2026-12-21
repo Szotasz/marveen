@@ -809,6 +809,21 @@ describe('a zsh glob qualifier', () => {
     expect(withLedger(`a=(one two); bash ${dl()}/d/safe.sh`, rec).allow).toBe(true)
     expect(withLedger(`a=(single); bash ${dl()}/d/safe.sh`, rec).allow).toBe(true)
   }))
+
+  // corpus35: 344 harmless commands refused, an SQL `max(created_at)` in the quoted argument of `sh script.sh`, which
+  // the gate reads as shell text. Only zsh has qualifiers: a text another shell reads has none.
+  it('is read only in a text zsh reads', () => inDl((rec) => {
+    const q = `${dl()}/d/*.sh(e:'source $REPLY':)`
+    for (const cmd of [`zsh -c "print ${q}"`, `sudo zsh -c "print ${q}"`, `eval "print ${q}"`, `x=$(print ${q})`,
+      `bash -c "zsh -c \\"print ${q}\\""`, `echo "print ${q}" | zsh`, `zsh <<'E'\nprint ${q}\nE`,
+      `bash -c "print ${q}"; zsh -c "print ${q}"`, `tmux new -d "print ${q}"`, `f() { print ${q} }; f`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`bash -c "print ${q}"`, `sh scripts/q.sh P "select max(created_at), to_char(created_at,'YYYY-MM') from t"`,
+      `bash <<'E'\necho max(created_at) x\nE`, `bash -c 'x=$(echo max(created_at) y)'`, `bash -c 'f() { echo max(created_at); }; f'`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+  }))
 })
 
 describe('a bracket class in a glob', () => {
