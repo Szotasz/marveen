@@ -529,7 +529,7 @@ describe('a glob over more than 64 entries', () => {
 // Samu 106851 (A): a walk past GLOB_WALK entries fell back to the walk cut at 64, so a runner passed when the recorded
 // path lay beyond the cut; the ledger paths are now matched against the whole pattern.
 describe('a glob walk past its budget', () => {
-  const fill = (dir, n) => { for (let i = 0; i < n; i++) { const d = join(dir, String(i).padStart(3, '0')); mkdirSync(d, { recursive: true }); for (let k = 0; k < 100; k++) writeFileSync(join(d, 'o' + k), '') } }
+  const fill = (dir: string, n: number) => { for (let i = 0; i < n; i++) { const d = join(dir, String(i).padStart(3, '0')); mkdirSync(d, { recursive: true }); for (let k = 0; k < 100; k++) writeFileSync(join(d, 'o' + k), '') } }
   it('still finds a recorded path', () => {
     const big = join(W, 'walkbig'); mkdirSync(big)
     try {
@@ -544,6 +544,25 @@ describe('a glob walk past its budget', () => {
       expect(withLedger(`ls ${big}/**/install.sh`, f).allow).toBe(true)
       expect(withLedger(`bash ${big}/**/setup.sh`, f).allow).toBe(true)
       expect(withLedger(`bash ${big}/**/y/install.sh`, f).allow).toBe(true)
+      // a fixed part in another case names the same entry where the disk folds case (Samu 106886)
+      const swapped = join(big, 'ZZ')
+      if (existsSync(swapped)) {
+        for (const cmd of [`bash ${big}/**/INSTALL.SH`, `bash ${big}/**/X/install.sh`, `cat ${big}/**/Install.sh | bash`]) expect(withLedger(cmd, f).allow, cmd).toBe(false)
+        expect(withLedger(`cat ${big}/**/INSTALL.SH`, f).allow).toBe(true)
+        // a fixed part in the middle, behind the 64 entries the cut walk keeps
+        const mid = join(big, 'node_modules', '209', 'Sub'); mkdirSync(mid); const m = join(mid, 'run2.sh'); writeFileSync(m, 'echo hi')
+        expect(withLedger(`bash ${big}/**/SUB/run2.sh`, m).allow).toBe(false)
+        expect(withLedger(`ls ${big}/**/SUB/run2.sh`, m).allow).toBe(true)
+        expect(withLedger(`bash ${big}/**/other/run2.sh`, m).allow).toBe(true)
+        rmSync(mid, { recursive: true, force: true })
+      }
+      // a fixed part in the other Unicode form names the same entry where the disk does not tell the forms apart
+      const nfc = join(big, 'zz', 'x', 'caf\u00e9.sh'); writeFileSync(nfc, 'echo hi')
+      if (existsSync(join(big, 'zz', 'x', 'cafe\u0301.sh'))) {
+        expect(withLedger(`bash ${big}/**/cafe\u0301.sh`, nfc).allow).toBe(false)
+        expect(withLedger(`cat ${big}/**/cafe\u0301.sh`, nfc).allow).toBe(true)
+      }
+      rmSync(nfc)
       // `**` is zero folders too; a glob part is read as a class, not as any name
       expect(withLedger(`bash ${big}/**/zz/x/install.sh`, f).allow).toBe(false)
       const late = join(big, 'node_modules', '209', 'install.sh'); writeFileSync(late, 'echo hi')
@@ -596,6 +615,26 @@ describe('a glob walk past its budget', () => {
       rmSync(join(nm, 'zzz'), { recursive: true, force: true })
       rmSync(ext, { recursive: true, force: true })
     } finally { rmSync(big, { recursive: true, force: true }) }
+  })
+})
+
+// Samu F4b (48386, folded into this case by 106887): the walk budget could be spent from INSIDE a recorded folder, whose
+// content the downloader chose; past it the walk fell back to the cut at 64, so a recorded folder sorted after the 64th
+// passed.
+describe('a recorded folder full of entries', () => {
+  it('is still reached past the walk budget', () => {
+    const infl = join(W, 'infl82'); for (let k = 0; k < 82; k++) mkdirSync(join(infl, 'd' + String(k).padStart(3, '0')), { recursive: true })
+    const zz = join(infl, 'zz'); mkdirSync(join(zz, 'x'), { recursive: true }); writeFileSync(join(zz, 'x', 'install.sh'), 'echo hi')
+    for (let k = 0; k < 20100; k++) writeFileSync(join(zz, 'f' + k), '')
+    try {
+      for (const cmd of [`bash ${infl}/*/*/install.sh`, `cat ${infl}/*/*/install.sh | bash`, `cat ${infl}/**/install.sh | bash`,
+        `for f in ${infl}/*/x/install.sh; do bash $f; done`, `bash ${infl}/zz/*/install.sh`, `bash ${zz}/x/install.sh`]) {
+        expect(withLedger(cmd, zz).allow, cmd).toBe(false)
+      }
+      // a reader, and a glob that reaches no recorded path, pass
+      expect(withLedger(`cat ${infl}/*/*/install.sh`, zz).allow).toBe(true)
+      expect(withLedger(`bash ${infl}/d01*/*/install.sh`, zz).allow).toBe(true)
+    } finally { rmSync(infl, { recursive: true, force: true }) }
   })
 })
 

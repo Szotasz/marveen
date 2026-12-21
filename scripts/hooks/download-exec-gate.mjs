@@ -685,14 +685,19 @@ function walkedOut(abs, ledger, links) {
   for (const part of parts) { if (/[*?[]/.test(part)) break; fixed.push(part) }
   const tests = parts.map((part, pi) => {
     if (part === '**' && pi < parts.length - 1) return '**'
-    if (!/[*?[]/.test(part)) return (n) => n === part
+    // a fixed part names an entry as the disk reads it (Samu 106886): another case or Unicode form of the same entry,
+    // or a link to the same place, is the same name (both resolved, never lowercased)
+    if (!/[*?[]/.test(part)) return (n, dir) => n === part || sameEntry(dir, part, n)
     const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
     try { const rx = new RegExp('^' + globRx(lone) + '$'); return (n) => rx.test(n) } catch { return () => true }
   })
   // the pattern with its fixed start in the form the disk stores (the ledger keeps that form as `real`)
   const start = '/' + fixed.join('/')
   const starts = [...new Set([start, diskForm(start)])]
-  const fits = (comps, from, folder) => {
+  const sameEntry = (dir, a, b) => {
+    try { return realpathSync.native(join(dir, a)) === realpathSync.native(join(dir, b)) } catch { return false }
+  }
+  const fits = (at, comps, from, folder) => {
     if (from > parts.length) return false
     const seen = new Map()
     const go = (pi, ci) => {
@@ -703,7 +708,7 @@ function walkedOut(abs, ledger, links) {
       if (ci === comps.length) r = pi === parts.length || folder
       else if (pi === parts.length) r = false
       else if (tests[pi] === '**') r = go(pi + 1, ci) || go(pi, ci + 1)
-      else r = tests[pi](comps[ci]) && go(pi + 1, ci + 1)
+      else r = tests[pi](comps[ci], join(at, ...comps.slice(0, ci))) && go(pi + 1, ci + 1)
       seen.set(key, r)
       return r
     }
@@ -722,7 +727,7 @@ function walkedOut(abs, ledger, links) {
         // a link's target inside the recorded path: whatever it reaches lies under it
         if (link && (x === at || at.startsWith(x + '/'))) { hits.push(e.path); continue }
         if (!(x === at || x.startsWith(at === '/' ? '/' : at + '/'))) continue
-        if (fits(x.slice(at.length).split('/').filter(Boolean), from, isFolder(x))) hits.push(e.path)
+        if (fits(at, x.slice(at.length).split('/').filter(Boolean), from, isFolder(x))) hits.push(e.path)
       }
     }
   }
