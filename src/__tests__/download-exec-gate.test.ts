@@ -1159,6 +1159,51 @@ describe('an array assignment element reaching a recorded path', () => {
   }))
 })
 
+// F20 (Samu 49394 point 3): a case branch's command runs (measured bash 3.2 and zsh 5.9, work/f20/p20.mjs), but it
+// was read inside the `case` segment or behind a pattern word. Each pattern list now ends a segment, so the branch's
+// command is judged as any command is. A pattern named like a reader (`cat)`) is the sharpest form: read as the
+// command word it would pass.
+describe('a case branch running a recorded path', () => {
+  const dl = () => join(W, 'dlcase')
+  const inDl = (body: (file: string) => void) => {
+    for (const d of ['dl', 'x']) { mkdirSync(join(dl(), d), { recursive: true }); writeFileSync(join(dl(), d, 'install.sh'), 'echo hi') }
+    try { body(join(dl(), 'dl', 'install.sh')) } finally { rmSync(dl(), { recursive: true, force: true }) }
+  }
+
+  it('is refused, every head, pattern and branch end', () => inDl((F) => {
+    for (const cmd of [
+      `case a in a) sh ${F};; esac`, `case a in a)sh ${F};; esac`, `case a in (a) sh ${F};; esac`,
+      `case a in a) (sh ${F} | cat);; esac`, `case a in *) sh ${F}; esac`, `case a in *) sh ${F}\nesac`,
+      `case cat in b|cat) sh ${F};; esac`, `case cat in b | cat) sh ${F};; esac`, `case cat in ( b | cat ) sh ${F};; esac`,
+      `case cat in b) true;; cat) sh ${F};; esac`, `case cat in b) true;& cat) sh ${F};; esac`,
+      `case cat in b) true;| cat) sh ${F};; esac`, `case cat in b) true;;& cat) sh ${F};; esac`,
+      `case cat { b) true;; cat) sh ${F};; }`, `case a { (a) . ${F};; }`,
+      `case a in a) source ${F};; esac`, `case a in a) ${F};; esac`, `case "a" in 'a') bash ${F};; esac`,
+      `(case a in a) sh ${F};; esac)`, `{ case a in a) sh ${F};; esac; }`, `f() { case a in a) sh ${F};; esac; }; f`,
+      `for f in a; do case $f in a) sh ${F};; esac; done`,
+      `case a in a) case b in b) sh ${F};; esac;; esac`,
+      `case cat in b) (case c in c) true;; esac);; cat) sh ${F};; esac`,
+      `case cat in b) case c in c) true; esac;; cat) sh ${F};; esac`,
+      `case cat { b) { true; };; cat) sh ${F};; }`,
+      `case cat in b) true # ;; x y\n;; cat) sh ${F};; esac`, `case cat in # c\n cat) sh ${F};; esac`,
+      `case cat in b) cat <<'E'\n;; x y\nE\n;; cat) sh ${F};; esac`,
+      `case xa in x(a|b)) sh ${F};; esac`, `case 'a)' in 'a)') sh ${F};; esac`, `case 'a)' in "a)") sh ${F};; esac`,
+      `case 'a)' in a\\)) sh ${F};; esac`, `(case a in a) cat ${F};; esac) | sh`,
+      `case 'a b' in "a b") sh ${F};; esac`, `case 'a b' in a\\ b) sh ${F};; esac`,
+    ]) {
+      expect(withLedger(cmd, F).allow, cmd).toBe(false)
+    }
+  }))
+
+  it('passes a reader, another place, and a case word that heads no case', () => inDl((F) => {
+    for (const cmd of [`case a in a) cat ${F};; esac`, `case $x in a) ls -l ${F};; b) echo hi;; esac`,
+      `case a in a) sh ${join(dl(), 'x', 'install.sh')};; esac`, `grep case ${F}`, `echo case a in a; cat ${F}`,
+      `case a in a) echo ';; cat) sh';; esac`]) {
+      expect(withLedger(cmd, F).allow, cmd).toBe(true)
+    }
+  }))
+})
+
 describe('a bracket class in a glob', () => {
   it('negates and names sets as the shell does', () => {
     const few = join(W, 'fewcls'); for (const n of ['a1', 'd1', 'zz']) mkdirSync(join(few, n), { recursive: true })
