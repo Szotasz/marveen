@@ -2609,15 +2609,18 @@ const LEAD_REDIR_TEXT = /(^|[;&|\n({])([ \t]*)(?:\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>
 // KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text; see _subst_bodies
 function substBodies(plain) {
   const out = []
-  for (const p of plain) {
-    for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src))
-    out.push(...heredocSubstBodies(p))
+  // F21 (Samu 49796): with the case patterns read, and with every `)` counted; a send in either reading is a send
+  for (const readCases of [true, false]) {
+    for (const p of plain) {
+      for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src, readCases))
+      out.push(...heredocSubstBodies(p, readCases))
+    }
   }
   return [...new Set(out)]
 }
 const HEREDOC_QUOTED = /<<-?\s*['"\\]/
 // Revizor 5927 M2 (J14): $( ) and `...` in an unquoted heredoc body; see _heredoc_subst_bodies
-function heredocSubstBodies(cmd) {
+function heredocSubstBodies(cmd, readCases) {
   if (!cmd.includes('<<')) return []
   const out = []
   for (const m of heredocMatches(cmd)) {
@@ -2627,7 +2630,7 @@ function heredocSubstBodies(cmd) {
     for (let i = 0; i < n;) {
       if (body[i] === '\\') { i += 2; continue }
       if (body.startsWith('$(', i)) {
-        const j = dqCloseParen(body, i + 2)
+        const j = dqCloseParen(body, i + 2, readCases)
         out.push(body.slice(i + 2, j))
         i = j + 1
         continue
@@ -2644,16 +2647,29 @@ function heredocSubstBodies(cmd) {
   }
   return out
 }
-// F21: a `)` that ends a case pattern does not end the substitution (the rule of bash-egress-parser.mjs substEnd; the
-// python twin is _dq_close_paren): the depth each case opened at is kept, and it closes at an `esac` in command position.
-const DQ_CASE_AT = /(?<![^\s;&|(])case(?=\s)/y
-const DQ_ESAC_AT = /(?<=[;\n][ \t]*)esac(?![^\s;&|)])/y
-function dqCloseParen(cmd, i) {
+// F21: a `)` that ends a case pattern does not end the substitution (the rule of caseTracker in self-pace-gate.mjs; the
+// python twin is _dq_close_paren). A case opens in command position; `in` closes at an `esac`, zsh's `{` at its `}`.
+const DQ_CASE_WORD = /(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))/y
+const DQ_CMD_POS = /(?:^|[;&|({!\n)]|(?:^|[\s;&|(){}])(?:if|then|else|elif|do|while|until|time|coproc|always|\{)|(?:^|[\s;&|(){}])[A-Za-z_]\w*\+?=\S*)[ \t]*$/
+const DQ_ESAC_AFTER = /(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*$/
+function dqCaseWord(cmd, i, depth, open) {
+  DQ_CASE_WORD.lastIndex = i
+  const w = DQ_CASE_WORD.exec(cmd)?.[0]
+  if (!w) return
+  const top = open.at(-1)?.depth === depth ? open.at(-1) : null
+  const before = cmd.slice(Math.max(0, i - 4096), i)
+  if (w === 'case') { if (DQ_CMD_POS.test(before)) open.push({ depth, end: null, groups: 0 }) }
+  else if (!top) return
+  else if (!top.end) { if (w === 'in') top.end = 'esac'; else if (w === '{') top.end = '}' }
+  else if (w === 'esac') { if (top.end === w && (DQ_CMD_POS.test(before) || DQ_ESAC_AFTER.test(before))) open.pop() }
+  else if (top.end === '}' && w === '{') { if (DQ_CMD_POS.test(before)) top.groups++ }
+  else if (top.end === '}' && w === '}' && --top.groups < 0) open.pop()
+}
+function dqCloseParen(cmd, i, readCases) {
   let depth = 1
   let q = null
   const n = cmd.length
   const cases = []
-  const at = (rx) => { rx.lastIndex = i; return rx.test(cmd) }
   while (i < n) {
     const ch = cmd[i]
     if (q) {
@@ -2666,18 +2682,18 @@ function dqCloseParen(cmd, i) {
     if (ch === "'" || ch === '"') q = ch
     else if (ch === '(') depth++
     else if (ch === ')') {
-      if (cases.at(-1) !== depth) {
+      while (cases.length && cases.at(-1).depth > depth) cases.pop()
+      if (!cases.at(-1)?.end || cases.at(-1).depth !== depth) {
         depth--
         if (depth === 0) return i
       }
-    } else if (ch === 'c' && at(DQ_CASE_AT)) cases.push(depth)
-    else if (ch === 'e' && cases.length && at(DQ_ESAC_AT)) cases.pop()
+    } else if (readCases) dqCaseWord(cmd, i, depth, cases)
     i++
   }
   return n
 }
 // KNOWNLIMITS1127 (M1): the $( ) and `...` bodies inside double quotes; see _dq_subst_bodies in the python twin
-function dqSubstBodies(cmd) {
+function dqSubstBodies(cmd, readCases) {
   if (!cmd.includes('"') || (!cmd.includes('$(') && !cmd.includes('`'))) return []
   const out = []
   let q = null
@@ -2689,7 +2705,7 @@ function dqSubstBodies(cmd) {
     if (q === null) { if (ch === "'" || ch === '"') q = ch; i++; continue }
     if (ch === '"') { q = null; i++; continue }
     if (cmd.startsWith('$(', i)) { // `$((` too, see the python twin
-      const j = dqCloseParen(cmd, i + 2)
+      const j = dqCloseParen(cmd, i + 2, readCases)
       out.push(cmd.slice(i + 2, j))
       i = j + 1
       continue

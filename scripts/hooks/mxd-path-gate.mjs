@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  altReadings, expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
+  altReadings, bothCaseReadings, expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -783,6 +783,9 @@ export function gateDecision(toolName, toolInput, opts = {}) {
     const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
     if (alt.deny) return alt
   }
+  return bothCaseReadings(() => decideOne(toolName, toolInput, opts), (r) => r.deny)
+}
+function decideOne(toolName, toolInput, opts) {
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)
   if (mxd.deny) return mxd
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}

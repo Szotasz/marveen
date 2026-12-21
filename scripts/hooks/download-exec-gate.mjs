@@ -113,7 +113,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { caseBranches, commandPosition, GROUP_BAR, shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, commandPosition, GROUP_BAR, shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -1763,6 +1763,9 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  * opts: { ledger: [{path, real}], allowed: readAllowed() shape, home }
  */
 export function decide(command, cwd, opts = {}) {
+  return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+}
+function decideReadings(command, cwd, opts) {
   // Samu R1 on #3710 (card GHCOMMENTMALWAREFU1220): reading a command word's value may only ADD a denial. The gate does
   // not follow order or scope (`(T=cat); $T f`, an assignment after the use, unset, declare / read / printf -v), so
   // the value it reads may not be what the shell runs: the command is judged as written and by the value, and either
