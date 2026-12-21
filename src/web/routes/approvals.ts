@@ -38,6 +38,7 @@ import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY, openCapRefusal } from '../
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
 import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
 import { fileSettingChange, SETTING_CHANGE_CATEGORY } from '../setting-change-approval.js'
+import { fileDriveFolderAllow, DRIVE_FOLDER_ALLOW_CATEGORY } from '../drive-folder-allow-approval.js'
 import { fileSkillApprove, SKILL_APPROVE_CATEGORY } from '../skill-approve-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
@@ -884,6 +885,43 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // POST /api/drive-folder-allow -- DRIVELISTGZ1221: the main agent asks the owner to add Drive folders (target, 1..12
+  // IDs) or one local source folder to the Drive gate's lists. The server validates and stores it and opens a
+  // drive_folder_allow approval bound to its hash, approved only on the owner's Gromzo app; only that approval writes
+  // the list (drive-folder-allow-approval.ts). As setting_change: a sub-agent's own token is refused (that token exists
+  // only with AGENT_TOKENS); on the shared token requested_by is self-declared (a registered agent's name) and the card
+  // says it is not verified. Not a security boundary: the owner's decision is.
+  if (path === '/api/drive-folder-allow' && method === 'POST') {
+    if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) {
+      json(res, { error: 'A drive_folder_allow request is filed by the main agent only; a sub-agent token cannot file one' }, 403)
+      return true
+    }
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 8 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const field = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).requested_by : undefined
+    if (typeof field !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(field) || !isKnownAgent(field)) {
+      json(res, { error: 'requested_by must be a registered agent name' }, 400)
+      return true
+    }
+    const lang = approvalTextLang()
+    const r = fileDriveFolderAllow(field, body, gromzoInstallDeps.gromzoSource(), lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'drive_folder_allow request filed, but the owner could NOT be notified')
+      }
+    } else if (r.status === 409 && r.body.error === 'open_request_exists' && typeof r.body.approvalId === 'string') {
+      const open = getApproval(r.body.approvalId)
+      if (open?.status === 'pending') repostIfNeverPosted((a, l) => postApprovalToGromzo(a, l), open, lang)
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/skills/pending/<id>/request-approval -- SKILLAPPROVEGZ1221: the main agent asks the owner to approve a
   // quarantined skill on a Gromzo card (the owner's rule: approvals only in Gromzo). The request approves nothing: the
   // server reads the quarantined skill itself (the body names only the requester) and opens a skill_approve approval
@@ -961,8 +999,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // VOICEACTION1204: likewise voice_action (filed by POST /api/voice-actions with its stored text).
     // GSETTINGGROMZO1220: likewise setting_change (filed by POST /api/setting-proposals with its stored spec).
     // SKILLAPPROVEGZ1221: likewise skill_approve (filed by POST /api/skills/pending/<id>/request-approval).
+    // DRIVELISTGZ1221: likewise drive_folder_allow (filed by POST /api/drive-folder-allow).
     if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY
-      || category.trim() === SETTING_CHANGE_CATEGORY || category.trim() === SKILL_APPROVE_CATEGORY) {
+      || category.trim() === SETTING_CHANGE_CATEGORY || category.trim() === SKILL_APPROVE_CATEGORY || category.trim() === DRIVE_FOLDER_ALLOW_CATEGORY) {
       json(res, { error: `category ${category.trim()} is reserved for the server` }, 403)
       return true
     }

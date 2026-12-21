@@ -2145,6 +2145,22 @@ export function initDatabase(dbPathOverride?: string): void {
       outcome_at INTEGER
     )
   `)
+  // DRIVELISTGZ1221: the stored request behind a drive_folder_allow approval (drive-folder-allow-approval.ts). spec_json
+  // is the canonical target {list, folders, requested_by} or source {list, path, name, requested_by} spec the owner was
+  // shown, content_hash its sha256 (equal to the approvals row's). A security table, like setting_change_specs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS drive_folder_allow_specs (
+      approval_id TEXT PRIMARY KEY,
+      list_kind TEXT NOT NULL,
+      spec_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      outcome TEXT,
+      outcome_at INTEGER
+    )
+  `)
   // A security table: the db-write-gate denies an agent's write on it, like approvals.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_teams_cards (
@@ -9214,7 +9230,7 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * request is approved only when it carries a content hash AND the adapter showed the owner exactly that hash; a missing
  * hash on either side is never an approval. A rejection needs neither.
  */
-export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'setting_change', 'skill_approve'])
+export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'setting_change', 'skill_approve', 'drive_folder_allow'])
 
 /**
  * GSETTINGGROMZO1220 (the owner's rule: approval only in Gromzo, never on the dashboard; Samu F2): categories approved
@@ -9226,7 +9242,8 @@ export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['age
  * table is a security table no agent writes.
  */
 // SKILLAPPROVEGZ1221: skill_approve joins (a quarantined skill put live by the server on the owner's Gromzo approval).
-export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change', 'skill_approve'])
+// DRIVELISTGZ1221: drive_folder_allow joins (a Drive gate list row added by the server on the owner's Gromzo approval).
+export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change', 'skill_approve', 'drive_folder_allow'])
 export const GROMZO_DECISION_RESOLVER = 'gromzo_decision'
 
 function decideApprovalInTx(p: {
@@ -9763,7 +9780,7 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // (routes/slack-app-scopes.ts), so listing it would refuse that consumer; its rows are anchor-bound (content_hash).
 // setting_change: its consumer writes the approved setting (setting-change-approval.ts), the same way.
 // skill_approve: its consumer puts the approved skill live (skill-approve-approval.ts), the same way.
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite', 'setting_change', 'skill_approve']
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite', 'setting_change', 'skill_approve', 'drive_folder_allow']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it
