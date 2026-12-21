@@ -834,14 +834,23 @@ function expand(text, env) {
 // shell would run it (top level, inside "...", inside an unquoted-tag heredoc body). Inside '...',
 // $'...' and a quoted-tag heredoc body it is inert text. Lifting it there turned every HANDOFF.md
 // written with `cat > f <<'EOF'` that mentions a curl in backticks into a false deny.
+// F21: a `)` that ends a case pattern (`case w in a) ...;; esac`) does not end the substitution. The depth at which each
+// case opened is kept: a `)` at that depth is a pattern's, and the case closes at an `esac` in command position (after
+// `;` or a newline). A `case` word that is no case (`echo case`) keeps the substitution open longer: more is judged.
+const CASE_AT = /(?<![^\s;&|(])case(?=\s)/y
+const ESAC_AT = /(?<=[;\n][ \t]*)esac(?![^\s;&|)])/y
 function substEnd(text, i) { // text[i..] starts with $( -> index just past the matching )
   let depth = 1, j = i + 2, q = null
+  const cases = []
+  const at = (rx) => { rx.lastIndex = j; return rx.test(text) }
   while (j < text.length && depth > 0) {
     const c = text[j]
     if (q) { if (c === q) q = null; else if (c === '\\' && q === '"') j++ }
     else if (c === "'" || c === '"') q = c
     else if (c === '(') depth++
-    else if (c === ')') depth--
+    else if (c === ')') { if (cases.at(-1) !== depth) depth-- }
+    else if (c === 'c' && at(CASE_AT)) cases.push(depth)
+    else if (c === 'e' && cases.length && at(ESAC_AT)) cases.pop()
     j++
   }
   return j

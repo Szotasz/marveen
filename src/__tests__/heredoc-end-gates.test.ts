@@ -73,6 +73,15 @@ describe('HEREDOCTAG1221 self-pace-gate', () => {
   it('a here-string opens no heredoc: the heredoc after it is still stripped (Samu 49497)', () => {
     expect(stripHeredocBodies("cat <<<x; cat <<'A'\ncrontab -r\nA")).toBe("cat <<<x; cat <<'A'\nA")
   })
+  // Samu 108226: an unquoted << that opens no heredoc (an arithmetic shift) is not read; the mask gives up on purpose
+  // (null, read the strict way by its callers), and the egress verdict is unchanged
+  it('an arithmetic shift is not resolved: the mask gives up, the egress reader does not deny', () => {
+    for (const c of ['echo $((1<<4))', 'echo $(( 1 << 4 ))', 'n=$((n<<1)); echo $n', '(( x <<= 2 )); echo $x']) {
+      expect(maskInertLiterals(c), c).toBeNull()
+      expect(shellSegments(c), c).toBeNull()
+      expect(classify(c).deny, c).toBe(false)
+    }
+  })
   it('a "$(cat <<\'EOF\' ...)" literal whose tag is indented is not resolved (the shell has no end there)', () => {
     expect(shellSegments(`echo "$(cat <<'EOF'\nmsg\n  EOF\n)"\necho tail`)).toBeNull()
     expect(shellSegments(`echo "$(cat <<-'EOF'\nmsg\n\tEOF\n)"`)).toEqual([expect.objectContaining({ own: "echo 'msg'" })])

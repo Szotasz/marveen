@@ -1621,17 +1621,35 @@ export function splitSegments(command) {
 // Index of the `)` closing a `$(` whose body starts at `from`, or -1. Quotes
 // and nested substitutions inside the body are skipped as bash reads them, so
 // `"$(grep -o '"x": "[^"]*"' f)"` closes where bash closes it.
+// F21: a `)` that ends a case pattern does not end the substitution (the rule of bash-egress-parser.mjs substEnd: the
+// depth each case opened at is kept, and the case closes at an `esac` in command position).
+export const CASE_AT = /(?<![^\s;&|(])case(?=\s)/y
+export const ESAC_AT = /(?<=[;\n][ \t]*)esac(?![^\s;&|)])/y
 function substEnd(src, from) {
   let depth = 1
+  const cases = []
+  const at = (rx, k) => { rx.lastIndex = k; return rx.test(src) }
   for (let k = from; k < src.length; k++) {
     const c = src[k]
     if (c === '\\') { k++; continue }
     if (c === "'") { const e = src.indexOf("'", k + 1); if (e === -1) return -1; k = e; continue }
     if (c === '"') { const e = dquoteEnd(src, k + 1); if (e === -1) return -1; k = e; continue }
     if (c === '(') depth++
-    else if (c === ')' && --depth === 0) return k
+    else if (c === ')') { if (cases.at(-1) !== depth && --depth === 0) return k }
+    else if (c === 'c' && at(CASE_AT, k)) cases.push(depth)
+    else if (c === 'e' && cases.length && at(ESAC_AT, k)) cases.pop()
   }
   return -1
+}
+// F21: caseBranches over the text and over every $( ) body in it (same length): self-pace reads a substitution's
+// commands in place, so a case inside one is read there.
+function caseBranchesDeep(text) {
+  let out = caseBranches(text)
+  for (let i = text.indexOf('$('); i !== -1; i = text.indexOf('$(', i + 2)) {
+    const e = substEnd(text, i + 2)
+    if (e !== -1) out = out.slice(0, i + 2) + caseBranches(out.slice(i + 2, e)) + out.slice(e)
+  }
+  return out
 }
 // Index of the `"` closing a double-quoted string whose body starts at `from`.
 function dquoteEnd(src, from) {
@@ -2787,6 +2805,107 @@ function resolveFlatSubst(cmd, opts) {
 // when the quoting cannot be resolved -- the caller then denies.
 // A `|` right after a `>` is the `>|` (noclobber-override) redirection, not a pipe (ENVRELAXGATE1104, measured: the
 // db-write-gate read `echo x >| <protected>` as `echo x >` piped into running the protected path, and let it through).
+// F20/F21: read here once for every gate that segments a command (self-pace, download-exec). GROUP_BAR is
+// download-exec's mark for a `|` inside a zsh word group (markGroupBars); caseBranches reads it as a bar.
+export const GROUP_BAR = '\uE000'
+const RESERVED_BEFORE_CMD = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'coproc', 'nocorrect',
+  'noglob', '!', '{', 'exec', 'builtin', 'command', '-', 'always'])
+export function commandPosition(before) {
+  const tail = /[ \t]*$/.exec(before)[0]
+  const rest = before.slice(0, before.length - tail.length)
+  if (!rest.length || /(?:[;&|({!\n)]|\]\])$/.test(rest)) return true
+  if (/(?:^|[\s;&|(!{])(?:for|foreach|select)[ \t]+[A-Za-z_]\w*$/.test(rest)) return true
+  const tok = /\S+$/.exec(rest)[0]
+  return RESERVED_BEFORE_CMD.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(tok)
+}
+// F20 (Samu 49394 point 3): a case branch's command list runs, but the segmenter left it inside the segment that starts
+// with `case` (`case a in a) sh F;; esac`, a structural word), or after a `;;` behind a pattern word (`cat) sh F`), so
+// no command of a branch was judged. Here each pattern list (`a)`, `(a)`, `b|a)`, `(b | a)`) becomes blanks and its
+// closing `)` a `;` (same length, so the offsets hold): the branch's command starts a segment of its own. Read for
+// `case WORD in` and zsh's `case WORD {`, the case in command position; a branch list ends at `;;`, `;&`, `;|` or
+// `;;&`; a case inside a branch or a subshell is read the same way (its own `;;` stay its own). A pattern is words
+// joined by `|`; anything else there (two words, `;`, `&`, `<`, `>`, a line end, a missing `)`) ends the reading of
+// that case and leaves the rest as it was (the reading before F20, never weaker); the end word (`esac`, `}`) is such
+// a place too.
+const WORD_STOP = new Set([' ', '\t', '\n', ';', '&', '|', '<', '>', '(', ')'])
+export function caseBranches(text, skip = []) {
+  const n = text.length
+  const out = text.split('')
+  const bodyEnd = (i) => { for (const [a, z] of skip) if (i >= a && i < z) return z; return i }
+  const blanks = (i, nl) => { while (i < n && (text[i] === ' ' || text[i] === '\t' || (nl && text[i] === '\n'))) i++; return i }
+  // the end of the shell word at i (quotes, escapes, a group inside the word); i when there is none
+  const wordEnd = (i) => {
+    let j = i; let depth = 0
+    while (j < n) {
+      const c = text[j]
+      if (c === '\\') { j += 2; continue }
+      if (c === "'") { const e = text.indexOf("'", j + 1); if (e === -1) return n; j = e + 1; continue }
+      if (c === '"') { let e = j + 1; while (e < n && text[e] !== '"') e += text[e] === '\\' ? 2 : 1; j = e + 1; continue }
+      if (depth) { if (c === '(') depth++; else if (c === ')') depth--; j++; continue }
+      if (c === '(' && j > i) { depth = 1; j++; continue }
+      if (WORD_STOP.has(c)) break
+      j++
+    }
+    return Math.min(j, n)
+  }
+  const wordAt = (i) => text.slice(i, wordEnd(i))
+  // list mode from i: -> { i, term } at a branch end (`;;` and the like) when inCase, else { i } at the text end
+  const list = (i, inCase) => {
+    while (i < n) {
+      const b = bodyEnd(i)
+      if (b !== i) { i = b; continue }
+      const c = text[i]
+      if (c === '\\') { i += 2; continue }
+      if (c === '#' && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) { const e = text.indexOf('\n', i); i = e === -1 ? n : e; continue }
+      if (c === ';' && inCase) {
+        const t = /^;(?:;&|;|&|\|)/.exec(text.slice(i, i + 3))
+        if (t) return { i: i + t[0].length, term: true }
+      }
+      if (WORD_STOP.has(c)) { i++; continue }
+      const e = wordEnd(i)
+      const w = text.slice(i, e)
+      // only `case` is looked at, so commandPosition (which reads the text before) runs rarely
+      if (w === 'case' && commandPosition(text.slice(0, i))) { i = caseAt(e); continue }
+      i = e > i ? e : i + 1
+    }
+    return { i: n }
+  }
+  // after the word `case` (ending at i): the head, then each pattern list and its branch; -> where reading goes on
+  const caseAt = (i) => {
+    let k = blanks(i, false)
+    const subject = wordEnd(k)
+    if (subject === k) return i
+    k = blanks(subject, true)
+    const head = wordAt(k)
+    if (head !== 'in' && head !== '{') return i
+    k += head.length
+    for (;;) {
+      k = blanks(k, true)
+      while (text[k] === '#') { const e = text.indexOf('\n', k); k = blanks(e === -1 ? n : e, true) }
+      if (k >= n) return n
+      const start = k
+      if (text[k] === '(') k++
+      let close = -1
+      for (;;) {
+        k = blanks(k, false)
+        const e = wordEnd(k)
+        if (e === k) return start
+        k = blanks(e, false)
+        if (text[k] === '|' || text[k] === GROUP_BAR) { k++; continue }
+        if (text[k] === ')') close = k
+        break
+      }
+      if (close === -1) return start
+      for (let j = start; j < close; j++) out[j] = ' '
+      out[close] = ';'
+      const r = list(close + 1, true)
+      if (!r.term) return r.i
+      k = r.i
+    }
+  }
+  list(0, null)
+  return out.join('')
+}
 const SEGMENT_SEP_RX = /\|\||&&|\|&|;;|[;\n]|(?<!>)\||(?<![<>])&(?!>)/g
 export function shellSegments(command, opts) {
   const src = joinOrSpace(resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubst(String(command ?? '')), opts), opts))
@@ -2799,7 +2918,15 @@ export function shellSegments(command, opts) {
   for (const k of comments) plain = plain.slice(0, k.start) + ' '.repeat(k.end - k.start) + plain.slice(k.end)
   const ranges = []
   let start = 0
-  for (const m of masked.matchAll(SEGMENT_SEP_RX)) {
+  // F21: a case pattern's `)` ends a segment, so the branch's command is read as a command (`case a in a) crontab`)
+  const cased = caseBranchesDeep(masked)
+  // ... and a `|` that joins its patterns (`a.*|b.*)`) is no pipe: blanked in the segment's words as well
+  if (cased !== masked) {
+    const p = plain.split('')
+    for (let i = 0; i < p.length; i++) if (masked[i] === '|' && cased[i] === ' ') p[i] = ' '
+    plain = p.join('')
+  }
+  for (const m of cased.matchAll(SEGMENT_SEP_RX)) {
     ranges.push({ start, end: m.index, sep: m[0] })
     start = m.index + m[0].length
   }
@@ -5727,7 +5854,8 @@ function decide(toolName, toolInput, opts = {}) {
     // The transient-unit exemption lifts ONLY the scheduler-binary deny, and only for a
     // command that is one single transient-unit invocation; every check above still ran.
     const transientUnitOk = transientUserUnitAllowed(String(toolInput?.command ?? ''))
-    for (const seg of (masked == null ? naiveSegs : splitSegments(masked))) {
+    // F21: a case pattern's `)` is a segment boundary here too (`case a in a) crontab -r;; esac` passed)
+    for (const seg of splitSegments(caseBranchesDeep(masked == null ? safeCommand : masked))) {
       // scheduler binaries: deny the exec/submit forms, allow pure read-listing
       if (SCHEDULER_RX.test(seg) && !SCHEDULER_READ_RX.test(seg) && !transientUnitOk) return { deny: true }
     }

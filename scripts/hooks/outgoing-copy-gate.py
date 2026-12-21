@@ -2493,8 +2493,26 @@ def _heredoc_subst_bodies(cmd: str) -> list:
     return out
 
 
+def _dq_case_at(cmd: str, i: int) -> bool:
+    """F21: a `case` word at i in command position (twin of DQ_CASE_AT)."""
+    return cmd.startswith("case", i) and (i == 0 or cmd[i - 1].isspace() or cmd[i - 1] in ";&|(") \
+        and i + 4 < len(cmd) and cmd[i + 4].isspace()
+
+
+def _dq_esac_at(cmd: str, i: int) -> bool:
+    """F21: an `esac` word at i after `;` or a line end (twin of DQ_ESAC_AT)."""
+    if not cmd.startswith("esac", i) or (i + 4 < len(cmd) and not (cmd[i + 4].isspace() or cmd[i + 4] in ";&|)")):
+        return False
+    k = i - 1
+    while k >= 0 and cmd[k] in " \t":
+        k -= 1
+    return k >= 0 and cmd[k] in ";\n"
+
+
 def _dq_close_paren(cmd: str, i: int) -> int:
+    # F21: a `)` that ends a case pattern does not end the substitution (twin: dqCloseParen)
     depth, q, n = 1, None, len(cmd)
+    cases = []
     while i < n:
         ch = cmd[i]
         if q:
@@ -2513,9 +2531,14 @@ def _dq_close_paren(cmd: str, i: int) -> int:
         elif ch == "(":
             depth += 1
         elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i
+            if not cases or cases[-1] != depth:
+                depth -= 1
+                if depth == 0:
+                    return i
+        elif ch == "c" and _dq_case_at(cmd, i):
+            cases.append(depth)
+        elif ch == "e" and cases and _dq_esac_at(cmd, i):
+            cases.pop()
         i += 1
     return n
 
