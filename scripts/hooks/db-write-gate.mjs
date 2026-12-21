@@ -2923,6 +2923,8 @@ export function liveSubstitutions(cmd) {
       i = end ? nl + 1 + end.index + end[0].length : s.length
       continue
     }
+    // Samu 49497: a << read as no whole opener (<<\EOF, <<.E, <<"E'F"): the rest of the command is an unquoted body
+    if (!inBody && s.startsWith('<<', i)) { bodyFrom = i; bodyUntil = s.length; continue }
     if (c === '`') {
       let j = i + 1
       while (j < s.length && s[j] !== '`') j += s[j] === '\\' ? 2 : 1

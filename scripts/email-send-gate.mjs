@@ -848,22 +848,27 @@ const UV_HEREDOC_OPEN = /(<<(-?)\s*(['"]?)(\w[^ \t\n;&|()<>'"\\]*)\3[^\n]*)\n/g
 // skipped, and the search goes on from the next character (as a regex scan would).
 export function heredocMatches(cmd, open = HEREDOC_OPEN, tagGroup = 3) {
   const out = []
-  const rx = new RegExp(open.source, 'g')
-  for (let m; (m = rx.exec(cmd));) {
-    // a tag word that goes on past what the opener read (a quote, a backslash) is not guessed at: no heredoc is
-    // taken out from here on, the rest is read as written
+  const rx = new RegExp(open.source, 'y')
+  for (let at = cmd.indexOf('<<'); at !== -1; at = cmd.indexOf('<<', at)) {
+    if (cmd.startsWith('<<<', at)) { at += 3; continue } // a here-string opens no heredoc
+    // Samu 49497: every << is read as a whole opener, or no heredoc is taken out from here on and the rest is read as
+    // written: an opener this reading does not know (<<\EOF, <<.E, <<1), a quote not closed after the tag, a tag word
+    // that goes on past what the opener read (a quote, a backslash)
+    rx.lastIndex = at
+    const m = rx.exec(cmd)
+    if (!m) return out
     const lead = /^<<-?\s*(['"]?)/.exec(m[1])
-    let tagEnd = m.index + lead[0].length + m[tagGroup].length
-    if (lead[1] && cmd[tagEnd] === lead[1]) tagEnd++
+    let tagEnd = at + lead[0].length + m[tagGroup].length
+    if (lead[1]) { if (cmd[tagEnd] !== lead[1]) return out; tagEnd++ }
     if (tagEnd < cmd.length && !/[ \t\n;&|()<>]/.test(cmd[tagEnd])) return out
-    const bodyStart = m.index + m[0].length
+    const bodyStart = at + m[0].length
     const rel = heredocEndRx(m[tagGroup], m[2] === '-').exec(cmd.slice(bodyStart))
-    if (!rel) { rx.lastIndex = m.index + 1; continue }
+    if (!rel) { at += 2; continue }
     const end = bodyStart + rel.index + rel[0].length
-    const r = [cmd.slice(m.index, end), m[1], m[tagGroup]]
-    r.index = m.index
+    const r = [cmd.slice(at, end), m[1], m[tagGroup]]
+    r.index = at
     out.push(r)
-    rx.lastIndex = end
+    at = end
   }
   return out
 }

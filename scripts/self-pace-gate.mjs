@@ -1703,6 +1703,8 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
       i += rel.index + rel[0].length
       continue
     }
+    // Samu 49497: a << the opener above does not read as a whole word (<<\EOF, <<.E, <<1, <<$'EOF') is not guessed at
+    if (src.startsWith('<<', i)) return null
 
     if (c === "'") { // literal until the next ' -- a backslash is NOT special here
       const end = src.indexOf("'", i + 1)
@@ -1916,19 +1918,24 @@ export function stripHeredocBodies(command) {
   if (!/<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*/.test(cmd)) return cmd
   // HEREDOCTAG1221: the body ends where the shell ends it (heredocEndRx), not at a line that only holds the tag among
   // blanks: a looser end left the lines after it out of the check, and a second heredoc there hid live commands.
-  const OPEN = new RegExp(`<<(-?)\\s*(['"]?)(${HEREDOC_TAG_CHARS})\\2`, 'g')
+  const OPEN = new RegExp(`<<(-?)\\s*(['"]?)(${HEREDOC_TAG_CHARS})\\2`, 'y')
   let out = ''
   let last = 0
-  for (let m; (m = OPEN.exec(cmd));) {
-    const opEnd = m.index + m[0].length
+  for (let at = cmd.indexOf('<<'); at !== -1; at = cmd.indexOf('<<', at)) {
+    if (cmd.startsWith('<<<', at)) { at += 3; continue } // a here-string opens no heredoc
+    // Samu 49497: a << not read as a whole opener (<<\EOF, <<.E, <<'E F') ends the stripping: the rest stays visible
+    OPEN.lastIndex = at
+    const m = OPEN.exec(cmd)
+    if (!m) break
+    const opEnd = at + m[0].length
     if (!heredocTagEnds(cmd, opEnd)) break
     const nl = cmd.indexOf('\n', opEnd)
     if (nl === -1) break
     const rel = heredocEndRx(m[3], m[1] === '-').exec(cmd.slice(nl + 1))
-    if (!rel) continue
+    if (!rel) { at = opEnd; continue }
     const body = cmd.slice(opEnd, nl + 1 + rel.index)
     const stop = nl + 1 + rel.index + rel[0].length
-    OPEN.lastIndex = stop
+    at = stop
     const literal = m[2] === "'" || m[2] === '"'
     if (!literal && (body.includes('$(') || body.includes('`'))) continue
     // A quoted body the shell will not expand is still executed when an

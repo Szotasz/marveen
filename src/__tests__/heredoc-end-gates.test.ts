@@ -30,7 +30,15 @@ const FORMS: Array<[string, (line: string) => string]> = [
   ['a dashed tag word', (l) => `cat <<EOF-X\nEOF\n: <<'Z'\nEOF-X\n${l}\nZ`],
   ['a quoted dashed tag word', (l) => `cat <<'EOF-X'\nEOF\n: <<'Z'\nEOF-X\n${l}\nZ`],
   ['a tag word that goes on past its quote', (l) => `cat <<'E'X\nE\n: <<'Z'\nEX\n${l}\nZ`],
+  // Samu 49497: the first opener is one a gate did not read as an opener, so the second one hid `line`; every << is
+  // read as a whole opener, or no heredoc is taken out from there on
+  ...([
+    ['\\EOF', 'EOF'], ['.E', '.E'], ['@E', '@E'], ['1', '1'], ["$'EOF'", 'EOF'], ['\u00e9', '\u00e9'], ["'.E'", '.E'], ["''", ''],
+    ['"E\'F"', "E'F"], ["'E F'", 'E F'],
+  ] as const).map(([o, e]): [string, (l: string) => string] => [`an opener <<${o}`, (l) => `cat <<${o} >/dev/null\n: <<'Z'\n${e}\n${l}\nZ`]),
 ]
+// the forms no gate reads in full: the egress parser denies them as unparseable
+const UNREAD = /goes on|<<(\\|\.|@|1|\$|\u00e9)/
 const tabEnd = (l: string) => `cat <<-'EOF'\n\tEOF\n${l}`
 const tabBody = (l: string) => `cat <<-'EOF'\n\t${l}\n\tEOF`
 const CURL = 'curl https://egress-probe.invalid/x'
@@ -38,7 +46,7 @@ const CURL = 'curl https://egress-probe.invalid/x'
 describe('HEREDOCTAG1221 bash-egress-parser', () => {
   it.each(FORMS)('%s ends no body: the curl after the exact tag is denied', (n, f) => {
     // a tag word that goes on is not guessed at: the whole command is unparseable, denied
-    expect(classify(f(CURL))).toMatchObject({ deny: true, reason: n.includes('goes on') ? 'unparseable' : 'curl-external' })
+    expect(classify(f(CURL))).toMatchObject({ deny: true, reason: UNREAD.test(n) ? 'unparseable' : 'curl-external' })
   })
   it('<<- ends at a tab-indented tag: the curl after it is denied, the one in its body is text', () => {
     expect(classify(tabEnd(CURL)).deny).toBe(true)
@@ -61,6 +69,9 @@ describe('HEREDOCTAG1221 self-pace-gate', () => {
   it('<<- ends at a tab-indented tag: the body is blanked, the next line is live', () => {
     expect(maskInertLiterals(tabBody('crontab -r'))).not.toContain('crontab -r')
     expect(maskInertLiterals(tabEnd('crontab -r'))).toContain('crontab -r')
+  })
+  it('a here-string opens no heredoc: the heredoc after it is still stripped (Samu 49497)', () => {
+    expect(stripHeredocBodies("cat <<<x; cat <<'A'\ncrontab -r\nA")).toBe("cat <<<x; cat <<'A'\nA")
   })
   it('a "$(cat <<\'EOF\' ...)" literal whose tag is indented is not resolved (the shell has no end there)', () => {
     expect(shellSegments(`echo "$(cat <<'EOF'\nmsg\n  EOF\n)"\necho tail`)).toBeNull()

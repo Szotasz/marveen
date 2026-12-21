@@ -5058,6 +5058,66 @@
       "name": "HEREDOCTAG1221: a send after a tag word that goes on past its quote: nothing is taken out",
       "cmd": "cat <<'E'X\nE\n: <<'Z'\nEX\nsendmail a@example.com < m.txt\nZ",
       "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<\\EOF the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<\\EOF >/dev/null\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<.E the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<.E >/dev/null\n: <<'Z'\n.E\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<@E the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<@E >/dev/null\n: <<'Z'\n@E\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<1 the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<1 >/dev/null\n: <<'Z'\n1\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<$'EOF' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<$'EOF' >/dev/null\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<é the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<é >/dev/null\n: <<'Z'\né\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<'.E' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<'.E' >/dev/null\n: <<'Z'\n.E\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<'' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<'' >/dev/null\n: <<'Z'\n\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<\"E'F\" the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<\"E'F\" >/dev/null\n: <<'Z'\nE'F\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<'E F' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<'E F' >/dev/null\n: <<'Z'\nE F\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<\"EOF\" the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<\"EOF\" >/dev/null\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221 control: a heredoc after a here-string is still taken out, the send text in it is data",
+      "cmd": "cat <<<x; cat <<'A' >/dev/null\nsendmail a@example.com < m.txt\nA",
+      "expected": false
     }
   ]
 }

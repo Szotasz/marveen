@@ -112,24 +112,31 @@ class _Heredoc:
 def _heredoc_matches(cmd: str, opener=_HEREDOC_OPEN, tag_group: int = 3, tag_as: int = 2):
     """The heredocs of a command, the body ending where the shell ends it (_heredoc_end_rx). An opener whose body never
     ends is skipped, and the search goes on from the next character (as a regex scan would). Twin: heredocMatches."""
-    out, pos = [], 0
-    while True:
-        m = opener.search(cmd, pos)
+    out, at = [], cmd.find("<<")
+    while at != -1:
+        if cmd.startswith("<<<", at):   # a here-string opens no heredoc
+            at = cmd.find("<<", at + 3)
+            continue
+        # Samu 49497: every << is read as a whole opener, or nothing is taken out from here on: an opener this reading
+        # does not know, a quote not closed after the tag, a tag word that goes on past what the opener read
+        m = opener.match(cmd, at)
         if not m:
             return out
-        # a tag word that goes on past what the opener read is not guessed at: nothing is taken out from here on
         lead = re.match(r"<<-?\s*(['\"]?)", m.group(1))
-        tag_end = m.start() + lead.end() + len(m.group(tag_group))
-        if lead.group(1) and cmd[tag_end:tag_end + 1] == lead.group(1):
+        tag_end = at + lead.end() + len(m.group(tag_group))
+        if lead.group(1):
+            if cmd[tag_end:tag_end + 1] != lead.group(1):
+                return out
             tag_end += 1
         if tag_end < len(cmd) and cmd[tag_end] not in " \t\n;&|()<>":
             return out
         e = _heredoc_end_rx(m.group(tag_group), m.group(2) == "-").search(cmd, m.end())
         if not e:
-            pos = m.start() + 1
+            at = cmd.find("<<", at + 2)
             continue
-        out.append(_Heredoc(cmd, m.start(), e.end(), m.group(1), m.group(tag_group), tag_as))
-        pos = e.end()
+        out.append(_Heredoc(cmd, at, e.end(), m.group(1), m.group(tag_group), tag_as))
+        at = cmd.find("<<", e.end())
+    return out
 
 
 def _heredoc_intros(cmd: str, opener=_HEREDOC_OPEN) -> str:

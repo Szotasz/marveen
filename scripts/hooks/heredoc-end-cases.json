@@ -38,6 +38,10 @@
     {"name": "a quoted dashed tag is the whole word too", "cmd": "cat <<'EOF-X'\nEOF\n: <<'Z'\nEOF-X\nnext\nZ", "bodies": ["EOF\n: <<'Z'\n"]},
     {"name": "an unquoted tag ending in a carriage return ends at that line", "cmd": "cat <<EOF\r\nEOF\nnext\nEOF\r\nafter", "bodies": ["EOF\nnext\n"]},
     {"name": "a tag word that goes on past its quote: nothing is taken out from there on", "cmd": "cat <<'E'X\nE\n: <<'Z'\nEX\nnext\nZ", "bodies": []},
-    {"name": "a heredoc before a tag word that goes on is still taken out", "cmd": "cat <<'A'\nx\nA\ncat <<'E'X\nE\n: <<'Z'\nEX\nnext\nZ", "bodies": ["x\n"]}
+    {"name": "a heredoc before a tag word that goes on is still taken out", "cmd": "cat <<'A'\nx\nA\ncat <<'E'X\nE\n: <<'Z'\nEX\nnext\nZ", "bodies": ["x\n"]},
+    {"name": "an opener the reading does not know: nothing is taken out from there on (Samu 49497)", "cmd": "cat <<\\EOF\n: <<'Z'\nEOF\nnext\nZ", "bodies": []},
+    {"name": "a quote not closed after the tag: nothing is taken out from there on (Samu 49497)", "cmd": "cat <<'E F'\n: <<'Z'\nE F\nnext\nZ", "bodies": []},
+    {"name": "a heredoc before an opener the reading does not know is still taken out", "cmd": "cat <<'A'\nx\nA\ncat <<.E\n: <<'Z'\n.E\nnext\nZ", "bodies": ["x\n"]},
+    {"name": "a here-string opens no heredoc: the heredoc after it is taken out", "cmd": "cat <<<x; cat <<'A'\ny\nA", "bodies": ["y\n"]}
   ]
 }
