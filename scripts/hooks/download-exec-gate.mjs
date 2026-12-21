@@ -866,6 +866,27 @@ function globWalk(abs, ledger) {
   if (!found.length) return [unescapeGlob(abs)]
   return ledger ? found.filter((x) => under(x, ledger)) : found
 }
+// Samu F13 (48698, A): zsh reads a `(...)` at the end of a word (unquoted, no `|` inside; `(#q...)` too) as glob
+// qualifiers. On the word's glob form: { rest, kind } or null. 'select' only picks among the matches of the rest
+// (walked with hidden entries, a superset); 'name' changes the names (a `:` modifier, `P`) and 'code' runs code
+// (`e`, `+name`): neither is read.
+function qualifierOf(g) {
+  if (typeof g !== 'string') return null
+  const marks = []
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if ('()|'.includes(g[i])) marks.push(i) }
+  let end = g.length
+  const quals = []
+  while (marks.length >= 2 && marks.at(-1) === end - 1 && g[marks.at(-1)] === ')' && g[marks.at(-2)] === '(') {
+    quals.push(g.slice(marks.at(-2) + 1, end - 1).replace(/^#q/, ''))
+    end = marks.at(-2)
+    marks.length -= 2
+  }
+  // an array assignment (`a=(x y)`) is no glob
+  if (!quals.length || end === 0 || /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(g.slice(0, end))) return null
+  // the qualifier letters stand before the first `:` (after it: modifiers and their text, `:s/safe/x/`)
+  const kind = quals.some((q) => /e|\+[A-Za-z_]/.test(q.split(':')[0])) ? 'code' : quals.some((q) => /[:P]/.test(q)) ? 'name' : 'select'
+  return { rest: g.slice(0, end), kind }
+}
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
 // What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
@@ -874,7 +895,9 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
   for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
-  const ws = expandWord(glob ?? eb(word), eb(home), gv)
+  const q = qualifierOf(glob ?? eb(word))
+  if (q && q.kind !== 'select') return null
+  const ws = expandWord(q ? q.rest : glob ?? eb(word), eb(home), gv)
   if (ws === null) return null
   return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
@@ -1019,7 +1042,7 @@ function segmentParts(seg) {
 function globWords(text) {
   const out = []; let cur = null; let i = 0
   const push = () => { if (cur !== null) out.push(cur); cur = null }
-  const lit = (ch) => (/[*?[\]\\!^-]/.test(ch) ? '\\' + ch : ch)
+  const lit = (ch) => (/[*?[\]\\!^()|-]/.test(ch) ? '\\' + ch : ch)
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
@@ -1663,10 +1686,17 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     }
     // (b) running from a ledger path (as a word, as the cwd, or fed through a pipe), and copies out of one
     if (!ledger.length) continue
+    // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one
+    const qual = (q, words) => words.find((w) => qualifierOf(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\'))?.kind === 'code')
+    const coded = qual(p, p.words)
+    if (coded) return deny(`\`${coded}\` carries a zsh glob qualifier that runs code for each match, while the download ledger holds foreign downloads. Write the paths literally, without the qualifier.`)
+    const renamed = (q) => pathWordsOf(q).find((w) => qualifierOf(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\'))?.kind === 'name')
+    const opaque = isRun ? renamed(p) ?? (pipedIn(i) ? renamed(segs[i - 1]) : undefined) : undefined
+    if (opaque) return deny(`\`${nameOf(p)}\` takes \`${opaque}\`, whose zsh glob qualifier changes the name, so the gate cannot read the path, while the download ledger holds foreign downloads. Write the path literally, without the qualifier.`)
     const e = tainted[i] ?? cwdHit
     if (isRun) {
       if (e) return deny(`\`${nameOf(p)}\` would run code from ${e.path}, which was fetched from a foreign source (download ledger). It may be read (cat, head, the Read tool), not run, built, installed or sourced.`)
-      if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable or substitution) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
+      if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable, a substitution or a zsh glob qualifier) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
     }
     if (!e) continue
     const kind = safeKind(p, texts.funcs)

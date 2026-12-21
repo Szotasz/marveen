@@ -759,6 +759,58 @@ describe('a recursive *** in a glob', () => {
   })
 })
 
+// Samu F13 (48698, A; measured with /bin/zsh -f): zsh reads a `(...)` at the end of an unquoted word as glob
+// qualifiers. One that selects (`.`, `D`, `N`, `[1]`, `(#q...)`) picks among the matches, `D` from hidden entries too;
+// a modifier (`:s/x/y/`, `:h`, ...) or `P` changes the name; `e:...:` and `+name` run code for each match.
+describe('a zsh glob qualifier', () => {
+  const dl = () => join(W, 'dlqual')
+  const inDl = (body: (rec: string, hid: string) => void) => {
+    mkdirSync(join(dl(), 'd'), { recursive: true }); mkdirSync(join(dl(), '.h'))
+    const rec = join(dl(), 'd', 'install.sh'); writeFileSync(rec, 'echo hi'); writeFileSync(join(dl(), 'd', 'safe.sh'), 'echo hi')
+    const hid = join(dl(), '.h', 'install.sh'); writeFileSync(hid, 'echo hi')
+    try { body(rec, hid) } finally { rmSync(dl(), { recursive: true, force: true }) }
+  }
+
+  it('that selects is cut off, and the rest is read with hidden entries', () => inDl((rec, hid) => {
+    for (const cmd of [`bash ${dl()}/d/install.sh(.)`, `bash ${dl()}/*/install.sh([1])`, `bash ${dl()}/*/install.sh(N)`,
+      `setopt extendedglob; bash ${dl()}/*/install.sh(#q.)`, `cat ${dl()}/*/install.sh(.) | bash`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`bash ${dl()}/*/install.sh(D)`, `bash ${dl()}/**/install.sh(D)`, `for f in ${dl()}/*/install.sh(D); do bash $f; done`]) {
+      expect(withLedger(cmd, hid).allow, cmd).toBe(false)
+    }
+    // a reader passes
+    expect(withLedger(`cat ${dl()}/*/install.sh(D)`, hid).allow).toBe(true)
+  }))
+
+  it('that changes the name refuses a runner, and one that runs code refuses any command', () => inDl((rec) => {
+    for (const cmd of [`bash ${dl()}/d/safe.sh(:s/safe/install/)`, `bash ${dl()}/d/saf*(:gs/safe/install/)`, `bash ${dl()}/*/install.sh(:A)`,
+      `cat ${dl()}/d/safe.sh(:s/safe/install/) | bash`, `cd ${dl()}/*/install.sh(:h) && bash install.sh`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/literally/)
+    }
+    for (const cmd of [`print ${dl()}/d/*.sh(e:'source $REPLY':)`, `f() { source $REPLY }; print ${dl()}/d/*.sh(+f)`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    // a reader with a renaming qualifier passes, and so does every form with an empty ledger
+    expect(withLedger(`cat ${dl()}/d/safe.sh(:s/safe/install/)`, rec).allow).toBe(true)
+    expect(judge(`bash ${dl()}/d/safe.sh(:s/safe/install/)`).allow).toBe(true)
+    expect(judge(`print ${dl()}/d/*.sh(e:'true':)`).allow).toBe(true)
+  }))
+
+  it('is no qualifier when quoted, and an array assignment is no glob', () => inDl((rec, hid) => {
+    for (const cmd of [`bash '${dl()}/*/install.sh(D)'`, `bash "${dl()}/*/install.sh(D)"`, `bash ${dl()}/*/install.sh'(D)'`,
+      `bash ${dl()}/*/install.sh\\(D\\)`, `bash '${dl()}/d/safe.sh(:s/safe/install/)'`, `print '${dl()}/d/*.sh(e:true:)'`]) {
+      expect(withLedger(cmd, hid).allow, cmd).toBe(true)
+    }
+    expect(withLedger(`a=(one two); bash ${dl()}/d/safe.sh`, rec).allow).toBe(true)
+    expect(withLedger(`a=(single); bash ${dl()}/d/safe.sh`, rec).allow).toBe(true)
+  }))
+})
+
 describe('a bracket class in a glob', () => {
   it('negates and names sets as the shell does', () => {
     const few = join(W, 'fewcls'); for (const n of ['a1', 'd1', 'zz']) mkdirSync(join(few, n), { recursive: true })
