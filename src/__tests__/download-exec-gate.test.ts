@@ -544,6 +544,42 @@ describe('a glob part with a RegExp character', () => {
   })
 })
 
+// Samu F7 (106584): the disk does not tell case or the Unicode form of a name apart, so `W/M/zz` and a decomposed `é`
+// opened the recorded `W/m/zz` / `é` and passed (written out too). Paths are compared in the form the disk stores.
+describe('a recorded path written in another case or Unicode form', () => {
+  it('is found', () => {
+    const m = join(W, 'casem', 'zz'); mkdirSync(m, { recursive: true }); writeFileSync(join(m, 'install.sh'), 'echo hi')
+    const acc = join(W, 'k\u00e9sz'); mkdirSync(acc); writeFileSync(join(acc, 'install.sh'), 'echo hi')
+    // on a disk that tells them apart (Linux CI) the other forms are other names, so there is nothing to find
+    const foldsCase = existsSync(join(W, 'CASEM', 'ZZ'))
+    const foldsForm = existsSync(join(W, 'ke\u0301sz'))
+    try {
+      if (foldsCase) for (const cmd of [`cat ${W}/CASEM/zz/install.sh | bash`, `bash ${W}/casem/ZZ/install.sh`, `cd ${W}/Casem/zz && bash install.sh`,
+        `cat ${W}/CASEM/zz/later.sh | bash`, `cat ${W}/CASEM/*/install.sh | bash`,
+        // a relative end that does not exist yet: no written-out ledger path, its existing parent is read in disk form
+        `cd ${W}/CASEM && bash zz/later.sh`,
+        // written out inside a longer word (the literal match folds case only where the disk does)
+        `python3 -c "exec(open('${W}/CASEM/zz/install.sh').read())"`]) {
+        expect(withLedger(cmd, m).allow, cmd).toBe(false)
+      }
+      if (foldsForm) for (const cmd of [`bash ${W}/ke\u0301sz/install.sh`, `bash ${W}/Ke\u0301SZ/install.sh`,
+        `python3 -c "exec(open('${W}/ke\u0301sz/install.sh').read())"`]) {
+        expect(withLedger(cmd, acc).allow, cmd).toBe(false)
+      }
+      // the ledger side: an entry recorded as typed in another case is read back in disk form
+      if (foldsCase) {
+      const file = join(root, 'ledger-case.jsonl')
+      writeFileSync(file, JSON.stringify({ path: join(W, 'CASEM', 'ZZ') }) + '\n')
+      const got = readLedger(file)
+      expect(got.map((e: { real: string }) => e.real)).toEqual([realpathSync.native(m)])
+      expect(decide(`bash ${W}/casem/zz/install.sh`, W, { home, allowed: none, ledger: got }).allow).toBe(false)
+      }
+      // a reader of it still passes
+      expect(withLedger(`cat ${W}/CASEM/zz/install.sh`, m).allow).toBe(true)
+    } finally { rmSync(join(W, 'casem'), { recursive: true, force: true }); rmSync(acc, { recursive: true, force: true }) }
+  })
+})
+
 describe('sourceOwner', () => {
   it('reads the GitHub owner, marks other remotes foreign, and ignores local paths', () => {
     expect(sourceOwner('https://github.com/Szotasz/marveen.git')).toBe('Szotasz')

@@ -88,7 +88,9 @@
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
 // Read and Write tools copying a downloaded text into an own file, a brace word that stands for more than 64 paths (cut
 // at 64: a recorded path after it passes; checked in a runner it denied inline code texts, Samu F4 / 106573) and a glob
-// whose walk reads more than GLOB_WALK entries (it falls back to the walk cut at 64), `pnpm exec`, `node --import <URL>`, or other
+// whose walk reads more than GLOB_WALK entries (it falls back to the walk cut at 64), a recorded path written out inside
+// a longer word in another case when the path has no ASCII letter to test the disk's folding with (Samu F7: the walk
+// itself compares in disk form), `pnpm exec`, `node --import <URL>`, or other
 // package managers (cargo install, go install, brew), a command word taken from a variable in other ways than the one
 // closed shape (card GHCOMMENTMALWAREFU1220): a whole-word `$T` or `${T}` whose value one plain or export assignment
 // in the same command gives is judged as that command too (`T=npx; $T -y <pkg>`, Samu F1; `E=env; $E -S '...'`, Samu
@@ -162,9 +164,7 @@ export function readLedger(file = LEDGER_FILE) {
     if (typeof p !== 'string' || !p.startsWith('/') || seen.has(p)) continue
     seen.add(p)
     if (!existsSync(p)) continue
-    let real = p
-    try { real = realpathSync(p) } catch { /* keep as written */ }
-    out.push({ path: p, real })
+    out.push({ path: p, real: diskForm(p) })
   }
   return out
 }
@@ -699,9 +699,22 @@ function candidates(word, cwds, home, vars = {}, ledger = null) {
   return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(c, w))))
     .flatMap((a) => globbed(a, ledger))
 }
+// Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
+// `é` open the recorded `W/m/zz` and `é`), so a path and a ledger entry are compared in the form the disk stores
+// (the native realpath gives it; the JS one keeps the case as written). A path whose end does not exist yet keeps
+// that end as written after its longest existing parent in disk form. Not lowercased: a case-sensitive volume
+// would then deny a different folder.
+function diskForm(p) {
+  let head = p
+  let tail = ''
+  for (let k = 0; k < 64 && head !== '/' && !existsSync(head); k++) {
+    tail = '/' + basename(head) + tail
+    head = dirname(head)
+  }
+  try { return realpathSync.native(head) + tail } catch { return p }
+}
 function under(p, ledger) {
-  let real = p
-  if (existsSync(p)) { try { real = realpathSync(p) } catch { /* as is */ } }
+  const real = diskForm(p)
   return ledger.find((e) => [p, real].some((x) => x === e.path || x === e.real || x.startsWith(e.path + '/') || x.startsWith(e.real + '/')))
 }
 function receivedPlace(p, home) {
@@ -1372,9 +1385,21 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   }
   const pipedIn = (i) => i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep)
   // A ledger path written out inside a longer word (`python3 -c "exec(open('<p>').read())"`, `".shell sh <p>"`)
+  // Samu F7: on a disk that folds case (the path with its case swapped opens it) the text is matched without case, and
+  // in NFC on both sides when the decomposed form opens it too; a disk that tells them apart keeps the exact match
+  const folds = new Map()
+  const foldsOf = (x) => {
+    if (!folds.has(x)) {
+      const swapped = x.replace(/[A-Za-z]/g, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
+      folds.set(x, { caseless: swapped !== x && existsSync(swapped), form: x.normalize('NFD') !== x.normalize('NFC') ? existsSync(x.normalize('NFD')) && existsSync(x.normalize('NFC')) : true })
+    }
+    return folds.get(x)
+  }
   const literalHit = (p) => ledger.find((e) => [e.path, e.real].some((x) => {
-    const rx = new RegExp(x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=$|[/\\s\'"`);:,])')
-    return p.words.some((w) => rx.test(w))
+    const f = foldsOf(x)
+    const nf = (t) => (f.form ? t.normalize('NFC') : t)
+    const rx = new RegExp(nf(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=$|[/\\s\'"`);:,])', f.caseless ? 'i' : '')
+    return p.words.some((w) => rx.test(nf(w)))
   }))
   // Ledger hits per segment, and whether foreign content reaches it through a pipe (`cat <ledger file> | bash`).
   const hitsOf = segs.map((p) => {
