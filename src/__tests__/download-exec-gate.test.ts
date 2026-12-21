@@ -745,6 +745,22 @@ describe('a bracket class in a glob', () => {
   })
 })
 
+// Samu F11 (106762, measured on bash 3.2.57 and zsh 5.9): a collating `[.i.]` or equivalence `[=i=]` element (bash
+// reads it, zsh does not) matches every entry, as an unknown name does (the strict side).
+describe('a bracket class with a collating or equivalence element', () => {
+  it('is read on the strict side of both shells', () => {
+    const dl = join(W, 'dlcls'); mkdirSync(dl); const file = join(dl, 'install.sh'); writeFileSync(file, 'echo hi')
+    try {
+      for (const cmd of [`bash ${dl}/[[.i.]]nstall.sh`, `bash ${dl}/[[=i=]]nstall.sh`, `cat ${dl}/[[.i.]x]nstall.sh | bash`,
+        `bash ${dl}/[![=x=]]nstall.sh`]) {
+        expect(withLedger(cmd, file).allow, cmd).toBe(false)
+      }
+      // a plain class that leaves the file out still passes
+      expect(withLedger(`bash ${dl}/[x]nstall.sh`, file).allow).toBe(true)
+    } finally { rmSync(dl, { recursive: true, force: true }) }
+  })
+})
+
 describe('sourceOwner', () => {
   it('reads the GitHub owner, marks other remotes foreign, and ignores local paths', () => {
     expect(sourceOwner('https://github.com/Szotasz/marveen.git')).toBe('Szotasz')

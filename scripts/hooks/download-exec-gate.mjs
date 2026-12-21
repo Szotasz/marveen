@@ -753,6 +753,9 @@ function globRx(lone) {
       let body = ''
       if (lone[j] === ']') { body += '\\]'; j++ }
       while (j < lone.length && lone[j] !== ']') {
+        // Samu F11 (106762): a collating `[.x.]` or equivalence `[=x=]` element (bash reads it, zsh does not) is read
+        // as an unknown name: the part matches every entry (the strict side)
+        if (lone.startsWith('[.', j) || lone.startsWith('[=', j)) throw new Error('collating element')
         if (lone.startsWith('[:', j)) {
           const k = lone.indexOf(':]', j + 2)
           const set = k === -1 ? undefined : POSIX_CLASS[lone.slice(j + 2, k)]
