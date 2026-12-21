@@ -336,6 +336,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // GSHAREDFOLDERGATE1219 (Dani 47451 (a), 47484): the Drive folders a file may be placed in without an approval
   // (calendar-invite-gate.py read_allowed_folders). Owner-written only: no agent, tool or script writes it.
   { rel: 'store/drive-allowed-folders.json' },
+  // DRIVELISTGZ1221: the local folders a PDF may be uploaded from without an approval (calendar-invite-gate.py
+  // read_upload_sources). Written by the server on the owner's Gromzo approval, or by the owner: no agent, tool or script.
+  { rel: 'store/drive-upload-sources.json' },
   // GHCOMMENTMALWARE1220: the download-exec-gate's ledger (what a foreign download wrote, written by the gate only: an
   // emptied ledger lets a downloaded file run) and the owner's list of extra GitHub owners and packages (owner-written).
   { rel: 'store/download-ledger.jsonl' },
@@ -776,7 +779,7 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
   // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
-  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json',
+  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json', 'drive-upload-sources.json',
   // GHCOMMENTMALWARE1220: the download ledger and the owner's download list, from their parent (`cd store && rm download-ledger.jsonl`)
   'download-ledger.jsonl', 'download-allowed.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
@@ -5734,7 +5737,7 @@ const LIMIT_MSG =
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, setting_change_specs, skill_approve_specs, auth_sessions, dashboard_users, ' +
+  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, setting_change_specs, skill_approve_specs, drive_folder_allow_specs, auth_sessions, dashboard_users, ' +
   'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log) semmilyen programmal (sqlite3, python, node, heredoc), ' +
   'az agent_messages-be NEM irhatsz foglalt vagy ismeretlen feladot (koordinator, hangcsatorna, system, gazda-hangu id) es kezbesitesi jelzot ' +
   '(stop_authorized, urgent, priority, affects_current_work), mas feladojanak sorat nem irhatod at (CHANINBOUNDFORGE1125), es NEM irhatod fajl ' +

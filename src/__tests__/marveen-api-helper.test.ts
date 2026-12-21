@@ -791,6 +791,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '    d = sys.argv[3]',
     '    f = os.path.join(d, "pin-x.txt"); open(f, "w").write("x")',
     '    j = os.path.join(d, "pin-s.json"); open(j, "w").write("{\\"a\\": 1}")',
+    '    t = os.path.join(d, "pin-t.json"); open(t, "w").write("{\\"list\\": \\"target\\", \\"folders\\": []}")',
     '    s = {',
     '        "message-close": ["7", "--result-file", f], "directive-verify": ["1"], "memory-search": ["dani", "q"],',
     '        "memory-save": ["dani", "warm", "k", f], "memory-retract": ["5", "dani"],',
@@ -810,6 +811,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '        "schedule-propose": ["dani", "t", j],',
     '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
+    '        "drive-folder-allow": ["marveen", t],',
     '        "skill-approval-request": ["marveen", "time-handling--800520bccc8d"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
@@ -829,6 +831,20 @@ describe('marveen-api.sh: schedules are read only', () => {
       env: { PATH: process.env.PATH!, MARVEEN_API_BASE: `http://127.0.0.1:${port(api)}`, MARVEEN_TOKEN_FILE: tokenFile },
       timeout: 20_000,
     }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, stdout, stderr }))
+  })
+
+  it('drive-folder-allow: a POST of the file\'s request plus requested_by and X-Agent-Id; a bad file or name never leaves (DRIVELISTGZ1221)', async () => {
+    const t = file('dfa-target.json', JSON.stringify({ list: 'target', folders: [{ id: '1AaaaFolder_-00001', name: 'december' }] }))
+    const r = await run(['drive-folder-allow', 'marveen', t])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/drive-folder-allow', { list: 'target', folders: [{ id: '1AaaaFolder_-00001', name: 'december' }], requested_by: 'marveen' }, 'marveen'],
+    ])
+    const forged = file('dfa-forged.json', JSON.stringify({ list: 'source', path: '/x', requested_by: 'samu' }))
+    for (const bad of [['marveen', file('dfa-bad.json', '{nem json')], ['marveen', file('dfa-other.json', JSON.stringify({ list: 'both' }))], ['marveen', forged], ['../x', t], ['marveen']]) {
+      expect((await run(['drive-folder-allow', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
   })
 
   it('setting-propose: a POST of {key, value, requested_by}; --clear sends an empty value; a value that is not a folder ID never leaves (GSETTINGGROMZO1220)', async () => {

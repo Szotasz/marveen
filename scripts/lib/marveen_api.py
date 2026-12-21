@@ -146,6 +146,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   setting-propose <agent> <setting-key> (<folder-id> | --clear)
                 (POST /api/setting-proposals, the main agent only; today the one key is OWNER_DRIVE_FOLDER, the value a Drive
                  folder ID, --clear to remove the setting. Nothing is written here: only the owner's Gromzo approval writes it)
+  drive-folder-allow <agent> <request-json-file>
+                (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
+                 id>", "name": "<name>"}, ...]} (1..12 IDs) or {"list": "source", "path": "<absolute local folder>", "name":
+                 "<name>"}. Nothing is written here: only the owner's Gromzo approval adds the rows to the Drive gate's lists)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -683,6 +687,18 @@ def build_request(verb, args):
         check(key, SETTING_KEY_RE, 'setting key')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/setting-proposals', {'key': key, 'value': value, 'requested_by': agent}, headers, {}
+    if verb == 'drive-folder-allow':
+        # DRIVELISTGZ1221: the server checks every ID and the folder; the owner approves in the Gromzo app
+        agent, request_file = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        try:
+            request = json.loads(read_text(request_file))
+        except ValueError as e:
+            fail_usage(f'drive-folder-allow: {request_file} is not valid JSON ({e})')
+        if not isinstance(request, dict) or request.get('list') not in ('target', 'source') or 'requested_by' in request:
+            fail_usage('drive-folder-allow: the file must hold {"list": "target", "folders": [...]} or {"list": "source", "path": ..., "name": ...}')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/drive-folder-allow', dict(request, requested_by=agent), headers, {}
     if verb == 'skill-approval-request':
         # SKILLAPPROVEGZ1221: the body names only the requester (setting-propose's pattern); the server reads the
         # quarantined skill and its hash itself

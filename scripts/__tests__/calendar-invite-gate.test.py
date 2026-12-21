@@ -27,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(HERE)
@@ -823,6 +824,95 @@ with tempfile.TemporaryDirectory() as td:
           asked(gd("uploadFile", {"fileId": "f1", "contentBase64": "eA==", "convertToGoogleFormat": True})))
     check("place: uploadFile, a new file into the allowed folder -> passes",
           passed(gd("uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": FID})))
+
+    # DRIVELISTGZ1221 (the owner's GO, Marveen 48754; Geri 48834, Samu 48842, Dani 48847): a PDF from a listed local
+    # source folder into a listed target folder passes; every other local upload asks as before.
+    srcs = os.path.join(pl, "store", "drive-upload-sources.json")
+    src = os.path.realpath(os.path.join(td, "szamla-napi"))
+    outside = os.path.realpath(os.path.join(td, "mashol"))
+    os.makedirs(src)
+    os.makedirs(outside)
+
+    def put(path, data=b"%PDF-1.7\n%x\n"):
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def set_sources(text):
+        with open(srcs, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    pdf = put(os.path.join(src, "szamla.pdf"))
+    UP = {"localPath": pdf, "parentFolderId": FID}
+    check("srcpdf: no sources file -> a PDF from the folder asks (empty list, fail-closed)",
+          asked(gd("uploadFile", UP), "helyi fajl feltoltese"))
+    set_sources(json.dumps({"sources": [{"path": src, "note": "Boni szamla-napi"}]}))
+    for who_name, who in (("sub-agent", run), ("main session", run_main)):
+        check(f"srcpdf: a PDF from the listed folder into the listed target, {who_name} -> passes", passed(gd("uploadFile", UP, who)))
+    check("srcpdf: with name and mimeType application/pdf -> passes",
+          passed(gd("uploadFile", dict(UP, name="2026-12 szamla.pdf", mimeType="application/pdf"))))
+    put(os.path.join(src, "NAGY.PDF"))
+    check("srcpdf: .PDF in upper case -> passes", passed(gd("uploadFile", dict(UP, localPath=os.path.join(src, "NAGY.PDF")))))
+    os.makedirs(os.path.join(src, "2026", "12"))
+    put(os.path.join(src, "2026", "12", "al.pdf"))
+    check("srcpdf: a PDF in a subfolder of the source -> passes",
+          passed(gd("uploadFile", dict(UP, localPath=os.path.join(src, "2026", "12", "al.pdf")))))
+    put(os.path.join(src, "kamu.pdf"), b"#!/bin/sh\necho x\n")
+    put(os.path.join(src, "jo.txt"))
+    for label, ti in (
+            ("a .pdf name that is not a PDF", dict(UP, localPath=os.path.join(src, "kamu.pdf"))),
+            ("a PDF whose name is not .pdf", dict(UP, localPath=os.path.join(src, "jo.txt"))),
+            ("a missing file", dict(UP, localPath=os.path.join(src, "nincs.pdf"))),
+            ("a target not on the list", dict(UP, parentFolderId=OTHER)),
+            ("a relative path", dict(UP, localPath="szamla-napi/szamla.pdf")),
+            ("a path with ..", dict(UP, localPath=os.path.join(src, "..", "mashol", "x.pdf"))),
+            ("Dani 1: with a fileId", dict(UP, fileId="f1")),
+            ("Dani 2: with contentBase64", dict(UP, contentBase64="eA==")),
+            ("Dani 3: a google-apps mimeType", dict(UP, mimeType="application/vnd.google-apps.document")),
+            ("Dani 4: with an account", dict(UP, account="default")),
+            ("with convertToGoogleFormat", dict(UP, convertToGoogleFormat=False))):
+        check(f"srcpdf: {label} -> asks", asked(gd("uploadFile", ti)))
+    put(os.path.join(outside, "x.pdf"))
+    check("srcpdf: a PDF from a folder not on the list -> asks",
+          asked(gd("uploadFile", dict(UP, localPath=os.path.join(outside, "x.pdf")))))
+    os.symlink(os.path.join(outside, "x.pdf"), os.path.join(src, "link.pdf"))
+    check("srcpdf: a link in the source folder to a PDF outside it -> asks",
+          asked(gd("uploadFile", dict(UP, localPath=os.path.join(src, "link.pdf")))))
+    os.symlink(outside, os.path.join(src, "linkdir"))
+    check("srcpdf: a linked folder in the source pointing outside -> asks",
+          asked(gd("uploadFile", dict(UP, localPath=os.path.join(src, "linkdir", "x.pdf")))))
+    for label, tool, ti in (("uploadPdfWithSplit", "uploadPdfWithSplit", {"localPath": pdf, "parentFolderId": FID}),
+                            ("localImagePath on uploadFile", "uploadFile", {"localImagePath": pdf, "parentFolderId": FID})):
+        check(f"srcpdf: {label} from the source -> asks", asked(gd(tool, ti)))
+    os.mkfifo(os.path.join(src, "cso.pdf"))
+    gate = os.path.join(pl, "scripts", "hooks", "calendar-invite-gate.py")
+    t0 = time.time()
+    try:
+        p = subprocess.run([sys.executable, "-I", "-S", gate], input=json.dumps(call("mcp__google-drive__uploadFile",
+                           dict(UP, localPath=os.path.join(src, "cso.pdf")))).encode(), capture_output=True, timeout=15,
+                           env={k: v for k, v in os.environ.items() if k != "MARVEEN_MAIN_SESSION_ID"})
+        fifo_ok = p.returncode == 2 and "(permission_change)" in p.stderr.decode()
+    except subprocess.TimeoutExpired:
+        fifo_ok = False
+    check("srcpdf: Dani 5: a FIFO named .pdf in the source -> asks, and the hook does not block",
+          fifo_ok and time.time() - t0 < 15, f"{time.time() - t0:.1f}s")
+    # the owner's work folder is no target for a local file (the GO names the listed month folders only)
+    set_overrides_now = os.path.join(pl, "store", "config-overrides.json")
+    with open(set_overrides_now, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"OWNER_DRIVE_FOLDER": OTHER}))
+    check("srcpdf: into the owner's work folder (not on the list) -> asks", asked(gd("uploadFile", dict(UP, parentFolderId=OTHER))))
+    os.remove(set_overrides_now)
+    for label, text in (("not JSON", "{nem json"), ("another top key", json.dumps({"sources": [{"path": src}], "x": 1})),
+                        ("an extra row key", json.dumps({"sources": [{"path": src, "x": 1}]})),
+                        ("a relative path", json.dumps({"sources": [{"path": "szamla-napi"}]})),
+                        ("a repeated path", json.dumps({"sources": [{"path": src}, {"path": src}]}))):
+        set_sources(text)
+        check(f"srcpdf: a sources file with {label} -> the PDF asks (empty list)", asked(gd("uploadFile", UP)))
+    os.symlink(src, os.path.join(td, "src-link"))
+    set_sources(json.dumps({"sources": [{"path": os.path.join(td, "src-link")}]}))
+    check("srcpdf: a listed path that is a link (not its own real path) does not count -> asks", asked(gd("uploadFile", UP)))
+    set_sources(json.dumps({"sources": [{"path": src}]}))
+    check("srcpdf: the list back -> passes again", passed(gd("uploadFile", UP)))
 
     # D2 (the owner, 2026-12-20): the work folder, the OWNER_DRIVE_FOLDER setting as the owner's overrides file holds
     # it, is an allowed folder too, read apart from the list.

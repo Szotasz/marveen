@@ -48,7 +48,10 @@ that puts a new or existing file into a folder (G_PLACE) passes without an
 approval only when it makes new content from the call itself and names one
 folder ID, exactly, from the owner-written store/drive-allowed-folders.json or
 the owner's work folder (the OWNER_DRIVE_FOLDER setting); a path, a missing
-target, a local file or existing content always asks. The
+target, a local file or existing content always asks, with one exception
+(DRIVELISTGZ1221, the owner's GO, Dani 48847): uploadFile of a PDF from a local
+folder on store/drive-upload-sources.json into a folder on the allowed list
+(not the work folder), as local_pdf_upload_ok reads it. The
 drive-google server's known readers pass by name; its other tools are denied.
 Tools that edit an existing file in place pass (a stated limit: the file's
 sharing was decided when it was shared).
@@ -67,6 +70,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 import urllib.parse
@@ -302,6 +306,7 @@ ACCOUNT_ALIAS_RX = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # fullmatch
 MENTION_RX = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+|(?:^|\s)[+@]\S")
 FOLDER_ID_RX = re.compile(r"[A-Za-z0-9_-]{10,100}")  # fullmatch
 ALLOWED_FOLDERS_PATH = os.path.join(STORE_DIR, "drive-allowed-folders.json")
+UPLOAD_SOURCES_PATH = os.path.join(STORE_DIR, "drive-upload-sources.json")
 OVERRIDES_PATH = os.path.join(STORE_DIR, "config-overrides.json")
 # drive-google's measured readers, by name on that server only: the shared READ_ONLY suffix table mixes servers, so a
 # drive-google writer named like another server's reader would pass there (Dani 47484). Anything else but
@@ -598,6 +603,76 @@ def read_allowed_folders():
         return frozenset()
 
 
+def read_upload_sources():
+    """DRIVELISTGZ1221: the local folders of store/drive-upload-sources.json, {"sources": [{"path": ..., "note": ...}]},
+    each as its real path. Empty on any problem with the file (missing, unreadable, another shape, an extra key, a path
+    that is not absolute, a repeated path): fail-closed, every local file then asks. A row whose stored path is no
+    longer its own real path (a folder replaced by a link since) does not count. Written by the server on the owner's
+    Gromzo approval (src/web/drive-folder-allow-approval.ts); no tool or script writes it (db-write-gate)."""
+    try:
+        with open(UPLOAD_SOURCES_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or set(data) != {"sources"} or not isinstance(data["sources"], list):
+            return ()
+        paths = []
+        for e in data["sources"]:
+            if not isinstance(e, dict) or "path" not in e or not set(e) <= {"path", "note"}:
+                return ()
+            p = e["path"]
+            if not isinstance(p, str) or not p.startswith("/") or "\0" in p or p in paths:
+                return ()
+            if not isinstance(e.get("note", ""), str):
+                return ()
+            paths.append(p)
+        return tuple(p for p in paths if os.path.realpath(p) == p and os.path.isdir(p))
+    except Exception:  # noqa: BLE001 -- an unreadable list is the empty list
+        return ()
+
+
+# DRIVELISTGZ1221: the only keys an uploadFile from a source folder may carry (Dani 48847: no fileId, no contentBase64,
+# no account, no convertToGoogleFormat; a mimeType only as "application/pdf").
+LOCAL_PDF_KEYS = frozenset({"localPath", "parentFolderId", "name", "mimeType"})
+
+
+def local_pdf_upload_ok(name, ti):
+    """DRIVELISTGZ1221 (the owner's GO, Marveen 48754; the shape: Geri 48834, Dani 48847): True only for uploadFile of a
+    PDF from a listed source folder into a listed target folder, all of:
+      - the keys are a subset of LOCAL_PDF_KEYS, with localPath and parentFolderId; mimeType absent or "application/pdf";
+      - parentFolderId is a folder ID on store/drive-allowed-folders.json (the owner's work folder does not count);
+      - localPath is absolute, and its real path is under a folder of store/drive-upload-sources.json;
+      - the real path's name ends in .pdf (any case), and the file, opened with O_NOFOLLOW | O_NONBLOCK, is a regular
+        file (fstat of the open descriptor) whose first five bytes, read from that descriptor, are %PDF-.
+    Anything else, and any error, is False (the call asks). Stated limits: the gate sees the path and the first bytes,
+    not the bytes the server uploads (the file can change in between, as for every local upload); %PDF- is a type
+    filter, not a content check; a hard link is not resolved by realpath. The ban on secret sources (db-write-gate)
+    runs on its own and is not loosened here."""
+    try:
+        if name != "uploadFile" or not set(ti) <= LOCAL_PDF_KEYS or "localPath" not in ti or "parentFolderId" not in ti:
+            return False
+        if "mimeType" in ti and ti["mimeType"] != "application/pdf":
+            return False
+        target = ti["parentFolderId"]
+        if not isinstance(target, str) or not FOLDER_ID_RX.fullmatch(target) or target not in read_allowed_folders():
+            return False
+        lp = ti["localPath"]
+        if not isinstance(lp, str) or not lp.startswith("/") or "\0" in lp:
+            return False
+        real = os.path.realpath(lp)
+        if not any(os.path.commonpath([real, src]) == src for src in read_upload_sources()):
+            return False
+        if not os.path.basename(real).lower().endswith(".pdf"):
+            return False
+        fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            return os.read(fd, 5) == b"%PDF-"
+        finally:
+            os.close(fd)
+    except Exception:  # noqa: BLE001 -- any doubt asks
+        return False
+
+
 def read_owner_work_folder():
     """GSHAREDFOLDERGATE1219 D2 (the owner, 2026-12-20: the work folder is an exception already): the OWNER_DRIVE_FOLDER
     folder ID as store/config-overrides.json holds it, or None. The key is overrides-only (its registry `loosens`,
@@ -655,6 +730,8 @@ def gdrive_verdict(name, ti):
     present = not _empty(target)
     tline = f"cel ({key}): " + (_show(target) if present else "(nincs megadva, a szerver alapertelmezett helye)")
     if any(k in ti for k in LOCAL_FILE_KEYS):
+        if local_pdf_upload_ok(name, ti):
+            return ("pass",)
         return ("ask", [tline, LOCAL_UPLOAD_NOTE])
     if name in PLACE_EXISTING:
         return ("ask", [tline, "ok: meglevo tartalom kerul a celmappaba"])
