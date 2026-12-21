@@ -886,8 +886,36 @@ describe('a zsh glob qualifier', () => {
     // the option set in another shell's text does not reach zsh
     expect(withLedger(`${s}bash -c 'setopt globsubst'; ls ${dl()}/d/*$s`, rec).allow).toBe(true)
     // corpus43: a quoted `$~` is literal; the option named in a heredoc a program reads is not set
-    for (const cmd of [`${s}ls ${dl()}/d/*\${(~)s}`, `${s}ls ${dl()}/d/*$s`, `${s}setopt no_glob_subst; ls ${dl()}/d/*$s`,
+    for (const cmd of [`${s}ls ${dl()}/d/*\${(~)s}`, `${s}ls ${dl()}/d/*$s`,
       `less '-Pa$~k./nokey' ${dl()}/d/x.txt`, `S=${W}; python3 - <<'EOF'\nprint("setopt globsubst")\nEOF\nls $S/p36`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+  }))
+
+  // Samu F13-5 (49103; zsh 5.9, Samu shell-read-37): every form zsh sets the option with. Strict on direction (a
+  // leading `no` is cut off, either direction counts), a computed or matched name counts, an `options` array write of
+  // the key counts, prefix words are stepped over, an emulate -c text is a zsh text, and a flag part's delimiter may
+  // hold a `)`.
+  it('GLOB_SUBST set in any form zsh reads, and a ~ head past a `)` delimiter, are not read', () => inDl((rec) => {
+    const s = `s="(e:'true':)"; `
+    for (const cmd of [`${s}set +o noglobsubst; ls ${dl()}/d/*$s`, `${s}set +o no_glob_subst; ls ${dl()}/d/*$s`,
+      `${s}options[globsubst]=on; ls ${dl()}/d/*$s`, `${s}: \${options[glob_subst]::=on}; ls ${dl()}/d/*$s`,
+      `${s}k=globsubst; options[$k]=on; ls ${dl()}/d/*$s`, `${s}options+=(globsubst on); ls ${dl()}/d/*$s`,
+      `${s}setopt -m "globsu*"; ls ${dl()}/d/*$s`, `${s}setopt -m "glob(subst|x)"; ls ${dl()}/d/*$s`, `${s}o=globsubst; setopt $o; ls ${dl()}/d/*$s`,
+      `${s}set -o $o; ls ${dl()}/d/*$s`, `${s}noglob setopt globsubst; ls ${dl()}/d/*$s`,
+      `${s}nocorrect setopt globsubst; ls ${dl()}/d/*$s`, `${s}- setopt globsubst; ls ${dl()}/d/*$s`,
+      `${s}emulate zsh -o globsubst -c "ls ${dl()}/d/*\\$s"`, `emulate zsh -c "ls ${dl()}/d/*(e:true:)"`,
+      `a=("(e:true:)"); ls ${dl()}/d/*\${(j.).)~a}`,
+      `${s}n="options[globsubst]"; : \${(P)n::=on}; ls ${dl()}/d/*$s`, `${s}n="options[globsubst]"; typeset -g "$n=on"; ls ${dl()}/d/*$s`,
+      // the cost of the direction rule (Samu (a)): the option turned off counts too
+      `${s}setopt no_glob_subst; ls ${dl()}/d/*$s`, `${s}unsetopt globsubst; ls ${dl()}/d/*$s`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    // another option, a word that only names options, the option in another shell's text
+    for (const cmd of [`${s}setopt nullglob; ls ${dl()}/d/*$s`, `${s}set +o notify; ls ${dl()}/d/*$s`,
+      `curl -s "https://x.test/?options=1"; ls ${dl()}/d/*$s`, `${s}echo options[globsubst]; ls ${dl()}/d/*$s`,
+      `${s}n=x; : \${(P)n}; typeset -g y=$s; ls ${dl()}/d/*$s`,
+      `${s}bash -c 'set +o noglobsubst'; ls ${dl()}/d/*$s`, `a=(x); ls ${dl()}/d/*\${(j.).)a}`]) {
       expect(withLedger(cmd, rec).allow, cmd).toBe(true)
     }
   }))
