@@ -631,8 +631,10 @@ downloaded file.
 Two things follow:
 
 - **A missing label does not mean the content can be trusted.** The label marks
-  what the hook saw. Output without one either did not come from outside or
-  was not seen by the hook, and the two look the same to the agent.
+  what the hook labelled. Output without one either did not come from outside,
+  or the hook did not label it (a tool outside its matcher, a `Read` outside
+  the listed folders, or the hook failed), and these look the same to the
+  agent.
 - **This layer is framing, not a gate.** It never stops a call. The
   `PreToolUse` gates described in this document run on the call itself,
   whether or not the content that led to it carried a label.
