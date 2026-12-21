@@ -1053,7 +1053,10 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
   const { rest } = braceQualifiers(own)
   // an array assignment's element is the word (Samu F13-1): `a=(x` is no group
   const over = zsh && ledger && glob !== undefined ? zshPatternOver(arrayElementOf(g), zsh.ext) : null
-  const ws = [own, ...(rest !== own ? [rest] : []), ...(over ? [over] : [])].map((f) => expandWord(f, eb(home), gv))
+  // Samu 49394 (2): with globstarshort zsh reads a `**` (`***`) that starts a longer path part as `**/*` (`***/*`)
+  const short = zsh?.short ? own.replace(/(^|\/)(\*\*\*?)(?=[^/*])/g, '$1$2/*') : own
+  const ws = [own, ...(rest !== own ? [rest] : []), ...(over ? [over] : []), ...(short !== own ? [short] : [])]
+    .map((f) => expandWord(f, eb(home), gv))
   if (ws.includes(null)) return null
   return ws.flat().flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
@@ -1255,17 +1258,23 @@ const GROUP_BAR = '\uE000'
 // Dani shell-read-f15-lead (zsh 5.9): a `(` that starts an ARGUMENT word opens a group of that word too (`print --
 // (a|print X)y`, `print -r -- (dl| print X)` print themselves); in command position it is a subshell (after the text
 // start, a line end, `;`, `&`, `|`, `(`, `{`, `!`, a reserved word or an assignment word, which zsh refuses).
+// Samu 49394: also after `)` and `]]` (a case pattern, a short for list, `[[ ]]`, `(( ))`) and after the short loops'
+// head (`for x`, `foreach x`, `select x`: their `(` is the word list). When in doubt the `(` is not a group, and its
+// pipe stays a pipe (the stricter reading).
 const RESERVED_BEFORE_CMD = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'coproc', 'nocorrect',
-  'noglob', '!', '{', 'exec', 'builtin', 'command', '-'])
+  'noglob', '!', '{', 'exec', 'builtin', 'command', '-', 'always'])
 function commandPosition(before) {
   const tail = /[ \t]*$/.exec(before)[0]
   const rest = before.slice(0, before.length - tail.length)
-  if (!rest.length || /[;&|({!\n]$/.test(rest)) return true
+  if (!rest.length || /(?:[;&|({!\n)]|\]\])$/.test(rest)) return true
+  if (/(?:^|[\s;&|(!{])(?:for|foreach|select)[ \t]+[A-Za-z_]\w*$/.test(rest)) return true
   const tok = /\S+$/.exec(rest)[0]
   return RESERVED_BEFORE_CMD.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(tok)
 }
 function markGroupBars(text) {
-  let out = ''; let q = null; let depth = 0
+  // closed: where the last marked group closed; a `(` right after another `)` (a case pattern, a short for list, a
+  // subshell) is no group of a word (Samu 49394)
+  let out = ''; let q = null; let depth = 0; let closed = -1
   for (let i = 0; i < text.length; i++) {
     const c = text[i]
     if (q === "'") { if (c === "'") q = null; out += c; continue }
@@ -1274,12 +1283,12 @@ function markGroupBars(text) {
     if (c === "'" || c === '"') { q = c; out += c; continue }
     if (depth) {
       if (c === '(') depth++
-      else if (c === ')') depth--
+      else if (c === ')' && !--depth) closed = i
       else if (c === ';' || c === '&' || c === '\n') depth = 0
       out += c === '|' && depth ? GROUP_BAR : c
       continue
     }
-    if (c === '(' && i > 0 && !/[\s$<>=(|;&`]/.test(text[i - 1])) depth = 1
+    if (c === '(' && i > 0 && !/[\s$<>=(|;&`]/.test(text[i - 1]) && (text[i - 1] !== ')' || closed === i - 1)) depth = 1
     else if (c === '(' && (i === 0 || /[ \t]/.test(text[i - 1])) && !commandPosition(out)) depth = 1
     out += c
   }
@@ -1743,6 +1752,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   let vars = varsOf(texts, home)
   const globSubst = setsGlobSubst(texts)
   const extGlob = setsZshOption(texts, 'extendedglob')
+  const starShort = setsZshOption(texts, 'globstarshort')
   if (readVarCmd) {
     // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
     // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
@@ -1874,7 +1884,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const hits = []
     if (!ledger.length) return hits
     for (const w of pathWordsOf(p)) {
-      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w), p.zsh ? { ext: extGlob } : null) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
+      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w), p.zsh ? { ext: extGlob, short: starShort } : null) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
     const lit = literalHit(p)
     if (lit) hits.push({ w: lit.path, e: lit })

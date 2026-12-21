@@ -1059,6 +1059,29 @@ describe('a zsh pattern beyond *, ? and [...]', () => {
     // in command position a `(` is a subshell: its `|` is a pipe (L5-L8)
     expect(withLedger(`(cat ${D()}/dl/install.sh | bash)`, rec).allow).toBe(false)
     expect(withLedger(`true; (cat ${D()}/dl/install.sh | bash)`, rec).allow).toBe(false)
+    // Samu 49394 (zsh 5.9 runs each): after a case pattern, a short for/foreach/select list, `[[ ]]`, `(( ))`, `repeat N`,
+    // `always` and a `)` that closed no group of a word, the `(` is a subshell, its `|` a pipe; each with its runner pair
+    for (const sub of [`(cat ${D()}/dl/install.sh | sh)`, `(echo hi | sh ${D()}/dl/install.sh)`]) {
+      for (const cmd of [`for x (1) ${sub}`, `for x (1)${sub}`, `foreach x (1) ${sub}; end`, `select x (1) ${sub}`,
+        `case a in a) ${sub};; esac`, `case a in a)${sub};; esac`, `case a in (a) ${sub};; esac`,
+        `if [[ 1 == 1 ]] ${sub}`, `while [[ 1 == 1 ]] ${sub}`, `until [[ 1 == 0 ]] ${sub}`, `if (( 1 )) ${sub}`,
+        `repeat 1 ${sub}`, `{ : } always ${sub}`]) {
+        expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+      }
+    }
+    // a `(` right after a group of a word goes on with the word: a runner of it is refused, a reader passes
+    expect(withLedger(`bash ${D()}/(d)(l|x)/install.sh`, rec).allow).toBe(false)
+    expect(withLedger(`cat ${D()}/(d)(l|x)/install.sh`, rec).allow).toBe(true)
+  }))
+
+  // Samu 49394 (2): with globstarshort zsh reads `**x` as `**/*x` (zsh 5.9 runs both)
+  it('reads a short globstar when the command sets globstarshort', () => inDl((rec) => {
+    for (const cmd of [`setopt globstarshort; bash ${D()}/**stall.sh`, `setopt glob_star_short; bash ${D()}/**.sh`,
+      `setopt globstarshort; bash ${D()}/***.sh`]) {
+      expect(withLedger(cmd, join(rec, 'install.sh')).allow, cmd).toBe(false)
+    }
+    // without the option `**stall.sh` is `*stall.sh`: no such file in D
+    expect(withLedger(`bash ${D()}/**stall.sh`, join(rec, 'install.sh')).allow).toBe(true)
   }))
 })
 
