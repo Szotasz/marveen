@@ -1111,21 +1111,35 @@ function textsOf(command, cmdVars = null) {
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
-    for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh })
     const quoted = shellSegments(lift.stripped)
     const segs = quoted
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
       : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
+    // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
+    // reads that body only when it is fed to zsh, and then it is judged as a text of its own
+    const hereAt = []
+    let from = 0
+    for (const s of segs) for (const b of s.bodies) { const at = lift.stripped.indexOf(b, from); if (at !== -1) { hereAt.push([at, at + b.length]); from = at + b.length } }
+    for (const d of functionDefs(lift.stripped)) {
+      const inHere = hereAt.some(([a, z]) => d.bodyStart >= a && d.bodyStart < z)
+      queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere })
+    }
     const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
     for (const p of cmdVars ? parsed : []) {
       const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
       if (m && typeof cmdVars[m[1]] === 'string') p.cmd = lc(basename(cmdVars[m[1]]))
     }
     const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
+    const pipedZsh = parsed.some((p) => /^zsh5?$/.test(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
     for (const p of parsed) {
-      // a text p hands on is read by zsh when p is zsh, or p runs in zsh and is no other shell
+      // a body p hands on is read by zsh when p is zsh, or p runs in zsh and is no other shell
       const shellOf = [p.cmd, lc(basename(p.words[0] ?? ''))].find((c) => SHELLS.has(c))
       const hands = shellOf === undefined ? zsh : /^zsh5?$/.test(shellOf)
+      // a quoted word is shell text zsh reads when p is zsh, a zsh reads it from the pipe, or p is a text runner:
+      // eval or trap in a zsh text, another (su, tmux, xargs, ...) through a shell that may be zsh. A plain program
+      // behind a wrapper (`timeout 110 q.sh "select max(x)"`) takes it as an argument.
+      const wordsZsh = shellOf !== undefined ? hands
+        : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (p.cmd === 'eval' || p.cmd === 'trap' ? zsh : true))
       if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
@@ -1133,7 +1147,7 @@ function textsOf(command, cmdVars = null) {
         const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
         for (const w of p.words) {
           if (!/\s/.test(w)) continue
-          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: hands })
+          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wordsZsh })
         }
       }
     }
