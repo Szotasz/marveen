@@ -656,6 +656,8 @@ function braces(w) {
 // folder of 82). The last level's matches are kept only when they lie at or under a ledger path (under(), the real
 // path too), so the list is as long as the hits. Earlier levels are not narrowed by the ledger: a folder may reach it
 // through a symlink further down. A walk past GLOB_WALK entries falls back to the cut walk (as before, a limit).
+// Samu F4b (48386): a folder already at or under a ledger path is a hit as it stands and is not read: everything the
+// glob finds below it is under that path too, and its content (the downloader's) no longer spends the budget.
 const GLOB_WALK = 20000
 class WalkedOut extends Error {}
 function globbed(abs, ledger = null) {
@@ -706,6 +708,7 @@ function globRx(lone) {
 function globWalk(abs, ledger) {
   let walked = 0
   let found = ['/']
+  const hits = []
   const parts = abs.split('/').filter(Boolean)
   for (let pi = 0; pi < parts.length; pi++) {
     const part = parts[pi]
@@ -718,6 +721,7 @@ function globWalk(abs, ledger) {
       for (let depth = 0; level.length; depth++) {
         all.push(...level)
         level = level.flatMap((d) => {
+          if (ledger && under(d, ledger)) return []
           let ents
           try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
           walked += ents.length
@@ -738,6 +742,7 @@ function globWalk(abs, ledger) {
     let rx
     try { rx = new RegExp('^' + globRx(lone) + '$') } catch { rx = { test: () => true, any: true } }
     found = found.flatMap((d) => {
+      if (ledger && under(d, ledger)) { hits.push(d); return [] }
       let names
       try { names = readdirSync(d) } catch { return [] }
       walked += names.length
@@ -747,8 +752,8 @@ function globWalk(abs, ledger) {
     // a pattern that does not compile matches every entry: it keeps the cut at 64 here too, as before (Samu 106573 (2))
     if (!ledger || rx.any) found = found.slice(0, 64)
   }
-  if (!found.length) return [abs]
-  return ledger ? found.filter((x) => under(x, ledger)) : found
+  if (!found.length && !hits.length) return [abs]
+  return ledger ? [...hits, ...found.filter((x) => under(x, ledger))] : found
 }
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 function candidates(word, cwds, home, vars = {}, ledger = null) {

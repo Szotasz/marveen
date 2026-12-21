@@ -526,6 +526,25 @@ describe('a glob over more than 64 entries', () => {
   })
 })
 
+// Samu F4b (48386): the walk budget (GLOB_WALK) could be spent from INSIDE a recorded folder, whose content the
+// downloader chose: past it the walk fell back to the cut at 64, so a recorded folder sorted after the 64th passed.
+describe('a recorded folder full of entries', () => {
+  it('does not spend the walk budget', () => {
+    const infl = join(W, 'infl82'); for (let k = 0; k < 82; k++) mkdirSync(join(infl, 'd' + String(k).padStart(3, '0')), { recursive: true })
+    const zz = join(infl, 'zz'); mkdirSync(join(zz, 'x'), { recursive: true }); writeFileSync(join(zz, 'x', 'install.sh'), 'echo hi')
+    for (let k = 0; k < 20100; k++) writeFileSync(join(zz, 'f' + k), '')
+    try {
+      for (const cmd of [`bash ${infl}/*/*/install.sh`, `cat ${infl}/*/*/install.sh | bash`, `cat ${infl}/**/install.sh | bash`,
+        `for f in ${infl}/*/x/install.sh; do bash $f; done`, `bash ${infl}/zz/*/install.sh`, `bash ${zz}/x/install.sh`]) {
+        expect(withLedger(cmd, zz).allow, cmd).toBe(false)
+      }
+      // a reader, and a glob that reaches no recorded path, pass as before
+      expect(withLedger(`cat ${infl}/*/*/install.sh`, zz).allow).toBe(true)
+      expect(withLedger(`bash ${infl}/d01*/*/install.sh`, zz).allow).toBe(true)
+    } finally { rmSync(infl, { recursive: true, force: true }) }
+  })
+})
+
 // GLOBESCAPE1220: the glob part was escaped in two passes since #3708, the second doubled the first's backslash, so
 // `*.sh` matched no entry and a recorded file behind it passed.
 describe('a glob part with a RegExp character', () => {
