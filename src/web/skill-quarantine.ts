@@ -64,7 +64,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
-  appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  appendFileSync, closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative, sep } from 'node:path'
@@ -488,12 +488,27 @@ export function skillDirHash(root: string, meta?: Pick<PendingMeta, 'name' | 'ta
   const metaJson = JSON.stringify(meta ? { name: meta.name, target: meta.target, source: meta.source, ...(meta.replaces ? { replaces: meta.replaces } : {}) } : null)
   h.update(`meta\0${Buffer.byteLength(metaJson)}\0${metaJson}`)
   for (const rel of filesUnder(root)) {
-    let buf: Buffer
-    try { buf = readFileSync(join(root, rel)) } catch { buf = Buffer.from('') }
+    const buf = readRegularFile(join(root, rel))
+    if (buf === null) { h.update(`${rel}\0special\0`); continue }
     h.update(`${rel}\0${buf.length}\0`)
     h.update(buf)
   }
   return h.digest('hex')
+}
+
+// Only a regular file is read, checked on the open descriptor; any other kind of entry is bound by its path
+// alone (null). An entry that cannot be opened or read counts as empty, as before.
+function readRegularFile(abs: string): Buffer | null {
+  let fd: number
+  try { fd = openSync(abs, constants.O_RDONLY | constants.O_NONBLOCK) } catch { return Buffer.from('') }
+  try {
+    if (!fstatSync(fd).isFile()) return null
+    return readFileSync(fd)
+  } catch {
+    return Buffer.from('')
+  } finally {
+    closeSync(fd)
+  }
 }
 
 const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.rb', '.pl', '.php', '.ps1', '.bat', '.cmd', '.command', '.applescript', '.scpt'])
