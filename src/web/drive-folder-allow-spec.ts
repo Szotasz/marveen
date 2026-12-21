@@ -56,9 +56,11 @@ export function driveFolderAllowSpecProblem(spec: unknown): string | null {
   return 'list must be target or source'
 }
 
-/** An agent-given text on the card: in quotes, every control, separator, bidi or invisible character as <U+XXXX>. */
+/** An agent-given text on the card: in quotes, every control, separator, bidi or invisible character as <U+XXXX>. A quote
+ *  (and the backslash that escapes it) inside it is escaped, so it cannot close the quote and add words that read as the
+ *  server's (Samu 6440966332, as cardExcerpt in skill-approve-spec.ts). */
 function quoted(v: string): string {
-  return `"${safeFileName(v)}"`
+  return `"${safeFileName(v.replace(/\\/g, '\\\\').replace(/"/g, '\\"'))}"`
 }
 
 /** The owner's text. */

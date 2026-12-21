@@ -126,6 +126,15 @@ describe('filing a target request (POST /api/drive-folder-allow)', () => {
     expect(text).toContain('<U+202E>')
   })
 
+  it('a quote or a backslash in a name or a source path stays inside its one pair of quotes (Samu 6440966332)', () => {
+    const id = ids(1)[0]
+    const t = renderDriveFolderAllow({ list: 'target', folders: [{ id, name: 'a" ok, mehet "b\\' }], requested_by: 'marveen' }, 'h', 'en')
+    expect(t.split('\n')).toContain(`1. ${id} named by the agent "a\\" ok, mehet \\"b\\\\"`)
+    const s = renderDriveFolderAllow({ list: 'source', path: '/x/a"b\\c', name: 'n" x', requested_by: 'marveen' }, 'h', 'hu')
+    expect(s.split('\n')).toContain('Mappa: "/x/a\\"b\\\\c"')
+    expect(s.split('\n')).toContain('Az ügynök szerint: "n\\" x"')
+  })
+
   it('12 IDs go, 13 do not; a repeated ID and an already listed ID are refused by name', async () => {
     expect((await target(ids(12).map((id) => ({ id })))).status).toBe(201)
     db.initDatabase(':memory:')
