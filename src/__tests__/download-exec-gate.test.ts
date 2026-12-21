@@ -759,6 +759,146 @@ describe('a recursive *** in a glob', () => {
   })
 })
 
+// Samu F13 (48698, A; measured with /bin/zsh -f): zsh reads a `(...)` at the end of an unquoted word as glob
+// qualifiers. One that selects (`.`, `D`, `N`, `[1]`, `(#q...)`) picks among the matches, `D` from hidden entries too;
+// a modifier (`:s/x/y/`, `:h`, ...) or `P` changes the name; `e:...:` and `+name` run code for each match.
+describe('a zsh glob qualifier', () => {
+  const dl = () => join(W, 'dlqual')
+  const inDl = (body: (rec: string, hid: string) => void) => {
+    mkdirSync(join(dl(), 'd'), { recursive: true }); mkdirSync(join(dl(), '.h'))
+    const rec = join(dl(), 'd', 'install.sh'); writeFileSync(rec, 'echo hi'); writeFileSync(join(dl(), 'd', 'safe.sh'), 'echo hi')
+    const hid = join(dl(), '.h', 'install.sh'); writeFileSync(hid, 'echo hi')
+    try { body(rec, hid) } finally { rmSync(dl(), { recursive: true, force: true }) }
+  }
+
+  it('that selects is cut off, and the rest is read with hidden entries', () => inDl((rec, hid) => {
+    for (const cmd of [`bash ${dl()}/d/install.sh(.)`, `bash ${dl()}/*/install.sh([1])`, `bash ${dl()}/*/install.sh(N)`,
+      `setopt extendedglob; bash ${dl()}/*/install.sh(#q.)`, `cat ${dl()}/*/install.sh(.) | bash`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`bash ${dl()}/*/install.sh(D)`, `bash ${dl()}/**/install.sh(D)`, `for f in ${dl()}/*/install.sh(D); do bash $f; done`]) {
+      expect(withLedger(cmd, hid).allow, cmd).toBe(false)
+    }
+    // a reader passes
+    expect(withLedger(`cat ${dl()}/*/install.sh(D)`, hid).allow).toBe(true)
+  }))
+
+  it('that changes the name refuses a runner, and one that runs code refuses any command', () => inDl((rec) => {
+    for (const cmd of [`bash ${dl()}/d/safe.sh(:s/safe/install/)`, `bash ${dl()}/d/saf*(:gs/safe/install/)`, `bash ${dl()}/*/install.sh(:A)`,
+      `cat ${dl()}/d/safe.sh(:s/safe/install/) | bash`, `cd ${dl()}/*/install.sh(:h) && bash install.sh`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/literally/)
+    }
+    for (const cmd of [`print ${dl()}/d/*.sh(e:'source $REPLY':)`, `f() { source $REPLY }; print ${dl()}/d/*.sh(+f)`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    // a reader with a renaming qualifier passes, and so does every form with an empty ledger
+    expect(withLedger(`cat ${dl()}/d/safe.sh(:s/safe/install/)`, rec).allow).toBe(true)
+    expect(judge(`bash ${dl()}/d/safe.sh(:s/safe/install/)`).allow).toBe(true)
+    expect(judge(`print ${dl()}/d/*.sh(e:'true':)`).allow).toBe(true)
+  }))
+
+  it('is no qualifier when quoted, and an array assignment is no glob', () => inDl((rec, hid) => {
+    for (const cmd of [`bash '${dl()}/*/install.sh(D)'`, `bash "${dl()}/*/install.sh(D)"`, `bash ${dl()}/*/install.sh'(D)'`,
+      `bash ${dl()}/*/install.sh\\(D\\)`, `bash '${dl()}/d/safe.sh(:s/safe/install/)'`, `print '${dl()}/d/*.sh(e:true:)'`]) {
+      expect(withLedger(cmd, hid).allow, cmd).toBe(true)
+    }
+    expect(withLedger(`a=(one two); bash ${dl()}/d/safe.sh`, rec).allow).toBe(true)
+    expect(withLedger(`a=(single); bash ${dl()}/d/safe.sh`, rec).allow).toBe(true)
+  }))
+
+  // Samu F13-1 (review 6436869936; measured with zsh 5.9, Samu shell-read-34, Dani shell-read-d): zsh reads the
+  // qualifier on each word after its own splitting: on a brace member (also with a quoted or escaped comma inside the
+  // set, which zsh keeps whole) and on an element of an array assignment.
+  it('on a brace member selects and runs code as zsh reads it', () => inDl((rec) => {
+    for (const cmd of [`bash {${dl()}/d/*.sh(.),zz}`, `for x in {${dl()}/d/*.sh(.),zz}; do bash $x; done`,
+      `bash {${dl()}/d/*.sh(.[1\\,2]),zz}`, `bash {${dl()}/d/*.sh(".[1,2]"),zz}`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`echo {x,*(+f)}`, `for x in {y,*(+f)}; do echo $x; done`, `echo {x,*(e:'true,1':)}`, `echo {x,*(e{true})}`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    expect(withLedger(`bash {${dl()}/d/install.sh(:A),zz}`, rec).reason).toMatch(/changes the name/)
+    // no qualifier: quoted, a group that is the whole word built (nothing before it), or holds a bar, a group before a
+    // comma outside a brace
+    for (const cmd of [`echo {x,'*(+f)'}`, `echo {(e),x}`, `echo {,(e)}`, `echo {x,a(b|e)}`, `echo foo(e),bar`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+  }))
+
+  // Samu F13-2 (48972; zsh 5.9, Samu shell-read-35, Dani shell-read-f13-2): a set that OPENS a member is a qualifier
+  // when the built word has text before it, from before the brace (`*{(e:..:),x}`) or before a quoted comma
+  // (`{'x,'(e:..:),y}`, one member to zsh). Each kind: select, name, code.
+  it('opening a brace member qualifies the text before the brace', () => inDl((rec) => {
+    const code = [`ls ${dl()}/d/*{(e:'true':),x}`, `ls ${dl()}/d/*{x,(e:'true':)}`, `f() { true }; ls ${dl()}/d/*{(+f),x}`,
+      `ls ${dl()}/d/{q,{(e:'true':),c}}`, `ls {'x,'(e:'true':),y}`]
+    for (const cmd of code) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    for (const cmd of [`bash ${dl()}/d/*.sh{(.),zz}`, `bash ${dl()}/d/install.sh{(.),zz}`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false) // select: the walk reaches the recorded file
+    }
+    expect(withLedger(`bash ${dl()}/d/install.sh{(:A),zz}`, rec).reason).toMatch(/changes the name/)
+    // controls: a group member outside the ledger, a reader with a selecting set
+    for (const cmd of [`ls ${W}/{(a),b}`, `ls ${dl()}/d/*.sh{(.),zz}`]) expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+  }))
+
+  // Samu F13-3 (48972): the set or its kind letter from a parameter. zsh expands the parameter first, so the letters
+  // cannot be read: refused as code. `${~s}` / `$~s` ending a word or a member globs the value, its qualifier too.
+  it('built by a parameter is not read', () => inDl((rec) => {
+    for (const cmd of [`q=e; ls ${dl()}/d/*($q:'true':)`, `q=+; f() { true }; ls ${dl()}/d/*(\${q}f)`,
+      `s="(e:'true':)"; ls ${dl()}/d/*\${~s}`, `s="(e:'true':)"; ls ${dl()}/d/*$~s`, `s="(.)"; bash ${dl()}/d/*.sh\${~s}`,
+      `s="(e:'true':)"; ls {x,${dl()}/d/*\${~s}}`, `q=e; ls {x,${dl()}/d/*($q:'true':)}`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    // no qualifier: `$s` without `~` stays literal in zsh, `${~s}` mid-word, a parameter in a plain word
+    for (const cmd of [`s="(e:'true':)"; ls ${dl()}/d/*$s`, `s="(e:'true':)"; ls ${dl()}/d/*\${~s}x`, `q=e; ls ${W}/$q`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+    // corpus42 (live transcripts): a parameter inside a set of a double-quoted jq program is no qualifier
+    const jq = `h=$(gh pr view 1 --json headRefOid -q .headRefOid); gh api repos/o/r/pulls/1/reviews -q "[.[]|select(.commit_id==\\"$h\\")|.body[0:60]]"`
+    expect(withLedger(jq, rec).allow, jq).toBe(true)
+  }))
+
+  it('on an array assignment element runs code as zsh reads it', () => inDl((rec) => {
+    for (const cmd of [`a=(*(+f)); echo $a`, `a+=(*(+f)); echo $a`, `a=(x *(+f)); echo $a`, `a=(*(+f) x); echo $a`,
+      `a=(x *(e:'true':) y); echo $a`]) {
+      const v = withLedger(cmd, rec)
+      expect(v.allow, cmd).toBe(false)
+      expect(v.reason, cmd).toMatch(/runs code.*literally/)
+    }
+    for (const cmd of [`a=(x y z); echo $a`, `(cd ${dl()}/d && ls safe.sh)`]) expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+  }))
+
+  // corpus35: 344 harmless commands refused, an SQL `max(created_at)` in the quoted argument of `sh script.sh`, which
+  // the gate reads as shell text. Only zsh has qualifiers: a text another shell reads has none.
+  it('is read only in a text zsh reads', () => inDl((rec) => {
+    const q = `${dl()}/d/*.sh(e:'source $REPLY':)`
+    for (const cmd of [`zsh -c "print ${q}"`, `sudo zsh -c "print ${q}"`, `eval "print ${q}"`, `x=$(print ${q})`,
+      `bash -c "zsh -c \\"print ${q}\\""`, `echo "print ${q}" | zsh`, `zsh <<'E'\nprint ${q}\nE`,
+      `bash -c "print ${q}"; zsh -c "print ${q}"`, `tmux new -d "print ${q}"`, `f() { print ${q} }; f`,
+      `timeout 5 zsh -c "print ${q}"`, `xargs -0 "print ${q}" < /dev/null`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(false)
+    }
+    for (const cmd of [`bash -c "print ${q}"`, `sh scripts/q.sh P "select max(created_at), to_char(created_at,'YYYY-MM') from t"`,
+      `bash <<'E'\necho max(created_at) x\nE`, `bash -c 'x=$(echo max(created_at) y)'`, `bash -c 'f() { echo max(created_at); }; f'`,
+      // corpus36: a program behind a wrapper takes the quoted word as an argument; a function in a here-document fed to
+      // another program is no zsh text; a word piped into bash is bash's; eval in a bash text is bash's
+      `timeout 110 scripts/q.sh P "select left(user_id::text,8) u, count(1) from t"`,
+      `cat > w.js <<'E'\nfunction prune() {\n  keep.push(resetTimes[i])\n}\nE`, `python3 - <<'E'\nfunc f() { XCTAssertNil(plan.keep) }\nE`,
+      `echo "print ${q}" | bash`, `bash -c "eval \\"print ${q}\\""`]) {
+      expect(withLedger(cmd, rec).allow, cmd).toBe(true)
+    }
+  }))
+})
+
 describe('a bracket class in a glob', () => {
   it('negates and names sets as the shell does', () => {
     const few = join(W, 'fewcls'); for (const n of ['a1', 'd1', 'zz']) mkdirSync(join(few, n), { recursive: true })

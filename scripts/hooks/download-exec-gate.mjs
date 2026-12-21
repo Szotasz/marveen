@@ -866,6 +866,88 @@ function globWalk(abs, ledger) {
   if (!found.length) return [unescapeGlob(abs)]
   return ledger ? found.filter((x) => under(x, ledger)) : found
 }
+// Samu F13 (48698, A): zsh reads a `(...)` at the end of a word (unquoted, no `|` inside; `(#q...)` too) as glob
+// qualifiers. On the word's glob form: { rest, kind } or null. 'select' only picks among the matches of the rest
+// (walked with hidden entries, a superset); 'name' changes the names (a `:` modifier, `P`) and 'code' runs code
+// (`e`, `+name`): neither is read.
+function qualifierOf(g) {
+  if (typeof g !== 'string') return null
+  const marks = []
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if ('()|'.includes(g[i])) marks.push(i) }
+  let end = g.length
+  const quals = []
+  while (marks.length >= 2 && marks.at(-1) === end - 1 && g[marks.at(-1)] === ')' && g[marks.at(-2)] === '(') {
+    quals.push(g.slice(marks.at(-2) + 1, end - 1).replace(/^#q/, ''))
+    end = marks.at(-2)
+    marks.length -= 2
+  }
+  // an array assignment (`a=(x y)`) is no glob
+  if (!quals.length || end === 0 || /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(g.slice(0, end))) return null
+  const kinds = quals.map(qualifierKind)
+  const kind = kinds.includes('code') ? 'code' : kinds.includes('name') ? 'name' : 'select'
+  return { rest: g.slice(0, end), kind }
+}
+// One set's kind. The qualifier letters stand before the first `:` (after it: modifiers and their text, `:s/safe/x/`).
+// Samu F13-3: a parameter among the letters (`($q:'true':)`, `(${q}f)`) is expanded first, so the letters cannot be
+// read: such a set counts as one that runs code.
+function qualifierKind(q) {
+  const letters = q.split(':')[0]
+  return /e|\+[A-Za-z_]|\$/.test(letters) ? 'code' : /[:P]/.test(q) ? 'name' : 'select'
+}
+// Samu F13-2: whether the word zsh builds from a brace member may have text before position `at` of the written word
+// (`*{(e:..:),x}` gives `*(e:..:)`). Anything before it but a `{` or a `,` counts, an earlier member's text too: the
+// glob form keeps a quoted comma unescaped, and zsh keeps `{'x,'(e:..:),y}` one member and runs the code (measured
+// zsh 5.9, shell-read-f13-2 E1), so a comma cannot be read as a member's end. Strict side: `{x,(e)}` counts too.
+function textBefore(g, at) {
+  return /[^{,]/.test(g.slice(0, at))
+}
+// Samu F13-1 (review 6436869936): zsh reads a qualifier on each word after its own splitting, not on the written word.
+// An array assignment's element: shellWords splits `a=(x *(+f))` into `a=(x` and `*(+f))`; the element is the word
+// without the `NAME=(` head and without a closing `)` the word does not open.
+function arrayElementOf(g) {
+  let w = g.replace(/^[A-Za-z_][A-Za-z0-9_]*\+?=\(/, '')
+  const depth = (s) => { let d = 0; for (let i = 0; i < s.length; i++) { if (s[i] === '\\') i++; else if (s[i] === '(') d++; else if (s[i] === ')') d-- } return d }
+  while (w.endsWith(')') && w.at(-2) !== '\\' && depth(w) < 0) w = w.slice(0, -1)
+  return w
+}
+// A brace member's qualifier: a `(...)` (and the sets chained before it) that ends a member, so is followed by `,` or
+// `}`. Found by pairing the parentheses, not by braces(): the glob form keeps a quoted or escaped comma unescaped
+// (`{x,*(e:'a,b':)}`), so braces() would cut the qualifier in two, while zsh keeps it whole and runs it (measured
+// zsh 5.9, shell-read-d.sh D14). -> { kinds, rest }: rest is the word without those sets.
+function braceQualifiers(g) {
+  const groups = []
+  const stack = []
+  let inBrace = 0
+  for (let i = 0; i < g.length; i++) {
+    if (g[i] === '\\') { i++; continue }
+    if (g[i] === '{') inBrace++
+    else if (g[i] === '}' && inBrace) inBrace--
+    else if (g[i] === '(') stack.push(i)
+    else if (g[i] === ')' && stack.length) { const o = stack.pop(); if (!stack.length && inBrace) groups.push([o, i]) }
+  }
+  const bar = (o, c) => { for (let i = o + 1; i < c; i++) { if (g[i] === '\\') i++; else if (g[i] === '|') return true } return false }
+  const sets = []
+  for (let k = 0; k < groups.length; k++) {
+    if (!',}'.includes(g[groups[k][1] + 1] ?? '') || bar(...groups[k])) continue
+    let first = k
+    while (first > 0 && groups[first - 1][1] === groups[first][0] - 1 && !bar(...groups[first - 1])) first--
+    // a set that opens its member is a qualifier too when the built word has text before it (Samu F13-2)
+    if (!textBefore(g, groups[first][0])) continue
+    for (let j = first; j <= k; j++) sets.push(groups[j])
+  }
+  const kinds = sets.map(([o, c]) => qualifierKind(g.slice(o + 1, c).replace(/^#q/, '')))
+  let rest = g
+  for (const [o, c] of [...sets].reverse()) rest = rest.slice(0, o) + rest.slice(c + 1)
+  return { kinds, rest }
+}
+// The qualifier kinds of a written word: the word itself, its array element, and its brace members.
+function qualifierKinds(g) {
+  if (typeof g !== 'string') return []
+  const el = arrayElementOf(g)
+  // Samu F13-3: `${~s}` / `$~s` ending a word or a member puts the value's own glob signs, a qualifier too, at its end
+  const subst = /\$(?:~[A-Za-z_][A-Za-z0-9_]*|\{~[^{}]*\})(?=$|[,}])/.test(el) ? ['code'] : []
+  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds, ...subst]
+}
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
 // What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
@@ -874,9 +956,15 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
   for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
-  const ws = expandWord(glob ?? eb(word), eb(home), gv)
-  if (ws === null) return null
-  return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
+  const g = glob ?? eb(word)
+  if (qualifierKinds(g).some((k) => k !== 'select')) return null
+  const q = qualifierOf(g)
+  const own = q ? q.rest : g
+  // a selecting set that ends a brace member (F13-1): the word without it is walked as well as the word as written
+  const { rest } = braceQualifiers(own)
+  const ws = [own, ...(rest !== own ? [rest] : [])].map((f) => expandWord(f, eb(home), gv))
+  if (ws.includes(null)) return null
+  return ws.flat().flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
@@ -1019,7 +1107,7 @@ function segmentParts(seg) {
 function globWords(text) {
   const out = []; let cur = null; let i = 0
   const push = () => { if (cur !== null) out.push(cur); cur = null }
-  const lit = (ch) => (/[*?[\]\\!^-]/.test(ch) ? '\\' + ch : ch)
+  const lit = (ch) => (/[*?[\]\\!^()|-]/.test(ch) ? '\\' + ch : ch)
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
@@ -1068,42 +1156,63 @@ function expandedWords(text) {
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
 // cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
+// Each segment carries zsh: whether zsh reads its text (the command itself, and what it hands on unless the
+// command is another shell), since only zsh reads glob qualifiers (F13).
 function textsOf(command, cmdVars = null) {
-  const queue = [{ text: String(command ?? ''), depth: 0 }]
+  const queue = [{ text: String(command ?? ''), depth: 0, zsh: true }]
   const seen = new Set()
   const out = []
   out.funcs = new Set()
   while (queue.length) {
-    const { text, depth, arith } = queue.shift()
-    // an arithmetic text is judged apart: the same text in backticks is a command
-    if (seen.has((arith ? '$((' : '') + text)) continue
-    seen.add((arith ? '$((' : '') + text)
+    const { text, depth, arith, zsh } = queue.shift()
+    // an arithmetic text is judged apart: the same text in backticks is a command; a zsh text apart from another
+    // shell's
+    const key = (arith ? '$((' : '') + (zsh ? 'z:' : 'o:') + text
+    if (seen.has(key)) continue
+    seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
     const lift = liftSubstitutions(text)
-    lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, arith: text.startsWith('$((', lift.innerAts[k]) }))
+    lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
-    for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1 })
     const quoted = shellSegments(lift.stripped)
     const segs = quoted
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
       : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
-    const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep }))
+    // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
+    // reads that body only when it is fed to zsh, and then it is judged as a text of its own
+    const hereAt = []
+    let from = 0
+    for (const s of segs) for (const b of s.bodies) { const at = lift.stripped.indexOf(b, from); if (at !== -1) { hereAt.push([at, at + b.length]); from = at + b.length } }
+    for (const d of functionDefs(lift.stripped)) {
+      const inHere = hereAt.some(([a, z]) => d.bodyStart >= a && d.bodyStart < z)
+      queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere })
+    }
+    const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
     for (const p of cmdVars ? parsed : []) {
       const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
       if (m && typeof cmdVars[m[1]] === 'string') p.cmd = lc(basename(cmdVars[m[1]]))
     }
     const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
+    const pipedZsh = parsed.some((p) => /^zsh5?$/.test(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
     for (const p of parsed) {
-      if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1 })
+      // a body p hands on is read by zsh when p is zsh, or p runs in zsh and is no other shell
+      const shellOf = [p.cmd, lc(basename(p.words[0] ?? ''))].find((c) => SHELLS.has(c))
+      const hands = shellOf === undefined ? zsh : /^zsh5?$/.test(shellOf)
+      // a quoted word is shell text zsh reads when p is zsh, a zsh reads it from the pipe, or p is a text runner:
+      // eval or trap in a zsh text, another (su, tmux, xargs, ...) through a shell that may be zsh. A plain program
+      // behind a wrapper (`timeout 110 q.sh "select max(x)"`) takes it as an argument.
+      const wordsZsh = shellOf !== undefined ? hands
+        : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (p.cmd === 'eval' || p.cmd === 'trap' ? zsh : true))
+      if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
         // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
         const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
         for (const w of p.words) {
           if (!/\s/.test(w)) continue
-          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1 })
+          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wordsZsh })
         }
       }
     }
@@ -1663,10 +1772,18 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     }
     // (b) running from a ledger path (as a word, as the cwd, or fed through a pipe), and copies out of one
     if (!ledger.length) continue
+    // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one.
+    // Only in a text zsh reads: no other shell has qualifiers.
+    const qual = (q, words) => words.find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('code'))
+    const coded = p.zsh ? qual(p, p.words) : undefined
+    if (coded) return deny(`\`${coded}\` carries a zsh glob qualifier that runs code for each match, while the download ledger holds foreign downloads. Write the paths literally, without the qualifier.`)
+    const renamed = (q) => !q.zsh ? undefined : pathWordsOf(q).find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('name'))
+    const opaque = isRun ? renamed(p) ?? (pipedIn(i) ? renamed(segs[i - 1]) : undefined) : undefined
+    if (opaque) return deny(`\`${nameOf(p)}\` takes \`${opaque}\`, whose zsh glob qualifier changes the name, so the gate cannot read the path, while the download ledger holds foreign downloads. Write the path literally, without the qualifier.`)
     const e = tainted[i] ?? cwdHit
     if (isRun) {
       if (e) return deny(`\`${nameOf(p)}\` would run code from ${e.path}, which was fetched from a foreign source (download ledger). It may be read (cat, head, the Read tool), not run, built, installed or sourced.`)
-      if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable or substitution) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
+      if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable, a substitution or a zsh glob qualifier) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
     }
     if (!e) continue
     const kind = safeKind(p, texts.funcs)
