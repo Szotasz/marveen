@@ -519,9 +519,9 @@ describe('a glob over more than 64 entries', () => {
       const items = Array.from({ length: 70 }, (_, k) => 'x' + k).join(',')
       const zz = join(many, 'zz'); writeFileSync(join(zz, 'install.sh'), 'echo hi')
       expect(withLedger(`cat ${many}/{${items},zz}/install.sh | bash`, zz).allow).toBe(true)
-      // a pattern that does not compile matches every entry and keeps the cut at 64, as before: walked whole, it read
-      // every level of the tree under an inline code text (1.5 s on the corpus)
-      expect(withLedger(`bash ${many}/[z-a]/install.sh`, zz).allow).toBe(true)
+      // a pattern that does not compile matches every entry; with the ledger it is not cut at 64 either (Samu F11 review
+      // 6435125121), the walk is bounded by GLOB_WALK (the strict side: bash reaches nothing through `[z-a]`)
+      expect(withLedger(`bash ${many}/[z-a]/install.sh`, zz).allow).toBe(false)
     } finally { rmSync(many, { recursive: true, force: true }) }
   })
 })
@@ -758,6 +758,28 @@ describe('a bracket class with a collating or equivalence element', () => {
       // a plain class that leaves the file out still passes
       expect(withLedger(`bash ${dl}/[x]nstall.sh`, file).allow).toBe(true)
     } finally { rmSync(dl, { recursive: true, force: true }) }
+  })
+
+  // Samu F11 review (6435125121): such a part kept the cut at 64, so in a bigger folder a recorded path sorted after
+  // the 64th passed (bash reaches it)
+  it('reaches a recorded path past the 64th entry', () => {
+    const many = join(W, 'dlcls91'); mkdirSync(many)
+    for (let k = 0; k < 90; k++) writeFileSync(join(many, 'a' + String(k).padStart(2, '0')), '')
+    const file = join(many, 'install.sh'); writeFileSync(file, 'echo hi')
+    const manyd = join(W, 'dlcls91d'); for (let k = 0; k < 90; k++) mkdirSync(join(manyd, 'a' + String(k).padStart(2, '0')), { recursive: true })
+    mkdirSync(join(manyd, 'zz')); const deep = join(manyd, 'zz', 'install.sh'); writeFileSync(deep, 'echo hi')
+    const other = join(W, 'dlcls91o'); mkdirSync(other); const elsewhere = join(other, 'install.sh'); writeFileSync(elsewhere, 'echo hi')
+    try {
+      for (const cmd of [`bash ${many}/[[.i.]]nstall.sh`, `bash ${many}/[[=i=]]nstall.sh`, `bash ${many}/[![=x=]]nstall.sh`,
+        `cat ${many}/[[.i.]]nstall.sh | bash`]) {
+        expect(withLedger(cmd, file).allow, cmd).toBe(false)
+      }
+      expect(withLedger(`bash ${manyd}/[[.z.]]z/install.sh`, deep).allow).toBe(false)
+      // a reader passes, and a recorded path elsewhere does not make the word a hit
+      expect(withLedger(`cat ${many}/[[.i.]]nstall.sh`, file).allow).toBe(true)
+      expect(withLedger(`bash ${many}/[[.i.]]nstall.sh`, elsewhere).allow).toBe(true)
+      expect(withLedger(`bash ${manyd}/[[.z.]]z/install.sh`, elsewhere).allow).toBe(true)
+    } finally { for (const d of [many, manyd, other]) rmSync(d, { recursive: true, force: true }) }
   })
 })
 
