@@ -628,7 +628,7 @@ function expandWord(w, home, vars = {}) {
       if (v === undefined) return [null]
       // F19 (Samu 49502): a subscript of an array (`$a[2]`, `${a[2]}`, `${a[@]}`) stands for any one of its values
       let end = m.index + m[0].length
-      const sub = Array.isArray(v) && (m[0].startsWith('${') && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]\}/ : /^\\?\[[^\]]*\]/).exec(x.slice(end))
+      const sub = Array.isArray(v) && !v.scalar && (m[0].startsWith('${') && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]\}/ : /^\\?\[[^\]]*\]/).exec(x.slice(end))
       if (sub) end += sub[0].length
       return (Array.isArray(v) ? v : [v]).map((val) => x.slice(0, m.index) + val + x.slice(end))
     })
@@ -1048,7 +1048,7 @@ function qualifierKinds(g) {
 function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined, zsh = null) {
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
-  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
+  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map(eb), { scalar: vars[k].scalar }) : eb(vars[k])
   const g = glob ?? eb(word)
   if (qualifierKinds(g).some((k) => k !== 'select')) return null
   const q = qualifierOf(g)
@@ -1394,6 +1394,15 @@ function textsOf(command, cmdVars = null) {
 function varsOf(texts, home) {
   const vars = {}
   const bad = new Set()
+  // F19 r3 (Samu 49641): a name given values more than once (`a=1; a=D`, `a=(); a+=(D)`, `a=(x); a=(D)`, `a[1]=D`)
+  // stands for any of them, as a loop variable's values do; it was unknown, and an unknown part reached no path. A name
+  // only plain assignments gave several values to keeps its subscript literal (`.scalar`).
+  const arrays = new Set()
+  const unite = (name, vals, scalar) => {
+    if (!scalar) arrays.add(name)
+    const all = [...new Set([...(name in vars ? [vars[name]].flat() : []), ...vals])]
+    vars[name] = !arrays.has(name) && all.length === 1 ? all[0] : Object.assign(all, { scalar: !arrays.has(name) })
+  }
   for (const parsed of texts) {
     for (const p of parsed) {
       if (p.words[0] === 'for' && p.words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[1] ?? '')) {
@@ -1409,19 +1418,28 @@ function varsOf(texts, home) {
       if (ak !== -1 && p.words.slice(0, ak).every((w) => /^(?:export|local|typeset|declare|readonly|-[A-Za-z]+)$/.test(w))) {
         const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(p.words[ak])[0]
         const els = p.words.slice(ak).map(arrayElementOf).filter((x) => x !== '').map((x) => expandWord(x, home, vars))
-        const prior = /^[^=]*\+=/.test(p.words[ak]) && name in vars ? [vars[name]].flat() : []
-        if (els.includes(null) || (!prior.length && name in vars)) bad.add(name)
-        else vars[name] = [...prior, ...els.flat()]
+        if (els.includes(null)) bad.add(name)
+        else unite(name, els.flat(), false)
+        continue
+      }
+      // F19 r3 (Samu 49641): zsh's `set -A a x y` binds an array as `a=(x y)` does
+      if (p.words[0] === 'set' && p.words[1] === '-A' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[2] ?? '')) {
+        const els = p.words.slice(3).map((x) => expandWord(x, home, vars))
+        if (els.includes(null)) bad.add(p.words[2])
+        else unite(p.words[2], els.flat(), false)
         continue
       }
       const ws = p.words[0] === 'export' ? p.words.slice(1) : p.words
-      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))) continue
+      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(w))) continue
       for (const w of ws) {
         const eq = w.indexOf('=')
-        const name = w.slice(0, eq)
+        const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(w)[0]
         const v = expandWord(w.slice(eq + 1), home, vars)
-        if (v === null || v.length !== 1 || (name in vars && vars[name] !== v[0])) bad.add(name)
-        else vars[name] = v[0]
+        // an element assignment (`a[1]=x`) adds a value to the array; `+=` on a plain variable appends to each value
+        const element = w[name.length] === '['
+        const plus = !element && w[eq - 1] === '+'
+        if (v === null || v.length !== 1) bad.add(name)
+        else unite(name, plus ? (name in vars ? [vars[name]].flat() : ['']).map((x) => x + v[0]) : v, !element)
       }
     }
   }
