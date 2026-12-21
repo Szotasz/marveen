@@ -268,7 +268,52 @@ describe('Samu\'s named tests', () => {
     expect(out).toBe('old_mxd')
     expect(alerts).toHaveLength(1)
     expect(alerts[0]).toContain('[skill_approve]')
+    // follow-up (Samu 48825 3): a Gromzo-only request is never pointed at the dashboard
+    expect(alerts[0]).not.toContain('a dashboardon dönthető el')
+    expect(alerts[0]).toContain('csak a Gromzo-appban hagyható jóvá, a dashboardon nem: az mxd frissítése után add be újra')
     expect(db.getApprovalGromzoPost(aid)).toBeUndefined()
+  })
+})
+
+describe('the #3723 follow-up (Samu 48825)', () => {
+  it('an interrupted Gromzo consume of a skill_approve request is not pointed at the dashboard', async () => {
+    const { aid } = await filed('megszakadt-fogyasztas')
+    const a = db.getApproval(aid)!
+    db.recordApprovalGromzoPost(aid, MXD_HASH, a.content_hash!)
+    expect(db.moveApprovalGromzoPost(aid, 'pending', 'consuming')).toBe(true)
+    const alerts: string[] = []
+    expect(realGromzo.sweepGromzoConsumingOnStart({ call: async () => ({ ok: false }) as any, alert: (t) => { alerts.push(t) } })).toEqual([aid])
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toContain('[skill_approve]')
+    expect(alerts[0]).not.toContain('dashboard')
+    expect(alerts[0]).toContain('csak a Gromzo-appban hagyható jóvá: ha még kell, add be újra')
+  })
+
+  it('a long file list: the first FILE_NAMES_SHOWN names, then the rest counted; the head keeps the full count', async () => {
+    const { renderSkillApprove, FILE_NAMES_SHOWN, skillApproveSpecOf } = await import('../web/skill-approve-spec.js')
+    const pid = propose('sok-fajl')
+    const spec = skillApproveSpecOf(q.getPending(pid)!)
+    const report = { findings: [], findingsTruncated: false }
+    const files = Array.from({ length: FILE_NAMES_SHOWN + 5 }, (_, i) => `ref/f${i}.md`)
+    const hu = renderSkillApprove(spec, files, report, 'e'.repeat(64), 'hu').split('\n').find((l) => l.startsWith('Fájlok'))!
+    expect(hu).toBe(`Fájlok (${FILE_NAMES_SHOWN + 5}): ${files.slice(0, FILE_NAMES_SHOWN).join(', ')}, és még 5`)
+    const en = renderSkillApprove(spec, files, report, 'e'.repeat(64), 'en').split('\n').find((l) => l.startsWith('Files'))!
+    expect(en.endsWith(`f${FILE_NAMES_SHOWN - 1}.md, and 5 more`)).toBe(true)
+    // at the bound: every name, no tail
+    const exact = files.slice(0, FILE_NAMES_SHOWN)
+    expect(renderSkillApprove(spec, exact, report, 'e'.repeat(64), 'hu')).toContain(`Fájlok (${FILE_NAMES_SHOWN}): ${exact.join(', ')}\n`)
+  })
+
+  it('Dani 48817: U+061C and U+FFF9-FFFB in a file name are unsafe too: shown as <U+...>, the skill not approvable', async () => {
+    expect(q.safeFileName('a\u061Cb\uFFF9c\uFFFAd\uFFFBe.md')).toBe('a<U+61C>b<U+FFF9>c<U+FFFA>d<U+FFFB>e.md')
+    for (const [i, bad] of ['f\u061C.md', 'g\uFFF9rejtett\uFFFBx.md', 'h\uFFFA.md'].entries()) {
+      const pid = propose(`dani-kodpont-${i}`)
+      writeFileSync(join(q.pendingRoot(), pid, 'skill', bad), 'x\n')
+      const p = q.getPending(pid)!
+      expect(p.approvable, JSON.stringify(bad)).toBe(false)
+      expect(p.report.unreviewable).toEqual([q.safeFileName(bad)])
+      expect((await request(pid)).status).toBe(409)
+    }
   })
 })
 

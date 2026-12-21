@@ -12,7 +12,9 @@ export const SKILL_APPROVE_CATEGORY = 'skill_approve'
 
 /** id, name, hash: the quarantined skill the owner approves (the hash binds its files). proposed_by: the agent that
  *  proposed it, null when the proposal carried none. replaces: a replacement of a live skill, not a new one. target:
- *  where it goes live (who sees it). */
+ *  where it goes live (who sees it). proposed_by is the only card field the skill hash (skillDirHash) does not cover:
+ *  the card shows the proposer recorded at filing (bound by this spec's content hash), and approvePending does not
+ *  compare it, so a proposer changed since does not stop the skill going live. */
 export interface SkillApproveSpec { id: string; name: string; hash: string; proposed_by: string | null; replaces: boolean; target: SkillTarget }
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
@@ -59,6 +61,16 @@ export function scanSummary(report: Pick<PendingSkill['report'], 'findings' | 'f
   return { strong, audit, strongNames: [...names].sort(), truncated: report.findingsTruncated }
 }
 
+/** The most file names on the card's one Files line (the mxd row's length bound is not measured); the rest is
+ *  counted. The count in the line's head is always the full one. */
+export const FILE_NAMES_SHOWN = 20
+
+function fileList(files: string[], hu: boolean): string {
+  if (files.length <= FILE_NAMES_SHOWN) return files.join(', ')
+  const more = files.length - FILE_NAMES_SHOWN
+  return `${files.slice(0, FILE_NAMES_SHOWN).join(', ')}${hu ? `, és még ${more}` : `, and ${more} more`}`
+}
+
 function targetText(t: SkillTarget, hu: boolean): string {
   if (t.scope === 'global') return hu ? 'globális (minden ügynök látja)' : 'global (every agent sees it)'
   if (t.scope === 'project') return hu ? 'a projekt mappája (minden ügynök látja)' : 'the project folder (every agent sees it)'
@@ -81,7 +93,7 @@ export function renderSkillApprove(spec: SkillApproveSpec, files: string[], repo
       ? `Javasolta: ${spec.proposed_by ?? 'nincs megnevezve'}.`
       : `Proposed by: ${spec.proposed_by ?? 'not named'}.`,
     `${hu ? 'Hatókör' : 'Scope'}: ${targetText(spec.target, hu)}`,
-    `${hu ? 'Fájlok' : 'Files'} (${files.length}): ${files.join(', ')}`,
+    `${hu ? 'Fájlok' : 'Files'} (${files.length}): ${fileList(files, hu)}`,
     scan,
     hu
       ? 'Ha jóváhagyod: a skill pontosan ezzel a tartalommal élesedik, a karanténban látható fájlokkal. Ha közben megváltozott, nem élesedik.'
