@@ -526,6 +526,79 @@ describe('a glob over more than 64 entries', () => {
   })
 })
 
+// Samu 106851 (A): a walk past GLOB_WALK entries fell back to the walk cut at 64, so a runner passed when the recorded
+// path lay beyond the cut; the ledger paths are now matched against the whole pattern.
+describe('a glob walk past its budget', () => {
+  const fill = (dir, n) => { for (let i = 0; i < n; i++) { const d = join(dir, String(i).padStart(3, '0')); mkdirSync(d, { recursive: true }); for (let k = 0; k < 100; k++) writeFileSync(join(d, 'o' + k), '') } }
+  it('still finds a recorded path', () => {
+    const big = join(W, 'walkbig'); mkdirSync(big)
+    try {
+      fill(join(big, '.git', 'objects'), 210)
+      fill(join(big, 'node_modules'), 210)
+      const deep = join(big, 'zz', 'x'); mkdirSync(deep, { recursive: true }); const f = join(deep, 'install.sh'); writeFileSync(f, 'echo hi')
+      for (const cmd of [`bash ${big}/**/install.sh`, `cat ${big}/**/install.sh | bash`, `bash ${big}/**/x/inst[a-z]ll.sh`, `bash ${big}/*/*/install.sh`]) {
+        expect(withLedger(cmd, f).allow, cmd).toBe(false)
+      }
+      // a reader passes, and a pattern the recorded path does not fit passes too (no denial in a big repo)
+      expect(withLedger(`cat ${big}/**/install.sh`, f).allow).toBe(true)
+      expect(withLedger(`ls ${big}/**/install.sh`, f).allow).toBe(true)
+      expect(withLedger(`bash ${big}/**/setup.sh`, f).allow).toBe(true)
+      expect(withLedger(`bash ${big}/**/y/install.sh`, f).allow).toBe(true)
+      // `**` is zero folders too; a glob part is read as a class, not as any name
+      expect(withLedger(`bash ${big}/**/zz/x/install.sh`, f).allow).toBe(false)
+      const late = join(big, 'node_modules', '209', 'install.sh'); writeFileSync(late, 'echo hi')
+      expect(withLedger(`bash ${big}/node_modules/*/**/install.sh`, late).allow).toBe(false)
+      rmSync(late)
+      expect(withLedger(`bash ${big}/**/x/inst[0-9]ll.sh`, f).allow).toBe(true)
+      // the start written through a symlink (matched in the form the disk stores), and a path recorded through a
+      // symlink outside the start (its real form counts)
+      const startLink = join(W, 'walkbiglink'); symlinkSync(big, startLink)
+      expect(withLedger(`bash ${startLink}/**/install.sh`, f).allow).toBe(false)
+      rmSync(startLink)
+      const outLink = join(W, 'walkzzlink'); symlinkSync(join(big, 'zz'), outLink)
+      expect(withLedger(`bash ${big}/**/install.sh`, join(outLink, 'x', 'install.sh')).allow).toBe(false)
+      rmSync(outLink)
+      // a recorded folder the word does not name: the pattern goes on below it
+      const vend = join(big, 'zz', 'vend'); mkdirSync(vend)
+      expect(withLedger(`bash ${big}/**/install.sh`, vend).allow).toBe(false)
+      expect(withLedger(`cat ${big}/**/install.sh`, vend).allow).toBe(true)
+      rmSync(vend, { recursive: true, force: true })
+      // the recorded folder itself brings the entries (the pattern goes on below the recorded path)
+      const dl = join(W, 'walkdl'); mkdirSync(dl); fill(join(dl, 'vendor'), 210)
+      const g = join(dl, 'vendor', '209', 'install.sh'); writeFileSync(g, 'echo hi')
+      expect(withLedger(`bash ${dl}/**/install.sh`, dl).allow).toBe(false)
+      expect(withLedger(`cat ${dl}/**/install.sh | bash`, dl).allow).toBe(false)
+      expect(withLedger(`cat ${dl}/**/install.sh`, dl).allow).toBe(true)
+      rmSync(dl, { recursive: true, force: true })
+      // a symlink the walk met at a level it follows is resolved: its target outside the start is matched too
+      const ext = join(W, 'walkext'); mkdirSync(join(ext, 'sub'), { recursive: true }); const h = join(ext, 'sub', 'run.sh'); writeFileSync(h, 'echo hi')
+      // (the link sorts after the 64 entries the cut walk keeps, so only the resolved link finds it)
+      const nm = join(big, 'node_modules'); const zl = join(nm, 'zzlink'); symlinkSync(ext, zl)
+      expect(withLedger(`bash ${nm}/**/sub/run.sh`, h).allow).toBe(false)
+      expect(withLedger(`bash ${nm}/*/**/sub/run.sh`, h).allow).toBe(false)
+      expect(withLedger(`bash ${nm}/**/other.sh`, h).allow).toBe(true)
+      // a link into a recorded folder: whatever it reaches lies under it
+      expect(withLedger(`bash ${nm}/**/other.sh`, join(ext, 'sub')).allow).toBe(false)
+      expect(withLedger(`bash ${nm}/*/**/other.sh`, ext).allow).toBe(false)
+      // a glob part after the link is matched against the target's content
+      expect(withLedger(`bash ${nm}/*/*/run.sh`, h).allow).toBe(false)
+      expect(withLedger(`bash ${nm}/*/*/other.sh`, h).allow).toBe(true)
+      rmSync(zl)
+      // a link to a folder below a recorded one
+      symlinkSync(join(ext, 'sub'), zl)
+      expect(withLedger(`bash ${nm}/**/other.sh`, ext).allow).toBe(false)
+      rmSync(zl)
+      expect(withLedger(`bash ${nm}/**/sub/run.sh`, h).allow).toBe(true)
+      // KNOWN LIMIT (Samu 106865 a): a symlink outside the recorded content, in a folder the walk had not reached when it
+      // stopped, is not seen; this pins today's verdict so a later change moves it on purpose
+      mkdirSync(join(nm, 'zzz')); symlinkSync(ext, join(nm, 'zzz', 'l'))
+      expect(withLedger(`bash ${nm}/*/*/sub/run.sh`, h).allow).toBe(true)
+      rmSync(join(nm, 'zzz'), { recursive: true, force: true })
+      rmSync(ext, { recursive: true, force: true })
+    } finally { rmSync(big, { recursive: true, force: true }) }
+  })
+})
+
 // GLOBESCAPE1220: the glob part was escaped in two passes since #3708, the second doubled the first's backslash, so
 // `*.sh` matched no entry and a recorded file behind it passed.
 describe('a glob part with a RegExp character', () => {

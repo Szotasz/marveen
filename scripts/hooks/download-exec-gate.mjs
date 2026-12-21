@@ -87,8 +87,9 @@
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
 // Read and Write tools copying a downloaded text into an own file, a brace word that stands for more than 64 paths (cut
-// at 64: a recorded path after it passes; checked in a runner it denied inline code texts, Samu F4 / 106573) and a glob
-// whose walk reads more than GLOB_WALK entries (it falls back to the walk cut at 64), a recorded path written out inside
+// at 64: a recorded path after it passes; checked in a runner it denied inline code texts, Samu F4 / 106573), a glob
+// whose walk reads more than GLOB_WALK entries and reaches a recorded path through a symlink outside the recorded content
+// that the walk had not met yet (walkedOut matches the paths, Samu 106851), a recorded path written out inside
 // a longer word in another case when the path has no ASCII letter to test the disk's folding with (Samu F7: the walk
 // itself compares in disk form), `pnpm exec`, `node --import <URL>`, or other
 // package managers (cargo install, go install, brew), a command word taken from a variable in other ways than the one
@@ -106,7 +107,7 @@
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies.
 
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -655,15 +656,77 @@ function braces(w) {
 // level is cut at 64, since a recorded path sorted after the 64th was never checked (`bash many/*/install.sh` in a
 // folder of 82). The last level's matches are kept only when they lie at or under a ledger path (under(), the real
 // path too), so the list is as long as the hits. Earlier levels are not narrowed by the ledger: a folder may reach it
-// through a symlink further down. A walk past GLOB_WALK entries falls back to the cut walk (as before, a limit).
+// through a symlink further down. A walk past GLOB_WALK entries is answered by walkedOut().
 const GLOB_WALK = 20000
-class WalkedOut extends Error {}
+class WalkedOut extends Error {
+  constructor(links) { super('walked out'); this.links = links }
+}
 function globbed(abs, ledger = null) {
   if (!/[*?[]/.test(abs)) return [abs]
   if (ledger) {
-    try { return globWalk(abs, ledger) } catch (e) { if (!(e instanceof WalkedOut)) throw e }
+    try { return globWalk(abs, ledger) } catch (e) {
+      if (!(e instanceof WalkedOut)) throw e
+      return [...walkedOut(abs, ledger, e.links), ...globWalk(abs, null)]
+    }
   }
   return globWalk(abs, null)
+}
+// Samu 106851 (A): a walk past GLOB_WALK entries fell back to the walk cut at 64, so a recorded path beyond the cut
+// passed a runner, and the downloaded content can bring the entries itself. Here every ledger path, in its path and its
+// real form, is matched against the whole pattern instead: `**`
+// is zero or more folders (a hidden one too, as the walk reads it), a glob part is read by globRx, and a ledger path the
+// pattern could still go on below counts when it is a folder (the glob may reach a file inside it). A symlink the walk
+// met at a level it follows (depth 0 of `**`, a glob part's match) is resolved: a ledger path at or above its target
+// counts, and one below it when the rest of the pattern fits. Not seen: a symlink past the point the walk stopped that
+// lies outside the recorded content (one inside it, as a downloaded tree brings, is matched by its path).
+function walkedOut(abs, ledger, links) {
+  const parts = abs.split('/').filter(Boolean)
+  const fixed = []
+  for (const part of parts) { if (/[*?[]/.test(part)) break; fixed.push(part) }
+  const tests = parts.map((part, pi) => {
+    if (part === '**' && pi < parts.length - 1) return '**'
+    if (!/[*?[]/.test(part)) return (n) => n === part
+    const lone = part.replace(/\[/g, (m, i) => (part.indexOf(']', i + 1) === -1 ? '\\[' : m))
+    try { const rx = new RegExp('^' + globRx(lone) + '$'); return (n) => rx.test(n) } catch { return () => true }
+  })
+  // the pattern with its fixed start in the form the disk stores (the ledger keeps that form as `real`)
+  const start = '/' + fixed.join('/')
+  const starts = [...new Set([start, diskForm(start)])]
+  const fits = (comps, from, folder) => {
+    if (from > parts.length) return false
+    const seen = new Map()
+    const go = (pi, ci) => {
+      const key = pi * 4096 + ci
+      if (seen.has(key)) return seen.get(key)
+      let r
+      // the whole path is matched, or (a recorded folder) the pattern goes on below it
+      if (ci === comps.length) r = pi === parts.length || folder
+      else if (pi === parts.length) r = false
+      else if (tests[pi] === '**') r = go(pi + 1, ci) || go(pi, ci + 1)
+      else r = tests[pi](comps[ci]) && go(pi + 1, ci + 1)
+      seen.set(key, r)
+      return r
+    }
+    return go(from, 0)
+  }
+  const isFolder = (x) => { try { return statSync(x).isDirectory() } catch { return false } }
+  // the roots a match can lie under: the fixed start (both forms), and each symlink's target with the part it continues at
+  const roots = [...starts.map((st) => ({ at: st, from: fixed.length, link: false }))]
+  for (const l of links) {
+    try { roots.push({ at: realpathSync.native(l.path), from: l.from, link: true }) } catch {}
+  }
+  const hits = []
+  for (const e of ledger) {
+    for (const x of [e.path, e.real].filter(Boolean)) {
+      for (const { at, from, link } of roots) {
+        // a link's target inside the recorded path: whatever it reaches lies under it
+        if (link && (x === at || at.startsWith(x + '/'))) { hits.push(e.path); continue }
+        if (!(x === at || x.startsWith(at === '/' ? '/' : at + '/'))) continue
+        if (fits(x.slice(at.length).split('/').filter(Boolean), from, isFolder(x))) hits.push(e.path)
+      }
+    }
+  }
+  return [...new Set(hits)]
 }
 // Samu F8 (48386) / card F2: a bracket class is read as the shell reads it. `[!x]` and `[^x]` negate (as a RegExp the
 // `!` was a member and the `^` was escaped to one, so the class matched the opposite of the shell's), a leading `]` is a
@@ -705,6 +768,7 @@ function globRx(lone) {
 }
 function globWalk(abs, ledger) {
   let walked = 0
+  const links = [] // symlinks met at a level the walk follows, with the pattern part their target continues at
   let found = ['/']
   const parts = abs.split('/').filter(Boolean)
   for (let pi = 0; pi < parts.length; pi++) {
@@ -722,7 +786,8 @@ function globWalk(abs, ledger) {
           let ents
           try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
           walked += ents.length
-          if (ledger && walked > GLOB_WALK) throw new WalkedOut()
+          if (depth === 0) for (const e of ents) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi })
+          if (ledger && walked > GLOB_WALK) throw new WalkedOut(links)
           return ents.filter((e) => e.isDirectory() || (depth === 0 && e.isSymbolicLink())).map((e) => join(d, e.name))
         })
         if (!ledger && (all.length >= 64 || walked > GLOB_WALK)) break
@@ -739,11 +804,13 @@ function globWalk(abs, ledger) {
     let rx
     try { rx = new RegExp('^' + globRx(lone) + '$') } catch { rx = { test: () => true, any: true } }
     found = found.flatMap((d) => {
-      let names
-      try { names = readdirSync(d) } catch { return [] }
-      walked += names.length
-      if (ledger && walked > GLOB_WALK) throw new WalkedOut()
-      return names.filter((n) => rx.test(n)).map((n) => join(d, n))
+      let ents
+      try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
+      walked += ents.length
+      const hit = ents.filter((e) => rx.test(e.name))
+      for (const e of hit) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi + 1 })
+      if (ledger && walked > GLOB_WALK) throw new WalkedOut(links)
+      return hit.map((e) => join(d, e.name))
     })
     // a pattern that does not compile matches every entry: it keeps the cut at 64 here too, as before (Samu 106573 (2))
     if (!ledger || rx.any) found = found.slice(0, 64)
