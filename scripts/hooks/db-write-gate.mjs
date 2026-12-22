@@ -1555,9 +1555,10 @@ function shellRunsOnly(segs, k, targets, text) {
 }
 
 // GATEKDOC1222: the text of a written script that only a python, node, perl, ruby or php runs, without the marks of the block
-// comments in it: an opener that stands alone (`/*`, `/**`), its closer, and the `*` that starts a line between them. A script
-// that edits Kotlin, Java, JS or CSS holds them, and none is a path there. What the comment says is still read, and so is an
-// opener with no closer after it, a mark that goes on (`/**/x`, `/*x`, `*/x`), and every text a shell may run.
+// comments in it: an opener (`/*`, `/**`) before a space, a tab or the end of its line, its closer, and
+// the `*` that starts a line between them. A script that edits Kotlin, Java, JS or CSS holds them, and none is a path there.
+// What the comment says is still read, and so is an opener with no closer after it or with anything else right behind it, a
+// closer that goes on, and every text a shell may run.
 const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
 function withoutCommentMarks(text, segs, k, targets) {
   let seen = false
@@ -1571,7 +1572,7 @@ function withoutCommentMarks(text, segs, k, targets) {
   if (!seen) return text
   let out = ''
   let from = 0
-  for (const m of text.matchAll(/(?<![^\s'"`(,;])\/\*{1,2}(?![^\s'"`),;])/g)) {
+  for (const m of text.matchAll(/(?<![^\s'"`(,;])\/\*{1,2}(?=[ \t\n])/g)) {
     if (m.index < from) continue // inside the comment just read
     const body = m.index + m[0].length
     const end = text.indexOf('*/', body)

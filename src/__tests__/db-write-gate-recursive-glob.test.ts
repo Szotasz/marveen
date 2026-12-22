@@ -110,6 +110,13 @@ describe('2. a block comment in a script an interpreter runs names no path', () 
 
   it.each([
     ['an opener with no closer is a pattern', written("import glob\nglob.glob('/**', recursive=True)")],
+    ['an opener with no closer, words on its line', written("import os\nos.system('rm -rf /** x')")],
+    ['a pattern that ends its quoted text, a closer below', written("import os\nos.system('rm -rf /*')\n# end */")],
+    ['a pattern that ends its quoted text, a closer beside it', "cat > @B@/wt/x.pl <<'EOF'\nsystem('rm -rf /*'); # */\nEOF\nperl @B@/wt/x.pl"],
+    ['a pattern that ends its quoted text, a write and a closer below', written("import glob\nfor f in glob.glob('/**', recursive=True):\n    open(f, 'w').write('')\ns = ' */'")],
+    ['a pattern before a comma', written("import os\nos.system('rm -rf {x,/*,y}')\ns = ' */'")],
+    ['a pattern before a semicolon', written("import os\nos.system('rm -rf /*; ls')\ns = ' */'")],
+    ['a pattern before a bracket', written("import os\nos.system('(rm -rf /*)')\ns = ' */'")],
     ['a pattern that goes on after the opener', written("s = '/** doc */'\nimport glob\nglob.glob('/**/store/autonomy-config.json', recursive=True)")],
     ['such a pattern with a closer after it', written("import glob\nglob.glob('/**/store/autonomy-config.json', recursive=True)\ns = 'end */'")],
     ['a protected path inside the comment', written(edit('/** @ROOT@/store/autonomy-config.json */'))],
