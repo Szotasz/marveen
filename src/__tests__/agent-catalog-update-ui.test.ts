@@ -508,6 +508,26 @@ describe('the dialog, PR-B', () => {
     expect(running.overlay.closed).toBe(true)
   })
 
+  it('V8: the restart offer goes by the agent as it is after the apply, not as it was when the catalog loaded', async () => {
+    const row = (running: boolean) => ok([{ name: 'videos', running, package: { slug: 'videos', version: '1.1.0' } }])
+    // the answer arrived, and the answer was lost (measured): the same rule
+    for (const apply of [DONE, 'throw'] as Reply[]) {
+      const started = await runApply(dialogEnv({ check: [ok(PLAIN)], apply: [apply], agents: [row(true)] }), PLAIN, { ...INST, running: false })
+      expect(buttonByText(started.body, EN['agentCatalog.upd.restart_now'])).toHaveLength(1)
+      const stopped = await runApply(dialogEnv({ check: [ok(PLAIN)], apply: [apply], agents: [row(false)] }), PLAIN)
+      expect(buttonByText(stopped.body, EN['agentCatalog.upd.restart_now'])).toHaveLength(0)
+      expect(buttonByText(stopped.body, EN['agentCatalog.upd.close'])).toHaveLength(1)
+    }
+  })
+
+  it('V8: when the state cannot be read after the apply, the state from the catalog load decides', async () => {
+    for (const running of [true, false]) {
+      const ctl = await runApply(dialogEnv({ check: [ok(PLAIN)], apply: [DONE], agents: ['throw'] }), PLAIN, { ...INST, running })
+      expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.done', { version: '1.1.0' }))
+      expect(buttonByText(ctl.body, EN['agentCatalog.upd.restart_now'])).toHaveLength(running ? 1 : 0)
+    }
+  })
+
   it('Samu (#3595): an apply refused without our error field (a proxy 502) is measured like a lost answer', async () => {
     const env = dialogEnv({ check: [ok(PLAIN)], apply: [{ ok: false, body: {} }], agents: [ok([{ name: 'videos', package: { slug: 'videos', version: '1.1.0' } }])] })
     const ctl = await runApply(env, PLAIN, { ...INST, running: false })
