@@ -11,6 +11,7 @@ import { classify } from '../../scripts/hooks/bash-egress-parser.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision as mxdGate } from '../../scripts/hooks/mxd-path-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
 
@@ -263,5 +264,27 @@ describe('a comment line\'s continuation where the helper sees a heredoc the she
     expect(classify(command).deny).toBe(false)
     expect(sp(command)).toBe(false)
     expect(mx(command)).toBe(false)
+  })
+})
+
+describe('a word glued to a closed descriptor (`>&-word`) is an argument, as bash reads it', () => {
+  const mxd = (command: string) => mxdGate('Bash', { command }, { cwd: agentDir, codexHomesPaths: [join(root, 'store', 'codex-homes')] }).deny
+  const pace = (command: string) => selfPaceGate('Bash', { command }, { cwd: at('work') }).deny
+  it('bash passes the word on (measured here)', () => {
+    const argv = execFileSync('bash', ['-c', `{ f(){ printf '<%s>' "$@" >&3; }; f a >&-b 2>&-"c d"; } 3>&1`], { encoding: 'utf8' })
+    expect(argv).toBe('<a><b><c d>')
+  })
+  it.each(['>&-', '2>&-', '<&-'])('%sword: every gate that reads the command denies it', (op) => {
+    expect(denied(`rm ${op}autonomy-config.json`, 'store')).toBe(true)
+    expect(mxd(`cat ${op}${root}/store/codex-homes/cx/auth.json`)).toBe(true)
+    expect(classify(`${op}curl -s https://example.com/`).deny).toBe(true)
+    expect(pace(`${op}crontab -r`)).toBe(true)
+    expect(pace(`${op} crontab -r`)).toBe(true) // closed, then a blank: no target follows either
+  })
+  it.each(['ls work >&-', 'ls work >&- 2>&-', '(ls work >&-)', 'ls work 2>&-; echo x', 'ls >&-work', 'exec 3>&-'])('control, allowed: %s', (command) => {
+    expect(allowed(command, '.')).toBe(true)
+    expect(classify(command).deny).toBe(false)
+    expect(pace(command)).toBe(false)
+    expect(mxd(command)).toBe(false)
   })
 })
