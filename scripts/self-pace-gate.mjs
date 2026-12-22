@@ -938,7 +938,7 @@ export function substituteDefiniteCommand(command) {
   // extendedglob `W#T`, `^X`). Outside quotes only these characters may occur: [A-Za-z0-9_./@%+=,:-], blanks (space,
   // tab, newline), the separators ; & |, a standalone `[` `[[` `]` `]]` word (a test), and a `$` that is a plain
   // `$NAME` / `${NAME}` use of a name replaced here. Inside double quotes only that `$` use is allowed, and no
-  // backtick. No redirection `<` `>`: zsh runs an assignment that has only redirections as a prefix of NULLCMD, so in
+  // backtick. No redirection `<` `>` but the two below: zsh runs an assignment that has only redirections as a prefix of NULLCMD, so in
   // `W=/x &>/dev/null </dev/null; git -C "$W"` W is unset there. Anything else (`#`, `^`, `~`, `!`, `?`, `*`, a
   // backslash, `(`, `$n:u`, `$(..)`, `${W:-x}`, `$1`, another name's use) could build or set the target name, which
   // the text rules cannot see: no replacement at all, the denying behaviour of the unpatched gate.
@@ -966,8 +966,13 @@ export function substituteDefiniteCommand(command) {
       const w = /^(?:\[\[?|\]\]?)(?=[ \t\n;&|]|$)/.exec(src.slice(i))
       if (w && /(?:^|[ \t\n;&|])$/.test(src.slice(0, i))) { i += w[0].length - 1; continue }
     }
+    // DEFREDIR1223: a copy onto stdout/stderr and /dev/null write no file and set no name (`python3 $A/x.py 2>&1 | tail`)
+    const r = /^>(?:&[12]|>?[ \t]*\/dev\/null)(?=[ \t\n;&|]|$)/.exec(src.slice(i))
+    if (r) { i += r[0].length - 1; continue }
     return UNCHANGED
   }
+  // ...but not after an assignment: with no command there the name may stay unset (NULLCMD, above)
+  if (split.segs.some((s) => s.includes('>') && /^\s*[A-Za-z_]\w*\+?=/.test(s))) return UNCHANGED
   const bounds = []
   let start = 0
   for (const m of split.masked.matchAll(SEGMENT_SEP_RX)) { bounds.push([start, m.index]); start = m.index + m[0].length }
