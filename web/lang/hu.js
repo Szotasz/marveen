@@ -2087,6 +2087,7 @@ window._i18n.hu = {
   'vault.weblogin.form.origin_ph': 'https://www.pelda.hu',
   'vault.weblogin.form.username': 'Felhasználónév',
   'vault.weblogin.form.password': 'Jelszó',
+  'vault.weblogin.form.show_typed': 'A beírt érték megmutatása',
   'vault.weblogin.form.password_keep_ph': 'Üresen hagyva a régi marad',
   'vault.weblogin.form.login_url': 'Belépő oldal (opcionális)',
   'vault.weblogin.form.login_url_ph': 'https://www.pelda.hu/belepes',

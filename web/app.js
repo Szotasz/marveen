@@ -14546,6 +14546,20 @@ function _renderWebLoginAgentChecks(checked) {
     <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}</span></label>`).join('')
 }
 
+// The eye shows only what the owner has just typed into this form: a stored value never reaches the page. No typed value,
+// no button, and an emptied field is masked again.
+const WEB_LOGIN_SECRET_INPUTS = ['webLoginPassInput', 'webLoginExtraValueInput']
+
+function _setWebLoginSecretShown(id, shown) {
+  const input = document.getElementById(id)
+  const eye = document.getElementById(`${id}Eye`)
+  const on = shown && input.value !== ''
+  input.type = on ? 'text' : 'password'
+  if (!eye) return
+  eye.hidden = input.value === ''
+  eye.setAttribute('aria-pressed', String(on))
+}
+
 function openWebLoginForm(id) {
   const entry = id ? _webLogins.find(e => e.id === id) : null
   _webLoginEditingId = entry ? entry.id : null
@@ -14567,6 +14581,7 @@ function openWebLoginForm(id) {
   const extraVal = document.getElementById('webLoginExtraValueInput')
   extraVal.value = ''
   extraVal.placeholder = entry && entry.hasExtra ? t('vault.weblogin.form.password_keep_ph') : ''
+  WEB_LOGIN_SECRET_INPUTS.forEach(i => _setWebLoginSecretShown(i, false))
   const adv = document.querySelector('#webLoginPanel .web-login-advanced')
   if (adv) adv.open = !!(entry && (entry.hasExtra || entry.userSelector || entry.passSelector))
   _renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])
@@ -14581,6 +14596,7 @@ function closeWebLoginForm() {
   // The password never stays in the DOM once the form is closed or saved.
   document.getElementById('webLoginPassInput').value = ''
   document.getElementById('webLoginExtraValueInput').value = ''
+  WEB_LOGIN_SECRET_INPUTS.forEach(i => _setWebLoginSecretShown(i, false))
   document.getElementById('webLoginPanel').hidden = true
   _webLoginEditingId = null
 }
@@ -14590,6 +14606,11 @@ function closeWebLoginForm() {
   if (!newBtn) return
   newBtn.addEventListener('click', () => openWebLoginForm(null))
   document.getElementById('webLoginPanelClose')?.addEventListener('click', closeWebLoginForm)
+  for (const id of WEB_LOGIN_SECRET_INPUTS) {
+    const input = document.getElementById(id)
+    input.addEventListener('input', () => _setWebLoginSecretShown(id, input.type === 'text'))
+    document.getElementById(`${id}Eye`)?.addEventListener('click', () => _setWebLoginSecretShown(id, input.type === 'password'))
+  }
   document.getElementById('webLoginSaveBtn')?.addEventListener('click', async () => {
     const isEdit = !!_webLoginEditingId
     const origin = document.getElementById('webLoginOriginInput').value.trim()

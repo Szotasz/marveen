@@ -1495,6 +1495,7 @@ window._i18n.en = {
   'vault.weblogin.form.origin_ph': 'https://www.example.com',
   'vault.weblogin.form.username': 'Username',
   'vault.weblogin.form.password': 'Password',
+  'vault.weblogin.form.show_typed': 'Show the typed value',
   'vault.weblogin.form.password_keep_ph': 'Leave empty to keep the current one',
   'vault.weblogin.form.login_url': 'Login page (optional)',
   'vault.weblogin.form.login_url_ph': 'https://www.example.com/login',
