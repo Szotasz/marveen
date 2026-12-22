@@ -105,12 +105,13 @@
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
-// DENIED; a budget overrun denies.
+// DENIED; a budget overrun denies, and so does a decision that is not made within DECISION_DEADLINE_MS.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import { shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
@@ -1873,11 +1874,43 @@ export function appendLedger(paths, file = LEDGER_FILE, meta = {}) {
   if (lines) appendFileSync(file, lines + '\n', { mode: 0o600 })
 }
 
-function main() {
+// GATEDEADLINE1222: the decision runs in a worker thread against a deadline, as in the self-pace and db-write gates: a decision
+// that throws, never answers or outlives the deadline is a DENY, said by the main thread, which stays responsive. The limit is
+// inside every limit around the hook. DOWNLOAD_EXEC_GATE_DEADLINE_MS can only lower it.
+const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.DOWNLOAD_EXEC_GATE_DEADLINE_MS) || 5000))
+
+function decideInWorker(command, cwd) {
+  return new Promise((done, fail) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { downloadExecGateWorker: true, command, cwd } })
+    const timer = setTimeout(() => {
+      w.terminate()
+      fail(new Error(`decision exceeded ${DECISION_DEADLINE_MS} ms`))
+    }, DECISION_DEADLINE_MS)
+    w.once('message', (m) => {
+      clearTimeout(timer)
+      w.terminate()
+      const v = m?.verdict
+      if (v?.allow === true ? Array.isArray(v.record) : v?.allow === false) done(v)
+      else fail(new Error(m?.error ?? 'malformed verdict from the decision worker'))
+    })
+    w.once('error', (e) => { clearTimeout(timer); fail(e) })
+    w.once('exit', (code) => { clearTimeout(timer); fail(new Error(`decision worker exited ${code} without a verdict`)) })
+  })
+}
+
+function failClosed(e) {
+  process.stderr.write(`${TAG}: the command could not be checked (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}), so it is not allowed. If it is long or goes through many folders, split it; long text goes into a file with the Write tool first.\n`)
+  process.exit(2)
+}
+
+async function main() {
+  process.on('uncaughtException', failClosed)
+  process.on('unhandledRejection', failClosed)
   let payload
   try { payload = JSON.parse(readFileSync(0, 'utf8')) } catch { process.exit(0) }
   if (payload?.tool_name !== 'Bash') process.exit(0)
-  const verdict = decide(payload?.tool_input?.command, payload?.cwd)
+  let verdict
+  try { verdict = await decideInWorker(payload?.tool_input?.command, payload?.cwd) } catch (e) { failClosed(e) }
   if (!verdict.allow) {
     process.stderr.write(verdict.reason + '\n')
     process.exit(2)
@@ -1897,8 +1930,14 @@ function isEntryPoint() {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false }
 }
 
-if (isEntryPoint()) {
+if (!isMainThread && workerData?.downloadExecGateWorker) {
+  try {
+    parentPort.postMessage({ verdict: decide(workerData.command, workerData.cwd) })
+  } catch (e) {
+    parentPort.postMessage({ error: String(e?.message ?? e) })
+  }
+} else if (isMainThread && isEntryPoint()) {
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
   try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
-  main()
+  await main()
 }
