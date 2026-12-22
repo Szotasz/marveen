@@ -15,7 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ID="${1:-}"
 [[ "$ID" =~ ^[0-9]+$ ]] || { echo "usage: bash scripts/agent-msg-get.sh <message-id>" >&2; exit 2; }
 
-TOKEN_FILE="${ROOT}/store/.dashboard-token"
+# L1b: an agent with its own token has MARVEEN_TOKEN_FILE exported at launch (AGENT_TOKENS); unset = the shared token, as before
+TOKEN_FILE="${MARVEEN_TOKEN_FILE:-${ROOT}/store/.dashboard-token}"
 # Dashboard port: the same chain as agent-msg.sh (MARVEEN_WEB_PORT, WEB_PORT,
 # this install's .env, 3420). It was a literal 3420 (#1869). The trailing `true` keeps
 # a missing .env from ending the script under set -e/pipefail.

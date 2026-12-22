@@ -128,7 +128,7 @@ def _token_kapu(dry_run, elozmeny=None, farok=None):
     tok = os.environ.get('KARTYA_TOKEN')
     if tok is not None:
         return tok
-    tokpath = os.path.join(ROOT, 'store', '.dashboard-token')
+    tokpath = os.environ.get('MARVEEN_TOKEN_FILE') or os.path.join(ROOT, 'store', '.dashboard-token')
     if not os.path.exists(tokpath):
         # A KOMMENT-AG SAJAT MONDATOT AD AT (KOMMENTMSGFILE922): ott a token-kapu az IRAS ELOTT all,
         # tehat a letrehozo ag mondata ("a kartya MAR letrejonne") ott egyszeruen NEM IGAZ. Egy
@@ -1039,7 +1039,7 @@ def _token_vagy_none():
     tok = os.environ.get('KARTYA_TOKEN')
     if tok is not None:
         return tok
-    tokpath = os.path.join(ROOT, 'store', '.dashboard-token')
+    tokpath = os.environ.get('MARVEEN_TOKEN_FILE') or os.path.join(ROOT, 'store', '.dashboard-token')
     return open(tokpath).read().strip() if os.path.exists(tokpath) else None
 
 

@@ -31,7 +31,8 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_API = os.environ.get("APPROVALS_API", "http://localhost:3420")
-DEFAULT_TOKEN_FILE = os.path.join(ROOT, "store", ".dashboard-token")
+# L1b: MARVEEN_TOKEN_FILE (the agent's own token, exported at launch) wins; unset = the shared token, as before
+DEFAULT_TOKEN_FILE = os.environ.get("MARVEEN_TOKEN_FILE") or os.path.join(ROOT, "store", ".dashboard-token")
 
 RC_CONSUMED, RC_USAGE, RC_REFUSED, RC_NOT_FOUND = 0, 2, 3, 4
 _HASH = re.compile(r"^[0-9a-f]{64}$")

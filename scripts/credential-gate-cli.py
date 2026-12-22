@@ -82,7 +82,7 @@ def cmd_shared_remove(a):
 
 
 def post_approval(by: str, description: str, content_hash: str):
-    token_path = os.path.join(cl.store_dir(), ".dashboard-token")
+    token_path = os.environ.get("MARVEEN_TOKEN_FILE") or os.path.join(cl.store_dir(), ".dashboard-token")
     try:
         with open(token_path, encoding="utf-8") as fh:
             token = fh.read().strip()

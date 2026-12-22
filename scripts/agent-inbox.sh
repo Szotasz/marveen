@@ -32,7 +32,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-TOKEN_FILE="${ROOT}/store/.dashboard-token"
+# L1b: an agent with its own token has MARVEEN_TOKEN_FILE exported at launch (AGENT_TOKENS); unset = the shared token, as before
+TOKEN_FILE="${MARVEEN_TOKEN_FILE:-${ROOT}/store/.dashboard-token}"
 [[ -r "$TOKEN_FILE" ]] || { echo "FAIL: no dashboard token at ${TOKEN_FILE}" >&2; exit 3; }
 
 # --all (71263d15 K6.12, K6.13): the API lists BOTH directions in one page and caps the page at 200
