@@ -64,6 +64,15 @@ describe('a decision that comes stands as before', () => {
   }, 60_000)
 })
 
+describe('a long script that starts many programs is read within the deadline', () => {
+  const lines = (last: string) => `import { execSync } from 'node:child_process'\n${"execSync('ls 😀')\n".repeat(20_000)}${last}\n`
+  it.each([['no mail program', "execSync('ls')", false], ['a mail program at its end', "execSync('sendmail a')", true]])('%s', (_n, last, denied) => {
+    writeFileSync(join(dir, 'long.mjs'), lines(last))
+    const r = run('node long.mjs')
+    expect([r.status, r.stdout.includes('"deny"'), r.stderr]).toEqual([0, denied, ''])
+  }, 60_000)
+})
+
 describe('the whole decision reaches the main thread', () => {
   it('an address with no source is named in the deny', () => {
     const r = run('', { tool: 'mcp__gmail__draft_email', input: { to: ['nobody@example.invalid'], subject: 's', body: 'b' } })

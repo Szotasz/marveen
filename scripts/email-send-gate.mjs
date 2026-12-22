@@ -3990,12 +3990,17 @@ const FILE_EXEC_CALL = new RegExp(
 const FILE_EXEC_ARG = new RegExp(
   String.raw`^\s*\[?\s*['"` + '`' + String.raw`](?:[^'"` + '`' + String.raw`\s]*\/)?(?:sendmail|msmtp|swaks)(?=['"` + '`' + String.raw`\s])`)
 function fileExecSends(raw, masked) {
-  const rawCp = Array.from(raw)
   // not expected; the raw text is then judged alone, which errs toward a send
-  if (rawCp.length !== Array.from(masked).length) masked = raw
+  if (Array.from(raw).length !== Array.from(masked).length) masked = raw
+  const width = (s, i) => (s.codePointAt(i) > 0xffff ? 2 : 1)
+  let at = 0 // the same code point in the masked text and
+  let rawAt = 0 // in the raw one
   for (const m of masked.matchAll(FILE_EXEC_CALL)) {
-    const at = Array.from(masked.slice(0, m.index + m[0].length)).length
-    if (FILE_EXEC_ARG.test(rawCp.slice(at).join(''))) return true
+    for (const end = m.index + m[0].length; at < end;) {
+      at += width(masked, at)
+      rawAt += width(raw, rawAt)
+    }
+    if (FILE_EXEC_ARG.test(raw.slice(rawAt))) return true
   }
   return false
 }
