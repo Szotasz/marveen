@@ -103,6 +103,10 @@ describe('2. a block comment in a script an interpreter runs names no path', () 
     ['two comments', written(edit('/** a */ x\n/** b */ y'))],
     ['a node script', "cat > @B@/wt/x.mjs <<'EOF'\n/** doc */\nconsole.log(1)\nEOF\nnode @B@/wt/x.mjs"],
     ['run after a cd', written(edit('/** doc */'), 'cd @ROOT@/agents && python3 @B@/wt/x.py')],
+    ['the start of a comment, quoted', written(edit('    /**\n     * The first line,\n     * and the second'))],
+    ['its start, then a whole one', written(edit('    /** The first words') + "\ns = s.replace('b', '''    /** doc */''')")],
+    ['a middle line, quoted on its own', written("a = '/** doc */'\ns = s.replace('     * one line', '     * another')")],
+    ['a sentence that ends after a bracket or a quote', written(edit('/** The old one (see f). The new "name". */'), 'cd @ROOT@/agents && python3 @B@/wt/x.py')],
   ])('free for both: %s', (_n, c) => {
     expect(asSub(c)).toEqual({ deny: false })
     expect(asMain(c)).toEqual({ deny: false })
@@ -117,6 +121,20 @@ describe('2. a block comment in a script an interpreter runs names no path', () 
     ['a pattern before a comma', written("import os\nos.system('rm -rf {x,/*,y}')\ns = ' */'")],
     ['a pattern before a semicolon', written("import os\nos.system('rm -rf /*; ls')\ns = ' */'")],
     ['a pattern before a bracket', written("import os\nos.system('(rm -rf /*)')\ns = ' */'")],
+    ['an opener with no closer, a line without a star', written("import os\nos.system(\"\"\"rm -rf /**\necho\"\"\")")],
+    ['a pattern that ends as a comment does', written("s = '/* doc'\nimport shutil\nshutil.rmtree('@ROOT@/st*/')")],
+    ['a star of a command beside a comment', written("s = '/** doc */'\nimport os\nos.system('rm -rf *')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
+    ['a star after a quoted word of a command', written("s = '/** doc */'\nimport os\nos.system('rm -rf \"x\" * y')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
+    ['a folder named by a dot beside a comment', written("s = '/** doc */'\nimport shutil\nshutil.rmtree('.')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
+    ['a star line of a command after the lines of an open comment', written("s = '''/**\n * Doc.'''\nimport os\nos.system('''ls\nrm -rf \\\n  * ''')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
+    ['a pattern before a written line break', written("import os\nos.system('rm -rf /*\\n')\ns = ' */'")],
+    ['a pattern that begins as a closer does', written("s = '/* doc'\nimport os\nos.system('cp x */autonomy-config.json')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
+    ['a star after the lines of an open comment', written("s = \"\"\"/**\n * Doc.\"\"\"\nimport os\nos.system('rm -rf @ROOT@/*')")],
+    ['an opener of its own after an open comment', written("s = \"\"\"/**\n * Doc.\"\"\"\nimport glob\nglob.glob('/**', recursive=True)")],
+    ['a protected path in an open comment', written(edit('/**\n * @ROOT@/store/autonomy-config.json'))],
+    // an opener counts only before a space, a tab or a real line break
+    ['line breaks written as \\n', written("s = '    /**\\n     * Doc.\\n     *\\n     */\\n    fun f() = 1'")],
+    ['a line in each quoted part', written("s = ('    /**\\n'\n     '     * Doc.\\n'\n     '     *\\n'\n     '     */\\n')")],
     ['a pattern that goes on after the opener', written("s = '/** doc */'\nimport glob\nglob.glob('/**/store/autonomy-config.json', recursive=True)")],
     ['such a pattern with a closer after it', written("import glob\nglob.glob('/**/store/autonomy-config.json', recursive=True)\ns = 'end */'")],
     ['a protected path inside the comment', written(edit('/** @ROOT@/store/autonomy-config.json */'))],
@@ -127,4 +145,9 @@ describe('2. a block comment in a script an interpreter runs names no path', () 
     expect(asSub(c)).toMatchObject({ deny: true })
     expect(asMain(c)).toMatchObject({ deny: true })
   })
+
+  it.each([
+    ['a star line in a script with no comment', written("print('     * one line')")],
+    ['a star that is the whole quoted word', written("s = '/** doc */'\nimport glob\nglob.glob('*')")],
+  ])('denied for the main agent: %s', (_n, c) => { expect(asMain(c)).toMatchObject({ deny: true }) })
 })

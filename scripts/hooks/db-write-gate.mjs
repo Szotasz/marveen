@@ -1557,8 +1557,14 @@ function shellRunsOnly(segs, k, targets, text) {
 // GATEKDOC1222: the text of a written script that only a python, node, perl, ruby or php runs, without the marks of the block
 // comments in it: an opener (`/*`, `/**`) before a space, a tab or the end of its line, its closer, and
 // the `*` that starts a line between them. A script that edits Kotlin, Java, JS or CSS holds them, and none is a path there.
-// What the comment says is still read, and so is an opener with no closer after it or with anything else right behind it, a
-// closer that goes on, and every text a shell may run.
+// Such a script often quotes a part of a comment, so an opener with no closer counts too when its next line goes on with ` * `
+// (only those lines are read as its own). Where the script holds a comment, two more things are its text and no path: the
+// ` * ` that a quoted text starts with, and a full stop after a quote or a bracket. What the comment says is still read, and
+// so is an opener with anything else right behind it, a closer that goes on, and every text a shell may run.
+const COMMENT_OPEN_RX = /(?<![^\s'"`(,;])\/\*{1,2}(?=[ \t\n])/g
+const COMMENT_STAR_RX = /^[ \t]*\*(?=\s|$)/gm
+const COMMENT_LINES_RX = /(?:[ \t]*\n[ \t]*\*[ \t][^\n]*)+/y
+const COMMENT_TEXT_RX = /(?<=(?:^|[\s(,=+[{])(?:'''|"""|['"`])[ \t]+)\*(?=[ \t]+\S)|(?<=['"`)\]])\.(?=\s|$)/gm
 const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
 function withoutCommentMarks(text, segs, k, targets) {
   let seen = false
@@ -1570,19 +1576,33 @@ function withoutCommentMarks(text, segs, k, targets) {
     seen = true
   }
   if (!seen) return text
+  const marks = [] // [start, end) of each mark, in order within a comment
+  let done = 0 // the star lines before it are read
+  const last = text.lastIndexOf('*/')
+  for (const m of text.matchAll(COMMENT_OPEN_RX)) {
+    const body = m.index + m[0].length
+    let end = done > body ? done : body <= last ? text.indexOf('*/', body) : -1
+    const closed = end >= 0
+    if (!closed) {
+      COMMENT_LINES_RX.lastIndex = body
+      if (!COMMENT_LINES_RX.test(text)) continue
+      end = COMMENT_LINES_RX.lastIndex
+    }
+    marks.push([m.index, body])
+    if (done > body) continue // inside the comment just read: its stars and its closer are in
+    for (const l of text.slice(body, end).matchAll(COMMENT_STAR_RX)) marks.push([body + l.index + l[0].length - 1, body + l.index + l[0].length])
+    // the closer goes only where it stands alone too (`x*/`, `*/y` stay as they are)
+    if (closed && /\s/.test(text[end - 1]) && !/[^\s'"`),;]/.test(text[end + 2] ?? ' ')) marks.push([end, end + 2])
+    done = end
+  }
   let out = ''
   let from = 0
-  for (const m of text.matchAll(/(?<![^\s'"`(,;])\/\*{1,2}(?=[ \t\n])/g)) {
-    if (m.index < from) continue // inside the comment just read
-    const body = m.index + m[0].length
-    const end = text.indexOf('*/', body)
-    if (end < 0) break
-    out += text.slice(from, m.index) + ' ' + text.slice(body, end).replace(/^([ \t]*)\*(?=\s|$)/gm, '$1 ')
-    // the closer goes only where it stands alone too (`x*/`, `*/y` stay as they are)
-    const alone = /\s/.test(text[end - 1]) && !/[^\s'"`),;]/.test(text[end + 2] ?? ' ')
-    from = alone ? end + 2 : end
+  for (const [x, y] of marks.sort((p, q) => p[0] - q[0])) {
+    out += text.slice(from, x) + ' '
+    from = y
   }
-  return out + text.slice(from)
+  out += text.slice(from)
+  return marks.length ? out.replace(COMMENT_TEXT_RX, ' ') : out
 }
 
 // GATEOPENFORMS1118 (Dani, #2883 review): run forms of a file this command writes that laterRuns alone does not see.
