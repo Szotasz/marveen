@@ -58,7 +58,7 @@ describe('what a substitution that prints nothing leaves of its word', () => {
     ['a reader with a dot', 'ls -la $(true).'],
     ['a name after it', 'rm -r $(true)notes.txt'],
     ['a slash after it: an absolute path when it prints nothing, a made folder otherwise', 'rm -rf $(mktemp -d)/*'],
-    ['an absolute head', 'rm -r /tmp/$(date +%s)*'],
+    ['an absolute head', 'rm -r /srv/cache/$(date +%s)*'],
     ['a named head', 'rm -r notes-$(date +%s)*'],
     ['a sentence\'s end in quotes', 'echo "today is $(date)."'],
     ['a folder that holds nothing protected', 'rm -r $(true)*', 'work'],
