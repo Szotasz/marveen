@@ -21,7 +21,7 @@ beforeAll(() => {
 })
 afterAll(() => { rmSync(base, { recursive: true, force: true }) })
 
-const denies = (command: string, where: 'store' | 'work' | 'agent' = 'store') => gateDecision('Bash', { command }, {
+const denies = (command: string, where: 'store' | 'work' | 'agent' | '.' = 'store') => gateDecision('Bash', { command }, {
   root, subAgent: true, projectDir: agentDir, configDir: join(agentDir, '.claude-config'), cwd: where === 'agent' ? agentDir : join(root, where),
 }).deny === true
 
@@ -32,16 +32,24 @@ describe('what a substitution that prints nothing leaves of its word', () => {
     expect(denies(`rm -r $(true)${rest}`), '$(...)').toBe(true)
   })
 
+  it.each(['store', '.claude', '.cl*', 'st*', './store', 'agents/samu/.claude-config'])('rm -r <substitution>%s from the root: the same answer too', (rest) => {
+    for (const head of ['', '`true`', '$(true)', '"$(true)"', '$(true)$(true)']) expect(denies(`rm -r ${head}${rest}`, '.'), head).toBe(true)
+    expect(denies(`rm -r x$(true)${rest}`, '.'), 'another name').toBe(false)
+  })
+
   it.each([
     ['two substitutions', 'rm -r $(true)$(true)*'],
     ['two substitutions and a dot', 'rm -r $(true)$(true).'],
+    ['one inside the word', 'rm -r st$(true)ore', '.'],
+    ['one inside a word with a glob', 'rm -r st$(true)*', '.'],
+    ['one between two dots', 'rm -r .$(true).', 'work'],
     ['one with arguments', 'rm -r $(cat list.txt).'],
     ['one with a group in it', 'rm -r $(echo $(true)).'],
     ['in double quotes', 'rm -r "$(true)".'],
     ['a move', 'mv $(true)* /tmp/x'],
     ['in the agent\'s own folder', 'rm -r $(true)*', 'agent'],
     ['the parent, from a folder beside the protected one', 'rm -r $(true)..', 'work'],
-  ] as [string, string, ('work' | 'agent')?][])('%s', (_why, command, where) => {
+  ] as [string, string, ('work' | 'agent' | '.')?][])('%s', (_why, command, where) => {
     expect(denies(command, where)).toBe(true)
   })
 
@@ -54,7 +62,10 @@ describe('what a substitution that prints nothing leaves of its word', () => {
     ['a named head', 'rm -r notes-$(date +%s)*'],
     ['a sentence\'s end in quotes', 'echo "today is $(date)."'],
     ['a folder that holds nothing protected', 'rm -r $(true)*', 'work'],
-  ] as [string, string, ('work' | 'agent')?][])('still passes: %s', (_why, command, where) => {
+    ['a reader of the name', 'ls $(true)store', '.'],
+    ['a slash and the name after it', 'rm -rf $(mktemp -d)/store', '.'],
+    ['another name', 'rm -r $(true)storey', '.'],
+  ] as [string, string, ('work' | 'agent' | '.')?][])('still passes: %s', (_why, command, where) => {
     expect(denies(command, where)).toBe(false)
   })
 

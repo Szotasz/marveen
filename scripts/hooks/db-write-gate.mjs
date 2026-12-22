@@ -1387,7 +1387,6 @@ function anyDepthRel(W, n, fits) {
 // path's tail (`$WT/.claude/settings.json`): read as that path (fail closed).
 // why (optional, DBGATEEXPR1212): set to { expr: true } when only exprMayName made the word unresolved (the deny text then
 // leads with the fix: write the path without the expansion).
-const LEFT_ALONE_RX = /^(?:\.{1,2}\/.*|[.*?][.*?/]*)$/
 export function classifyWord(word, ctx, why) {
   const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
@@ -1405,10 +1404,10 @@ export function classifyWord(word, ctx, why) {
       if (c === 'ancestor') cutAncestor = c
       else if (c) return c
     }
-    // GATEOLDGAPS1222: a command substitution may print nothing, and a relative word of dots or glob characters (or one that
-    // starts with ./ or ../) is then left of it, a path of its own; read as with a backtick, which the split cuts there
+    // GATEOLDGAPS1222: a command substitution may print nothing, and what is left of its word is then a path of its own, read
+    // as with a backtick, which the split cuts there. One left with a `/` in front stays as it is (`$(mktemp -d)/*`).
     const left = w.replace(/\u0000[^\u0000]*\u0000/g, '')
-    if (left !== w && LEFT_ALONE_RX.test(left)) {
+    if (left !== w && /^[^/]/.test(left)) {
       const c = classifyWord(left, ctx, why)
       if (c) return c
     }
