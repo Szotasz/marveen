@@ -35,7 +35,7 @@ import {
   buildClaudeMdFixedSectionsEn, appendedSectionsNote, timeHandlingSectionEn,
   buildSoulPromptEn, buildSkillPromptEn, PRECOMPACT_PROMPT_EN_TPL, fleetBaseRulesEn, compactLinesEn,
 } from './agent-scaffold-en.js'
-import { dropSections, sectionTitles } from './agent-own-text.js'
+import { dropSections, isCopiedSection } from './agent-own-text.js'
 import { FLEET_ROSTER_BEGIN, PACKAGE_SHELL_PREFIX_TEXT, hasPackageManifestFile } from './agent-package/marker.js'
 import { EXTRA_HOOKS_DIR, EXTRA_HOOKS_FILE, EXTRA_HOOKS_SWITCH_KEY, applyExtraHookEntries, checkExtraHooksDigestState, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps, type ExtraHookEntry } from './extra-hook-entries.js'
 import { codexTelegramChannel } from './codex-telegram-channel.js'
@@ -6852,8 +6852,8 @@ Output ONLY the markdown content, no code fences.`
     cleaned = cleaned.replace(/^```\w*\n?/, '').replace(/\n?```$/, '')
   }
   // A shared section the model wrote anyway is dropped, or the file would carry a rule twice, the second time reworded.
-  const shared = new Set(sectionTitles(fixed))
-  cleaned = dropSections(cleaned, title => shared.has(title)).trim()
+  // Matched by the start of its heading, as the model analysis matches them (agentOwnText): the model shortens headings.
+  cleaned = dropSections(cleaned, isCopiedSection).trim()
   if (!cleaned) throw new Error(noOutputHint('CLAUDE.md'))
   return withFixedSections(name, cleaned, fixed)
 }

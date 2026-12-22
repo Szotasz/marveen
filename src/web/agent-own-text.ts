@@ -64,27 +64,36 @@ function foldHeading(heading: string): string {
   return heading.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()
 }
 
-/** The heading texts of a markdown text's "# " and "## " sections, folded; a "#" line inside a code fence is no heading. */
-export function sectionTitles(md: string): string[] {
-  const titles: string[] = []
-  dropSections(md, title => { titles.push(title); return false })
-  return titles
+/**
+ * Whether a folded heading is one of the shared sections: by its start, so a shorter or a longer heading counts too
+ * ("Flotta-szabályok", "Flotta-szabályok (MEGSZEGHETETLEN)").
+ */
+export function isCopiedSection(title: string): boolean {
+  return COPIED_SECTIONS.some(s => title.startsWith(s))
 }
 
-/** `md` without the "# " and "## " sections whose folded heading `drop` answers true for, each up to the next heading. */
+/**
+ * `md` without the sections whose folded heading `drop` answers true for. A "# " or "## " section runs up to the next
+ * "# " or "## " heading (the two count as one level: a CLAUDE.md is a "# name" line over "## " sections); a "### " part
+ * runs up to the next heading of any of the three. A "#" line inside a code fence is no heading.
+ */
 export function dropSections(md: string, drop: (title: string) => boolean): string {
   const kept: string[] = []
   let inFence = false
-  let dropping = false
+  let droppedLevel = 0
   for (const line of md.split('\n')) {
     if (/^\s*```/.test(line)) inFence = !inFence
-    const heading = inFence ? null : /^#{1,2} (.*)$/.exec(line)
-    if (heading) dropping = drop(foldHeading(heading[1]))
-    if (!dropping) kept.push(line)
+    const heading = inFence ? null : /^(#{1,3}) (.*)$/.exec(line)
+    if (heading) {
+      const level = heading[1].length === 3 ? 3 : 2
+      if (droppedLevel && level <= droppedLevel) droppedLevel = 0
+      if (!droppedLevel && drop(foldHeading(heading[2]))) droppedLevel = level
+    }
+    if (!droppedLevel) kept.push(line)
   }
   return kept.join('\n')
 }
 
 export function agentOwnText(claudeMd: string): string {
-  return dropSections(withoutGeneratedBlocks(claudeMd.split('\n')).join('\n'), title => COPIED_SECTIONS.some(s => title.startsWith(s)))
+  return dropSections(withoutGeneratedBlocks(claudeMd.split('\n')).join('\n'), isCopiedSection)
 }

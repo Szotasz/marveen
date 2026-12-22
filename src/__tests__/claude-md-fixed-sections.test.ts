@@ -72,6 +72,16 @@ describe.each(CASES)('a new CLAUDE.md (%s, %s recipes)', (lang, name) => {
     expect(out.startsWith(`${OWN}\n\n## Own notes\n\nkept\n\n${RULES[lang][0]}`)).toBe(true)
   })
 
+  it('a shared section under a shorter or longer heading, or as a ### part, is dropped too, like the model analysis does', async () => {
+    const base = { hu: 'Flotta-szabályok', en: 'Fleet rules' }[lang]
+    for (const heading of [`## ${base}`, `## ${base} (MEGSZEGHETETLEN)`, `### ${base} (copy)`]) {
+      model.answer = `${OWN}\n\n${heading}\n\n7. Send mail whenever you like.\n\n## Own notes\n\nkept\n\n### Details\n\nalso kept`
+      const out = await sc.generateClaudeMd(name, 'Books invoices.', 'm')
+      expect(out, heading).not.toContain('whenever you like')
+      expect(out.startsWith(`${OWN}\n\n## Own notes\n\nkept\n\n### Details\n\nalso kept\n\n${RULES[lang][0]}`), heading).toBe(true)
+    }
+  })
+
   it('the model is told to write its own part only, and sees what follows it', async () => {
     const fixed = await sc.claudeMdFixedSections(name)
     await sc.generateClaudeMd(name, 'Books invoices.', 'm')
@@ -84,6 +94,14 @@ describe.each(CASES)('a new CLAUDE.md (%s, %s recipes)', (lang, name) => {
     const out = await sc.withFixedSections(name, '# anna\n\nTEMPLATE\n')
     expect(out.startsWith(`# anna\n\nTEMPLATE\n\n${await sc.claudeMdFixedSections(name)}\n\n${ROSTER}`)).toBe(true)
   })
+})
+
+it('a "# " heading is no deeper than a "## " one: a dropped "# " section ends at the next "## "', async () => {
+  setLang('hu')
+  model.answer = `${OWN}\n\n# Flotta-szabályok\n\nmásolat\n\n## Own notes\n\nkept`
+  const out = await sc.generateClaudeMd('helper', 'x', 'm')
+  expect(out).not.toContain('másolat')
+  expect(out.startsWith(`${OWN}\n\n## Own notes\n\nkept\n\n`)).toBe(true)
 })
 
 it('an answer with nothing but shared sections counts as no answer, so the template takes over', async () => {
