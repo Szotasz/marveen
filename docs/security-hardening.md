@@ -953,6 +953,10 @@ claim it decides about is self-asserted, the own token is authenticated. It has 
 
 In both positions SSH material and the vault's own sub-resources are refused to a sub-agent token.
 
+An agent whose launch names its own token file (`MARVEEN_TOKEN_FILE`) is bound to it (AGENTTOKENS1104): when that file
+is missing or not a regular file, or the dashboard does not answer or refuses the token, the resolver scripts exit
+with code 5 and read nothing from the local vault, in `VAULT_ACL_MODE=audit` too. The shared token is not tried.
+
 What it is not: isolation. Every agent runs as the same OS user and can read
 the master-key file, the agent name is claimed, not authenticated, a caller
 that claims no name is treated as the owner, and in `audit` mode the local
