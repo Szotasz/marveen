@@ -5206,6 +5206,15 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .web-login-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .web-login-locked { flex-shrink: 0; }
 .web-login-locked-reason { font-size: 12px; line-height: 1.45; color: var(--text); }
+.web-login-secret { position: relative; display: block; }
+.web-login-secret .input { width: 100%; padding-right: 44px; }
+.web-login-eye {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: 0; color: var(--text-muted); cursor: pointer;
+}
+.web-login-eye[hidden] { display: none; }
+.web-login-eye[aria-pressed="true"] { color: var(--accent); }
 .web-login-advanced { margin: 0 0 16px; }
 .web-login-advanced > summary { cursor: pointer; font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
 .web-login-agents-group { margin-bottom: 16px; }
