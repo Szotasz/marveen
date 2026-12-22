@@ -69,6 +69,11 @@ describe('what a substitution that prints nothing leaves of its word', () => {
     expect(denies(command, where)).toBe(false)
   })
 
+  it('an absolute head is judged by the folder it names: the one that holds the installation is refused', () => {
+    expect(denies(`rm -r ${base}/$(date +%s)*`)).toBe(true)
+    expect(denies(`rm -r ${base}/none/$(date +%s)*`), 'a folder beside the installation').toBe(false)
+  })
+
   it('stated limit: a variable is not read as empty', () => {
     expect(denies('rm -r $X.')).toBe(false)
     expect(denies('rm -r $X*')).toBe(false)
