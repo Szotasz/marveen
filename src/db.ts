@@ -9189,7 +9189,8 @@ export function pushApprovalDecision(a: Approval | undefined): void {
   const to = a.for_agent ?? a.agent_id
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(a.category) || !/^[A-Za-z0-9_-]{1,64}$/.test(to)) return
   const parts = [`[APPROVAL_DECISION] id=${a.id}`, `category=${a.category}`, `status=${a.status}`, `resolved_at=${a.resolved_at}`]
-  if (a.status === 'approved' && a.resolved_at != null) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
+  // GSETTINGFOLLOW1220: a category with a registered consumer is spent by the server right after the decision, so no window
+  if (a.status === 'approved' && a.resolved_at != null && !approvalConsumers.has(a.category)) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
   try { createAgentMessage('system', to, parts.join(' ')) } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err), approvalId: a.id }, 'approval decision push failed; the decision stands')
   }

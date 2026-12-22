@@ -231,6 +231,23 @@ describe('Gromzo only (Samu F2): every path that can approve, refused unless it 
     expect([db.getApproval(id)!.status, overrides()]).toEqual(['rejected', {}])
   })
 
+  it('GSETTINGFOLLOW1220: the list marks a pending Gromzo-only request, so the dashboard offers no Approve; another category has no mark', async () => {
+    const id = filed(A)
+    db.createApproval({ id: 'other', agent_id: 'marveen', category: 'permission_change', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 60 } as any)
+    const { body } = await call('GET', '/api/approvals', '', OWNER)
+    expect(body.find((a: any) => a.id === id).gromzo_only).toBe(true)
+    expect(body.find((a: any) => a.id === 'other')).not.toHaveProperty('gromzo_only')
+  })
+
+  it('GSETTINGFOLLOW1220: a generic consume call cannot burn the approval (SERVER_CONSUMED_CATEGORIES)', () => {
+    const id = filed(A)
+    const hash = db.getApproval(id)!.content_hash!
+    db.getDb().prepare("UPDATE approvals SET status = 'approved', resolved_at = ?, resolved_by = 'x' WHERE id = ?").run(Math.floor(Date.now() / 1000), id)
+    const r = db.consumeCategoryApproval({ id, category: 'setting_change', contentHash: hash, consumer: 'marveen', windowSeconds: 1800 })
+    expect([r.ok, (r as any).reason]).toEqual([false, 'wrong_category'])
+    expect(db.getApproval(id)!.consumed_at).toBeNull()
+  })
+
   it('the plain status write (resolveApproval) never approves it, whatever resolver it names', () => {
     const id = filed(A)
     for (const by of ['gromzo_decision', 'dashboard', 'slack_text', 'owner:x']) expect(db.resolveApproval(id, 'approved', by)).toBe(false)
@@ -495,6 +512,21 @@ describe('the owner\'s card', () => {
     const f = deps()
     expect(await realGromzo.postApprovalToGromzo(a, 'hu', f.deps)).toBe('not_verifiable')
     expect(f.calls.some((c) => c.verb === 'decision_post')).toBe(false)
+  })
+
+  it('GSETTINGFOLLOW1220: verifiedSettingChange refuses a valid spec of another hash, and a matching hash of a bad spec', () => {
+    const a = db.getApproval(filed(A))!
+    expect(verifiedSettingChange(a)).toEqual({ key: KEY, from: '', to: A, requested_by: 'marveen' })
+    const store = (json: string) => db.getDb().prepare('UPDATE setting_change_specs SET spec_json = ? WHERE approval_id = ?').run(json, a.id)
+    // well-formed, but not what the approval is bound to: only the hash check can refuse it
+    const other = canonicalJson({ key: KEY, from: '', to: B, requested_by: 'marveen' })
+    store(other)
+    expect(settingChangeSpecProblem(JSON.parse(other))).toBeNull()
+    expect(verifiedSettingChange(a)).toBeNull()
+    // the hash matches, the content is another key: only the content check can refuse it
+    const bad = canonicalJson({ key: 'WEB_PORT', from: '', to: B, requested_by: 'marveen' })
+    store(bad)
+    expect(verifiedSettingChange({ ...a, content_hash: sha(bad) })).toBeNull()
   })
 
   it('end to end: the watcher reads the owner\'s approve, mxd spends it, the core decides, the setting is written', async () => {
