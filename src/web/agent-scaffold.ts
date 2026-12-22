@@ -6488,7 +6488,8 @@ function helperBodyRecipeLines(name: string): string[] {
 
 const helperExitCodes = [
   '- Kilépési kód: 0 = rendben; 1 = a szerver hibát adott; 2 = rossz hívás vagy nincs token, semmi nem ment el;',
-  '  3 = a dashboard nem érhető el vagy nem válaszolt (írásnál ismétlés előtt olvass vissza).',
+  '  3 = a dashboard nem érhető el vagy nem válaszolt (írásnál ismétlés előtt olvass vissza);',
+  '  4 = csak a schedule-propose igénél: a nyitott javaslatok helye betelt (a tiéd vagy az összesé), várd meg a gazda döntését, ne ismételd.',
 ]
 
 export function buildStrictApiBody(name: string): string {
@@ -6505,7 +6506,7 @@ export function buildStrictApiBody(name: string): string {
     'Ha ennek a fájlnak egy MÁSIK része tokenes `curl`-receptet ad, az nálad nem fut le: helyette ezeket használd.',
     '',
     ...helperBodyRecipeLines(name),
-    `- Ütemezést nem hozhatsz létre és nem módosíthatsz: ha kell, kérd ${BOT_NAME}-t (${MAIN_AGENT_ID}) a \`message\` igével (név, leírás, prompt, cron, ágens, típus). A meglévőket a \`schedules-list\` igével listázod (csak olvas).`,
+    `- Új ütemezést nem hozhatsz létre: ha kell, kérd ${BOT_NAME}-t (${MAIN_AGENT_ID}) a \`message\` igével (név, leírás, prompt, cron, ágens, típus). A meglévőket a \`schedules-list\` igével listázod. A saját feladatod módosítására (a ki- és bekapcsolására is) a \`schedule-propose\` igével adhatsz javaslatot: a fájlba a módosítandó mezőket írd JSON-ban, például \`{"schedule": "0 9 * * *"}\` vagy \`{"enabled": false}\`. A feladat csak a gazda jóváhagyása után változik, azt a szerver írja át, neked nincs vele több dolgod.`,
     '- Törlő ige nincs: a törlés gazda-döntés (data_delete).',
     ...helperExitCodes,
   ].join('\n')
@@ -6541,7 +6542,7 @@ export function buildApiHelperBody(name: string): string {
     'a fő ágens helyére azt írd, akinek az üzenet szól):',
     '',
     ...helperBodyRecipeLines(name),
-    '- Az ütemezések listája: a `schedules-list` ige (csak olvas; ütemezést létrehozni vagy módosítani csak a fő ágens tud).',
+    '- Az ütemezések listája: a `schedules-list` ige (csak olvas). Új ütemezést csak a fő ágens hoz létre. Meglévő feladat módosítására a `schedule-propose` igével adható javaslat (sub-ügynök csak a saját feladatára, a fő ágens bármelyikre); a gazda dönt róla, és jóváhagyás után a szerver írja át.',
     '- Törlő ige nincs: a törlés gazda-döntés (data_delete).',
     ...helperExitCodes,
   ].join('\n')
@@ -6629,7 +6630,7 @@ function strictPromptRecipes(name: string, strict = true): PromptRecipes {
     hotList: `${apiHelper} memory-list AGENT_NAME hot`,
     move: `${apiHelper} memory-move <ID> cold AGENT_NAME`,
     scheduleAsk: '(a lenti message igével, a szöveg fájlban)',
-    scheduleList: `Olvasni (listázni) szabad, a segéddel:\n${apiHelper} schedules-list\nA segéd csak olvas: ütemezést írni vele nem lehet (a küldés előtt megáll).`,
+    scheduleList: `Olvasni (listázni) szabad, a segéddel:\n${apiHelper} schedules-list\nA segéd közvetlenül nem ír ütemezést. A saját feladatod módosítására (a ki- és bekapcsolására is) javaslatot adhatsz vele:\n${apiHelper} schedule-propose AGENT_NAME <feladat> <fájl>\nA fájlban a módosítandó mezők állnak JSON-ban, például {"enabled": false}. A gazda dönt róla, jóváhagyás után a szerver írja át. Ha 24 órán belül nem dönt, a javaslat lejár.`,
     ...huPingRecipe(name),
   }
 }
