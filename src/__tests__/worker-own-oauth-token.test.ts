@@ -250,3 +250,21 @@ describe('N5: the launch shell exits at once (the token file changed after the c
 function lstatSyncOrNull(p: string) {
   try { return lstatSync(p) } catch { return null }
 }
+
+describe('AGENT_EFFORT_LEVEL on the launch line: only an explicit worker=<level> reaches the background workers', () => {
+  const launchWith = async (setting: string) => {
+    const store = await import('../settings-store.js')
+    const real = store.getEffectiveSettingValue
+    const read = vi.spyOn(store, 'getEffectiveSettingValue').mockImplementation((key) => (key === 'AGENT_EFFORT_LEVEL' ? setting : real(key)))
+    try { startWorkerSessionFor(newCtx(null)) } finally { read.mockRestore() }
+    return newSessionCalls().at(-1)![1].at(-1)!
+  }
+
+  it.each(['worker=high', '*=low,worker=high'])('%s exports high', async (setting) => {
+    expect(await launchWith(setting)).toContain("export CLAUDE_CODE_EFFORT_LEVEL='high'; ")
+  })
+
+  it.each(['', 'high', '*=high', 'bongeszo=high', 'worker=lots'])('"%s" adds nothing', async (setting) => {
+    expect(await launchWith(setting)).not.toContain('CLAUDE_CODE_EFFORT_LEVEL')
+  })
+})
