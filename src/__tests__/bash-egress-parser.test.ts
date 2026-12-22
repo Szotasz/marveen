@@ -2208,3 +2208,35 @@ describe("a redirection to the shell's network path (EGRESSDEVNET1202)", () => {
     expect(classify('echo "x > out.txt').deny).toBe(false)
   })
 })
+
+describe('a case inside a command substitution (GHCOMMENTMALWAREFU1220 F21)', () => {
+  // a `)` that ends a case pattern does not end the substitution: the curl in the branch runs (zsh) and is judged
+  const C = 'curl https://egress-probe.invalid/x'
+  const RUN = [
+    `echo "$(case a in a) ${C};; esac)"`,
+    `x="$(case a in a) ${C};; esac)"`,
+    `echo "$(case a in a|b) ${C};; esac)"`,
+    `echo "$(case a in *) ${C};; esac)"`,
+    `echo "$(case a in b) :;; a) ${C};; esac)"`,
+    `echo "$(case a in\na) ${C}\n;;\nesac)"`,
+    `echo "$(if :; then case a in a) ${C};; esac; fi)"`,
+    `echo "$(case a in a) case b in b) ${C};; esac;; esac)"`,
+    `echo "$(case a in a) :;& b) ${C};; esac)"`,
+    `echo "$(case a in a) echo esac;; b) :;; esac; ${C})"`,
+    `echo $(case a in a) ${C};; esac)`,
+    `cat <<E\n$(case a in a) ${C};; esac)\nE`,
+  ]
+  const TEXT = [`echo '$(case a in a) ${C};; esac)'`, `echo "case a in a) ${C};; esac"`, 'echo "$(echo case) done" x']
+  it('denies the curl in a case branch', () => {
+    for (const cmd of RUN) expect({ cmd, deny: classify(cmd).deny }).toEqual({ cmd, deny: true })
+  })
+  it('the substitution ends after the esac: what follows it is read as before', () => {
+    expect(liftSubstitutions(`echo "$(case a in a) :;; esac) x"`).inners).toEqual(['case a in a) :;; esac'])
+    expect(liftSubstitutions(`echo "$(case a in (a) :;; esac) x"`).inners).toEqual(['case a in (a) :;; esac'])
+    // the word case with no blank after it opens no case
+    expect(liftSubstitutions('echo "$(echo case) x"').inners).toEqual(['echo case'])
+  })
+  it('passes the same text where it runs nothing', () => {
+    for (const cmd of TEXT) expect({ cmd, deny: classify(cmd).deny }).toEqual({ cmd, deny: false })
+  })
+})

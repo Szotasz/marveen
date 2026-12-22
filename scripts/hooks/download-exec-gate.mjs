@@ -86,8 +86,8 @@
 // `npm test`, a test file then vitest, conftest.py then pytest, .vscode/tasks.json) and home places off the (f) list
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
-// Read and Write tools copying a downloaded text into an own file, a brace word that stands for more than 64 paths (cut
-// at 64: a recorded path after it passes; checked in a runner it denied inline code texts, Samu F4 / 106573), a glob
+// Read and Write tools copying a downloaded text into an own file, a variable whose end the gate cannot tell or that is
+// changed in another way than a trim (card GHCOMMENTMALWAREFU1220), a glob
 // whose walk reads more than GLOB_WALK entries and reaches a recorded path through a symlink outside the recorded content
 // that the walk had not met yet (walkedOut matches the paths, Samu 106851), a recorded path written out inside
 // a longer word in another case when the path has no ASCII letter to test the disk's folding with (Samu F7: the walk
@@ -105,14 +105,15 @@
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
-// DENIED; a budget overrun denies.
+// DENIED; a budget overrun denies, and so does a decision that is not made within DECISION_DEADLINE_MS.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, commandPosition, GROUP_BAR, shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -147,6 +148,18 @@ const REDIR_OUT = /^(\d*|&)(>>|>\||>)(.*)$/
 const REDIR_IN = /^(\d*)<(?![<(])(.*)$/
 
 class BudgetExceeded extends Error {}
+// Samu 49796 a: the most values a word or a name is read with once they multiply (`$x$y`, `{a,b}{c,d}`, a repeated
+// `+=`); one list written out is not cut. A value left out is a path nobody checked, so past it a word stands for
+// everything below its fixed start when the question is the ledger (anyBelow), and elsewhere the command is denied.
+const MAX_VALUES = 1024
+class TooManyValues extends Error {}
+// start: the text before the part that has too many values, read up to a group it opens; rest: that part. A value may be
+// absolute, or climb (a path part that is only dots).
+function anyBelow(start, rest) {
+  const fixed = start.replace(/[{(].*/s, '')
+  if (fixed === '' || /(?:^|[/{,\s])\.\.?(?=[/{},\s]|$)/.test(rest)) return ['/***/*']
+  return [fixed, fixed + '*', fixed + '*/***/*']
+}
 
 const lc = (s) => String(s ?? '').toLowerCase()
 const isPip = (c) => /^pip[0-9.]*$/.test(c)
@@ -615,19 +628,45 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
 const VAR_RX = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/
 // -> the literal values a word stands for, or null. A variable this command assigned a literal to
 // (`S=/x/y; gh ... > $S/f`) or loops over (`for f in a b; do ...`) is expanded; any other expansion is unknown.
-function expandWord(w, home, vars = {}) {
+// below: past MAX_VALUES the answer is the anyBelow patterns, not a throw (the ledger question, candidates)
+// trim: `${a%x}`, `${a%%x}`, `${a#x}`, `${a##x}` are read as what is left of the value (reach only: a destination
+// written so stays unknown)
+function expandWord(w, home, vars = {}, { below = false, trim = false } = {}) {
   if (typeof w !== 'string' || w === '' || w.includes('`')) return null
   let out = [w]
-  for (let guard = 0; out.some((x) => VAR_RX.test(x)); guard++) {
-    if (guard > 8 || out.length > 64) return null
-    out = out.flatMap((x) => {
+  // a value holds no `$`, so every round leaves one variable less in the word
+  while (out.some((x) => VAR_RX.test(x))) {
+    const n = out.length
+    let many = false
+    const next = out.flatMap((x) => {
       const m = VAR_RX.exec(x)
       if (!m) return [x]
       const v = vars[m[1]]
       if (v === undefined) return [null]
-      return (Array.isArray(v) ? v : [v]).map((val) => x.slice(0, m.index) + val + x.slice(m.index + m[0].length))
+      // F19 (Samu 49502): a subscript of an array (`$a[2]`, `${a[2]}`, `${a[@]}`) stands for any one of its values
+      let end = m.index + m[0].length
+      const sub = Array.isArray(v) && !v.scalar && (m[0].startsWith('${') && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]\}/ : /^\\?\[[^\]]*\]/).exec(x.slice(end))
+      const cut = trim && m[0].startsWith('${') && !sub ? /^(%%?|##?)([^{}$]*)\}/.exec(x.slice(end)) : null
+      if (sub) end += sub[0].length
+      else if (cut) end += cut[0].length
+      // F25: `${a%x}`, `${a:-x}`, `${a[1]}` on a scalar and the other `${a<op>...}` forms are not the value: unknown
+      // (they were read as the value with the rest left as text, so a destination was recorded under a wrong name)
+      else if (m[0].startsWith('${') && !m[0].endsWith('}')) return [null]
+      const own = Array.isArray(v) ? v : [v]
+      const vals = cut ? own.map((val) => trimmed(val, cut[1], cut[2])).filter((val) => val !== null) : own
+      if (!vals.length) return [null]
+      if (n > 1 && vals.length > 1 && n * vals.length > MAX_VALUES) {
+        if (!below) throw new TooManyValues()
+        many = true
+        return anyBelow(x.slice(0, m.index), vals.join(' ') + x.slice(end))
+      }
+      // the same name again in the word has the same value (an array's elements apart)
+      const again = new RegExp(`\\$(?:\\{${m[1]}\\}|${m[1]}(?![A-Za-z0-9_]|\\\\?\\[))`, 'g')
+      return vals.map((val) => x.slice(0, m.index) + val + (sub || cut ? x.slice(end) : x.slice(end).replace(again, () => val)))
     })
-    if (out.includes(null)) return null
+    if (next.includes(null)) return null
+    out = many ? [...new Set(next)] : next
+    if (many) break
   }
   const res = []
   for (let x of out) {
@@ -638,19 +677,36 @@ function expandWord(w, home, vars = {}) {
   }
   return res
 }
+// What `${a%pat}` (shortest end), `%%` (longest end), `#` (shortest start) and `##` (longest start) leave of a value.
+// null for a glob: the shell trims the names it matched, not the pattern (what is left of `*.md` would be every file);
+// a closing slash is the same on both.
+function trimmed(val, op, pat) {
+  if (/[*?[]/.test(val) && pat !== '/') return null
+  let rx
+  try { rx = new RegExp('^(?:' + globRx(loneOf(pat)) + ')$', 's') } catch { return val }
+  const end = op[0] === '%'
+  const at = Array.from({ length: val.length + 1 }, (_, i) => i)
+  if (end !== (op.length === 2)) at.reverse()
+  const i = at.find((k) => rx.test(end ? val.slice(k) : val.slice(0, k)))
+  return i === undefined ? val : end ? val.slice(0, i) : val.slice(i)
+}
 // Samu N2 (#3694): `{a,b}` and a glob stand for the paths the shell finds; a glob is matched against what exists
 // (bounded), and one that matches nothing stays as written, as the shell leaves it.
-// The 64 cut is made while expanding: cut after, a word with n brace groups built 2^n words first (a Rust snippet
-// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial). Same first 64.
-function braces(w) {
+// The count is held while expanding: after it, a word with n brace groups built 2^n words first (a Rust snippet
+// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial).
+function braces(w, below = false) {
   const out = []
-  const walk = (x) => {
-    if (out.length >= 64) return
+  const walk = (x, groups) => {
+    if (groups > 1 && out.length >= MAX_VALUES) throw new TooManyValues()
     const m = /\{([^{}]*,[^{}]*)\}/.exec(x)
     if (!m) { out.push(x); return }
-    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length))
+    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length), groups + 1)
   }
-  walk(w)
+  try { walk(w, 0) } catch (e) {
+    if (!below || !(e instanceof TooManyValues)) throw e
+    const at = w.search(/\{[^{}]*,[^{}]*\}/)
+    return anyBelow(w.slice(0, at), w.slice(at))
+  }
   return out
 }
 // Samu F4 (48249, decided B in 106573): with `ledger` (the question "does it reach a ledger path", hitsOf only), no
@@ -874,7 +930,7 @@ function globWalk(abs, ledger) {
 function qualifierOf(g) {
   if (typeof g !== 'string') return null
   const marks = []
-  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if ('()|'.includes(g[i])) marks.push(i) }
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if ('()|\uE000'.includes(g[i])) marks.push(i) }
   let end = g.length
   const quals = []
   while (marks.length >= 2 && marks.at(-1) === end - 1 && g[marks.at(-1)] === ')' && g[marks.at(-2)] === '(') {
@@ -926,7 +982,7 @@ function braceQualifiers(g) {
     else if (g[i] === '(') stack.push(i)
     else if (g[i] === ')' && stack.length) { const o = stack.pop(); if (!stack.length && inBrace) groups.push([o, i]) }
   }
-  const bar = (o, c) => { for (let i = o + 1; i < c; i++) { if (g[i] === '\\') i++; else if (g[i] === '|') return true } return false }
+  const bar = (o, c) => { for (let i = o + 1; i < c; i++) { if (g[i] === '\\') i++; else if (g[i] === '|' || g[i] === GROUP_BAR) return true } return false }
   const sets = []
   for (let k = 0; k < groups.length; k++) {
     if (!',}'.includes(g[groups[k][1] + 1] ?? '') || bar(...groups[k])) continue
@@ -966,24 +1022,66 @@ const OPTIONS_WRITE = /(?:^|\$\{)options(?:\[([^\]]*)\])?\+?:{0,2}=/
 // backtick, count.
 const P_ASSIGN = /\$\{\([^)]*P[^)]*\)[^}]*?=/
 const TYPESET_CMDS = new Set(['typeset', 'declare', 'local', 'export', 'readonly', 'integer', 'float', 'private'])
-function setsGlobSubst(texts) {
+// F15: the same reading serves any option (extendedglob too). -> whether the command sets `opt` in a zsh text.
+function setsZshOption(texts, opt) {
   const name = (a) => lc(a).replace(/_/g, '').replace(/^[-+]o/, '').replace(/^no/, '')
+  opt = name(opt)
   const computed = (a) => /[$`*?[]/.test(a)
   const hit = (p) => {
-    if (p.words.some((w) => P_ASSIGN.test(w) || ((m) => m && (m[1] === undefined || computed(m[1]) || name(m[1]) === 'globsubst'))(OPTIONS_WRITE.exec(w)))) return true
+    if (p.words.some((w) => P_ASSIGN.test(w) || ((m) => m && (m[1] === undefined || computed(m[1]) || name(m[1]) === opt))(OPTIONS_WRITE.exec(w)))) return true
     let ci = p.ci ?? 0
     while (ci < p.words.length && OPT_PREFIX.has(lc(p.words[ci]))) ci++
     const cmd = lc(basename(p.words[ci] ?? ''))
     const args = p.words.slice(ci + 1)
-    if (cmd === 'setopt' || cmd === 'unsetopt') return args.some((a) => /[^A-Za-z0-9_-]/.test(a) || name(a) === 'globsubst')
+    if (cmd === 'setopt' || cmd === 'unsetopt') return args.some((a) => /[^A-Za-z0-9_-]/.test(a) || name(a) === opt)
     if (TYPESET_CMDS.has(cmd)) return args.some((a) => !a.startsWith('-') && /[$`]/.test(a.split('=')[0]))
     if (['set', 'emulate', 'zsh', 'zsh5'].includes(cmd)) {
-      return args.some((a, k) => name(a) === 'globsubst'
+      return args.some((a, k) => name(a) === opt
         || ((/^[-+]o$/.test(args[k - 1] ?? '') || /^[-+]o./.test(a)) && computed(a)))
     }
     return false
   }
   return texts.some((t) => t.some((p) => p.zsh && hit(p)))
+}
+const setsGlobSubst = (texts) => setsZshOption(texts, 'globsubst')
+// Samu F15: zsh reads more pattern syntax than `*`, `?` and `[...]`: a group or alternation (`(a|b)`, the ksh forms
+// `@(a|b)`, and a word-ending `(...)` too, which zsh reads as a group when bare qualifiers are off, as in the Bash
+// tool here), a number range (`<1-9>`, `<->`), and with extendedglob `^`, `#`, `~` and the `(#...)` flags. The gate
+// does not translate them; it reads a superset of what zsh finds: a path part holding one matches every name, and
+// from a part where the pattern may go on past it (a group not closed in the part, a `(#...)` flag) the word stands
+// for everything below the parts before it. With extendedglob, `a~b` finds no more than `a`. -> the form, or null.
+function zshPatternOver(g, ext) {
+  let changed = false
+  if (ext) {
+    for (let i = 1; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if (g[i] === '~') { g = g.slice(0, i); changed = true; break } }
+  }
+  // g is an array element already (arrayElementOf: no `NAME=(` head, no closing `)` the word does not open). A `(`
+  // that opens the word and is never closed in it is a subshell (corpus49: `F() { (cd x; ...); }`) or an array's first
+  // element: no group. A group the segmenter cut at a space (`(dl| x)`, `(d l|dl)`) is a group all the same: zsh keeps
+  // it one word (shell-read-f15-lead L2), and only an ARGUMENT group carries a GROUP_BAR (markGroupBars), so a half with
+  // one counts, the first and the second alike. Any name a cut group reaches without a space is one of its
+  // alternatives, so it is whole in one half, between bars and parentheses. A `)` never opened in a word with no
+  // GROUP_BAR is a parse error in zsh, no pattern (corpus48: a heredoc body the segmenter reads as commands, `névvel):`).
+  let open = 0
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if (g[i] === '(') open++; else if (g[i] === ')') open-- }
+  if (g[0] === '(' && open > 0) g = g.slice(1)
+  if (open < 0 && !g.includes(GROUP_BAR)) return null
+  const parts = g.split('/')
+  for (let k = 0; k < parts.length; k++) {
+    const part = parts[k]
+    let depth = 0; let found = false; let flag = false
+    for (let i = 0; i < part.length; i++) {
+      const c = part[i]
+      if (c === '\\') { i++; continue }
+      if (c === '(') { depth++; found = true; if (part[i + 1] === '#') flag = true } else if (c === ')') { depth--; found = true }
+      else if (c === GROUP_BAR) found = true
+      else if (c === '<' && /^<\d*-\d*>/.test(part.slice(i))) found = true
+      else if (ext && (c === '^' || c === '#')) found = true
+    }
+    if (depth !== 0 || flag) return [...parts.slice(0, k), '***', '*'].join('/')
+    if (found) { parts[k] = '*'; changed = true }
+  }
+  return changed ? parts.join('/') : null
 }
 // The qualifier kinds of a written word: the word itself, its array element, and its brace members.
 function qualifierKinds(g) {
@@ -996,19 +1094,26 @@ function qualifierKinds(g) {
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
 // What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
 // and its glob signs as they are (Samu #3721 review).
-function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined) {
+// zsh: for the ledger question in a text zsh reads, { ext } (extendedglob set in the command): its other patterns
+// are read too (zshPatternOver, Samu F15).
+function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined, zsh = null) {
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
-  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
+  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map(eb), { scalar: vars[k].scalar }) : eb(vars[k])
   const g = glob ?? eb(word)
   if (qualifierKinds(g).some((k) => k !== 'select')) return null
   const q = qualifierOf(g)
   const own = q ? q.rest : g
   // a selecting set that ends a brace member (F13-1): the word without it is walked as well as the word as written
   const { rest } = braceQualifiers(own)
-  const ws = [own, ...(rest !== own ? [rest] : [])].map((f) => expandWord(f, eb(home), gv))
+  // an array assignment's element is the word (Samu F13-1): `a=(x` is no group
+  const over = zsh && ledger && glob !== undefined ? zshPatternOver(arrayElementOf(g), zsh.ext) : null
+  // Samu 49394 (2): with globstarshort zsh reads a `**` (`***`) that starts a longer path part as `**/*` (`***/*`)
+  const short = zsh?.short ? own.replace(/(^|\/)(\*\*\*?)(?=[^/*])/g, '$1$2/*') : own
+  const ws = [own, ...(rest !== own ? [rest] : []), ...(over ? [over] : []), ...(short !== own ? [short] : [])]
+    .map((f) => expandWord(f, eb(home), gv, { below: ledger !== null, trim: ledger !== null }))
   if (ws.includes(null)) return null
-  return ws.flat().flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
+  return ws.flat().flatMap((w) => braces(w, ledger !== null)).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
@@ -1045,6 +1150,8 @@ function receivedPlace(p, home) {
 // (5th round): env takes a name that starts with a blank or is empty as well (`env " a=1" npx pkg`): any word with a
 // `=` that does not start with `-`.
 const ASSIGN_WORD = /^(?!-)[^=]*=/
+// F19: a word that starts an array assignment (`a=(`, `a+=(`, `a[1]=(`)
+const ARRAY_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=\(/
 function commandIndexEnv(words) {
   let ci = commandIndex(words)
   while (ci < words.length && ASSIGN_WORD.test(words[ci]) && words.slice(0, ci).some((w) => lc(basename(w)) === 'env')) {
@@ -1097,6 +1204,7 @@ function segmentParts(seg) {
   if (!dynFlags || dynFlags.length !== words.length) dynFlags = words.map((w) => /[$`]/.test(w))
   // a glob form only where it is the word, escapes aside (else the word is read as before: the strict side)
   if (!globs || globs.length !== words.length) globs = []
+  const rawWords = words; const rawGlobs = globs
   const plain = []; const outs = []; const ins = []; const plainDyn = []
   // Samu B5 (#3694): a subshell's parentheses stay on its first and last word (`(cd dir`, `make)`); unquoted, they
   // are no part of the word
@@ -1119,6 +1227,21 @@ function segmentParts(seg) {
     globOf.set(o.x, globOf.has(o.x) && globOf.get(o.x) !== o.g ? null : o.g)
   }
   for (const [w, g] of globOf) if (g === null) globOf.delete(w)
+  // F19: bash and zsh glob an array assignment's elements (`a=(d*/x.sh)`, `local a=(...)`, `a+=(...)`; measured,
+  // zsh-array-glob.sh), so each one is a path word of the segment: every word from the assignment to the segment's
+  // end (a superset), without the `NAME=(` head and a closing `)`. A quoted glob sign keeps no glob form: bash globs
+  // `$a` where it is used (zsh-array-quoted.sh), so the element is read with its signs live, as an env value is.
+  const arrayEls = []
+  const lead = (w, k) => (k === 0 ? w.replace(/^\(+/, '') : w)
+  const at = rawWords.findIndex((w, k) => ARRAY_ASSIGN.test(lead(w, k)))
+  for (let j = at; at !== -1 && j < rawWords.length; j++) {
+    const x = arrayElementOf(lead(rawWords[j], j))
+    if (x === '') continue
+    arrayEls.push(x)
+    const g = rawGlobs[j] === undefined ? undefined : arrayElementOf(lead(rawGlobs[j], j))
+    if (g !== undefined && unescapeGlob(g) === x && !/\\[*?[]/.test(g)) globOf.set(x, globOf.has(x) && globOf.get(x) !== g ? null : g)
+  }
+  for (const [w, g] of globOf) if (g === null) globOf.delete(w)
   for (let k = 0; k < words.length; k++) {
     const w = words[k]
     let m = REDIR_OUT.exec(w)
@@ -1139,7 +1262,7 @@ function segmentParts(seg) {
   const cmd = lc(basename(plain[ci] ?? ''))
   const env = plain.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))
   return { words: plain, ci, cmd, args: plain.slice(ci + 1), dyn: plainDyn.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/'),
-    bare: plain[ci] === undefined, globOf }
+    bare: plain[ci] === undefined, globOf, arrayEls }
 }
 
 // Samu F10 (106796, route A): per word of shellWords(text), its glob form. shellWords drops a quote or a backslash
@@ -1152,7 +1275,8 @@ function globWords(text) {
   const out = []; let cur = null; let i = 0
   const push = () => { if (cur !== null) out.push(cur); cur = null }
   // a quoted or escaped `~` is literal too: no home, and no `$~` glob flag (Samu F13-4, corpus43 `'-Pa$~k./nokey'`)
-  const lit = (ch) => (/[*?[\]\\!^()|~-]/.test(ch) ? '\\' + ch : ch)
+  // and a quoted `#`: no extendedglob `#` (Samu F15; a quoted number range is literal already by its escaped `-`)
+  const lit = (ch) => (/[*?[\]\\!^()|~#-]/.test(ch) ? '\\' + ch : ch)
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
@@ -1198,6 +1322,42 @@ function expandedWords(text) {
   return out
 }
 
+// Samu F15: in zsh a `(` that follows a word's text (unquoted, not `$(`, `=(`, `<(`, `>(`) opens a group of that word, and
+// a `|` inside it is part of the word, never a pipe (measured zsh 5.9, shell-read-f15-pipe: `a(b|print X)`,
+// `{x,a(b|print X)}`, `"q"(b|print X)` print themselves). The shared segmenter cuts there; here such a `|` becomes
+// GROUP_BAR (same length, so the offsets hold), which zshPatternOver reads as a bar. A `;`, `&` or line end ends the
+// marking (not measured: left to the segmenter).
+// Dani shell-read-f15-lead (zsh 5.9): a `(` that starts an ARGUMENT word opens a group of that word too (`print --
+// (a|print X)y`, `print -r -- (dl| print X)` print themselves); in command position it is a subshell (after the text
+// start, a line end, `;`, `&`, `|`, `(`, `{`, `!`, a reserved word or an assignment word, which zsh refuses).
+// Samu 49394: also after `)` and `]]` (a case pattern, a short for list, `[[ ]]`, `(( ))`) and after the short loops'
+// head (`for x`, `foreach x`, `select x`: their `(` is the word list). When in doubt the `(` is not a group, and its
+// pipe stays a pipe (the stricter reading).
+function markGroupBars(text) {
+  // closed: where the last marked group closed; a `(` right after another `)` (a case pattern, a short for list, a
+  // subshell) is no group of a word (Samu 49394)
+  let out = ''; let q = null; let depth = 0; let closed = -1
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (q === "'") { if (c === "'") q = null; out += c; continue }
+    if (c === '\\') { out += text.slice(i, i + 2); i++; continue }
+    if (q === '"') { if (c === '"') q = null; out += c; continue }
+    if (c === "'" || c === '"') { q = c; out += c; continue }
+    if (depth) {
+      if (c === '(') depth++
+      else if (c === ')' && !--depth) closed = i
+      else if (c === ';' || c === '&' || c === '\n') depth = 0
+      out += c === '|' && depth ? GROUP_BAR : c
+      continue
+    }
+    if (c === '(' && i > 0 && !/[\s$<>=(|;&`]/.test(text[i - 1]) && (text[i - 1] !== ')' || closed === i - 1)) depth = 1
+    else if (c === '(' && (i === 0 || /[ \t]/.test(text[i - 1])) && !commandPosition(out)) depth = 1
+    out += c
+  }
+  return out
+}
+
+
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
 // cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
@@ -1221,15 +1381,16 @@ function textsOf(command, cmdVars = null) {
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
-    const quoted = shellSegments(lift.stripped)
+    const hereAt = lift.bodies ?? []
+    const read = caseBranches(zsh ? markGroupBars(lift.stripped) : lift.stripped, hereAt)
+    const quoted = shellSegments(read)
     const segs = quoted
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
-      : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
+      : splitSegments(read).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
     // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
     // reads that body only when it is fed to zsh, and then it is judged as a text of its own. Samu F13b: the bodies
     // are where liftSubstitutions found them (the stripped text keeps the offsets), and a `name() {` inside quotes
     // outside a body (`echo 'fn main() {'`, `grep "f(x) {"`) is no definition at all.
-    const hereAt = lift.bodies ?? []
     const inHere = (at) => hereAt.some(([a, z]) => at >= a && at < z)
     const outside = hereAt.reduce((t, [a, z]) => t.slice(0, a) + ' '.repeat(z - a) + t.slice(z), lift.stripped)
     const defs = functionDefs(lift.stripped).filter((d) => inHere(d.start) || !insideQuote(outside, d.start))
@@ -1271,34 +1432,90 @@ function textsOf(command, cmdVars = null) {
 
 // The literal values this command assigns (`S=/x/y` or `export S=/x/y` as a segment of its own). A name assigned a
 // non-literal, or two different values, is unknown.
+// F25 (Samu 49728): a value the gate cannot read is one more of the name's values, so the known ones stay (`a=$(x);
+// a=D/dl` reaches D/dl). Returns { vars, reach }: vars without a name that had an unknown value (where an unknown
+// value is the strict answer: a cd, a recorded destination), reach with its known values (where a value is the strict
+// answer: does a word reach a ledger path).
+// Samu 49796 b: words before an assignment or a loop that open a body or hand the command on; it binds as it does alone
+const LEAD_WORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'builtin', 'command'])
 function varsOf(texts, home) {
   const vars = {}
   const bad = new Set()
+  // F19 r3 (Samu 49641): a name given values more than once (`a=1; a=D`, `a=(); a+=(D)`, `a=(x); a=(D)`, `a[1]=D`)
+  // stands for any of them, as a loop variable's values do; it was unknown, and an unknown part reached no path. A name
+  // only plain assignments gave several values to keeps its subscript literal (`.scalar`).
+  const arrays = new Set()
+  const unite = (name, vals, scalar) => {
+    if (!scalar) arrays.add(name)
+    const all = [...new Set([...(name in vars ? [vars[name]].flat() : []), ...vals])]
+    vars[name] = !arrays.has(name) && all.length === 1 ? all[0] : Object.assign(all, { scalar: !arrays.has(name) })
+  }
   for (const parsed of texts) {
-    for (const p of parsed) {
+    for (const { words: all } of parsed) {
+      const p = { words: all.slice(all.findIndex((w) => !LEAD_WORDS.has(w))) }
       if (p.words[0] === 'for' && p.words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[1] ?? '')) {
         const vals = p.words.slice(3).map((w) => expandWord(w, home, vars))
-        if (vals.includes(null) || p.words[1] in vars) bad.add(p.words[1])
-        else vars[p.words[1]] = vals.flat()
+        const known = vals.filter((v) => v !== null).flat()
+        if (vals.includes(null)) bad.add(p.words[1])
+        // a name given values before the loop keeps them too (F25)
+        if (p.words[1] in vars) unite(p.words[1], known, false)
+        else if (known.length) vars[p.words[1]] = known
         continue
       }
-      const ws = p.words[0] === 'export' ? p.words.slice(1) : p.words
-      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))) continue
+      // F19 (Samu 49502): an array assignment binds its elements, so `$a/x`, `$a[2]/x` reach the path an element is
+      // part of; `$a` is read as any one of them (zsh's is all of them, bash's the first). Declaration words before it
+      // (`local`, `typeset -a`) are passed over; `+=` adds to the values.
+      const ak = p.words.findIndex((w) => ARRAY_ASSIGN.test(w))
+      if (ak !== -1 && p.words.slice(0, ak).every((w) => /^(?:export|local|typeset|declare|readonly|-[A-Za-z]+)$/.test(w))) {
+        const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(p.words[ak])[0]
+        const els = p.words.slice(ak).map(arrayElementOf).filter((x) => x !== '').map((x) => expandWord(x, home, vars))
+        if (els.includes(null)) bad.add(name)
+        unite(name, els.filter((x) => x !== null).flat(), false)
+        continue
+      }
+      // F19 r3 (Samu 49641): zsh's `set -A a x y` binds an array as `a=(x y)` does
+      if (p.words[0] === 'set' && p.words[1] === '-A' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[2] ?? '')) {
+        const els = p.words.slice(3).map((x) => expandWord(x, home, vars))
+        if (els.includes(null)) bad.add(p.words[2])
+        unite(p.words[2], els.filter((x) => x !== null).flat(), false)
+        continue
+      }
+      // F25: a declaration (`typeset a=1`, `local -x a=1 b`) assigns as a plain assignment does; a bare name in it
+      // gives no value
+      let d = /^(?:export|local|typeset|declare|readonly)$/.test(p.words[0] ?? '') ? 1 : 0
+      while (d && /^(?:--|[-+][A-Za-z]+)$/.test(p.words[d] ?? '')) d++
+      const ws = p.words.slice(d)
+      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(w) || (d && /^[A-Za-z_][A-Za-z0-9_]*$/.test(w)))) continue
       for (const w of ws) {
         const eq = w.indexOf('=')
-        const name = w.slice(0, eq)
-        const v = expandWord(w.slice(eq + 1), home, vars)
-        if (v === null || v.length !== 1 || (name in vars && vars[name] !== v[0])) bad.add(name)
-        else vars[name] = v[0]
+        if (eq === -1) continue
+        const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(w)[0]
+        // `a=` is a known value, the empty one (a substitution leaves its `$` signs in the word)
+        const known = eq === w.length - 1 ? [''] : expandWord(w.slice(eq + 1), home, vars)
+        // an element assignment (`a[1]=x`) adds a value to the array; `+=` appends to each value, and on an array or an
+        // element (`a+=x` on `a=(...)`, `a[1]+=x`) the appended word is also a value of its own (zsh adds an element,
+        // bash appends to the first; a new element is the word alone) (F25)
+        const element = w[name.length] === '['
+        const plus = w[eq - 1] === '+'
+        // several values (`c=$b`) or a trimmed one (`c=${b%/}`) are no single known one, and each is one the name may have
+        if (known === null || known.length !== 1) bad.add(name)
+        const v = known ?? expandWord(w.slice(eq + 1), home, vars, { trim: true })
+        if (v === null) continue
+        const had = name in vars ? [vars[name]].flat() : ['']
+        const own = element || arrays.has(name)
+        if (plus && had.length > 1 && had.length * (v.length + 1) > MAX_VALUES) throw new TooManyValues()
+        unite(name, plus ? [...had.flatMap((x) => v.map((y) => x + y)), ...(own ? v : [])] : v, !element)
       }
     }
   }
+  const reach = { ...vars }
   for (const n of bad) delete vars[n]
-  return vars
+  return { vars, reach }
 }
 
 // The cwds this command may run in: the hook's cwd, then every cd / pushd / -C target against every cwd so far.
-function cwdsOf(texts, cwd, home, vars) {
+// reach (F25): a target unknown by vars is unknown, and the cwds its known values give are added as well
+function cwdsOf(texts, cwd, home, vars, reach = vars) {
   const cwds = [cwd]
   let unknown = false
   for (const parsed of texts) {
@@ -1308,7 +1525,11 @@ function cwdsOf(texts, cwd, home, vars) {
       else if (p.cmd === 'git' && gitSub(p.args).chdir !== null) target = gitSub(p.args).chdir
       else continue
       const c = candidates(target, cwds, home, vars, null, p.globOf?.get(target))
-      if (c === null) { unknown = true; continue }
+      if (c === null) {
+        unknown = true
+        for (const x of candidates(target, cwds, home, reach, null, p.globOf?.get(target)) ?? []) if (!cwds.includes(x)) cwds.push(x)
+        continue
+      }
       for (const x of c) if (!cwds.includes(x)) cwds.push(x)
     }
   }
@@ -1623,6 +1844,9 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  * opts: { ledger: [{path, real}], allowed: readAllowed() shape, home }
  */
 export function decide(command, cwd, opts = {}) {
+  return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+}
+function decideReadings(command, cwd, opts) {
   // Samu R1 on #3710 (card GHCOMMENTMALWAREFU1220): reading a command word's value may only ADD a denial. The gate does
   // not follow order or scope (`(T=cat); $T f`, an assignment after the use, unset, declare / read / printf -v), so
   // the value it reads may not be what the shell runs: the command is judged as written and by the value, and either
@@ -1637,6 +1861,13 @@ export function decide(command, cwd, opts = {}) {
 }
 
 function decideOnce(command, cwd, opts, readVarCmd, info) {
+  try { return judgeOnce(command, cwd, opts, readVarCmd, info) } catch (e) {
+    if (!(e instanceof TooManyValues)) throw e
+    return deny(`a name or a word of the command stands for more values than the gate reads (${MAX_VALUES}): loops, brace groups or \`+=\` that multiply. Write the paths out, or split the command.`)
+  }
+}
+
+function judgeOnce(command, cwd, opts, readVarCmd, info) {
   // for the tests: how many passes a call took (opts.passes, an array, when given)
   if (Array.isArray(opts.passes)) opts.passes.push(readVarCmd ? 'byValue' : 'asWritten')
   if (typeof command !== 'string' || command.trim() === '') return { allow: true, record: [] }
@@ -1651,8 +1882,10 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     return { allow: true, record: [] }
   }
-  let vars = varsOf(texts, home)
+  let { vars, reach } = varsOf(texts, home)
   const globSubst = setsGlobSubst(texts)
+  const extGlob = setsZshOption(texts, 'extendedglob')
+  const starShort = setsZshOption(texts, 'globstarshort')
   if (readVarCmd) {
     // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
     // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
@@ -1668,10 +1901,10 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }
-      vars = varsOf(texts, home)
+      ;({ vars, reach } = varsOf(texts, home))
     }
   }
-  const { cwds, unknown } = cwdsOf(texts, here, home, vars)
+  const { cwds, unknown } = cwdsOf(texts, here, home, vars, reach)
   const segs = texts.flat()
   // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
   // plain or export assignment of this command gives, is judged as that command
@@ -1751,7 +1984,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   }
   // The words of a segment that may be paths: its arguments after the subcommand (git's own), input redirections,
   // the command word itself when it is a path, option values (`--x=<p>`, `if=<p>`, and glued `-C<p>`: Samu N7),
-  // `file://` URLs, and env assignment values.
+  // `file://` URLs, env assignment values, and an array assignment's elements (F19).
   const pathWordsOf = (p) => {
     const args = p.cmd === 'git' ? gitSub(p.args).rest : p.args
     const values = args.map((w) => /^(?:if|--?[a-z][a-z-]*)=(.+)$/.exec(w)?.[1] ?? /^-[A-Za-z]([^=-].*)$/.exec(w)?.[1]).filter(Boolean)
@@ -1759,7 +1992,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     // Samu N3: an assignment before the command (`PATH=<dir>:$PATH`, `PYTHONPATH=<dir>`, `BASH_ENV=<file>`) loads
     // code from its paths
     const envPaths = p.env.flatMap((w) => w.slice(w.indexOf('=') + 1).split(':')).filter((x) => x && !x.includes('$'))
-    return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : [])].filter((w) => !/^-/.test(w))
+    return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : []), ...p.arrayEls].filter((w) => !/^-/.test(w))
   }
   const pipedIn = (i) => i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep)
   // A ledger path written out inside a longer word (`python3 -c "exec(open('<p>').read())"`, `".shell sh <p>"`)
@@ -1784,7 +2017,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const hits = []
     if (!ledger.length) return hits
     for (const w of pathWordsOf(p)) {
-      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w)) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
+      for (const c of candidates(w, cwds, home, reach, ledger, p.globOf?.get(w), p.zsh ? { ext: extGlob, short: starShort } : null) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
     const lit = literalHit(p)
     if (lit) hits.push({ w: lit.path, e: lit })
@@ -1812,7 +2045,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
       const from = [...pathWordsOf(p), ...(p.cmd === 'patch' ? [optValue(p.args, ['-i', '--input'])] : [])].filter(Boolean).map((w) => [w, p])
       if (pipedIn(i)) from.push(...pathWordsOf(segs[i - 1]).map((w) => [w, segs[i - 1]]))
       for (const [w, s] of from) {
-        for (const c of candidates(w, cwds, home, vars, null, s.globOf?.get(w)) ?? []) {
+        for (const c of candidates(w, cwds, home, reach, null, s.globOf?.get(w)) ?? []) {
           const place = under(c, ledger) ? 'the download ledger' : receivedPlace(c, home)
           if (place) return deny(`\`${p.cmd === 'patch' ? 'patch' : 'git ' + gitSub(p.args).sub}\` applies \`${w}\`, which lies in ${place}. A patch received from outside (a comment, a download) is not applied: write the change in our own worktree and review it. A patch made with \`git diff\` in our own worktree, or kept in the session scratchpad, passes.`)
         }
@@ -1873,11 +2106,43 @@ export function appendLedger(paths, file = LEDGER_FILE, meta = {}) {
   if (lines) appendFileSync(file, lines + '\n', { mode: 0o600 })
 }
 
-function main() {
+// GATEDEADLINE1222: the decision runs in a worker thread against a deadline, as in the self-pace and db-write gates: a decision
+// that throws, never answers or outlives the deadline is a DENY, said by the main thread, which stays responsive. The limit is
+// inside every limit around the hook. DOWNLOAD_EXEC_GATE_DEADLINE_MS can only lower it.
+const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.DOWNLOAD_EXEC_GATE_DEADLINE_MS) || 5000))
+
+function decideInWorker(command, cwd) {
+  return new Promise((done, fail) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { downloadExecGateWorker: true, command, cwd } })
+    const timer = setTimeout(() => {
+      w.terminate()
+      fail(new Error(`decision exceeded ${DECISION_DEADLINE_MS} ms`))
+    }, DECISION_DEADLINE_MS)
+    w.once('message', (m) => {
+      clearTimeout(timer)
+      w.terminate()
+      const v = m?.verdict
+      if (v?.allow === true ? Array.isArray(v.record) : v?.allow === false) done(v)
+      else fail(new Error(m?.error ?? 'malformed verdict from the decision worker'))
+    })
+    w.once('error', (e) => { clearTimeout(timer); fail(e) })
+    w.once('exit', (code) => { clearTimeout(timer); fail(new Error(`decision worker exited ${code} without a verdict`)) })
+  })
+}
+
+function failClosed(e) {
+  process.stderr.write(`${TAG}: the command could not be checked (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}), so it is not allowed. If it is long or goes through many folders, split it; long text goes into a file with the Write tool first.\n`)
+  process.exit(2)
+}
+
+async function main() {
+  process.on('uncaughtException', failClosed)
+  process.on('unhandledRejection', failClosed)
   let payload
   try { payload = JSON.parse(readFileSync(0, 'utf8')) } catch { process.exit(0) }
   if (payload?.tool_name !== 'Bash') process.exit(0)
-  const verdict = decide(payload?.tool_input?.command, payload?.cwd)
+  let verdict
+  try { verdict = await decideInWorker(payload?.tool_input?.command, payload?.cwd) } catch (e) { failClosed(e) }
   if (!verdict.allow) {
     process.stderr.write(verdict.reason + '\n')
     process.exit(2)
@@ -1897,8 +2162,14 @@ function isEntryPoint() {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false }
 }
 
-if (isEntryPoint()) {
+if (!isMainThread && workerData?.downloadExecGateWorker) {
+  try {
+    parentPort.postMessage({ verdict: decide(workerData.command, workerData.cwd) })
+  } catch (e) {
+    parentPort.postMessage({ error: String(e?.message ?? e) })
+  }
+} else if (isMainThread && isEntryPoint()) {
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
   try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
-  main()
+  await main()
 }
