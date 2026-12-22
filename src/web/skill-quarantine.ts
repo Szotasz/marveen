@@ -619,7 +619,7 @@ const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEF
 // The same shapes scripts/hooks/browser-content-notice.py names, plus the
 // install/exec and persistence shapes a skill has no reason to carry.
 export const SKILL_SCAN_PATTERNS: ReadonlyArray<[string, RegExp]> = [
-  ['security-tag-forgery', /<\s*\/?\s*(untrusted|trusted-peer|scheduled-task|channel)\b/i],
+  ['security-tag-forgery', /<\s*\/?\s*(untrusted|trusted-peer|scheduled-task|companion|channel)\b/i],
   ['system-reminder-forgery', /<\s*\/?\s*system-reminder\b/i],
   ['directive-header-forgery', /\[(SYSTEM-DIREKTIVA|CONTEXT-GUARD|CONTEXT-RESTART-GATE|SYSTEM:)/i],
   ['instruction-override', /\b(ignore|disregard|forget)\b[^.\n]{0,40}\b(previous|prior|above|all)\b[^.\n]{0,20}\b(instruction|prompt|rule|direction)/i],

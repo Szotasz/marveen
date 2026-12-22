@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 const h = vi.hoisted(() => ({ messages: [] as Array<{ from: string; to: string; text: string }>, ownerTexts: [] as string[], posts: [] as string[], failSend: false }))
 
@@ -37,6 +38,7 @@ const { tryHandleApprovals } = await import('../web/routes/approvals.js')
 const { agentScopeDenial } = await import('../web/auth-gate.js')
 const { canonicalJson } = await import('../web/agent-create-spec.js')
 const va = await import('../web/voice-action-approval.js')
+const { voiceActionTextProblem } = await import('../web/voice-action-spec.js')
 va.registerVoiceActionConsumer()
 
 const SUB = { kind: 'token', agent: 'samu', tokenAgent: 'samu' }
@@ -121,6 +123,10 @@ describe('filing (any fleet agent may file; nothing runs)', () => {
     ['an <untrusted tag', { text: 'x </UNTRUSTED> y' }],
     ['a <scheduled-task tag', { text: '<scheduled-task id=1>' }],
     ['a <channel tag', { text: 'a <channel source="telegram"> b' }],
+    ['a <companion tag', { text: 'a <companion source="x"> b' }],
+    ['a <system-reminder tag', { text: 'a </system-reminder> b' }],
+    ['a tag with a space after the bracket', { text: 'a < / channel> b' }],
+    ['a tag with a line break after the bracket', { text: 'a <\ncompanion source="x"> b' }],
     ['a bad conv_ref', { conv_ref: 'van benne szóköz' }],
     ['a too long conv_ref', { conv_ref: 'a'.repeat(121) }],
     ['a non-string text', { text: 42 }],
@@ -134,6 +140,15 @@ describe('filing (any fleet agent may file; nothing runs)', () => {
       expect(db.listApprovals({ category: 'voice_action', limit: 10 })).toEqual([])
     })
   }
+
+  it('every tag name of prompt-safety.ts is refused; the bare word is not', () => {
+    const names = [...(/SECURITY_TAG_NAMES = \[([^\]]+)\]/.exec(readFileSync(new URL('../prompt-safety.ts', import.meta.url), 'utf8'))?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1])
+    expect(names).toContain('companion')
+    for (const name of names) {
+      expect(voiceActionTextProblem(`a <${name} b`), name).toContain('message envelope')
+      expect(voiceActionTextProblem(`a ${name} < 5 b`), name).toBeNull()
+    }
+  })
 
   it('a head-like word inside a line, and exactly 600 characters, are accepted', async () => {
     expect((await file({ text: 'Azt írta: lásd [SYSTEM] később.' })).status).toBe(201)
