@@ -92,6 +92,8 @@ import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detecto
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { exactTmuxTarget } from '../tmux-target.js'
 import { beginMainRespawn } from './main-respawn-hold.js'
+import { mainAgentStateObserverLaunchEnv } from './state-observer.js'
+import { measureClaudeCliVersionSync } from './claude-cli-version.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, mainGromzoSlug, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { mainChannelUnconfigured, mainSessionRunsUnconfigured } from './main-channel-configured.js'
@@ -1050,14 +1052,16 @@ async function triggerMarveenMemorySave(): Promise<void> {
 // Deliberately dumb (first matching line, trimmed): it mirrors the `grep -E
 // '^KEY=' | head -1 | cut -d= -f2-` that scripts/channels.sh already does, so
 // both sides read the same file the same way.
-function readEnvValue(projectRoot: string, key: string): string {
+// `trim: false` keeps the value byte-exact, as the shell's `cut` does (a CRLF-saved `1` stays `1\r`).
+function readEnvValue(projectRoot: string, key: string, trim = true): string {
   try {
     const envPath = join(projectRoot, '.env')
     if (!existsSync(envPath)) return ''
     const line = readFileSync(envPath, 'utf-8')
       .split('\n')
       .find((l) => l.startsWith(`${key}=`))
-    return line ? line.slice(key.length + 1).trim() : ''
+    const value = line ? line.slice(key.length + 1) : ''
+    return trim ? value.trim() : value
   } catch {
     return ''
   }
@@ -1131,6 +1135,28 @@ export function readExtraChannelPluginIds(projectRoot: string = PROJECT_ROOT): s
   // mxd slug, exactly as scripts/main-gromzo-launch.sh filters it for the shell launchers. Every caller (the
   // three respawns, the isolated main config) then sees the same list as channels.sh.
   return filterMainGromzoIds(readMainAgentIdRaw(projectRoot), readEnvValue(projectRoot, 'CHANNEL_PLUGINS_EXTRA').split(/\s+/).filter(Boolean))
+}
+
+/**
+ * MAINSTATEOBSRESPAWN1222: the agent-state-observer prefix for a respawn of the main session. channels.sh loads the
+ * mod when .env has MAIN_AGENT_STATE_OBSERVER=1 (MAINSTATEOBS1212); the three in-process respawns skip channels.sh,
+ * so without this the mod was gone after the first dashboard restart. Same inputs as channels.sh: the raw .env flag,
+ * the raw MAIN_AGENT_ID (unset: marveen) and the installed CLI. The CLI is measured only when the flag is 1, so every
+ * other respawn is untouched. Never throws: any failure is '' (the session starts without the mod, as before).
+ */
+export function mainStateObserverRespawnEnv(projectRoot: string = PROJECT_ROOT, measureCli: () => string | null = () => measureClaudeCliVersionSync().version): string {
+  try {
+    // Byte-exact, as channels.sh reads it: a CRLF-saved `1` is off there, so it is off here too.
+    const flag = readEnvValue(projectRoot, 'MAIN_AGENT_STATE_OBSERVER', false)
+    if (flag !== '1') return ''
+    const installedCli = measureCli()
+    const env = mainAgentStateObserverLaunchEnv({ flag, installedCli, mainAgentId: readMainAgentIdRaw(projectRoot) || 'marveen' }, shSingleQuote)
+    logger.info({ load: env !== '', installedCli }, 'main respawn: agent-state-observer decision (MAINSTATEOBSRESPAWN1222)')
+    return env
+  } catch (err) {
+    logger.warn({ err }, 'main respawn: agent-state-observer prefix failed -- the session starts without it')
+    return ''
+  }
 }
 
 /** The .env MAIN_AGENT_ID as written (the shell launchers read the same raw value for MXD_AGENT). */
@@ -1232,6 +1258,11 @@ export function buildMainSessionRespawnCmd(opts: {
    * (the provider's model rides ANTHROPIC_MODEL; a flag would override it).
    */
   customProviderEnv?: string
+  /**
+   * MAINSTATEOBSRESPAWN1222: the agent-state-observer prefix (mainStateObserverRespawnEnv), '' or absent when the
+   * observer is off. Set: it goes right after MARVEEN_MAIN_SESSION_ID, where channels.sh folds it into STATE_DIR_ENV.
+   */
+  stateObserverEnv?: string
 }): string {
   // GROMZONOPROVIDER1108: on a gromzo install the Gromzo plugin is the PRIMARY (never also an extra). It comes back only
   // when the main agent can take it (mainGromzoPrimaryReady); otherwise this respawn is a gromzo-pending session with
@@ -1253,6 +1284,8 @@ export function buildMainSessionRespawnCmd(opts: {
     `&& export ${opts.channelStateEnv.name}=${shSingleQuote(opts.channelStateEnv.dir)}`,
     // GCALMAINAGENTID1219: the main session's own agent id, the raw .env value as channels.sh exports it.
     `&& export MARVEEN_MAIN_SESSION_ID=${shSingleQuote(opts.mainAgentId || MAIN_AGENT_ID || 'marveen')}`,
+    // MAINSTATEOBSRESPAWN1222: the observer mod, at the same place as channels.sh's STATE_OBSERVER_ENV.
+    ...(opts.stateObserverEnv ? [`&& ${opts.stateObserverEnv.replace(/ && $/, '')}`] : []),
     // MCP startup-batch tuning (parity with channels.sh + startAgentProcess):
     // the --channels plugin is a stdio MCP server; the main session runs the
     // most MCP servers (filesystem/playwright/chrome + claude.ai connectors +
@@ -1417,6 +1450,7 @@ export function respawnMainSessionFresh(): void {
       continueSession: false,
       config: respawnConfig,
       customProviderEnv,
+      stateObserverEnv: mainStateObserverRespawnEnv(),
     })
     // c5296a52: the two reaps above kill the pane's claude, and channels.sh starts the session
     // WITHOUT remain-on-exit -- so the pane and the session can already be gone by the time we get
@@ -1535,6 +1569,7 @@ export async function resumeMarveenSession(opts: { byMonitor?: boolean } = {}): 
       // preserving the prior shared-root behaviour.
       config: respawnConfig,
       customProviderEnv,
+      stateObserverEnv: mainStateObserverRespawnEnv(),
     })
     if (opts.byMonitor) monitorMainRespawnAt = Date.now()
     execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
@@ -1888,6 +1923,7 @@ async function respawnMarveenSessionFresh(): Promise<{ ok: boolean; error?: stri
       // itself or it 401s on the rotating macOS Keychain. null when off/no token.
       config: respawnConfig,
       customProviderEnv,
+      stateObserverEnv: mainStateObserverRespawnEnv(),
     })
     await execFileAsyncCm(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
     // MXDAGENTSOCKID1106 (b): the old claude's gromzo plugin outlives it (it ignores a closed stdin); sweep it once the respawn landed.
