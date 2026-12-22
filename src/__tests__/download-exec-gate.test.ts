@@ -385,6 +385,32 @@ describe('env with an assignment whose name is no identifier', () => {
   })
 })
 
+// The subcommand decides whether a package tool installs. The gate read it from the text only, so a computed one named no
+// install and passed (measured 2026-12-22).
+describe('a computed subcommand of a package tool', () => {
+  const allowed = { ...none, npm: new Set(['left']), pip: new Set(['left']) }
+  it.each([
+    'pip {install,evil}', '{pip,install,evil}', 'X=1 {pip,install,evil}', 'pip $X evil', 'P=install; pip $P evil', 'pip $(echo install) evil', 'pip `echo install` evil',
+    'pip "$X" evil', 'pip -q $X evil', 'pip --$X evil', 'pip inst{all,} evil', 'pip i* evil', 'pip [i]nstall evil', 'pip ?nstall evil', '.venv/bin/pip {install,evil}',
+    'python3 -m pip {install,evil}', 'python3 -mpip $X evil', 'python3 -m {pip,install,evil}', 'python3 -m $M install evil', 'python3 -m$M install evil', 'python3 {-m,pip,install,evil}', 'python3 -I -m pip $X evil',
+    'npm {i,evil}', '{npm,i,evil}', '{npx,evil}', 'npm $X evil', 'npm --prefix d $X evil', 'for s in i; do npm $s evil; done', 'pnpm {dlx,evil}', 'yarn {add,evil}', 'yarn global {add,evil}', 'yarn global $X evil', 'bun $X evil',
+    'uv {add,evil}', 'uv pip {install,evil}', 'uv pip $X evil', 'uv tool $X evil', 'uv run {--with,evil} x.py', 'pipx {run,evil}', 'deno {run,npm:evil}',
+    'sudo pip {install,evil}', 'bash -c "pip {install,evil}"', 'echo install evil | xargs npm', 'echo install evil | xargs -n9 pip', 'xargs -I{} npm {} evil', 'find . -exec npm {} +',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/subcommand is read|installs or runs the package/)
+  })
+  it.each([
+    'npm run $S', 'npm run {a,b}', 'npm --prefix $D run build', 'npm --prefix=$D run build', 'npm -C {a,b} ls', 'npm view $P version', 'npm', 'npm --version', 'pip show $P', 'pip', 'yarn build $X', 'yarn global list $X', 'pnpm --filter $F build',
+    'python3 $S', 'python3 "$D/x.py" {a,b}', 'python3 x.py -m $M', 'python3 -c "print({1,2})"', 'python3 -m venv $D', 'python3 -m json.tool $F', 'uv run $S', 'uv sync', 'uv pip list $X', 'pipx list', 'deno fmt {a,b}',
+    'echo {npm,pip}', '{ npm test; }', '{echo,a}', 'echo a | xargs npm view', 'echo a | xargs pip show',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+})
+
 // Samu F1 (48247): the same door without env. A command word that is a variable this command assigned is that command.
 describe('a command word from a variable this command sets', () => {
   it('is judged as its value', () => {

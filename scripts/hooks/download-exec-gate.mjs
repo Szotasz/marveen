@@ -57,7 +57,8 @@
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
-//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. The list holds
+//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
+//     (`pip {install,x}`, `npm $X x`, `echo install x | xargs npm`) is DENIED. The list holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
 //     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
@@ -495,6 +496,37 @@ function denoRemote(args, npmOk) {
   return null
 }
 
+// A package tool's subcommand decides whether it installs, so a computed one (a brace list, a variable, a substitution, a
+// glob, what xargs reads or find puts in) is not guessed: `pip {install,x}`, `npm $X x`, `echo install x | xargs npm`.
+// -> the computed word, or null. npx, uvx, bunx and pnpx have none: their first word is the package, judged below.
+// shortcut: the value of an option may be computed (`npm --prefix $D test`), and unquoted it could hold a subcommand too.
+const LIST_WORD = /\{[^{}]*,/
+const COMPUTED = /[$*?[{]|^<xargs input>$/
+function computedSubcommand(word, cmd, args) {
+  // the first member of a list is the command: `{pip,install,x}`
+  if (LIST_WORD.test(word)) return JUDGED_TOOL.test(word) ? word : null
+  if (/^python[0-9.]*$/.test(cmd)) {
+    if (LIST_WORD.test(args[0] ?? '') && JUDGED_TOOL.test(args[0])) return args[0]
+    args = args.flatMap((a) => (/^-m./.test(a) ? ['-m', a.slice(2)] : [a]))
+    const m = args.findIndex((a, k) => a === '-m' || !a.startsWith('-'))
+    if (args[m] !== '-m') return null
+    if (COMPUTED.test(args[m + 1] ?? '')) return args[m + 1]
+    cmd = args[m + 1] ?? ''
+    args = args.slice(m + 2)
+  }
+  const values = isPip(cmd) ? PIP_VALUE : NPM_INSTALL[cmd] ? NPM_VALUE : { uv: TOOL_VALUE, pipx: TOOL_VALUE, deno: DENO_VALUE }[cmd]
+  if (!values) return null
+  // the word after these is a subcommand too
+  const nested = { uv: ['pip', 'tool'], yarn: ['global'] }[cmd] ?? []
+  for (const [k, a] of args.entries()) {
+    if (values.has(args[k - 1])) continue
+    if (COMPUTED.test(a.startsWith('-') ? a.split('=')[0] : a)) return a
+    if (a.startsWith('-')) continue
+    if (!nested.includes(a)) return null
+  }
+  return null
+}
+
 // -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
 // home }; the steering checks run only when a name passes because it is on the owner's list.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
@@ -592,6 +624,7 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
       const m = /^(--with|-w|--with-editable|--with-requirements)(?:=(.*))?$/.exec(args[k])
       if (m) { pkgs.push(...String(m[2] ?? args[++k] ?? '').split(',')); continue }
       if (args[0] === 'add' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1])) pkgs.push(args[k])
+      if (args[0] === 'run' && LIST_WORD.test(args[k])) pkgs.push(args[k]) // `uv run {--with,x} y.py`
       if (args[0] === 'run' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1])) break
     }
     if (pkgs.length && (args.some(pipIndexArg) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(pipIndexArg) ?? env.find((w) => REGISTRY_ENV.test(w))
@@ -2133,6 +2166,10 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
     for (const q of [p, ...innerCommands(p)]) {
+      const sub = computedSubcommand(q === p ? p.words[p.ci] ?? '' : q.cmd, q.cmd, q.args)
+      if (sub !== null) {
+        return deny(`\`${sub.slice(0, 120)}\` stands where a package tool's command or subcommand is read, and its value is computed (a brace list, a variable, a substitution, a glob or piped input), so the gate cannot tell whether it installs a package. Write the subcommand out: \`npm run $X\`, \`pip show $X\`.`)
+      }
       const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered })
       if (pkg !== null) {
         return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
