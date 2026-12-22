@@ -76,7 +76,7 @@
 // LIMITS (stated, not hidden): a text-based brake, not isolation. It does not see code a script file or an
 // interpreter one-liner builds at run time from a path it computes (a ledger path written out in the one-liner is
 // caught by (b); `awk '{system($0)}'` and `sed e` on our own files pass), a curl / wget download from a host other
-// than GitHub's (the egress gates judge those), a `PATH` set by `export` in an earlier segment, issue or PR comment
+// than GitHub's (the egress gates judge those), issue or PR comment
 // or search text (`gh api .../comments`, `gh issue view --comments`, `gh search`) fed to a program: it is no foreign
 // download here, and the egress parser stops only `| sh` and the shapes it knows, so `| tcsh`, `| vim -v`, `| m4`,
 // `| crontab -` or `awk "$(gh api .../comments)"` pass BOTH gates (Samu H6, card GHCOMMENTMALWAREFU1220), an
@@ -1188,6 +1188,22 @@ function under(p, ledger) {
   const real = diskForm(p)
   return ledger.find((e) => [p, real].some((x) => x === e.path || x === e.real || x.startsWith(e.path + '/') || x.startsWith(e.real + '/')))
 }
+// The recorded path a PATH folder offers to run: the folder lies in recorded content, or a recorded file lies in it.
+function heldIn(dir, ledger) {
+  const real = diskForm(dir)
+  return under(dir, ledger) ?? ledger.find((e) => [e.path, e.real].some((x) => [dir, real].includes(dirname(x)) && !isDir(x)))
+}
+function isDir(p) {
+  try { return statSync(p).isDirectory() } catch { return false }
+}
+// The values a segment gives to PATH: an assignment before a command or alone, `export` and its kin, and zsh's `path`
+// (the same list as an array). The command word is asked too: a lone `PATH+=:x` is read as one.
+function pathValuesOf(p) {
+  const name = p.zsh ? /^\(*(?:PATH|path)\+?=/ : /^\(*PATH\+?=/
+  if (p.arrayEls.length && p.words.some((w) => name.test(w) && ARRAY_ASSIGN.test(w))) return p.arrayEls
+  const declared = ['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd) ? p.args : []
+  return [...p.words.slice(0, p.ci + 1), ...declared].filter((w) => name.test(w)).map((w) => w.slice(w.indexOf('=') + 1))
+}
 function receivedPlace(p, home) {
   if (p === join(home, 'Downloads') || p.startsWith(join(home, 'Downloads') + '/')) return '~/Downloads'
   const tmp = /^\/(?:private\/)?(?:tmp|var\/folders)\//.exec(p)
@@ -2096,6 +2112,20 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const tainted = []
   segs.forEach((p, i) => { tainted[i] = hitsOf[i].length ? hitsOf[i][0].e : pipedIn(i) ? tainted[i - 1] : undefined })
   const cwdHit = ledger.length ? cwds.map((c) => under(c, ledger)).find(Boolean) : undefined
+  // A recorded file is also run by its bare name once PATH takes the folder it lies in, set before the command or
+  // earlier in the same text. What runs may be found by a program too (`make`), so the name that runs is not asked.
+  for (const p of ledger.length ? segs : []) {
+    for (const w of pathValuesOf(p)) {
+      for (const piece of w.split(':')) {
+        // the PATH that is already there is not taken by this command (read as unset it would be the current directory)
+        if (/^\$(?:PATH|path|\{(?:PATH|path)\})$/.test(piece)) continue
+        // an empty piece is the current directory, and `$PWD` is it after a cd too; a variable may hold several pieces
+        const dirs = (candidates(piece.replace(/^(?:$|\$(?:PWD(?!\w)|\{PWD\}))/, '.'), cwds, home, reach, ledger) ?? []).flatMap((c) => c.split(':')).filter(Boolean)
+        const e = dirs.map((d) => heldIn(d, ledger)).find(Boolean)
+        if (e) return deny(`the command puts a folder on PATH that holds ${e.path}, which was fetched from a foreign source (download ledger): it would run by its bare name. It may be read (cat, head, the Read tool), not run.`)
+      }
+    }
+  }
   const configWrite = segs.some(writesPkgConfig)
   // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
   const envSteered = segs.some(setsSteeringEnv)
