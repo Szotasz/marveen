@@ -410,13 +410,34 @@ export function runs(cmd, args) {
 const NPM_INSTALL = { npm: new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal', 'isntall', 'add',
   'it', 'install-test', 'link', 'ln']),
   pnpm: new Set(['add', 'install', 'i']), yarn: new Set(['add']), bun: new Set(['add', 'a', 'install', 'i']) }
-const NPM_VALUE = new Set(['--prefix', '-C', '--dir', '--cwd', '--loglevel', '--registry', '--cache', '--userconfig',
-  '--globalconfig', '-w', '--workspace', '--filter', '-F', '--omit', '--include', '--tag', '--scope', '--otp',
-  '-p', '--package', '-c', '--call'])
-const PIP_VALUE = new Set(['-r', '--requirement', '-c', '--constraint', '-e', '--editable', '-i', '--index-url',
-  '--extra-index-url', '-f', '--find-links', '-t', '--target', '--prefix', '--root', '--python', '-p'])
-const TOOL_VALUE = new Set(['--with', '-w', '--from', '--spec', '--with-editable', '--python', '-p', '--index',
-  '--index-url', '--extra-index-url', '-i', '--default-index', '--find-links', '-f', '--directory', '--project'])
+// The options whose next word is their value, per tool: an entry the tool reads as a plain flag hides a package
+// (`pnpm add -w x`, `npm install -p x`). npm 11 and pip 26.3 from their own parsers, uv and bun from their help (`-p` is uv pip's --python).
+const words = (s) => new Set(s.split(/\s+/))
+const NPM_VALUE = words(`-C --prefix -w --workspace -c --call -L --location -m --message --access --also --audit-level
+  --auth-type --before --browser --ca --cache --cache-max --cache-min --cafile --cert --cidr --cpu --depth --diff
+  --diff-dst-prefix --diff-src-prefix --diff-unified --editor --expect-result-count --fetch-retries --fetch-retry-factor
+  --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout --git --globalconfig --heading --https-proxy --include
+  --init-author-email --init-author-name --init-author-url --init-license --init-module --init-version --install-strategy
+  --key --libc --local-address --lockfile-version --loglevel --logs-dir --logs-max --maxsockets --node-options --noproxy
+  --omit --only --os --otp --pack-destination --package --preid --provenance-file --proxy --registry
+  --replace-registry-host --save-prefix --sbom-format --sbom-type --scope --script-shell --searchexclude --searchlimit
+  --searchopts --searchstaleness --shell --tag --tag-version-prefix --umask --user-agent --userconfig --viewer --which`)
+const PNPM_VALUE = words('-C --dir -F --filter --loglevel --registry --package')
+const BUN_VALUE = words('--cwd --registry --omit -F --filter --cache-dir --backend --package')
+const PIP_VALUE = words(`-r --requirement -c --constraint -e --editable -i --index-url --extra-index-url -f --find-links -t
+  --target --prefix --root --python -p -C --config-settings --abi --all-releases --build-constraint --cache-dir --cert
+  --client-cert --default-timeout --exists-action --group --implementation --keyring-provider --local-log --log --log-file
+  --no-binary --only-binary --only-final --platform --progress-bar --proxy --pypi-url --python-version --refresh-package
+  --report --requirements-from-script --resume-retries --retries --root-user-action --source --source-dir
+  --source-directory --src --timeout --trusted-host --upgrade-strategy --uploaded-prior-to --use-deprecated --use-feature`)
+const TOOL_VALUE = words(`--with -w --from --spec --with-editable --with-requirements --python -p --index --index-url
+  --extra-index-url -i --default-index --find-links -f --directory --project --cache-dir --color --config-file
+  --allow-insecure-host --extra --no-extra --group --no-group --only-group --optional --no-editable-package --env-file
+  --package --python-platform --torch-backend --index-strategy --keyring-provider -P --upgrade-package --upgrade-group
+  --resolution --prerelease --prerelease-package --fork-strategy --exclude-newer --exclude-newer-package
+  --no-sources-package --reinstall-package --link-mode -C --config-setting --config-settings-package
+  --no-build-isolation-package --no-build-package --no-binary-package --refresh-package -r --requirements -c --constraints
+  -b --build-constraints --overrides -m --marker --bounds --rev --tag --branch --script --no-install-package`)
 const pkgName = (spec) => lc(spec).replace(/^(@[^/@]+\/[^@]+|[^@]+)@.*$/, '$1').replace(/[<>=!~;[ ].*$/, '')
 const isLocalSpec = (s) => /^(?:\.{1,2}(?:\/|$)|\/|~\/|file:)/.test(s)
 
@@ -480,6 +501,47 @@ export function pipConfigFiles(cwds, home) {
 const DENO_VALUE = new Set(['-c', '--config', '--import-map', '--lock', '--cert', '--location', '--seed', '-L', '--log-level',
   '--ext', '-n', '--name', '--root', '-o', '--output', '--target', '--include', '--exclude', '--env-file'])
 const DENO_REMOTE = /^(?:https?:|npm:|jsr:|data:)/i
+const VALUES = { npm: NPM_VALUE, npx: NPM_VALUE, pnpm: PNPM_VALUE, pnpx: PNPM_VALUE, yarn: words('--cwd --registry --package'),
+  bun: BUN_VALUE, bunx: BUN_VALUE, uv: TOOL_VALUE, uvx: TOOL_VALUE, pipx: TOOL_VALUE, deno: DENO_VALUE }
+const valuesOf = (cmd) => (isPip(cmd) ? PIP_VALUE : VALUES[cmd])
+const NPM_VERBS = ['exec', 'x', 'dlx', 'init', 'create', 'innit', 'global']
+const VERBS = { npm: new Set([...NPM_INSTALL.npm, ...NPM_VERBS]), pnpm: new Set([...NPM_INSTALL.pnpm, ...NPM_VERBS]),
+  yarn: new Set([...NPM_INSTALL.yarn, ...NPM_VERBS]), bun: new Set([...NPM_INSTALL.bun, ...NPM_VERBS]),
+  uv: words('pip tool add run'), pipx: words('install run inject upgrade'), deno: words('run compile x serve bench test install i add cache') }
+const verbsOf = (cmd) => (isPip(cmd) ? words('install') : VERBS[cmd])
+
+// Any option may take the next word as its value, and one without an entry above is not guessed to be a plain flag:
+// `pip --timeout 60 install x` was read as the subcommand `60`, which installs nothing.
+const PLAIN_FLAG = /^-[gqsvy]+$|^--(?:no-.*|global|quiet|silent|verbose|yes)$/
+const mayTakeValue = (o) => !!o?.startsWith('-') && o !== '--' && !o.includes('=') && !PLAIN_FLAG.test(o)
+// -> the args once per word that may be the subcommand and is one of `verbs`, that word first; none: the args as they are.
+function readings(args, values, verbs) {
+  const out = []
+  for (let k = 0; k < args.length; k++) {
+    if (args[k].startsWith('-')) { if (values.has(args[k])) k++; continue }
+    if (verbs.has(args[k])) out.push([args[k], ...args.slice(0, k).filter((w, i, h) => w.startsWith('-') || values.has(h[i - 1])), ...args.slice(k + 1)])
+    // npm reads `false` as the value of a plain flag too
+    if (!mayTakeValue(args[k - 1]) && !/^(?:true|false|null)$/.test(args[k])) break
+  }
+  return out.length ? out : [args]
+}
+// What python runs: `-m pip`, `-Im pip`, `-W ignore -mpip`, `.venv/bin/pip` -> { word, module, rest }, or null (`-c`, stdin).
+function pythonRuns(args) {
+  for (let k = 0; k < args.length; k++) {
+    if (!args[k].startsWith('-')) return { word: args[k], module: false, rest: args.slice(k + 1) }
+    const [, opt, val] = /^-[bBdEhiIOPqRsStuvVx?]*([cmWX])(.*)$/.exec(args[k]) ?? []
+    if (opt === 'c' || args[k] === '-') return null
+    if (opt === 'm') return { word: val || (args[k + 1] ?? ''), module: true, rest: args.slice(val ? k + 1 : k + 2) }
+    if ((opt && !val) || args[k] === '--check-hash-based-pycs') k++
+  }
+  return null
+}
+// -> [tool, its args], a package tool python runs in place of python
+function packageTool(cmd, args) {
+  const py = /^python[0-9.]*$/.test(cmd) ? pythonRuns(args) : null
+  const name = py && basename(py.word).replace(/\.__main__$/, '')
+  return name && /^(?:pip[0-9.]*|pipx|uvx?)$/.test(name) ? [name, py.rest] : [cmd, args]
+}
 // `deno run|compile|x <script>` runs the first positional; `deno install|i|add|cache <specs>` fetches every one;
 // `deno <script>` is `deno run <script>`. An `npm:` name passes only as a listed package; a URL, `jsr:` or `data:`
 // is another source. A remote config or import map steers every import.
@@ -507,22 +569,18 @@ function computedSubcommand(word, cmd, args) {
   // the first member of a list is the command: `{pip,install,x}`
   if (LIST_WORD.test(word)) return JUDGED_TOOL.test(word) ? word : null
   if (/^python[0-9.]*$/.test(cmd)) {
-    if (LIST_WORD.test(args[0] ?? '') && JUDGED_TOOL.test(args[0])) return args[0]
-    args = args.flatMap((a) => (/^-m./.test(a) ? ['-m', a.slice(2)] : [a]))
-    const m = args.findIndex((a, k) => a === '-m' || !a.startsWith('-'))
-    if (args[m] !== '-m') return null
-    if (COMPUTED.test(args[m + 1] ?? '')) return args[m + 1]
-    cmd = args[m + 1] ?? ''
-    args = args.slice(m + 2)
+    const py = pythonRuns(args)
+    if (py && (py.module ? COMPUTED.test(py.word) : LIST_WORD.test(py.word) && JUDGED_TOOL.test(py.word))) return py.word
+    ;[cmd, args] = packageTool(cmd, args)
   }
-  const values = isPip(cmd) ? PIP_VALUE : NPM_INSTALL[cmd] ? NPM_VALUE : { uv: TOOL_VALUE, pipx: TOOL_VALUE, deno: DENO_VALUE }[cmd]
-  if (!values) return null
+  const values = valuesOf(cmd)
+  if (!values || ['npx', 'uvx', 'bunx', 'pnpx'].includes(cmd)) return null
   // the word after these is a subcommand too
   const nested = { uv: ['pip', 'tool'], yarn: ['global'] }[cmd] ?? []
   for (const [k, a] of args.entries()) {
     if (values.has(args[k - 1])) continue
     if (COMPUTED.test(a.startsWith('-') ? a.split('=')[0] : a)) return a
-    if (a.startsWith('-')) continue
+    if (a.startsWith('-') || mayTakeValue(args[k - 1])) continue
     if (!nested.includes(a)) return null
   }
   return null
@@ -531,6 +589,14 @@ function computedSubcommand(word, cmd, args) {
 // -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
 // home }; the steering checks run only when a name passes because it is on the owner's list.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
+  ;[cmd, args] = packageTool(cmd, args)
+  for (const r of verbsOf(cmd) ? readings(args, valuesOf(cmd), verbsOf(cmd)) : [args]) {
+    const pkg = packageIn(cmd, r, cwds, allowed, env, ctx)
+    if (pkg !== null) return pkg
+  }
+  return null
+}
+function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const home = ctx.home ?? homedir()
   const npmSteered = () => args.some((a) => NPM_STEER_ARG.test(a)) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
     || ctx.configWrite || ctx.envSteered || configFileSteers(npmConfigFiles(cwds, home), NPM_CONFIG_LINE) !== null
@@ -539,15 +605,17 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   const npmOk = (s) => isLocalSpec(s) || (allowed.npm.has(pkgName(s)) && plainNpmSpec(s) && !npmSteered())
   const pipOk = (s) => isLocalSpec(s) || (allowed.pip.has(pkgName(s)) && plainPipSpec(s) && !pipSteered())
   const isNpmish = ['npx', 'bunx', 'pnpx', 'npm', 'pnpm', 'yarn', 'bun'].includes(cmd)
-  // `python3 -mpip` is `python3 -m pip` (Samu B6)
-  if (/^python[0-9.]*$/.test(cmd)) args = args.flatMap((a) => (/^-m[a-z]/.test(a) ? ['-m', a.slice(2)] : [a]))
-  if (/^python[0-9.]*$/.test(cmd) && args[args.indexOf('-m') + 1] === 'pipx' && args.includes('-m')) return unlockedPackage('pipx', args.slice(args.indexOf('-m') + 2), cwds, allowed, env, ctx)
+  const values = valuesOf(cmd)
+  // the word after these is a subcommand too, with options of its own before it
+  if (cmd === 'yarn' && args[0] === 'global') return unlockedPackage('yarn', args.slice(1), cwds, allowed, env, ctx)
+  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, ctx)
+  if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, ctx)
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, npmOk)
   // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
   // after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`, `bun --bun x x`)
   let execArgs = null
-  const subAt = args.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(args[k - 1]))
+  const subAt = args.findIndex((a, k) => !a.startsWith('-') && !values?.has(args[k - 1]))
   const npmSub = args[subAt]
   if (cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpx') execArgs = args
   else if (cmd === 'npm' && ['exec', 'x'].includes(npmSub)) execArgs = args.slice(subAt + 1)
@@ -555,11 +623,10 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   else if (cmd === 'bun' && npmSub === 'x') execArgs = args.slice(subAt + 1)
   // a registry or index other than the default one, in the command or its environment: the spec is from elsewhere
   const exec = execArgs !== null
-  const yarnGlobal = cmd === 'yarn' && npmSub === 'global'
-  const installing = exec || (NPM_INSTALL[cmd] && NPM_INSTALL[cmd].has(positionals(yarnGlobal ? args.slice(subAt + 1) : args, NPM_VALUE)[0]))
+  const installing = exec || NPM_INSTALL[cmd]?.has(npmSub)
   if (isNpmish && installing && (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
   if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
-    const pos = positionals(args, NPM_VALUE)
+    const pos = positionals(args, values)
     if (['init', 'create', 'innit'].includes(pos[0]) && pos[1] !== undefined) {
       const p = createPkg(pos[1])
       return npmOk(p) ? null : p
@@ -567,7 +634,7 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   }
   if (execArgs) {
     // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
-    const at = execArgs.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(execArgs[k - 1]))
+    const at = execArgs.findIndex((a, k) => !a.startsWith('-') && !values.has(execArgs[k - 1]) && execArgs[k - 1] !== '-p')
     const own = at === -1 ? execArgs : execArgs.slice(0, at)
     if (own.includes('--no-install') || own.includes('--no')) return null
     const pkgs = []
@@ -585,29 +652,20 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
     return pkgs.find((p) => !npmOk(p)) ?? null
   }
   if (NPM_INSTALL[cmd]) {
-    let rest = args
-    if (yarnGlobal) rest = args.slice(subAt + 1)
-    const pos = positionals(rest, NPM_VALUE)
+    const pos = positionals(args, values)
     if (!NPM_INSTALL[cmd].has(pos[0])) return null
     return pos.slice(1).find((p) => !npmOk(p)) ?? null
   }
-  // pip, python -m pip, uv pip, pipx, uvx, uv tool
-  let pipArgs = null
-  if (isPip(cmd)) pipArgs = args
-  else if (INTERPRETERS.test(cmd) && cmd.startsWith('python')) {
-    const m = args.indexOf('-m')
-    if (m !== -1 && isPip(args[m + 1] ?? '')) pipArgs = args.slice(m + 2)
-  } else if (cmd === 'uv' && args[0] === 'pip') pipArgs = args.slice(1)
-  if (pipArgs) {
-    const pos = positionals(pipArgs, PIP_VALUE)
+  if (isPip(cmd)) {
+    const pos = positionals(args, values)
     if (pos[0] !== 'install') return null
     // Samu B6/B7: a requirements or constraints file from a URL, an editable install from a VCS or URL, and any
     // index or find-links other than the default one (in the command or its environment) install from elsewhere
-    for (let k = 0; k < pipArgs.length; k++) {
-      const a = pipArgs[k]
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k]
       const m = /^(-r|--requirement|-c|--constraint|-e|--editable)(?:=(.*))?$/.exec(a) ?? /^(-[rce])(.+)$/.exec(a)
       if (m) {
-        const v = String(m[2] ?? pipArgs[k + 1] ?? '')
+        const v = String(m[2] ?? args[k + 1] ?? '')
         if (m[2] === undefined) k++
         const editable = m[1] === '-e' || m[1] === '--editable'
         if (/:\/\/|^git\+|^[a-z]+\+/i.test(v) || (editable && !isLocalSpec(v) && !/^[^:@]*$/.test(v))) return v
@@ -626,14 +684,14 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
       if (m) { pkgs.push(...String(m[2] ?? args[++k] ?? '').split(',')); continue }
       if (args[0] === 'add' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1])) pkgs.push(args[k])
       if (args[0] === 'run' && LIST_WORD.test(args[k])) pkgs.push(args[k]) // `uv run {--with,x} y.py`
-      if (args[0] === 'run' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1])) break
+      if (args[0] === 'run' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1]) && !mayTakeValue(args[k - 1])) break
     }
     if (pkgs.length && (args.some(pipIndexArg) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(pipIndexArg) ?? env.find((w) => REGISTRY_ENV.test(w))
     return pkgs.find((p) => !pipOk(p)) ?? null
   }
   let toolArgs = null
   if (cmd === 'uvx') toolArgs = ['run', ...args]
-  else if (cmd === 'pipx' || (cmd === 'uv' && args[0] === 'tool')) toolArgs = cmd === 'uv' ? args.slice(1) : args
+  else if (cmd === 'pipx') toolArgs = args
   if (toolArgs && (toolArgs.some(pipIndexArg) || env.some((w) => REGISTRY_ENV.test(w)))) {
     if (['install', 'run', 'inject', 'upgrade'].includes(toolArgs[0])) return toolArgs.find(pipIndexArg) ?? env.find((w) => REGISTRY_ENV.test(w))
   }
@@ -1879,10 +1937,12 @@ export function autoLoadPlace(p, home) {
 // A package-manager config written in the command (`npm config set registry x && npm i -g <listed>`): the list
 // precondition (Samu 47828).
 function writesPkgConfig(p) {
-  const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(p.cmd) || isPip(p.cmd)
-  const pos = positionals(p.args, NPM_VALUE)
-  if (pm && pos[0] === 'config' && !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? '')) return true
-  if (/^python[0-9.]*$/.test(p.cmd) && p.args.includes('-m') && isPip(p.args[p.args.indexOf('-m') + 1] ?? '') && p.args.includes('config')) return true
+  const [cmd, args] = packageTool(p.cmd, p.args)
+  const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(cmd) || isPip(cmd)
+  if (pm && readings(args, valuesOf(cmd), words('config')).some((r) => {
+    const pos = positionals(r, valuesOf(cmd))
+    return pos[0] === 'config' && !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? '')
+  })) return true
   return [...p.outs, ...(writerDests(p) ?? [])].some((w) => w !== null && CONFIG_WRITE_NAME.test(basename(String(w))))
 }
 
