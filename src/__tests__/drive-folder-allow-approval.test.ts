@@ -12,6 +12,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
 
 const SANDBOX = realpathSync(mkdtempSync(join(tmpdir(), 'drive-allow-')))
 const STORE = join(SANDBOX, 'store')
@@ -53,6 +55,7 @@ const OWNER = { kind: 'session', user: 'owner' }
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 const LIST = join(STORE, 'drive-allowed-folders.json')
 const SOURCES = join(STORE, 'drive-upload-sources.json')
+const SECRETS = join(STORE, 'upload-secret-folders.json')
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `1Month${String(i + 1).padStart(2, '0')}Folder_-x`)
 
 async function call(method: string, path: string, body: unknown, auth: Record<string, unknown> = MAIN) {
@@ -307,6 +310,8 @@ describe('a source request (Samu 48842)', () => {
       expect(dfa.sourceFolderProblem(elsewhere)).toEqual({ problem: 'path is a folder above the store' })
       expect(dfa.sourceFolderProblem(realStore)).toEqual({ problem: 'path is the store or a folder under it' })
       expect(dfa.sourceFolderProblem(beside)).toEqual({ resolved: beside })
+      expect(dfa.secretFolderProblem(realStore)).toEqual({ problem: 'no upload may come from this folder already' })
+      expect(dfa.secretFolderProblem(beside)).toEqual({ resolved: beside })
     } finally {
       rmSync(STORE)
       renameSync(kept, STORE)
@@ -322,6 +327,181 @@ describe('a source request (Samu 48842)', () => {
     gromzoApprove(id)
     expect(dfa.driveFolderAllowOutcome(id)).toMatch(/^refused:source_invalid/)
     expect(existsSync(SOURCES)).toBe(false)
+  })
+})
+
+// GSECRETLOCALLIST1220 (Marveen 109376): this machine's own secret folders. Judged by the real gate (db-write-gate.mjs)
+// on the file the server wrote, on an upload AND on an attachment.
+describe('a secret request (GSECRETLOCALLIST1220)', () => {
+  // the machine's own folders are outside the install (a secret folder inside it is refused); its name is a prefix of theirs
+  const HOME = `${SANDBOX}-home`
+  const VAULT = join(HOME, 'bank-keys')
+  const VPS = join(HOME, 'vps-keys')
+  const CERT = join(VAULT, 'deep', 'cert.txt')
+  const WORK = join(SANDBOX, 'agents', 'boni', 'work', 'a.pdf')
+  const secret = (folders: unknown, extra: Record<string, unknown> = {}) => call('POST', '/api/drive-folder-allow', { list: 'secret', folders, requested_by: 'marveen', ...extra })
+  const secretFiled = async (...paths: string[]): Promise<string> => {
+    const r = await secret(paths.map((path) => ({ path })))
+    expect(r.status, JSON.stringify(r.body)).toBe(201)
+    return r.body.approvalId as string
+  }
+  const SENDS: Array<[string, (p: string) => Record<string, unknown>]> = [
+    ['mcp__google-drive__uploadFile', (p) => ({ localPath: p, parentFolderId: ids(1)[0] })],
+    ['mcp__google-drive__insertLocalImage', (p) => ({ documentId: 'd', localImagePath: p })],
+    ['mcp__server-gmail-autoauth-mcp__send_email', (p) => ({ to: ['a@b.hu'], subject: 's', body: 'Szia.', attachments: [p] })],
+    ['mcp__server-gmail-autoauth-mcp__draft_email', (p) => ({ to: ['a@b.hu'], subject: 's', body: 'Szia.', attachments: [p] })],
+    ['mcp__plugin_slack-channel_slack__reply', (p) => ({ chat_id: '1', text: 'Kesz.', files: [p] })],
+  ]
+  const denied = (p: string, want: boolean) => {
+    for (const [tool, input] of SENDS) for (const subAgent of [false, true]) {
+      expect(gateDecision(tool, input(p), { root: SANDBOX, cwd: SANDBOX, projectDir: SANDBOX, subAgent }).deny, `${tool} ${subAgent} ${p}`).toBe(want)
+    }
+  }
+  const builtInHolds = () => { for (const p of [join(STORE, '.vault-key'), join(homedir(), '.ssh', 'config'), join(homedir(), '.aws', 'credentials'), join(SANDBOX, '.env')]) denied(p, true) }
+  beforeEach(() => {
+    rmSync(HOME, { recursive: true, force: true })
+    for (const d of [join(VAULT, 'deep'), VPS, join(SANDBOX, 'agents', 'boni', 'work'), join(SANDBOX, 'workspace')]) mkdirSync(d, { recursive: true })
+    writeFileSync(CERT, 'x')
+  })
+  afterAll(() => { rmSync(HOME, { recursive: true, force: true }) })
+
+  it('two folders in one request: one card with both paths; nothing banned before the approval, both after it, on an upload and an attachment', async () => {
+    const r = await secret([{ path: VPS, name: 'VPS-kulcsok' }, { path: VAULT }])
+    expect(r.status, JSON.stringify(r.body)).toBe(201)
+    const ap = db.getApproval(r.body.approvalId)!
+    const spec = { list: 'secret', folders: [{ path: VAULT, name: '' }, { path: VPS, name: 'VPS-kulcsok' }], requested_by: 'marveen' }
+    expect([ap.status, ap.content_hash]).toEqual(['pending', sha(canonicalJson(spec))])
+    const lines = ap.action_description.split('\n')
+    expect(lines[0]).toContain('(2 mappa)')
+    expect(lines).toContain(`1. "${VAULT}"`)
+    expect(lines).toContain(`2. "${VPS}" az ügynök szerint "VPS-kulcsok"`)
+    expect(ap.action_description).toContain('Kérte: marveen (nem ellenőrzött')
+    expect(ap.action_description).toContain('csak szigorít')
+    denied(CERT, false)
+    gromzoApprove(ap.id)
+    expect(dfa.driveFolderAllowOutcome(ap.id)).toBe('applied')
+    expect(Object.keys(read(SECRETS))).toEqual(['folders'])
+    expect(read(SECRETS).folders.map((f: any) => f.path)).toEqual([VAULT, VPS])
+    expect(read(SECRETS).folders[1].note).toContain(ap.id)
+    expect([existsSync(LIST), existsSync(SOURCES)]).toEqual([false, false])
+    denied(CERT, true)
+    denied(join(VPS, 'k.txt'), true)
+    denied(WORK, false)
+    builtInHolds()
+    expect(toMain().filter((t) => t.includes('store/upload-secret-folders.json'))).toHaveLength(1)
+  })
+
+  it('a second request keeps the rows already there', async () => {
+    writeFileSync(SECRETS, JSON.stringify({ folders: [{ path: VAULT, note: 'kézzel' }] }))
+    gromzoApprove(await secretFiled(VPS))
+    expect(read(SECRETS).folders.map((f: any) => f.path)).toEqual([VAULT, VPS])
+    expect(read(SECRETS).folders[0].note).toBe('kézzel')
+    denied(CERT, true)
+  })
+
+  it('refused at filing: an empty or bad entry, not an existing plain folder, the home, the install, a folder above them, one banned already', async () => {
+    writeFileSync(join(HOME, 'f.txt'), 'x')
+    symlinkSync(VAULT, join(HOME, 'link'))
+    const home = realpathSync(homedir())
+    const paths = ['', ' ', '.', 'relativ/ut', '~', '/', home, SANDBOX, join(home, '..'), join(SANDBOX, 'nincs'), join(HOME, 'f.txt'),
+      join(HOME, 'link'), STORE, `${VAULT}\nx`]
+    if (existsSync(join(home, '.ssh'))) paths.push(join(home, '.ssh'))
+    for (const p of paths) expect((await secret([{ path: VPS }, { path: p }])).status, JSON.stringify(p)).toBe(400)
+    for (const f of [[], 'x', null, [null], [7], [{}], [{ path: 7 }], [{ path: VAULT, name: 7 }], [{ path: VAULT, x: 1 }], [{ path: VAULT }, { path: `${VAULT}/` }],
+      Array.from({ length: 13 }, () => ({ path: VAULT }))]) expect((await secret(f)).status, JSON.stringify(f)).toBe(400)
+    expect((await secret([{ path: VAULT }], { path: VAULT })).status).toBe(400)
+    writeFileSync(SECRETS, JSON.stringify({ folders: [{ path: VAULT }] }))
+    for (const p of [VAULT, join(VAULT, 'deep')]) expect((await secret([{ path: p }])).body.error, p).toContain('already')
+    expect(db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 })
+  })
+
+  // Samu 50503: such a row would stop every delivery from the install, and nothing in the app takes it off again
+  it('a folder inside the install is refused: agents, an agent\'s work folder, workspace; as a source it is still fine', async () => {
+    const work = join(SANDBOX, 'agents', 'boni', 'work')
+    for (const p of [join(SANDBOX, 'agents'), work, join(SANDBOX, 'workspace')]) {
+      const r = await secret([{ path: VAULT }, { path: p }])
+      expect([r.status, r.body.error], p).toEqual([400, 'path is inside the install: the agents could deliver nothing from it'])
+    }
+    expect((await source(work)).status).toBe(201)
+    await secretFiled(VAULT, VPS)
+  })
+
+  // Marveen 109376 (1): an approved entry that is broken or empty must not weaken the built-in set
+  it('a stored spec that is broken or empty at approval writes nothing, and the bans before it hold', async () => {
+    const forge = (folders: unknown) => canonicalJson({ list: 'secret', folders, requested_by: 'marveen' })
+    const bad = ['{}', 'null', '', '{nem json', forge([]), forge([{ path: '', name: '' }]), forge([{ path: 'work', name: '' }]), forge([{ path: '/', name: '' }]),
+      forge([{ path: SANDBOX, name: '' }]), forge([{ path: join(SANDBOX, 'agents'), name: '' }]), forge([{ path: VPS, name: '' }, { path: '', name: '' }])]
+    for (const text of bad) {
+      db.initDatabase(':memory:')
+      writeFileSync(SECRETS, JSON.stringify({ folders: [{ path: VAULT }] }))
+      const before = readFileSync(SECRETS)
+      const id = await secretFiled(VPS)
+      // the hash moved along with the text, so the refusal is the content's, not the hash's
+      db.getDb().prepare('UPDATE drive_folder_allow_specs SET spec_json = ?, content_hash = ? WHERE approval_id = ?').run(text, sha(text), id)
+      db.getDb().prepare('UPDATE approvals SET content_hash = ? WHERE id = ?').run(sha(text), id)
+      gromzoApprove(id)
+      expect(dfa.driveFolderAllowOutcome(id), text).toMatch(/^refused:/)
+      expect(readFileSync(SECRETS).equals(before), text).toBe(true)
+      builtInHolds()
+      denied(CERT, true)
+      denied(WORK, false)
+    }
+  })
+
+  it('a list of another shape is never overwritten: no request on it, and one approved meanwhile is refused', async () => {
+    for (const text of ['{nem json', JSON.stringify({ folders: [{ path: 'work' }] }), JSON.stringify({ folders: [{ path: VAULT }], x: 1 })]) {
+      db.initDatabase(':memory:')
+      rmSync(SECRETS, { force: true })
+      const id = await secretFiled(VPS)
+      writeFileSync(SECRETS, text)
+      expect((await secret([{ path: VAULT }])).status, text).toBe(400)
+      gromzoApprove(id)
+      expect(dfa.driveFolderAllowOutcome(id), text).toMatch(/^refused:/)
+      expect(readFileSync(SECRETS, 'utf-8')).toBe(text)
+      builtInHolds()
+    }
+  })
+
+  it('a folder replaced by a link or removed after the filing: refused at approval, nothing written', async () => {
+    const id = await secretFiled(VAULT, VPS)
+    rmSync(VPS, { recursive: true })
+    symlinkSync(VAULT, VPS)
+    gromzoApprove(id)
+    expect(dfa.driveFolderAllowOutcome(id)).toMatch(/^refused:secret_invalid/)
+    expect(existsSync(SECRETS)).toBe(false)
+  })
+
+  // Marveen 109376 (2): on the upload gate and on the attachment path alike
+  it('a source request on a listed secret folder, inside it or above it is refused; a source row there anyway sends nothing out', async () => {
+    gromzoApprove(await secretFiled(VAULT))
+    for (const p of [VAULT, join(VAULT, 'deep'), HOME]) {
+      const r = await source(p)
+      expect([r.status, r.body.error], p).toEqual([400, 'path is a secret folder, inside one, or holds one'])
+    }
+    expect((await source(VPS)).status).toBe(201)
+    writeFileSync(SOURCES, JSON.stringify({ sources: [{ path: VAULT }] }))
+    denied(CERT, true)
+  })
+
+  it('a source request filed before the folder joined the secret list is refused at approval', async () => {
+    const r = await source(VAULT)
+    expect(r.status).toBe(201)
+    gromzoApprove(await secretFiled(VAULT))
+    gromzoApprove(r.body.approvalId)
+    expect(dfa.driveFolderAllowOutcome(r.body.approvalId)).toBe('refused:source_invalid:path is a secret folder, inside one, or holds one')
+    expect(existsSync(SOURCES)).toBe(false)
+  })
+
+  it('no source is taken while the secret list cannot be read', async () => {
+    writeFileSync(SECRETS, '{nem json')
+    expect((await source(VPS)).body.error).toContain('cannot be read')
+  })
+
+  // a case-insensitive volume (macOS) opens the same folder under another case; elsewhere that path does not exist
+  it('another letter case of a listed or built-in secret folder is no way in', async () => {
+    gromzoApprove(await secretFiled(VAULT))
+    expect((await source(join(HOME, 'BANK-KEYS'))).status).toBe(400)
+    if (existsSync(join(homedir(), '.ssh'))) expect((await source(join(homedir(), '.SSH'))).status).toBe(400)
   })
 })
 
@@ -342,6 +522,9 @@ describe('the card and the lists', () => {
     expect(driveFolderAllowSpecProblem({ list: 'target', folders: [{ id: a, name: '' }, { id: a, name: '' }], requested_by: 'marveen' })).not.toBeNull()
     expect(driveFolderAllowSpecProblem({ list: 'target', folders: [{ id: a, name: '' }], path: '/x', requested_by: 'marveen' })).not.toBeNull()
     expect(driveFolderAllowSpecProblem({ list: 'target', folders: [{ id: a, name: '' }], requested_by: 'marveen' })).toBeNull()
+    const secret = (...paths: unknown[]) => driveFolderAllowSpecProblem({ list: 'secret', folders: paths.map((path) => ({ path, name: '' })), requested_by: 'marveen' })
+    expect(secret('/a', '/b')).toBeNull()
+    for (const bad of [[], ['/b', '/a'], ['/a', '/a'], [''], ['a'], ['/a\n'], [null]]) expect(secret(...bad), JSON.stringify(bad)).not.toBeNull()
   })
 
   it('the secret folder list is the db-write-gate\'s SECRET_HOME_DIRS', () => {
@@ -357,5 +540,6 @@ describe('the card and the lists', () => {
     expect(gate).toContain('os.path.join(STORE_DIR, "drive-upload-sources.json")')
     expect(dfa.allowedFoldersPath()).toBe(LIST)
     expect(dfa.uploadSourcesPath()).toBe(SOURCES)
+    expect(dfa.secretFoldersPath()).toBe(SECRETS)
   })
 })
