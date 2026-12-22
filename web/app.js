@@ -23996,6 +23996,7 @@ async function saveAllSettings() {
 
   const errors = []
   let needsRestart = false
+  let tokensForNote = ''
 
   for (const [key, { input, type, errorEl }] of settingsDirty) {
     errorEl.textContent = ''
@@ -24013,6 +24014,11 @@ async function saveAllSettings() {
       } else {
         input.dataset.originalValue = String(raw)
         if (data.requiresRestart) needsRestart = true
+        // AGENTTOKENS1104: saved is not in effect yet for an agent that runs right now.
+        if (key === 'AGENT_TOKENS_FOR') {
+          tokensForNote = t('settings.toast.agent_tokens_for')
+          if (data.unknownAgents?.length) tokensForNote += ' ' + t('settings.toast.agent_tokens_for_unknown', { names: data.unknownAgents.join(', ') })
+        }
         // The saved value is an override now: rebuild the row so it offers
         // "reset to default" without a page reload.
         const savedRow = input.closest('.settings-row')
@@ -24040,6 +24046,8 @@ async function saveAllSettings() {
   loadClaudePlansReadiness()
   if (errors.length) {
     showToast(t('settings.toast.partial_error'), 'error')
+  } else if (tokensForNote) {
+    showToast(tokensForNote, { kind: 'warn', duration: 12000 })
   } else {
     showToast(needsRestart ? t('settings.toast.saved_restart') : t('settings.toast.saved'), needsRestart ? 'warn' : 'success')
   }

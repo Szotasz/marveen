@@ -167,6 +167,7 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | Kulcs | Típus | Alapérték | Leírás | Újraindítás |
 |-------|-------|-----------|--------|-------------|
 | `AGENT_TOKENS` | boolean | `0` (ki) | Saját dashboard-token minden al-ügynöknek (`agents/<név>/.dashboard-token`), szerveroldali hatókörrel és azonosság-kötéssel; lásd `agens-azonositas-api.md` 8. fejezet | nem (az al-ügynök következő indításakor lép életbe) |
+| `AGENT_TOKENS_FOR` | szöveg | üres | Saját dashboard-token csak a felsorolt al-ügynököknek (név, vesszővel vagy szóközzel elválasztva). A listás ügynök érvényes saját token nélkül nem indul el. Csak a Beállítások oldalon, gazda-belépéssel módosítható, a `.env` sora nem érvényesül; lásd `agens-azonositas-api.md` 8. fejezet | nem (az al-ügynök következő indításakor lép életbe) |
 | `SKILL_QUARANTINE` | boolean | `0` (ki) | Skill-karantén. Be: minden új vagy javított skill (javaslat, generálás, import) a gazda jóváhagyásáig vár. Ki (alapértelmezés): azonnal élesedik, a scan, a hash-kötés és egy auditsor (`store/skills-audit.jsonl`) mellett; ami a scan számára nem mutatható teljesen (például mert a találati lista elérte a felső korlátját), vagy amiben a scan erős mintát talál (hamisított címke vagy fejléc, utasítás-felülírás, láthatatlan Unicode, letöltött kód futtatása, hosszú kódolt blob), az jóváhagyásra vár. Kikapcsolni az API-n csak a dashboard-belépéssel lehet | nem |
 
 **Registry -- Ügynökök modul (részlet):**
@@ -704,7 +705,7 @@ Minden sub-ágens mappája gitignore-olt (`agents/` mappa), így a titkos kulcso
 | `agents/<name>/CLAUDE.md` | kézzel | Az ágens instrukciói és személyisége |
 | `agents/<name>/SOUL.md` | kézzel | Opcionális mélyebb személyiség-leíró |
 | `agents/<name>/avatar.png` | kézzel | Az ágens Telegram bot profilképe |
-| `agents/<name>/.dashboard-token` | automatikus (`AGENT_TOKENS=1`) | Az al-ügynök saját dashboard-tokenje (0600); a szerver ezzel csak az ügynök-API-t engedi |
+| `agents/<name>/.dashboard-token` | automatikus (`AGENT_TOKENS=1` vagy `AGENT_TOKENS_FOR`) | Az al-ügynök saját dashboard-tokenje (0600); a szerver ezzel csak az ügynök-API-t engedi |
 
 ### agent-config.json struktúra
 

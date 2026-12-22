@@ -183,6 +183,26 @@ után az al-ügynök következő indítása a CLAUDE.md-t visszaírja a közös 
 token fájl addig a SZŰKÍTETT jogkörrel hitelesít, amíg kézzel ki nem törlöd, tehát a kapcsoló
 lekapcsolása egy futó ügynököt sem dob 401-re.
 
+### Csak egyes ügynököknek: `AGENT_TOKENS_FOR` (AGENTTOKENS1104)
+
+Névlista a Beállítások oldalon; minden módosítása gazda-belépést kér, a `.env` sora nem érvényesül. A listás ügynök
+ugyanazt a szűkített jogkört kapja, mint `AGENT_TOKENS=1` mellett, de szigorúbban:
+
+- Érvényes saját token nélkül NEM indul el, sem a dashboardról, sem az őrszemtől (`scripts/watchdog.sh`); a közös
+  tokenre nem esik vissza. Ha az őrszem utasítja el, a fő ügynök okonként egy üzenetet kap. Olvashatatlan
+  `store/config-overrides.json` mellett az az ügynök sem indul, amelyiknek már van token fájlja.
+- Felvétel: a futó ügynök a következő indulásáig a közös tokennel megy tovább.
+- Levétel: a következő induláskor a token fájlja törlődik, a régi tokent a szerver onnantól nem fogadja el, és a
+  CLAUDE.md visszaáll a közös tokenre. Ha az ügynök sandboxban is fut, előbb azt kapcsold ki.
+- Ha az ügynök a `BASH_SANDBOX_AGENTS` listáján is rajta van, a sandboxa a saját token fájlját olvashatja, a közöset és a
+  többi ügynökét nem. A tiltás minta, tehát a később létrejövő token fájlokra is áll (macOS-en mérve).
+- A jegyzetek (`/api/notes`) és a PDF-készítés (`/api/pdf/render`) a saját tokennek zárva vannak. Titkot csak a
+  `store/vault-acl.json` szerint olvashat.
+- A fő ügynökre, a heartbeatre és távoli gépen futó ügynökre nem állítható be.
+- A kollégák kulcsai továbbra is a teljes flottára szóló `AGENT_TOKENS`-hez kötöttek: vegyes állapotban a közös tokenes
+  ügynökök kiolvashatnák őket.
+- A hookok a közös tokent használják, és a sandboxon kívül futnak.
+
 Jóváhagyás felhasználása saját tokennel (`POST /api/approvals/:id/consume`): az al-ügynök a
 SAJÁT kérését használhatja fel (amit a tulajdonos jóváhagyott), vagy azt a sort, amit a fő
 ügynök `for_agent`-tel neki iktatott. A `for_agent` a `POST /api/approvals` opcionális mezője

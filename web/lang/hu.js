@@ -1787,6 +1787,8 @@ window._i18n.hu = {
   'connectors.builtin.chrome':       'Böngésző automatizálás',
   'settings.toast.saved_restart': 'Mentve. Újraindítás szükséges az életbe lépéshez',
   'settings.toast.partial_error': 'Néhány beállítás nem mentődött el',
+  'settings.toast.agent_tokens_for': 'Mentve, de még nem él: a most futó ügynök a következő indulásáig a közös tokennel megy tovább.',
+  'settings.toast.agent_tokens_for_unknown': 'Ilyen nevű ügynök nincs: {names}.',
   'settings.module.kanban':      'Kanban',
   'settings.module.system':      'Rendszer',
   'settings.module.heartbeat':   'Heartbeat',

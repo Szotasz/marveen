@@ -1194,6 +1194,8 @@ window._i18n.en = {
   'connectors.builtin.chrome':       'Browser automation',
   'settings.toast.saved_restart': 'Saved. Restart required to take effect',
   'settings.toast.partial_error': 'Some settings could not be saved',
+  'settings.toast.agent_tokens_for': 'Saved, but not in effect yet: an agent that runs now stays on the shared token until its next start.',
+  'settings.toast.agent_tokens_for_unknown': 'There is no agent with this name: {names}.',
   'settings.module.kanban':      'Kanban',
   'settings.module.system':      'System',
   'settings.module.heartbeat':   'Heartbeat',

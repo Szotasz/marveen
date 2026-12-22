@@ -23,7 +23,7 @@ import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
 import { sanitizeCapabilityTag, CAPABILITY_TAG_MAX_PER_AGENT } from '../prompt-safety.js'
 import { TMP_ROOT_PREFIXES as _TMP_PREFIXES } from './tmp-root-prefixes.js'
 import { shellWord } from './sanitize.js'
-import { agentTokensEnabled, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
+import { agentTokenMode, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
 import { agentTextLang, type AgentTextLang } from './agent-text-lang.js'
 import { timeSectionRetiredHu, timeSectionRetiredEn } from './time-section-retired.js'
 import { seedSourceFor } from './seed-lang.js'
@@ -4387,7 +4387,7 @@ export function scaffoldAgentDir(name: string) {
   // Best-effort: a failure must not abort agent creation -- the generated
   // CLAUDE.md then falls back to the shared token path (dashboardTokenPathFor),
   // and startAgentProcess() retries the provisioning on every start.
-  if (agentTokensEnabled()) {
+  if (agentTokenMode(name) !== 'off') {
     try {
       ensureAgentToken(name)
     } catch (err) {

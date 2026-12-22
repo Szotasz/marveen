@@ -36,6 +36,7 @@ FX="$TMP/install"
 mkdir -p "$FX/scripts" "$FX/store" "$FX/agents" "$FX/logs"
 cp "$WATCHDOG" "$FX/scripts/watchdog.sh"
 cp "$HELPER" "$FX/scripts/bash-sandbox-sync.mjs"
+cp "$REPO_DIR/scripts/agent-token-prepare.mjs" "$FX/scripts/agent-token-prepare.mjs"
 cp -R "$REPO_DIR/dist" "$FX/dist"
 echo '[]' > "$FX/store/agent-package-hidden.json"
 # The owner's list, where the dashboard reads it from (an .env line that adds an agent is honoured).
