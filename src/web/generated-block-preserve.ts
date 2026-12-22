@@ -67,6 +67,29 @@ export function generatedBlockBody(text: string, name: string): string | null {
   return m ? m[2] : null
 }
 
+export const SHARED_RULES_BLOCK = 'shared-rules'
+
+/** True when the shared-rules block of `text` names block `name` on its `<!-- replaces: id, id -->` line. */
+export function sharedRulesReplace(text: string, name: string): boolean {
+  const ids = /^<!-- replaces: (.+) -->$/m.exec(generatedBlockBody(text, SHARED_RULES_BLOCK) ?? '')?.[1]
+  return ids !== undefined && ids.split(/[\s,]+/).includes(name)
+}
+
+/** The block's full text stands in the CLAUDE-details.md beside `path`. */
+function inDetailsFile(path: string, name: string): boolean {
+  try {
+    return generatedBlockBody(readFileSync(join(dirname(path), 'CLAUDE-details.md'), 'utf-8'), name) !== null
+  } catch {
+    return false
+  }
+}
+
+function withoutBlock(text: string, name: string): string {
+  const m = blockRe(name).exec(text)
+  if (!m) return text
+  return [text.slice(0, m.index).trimEnd(), text.slice(m.index + m[0].length).trim()].filter(Boolean).join('\n\n') + '\n'
+}
+
 /** Non-blank lines of `oldBody` that `newBody` does not contain, in order;
  *  a blank line in the result separates runs that were not adjacent. */
 export function handLines(oldBody: string, newBody: string): string[] {
@@ -255,16 +278,19 @@ function recordBody(storeDir: string, file: string, name: string, body: string |
  * `updated` the same text with block `name` regenerated. Writes only when the
  * text changes; in every case records the generated body, and before a
  * write rescues the hand-written lines of the block (see the header comment).
+ * A block the shared-rules block stands for is left out, once its full text is in CLAUDE-details.md.
  * Returns true when the file was written.
  */
 export function writeGeneratedClaudeMd(path: string, existing: string, updated: string, name: string, storeDir: string = STORE_DIR): boolean {
-  if (updated === existing) {
+  const replaced = sharedRulesReplace(existing, name) && inDetailsFile(path, name)
+  if (replaced && generatedBlockBody(existing, name) === null) return false
+  if (updated === existing && !replaced) {
     recordBody(storeDir, path, name, generatedBlockBody(updated, name))
     return false
   }
   const recorded = readRecords(storeDir)[resolve(path)]?.[name]
   const { text, moved, dropped } = keepHandLines(existing, updated, name, recorded)
-  atomicWriteFileSync(path, text)
+  atomicWriteFileSync(path, replaced ? withoutBlock(text, name) : text)
   recordBody(storeDir, path, name, generatedBlockBody(text, name))
   if (moved.length) {
     logger.warn({ file: path, block: name, lines: moved.filter(l => l !== '').length, dir: dirname(path) },

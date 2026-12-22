@@ -122,6 +122,7 @@ import { loadProfileTemplate, decideStartProfile, profileWantsThinChiefHandoff, 
 import { resolveAgentSecurityProfile } from './agent-team.js'
 import { agentTokenMode, dashboardTokenPathFor, helperTokenEnv, prepareAgentToken, syncAgentTokenOnStart } from './agent-tokens.js'
 import { agentVendorHostsEnv } from './agent-egress-env.js'
+import { ensureSharedRulesSection } from './shared-rules-section.js'
 import { scaffoldAgentDir, enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureTimeHandlingSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, agentEffortLevel, setEffortEnv } from './agent-scaffold.js'
 import { packageStartRefusal, reportPackageLayersAtStart, prepareFallbackClaudeMd } from './agent-package/install.js'
 import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
@@ -2763,6 +2764,8 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   // manifest; a hand-made agent's CLAUDE.md is not touched. The Drive folder is read here, as at creation.
   const driveFolder = ownerDriveFolderSetting()
   ensureFleetBaseRulesSection(name, driveFolder)
+  // Before the sections it may stand for: their writers read its list.
+  ensureSharedRulesSection(name)
   ensureFleetRosterSection(name)
   ensureProjectRootInClaudeMd(name)
   ensureAutonomySection(name)

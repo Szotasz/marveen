@@ -1879,6 +1879,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
   },
+  // Opt-in, read per start by shared-rules-section.ts. Empty == every CLAUDE.md byte-identical.
+  {
+    key: 'CLAUDEMD_SHARED_RULES_FILE',
+    type: 'string',
+    default: '',
+    description: 'Saját, közös szabályszöveg több generált szakasz helyett. Egy fájl útja (abszolút, vagy a telepítés mappájához képest). A tartalma abba a CLAUDE.md-be kerül, amelyikben ott áll a "BEGIN GENERATED: shared-rules" és az "END GENERATED: shared-rules" jelölő; a {AGENT} helyére az ügynök azonosítója, a {AGENT_DIR} helyére a mappája kerül. A fájl "<!-- replaces: autonomy-wiring, evidence-rule -->" sora mondja meg, mely generált szakaszok helyett áll; ezek teljes szövege a CLAUDE-details.md-ben marad. Üresen hagyva (alapértelmezés) minden generált szakasz a helyén áll. Az ügynök következő indításakor, a fő ügynöknél a dashboard újraindításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: false,
+  },
   // Opt-in (#1705 maintainer decision, 2026-10-14): read per spawn by
   // agent-scaffold.ts (ytDlpIngestOnly / bashEgressDeny). Off == the generated
   // settings are byte-identical to an install without the switch.

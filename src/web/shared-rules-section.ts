@@ -1,0 +1,51 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
+import { logger } from '../logger.js'
+import { getEffectiveSettingValue } from '../settings-store.js'
+import { agentDir } from './agent-config.js'
+import { SHARED_RULES_BLOCK, generatedBlockBody, writeGeneratedClaudeMd } from './generated-block-preserve.js'
+
+const BEGIN = `<!-- BEGIN GENERATED: ${SHARED_RULES_BLOCK} (auto-generated, do not edit by hand) -->`
+const END = `<!-- END GENERATED: ${SHARED_RULES_BLOCK} -->`
+
+/**
+ * CLAUDEMD_SHARED_RULES_FILE: one operator-written text in place of several generated sections. An agent opts in by
+ * the two markers in its CLAUDE.md; without them nothing is written. The block gets the file's text, with the agent's
+ * id for `{AGENT}` and the folder of its CLAUDE.md for `{AGENT_DIR}` (the main agent's is the project root). The
+ * file's `<!-- replaces: id, id -->` line names the sections it stands for, and writeGeneratedClaudeMd leaves those out. Runs before the section writers, so they see the list of this start.
+ *
+ * No file set: the block is emptied and the sections come back. A file that cannot be read, or holds no text besides
+ * comments: the block keeps its last text.
+ */
+export function ensureSharedRulesSection(name: string): void {
+  const claudeMdPath = join(name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name), 'CLAUDE.md')
+  let existing: string
+  try {
+    existing = readFileSync(claudeMdPath, 'utf-8')
+  } catch {
+    return
+  }
+  const current = generatedBlockBody(existing, SHARED_RULES_BLOCK)
+  if (current === null) return
+
+  let body = ''
+  const file = String(getEffectiveSettingValue('CLAUDEMD_SHARED_RULES_FILE') ?? '').trim()
+  if (file) {
+    try {
+      body = readFileSync(resolve(PROJECT_ROOT, file), 'utf-8').trim()
+        .replaceAll('{AGENT}', name).replaceAll('{AGENT_DIR}', dirname(claudeMdPath))
+    } catch (err) {
+      logger.warn({ err, file, name }, 'CLAUDEMD_SHARED_RULES_FILE unreadable: the shared-rules block keeps its last text')
+      return
+    }
+    if (!body.replace(/<!--[\s\S]*?-->/g, '').trim()) {
+      logger.warn({ file, name }, 'CLAUDEMD_SHARED_RULES_FILE holds no text: the shared-rules block keeps its last text')
+      return
+    }
+  }
+  const start = existing.indexOf(`<!-- BEGIN GENERATED: ${SHARED_RULES_BLOCK}`)
+  const end = existing.indexOf(END, start) + END.length
+  const updated = existing.slice(0, start) + `${BEGIN}\n${body ? body + '\n' : ''}${END}` + existing.slice(end)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, SHARED_RULES_BLOCK)
+}
