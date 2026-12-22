@@ -31,7 +31,8 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_API = os.environ.get("APPROVALS_API", "http://localhost:3420")
-DEFAULT_TOKEN_FILE = os.path.join(ROOT, "store", ".dashboard-token")
+# The agent's own token when its launch names one (AGENTTOKENS1104), else the shared one; never a fallback.
+DEFAULT_TOKEN_FILE = os.environ.get("MARVEEN_TOKEN_FILE") or os.path.join(ROOT, "store", ".dashboard-token")
 
 RC_CONSUMED, RC_USAGE, RC_REFUSED, RC_NOT_FOUND = 0, 2, 3, 4
 _HASH = re.compile(r"^[0-9a-f]{64}$")
@@ -89,6 +90,9 @@ def main(argv=None):
     try:
         a = ap.parse_args(argv)
     except SystemExit:
+        return RC_USAGE
+    if a.token_file == os.environ.get("MARVEEN_TOKEN_FILE") and os.path.basename(a.token_file) != ".dashboard-token":
+        print(json.dumps({"consumed": False, "rc": RC_USAGE, "error": "MARVEEN_TOKEN_FILE must name a .dashboard-token file"}))
         return RC_USAGE
     try:
         token = open(a.token_file, encoding="utf-8").read().strip()
