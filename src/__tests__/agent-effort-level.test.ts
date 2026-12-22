@@ -58,7 +58,7 @@ it(`${KEY}: grammar -- empty, bare level, pairs, '*', explicit name beats '*', i
   expect(effortLevelFor(' high ', MAIN_AGENT_ID)).toBe('high')
   expect(effortLevelFor('a=low,b=max', 'b')).toBe('max')
   expect(effortLevelFor('a=low', 'b')).toBeNull()
-  expect(effortLevelFor('*=xhigh', 'worker')).toBe('xhigh')
+  expect(effortLevelFor('*=xhigh', 'b')).toBe('xhigh')
   expect(effortLevelFor('*=medium', 'b')).toBe('medium')
   expect(effortLevelFor('*=medium,uzemelteto=high', 'uzemelteto')).toBe('high')
   expect(effortLevelFor('uzemelteto=high, *=medium', 'uzemelteto')).toBe('high')

@@ -29,7 +29,7 @@ import { notifyChannel } from '../notify.js'
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY } from './hook-registration-guard.js'
 import { exactTmuxTarget } from '../tmux-target.js'
-import { agentEffortLevel, injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER, failClosedGateRun, gateHookHandler } from './agent-scaffold.js'
+import { workerEffortLevel, injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER, failClosedGateRun, gateHookHandler } from './agent-scaffold.js'
 import { markFailClosedHandlers } from './hook-fail-closed.js'
 
 // =============================================================================
@@ -1115,7 +1115,7 @@ export function startWorkerSessionFor(ctx: WorkerCtx): void {
     : hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : ''
   // GCALAUTONOMY1219: the unset below: a worker is never the main session, also when the tmux server inherited
   // the main marker.
-  const workerEffort = agentEffortLevel('worker')
+  const workerEffort = workerEffortLevel()
   const launch =
     oauthExport +
     `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
@@ -1126,7 +1126,7 @@ export function startWorkerSessionFor(ctx: WorkerCtx): void {
     `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
     // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
     `${ROOT_SANDBOX_ENV}; ` +
-    // AGENT_EFFORT_LEVEL for the worker (name 'worker': only '*' or an explicit worker=<level> pair reaches it).
+    // AGENT_EFFORT_LEVEL for the worker: only an explicit worker=<level> pair.
     (workerEffort ? `export CLAUDE_CODE_EFFORT_LEVEL=${shArg(workerEffort)}; ` : '') +
     customEnvPrefix +
     `cd ${shArg(ctx.home)} && ` +
