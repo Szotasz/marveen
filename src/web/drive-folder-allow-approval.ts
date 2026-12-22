@@ -150,13 +150,16 @@ export function sourceFolderProblem(given: string): FolderCheck {
 }
 
 /** The first reason a path may not join the secret list. A folder already banned is refused: the owner would decide on a
- *  row that changes nothing. A folder that holds a banned one may join: that widens the ban. */
+ *  row that changes nothing. A folder that holds a banned one may join: that widens the ban. A folder inside the install
+ *  is refused (Samu 50503): the agents deliver from there, and the app cannot take a row off again; the store and the
+ *  secret files known by name are banned there without a row. */
 export function secretFolderProblem(given: string): FolderCheck {
   const checked = localFolderProblem(given)
   if ('problem' in checked) return checked
+  if (within(checked.resolved, real(PROJECT_ROOT) ?? PROJECT_ROOT)) return { problem: 'path is inside the install: the agents could deliver nothing from it' }
   const secrets = secretFolders()
   if (!secrets) return { problem: LIST_UNREADABLE }
-  if ([real(STORE_DIR) ?? STORE_DIR, ...secrets].some((s) => within(checked.resolved, s))) return { problem: 'no upload may come from this folder already' }
+  if (secrets.some((s) => within(checked.resolved, s))) return { problem: 'no upload may come from this folder already' }
   return checked
 }
 

@@ -150,7 +150,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
                  id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
                  "<name>"}, or {"list": "secret", "folders": [{"path": "<absolute local folder>", "name": "<name>"}, ...]}
-                 (1..12 folders no upload may come from). Nothing is written here: only the owner's Gromzo approval adds
+                 (1..12 folders outside the install no upload may come from). Nothing is written here: only the owner's Gromzo approval adds
                  the rows to the gates' lists)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;

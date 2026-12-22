@@ -302,8 +302,10 @@ describe('a source request (Samu 48842)', () => {
 // GSECRETLOCALLIST1220 (Marveen 109376): this machine's own secret folders. Judged by the real gate (db-write-gate.mjs)
 // on the file the server wrote, on an upload AND on an attachment.
 describe('a secret request (GSECRETLOCALLIST1220)', () => {
-  const VAULT = join(SANDBOX, 'home', 'bank-keys')
-  const VPS = join(SANDBOX, 'home', 'vps-keys')
+  // the machine's own folders are outside the install (a secret folder inside it is refused); its name is a prefix of theirs
+  const HOME = `${SANDBOX}-home`
+  const VAULT = join(HOME, 'bank-keys')
+  const VPS = join(HOME, 'vps-keys')
   const CERT = join(VAULT, 'deep', 'cert.txt')
   const WORK = join(SANDBOX, 'agents', 'boni', 'work', 'a.pdf')
   const secret = (folders: unknown, extra: Record<string, unknown> = {}) => call('POST', '/api/drive-folder-allow', { list: 'secret', folders, requested_by: 'marveen', ...extra })
@@ -326,10 +328,11 @@ describe('a secret request (GSECRETLOCALLIST1220)', () => {
   }
   const builtInHolds = () => { for (const p of [join(STORE, '.vault-key'), join(homedir(), '.ssh', 'config'), join(homedir(), '.aws', 'credentials'), join(SANDBOX, '.env')]) denied(p, true) }
   beforeEach(() => {
-    rmSync(join(SANDBOX, 'home'), { recursive: true, force: true })
-    for (const d of [join(VAULT, 'deep'), VPS]) mkdirSync(d, { recursive: true })
+    rmSync(HOME, { recursive: true, force: true })
+    for (const d of [join(VAULT, 'deep'), VPS, join(SANDBOX, 'agents', 'boni', 'work'), join(SANDBOX, 'workspace')]) mkdirSync(d, { recursive: true })
     writeFileSync(CERT, 'x')
   })
+  afterAll(() => { rmSync(HOME, { recursive: true, force: true }) })
 
   it('two folders in one request: one card with both paths; nothing banned before the approval, both after it, on an upload and an attachment', async () => {
     const r = await secret([{ path: VPS, name: 'VPS-kulcsok' }, { path: VAULT }])
@@ -366,11 +369,11 @@ describe('a secret request (GSECRETLOCALLIST1220)', () => {
   })
 
   it('refused at filing: an empty or bad entry, not an existing plain folder, the home, the install, a folder above them, one banned already', async () => {
-    writeFileSync(join(SANDBOX, 'home', 'f.txt'), 'x')
-    symlinkSync(VAULT, join(SANDBOX, 'home', 'link'))
+    writeFileSync(join(HOME, 'f.txt'), 'x')
+    symlinkSync(VAULT, join(HOME, 'link'))
     const home = realpathSync(homedir())
-    const paths = ['', ' ', '.', 'relativ/ut', '~', '/', home, SANDBOX, join(home, '..'), join(SANDBOX, 'nincs'), join(SANDBOX, 'home', 'f.txt'),
-      join(SANDBOX, 'home', 'link'), STORE, `${VAULT}\nx`]
+    const paths = ['', ' ', '.', 'relativ/ut', '~', '/', home, SANDBOX, join(home, '..'), join(SANDBOX, 'nincs'), join(HOME, 'f.txt'),
+      join(HOME, 'link'), STORE, `${VAULT}\nx`]
     if (existsSync(join(home, '.ssh'))) paths.push(join(home, '.ssh'))
     for (const p of paths) expect((await secret([{ path: VPS }, { path: p }])).status, JSON.stringify(p)).toBe(400)
     for (const f of [[], 'x', null, [null], [7], [{}], [{ path: 7 }], [{ path: VAULT, name: 7 }], [{ path: VAULT, x: 1 }], [{ path: VAULT }, { path: `${VAULT}/` }],
@@ -381,11 +384,22 @@ describe('a secret request (GSECRETLOCALLIST1220)', () => {
     expect(db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 })
   })
 
+  // Samu 50503: such a row would stop every delivery from the install, and nothing in the app takes it off again
+  it('a folder inside the install is refused: agents, an agent\'s work folder, workspace; as a source it is still fine', async () => {
+    const work = join(SANDBOX, 'agents', 'boni', 'work')
+    for (const p of [join(SANDBOX, 'agents'), work, join(SANDBOX, 'workspace')]) {
+      const r = await secret([{ path: VAULT }, { path: p }])
+      expect([r.status, r.body.error], p).toEqual([400, 'path is inside the install: the agents could deliver nothing from it'])
+    }
+    expect((await source(work)).status).toBe(201)
+    await secretFiled(VAULT, VPS)
+  })
+
   // Marveen 109376 (1): an approved entry that is broken or empty must not weaken the built-in set
   it('a stored spec that is broken or empty at approval writes nothing, and the bans before it hold', async () => {
     const forge = (folders: unknown) => canonicalJson({ list: 'secret', folders, requested_by: 'marveen' })
     const bad = ['{}', 'null', '', '{nem json', forge([]), forge([{ path: '', name: '' }]), forge([{ path: 'work', name: '' }]), forge([{ path: '/', name: '' }]),
-      forge([{ path: SANDBOX, name: '' }]), forge([{ path: VPS, name: '' }, { path: '', name: '' }])]
+      forge([{ path: SANDBOX, name: '' }]), forge([{ path: join(SANDBOX, 'agents'), name: '' }]), forge([{ path: VPS, name: '' }, { path: '', name: '' }])]
     for (const text of bad) {
       db.initDatabase(':memory:')
       writeFileSync(SECRETS, JSON.stringify({ folders: [{ path: VAULT }] }))
@@ -429,7 +443,7 @@ describe('a secret request (GSECRETLOCALLIST1220)', () => {
   // Marveen 109376 (2): on the upload gate and on the attachment path alike
   it('a source request on a listed secret folder, inside it or above it is refused; a source row there anyway sends nothing out', async () => {
     gromzoApprove(await secretFiled(VAULT))
-    for (const p of [VAULT, join(VAULT, 'deep'), join(SANDBOX, 'home')]) {
+    for (const p of [VAULT, join(VAULT, 'deep'), HOME]) {
       const r = await source(p)
       expect([r.status, r.body.error], p).toEqual([400, 'path is a secret folder, inside one, or holds one'])
     }
@@ -455,7 +469,7 @@ describe('a secret request (GSECRETLOCALLIST1220)', () => {
   // a case-insensitive volume (macOS) opens the same folder under another case; elsewhere that path does not exist
   it('another letter case of a listed or built-in secret folder is no way in', async () => {
     gromzoApprove(await secretFiled(VAULT))
-    expect((await source(join(SANDBOX, 'home', 'BANK-KEYS'))).status).toBe(400)
+    expect((await source(join(HOME, 'BANK-KEYS'))).status).toBe(400)
     if (existsSync(join(homedir(), '.ssh'))) expect((await source(join(homedir(), '.SSH'))).status).toBe(400)
   })
 })

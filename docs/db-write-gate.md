@@ -185,7 +185,8 @@ it (this gate reads none). A secret is:
   know by name. The list only adds to the set above: a missing or unreadable file, another shape, or a row whose path is
   not absolute adds nothing, and the good rows beside a bad one still count. No agent, tool or script writes it:
   the main agent files a request (`marveen-api.sh drive-folder-allow`, `"list": "secret"`) and the server adds the rows
-  after the owner approved it in the Gromzo app (`src/web/drive-folder-allow-approval.ts`).
+  after the owner approved it in the Gromzo app (`src/web/drive-folder-allow-approval.ts`). A folder inside the install
+  is refused: the agents deliver from there.
 
 A `~/` path is expanded before it is judged. Which values are sources: every value of the tool's known source key
 (`localPath`, `attachments`, `files`, ...), whatever it holds; on a channel `reply` (a known schema) nothing else;
