@@ -230,9 +230,10 @@ const FILTER_NAMES = new Set(['tail', 'head', 'cat', 'tee', 'grep', 'cut'])
 /**
  * BGWAIT1222: do all background shells under rootPids only wait? True only on a
  * positive observation: at least `expected` shells found (the footer's count),
- * and each one's process tree is shells around a sleep, an inotifywait, a
- * `tail -f`, scripts/wait-for.sh or a gate that is still queued. Anything else,
- * a shell caught between two commands included, is work.
+ * and each one's process tree is shells around an inotifywait, a `tail -f`,
+ * scripts/wait-for.sh or a gate that is still queued. Anything else is work, a
+ * plain sleep included: from outside, a work loop between two steps and a poll
+ * loop look the same, at any number of checks.
  */
 export function backgroundShellsOnlyWait(rootPids: number[], expected: number, queuedGates: Set<number>, deps: HeavyJobDeps): boolean {
   const procs = new Map<number, ProcInfo>()
@@ -257,7 +258,7 @@ export function backgroundShellsOnlyWait(rootPids: number[], expected: number, q
       const all = children.map(verdict)
       return all.includes(false) ? false : all.includes(true) || null
     }
-    if (exe === 'sleep' || exe === 'inotifywait') return true
+    if (exe === 'inotifywait') return true
     if (exe === 'tail' && args.some((a) => /^(-[a-zA-Z]*[fF]|--follow)/.test(a))) return true
     return FILTER_NAMES.has(exe) ? null : false
   }

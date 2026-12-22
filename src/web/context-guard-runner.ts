@@ -2025,6 +2025,7 @@ export function startContextGuardRunner(): NodeJS.Timeout {
   }
   catch (err) { logger.warn({ err }, 'context-guard: pending-resume restore failed') }
   let tickRunning = false
+  let sweepDue = false
   async function sweep() {
     // Re-entrancy guard: checkAgent's 'restart' action now awaits a real
     // restartAgentProcess (no longer a blocking execSync('sleep N')), so a
@@ -2032,6 +2033,7 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     // interval fires. Skip an overlapping tick; the next tick re-evaluates
     // every agent, so nothing is missed.
     if (tickRunning) {
+      sweepDue = true
       logger.debug('context-guard: previous sweep still running, skipping this tick')
       return
     }
@@ -2054,6 +2056,7 @@ export function startContextGuardRunner(): NodeJS.Timeout {
   async function checkFinishedHandoffs() {
     if (tickRunning) return
     tickRunning = true
+    sweepDue = false
     try {
       for (const [name, st] of [...guardStates]) {
         if (st.phase !== 'await-handoff' || !handoffWrittenSinceRequest(st, handoffMtime(name))) continue
@@ -2063,6 +2066,8 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     } finally {
       tickRunning = false
     }
+    // A restart in this check can outlast the minute: the sweep it kept out runs now.
+    if (sweepDue) await sweep()
   }
   let ticks = 0
   const tick = () => (++ticks % (INTERVAL_MS / HANDOFF_CHECK_MS) === 0 ? sweep() : checkFinishedHandoffs())

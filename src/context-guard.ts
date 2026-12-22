@@ -679,7 +679,7 @@ export function saturationBannerCredible(
 }
 
 /** BGWAIT1222: this many consecutive checks must find only waiting background
- *  shells before a restart stops them: a work loop can be caught in its sleep. */
+ *  shells before a restart stops them: one check can fall between two steps. */
 export const BACKGROUND_WAIT_CONFIRM_CHECKS = 2
 /** In the reason of a restart that stopped waiting background shells; the
  *  resume prompt matches it to tell the fresh session. */
