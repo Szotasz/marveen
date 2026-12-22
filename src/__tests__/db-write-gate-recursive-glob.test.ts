@@ -2,6 +2,7 @@
 // 1. a `**` segment before another one stands for any number of directories (none too), as the shell that expands it does;
 //    a word whose only `**` is its last segment is read as before: one level, like `*`.
 // 2. a block comment's marks in a script that only an interpreter runs are no paths (a script that edits Kotlin or CSS).
+// 3. the pattern that cuts a variable's value (`${x% *}`) is no file pattern.
 // The decision function only reads paths: nothing here writes a real config.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
@@ -76,6 +77,20 @@ describe('1. ** before another segment is any number of directories', () => {
   it.each([
     ['a protected file of any agent', 'cp x @ROOT@/agents/**/agent-config.json'],
     ['a folder that holds a protected file, no level between', 'rm -rf @ROOT@/agents/**/samu'],
+  ])('denied for a sub-agent: %s', (_n, c) => { expect(asSub(c)).toMatchObject({ deny: true }) })
+})
+
+describe('3. the pattern that cuts a variable is no file pattern', () => {
+  it.each([
+    ['%% with a space', written('echo "x-${HOW%% *}" > @B@/wt/o.txt', 'bash @B@/wt/x.py')],
+    ['% and # in a loop', 'for x in "a 1" "b 2"; do r=${x% *}; n=${x#* }; echo "$r $n" > @B@/wt/o.txt; done'],
+  ])('free for a sub-agent: %s', (_n, c) => { expect(asSub(c)).toEqual({ deny: false }) })
+
+  it.each([
+    ['a bare star beside it', 'r=${x% *}; cp @B@/wt/y *'],
+    ['a protected name after it', 'cp y "${x% *}"/store/autonomy-config.json'],
+    ['a pattern with a slash', 'cp y ${x%/*}/store/autonomy-config.json'],
+    ['a pattern that holds a path is read as before', 'rm ${x% @ROOT@/store/autonomy-config.json}'],
   ])('denied for a sub-agent: %s', (_n, c) => { expect(asSub(c)).toMatchObject({ deny: true }) })
 })
 

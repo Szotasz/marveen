@@ -1210,7 +1210,10 @@ function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
   // `$CLAUDE_CONFIG_DIR/settings.json` is read as that path, not as an unresolved word (it passed before: #2494's gap)
+  // GATEKDOC1222: the pattern of `${X% *}` or `${X#* }` cuts X's value and names no file, so it is read as `${X}`: split at its
+  // space, its `*` was a glob of its own. A pattern with a slash, a quote or an expansion keeps the earlier reading.
   const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
+    .replace(/(\$\{[A-Za-z_]\w*)(?:%%?|##?)[^\n{}$`'"\\/]*\}/g, '$1}')
   // DBGATEEXPR1212: a command substitution (`$(` or a backtick) leaves CUT_SUBST on the word the split below ends
   // there, so that word still shows an expansion (a `$` alone, such as a regex's end anchor, does not). Only an OPENING
   // backtick marks: the word before a closing one is inside the substitution (`tee *` there stays a glob word)
