@@ -17,7 +17,7 @@ import { readBody, json } from '../http-helpers.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { getExternalProjectPaths, addExternalProjectPath, removeExternalProjectPath, getGitHubRepos, installGitHubRepo, removeGitHubRepo, updateGitHubRepo, detectRequiredEnvVars, parseRunScriptsFlag } from '../dashboard-settings.js'
 import { listSecrets, setSecret, getSecret, deleteSecret, updateSecretLabel, normalizeVaultLabel, VAULT_LABEL_MAX_LENGTH } from '../vault.js'
-import { logVaultRead, isSshPrivateKeyId, isWebLoginSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
+import { logVaultRead, isDesktopSecretId, isSshPrivateKeyId, isWebLoginSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
 import {
   getBindings, addBinding, removeBinding, removeBindingsForSecret,
   syncSecret, syncAllBindings, scanMcpConfigs, unsyncBinding,
@@ -853,7 +853,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     // ssh-key-* entries are managed exclusively via the SSH key pool
     // (/api/vault/ssh-keys) and must not appear as generic secret cards too.
     // web-login-* passwords are managed by /api/vault/web-logins (VAULTLOGIN1112), the same way.
-    json(res, { secrets: listSecrets().filter(s => !s.id.startsWith('ssh-key-') && !isWebLoginSecretId(s.id)) })
+    json(res, { secrets: listSecrets().filter(s => !s.id.startsWith('ssh-key-') && !isWebLoginSecretId(s.id) && !isDesktopSecretId(s.id)) })
     return true
   }
 
@@ -862,6 +862,8 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const { id, label, value } = JSON.parse(body.toString()) as { id: string, label: string, value: string }
     if (!id?.trim() || !value) { json(res, { error: 'id and value required' }, 400); return true }
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
+    // DESKTOPLEASE1206: a desktop endpoint is managed by /api/desktops (case-insensitive, isDesktopSecretId lowercases).
+    if (isDesktopSecretId(id)) { json(res, { error: 'A desktop endpoint is managed by /api/desktops' }, 403); return true }
     if (agentApiKeyWriteRefused(id.trim())) {
       refuseOwner(res, 'Storing an agent API key needs the dashboard login (an owner session): it decides which Console account the agent runs on.')
       return true
@@ -901,7 +903,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const acl = readVaultAcl()
     const values: Record<string, string> = Object.create(null)
     const missing: string[] = []
-    const refused: Array<{ id: string; reason: 'ssh-key' | 'web-login' | 'acl' }> = []
+    const refused: Array<{ id: string; reason: 'ssh-key' | 'web-login' | 'desktop-endpoint' | 'acl' }> = []
     for (const raw of ids as string[]) {
       const id = raw.trim()
       if (isSshPrivateKeyId(id)) {
@@ -912,6 +914,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       if (isWebLoginSecretId(id)) {
         logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), acl, { channel: 'resolve', refused: true })
         refused.push({ id, reason: 'web-login' })
+        continue
+      }
+      // DESKTOPLEASE1206: a desktop endpoint is never resolved; the value is not even decrypted.
+      if (isDesktopSecretId(id)) {
+        logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), acl, { channel: 'resolve', refused: true })
+        refused.push({ id, reason: 'desktop-endpoint' })
         continue
       }
       if (vaultReadRefused(id, ctx.auth, acl)) {
@@ -956,6 +964,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'Web login passwords are not served by this route' }, 403)
       return true
     }
+    // DESKTOPLEASE1206: a desktop endpoint is not served either, for the owner lane too; it is not even decrypted.
+    if (isDesktopSecretId(id)) {
+      logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), readVaultAcl(), { channel: 'value', refused: true })
+      json(res, { error: 'Desktop endpoints are not served by this route' }, 403)
+      return true
+    }
     const acl = readVaultAcl()
     if (vaultReadRefused(id, ctx.auth, acl)) {
       logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), acl, { channel: 'value', refused: true })
@@ -982,6 +996,8 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       return true
     }
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
+    // DESKTOPLEASE1206: a desktop endpoint is managed by /api/desktops (case-insensitive, isDesktopSecretId lowercases).
+    if (isDesktopSecretId(id)) { json(res, { error: 'A desktop endpoint is managed by /api/desktops' }, 403); return true }
     let body: { label?: unknown } | null
     try { body = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'Invalid JSON body' }, 400); return true }
     if (!body || typeof body !== 'object' || typeof body.label !== 'string') {
@@ -1005,6 +1021,8 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     }
     const id = decodeURIComponent(vaultMatch[1])
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
+    // DESKTOPLEASE1206: a desktop endpoint is managed by /api/desktops (case-insensitive, isDesktopSecretId lowercases).
+    if (isDesktopSecretId(id)) { json(res, { error: 'A desktop endpoint is managed by /api/desktops' }, 403); return true }
     if (!deleteSecret(id)) { json(res, { error: 'Not found' }, 404); return true }
     removeBindingsForSecret(id)
     json(res, { ok: true })
@@ -1055,6 +1073,14 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       logger.warn({ event: 'vault-binding-refused', vaultSecretId: data.vaultSecretId, kind, principal,
         via: data.headerName?.trim() ? 'header' : 'env' }, 'vault: web login password binding refused')
       json(res, { error: 'Web login passwords cannot be bound to an env var or a header' }, 400)
+      return true
+    }
+    // DESKTOPLEASE1206: nor a desktop endpoint: it never goes into a process env or a header.
+    if (isDesktopSecretId(data.vaultSecretId)) {
+      const { kind, principal } = principalOf(ctx.auth)
+      logger.warn({ event: 'vault-binding-refused', vaultSecretId: data.vaultSecretId, kind, principal,
+        via: data.headerName?.trim() ? 'header' : 'env' }, 'vault: desktop endpoint binding refused')
+      json(res, { error: 'Desktop endpoints cannot be bound to an env var or a header' }, 400)
       return true
     }
 
@@ -1137,6 +1163,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         createBinding: boolean
         targets: Array<{ mcpFilePath: string, serverName: string }>
       }>
+    }
+    // DESKTOPLEASE1206: the same door, so a desktop endpoint is refused here too, before anything is read or written.
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && isDesktopSecretId(imp.vaultId))) {
+      json(res, { error: 'A desktop endpoint is managed by /api/desktops' }, 403)
+      return true
     }
     // MAINAUTH1107: an import names its vault id freely, so it is the same write door as POST /api/vault.
     if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && agentApiKeyWriteRefused(imp.vaultId.trim()))) {

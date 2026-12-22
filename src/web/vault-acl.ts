@@ -123,6 +123,8 @@ export function isAgentReadableDecodedVaultId(id: string): boolean {
   if (['bindings', 'scan', 'sync', 'import', 'resolve'].includes(lc)) return false
   if (lc.startsWith('ssh')) return false
   if (lc.startsWith(WEB_LOGIN_SECRET_PREFIX)) return false
+  // DESKTOPLEASE1206: a desktop's endpoint, the same floor as a web login password.
+  if (lc.startsWith(DESKTOP_SECRET_PREFIX)) return false
   return true
 }
 
@@ -222,4 +224,12 @@ export function isSshPrivateKeyId(id: string): boolean {
 export const WEB_LOGIN_SECRET_PREFIX = 'web-login-'
 export function isWebLoginSecretId(id: string): boolean {
   return id.trim().toLowerCase().startsWith(WEB_LOGIN_SECRET_PREFIX)
+}
+
+// DESKTOPLEASE1206: a desktop's endpoint URL lives in the vault as `desktop-endpoint-<id>`. It is never served,
+// resolved, bound or written by any generic vault path (for the owner lane too); the route /api/desktops stores it
+// and nothing ever returns it. The two .mjs resolvers carry the same one-line check.
+export const DESKTOP_SECRET_PREFIX = 'desktop-endpoint-'
+export function isDesktopSecretId(id: string): boolean {
+  return id.trim().toLowerCase().startsWith(DESKTOP_SECRET_PREFIX)
 }
