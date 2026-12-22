@@ -865,6 +865,21 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('setting-propose AGENT_TOKENS_FOR: --add or --remove sends {key, op, agent, requested_by}, one name; anything else never leaves (AGENTTOKENS1104)', async () => {
+    for (const flag of ['--add', '--remove']) {
+      const r = await run(['setting-propose', 'marveen', 'AGENT_TOKENS_FOR', flag, 'qwen'])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'AGENT_TOKENS_FOR', op: 'add', agent: 'qwen', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'AGENT_TOKENS_FOR', op: 'remove', agent: 'qwen', requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [['--add', 'qwen,orsi'], ['--add'], ['--add', 'qwen', '--remove', 'orsi'], ['--add', 'qwen', '--add', 'orsi'], ['--add', 'qwen', '--clear'], ['--add', ''], ['qwen']]) {
+      expect((await run(['setting-propose', 'marveen', 'AGENT_TOKENS_FOR', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
   it('skill-approval-request: a POST to the pending skill\'s request-approval route naming the requester; a malformed id or name never leaves (SKILLAPPROVEGZ1221)', async () => {
     const r = await run(['skill-approval-request', 'marveen', 'time-handling--800520bccc8d'])
     expect(r.code, r.stderr).toBe(0)

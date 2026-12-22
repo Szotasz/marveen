@@ -18,7 +18,7 @@ const SANDBOX = mkdtempSync(join(tmpdir(), 'setting-change-'))
 const STORE = join(SANDBOX, 'store')
 const h = vi.hoisted(() => ({
   messages: [] as Array<{ from: string; to: string; text: string }>, slack: [] as string[], owner: [] as string[], posts: [] as string[],
-  postOutcome: 'posted' as string, env: {} as Record<string, string>,
+  postOutcome: 'posted' as string, env: {} as Record<string, string>, agents: [] as string[], remote: [] as string[],
 }))
 
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: SANDBOX, STORE_DIR: STORE, CHANNEL_PROVIDER: 'slack', TELEGRAM_BOT_TOKEN: '' }))
@@ -38,6 +38,8 @@ vi.mock('../db.js', async (orig) => {
 vi.mock('../web/agent-config.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-config.js')>()),
   isKnownAgent: (name: string) => name === 'marveen' || name === 'samu',
+  listAgentNames: () => h.agents,
+  readAgentRemoteHost: (name: string) => (h.remote.includes(name) ? 'masik-gep' : null),
 }))
 vi.mock('../web/agent-create-gromzo.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-create-gromzo.js')>()),
@@ -61,7 +63,8 @@ sc.registerSettingChangeConsumer()
 
 afterAll(() => { try { chmodSync(STORE, 0o755) } catch { /* gone */ } rmSync(SANDBOX, { recursive: true, force: true }) })
 
-const KEY = 'OWNER_DRIVE_FOLDER'
+const KEY = 'OWNER_DRIVE_FOLDER' as const
+const AGENTS = ['samu', 'orsi', 'qwen', 'Tavoli']
 const A = '1AaaaFolder_-00001'
 const B = '1BbbbFolder_-00002'
 const MXD_HASH = 'd'.repeat(64)
@@ -105,7 +108,7 @@ beforeEach(() => {
   mkdirSync(STORE, { recursive: true })
   store.reloadOverridesForTest()
   h.messages.length = 0; h.slack.length = 0; h.owner.length = 0; h.posts.length = 0
-  h.postOutcome = 'posted'; h.env = {}
+  h.postOutcome = 'posted'; h.env = {}; h.agents = [...AGENTS]; h.remote = ['Tavoli']
   routes.gromzoInstallDeps.gromzoSource = () => 'main_env'
 })
 
@@ -582,6 +585,199 @@ describe('the owner\'s card', () => {
     expect(alerts[2]).toContain('a dashboardon utasítsd el, és add be újra')
     expect(alerts[3]).toContain('a dashboardon utasítsd el, és add be újra')
     expect(alerts[3]).toContain('lejárt az mxd-ben')
+  })
+})
+
+describe('AGENTTOKENS1104: one agent put on AGENT_TOKENS_FOR or taken off it', () => {
+  const TOK = 'AGENT_TOKENS_FOR'
+  const ask = (op: unknown, agent: unknown, extra: Record<string, unknown> = {}, auth: Record<string, unknown> = MAIN) =>
+    call('POST', '/api/setting-proposals', { key: TOK, op, agent, requested_by: 'marveen', ...extra }, auth)
+  const askFile = (op: string, agent: string) => sc.fileSettingChange('marveen', { key: TOK, op, agent }, 'main_env', 'hu', async () => 'posted')
+  const askId = (op: string, agent: string): string => {
+    const r = askFile(op, agent)
+    expect(r.status, JSON.stringify(r.body)).toBe(201)
+    return r.body.approvalId as string
+  }
+  const count = () => (db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get() as { n: number }).n
+  const deps = () => {
+    const calls: any[] = []
+    return { calls, deps: { call: async (r: any) => { calls.push(r); return (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id' } : r.verb === 'decision_post' ? { ok: true, id: r.id, hash: MXD_HASH } : { ok: false, error: 'x' }) as any }, alert: () => {} } }
+  }
+
+  it('filed: the spec names the one agent and no list, hash-bound, nothing written; the sub-agent token is refused', async () => {
+    expect((await ask('add', 'qwen', {}, SUB)).status).toBe(403)
+    expect(store.setOverride(TOK, 'orsi').ok).toBe(true)
+    const r = await ask('add', ' Qwen ')
+    expect(r.status, JSON.stringify(r.body)).toBe(201)
+    const spec = { key: TOK, op: 'add', agent: 'qwen', requested_by: 'marveen' } as const
+    const a = db.getApproval(r.body.approvalId)!
+    const row = specRow(a.id)
+    expect([a.status, a.category, a.content_hash]).toEqual(['pending', 'setting_change', sha(canonicalJson(spec))])
+    expect([row.setting_key, row.spec_json]).toEqual([TOK, canonicalJson(spec)])
+    expect(a.action_description).toBe(renderSettingChange(spec, a.content_hash!, 'hu'))
+    expect(overrides()).toEqual({ [TOK]: 'orsi' })
+  })
+
+  it('refused at the filing: the main agent, the heartbeat, a remote agent, an unknown one, a bad op, a list, a whole value', async () => {
+    for (const [name, code] of [['marveen', 'agent_refused'], ['heartbeat', 'agent_refused'], ['tavoli', 'agent_refused'], ['nincs', 'unknown_agent']]) {
+      const r = await ask('add', name)
+      expect([r.status, r.body.error], name).toEqual([400, code])
+      expect(r.body.message, name).toContain(name)
+    }
+    for (const [op, agent] of [['set', 'qwen'], [undefined, 'qwen'], ['add', 'qwen, orsi'], ['add', 'qwen orsi'], ['add', '../qwen'], ['add', ''], ['add', 5], ['add', undefined], ['add', 'qwen\norsi']]) {
+      expect((await ask(op, agent)).status, JSON.stringify([op, agent])).toBe(400)
+    }
+    expect((await call('POST', '/api/setting-proposals', { key: TOK, value: 'qwen', requested_by: 'marveen' })).status).toBe(400)
+    expect((await call('POST', '/api/setting-proposals', { key: 'AGENT_TOKENS', op: 'add', agent: 'qwen', requested_by: 'marveen' })).status).toBe(400)
+    expect(count()).toBe(0)
+  })
+
+  it('nothing to change: 409 (on the list already, not on it), and 409 under the fleet-wide AGENT_TOKENS', () => {
+    expect(askFile('remove', 'qwen').body.error).toBe('no_change')
+    expect(store.setOverride(TOK, 'orsi QWEN').ok).toBe(true)
+    expect([askFile('add', 'qwen').status, askFile('add', 'qwen').body.error]).toEqual([409, 'no_change'])
+    expect(store.setOverride('AGENT_TOKENS', '1').ok).toBe(true)
+    for (const [op, name] of [['add', 'samu'], ['remove', 'qwen']]) expect([askFile(op, name).status, askFile(op, name).body.error], op).toEqual([409, 'fleet_tokens_on'])
+    expect(count()).toBe(0)
+  })
+
+  it('an unreadable overrides file: nothing filed, and at the approval nothing written', () => {
+    const id = askId('add', 'qwen')
+    writeFileSync(OVERRIDES, '{broken')
+    store.reloadOverridesForTest()
+    expect(askFile('add', 'orsi').body.error).toBe('overrides_unreadable')
+    gromzoApprove(id)
+    expect([sc.settingChangeOutcome(id), readFileSync(OVERRIDES, 'utf-8')]).toEqual(['refused:overrides_unreadable', '{broken'])
+  })
+
+  it('one open proposal on the list; one on the work folder does not hold it up', () => {
+    filed(A)
+    const id = askId('add', 'qwen')
+    expect(askFile('add', 'orsi').body).toMatchObject({ error: 'open_proposal_exists', approvalId: id })
+  })
+
+  it('approved: only this agent is added, once, with the audit row and one message; the dashboard cannot approve it', async () => {
+    expect(store.setOverride(TOK, 'orsi').ok).toBe(true)
+    const id = askId('add', 'qwen')
+    const hash = db.getApproval(id)!.content_hash
+    expect((await call('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'dashboard', content_hash: hash }, OWNER)).status).toBe(409)
+    expect(overrides()).toEqual({ [TOK]: 'orsi' })
+    expect(gromzoApprove(id).outcome).toBe('decided')
+    expect([overrides(), sc.settingChangeOutcome(id)]).toEqual([{ [TOK]: 'orsi, qwen' }, 'applied'])
+    expect(db.getDb().prepare('SELECT key, old_value, new_value, actor FROM config_change_log').all()).toEqual([{ key: TOK, old_value: 'orsi', new_value: 'orsi, qwen', actor: `approval:${id}:gromzo_decision` }])
+    expect(toMain()).toHaveLength(1)
+    expect(toMain()[0]).toContain('hogy qwen saját dashboard-tokent kapjon')
+    expect(sc.consumeSettingChangeStep(id)).toEqual({ go: false, reason: 'consume_refused:already_consumed' })
+  })
+
+  it('the list changed since the filing: the change is made on the list as it is now, the other names kept as written', () => {
+    const add = askId('add', 'qwen')
+    expect(store.setOverride(TOK, 'Orsi samu').ok).toBe(true)
+    gromzoApprove(add)
+    expect(overrides()[TOK]).toBe('Orsi, samu, qwen')
+    const off = askId('remove', 'orsi')
+    expect(store.setOverride(TOK, 'qwen,Orsi,ORSI,kesobb').ok).toBe(true)
+    gromzoApprove(off)
+    expect(overrides()[TOK]).toBe('qwen, kesobb')
+    expect(toMain().at(-1)).toContain('hogy orsi visszakapja a közös tokent')
+  })
+
+  it('the last name taken off: the setting is removed, other settings kept', () => {
+    expect(store.setOverride(TOK, 'qwen').ok).toBe(true)
+    expect(store.setOverride('KANBAN_WIP_WARN_PCT', 50).ok).toBe(true)
+    gromzoApprove(askId('remove', 'qwen'))
+    expect(overrides()).toEqual({ KANBAN_WIP_WARN_PCT: 50 })
+  })
+
+  it('an agent that is gone or remote, and a name that never belonged there, can still be taken off', () => {
+    for (const name of ['nincs', 'tavoli', 'heartbeat']) {
+      expect(store.setOverride(TOK, `tavoli, nincs, heartbeat, qwen`).ok).toBe(true)
+      gromzoApprove(askId('remove', name))
+      expect(String(overrides()[TOK]).split(', '), name).toEqual(['tavoli', 'nincs', 'heartbeat', 'qwen'].filter((n) => n !== name))
+    }
+  })
+
+  it('the checks run again at the approval: gone, made remote, already there, the fleet-wide switch turned on; nothing written', () => {
+    const cases: Array<[string, () => void]> = [
+      ['unknown_agent', () => { h.agents = ['orsi'] }],
+      ['agent_refused', () => { h.remote = ['qwen'] }],
+      ['no_change', () => { store.setOverride(TOK, 'qwen') }],
+      ['fleet_tokens_on', () => { store.setOverride('AGENT_TOKENS', '1') }],
+    ]
+    for (const [reason, change] of cases) {
+      const id = askId('add', 'qwen')
+      change()
+      const before = overrides()
+      gromzoApprove(id)
+      expect([sc.settingChangeOutcome(id), overrides()], reason).toEqual([`refused:${reason}`, before])
+      expect(toMain().at(-1)).toContain(reason)
+      h.agents = [...AGENTS]; h.remote = ['Tavoli']
+      store.clearOverride(TOK); store.clearOverride('AGENT_TOKENS')
+    }
+  })
+
+  it('a stored row with a right hash and a wrong content is refused after the hash', () => {
+    const bad = [
+      { key: TOK, op: 'add', agent: 'qwen, orsi', requested_by: 'marveen' },
+      { key: TOK, op: 'set', agent: 'qwen', requested_by: 'marveen' },
+      { key: TOK, op: 'add', agent: 'qwen', requested_by: 'marveen', to: 'orsi' },
+      { key: TOK, from: '', to: A, requested_by: 'marveen' },
+      { key: KEY, op: 'add', agent: 'qwen', requested_by: 'marveen' },
+      { key: 'AGENT_TOKENS', op: 'add', agent: 'qwen', requested_by: 'marveen' },
+      { key: TOK, op: 'add', agent: 'qwen', requested_by: 'a b' },
+    ]
+    for (const [i, spec] of bad.entries()) {
+      const json = canonicalJson(spec)
+      const id = `tok-bad-${i}`
+      db.createApproval({ id, agent_id: 'marveen', category: 'setting_change', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(json) })
+      db.getDb().prepare('INSERT INTO setting_change_specs (approval_id, setting_key, spec_json, content_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, TOK, json, sha(json), 'marveen', 1)
+      expect(gromzoApprove(id).outcome).toBe('decided')
+      expect(sc.settingChangeOutcome(id), json).toBe('refused:spec_invalid')
+    }
+    expect(overrides()).toEqual({})
+  })
+
+  it('the sweep says whether an interrupted change was written', () => {
+    const run = (op: string, list: string) => {
+      const id = askId(op, 'qwen')
+      db.getDb().prepare('UPDATE setting_change_specs SET consumed_at = 1 WHERE approval_id = ?').run(id)
+      if (list) store.setOverride(TOK, list); else store.clearOverride(TOK)
+      sc.sweepSettingChangeOnStart()
+      expect(sc.settingChangeOutcome(id)).toBe('interrupted')
+      db.getDb().prepare("UPDATE approvals SET status = 'rejected' WHERE id = ?").run(id)
+      return toMain().at(-1)!
+    }
+    expect(run('add', 'orsi, qwen')).toContain('az írás megtörtént')
+    expect(run('remove', 'orsi, qwen')).toContain('nem történt meg')
+    expect(run('remove', 'orsi')).toContain('az írás megtörtént')
+    expect(run('add', '')).toContain('nem történt meg')
+  })
+
+  it('the card: its own title, the agent, when it takes effect, the gain, the risk, the way back; in both languages', async () => {
+    const a = db.getApproval(askId('add', 'qwen'))!
+    const f = deps()
+    expect(await realGromzo.postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+    const { fields } = f.calls.find((c) => c.verb === 'decision_post')
+    expect(fields.title).toBe('Ügynök saját kulcsa')
+    expect(fields.body).toBe(`${renderSettingChange(verifiedSettingChange(a)!, a.content_hash!, 'hu')}\n\n${decisionDeadline(a.timeout_at, 'hu')}`)
+    for (const s of ['bekapcsolása egy ügynöknek: qwen', 'Kérte: marveen (nem ellenőrzött', 'a következő indulásától', 'A többi ügynököt nem érinti', 'Mit nyersz:', 'Mit kockáztatsz:', 'qwen nem indul el', 'nem teljes védelem', 'Visszavonás: bármikor', `Beállítás: ${TOK}`, `Ellenőrző kód: ${a.content_hash!.slice(0, 8)}`]) {
+      expect(fields.body, s).toContain(s)
+    }
+    const text = (op: 'add' | 'remove', lang: 'hu' | 'en') => renderSettingChange({ key: TOK, op, agent: 'qwen', requested_by: 'marveen' }, 'a'.repeat(64), lang)
+    expect(text('remove', 'hu')).toContain('kikapcsolása egy ügynöknél: qwen')
+    expect(text('remove', 'hu')).toContain('visszakapja a közös kulcsot')
+    for (const s of ['Turn on an own key for one agent: qwen', 'from its next start', 'What you gain:', 'What you risk:', 'To undo:']) expect(text('add', 'en'), s).toContain(s)
+    for (const s of ['Turn off the own key of one agent: qwen', 'gets the shared key back', 'What you gain:', 'What you risk:', 'To undo:']) expect(text('remove', 'en'), s).toContain(s)
+    const en = deps()
+    expect(await realGromzo.postApprovalToGromzo(a, 'en', en.deps)).toBe('posted')
+    expect(en.calls.find((c) => c.verb === 'decision_post').fields.title).toBe("An agent's own key")
+  })
+
+  it('what the card says the own key may and may not do is what the server does with it', () => {
+    const own = { kind: 'token', agent: 'qwen', tokenAgent: 'qwen' } as any
+    const denied = (path: string, method: string) => agentScopeDenial(own, path, method, 'marveen', () => ({}) as any) !== null
+    expect([denied('/api/messages', 'POST'), denied('/api/kanban', 'POST'), denied('/api/memories', 'POST')]).toEqual([false, false, false])
+    expect([denied('/api/schedules', 'POST'), denied('/api/settings', 'POST'), denied('/api/memories/1', 'DELETE'), denied('/api/vault/x', 'GET'), denied('/api/notes', 'POST'), denied('/api/pdf/render', 'POST')]).toEqual([true, true, true, true, true, true])
   })
 })
 

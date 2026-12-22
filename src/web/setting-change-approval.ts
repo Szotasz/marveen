@@ -1,12 +1,16 @@
-// GSETTINGGROMZO1220: the owner's work folder (OWNER_DRIVE_FOLDER) set or cleared on a Gromzo approval card, and
-// written by the server. The schedule_change pattern (schedule-change-approval.ts), with the voice_action Gromzo post:
-//   1. fileSettingChange: only on an install with Gromzo; validates the one key and the value, stores the canonical
-//      {key, from, to, requested_by} and opens a setting_change approval bound to its sha256, with the owner's text
+// GSETTINGGROMZO1220: the owner's work folder (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on
+// AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), on a Gromzo approval card, and written by the server. The
+// schedule_change pattern (schedule-change-approval.ts), with the voice_action Gromzo post:
+//   1. fileSettingChange: only on an install with Gromzo; validates the key and the change, stores the canonical
+//      {key, from, to, requested_by} (AGENT_TOKENS_FOR: {key, op, agent, requested_by}) and opens a
+//      setting_change approval bound to its sha256, with the owner's text
 //      rendered from it; posts it to the owner's Gromzo app. One open proposal per key.
 //   2. consumeSettingChange (registerApprovalConsumer): after an approved decision committed (only a Gromzo decision can
 //      approve this category: db.ts GROMZO_ONLY_APPROVAL_CATEGORIES), in ONE transaction it consumes the approval (the
 //      stored hash, once, within 24 hours of the approval), stamps the spec row, re-hashes the stored JSON, re-checks
 //      its content, refuses an unreadable overrides file and a value changed since the filing. Then it writes.
+//      An AGENT_TOKENS_FOR change is worked out here from the list as it is now, with the filing's checks run again:
+//      a name added or taken off in the meantime is kept.
 //   3. sweepSettingChangeOnStart: an approval decided while the consumer could not run goes through the same step now;
 //      one consumed without an outcome is alerted (saying whether the write happened), never re-run.
 // The write deliberately skips the Settings route's loosens/owner-credential check (routes/settings.ts): a hash-bound
@@ -19,11 +23,12 @@ import { getEffectiveSettingValue, getOverridesFileState, setOverride, clearOver
 import { setStoreWriteActor } from '../store-watcher.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
-import { SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
+import { AGENT_TOKENS_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type SettingChangeSpec } from './setting-change-spec.js'
+import { isOnAgentTokensFor, planAgentTokensChange } from './agent-tokens-for.js'
 import { isRequesterName } from './permission-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
 
-export { SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
+export { AGENT_TOKENS_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
 /** The owner decides at his own pace, as voice_action. */
 export const SETTING_CHANGE_TIMEOUT_S = 24 * 3600
 /** Samu F4: an approval is applied within 24 hours of the APPROVAL (consumeApproval counts from resolved_at). */
@@ -41,27 +46,42 @@ export function currentSettingValue(key: string): string {
   return String(getEffectiveSettingValue(key))
 }
 
+/** The proposal a body with one of the two keys asks for, checked against the settings now; else the answer to refuse it with. */
+function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spec: SettingChangeSpec } | { status: number; error: string; message?: string } {
+  if (body.key === AGENT_TOKENS_KEY) {
+    const spec = { key: AGENT_TOKENS_KEY, op: body.op, agent: typeof body.agent === 'string' ? body.agent.trim().toLowerCase() : body.agent, requested_by: requestedBy } as AgentTokensChangeSpec
+    const problem = settingChangeSpecProblem(spec)
+    if (problem) return { status: 400, error: problem }
+    const plan = planAgentTokensChange(spec.op, spec.agent)
+    return plan.ok ? { spec } : { status: plan.code === 'agent_refused' || plan.code === 'unknown_agent' ? 400 : 409, error: plan.code, message: plan.message }
+  }
+  if (typeof body.value !== 'string') return { status: 400, error: 'value must be a folder id, or empty to clear' }
+  const to = body.value.trim()
+  const from = currentSettingValue(SETTING_CHANGE_KEY)
+  if (to === from) return { status: 409, error: 'no_change', message: 'The proposed value is the current one.' }
+  const spec: SettingChangeSpec = { key: SETTING_CHANGE_KEY, from, to, requested_by: requestedBy }
+  const problem = settingChangeSpecProblem(spec)
+  return problem ? { status: 400, error: problem } : { spec }
+}
+
 /**
  * Files a proposal. requestedBy: who asked, as the route resolved it (self-declared on the shared token: the owner's
  * text says it is not verified). gromzoSource: which switch says this install has Gromzo, null for none (D2: no
  * Gromzo, no proposal). post: the Gromzo post (a seam for the tests); it never blocks the filing.
  */
 export function fileSettingChange(requestedBy: string, body: unknown, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
-  if (!isObj(body) || typeof body.key !== 'string' || typeof body.value !== 'string') {
-    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}' } }
+  if (!isObj(body) || typeof body.key !== 'string') {
+    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
   }
-  if (body.key !== SETTING_CHANGE_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY} can be proposed` } }
+  if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY} and ${AGENT_TOKENS_KEY} can be proposed` } }
   if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
   if (gromzoSource === null) return { status: 409, body: { error: 'gromzo_required', message: 'A setting_change is approved only in the Gromzo app, and this install has no Gromzo.' } }
   const file = getOverridesFileState()
   if (file.state === 'unreadable') return { status: 409, body: { error: 'overrides_unreadable', message: `config-overrides.json is not readable (${file.cause ?? 'unknown'}); nothing can be proposed until it is fixed.` } }
-  const key = SETTING_CHANGE_KEY
-  const to = body.value.trim()
-  const from = currentSettingValue(key)
-  if (to === from) return { status: 409, body: { error: 'no_change', message: 'The proposed value is the current one.' } }
-  const spec: SettingChangeSpec = { key, from, to, requested_by: requestedBy }
-  const problem = settingChangeSpecProblem(spec)
-  if (problem) return { status: 400, body: { error: problem } }
+  const proposed = proposedSpec(requestedBy, body)
+  if (!('spec' in proposed)) return { status: proposed.status, body: { error: proposed.error, ...(proposed.message ? { message: proposed.message } : {}) } }
+  const { spec } = proposed
+  const key = spec.key
   const json = canonicalJson(spec)
   const hash = sha256(json)
   const id = randomUUID()
@@ -86,7 +106,7 @@ export function fileSettingChange(requestedBy: string, body: unknown, gromzoSour
     return null
   })()
   if (open) return { status: 409, body: { error: 'open_proposal_exists', approvalId: open, message: 'There is an open proposal for this setting; wait for the owner to decide it.' } }
-  logger.info({ approvalId: id, requestedBy, key, clear: to === '' }, 'setting_change proposal filed; waiting for the owner')
+  logger.info({ approvalId: id, requestedBy, key }, 'setting_change proposal filed; waiting for the owner')
   let gromzoPost: Promise<unknown> = Promise.resolve('error')
   try {
     const approval = getDb().prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Approval | undefined
@@ -111,9 +131,18 @@ function alertMain(text: string): void {
   try { createAgentMessage('system', MAIN_AGENT_ID, text) } catch (err) { logger.error({ err }, 'setting_change alert to the main agent failed') }
 }
 
-/** The one message the main agent gets for an applied change: a fixed shape (id, key), no value. The place of the
- *  decision is fixed text: a setting_change is decided on the Gromzo app only (GROMZO_ONLY_APPROVAL_CATEGORIES). */
+/** The one message the main agent gets for an applied change: a fixed shape (id, key), no value; for AGENT_TOKENS_FOR
+ *  the agent's name, because its restart is the main agent's next step. The place of the decision is fixed text: a
+ *  setting_change is decided on the Gromzo app only (GROMZO_ONLY_APPROVAL_CATEGORIES). */
 export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec: SettingChangeSpec): string {
+  if (spec.key === AGENT_TOKENS_KEY) {
+    return [
+      `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
+      spec.op === 'add'
+        ? `A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy ${spec.agent} saját dashboard-tokent kapjon, és a szerver felvette a listára. A következő indulásáig a közös tokennel megy tovább.`
+        : `A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy ${spec.agent} visszakapja a közös tokent, és a szerver levette a listáról. A következő indulásáig a saját tokenjével megy tovább.`,
+    ].join('\n')
+  }
   return [
     `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
     spec.to === ''
@@ -123,7 +152,8 @@ export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec
 }
 
 interface SpecRow { spec_json: string; content_hash: string }
-export type SettingConsumeStep = { go: true; spec: SettingChangeSpec } | { go: false; reason: string }
+/** from and to: the setting now and the value to write. */
+export type SettingConsumeStep = { go: true; spec: SettingChangeSpec; from: string; to: string } | { go: false; reason: string }
 
 /** The transaction: consume, stamp, re-check the stored JSON, its content and the setting now. Exported for the tests. */
 export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep {
@@ -146,13 +176,18 @@ export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep
     if (sha256(row.spec_json) !== row.content_hash) return refuse('spec_changed')
     let spec: unknown
     try { spec = JSON.parse(row.spec_json) } catch { return refuse('spec_changed') }
-    // Samu F1: a row with a valid hash still changes only the one key, to a folder ID or ''
+    // Samu F1: a row with a valid hash still changes only one of the two keys, each in its own way
     if (settingChangeSpecProblem(spec) !== null) return refuse('spec_invalid')
     const s = spec as SettingChangeSpec
     if (getOverridesFileState().state === 'unreadable') return refuse('overrides_unreadable')
+    if (s.key === AGENT_TOKENS_KEY) {
+      // AGENTTOKENS1104: the owner approved one agent, not a list: from the list now, with the filing's checks again
+      const plan = planAgentTokensChange(s.op, s.agent)
+      return plan.ok ? { go: true, spec: s, from: plan.from, to: plan.to } : refuse(plan.code)
+    }
     // The owner approved a change from the value shown; one changed since then would be overwritten unseen.
     if (currentSettingValue(s.key) !== s.from) return refuse('changed_since_filing')
-    return { go: true, spec: s }
+    return { go: true, spec: s, from: s.from, to: s.to }
   })()
 }
 
@@ -166,11 +201,11 @@ export function consumeSettingChange(approval: Approval): void {
     }
     return
   }
-  const spec = step.spec
+  const { spec, from, to } = step
   const actor = `approval:${approval.id}:${approval.resolved_by ?? ''}`
   try {
     setStoreWriteActor(actor)
-    const r = spec.to === '' ? clearOverride(spec.key) : setOverride(spec.key, spec.to)
+    const r = to === '' ? clearOverride(spec.key) : setOverride(spec.key, to)
     if (!r.ok) {
       setOutcome(approval.id, `failed:set_override:${r.error ?? ''}`)
       alertMain(`A setting_change jóváhagyott kérése (${approval.id}) nem íródott be: ${r.error ?? 'ismeretlen hiba'}. A beállítás nem változott.`)
@@ -178,14 +213,14 @@ export function consumeSettingChange(approval: Approval): void {
     }
   } catch (err) {
     setOutcome(approval.id, `failed:exception:${err instanceof Error ? err.message : String(err)}`)
-    alertMain(`A setting_change jóváhagyott kérése (${approval.id}) hibával megállt: ${err instanceof Error ? err.message : String(err)}. Nézd meg a Beállítások oldalon, változott-e a munkamappa.`)
+    alertMain(`A setting_change jóváhagyott kérése (${approval.id}) hibával megállt: ${err instanceof Error ? err.message : String(err)}. Nézd meg a Beállítások oldalon, változott-e a beállítás (${spec.key}).`)
     return
   }
   // applied means the write succeeded (Samu's note): a failing audit row is told apart, never turned into failed
   setOutcome(approval.id, 'applied')
-  logger.info({ approvalId: approval.id, key: spec.key, clear: spec.to === '' }, 'setting_change applied from an approved proposal')
+  logger.info({ approvalId: approval.id, key: spec.key, clear: to === '' }, 'setting_change applied from an approved proposal')
   try {
-    logConfigChange(spec.key, spec.from, currentSettingValue(spec.key), actor)
+    logConfigChange(spec.key, from, currentSettingValue(spec.key), actor)
   } catch (err) {
     logger.error({ approvalId: approval.id, err: err instanceof Error ? err.message : String(err) }, 'setting_change: applied, but the config change log row failed')
     alertMain(`A setting_change kérése (${approval.id}) beíródott, de a változás-napló sora nem: ${err instanceof Error ? err.message : String(err)}.`)
@@ -212,7 +247,8 @@ export function sweepSettingChangeOnStart(): { consumed: number; interrupted: nu
     let wrote = 'nem állapítható meg, megtörtént-e az írás'
     try {
       const spec = JSON.parse(r.spec_json) as SettingChangeSpec
-      wrote = currentSettingValue(spec.key) === spec.to ? 'a mostani érték a kért érték, tehát az írás megtörtént' : 'a mostani érték NEM a kért érték, tehát az írás nem történt meg'
+      const asAsked = spec.key === AGENT_TOKENS_KEY ? isOnAgentTokensFor(spec.agent) === (spec.op === 'add') : currentSettingValue(spec.key) === spec.to
+      wrote = asAsked ? 'a mostani érték a kért érték, tehát az írás megtörtént' : 'a mostani érték NEM a kért érték, tehát az írás nem történt meg'
     } catch { /* the stored JSON is not readable: said as such */ }
     alertMain(`A setting_change jóváhagyott kérése (${r.approval_id}) a fogyasztás után megszakadt (újraindulás): ${wrote}. Nem futtatom újra; ha kell, a kérést újra be kell adni.`)
   }
