@@ -147,7 +147,7 @@
         "hook": "browser-content-notice",
         "gate": false,
         "purpose": "PostToolUse hook: envelope browser / search payloads as untrusted content.",
-        "fingerprint": "c1811ae4209812c253db0e16ea46ac5ebf6f795c596f850c1c7518fcdc85393d"
+        "fingerprint": "caac547b1984dd18fc78ee9b927c0e8da56f72d652702c9fa8eaf50b1217f62e"
       },
       {
         "index": 5,
@@ -185,6 +185,14 @@
       },
       {
         "index": 1,
+        "id": "post-tool-use-failure/browser-content-notice",
+        "hook": "browser-content-notice",
+        "gate": false,
+        "purpose": "PostToolUse hook: envelope browser / search payloads as untrusted content.",
+        "fingerprint": "a730048227cc743de5b279f949af5b26609cf39bbcce93ad5ba0cf989730c930"
+      },
+      {
+        "index": 2,
         "id": "post-tool-use-failure/memory-frontmatter-bash-gate",
         "hook": "memory-frontmatter-bash-gate",
         "gate": true,

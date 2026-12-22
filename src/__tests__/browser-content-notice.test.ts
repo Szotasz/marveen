@@ -593,7 +593,7 @@ describe('browser-content-notice (documented scope)', () => {
     const groups = (settings.hooks.PostToolUse as Group[])
       .filter((g) => g.hooks.some((h) => h.command.includes('browser-content-notice.py')))
     // exactly one envelope group; other MCP servers stay operator-wired
-    expect(groups.map((g) => g.matcher)).toEqual(['WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'])
+    expect(groups.map((g) => g.matcher)).toEqual(['WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'])
     // Mid-array, not after the last entry (#2091 review): an appended group would
     // rewrite the old last line (its trailing comma), and a customer's own hook
     // appended at the end then conflicts on update and leaves invalid JSON.
