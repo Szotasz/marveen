@@ -181,6 +181,27 @@ export function readClaudePlansState(): ClaudePlansState {
   }
 }
 
+/**
+ * Whether `agentId` surely runs on no recorded plan (ISSUE3746QUOTABLIND1222): there is no side-car, or a readable one
+ * without a plan for this agent and without a fleet plan. readClaudePlansState() answers a broken file with an empty
+ * state, which would read as "no plan", so this reads the file itself and answers false whenever it cannot tell. A fleet
+ * plan counts too: a fleet rotation rewrites the shared token file, and a running agent keeps its old token until its
+ * restart. Nothing removes an agent's recorded plan, so a missing key means the agent was never rotated.
+ */
+export function surelyNoRecordedPlan(agentId: string): boolean {
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(CLAUDE_PLANS_STATE_PATH, 'utf8'))
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+  if (!isPlainObject(raw)) return false
+  const fleet = raw.fleet ?? {}
+  if (!isPlainObject(fleet) || (fleet.fleetPlanId ?? null) !== null) return false
+  const active = raw.activePlanByAgent ?? {}
+  return isPlainObject(active) && !Object.hasOwn(active, agentId)
+}
+
 // Atomic overwrite of the whole side-car. Callers read-modify-write via
 // recordObservation()/applyRotation() below, then call this once -- mirrors
 // writeClaudePlans()'s single-writer-per-call shape in claude-plans.ts.
