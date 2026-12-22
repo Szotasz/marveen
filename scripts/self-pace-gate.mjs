@@ -549,13 +549,25 @@ function globComponentRegex(glob) {
   try { return new RegExp(`^${rx}$`, 'i') } catch { return null }
 }
 
-export function inboundSigKeyBashSegmentAllowed(seg, definite) {
+/**
+ * SIGKEYGREP1222: the quoted words of a plain grep call are its pattern or a literal file name. No shell expands a glob
+ * in them, so `grep "for .* in" a.py` names no file. Only for a segment of a quote-aware split (a command with a `$(` or a
+ * backtick inside double quotes has none). A `$'...'` ends elsewhere than '...' does and an --include takes a glob of
+ * its own: both keep the whole text.
+ */
+function withoutQuotedGrepWords(seg) {
+  if (!/^\s*[ef]?grep\s/.test(seg) || seg.includes("$'") || /\s--i/.test(seg.replace(/["'\\]/g, ''))) return seg
+  return seg.replace(/\\[\s\S]|'[^']*'|"(?:[^"\\]|\\.)*"/g, (m) => (m[0] === '\\' ? m : m.replace(/[*?[]/g, '')))
+}
+
+export function inboundSigKeyBashSegmentAllowed(seg, definite, quotingKnown = false) {
   // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
   // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
-  const words = unquoted.split(/\s+/)
+  const globs = quotingKnown ? substituteDefinite(withoutQuotedGrepWords(String(seg ?? '')), definite).replace(/\$(?=['"])|["'\\]/g, '') : unquoted
+  const words = globs.split(/\s+/)
   for (let i = 0; i < words.length; i++) {
     const w = words[i]
     if (!/[*?[]/.test(w)) continue
@@ -5899,7 +5911,8 @@ function decide(toolName, toolInput, opts = {}) {
       protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
-      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx]) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx])) {
+      const quotingKnown = protSplit.quoteAware === true && !shadowed
+      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx], quotingKnown) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx], quotingKnown)) {
         return { deny: true, reason: 'inbound-sig-key' }
       }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by

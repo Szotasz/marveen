@@ -282,6 +282,18 @@ describe('guards on the source', () => {
     for (const cmd of ['ls src/*', 'cat *', 'ls store/.dashboard*', 'cat store/.*token']) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
     }
+    // SIGKEYGREP1222: a quoted grep pattern is no file glob; everything around it is still read
+    const denied = (command: string) => sp.gateDecision('Bash', { command }, { projectRoot: TMP, subAgent: true, cwd: TMP })?.reason === 'inbound-sig-key'
+    for (const cmd of ['grep -n "for .* in x" a.py', "grep -v '^ .* (deny)' out.txt | head -3", 'cat a | grep -oE "NEXT: .*" b.txt', "egrep 'a|b .*' f; date", "grep 'a\n.*' f", "grep x f # don't\ngrep 'b .*' g"]) {
+      expect(denied(cmd), cmd).toBe(false)
+    }
+    for (const cmd of ['grep -a "" store/.*', "grep -a 'x .*' store/.inb*", 'grep -a "x .*" "store/.inbound-sig-key"', 'grep "$(cat store/.*)" f', 'grep "`cat store/.*`" f',
+      "grep \\' store/.* \\'", "grep $'a\\'' store/.* 'b'", "grep x f # don't\ncat store/.* 'a'", "F=\\'; grep $F store/.* $F", "grep -r '' --include '.inb*' store",
+      `grep -r '' --"include" '.inb*' store`, "bash -c 'cat store/.*'", "cat 'x .*' store/.*", `grep() { eval "$@"; }; grep 'cat store/.*'`, "cat <<E\nit's\nE\ncat '\ngrep ' store/.* ' '",
+      'grep "a ${x:-$(cat store/.*)} b" f', "grep x 'store'/.*", `grep x store/"."*`,
+      "sed '1e cat store/.*' f", "find store -name '.inb*' | grep 'a .*'"]) {
+      expect(denied(cmd), cmd).toBe(true)
+    }
     // DOCUMENTED PASSES (a text brake, not an OS boundary; the stated limit in self-pace-gate.mjs): a name assembled at
     // run time, a string built inside an interpreter, a reader that is never told the name
     // a variable the same command set to a literal is resolved (Dani, #3117 delta)
