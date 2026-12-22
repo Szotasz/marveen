@@ -26,6 +26,7 @@ import {
 } from './active-model.js'
 import { configDirFor } from './main-transcript-root.js'
 import { readConfiguredMainModel } from './channel-monitor.js'
+import { gromzoCommandsState, type GromzoRound } from './gromzo-commands.js'
 import { readModelFallbackConfig } from './model-fallback-store.js'
 import { readMarveenTelegramConfig } from './telegram.js'
 import { resolveOwnerChatId } from '../owner-chat.js'
@@ -447,7 +448,7 @@ export function telegramPluginPatchMeasure(stateFile = join(STORE_DIR, 'telegram
 }
 
 // The channel a command came from (CommandContext.channel). Unknown = 'telegram': the CSATORNA block as before.
-export type StatusChannel = 'telegram' | 'discord'
+export type StatusChannel = 'telegram' | 'discord' | 'gromzo'
 
 // Discord plugin overlay (scripts/patch-discord-plugin.py, DCEXT1111): the state the last channel start recorded,
 // and each recorded server.ts re-read for the overlay's marker, so a plugin file replaced since then shows up.
@@ -516,6 +517,35 @@ export function trafficMeasure(lastIn: number | null, lastOut: number | null): M
   const at = (v: number | null) => v === null ? null : Math.round(msOf(v))
   const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
   return { text: `bejövő ${fmt(lastIn)} · kimenő ${fmt(lastOut)}`, fact: { code: 'traffic', params: { last_in: at(lastIn), last_out: at(lastOut) } } }
+}
+
+const GROMZO_STATE_TEXT: Record<GromzoRound, string> = {
+  idle: 'engedélyezve a gazdának, a fő ágens beszélgetésében',
+  taken: 'engedélyezve a gazdának, a fő ágens beszélgetésében',
+  busy: 'zavar: egy másik kapcsolat is vár a parancsokra',
+  unsupported: 'kikapcsolva: ez a marveen-mxd még nem ismeri a parancsokat',
+  no_token: 'kikapcsolva: a marveen-mxd tokenje nem olvasható',
+  untrusted: 'kikapcsolva: a marveen-mxd socketje nem másik felhasználóé',
+  mxd_down: 'a marveen-mxd nem érhető el',
+  bad_reply: 'zavar: a marveen-mxd váratlan választ adott',
+}
+
+// The CSATORNA block for a command that came from Gromzo (GSLASHCMD1222): the way this very answer took.
+export function gromzoChannelBlock(now: number): BlockSpec {
+  return {
+    title: 'CSATORNA',
+    rows: [
+      { label: 'Kapcsolat', source: 'marveen-mxd (dash.sock)', collect: () => 'Gromzo, a fő ágens és a gazda titkosított beszélgetése' },
+      {
+        label: 'Chat-parancsok', source: 'a parancsokra váró kör utolsó állapota',
+        collect: () => {
+          const s = gromzoCommandsState()
+          return s === null ? notMeasurable('ebben a folyamatban nem fut a várakozó kör') : GROMZO_STATE_TEXT[s]
+        },
+      },
+      errorLogRow(now),
+    ],
+  }
 }
 
 // The CSATORNA block for a command that came from Discord: the Discord bot, the Discord owner, the Discord traffic
@@ -727,7 +757,7 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
         },
       ],
     },
-    channel === 'discord' ? discordChannelBlock(now) : {
+    channel === 'discord' ? discordChannelBlock(now) : channel === 'gromzo' ? gromzoChannelBlock(now) : {
       title: 'CSATORNA',
       rows: [
         {

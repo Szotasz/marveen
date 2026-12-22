@@ -3,7 +3,7 @@
 // and its reply comes back; anything else is `handled:false` with nothing run
 // and nothing replied, so the hook lets the prompt through to the model.
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { readFileSync } from 'node:fs'
@@ -195,6 +195,24 @@ describe('POST /api/commands/dispatch', () => {
     } finally {
       ident.current = { chatId: '42', source: 'setting' }
     }
+  })
+  // GSLASHCMD1222 (A2, A3): the Gromzo way runs writes without the Telegram evidence, so HTTP must not reach it.
+  it('provider gromzo, and any provider the route does not know, is refused: nothing runs, not even a read', async () => {
+    const before = runs
+    for (const provider of ['gromzo', 'Gromzo', 'slack', '', 1, {}]) {
+      const { ctx, out } = fakeCtx({ text: '/status', chatId: '42', provider })
+      expect(await tryHandleCommands(ctx)).toBe(true)
+      expect(out.status, JSON.stringify(provider)).toBe(400)
+    }
+    expect(runs).toBe(before)
+    const known = fakeCtx({ text: '/status', chatId: '42', provider: 'telegram' })
+    await tryHandleCommands(known.ctx)
+    expect(known.out.status).toBe(200)
+    expect(runs).toBe(before + 1)
+  })
+  it('no route module reaches the Gromzo command runner', () => {
+    const dir = join(import.meta.dirname, '..', 'web', 'routes')
+    for (const f of readdirSync(dir)) expect(readFileSync(join(dir, f), 'utf-8'), f).not.toMatch(/(from|import\() *'[^']*gromzo-commands/)
   })
   it('missing text/chatId -> 400; bad JSON -> 400; GET -> 405', async () => {
     let c = fakeCtx({ text: '/status' })
