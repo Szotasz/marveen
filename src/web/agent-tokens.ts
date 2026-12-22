@@ -511,7 +511,13 @@ export function prepareAgentToken(
     if (!(opts.settingsReadable ?? getOverridesFileState().state !== 'unreadable')) {
       return { kind: 'refused', reason: 'store/config-overrides.json cannot be read, so AGENT_TOKENS_FOR is unknown' }
     }
-    rmSync(path, { recursive: true, force: true })
+    try {
+      // CLAUDE.md first: a failure here leaves the token file, so the next start tries both again
+      revertAgentClaudeMdTokenRefs(name, baseDir, mainPath)
+      rmSync(path, { recursive: true, force: true })
+    } catch (err) {
+      return { kind: 'refused', reason: `its old token could not be taken away: ${err instanceof Error ? err.message : String(err)}` }
+    }
     invalidateAgentTokenCache()
     logger.info({ name }, 'agent token: the agent is no longer on its own token; its token file was removed')
     return { kind: 'shared' }

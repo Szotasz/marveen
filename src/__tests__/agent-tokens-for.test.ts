@@ -1,7 +1,7 @@
 // AGENTTOKENS1104: AGENT_TOKENS_FOR lists the agents that run on their OWN dashboard token. A listed agent has a valid
 // one or does not start; everybody else runs exactly as without the setting.
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -114,9 +114,18 @@ describe('prepareAgentToken', () => {
     expect(prepare('alfa')).toEqual({ kind: 'shared' })
     expect(existsSync(tokenOf('alfa'))).toBe(false)
     expect(resolve(old)).toBeNull()
-    // the CLAUDE.md goes back in the same start (rewriteAgentClaudeMdOnStart runs this)
-    T.syncAgentTokenOnStart('alfa', { baseDir: base, mainTokenPath: main })
     expect(readFileSync(join(base, 'alfa', 'CLAUDE.md'), 'utf-8')).toBe(`token: ${main}\n`)
+  })
+
+  it('taken off, but its token file cannot be removed: refused, not started on a token the server still accepts', () => {
+    settings.list = 'alfa'
+    prepare('alfa')
+    settings.list = ''
+    chmodSync(join(base, 'alfa'), 0o555)
+    try {
+      expect(prepare('alfa')).toMatchObject({ kind: 'refused', reason: expect.stringContaining('could not be taken away') })
+    } finally { chmodSync(join(base, 'alfa'), 0o755) }
+    expect(prepare('alfa')).toEqual({ kind: 'shared' })
   })
 
   it('an unreadable settings file: an agent that has a token file is refused and keeps it, one without starts', () => {
