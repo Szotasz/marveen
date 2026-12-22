@@ -21,7 +21,7 @@
 // mechanism does not exist yet may be stored and acted on. effectiveRight reports `ready` (does a mechanism carry this
 // mode today) and leaves the consumer to decide; it never silently downgrades a stored mode.
 
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 
@@ -178,6 +178,9 @@ export function parseRightsFile(text: string): Loaded {
 }
 
 function loadRights(path: string): Loaded {
+  // A symbolic link is refused (fail closed): the file lives in the protected store/, and a link could point the
+  // reader at a file somebody else can write. A dangling link counts as damage, not as "no file".
+  try { if (lstatSync(path).isSymbolicLink()) return { kind: 'broken', why: 'is a symbolic link' } } catch { /* ENOENT etc: the read below classifies it */ }
   let text: string
   try { text = readFileSync(path, 'utf-8') } catch (err) {
     return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? { kind: 'missing' } : { kind: 'broken', why: 'unreadable' }

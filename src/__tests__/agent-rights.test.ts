@@ -1,6 +1,6 @@
 // AGENTRIGHTS1222 (kanban 99b029fa, L2): the per-agent rights model. Pure reads; nothing consumes it yet.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -136,6 +136,29 @@ describe('effectiveRight: fail closed', () => {
   })
   it('never throws', () => {
     expect(() => effectiveRight(null as unknown as string, null as unknown as string)).not.toThrow()
+  })
+})
+
+describe('effectiveRight: symbolic links and duplicate keys (test-tomi 69f9843f review)', () => {
+  it('a symbolic link to a valid rights file reads off, not the linked value', () => {
+    const real = join(dir, 'real.json'); const link = join(dir, 'link.json')
+    writeFileSync(real, JSON.stringify(rows('a', { agent_create: { mode: 'autonomous_full' } })))
+    symlinkSync(real, link)
+    expect(effectiveRight('a', 'agent_create', { path: real }).mode).toBe('autonomous_full')
+    expect(effectiveRight('a', 'agent_create', { path: link })).toMatchObject({ mode: 'off', source: 'fail-closed' })
+  })
+  it('a dangling symbolic link is damage (off), not "no file" (default)', () => {
+    const link = join(dir, 'link.json')
+    symlinkSync(join(dir, 'nincs-ilyen.json'), link)
+    expect(effectiveRight('a', 'agent_create', { path: link })).toMatchObject({ mode: 'off', source: 'fail-closed' })
+  })
+  it('a repeated agent key in valid JSON: the LAST one wins (JSON.parse semantics), pinned so a change is visible', () => {
+    write('{"version":1,"agents":{"a":{"rights":{"agent_create":{"mode":"off"}}},"a":{"rights":{"agent_create":{"mode":"autonomous_full"}}}}}')
+    expect(effectiveRight('a', 'agent_create', { path: file }).mode).toBe('autonomous_full')
+  })
+  it('the same input with a missing closing brace is bad JSON and reads off', () => {
+    write('{"version":1,"agents":{"a":{"rights":{"agent_create":{"mode":"autonomous_full"}}}}')
+    expect(effectiveRight('a', 'agent_create', { path: file })).toMatchObject({ mode: 'off', source: 'fail-closed' })
   })
 })
 
