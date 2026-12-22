@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { atomicWriteFileSync } from './atomic-write.js'
-import { dispatchCommand, type CommandChannel } from './commands.js'
+import { dispatchCommand, parseCommand, type CommandChannel } from './commands.js'
 import { notifyChannel } from '../notify.js'
 
 export const PENDING_WRITE_FILE = join(STORE_DIR, 'main-command-pending.json')
@@ -61,6 +61,11 @@ export function clearPendingWrite(file = PENDING_WRITE_FILE): void {
   try { unlinkSync(file) } catch { /* already gone */ }
 }
 
+/** What the log may say of a queued command: its name. An argument is the owner's own text and can hold anything. */
+export function loggedCommand(text: string): string {
+  return parseCommand(text)?.name ?? '?'
+}
+
 // The deadline of the write currently being retried. The runner clears the
 // file before dispatching (so a crash mid-run cannot run it twice), so without
 // this the write's own re-queue would start a fresh 10 minutes every time --
@@ -80,7 +85,7 @@ export function queuePendingWrite(text: string, owner: number | PendingOrigin, n
       text, ownerId: from.ownerId, queuedAt: nowMs, deadline,
       ...(from.channel === 'gromzo' ? { channel: from.channel, continuation: from.continuation } : {}),
     }) + '\n')
-    logger.info({ text, deadline: new Date(deadline).toISOString(), retry: retryingDeadline !== null },
+    logger.info({ command: loggedCommand(text), deadline: new Date(deadline).toISOString(), retry: retryingDeadline !== null },
       'pending-write: queued (session busy)')
   } catch (err) {
     logger.warn({ err, file }, 'pending-write: not queued')
@@ -135,7 +140,7 @@ export async function runPendingWrite(nowMs: number, deps: PendingDeps = livePen
   const waitedMs = Math.max(0, nowMs - pending.queuedAt)
   if (nowMs > pending.deadline) {
     clearPendingWrite(deps.file)
-    logger.warn({ text: pending.text, waitedMs }, 'pending-write: deadline passed, dropped')
+    logger.warn({ command: loggedCommand(pending.text), waitedMs }, 'pending-write: deadline passed, dropped')
     await deps.notify(`Nem futott le: ${pending.text} -- a session ${Math.round(PENDING_WRITE_TTL_MS / 60_000)} percig foglalt maradt. Küldd el újra, ha még kell.`, pending)
     return 'expired'
   }
@@ -156,10 +161,10 @@ export async function runPendingWrite(nowMs: number, deps: PendingDeps = livePen
     retryingDeadline = null
   }
   if (readPendingWrite(deps.file)) {
-    logger.info({ text: pending.text, waitedMs }, 'pending-write: still busy, waiting for the next turn end')
+    logger.info({ command: loggedCommand(pending.text), waitedMs }, 'pending-write: still busy, waiting for the next turn end')
     return 'still-busy'   // the run re-queued it
   }
-  logger.info({ text: pending.text, waitedMs, replies: replies.length },
+  logger.info({ command: loggedCommand(pending.text), waitedMs, replies: replies.length },
     'pending-write: ran after the session went quiet')
   await deps.notify(`${pending.text} (a foglalt session után, ${Math.round(waitedMs / 1000)} mp várakozás): ${replies.join('\n')}`, pending)
   return 'ran'

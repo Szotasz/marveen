@@ -28,8 +28,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, 
 /** Starts the loop for this dashboard process, and gives queued Gromzo writes their way back. */
 export function startLiveGromzoCommands(): { stop: () => void } {
   const deps: GromzoCommandDeps = {
-    trust: () => socketTrust(resolveMxdDashSock()),
-    call: (request, timeoutMs) => mxdDashCall(request, { timeoutMs }),
+    socket: resolveMxdDashSock,
+    trust: (socket) => socketTrust(socket),
+    call: (socketPath, request, timeoutMs) => mxdDashCall(request, { socketPath, timeoutMs }),
     now: Date.now,
     sleep,
     quota: () => quotaText(),

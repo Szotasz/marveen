@@ -2,7 +2,7 @@
 // (ELSOKOR922 Phase 7 A-smoke: `/model sonnet keep` answered "pane-busy" and
 // was simply lost). The Stop hook is the trigger; these tests cover the store
 // and the runner's four outcomes.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +15,7 @@ import {
   type PendingDeps,
 } from '../web/pending-write.js'
 import { withRetry } from '../web/main-model.js'
+import { logger } from '../logger.js'
 
 const T0 = Date.parse('2026-09-22T20:00:00Z')
 let dir: string
@@ -130,3 +131,39 @@ describe('withRetry: the latest write wins', () => {
   })
 })
 
+describe('the log (GSLASHCMD1222, C5)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  // A saved command's argument is free text: the owner can type anything into it.
+  it('names a queued command and never holds its argument, on every way out of the queue', async () => {
+    const lines: Array<[Record<string, unknown>, string]> = []
+    for (const level of ['trace', 'debug', 'info', 'warn', 'error'] as const) {
+      vi.spyOn(logger, level).mockImplementation(((...a: unknown[]) => { lines.push(a as [Record<string, unknown>, string]) }) as never)
+    }
+    const text = '/Model@somebot TITKOS-szo\nTITKOS-masodik-sor'
+    const requeue = deps({ dispatch: (async (t: string) => { queuePendingWrite(t, 42, T0 + 1000, file); return 'ran' }) as PendingDeps['dispatch'] })
+
+    queuePendingWrite(text, 42, T0, file)
+    expect(await runPendingWrite(T0 + 1000, requeue)).toBe('still-busy')
+    expect(await runPendingWrite(T0 + 2000, deps())).toBe('ran')
+    queuePendingWrite(text, 42, T0, file)
+    expect(await runPendingWrite(T0 + PENDING_WRITE_TTL_MS + 1, deps())).toBe('expired')
+    withRetry('/model TITKOS-szo', { ok: false, busy: true, text: 'foglalt' }, { ownerId: 42, now: T0 }, file)
+    withRetry('/model default TITKOS-uj', { ok: true, text: 'Átváltva.' }, { ownerId: 42, now: T0 }, file)
+    expect(readPendingWrite(file)).toBeNull()
+
+    expect(lines.map(([, what]) => what)).toEqual([
+      'pending-write: queued (session busy)',
+      'pending-write: queued (session busy)',
+      'pending-write: still busy, waiting for the next turn end',
+      'pending-write: ran after the session went quiet',
+      'pending-write: queued (session busy)',
+      'pending-write: deadline passed, dropped',
+      'pending-write: queued (session busy)',
+      'pending-write: dropped, a later write ran',
+    ])
+    expect(JSON.stringify(lines)).not.toMatch(/TITKOS/i)
+    for (const [fields] of lines) expect(fields.command ?? fields.dropped).toBe('model')
+    expect(lines.at(-1)![0]).toEqual({ dropped: 'model', by: 'model' })
+  })
+})

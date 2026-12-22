@@ -55,9 +55,11 @@ export interface GromzoCommand {
 }
 
 export interface GromzoCommandDeps {
-  /** Whether what answers on dash.sock can only be mxd; checked before EVERY call. */
-  trust: () => SocketTrust
-  call: (request: MxdDashRequest, timeoutMs: number) => Promise<MxdDashReply>
+  /** Where dash.sock is. Read once for a check and its call, so the socket that was checked is the one that is asked. */
+  socket: () => string
+  /** Whether what answers on this socket can only be mxd; checked before EVERY call. */
+  trust: (socket: string) => SocketTrust
+  call: (socket: string, request: MxdDashRequest, timeoutMs: number) => Promise<MxdDashReply>
   now: () => number
   sleep: (ms: number) => Promise<void>
   /** The quota lines in front of /usage, as the hook puts them there on Telegram. */
@@ -151,14 +153,15 @@ export interface Answered {
 
 /** Hands a command's answer to mxd. After a lost reply line the next try finds the id used, so an answer never goes out
  *  twice; whether the first one did is then not known here, and it counts as not sent. */
-export async function answerGromzo(id: string, text: string, more: boolean, deps: Pick<GromzoCommandDeps, 'trust' | 'call' | 'sleep'>): Promise<Answered> {
+export async function answerGromzo(id: string, text: string, more: boolean, deps: Pick<GromzoCommandDeps, 'socket' | 'trust' | 'call' | 'sleep'>): Promise<Answered> {
   let why = ''
   for (let i = 0; i < REPLY_TRIES; i++) {
     if (i > 0) await deps.sleep(REPLY_RETRY_MS)
-    if (deps.trust() !== 'ok') { why = 'socket'; continue }
+    const socket = deps.socket()
+    if (deps.trust(socket) !== 'ok') { why = 'socket'; continue }
     let r: MxdDashReply
     try {
-      r = await deps.call({ verb: 'command_reply', id, text: replyText(text), ...(more ? { more: true } : {}) }, COMMAND_REPLY_TIMEOUT_MS)
+      r = await deps.call(socket, { verb: 'command_reply', id, text: replyText(text), ...(more ? { more: true } : {}) }, COMMAND_REPLY_TIMEOUT_MS)
     } catch (err) {
       why = err instanceof MxdDashError ? err.code : 'io'
       continue
@@ -227,12 +230,13 @@ export async function runGromzoCommand(cmd: GromzoCommand, deps: GromzoCommandDe
 
 /** One round: waits for a command and starts it. Never throws. */
 export async function serveGromzoRound(deps: GromzoCommandDeps, start: (cmd: GromzoCommand) => void): Promise<GromzoRound> {
-  const trust = deps.trust()
+  const socket = deps.socket()
+  const trust = deps.trust(socket)
   if (trust !== 'ok') return trust === 'missing' ? 'mxd_down' : 'untrusted'
   const names = commandNames('gromzo').slice(0, NAMES_MAX)
   let r: MxdDashReply
   try {
-    r = await deps.call({ verb: 'command_wait', names }, COMMAND_WAIT_TIMEOUT_MS)
+    r = await deps.call(socket, { verb: 'command_wait', names }, COMMAND_WAIT_TIMEOUT_MS)
   } catch (err) {
     return err instanceof MxdDashError && err.code !== 'malformed' && err.code !== 'oversized' ? 'mxd_down' : 'bad_reply'
   }

@@ -37,7 +37,7 @@ import { agentEffortLevel } from './agent-scaffold.js'
 import { switchVerdict, humanBusy, SWITCH_TURN_QUIET_MS, type QuietVerdict } from './session-control.js'
 import { notifyChannel } from '../notify.js'
 import { registerCommand, parseCommand, resolveCommand } from './commands.js'
-import { queuePendingWrite, readPendingWrite, runPendingWrite, clearPendingWrite, tellDropped, PENDING_WRITE_FILE, PENDING_WRITE_TTL_MS, type PendingOrigin } from './pending-write.js'
+import { queuePendingWrite, readPendingWrite, runPendingWrite, clearPendingWrite, loggedCommand, tellDropped, PENDING_WRITE_FILE, PENDING_WRITE_TTL_MS, type PendingOrigin } from './pending-write.js'
 import { formatDayClock, formatSpan, modelsDiffer, formatTokens } from './system-status.js'
 import { EFFORT_LEVELS } from '../config-registry.js'
 
@@ -829,7 +829,7 @@ export function withRetry(text: string, r: StepResult, ctx: PendingOrigin & { no
     if (stale && supersedes(text, stale.text)) {
       clearPendingWrite(file)
       tellDropped(stale, text)
-      logger.info({ dropped: stale.text, by: text }, 'pending-write: dropped, a later write ran')
+      logger.info({ dropped: loggedCommand(stale.text), by: loggedCommand(text) }, 'pending-write: dropped, a later write ran')
       return `${r.text}\n(A sorban várakozó „${stale.text}” törölve: ez a parancs felülírta.)`
     }
     return r.text

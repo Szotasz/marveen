@@ -42,8 +42,9 @@ function rig(over: Partial<GromzoCommandDeps> = {}, reply: (r: MxdDashRequest) =
   const clock = { now: NOW }
   return {
     sent, queued, clock,
+    socket: () => '/run/m/d.sock',
     trust: () => 'ok',
-    call: async (r) => { sent.push(r); return reply(r) },
+    call: async (_socket, r) => { sent.push(r); return reply(r) },
     now: () => clock.now,
     sleep: async () => {},
     quota: async () => 'KERET',
@@ -112,9 +113,9 @@ describe('the socket (A1)', () => {
     })
     await new Promise<void>((r) => server.listen(path, r))
     try {
-      const d = rig({ call: (r, timeoutMs) => mxdDashCall(r, { socketPath: path, timeoutMs }) })
+      const d = rig({ socket: () => path, call: (socketPath, r, timeoutMs) => mxdDashCall(r, { socketPath, timeoutMs }) })
       const start = vi.fn()
-      expect(await serveGromzoRound({ ...d, trust: () => socketTrust(path) }, start)).toBe('untrusted')
+      expect(await serveGromzoRound({ ...d, trust: (s) => socketTrust(s) }, start)).toBe('untrusted')
       const viaLink = join(dir, 'l.sock')
       symlinkSync(path, viaLink)
       expect(socketTrust(viaLink)).toBe('untrusted')
@@ -134,6 +135,19 @@ describe('the socket (A1)', () => {
     const d = rig({ trust: () => 'untrusted' })
     expect(await answerGromzo(ID, 'x', false, d)).toEqual({ sent: false, next: null })
     expect(d.sent).toEqual([])
+  })
+
+  it('the socket that was checked is the one that is asked, also when .env changes in between', async () => {
+    let n = 0
+    const seen: string[] = []
+    const d = rig({
+      socket: () => `/s${++n}`,
+      trust: (s) => { seen.push(`check ${s}`); return 'ok' },
+      call: async (s, r) => { seen.push(`${String(r.verb)} ${s}`); return r.verb === 'command_wait' ? { ok: true, command: null } : { ok: false, error: n < 3 ? 'send_failed' : 'expired' } },
+    })
+    await serveGromzoRound(d, () => {})
+    await answerGromzo(ID, 'x', false, d)
+    expect(seen).toEqual(['check /s1', 'command_wait /s1', 'check /s2', 'command_reply /s2', 'check /s3', 'command_reply /s3'])
   })
 })
 
