@@ -163,6 +163,7 @@ Every dashboard-editable setting is a registry entry with the following fields:
 | Key | Type | Default | Description | Restart |
 |-----|------|---------|-------------|---------|
 | `AGENT_TOKENS` | boolean | `0` (off) | Own dashboard token for every sub-agent (`agents/<name>/.dashboard-token`) with a server-side scope and identity binding; see `docs/agens-azonositas-api.md` section 8 | no (applies at the sub-agent's next start) |
+| `AGENT_TOKENS_FOR` | string | empty | Own dashboard token only for the listed sub-agents (names, separated by commas or blanks). A listed agent without a valid token of its own does not start. Changed only on the Settings page with the owner's login; a `.env` line has no effect; see `docs/agens-azonositas-api.md` section 8 | no (applies at the sub-agent's next start) |
 | `SKILL_QUARANTINE` | boolean | `0` (off) | Skill quarantine. On: every new or improved skill (proposal, generation, import) waits for the owner's approval. Off (default): it goes live at once, with the scan, the hash binding and an audit line (`store/skills-audit.jsonl`); what the scan cannot show in full (for example because the findings list reached its cap), or where it finds a strong shape (a forged tag or header, an instruction override, invisible Unicode, running downloaded code, a long encoded blob), waits for approval. Turning it off over the API takes the dashboard login | no |
 
 **Registry -- Heartbeat module:**
@@ -574,7 +575,7 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
 | `agents/<name>/CLAUDE.md` | manually | Agent instructions and persona |
 | `agents/<name>/SOUL.md` | manually | Optional deeper persona descriptor |
 | `agents/<name>/avatar.png` | manually | Agent Telegram bot profile picture |
-| `agents/<name>/.dashboard-token` | automatic (`AGENT_TOKENS=1`) | The sub-agent's own dashboard token (0600); with it the server allows only the agent API |
+| `agents/<name>/.dashboard-token` | automatic (`AGENT_TOKENS=1` or `AGENT_TOKENS_FOR`) | The sub-agent's own dashboard token (0600); with it the server allows only the agent API |
 
 ### agent-config.json Structure
 

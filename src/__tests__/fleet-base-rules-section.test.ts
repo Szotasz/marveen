@@ -37,7 +37,7 @@ vi.mock('../config.js', async (importOriginal) => {
 })
 vi.mock('../settings-store.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../settings-store.js')>()
-  return { ...real, getEffectiveSettingValue: (key: string) => (key === 'AGENT_TOKENS' ? tokens.on : real.getEffectiveSettingValue(key)) }
+  return { ...real, getEffectiveSettingValue: (key: string) => (key === 'AGENT_TOKENS' ? tokens.on : key === 'AGENT_TOKENS_FOR' ? '' : real.getEffectiveSettingValue(key)) }
 })
 vi.mock('../web/agent-config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../web/agent-config.js')>()

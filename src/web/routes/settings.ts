@@ -10,6 +10,9 @@ import type { RouteContext } from './types.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
 import { noticeTargetDrift } from '../../notify.js'
 import { announceSlackOwnerChange } from '../../notify.js'
+import { HEARTBEAT_AGENT_ID, MAIN_AGENT_ID } from '../../config.js'
+import { listAgentNames, readAgentRemoteHost } from '../agent-config.js'
+import { parseAgentTokensFor } from '../agent-tokens.js'
 
 // A change the registry marks as loosening a security control (SettingDefinition.loosens) needs the
 // owner. The shared fleet token is held by every agent, so it cannot be told apart from the agent
@@ -29,6 +32,19 @@ const OWNER_GATED_FORBIDDEN = {
   ...OWNER_SESSION_REQUIRED,
   error: 'This setting chooses where the token, a prompt or memory text is sent: any change needs the dashboard login ' +
     '(an owner session), not the shared token.',
+}
+
+// AGENTTOKENS1104: names that can never run on their own token are refused at the save, not at the agent's next start. A
+// name with no agent folder is saved (it may be created later) and reported back.
+function checkAgentTokensFor(value: string): { error?: string; unknownAgents: string[] } {
+  const written = value.split(/[\s,]+/).filter(Boolean).map((n) => n.toLowerCase())
+  const never = written.filter((n) => n === MAIN_AGENT_ID.toLowerCase() || n === HEARTBEAT_AGENT_ID)
+  if (never.length) return { error: `Saját token erre nem állítható be: ${never.join(', ')} (a fő ügynök és a heartbeat a közös tokent használja).`, unknownAgents: [] }
+  const byName = new Map(listAgentNames().map((n) => [n.toLowerCase(), n]))
+  const remote = written.filter((n) => byName.has(n) && readAgentRemoteHost(byName.get(n)!))
+  if (remote.length) return { error: `Távoli gépen futó ügynökre nem állítható saját token: ${remote.join(', ')}.`, unknownAgents: [] }
+  const listed = parseAgentTokensFor(value)
+  return { unknownAgents: [...new Set(written)].filter((n) => !listed.has(n) || !byName.has(n)) }
 }
 
 export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
@@ -106,6 +122,12 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
         return true
       }
 
+      const tokensFor = key === 'AGENT_TOKENS_FOR' ? checkAgentTokensFor(String(validation.value)) : null
+      if (tokensFor?.error) {
+        json(res, { error: tokensFor.error }, 400)
+        return true
+      }
+
       const resolvedActor = typeof actor === 'string' && actor ? actor : 'dashboard'
       setStoreWriteActor(resolvedActor)
       const oldValue = getEffectiveSettingValue(key)
@@ -124,7 +146,7 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
 
       // PLANROTATEDEADLOCK1115 P5: the rotation switch no longer wires a scheduled task (the check runs in the
       // dashboard backend, the old task is retired at start), so saving it touches no task.
-      json(res, { ok: true, key, value: validation.value, requiresRestart: def.requiresRestart })
+      json(res, { ok: true, key, value: validation.value, requiresRestart: def.requiresRestart, ...(tokensFor ? { unknownAgents: tokensFor.unknownAgents } : {}) })
     } catch (err) {
       logger.error({ err }, 'Failed to update setting')
       json(res, { error: 'Failed to update setting' }, 500)
