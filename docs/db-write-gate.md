@@ -157,7 +157,8 @@ A `PATH` the command sets before a plain reader (not `rg -z`) is not judged here
 **The limit.** This is a text-based brake, not an OS boundary: it reads the command text, and a program that builds a
 statement or a path at run time (a script file written earlier, a string assembled in an interpreter) passes. A file
 written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. In a script
-that only an interpreter runs, a comment is told from code by its marks, not by that language's grammar. What the caller's
+that only an interpreter runs, a comment is told from code by its marks, not by that language's grammar; so is a comment
+that is opened and never closed, when its next lines go on as a comment's do. What the caller's
 own script, a container or another host does with the file is not read: a script that copies it for a later shell, or
 a container that mounts the install, passes. The
 owner's approval becomes trustworthy only once GROMZODONTES1030 (F1-F3) moves the decision to the mxd store.
