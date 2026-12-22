@@ -42,7 +42,7 @@ describe('the web logins section of the Vault page', () => {
       expect(hu.has(k), `hu ${k}`).toBe(true)
       expect(en.has(k), `en ${k}`).toBe(true)
     }
-    for (const o of ['success', '2fa', 'wrong', 'unknown', 'origin-mismatch', 'no-form', 'browser-unavailable']) {
+    for (const o of ['success', '2fa', 'wrong', 'unknown', 'origin-mismatch', 'no-form', 'no-user-field', 'browser-unavailable']) {
       expect(hu.has(`vault.weblogin.result.${o}`), o).toBe(true)
       expect(en.has(`vault.weblogin.result.${o}`), o).toBe(true)
     }
