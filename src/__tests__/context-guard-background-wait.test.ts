@@ -72,6 +72,7 @@ describe('backgroundShellsOnlyWait', () => {
     ['a work loop', WORK_LOOP],
     ['a script around `sleep 45` (the bongeszo case)', shell([200, 'bash /a/figyel.sh'], [201, 'sleep 45'])],
     ['`timeout 600 sleep 5`', shell([200, 'timeout 600 sleep 5'], [201, 'sleep 5'])],
+    ['a poller in Python', shell([200, 'python3 store/watch.py 10 20 240'])],
   ])('%s in its sleep is work', (_what, tree) => {
     expect(waits(tree, 1)).toBe(false)
   })
@@ -272,6 +273,14 @@ function writeHandoff(): void {
   writeFileSync(HANDOFF, '# handoff\n')
   utimesSync(HANDOFF, Date.now() / 1000, Date.now() / 1000)
 }
+
+it('every handoff request asks for the shells that only wait to be named and stopped, before the stop', async () => {
+  const r = await import('../web/context-guard-runner.js')
+  for (const text of [r.handoffPrompt(90, '/h'), r.idleFlushHandoffPrompt(1, 2, '/h'), r.dailyHandoffPrompt('04:00', '/h'),
+    r.periodicHandoffPrompt(60, '/h'), r.taskCloseHandoffPrompt('/h'), r.staleRefreshHandoffPrompt(5, '/h')]) {
+    expect(text).toContain(`${r.STOP_WAITING_SHELLS}Utána ÁLLJ MEG`)
+  }
+})
 
 describe('through the real runner', () => {
   beforeEach(async () => {
