@@ -8,7 +8,8 @@ import { AGENTS_BASE_DIR } from '../agent-config.js'
 import { globalSkillsRoot } from '../skill-quarantine.js'
 import { json } from '../http-helpers.js'
 import { logger } from '../../logger.js'
-import { mayActAsOwner, refuseOwner } from './auth.js'
+import { refuseOwner } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 import type { RouteContext } from './types.js'
 
 // CLI inventory: the command-line tools the fleet can run (Printing Press
@@ -30,7 +31,7 @@ import type { RouteContext } from './types.js'
 //    means no inventory and no run ({ enabled: false }). It is read on every
 //    request and passed to the generator as --dir.
 //  - ONLY THE OWNER STARTS A RUN: a refresh, or the regeneration of a missing
-//    or stale file, needs the owner gate (mayActAsOwner). Any other caller gets
+//    or stale file, needs the owner gate (mayActInternally). Any other caller gets
 //    the saved file (or { pending: true } when there is none yet) without a
 //    run, and ?refresh=1 from it is a 403, as for every other owner action.
 
@@ -132,7 +133,7 @@ export async function tryHandleCliInventory(ctx: RouteContext): Promise<boolean>
   const age = fileAgeMs(paths.out, now)
   const stale = age === null || age > INVENTORY_MAX_AGE_MS
   // Asked only when a run is due: the gate writes an audit line for a Bridge key.
-  const mayRun = (refresh || stale) && mayActAsOwner(ctx.auth, req)
+  const mayRun = (refresh || stale) && mayActInternally(ctx.auth, req, 'cli_inventory_refresh', 'CLI inventory regenerated')
   if (refresh && !mayRun) {
     refuseOwner(res)
     return true

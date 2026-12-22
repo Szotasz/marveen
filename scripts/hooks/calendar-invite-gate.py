@@ -26,9 +26,10 @@ carrying only the plain event keys of EXEMPT_KEYS (no account alias, visibility,
 guest flags or eventType: an outOfOffice/focusTime event auto-declines other
 people's invites), from the main session only (its marker and the install-root
 cwd, as for level 3), which only writes the owner's own calendar; a shared
-calendar's readers would see it. A sub-agent's plain event follows the level
-(GCALSUBNOATT1219). With several cocal accounts "primary" is the
-FIRST account's primary calendar (cocal 2.8.1 build/index.js:2163-2168).
+calendar's readers would see it. With INTERNAL_APPROVALS=log the same event may
+name a group calendar, with an action-log row (INTERNALAPPROVALS1222). A
+sub-agent's plain event follows the level (GCALSUBNOATT1219). With several cocal
+accounts "primary" is the FIRST account's primary calendar (cocal 2.8.1 build/index.js:2163-2168).
 
 Scope is the tool name's suffix after the last `__`, so any server prefix is in
 scope (mcp__google-drive__shareFile, mcp__calendar-google__create_event).
@@ -48,7 +49,8 @@ that puts a new or existing file into a folder (G_PLACE) passes without an
 approval only when it makes new content from the call itself and names one
 folder ID, exactly, from the owner-written store/drive-allowed-folders.json or
 the owner's work folder (the OWNER_DRIVE_FOLDER setting); a path, a missing
-target, a local file or existing content always asks, with one exception
+target, a local file or existing content always asks, unless the owner's
+INTERNAL_APPROVALS setting is log and internal_pass allows it, or with one exception
 (DRIVELISTGZ1221, the owner's GO, Dani 48847): uploadFile of a PDF from a local
 folder on store/drive-upload-sources.json into a folder on the allowed list
 (not the work folder), as local_pdf_upload_ok reads it. The
@@ -835,7 +837,7 @@ def _address_of(a):
     return a if isinstance(a, str) else ""
 
 
-def record_invite(op, ti, agent):
+def record_invite(op, ti, agent, **extra):
     """One calendar_invite_sent action-log row, the mail_sent pattern (sender_check.py record_sent):
     no address in the clear, only the count and the domains. Returns whether the row was written."""
     try:
@@ -848,20 +850,72 @@ def record_invite(op, ti, agent):
                     domains.append(d)
         start = ti.get("startTime", ti.get("start"))
         keys = {"op": op, "attendee_count": _attendee_count(ti), "attendee_domains": ", ".join(domains),
-                "start": start if isinstance(start, (str, dict)) else None}
-        # mode=rw: a missing database is an error here, never created
-        con = sqlite3.connect("file:" + urllib.parse.quote(DB_PATH) + "?mode=rw", uri=True, timeout=5)
-        try:
-            with con:
-                con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary)"
-                            " VALUES (?, 'calendar_invite_sent', ?, ?, ?)",
-                            (int(time.time()), agent, json.dumps(keys, ensure_ascii=False),
-                             f"calendar {op} to {keys['attendee_domains'] or 'no attendee'}"))
-        finally:
-            con.close()
+                "start": start if isinstance(start, (str, dict)) else None, **extra}
+        _insert_action("calendar_invite_sent", agent, keys, f"calendar {op} to {keys['attendee_domains'] or 'no attendee'}")
         return True
     except Exception as exc:  # noqa: BLE001 -- no row, no level-3 pass: the caller falls back to level 2
         sys.stderr.write(f"action-log: calendar_invite_sent row not written ({exc!r})\n")
+        return False
+
+
+def _insert_action(kind, agent, keys, summary):
+    # mode=rw: a missing database is an error here, never created
+    con = sqlite3.connect("file:" + urllib.parse.quote(DB_PATH) + "?mode=rw", uri=True, timeout=5)
+    try:
+        with con:
+            con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary) VALUES (?, ?, ?, ?, ?)",
+                        (int(time.time()), kind, agent, json.dumps(keys, ensure_ascii=False), summary))
+    finally:
+        con.close()
+
+
+def internal_approvals_log():
+    """INTERNALAPPROVALS1222: True only when the owner's INTERNAL_APPROVALS override is "log" (src/web/internal-approvals.ts
+    reads the same key). Overrides-only, like OWNER_DRIVE_FOLDER: a .env line never counts. Any problem is "ask"."""
+    try:
+        with open(OVERRIDES_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+        v = data.get("INTERNAL_APPROVALS") if isinstance(data, dict) else None
+        return isinstance(v, str) and v.strip().lower() == "log"
+    except Exception:  # noqa: BLE001 -- an unreadable setting keeps the approval
+        return False
+
+
+def internal_pass(name, ti, payload):
+    """INTERNALAPPROVALS1222: may a google-drive call that asks run without the button in log mode? Only what stays in the
+    owner's Drive: an item to the trash (restorable), a file placed into a listed folder or the work folder, or, from the
+    main session, a permission taken away. A share, a public link, a mention, an account change, a key outside the table,
+    another account and any other folder still ask."""
+    cls, keys = GDRIVE_TOOLS[name]
+    takes_away = name == "removePermission" and main_session_refusal(payload) is None
+    if not (takes_away or cls in (G_PLACE, G_DELETE)) or not set(ti) <= set(keys.split()) or not internal_approvals_log():
+        return False
+    if takes_away:
+        return True
+    if name == "uploadFile" and "fileId" in ti:
+        return False  # it would replace an existing file, wherever that is; only the server refuses the pair
+    target = ti.get("itemId" if cls == G_DELETE else PLACE_TARGET[name])
+    if not isinstance(target, str) or not FOLDER_ID_RX.fullmatch(target):
+        return False
+    return cls == G_DELETE or target in read_allowed_folders() or target == read_owner_work_folder()
+
+
+def record_internal(op, ti, payload):
+    """The drive_internal action-log row of an internal_pass call: who (<name> of agents/<name>/..., outside it the folder's
+    path), what, when; content only as its length and sha256. Returns whether it was written; without the row the call asks."""
+    try:
+        cwd = payload.get("cwd")
+        agent = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else "unknown"
+        agents_root = os.path.join(os.path.realpath(_ROOT), "agents") + os.sep
+        if agent.startswith(agents_root):
+            agent = agent[len(agents_root):].split(os.sep)[0]
+        if main_session_refusal(payload) is None:
+            agent = configured_main_id()
+        keys = {k: (_digest(v) if k in CONTENT_KEYS else v) for k, v in ti.items()}
+        _insert_action("drive_internal", agent, dict(keys, op=op), f"{op} without the owner's button (INTERNAL_APPROVALS)")
+        return True
+    except Exception as exc:  # noqa: BLE001 -- no row, no pass: the caller asks
+        sys.stderr.write(f"action-log: drive_internal row not written ({exc!r})\n")
         return False
 
 
@@ -887,8 +941,14 @@ def main():
                  "egy szerver-frissites uj eszkozet elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
         if verdict[0] == "pass":
             sys.exit(0)
+        op = f"gdrive.{suffix}"
+        if internal_pass(suffix, tool_input, payload) and record_internal(op, tool_input, payload):
+            msg = f"calendar-invite-gate: {op} a sajat Drive-on belul marad (INTERNAL_APPROVALS=log), jovahagyas nelkul mehet, naplozva."
+            print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": msg}}))
+            sys.exit(0)
         if verdict[0] == "ask":
-            op, category, notes, gdrive = f"gdrive.{suffix}", PERM, verdict[1], True
+            category, notes, gdrive = PERM, verdict[1], True
     elif DRIVE_GOOGLE_RX.fullmatch(tool) and suffix != "request_access":
         if suffix in DRIVE_GOOGLE_READ:
             sys.exit(0)
@@ -911,8 +971,13 @@ def main():
              "egy ilyen kulcs hamis sort irhatna a gazda-osszefoglaloba, fail-closed.")
     if (suffix in CREATE_TOOLS and set(tool_input) <= EXEMPT_KEYS  # no account, visibility, eventType...
             and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
-            and tool_input.get("calendarId", "primary") == "primary"
-            and main_session_refusal(payload) is None):
+            and main_session_refusal(payload) is None
+            and (tool_input.get("calendarId", "primary") == "primary"
+                 # INTERNALAPPROVALS1222: a group calendar on "log", with its row; no guest is notified. An address as the
+                 # calendar is another person's own calendar: in effect an invite, so it asks.
+                 or (str(tool_input["calendarId"]).endswith("@group.calendar.google.com")
+                     and internal_approvals_log()
+                     and record_invite(op, tool_input, configured_main_id(), calendar=_show(tool_input["calendarId"]))))):
         # Plain event, no attendee, primary calendar of the default account, from the main session: only the owner's
         # calendar. A sub-agent's plain event follows the calendar_invite level like any other write (GCALSUBNOATT1219,
         # Marveen 105103): a sub-agent's test event landed in the owner's calendar unasked on 2026-12-19.

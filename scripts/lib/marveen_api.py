@@ -141,7 +141,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   schedules-list
   schedule-propose <agent> <task> <changes-json-file> [--summary-file <file>]
                 (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
-                 of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
+                 of the changes. The owner's approval applies it, or his INTERNAL_APPROVALS=log setting at once (then the answer
+                 has `outcome`; a sub-agent's command, preCheck, pane, receiver or new agent is a 403 there: the main agent
+                 files it). Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
   setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name>)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to

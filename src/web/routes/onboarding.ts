@@ -20,6 +20,7 @@ import { liveProbeAuth, stampTokenVerified } from '../claude-credentials-guard.j
 import { json, readBodyOrRefuse } from '../http-helpers.js'
 import { isManagedSettingsReady, getManagedSettingsSudoCommand } from './agents.js'
 import { mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 import { assertEnvEntry } from '../../env.js'
 import { mainGromzoPrimaryReady } from '../main-gromzo-launch.js'
 import { teamsAllowlistIds, TEAMS_ALLOWLIST_FILE } from '../../owner-chat.js'
@@ -472,7 +473,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // a bare device key, an operator key or a sub-agent token may not set it. A refused caller keeps the browser-local
   // close (the dashboard still writes localStorage), which is the behaviour before this flag.
   if (path === '/api/onboarding/dismiss' && (method === 'POST' || method === 'DELETE')) {
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'onboarding_dismiss', 'setup wizard close flag changed')) {
       json(res, { ...OWNER_SESSION_REQUIRED, error: 'Remembering the closed setup wizard on this machine needs the dashboard login (an owner session).' }, 403)
       return true
     }
@@ -497,7 +498,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // setup is unfinished. A main agent already running is restarted after the switch (HOSTINGERI18N1122, below). What it
   // rewrites, and the untouched-only rule: src/web/install-lang-switch.ts.
   if (path === '/api/onboarding/language' && method === 'POST') {
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'onboarding_language', 'install language switch')) {
       json(res, { ...OWNER_SESSION_REQUIRED, error: 'Changing the install language needs the dashboard login (an owner session).' }, 403)
       return true
     }

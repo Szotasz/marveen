@@ -628,7 +628,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'CLI_INVENTORY_DIRS',
     type: 'string',
     default: '',
-    description: 'A CLI-nyilvántartás (Kapcsolatok > CLI oldal) ezekben a mappákban keresi az eszközöket, almappánként egyet (a Printing Press könyvtár elrendezése): vesszővel elválasztott abszolút vagy ~/ kezdetű útvonalak, pl. ~/printing-press/library. Üres (alapállapot) = a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az itt talált *-pp-cli fájlokat a dashboard jogával ELINDÍTJA (csak leíró hívás: agent-context vagy --help, időkorláttal, tisztított környezettel), ezért csak olyan mappát adj meg, amelynek a binárisaiban megbízol. A futást (frissítés, elavult leltár újragenerálása) csak a gazda dashboard-munkamenete indítja, más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépéssel), a közös ügynök-token nem, és a .env-ben álló érték nem érvényesül: aki ezt átírja, az dönti el, mit futtat a dashboard. A következő leltár-frissítéskor érvényes, a kikapcsolás azonnal.',
+    description: 'A CLI-nyilvántartás (Kapcsolatok > CLI oldal) ezekben a mappákban keresi az eszközöket, almappánként egyet (a Printing Press könyvtár elrendezése): vesszővel elválasztott abszolút vagy ~/ kezdetű útvonalak, pl. ~/printing-press/library. Üres (alapállapot) = a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az itt talált *-pp-cli fájlokat a dashboard jogával ELINDÍTJA (csak leíró hívás: agent-context vagy --help, időkorláttal, tisztított környezettel), ezért csak olyan mappát adj meg, amelynek a binárisaiban megbízol. A futást (frissítés, elavult leltár újragenerálása) a gazda dashboard-munkamenete indítja (INTERNAL_APPROVALS=log mellett a fő ügynök saját munkamenete is), más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépéssel), a közös ügynök-token nem, és a .env-ben álló érték nem érvényesül: aki ezt átírja, az dönti el, mit futtat a dashboard. A következő leltár-frissítéskor érvényes, a kikapcsolás azonnal.',
     module: 'system',
     secret: false,
     requiresRestart: false,
@@ -1380,6 +1380,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: false,
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
+    // INTERNALAPPROVALS1222: the owner's one switch for changes that stay inside the server and his own accounts. Read by
+    // src/web/internal-approvals.ts through the settings store and by scripts/hooks/calendar-invite-gate.py straight from
+    // store/config-overrides.json; overrides-only through `loosens`, so a .env line cannot switch it to log.
+    key: 'INTERNAL_APPROVALS',
+    type: 'string',
+    default: 'ask',
+    description: 'A szerveren és a saját fiókon belül maradó lépések jóváhagyása (INTERNALAPPROVALS1222). ask (alapértelmezés): minden ilyen lépés a gazda gombjára vár, mint eddig. log: gomb nélkül lefut, és egy sor kerül a tett-naplóba (ki, mit, mikor). Ide tartozik: egy meglévő ütemezett feladat módosítása; fájl feltöltése, áthelyezése vagy másolása, PDF átalakítása és parancsikon létrehozása egy engedett Drive-mappába vagy a gazda munkamappájába (OWNER_DRIVE_FOLDER; ha az engedett mappa másokkal meg van osztva, a bele kerülő fájlt ők is látják); egy Drive-elem lomtárba tétele; egy ügynök saját emlékének törlése (a közös tokennel; a szövege a tett-naplóban megmarad). log mellett is gombot kér: megosztás, nyilvános link, más Drive-mappa, Google-fiók váltása, valamint az ütemezésnél a kimenet címzettje (telegramChatId, channelProvider). Az ütemezés shell-parancsát, preCheckjét, célpaneljét és gazdáját a fő ügynök gomb nélkül írja át (a szerver a hívó folyamatából látja, hogy a fő session kéri; Linuxon); al-ügynöktől a szerver ezeket visszautasítja, a fő ügynök nézi át és adja be. Figyelem: a parancs és a preCheck a levél-, poszt- és fizetés-kapun kívül fut. A fő ügynök saját sessionjéből más belső lépés is lefut gomb nélkül: ügynök vagy csatorna törlése, skill élesítése, egyedi parancs, ügynök-beállítások, Drive-hozzáférés elvétele (teljes lista: docs/heartbeat-autonomy.md); amit így töröl, a backups/deleted-without-button/ alá kerül. Levélre, posztra, üzenetre és fizetésre nincs hatása. log-ra csak bejelentkezett gazda-session állíthatja.',
+    module: 'security',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['ask', 'log'].includes(v.trim().toLowerCase()) ? null : 'ask vagy log'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'log' && newValue.trim().toLowerCase() === 'log',
   },
   {
     // MAINEXTRAHOOKS1123 (fleet review of #3064, (a)-(c)): the main agent may write the install-local extra hooks only

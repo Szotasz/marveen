@@ -8,6 +8,7 @@ import { logConfigChange } from '../../db.js'
 import { setStoreWriteActor } from '../../store-watcher.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 import { noticeTargetDrift } from '../../notify.js'
 import { announceSlackOwnerChange } from '../../notify.js'
 import { checkAgentTokensFor } from '../agent-tokens-for.js'
@@ -18,8 +19,15 @@ import { checkAgentTokensFor } from '../agent-tokens-for.js'
 // owner's session, also when the browser sends the stored token alongside it; the bare token never,
 // not even before the first dashboard login exists (OWNERGATE4-1104: refuseOwner then answers
 // setup_required and says to create one).
-function ownerCredential(ctx: RouteContext): boolean {
-  return mayActAsOwner(ctx.auth, ctx.req)
+// INTERNALAPPROVALS1222: these keys only may also be set or reset by the main agent's own session on 'log' (the action
+// log row is written there). None is both ownerGated and loosens, so one request asks once.
+const INTERNAL_SETTING_KEYS: ReadonlySet<string> = new Set([
+  'QUOTA_NOTICE', 'QUOTA_NOTICE_PCT', 'QUOTA_PLAN_PROBE_MIN', 'ROOT_CLAUDEMD_EXCLUDE_AGENTS',
+])
+function ownerCredential(ctx: RouteContext, key: string): boolean {
+  return INTERNAL_SETTING_KEYS.has(key)
+    ? mayActInternally(ctx.auth, ctx.req, 'setting_change', `setting ${key} changed`)
+    : mayActAsOwner(ctx.auth, ctx.req)
 }
 const LOOSEN_FORBIDDEN = {
   ...OWNER_SESSION_REQUIRED,
@@ -97,12 +105,12 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
         return true
       }
 
-      if (def.loosens?.(String(getEffectiveSettingValue(key)), String(validation.value)) && !ownerCredential(ctx)) {
+      if (def.loosens?.(String(getEffectiveSettingValue(key)), String(validation.value)) && !ownerCredential(ctx, key)) {
         refuseOwner(res, LOOSEN_FORBIDDEN.error)
         return true
       }
       // NETTARGETENV1104: a target key needs the owner for ANY change, tightening or not.
-      if (def.ownerGated && !ownerCredential(ctx)) {
+      if (def.ownerGated && !ownerCredential(ctx, key)) {
         refuseOwner(res, OWNER_GATED_FORBIDDEN.error)
         return true
       }
@@ -170,11 +178,11 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
         // A DELETE usually has no body; an unparsable one just keeps the default actor.
       }
 
-      if (def.loosens?.(String(getEffectiveSettingValue(key)), String(getSettingFallback(key).value)) && !ownerCredential(ctx)) {
+      if (def.loosens?.(String(getEffectiveSettingValue(key)), String(getSettingFallback(key).value)) && !ownerCredential(ctx, key)) {
         refuseOwner(res, LOOSEN_FORBIDDEN.error)
         return true
       }
-      if (def.ownerGated && !ownerCredential(ctx)) {
+      if (def.ownerGated && !ownerCredential(ctx, key)) {
         refuseOwner(res, OWNER_GATED_FORBIDDEN.error)
         return true
       }

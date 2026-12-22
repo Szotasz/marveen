@@ -803,7 +803,10 @@ Now the route reads the level (`src/web/autonomy-level.ts`; a missing config or
 key reads as level 1):
 
 - **Level 3**: the delete runs as before, with the tier guard.
-- **Level 1 or 2**: the delete runs only with `?approval_id=<id>` of an approved,
+- **`INTERNAL_APPROVALS=log`** (the owner's setting, `docs/heartbeat-autonomy.md`): below level 3 an agent's own
+  memory, or any agent's when the main agent's own session asks, is deleted without an approval, once its text is
+  in the action log.
+- **Level 1 or 2**, otherwise: the delete runs only with `?approval_id=<id>` of an approved,
   unused `data_delete` approval bound to this memory in its current content state.
   Without one the server files the request itself, on the same path as
   `POST /api/approvals`: the owner is notified, and the description is worded by

@@ -6,7 +6,7 @@ import { stopTelegramCodexBridge } from '../telegram-codex-bridge.js'
 import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
-import { join, extname, dirname } from 'node:path'
+import { join, extname, dirname, basename } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
 import type { ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
@@ -237,6 +237,7 @@ import { pushSavedAvatar } from './gromzo.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { agentOwnTelegramBot } from '../codex-telegram-channel.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
+import { mayActInternally, setAsideDeleted } from '../internal-approvals.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -1277,7 +1278,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // CODEXCONFHATAR1212: the owner's review of the engine boundary store: the agents whose boundary waits for
   // confirmation, and the values the one-time move carried over from the agents' old files. Names and values only.
   if (path === '/api/engine-boundary/review' && method === 'GET') {
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'engine_boundary_review', 'engine boundary review read')) {
       refuseOwner(res, 'The engine boundary review needs the dashboard login (an owner session).')
       return true
     }
@@ -1292,7 +1293,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // No path comes from the request; only the listed models' slug, name and efforts, the source kind and fetched_at
   // leave the server (codex-models.ts). Owner-only: the install home is the owner's signed-in Codex folder.
   if (path === '/api/codex/models' && method === 'GET') {
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'codex_models', 'Codex model list read')) {
       refuseOwner(res, 'The Codex model list needs the dashboard login (an owner session).')
       return true
     }
@@ -1393,7 +1394,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   if (path === '/api/openrouter/manual' && method === 'POST') {
     // OWNERGATE3-1104: rewrites the curated manual OpenRouter model list, which every agent's model dropdown offers
     // (and so which paid models the fleet can be switched to); owner-only, before the body is read.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'openrouter_list', 'curated OpenRouter model list changed')) {
       refuseOwner(res, 'Changing the curated OpenRouter model list needs the dashboard login (an owner session).')
       return true
     }
@@ -1941,7 +1942,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     // OWNERGATE2-1104: deletes the channel .env and access.json and clears the agent's channel provider, cutting the
     // owner off from the agent; owner-only.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    const byOwner = mayActAsOwner(ctx.auth, req)
+    if (!byOwner && !mayActInternally(ctx.auth, req, 'agent_channel_remove', `${provider} channel of ${name} removed`)) {
       refuseOwner(res, 'Removing an agent\'s channel needs the dashboard login (an owner session).')
       return true
     }
@@ -1951,8 +1953,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const stateDir = channelStateDir(provider, agentDir(name))
     const envFile = join(stateDir, '.env')
     const accessFile = join(stateDir, 'access.json')
-    if (existsSync(envFile)) unlinkSync(envFile)
-    if (existsSync(accessFile)) unlinkSync(accessFile)
+    // the button-free path keeps the token and the access list
+    const remove = byOwner ? unlinkSync : (file: string) => setAsideDeleted(file, `channel-${name}-${provider}`)
+    if (existsSync(envFile)) remove(envFile)
+    if (existsSync(accessFile)) remove(accessFile)
     // AGENTEXTRACH1006: removing a co-listen provider must not take the
     // primary channel with it -- only the extras list changes.
     const extras = readAgentExtraChannels(name)
@@ -2090,7 +2094,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // OWNERGATE3-1104: writes store/auto-restart.json, which decides when the runner restarts this agent (the main
     // agent included), and in 'fresh' mode drops its conversation; owner-only, before the body is read. No machine
     // caller: the runner reads the store in-process, and no script or skill PUTs here.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'agent_auto_restart', `auto-restart schedule of ${name} changed`)) {
       refuseOwner(res, 'Changing an agent\'s auto-restart schedule needs the dashboard login (an owner session).')
       return true
     }
@@ -2141,7 +2145,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // only turn on and any other field may only go back to its shipped default (and never weaken).
     const { current: cgBefore, merged: cgAfter } = previewContextGuardMerge(name, data)
     const tokenRefused = contextGuardTokenRefusals(cgBefore, cgAfter)
-    if (tokenRefused.length > 0 && !mayActAsOwner(ctx.auth, req)) {
+    if (tokenRefused.length > 0 && !mayActInternally(ctx.auth, req, 'agent_context_guard', `context guard of ${name} changed (${tokenRefused.join(', ')})`)) {
       refuseOwner(res, `Changing ${tokenRefused.join(', ')} of an agent's context guard this way needs the dashboard login (an owner session); the access token can only turn the guard's switches on and restore the shipped defaults.`, { fields: tokenRefused })
       return true
     }
@@ -2430,7 +2434,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     // OWNERGATE2-1104: rewrites invites.json; every channel-access write is owner-only (tech lead decision), the
     // revoke included, so a sub-agent cannot cancel the owner's invites either.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'channel_invite_revoke', `${provider} invite of ${name} revoked`)) {
       refuseOwner(res, 'Revoking a channel invite needs the dashboard login (an owner session).')
       return true
     }
@@ -2457,7 +2461,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     // OWNERGATE2-1104: rewrites access.json (allowFrom or groups) and removes the approved/ marker; removing the
     // owner's own entry cuts them off, so it is owner-only (new and legacy route alike).
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'channel_allowed_remove', `${provider} allowed ${kind} ${id} of ${name} removed`)) {
       refuseOwner(res, 'Removing an allowed user or group needs the dashboard login (an owner session).')
       return true
     }
@@ -2561,7 +2565,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     // OWNERGATE2-1104: resolves the Slack channel request in the DB (denied); every channel-access write is
     // owner-only (tech lead decision), so a sub-agent cannot decide the owner's pending requests.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'channel_request_deny', `channel request ${reqId} of ${name} denied`)) {
       refuseOwner(res, 'Denying a channel request needs the dashboard login (an owner session).')
       return true
     }
@@ -3100,7 +3104,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // server side with the stored key (never returned) and cached; the three measured Claude models when it cannot be.
   // Owner only: every fetch counts against the key's daily limit.
   if (path === '/api/hostinger-router/models' && method === 'GET') {
-    if (!mayActAsOwner(ctx.auth, req)) { refuseOwner(res, 'The Hostinger AI Router model list needs the dashboard login (an owner session).'); return true }
+    if (!mayActInternally(ctx.auth, req, 'hostinger_models', 'Hostinger model list read')) { refuseOwner(res, 'The Hostinger AI Router model list needs the dashboard login (an owner session).'); return true }
     if (!routerAvailable(PROJECT_ROOT)) { json(res, { error: 'The Hostinger AI Router is offered only on a Hostinger install.', code: 'router-unavailable' }, 409); return true }
     const list = await routerModelList()
     json(res, {
@@ -3473,7 +3477,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (!existsSync(dir)) { json(res, { error: 'Agent not found' }, 404); return true }
     // OWNERGATE2-1104: stops the agent and removes its whole directory, irreversibly; owner-only, before the desired
     // run-state, the stop or the removal is touched.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    const byOwner = mayActAsOwner(ctx.auth, req)
+    // 'x%2F..' decodes to the agents/ folder itself: the button-free path takes one plain folder name only.
+    const plainName = name === basename(name) && name !== '.' && name !== '..'
+    if (!byOwner && (!plainName || !mayActInternally(ctx.auth, req, 'agent_delete', `agent ${name} deleted`))) {
       refuseOwner(res, 'Deleting an agent needs the dashboard login (an owner session).')
       return true
     }
@@ -3509,7 +3516,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       // Started again while the removal waited (by hand: the reconciler no longer wants it): stop it first,
       // for the same reason as above.
       if (isAgentRunning(name)) await stopAgentProcess(name)
-      rmSync(dir, { recursive: true, force: true })
+      if (byOwner) rmSync(dir, { recursive: true, force: true })
+      else if (existsSync(dir)) setAsideDeleted(dir, `agent-${name}`)
     })
     // CODEXCONFHATAR1212: a later agent of the same name must not inherit this one's boundary record.
     try { writeEngineBoundaryRecord(name, null) } catch (err) { logger.error({ err, name }, 'engine boundary record not removed with the agent') }
@@ -3534,7 +3542,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const name = decodeURIComponent(voiceConfigMatch[1])
     // OWNERGATE3-1104: writes the agent's voice config (reply as text or voice, which voice model, whether inbound
     // voice is transcribed), i.e. how the agent talks to the owner's channel; owner-only, before the body is read.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'agent_voice', `voice settings of ${name} changed`)) {
       refuseOwner(res, 'Changing an agent\'s voice settings needs the dashboard login (an owner session).')
       return true
     }
