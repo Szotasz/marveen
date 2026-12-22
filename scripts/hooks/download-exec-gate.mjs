@@ -451,8 +451,16 @@ const NPM_STEER_ENV = /^(?:npm_config_|yarn_|pnpm_|bun_config_|bunfig)/i
 const PIP_STEER_ARG = /^--(?:proxy|cert|client-cert|trusted-host|index-url|extra-index-url|find-links|index|default-index|config-file|config-setting)(?:=|$)/
 const PIP_STEER_ENV = /^(?:PIP_|UV_|PYTHONHTTPSVERIFY)/i
 const NPM_CONFIG_FILES = ['.npmrc', '.yarnrc', '.yarnrc.yml', 'bunfig.toml', '.bunfig.toml']
-const NPM_CONFIG_LINE = /^\s*(?:@[^:\s]+:)?registry\s*[=:]|^\s*(?:https?-)?proxy\s*[=:]|^\s*(?:npmRegistryServer|httpsProxy|httpProxy|cafile|ca|strict-ssl|npmScopes)\s*[=:]|^\s*\[install(?:\.scopes)?\]/mi
-const PIP_CONFIG_LINE = /^\s*(?:extra-)?index(?:-url)?\s*=|^\s*(?:find-links|proxy|trusted-host|cert|client-cert)\s*=|^\s*\[\[(?:tool\.uv\.)?index\]\]/mi
+// A key in every form the tools read (measured with npm 10, pip 24, uv 0.13): quoted, `:` for `=`, `_` for `-`, a `--`
+// or a TOML table before it, yarn 1's `registry "<url>"`. An escape or `${...}` inside a key can spell any name: it steers.
+const configLine = (names, tables) => new RegExp(
+  `^\\s*["']?(?:--|(?:pip|install)["']?\\s*\\.\\s*["']?)?(?:${names})["']?(?:\\s*\\[\\])?(?:\\s*[=:]|[ \\t]+\\S)`
+  + `|^\\s*\\[+\\s*["']?(?:${tables})["']?\\s*\\]|^\\s*"[^"\\r\\n]*\\\\[^\\r\\n]*=|^[^=\\r\\n]*\\$\\{[^=\\r\\n]*=`, 'mi')
+// userconfig and globalconfig name another config file; node-options, script-shell, git and yarn-path name code to run
+const NPM_CONFIG_LINE = configLine('(?:@[^:\\s"\']+:)?registry|(?:https?-)?proxy|cafile|ca|strict-ssl|npmRegistryServer|httpsProxy|httpProxy'
+  + '|npmScopes|userconfig|globalconfig|node-options|script-shell|git|yarn-?path', 'install(?:\\.scopes)?')
+const PIP_CONFIG_LINE = configLine('(?:extra[-_])?index(?:[-_]url)?|default[-_]index|find[-_]links|proxy|trusted[-_]host|allow-insecure-host'
+  + '|cert|client[-_]cert|(?:python|pypy)-install-mirror', '(?:tool\\.uv\\.)?index')
 const CONFIG_WRITE_NAME = /^(?:\.npmrc|npmrc|\.yarnrc(?:\.yml)?|\.?bunfig\.toml|pip\.conf|pip\.ini|uv\.toml|pyproject\.toml)$/
 function configFileSteers(files, rx) {
   for (const f of files) {
