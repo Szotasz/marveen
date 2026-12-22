@@ -625,6 +625,8 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
 // ---------------------------------------------------------------------------------------------------------------
 // Paths
 
+// on varsOf's reach: (name) => what a name without a value in this command may be
+const UNSET = Symbol('unset')
 const VAR_RX = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/
 // -> the literal values a word stands for, or null. A variable this command assigned a literal to
 // (`S=/x/y; gh ... > $S/f`) or loops over (`for f in a b; do ...`) is expanded; any other expansion is unknown.
@@ -676,6 +678,53 @@ function expandWord(w, home, vars = {}, { below = false, trim = false } = {}) {
     res.push(x)
   }
   return res
+}
+// What a word MAY stand for (Samu 50351): the paths the ledger question has to look at, never a destination. Beside the
+// values the command gives a name (vars), a name it gives none is what `unset` answers (the environment's value, or nothing
+// at all), and so is a positional parameter; `${a:-x}` and the like are the value or x. An array inside a word is
+// also the words the shell makes of it: its first element ends the word before it, its last one starts the word after it.
+// null: nothing readable. below: as in expandWord; without it too many values are none.
+const REACH_VAR_RX = /\$\{?([A-Za-z_][A-Za-z0-9_]*|[1-9@*])\}?/
+function reachWord(w, home, vars, unset, below = false) {
+  if (typeof w !== 'string' || !w.includes('$') || w.includes('`')) return null
+  const isArray = (v) => Array.isArray(v) && !v.scalar && !v.loop
+  let open = [w]
+  const done = new Set()
+  while (open.length) {
+    const next = new Set()
+    for (const x of open) {
+      const m = REACH_VAR_RX.exec(x)
+      if (!m) { if (x !== '' && !x.includes('$')) done.add(x); continue }
+      const head = x.slice(0, m.index)
+      let tail = x.slice(m.index + m[0].length)
+      let vals = [vars[m[1]] ?? unset(m[1])].flat()
+      let array = isArray(vars[m[1]])
+      const braced = m[0].startsWith('${') && !m[0].endsWith('}')
+      const sub = (braced ? /^\\?\[[^\]]*\](?::[^{}]*)?\}/ : array && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]/ : /(?!)/).exec(tail)
+      const cut = braced && !sub ? /^(%%?|##?)([^{}$]*)\}/.exec(tail) : null
+      const or = braced && !sub && !cut ? /^:?[-=+]([^{}]*)\}/.exec(tail) : null
+      if (braced && !sub && !cut && !or) continue
+      tail = tail.slice((sub ?? cut ?? or ?? [''])[0].length)
+      if (sub) array = true
+      if (cut) vals = vals.map((v) => trimmed(v, cut[1], cut[2])).filter((v) => v !== null)
+      if (or) vals = [...vals, or[1]]
+      // the same name again in the word has the same value
+      const again = sub || cut || or || !/\w/.test(m[1]) ? null : new RegExp(`\\$(?:\\{${m[1]}\\}|${m[1]}(?!\\w|\\\\?\\[))`, 'g')
+      for (const v of vals) {
+        const end = again ? tail.replace(again, () => v) : tail
+        for (const y of array ? [head + v + end, head + v, v, v + end] : [head + v + end]) next.add(y)
+      }
+      // one list written out is not cut
+      if (open.length > 1 && vals.length > 1 && next.size + done.size > MAX_VALUES) {
+        if (!below) return null
+        const at = w.indexOf('$')
+        return anyBelow(w.slice(0, at), w.slice(at))
+      }
+    }
+    open = [...next]
+  }
+  const res = [...done].filter((x) => !/^~[^/]/.test(x)).map((x) => (x.startsWith('~') ? home + x.slice(1) : x))
+  return res.length ? res : null
 }
 // What `${a%pat}` (shortest end), `%%` (longest end), `#` (shortest start) and `##` (longest start) leave of a value.
 // null for a glob: the shell trims the names it matched, not the pattern (what is left of `*.md` would be every file);
@@ -1099,7 +1148,8 @@ function qualifierKinds(g) {
 function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined, zsh = null) {
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
-  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map(eb), { scalar: vars[k].scalar }) : eb(vars[k])
+  const unset = vars[UNSET] && ((n) => vars[UNSET](n).map(eb))
+  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map(eb), { scalar: vars[k].scalar, loop: vars[k].loop }) : eb(vars[k])
   const g = glob ?? eb(word)
   if (qualifierKinds(g).some((k) => k !== 'select')) return null
   const q = qualifierOf(g)
@@ -1111,7 +1161,11 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
   // Samu 49394 (2): with globstarshort zsh reads a `**` (`***`) that starts a longer path part as `**/*` (`***/*`)
   const short = zsh?.short ? own.replace(/(^|\/)(\*\*\*?)(?=[^/*])/g, '$1$2/*') : own
   const ws = [own, ...(rest !== own ? [rest] : []), ...(over ? [over] : []), ...(short !== own ? [short] : [])]
-    .map((f) => expandWord(f, eb(home), gv, { below: ledger !== null, trim: ledger !== null }))
+    .map((f) => {
+      const known = expandWord(f, eb(home), gv, { below: ledger !== null, trim: ledger !== null })
+      const more = unset ? reachWord(f, eb(home), gv, unset, ledger !== null) : null
+      return known && more ? [...new Set([...known, ...more])] : known ?? more
+    })
   if (ws.includes(null)) return null
   return ws.flat().flatMap((w) => braces(w, ledger !== null)).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
@@ -1273,22 +1327,30 @@ function segmentParts(seg) {
 // The walk then reads `\x` as a literal x (hasGlob, globRx).
 function globWords(text) {
   const out = []; let cur = null; let i = 0
-  const push = () => { if (cur !== null) out.push(cur); cur = null }
+  const push = () => { if (cur !== null) out.push(cur); cur = null; parted = false }
   // a quoted or escaped `~` is literal too: no home, and no `$~` glob flag (Samu F13-4, corpus43 `'-Pa$~k./nokey'`)
   // and a quoted `#`: no extendedglob `#` (Samu F15; a quoted number range is literal already by its escaped `-`)
-  const lit = (ch) => (/[*?[\]\\!^()|~#-]/.test(ch) ? '\\' + ch : ch)
+  // and a character that a quote or a backslash parts from `$name` before it: it is no part of the name (`"$a"b`)
+  let parted = false
+  const part = () => { parted = /\$[A-Za-z_]\w*$/.test(cur ?? '') }
+  const lit = (ch) => {
+    const esc = /[*?[\]\\!^()|~#-]/.test(ch) || (parted && /\w/.test(ch))
+    parted = false
+    return esc ? '\\' + ch : ch
+  }
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
     cur ??= ''
-    if (c === "'") { const e = text.indexOf("'", i + 1); const end = e === -1 ? text.length : e; for (const ch of text.slice(i + 1, end)) cur += lit(ch); i = end + 1; continue }
+    if (c === "'") { part(); const e = text.indexOf("'", i + 1); const end = e === -1 ? text.length : e; for (const ch of text.slice(i + 1, end)) cur += lit(ch); part(); i = end + 1; continue }
     if (c === '"') {
+      part()
       let j = i + 1
       while (j < text.length && text[j] !== '"') { if (text[j] === '\\' && j + 1 < text.length && /[$`"\\\n]/.test(text[j + 1])) { cur += lit(text[j + 1]); j += 2; continue } cur += lit(text[j]); j++ }
-      i = j + 1; continue
+      part(); i = j + 1; continue
     }
-    if (c === '\\' && i + 1 < text.length) { cur += lit(text[i + 1]); i += 2; continue }
-    cur += c === '\\' ? '\\\\' : c; i++
+    if (c === '\\' && i + 1 < text.length) { part(); cur += lit(text[i + 1]); i += 2; continue }
+    cur += c === '\\' || (parted && /\w/.test(c)) ? '\\' + c : c; parted = false; i++
   }
   push()
   return out
@@ -1438,9 +1500,16 @@ function textsOf(command, cmdVars = null) {
 // answer: does a word reach a ledger path).
 // Samu 49796 b: words before an assignment or a loop that open a body or hand the command on; it binds as it does alone
 const LEAD_WORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'builtin', 'command'])
-function varsOf(texts, home) {
+function varsOf(texts, home, unset) {
   const vars = {}
   const bad = new Set()
+  // a value taken from a name that has no single known one has none either
+  const solid = (w) => ([...String(w).matchAll(new RegExp(VAR_RX.source, 'g'))].some((m) => bad.has(m[1])) ? null : expandWord(w, home, vars))
+  // a list's values: [the ones it may have, whether each is known]
+  const listOf = (ws) => {
+    const known = ws.map(solid)
+    return [known.flatMap((v, i) => v ?? reachWord(ws[i], home, vars, unset) ?? []), !known.includes(null)]
+  }
   // F19 r3 (Samu 49641): a name given values more than once (`a=1; a=D`, `a=(); a+=(D)`, `a=(x); a=(D)`, `a[1]=D`)
   // stands for any of them, as a loop variable's values do; it was unknown, and an unknown part reached no path. A name
   // only plain assignments gave several values to keeps its subscript literal (`.scalar`).
@@ -1454,12 +1523,11 @@ function varsOf(texts, home) {
     for (const { words: all } of parsed) {
       const p = { words: all.slice(all.findIndex((w) => !LEAD_WORDS.has(w))) }
       if (p.words[0] === 'for' && p.words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[1] ?? '')) {
-        const vals = p.words.slice(3).map((w) => expandWord(w, home, vars))
-        const known = vals.filter((v) => v !== null).flat()
-        if (vals.includes(null)) bad.add(p.words[1])
+        const [known, all] = listOf(p.words.slice(3))
+        if (!all) bad.add(p.words[1])
         // a name given values before the loop keeps them too (F25)
         if (p.words[1] in vars) unite(p.words[1], known, false)
-        else if (known.length) vars[p.words[1]] = known
+        else if (known.length) vars[p.words[1]] = Object.assign(known, { loop: true })
         continue
       }
       // F19 (Samu 49502): an array assignment binds its elements, so `$a/x`, `$a[2]/x` reach the path an element is
@@ -1468,16 +1536,16 @@ function varsOf(texts, home) {
       const ak = p.words.findIndex((w) => ARRAY_ASSIGN.test(w))
       if (ak !== -1 && p.words.slice(0, ak).every((w) => /^(?:export|local|typeset|declare|readonly|-[A-Za-z]+)$/.test(w))) {
         const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(p.words[ak])[0]
-        const els = p.words.slice(ak).map(arrayElementOf).filter((x) => x !== '').map((x) => expandWord(x, home, vars))
-        if (els.includes(null)) bad.add(name)
-        unite(name, els.filter((x) => x !== null).flat(), false)
+        const [els, all] = listOf(p.words.slice(ak).map(arrayElementOf).filter((x) => x !== ''))
+        if (!all) bad.add(name)
+        unite(name, els, false)
         continue
       }
       // F19 r3 (Samu 49641): zsh's `set -A a x y` binds an array as `a=(x y)` does
       if (p.words[0] === 'set' && p.words[1] === '-A' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[2] ?? '')) {
-        const els = p.words.slice(3).map((x) => expandWord(x, home, vars))
-        if (els.includes(null)) bad.add(p.words[2])
-        unite(p.words[2], els.filter((x) => x !== null).flat(), false)
+        const [els, all] = listOf(p.words.slice(3))
+        if (!all) bad.add(p.words[2])
+        unite(p.words[2], els, false)
         continue
       }
       // F25: a declaration (`typeset a=1`, `local -x a=1 b`) assigns as a plain assignment does; a bare name in it
@@ -1491,7 +1559,7 @@ function varsOf(texts, home) {
         if (eq === -1) continue
         const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(w)[0]
         // `a=` is a known value, the empty one (a substitution leaves its `$` signs in the word)
-        const known = eq === w.length - 1 ? [''] : expandWord(w.slice(eq + 1), home, vars)
+        const known = eq === w.length - 1 ? [''] : solid(w.slice(eq + 1))
         // an element assignment (`a[1]=x`) adds a value to the array; `+=` appends to each value, and on an array or an
         // element (`a+=x` on `a=(...)`, `a[1]+=x`) the appended word is also a value of its own (zsh adds an element,
         // bash appends to the first; a new element is the word alone) (F25)
@@ -1499,7 +1567,7 @@ function varsOf(texts, home) {
         const plus = w[eq - 1] === '+'
         // several values (`c=$b`) or a trimmed one (`c=${b%/}`) are no single known one, and each is one the name may have
         if (known === null || known.length !== 1) bad.add(name)
-        const v = known ?? expandWord(w.slice(eq + 1), home, vars, { trim: true })
+        const v = known ?? reachWord(w.slice(eq + 1), home, vars, unset)
         if (v === null) continue
         const had = name in vars ? [vars[name]].flat() : ['']
         const own = element || arrays.has(name)
@@ -1508,7 +1576,7 @@ function varsOf(texts, home) {
       }
     }
   }
-  const reach = { ...vars }
+  const reach = { ...vars, [UNSET]: unset }
   for (const n of bad) delete vars[n]
   return { vars, reach }
 }
@@ -1882,7 +1950,9 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     return { allow: true, record: [] }
   }
-  let { vars, reach } = varsOf(texts, home)
+  const env = opts.env ?? process.env
+  const unset = (n) => [...new Set([n === 'HOME' ? home : n === 'PWD' ? here : /[$`]/.test(env[n] ?? '$') ? '' : env[n], ''])]
+  let { vars, reach } = varsOf(texts, home, unset)
   const globSubst = setsGlobSubst(texts)
   const extGlob = setsZshOption(texts, 'extendedglob')
   const starShort = setsZshOption(texts, 'globstarshort')
@@ -1901,7 +1971,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }
-      ;({ vars, reach } = varsOf(texts, home))
+      ;({ vars, reach } = varsOf(texts, home, unset))
     }
   }
   const { cwds, unknown } = cwdsOf(texts, here, home, vars, reach)
@@ -1991,7 +2061,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
     const urls = args.map((w) => /^file:\/\/(\/.*)$/i.exec(w)?.[1]).filter(Boolean)
     // Samu N3: an assignment before the command (`PATH=<dir>:$PATH`, `PYTHONPATH=<dir>`, `BASH_ENV=<file>`) loads
     // code from its paths
-    const envPaths = p.env.flatMap((w) => w.slice(w.indexOf('=') + 1).split(':')).filter((x) => x && !x.includes('$'))
+    const envPaths = p.env.flatMap((w) => w.slice(w.indexOf('=') + 1).split(':')).filter(Boolean)
     return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : []), ...p.arrayEls].filter((w) => !/^-/.test(w))
   }
   const pipedIn = (i) => i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep)

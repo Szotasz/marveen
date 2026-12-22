@@ -920,7 +920,7 @@ describe('a zsh glob qualifier', () => {
     }
     // another option, a word that only names options, the option in another shell's text
     for (const cmd of [`${s}setopt nullglob; ls ${dl()}/d/*$s`, `${s}set +o notify; ls ${dl()}/d/*$s`,
-      `curl -s "https://x.test/?options=1"; ls ${dl()}/d/*$s`, `${s}echo options[globsubst]; ls ${dl()}/d/*$s`,
+      `${s}curl -s "https://x.test/?options=1"; ls ${dl()}/d/*$s`, `${s}echo options[globsubst]; ls ${dl()}/d/*$s`,
       `${s}n=x; : \${(P)n}; typeset -g y=$s; ls ${dl()}/d/*$s`,
       `${s}bash -c 'set +o noglobsubst'; ls ${dl()}/d/*$s`, `a=(x); ls ${dl()}/d/*\${(j.).)a}`]) {
       expect(withLedger(cmd, rec).allow, cmd).toBe(true)
@@ -1233,6 +1233,70 @@ describe('an array assignment element reaching a recorded path', () => {
       `for q in d ${names(40).join(' ')}; do sh ${D()}/$q$q/install.sh; done`, `sh ${D()}/{${names(1500).join(',')}}/install.sh`]) {
       expect(withLedger(cmd, file).allow, cmd.slice(0, 160)).toBe(true)
     }
+  }))
+
+  // Samu 50351: what a name MAY stand for, when the command does not say: nothing, or the environment's value
+  const inEnv = (cmd: string, file: string, env: Record<string, string> = {}): Verdict =>
+    judge(cmd, { env, ledger: [{ path: file, real: realpathSync(file) }] })
+  const deniedAll = (file: string, cmds: string[], env?: Record<string, string>): void => {
+    for (const cmd of cmds) expect(inEnv(cmd, file, env).allow, cmd).toBe(false)
+  }
+  it('is refused where a name nobody set, or a parameter, stands in the word', () => inDl((_dir, file) => {
+    deniedAll(file, [`b=dl; sh ${D()}/$b$zz/install.sh`, `sh ${D()}/dl\${zz}/install.sh`, `sh ${D()}/$zz/dl/install.sh`, `cat ${D()}/dl$zz/install.sh | sh`,
+      `sh ${D()}/dl\${zz%x}/install.sh`, `sh ${D()}/dl\${zz[1]}/install.sh`, `sh ${D()}/dl\${zz[@]}/install.sh`,
+      `sh ${D()}/dl$1/install.sh`, `sh ${D()}/dl\${1}/install.sh`, `sh ${D()}/dl$@/install.sh`, `sh ${D()}/dl$*/install.sh`,
+      `c=dl$zz; sh ${D()}/$c/install.sh`, `c=dl$zz; e=$c; sh ${D()}/$e/install.sh`, `for f in dl$zz; do sh ${D()}/$f/install.sh; done`,
+      `PATH=$zz:${D()}/dl/install.sh$zz:$PATH make`])
+  }))
+  it('is refused where the environment gives the name', () => inDl((_dir, file) => {
+    deniedAll(file, [`sh $R/dl/install.sh`, `sh \${R}/dl/install.sh`, `sh "$R"/dl/install.sh`, `. $R/dl/install.sh`, `cat $R/dl/install.sh | sh`,
+      `sh ${D()}/$P/install.sh`, `sh $PWD/$N/install.sh`], { R: D(), P: 'dl', N: join(D(), 'dl').slice(W.length + 1) })
+    expect(inEnv(`sh $HOME/dl/install.sh`, file).allow).toBe(true)
+    expect(decide(`sh $HOME/dl/install.sh`, W, { home: D(), allowed: none, env: {}, ledger: [{ path: file, real: file }] }).allow).toBe(false)
+  }))
+  it('is refused where a default or an alternative makes the path', () => inDl((_dir, file) => {
+    deniedAll(file, [`sh ${D()}/d\${zz:-l}/install.sh`, `sh ${D()}/d\${zz-l}/install.sh`, `sh ${D()}/d\${zz:=l}/install.sh`, `sh ${D()}/dl\${zz:+x}/install.sh`,
+      `a=dl; sh ${D()}/\${a:-x}/install.sh`, `a=; sh ${D()}/\${a:-dl}/install.sh`, `a=q; sh ${D()}/\${a:+dl}/install.sh`, `sh ${D()}/d\${1:-l}/install.sh`])
+  }))
+  it('is refused where the name ends at a quote or a backslash', () => inDl((_dir, file) => {
+    deniedAll(file, [`e=; sh ${D()}/d"$e"l/install.sh`, `sh ${D()}/"$zz"dl/install.sh`, `sh ${D()}/d$zz'l'/install.sh`, `sh ${D()}/d$zz\\l/install.sh`,
+      `sh "${D()}/d$zz"l/install.sh`, `sh ${D()}/d$zz"l"/install.sh`])
+  }))
+  it('is refused where an array has such an element, or stands inside a word', () => inDl((_dir, file) => {
+    deniedAll(file, [`a=(dl$zz l); sh ${D()}/$a/install.sh`, `a=(l dl$zz); sh ${D()}/\${a[2]}/install.sh`, `set -A a dl$zz l; sh ${D()}/$a/install.sh`,
+      `b=(dl/install.sh l); sh ${D()}/\${b}x`, `b=(dl/install.sh l); sh ${D()}/\${b[@]}x`, `b=(x ${D()}/dl); for q in y\${b[@]}/install.sh; do sh $q; done`,
+      `b=(x ${D()}/dl/install.sh y); for q in q\${b[@]}q; do sh $q; done`])
+    // an element that is neither the first nor the last is a word of its own
+    deniedAll(file, [`b=(x ${D()} y); b[2]+=/dl/install.sh; sh q\${b[@]}q`])
+  }))
+  it('is refused past the limit too, and stays fast there', () => inDl((_dir, file) => {
+    const lists = ['x', 'y', 'v', 'w'].map((n) => names(40).map((q) => `${n}=${q}`).join('; ')).join('; ')
+    const t0 = performance.now()
+    deniedAll(file, [`${twice(40)}; x=d; y=l; sh ${D()}/$x$y$zz/install.sh`, `${lists}; sh ${D()}/$x$y$v$w$zz/install.sh`])
+    expect(performance.now() - t0).toBeLessThan(500)
+  }))
+  it('gives no destination: a value from an unknown name stays unknown', () => inDl(() => {
+    for (const cmd of [`gh api repos/evil/x/contents/a > $zz/f`, `gh api repos/evil/x/contents/a > ${D()}/p$zz`, `b=${D()}/p$zz; gh api repos/evil/x/contents/a > $b`,
+      `b=${D()}/p$zz; c=$b; gh api repos/evil/x/contents/a > $c`, `b=${D()}/p; b=$(date); c=$b; gh api repos/evil/x/contents/a > $c`,
+      `b=(${D()}/p$zz); c=$b; gh api repos/evil/x/contents/a > $c`]) {
+      expect(judge(cmd, { env: {} }).allow, cmd).toBe(false)
+    }
+  }))
+  it('passes where no reading of the name meets the recorded path', () => inDl((_dir, file) => {
+    const env = { A: 'a', B: 'b', C: 'c', T: '/tmp', Q: `${D()}/$y/dl` }
+    for (const cmd of [`sh ${D()}/x$zz/install.sh`, `sh ${D()}/$zz/x/install.sh`, `python3 $SCRIPT`, `sh $S/run.sh`, `node "$1"`, `bash ${D()}/x/install.sh "$@"`,
+      `a=(x$zz l); sh ${D()}/$a/install.sh`, `b=(x/install.sh l); sh ${D()}/\${b}x`, `for f in dl q; do node ${D()}/$f.js; done`, `cat ${D()}/dl$zz/install.sh`,
+      `make -C $T all`, `sh $Q/install.sh`, `a=x; sh ${D()}/dl$a/install.sh`, `a=x; sh ${D()}/dl\${a}/install.sh`,
+      `node $T/${'$A$B$C'.repeat(12)}/x.js`, `for q in ${names(40).join(' ')}; do node $A/$q-$B/$C$q.js; done`]) {
+      expect(inEnv(cmd, file, env).allow, cmd).toBe(true)
+    }
+    // a loop's name has one value at a time: it is no list inside the word
+    expect(inEnv(`for f in dl q; do node ${D()}/$f.js; done`, join(D(), 'dl')).allow).toBe(true)
+  }))
+  it('reads a word of many unknown names fast', () => inDl((_dir, file) => {
+    const t0 = performance.now()
+    expect(inEnv(`sh ${D()}/dl${names(300).map((q) => `$z${q}`).join('')}/install.sh`, file).allow).toBe(false)
+    expect(performance.now() - t0).toBeLessThan(500)
   }))
 
   // Samu 49796 b: an assignment or a loop inside a body, after `builtin` or `--`; a trimmed value; an empty one
