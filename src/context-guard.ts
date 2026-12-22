@@ -553,6 +553,9 @@ export interface GuardState {
    *  comes and goes within the sequence. Absent from every state literal that
    *  starts or ends a sequence, so each sequence gets a fresh budget. */
   backgroundDeferSinceMs?: number
+  /** await-handoff only (BGWAIT1222): consecutive checks that found every
+   *  background shell only waiting (GuardInputs.backgroundWaitOnly). */
+  backgroundWaitStreak?: number
 }
 
 export const INITIAL_GUARD_STATE: GuardState = {
@@ -675,6 +678,18 @@ export function saturationBannerCredible(
   return pct >= SATURATION_CREDIBLE_MIN_PCT
 }
 
+/** BGWAIT1222: this many consecutive checks must find only waiting background
+ *  shells before a restart stops them: a work loop can be caught in its sleep. */
+export const BACKGROUND_WAIT_CONFIRM_CHECKS = 2
+/** In the reason of a restart that stopped waiting background shells; the
+ *  resume prompt matches it to tell the fresh session. */
+export const BACKGROUND_WAIT_REASON_MARKER = 'only waiting background shells'
+
+/** The handoff was written after this sequence asked for it. */
+export function handoffWrittenSinceRequest(state: GuardState, handoffMtime: number | null): handoffMtime is number {
+  return handoffMtime !== null && (state.handoffMtimeAtRequest === null || handoffMtime > state.handoffMtimeAtRequest)
+}
+
 export interface GuardInputs {
   nowMs: number
   /** Live context fraction (0..1+), or null when unmeasurable (no transcript / not running). */
@@ -693,6 +708,9 @@ export interface GuardInputs {
    *  shell, a Monitor or a sub-agent (pane-state hasBackgroundWork). Vetoes the
    *  idle-flush tier, whose restart would kill that work (IDLEFLUSHVETO812). */
   paneBackgroundWork: boolean
+  /** BGWAIT1222: all of that background work was positively seen to only wait
+   *  (heavy-job-owner backgroundShellsOnlyWait). Absent or false = not known. */
+  backgroundWaitOnly?: boolean
   /** Session is ready to receive a prompt (post-restart readiness). */
   sessionReady: boolean
   /** Current HANDOFF.md mtime (ms), or null when the file does not exist. */
@@ -1583,17 +1601,23 @@ export function decideGuard(
   // the restart goes ahead and its reason says it kills the work.
   const bgSinceMs = state.backgroundDeferSinceMs ?? nowMs
   const bgObserved = inputs.paneIdle && inputs.paneBackgroundWork && cfg.backgroundWorkDeferMaxMinutes > 0
-  const bgHolds = bgObserved && nowMs - bgSinceMs < cfg.backgroundWorkDeferMaxMinutes * 60_000
+  // BGWAIT1222: a shell that only waits (a file watcher, a job still queued at
+  // the heavy-job gate) has no result to lose, so it does not hold the restart.
+  const waitStreak = bgObserved && inputs.backgroundWaitOnly ? (state.backgroundWaitStreak ?? 0) + 1 : 0
+  const bgWaitOnly = waitStreak >= BACKGROUND_WAIT_CONFIRM_CHECKS
+  const bgHolds = bgObserved && !bgWaitOnly && nowMs - bgSinceMs < cfg.backgroundWorkDeferMaxMinutes * 60_000
   const deferBackground = (reason: string): GuardDecision =>
     deferBusy(
       `${reason} but background work (shell/monitor/sub-agent) still running -- deferring restart`,
-      { ...state, backgroundDeferSinceMs: bgSinceMs },
+      { ...state, backgroundDeferSinceMs: bgSinceMs, backgroundWaitStreak: waitStreak },
     )
-  const bgCapped = (reason: string): string =>
-    bgObserved
+  const bgCapped = (reason: string): string => {
+    if (bgWaitOnly) return `${reason} -- ${BACKGROUND_WAIT_REASON_MARKER} (watcher or queued gate job), the restart stops them`
+    return bgObserved
       ? `${reason} -- ${BACKGROUND_WORK_CAP_REASON_MARKER}: held ${Math.floor((nowMs - bgSinceMs) / 60_000)}m for running ` +
         `background work (cap ${cfg.backgroundWorkDeferMaxMinutes}m), the restart KILLS it`
       : reason
+  }
 
   if (!cfg.enabled && !cfg.saturationRestart && !cfg.idleFlushEnabled && !cfg.dailyHandoffEnabled && !cfg.periodicHandoffEnabled && !cfg.taskCloseHandoffEnabled) {
     return none('disabled', INITIAL_GUARD_STATE)
@@ -1687,6 +1711,7 @@ export function decideGuard(
     }
 
     case 'await-handoff': {
+      if (state.backgroundWaitStreak && waitStreak === 0) return decideGuard({ ...state, backgroundWaitStreak: 0 }, inputs, cfg)
       if (!cfg.enabled && !cfg.idleFlushEnabled && !cfg.dailyHandoffEnabled && !cfg.periodicHandoffEnabled && !cfg.taskCloseHandoffEnabled) {
         // Operator disabled the proactive guard mid-sequence; stand down.
         // Every tier that can ENTER this phase has to appear here: omitting
@@ -1748,9 +1773,7 @@ export function decideGuard(
         }
         if (state.sizeLowStreak) return decideGuard({ ...state, sizeLowStreak: 0 }, inputs, cfg)
       }
-      const handoffWritten =
-        inputs.handoffMtime !== null &&
-        (state.handoffMtimeAtRequest === null || inputs.handoffMtime > state.handoffMtimeAtRequest)
+      const handoffWritten = handoffWrittenSinceRequest(state, inputs.handoffMtime)
       if (state.handoffParkedByLimit) {
         // First sweep after a limit episode. The flag is consumed here either
         // way, so the re-send happens at most once per episode.

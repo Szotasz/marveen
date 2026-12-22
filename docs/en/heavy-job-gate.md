@@ -208,7 +208,9 @@ Anything else is treated as a normal call and waits in the queue.
 A context-guard restart kills the agent's tmux pane and every process the agent
 started, so a gated job of that agent (running, or still queued) would end with 143
 or never start, and its output would go to the dying session. The guard therefore
-holds a restart it has decided while the agent owns a live gated job:
+holds a restart it has decided while the agent owns a **running** gated job. A job
+that is still queued does not hold it: nothing has started, and the resume prompt
+names it. The rules:
 
 - **Which job is the agent's:** the lock records' gate pids (the running job, and a
   side-lane jobs beside it from `<lock>.side`, `.side2`, `.side3`) and the

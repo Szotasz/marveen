@@ -167,7 +167,9 @@ működés, a kapcsolók és a konfiguráció részletes leírása az
 A context-guard restart megöli az ügynök tmux-paneljét és minden folyamatot, amit az
 ügynök indított, így az ügynök kapus feladata (futó vagy még sorban álló) 143-mal
 leállna vagy el sem indulna, a kimenete pedig a haldokló sessionhöz menne. Ezért a
-guard a már eldöntött restartot visszatartja, amíg az ügynöknek él kapus feladata:
+guard a már eldöntött restartot visszatartja, amíg az ügynöknek **fut** kapus
+feladata. A még csak sorban álló nem tartja vissza: abból semmi nem indult el, és a
+resume-prompt megnevezi. A szabályok:
 
 - **Melyik feladat az ügynöké:** a zár-rekordok kapu-pidjei (a futó feladat, és a
   mellette futó mellék-sávosak a `<lock>.side`, `.side2`, `.side3`-ból) és a sor
