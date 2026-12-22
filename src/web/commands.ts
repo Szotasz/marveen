@@ -19,7 +19,7 @@
 // touching this file's builtin list.
 
 export type CommandKind = 'read' | 'write'
-export type CommandChannel = 'telegram' | 'discord'
+export type CommandChannel = 'telegram' | 'discord' | 'gromzo'
 
 export interface CommandContext {
   reply(text: string): Promise<void>
@@ -27,6 +27,11 @@ export interface CommandContext {
   now: number
   /** The channel the command came from; unset = Telegram (every caller before Discord). /status shows its CSATORNA. */
   channel?: CommandChannel
+  /** Gromzo: mxd's id for the one later answer of a queued write, in the thread the command came in. */
+  continuation?: string
+  /** Gromzo: a busy write is not queued by withRetry but handed here, and queued once mxd gave that id (its first
+   *  answer was sent). Unset = queued at once. */
+  deferWrite?: (text: string) => void
 }
 
 export interface CommandSpec {
@@ -43,7 +48,7 @@ export interface CommandSpec {
   /** `custom` = owner-defined command (listed under SAJÁT). */
   source?: 'builtin' | 'custom'
   /** Detailed help with examples, shown for `/<name> ?`; without it the registry lines are shown. */
-  help?: () => string
+  help?: (channel: CommandChannel) => string
   /** What a write changes. A write that runs drops a queued write touching the same thing. */
   touches?: Array<'model' | 'context'>
   /** Claims specific argument shapes; an entry without it is the fallback. */
@@ -153,7 +158,7 @@ export function commandHelpText(name: string, channel: CommandChannel = 'telegra
   const forName = entries.filter(e => e.name === name && onChannel(e, channel))
   if (forName.length === 0) return null
   const own = forName.find(e => e.help)
-  if (own?.help) return own.help()
+  if (own?.help) return own.help(channel)
   const out = [`/${name}`]
   for (const e of forName) out.push(helpLine(e))
   if (forName[0].source === 'custom') out.push('', 'Saját parancs; a definíciója a dashboardon szerkeszthető.')
@@ -222,6 +227,11 @@ export function renderHelp(channel: CommandChannel = 'telegram'): string {
   if (custom.length === 0) out.push('nincs')
   for (const e of custom) out.push(helpLine(e))
   return out.join('\n')
+}
+
+/** Every name a channel takes as a command, with something behind it (planned-only names included: they answer so). */
+export function commandNames(channel: CommandChannel): string[] {
+  return [...new Set(entries.filter(e => onChannel(e, channel)).map(e => e.name))].sort()
 }
 
 export interface BotCommand {
