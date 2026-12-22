@@ -26,6 +26,9 @@ import {
   saveTelegramTopic,
 } from './telegram-topics.js'
 
+// A topic is a Telegram thing: from Gromzo /topic is not a command (GSLASHCMD1222).
+const TOPIC_CHANNELS = ['telegram', 'discord'] as const
+
 export interface TopicCommandDeps {
   createTopic: (chatId: string, name: string) => Promise<number>
   topicsFile: string
@@ -137,16 +140,16 @@ export async function topicRemove(ctx: CommandContext, args: string[], deps: Top
 
 export function registerTopicCommands(deps: TopicCommandDeps = defaultDeps): void {
   registerCommand({
-    name: 'topic', kind: 'read', description: 'az elnevezett Telegram-témák', help: topicHelpText,
+    name: 'topic', kind: 'read', channels: TOPIC_CHANNELS, description: 'az elnevezett Telegram-témák', help: topicHelpText,
     run: ctx => ctx.reply(topicListText(String(ctx.ownerId), deps.topicsFile)),
   })
   registerCommand({
-    name: 'topic', kind: 'write', usage: '/topic new <név>', description: 'új téma a fő chatben, névvel', help: topicHelpText,
+    name: 'topic', kind: 'write', channels: TOPIC_CHANNELS, usage: '/topic new <név>', description: 'új téma a fő chatben, névvel', help: topicHelpText,
     matches: args => args[0]?.toLowerCase() === 'new',
     run: (ctx, args) => topicNew(ctx, args, deps),
   })
   registerCommand({
-    name: 'topic', kind: 'write', usage: '/topic remove <név>', description: 'egy elnevezett téma elfelejtése (csak a helyi sor)', help: topicHelpText,
+    name: 'topic', kind: 'write', channels: TOPIC_CHANNELS, usage: '/topic remove <név>', description: 'egy elnevezett téma elfelejtése (csak a helyi sor)', help: topicHelpText,
     matches: args => args[0]?.toLowerCase() === 'remove',
     run: (ctx, args) => topicRemove(ctx, args, deps),
   })

@@ -20,15 +20,23 @@ import { dirname, join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { atomicWriteFileSync } from './atomic-write.js'
-import { dispatchCommand } from './commands.js'
+import { dispatchCommand, type CommandChannel } from './commands.js'
 import { notifyChannel } from '../notify.js'
 
 export const PENDING_WRITE_FILE = join(STORE_DIR, 'main-command-pending.json')
 export const PENDING_WRITE_TTL_MS = 10 * 60_000
 
-export interface PendingWrite {
-  text: string
+// GSLASHCMD1222 (A5): a queued write answers where it was typed. A row without a channel is a Telegram one (every row
+// from before the field); from Gromzo it carries mxd's id for its one later answer, which mxd binds to the command's
+// room and thread.
+export interface PendingOrigin {
   ownerId: number
+  channel?: CommandChannel
+  continuation?: string
+}
+
+export interface PendingWrite extends PendingOrigin {
+  text: string
   queuedAt: number
   /** epoch ms: after this the command is dropped, not run. */
   deadline: number
@@ -43,6 +51,8 @@ export function readPendingWrite(file = PENDING_WRITE_FILE): PendingWrite | null
       ownerId: typeof p.ownerId === 'number' ? p.ownerId : 0,
       queuedAt: typeof p.queuedAt === 'number' ? p.queuedAt : 0,
       deadline: p.deadline,
+      ...(p.channel === 'gromzo' ? { channel: p.channel } : {}),
+      ...(p.channel === 'gromzo' && typeof p.continuation === 'string' ? { continuation: p.continuation } : {}),
     }
   } catch { return null }
 }
@@ -58,13 +68,18 @@ export function clearPendingWrite(file = PENDING_WRITE_FILE): void {
 let retryingDeadline: number | null = null
 
 /** Queue (or replace) the pending write. Returns the deadline it will wait to. */
-export function queuePendingWrite(text: string, ownerId: number, nowMs: number, file = PENDING_WRITE_FILE): number {
+export function queuePendingWrite(text: string, owner: number | PendingOrigin, nowMs: number, file = PENDING_WRITE_FILE): number {
+  const from: PendingOrigin = typeof owner === 'number' ? { ownerId: owner } : owner
   const existing = readPendingWrite(file)
+  if (existing) tellDropped(existing, text)
   const deadline = retryingDeadline
     ?? (existing && existing.text === text ? existing.deadline : nowMs + PENDING_WRITE_TTL_MS)
   try {
     mkdirSync(dirname(file), { recursive: true })
-    atomicWriteFileSync(file, JSON.stringify({ text, ownerId, queuedAt: nowMs, deadline }) + '\n')
+    atomicWriteFileSync(file, JSON.stringify({
+      text, ownerId: from.ownerId, queuedAt: nowMs, deadline,
+      ...(from.channel === 'gromzo' ? { channel: from.channel, continuation: from.continuation } : {}),
+    }) + '\n')
     logger.info({ text, deadline: new Date(deadline).toISOString(), retry: retryingDeadline !== null },
       'pending-write: queued (session busy)')
   } catch (err) {
@@ -73,16 +88,37 @@ export function queuePendingWrite(text: string, ownerId: number, nowMs: number, 
   return deadline
 }
 
+// The later answer of a Gromzo command (gromzo-commands-live.ts sets it at the start: this module does not know mxd).
+let gromzoAnswer: ((continuation: string, text: string) => Promise<boolean>) | null = null
+export function setGromzoAnswer(send: ((continuation: string, text: string) => Promise<boolean>) | null): void {
+  gromzoAnswer = send
+}
+
+/** A queued write's outcome, to where it was typed. From Gromzo only there: mxd holds the owed answer, and tells the
+ *  owner itself when it never comes, so a failure here is logged and nothing goes to another channel. */
+export async function answerQueued(text: string, to: PendingOrigin): Promise<void> {
+  if (to.channel !== 'gromzo') return void await notifyChannel(text)
+  const sent = to.continuation !== undefined && gromzoAnswer !== null && await gromzoAnswer(to.continuation, text)
+  if (!sent) logger.warn('pending-write: the outcome of a queued Gromzo command was not delivered')
+}
+
+/** A queued Gromzo command that a later write replaced: its owed answer says so (a Telegram one is dropped as before). */
+export function tellDropped(stale: PendingWrite, by: string): void {
+  if (stale.channel !== 'gromzo') return
+  void answerQueued(`Nem futott le: ${stale.text}. Egy későbbi parancs (${by}) felülírta.`, stale)
+    .catch(err => logger.warn({ err }, 'pending-write: the replaced command was not told'))
+}
+
 export type PendingOutcome = 'none' | 'expired' | 'ran' | 'still-busy'
 
 export interface PendingDeps {
-  notify: (text: string) => Promise<unknown>
+  notify: (text: string, to: PendingOrigin) => Promise<unknown>
   dispatch: typeof dispatchCommand
   file: string
 }
 
 export const livePendingDeps: PendingDeps = {
-  notify: notifyChannel,
+  notify: answerQueued,
   dispatch: dispatchCommand,
   file: PENDING_WRITE_FILE,
 }
@@ -100,7 +136,7 @@ export async function runPendingWrite(nowMs: number, deps: PendingDeps = livePen
   if (nowMs > pending.deadline) {
     clearPendingWrite(deps.file)
     logger.warn({ text: pending.text, waitedMs }, 'pending-write: deadline passed, dropped')
-    await deps.notify(`Nem futott le: ${pending.text} -- a session ${Math.round(PENDING_WRITE_TTL_MS / 60_000)} percig foglalt maradt. Küldd el újra, ha még kell.`)
+    await deps.notify(`Nem futott le: ${pending.text} -- a session ${Math.round(PENDING_WRITE_TTL_MS / 60_000)} percig foglalt maradt. Küldd el újra, ha még kell.`, pending)
     return 'expired'
   }
   // Cleared BEFORE the run: the command re-queues itself when it is refused
@@ -113,6 +149,8 @@ export async function runPendingWrite(nowMs: number, deps: PendingDeps = livePen
       reply: async (t: string) => { replies.push(t) },
       ownerId: pending.ownerId,
       now: nowMs,
+      ...(pending.channel === undefined ? {} : { channel: pending.channel }),
+      ...(pending.continuation === undefined ? {} : { continuation: pending.continuation }),
     })
   } finally {
     retryingDeadline = null
@@ -123,6 +161,6 @@ export async function runPendingWrite(nowMs: number, deps: PendingDeps = livePen
   }
   logger.info({ text: pending.text, waitedMs, replies: replies.length },
     'pending-write: ran after the session went quiet')
-  await deps.notify(`${pending.text} (a foglalt session után, ${Math.round(waitedMs / 1000)} mp várakozás): ${replies.join('\n')}`)
+  await deps.notify(`${pending.text} (a foglalt session után, ${Math.round(waitedMs / 1000)} mp várakozás): ${replies.join('\n')}`, pending)
   return 'ran'
 }
