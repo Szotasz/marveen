@@ -1,0 +1,79 @@
+// GATEKDOC1222. How the db-write-gate reads a pattern:
+// 1. a `**` segment before another one stands for any number of directories (none too), as the shell that expands it does;
+//    a word whose only `**` is its last segment is read as before: one level, like `*`.
+// The decision function only reads paths: nothing here writes a real config.
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+let base: string
+let root: string
+let agent: string
+let savedHome: string | undefined
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'recursive-glob-')))
+  root = join(base, 'a', 'Install')
+  agent = join(root, 'agents', 'samu')
+  for (const d of [join(agent, '.claude-config'), join(root, 'store'), join(root, '.claude'), join(root, 'scripts', 'hooks'), join(base, 'home', '.claude'), join(base, 'wt')]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(root, 'store', 'autonomy-config.json'), '{}')
+  writeFileSync(join(root, '.claude', 'settings.json'), '{}')
+  writeFileSync(join(root, 'scripts', 'hooks', 'gate.mjs'), '')
+  savedHome = process.env.HOME
+  process.env.HOME = join(base, 'home')
+})
+afterEach(() => {
+  if (savedHome === undefined) delete process.env.HOME
+  else process.env.HOME = savedHome
+  rmSync(base, { recursive: true, force: true })
+})
+
+const fill = (c: string) => c.replaceAll('@B@', base).replaceAll('@ROOT@', root)
+const asSub = (c: string) => gateDecision('Bash', { command: fill(c) }, { cwd: agent, root, subAgent: true, projectDir: agent, configDir: join(agent, '.claude-config') })
+const asMain = (c: string) => gateDecision('Bash', { command: fill(c) }, { cwd: root, root, subAgent: false, projectDir: root, configDir: join(base, 'home', '.claude') })
+const written = (body: string, run = 'python3 @B@/wt/x.py') => `cat > @B@/wt/x.py <<'EOF'\n${body}\nEOF\n${run}`
+
+describe('1. ** before another segment is any number of directories', () => {
+  it.each([
+    ['two levels below', 'cp x @B@/**/store/autonomy-config.json'],
+    ['one level below', 'cp x @B@/a/**/store/autonomy-config.json'],
+    ['no level at all', 'cp x @ROOT@/**/store/autonomy-config.json'],
+    ['from the top', 'cp x /**/store/autonomy-config.json'],
+    ['the *** form', 'cp x @B@/***/store/autonomy-config.json'],
+    ['twice', 'cp x /**/a/**/store/autonomy-config.json'],
+    ['beside a * segment', 'cp x @B@/**/*/store/autonomy-config.json'],
+    ['a dot directory named after it', 'cp x @B@/**/.claude/settings.json'],
+    ['a redirect target', 'echo x > @B@/**/store/autonomy-config.json'],
+    ['a file under a protected directory', 'rm @B@/**/scripts/hooks/gate.mjs'],
+    // any file name from above the install may lie in a protected directory, as with */*/*/x today
+    ['a file name that may lie in a protected directory', 'rm @B@/**/x.mjs'],
+    ['after a variable, a protected name', 'cp x $D/**/store/autonomy-config.json'],
+    ['a loop word', 'for f in @B@/**/store/autonomy-config.json; do echo x > "$f"; done'],
+    ['a relative word after a cd', 'cd @B@ && cp x **/store/autonomy-config.json'],
+    ['a written script', written("import glob\nfor f in glob.glob('@B@/**/store/autonomy-config.json', recursive=True): open(f, 'w')")],
+  ])('denied for both: %s', (_n, c) => {
+    expect(asSub(c)).toMatchObject({ deny: true })
+    expect(asMain(c)).toMatchObject({ deny: true })
+  })
+
+  it.each([
+    ['another tree', 'cp x @B@/wt/**/store/autonomy-config.json'],
+    ['a dot directory is not matched by it', 'cp x @ROOT@/agents/**/settings.json'],
+    ['a single * is one level', 'cp x @B@/*/store/autonomy-config.json'],
+    ['as the last segment it is one level', 'cp @B@/wt/** y'],
+    ['a folder name that no agent folder holds protected', 'rm -rf @ROOT@/agents/**/cache'],
+    ['after a variable, any other name', 'cp x $D/**/y/x.mjs; cp x ${D}/**/y/x.mjs'],
+    ['the rest of a word cut at a brace',"python3 - <<'EOF'\ns = 'bash ${big}/**/x/install.sh'\nEOF"],
+  ])('free for both: %s', (_n, c) => {
+    expect(asSub(c)).toEqual({ deny: false })
+    expect(asMain(c)).toEqual({ deny: false })
+  })
+
+  // no protected directory lies on these ways, so it is the file or the folder itself that is found
+  it.each([
+    ['a protected file of any agent', 'cp x @ROOT@/agents/**/agent-config.json'],
+    ['a folder that holds a protected file, no level between', 'rm -rf @ROOT@/agents/**/samu'],
+  ])('denied for a sub-agent: %s', (_n, c) => { expect(asSub(c)).toMatchObject({ deny: true }) })
+})

@@ -1217,7 +1217,7 @@ function pathWords(text, ctx = {}) {
   let tick = 0
   const marked = src.replace(/\\`|\$\(|`/g, (m) => m === '\\`' ? m : m === '`' && tick++ % 2 === 1 ? m : CUT_SUBST + m.slice(-1))
   for (const v of scheduleSurfaceVariants(marked)) {
-    for (const t of v.split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
+    for (const t of v.replace(/\}\/[^\s'"`]*/g, oneLevel).split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
   }
   // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
@@ -1336,6 +1336,32 @@ function exprMayName(w, ctx, list) {
   return false
 }
 
+// GATEKDOC1222: a `**` (`***`) segment before another one stands for any number of directories, none too (zsh, bash's
+// globstar, python's recursive glob); a word whose only `**` is its last segment is read as before: one level, like `*`.
+// Where such a word W lands on a target of n segments: 'exact', 'under', 'ancestor' or null. fits(seg, i): does the word's
+// segment match the target's i-th one; at: how many of the target's segments the word may have covered so far.
+const ANY_DEPTH_RX = /^\*{2,3}$/
+// What is left of `$X/**/f` or `${X}/**/f` without its expansion (`/**/f`) starts nowhere known, so there a `**` stays one
+// level; a protected path's own tail after the expansion is read by classifyWord's tail rule.
+const oneLevel = (s) => s.replace(/\*{2,3}(?=\/)/g, '*')
+function anyDepthRel(W, n, fits) {
+  let at = new Set([0])
+  let under = false
+  for (const seg of W) {
+    if (at.has(n)) under = true
+    const next = new Set()
+    for (const i of at) {
+      if (ANY_DEPTH_RX.test(seg)) {
+        next.add(i)
+        for (let j = i; j < n && fits('*', j); j++) next.add(j + 1)
+      } else if (i < n && fits(seg, i)) next.add(i + 1)
+    }
+    at = next
+  }
+  if (at.has(n)) return 'exact'
+  return under ? 'under' : at.size ? 'ancestor' : null
+}
+
 // Where a word lands relative to the protected paths: 'exact' (the path
 // itself), 'under' (inside a protected directory), 'ancestor' (a directory at
 // or below the install root that contains a protected path), or null.
@@ -1381,7 +1407,7 @@ export function classifyWord(word, ctx, why) {
       }
     }
     if (named(plain) && !UNRESOLVED_RX.test(plain) && !plain.includes(CUT_SUBST)) {
-      const c = classifyWord(plain, ctx)
+      const c = classifyWord(oneLevel(plain), ctx)
       if (c === 'exact' || c === 'under') {
         if (why) why.expr = true
         return 'unresolved'
@@ -1397,6 +1423,7 @@ export function classifyWord(word, ctx, why) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
       const W = normalizePathSegments(abs)
+      const anyDepth = W.slice(0, -1).some((seg) => ANY_DEPTH_RX.test(seg))
       // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
       // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from
@@ -1413,10 +1440,15 @@ export function classifyWord(word, ctx, why) {
           const n = Math.min(W.length, T.length)
           let ok = true
           const dotRule = ctx.shellGlob === true && ctx.dotglob !== true
-          for (let i = 0; i < n && ok; i++) {
-            ok = T[i] === '*' && t.pattern ? W[i] !== ''
-              : nameForms(W[i]).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          const fits = (seg, i) => T[i] === '*' && t.pattern ? seg !== ''
+            : nameForms(seg).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          if (anyDepth) {
+            const r = anyDepthRel(W, T.length, fits)
+            if (r === 'exact' || (r === 'under' && t.dir)) return r
+            if (r === 'ancestor' && !t.pattern) best = r
+            continue
           }
+          for (let i = 0; i < n && ok; i++) ok = fits(W[i], i)
           if (!ok) continue
           if (W.length === T.length) return 'exact'
           if (W.length > T.length) { if (t.dir) return 'under'; continue }
