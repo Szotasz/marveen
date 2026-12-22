@@ -185,7 +185,19 @@ lekapcsolása egy futó ügynököt sem dob 401-re.
 
 ### Csak egyes ügynököknek: `AGENT_TOKENS_FOR` (AGENTTOKENS1104)
 
-Névlista a Beállítások oldalon; minden módosítása gazda-belépést kér, a `.env` sora nem érvényesül. A listás ügynök
+Névlista a Beállítások oldalon; minden módosítása gazda-belépést kér, a `.env` sora nem érvényesül. Egy-egy ügynök
+felvételét vagy levételét a fő ügynök is kérheti a gazdától, aki a Gromzo-appban dönt róla:
+
+```bash
+bash scripts/marveen-api.sh setting-propose <fő-ügynök> AGENT_TOKENS_FOR --add <ügynök>
+bash scripts/marveen-api.sh setting-propose <fő-ügynök> AGENT_TOKENS_FOR --remove <ügynök>
+```
+
+A jóváhagyás egyetlen ügynökre szól, a szerver az akkori listából indul. Felvételkor a Beállítások oldal ellenőrzése
+fut le beküldéskor és alkalmazáskor is, és a nem létező ügynök is elutasítás. Bekapcsolt `AGENT_TOKENS` mellett ilyen
+kérés nem adható be. Az ügynök újraindítása külön lépés.
+
+A listás ügynök
 ugyanazt a szűkített jogkört kapja, mint `AGENT_TOKENS=1` mellett, de szigorúbban:
 
 - Érvényes saját token nélkül NEM indul el, sem a dashboardról, sem az őrszemtől (`scripts/watchdog.sh`); a közös

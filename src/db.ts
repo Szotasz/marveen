@@ -2114,7 +2114,7 @@ export function initDatabase(dbPathOverride?: string): void {
     )
   `)
   // GSETTINGGROMZO1220: the stored change behind a setting_change approval (setting-change-approval.ts). spec_json is
-  // the canonical {key, from, to, requested_by} the owner was shown, content_hash its sha256 (equal to the approvals
+  // the canonical spec (setting-change-spec.ts SettingChangeSpec) the owner was shown, content_hash its sha256 (equal to the approvals
   // row's), setting_key the key (one open proposal per key). A security table, like agent_create_specs.
   db.exec(`
     CREATE TABLE IF NOT EXISTS setting_change_specs (
