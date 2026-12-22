@@ -21,7 +21,7 @@ import { mayActAsOwner, refuseOwner } from './auth.js'
 import { logger } from '../../logger.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../../config.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
-import { readClaudePlans, writeClaudePlans, validatePlan, PLAN_ID_ALLOWED, tokenSecretIdFor } from '../claude-plans.js'
+import { readClaudePlans, writeClaudePlans, validatePlan, PLAN_ID_ALLOWED, tokenSecretIdFor, usageCapFieldError } from '../claude-plans.js'
 import { breaksLine } from '../../heartbeat-line.js'
 import { setSecret, deleteSecret, getSecret } from '../vault.js'
 import { readClaudePlansState, writeClaudePlansState, applyRotation, recordPlanObservation } from '../claude-plans-state.js'
@@ -158,6 +158,9 @@ export function commitNewPlan(rawBody: Record<string, unknown>): { status: numbe
   if (typeof rawBody.label === 'string' && breaksLine(rawBody.label)) {
     return { status: 400, payload: { error: 'Invalid plan: the label must be a single line, without control characters' } }
   }
+  // PLANUSAGECAP1213: a bad cap is refused here; validatePlan alone would only drop it.
+  const capError = usageCapFieldError(rawBody)
+  if (capError) return { status: 400, payload: { error: capError } }
   const rawId = typeof rawBody.id === 'string' ? rawBody.id.trim() : ''
   const { candidate, pendingToken } = prepareTokenCandidate(rawBody, rawId)
 
@@ -566,6 +569,15 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
     }
     // The edit form does not carry tokenFile (an owner-set card mapping): keep the stored one unless the body names it.
     if (!Object.prototype.hasOwnProperty.call(rawBody, 'tokenFile') && current[idx].tokenFile) rawBody.tokenFile = current[idx].tokenFile
+    // PLANUSAGECAP1213: same for the usage cap -- a caller that does not name it keeps it; null or '' removes it.
+    const capError = usageCapFieldError(rawBody)
+    if (capError) {
+      json(res, { error: capError }, 400)
+      return true
+    }
+    if (!Object.prototype.hasOwnProperty.call(rawBody, 'usageCapPercent') && current[idx].usageCapPercent !== undefined) {
+      rawBody.usageCapPercent = current[idx].usageCapPercent
+    }
     // K1: the same single-line rule as a new plan (commitNewPlan).
     if (typeof rawBody.label === 'string' && breaksLine(rawBody.label)) {
       json(res, { error: 'Invalid plan: the label must be a single line, without control characters' }, 400)

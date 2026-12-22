@@ -22590,6 +22590,11 @@ async function renderClaudePlansPanel(body) {
         <input type="checkbox" id="cpFormChannelsAllowed" checked>
         <span>${t('settings.claude_plans.form.channels_allowed')}</span>
       </label>
+      <div class="form-group" id="cpFormUsageCapGroup">
+        <label for="cpFormUsageCap">${t('settings.claude_plans.form.usage_cap')}</label>
+        <input class="input" id="cpFormUsageCap" type="number" min="1" max="100" step="1" inputmode="numeric" placeholder="90" style="max-width:8rem">
+        <div class="claude-plans-form-hint">${t('settings.claude_plans.form.usage_cap_hint')}</div>
+      </div>
       <div id="cpFormError" class="settings-row-error" hidden></div>
       <div class="claude-plans-form-actions">
         <button class="btn-secondary btn-compact" id="cpFormAddBtn">${t('settings.claude_plans.form.add_btn')}</button>
@@ -22643,6 +22648,18 @@ function buildClaudePlanRequestBody(fields, editing) {
   const label = String(fields.label || '').trim()
   const body = { id, label, planType: fields.planType, channelsAllowed: !!fields.channelsAllowed }
   if (!id || !label) return { error: 'settings.claude_plans.form.error_required' }
+  // PLANUSAGECAP1213: empty = no own cap (the global 90%); on edit that is an explicit null, so a stored cap is removed.
+  // A caller without the field (undefined) leaves the cap alone; the route then keeps the stored one.
+  const capRaw = fields.usageCap === undefined ? null : String(fields.usageCap).trim()
+  if (capRaw === null) {
+    // not named: nothing to send
+  } else if (capRaw === '') {
+    if (editing) body.usageCapPercent = null
+  } else {
+    const cap = Number(capRaw)
+    if (!Number.isInteger(cap) || cap < 1 || cap > 100) return { error: 'settings.claude_plans.form.error_usage_cap' }
+    body.usageCapPercent = cap
+  }
   if (fields.mode === 'token') {
     const token = String(fields.token || '').trim()
     if (token) {
@@ -22669,6 +22686,9 @@ function syncClaudePlanFormMode() {
   tokenGroup.hidden = mode !== 'token'
   dirGroup.hidden = mode !== 'configDir'
   loginGroup.hidden = mode !== 'login'
+  // The login way does not carry the cap (PLANUSAGECAP1213): set it afterwards with the edit.
+  const capGroup = document.getElementById('cpFormUsageCapGroup')
+  if (capGroup) capGroup.hidden = mode === 'login'
   // Logging in creates a NEW plan; an edit keeps the paste and config-dir ways.
   const loginOption = document.querySelector('#cpFormMode option[value="login"]')
   if (loginOption) loginOption.hidden = !!claudePlanFormEditing
@@ -22701,6 +22721,7 @@ function resetClaudePlanForm() {
   document.getElementById('cpFormMode').value = 'login'
   document.getElementById('cpFormType').value = 'personal'
   document.getElementById('cpFormChannelsAllowed').checked = true
+  document.getElementById('cpFormUsageCap').value = ''
   document.getElementById('cpFormTitle').textContent = t('settings.claude_plans.form.title_add')
   document.getElementById('cpFormAddBtn').textContent = t('settings.claude_plans.form.add_btn')
   document.getElementById('cpFormCancelBtn').hidden = true
@@ -22723,6 +22744,7 @@ function editClaudePlan(plan) {
   document.getElementById('cpFormToken').value = ''
   document.getElementById('cpFormType').value = plan.planType === 'team' ? 'team' : 'personal'
   document.getElementById('cpFormChannelsAllowed').checked = !!plan.channelsAllowed
+  document.getElementById('cpFormUsageCap').value = Number.isInteger(plan.usageCapPercent) ? String(plan.usageCapPercent) : ''
   document.getElementById('cpFormTitle').textContent = t('settings.claude_plans.form.title_edit', { id: plan.id })
   document.getElementById('cpFormAddBtn').textContent = t('common.btn.save')
   document.getElementById('cpFormCancelBtn').hidden = false
@@ -22744,6 +22766,7 @@ async function saveClaudePlan() {
     token: document.getElementById('cpFormToken').value,
     planType: document.getElementById('cpFormType').value,
     channelsAllowed: document.getElementById('cpFormChannelsAllowed').checked,
+    usageCap: document.getElementById('cpFormUsageCap').value,
   }, editing)
   if (built.error) {
     errEl.textContent = t(built.error)
@@ -23313,6 +23336,7 @@ async function loadClaudePlansList(opts = {}) {
         <strong>${escapeHtml(plan.label)}</strong>
         <span class="claude-plan-badge">${plan.planType === 'team' ? t('settings.claude_plans.form.type_team') : t('settings.claude_plans.form.type_personal')}</span>
         ${!plan.channelsAllowed ? `<span class="claude-plan-badge claude-plan-badge-muted">${t('settings.claude_plans.no_channels')}</span>` : ''}
+        ${Number.isInteger(plan.usageCapPercent) ? `<span class="claude-plan-badge" title="${escapeHtml(t('settings.claude_plans.usage_cap_badge_title'))}">${escapeHtml(t('settings.claude_plans.usage_cap_badge', { pct: plan.usageCapPercent }))}</span>` : ''}
         ${level ? `<span class="claude-plan-badge claude-plan-status-${level}">${t('settings.claude_plans.status.' + level)}</span>` : ''}
         ${[...new Set(planLimits.map((e) => e.model))].map((m) => `<span class="claude-plan-badge claude-plan-status-exhausted">${escapeHtml(t('settings.claude_plans.model_limit_badge', { model: m }))}</span>`).join('')}
       `
