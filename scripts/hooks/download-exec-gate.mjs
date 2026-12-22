@@ -76,7 +76,8 @@
 // LIMITS (stated, not hidden): a text-based brake, not isolation. It does not see code a script file or an
 // interpreter one-liner builds at run time from a path it computes (a ledger path written out in the one-liner is
 // caught by (b); `awk '{system($0)}'` and `sed e` on our own files pass), a curl / wget download from a host other
-// than GitHub's (the egress gates judge those), issue or PR comment
+// than GitHub's (the egress gates judge those), a folder given to PATH in another way than an assignment or one that a
+// program computes (`$(pwd)` is read), issue or PR comment
 // or search text (`gh api .../comments`, `gh issue view --comments`, `gh search`) fed to a program: it is no foreign
 // download here, and the egress parser stops only `| sh` and the shapes it knows, so `| tcsh`, `| vim -v`, `| m4`,
 // `| crontab -` or `awk "$(gh api .../comments)"` pass BOTH gates (Samu H6, card GHCOMMENTMALWAREFU1220), an
@@ -1196,6 +1197,7 @@ function heldIn(dir, ledger) {
 function isDir(p) {
   try { return statSync(p).isDirectory() } catch { return false }
 }
+const PWD_SUBST = /\$\(\s*pwd(?:\s+-[LP])?\s*\)|`\s*pwd(?:\s+-[LP])?\s*`/g
 // The values a segment gives to PATH: an assignment before a command or alone, `export` and its kin, and zsh's `path`
 // (the same list as an array). The command word is asked too: a lone `PATH+=:x` is read as one.
 function pathValuesOf(p) {
@@ -1972,18 +1974,18 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const globSubst = setsGlobSubst(texts)
   const extGlob = setsZshOption(texts, 'extendedglob')
   const starShort = setsZshOption(texts, 'globstarshort')
+  const byName = {}
   if (readVarCmd) {
     // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
     // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
     // keeps the first value it was read with, also when a later text assigns it again and varsOf drops it, so a text
     // once read as a shell's stays read (`S=bash; $S -c 'S=sh; ...'`).
-    const read = {}
     for (let round = 0; ; round++) {
-      const fresh = Object.entries(vars).filter(([n, v]) => typeof v === 'string' && !(n in read))
+      const fresh = Object.entries(vars).filter(([n, v]) => typeof v === 'string' && !(n in byName))
       if (!fresh.length) break
       if (round >= MAX_DEPTH) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
-      for (const [n, v] of fresh) read[n] = v
-      try { texts = textsOf(command, read) } catch (e) {
+      for (const [n, v] of fresh) byName[n] = v
+      try { texts = textsOf(command, byName) } catch (e) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }
@@ -2114,13 +2116,20 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const cwdHit = ledger.length ? cwds.map((c) => under(c, ledger)).find(Boolean) : undefined
   // A recorded file is also run by its bare name once PATH takes the folder it lies in, set before the command or
   // earlier in the same text. What runs may be found by a program too (`make`), so the name that runs is not asked.
-  for (const p of ledger.length ? segs : []) {
-    for (const w of pathValuesOf(p)) {
+  // `$(pwd)` is a substitution, so its place in the words is unreadable: such a command is asked with `${PWD}` there too.
+  const readings = ledger.length ? [{ segs, reach }] : []
+  const pwdRead = command.replace(PWD_SUBST, '${PWD}')
+  if (readings.length && pwdRead !== command) {
+    const t = textsOf(pwdRead, byName)
+    readings.push({ segs: t.flat(), reach: varsOf(t, home, unset).reach })
+  }
+  for (const r of readings) {
+    for (const w of r.segs.flatMap(pathValuesOf)) {
       for (const piece of w.split(':')) {
         // the PATH that is already there is not taken by this command (read as unset it would be the current directory)
         if (/^\$(?:PATH|path|\{(?:PATH|path)\})$/.test(piece)) continue
         // an empty piece is the current directory, and `$PWD` is it after a cd too; a variable may hold several pieces
-        const dirs = (candidates(piece.replace(/^(?:$|\$(?:PWD(?!\w)|\{PWD\}))/, '.'), cwds, home, reach, ledger) ?? []).flatMap((c) => c.split(':')).filter(Boolean)
+        const dirs = (candidates(piece.replace(/^(?:$|\$(?:PWD(?!\w)|\{PWD\}))/, '.'), cwds, home, r.reach, ledger) ?? []).flatMap((c) => c.split(':')).filter(Boolean)
         const e = dirs.map((d) => heldIn(d, ledger)).find(Boolean)
         if (e) return deny(`the command puts a folder on PATH that holds ${e.path}, which was fetched from a foreign source (download ledger): it would run by its bare name. It may be read (cat, head, the Read tool), not run.`)
       }
