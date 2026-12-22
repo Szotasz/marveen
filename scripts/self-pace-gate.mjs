@@ -1985,6 +1985,15 @@ export function commentBreakReading(command) {
   return changed ? lines.join('\n') : null
 }
 
+// The blanks the gates split on (\s) are more than the shell's space, tab and newline. A no-break space, a CR or a form
+// feed is a letter to the shell: `x<NBSP># ; rm f` has no comment and `A=1<NBSP>b rm f` runs rm. Read once more with each
+// such sign as a letter. null when the command has none.
+export function oddBlankReading(command) {
+  const s = String(command ?? '')
+  const read = s.replace(/[^\S \t\n]/g, '_')
+  return read === s ? null : read
+}
+
 // bash ends the redirection at `>&-` and `<&-` (close it), so a word glued behind is an argument: `rm >&-f` removes f, while
 // the gates read one redirection there. Read once more with the word on its own. null when the command has none.
 export function closedFdReading(command) {
@@ -2003,7 +2012,7 @@ export function coprocReading(command) {
 
 // Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
 export function altReadings(command) {
-  return [blindJoinReading(command), commentBreakReading(command), closedFdReading(command), coprocReading(command)].filter((r) => r != null)
+  return [blindJoinReading(command), commentBreakReading(command), oddBlankReading(command), closedFdReading(command), coprocReading(command)].filter((r) => r != null)
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
