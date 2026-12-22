@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   RIGHT_MODES, TOPICS, effectiveRight, isRightMode, modeFromLegacyLevel, strictestMode, parseRightsFile, topicById,
-  type TopicDef,
+  minimalRightsRows, type TopicDef,
 } from '../web/agent-rights.js'
 
 let dir: string
@@ -64,7 +64,7 @@ describe('effectiveRight: nothing set means today\'s behaviour', () => {
     const d = { path: join(dir, 'nincs.json'), legacyLevel: legacy(3) }
     expect(effectiveRight('code-chloe', 'agent_create', d)).toMatchObject({ mode: 'dashboard_approval', source: 'default' })
     expect(effectiveRight('code-chloe', 'team', d)).toMatchObject({ mode: 'off', source: 'default' })
-    expect(effectiveRight('code-chloe', 'instructions_self', d)).toMatchObject({ mode: 'autonomous_full', source: 'default' })
+    expect(effectiveRight('code-chloe', 'instructions_self', d)).toMatchObject({ mode: 'dashboard_approval', source: 'default', ready: false })
     expect(effectiveRight('code-chloe', 'instructions_other', d)).toMatchObject({ mode: 'off', source: 'default' })
     expect(effectiveRight('code-chloe', 'web_access', d)).toMatchObject({ mode: 'autonomous_limited', source: 'default' })
   })
@@ -173,8 +173,28 @@ describe('code ceiling of a topic member', () => {
     write(rows('a', { agent_create: { mode: 'off' } }))
     expect(effectiveRight('a', 'agent_create', { path: file, topics: capped })).toMatchObject({ mode: 'off', ceilingApplied: false })
   })
-  it('the shipped topics carry no ceiling yet (the five locked categories are not decided)', () => {
-    for (const t of TOPICS) for (const m of t.members) expect(m.codeCeiling).toBeUndefined()
+  it('only the two instruction topics carry the owner\'s ceiling (dashboard approval); no other shipped topic has one', () => {
+    for (const t of TOPICS) {
+      const capped = t.id === 'instructions_self' || t.id === 'instructions_other'
+      for (const m of t.members) expect(m.codeCeiling).toBe(capped ? 'dashboard_approval' : undefined)
+    }
+  })
+  it('a row above the owner\'s ceiling on the instruction topics reads the ceiling, a lower one stays', () => {
+    write(rows('a', { instructions_self: { mode: 'autonomous_full' }, instructions_other: { mode: 'telegram_approval' } }))
+    expect(effectiveRight('a', 'instructions_self', { path: file })).toMatchObject({ mode: 'dashboard_approval', ceilingApplied: true })
+    expect(effectiveRight('a', 'instructions_other', { path: file })).toMatchObject({ mode: 'dashboard_approval', ceilingApplied: true })
+    write(rows('a', { instructions_self: { mode: 'off' } }))
+    expect(effectiveRight('a', 'instructions_self', { path: file })).toMatchObject({ mode: 'off', ceilingApplied: false })
+  })
+})
+
+describe('a new agent starts with minimal rights', () => {
+  it('minimalRightsRows is every topic off, and reads off through effectiveRight', () => {
+    const r = minimalRightsRows()
+    expect(Object.keys(r).sort()).toEqual(TOPICS.map((t) => t.id).sort())
+    expect(Object.values(r).every((x) => x.mode === 'off')).toBe(true)
+    write({ version: 1, agents: { ujagens: { rights: r } } })
+    for (const t of TOPICS) expect(effectiveRight('ujagens', t.id, { path: file, legacyLevel: legacy(3) })).toMatchObject({ mode: 'off', source: 'agent' })
   })
 })
 

@@ -95,14 +95,25 @@ const TOPIC_TABLE: TopicDef[] = [
     members: [{ id: 'agent_create', kind: 'sensitive' }],
   },
   {
-    id: 'instructions_self', label: 'Saját CLAUDE.md / SOUL.md / .mcp.json', defaultMode: 'autonomous_full',
-    readyModes: ['autonomous_full'],
-    members: [{ id: 'claude_md_self', kind: 'sensitive' }, { id: 'soul_md_self', kind: 'sensitive' }, { id: 'mcp_json_self', kind: 'sensitive' }],
+    id: 'instructions_self', label: 'Saját CLAUDE.md / SOUL.md / .mcp.json', defaultMode: 'dashboard_approval',
+    readyModes: [],
+    // The owner's own ceiling (owner decision, 2026-12-22, answer 5): a change takes effect only with his dashboard approval;
+    // that is the highest value this topic can take.
+    members: [
+      { id: 'claude_md_self', kind: 'sensitive', codeCeiling: 'dashboard_approval' },
+      { id: 'soul_md_self', kind: 'sensitive', codeCeiling: 'dashboard_approval' },
+      { id: 'mcp_json_self', kind: 'sensitive', codeCeiling: 'dashboard_approval' },
+    ],
   },
   {
     id: 'instructions_other', label: 'Másik ügynök CLAUDE.md / SOUL.md / .mcp.json', defaultMode: 'off',
     readyModes: ['off'],
-    members: [{ id: 'claude_md_other', kind: 'sensitive' }, { id: 'soul_md_other', kind: 'sensitive' }, { id: 'mcp_json_other', kind: 'sensitive' }],
+    // Same ceiling. Only the main agent is meant to get any right here (a row set by the owner), everybody else stays off.
+    members: [
+      { id: 'claude_md_other', kind: 'sensitive', codeCeiling: 'dashboard_approval' },
+      { id: 'soul_md_other', kind: 'sensitive', codeCeiling: 'dashboard_approval' },
+      { id: 'mcp_json_other', kind: 'sensitive', codeCeiling: 'dashboard_approval' },
+    ],
   },
   {
     id: 'team', label: 'Csapatvezetés és bizalom (team blokk)', defaultMode: 'off',
@@ -121,6 +132,14 @@ const TOPIC_TABLE: TopicDef[] = [
 // frozen all the way down: nothing in the process can widen a topic at runtime
 for (const t of TOPIC_TABLE) { for (const m of t.members) Object.freeze(m); Object.freeze(t.members); Object.freeze(t.readyModes); Object.freeze(t) }
 export const TOPICS: readonly TopicDef[] = Object.freeze(TOPIC_TABLE)
+
+/** The rows a NEW agent starts with (the owner's decision, 1618 answer 3): every topic off, i.e. minimal rights. Only the
+ *  owner raises a right afterwards. Existing agents without rows keep each topic's default (today's behaviour). */
+export function minimalRightsRows(): Record<string, RightRow> {
+  const out: Record<string, RightRow> = {}
+  for (const t of TOPICS) out[t.id] = { mode: 'off' }
+  return out
+}
 
 export function topicById(id: string): TopicDef | undefined {
   return TOPICS.find((t) => t.id === id)
