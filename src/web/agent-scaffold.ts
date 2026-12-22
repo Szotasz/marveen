@@ -281,7 +281,8 @@ function sectionBlock(claudeMdPath: string, begin: string, end: string, re: RegE
   const fullBlock = `${begin}\n${full}\n${end}`
   const compactId = claudeMdCompactEnabled() ? id : null
   const section = /GENERATED: ([\w-]+)/.exec(begin)?.[1] ?? ''
-  if (compactId === null && !sharedRulesReplace(readFileSync(claudeMdPath, 'utf-8'), section)) return fullBlock
+  const replaced = sharedRulesReplace(readFileSync(claudeMdPath, 'utf-8'), section)
+  if (compactId === null && !replaced) return fullBlock
   const details = join(dirname(claudeMdPath), 'CLAUDE-details.md')
   try {
     const existing = existsSync(details) ? readFileSync(details, 'utf-8') : ''
@@ -293,7 +294,7 @@ function sectionBlock(claudeMdPath: string, begin: string, end: string, re: RegE
     logger.warn({ err, details }, 'CLAUDEMD_COMPACT: details file not written; the section keeps its full text')
     return fullBlock
   }
-  if (compactId === null) return fullBlock
+  if (compactId === null || replaced) return fullBlock
   const heading = full.split('\n')[0].replace(/^#+\s*/, '')
   const pointer = agentTextLang() === 'en'
     ? `Full text: ${details}, section "${heading}".`

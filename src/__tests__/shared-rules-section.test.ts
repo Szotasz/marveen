@@ -124,6 +124,19 @@ describe('CLAUDEMD_SHARED_RULES_FILE', () => {
     expect(start('agent-b')).toContain(begin('autonomy-wiring'))
   })
 
+  it.each(['0', '1'])('the details file keeps an older text and cannot be written (compact %s): the section comes back in full', (compact) => {
+    settings.CLAUDEMD_COMPACT = compact
+    start('agent-b')
+    const file = join(dirname(mdPath('agent-b')), 'CLAUDE-details.md')
+    const full = details('agent-b')
+    writeFileSync(file, full.replace(/(BEGIN GENERATED: evidence-rule [^\n]*\n)[^\n]*/, '$1## an older heading'))
+    failOn = 'CLAUDE-details.md'
+    const text = start('agent-b')
+    expect([text.includes(begin('evidence-rule')), text.includes(begin('autonomy-wiring'))]).toEqual([true, false])
+    const block = (t: string) => t.slice(t.indexOf(begin('evidence-rule')), t.indexOf('<!-- END GENERATED: evidence-rule'))
+    expect(block(text)).toBe(block(full))
+  })
+
   it('a block with no text in the details file is never left out', () => {
     writeFileSync(FILE, '<!-- replaces: fleet-roster, shared-rules -->\n## Shared\n')
     ensureSharedRulesSection('agent-b')

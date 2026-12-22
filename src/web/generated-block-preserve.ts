@@ -75,10 +75,10 @@ export function sharedRulesReplace(text: string, name: string): boolean {
   return ids !== undefined && ids.split(/[\s,]+/).includes(name)
 }
 
-/** The block's full text stands in the CLAUDE-details.md beside `path`. */
-function inDetailsFile(path: string, name: string): boolean {
+/** Exactly this text of the block stands in the CLAUDE-details.md beside `path` (an older one is not the rule in force). */
+function inDetailsFile(path: string, name: string, body: string | null): boolean {
   try {
-    return generatedBlockBody(readFileSync(join(dirname(path), 'CLAUDE-details.md'), 'utf-8'), name) !== null
+    return generatedBlockBody(readFileSync(join(dirname(path), 'CLAUDE-details.md'), 'utf-8'), name) === body && body !== null
   } catch {
     return false
   }
@@ -278,11 +278,11 @@ function recordBody(storeDir: string, file: string, name: string, body: string |
  * `updated` the same text with block `name` regenerated. Writes only when the
  * text changes; in every case records the generated body, and before a
  * write rescues the hand-written lines of the block (see the header comment).
- * A block the shared-rules block stands for is left out, once its full text is in CLAUDE-details.md.
+ * A block the shared-rules block stands for is left out, once exactly this text is in CLAUDE-details.md.
  * Returns true when the file was written.
  */
 export function writeGeneratedClaudeMd(path: string, existing: string, updated: string, name: string, storeDir: string = STORE_DIR): boolean {
-  const replaced = sharedRulesReplace(existing, name) && inDetailsFile(path, name)
+  const replaced = sharedRulesReplace(existing, name) && inDetailsFile(path, name, generatedBlockBody(updated, name))
   if (replaced && generatedBlockBody(existing, name) === null) return false
   if (updated === existing && !replaced) {
     recordBody(storeDir, path, name, generatedBlockBody(updated, name))
