@@ -7881,15 +7881,15 @@ function agentPkgUpdateStepsFail(steps, i, text) {
 }
 
 /**
- * The installed version of `slug` now and its interrupted-update trace ({ version, trace }), or null: the re-measure
- * after an apply whose answer was lost (V12).
+ * The installed version of `slug` now, whether its agent runs, and its interrupted-update trace ({ version, running,
+ * trace }), or null: the measure after an apply (V8), and after one whose answer was lost (V12).
  */
 async function agentCatalogInstalledRow(slug) {
   try {
     const a = await readActionReply(await fetch('/api/agents'))
     const list = Array.isArray(a.body) ? a.body : (Array.isArray(a.body.agents) ? a.body.agents : [])
     const hit = list.find((ag) => ag && ag.package && ag.package.slug === slug)
-    return hit ? { version: hit.package.version, trace: agentPkgTrace(hit.interruptedUpdate) } : null
+    return hit ? { version: hit.package.version, running: !!hit.running, trace: agentPkgTrace(hit.interruptedUpdate) } : null
   } catch {
     return null
   }
@@ -8163,7 +8163,7 @@ async function agentCatalogUpdateApply(ctl) {
         await new Promise((res) => setTimeout(res, AGENT_PKG_TRACE_RECHECK_MS))
         row = await agentCatalogInstalledRow(ctl.pkg.slug)
       }
-      if (row && row.version === target) { agentCatalogUpdateDone(ctl, steps, target, null, body); return }
+      if (row && row.version === target) { agentCatalogUpdateDone(ctl, steps, target, null, body, row); return }
       // No step is marked: which one the apply reached is not known.
       steps.status.className = 'ac-error'
       if (row && row.trace) {
@@ -8177,7 +8177,7 @@ async function agentCatalogUpdateApply(ctl) {
       return
     }
     if (run !== s.run) return
-    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body, body); return }
+    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body, body, await agentCatalogInstalledRow(ctl.pkg.slug)); return }
     if (r.body.error === 'plan_changed') {
       // V7: the 409's plan has no skillReport or collisions, so a fresh check; the answers that still hold carry over.
       s.applying = false
@@ -8191,8 +8191,11 @@ async function agentCatalogUpdateApply(ctl) {
   }
 }
 
-/** `sent` is the decisions body the apply carried: V5 names the backup folder when it saved anything. */
-function agentCatalogUpdateDone(ctl, steps, version, body, sent) {
+/**
+ * `sent` is the decisions body the apply carried: V5 names the backup folder when it saved anything. `measured` is the
+ * agent after the apply (agentCatalogInstalledRow), or null when it could not be read.
+ */
+function agentCatalogUpdateDone(ctl, steps, version, body, sent, measured) {
   for (const li of steps.items) li.classList.add('ac-done')
   steps.status.className = 'ac-ok'
   steps.status.textContent = t('agentCatalog.upd.done', { version })
@@ -8217,8 +8220,9 @@ function agentCatalogUpdateDone(ctl, steps, version, body, sent) {
     steps.box.append(box)
   }
   // V8: the apply does not restart the agent. Whether a running agent sees the new files before a restart is NOT
-  // measured; the offer stands for that.
-  if (ctl.installed.running) {
+  // measured; the offer stands for that. The agent may have been started or stopped since the catalog loaded, so the
+  // measured state decides, and the loaded one only when there is none.
+  if (measured ? measured.running : ctl.installed.running) {
     const note = acEl('p', null, t('agentCatalog.upd.restart_note'))
     const later = acBtn('btn-secondary', t('agentCatalog.upd.later'), () => requestOverlayClose(ctl.overlay))
     const now = acBtn('btn-primary', t('agentCatalog.upd.restart_now'), () => agentCatalogUpdateRestart(ctl, now, note))
