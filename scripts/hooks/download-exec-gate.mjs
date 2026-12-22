@@ -1197,7 +1197,11 @@ function heldIn(dir, ledger) {
 function isDir(p) {
   try { return statSync(p).isDirectory() } catch { return false }
 }
+// The current directory written as `$(pwd)` or `~+`, and the one before it as `~-`, put as the name of its variable: the
+// gate cannot read a substitution's place in a word (GATEOLDGAPS1222)
 const PWD_SUBST = /\$\(\s*pwd(?:\s+-[LP])?\s*\)|`\s*pwd(?:\s+-[LP])?\s*`/g
+const TILDE_CWD = /(^|[\s=:(<>;|&])~([+-])/g
+const cwdByName = (command) => command.replace(PWD_SUBST, '${PWD}').replace(TILDE_CWD, (_m, before, sign) => `${before}\${${sign === '+' ? 'PWD' : 'OLDPWD'}}`)
 // The values a segment gives to PATH: an assignment before a command or alone, `export` and its kin, and zsh's `path`
 // (the same list as an array). The command word is asked too: a lone `PATH+=:x` is read as one.
 function pathValuesOf(p) {
@@ -1518,9 +1522,13 @@ function textsOf(command, cmdVars = null) {
 // answer: does a word reach a ledger path).
 // Samu 49796 b: words before an assignment or a loop that open a body or hand the command on; it binds as it does alone
 const LEAD_WORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'builtin', 'command'])
+// The shell itself keeps these two on the directories it goes to, so a value the command gives one of them is only one more
+// (GATEOLDGAPS1222): it may be set in a subshell or in a branch that does not run.
+const CWD_NAMES = new Set(['PWD', 'OLDPWD'])
 function varsOf(texts, home, unset) {
   const vars = {}
   const bad = new Set()
+  const valuesOf = (name) => (name in vars ? [vars[name]].flat() : CWD_NAMES.has(name) ? unset(name) : [])
   // a value taken from a name that has no single known one has none either
   const solid = (w) => ([...String(w).matchAll(new RegExp(VAR_RX.source, 'g'))].some((m) => bad.has(m[1])) ? null : expandWord(w, home, vars))
   // a list's values: [the ones it may have, whether each is known]
@@ -1534,7 +1542,7 @@ function varsOf(texts, home, unset) {
   const arrays = new Set()
   const unite = (name, vals, scalar) => {
     if (!scalar) arrays.add(name)
-    const all = [...new Set([...(name in vars ? [vars[name]].flat() : []), ...vals])]
+    const all = [...new Set([...valuesOf(name), ...vals])]
     vars[name] = !arrays.has(name) && all.length === 1 ? all[0] : Object.assign(all, { scalar: !arrays.has(name) })
   }
   for (const parsed of texts) {
@@ -1544,7 +1552,7 @@ function varsOf(texts, home, unset) {
         const [known, all] = listOf(p.words.slice(3))
         if (!all) bad.add(p.words[1])
         // a name given values before the loop keeps them too (F25)
-        if (p.words[1] in vars) unite(p.words[1], known, false)
+        if (valuesOf(p.words[1]).length) unite(p.words[1], known, false)
         else if (known.length) vars[p.words[1]] = Object.assign(known, { loop: true })
         continue
       }
@@ -1587,7 +1595,7 @@ function varsOf(texts, home, unset) {
         if (known === null || known.length !== 1) bad.add(name)
         const v = known ?? reachWord(w.slice(eq + 1), home, vars, unset)
         if (v === null) continue
-        const had = name in vars ? [vars[name]].flat() : ['']
+        const had = valuesOf(name).length ? valuesOf(name) : ['']
         const own = element || arrays.has(name)
         if (plus && had.length > 1 && had.length * (v.length + 1) > MAX_VALUES) throw new TooManyValues()
         unite(name, plus ? [...had.flatMap((x) => v.map((y) => x + y)), ...(own ? v : [])] : v, !element)
@@ -1933,6 +1941,15 @@ export function decide(command, cwd, opts = {}) {
   return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
 }
 function decideReadings(command, cwd, opts) {
+  const asWritten = decideByValue(command, cwd, opts)
+  const named = typeof command === 'string' ? cwdByName(command) : command
+  if (!asWritten.allow || named === command) return asWritten
+  // likewise only a further denial
+  const byName = decideByValue(named, cwd, opts)
+  return byName.allow ? bothRecords(asWritten, byName) : byName
+}
+const bothRecords = (a, b) => ({ allow: true, record: [...new Set([...(a.record ?? []), ...(b.record ?? [])])] })
+function decideByValue(command, cwd, opts) {
   // Samu R1 on #3710 (card GHCOMMENTMALWAREFU1220): reading a command word's value may only ADD a denial. The gate does
   // not follow order or scope (`(T=cat); $T f`, an assignment after the use, unset, declare / read / printf -v), so
   // the value it reads may not be what the shell runs: the command is judged as written and by the value, and either
@@ -1943,7 +1960,7 @@ function decideReadings(command, cwd, opts) {
   if (!asWritten.allow || !info.varCmd) return asWritten
   const byValue = decideOnce(command, cwd, opts, true, {})
   if (!byValue.allow) return byValue
-  return { allow: true, record: [...new Set([...(asWritten.record ?? []), ...(byValue.record ?? [])])] }
+  return bothRecords(asWritten, byValue)
 }
 
 function decideOnce(command, cwd, opts, readVarCmd, info) {
@@ -1969,7 +1986,9 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
     return { allow: true, record: [] }
   }
   const env = opts.env ?? process.env
-  const unset = (n) => [...new Set([n === 'HOME' ? home : n === 'PWD' ? here : /[$`]/.test(env[n] ?? '$') ? '' : env[n], ''])]
+  // the current directory's name is every directory the command goes to, as `cwds` is (GATEOLDGAPS1222)
+  let cwds = [here]
+  const unset = (n) => [...new Set([...(n === 'PWD' || n === 'OLDPWD' ? cwds : [n === 'HOME' ? home : /[$`]/.test(env[n] ?? '$') ? '' : env[n]]), ''])]
   let { vars, reach } = varsOf(texts, home, unset)
   const globSubst = setsGlobSubst(texts)
   const extGlob = setsZshOption(texts, 'extendedglob')
@@ -1992,7 +2011,11 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
       ;({ vars, reach } = varsOf(texts, home, unset))
     }
   }
-  const { cwds, unknown } = cwdsOf(texts, here, home, vars, reach)
+  const went = cwdsOf(texts, here, home, vars, reach)
+  const { unknown } = went
+  cwds = went.cwds
+  // a name set from it (`d=$PWD`) is read again; a cd to such a name is one the gate cannot follow (unknown)
+  if (cwds.length > 1 && command.includes('PWD')) ({ vars, reach } = varsOf(texts, home, unset))
   const segs = texts.flat()
   // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
   // plain or export assignment of this command gives, is judged as that command
@@ -2116,23 +2139,14 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const cwdHit = ledger.length ? cwds.map((c) => under(c, ledger)).find(Boolean) : undefined
   // A recorded file is also run by its bare name once PATH takes the folder it lies in, set before the command or
   // earlier in the same text. What runs may be found by a program too (`make`), so the name that runs is not asked.
-  // `$(pwd)` is a substitution, so its place in the words is unreadable: such a command is asked with `${PWD}` there too.
-  const readings = ledger.length ? [{ segs, reach }] : []
-  const pwdRead = command.replace(PWD_SUBST, '${PWD}')
-  if (readings.length && pwdRead !== command) {
-    const t = textsOf(pwdRead, byName)
-    readings.push({ segs: t.flat(), reach: varsOf(t, home, unset).reach })
-  }
-  for (const r of readings) {
-    for (const w of r.segs.flatMap(pathValuesOf)) {
-      for (const piece of w.split(':')) {
-        // the PATH that is already there is not taken by this command (read as unset it would be the current directory)
-        if (/^\$(?:PATH|path|\{(?:PATH|path)\})$/.test(piece)) continue
-        // an empty piece is the current directory, and `$PWD` is it after a cd too; a variable may hold several pieces
-        const dirs = (candidates(piece.replace(/^(?:$|\$(?:PWD(?!\w)|\{PWD\}))/, '.'), cwds, home, r.reach, ledger) ?? []).flatMap((c) => c.split(':')).filter(Boolean)
-        const e = dirs.map((d) => heldIn(d, ledger)).find(Boolean)
-        if (e) return deny(`the command puts a folder on PATH that holds ${e.path}, which was fetched from a foreign source (download ledger): it would run by its bare name. It may be read (cat, head, the Read tool), not run.`)
-      }
+  for (const w of ledger.length ? segs.flatMap(pathValuesOf) : []) {
+    for (const piece of w.split(':')) {
+      // the PATH that is already there is not taken by this command (read as unset it would be the current directory)
+      if (/^\$(?:PATH|path|\{(?:PATH|path)\})$/.test(piece)) continue
+      // an empty piece is the current directory; a variable may hold several pieces
+      const dirs = (candidates(piece || '.', cwds, home, reach, ledger) ?? []).flatMap((c) => c.split(':')).filter(Boolean)
+      const e = dirs.map((d) => heldIn(d, ledger)).find(Boolean)
+      if (e) return deny(`the command puts a folder on PATH that holds ${e.path}, which was fetched from a foreign source (download ledger): it would run by its bare name. It may be read (cat, head, the Read tool), not run.`)
     }
   }
   const configWrite = segs.some(writesPkgConfig)

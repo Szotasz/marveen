@@ -442,9 +442,11 @@ describe('a command word from a variable this command sets', () => {
   it('takes a second pass only when there is a value to read', () => {
     const allowed = { owners: new Set(['szotasz']), npm: new Set(['netlify-cli']), pip: new Set<string>() }
     const passes = (cmd: string) => { const p: string[] = []; judge(cmd, { allowed, passes: p }); return p }
-    for (const cmd of ['ls -la', 'npx -y netlify-cli@17', 'T=ls; echo $T', 'echo $T', '$T -la', 'T=$(pwd); $T x']) {
+    for (const cmd of ['ls -la', 'npx -y netlify-cli@17', 'T=ls; echo $T', 'echo $T', '$T -la', 'T=$(whoami); $T x']) {
       expect(passes(cmd), cmd).toEqual(['asWritten'])
     }
+    // the current directory written as `$(pwd)` is asked by its name as well
+    expect(passes('ls $(pwd)')).toEqual(['asWritten', 'asWritten'])
     for (const cmd of ['T=ls; $T -la', 'T=npx; $T -y netlify-cli@17', 'export T=ls; "${T}" -la']) {
       expect(passes(cmd), cmd).toEqual(['asWritten', 'byValue'])
     }
@@ -1272,6 +1274,27 @@ describe('an array assignment element reaching a recorded path', () => {
     const link = join(D(), 'lnk')
     symlinkSync(join(D(), 'dl'), link)
     try { deniedAll(file, [`PATH=${link}:$PATH install.sh`]) } finally { rmSync(link) }
+  }))
+  it('is refused where the current directory is named after a cd', () => inDl((_dir, file) => {
+    const d = `${D()}/dl`
+    deniedAll(file, [`cd ${d} && sh $PWD/install.sh`, `cd ${d}; $PWD/install.sh`, `cd ${d} && sh "\${PWD}/install.sh"`, `cd ${D()} && sh $PWD/dl/install.sh`, `cd ${D()}; cd dl; . $PWD/install.sh`,
+      `pushd ${d}; sh $PWD/install.sh`, `(cd ${d} && sh $PWD/install.sh)`, `cd ${d} && cat $PWD/install.sh | sh`, `cd ${d} && sh < $PWD/install.sh`, `d=${d}; cd $d && sh $PWD/install.sh`,
+      // the name in a variable, in a loop's list, and a cd to such a variable
+      `cd ${d}; f=$PWD/install.sh; sh $f`, `cd ${d}; d=$PWD; sh $d/install.sh`, `cd ${d}; for f in $PWD/*; do sh $f; done`, `cd ${D()}; d=$PWD/dl; cd $d; sh install.sh`,
+      // the other ways to write it, and the directory before it
+      `cd ${d} && sh $(pwd)/install.sh`, `cd ${d} && sh \`pwd\`/install.sh`, `cd ${d}; f=$(pwd)/install.sh; sh $f`, `cd ${d}; S=sh; $S -c 'sh $(pwd)/install.sh'`,
+      `cd ${d} && sh ~+/install.sh`, `cd ${d}; f=~+/install.sh; sh $f`, `cd ${d}; cd ..; sh $OLDPWD/install.sh`, `cd ${d}; cd ..; sh ~-/install.sh`])
+    // a value the command gives the name is only one more: it may be set in a subshell or in a branch that does not run
+    const inside = (cmd: string): boolean => decide(cmd, d, { home: join(W, 'home'), allowed: none, env: {}, ledger: [{ path: file, real: realpathSync(file) }] }).allow
+    for (const cmd of [`(PWD=/x); PATH=$PWD:$PATH install.sh`, `true || PWD=/x; PATH=$PWD:$PATH install.sh`, `(PWD=/x); sh $PWD/install.sh`, `(PWD=/x); d=$PWD; sh $d/install.sh`, `(PWD=/x); cd $PWD; sh install.sh`,
+      `(for PWD in /x; do :; done); sh $PWD/install.sh`, `(PWD=(/x)); sh $PWD/install.sh`, `(OLDPWD=/x); cd /; sh $OLDPWD/install.sh`]) expect(inside(cmd), cmd).toBe(false)
+    deniedAll(file, [`cd ${d}; (PWD=/x); PATH=$PWD:$PATH install.sh`, `cd ${d}; (PWD=/x); sh $PWD/install.sh`, `cd ${D()}; PWD+=/dl; sh $PWD/install.sh`, `PWD=${d}; sh $PWD/install.sh`])
+    expect(inside(`(PWD=/x); cat $PWD/install.sh`)).toBe(true)
+    expect(inEnv(`(PWD=/x); sh $PWD/install.sh`, file).allow).toBe(true)
+    for (const cmd of [`cd ${D()}/x && sh $PWD/install.sh`, `cd ${d} && cat $PWD/install.sh`, `cd ${d} && ls $(pwd)`, `cd ${d} && head ~+/install.sh`, `cd ${D()} && sh $PWD/x/install.sh`, `cd ${D()}/x; for f in $PWD/*; do sh $f; done`,
+      `cd ${D()}/x && echo ~+x ~- a~+/b; sh $(pwd)/install.sh`,
+      // inside a word `~+` is only its two signs
+      `cd ${D()} && sh dl~+/install.sh`]) expect(inEnv(cmd, file).allow, cmd).toBe(true)
   }))
   it('stays free where PATH takes another folder, or a word only names PATH', () => inDl((_dir, file) => {
     for (const cmd of [`PATH=${D()}/x:$PATH install.sh`, `bash -c 'MYPATH=${D()}/dl; ls'`, `bash -c 'path=${D()}/dl; ls'`, `export PATH=/opt/homebrew/bin:$PATH; ls`, `export PATH=$PATH; ls`, `path=(/usr/bin $path); ls`,
