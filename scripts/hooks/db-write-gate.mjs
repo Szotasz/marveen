@@ -63,6 +63,8 @@ import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import {
   altReadings,
+  bothCaseReadings,
+  caseTracker,
   commandName,
   cwdAfterSegment,
   substituteDefiniteCommand,
@@ -1208,14 +1210,17 @@ function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
   // `$CLAUDE_CONFIG_DIR/settings.json` is read as that path, not as an unresolved word (it passed before: #2494's gap)
+  // GATEKDOC1222: the pattern of `${X% *}` or `${X#* }` cuts X's value and names no file, so it is read as `${X}`: split at its
+  // space, its `*` was a glob of its own. A pattern with a slash, a quote or an expansion keeps the earlier reading.
   const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
+    .replace(/(\$\{[A-Za-z_]\w*)(?:%%?|##?)[^\n{}$`'"\\/]*\}/g, '$1}')
   // DBGATEEXPR1212: a command substitution (`$(` or a backtick) leaves CUT_SUBST on the word the split below ends
   // there, so that word still shows an expansion (a `$` alone, such as a regex's end anchor, does not). Only an OPENING
   // backtick marks: the word before a closing one is inside the substitution (`tee *` there stays a glob word)
   let tick = 0
   const marked = src.replace(/\\`|\$\(|`/g, (m) => m === '\\`' ? m : m === '`' && tick++ % 2 === 1 ? m : CUT_SUBST + m.slice(-1))
   for (const v of scheduleSurfaceVariants(marked)) {
-    for (const t of v.split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
+    for (const t of v.replace(/\}\/[^\s'"`]*/g, oneLevel).split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
   }
   // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
@@ -1334,6 +1339,32 @@ function exprMayName(w, ctx, list) {
   return false
 }
 
+// GATEKDOC1222: a `**` (`***`) segment before another one stands for any number of directories, none too (zsh, bash's
+// globstar, python's recursive glob); a word whose only `**` is its last segment is read as before: one level, like `*`.
+// Where such a word W lands on a target of n segments: 'exact', 'under', 'ancestor' or null. fits(seg, i): does the word's
+// segment match the target's i-th one; at: how many of the target's segments the word may have covered so far.
+const ANY_DEPTH_RX = /^\*{2,3}$/
+// What is left of `$X/**/f` or `${X}/**/f` without its expansion (`/**/f`) starts nowhere known, so there a `**` stays one
+// level; a protected path's own tail after the expansion is read by classifyWord's tail rule.
+const oneLevel = (s) => s.replace(/\*{2,3}(?=\/)/g, '*')
+function anyDepthRel(W, n, fits) {
+  let at = new Set([0])
+  let under = false
+  for (const seg of W) {
+    if (at.has(n)) under = true
+    const next = new Set()
+    for (const i of at) {
+      if (ANY_DEPTH_RX.test(seg)) {
+        next.add(i)
+        for (let j = i; j < n && fits('*', j); j++) next.add(j + 1)
+      } else if (i < n && fits(seg, i)) next.add(i + 1)
+    }
+    at = next
+  }
+  if (at.has(n)) return 'exact'
+  return under ? 'under' : at.size ? 'ancestor' : null
+}
+
 // Where a word lands relative to the protected paths: 'exact' (the path
 // itself), 'under' (inside a protected directory), 'ancestor' (a directory at
 // or below the install root that contains a protected path), or null.
@@ -1379,7 +1410,7 @@ export function classifyWord(word, ctx, why) {
       }
     }
     if (named(plain) && !UNRESOLVED_RX.test(plain) && !plain.includes(CUT_SUBST)) {
-      const c = classifyWord(plain, ctx)
+      const c = classifyWord(oneLevel(plain), ctx)
       if (c === 'exact' || c === 'under') {
         if (why) why.expr = true
         return 'unresolved'
@@ -1395,6 +1426,7 @@ export function classifyWord(word, ctx, why) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
       const W = normalizePathSegments(abs)
+      const anyDepth = W.slice(0, -1).some((seg) => ANY_DEPTH_RX.test(seg))
       // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
       // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from
@@ -1411,10 +1443,15 @@ export function classifyWord(word, ctx, why) {
           const n = Math.min(W.length, T.length)
           let ok = true
           const dotRule = ctx.shellGlob === true && ctx.dotglob !== true
-          for (let i = 0; i < n && ok; i++) {
-            ok = T[i] === '*' && t.pattern ? W[i] !== ''
-              : nameForms(W[i]).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          const fits = (seg, i) => T[i] === '*' && t.pattern ? seg !== ''
+            : nameForms(seg).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          if (anyDepth) {
+            const r = anyDepthRel(W, T.length, fits)
+            if (r === 'exact' || (r === 'under' && t.dir)) return r
+            if (r === 'ancestor' && !t.pattern) best = r
+            continue
           }
+          for (let i = 0; i < n && ok; i++) ok = fits(W[i], i)
           if (!ok) continue
           if (W.length === T.length) return 'exact'
           if (W.length > T.length) { if (t.dir) return 'under'; continue }
@@ -1515,6 +1552,37 @@ function shellRunsOnly(segs, k, targets, text) {
     return false
   }
   return seen
+}
+
+// GATEKDOC1222: the text of a written script that only a python, node, perl, ruby or php runs, without the marks of the block
+// comments in it: an opener (`/*`, `/**`) before a space, a tab or the end of its line, its closer, and
+// the `*` that starts a line between them. A script that edits Kotlin, Java, JS or CSS holds them, and none is a path there.
+// What the comment says is still read, and so is an opener with no closer after it or with anything else right behind it, a
+// closer that goes on, and every text a shell may run.
+const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
+function withoutCommentMarks(text, segs, k, targets) {
+  let seen = false
+  for (const s of segs.slice(k + 1)) {
+    if (!targets.some((t) => [s.own, ...s.bodies].join('\n').includes(t))) continue
+    const words = shellWords(s.own)
+    const script = words?.slice(1).find((w) => !w.value.startsWith('-'))
+    if (!words?.length || s.bodies.length || !CODE_INTERPRETER_RX.test(words[0].value) || !script || !targets.includes(script.value)) return text
+    seen = true
+  }
+  if (!seen) return text
+  let out = ''
+  let from = 0
+  for (const m of text.matchAll(/(?<![^\s'"`(,;])\/\*{1,2}(?=[ \t\n])/g)) {
+    if (m.index < from) continue // inside the comment just read
+    const body = m.index + m[0].length
+    const end = text.indexOf('*/', body)
+    if (end < 0) break
+    out += text.slice(from, m.index) + ' ' + text.slice(body, end).replace(/^([ \t]*)\*(?=\s|$)/gm, '$1 ')
+    // the closer goes only where it stands alone too (`x*/`, `*/y` stay as they are)
+    const alone = /\s/.test(text[end - 1]) && !/[^\s'"`),;]/.test(text[end + 2] ?? ' ')
+    from = alone ? end + 2 : end
+  }
+  return out + text.slice(from)
 }
 
 // GATEOPENFORMS1118 (Dani, #2883 review): run forms of a file this command writes that laterRuns alone does not see.
@@ -2934,13 +3002,16 @@ export function liveSubstitutions(cmd) {
       continue
     }
     if (c === '$' && s[i + 1] === '(' && s[i + 2] !== '(') {
+      // F21: a `)` that ends a case pattern does not end the substitution (self-pace-gate.mjs substEnd)
       let j = i + 2
       let depth = 1
+      const cases = caseTracker(s)
       while (j < s.length && depth > 0) {
         if (s[j] === '\\') { j += 2; continue }
         if (s[j] === "'") { const e = s.indexOf("'", j + 1); j = e < 0 ? s.length : e + 1; continue }
         if (s[j] === '(') depth++
-        else if (s[j] === ')') depth--
+        else if (s[j] === ')') { if (!cases.pattern(depth)) depth-- }
+        else cases.see(j, depth)
         j++
       }
       const inner = s.slice(i + 2, j - 1)
@@ -4676,8 +4747,9 @@ export function installFileDeny(command, opts = {}) {
         const shellRunsOnlyJudge = () => shellRunsOnly(segs, k, spellings, text) && (!literalNamed || shellRunsOnly(segs, k, targets, text))
         const shellRunsOnlyLater = () => shellRunsOnly(segs, k, targets, text) || shellRunsOnly(segs, k, spellings, text)
         // judged at the cwd and, after a cd that may have failed, at the old directory too (INSTRFILES1104 A)
+        const read = withoutCommentMarks(text, segs, k, spellings)
         const judge = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           // The ancestor-only pass reads the text as shell (its cd followed). It holds only when a shell is what runs
@@ -4691,7 +4763,7 @@ export function installFileDeny(command, opts = {}) {
         // names the install root's subdirectories without running them). A later cd that cannot be followed is read as
         // its inline form is (PATHGLOBSPLIT1105).
         const judgeLater = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           return hits.length > 0 && shellRunsOnlyLater() && (!ancestorOnlyHolds(text) || dirChangeInScript(text))
@@ -5748,7 +5820,7 @@ export function gateDecision(toolName, toolInput, opts = {}) {
       const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
       if (alt.deny) return alt
     }
-    return decide(toolName, toolInput, opts)
+    return bothCaseReadings(() => decide(toolName, toolInput, opts), (r) => r.deny)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
