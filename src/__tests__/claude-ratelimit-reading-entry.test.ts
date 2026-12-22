@@ -13,6 +13,11 @@ let planCount = 0
 vi.mock('../web/claude-plans.js', () => ({
   readClaudePlans: () => Array.from({ length: planCount }, (_, i) => ({ id: `p${i}`, label: `p${i}`, tokenSecretId: `claude-plan-token-p${i}` })),
 }))
+// The main agent is on a recorded plan; without one see claude-ratelimit-reading-unrecorded.test.ts (ISSUE3746QUOTABLIND1222).
+vi.mock('../web/claude-plans-state.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../web/claude-plans-state.js')>()),
+  surelyNoRecordedPlan: () => false,
+}))
 const probeMock = vi.fn(async (_token: string, _opts?: unknown) => ({
   ok: true as const, httpStatus: 200,
   usage: { fiveHour: { usedPercent: 35, resetsAt: Math.floor(Date.now() / 1000) + 3600, status: 'allowed' }, sevenDay: null, overallStatus: 'allowed', representativeClaim: null },
