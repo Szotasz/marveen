@@ -1254,6 +1254,28 @@ describe('an array assignment element reaching a recorded path', () => {
     expect(inEnv(`sh $HOME/dl/install.sh`, file).allow).toBe(true)
     expect(decide(`sh $HOME/dl/install.sh`, W, { home: D(), allowed: none, env: {}, ledger: [{ path: file, real: file }] }).allow).toBe(false)
   }))
+  it('is refused where PATH takes the folder it lies in', () => inDl((_dir, file) => {
+    const d = `${D()}/dl`
+    deniedAll(file, [`PATH=${d}:$PATH install.sh`, `PATH="$PATH:${d}/" install.sh`, `env PATH=${d}:/bin install.sh`, `PATH=${d}:$PATH make`,
+      `export PATH=${d}:$PATH; install.sh`, `export FOO=1 PATH=${d}:$PATH; install.sh`, `typeset -x PATH=${d}:$PATH; install.sh`, `PATH=$PATH:${d}; export PATH; install.sh`,
+      `PATH+=:${d}; install.sh`, `export PATH+=:${d}; install.sh`, `path=(${d} $path); install.sh`, `path+=(${d}); install.sh`, `path+=${d}; install.sh`,
+      `d=${d}; export PATH=$d:$PATH; install.sh`, `p=${d}:$PATH; PATH=$p install.sh`, `for d in ${d}; do PATH=$d:$PATH; done; install.sh`,
+      `cd ${D()} && PATH=dl:$PATH install.sh`, `cd ${d} && PATH=.:$PATH install.sh`, `cd ${d} && PATH=:$PATH install.sh`, `cd ${d} && export PATH=$PWD:$PATH && install.sh`, `cd ${D()} && PATH=\${PWD}/dl:$PATH install.sh`, `(export PATH=${d}:$PATH; install.sh)`,
+      `sh -c "PATH=${d}:$PATH; install.sh"`])
+    const link = join(D(), 'lnk')
+    symlinkSync(join(D(), 'dl'), link)
+    try { deniedAll(file, [`PATH=${link}:$PATH install.sh`]) } finally { rmSync(link) }
+  }))
+  it('stays free where PATH takes another folder, or a word only names PATH', () => inDl((_dir, file) => {
+    for (const cmd of [`PATH=${D()}/x:$PATH install.sh`, `bash -c 'MYPATH=${D()}/dl; ls'`, `bash -c 'path=${D()}/dl; ls'`, `export PATH=/opt/homebrew/bin:$PATH; ls`, `export PATH=$PATH; ls`, `path=(/usr/bin $path); ls`,
+      `MYPATH=${D()}/dl; ls`, `echo PATH=${D()}/dl:$PATH`, `PATH=/usr/bin:/bin ls ${D()}/dl`]) expect(inEnv(cmd, file).allow, cmd).toBe(true)
+    // `$PATH` itself is no new folder, also in a folder that holds a recorded file
+    for (const cmd of [`cd ${D()}/dl && export PATH=$PATH:/usr/sbin; ls`, `cd ${D()}/dl && PATH=/x:\${PATH} ls`]) expect(inEnv(cmd, file).allow, cmd).toBe(true)
+    // a recorded folder is no program: its parent on PATH offers nothing of it
+    expect(judge(`export PATH=${D()}:$PATH; ls`, { env: {}, ledger: [{ path: join(D(), 'dl'), real: realpathSync(join(D(), 'dl')) }] }).allow).toBe(true)
+    expect(judge(`export PATH=${D()}/dl:$PATH; tool`, { env: {}, ledger: [{ path: join(D(), 'dl'), real: realpathSync(join(D(), 'dl')) }] }).allow).toBe(false)
+    expect(judge(`b=dl; export PATH=${D()}/$b/bin:$PATH; ls`, { env: {}, ledger: [{ path: join(D(), 'dl'), real: realpathSync(join(D(), 'dl')) }] }).allow).toBe(false)
+  }))
   it('is refused where a default or an alternative makes the path', () => inDl((_dir, file) => {
     deniedAll(file, [`sh ${D()}/d\${zz:-l}/install.sh`, `sh ${D()}/d\${zz-l}/install.sh`, `sh ${D()}/d\${zz:=l}/install.sh`, `sh ${D()}/dl\${zz:+x}/install.sh`,
       `a=dl; sh ${D()}/\${a:-x}/install.sh`, `a=; sh ${D()}/\${a:-dl}/install.sh`, `a=q; sh ${D()}/\${a:+dl}/install.sh`, `sh ${D()}/d\${1:-l}/install.sh`])
