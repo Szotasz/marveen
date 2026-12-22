@@ -1551,6 +1551,36 @@ function shellRunsOnly(segs, k, targets, text) {
   return seen
 }
 
+// GATEKDOC1222: the text of a written script that only a python, node, perl, ruby or php runs, without the marks of the block
+// comments in it: an opener that stands alone (`/*`, `/**`), its closer, and the `*` that starts a line between them. A script
+// that edits Kotlin, Java, JS or CSS holds them, and none is a path there. What the comment says is still read, and so is an
+// opener with no closer after it, a mark that goes on (`/**/x`, `/*x`, `*/x`), and every text a shell may run.
+const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
+function withoutCommentMarks(text, segs, k, targets) {
+  let seen = false
+  for (const s of segs.slice(k + 1)) {
+    if (!targets.some((t) => [s.own, ...s.bodies].join('\n').includes(t))) continue
+    const words = shellWords(s.own)
+    const script = words?.slice(1).find((w) => !w.value.startsWith('-'))
+    if (!words?.length || s.bodies.length || !CODE_INTERPRETER_RX.test(words[0].value) || !script || !targets.includes(script.value)) return text
+    seen = true
+  }
+  if (!seen) return text
+  let out = ''
+  let from = 0
+  for (const m of text.matchAll(/(?<![^\s'"`(,;])\/\*{1,2}(?![^\s'"`),;])/g)) {
+    if (m.index < from) continue // inside the comment just read
+    const body = m.index + m[0].length
+    const end = text.indexOf('*/', body)
+    if (end < 0) break
+    out += text.slice(from, m.index) + ' ' + text.slice(body, end).replace(/^([ \t]*)\*(?=\s|$)/gm, '$1 ')
+    // the closer goes only where it stands alone too (`x*/`, `*/y` stay as they are)
+    const alone = /\s/.test(text[end - 1]) && !/[^\s'"`),;]/.test(text[end + 2] ?? ' ')
+    from = alone ? end + 2 : end
+  }
+  return out + text.slice(from)
+}
+
 // GATEOPENFORMS1118 (Dani, #2883 review): run forms of a file this command writes that laterRuns alone does not see.
 // The file is run
 //   (a) through a copy under another name: cp/mv/ln/install/rsync/ditto with the file as a source, or a text tool
@@ -4713,8 +4743,9 @@ export function installFileDeny(command, opts = {}) {
         const shellRunsOnlyJudge = () => shellRunsOnly(segs, k, spellings, text) && (!literalNamed || shellRunsOnly(segs, k, targets, text))
         const shellRunsOnlyLater = () => shellRunsOnly(segs, k, targets, text) || shellRunsOnly(segs, k, spellings, text)
         // judged at the cwd and, after a cd that may have failed, at the old directory too (INSTRFILES1104 A)
+        const read = withoutCommentMarks(text, segs, k, spellings)
         const judge = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           // The ancestor-only pass reads the text as shell (its cd followed). It holds only when a shell is what runs
@@ -4728,7 +4759,7 @@ export function installFileDeny(command, opts = {}) {
         // names the install root's subdirectories without running them). A later cd that cannot be followed is read as
         // its inline form is (PATHGLOBSPLIT1105).
         const judgeLater = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           return hits.length > 0 && shellRunsOnlyLater() && (!ancestorOnlyHolds(text) || dirChangeInScript(text))

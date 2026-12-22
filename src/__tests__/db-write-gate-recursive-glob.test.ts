@@ -1,6 +1,7 @@
 // GATEKDOC1222. How the db-write-gate reads a pattern:
 // 1. a `**` segment before another one stands for any number of directories (none too), as the shell that expands it does;
 //    a word whose only `**` is its last segment is read as before: one level, like `*`.
+// 2. a block comment's marks in a script that only an interpreter runs are no paths (a script that edits Kotlin or CSS).
 // The decision function only reads paths: nothing here writes a real config.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
@@ -76,4 +77,32 @@ describe('1. ** before another segment is any number of directories', () => {
     ['a protected file of any agent', 'cp x @ROOT@/agents/**/agent-config.json'],
     ['a folder that holds a protected file, no level between', 'rm -rf @ROOT@/agents/**/samu'],
   ])('denied for a sub-agent: %s', (_n, c) => { expect(asSub(c)).toMatchObject({ deny: true }) })
+})
+
+describe('2. a block comment in a script an interpreter runs names no path', () => {
+  const edit = (t: string) => `s = open('@B@/wt/F.kt').read()\ns = s.replace('a', '''${t}''')\nopen('@B@/wt/F.kt', 'w').write(s)`
+  it.each([
+    ['one line', written(edit('/** doc */'))],
+    ['many lines', written(edit('    /**\n     * Doc.\n     */\n    fun f() = 1'))],
+    ['the plain mark', written(edit('/* doc */'))],
+    ['two comments', written(edit('/** a */ x\n/** b */ y'))],
+    ['a node script', "cat > @B@/wt/x.mjs <<'EOF'\n/** doc */\nconsole.log(1)\nEOF\nnode @B@/wt/x.mjs"],
+    ['run after a cd', written(edit('/** doc */'), 'cd @ROOT@/agents && python3 @B@/wt/x.py')],
+  ])('free for both: %s', (_n, c) => {
+    expect(asSub(c)).toEqual({ deny: false })
+    expect(asMain(c)).toEqual({ deny: false })
+  })
+
+  it.each([
+    ['an opener with no closer is a pattern', written("import glob\nglob.glob('/**', recursive=True)")],
+    ['a pattern that goes on after the opener', written("s = '/** doc */'\nimport glob\nglob.glob('/**/store/autonomy-config.json', recursive=True)")],
+    ['such a pattern with a closer after it', written("import glob\nglob.glob('/**/store/autonomy-config.json', recursive=True)\ns = 'end */'")],
+    ['a protected path inside the comment', written(edit('/** @ROOT@/store/autonomy-config.json */'))],
+    ['a protected path after the comment', written("s = '/** doc */'\nopen('@ROOT@/store/autonomy-config.json', 'w')")],
+    ['a shell runs the file', written('# /** doc */\nrm -rf /**', 'bash @B@/wt/x.py')],
+    ['a shell runs it too', written("s = '/** doc */'", 'python3 @B@/wt/x.py; sh @B@/wt/x.py')],
+  ])('denied for both: %s', (_n, c) => {
+    expect(asSub(c)).toMatchObject({ deny: true })
+    expect(asMain(c)).toMatchObject({ deny: true })
+  })
 })
