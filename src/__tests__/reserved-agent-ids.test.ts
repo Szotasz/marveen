@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { FIXED_RESERVED_AGENT_IDS, MESSAGE_LAYER_RESERVED_AGENT_IDS, AGENT_ROUTE_RESERVED_IDS, COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID } from '../web/sanitize.js'
+import { FIXED_RESERVED_AGENT_IDS, MESSAGE_LAYER_RESERVED_AGENT_IDS, AGENT_ROUTE_RESERVED_IDS, COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, NOTIFY_SCRIPT_SENDER_ID, OWNER_ALERT_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from '../web/sanitize.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../web/system-directive.js'
 import { HEARTBEAT_AGENT_ID, VOICE_CHANNEL_ID, RESERVED_AGENT_IDS } from '../config.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../channel-coordinator/ingest.js'
@@ -23,6 +23,10 @@ describe('RESERVED_AGENT_IDS', () => {
       COMPANION_SENDER_ID,
       // CODEXGROMZOCH1213: the Gromzo bridge's two sender ids
       GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID,
+      // TELEGRAMCODEX: the Telegram Codex bridge's two sender ids
+      TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID,
+      // NOTIFYGROMZOFOLLOW1218: the owner-alert relay's two sender ids
+      OWNER_ALERT_SENDER_ID, NOTIFY_SCRIPT_SENDER_ID,
     ])
     const messageLayer = RESERVED_AGENT_IDS.filter((id) => !AGENT_ROUTE_RESERVED_IDS.includes(id))
     expect([...messageLayer].sort()).toEqual([...owned].sort())

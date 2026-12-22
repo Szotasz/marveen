@@ -1473,15 +1473,14 @@ main {
    AFTER that block: both selectors have the same specificity. */
 .kanban-card[data-aging] { border-left-color: var(--card-aging-color); }
 
-/* Aging badge: hourglass + day/hour counter, top-right (left of the ⚡ action) */
+/* Aging badge: hourglass + day/hour counter, top-right. It floats, so the title
+   wraps beside it; the right margin leaves room for the ⚡ action. */
 .kanban-card-aging-badge {
-  position: absolute;
-  top: 6px;
-  right: 28px;
+  float: right;
+  margin: 2px 24px 0 8px;
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
-  pointer-events: none;
   white-space: nowrap;
 }
 
@@ -2018,6 +2017,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .agent-model-badge.haiku { background: var(--success-soft); color: var(--success); }
 /* The agent's custom provider was deleted: it will not start until it gets another model. */
 .agent-model-badge.provider-missing { background: var(--danger-soft); color: var(--danger); }
+/* MODELUPGRADEHINT1216: a newer Claude model of the same family is available (the tooltip says which). */
+.agent-model-badge.newer { background: transparent; border: 1px solid var(--accent); color: var(--accent); cursor: help; }
+/* The same hint under the model picker in the agent settings, with its "Switch" button. */
+.model-newer-row:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; font-size: 12px; color: var(--accent); }
+.model-newer-row .btn-secondary { width: auto; padding: 2px 10px; font-size: 12px; }
 
 /* Context-window-used badge (Agents grid card). Tiers mirror context-guard's
    own default actPct/hardPct (90%/97%) -- see contextPctBadgeHtml in app.js. */
@@ -2397,6 +2401,14 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-color: rgba(200, 140, 40, 0.3);
 }
 .tg-notice-warn svg { color: #c88c28; }
+/* A new agent's Overview: no channel yet (text, button to the Channel tab, close). */
+.agent-no-channel-notice { align-items: center; margin: 0 0 16px; padding: 10px 14px; }
+.agent-no-channel-notice span { flex: 1 1 180px; min-width: 0; }
+.agent-no-channel-notice button { flex-shrink: 0; width: auto; }
+@media (max-width: 600px) {
+  .agent-no-channel-notice { flex-wrap: wrap; }
+  .agent-no-channel-notice .btn-secondary { order: 1; }
+}
 
 .tg-pairing-section {
   margin-top: 20px;
@@ -6833,6 +6845,21 @@ a.oss-inv-name:hover { text-decoration: underline; }
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.confirm-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 18px;
+  padding: 8px 10px;
+  font-size: 14px;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.confirm-dialog p.confirm-dialog-hint {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
 .settings-reset-confirm-keys {
   list-style: none;
   margin: 0 0 20px;
@@ -6890,6 +6917,17 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 0;
   padding: 10px 20px;
   font-size: 14px;
+}
+/* Three buttons of that width do not fit a phone: Cancel hung out of the dialog. */
+@media (max-width: 480px) {
+  .confirm-dialog-actions-three { flex-wrap: wrap; }
+  .confirm-dialog-actions-three .btn-primary,
+  .confirm-dialog-actions-three .btn-danger,
+  .confirm-dialog-actions-three .btn-secondary {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 10px 12px;
+  }
 }
 .settings-group-actions {
   display: flex;
@@ -8427,6 +8465,8 @@ body {
 .auth-device-name { color: var(--text); font-weight: 600; }
 .auth-device-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auth-device-row .auth-device-revoke { margin-left: auto; flex-shrink: 0; }
+.auth-operator-switch { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; font-size: 13px; cursor: pointer; }
+.auth-operator-switch input { flex-shrink: 0; margin: 2px 0 0; }
 .auth-device-mint { margin-top: 10px; }
 .auth-device-minted-row { flex-direction: row; max-width: none; }
 .auth-device-minted-row input { flex: 1; font-family: var(--mono, monospace); font-size: 12px; }
@@ -8850,6 +8890,31 @@ body {
 .ac-step.ac-failed { color: var(--danger); font-weight: 600; }
 .ac-step.ac-failed::after { content: " \2717"; }
 .ac-panel-slot:empty { display: none; }
+.ac-lock-why { flex-basis: 100%; margin: 0; }
+/* MIOPKGUPDBTN1217: the package update dialog (V9: full width on a phone). */
+.ac-upd { max-width: 760px; }
+.ac-upd-body, .ac-upd-decide, .ac-upd-steps { display: flex; flex-direction: column; gap: 12px; }
+.ac-upd-body p { margin: 0; font-size: 14px; }
+.ac-note { color: var(--text-secondary); background: var(--accent-soft); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; }
+.ac-upd-all summary, .ac-upd-text summary { cursor: pointer; font-size: 13px; padding: 4px 0; }
+.ac-upd-del { font-weight: 600; }
+.ac-upd-head { margin: 4px 0 0; font-size: 15px; font-weight: 600; }
+.ac-upd-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ac-upd-item[hidden] { display: none; }
+.ac-upd-path { font-family: var(--font-mono, monospace); font-size: 13px; overflow-wrap: anywhere; }
+.ac-upd-changed { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-sm); padding: 2px 8px; }
+.ac-choices { display: flex; gap: 8px; }
+.ac-choice { flex: 1; text-align: left; padding: 10px 12px; min-height: 44px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.ac-choice-on { border: 2px solid var(--accent); background: var(--accent-soft); }
+.ac-choice-sub { font-size: 12px; color: var(--text-muted); }
+.ac-upd-text pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; background: var(--bg-code); border-radius: var(--radius-sm); padding: 10px 12px; margin: 6px 0 0; max-height: 320px; overflow: auto; }
+.ac-upd-foot { align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 12px; }
+.ac-upd-hint { margin-right: auto; }
+.ac-upd .ac-actions .btn-primary { width: auto; }
+@media (max-width: 640px) {
+  .ac-upd-overlay .modal.ac-upd { width: 100%; max-width: 100%; max-height: 100vh; border-radius: 0; }
+  .ac-choices { flex-direction: column; }
+}
 @media (max-width: 640px) {
   .ac-list { grid-template-columns: 1fr; }
   .ac-panel { max-width: none; }

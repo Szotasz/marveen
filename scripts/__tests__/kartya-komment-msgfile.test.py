@@ -10,6 +10,7 @@ egyik nevre, mikozben az uzenet egy masikhoz megy, es mindket allitas zold lenne
 
 Futtatas:  python3 scripts/__tests__/kartya-komment-msgfile.test.py
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import json, os, sqlite3, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 

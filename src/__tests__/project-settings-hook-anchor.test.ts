@@ -90,6 +90,8 @@ const EXPECTED: Record<string, string[]> = {
     'outgoing-copy-gate.py @ .*send_draft.*|.*update_draft.*|.*create_draft.*|.*reply_all.*|.*send_gmail_message.*|.*draft_gmail_message.*|.*[Gg][Mm][Aa][Ii][Ll].*send_message.*|.*[Gg][Mm][Aa][Ii][Ll].*reply.*|.*[Gg][Mm][Aa][Ii][Ll].*forward.*|.*send[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]draft.*|.*send[-_]draft[-_]message.*|.*reply[-_]mail[-_]message.*|.*reply[-_]all[-_]mail[-_]message.*|.*forward[-_]mail[-_]message.*|.*reply[-_]shared[-_]mailbox[-_]mail.*|.*reply[-_]all[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]calendar[-_]event.*|.*reply[-_]to[-_]group[-_]thread.*|.*draft[-_]email.*|.*create[-_]shared[-_]mailbox[-_]draft.*|.*create[-_]reply[-_]draft.*|.*create[-_]reply[-_]all[-_]draft.*|.*create[-_]forward[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]all[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]forward[-_]draft.*|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*',
     'outgoing-copy-gate.py @ mcp__plugin_telegram_telegram__reply|mcp__plugin_telegram_telegram__edit_message',
     'outgoing-copy-gate.py @ mcp__plugin_discord_discord__reply|mcp__plugin_discord_discord__edit_message',
+    'outgoing-copy-gate.py @ mcp__plugin_teams_teams__reply|mcp__plugin_teams_teams__edit_message|mcp__plugin_teams_teams__create_poll|mcp__plugin_teams_teams__dm_member|mcp__plugin_teams_teams__post_to_channel|mcp__plugin_teams_teams__send_file|mcp__plugin_teams_teams__send_activity_notification|mcp__plugin_teams_teams__status_update|mcp__plugin_teams_teams__create_planner_task|mcp__plugin_teams_teams__create_channel',
+    'outgoing-copy-gate.py @ mcp__plugin_gromzo-channel_gromzo__reply|mcp__plugin_gromzo-channel_gromzo__decision_post',
     'outgoing-copy-gate.py @ mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message',
     'email-approval-gate.py @ Bash',
     'email-approval-gate.py @ .*send_email.*',
@@ -98,6 +100,9 @@ const EXPECTED: Record<string, string[]> = {
     'email-approval-gate.py @ .*[Gg]mail.*__.*',
     'email-approval-gate.py @ .*draft_email.*',
     'email-approval-gate.py @ .*send_draft.*|.*update_draft.*|.*create_draft.*|.*reply_all.*|.*send_gmail_message.*|.*draft_gmail_message.*|.*[Gg][Mm][Aa][Ii][Ll].*send_message.*|.*[Gg][Mm][Aa][Ii][Ll].*reply.*|.*[Gg][Mm][Aa][Ii][Ll].*forward.*|.*send[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]draft.*|.*send[-_]draft[-_]message.*|.*reply[-_]mail[-_]message.*|.*reply[-_]all[-_]mail[-_]message.*|.*forward[-_]mail[-_]message.*|.*reply[-_]shared[-_]mailbox[-_]mail.*|.*reply[-_]all[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]calendar[-_]event.*|.*reply[-_]to[-_]group[-_]thread.*|.*draft[-_]email.*|.*create[-_]shared[-_]mailbox[-_]draft.*|.*create[-_]reply[-_]draft.*|.*create[-_]reply[-_]all[-_]draft.*|.*create[-_]forward[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]all[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]forward[-_]draft.*|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*',
+    // Card e810b0da (wiring plan 78); GSHAREDFOLDERGATE1219: every google-drive
+    // and drive-google tool, each classified by the gate's own GDRIVE_TOOLS table.
+    'calendar-invite-gate.py @ ^mcp__(.*[-_])?(google-drive__.*|calendar-google__.*|google-calendar__.*|drive-google__.*)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events)$',
     'channel-image-resize.sh @ Read', 'egress-gate.mjs @ WebFetch', 'memory-frontmatter-gate.py @ Write|Edit|MultiEdit',
     'memory-frontmatter-bash-gate.py @ Bash',
     // APPROVALDBGATE1030: security tables, the database file, the install's gate wiring
@@ -114,11 +119,16 @@ const EXPECTED: Record<string, string[]> = {
     // WOOWEBHOOKGATE1130: a WooCommerce webhook's delivery_url must be on the host
     // allowlist (store/woo-webhook-allowed-hosts.json); fail-closed tail.
     'woo-webhook-egress-gate.mjs @ ^mcp__.*__(create|update)_webhook$',
+    // GHCOMMENTMALWARE1220: nothing fetched from a foreign source is run (download
+    // ledger store/download-ledger.jsonl, owner list store/download-allowed.json); fail-closed tail.
+    'download-exec-gate.mjs @ Bash',
   ],
   Stop: ['marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py', 'slack_progress_clear.py', 'login-lost-alert.py'],
   StopFailure: ['ledger-turn-failure.py', 'login-lost-alert.py'],
   SessionStart: [
-    'ledger-replay.py @ startup|resume|clear', 'taskstate-replay.py @ compact|resume|clear',
+    // The conversation replay also runs after a compact (compact mode: background
+    // context, fail-closed trust wrapping), #3564.
+    'ledger-replay.py @ startup|resume|clear|compact', 'taskstate-replay.py @ compact|resume|clear',
     'clear-replay.py @ clear', 'marveen-commands.py',
   ],
   SessionEnd: ['clear-capture.py'],

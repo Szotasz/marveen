@@ -16,7 +16,8 @@ Entry point: scripts/marveen-api.sh (the allow-listed command), which runs this 
 `message` verb is handled there, by the existing scripts/agent-msg.sh.
 
 Exit codes: 0 = HTTP 2xx; 1 = the server answered with a non-2xx status (the body is printed to
-stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer.
+stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer;
+4 = schedule-propose only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
 """
 import datetime
 import json
@@ -33,17 +34,30 @@ BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CATEGORIES = ('hot', 'warm', 'cold', 'shared')
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 ID_RE = re.compile(r'^[0-9]{1,18}$')
+# TASKRUNSWINDOW1214: an epoch in SECONDS, as the /api/task-runs route takes it (12 digits at most: a millisecond
+# value by mistake is refused here, before anything is sent).
+EPOCH_S_RE = re.compile(r'^[0-9]{1,12}$')
+TASK_RUNS_MAX_LIMIT = 5000  # src/web/routes/schedules.ts TASK_RUNS_MAX_LIMIT
 # DASHUSERGATE1123: a dashboard login name (routes/auth.ts USERNAME_RE).
 DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
+SETTING_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]{1,63}$')
+# SKILLAPPROVEGZ1221: a quarantined skill's id (src/web/skill-quarantine.ts ID_RE)
+PENDING_SKILL_ID_RE = re.compile(r'^[a-z0-9-]{1,80}--[0-9a-f]{12}$')
+# GSETTINGGROMZO1220: the gate's FOLDER_ID_RX (scripts/hooks/calendar-invite-gate.py) and config-registry.ts DRIVE_FOLDER_ID_RX
+DRIVE_FOLDER_ID_RE = re.compile(r'^[A-Za-z0-9_-]{10,100}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
 MAX_AGE_RE = re.compile(r'^[1-9][0-9]{0,5}$')
+# kanban-stuck --planned-days / --active-days: a positive whole number of days (the route takes any positive number)
+DAYS_RE = re.compile(r'^[1-9][0-9]{0,4}$')
 CONSUME_MAX_WINDOW_S = 24 * 3600   # src/db.ts CATEGORY_CONSUME_MAX_WINDOW_S
 # SKILLSPLIT1101: the server's rule (skill-quarantine.ts PROPOSED_FILE_RE) for the file name part.
 REF_FILE_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,99}\.md$')
 # a card id is one path segment: no '/', '.', '?' or '#', so it cannot leave /api/kanban/<id>/
 CARD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+# A scheduled task's name, as GET /api/task-runs accepts it (TASKRUNSWINDOW1214).
+TASK_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
 # the status set belongs to the server; this only keeps the value one plain token
 STATUS_RE = re.compile(r'^[a-z][a-z_]{1,31}$')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
@@ -102,8 +116,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (--supersedes: your own older memories this one replaces; the server retracts them)
   memory-retract <memory-id> <agent>
                 (takes back your own memory: it leaves the lists and the search, it is not deleted)
-  memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--json]
+  memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--offset <n>] [--json]
                 (search and list print one row per memory, the content whole; --json prints the raw answer)
+                (a page holds at most 200 rows, the most recently read first; --offset skips that many to read the next)
   memory-get <memory-id>
                 (read only: one memory by its id, the full text)
   memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
@@ -117,20 +132,40 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  without it the server's default window applies)
   skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
                 (each --ref-file goes as references/<its file name>, markdown only)
+  skill-approval-request <agent> <pending-skill-id>
+                (POST /api/skills/pending/<id>/request-approval, the main agent only: the owner approves the quarantined
+                 skill on a Gromzo card; the server reads the skill itself. One skill, one card. <agent>: the requester,
+                 a registered agent name, shown on the card as not verified)
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
-  messages-list <agent> [--status pending|done] [--limit <n>]
-                (read only: the agent's message queue, newest first; --status done filters the last <n> on this side)
+  schedule-propose <agent> <task> <changes-json-file>
+                (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
+                 of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
+                 open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear)
+                (POST /api/setting-proposals, the main agent only; today the one key is OWNER_DRIVE_FOLDER, the value a Drive
+                 folder ID, --clear to remove the setting. Nothing is written here: only the owner's Gromzo approval writes it)
+  drive-folder-allow <agent> <request-json-file>
+                (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
+                 id>", "name": "<name>"}, ...]} (1..12 IDs) or {"list": "source", "path": "<absolute local folder>", "name":
+                 "<name>"}. Nothing is written here: only the owner's Gromzo approval adds the rows to the Drive gate's lists)
+  messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
+                (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
+                 --before <msg-id>: the page of older messages, the route returns at most 200 per call)
   kanban-create <assignee> <low|normal|high|urgent> <title-file>
   kanban-move <card-id> <status> [--expected-status <s>] [--evidence-file <file>] [--actor <name>]
   kanban-claim <card-id> <agent> [--ttl <seconds>]
   kanban-release <card-id> <agent>
-  kanban-comment <card-id> <author> <content-file> [--json]
+  kanban-comment <card-id> <author> <content-file> [--json] [--automated]
                 (prints the answer without the echoed content; --json prints it whole)
+                (--automated: a machine-written comment (a scheduled round's note); kanban-stuck does not count it as work)
   kanban-comments <card-id> [--since <comment-id>] [--limit <n>] [--json]
                 (read only: the card's comments, oldest first, one per row '#id author time' then the whole text; --since keeps the ids after it, --limit the first <n> of those)
   kanban-archive <card-id> [--actor <name>]
+  kanban-stuck [--planned-days <n>] [--active-days <n>] [--json]
+                (read only: the cards started and then left idle, the server's JSON answer as it came; --json: the same)
+                (<n> is a positive whole number of days; without the option the server's default, 7 planned / 3 active)
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
   vault-logins <agent>
                 (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
@@ -150,6 +185,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   daily-log-read <agent> [--date YYYY-MM-DD]
                 (without --date: today on this machine's clock; the server's own default is the UTC day)
   memory-backfill
+  task-runs --since <epoch-seconds> [--until <epoch-seconds>] [--name <task>] [--limit <n>]
+                (read only: every scheduled task's runs in the window, oldest first, ts in MILLISECONDS as stored;
+                 JSON {since, until, name, limit, truncated, runs}; limit 1..5000, default 1000)
   promise-add <agent> <to-whom> <due> <what-file> [--card <id>]
                 (the promise log: records that the agent promised the file's text to <to-whom> by <due>, decimal epoch SECONDS only; API requires due >= server now - 60)
   promise-close <id> <agent> done|withdrawn <reason-file>
@@ -530,9 +568,13 @@ def build_request(verb, args):
     if verb == 'memory-list':
         as_json = take_flag(args, '--json')
         limit = take_opt(args, '--limit')
+        offset = take_opt(args, '--offset')
         agent, category = positional(args, 2, verb)
         check(agent, NAME_RE, 'agent name')
         q = {'agent': agent, 'category': check_category(category), 'limit': check(limit or '40', ID_RE, 'limit')}
+        # DREAMLISTCAP1217: the route caps a page at 200 rows; --offset lets a caller read the rest, page by page
+        if offset is not None:
+            q['offset'] = check(offset, ID_RE, 'offset')
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json}
     if verb == 'memory-get':
         # APIVERBS1123: follow a memory pointer by id (GET /api/memories/:id), read only.
@@ -596,7 +638,8 @@ def build_request(verb, args):
             if not isinstance(payload, dict) or not payload:
                 fail_usage('approval-request: the payload file must hold a non-empty JSON object')
             body['action_payload'] = json.dumps(payload, ensure_ascii=False)
-        return 'POST', '/api/approvals', body, headers, {}
+        # GSHAREDFOLDERGATE1219: a gate-shaped request the dashboard refuses (422/503) is printed in full, recipe included
+        return 'POST', '/api/approvals', body, headers, {'gate_refusal': True}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')
@@ -618,6 +661,52 @@ def build_request(verb, args):
                 fail_usage(f'invalid max age seconds: {max_age!r} (at most {CONSUME_MAX_WINDOW_S})')
             body['max_age_seconds'] = int(max_age)
         return 'POST', f'/api/approvals/{approval_id}/consume', body, headers, {}
+    if verb == 'schedule-propose':
+        # SCHEDPROPOSAL1126: the route takes a sub-agent's own token (it files an owner approval, writes nothing). The
+        # caller's token and name go as for every verb, so the proposal counts against the CALLER's open slots.
+        agent, task, changes_file = positional(args, 3, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(task, NAME_RE, 'task name')
+        try:
+            changes = json.loads(read_text(changes_file))
+        except ValueError as e:
+            fail_usage(f'schedule-propose: {changes_file} is not valid JSON ({e})')
+        if not isinstance(changes, dict) or not changes:
+            fail_usage('schedule-propose: the file must hold a non-empty JSON object of the changes')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
+    if verb == 'setting-propose':
+        # GSETTINGGROMZO1220: the server checks the key and the value's shape; the owner approves in the Gromzo app
+        if take_flag(args, '--clear'):
+            agent, key = positional(args, 2, verb)
+            value = ''
+        else:
+            agent, key, value = positional(args, 3, verb)
+            check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
+        check(agent, NAME_RE, 'agent name')
+        check(key, SETTING_KEY_RE, 'setting key')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/setting-proposals', {'key': key, 'value': value, 'requested_by': agent}, headers, {}
+    if verb == 'drive-folder-allow':
+        # DRIVELISTGZ1221: the server checks every ID and the folder; the owner approves in the Gromzo app
+        agent, request_file = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        try:
+            request = json.loads(read_text(request_file))
+        except ValueError as e:
+            fail_usage(f'drive-folder-allow: {request_file} is not valid JSON ({e})')
+        if not isinstance(request, dict) or request.get('list') not in ('target', 'source') or 'requested_by' in request:
+            fail_usage('drive-folder-allow: the file must hold {"list": "target", "folders": [...]} or {"list": "source", "path": ..., "name": ...}')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/drive-folder-allow', dict(request, requested_by=agent), headers, {}
+    if verb == 'skill-approval-request':
+        # SKILLAPPROVEGZ1221: the body names only the requester (setting-propose's pattern); the server reads the
+        # quarantined skill and its hash itself
+        agent, pending_id = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(pending_id, PENDING_SKILL_ID_RE, 'pending skill id')
+        headers['X-Agent-Id'] = agent
+        return 'POST', f'/api/skills/pending/{pending_id}/request-approval', {'requested_by': agent}, headers, {}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
         # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.
@@ -659,6 +748,7 @@ def build_request(verb, args):
         # the last <limit> messages the route returns (it has no done filter).
         status = take_opt(args, '--status')
         limit = take_opt(args, '--limit')
+        before = take_opt(args, '--before')
         (agent,) = positional(args, 1, verb)
         check(agent, NAME_RE, 'agent name')
         if status is not None and status not in ('pending', 'done'):
@@ -666,8 +756,41 @@ def build_request(verb, args):
         q = {'agent': agent, 'limit': check(limit or '50', ID_RE, 'limit')}
         if status == 'pending':
             q['status'] = 'pending'
+        if before is not None:
+            # TASKRUNSWINDOW1214: the page before message <id> (the route's cursor). The route reads it only for an
+            # agent's conversation; the pending queue has no pages, so the pair is refused here rather than ignored.
+            check(before, ID_RE, 'message id')
+            if status == 'pending':
+                fail_usage(f'{verb}: --before pages the conversation; the pending queue is not paged')
+            q['before'] = before
         flags = {'status_filter': 'done'} if status == 'done' else {}
         return 'GET', '/api/messages?' + urllib.parse.urlencode(q), None, headers, flags
+    if verb == 'task-runs':
+        # TASKRUNSWINDOW1214: every task's runs in a time window, read only, oldest first; the answer says
+        # `truncated` when the window held more than --limit rows.
+        since = take_opt(args, '--since')
+        until = take_opt(args, '--until')
+        name = take_opt(args, '--name')
+        limit = take_opt(args, '--limit')
+        positional(args, 0, verb)
+        if since is None:
+            fail_usage(f'{verb}: --since <epoch seconds> is required')
+        check(since, EPOCH_S_RE, 'epoch (seconds, at most 12 digits)')
+        q = {'since': since}
+        if until is not None:
+            check(until, EPOCH_S_RE, 'epoch (seconds, at most 12 digits)')
+            if int(until) <= int(since):
+                fail_usage(f'{verb}: --until must be after --since')
+            q['until'] = until
+        if name is not None:
+            check(name, TASK_NAME_RE, 'task name')
+            q['name'] = name
+        if limit is not None:
+            check(limit, ID_RE, 'limit')
+            if not 1 <= int(limit) <= TASK_RUNS_MAX_LIMIT:
+                fail_usage(f'{verb}: --limit must be 1..{TASK_RUNS_MAX_LIMIT}')
+            q['limit'] = limit
+        return 'GET', '/api/task-runs?' + urllib.parse.urlencode(q), None, headers, {}
     if verb == 'agents-list':
         positional(args, 0, verb)
         return 'GET', '/api/agents', None, headers, {}
@@ -770,14 +893,31 @@ def build_request(verb, args):
         }), None, headers, {'done_since': {'since': int(since), 'team': team}}
     if verb == 'kanban-comment':
         as_json = take_flag(args, '--json')
+        automated = take_flag(args, '--automated')
         card, author, content_file = positional(args, 3, verb)
         check(card, CARD_ID_RE, 'card id')
         check(author, NAME_RE, 'agent name')
         content = read_text(content_file)
         if not content.strip():
             fail_usage('kanban-comment: the content is empty')
+        body = {'author': author, 'content': content}
+        if automated:
+            # KANBANSTUCKURES916: the route marks the comment automated only for a strict JSON true, and the stuck
+            # detector then does not read it as a work-trace. Without the flag the body stays exactly as before.
+            body['automated'] = True
         # The answer echoes the whole comment back; the caller wrote it from its own file.
-        return 'POST', f'/api/kanban/{card}/comments', {'author': author, 'content': content}, headers, {} if as_json else {'drop_echo': 'content'}
+        return 'POST', f'/api/kanban/{card}/comments', body, headers, {} if as_json else {'drop_echo': 'content'}
+    if verb == 'kanban-stuck':
+        # The board's stuck measurement (GET /api/kanban/stuck), read only. The route takes planned_days and
+        # active_days (positive numbers, its defaults 7 and 3); an option left out is left to that default.
+        take_flag(args, '--json')  # the answer is printed raw either way
+        q = {}
+        for opt, key in (('--planned-days', 'planned_days'), ('--active-days', 'active_days')):
+            value = take_opt(args, opt)
+            if value is not None:
+                q[key] = check(value, DAYS_RE, f'{opt} (a positive whole number of days)')
+        positional(args, 0, verb)
+        return 'GET', '/api/kanban/stuck' + ('?' + urllib.parse.urlencode(q) if q else ''), None, headers, {}
     if verb == 'kanban-comments':
         # The comment list had no verb: a card's discussion could not be read without sqlite3 or a token curl.
         as_json = take_flag(args, '--json')
@@ -1019,8 +1159,39 @@ def verb_usage(verb):
             j = i + 1
             while j < len(lines) and lines[j].startswith('                ('):
                 j += 1
-            return '\n'.join(lines[i:j])
+            block = '\n'.join(lines[i:j])
+            # The closing sentence is the one rule a content-file verb's caller must see on a usage error.
+            note = next(l for l in lines if l.startswith('A <content-file>'))
+            return block + '\n' + note if '<content-file>' in block else block
     return 'verbs: ' + ', '.join(re.findall(r'^ {2}([a-z-]+)(?= |$)', USAGE, re.M))
+
+
+def gate_refusal_report(status, text):
+    """GSHAREDFOLDERGATE1219: a 422/503 of POST /api/approvals that the sharing gate's check gave, in full (the
+    recipe's block is longer than the usual 500-character cut, and the agent files again from it). False when the body
+    is not that answer: the caller then prints it as any other failure."""
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(answer, dict) or not isinstance(answer.get('code'), str):
+        return False
+    lines = [f'FAIL: HTTP {status}: {answer["code"]} (retry: {"yes" if answer.get("retry") is True else "no"})']
+    if isinstance(answer.get('message'), str):
+        lines.append(answer['message'])
+    recipe = answer.get('recipe')
+    if isinstance(recipe, dict):
+        if isinstance(recipe.get('anchor'), str):
+            lines.append(f'Anchor (--content-hash): {recipe["anchor"]}')
+        if isinstance(recipe.get('block'), str):
+            lines.append('Owner summary block (into the description VERBATIM):')
+            lines.append(recipe['block'])
+        if isinstance(recipe.get('canon'), str):
+            lines.append('Canonical JSON (the --payload-file content):')
+            lines.append(recipe['canon'])
+    lines.append('Nothing was filed; the description and payload files were kept.')
+    print('\n'.join(lines), file=sys.stderr)
+    return True
 
 
 def card_rows(text):
@@ -1225,8 +1396,10 @@ def main(argv):
                 print('FAIL: sig_ok is not true: the dashboard did not sign this row, so it is not a verified directive.', file=sys.stderr)
                 return 1
         return 0
+    if flags.get('gate_refusal') and status in (422, 503) and gate_refusal_report(status, text):
+        return 1
     print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
-    return 1
+    return 4 if status == flags.get('exit4_on') else 1
 
 
 if __name__ == '__main__':

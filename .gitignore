@@ -30,6 +30,12 @@ reports/
 */**/.claude/
 .config/
 
+# Python venv for the Google Docs helper. docs/google-docs.md tells the
+# operator to create it at exactly this path in the repo root, so without
+# this line a `git add -A` after following our own docs commits a venv.
+.venv-gdocs/
+.venv*/
+
 # Database
 *.db
 *.db-shm
@@ -176,3 +182,6 @@ local-hooks/
 /.codex-cli/
 /.codex-cli.tmp-*/
 /.codex-cli.old-*/
+
+# Install-local extra cases for the send-invocation conformance test (never shipped, never committed)
+/scripts/hooks/send-invocation-cases.local.json

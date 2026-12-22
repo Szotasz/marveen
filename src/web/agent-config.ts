@@ -1,4 +1,4 @@
-import { validateAgentEngine, resolveAgentEngine, codexLaunchValues, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -9,6 +9,7 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 import { parseExtraChannels, wantsGromzo } from './agent-extra-channels.js'
 import { channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { logger } from '../logger.js'
+import { LAUNCHER_CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { safeJoin } from './sanitize.js'
 import { hasPackageManifestFile, isHiddenByInstallMarker, startsWithPackageShell } from './agent-package/marker.js'
 import { isValidModelId, InvalidModelIdError } from '../model-id.js'
@@ -42,10 +43,14 @@ export const DEFAULT_MODEL = DEFAULT_AGENT_MODEL
 export const MODEL_ALIASES: Record<string, string> = {
   'opus': 'claude-opus-5[1m]',
   'sonnet': 'claude-sonnet-5',
+  'sonnet-5-6': 'claude-sonnet-5-6',
+  'sonnet56': 'claude-sonnet-5-6',
   'sonnet-5-5': 'claude-sonnet-5-5',
   'sonnet55': 'claude-sonnet-5-5',
   'sonnet-5': 'claude-sonnet-5',
   'sonnet5': 'claude-sonnet-5',
+  'opus-5-6': 'claude-opus-5-6[1m]',
+  'opus56': 'claude-opus-5-6[1m]',
   'opus-5': 'claude-opus-5',
   'opus5': 'claude-opus-5',
   'haiku': 'claude-haiku-4-5',
@@ -579,6 +584,44 @@ export function readAgentSkillOverrides(name: string): Record<string, string> | 
   return null
 }
 
+// Per-agent extra Claude Code plugins (AGENTEXTRAPLUGINS1218): plugin ids ("<plugin>@<marketplace>") that are
+// switched on in this agent's isolated settings.json on every provision, on top of what the shared
+// ~/.claude/settings.json enables. Without it an agent-only `claude plugin install` lost its enabledPlugins entry
+// at the next start, because the provision copies enabledPlugins from the shared file and never inherits the
+// agent's own. A channel plugin is refused: those stay decided by the channel scope, extraChannels and the Gromzo
+// setting. The check is by plugin NAME, not only by exact id: the same channel plugin from another marketplace
+// ("telegram@<other>") runs the same code, and an enabled channel plugin starts its own poller (heartbeat.ts,
+// 2026-06-02: a second Telegram poller on the same bot token took the main channel down).
+export const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/
+const LAUNCHER_CHANNEL_PLUGIN_NAMES: ReadonlySet<string> = new Set(LAUNCHER_CHANNEL_PLUGIN_IDS.map(id => id.split('@')[0]))
+
+/** null when valid, else the reason. An empty array is valid (it clears the field). */
+export function extraPluginsError(value: unknown): string | null {
+  if (!Array.isArray(value)) return 'extraPlugins must be an array of "<plugin>@<marketplace>" ids'
+  for (const id of value) {
+    if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id)) return `extraPlugins: ${JSON.stringify(id)} is not a "<plugin>@<marketplace>" id`
+    if (LAUNCHER_CHANNEL_PLUGIN_NAMES.has(id.split('@')[0])) return `extraPlugins: ${id} is a channel plugin, set it through the channel config`
+  }
+  return null
+}
+
+// An invalid field is ignored as a whole (no plugin from it is enabled) and said out loud, so a typo cannot pass
+// for "the plugin is on".
+export function readAgentExtraPlugins(name: string): string[] | null {
+  let value: unknown
+  try {
+    value = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).extraPlugins
+  } catch { return null }
+  if (value === undefined || value === null) return null
+  const error = extraPluginsError(value)
+  if (error) {
+    logger.warn({ name, error }, 'agent-config: extraPlugins ignored')
+    return null
+  }
+  const ids = [...new Set(value as string[])]
+  return ids.length ? ids : null
+}
+
 // An empty object or null removes the key.
 export function writeAgentSkillOverrides(name: string, overrides: Record<string, string> | null): void {
   const configPath = join(agentDir(name), 'agent-config.json')
@@ -918,6 +961,10 @@ export interface AgentVoiceConfig {
   // (defaults 0 and 1.0); only non-default values are stored on disk.
   pitchSemitones?: number
   speed?: number
+  // Languages an inbound voice note may be in (ISO 639-1 codes, preferred
+  // first). Undefined = the toolkit default ('hu'). One code pins recognition;
+  // several make Whisper pick the most probable of THESE codes only.
+  sttLanguages?: string[]
 }
 
 // Canonical set of bundled voice model identifiers (basename without .onnx).
@@ -928,6 +975,21 @@ export const KNOWN_VOICE_MODELS = new Set<string>([
 ])
 
 const VALID_RESPONSE_MODES = new Set<VoiceResponseMode>(['text', 'voice', 'auto'])
+
+const STT_LANGUAGE_RE = /^[a-z]{2,3}$/
+const MAX_STT_LANGUAGES = 5
+
+// A valid sttLanguages value: a non-empty array of distinct lowercase 2-3
+// letter codes, at most MAX_STT_LANGUAGES. Anything else returns null.
+export function normalizeSttLanguages(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_STT_LANGUAGES) return null
+  const out: string[] = []
+  for (const v of value) {
+    if (typeof v !== 'string' || !STT_LANGUAGE_RE.test(v) || out.includes(v)) return null
+    out.push(v)
+  }
+  return out
+}
 
 export const DEFAULT_VOICE_CONFIG: AgentVoiceConfig = {
   responseMode: 'text',
@@ -954,6 +1016,8 @@ export function readAgentVoiceConfig(name: string): AgentVoiceConfig {
       // Out-of-range or non-numeric values fall back to neutral (no styling).
       pitchSemitones: isValidPitchSemitones(vc.pitchSemitones) ? vc.pitchSemitones : VOICE_PITCH_DEFAULT,
       speed: isValidSpeed(vc.speed) ? vc.speed : VOICE_SPEED_DEFAULT,
+      // An invalid list is treated as unset (toolkit default), never guessed at.
+      ...(normalizeSttLanguages(vc.sttLanguages) ? { sttLanguages: normalizeSttLanguages(vc.sttLanguages)! } : {}),
     }
   } catch {
     return { ...DEFAULT_VOICE_CONFIG }
@@ -976,6 +1040,9 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
   if (patch.speed !== undefined && !isValidSpeed(patch.speed)) {
     throw new Error(`Invalid speed: ${String(patch.speed)} (expected a number ${VOICE_SPEED_MIN}..${VOICE_SPEED_MAX})`)
   }
+  if (patch.sttLanguages !== undefined && normalizeSttLanguages(patch.sttLanguages) === null) {
+    throw new Error(`Invalid sttLanguages: ${JSON.stringify(patch.sttLanguages)}`)
+  }
   const configPath = join(agentConfigRoot(name), 'agent-config.json')
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
@@ -983,6 +1050,7 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
   const transcribeInbound = patch.transcribeInbound ?? current.transcribeInbound
   const pitchSemitones = patch.pitchSemitones ?? current.pitchSemitones ?? VOICE_PITCH_DEFAULT
   const speed = patch.speed ?? current.speed ?? VOICE_SPEED_DEFAULT
+  const sttLanguages = patch.sttLanguages ?? current.sttLanguages
   config.voice = {
     responseMode: patch.responseMode ?? current.responseMode,
     voiceModel: patch.voiceModel ?? current.voiceModel,
@@ -990,6 +1058,7 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
     // Neutral values are not persisted, so setting them back to the default clears them.
     ...(pitchSemitones !== VOICE_PITCH_DEFAULT ? { pitchSemitones } : {}),
     ...(speed !== VOICE_SPEED_DEFAULT ? { speed } : {}),
+    ...(sttLanguages !== undefined ? { sttLanguages } : {}),
   }
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
@@ -1067,30 +1136,69 @@ export function readAgentCapabilities(name: string): string[] {
 // "mcp__server__tool"), never a "Tool(pattern)" rule: this field can only
 // ever WIDEN the deny list, and a name-shaped whitelist keeps a mistyped or
 // injected value from becoming a pattern rule with surprising reach.
-const TOOL_DENY_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/
+// MCP server and tool names may carry a hyphen (marveen-dashboard,
+// claude-artifacts, a mailbox server named gmail-work): the qualified shape
+// allows it inside both segments (each starts with a letter or digit), and still nothing that makes a pattern
+// (no parenthesis, star, colon, slash or space). Before TOOLDENYHYPHEN1215 a
+// hyphenated name was dropped without a trace, so its deny silently did not
+// apply.
+const TOOL_DENY_BARE_RE = /^[A-Za-z][A-Za-z0-9_]*$/
+const TOOL_DENY_MCP_RE = /^mcp__[A-Za-z0-9][A-Za-z0-9_-]*__[A-Za-z0-9][A-Za-z0-9_-]*$/
+const TOOL_DENY_MAX_NAME_LENGTH = 128
 export const TOOL_DENY_MAX_PER_AGENT = 64
 
-export function sanitizeToolDenyList(raw: unknown): string[] {
+function isToolDenyName(t: string): boolean {
+  if (t.length > TOOL_DENY_MAX_NAME_LENGTH) return false
+  return TOOL_DENY_BARE_RE.test(t) || TOOL_DENY_MCP_RE.test(t)
+}
+
+// `dropped` (optional) collects every entry that is NOT denied: not a string,
+// not a tool name, or past the cap. A duplicate is not dropped: it is denied once.
+export function sanitizeToolDenyList(raw: unknown, dropped?: unknown[]): string[] {
   if (!Array.isArray(raw)) return []
   const out: string[] = []
   for (const v of raw) {
-    if (typeof v !== 'string') continue
-    const t = v.trim()
-    if (!TOOL_DENY_NAME_RE.test(t) || out.includes(t)) continue
+    const t = typeof v === 'string' ? v.trim() : null
+    if (t === null || !isToolDenyName(t)) {
+      dropped?.push(v)
+      continue
+    }
+    if (out.includes(t)) continue
+    if (out.length >= TOOL_DENY_MAX_PER_AGENT) {
+      dropped?.push(v)
+      continue
+    }
     out.push(t)
-    if (out.length >= TOOL_DENY_MAX_PER_AGENT) break
   }
   return out
 }
 
 export function readAgentToolDeny(name: string): string[] {
   const configPath = join(agentDir(name), 'agent-config.json')
+  let raw: unknown
   try {
-    const config = JSON.parse(readFileOr(configPath, '{}'))
-    return sanitizeToolDenyList(config.toolDeny)
+    raw = JSON.parse(readFileOr(configPath, '{}')).toolDeny
   } catch {
     return []
   }
+  const dropped: unknown[] = []
+  const list = sanitizeToolDenyList(raw, dropped)
+  if (dropped.length > 0) {
+    // The warning is a report only: a logger that throws must not cost the names that ARE denied.
+    try {
+      logger.warn(
+        {
+          agent: name,
+          count: dropped.length,
+          // A secret pasted here by mistake must not reach the log: 8 characters and the length identify the entry.
+          dropped: dropped.slice(0, 8).map(v => (typeof v === 'string'
+            ? `${v.slice(0, 8)}${v.length > 8 ? '...' : ''} (${v.length} chars)` : `<${typeof v}>`)),
+        },
+        'agent-config.json toolDeny: entries that are not a tool name were dropped and are NOT denied (TOOLDENYHYPHEN1215)',
+      )
+    } catch { /* see above */ }
+  }
+  return list
 }
 
 // ---- per-agent sudo opt-out ------------------------------------------------
@@ -1201,12 +1309,14 @@ export function writeAgentCustomProvider(name: string, id: string | null): void 
 export function validateAgentEngineConfig(name: string, config: Record<string, unknown>): AgentEngineConfig {
   const resolved = validateAgentEngine(config)
   if (resolved.engine === 'codex') {
-    const providers: ChannelProviderType[] = ['telegram', 'slack', 'discord', 'googlechat', 'teams', 'gromzo']
+    const providers: ChannelProviderType[] = ['slack', 'discord', 'googlechat', 'teams', 'gromzo']
     const hasChannel = name === MAIN_AGENT_ID || providers.some(provider =>
       readChannelToken(provider, join(channelStateDir(provider, agentDir(name)), '.env')) !== null)
     const validated = validateAgentEngine(config, hasChannel)
     // The Codex CLI does not expand @ imports in AGENTS.md, so the package layer would silently not load.
     const dir = agentDir(name)
+    // CODEXBINWS1216: PUT, start and scaffold all pass here.
+    refuseAgentWritableCodexBinary(validated.codexBinary, [dir, validated.codexConfigDir])
     let hasPackageShell = false
     try { hasPackageShell = startsWithPackageShell(readFileSync(join(dir, 'CLAUDE.md'))) } catch { /* Unreadable means no shell. */ }
     if (hasPackageManifestFile(dir) || hasPackageShell) {
@@ -1230,12 +1340,18 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
   // the agent to claude, and the start refuses) instead of a silent default. The message names the agent.
   try {
     const engine = resolveAgentEngine(record.engine)
+    const codexConfigDir = resolveCodexConfigDir(record.codexConfigDir)
+    const codexIdentity = resolveCodexIdentity(record.codexIdentity, engine)
+    const codexSandbox = resolveCodexSandbox(record.codexSandbox, engine)
+    const launch = codexLaunchValues(record as unknown as Record<string, unknown>, engine)
+    const codexBinary = resolveCodexBinary(record.codexBinary, engine)
     const resolved: AgentEngineConfig = {
       engine,
-      codexConfigDir: resolveCodexConfigDir(record.codexConfigDir),
-      codexIdentity: resolveCodexIdentity(record.codexIdentity, engine),
-      codexSandbox: resolveCodexSandbox(record.codexSandbox, engine),
-      ...codexLaunchValues(record as unknown as Record<string, unknown>, engine),
+      codexConfigDir,
+      codexIdentity,
+      codexSandbox,
+      ...launch,
+      ...(codexBinary !== undefined ? { codexBinary } : {}),
     }
     if (Array.isArray(record.pending) && record.pending.length) {
       resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')

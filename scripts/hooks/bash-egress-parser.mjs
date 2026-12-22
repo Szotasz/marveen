@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -276,6 +276,108 @@ export function measureOnly(command, measureHosts) {
   // bare one. Counted on the command's own spelling, not u.search: WHATWG re-encodes ' in a query.
   const q = url.indexOf('?')
   return { host: u.hostname, path: u.pathname, query: u.search !== '', queryLength: q === -1 ? 0 : url.length - q - 1 }
+}
+// EGRESSREAD1215: the OPEN READ posture (owner decision, per install). store/egress-allowlist.json
+// `"bash_read_posture": "open"` lets ONE plain fetch of a public host through the Bash gate, like the
+// quarantine-reader's open posture does for WebFetch. A missing file or key, a typo, any other value or type
+// and an unreadable file mean "off": today's behaviour, byte for byte. With it on, the command passes ONLY when
+// it is exactly this shape (anything else is judged by classify() as before):
+//   curl -q [-s -S -sS -Ss -f -I -i --compressed | -m N | --connect-timeout N | --retry N | -X GET|HEAD
+//            | -o /dev/null | -D - | -H '<one of the FIXED headers below>']... <one http(s) URL>
+//   wget --no-config --max-redirect=0 (-O - | -qO- | --spider) [-q -nv -S -T N -t N --header=<as above>]... <URL>
+//   fixed headers (READ_HEADER_FIXED, exact text) plus `Range: bytes=N-M`; NO free-text header or user-agent
+//   (-A, -U, --user-agent, Referer, If-None-Match ...): a value we do not control is a channel to any public host.
+// - the first word is the verb; `-q` / `--no-config` first, so ~/.curlrc / ~/.wgetrc cannot add a body, a header,
+//   a cookie or a config. No redirect is followed (curl without -L, wget with --max-redirect=0): a redirect's
+//   target is not checked, so following it could reach an internal address. No file is written (-o /dev/null only).
+// - headers are an ALLOW-list by name: Authorization, Cookie, X-API-Key, Proxy-Authorization, anything else fails.
+// - no body in any spelling, no -u/-K/-b/-c/-x/--resolve/-e/-w, no stdin, no `@file`.
+// - the shell's own syntax is refused (MEASURE_FORBIDDEN: $ ` ( ) < > | ; & \ { } [ ] * ~ newline): no second
+//   command, no expansion, no redirection. A word that names a secret store (vault, .env, token, secret,
+//   credential, password, key=, api key, bearer, auth, cookie, ssh, aws, pem) refuses the whole command.
+// - the URL is http(s), a plain DNS name (no IP literal, no port, no userinfo), not a private / local / metadata
+//   name (.local .internal .lan .localhost .home.arpa, and the wildcard-DNS services that resolve to any IP:
+//   nip.io, sslip.io, localtest.me ...), and no 32+ character hex/base64 run in the path or query (a token's shape).
+// shortcut: a public DNS name that points at a private IP is not seen (no DNS lookup here), and the token-shape
+// test is a heuristic; the secret-word and shell-syntax fences are the real ones. Upgrade: resolve and check the IP.
+export const READ_LOG = process.env.BASH_EGRESS_READ_LOG || join(ROOT, 'store', 'bash-egress-read.jsonl')
+export const READ_POSTURE_PATH = process.env.BASH_EGRESS_READ_POSTURE || join(ROOT, 'store', 'egress-allowlist.json')
+export function parseReadPosture(raw) {
+  return raw && typeof raw === 'object' && raw.bash_read_posture === 'open' ? 'open' : 'off'
+}
+export function loadReadPosture(path = READ_POSTURE_PATH) {
+  try { return parseReadPosture(JSON.parse(readFileSync(path, 'utf-8'))) } catch { return 'off' }
+}
+const READ_SECRET_WORD = /vault|\.env|token|secret|credential|passw|pwd|\.netrc|\.ssh|\.aws|id_rsa|\.pem|bearer|api[-_]?key|access[-_]?key|private[-_]?key|signature|jwt|session[-_]?id|cookie|(?:^|[^a-z])o?auth(?!or)|[?&;](?:[a-z0-9_-]*[-_])?key=/i
+const READ_URL = /^https?:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9._~!'+,=:@%/-]*)?(?:\?[A-Za-z0-9._~!'+,=:@%/?-]*)?$/
+const READ_DENY_SUFFIX = /\.(?:local|internal|lan|localhost|home\.arpa|nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|traefik\.me)$/
+const READ_TOKEN_RUN = /[A-Za-z0-9_+/=]{32,}/g
+const READ_TOKEN_PREFIX = /(?:sk|pk|ghp|gho|ghs|github_pat|xox[abprs]|AKIA|eyJ)[-_A-Za-z0-9]{8,}/
+const READ_HEADER_FIXED = new Set(['Accept: */*', 'Accept: text/html', 'Accept: text/plain', 'Accept: text/xml', 'Accept: application/json', 'Accept: application/xml',
+  'Accept: application/rss+xml', 'Accept: application/atom+xml', 'Accept-Language: en', 'Accept-Language: en-US', 'Accept-Language: hu', 'Accept-Language: hu-HU',
+  'Accept-Encoding: gzip', 'Accept-Encoding: identity', 'Accept-Encoding: gzip, deflate', 'Cache-Control: no-cache', 'Cache-Control: max-age=0'])
+// shortcut: a Range number is up to 9+9 digits, too short to carry a token; upgrade if a longer value is ever needed.
+const readHeaderOk = (v) => READ_HEADER_FIXED.has(v) || /^Range: bytes=\d{1,9}-\d{0,9}$/.test(v)
+const READ_N = /^\d{1,3}$/
+const READ_CURL_FLAGS = new Set(['-s', '-S', '-sS', '-Ss', '--silent', '--show-error', '-f', '--fail', '-fsS', '-fS', '-sf', '-I', '--head', '-i', '--include', '--compressed'])
+const READ_CURL_VALUES = new Map([
+  ['-m', (v) => READ_N.test(v)], ['--max-time', (v) => READ_N.test(v)], ['--connect-timeout', (v) => READ_N.test(v)], ['--retry', (v) => READ_N.test(v)],
+  ['-X', (v) => v === 'GET' || v === 'HEAD'], ['--request', (v) => v === 'GET' || v === 'HEAD'],
+  ['-o', (v) => v === '/dev/null'], ['--output', (v) => v === '/dev/null'], ['-D', (v) => v === '-'], ['--dump-header', (v) => v === '-'],
+  ['-H', readHeaderOk], ['--header', readHeaderOk],
+])
+const READ_WGET_FLAGS = new Set(['-q', '--quiet', '-nv', '--no-verbose', '-S', '--server-response', '--spider', '-O-', '-qO-', '--output-document=-', '--max-redirect=0'])
+const READ_WGET_VALUES = new Map([
+  ['-O', (v) => v === '-'], ['-T', (v) => READ_N.test(v)], ['-t', (v) => READ_N.test(v)],
+])
+function readUrlOk(url) {
+  if (!READ_URL.test(url)) return null
+  let u
+  try { u = new URL(url) } catch { return null }
+  if (u.username || u.password || u.port || !VENDOR_HOST.test(u.hostname) || READ_DENY_SUFFIX.test(u.hostname)) return null
+  let where
+  try { where = decodeURIComponent(u.pathname + u.search) } catch { return null }
+  // the secret words again on the DECODED text: %74oken= is token=
+  if (READ_TOKEN_PREFIX.test(where) || READ_SECRET_WORD.test(where)) return null
+  for (const run of where.match(READ_TOKEN_RUN) ?? []) if (/\d/.test(run) && /[A-Za-z]/.test(run)) return null
+  // the same token-shape test on the HOST labels (https://<40 hex>.attacker.example/ is a channel as well); hyphens are
+  // dropped inside a label (a token may carry them), and a prefix counts only at the start of a label (task-manager is fine)
+  for (const label of u.hostname.split('.')) {
+    const bare = label.replace(/-/g, '')
+    if (label.match(READ_TOKEN_PREFIX)?.index === 0 || (bare.length >= 32 && /\d/.test(bare) && /[A-Za-z]/.test(bare))) return null
+  }
+  return u
+}
+// { host, path, queryLength } when the command is exactly the open-read shape, null otherwise.
+export function readOnlyFetch(command) {
+  if (typeof command !== 'string') return null
+  const text = command.trim()
+  if (text === '' || MEASURE_FORBIDDEN.test(text) || READ_SECRET_WORD.test(text)) return null
+  const w = shellWords(text)
+  const curl = w[0] === 'curl' && w[1] === '-q'
+  const wget = w[0] === 'wget' && w[1] === '--no-config'
+  if (!curl && !wget) return null
+  const flags = curl ? READ_CURL_FLAGS : READ_WGET_FLAGS
+  const values = curl ? READ_CURL_VALUES : READ_WGET_VALUES
+  let url = null
+  const seen = new Set()
+  for (let i = 2; i < w.length; i++) {
+    const a = w[i]
+    if (flags.has(a)) { seen.add(a); continue }
+    if (wget && a.startsWith('--header=') && readHeaderOk(a.slice(9))) continue
+    if (wget && /^--(?:timeout|tries)=\d{1,3}$/.test(a)) continue
+    const check = values.get(a)
+    if (check) { if (i + 1 >= w.length || !check(w[i + 1])) return null; seen.add(a); i++; continue }
+    if (a.startsWith('-') || url !== null) return null
+    url = a
+  }
+  if (url === null) return null
+  // wget: stdout (or --spider, which writes nothing) and no redirect, else it writes a file / follows a redirect.
+  if (wget && !(seen.has('--max-redirect=0') && (seen.has('--spider') || seen.has('-O-') || seen.has('-qO-') || seen.has('--output-document=-') || seen.has('-O')))) return null
+  const u = readUrlOk(url)
+  if (!u) return null
+  const q = url.indexOf('?')
+  return { host: u.hostname, path: u.pathname, queryLength: q === -1 ? 0 : url.length - q - 1 }
 }
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 // One-liner URL schemes: every network scheme libcurl speaks (minus file:, and ipfs:/ipns:, which
@@ -1189,21 +1291,34 @@ export function wgetDestinations(args) {
 // the reading ones too: a read is a connection as well. A doubled slash or a dot segment is folded first, so a
 // spelling some shell might accept is not a way around the literal prefix.
 const NET_REDIR_OP = /(?:&>>?|<>|>>|>\||>&|>|(?<!<)<)(?![<(])/g
-const NET_PATH = /^\/dev\/([^/]*)\/([^/]*)(?:\/|$)/
+const NET_PATH = /^\/dev\/([^/]*)\/([^/]*)(?:\/([^/]*)|$)/
 const NET_PROTO = /^(?:tcp|udp)$/
-function netPathHost(word) {
+// DEVTCPEGRESS1214: the command names the shell's network path somewhere (quotes and backslashes taken out by the
+// caller, doubled slashes and dot segments allowed, any case, no trailing slash needed: `D=$(echo /dev/tcp)` names it).
+export const NET_MENTION = /\/dev\/+(?:\.\/+)*(?:tcp|udp)\b/i
+function netPathHost(word, mentioned = false) {
   // $'...' decodes escapes (\x74 is a letter): a target written that way with an escape in it is not readable here
   if (/\$'[^']*\\/.test(word)) return '<computed network path>'
   const flat = word.replace(/\$(?=['"])/g, '').replace(/\\(.)/gs, '$1').replace(/['"]/g, '').replace(/\/(?:\.?\/)+/g, '/')
+  // DEVTCPEGRESS1214: a target that is computed from its very start (`3<>$F`, `<$(printf ...)`) can be the network
+  // path when the command names it anywhere (`F=$(printf /dev/tcp/%s/80 host)`): fail closed then. Without such a
+  // mention a computed target is an ordinary file, as before.
+  if (mentioned && /^[$`]/.test(flat)) return '<computed network path>'
   const m = NET_PATH.exec(flat)
   if (!m) return null
-  const [, proto, host] = m
-  if (NET_PROTO.test(proto)) return host === '' || /[$`*?[{]/.test(host) ? '<computed host>' : host.toLowerCase()
+  const [, proto, host, port] = m
+  if (NET_PROTO.test(proto)) {
+    if (host === '' || /[$`*?[{]/.test(host)) return '<computed host>'
+    // DEVTCPEGRESS1214: a loopback DevTools port of an agent browser is not local (CDPSUTI1126), as for curl
+    const h = host.toLowerCase()
+    return agentBrowserDest(h, port ?? '')
+  }
   // /dev/$P/host/port: the protocol segment itself is computed, with two more segments after it
   return /[$`]/.test(proto) && /^\/dev\/[^/]*\/[^/]+\/[^/]+/.test(flat) ? '<computed network path>' : null
 }
-/** The hosts the command's redirections connect to through the shell's network path, external or computed ones only. */
-export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set(), vendorDomains = new Set()) {
+/** The hosts the command's redirections connect to through the shell's network path, external or computed ones only.
+ * `mentioned` (DEVTCPEGRESS1214): the command names /dev/tcp or /dev/udp somewhere, so a fully computed target denies. */
+export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set(), vendorDomains = new Set(), mentioned = false) {
   const hosts = new Set()
   NET_REDIR_OP.lastIndex = 0
   for (let m; (m = NET_REDIR_OP.exec(masked)) !== null;) {
@@ -1213,7 +1328,7 @@ export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set
     const raw = shellWordAt(orig, from)
     if (!raw) continue
     for (const word of loopVariants(raw, env, loops) ?? [expand(raw, env)]) {
-      const host = netPathHost(word)
+      const host = netPathHost(word, mentioned)
       if (host === null || isLocalHost(host) || vendorHosts.has(host) || hostInDomains(host, vendorDomains)) continue
       hosts.add(host)
     }
@@ -1459,7 +1574,7 @@ const MAX_DEPTH = 4
 // masked text, which keeps a double-quoted payload's content, so a span can start INSIDE a quoted
 // JSON body; its first word is then no command at all (measured on the fleet's commands: three
 // `-d "..."` payloads read as a computed command word).
-function insideQuote(text, at) {
+export function insideQuote(text, at) {
   let q = null
   for (let k = 0; k < at; k++) {
     const c = text[k]
@@ -2030,8 +2145,13 @@ function judgeBody(text, depth, vendorHosts, vendorDomains, tainted) {
 // stdinTainted: this text is a function body whose call may receive curl / wget on stdin (the calling
 // command names either), so a shell in it that reads stdin denies (see 'shell-stdin').
 export function classify(command, depth = 0, vendorHosts = new Set(), vendorDomains = new Set(), stdinTainted = false) {
+  // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+  for (const r of depth === 0 ? altReadings(command) : []) {
+    const alt = classify(r, 0, vendorHosts, vendorDomains, stdinTainted)
+    if (alt.deny) return alt
+  }
   if (depth === 0) fnMemo = new Map()
-  const norm = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const norm = joinOrSpace(command) // GATEBSNEWLINE1212: as the shell joins it
   const lifted = liftSubstitutions(norm)
   const { inners, innerAts, herestrings, bodies } = lifted
   let orig = lifted.stripped
@@ -2050,8 +2170,9 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
     // naming either that cannot be parsed denies, like the internal-error path. Anything else keeps
     // the fail-open (#1931 delta review).
     if (depth === 0 && readsAgentBrowserPorts(norm)) return AGENT_BROWSER_PORTS_FILE
-    // EGRESSDEVNET1202: the same for a command that names the shell's network path and cannot be read.
-    const netPath = /\/dev\/(?:tcp|udp)\//.test(norm.replace(/['"\\]/g, '').replace(/\/(?:\.?\/)+/g, '/'))
+    // EGRESSDEVNET1202: the same for a command that names the shell's network path and cannot be read
+    // (DEVTCPEGRESS1214: any mention counts, also without a trailing slash).
+    const netPath = NET_MENTION.test(norm.replace(/['"\\]/g, ''))
     return fetches || netPath ? { deny: true, reason: 'unparseable', hosts: ['<unparseable command>'] } : { deny: false, reason: 'unparseable', hosts: [] }
   }
   // Shell functions (class 1): cut out of the text, judged per call (see functionDefs). defsText is
@@ -2082,7 +2203,7 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
   const env = collectAssignments(orig, masked)
   const loops = collectLoops(orig, masked, env)
   // EGRESSDEVNET1202: a redirection to the shell's network path (see netRedirectHosts)
-  const netHosts = netRedirectHosts(orig, masked, env, loops, vendorHosts, vendorDomains)
+  const netHosts = netRedirectHosts(orig, masked, env, loops, vendorHosts, vendorDomains, NET_MENTION.test(norm.replace(/['"\\]/g, '')))
   if (netHosts.length) return { deny: true, reason: 'net-redirect', hosts: netHosts }
   const feeds = stdinFeeds(orig, masked, herestrings, env)
   // CDPSUTI1126 (P2b): a command line (its pipelines included) that reads the agent-browser ports file and names a
@@ -2393,6 +2514,8 @@ const GATE_MSG =
   '(10/8, 172.16/12, 192.168/16, *.local) szabadok. Kulso tartalmat ' +
   'a quarantine-reader sub-ugynokon at kerj le; ha ez egy vendor-API hivas vagy jovahagyott letoltes, a hosztot ' +
   'a gazda veheti fel a store/egress-vendor-hosts.json listara.'
+// Only when the open read posture is on: what shape of plain fetch passes (see EGRESSREAD1215).
+const READ_HINT = ' Nyitott olvasas (bash_read_posture): EGY sima lekeres atmegy: curl -q [-sS -I -m N -H "Accept: ..."] <http(s) URL> vagy wget --no-config --max-redirect=0 -qO- <URL>; torzs, Authorization/Cookie fejlec, valtozo, titok-szo, port, IP, atiranyitas-koveto -L nelkul.'
 function isInvokedDirectly() {
   try { return realpathSync(fileURLToPath(import.meta.url)) === (process.argv[1] ? realpathSync(process.argv[1]) : '') } catch { return false }
 }
@@ -2430,6 +2553,16 @@ if (isInvokedDirectly()) {
       process.exit(0)
     } catch { /* not on record: fall through to classify(), which denies the measure host */ }
   }
+  // EGRESSREAD1215: with `"bash_read_posture": "open"` the plain-fetch shape passes, on record (host, path, query
+  // LENGTH). A log failure falls through to classify(), which denies an external host: no record, no pass.
+  const read = loadReadPosture() === 'open' ? readOnlyFetch(payload?.tool_input?.command) : null
+  if (read) {
+    try {
+      mkdirSync(dirname(READ_LOG), { recursive: true })
+      appendFileSync(READ_LOG, JSON.stringify({ ts: new Date().toISOString(), cwd: payload?.cwd ?? process.cwd(), session: payload?.session_id ?? null, host: read.host, path: read.path, query_len: read.queryLength }) + '\n')
+      process.exit(0)
+    } catch { /* not on record: judged below, as with the posture off */ }
+  }
   // The script-file switch is read from the OWNER's file only: an agent's own list cannot set it.
   setScriptFileMode(loadScriptFileMode())
   try {
@@ -2441,7 +2574,9 @@ if (isInvokedDirectly()) {
     // Since curl https:// and wget left the deny list, this hook is the ONLY thing between them and an
     // external host, so an internal error on a command naming either verb denies instead of allowing.
     // Any other command keeps the old fail-open: a parser bug must not stop the fleet's ordinary work.
-    if (!/\b(?:curl|wget)\b/.test(String(payload?.tool_input?.command ?? ''))) { process.stderr.write(`bash-egress-parser: internal error, allowing: ${e?.message}\n`); process.exit(0) }
+    // DEVTCPEGRESS1214: a command naming the shell's network path is held to the same (it is the only gate there too).
+    const cmd = String(payload?.tool_input?.command ?? '')
+    if (!/\b(?:curl|wget)\b/.test(cmd) && !NET_MENTION.test(cmd.replace(/['"\\]/g, ''))) { process.stderr.write(`bash-egress-parser: internal error, allowing: ${e?.message}\n`); process.exit(0) }
     r = { deny: true, reason: 'internal-error', hosts: [`parser hiba: ${e?.message}`] }
   }
   // "log" mode: what the script-file rule would have blocked goes on record and the command runs.
@@ -2458,7 +2593,7 @@ if (isInvokedDirectly()) {
       appendFileSync(BLOCK_LOG, JSON.stringify({ ts: new Date().toISOString(), cwd: process.cwd(), reason: r.reason, hosts: r.hosts, ...(r.file ? { file: r.file } : {}) }) + '\n')
     } catch { /* the deny still stands; a log failure must not turn it into an allow */ }
     const fileNote = r.file ? ` A tiltas oka a(z) ${r.file} szkriptfajl TARTALMA (a benne vagy az argumentumaiban allo kulso URL), nem a parancssor szovege.` : ''
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${GATE_MSG}${fileNote} (hoszt: ${r.hosts.join(', ')})` } }))
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${GATE_MSG}${loadReadPosture() === 'open' ? READ_HINT : ''}${fileNote} (hoszt: ${r.hosts.join(', ')})` } }))
   }
   process.exit(0)
 }

@@ -134,7 +134,7 @@ describe('which codex a launch uses', () => {
   })
 
   it('the launch and the login use the resolver', () => {
-    expect(readFileSync(join(ROOT, 'src', 'web', 'agent-process.ts'), 'utf-8')).toContain('MARVEEN_CODEX_BIN: codexBinForLaunch()')
+    expect(readFileSync(join(ROOT, 'src', 'web', 'agent-process.ts'), 'utf-8')).toContain('MARVEEN_CODEX_BIN: engineConfig.codexBinary ?? codexBinForLaunch()')
     expect(readFileSync(join(ROOT, 'src', 'web', 'codex-login.ts'), 'utf-8')).toContain('codexBin: codexBinForLaunch()')
   })
 })
@@ -186,6 +186,15 @@ describe('status', () => {
     const set = join(base, 'elsewhere', 'codex')
     exe(set)
     expect(await codexCliStatus(deps({ env: { PATH: pathDir, MARVEEN_CODEX_BIN: set } }))).toMatchObject({ source: 'env', canInstall: false })
+  })
+  // CODEXINSTFOLLOW1214 (3): a missing pin is a status, not a thrown error (the route answered 500 before)
+  it.each([
+    ['is missing', () => rmSync(join(paths.pinDir, 'package.json'))],
+    ['pins no exact version', () => writeFileSync(join(paths.pinDir, 'package.json'), JSON.stringify({ dependencies: { '@openai/codex': '^0.177.4' } }))],
+  ] as const)('scripts/codex-cli/package.json %s: pinned null, not current', async (_why, breakPin) => {
+    exe(join(pathDir, 'codex'))
+    breakPin()
+    expect(await codexCliStatus(deps({ version: fakeVersion('codex-cli 0.1000.1') }))).toMatchObject({ found: true, version: '0.1000.1', pinned: null, current: false })
   })
 })
 
@@ -289,6 +298,64 @@ describe('install', () => {
     const again = installCodexCli(d)
     expect(again).not.toBeNull()
     await again
+  })
+
+  // CODEXINSTFOLLOW1214 (1): the swap's second rename fails (the staging folder is gone by then): the earlier install
+  // is put back from its .old-* folder, and no .old-* is left
+  it('a failed swap puts the earlier install back', async () => {
+    mkdirSync(paths.installDir, { recursive: true })
+    writeFileSync(join(paths.installDir, 'OLD'), 'x')
+    const version = async (bin: string) => {
+      if (!bin.includes('.codex-cli.tmp-')) return fakeVersion()(bin)
+      const staging = bin.slice(0, bin.indexOf(`${join('node_modules', '.bin', 'codex')}`) - 1)
+      const v = readFileSync(join(staging, 'VERSION'), 'utf-8')
+      rmSync(staging, { recursive: true, force: true })
+      return `codex-cli ${v}`
+    }
+    const s = await install(deps({ version }))
+    expect(s.lastError).toBe('swap_failed')
+    expect(readFileSync(join(paths.installDir, 'OLD'), 'utf-8')).toBe('x')
+    expect(readdirSync(join(base, 'Install'))).toEqual(['.codex-cli'])
+  })
+
+  // CODEXINSTFOLLOW1214 (3): the install path answers pin_missing with a status, it does not throw
+  it('a missing package.json: pin_missing with pinned null, npm never runs', async () => {
+    rmSync(join(paths.pinDir, 'package.json'))
+    const npmCi = vi.fn(fakeNpm('0.177.4'))
+    expect(await install(deps({ npmCi }))).toMatchObject({ lastError: 'pin_missing', pinned: null, current: false })
+    expect(npmCi).not.toHaveBeenCalled()
+  })
+
+  // CODEXINSTFOLLOW1214 (2): what an interrupted install left beside .codex-cli
+  it('the next install sweeps .codex-cli.tmp-* and .codex-cli.old-* folders; the new install goes in', async () => {
+    mkdirSync(paths.installDir, { recursive: true })
+    writeFileSync(join(paths.installDir, 'OLD'), 'x')
+    for (const left of ['.codex-cli.tmp-AbC123', '.codex-cli.old-4242-1797280000000']) {
+      mkdirSync(join(base, 'Install', left, 'node_modules'), { recursive: true })
+      writeFileSync(join(base, 'Install', left, 'node_modules', 'f'), 'x')
+    }
+    writeFileSync(join(base, 'Install', 'other'), 'kept')
+    const s = await install(deps())
+    expect(s.lastError).toBeNull()
+    expect(readdirSync(join(base, 'Install')).sort()).toEqual(['.codex-cli', 'other'])
+  })
+
+  it('without .codex-cli an .old-* folder stays (it may be the only copy); a .tmp-* goes, also when the install fails', async () => {
+    mkdirSync(join(base, 'Install', '.codex-cli.old-4242-1797280000000'), { recursive: true })
+    mkdirSync(join(base, 'Install', '.codex-cli.tmp-AbC123'), { recursive: true })
+    const s = await install(deps({ npmCi: fakeNpm('0.177.4', 1, 'npm error code ENOTFOUND') }))
+    expect(s.lastError).toBe('network')
+    expect(readdirSync(join(base, 'Install'))).toEqual(['.codex-cli.old-4242-1797280000000'])
+  })
+
+  it('a link named .codex-cli.tmp-* is removed as a link: its target stays', async () => {
+    const target = join(base, 'target')
+    mkdirSync(target)
+    writeFileSync(join(target, 'keep'), 'x')
+    symlinkSync(target, join(base, 'Install', '.codex-cli.tmp-link'))
+    expect((await install(deps())).lastError).toBeNull()
+    expect(readdirSync(join(base, 'Install'))).toEqual(['.codex-cli'])
+    expect(readFileSync(join(target, 'keep'), 'utf-8')).toBe('x')
   })
 })
 

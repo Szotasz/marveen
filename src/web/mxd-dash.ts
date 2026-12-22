@@ -432,24 +432,39 @@ const DECISION_HASH_RE = /^[0-9a-f]{64}$/
  *  else, a socket error or a timeout is "not reachable now" (unavailable), never "old". Asked before every post. */
 export type DecisionsCapability = 'ready' | 'old_mxd' | 'unavailable'
 export async function probeDecisions(call: MxdDashCall): Promise<DecisionsCapability> {
+  return (await probeDecisionsAccepts(call)).cap
+}
+/** GDECSTALECORE1218 (Samu 45733 2, marveen-mxd #149): the same probe, and whether decision_post takes the row's own
+ *  expiry: every decision_get answer of an mxd that does names it in "accepts". An older mxd never gets the field (its
+ *  dash.sock refuses an unknown field). */
+export async function probeDecisionsAccepts(call: MxdDashCall): Promise<{ cap: DecisionsCapability, expiresIn: boolean }> {
   try {
     const r = await call({ verb: 'decision_get', id: `probe-${randomBytes(8).toString('hex')}` })
-    if (r.ok === true) return 'ready'
+    const expiresIn = Array.isArray(r.accepts) && r.accepts.includes('expires_in')
+    if (r.ok === true) return { cap: 'ready', expiresIn }
     const code = errorCode(r)
-    if (code === 'unknown_id') return 'ready'
-    if (code === 'unknown_verb') return 'old_mxd'
-    return 'unavailable'
+    if (code === 'unknown_id') return { cap: 'ready', expiresIn }
+    if (code === 'unknown_verb') return { cap: 'old_mxd', expiresIn: false }
+    return { cap: 'unavailable', expiresIn: false }
   } catch {
-    return 'unavailable'
+    return { cap: 'unavailable', expiresIn: false }
   }
 }
 
+/** mxd's range for a dashboard row's own expiry (decisions.rs EXPIRES_IN_MIN_S, and KEEP_OPEN_S for these kinds). */
+export const DECISION_EXPIRES_IN_MIN_S = 60
+export const DECISION_EXPIRES_IN_MAX_S = 7 * 24 * 3600
+
 export type DecisionPostResult = { ok: true, hash: string } | { ok: false, code: string }
-/** Posts an approval row (options: mxd's own approve/reject). The reply's hash is mxd's, over the canonical row. */
-export async function postDecision(call: MxdDashCall, id: string, kind: string, fields: Record<string, string>): Promise<DecisionPostResult> {
+/** Posts an approval row (options: mxd's own approve/reject). The reply's hash is mxd's, over the canonical row.
+ *  expiresIn (seconds, GDECSTALECORE1218): the row's own open time, sent only to an mxd that names it in "accepts". */
+export async function postDecision(call: MxdDashCall, id: string, kind: string, fields: Record<string, string>, expiresIn?: number): Promise<DecisionPostResult> {
   const keys = Object.keys(fields)
   if (!DECISION_ID_RE.test(id) || !DECISION_KEY_RE.test(kind) || keys.length === 0 || keys.length > 12 || !keys.every((k) => DECISION_KEY_RE.test(k))) return { ok: false, code: 'bad_request' }
-  const r = await call({ verb: 'decision_post', id, row: 'approval', kind, fields })
+  if (expiresIn !== undefined && !(Number.isSafeInteger(expiresIn) && expiresIn >= DECISION_EXPIRES_IN_MIN_S && expiresIn <= DECISION_EXPIRES_IN_MAX_S)) return { ok: false, code: 'bad_request' }
+  const r = await call(expiresIn === undefined
+    ? { verb: 'decision_post', id, row: 'approval', kind, fields }
+    : { verb: 'decision_post', id, row: 'approval', kind, fields, expires_in: expiresIn })
   if (r.ok !== true) return { ok: false, code: errorCode(r) }
   return typeof r.hash === 'string' && DECISION_HASH_RE.test(r.hash) ? { ok: true, hash: r.hash } : { ok: false, code: 'bad_reply' }
 }
@@ -457,6 +472,7 @@ export async function postDecision(call: MxdDashCall, id: string, kind: string, 
 export type DecisionGetResult =
   | { ok: true, state: 'open', hash: string }
   | { ok: true, state: 'answered', choice: string, consumed: boolean, hash: string }
+  | { ok: true, state: 'expired', hash: string }
   | { ok: false, code: string }
 /** The row's state, from mxd's store only (a posted field never makes it decided). */
 export async function getDecision(call: MxdDashCall, id: string): Promise<DecisionGetResult> {
@@ -465,6 +481,8 @@ export async function getDecision(call: MxdDashCall, id: string): Promise<Decisi
   if (r.ok !== true) return { ok: false, code: errorCode(r) }
   if (typeof r.hash !== 'string' || !DECISION_HASH_RE.test(r.hash)) return { ok: false, code: 'bad_reply' }
   if (r.state === 'open') return { ok: true, state: 'open', hash: r.hash }
+  // GDASHREPOSTEXPIRED1220 (Ábel 106334): mxd closed the row unanswered (its own expiry; a withdrawal runs as one)
+  if (r.state === 'expired') return { ok: true, state: 'expired', hash: r.hash }
   if (r.state === 'answered' && typeof r.choice === 'string') return { ok: true, state: 'answered', choice: r.choice, consumed: r.consumed === true, hash: r.hash }
   return { ok: false, code: 'bad_reply' }
 }

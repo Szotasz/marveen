@@ -136,7 +136,7 @@ export function chromeExecutable(env: NodeJS.ProcessEnv = process.env, platform:
 }
 
 /** The launch arguments. Pure, so the test pins: own profile, loopback-only CDP, no first-run UI, headless only without a display. */
-export function agentBrowserArgs(profileDir: string, port: number, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string[] {
+export function agentBrowserArgs(profileDir: string, port: number, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, uid: number | undefined = process.getuid?.()): string[] {
   const args = [
     `--user-data-dir=${profileDir}`,
     `--remote-debugging-port=${port}`,
@@ -145,6 +145,9 @@ export function agentBrowserArgs(profileDir: string, port: number, env: NodeJS.P
     '--no-default-browser-check',
     '--password-store=basic',
   ]
+  // Chrome refuses to launch as root (uid 0) unless the sandbox is off (crbug.com/638180). On a root-run
+  // fleet that is launch-or-nothing; a non-root install keeps the sandbox on.
+  if (platform === 'linux' && uid === 0) args.push('--no-sandbox')
   if (platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) args.push('--headless=new')
   args.push('about:blank')
   return args

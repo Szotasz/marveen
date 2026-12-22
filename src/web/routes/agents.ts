@@ -1,6 +1,8 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
-import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
 import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
+import { codexChannelSetupRefusal, codexChannelSkipsPluginEnable } from '../codex-channel-setup.js'
+import { stopTelegramCodexBridge } from '../telegram-codex-bridge.js'
 import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
@@ -25,12 +27,14 @@ import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from '../code-mode-caveats.js'
 
-import { measureClaudeCliVersion } from '../claude-cli-version.js'
+import { cachedClaudeCliVersion, measureClaudeCliVersion } from '../claude-cli-version.js'
 import { hasLaunchTrace, hasPackageManifestFile, startsWithPackageShell } from '../agent-package/marker.js'
 import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, packageSummaryField } from '../agent-package/install.js'
 import { readUpdatingTrace } from '../agent-package/update.js'
 
-import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
+import { claudeSupportForCli } from '../../claude-cli-support.js'
+import { CLAUDE_PICKER_MODELS, type NewerModel } from '../claude-models.js'
+import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
@@ -193,7 +197,7 @@ import {
   resolveProfileTemplate,
   resolveProfilePlaceholders,
 } from '../profiles.js'
-import { safeJoin, sanitizeAgentName } from '../sanitize.js'
+import { newAgentId, safeJoin, sanitizeAgentName } from '../sanitize.js'
 import { AGENT_NAME_RE } from '../../config-registry.js'
 import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
@@ -212,6 +216,7 @@ import {
 } from '../agent-bundle.js'
 import type { RouteContext } from './types.js'
 import { suggestForAgent, type AgentSignals } from '../model-suggest.js'
+import { agentOwnText } from '../agent-own-text.js'
 import {
   contextAvgPerCallMap,
   kanbanLoadMap,
@@ -227,6 +232,7 @@ import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js
 import { configDirFor } from '../main-transcript-root.js'
 import { managedSettingsPath } from '../org-managed-settings.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { agentOwnTelegramBot } from '../codex-telegram-channel.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 
 const execFileAsync = promisify(execFile)
@@ -601,6 +607,10 @@ export interface AgentSummary {
   /** A model saved as the picker value ("custom:<id>") with no customProvider beside it: no model a provider knows,
    *  and the provider is on no record (the new-agent wizard saved it so before it sent the two apart), else null. */
   brokenCustomModel: string | null
+  /** MODELUPGRADEHINT1216: a newer Claude model of the same family, when this sub-agent pins an older one
+   *  (never for the main agent, an inherited model, a model profile or a custom provider), else null.
+   *  Drives the "↑" badge on the card and the row under the model picker; nothing switches by itself. */
+  newerModel: NewerModel | null
 }
 
 interface AgentDetail extends AgentSummary {
@@ -759,6 +769,7 @@ function getAgentSummary(name: string): AgentSummary {
     sharedEnvAuthKeys: sharedEnvAuthKeysCopiedTo(name),
     missingCustomProvider: (() => { const id = readAgentCustomProvider(name); return id && !loadCustomProvider(id) ? id : null })(),
     brokenCustomModel: typeof agentModelConfig.model === 'string' && agentModelConfig.model.startsWith('custom:') && !readAgentCustomProvider(name) ? agentModelConfig.model : null,
+    newerModel: agentNewerModel(name),
   }
 }
 
@@ -1022,6 +1033,11 @@ export async function issueAgentChannelInvite(name: string, provider: ChannelPro
 // agent_create consumer sets a channel up through the SAME code (agent-channel-setup-characterization.test.ts pins it).
 export async function setupAgentChannel(name: string, provider: ChannelProviderType, data: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const isMain = name === MAIN_AGENT_ID
+  // A Codex agent: only its own Telegram bot, with an explicit allowFrom (no pairing), never as an extra channel.
+  // Here rather than in the route so every caller (the setup route, the agent-create approval) gets the same rule.
+  const engine = readAgentEngineConfigSafe(name).engine
+  const codexRefusal = codexChannelSetupRefusal({ engine, provider, extra: data.extra === true, allowFrom: data.allowFrom })
+  if (codexRefusal !== null) return { status: 400, body: { error: codexRefusal } }
 
   // Google Chat is creds-based (service-account key + Pub/Sub), not a bot
   // token. Handle it on its own path: write the channel .env + identity
@@ -1211,7 +1227,8 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
       writeAgentExtraChannels(name, [...readAgentExtraChannels(name), provider])
     } else {
       writeAgentChannelProvider(name, provider)
-      setAgentEnabledPlugins(name, provider)
+      // A Codex agent has no Claude channel plugin to enable; the dashboard's bridge serves its bot.
+      if (!codexChannelSkipsPluginEnable(engine)) setAgentEnabledPlugins(name, provider)
     }
     if (provider === 'telegram') sendWelcomeMessage(name, botToken.trim()).catch(() => {})
     wasRunning = isAgentRunning(name)
@@ -1309,21 +1326,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     json(res, {
       cli: { version: cli.version, measuredAt: cli.measuredAt, error: cli.error, source: cli.source },
       claudeSupport,
-      claude: [
-        { id: 'claude-fable-5-2', label: 'Fable 5.2 (legújabb Fable)', minCli: CLAUDE_MODEL_MIN_CLI['claude-fable-5-2'].minCli },
-        { id: 'claude-fable-5-1', label: 'Fable 5.1', minCli: CLAUDE_MODEL_MIN_CLI['claude-fable-5-1'].minCli },
-        // Opus 5.5: ONLY the 1M variant (owner decision 2026-09-23). The gate table is keyed on the
-        // base id, so the [1m] variant inherits the 2.1.280 minimum -- pinned in picker-cli-gate.test.ts.
-        { id: 'claude-opus-5-5[1m]', label: 'Opus 5.5 (1M kontextus, legújabb Opus)', minCli: CLAUDE_MODEL_MIN_CLI['claude-opus-5-5'].minCli },
-        { id: 'claude-opus-5', label: 'Opus 5' },
-        { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5 (legújabb Sonnet)', minCli: CLAUDE_MODEL_MIN_CLI['claude-sonnet-5-5'].minCli },
-        { id: 'claude-sonnet-5', label: 'Sonnet 5' },
-        { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6' },
-        { id: 'claude-fable-5', label: 'Fable 5' },
-        { id: 'claude-opus-4-8[1m]', label: 'Opus 4.8 (1M kontextus)' },
-        { id: 'claude-haiku-5-5', label: 'Haiku 5.5 (legújabb Haiku, leggyorsabb)', minCli: CLAUDE_MODEL_MIN_CLI['claude-haiku-5-5'].minCli },
-        { id: 'claude-haiku-4-5', label: 'Haiku 4.5' },
-      ],
+      claude: CLAUDE_PICKER_MODELS.map(({ id, label, minCli }) => (minCli ? { id, label, minCli } : { id, label })),
       deepseek: hasDeepseek
         ? [
             { id: 'deepseek-v4-pro', label: 'DeepSeek-V4-Pro (1M kontextus, erősebb)' },
@@ -1648,10 +1651,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       } catch { return 0 }
     }
 
+    const cliSupport = claudeSupportForCli(cachedClaudeCliVersion())
     const names = withoutMainAgent(listAgentNames())
     const results = [MAIN_AGENT_ID, ...names].map(name => {
       const dir = agentDir(name)
-      const claudeMd = readFileOr(join(dir, 'CLAUDE.md'), '')
+      // MODELSUGGESTOWNTEXT1219: not the shared rules; they alone hold two Opus keywords, so every agent read as Opus.
+      const claudeMd = agentOwnText(readFileOr(join(dir, 'CLAUDE.md'), ''))
       const personaPath = join(PROJECT_ROOT, 'personas', `${name}.md`)
       const personaMd = existsSync(personaPath) ? readFileSync(personaPath, 'utf-8') : ''
       const personaText = [claudeMd, personaMd].filter(Boolean).join('\n')
@@ -1675,7 +1680,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         mcpServerCount: mcpServerCount(name),
       }
 
-      return suggestForAgent(name, currentModel, personaText, contextTokens, signals)
+      return suggestForAgent(name, currentModel, personaText, contextTokens, signals, cliSupport)
     })
     json(res, { results })
     return true
@@ -1693,7 +1698,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // CODEXUI1213: the form never sends a Codex home path; without one, the server gives the agent its own
     // (codexHomeFor, by the sanitized id createAgentFromSpec uses). An API caller's codexConfigDir still applies.
     if (data && data.engine === 'codex' && data.codexConfigDir === undefined) {
-      const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
+      const id = newAgentId(typeof data.name === 'string' ? data.name.trim() : '')
       if (id) data.codexConfigDir = codexHomeFor(id)
     }
     // CODEXOPEN1214 (owner decision 12-14): a new Codex agent is open by default. A create that names no codexSandbox
@@ -1702,8 +1707,21 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (data && data.engine === 'codex' && (data.codexSandbox === undefined || data.codexSandbox === null)) {
       data.codexSandbox = mayActAsOwner(ctx.auth, req) ? 'full-access' : 'relay'
     }
+    // The per-agent Codex executable is the owner's alone, like a PUT of it: the first-run token may not name one.
+    if (data?.codexBinary !== undefined && !mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'codexBinary needs the dashboard login (an owner session).', fields: ['codexBinary'] }, 403)
+      return true
+    }
     let engineConfig
-    try { engineConfig = validateAgentEngine(data) }
+    try {
+      engineConfig = validateAgentEngine(data)
+      // CODEXBINWS1216: the same rule as validateAgentEngineConfig, for the agent this create makes (by the
+      // sanitized id createAgentFromSpec uses), before anything is written.
+      if (engineConfig.codexBinary !== undefined) {
+        const id = newAgentId(typeof data.name === 'string' ? data.name.trim() : '')
+        refuseAgentWritableCodexBinary(engineConfig.codexBinary, [id ? agentDir(id) : null, engineConfig.codexConfigDir])
+      }
+    }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
     // 'full-access' is the owner's alone: the first-run token that may create an agent above may not create one
     // without a sandbox, whether it asks for it or not.
@@ -1871,7 +1889,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   const setupMatch = matchChannelRoute(path, '')
   if (setupMatch && method === 'POST') {
     const [name, provider] = setupMatch
-    if (readAgentEngineConfigSafe(name).engine === 'codex') {
+    // A Codex agent may own only its own Telegram bot: any other provider is refused here, before the owner gate, as
+    // before; the Telegram rules (allowFrom, no extra) run in setupAgentChannel (codex-channel-setup.ts).
+    if (readAgentEngineConfigSafe(name).engine === 'codex' && provider !== 'telegram') {
       json(res, { error: 'Codex agents cannot own channel bindings' }, 400); return true
     }
     const isMain = name === MAIN_AGENT_ID
@@ -1907,6 +1927,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       refuseOwner(res, 'Removing an agent\'s channel needs the dashboard login (an owner session).')
       return true
     }
+    // TELEGRAMCODEX: a Codex agent's Telegram bridge polls with this channel's token. Stop it (its loop joined)
+    // before the token goes, so no poll runs on a removed channel; a no-op when no bridge runs.
+    if (provider === 'telegram') await stopTelegramCodexBridge(name)
     const stateDir = channelStateDir(provider, agentDir(name))
     const envFile = join(stateDir, '.env')
     const accessFile = join(stateDir, 'access.json')
@@ -3170,7 +3193,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
       engine?: AgentEngine; codexConfigDir?: string; codexSandbox?: unknown; codexIdentity?: unknown
-      codexModel?: unknown; codexEffort?: unknown
+      codexModel?: unknown; codexEffort?: unknown; codexBinary?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3254,7 +3277,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
           const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
             : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
-          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })
+          // CODEXTGREPLY1216: the stored engine may still be claude here; the call is inside nextEngineConfig.engine === 'codex'.
+          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name), telegram: agentOwnTelegramBot(name) })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
       // The store first: it is what the start reads. A pending field is cleared only by this PUT setting that very
@@ -3268,7 +3292,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
-    } else if (data.codexModel !== undefined || data.codexEffort !== undefined) {
+    } else if (data.codexModel !== undefined || data.codexEffort !== undefined || data.codexBinary !== undefined) {
+      if (data.codexBinary !== undefined && isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its codexBinary' }, 409); return true }
       // CODEXUI1213: the model and the effort are launch-only. They change no home, sandbox or identity, so no stop and
       // no preflight: the store record takes them and the next start uses them. Pending and origin stay as they were.
       const before = readEngineBoundaryStore()
@@ -3485,7 +3510,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   // PUT /api/agents/:name/voice-config
   // Body: { responseMode?: 'text'|'voice'|'auto', voiceModel?: string, transcribeInbound?: boolean,
-  //         pitchSemitones?: number (-6..+6), speed?: number (0.8..1.25) }
+  //         pitchSemitones?: number (-6..+6), speed?: number (0.8..1.25), sttLanguages?: string[] }
   if (voiceConfigMatch && method === 'PUT') {
     const name = decodeURIComponent(voiceConfigMatch[1])
     // OWNERGATE3-1104: writes the agent's voice config (reply as text or voice, which voice model, whether inbound
@@ -3496,7 +3521,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     const body = await readBody(req)
-    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown; pitchSemitones?: unknown; speed?: unknown }
+    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown; pitchSemitones?: unknown; speed?: unknown; sttLanguages?: unknown }
     try { data = JSON.parse(body.toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
     try {
       writeAgentVoiceConfig(name, {
@@ -3506,6 +3531,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         // Type and range are validated in writeAgentVoiceConfig (a string "2" is refused, not coerced).
         pitchSemitones: data.pitchSemitones as number | undefined,
         speed: data.speed as number | undefined,
+        sttLanguages: data.sttLanguages as string[] | undefined,
       })
     } catch (err: unknown) {
       json(res, { error: err instanceof Error ? err.message : 'invalid config' }, 400)

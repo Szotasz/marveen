@@ -18,6 +18,15 @@ export function sanitizeAgentName(raw: string): string {
     .slice(0, 50)
 }
 
+// GMAINSLUGFIXDASH1217: the id a NEW agent gets. Gromzo (mxd) binds an agent only by an id of at most 32 characters
+// (MXD_AGENT_SLUG_RE), so a new id is cut there, and a hyphen the cut leaves at the end is dropped. Only the create
+// points call this: sanitizeAgentName stays at 50, because it also resolves EXISTING ids (and skill names), and an
+// existing 33-50 character agent must stay reachable.
+export const NEW_AGENT_ID_MAX = 32
+export function newAgentId(raw: string): string {
+  return sanitizeAgentName(raw).slice(0, NEW_AGENT_ID_MAX).replace(/-+$/, '')
+}
+
 // Ids the message layer already owns, so a main agent must never take one
 // (FLEETRESERVEDNAME1021). 'system' is the in-process directive sender and is
 // 403'd on every POST lane; 'telegram-coordinator' is 403'd too; 'heartbeat'
@@ -34,9 +43,22 @@ export const COMPANION_SENDER_ID = 'desktop-companion'
 // every other Gromzo message, framed untrusted.
 export const GROMZO_OWNER_SENDER_ID = 'gromzo-owner'
 export const GROMZO_SENDER_ID = 'gromzo'
+// The Telegram Codex bridge's sender ids (telegram-codex-bridge.ts), both in-process only: the messages route refuses
+// both as `from`. The owner's message to the agent's own Telegram bot comes from TELEGRAM_CODEX_OWNER_SENDER_ID as
+// channel-inbound (with its own preamble); any other allowed sender's comes from TELEGRAM_CODEX_SENDER_ID as untrusted
+// data.
+export const TELEGRAM_CODEX_SENDER_ID = 'telegram-codex'
+export const TELEGRAM_CODEX_OWNER_SENDER_ID = 'telegram-codex-owner'
+// NOTIFYGROMZOFOLLOW1218 (PR-B): the dashboard's owner-alert relay on a Gromzo install, in-process only (the messages
+// route refuses both as `from`). OWNER_ALERT_SENDER_ID carries an alert for the owner (the dashboard's own, or the
+// stored ones from the node file and the outbox, framed); NOTIFY_SCRIPT_SENDER_ID carries one line of the scripts'
+// file (notify.sh with no agent). Delivered as 'owner-alert': the forwarding instruction stands OUTSIDE the untrusted
+// block, the text inside. Only relayOwnerViaMainAgent and the pending flush write them (a source scan pins that).
+export const OWNER_ALERT_SENDER_ID = 'owner-alert'
+export const NOTIFY_SCRIPT_SENDER_ID = 'notify-script'
 
 export const MESSAGE_LAYER_RESERVED_AGENT_IDS: readonly string[] =
-  ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID]
+  ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, TELEGRAM_CODEX_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, OWNER_ALERT_SENDER_ID, NOTIFY_SCRIPT_SENDER_ID]
 
 // First path segments the agents API serves itself (AGENTROUTERESERVED1114):
 // GET /api/agents/activity, GET /api/agents/status, POST /api/agents/model-suggest,

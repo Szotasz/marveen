@@ -3,6 +3,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import type { RouteContext } from '../web/routes/types.js'
 import { CHANNEL_TOKEN_UNSET } from '../web/agent-engine.js'
 import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
 
@@ -11,7 +13,7 @@ const harness = vi.hoisted(() => ({
   launcherError: null as Error | null,
   tmuxError: null as Error | null,
   // command is the expected tmux command; launcherOutput is the unsanitized launcher result.
-  command: 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR && export CODEX_HOME=/x && exec codex',
+  command: 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR MARVEEN_MAIN_SESSION_ID && export CODEX_HOME=/x && exec codex',
   launcherOutput: 'export CODEX_HOME=/x && exec codex',
 }))
 // Hoisted: agent-engine.ts imports settings-store.ts (CODEXRELAYMAINCFG1213), which reads STORE_DIR at import time,
@@ -54,6 +56,9 @@ vi.mock('../platform.js', async original => ({
   ...await original<typeof import('../platform.js')>(),
   makeLazyBinResolver: (name: string) => () => name,
 }))
+vi.mock('node:os', async original => ({
+  ...await original<typeof import('node:os')>(), homedir: () => resolve('test-tmp', 'isolated-home'),
+}))
 vi.mock('../web/agent-scaffold.js', () => ({ scaffoldAgentDir: vi.fn() }))
 vi.mock('../web/requeue-notice.js', () => ({ requeueAbandonedAndNotify: vi.fn() }))
 vi.mock('../notify.js', () => ({ notifyChannel: vi.fn(), notifyTelegram: vi.fn() }))
@@ -62,6 +67,8 @@ const agentConfig = await import('../web/agent-config.js')
 const { dashboardTokenPathFor } = await import('../web/agent-tokens.js')
 const { startAgentProcess, stopDashboardRelay } = await import('../web/agent-process.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const { codexBinForLaunch } = await import('../web/codex-cli.js')
+const { tryHandleAgents } = await import('../web/routes/agents.js')
 const name = 'codex-pilot'
 const dir = agentConfig.agentDir(name)
 const codexConfigDir = join(sandbox, 'codex-home')
@@ -69,12 +76,26 @@ const launcherCalls = () => harness.calls.filter(call => call.file === 'bash' &&
 const sessionCalls = () => harness.calls.filter(call => call.file === 'tmux' && call.args.includes('new-session'))
 const sleep = (ms: number) => new Promise<void>(timer => setTimeout(timer, ms))
 
+async function lifecycle(agent: string, action: 'start' | 'restart') {
+  const path = `/api/agents/${agent}/${action}`
+  const req = Object.assign(new EventEmitter(), { headers: {}, url: path })
+  const response = { status: 0, body: undefined as unknown }
+  const res = {
+    writeHead(status: number) { response.status = status; return res },
+    end(body: string) { response.body = JSON.parse(body) }, setHeader() {},
+  }
+  process.nextTick(() => { req.emit('data', Buffer.from('{"wake":false}')); req.emit('end') })
+  await tryHandleAgents({ req, res, path, method: 'POST', url: new URL(path, 'http://localhost'), auth: { kind: 'session' } } as unknown as RouteContext, sandbox)
+  return response
+}
+
 beforeEach(() => {
   vi.restoreAllMocks()
   harness.calls.length = 0
   harness.launcherError = null
   harness.tmuxError = null
   vi.mocked(spawn).mockClear()
+  rmSync(join(sandbox, 'store', 'agent-engine-boundary.json'), { force: true })
   rmSync(join(sandbox, 'store', 'codex-relay'), { recursive: true, force: true })
   rmSync(join(sandbox, 'spool-victim'), { recursive: true, force: true })
   rmSync(join(sandbox, 'agents'), { recursive: true, force: true })
@@ -93,6 +114,52 @@ beforeEach(() => {
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
 describe('Codex agent start behaviour', () => {
+  it('refuses a stored codexBinary inside the agent workspace at start', async () => {
+    seedAgentConfig(dir, name, join(sandbox, 'store'), { engine: 'codex', codexConfigDir, codexSandbox: 'full-access', codexBinary: join(dir, 'codex') })
+    const result = await startAgentProcess(name)
+    expect(result).toMatchObject({ ok: false })
+    expect(String((result as { error?: string }).error)).toMatch(/must not be inside the agent's workspace/)
+    expect(launcherCalls()).toHaveLength(0)
+  })
+
+  it('ignores malformed agent-writable binary data on the real start path', async () => {
+    vi.stubEnv('MARVEEN_CODEX_BIN', '/opt/default-codex')
+    try {
+      const path = join(dir, 'agent-config.json')
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), codexBinary: { command: 'poison' } }))
+      expect(await startAgentProcess(name)).toMatchObject({ ok: true })
+      expect(launcherCalls()).toHaveLength(1)
+      expect(launcherCalls()[0].env?.MARVEEN_CODEX_BIN).toBe('/opt/default-codex')
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it.each([undefined, '/opt/default-codex'])('router launches and restarts two agents without leaking options (global binary=%s)', async globalBinary => {
+    vi.stubEnv('MARVEEN_CODEX_BIN', globalBinary)
+    const before = { ...process.env }
+    const other = 'ordinary-codex'
+    const otherDir = agentConfig.agentDir(other)
+    mkdirSync(join(sandbox, 'store'), { recursive: true })
+    mkdirSync(otherDir, { recursive: true })
+    const options = { codexBinary: "/opt/canary space ' ; literal" }
+    seedAgentConfig(dir, name, join(sandbox, 'store'), { engine: 'codex', codexConfigDir, codexSandbox: 'full-access', ...options })
+    mkdirSync(join(sandbox, 'ordinary-home'), { recursive: true })
+    writeFileSync(join(sandbox, 'ordinary-home', 'auth.json'), '')
+    seedAgentConfig(otherDir, other, join(sandbox, 'store'), { engine: 'codex', codexConfigDir: join(sandbox, 'ordinary-home'), codexSandbox: 'full-access' })
+    try {
+      for (const action of ['start', 'restart'] as const) {
+        for (const agent of [name, other]) {
+          expect(await lifecycle(agent, action)).toEqual({ status: 200, body: { ok: true } })
+          const call = launcherCalls().at(-1)!
+          expect(call.env?.MARVEEN_CODEX_BIN).toBe(agent === name ? options.codexBinary : (globalBinary ?? codexBinForLaunch()))
+          expect(call.args).toEqual([join(sandbox, 'scripts/codex-agent.sh'), agent === name ? codexConfigDir : join(sandbox, 'ordinary-home'), agentConfig.agentDir(agent)])
+          expect(process.env).toEqual(before)
+        }
+      }
+      expect(launcherCalls()).toHaveLength(4)
+      expect(sessionCalls()).toHaveLength(4)
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it('--run removes all Claude and Anthropic environment variables before executing the binary', () => {
     const temp = mkdtempSync(join(tmpdir(), 'codex-run-'))
     try {
@@ -165,9 +232,11 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('refuses a Codex agent that owns a channel binding before launching anything', async () => {
-    const channelDir = join(dir, '.claude', 'channels', 'telegram')
+    // Telegram is the one allowed channel of a Codex agent; a slack binding still refuses.
+    const channelDir = join(dir, '.claude', 'channels', 'slack')
     mkdirSync(channelDir, { recursive: true })
-    writeFileSync(join(channelDir, '.env'), 'TELEGRAM_BOT_TOKEN=fixture-token\n')
+    writeFileSync(join(channelDir, '.env'), 'SLACK_BOT_TOKEN=fixture-token\n')
+    seedAgentConfig(dir, name, join(sandbox, 'store'), { engine: 'codex', codexConfigDir, codexSandbox: 'full-access', channelProvider: 'slack' })
     // Config validation also rejects bindings. Bypass that redundant check so
     // this test pins the start-time channel guard and the real channel lookup.
     vi.spyOn(agentConfig, 'validateAgentEngineConfig').mockReturnValueOnce({ engine: 'codex', codexConfigDir, codexIdentity: 'seat', codexSandbox: 'full-access' })

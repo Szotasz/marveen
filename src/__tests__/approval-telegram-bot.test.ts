@@ -14,6 +14,7 @@ import {
 } from '../web/approval-telegram-bot.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
+import { renderScheduleChange, SCHEDULE_CHANGE_CATEGORY, type ScheduleChangeSpec } from '../web/schedule-change-approval.js'
 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 const OWNER = '1268077055'
@@ -36,11 +37,12 @@ function request(spec: AgentSpecV1 = SPEC, category = 'agent_create'): Approval 
 }
 
 type Call = { token: string; method: string; params: Record<string, unknown> }
-function fake(opts: { settings?: Record<string, string>; token?: string | null; mainToken?: string | null; sendFails?: boolean; agentTokens?: Array<{ agent: string; token: string }> } = {}) {
+function fake(opts: { settings?: Record<string, string>; token?: string | null; mainToken?: string | null; sendFails?: boolean; networkFailsFirst?: number; networkCause?: { code?: string; syscall?: string }; agentTokens?: Array<{ agent: string; token: string }> } = {}) {
   const calls: Call[] = []
   const alerts: string[] = []
   const updates: Record<string, unknown>[] = []
   let nextMessageId = 500
+  let networkFailsLeft = opts.networkFailsFirst ?? 0
   const settings: Record<string, string> = { APPROVAL_TELEGRAM_BOT: 'on', APPROVAL_TELEGRAM_OWNER_ID: OWNER, ...opts.settings }
   const deps: TelegramApprovalDeps = {
     setting: (k) => settings[k] ?? '',
@@ -53,6 +55,7 @@ function fake(opts: { settings?: Record<string, string>; token?: string | null; 
       if (method === 'getMe') return { id: BOT, is_bot: true, username: 'approval_bot' }
       if (method === 'sendMessage') {
         if (opts.sendFails) throw new Error('Telegram API sendMessage 403: Forbidden: bot was blocked by the user')
+        if (networkFailsLeft > 0) { networkFailsLeft--; throw new TypeError('fetch failed', { cause: opts.networkCause ?? { code: 'ECONNREFUSED' } }) }
         return { message_id: nextMessageId++, chat: { id: Number(params.chat_id), type: 'private' }, from: { id: BOT, is_bot: true }, text: String(params.text), reply_markup: params.reply_markup }
       }
       if (method === 'getUpdates') return updates.filter((u) => (u.update_id as number) >= Number(params.offset))
@@ -97,8 +100,13 @@ function click(p: { messageId: number; text: string; data: string; fromId?: numb
 const ctx = (f: ReturnType<typeof fake>) => ({ token: TOKEN, owner: OWNER, botId: String(BOT), deps: f.deps })
 
 const consumed: string[] = []
-beforeAll(() => { registerApprovalConsumer('agent_create', (a) => { consumed.push(a.id) }) })
-beforeEach(() => { initDatabase(':memory:'); _clearBotIdCacheForTest(); _clearSetupAlertsForTest(); consumed.length = 0 })
+// the schedule_change consumer stands in: it records the approval and stamps the outcome the test sets
+let scheduleOutcome: string | null = 'applied'
+beforeAll(() => {
+  registerApprovalConsumer('agent_create', (a) => { consumed.push(a.id) })
+  registerApprovalConsumer(SCHEDULE_CHANGE_CATEGORY, (a) => { consumed.push(a.id); getDb().prepare('UPDATE schedule_change_specs SET outcome = ? WHERE approval_id = ?').run(scheduleOutcome, a.id) })
+})
+beforeEach(() => { initDatabase(':memory:'); _clearBotIdCacheForTest(); _clearSetupAlertsForTest(); consumed.length = 0; scheduleOutcome = 'applied' })
 
 describe('the route: switch, explicit owner, vault token, never the main bot', () => {
   it('off (the default): nothing is posted, the poller never calls Telegram', async () => {
@@ -225,6 +233,37 @@ describe('the post', () => {
     expect(await postAgentCreateToTelegramBot(a, 'hu', f.deps)).toBe('send_failed')
     expect(getApprovalTelegramPost(a.id)).toBeUndefined()
     expect(getApproval(a.id)!.status).toBe('pending')
+  })
+  it('fetch failing in the connect phase (TypeError, cause ECONNREFUSED) is retried once: one post, one row', async () => {
+    const f = fake({ networkFailsFirst: 1 })
+    const a = request()
+    expect(await postAgentCreateToTelegramBot(a, 'hu', f.deps)).toBe('posted')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(2)
+    expect(getApprovalTelegramPost(a.id)).toBeDefined()
+  })
+  it('a second network failure is send_failed, with no row and no third try', async () => {
+    const f = fake({ networkFailsFirst: 2 })
+    const a = request()
+    expect(await postAgentCreateToTelegramBot(a, 'hu', f.deps)).toBe('send_failed')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(2)
+    expect(getApprovalTelegramPost(a.id)).toBeUndefined()
+  })
+  it('a socket that drops after the request was written (UND_ERR_SOCKET) is not retried: one send, send_failed', async () => {
+    const f = fake({ networkFailsFirst: 1, networkCause: { code: 'UND_ERR_SOCKET' } })
+    const a = request()
+    expect(await postAgentCreateToTelegramBot(a, 'hu', f.deps)).toBe('send_failed')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(1)
+    expect(getApprovalTelegramPost(a.id)).toBeUndefined()
+  })
+  it('a connect-phase error given only as syscall connect is retried', async () => {
+    const f = fake({ networkFailsFirst: 1, networkCause: { syscall: 'connect' } })
+    expect(await postAgentCreateToTelegramBot(request(), 'hu', f.deps)).toBe('posted')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(2)
+  })
+  it('a Telegram API error is not retried', async () => {
+    const f = fake({ sendFails: true })
+    expect(await postAgentCreateToTelegramBot(request(), 'hu', f.deps)).toBe('send_failed')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(1)
   })
 })
 
@@ -471,5 +510,93 @@ describe('EMAILTGBOT1201: an email_send request on the approval bot', () => {
     const off = fake({ settings: { APPROVAL_TELEGRAM_BOT: 'off' } })
     expect(await postApprovalToTelegramBot(emailRequest(), 'hu', off.deps)).toBe('switch_off')
     expect([...f.calls, ...off.calls]).toEqual([])
+  })
+})
+
+// SCHEDBOT1220: a schedule_change request on the same bot, only with a stored spec that still hashes to the request.
+const CHANGE: ScheduleChangeSpec = { task: 'heti-riport', base_hash: 'f'.repeat(64), changes: { schedule: '0 8 * * 1', enabled: true } }
+function scheduleRequest(opts: { spec?: ScheduleChangeSpec; description?: string; noSpec?: boolean } = {}): Approval {
+  const id = `sc-tg-${String(n++).padStart(4, '0')}`
+  const spec = opts.spec ?? CHANGE
+  const json = canonicalJson(spec)
+  const hash = sha(json)
+  const approval = createApproval({ id, agent_id: 'samu', category: SCHEDULE_CHANGE_CATEGORY, action_description: opts.description ?? renderScheduleChange(spec, { schedule: '0 9 * * *', enabled: false }, hash, 'hu', null),
+    action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: hash })
+  if (!opts.noSpec) getDb().prepare('INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, spec.task, json, hash, spec.base_hash, 'samu', Math.floor(Date.now() / 1000))
+  return approval
+}
+async function postedSchedule(f = fake()) {
+  const a = scheduleRequest()
+  expect(await postApprovalToTelegramBot(a, 'hu', f.deps)).toBe('posted')
+  const send = f.calls.filter((c) => c.method === 'sendMessage').at(-1)!
+  const kb = (send.params.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard[0]
+  const post = getApprovalTelegramPost(a.id)!
+  markups.set(post.message_id, send.params.reply_markup)
+  return { a, f, nonce: kb[0].callback_data.slice(2), rnonce: kb[1].callback_data.slice(2), post, text: String(send.params.text) }
+}
+const lastReply = (f: ReturnType<typeof fake>) => String(f.calls.filter((c) => c.method === 'sendMessage').at(-1)!.params.text)
+
+describe('SCHEDBOT1220: a schedule_change request on the approval bot', () => {
+  it('the server\'s own text (every proposed field, the check code), the requesting agent, two buttons; the row binds the hash', async () => {
+    const { a, text, post } = await postedSchedule()
+    expect(text).toContain(`Jóváhagyás kell: ütemezés-módosítás (${a.id})`)
+    expect(text).toContain('Kérő ügynök: samu')
+    expect(text).toContain(a.action_description)
+    expect(text).toContain('- schedule: "0 9 * * *" -> "0 8 * * 1"')
+    expect(text).toContain(`Ellenőrző kód: ${a.content_hash!.slice(0, 8)}`)
+    expect(post.content_hash).toBe(a.content_hash)
+    expect(post.text_sha256).toBe(sha(text))
+  })
+  it('approve: decided once against the posted hash, the consumer runs once; an applied change is said as applied', async () => {
+    const { a, f, nonce, post, text } = await postedSchedule()
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}` }), ctx(f))).toBe('approved')
+    expect(getApproval(a.id)!.status).toBe('approved')
+    expect(consumed).toEqual([a.id])
+    expect(lastReply(f)).toBe('Jóváhagyva. A módosítás a jóváhagyott szöveg szerint kerül az ütemezésre.')
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}` }), ctx(f))).toBe('post_already_used')
+    expect(consumed).toEqual([a.id])
+  })
+  it('approve, but the consumer refused (the task changed since): the reply says it was NOT applied', async () => {
+    scheduleOutcome = 'refused:task_changed_since_proposal'
+    const { f, nonce, post, text } = await postedSchedule()
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}` }), ctx(f))).toBe('approved')
+    expect(lastReply(f)).toContain('NEM lett alkalmazva (refused:task_changed_since_proposal)')
+  })
+  it('reject: the reject button rejects, nothing is consumed', async () => {
+    const { a, f, rnonce, post, text } = await postedSchedule()
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `r:${rnonce}` }), ctx(f))).toBe('rejected')
+    expect(getApproval(a.id)!.status).toBe('rejected')
+    expect(consumed).toEqual([])
+    expect(lastReply(f)).toBe('Elutasítva. Az ütemezés nem változik.')
+  })
+  it('the request changed after the post (its hash): the click decides nothing', async () => {
+    const { a, f, nonce, post, text } = await postedSchedule()
+    changeHash(a.id, 'd'.repeat(64))
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}` }), ctx(f))).toBe('approved:content_changed')
+    expect(getApproval(a.id)!.status).toBe('pending')
+    expect(consumed).toEqual([])
+  })
+  it('no verifiable spec: no spec row, a stored spec that does not hash to the request, another task under the row, or a text without its check code: nothing is posted', async () => {
+    const f = fake()
+    expect(await postApprovalToTelegramBot(scheduleRequest({ noSpec: true }), 'hu', f.deps)).toBe('not_verifiable')
+    const a = scheduleRequest()
+    getDb().prepare('UPDATE schedule_change_specs SET spec_json = ? WHERE approval_id = ?').run(canonicalJson({ ...CHANGE, changes: { schedule: '* * * * *' } }), a.id)
+    expect(await postApprovalToTelegramBot(a, 'hu', f.deps)).toBe('not_verifiable')
+    const b = scheduleRequest()
+    getDb().prepare('UPDATE schedule_change_specs SET task_name = ? WHERE approval_id = ?').run('mas-feladat', b.id)
+    expect(await postApprovalToTelegramBot(b, 'hu', f.deps)).toBe('not_verifiable')
+    expect(await postApprovalToTelegramBot(scheduleRequest({ description: 'AZ ÜGYNÖK SAJÁT LEÍRÁSA' }), 'hu', f.deps)).toBe('not_verifiable')
+    expect(await postApprovalToTelegramBot(scheduleRequest({ description: 'Ütemezett feladat módosítása\nEllenőrző kód: 00000000' }), 'hu', f.deps)).toBe('not_verifiable')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toEqual([])
+  })
+  it('too long for one message: a dashboard pointer, no row, no buttons', async () => {
+    const f = fake()
+    const a = scheduleRequest({ spec: { ...CHANGE, changes: { prompt: 'x'.repeat(5000) } } })
+    expect(await postApprovalToTelegramBot(a, 'en', f.deps)).toBe('too_long')
+    const sends = f.calls.filter((c) => c.method === 'sendMessage')
+    expect(sends).toHaveLength(1)
+    expect(sends[0].params.reply_markup).toBeUndefined()
+    expect(String(sends[0].params.text)).toContain('decided on the dashboard only')
+    expect(getApprovalTelegramPost(a.id)).toBeUndefined()
   })
 })

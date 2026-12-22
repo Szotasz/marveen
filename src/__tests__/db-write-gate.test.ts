@@ -73,10 +73,10 @@ const ALLOW = { deny: false }
 describe('1. SQL writes on the security tables', () => {
   // APPROVALSLACK1030 (2): approval_slack_posts joins (the posted Slack request the owner's reaction is checked against).
   // SUPPORTKULCS1109 D5: the two support tables joined the list.
-  it('the table list is the decided twenty (voice_action_specs: VOICEACTION1204; schedule_change_specs: SCHEDPROPOSAL1126; approval_telegram_posts, approval_telegram_state: APPROVALTGBOT1128; inbound_sig_log: HMACINBOUND1125; custom_commands: CHANINBOUNDFORGE1125; approver_scopes: DELEGAPPROVER1123; approval_teams_cards: TEAMSAPPROVECARD1118; agent_create_specs: AGENTCREATEPR2-1119; approval_gromzo_posts: AGENTCREATEPR3-1119; colleague_sessions: #2929 B1)', () => {
-    expect(SECURITY_TABLES).toEqual(['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log'])
+  it('the table list is the decided twenty-three (drive_folder_allow_specs: DRIVELISTGZ1221; skill_approve_specs: SKILLAPPROVEGZ1221; setting_change_specs: GSETTINGGROMZO1220; voice_action_specs: VOICEACTION1204; schedule_change_specs: SCHEDPROPOSAL1126; approval_telegram_posts, approval_telegram_state: APPROVALTGBOT1128; inbound_sig_log: HMACINBOUND1125; custom_commands: CHANINBOUNDFORGE1125; approver_scopes: DELEGAPPROVER1123; approval_teams_cards: TEAMSAPPROVECARD1118; agent_create_specs: AGENTCREATEPR2-1119; approval_gromzo_posts: AGENTCREATEPR3-1119; colleague_sessions: #2929 B1)', () => {
+    expect(SECURITY_TABLES).toEqual(['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log'])
   })
-  for (const t of ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']) {
+  for (const t of ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']) {
     it.each([
       `UPDATE ${t} SET x=1`,
       `INSERT INTO ${t} VALUES (1)`,
@@ -254,11 +254,16 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     // PR #2929: the colleague logins of the scoped board, the same class as B1.
     'store/colleague-accounts.json',
     // PR #2983 (Dani B2/B4): the outgoing-mail signature (a file under the folder) and the calendar invite allowlist
-    'store/email-signature/signature.html', 'store/calendar-invite-allowlist.json']
+    'store/email-signature/signature.html', 'store/calendar-invite-allowlist.json',
+    // GSHAREDFOLDERGATE1219: the Drive folders a file may be placed in without an approval
+    'store/drive-allowed-folders.json', 'store/drive-upload-sources.json']
   it('the protected list is the decided one', () => {
     expect(PROTECTED_INSTALL_PATHS.map((t: { rel?: string, home?: string }) => t.rel ?? `~/${t.home}`)).toEqual(['.claude/settings.json',
       '.claude/settings.local.json', 'scripts/hooks', 'scripts/self-pace-gate.mjs', 'store/autonomy-config.json',
-      'store/agent-sender-role-gates.json', 'store/agent-engine-boundary.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/.extra-hooks-digest.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.slack-config-rescue.json', 'store/.dashboard-node', 'store/.platform', 'store/.gate-run-v2', 'store/.gate-crash-failopen', 'store/.hook-python', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', 'store/colleague-vault-keys.json', 'store/email-signature', 'store/calendar-invite-allowlist.json', '.git/config', '.git/packed-refs', '.git/refs/remotes', '.git/hooks', '~/.gitconfig', '~/git/config',
+      'store/agent-sender-role-gates.json', 'store/agent-engine-boundary.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/.extra-hooks-digest.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.slack-config-rescue.json', 'store/.dashboard-node', 'store/.platform', 'store/.gate-run-v2', 'store/.gate-crash-failopen', 'store/.hook-python', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', 'store/colleague-vault-keys.json', 'store/email-signature', 'store/calendar-invite-allowlist.json', 'store/drive-allowed-folders.json', 'store/drive-upload-sources.json',
+      // GHCOMMENTMALWARE1220: the download-exec-gate's ledger and the owner's download list
+      'store/download-ledger.jsonl', 'store/download-allowed.json',
+      '.git/config', '.git/packed-refs', '.git/refs/remotes', '.git/hooks', '~/.gitconfig', '~/git/config',
       // ENVRELAXGATE1104 (Samu 67797): every agent's own Claude settings, one-segment patterns
       'agents/*/.claude/settings.json', 'agents/*/.claude/settings.local.json', 'agents/*/.claude-config/settings.json',
       // SUPPORTKULCS1109 D5: the support state of this machine, one folder
@@ -372,6 +377,21 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     expect(bash(`cd store && rm -r email-signature`)).toEqual(DENY_FILE)
     expect(bash(`cat ${sig} ${list}`)).toEqual(ALLOW)
     expect(file('Write', join(wt, 'store', 'calendar-invite-allowlist.json'), wt)).toEqual(ALLOW)
+  })
+  // GSHAREDFOLDERGATE1219 (Dani 47451 (a), 47484 (1)): the allowed-folder list decides where a Drive file lands without
+  // the owner; no tool call writes it, the main agent's and a sub-agent's alike, nor a Drive download onto it.
+  it('the Drive allowed-folder list: no write from a tool, a shell or a download, main or sub-agent; reads pass', () => {
+    const list = join(root, 'store', 'drive-allowed-folders.json')
+    writeFileSync(list, '{"folders":[]}')
+    const sub = { cwd: join(root, 'agents', 'soma'), root, subAgent: true }
+    for (const opts of [{ cwd: root, root }, sub]) {
+      for (const tool of ['Write', 'Edit']) expect(gateDecision(tool, { file_path: list, content: '{}' }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: `echo '{"folders":[{"id":"1AbCdEfGhIjK"}]}' > ${list}` }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: 'cd store && cp /tmp/x.json drive-allowed-folders.json' }, { ...opts, cwd: root }).deny).toBe(true)
+      expect(gateDecision('mcp__google-drive__downloadFile', { fileId: 'f1', localPath: list }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: `cat ${list}` }, opts)).toEqual(ALLOW)
+    }
+    expect(file('Write', join(wt, 'store', 'drive-allowed-folders.json'), wt)).toEqual(ALLOW)
   })
   it('another file of the install is not protected', () => {
     expect(file('Write', join(root, 'scripts', 'other.py'))).toEqual(ALLOW)

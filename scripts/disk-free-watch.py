@@ -28,11 +28,28 @@ the owner and the main agent once when PATH stops being mounted and once when it
 is back. The last seen state sits in the same state file under "mount"; it moves
 only after the message went out, so a failed send is tried again at the next run.
 
+Snapshot thinning (--thin-tm-snapshots, off by default, so another install deletes
+nothing): on macOS the local Time Machine snapshots keep deleted files' space taken
+until they rotate out (measured 2026-12-16: four of them held 67 GB at 27 GB free).
+With the switch on, a run that measures less than the warn threshold reads the startup
+volume's listing (tmutil listlocalsnapshots /), deletes every Time Machine snapshot
+date in it except the newest one, measures again, and judges the level from the new
+figure. The deletion goes by date, and tmutil deletes a date's local snapshots on
+every mounted disk, not only on the startup volume: "the newest is kept" holds for the
+startup volume, and another mounted volume with local snapshots of its own loses those
+that carry a deleted date, its own newest among them if that is older than the startup
+volume's newest. Only a date goes to tmutil: the com.apple.os.update-* rows (a pending
+macOS update) and any name that is not a well-formed Time Machine snapshot name are
+left alone. What it deleted is said in the
+alert of that run, or in a note of its own when the deletion is what kept an alert
+from going out; a run that deletes while the level stays the same says nothing.
+
 Exit code: 0 whenever it measured (an alert is not a failure); 1 only when it
-could not measure (free space or the mount table), could not send an alert, or
-could not save its state, so the runner's failure streak catches a broken watcher.
+could not measure (free space or the mount table), could not send an alert, could
+not save its state, or a snapshot deletion it tried failed, so the runner's failure
+streak catches a broken watcher.
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
+import argparse, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
 
 GB = 1024 ** 3
 CRIT_REPEAT_S = 3600
@@ -136,6 +153,87 @@ def mount_message(kind, path):
             "Teendő: csatold újra a lemezt." % path)
 
 
+TMUTIL = "/usr/bin/tmutil"
+# [0-9], not \d: in a str pattern \d takes any Unicode digit, and such a row would sort as the newest.
+TM_SNAPSHOT = re.compile(r"com\.apple\.TimeMachine\.([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})\.local")
+THIN_BUDGET_S = 30  # the task's own timeout is 120 s, and the alert's du calls need their share
+THIN_CALL_TIMEOUT_S = 30
+
+
+def snapshot_dates_to_delete(listing):
+    """Pure: the output of `tmutil listlocalsnapshots` -> the Time Machine snapshot dates to delete,
+    oldest first: all of them except the newest of that listing. A line is taken only when the whole of it is a
+    well-formed com.apple.TimeMachine.<date>.local name, so an os.update row, a header, or anything
+    unexpected never reaches tmutil. This matters: `tmutil deletelocalsnapshots` given a mount
+    point instead of a date deletes every snapshot of that volume."""
+    dates = set()
+    for line in listing.splitlines():
+        m = TM_SNAPSHOT.fullmatch(line.strip())
+        if m:
+            dates.add(m.group(1))
+    return sorted(dates)[:-1]
+
+
+def thin_snapshots(tmutil, dry_run=False, clock=time.monotonic):
+    """Deletes, by date, the local Time Machine snapshots listed for the startup volume, except the
+    newest of that listing (a deletion by date reaches every mounted disk). -> None when there is nothing to
+    work with (no tmutil on this system), else {"deleted": [dates], "failed": [dates], "left": n,
+    "list_failed": bool}; "left" counts the ones the time budget did not reach. dry_run lists only."""
+    if not os.access(tmutil, os.X_OK):
+        return None
+    result = {"deleted": [], "failed": [], "left": 0, "list_failed": False}
+    try:
+        r = subprocess.run([tmutil, "listlocalsnapshots", "/"], capture_output=True, text=True, timeout=THIN_CALL_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        r = None
+    if r is None or r.returncode != 0:
+        result["list_failed"] = True
+        return result
+    dates = snapshot_dates_to_delete(r.stdout)
+    if dry_run:
+        result["left"] = len(dates)
+        return result
+    start = clock()
+    for i, date in enumerate(dates):
+        remaining = THIN_BUDGET_S - (clock() - start)
+        if remaining <= 0:
+            result["left"] = len(dates) - i
+            break
+        try:
+            ok = subprocess.run([tmutil, "deletelocalsnapshots", date], capture_output=True, text=True,
+                                timeout=min(THIN_CALL_TIMEOUT_S, remaining)).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        result["deleted" if ok else "failed"].append(date)
+    return result
+
+
+def needs_own_note(prev, free_before, free_after, now, warn_gb, crit_gb):
+    """Pure: True when the deletion is what kept an alert from going out, i.e. the figure before it
+    would have raised one and the figure after it raises none. Then the run says what it did in a
+    note of its own; otherwise the alert of the run carries it, or nothing is said."""
+    _, kind_before = decide(prev, free_before, now, warn_gb, crit_gb)
+    _, kind_after = decide(prev, free_after, now, warn_gb, crit_gb)
+    return kind_before in ("warn", "crit") and kind_after is None
+
+
+def thin_line(thin, free_before, free_after):
+    """The sentence about the deletion, for an alert or for the note. Empty when nothing was tried."""
+    if not thin or not (thin["deleted"] or thin["failed"]):
+        return ""
+    parts = []
+    if thin["deleted"]:
+        parts.append("Time Machine helyi pillanatképek: %d törölve, a legfrissebb megmaradt. Szabad hely előtte %.0f GB, utána %.0f GB."
+                     % (len(thin["deleted"]), free_before, free_after))
+    if thin["failed"]:
+        parts.append("%d Time Machine helyi pillanatkép törlése nem sikerült." % len(thin["failed"]))
+    return " ".join(parts)
+
+
+def thin_note(thin, free_before, free_after, warn_gb):
+    return "Lemez: %.0f GB szabadra esett (küszöb %d GB). %s" % (free_before, warn_gb, thin_line(thin, free_before, free_after))
+
+
 def load_state(path):
     try:
         with open(path) as f:
@@ -185,6 +283,12 @@ def main(argv=None):
     ap.add_argument("--root", default=ROOT, help="tests: the install root (notify.sh, store/.dashboard-token)")
     ap.add_argument("--mount", default="", help="a volume that must stay mounted (e.g. /Volumes/External); empty: no mount watch")
     ap.add_argument("--mount-table", help="tests: read the mount table from this file instead of mount(8)")
+    ap.add_argument("--thin-tm-snapshots", action="store_true",
+                    help="macOS: below the warn threshold delete the local Time Machine snapshot dates listed for the startup volume, except its newest; "
+                         "tmutil deletes a date on every mounted disk (off by default)")
+    ap.add_argument("--tmutil", default=TMUTIL, help="tests: the tmutil to call")
+    ap.add_argument("--free-gb-after", type=float, help="tests: the free space after the snapshots were deleted")
+    ap.add_argument("--settle-s", type=float, default=10, help="seconds to wait after deleting snapshots before measuring again")
     args = ap.parse_args(argv)
     # The mount watch first and on its own: a free-space failure below must not hide a dropped volume.
     mount_failed = False
@@ -226,29 +330,73 @@ def main(argv=None):
         print("disk-free-watch: cannot measure %s: %s" % (args.path, e), file=sys.stderr)
         return 1
     free_gb = args.free_gb if args.free_gb is not None else usage.free / GB
+    # Snapshot thinning before the level is judged: the alert then speaks about what is left to do.
+    free_before = free_gb
+    thin = None
+    thin_failed = False
+    if args.thin_tm_snapshots and free_gb < warn_gb:
+        thin = thin_snapshots(args.tmutil, dry_run=args.dry_run)
+        if thin is None:
+            print("disk-free-watch: --thin-tm-snapshots is set but %s is not there, nothing deleted" % args.tmutil, file=sys.stderr)
+        elif args.dry_run:
+            print("disk-free-watch: dry run, %d Time Machine local snapshot(s) would be deleted" % thin["left"])
+        else:
+            if thin["list_failed"]:
+                print("disk-free-watch: cannot list the local snapshots", file=sys.stderr)
+            if thin["failed"]:
+                print("disk-free-watch: could not delete %d local snapshot(s): %s" % (len(thin["failed"]), " ".join(thin["failed"])), file=sys.stderr)
+            thin_failed = thin["list_failed"] or bool(thin["failed"])
+            if thin["left"]:
+                print("disk-free-watch: %d local snapshot(s) left for the next run (time budget)" % thin["left"], file=sys.stderr)
+            if thin["deleted"]:
+                if args.free_gb_after is not None:
+                    free_gb = args.free_gb_after
+                elif args.free_gb is None:
+                    time.sleep(max(0.0, args.settle_s))  # APFS may give the space back with a delay
+                    try:
+                        usage = shutil.disk_usage(args.path)
+                        free_gb = usage.free / GB
+                    except OSError as e:
+                        print("disk-free-watch: cannot measure %s again: %s" % (args.path, e), file=sys.stderr)
+                        thin_failed = True
     if prev_all is None:
         prev_all = load_state(args.state)
     prev = prev_all
-    state, kind = decide(prev, free_gb, int(time.time()), warn_gb, crit_gb)
+    now = int(time.time())
+    state, kind = decide(prev, free_gb, now, warn_gb, crit_gb)
     if "mount" in prev_all:
         state["mount"] = prev_all["mount"]
+    line = thin_line(thin, free_before, free_gb)
+    note_failed = False
     if kind:
         dirs = [] if kind == "recovered" else [(p, du_gb(p)) for p in KNOWN_DIRS]
         text = message(kind, free_gb, usage.total / GB, warn_gb, crit_gb, dirs)
+        if line:
+            text += "\n" + line
         if args.dry_run:
             print(text)
         elif not send(text, args.root):
             # Nothing went out: the state stays, so the next run tries again, and exit 1 lets the
             # runner's failure streak see it (Dani 50671 (2)).
-            print("disk-free-watch: %.1f GB free, level %s, the alert could NOT be sent" % (free_gb, state["level"]), file=sys.stderr)
+            print("disk-free-watch: %.1f GB free, level %s, the alert could NOT be sent%s"
+                  % (free_gb, state["level"], (" (" + line + ")") if line else ""), file=sys.stderr)
             return 1
+    elif thin and thin["deleted"] and needs_own_note(prev, free_before, free_gb, now, warn_gb, crit_gb):
+        # The deletion kept an alert from going out: say what was done. It cannot be tried again at
+        # the next run (the snapshots are gone), so a failed send is an exit 1, and the state moves on.
+        if not send(thin_note(thin, free_before, free_gb, warn_gb), args.root):
+            print("disk-free-watch: the note about the deleted snapshots could NOT be sent", file=sys.stderr)
+            note_failed = True
     try:
         save_state(args.state, state)
     except OSError as e:
         print("disk-free-watch: cannot save state: %s" % e, file=sys.stderr)
         return 1
-    print("disk-free-watch: %.1f GB free, level %s%s" % (free_gb, state["level"], (", sent " + kind) if kind else ""))
-    if mount_failed:
+    done = ""
+    if thin and thin["deleted"]:
+        done = ", deleted %d local snapshot(s), %.1f GB free before" % (len(thin["deleted"]), free_before)
+    print("disk-free-watch: %.1f GB free, level %s%s%s" % (free_gb, state["level"], (", sent " + kind) if kind else "", done))
+    if mount_failed or thin_failed or note_failed:
         return 1
     return 0
 

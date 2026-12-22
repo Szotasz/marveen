@@ -26,7 +26,7 @@
 // spends the per-pair high budget (the route stores it with priority 0, and countHighForPairSince
 // skips urgent rows).
 import { OWNER_NAME, VOICE_CHANNEL_ID } from './config.js'
-import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID } from './web/sanitize.js'
+import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, OWNER_ALERT_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID } from './web/sanitize.js'
 
 // The channel coordinator's and the voice channel's sender ids. Not imported from
 // channel-coordinator/ingest.ts, which opens its own DB handle: the coordinator id is a literal,
@@ -40,13 +40,16 @@ export function voiceChannelSenderId(): string | null {
 }
 
 /** The stored from_agent ids whose rows rank above a peer high whatever their stored priority: the
- *  in-process 'system' writer and the owner's own channels. Exact match on the stored id. */
+ *  in-process 'system' writer and the owner's own channels. Exact match on the stored id.
+ *  NOTIFYGROMZOFOLLOW1218 (PR-B, Samu 46706, Dani 46713): the owner-alert relay keeps the rank its rows had as 'system'
+ *  (a reserved id only the dashboard writes in-process, one row per alert or per flush); notify-script does not (one
+ *  row per line of a file any local process can write). */
 export function rankedSenders(): readonly string[] {
   const owner = (OWNER_NAME ?? '').trim()
   const voiceId = voiceChannelSenderId()
   const voice = voiceId === null ? [] : [voiceId]
   // FIGURAKULCS1125: the desktop companion is the owner typing, like the voice channel is the owner speaking.
-  return [...new Set(['system', COORDINATOR_SENDER_ID, ...voice, COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, ...(owner ? [owner] : [])])]
+  return [...new Set(['system', OWNER_ALERT_SENDER_ID, COORDINATOR_SENDER_ID, ...voice, COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, ...(owner ? [owner] : [])])]
 }
 
 export interface DeliveryOrderKey {

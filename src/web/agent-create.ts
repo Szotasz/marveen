@@ -16,13 +16,13 @@ import { isModelUnsupportedByCli, CLAUDE_MODEL_MIN_CLI } from '../claude-cli-sup
 import { measureClaudeCliVersion } from './claude-cli-version.js'
 import { loadCustomProvider } from './custom-providers.js'
 import { agentDir, writeAgentModel, writeAgentCustomProvider, writeAgentSecurityProfile, writeAgentDisplayName, resolveModelId, listAgentNames, DEFAULT_MODEL, readJsonObjectForWrite } from './agent-config.js'
-import { scaffoldAgentDir, writeAgentSettingsFromProfile, generateClaudeMd, generateSoulMd, inheritedMcpConfigForNewAgent } from './agent-scaffold.js'
+import { scaffoldAgentDir, writeAgentSettingsFromProfile, generateClaudeMd, generateSoulMd, inheritedMcpConfigForNewAgent, withFixedSections } from './agent-scaffold.js'
 import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngineConfig } from './agent-engine.js'
 import { recordFromEngineConfig, writeEngineBoundaryRecord } from './agent-engine-boundary.js'
 import { agentTextLang } from './agent-text-lang.js'
 import { snapshotPersonaFile, writePersonaFileIfUnchanged } from './persona-write-guard.js'
 import { atomicWriteFileSync } from './atomic-write.js'
-import { sanitizeAgentName } from './sanitize.js'
+import { newAgentId } from './sanitize.js'
 import { launchableInstallDefault } from './default-model-guard.js'
 import { isAgentRunning } from './agent-process.js'
 import { loadProfileTemplate } from './profiles.js'
@@ -237,7 +237,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
   // record: its delete named no agent, and the agent could not start.
   const customProvider = typeof data.customProvider === 'string' && data.customProvider.trim() ? data.customProvider.trim() : null
   const rawName = typeof data.name === 'string' ? data.name.trim() : ''
-  const name = sanitizeAgentName(rawName)
+  const name = newAgentId(rawName)
   // DEFAULTCLIGUARD927: no model in the request = the install default,
   // guarded (fresh probe, like the gate below) so a create on a CLI that
   // cannot run the shipped default gets the previous tier, not a 422 for a
@@ -345,8 +345,15 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
     // here: a placeholder has nothing worth keeping.
     let templateWritten = false
     try {
+      // The template carries the shared rules too: nothing adds them later, so without this the agent would run without
+      // the fleet rules (no mail goes out without approval) for good.
+      const template = fallbackClaudeMd(name, description, model)
+      const claudeMdTemplate = await withFixedSections(name, template).catch(rulesErr => {
+        logger.error({ err: rulesErr, name }, 'The shared rules could not be added to the template CLAUDE.md')
+        return template
+      })
       for (const [f, content] of [
-        [claudeMdFile, fallbackClaudeMd(name, description, model)],
+        [claudeMdFile, claudeMdTemplate],
         [soulMdFile, fallbackSoulMd(name, description)],
       ] as const) {
         if (personaWrittenByUs.has(f.file)) continue

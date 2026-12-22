@@ -130,8 +130,9 @@ describe('resolveCodeModeLaunch: Code Mode only on the agent\'s own isolated con
 
 describe('the launch command (startAgentProcess)', () => {
   // Today's command on origin/develop 484d3d21, verbatim. The only allowed differences: the unset token and the
-  // ${codeModeEnv} piece, which is '' for an agent without codeMode.
-  const UNSET_BEFORE = "const unsetTokens = 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR'"
+  // ${codeModeEnv} piece, which is '' for an agent without codeMode. GCALMAINAGENTID1219: the unset also clears
+  // MARVEEN_MAIN_SESSION_ID (the main session's marker; a sub-agent never carries it).
+  const UNSET_BEFORE = "const unsetTokens = 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR MARVEEN_MAIN_SESSION_ID'"
   const CMD_BEFORE = 'const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()'
 
   it('the unset line is today\'s, unchanged (the explicit =0 export makes an unset redundant)', () => {
@@ -140,11 +141,12 @@ describe('the launch command (startAgentProcess)', () => {
     expect(`const unsetTokens = '${CHANNEL_TOKEN_UNSET}'`).toBe(UNSET_BEFORE)
   })
 
-  it('the launch line is today\'s plus exactly ${codeModeEnv}, after the unset and before cd/claude', () => {
+  it('the launch line is today\'s plus exactly ${codeModeEnv}, after the unset and before cd/claude (the pieces with their own pins stripped first)', () => {
     const line = lineAt('const buildLaunchCmd = ').trim()
+    // ${excludeDynamicPromptFlag(name)} after ${skipFlag} has its own pin (exclude-dynamic-prompt-flag.test.ts); it is '' without the marker.
     // ${disallowedToolsFlag()} after --model has its own pin (agent-disallowed-tools.test.ts).
     // ${connectorsHuEnv} has its own pin (connectors-hu-token-env.test.ts); it is '' for an agent without the flag.
-    expect(line.replace('${codeModeEnv}', '').replace('${connectorsHuEnv}', '').replace('${disallowedToolsFlag()}', '')).toBe(CMD_BEFORE)
+    expect(line.replace('${codeModeEnv}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '').replace('${disallowedToolsFlag()}', '')).toBe(CMD_BEFORE)
     expect(line.split('${codeModeEnv}')).toHaveLength(2)
     expect(line.indexOf('${unsetTokens}')).toBeLessThan(line.indexOf('${codeModeEnv}'))
     expect(line.indexOf('${codeModeEnv}')).toBeLessThan(line.indexOf('cd "${launchCwd}"'))

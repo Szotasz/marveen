@@ -59,9 +59,33 @@ import sys, unicodedata, re
 s = sys.argv[1].strip()
 s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
 s = re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower()
+s = s[:32].rstrip('-')  # GMAINSLUGFIXDASH1217: Gromzo binds an id of at most 32 characters
 print(s or 'marveen')
 PYEOF
 )
+# GMAINSLUGFIXDASH1217: keep_uncut_main_id ENV_FILE BOT_NAME CUT_ID -- prints the main agent id to use. The block above
+# cuts a NEW id at 32 characters, but an install made before the cut may carry the uncut id in .env. If .env already
+# holds MAIN_AGENT_ID and it is the UNCUT derivation of the same bot name, it stays: a re-run must not move the install
+# to another id and orphan the data under the old one. A new install, or a changed bot name, gets the cut id.
+keep_uncut_main_id() {
+  _kum_prev="$(grep '^MAIN_AGENT_ID=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-)"
+  _kum_prev="${_kum_prev%\"}"; _kum_prev="${_kum_prev#\"}"; _kum_prev="${_kum_prev%\'}"; _kum_prev="${_kum_prev#\'}"
+  _kum_uncut="$(python3 - "$2" <<'PYEOF'
+import sys, unicodedata, re
+s = sys.argv[1].strip()
+s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
+print(re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower())
+PYEOF
+)"
+  if [ -n "$_kum_prev" ] && [ "$_kum_prev" != "$3" ] && [ "$_kum_prev" = "$_kum_uncut" ]; then
+    echo "  The existing main agent id stays: $_kum_prev (over 32 characters, it cannot be connected to Gromzo)." >&2
+    printf '%s\n' "$_kum_prev"
+  else
+    printf '%s\n' "$3"
+  fi
+}
+# GMAINSLUGFIXDASH1217 end
+NEW_SLUG="$(keep_uncut_main_id "$INSTALL_DIR/.env" "$BOT_NAME" "$NEW_SLUG")"
 
 # An id the message layer already owns, or a sub-agent's name, cannot become the
 # main agent's (FLEETRESERVEDNAME1021): 'system' is refused on every POST, so a
@@ -88,7 +112,7 @@ PYEOF
 # MAIN_AGENT_ID, to resolve the id the dashboard will use AFTER the migration.
 # The resolver gets the message layer ids ONLY, as resolveVoiceChannelId does: a
 # route name is not a sender, so it stays a valid voice channel id.
-MESSAGE_LAYER_RESERVED_AGENT_IDS="system heartbeat telegram-coordinator channel-coordinator desktop-companion gromzo-owner gromzo"
+MESSAGE_LAYER_RESERVED_AGENT_IDS="system heartbeat telegram-coordinator channel-coordinator desktop-companion gromzo-owner gromzo telegram-codex telegram-codex-owner owner-alert notify-script"
 AGENT_ROUTE_RESERVED_IDS="activity status model-suggest export-all import install-package"
 RESERVED_AGENT_IDS="$MESSAGE_LAYER_RESERVED_AGENT_IDS $AGENT_ROUTE_RESERVED_IDS"
 resolve_voice_channel_id() {

@@ -31,23 +31,39 @@ function fromEnv(): ClaudeCliVersionResult | null {
   return { version, measuredAt: Date.now(), error: version ? null : `override ${CLI_VERSION_OVERRIDE_ENV} carries no version`, source: 'env' }
 }
 
-/** Measures (or returns the cached) installed CLI version. `fresh` bypasses the cache. */
+/** The async probe running now, if any: callers during it share it instead of starting a child each. */
+let pending: Promise<ClaudeCliVersionResult> | null = null
+
+/**
+ * Measures (or returns the cached) installed CLI version; one probe at a time. `fresh` bypasses the cache and a
+ * probe already running (it may have started before a CLI update); the overtaken probe then leaves the cache alone.
+ */
 export function measureClaudeCliVersion(opts: { fresh?: boolean } = {}): Promise<ClaudeCliVersionResult> {
   const env = fromEnv()
   if (env) return Promise.resolve(env)
   if (!opts.fresh && cache && Date.now() - cache.measuredAt < CACHE_TTL_MS) return Promise.resolve(cache)
+  if (!opts.fresh && pending) return pending
+  const run: Promise<ClaudeCliVersionResult> = probeClaudeCliVersion()
+    .then((result) => {
+      if (pending === run) cache = result
+      return result
+    })
+    .finally(() => { if (pending === run) pending = null })
+  pending = run
+  return run
+}
+
+function probeClaudeCliVersion(): Promise<ClaudeCliVersionResult> {
   return new Promise((resolve) => {
     const bin = tryResolveFromPath('claude')
     if (!bin) {
-      cache = { version: null, measuredAt: Date.now(), error: 'claude binary not found on PATH', source: 'probe' }
-      resolve(cache)
+      resolve({ version: null, measuredAt: Date.now(), error: 'claude binary not found on PATH', source: 'probe' })
       return
     }
     execFile(bin, ['--version'], { encoding: 'utf-8', timeout: PROBE_TIMEOUT_MS }, (err, stdout) => {
       const version = parseClaudeVersion(String(stdout ?? ''))
       const error = err ? `claude --version failed: ${err.message.slice(0, 120)}` : version ? null : `unparseable output: ${String(stdout).slice(0, 60)}`
-      cache = { version: err ? null : version, measuredAt: Date.now(), error: err ? error : (version ? null : error), source: 'probe' }
-      resolve(cache)
+      resolve({ version: err ? null : version, measuredAt: Date.now(), error: err ? error : (version ? null : error), source: 'probe' })
     })
   })
 }
@@ -78,5 +94,20 @@ export function measureClaudeCliVersionSync(): ClaudeCliVersionResult {
   return cache
 }
 
-/** Test hook: forget the cached measurement. */
-export function resetClaudeCliVersionCache(): void { cache = null }
+/**
+ * The last measured version WITHOUT probing, for a request path that must not block (MODELUPGRADEHINT1216: the
+ * agent list). The override wins; with no measurement it is null, which the consumer reads as fail-open. A
+ * missing or expired measurement starts the async probe (one at a time), so the next read has it; a stale one is returned meanwhile.
+ */
+export function cachedClaudeCliVersion(): string | null {
+  const env = fromEnv()
+  if (env) return env.version
+  if (!cache || Date.now() - cache.measuredAt >= CACHE_TTL_MS) void measureClaudeCliVersion()
+  return cache?.version ?? null
+}
+
+/** Test hook: forget the cached measurement and any running probe. */
+export function resetClaudeCliVersionCache(): void {
+  cache = null
+  pending = null
+}

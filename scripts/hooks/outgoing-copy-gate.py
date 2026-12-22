@@ -168,6 +168,15 @@ def _mail_prog_sends(rest) -> bool:
 _SENDPY = re.compile(r"^send\.py$", re.I)
 # SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13t) is the same python.
 _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
+# REPOMAILSEND930: the Bash-side recognition only looked at the names above, so an
+# install's own mail script run as `python3 scripts/gmail.py send --to ...` passed
+# BOTH gates (measured 2026-09-30 on an install, before such a command existed).
+# A script whose name says mail/smtp is a sender when its FIRST positional
+# argument is the `send` subcommand. The strict anchor is on purpose: `gmail.py
+# search ...` reads and `gmail-draft.py new ...` makes a draft, and those must not
+# be blocked -- the draft path exists so the right to send stays with the owner.
+# Twin: REPO_MAILPY in scripts/email-send-gate.mjs (same cases in send-invocation-cases.json).
+_REPO_MAILPY = re.compile(r"^[a-z0-9_-]*(mail|smtp)[a-z0-9_-]*\.(py|mjs|js|ts)$", re.I)
 # A ket kapu (ez + scripts/email-send-gate.mjs) SZANDEKOSAN azonos
 # felismeres-szemantikat visel, es ezt kozos eset-lista orzi
 # (send-invocation-cases.json + konformancia-teszt): a divergencia
@@ -1487,6 +1496,14 @@ def _head_is_send(toks, depth: int) -> bool:
     if _UNDECIDABLE_PATH.search(toks[0]) and (_undecidable_recipient_sends(rest) or (
             script is not None and _SENDPY.match(_basename(script)) and any(_recipient_flag(t) for t in rest))):
         return True
+    # an install's own mail script with the `send` subcommand (REPOMAILSEND930)
+    if any(_REPO_MAILPY.match(c) for c in candidates):
+        positional = [t for t in rest if not t.startswith("-")]
+        # After a runner the first positional is the script itself, not the subcommand.
+        if positional and _REPO_MAILPY.match(_basename(positional[0])):
+            positional = positional[1:]
+        if positional and positional[0].lower() == "send":
+            return True
     # graph-mail kimeno alparanccsal (tsx/node runner utan is)
     if any(_GRAPHMAIL.match(_basename(t)) for t in toks) and "send" in rest:
         return True
@@ -6311,9 +6328,17 @@ def strip_for_name(text: str) -> str:
     return NAME_MASK.sub(" ", text)
 
 
+# HUMARKWORD1215: a marker counts only at the START of a word. Plain substring matching read German as Hungarian:
+# "meinem"/"einem" contain "nem", "damit" contains "ami" and "amit", so a German customer mail reached 3 markers, the
+# accent audit started, and the German "es" was blocked as an accentless "és" (live case 2026-12-15, a German reply
+# draft). Hungarian inflects with suffixes, so a word-start match keeps "vannak", "kellene", "amitol", "nemcsak";
+# it only drops hits buried inside a foreign word. It never adds a hit the substring rule did not already give.
+_HU_MARKER_RES = [re.compile(r"(?<![^\W\d_])" + re.escape(m)) for m in HU_MARKERS]
+
+
 def is_hungarian(text: str) -> bool:
     low = text.lower()
-    return sum(1 for m in HU_MARKERS if m in low) >= 3
+    return sum(1 for r in _HU_MARKER_RES if r.search(low)) >= 3
 
 
 # GATETG816 (2026-08-16, Marveen merese): az is_hungarian() funkcionalis szavakra
@@ -6325,8 +6350,8 @@ def is_hungarian(text: str) -> bool:
 # vizsgalatra. Az alabbi kizaras CSAK a triggerre vonatkozik: ha a szoveg mas
 # uton magyarnak bizonyult, ezek a talalatok is jelentesre kerulnek -- de egyedul
 # nem ranthatnak be egy angol szoveget az auditba ("the all-new level editor").
-# KNOWN LIMIT (KAPUES1018, 2026-10-18): so a Hungarian text with fewer than 3 DISTINCT HU_MARKERS words (substring
-# matches count), and without any ACCENTLESS word that is NOT listed here, can pass with an accentless "es", whatever
+# KNOWN LIMIT (KAPUES1018, 2026-10-18): so a Hungarian text with fewer than 3 DISTINCT HU_MARKERS words (a marker
+# counts at word start, HUMARKWORD1215), and without any ACCENTLESS word that is NOT listed here, can pass with an accentless "es", whatever
 # its length (the >200-letter ratio branch also runs only once the audit has started). Measured size: of 267
 # Hungarian sentences with one "és" -> "es" mutation, the gate lets 206 through. Measured and pinned case:
 # "Örülünk, hogy jöttök, es nem sietünk." -> exit 0 (2 markers: hogy, nem); with "már" (a 3rd marker) the same text
@@ -6546,15 +6571,141 @@ def http_channel_gate(cmd: str) -> None:
     sys.exit(0)
 
 
-def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
+# TEAMSCOPYGATE2-1218: the Adaptive Card keys whose string value the recipient reads (TextBlock and TextRun text,
+# FactSet title/value, Action title, Input label/placeholder/value, ChoiceSet choice title, fallback/alt/error text).
+# TEAMSCOPYGATE3-1218: plus an action's tooltip (schema 1.5: "displayed to the end user as they hover"). Measured on
+# the official schemas (microsoft/AdaptiveCards schemas/1.5.0 and 1.6.0): no other string key is shown text.
+# The subtrees under TEAMS_CARD_HIDDEN never reach the screen: submit data, the msteams mention entities (their text
+# repeats the body's <at> mention) and the automatic refresh action. Only object-valued keys are listed: a string
+# value (url, id, type, style) is skipped anyway, because it is not in TEAMS_CARD_SHOWN. `authentication` is read on
+# purpose: its text and button titles are shown on the sign-in prompt.
+# Keys are compared lowercased (TEAMSCOPYGATE3-1218): the JS renderer reads them case-exact, a Teams client was not
+# measured, so "Text" is read too (the loud side).
+TEAMS_CARD_SHOWN = frozenset({"text", "title", "value", "label", "placeholder", "fallbacktext", "alttext",
+                              "errormessage", "tooltip"})
+TEAMS_CARD_HIDDEN = frozenset({"data", "msteams", "refresh"})
+# TEAMSCOPYGATE3-1218: where `value` is a raw value, not shown (schema: Input.Choice "The raw value for the choice",
+# ChoiceSet/Toggle the selected choice or valueOn/valueOff, Date/Time a YYYY-MM-DD / HH:MM): an accentless multi-word
+# choice value would otherwise block the send. A FactSet fact's and an Input.Text's value are shown and still read.
+TEAMS_CARD_RAW_VALUE_TYPES = frozenset({"input.choice", "input.choiceset", "input.toggle", "input.date", "input.time"})
+
+
+def _teams_card_texts(node, out: list, depth: int = 0, raw_value: bool = False, fact: bool = False) -> None:
+    """The shown strings of an Adaptive Card. A RichTextBlock's inlines may be bare strings: read as text. Past a
+    depth of 64 the rest is read as it is (the loud side), so a deep card cannot hide text from the gate.
+    raw_value: the node is an element of a ChoiceSet's `choices`, whose `value` is not shown.
+    fact: the node is an element of a FactSet's `facts`, whose `value` is shown whatever its own `type` says
+    (Samu's #3632 review: a fact marked "type": "Input.Time" must not hide its value)."""
+    if depth > 64:
+        out.append(str(node))
+        return
+    if isinstance(node, dict):
+        typ = node.get("type")
+        if not fact and isinstance(typ, str) and typ.lower() in TEAMS_CARD_RAW_VALUE_TYPES:
+            raw_value = True
+        for k, v in node.items():
+            kl = k.lower() if isinstance(k, str) else k
+            if kl in TEAMS_CARD_HIDDEN:
+                # Iris's #3631 review: a button's data.dialog (the plugin's task/fetch dialog) opens its card under its
+                # title for the person who clicks: only that documented shape of the data subtree is read.
+                if kl == "data" and isinstance(v, dict):
+                    for dk, dialog in v.items():
+                        if isinstance(dk, str) and dk.lower() == "dialog" and isinstance(dialog, dict):
+                            for ck, cv in dialog.items():
+                                ckl = ck.lower() if isinstance(ck, str) else ck
+                                if ckl == "title" and isinstance(cv, str) and cv.strip():
+                                    out.append(cv)
+                                elif ckl == "card":
+                                    _teams_card_texts(cv, out, depth + 1)
+                continue
+            if kl == "value" and raw_value:
+                continue
+            if kl in TEAMS_CARD_SHOWN and isinstance(v, str):
+                if v.strip():
+                    out.append(v)
+            elif kl == "inlines" and isinstance(v, (list, tuple)):
+                for i in v:
+                    if isinstance(i, str):
+                        if i.strip():
+                            out.append(i)
+                    else:
+                        _teams_card_texts(i, out, depth + 1)
+            elif kl == "facts" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, fact=True)
+            elif kl == "choices" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, raw_value=True)
+            elif isinstance(v, (dict, list, tuple)):
+                _teams_card_texts(v, out, depth + 1)
+    elif isinstance(node, (list, tuple)):
+        for i in node:
+            _teams_card_texts(i, out, depth + 1)
+
+
+def teams_extra_texts(tool_input: dict) -> list:
+    """TEAMSCOPYGATE2-1218: what a Teams send shows the recipient beyond text/caption/question/options (measured on
+    claude-channel-teams 0d8f64ca): the reply card and the per-person user_cards, and the citations (name, abstract,
+    keywords). A value of an unexpected shape is read as it is (the loud side), never skipped. The send_file name is
+    shown on its card too, but it is NOT read: a file name is an identifier, and an accentless one (szamla-2026.pdf)
+    is the usual, deliberate form, which the accent rule would block (measured)."""
+    got = []
+    # TEAMSCOPYGATE3-1218: create_planner_task's title, description and checklist titles and create_channel's
+    # description are prose people read in Planner and on the channel (no reply tool carries these keys). A channel's
+    # name is not read: at most 50 characters, an identifier like a file name.
+    got += [str(tool_input[f]) for f in ("title", "description") if tool_input.get(f)]
+    checklist = tool_input.get("checklist")
+    if isinstance(checklist, (list, tuple)):
+        got += [s for s in (str(c) for c in checklist) if s.strip()]
+    elif checklist:
+        got.append(str(checklist))
+    card = tool_input.get("card")
+    if isinstance(card, (dict, list, tuple)):
+        _teams_card_texts(card, got)
+    elif card:
+        got.append(str(card))
+    user_cards = tool_input.get("user_cards")
+    if isinstance(user_cards, (list, tuple)):
+        for uc in user_cards:
+            if isinstance(uc, dict) and isinstance(uc.get("card"), (dict, list, tuple)):
+                _teams_card_texts(uc["card"], got)
+            elif uc:
+                got.append(str(uc))
+    elif user_cards:
+        got.append(str(user_cards))
+    citations = tool_input.get("citations")
+    if isinstance(citations, (list, tuple)):
+        for c in citations:
+            if isinstance(c, dict):
+                got += [str(c[f]) for f in ("name", "abstract") if c.get(f)]
+                kw = c.get("keywords")
+                if isinstance(kw, (list, tuple)):
+                    got += [str(k) for k in kw if str(k).strip()]
+                elif kw:
+                    got.append(str(kw))
+            elif c:
+                got.append(str(c))
+    elif citations:
+        got.append(str(citations))
+    return got
+
+
+def collect_channel_body(tool_input: dict, unescape_mdv2: bool, label: str = "") -> str:
     """Text of a channel reply. GATEDISCORD905: both the Telegram and the
     Discord reply tool put the prose in `text` (schema-checked, not guessed);
     `caption`/`message` stay in the list because they cost nothing and a
     missed field here is a SILENT ZERO -- empty text exits 0, i.e. fail-open.
     Only Telegram's MarkdownV2 escapes get undone: on Discord a backslash is
     a literal the author wrote, not gate noise."""
-    fields = ("text", "caption", "message")
+    # `question` is the Teams create_poll prompt (REVFOLLOW3564T65 (3)).
+    fields = ("text", "caption", "message", "question")
     got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
+    # The Teams create_poll answers are shown on the card as button titles: read like the buttons below.
+    options = tool_input.get("options")
+    if isinstance(options, (list, tuple)):
+        got += [s for s in (str(o) for o in options) if s.strip()]
+    elif options:
+        got.append(str(options))
     # c67f5f34: the Telegram reply tool's one-tap answer buttons (a Marveen patch
     # of the plugin, scripts/patch-telegram-plugin.py) are outgoing text too: the
     # tapped label is what the recipient sees and sends back. A label this gate
@@ -6570,6 +6721,12 @@ def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
                             for b in buttons) if s.strip()]
     elif buttons:
         got.append(str(buttons))
+    if label == "Teams":
+        got += teams_extra_texts(tool_input)
+    # GROMZODECISIONCOPYGATE1218: the gromzo-channel decision_post card shows its title and body (its options are read
+    # above); class, reply_to, listed and to are not prose and are not read. A reply carries neither key.
+    if label == "Gromzo":
+        got += [str(tool_input[f]) for f in ("title", "body") if tool_input.get(f)]
     joined = "\n".join(got)
     return MDV2_ESCAPE.sub(r"\1", joined) if unescape_mdv2 else joined
 
@@ -6581,7 +6738,7 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
     than a slipped accent. A FOUND problem still blocks (exit 2): that is the
     gate's whole point."""
     try:
-        text = collect_channel_body(tool_input, unescape_mdv2)
+        text = collect_channel_body(tool_input, unescape_mdv2, label)
         if not text.strip():
             sys.exit(0)  # files-only reply or empty text: nothing to audit
         # GATECOPY827: a masolhato kodblokk CSAK markdownv2 modban lesz
@@ -7045,10 +7202,22 @@ def main():
         # Discord: a backslash is a literal the author typed, so no MarkdownV2
         # unescaping.
         channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
-    if re.search(r"gromzo.*__reply$", tool, re.I):
+    if re.search(r"teams.*__(reply|edit_message|create_poll|dm_member|post_to_channel|send_file|send_activity_notification|status_update|create_planner_task|create_channel)$", tool, re.I):
+        # REVFOLLOW3564T65 (3): the Teams send tools had no matcher and no branch here, so no Teams text was
+        # audited. create_poll carries its text in question and options (read by collect_channel_body). Teams
+        # markdown is like Slack's: no MarkdownV2 unescaping.
+        # TEAMSCOPYGATE2-1218: dm_member and post_to_channel send `text`, send_file its `caption` (the file name is
+        # not read); the reply card, user_cards and citations are read too (teams_extra_texts).
+        # TEAMSCOPYGATE3-1218: send_activity_notification (the activity feed) and status_update (the 1:1 progress
+        # line) send `text`; create_planner_task and create_channel their prose fields (teams_extra_texts).
+        channel_gate(tool_input, "Teams", unescape_mdv2=False)  # exits; never falls through
+    if re.search(r"gromzo.*__(reply|decision_post)$", tool, re.I):
         # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before
         # mxd sends (routes/gromzo-relay.ts), with the text as a channel reply's. Gromzo text is plain: no
         # MarkdownV2 unescaping.
+        # GROMZOCOPYGATE1218: a Claude agent's gromzo-channel reply (mcp__plugin_gromzo-channel_gromzo__reply) comes here
+        # through its PreToolUse matcher; its reply_to is an opaque room handle and placement a fixed word: not read.
+        # GROMZODECISIONCOPYGATE1218: and its decision_post card (title, body, options), on the same matcher.
         channel_gate(tool_input, "Gromzo", unescape_mdv2=False)  # exits; never falls through
     # COPYGATEMATCHER904: the hook is REGISTERED for manage_email, create_draft,
     # update_draft and the Gmail connector's reply/send_message/forward tools,

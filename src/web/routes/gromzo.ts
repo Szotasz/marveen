@@ -40,15 +40,15 @@ export const OWNER_QR_SESSION_REQUIRED = {
 }
 import { mxdDashCall, MxdDashError, MXD_AGENT_SLUG_RE, requestOwnerQr, type MxdDashCall, type OwnerQr } from '../mxd-dash.js'
 import {
-  checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, listGromzoAgentsWithStatus, needsReauthOfPane, pendingGromzoConsentSlug, restorePendingGromzoConsents,
-  sendGromzoAvatar, setPendingConsentStore, statusFactsOf, watcherDelayMs, type GromzoAgentDeps, type GromzoAgentOutcome, type PendingConsentStore,
+  checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, listGromzoAgentsWithStatus, paneSignalsOf, pendingGromzoConsentSlug, restorePendingGromzoConsents,
+  sendGromzoAvatar, setPendingConsentStore, statusFactsOf, watcherDelayMs, type GromzoAgentDeps, type GromzoAgentOutcome, type PaneSignals, type PendingConsentStore,
 } from '../gromzo-agents.js'
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { avatarProblem, readAgentAvatar } from '../gromzo-avatar.js'
 import { agentDir, listAgentNames, readAgentDisplayName, readAgentGromzo, writeAgentGromzo } from '../agent-config.js'
-import { capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
-import { detectReauthNeeded } from '../reauth-detect.js'
+import { agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
+import { detectReauthNeeded, detectStartupNotices } from '../reauth-detect.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, currentBotName } from '../../config.js'
 import { mainGromzoPendingReason } from '../main-gromzo-launch.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
@@ -313,11 +313,13 @@ async function retryUntilApplied(slug: string, retryDelayMs: number, gapMs: numb
   logger.warn({ slug, tries: AVATAR_APPLIED_TRIES }, 'gromzo agents: picture still NOT set on the agent; mxd sets the stored one at the agent\'s next start')
 }
 
-/** The main row's needsReauth as the live dashboard reads it: the main channels session's pane through the same
- *  markers as the agent card (Dani 72997 m3: no pane is unknown, null). Exported so the wiring itself is tested
+/** A row's pane signals as the live dashboard reads them: the agent's own session pane (the main channels session for
+ *  the main agent) through the agent card's markers and the startup notices (Dani 72997 m3: no pane is unknown, null;
+ *  GAGENTAUTHHONESTY1218: every agent, no longer the main one only). Exported so the wiring itself is tested
  *  (Dani 73072): the session it captures, and that a capture failure stays unknown. */
-export function mainNeedsReauthNow(): boolean | null {
-  return needsReauthOfPane(capturePane(MAIN_CHANNELS_SESSION), detectReauthNeeded)
+export function paneSignalsNow(slug: string): PaneSignals | null {
+  const session = slug === MAIN_AGENT_ID ? MAIN_CHANNELS_SESSION : agentSessionName(slug)
+  return paneSignalsOf(capturePane(session), detectReauthNeeded, detectStartupNotices)
 }
 
 const defaultAgentDeps: GromzoAgentDeps = {
@@ -336,8 +338,9 @@ const defaultAgentDeps: GromzoAgentDeps = {
   },
   // GROMZOBRIDGEWIZARD1107 (Samu 72990): measured on the QA VPS, a main session without a Claude sign-in runs, shows
   // "Not logged in" and ignores its channels, while mxd lists the agent as running. The same pane check as the
-  // dashboard's agent card (routes/agents.ts) tells the wizard not to call it reachable.
-  mainNeedsReauth: () => mainNeedsReauthNow(),
+  // dashboard's agent card (routes/agents.ts) tells the wizard not to call it reachable. GAGENTAUTHHONESTY1218 (Ábel,
+  // gz025r2): the same for every agent, plus the startup notices a session shows before its first turn.
+  paneSignals: (slug) => paneSignalsNow(slug),
   displayName: (slug) => readAgentDisplayName(slug) || slug,
   // GROMZONAMETAKEN1106 (the owner, Samu 71820): the main agent joins Gromzo under the name the owner set for it
   // (.env BOT_NAME, read per call like the dashboard's own label; "Marveen" when unset); every other agent under its
@@ -605,8 +608,13 @@ export async function tryHandleGromzo(ctx: RouteContext): Promise<boolean> {
       if (orgBlock.length) out.orgBlock = orgBlock
       // Only a bool passes (never an id); a failure only as a lower-case code.
       if (wantOwner && out.linked === true) {
-        if (typeof r.owner_seat === 'boolean') out.ownerSeat = r.owner_seat
-        else if (typeof r.owner_seat_error === 'string' && /^[a-z0-9_]{1,40}$/.test(r.owner_seat_error)) out.ownerSeatError = r.owner_seat_error
+        if (typeof r.owner_seat === 'boolean') {
+          out.ownerSeat = r.owner_seat
+          // GOWNERGONECHECK1217 (marveen-mxd #152): mxd adds owner_gone beside the seat only when the controller
+          // said it (true: the owner's account is deactivated or erased, so the seat is false). Absent means unknown
+          // (an older mxd or controller, or the controller's Synapse check failed), and nothing is added here.
+          if (typeof r.owner_gone === 'boolean') out.ownerGone = r.owner_gone
+        } else if (typeof r.owner_seat_error === 'string' && /^[a-z0-9_]{1,40}$/.test(r.owner_seat_error)) out.ownerSeatError = r.owner_seat_error
       }
       json(res, out)
     } catch (e) {

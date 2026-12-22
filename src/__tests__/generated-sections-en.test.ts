@@ -291,7 +291,7 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
   it('the curl-recipe agent really is on curl recipes, the others on the helper (the cases cover both forms)', async () => {
     setLang('en')
     expect(await claudeMdPrompt(CURL)).toContain('curl -s -X POST')
-    expect(await claudeMdPrompt(SHARED)).toContain('marveen-api.sh memory-save AGENT_NAME')
+    expect(await claudeMdPrompt(SHARED)).toContain(`marveen-api.sh memory-save ${SHARED}`)
     expect(await claudeMdPrompt(OWN)).toContain('The helper sends your OWN token (AGENT_TOKENS)')
   })
 
@@ -304,7 +304,7 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
 
   it('a configured shared Drive folder: the English rule names it, as the Hungarian one does', () => {
     const f = sc.scaffoldFrags(OWN)
-    const p = en.buildClaudeMdPromptEn({ name: OWN, description: 'd', model: 'm', ownerName: 'TestOwner', appTz: 'Europe/Budapest', hostTz: 'Europe/Budapest',
+    const p = en.buildClaudeMdFixedSectionsEn({ ownerName: 'TestOwner', appTz: 'Europe/Budapest', hostTz: 'Europe/Budapest',
       driveFolder: 'FOLDER123', agentsDir: join(tmpRoot, 'agents'), helper: true, R: en.strictPromptRecipesEn(false, f), skillSection: '', f })
     expect(p).toContain('https://drive.google.com/drive/folders/FOLDER123 - write here')
     expect(p).not.toContain('ask TestOwner for the right Drive folder')
@@ -516,13 +516,13 @@ describe('the retired path of the English text (EGM review Major 2): per languag
 const HU_SOURCE_HASHES: Record<string, string> = {
   'agent-id-header': 'aecb1a3b1848214a',
   'api-helper': '8a10c6a3c36cd469',
-  'autonomy': 'ee061d943cb5e6bf',
+  'autonomy': '37680101f37235c5',
   'background-checkpoint': '04505f8789507f70',
   'evidence': '7c2b382610a519b6',
   'fleet-auth': '93c48bc9916ec0da',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
-  'claude-md-prompt': '9a5f050b7135f72e',
+  'claude-md-prompt': '961d06bdb6713038',
   'precompact-prompt': 'ba0d64daf27b1316',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'mcp-list-channel-short': 'c1583023a1e8fec1',

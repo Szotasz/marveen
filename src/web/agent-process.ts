@@ -48,7 +48,9 @@ import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
 import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
+import { startTelegramCodexBridge, stopTelegramCodexBridge } from './telegram-codex-bridge.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentExtraPlugins, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -156,6 +158,7 @@ import { exactTmuxTarget, sessionOfTmuxTarget } from '../tmux-target.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { isOpenRouterOneMillionModel } from '../context-guard.js'
 import { disallowedToolList } from '../config-registry.js'
+export { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 export { CHANNEL_PLUGIN_IDS }
 
 // Pure: compute the enabledPlugins map for a sub-agent so that exactly its own
@@ -470,7 +473,7 @@ export function countSameProviderChannelContenders(startingName: string): number
       .map((n) => ({
         provider: resolveAgentProvider(n),
         running: n === startingName || agentRunState(n) === 'running',
-        hasChannel: agentHasChannel(n),
+        hasChannel: agentHasChannel(n) && !codexTelegramChannel(n),
       })),
   )
 }
@@ -1461,6 +1464,14 @@ function provisionIsolatedConfigDir(
     // case -- they are its channels, and forcing them false is what silently
     // kills the second bot on every restart.
     for (const pid of extraPluginIds) scopedPlugins[pid] = true
+    // AGENTEXTRAPLUGINS1218: the agent's own non-channel plugins (agent-config.json extraPlugins). The own
+    // enabledPlugins below is never inherited, so this list is the only way an agent-only plugin stays on across
+    // restarts. Channel ids are refused by the reader, so this cannot undo the channel scope above.
+    const ownExtraPlugins = readAgentExtraPlugins(name)
+    if (ownExtraPlugins) {
+      for (const pid of ownExtraPlugins) scopedPlugins[pid] = true
+      logger.info({ name, plugins: ownExtraPlugins }, 'isolated-config: enabled the agent\'s extraPlugins')
+    }
     settings.enabledPlugins = scopedPlugins
     // Keys the isolated file already carries that the shared file never
     // mentions must SURVIVE this rewrite. The rewrite runs on every main-agent
@@ -2032,13 +2043,6 @@ export function stampFableOverageConsentSharedRoots(): void {
   }
 }
 
-/** The provider a sub-agent's own agent-config value resolves to: one of the five sub-agent providers, else the
- *  install's provider (an unknown or unaccepted value, 'gromzo' included, falls back). Pure, so it is unit-tested. */
-export function pickAgentProvider(perAgent: string | null, installProvider: ChannelProviderType): ChannelProviderType {
-  if (perAgent === 'slack' || perAgent === 'telegram' || perAgent === 'discord' || perAgent === 'googlechat' || perAgent === 'teams') return perAgent
-  return installProvider
-}
-
 export function resolveAgentProvider(name: string): ChannelProviderType {
   return pickAgentProvider(readAgentChannelProvider(name), CHANNEL_PROVIDER)
 }
@@ -2525,6 +2529,17 @@ export function resumeGromzoCodexBridges(): void {
   }
 }
 
+// The twin of resumeGromzoCodexBridges: a dashboard restart drops the Telegram bridge of a running Codex agent.
+export function resumeTelegramCodexBridges(): void {
+  for (const name of listAgentNames()) {
+    try {
+      if (codexTelegramChannel(name) && isAgentRunning(name)) startTelegramCodexBridge(name)
+    } catch (err) {
+      logger.warn({ err, name }, 'telegram codex bridge: resume skipped for this agent')
+    }
+  }
+}
+
 export function isAgentRunning(name: string): boolean {
   return agentRunState(name) === 'running'
 }
@@ -2779,6 +2794,16 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureSoulSection(name)
 }
 
+// PREFIXCACHE1213: opt-in per agent (a marker file in its dir) for the CLI's --exclude-dynamic-system-prompt-sections, which moves
+// cwd/env/memory paths/git status out of the system prompt so a fresh session can read the prompt prefix from cache. A trial
+// switch: remove the file to go back. shortcut: the dashboard start path and the sub-agent respawn in scripts/watchdog.sh carry
+// it; these do not (add the flag there if the trial is kept): the remote launch (ssh-tmux.ts), the worker launch
+// (agent-worker.ts) and every main-session respawn (channel-monitor.ts, stuck-modal-guard.sh, channels.sh (two places) and
+// channel-watchdog.sh).
+export function excludeDynamicPromptFlag(name: string): string {
+  return existsSync(join(agentDir(name), '.exclude-dynamic-prompt')) ? '--exclude-dynamic-system-prompt-sections ' : ''
+}
+
 // CODEMODEFLAG1119: the launch piece for the per-agent Code Mode switch. Empty when off: the variable is then only
 // unset (unsetTokens in startAgentProcess), so an agent without codeMode launches exactly as before apart from that.
 export function codeModeLaunchEnv(enabled: boolean): string {
@@ -3003,7 +3028,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     if (engineConfig.engine === 'codex') {
       validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
-      if (name === MAIN_AGENT_ID || agentHasChannel(name) || readAgentExtraChannels(name).length) {
+      // A Codex agent may own exactly one channel: its own Telegram bot (bridge in the dashboard).
+      if (name === MAIN_AGENT_ID || readAgentExtraChannels(name).length || (agentHasChannel(name) && !codexTelegramChannel(name))) {
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
@@ -3029,7 +3055,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
         // CODEXINSTALL1214: the binary the launcher checks and passes on: the owner's MARVEEN_CODEX_BIN, else the
         // dashboard's own install (.codex-cli), else codex on PATH.
-        env: { ...process.env, MARVEEN_CODEX_BIN: codexBinForLaunch(), MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
+        env: { ...process.env, MARVEEN_CODEX_BIN: engineConfig.codexBinary ?? codexBinForLaunch(), MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
           MARVEEN_CODEX_MODEL: engineConfig.codexModel ?? '', MARVEEN_CODEX_EFFORT: engineConfig.codexEffort ?? '' },
       }).trim()}`
       // Compose first: the launcher only prints and validates the binary/profile.
@@ -3038,7 +3064,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // CODEXOPEN1214: a full-access agent with Gromzo runs the relay shim too (its Gromzo reply path), so it gets the
       // daemon as well.
       const gromzo = readAgentGromzo(name)
-      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo
+      // CODEXTGREPLY1216: an agent whose channel is its own Telegram bot answers through the shim, so it gets the daemon too.
+      const telegram = codexTelegramChannel(name)
+      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo || telegram
       if (relayDaemon) {
         const relay = await startDashboardRelayDaemon(name)
         if (!relay.ok) return { ok: false, error: relay.error }
@@ -3059,6 +3087,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // CODEXGROMZOCH1213: Gromzo for a Codex agent is the dashboard's own mxd connection (gromzo-codex-bridge.ts),
       // in either profile (CODEXOPEN1214).
       if (gromzo) startGromzoCodexBridge(name)
+      if (codexTelegramChannel(name)) startTelegramCodexBridge(name)
       requeueAbandonedAndNotify(name)
       return { ok: true }
     }
@@ -4061,7 +4090,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
@@ -4261,6 +4290,14 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
 
   const target = agentTmuxTarget(name)
   const host = target.host
+
+  // TELEGRAMCODEX: the bridge stops first, so no Telegram message is polled for a pane that is going away (an update
+  // not polled stays at Telegram for the next start), and a failing tmux kill below cannot leave it running.
+  try {
+    await stopTelegramCodexBridge(name)
+  } catch (err) {
+    logger.warn({ err, name }, 'telegram codex bridge stop failed')
+  }
 
   try {
     runTmux(target, ['kill-session', '-t', exactTmuxTarget(session)], { timeout: 5000 })

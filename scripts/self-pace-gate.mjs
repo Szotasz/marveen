@@ -658,7 +658,7 @@ export function protectedSegments(command) {
 // protectedSegments plus what the definite-assignment rule needs: the separator after each segment ('' after the
 // last) and the mask. `quoteAware` false = the naive fallback, where no separator is known.
 export function protectedSplit(command) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(command)
   const heredocs = []
   const masked = maskInertLiterals(src, heredocs)
   if (masked == null || masked.length !== src.length || heredocs.length) {
@@ -917,12 +917,12 @@ function nameSetIndirectly(src, name) {
 // at all: definiteAssignments needs a quote-aware split.)
 export function guardedDefiniteAssignments(split, command) {
   const none = split.segs.map(() => new Map())
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(command)
   if (split.segs.some(firstWordBlocks) || hasGluedPieces(src)) return none
   return definiteAssignments(split).map((m) => new Map([...m].filter(([n]) => !nameSetIndirectly(src, n))))
 }
 export function substituteDefiniteCommand(command) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(command)
   // a command that names IFS may split the value: no replacement at all
   if (/(?<![\w$])IFS(?!\w)/.test(src)) return String(command ?? '')
   // a line continuation joins names (`"$W\<newline>X"` is $WX) and $'...' has its own escapes (`$'\'$W'`): no
@@ -1361,6 +1361,184 @@ export function fileToolTargetsAllowlist(toolInput, allowlistPath = DEFAULT_ALLO
   return sameKey(real, pathKey(allowlistPath))
 }
 
+// GATEBSNEWLINE1212: a backslash-newline read the way the shell reads it (measured in bash 3.2, zsh 5.9, sh): JOINED
+// (both characters removed) outside quotes, between double quotes, in `$(...)`, a backtick and `${...}`, and in the
+// body of a heredoc whose delimiter is unquoted; KEPT between single quotes, in `$'...'`, in a quoted-delimiter heredoc
+// body and in a comment (a comment ends at the newline; the next line is a new command). Two backslashes + newline are
+// an escaped backslash and a real newline; a backslash + CR + LF is no continuation either (it escapes the CR). A `#`
+// that a join puts inside a word is no comment. A heredoc opens only where the shell opens one: not inside $((...)),
+// ((...)) or ${...}; its delimiter is the whole word, quoted if any part of it is quoted or backslashed (Dani 42445).
+// A `(` group nests, so its `)` does not close an enclosing `$(` (Samu 42427). Returns null when the quoting does not
+// resolve (an open quote or heredoc at the end): the caller then reads it both ways (joinOrSpace, and the gates'
+// blind-join reading), and a deny from either reading denies.
+export function joinContinuations(text) {
+  const s = String(text ?? '')
+  if (!s.includes('\\\n')) return s
+  let out = ''
+  let i = 0
+  const pending = [] // heredocs opened on this line: { delim, quoted, strip }
+  const stack = [] // open contexts: '"', '`', '$(', '${', '(' (a group), '((' (arithmetic, also $((...)))
+  const top = () => stack[stack.length - 1]
+  const wordStart = () => out === '' || /[\s;&|()<>]$/.test(out)
+  const lineEnd = () => {
+    // the newline itself is copied by the caller; then every pending heredoc body, line by line
+    while (pending.length) {
+      const h = pending.shift()
+      for (;;) {
+        if (i >= s.length) return false
+        let nl = s.indexOf('\n', i)
+        if (nl < 0) nl = s.length
+        let line = s.slice(i, nl)
+        // an unquoted body joins a continuation before the line is compared with the delimiter
+        while (!h.quoted && /(?:^|[^\\])(?:\\\\)*\\$/.test(line) && nl < s.length) {
+          line = line.replace(/\\$/, '')
+          let nx = s.indexOf('\n', nl + 1)
+          if (nx < 0) nx = s.length
+          line += s.slice(nl + 1, nx)
+          nl = nx
+        }
+        out += line
+        i = nl
+        const bare = (h.strip ? line.replace(/^\t+/, '') : line).replace(/\r$/, '')
+        if (i < s.length) { out += '\n'; i++ }
+        if (bare === h.delim) break
+      }
+    }
+    return true
+  }
+  while (i < s.length) {
+    const c = s[i]
+    const ctx = top()
+    if (ctx === "'") {
+      out += c; i++
+      if (c === "'") stack.pop()
+      continue
+    }
+    if (ctx === "$'") {
+      if (c === '\\' && i + 1 < s.length) { out += c + s[i + 1]; i += 2; continue }
+      out += c; i++
+      if (c === "'") stack.pop()
+      continue
+    }
+    if (c === '\\') {
+      if (s[i + 1] === '\n') { i += 2; continue }
+      out += s.slice(i, i + 2); i += 2
+      continue
+    }
+    if (ctx === '"') {
+      if (c === '"') { stack.pop(); out += c; i++; continue }
+      if (c === '`') { stack.push('`'); out += c; i++; continue }
+      if (s.startsWith('$(', i)) { stack.push('$('); out += '$('; i += 2; continue }
+      if (s.startsWith('${', i)) { stack.push('${'); out += '${'; i += 2; continue }
+      out += c; i++
+      continue
+    }
+    // unquoted, or inside `...`, $(...), ${...}, a group or arithmetic
+    if (c === '`' && ctx === '`') { stack.pop(); out += c; i++; continue }
+    if (ctx === '((' && s.startsWith('))', i)) { stack.pop(); out += '))'; i += 2; continue }
+    if (c === ')' && (ctx === '$(' || ctx === '(')) { stack.pop(); out += c; i++; continue }
+    if (c === '}' && ctx === '${') { stack.pop(); out += c; i++; continue }
+    if (c === "'") { stack.push(s[i - 1] === '$' && out.endsWith('$') ? "$'" : "'"); out += c; i++; continue }
+    if (c === '"') { stack.push('"'); out += c; i++; continue }
+    if (c === '`') { stack.push('`'); out += c; i++; continue }
+    if (s.startsWith('$((', i)) { stack.push('(('); out += '$(('; i += 3; continue }
+    if (s.startsWith('$(', i)) { stack.push('$('); out += '$('; i += 2; continue }
+    if (s.startsWith('${', i)) { stack.push('${'); out += '${'; i += 2; continue }
+    if (s.startsWith('((', i) && ctx !== '((' && wordStart()) { stack.push('(('); out += '(('; i += 2; continue }
+    if (c === '(') { stack.push('('); out += c; i++; continue }
+    const inExpansion = ctx === '${' || ctx === '(('
+    if (c === '#' && wordStart() && !inExpansion) {
+      let nl = s.indexOf('\n', i)
+      if (nl < 0) nl = s.length
+      out += s.slice(i, nl); i = nl
+      continue
+    }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<' && !inExpansion) {
+      const h = heredocWord(s, i)
+      if (h) {
+        pending.push({ delim: h.delim, quoted: h.quoted, strip: h.strip })
+        out += s.slice(i, h.end); i = h.end
+        continue
+      }
+    }
+    if (c === '\n') {
+      out += c; i++
+      if (pending.length && !lineEnd()) return null
+      continue
+    }
+    out += c; i++
+  }
+  if (stack.length || pending.length) return null
+  return out
+}
+
+// The heredoc operator at s[i] (`<<` or `<<-`) and its delimiter word as the shell reads it: every quoted and unquoted
+// part up to a blank or a metacharacter; the delimiter is the parts' text without the quoting, and it is quoted if any
+// part is quoted or backslashed. null when no word follows.
+function heredocWord(s, i) {
+  let j = i + 2
+  const strip = s[j] === '-'
+  if (strip) j++
+  while (s[j] === ' ' || s[j] === '\t') j++
+  let delim = ''
+  let quoted = false
+  const start = j
+  while (j < s.length && !/[\s;&|()<>]/.test(s[j])) {
+    const c = s[j]
+    if (c === "'" || c === '"') {
+      const e = s.indexOf(c, j + 1)
+      if (e < 0) return null
+      delim += s.slice(j + 1, e); quoted = true; j = e + 1
+      continue
+    }
+    if (c === '\\') {
+      if (j + 1 >= s.length || s[j + 1] === '\n') return null
+      delim += s[j + 1]; quoted = true; j += 2
+      continue
+    }
+    delim += c; j++
+  }
+  return j > start ? { delim, quoted, strip, end: j } : null
+}
+
+// The gates' second reading when joinContinuations cannot resolve the quoting, or when its reading still keeps a
+// backslash-newline: every backslash-newline joined, blind (Dani, card 42384: an open quote may be closed elsewhere
+// by the shell, so both readings count, and either deny denies; Samu 42427: a kept one may be a quote the helper
+// tracked differently from the shell, so it gets the second reading too). null when no second reading is needed.
+export function blindJoinReading(command) {
+  const s = String(command ?? '')
+  if (!s.includes('\\\n')) return null
+  const joined = joinContinuations(s)
+  return joined == null || joined.includes('\\\n') ? s.replace(/\\\n/g, '') : null
+}
+
+// The gates' third reading (Dani, card 42445): a line that holds a word-start `#` and ends in a continuation, read
+// with that backslash dropped, so the comment ends at the newline and the next line is a command. Where the helper
+// sees a heredoc body or a delimiter the shell does not (`$((1<<2))`, `${x:-<<2}`, `<<'A'B`), it joins such a line,
+// and the next line's command is hidden in the comment; the shell runs it. null when no line has that form.
+export function commentBreakReading(command) {
+  const s = String(command ?? '')
+  if (!s.includes('\\\n')) return null
+  const lines = s.split('\n')
+  let changed = false
+  for (let i = 0; i < lines.length - 1; i++) {
+    const trail = /\\+$/.exec(lines[i])?.[0].length ?? 0
+    if (trail % 2 === 1 && /(?:^|[\s;&|()])#/.test(lines[i])) { lines[i] = lines[i].slice(0, -1); changed = true }
+  }
+  return changed ? lines.join('\n') : null
+}
+
+// Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
+export function altReadings(command) {
+  return [blindJoinReading(command), commentBreakReading(command)].filter((r) => r != null)
+}
+
+// The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
+// unresolved case (GATEBSNEWLINE1212).
+export function joinOrSpace(text) {
+  return joinContinuations(text) ?? String(text ?? '').replace(/\\\r?\n/g, ' ')
+}
+
 // Split a compound command into individual simple commands, so a token in one
 // segment cannot trip a check anchored in another (e.g. `cat store && cp a b`).
 // Line-continuations (backslash-newline) are collapsed FIRST so a single command
@@ -1380,8 +1558,7 @@ export function fileToolTargetsAllowlist(toolInput, allowlistPath = DEFAULT_ALLO
 //   - Code piped into a shell (`echo ... | sh`) is not decided.
 //   - Code run by another interpreter (`python3 -c`, `node -e`) is not decided.
 export function splitSegments(command) {
-  return String(command ?? '')
-    .replace(/\\\r?\n/g, ' ')
+  return joinOrSpace(command)
     .split(/&&|\|\||[;&|]|\r?\n/)
     // trim so a leading-separator segment (" at now") anchors at ^ correctly
     .map((s) => s.trim())
@@ -1469,7 +1646,7 @@ function dquoteEnd(src, from) {
 }
 
 export function maskInertLiterals(command, heredocs, lenient = false, comments = null) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(command)
   let cur = ''
   let i = 0
 
@@ -1737,7 +1914,7 @@ export function stripHeredocBodies(command) {
 }
 
 export function stripGitCommitMessages(command) {
-  const cmd = String(command ?? '').replace(/\\\r?\n/g, ' ') // joined as bash and maskInertLiterals join it
+  const cmd = joinOrSpace(command) // joined as the shell joins it, as maskInertLiterals does
   if (!/\bgit\b[\s\S]*\b(commit|tag|stash)\b/i.test(cmd)) return cmd
   // The flag must be shell text in maskInertLiterals' view (quotes, comments): `echo "git commit -m '"; cp ...;
   // echo "'"` has no flag. Unresolvable quoting: no flag either, keep the text.
@@ -1906,6 +2083,10 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // it could swap the agent the owner approved for another one, or mark a spec consumed so it never runs.
 // schedule_change_specs (SCHEDPROPOSAL1126): the same for a proposed scheduled-task change (preCheck included).
 // voice_action_specs (VOICEACTION1204): the same for a text the owner approves word for word.
+// setting_change_specs (GSETTINGGROMZO1220): the same for a setting the owner approves in Gromzo and the server writes.
+// skill_approve_specs (SKILLAPPROVEGZ1221): the same for a quarantined skill the owner approves in Gromzo and the server puts live.
+// drive_folder_allow_specs (DRIVELISTGZ1221): the same for a Drive gate list row the owner approves in Gromzo and the
+// server writes.
 // support_consents and support_password_state (SUPPORTKULCS1109, D5): the owner's consent to support access, with
 // how and why it ended, and the support password bucket. An agent that could write them could forge or erase the
 // trail of an enabling, or lift the lock that stands in front of enabling.
@@ -1916,7 +2097,7 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // voice the next time the owner runs that command. The dashboard's owner-gated CRUD is the only writer.
 // inbound_sig_log (HMACINBOUND1125): how many times each server-signed agent_messages row was delivered and how many
 // times the server allowed; an agent that could write it could re-arm a delivered owner-voiced row or an old STOP.
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the
@@ -1969,8 +2150,9 @@ export const SECURITY_SQL_WRITE_RX = new RegExp(
 // Reserved senders: the message layer's reserved ids (sanitize.ts MESSAGE_LAYER_RESERVED_AGENT_IDS), the voice
 // channel's default id and the one this install's .env names (VOICE_CHANNEL_ID). A NEW owner-voice sender is
 // reserved there too, and agent-messages-forge.test.ts fails until it is listed here as well: the desktop companion
-// (sanitize.ts COMPANION_SENDER_ID, FIGURAKULCS1125) is.
-export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion', 'gromzo-owner', 'gromzo']
+// (sanitize.ts COMPANION_SENDER_ID, FIGURAKULCS1125) is, and so are the Telegram Codex bridge (TELEGRAM_CODEX_SENDER_ID)
+// and the owner-alert relay (OWNER_ALERT_SENDER_ID, NOTIFY_SCRIPT_SENDER_ID; NOTIFYGROMZOFOLLOW1218).
+export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion', 'gromzo-owner', 'gromzo', 'telegram-codex', 'telegram-codex-owner', 'owner-alert', 'notify-script']
 const AGENT_MESSAGES_FLAG_COLUMNS = new Set(['stop_authorized', 'urgent', 'priority', 'affects_current_work'])
 const AM_IDENT = sqlIdent(['agent_messages'])
 const AM_ROW_WRITE_RX = new RegExp(
@@ -2285,7 +2467,7 @@ function isSubsequence(needle, hay) {
 // words of its own. Returns null when the quoting cannot be resolved.
 export function quotedWords(text, depth = 0) {
   if (depth > 8) return null
-  const src = String(text ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(text)
   const heredocs = []
   if (maskInertLiterals(src, heredocs, true) == null) return null
   let s = src
@@ -2569,8 +2751,7 @@ function resolveFlatSubst(cmd, opts) {
 // db-write-gate read `echo x >| <protected>` as `echo x >` piped into running the protected path, and let it through).
 const SEGMENT_SEP_RX = /\|\||&&|\|&|;;|[;\n]|(?<!>)\||(?<![<>])&(?!>)/g
 export function shellSegments(command, opts) {
-  const src = resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubst(String(command ?? '')), opts), opts)
-    .replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubst(String(command ?? '')), opts), opts))
   const heredocs = []
   const comments = []
   const masked = maskInertLiterals(src, heredocs, false, comments)
@@ -2616,8 +2797,11 @@ function readWord(s, i) {
   let star = false // an unquoted * or [ glob
   let ansi = false // a $'...' part: its \r \n escapes become real control characters
   let dqDollar = false // a `$` inside "...": expanded at run time, but no word splitting (dollar stays false)
+  // DBGATEEXPR1212 (Dani 42399): where a quote or a backslash starts or a "..." ends, a `$NAME` before it ends there
+  const ends = []
   while (i < s.length && !/\s/.test(s[i])) {
     const c = s[i]
+    if (c === "'" || c === '"' || c === '\\' || (c === '$' && s[i + 1] === "'")) ends.push(value.length)
     if (c === "'") {
       const e = s.indexOf("'", i + 1)
       if (e === -1) return null
@@ -2642,6 +2826,7 @@ function readWord(s, i) {
         value += s[j]; j++
       }
       if (j >= s.length) return null
+      ends.push(value.length)
       i = j + 1; continue
     }
     if (c === '\\') {
@@ -2657,6 +2842,11 @@ function readWord(s, i) {
     if (c === '$' || c === '\u0000') dollar = true // $ or a NUL substitution marker
     if (c === '*' || c === '[') star = true
     value += c; i++
+  }
+  // ...so the joined value braces it where the next text would read as more of the name (`"$S/$X"name` -> `$S/${X}name`)
+  for (const b of [...new Set(ends)].sort((x, y) => y - x)) {
+    const m = /\w/.test(value[b] ?? '') ? /\$([A-Za-z_]\w*)$/.exec(value.slice(0, b)) : null
+    if (m) value = value.slice(0, m.index) + '${' + m[1] + '}' + value.slice(b)
   }
   return { word: { value, dollar, star, ansi, dqDollar }, i }
 }
@@ -3529,7 +3719,7 @@ const SHADOW_ANYWHERE_RX = new RegExp(`${CMD_POS}(?:alias|enable|builtin|command
 // any of them denies -- flat, instead of modelling each one's assignment.
 const VAR_WRITER_RX = new RegExp(`${CMD_POS}(?:printf\\s+(?:-[^\\s]*\\s+)*-v\\b|read\\b|mapfile\\b|readarray\\b|getopts\\b|(?:declare|local|typeset)\\s+(?:-\\w+\\s+)*-\\w*n)`)
 function wholeCommandShadows(command) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(command)
   const masked = maskInertLiterals(src, [], true)
   if (masked == null) return true // unresolvable: fail closed
   return ANY_FUNCTION_DEF_RX.test(masked) || SHADOW_ANYWHERE_RX.test(masked) || VAR_WRITER_RX.test(masked)
@@ -3557,7 +3747,7 @@ const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|
 // binary. `$PATH`, `export PATH` without a value and `MANPATH=` are no write.
 const PATH_WRITE_RX = /(?:^|[\s;&|(){}`])(?:PATH|path)(?:\+?=|\[)/
 function readerShadowed(command) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(command)
   const bare = src.replace(/\$(?=['"])|["'\\]/g, '')
   // unresolved quoting: look for a definition in the whole unquoted text (over-matches) instead of denying every read
   const masked = maskInertLiterals(src, [], true) ?? bare
@@ -3569,7 +3759,7 @@ function readerShadowed(command) {
 
 // The definition/shadow half of wholeCommandShadows, without the variable writers.
 function wholeCommandDefines(command) {
-  const masked = maskInertLiterals(String(command ?? '').replace(/\\\r?\n/g, ' '), [], true)
+  const masked = maskInertLiterals(joinOrSpace(command), [], true)
   return masked == null || ANY_FUNCTION_DEF_RX.test(masked) || SHADOW_ANYWHERE_RX.test(masked)
 }
 
@@ -3580,7 +3770,7 @@ function wholeCommandDefines(command) {
 // that use. Once a variable carries a reference, any of these denies (flat).
 const ENV_EXPORT_RX = new RegExp(`${CMD_POS}(?:export(?=\\s|$)|(?:declare|local|typeset)\\s+(?:-\\w+\\s+)*-\\w*x|set\\s+(?:-\\w*a|-o\\s+allexport))`)
 function wholeCommandExports(command) {
-  const masked = maskInertLiterals(String(command ?? '').replace(/\\\r?\n/g, ' '), [], true)
+  const masked = maskInertLiterals(joinOrSpace(command), [], true)
   return masked == null || ENV_EXPORT_RX.test(masked)
 }
 
@@ -3850,7 +4040,7 @@ function withoutHeredocs(command) {
   return cur
 }
 function cutHeredocsOnce(command) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinOrSpace(command)
   const heredocs = []
   if (maskInertLiterals(src, heredocs) == null || heredocs.length === 0) return command
   const cuts = []
@@ -3990,6 +4180,11 @@ function scanDequoted(command, inherited) {
 // be read as "nothing to block" (see also the hook entry below).
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
+    // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+    for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
+      const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+      if (alt.deny) return alt
+    }
     return decide(toolName, toolInput, opts)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }

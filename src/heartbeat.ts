@@ -11,6 +11,7 @@ import {
   PROJECT_ROOT,
   OWNER_NAME,
   APP_TZ,
+  HEARTBEAT_MAIL_CHECK,
 } from './config.js'
 import { getHeartbeatKanbanSummary, getActiveScheduledTaskCount } from './db.js'
 import { getCalendarEvents, type CalendarEvent } from './google-api.js'
@@ -456,6 +457,17 @@ export function formatMainParkedSection(
   )
 }
 
+// HEARTBEATMAILCMD1215: pure, exported for tests. An install that reads mail with its own command (HEARTBEAT_MAIL_CHECK)
+// gets that command named, plus a line that the MCP tool is absent: naming a tool that does not exist made the agent
+// conclude there was no mail access at all (measured on an install, 2026-09-29). Without the setting the default stays.
+export function formatMailCheckLine(cmd: string): string {
+  if (!cmd) return `FONTOS: Nezd meg az emaileket is MCP-n keresztul (search_emails, utolso 2 ora, olvasatlanok).\n`
+  return (
+    `FONTOS: Nezd meg az emaileket is (utolso 2 ora, olvasatlanok): ${cmd}\n` +
+    `(A search_emails MCP-eszkoz ebben a telepitesben NEM letezik -- a hianyabol NE vezesd le, hogy nincs email-hozzaferes.)\n`
+  )
+}
+
 function buildAgentPrompt(data: HeartbeatData): string {
   const timeStr = data.timestamp.toLocaleString('hu-HU', { timeZone: APP_TZ })
 
@@ -464,7 +476,7 @@ function buildAgentPrompt(data: HeartbeatData): string {
   let prompt = UNTRUSTED_PREAMBLE + '\n'
   prompt += `Heartbeat ellenorzes -- ${timeStr}\n\n`
   prompt += `Az alabbi adatokat gyujtottem nativ modon (API/DB). Fogalmazz tomor, emberi osszefoglalot ${OWNER_NAME} szamara.\n`
-  prompt += `FONTOS: Nezd meg az emaileket is MCP-n keresztul (search_emails, utolso 2 ora, olvasatlanok).\n`
+  prompt += formatMailCheckLine(HEARTBEAT_MAIL_CHECK)
   prompt += `Hasznald a HEARTBEAT.md formatumot.\n\n`
 
   // MAINBOXPARK816 stage 1: a parked main-agent input box silences the channel

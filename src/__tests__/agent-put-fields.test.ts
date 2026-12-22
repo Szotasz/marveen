@@ -64,7 +64,7 @@ describe('checkAgentPutFields', () => {
     // A field added to this list widens what the endpoint can change, so the
     // list is pinned: growing it should require editing this test too.
     expect([...AGENT_PUT_WRITABLE_FIELDS]).toEqual([
-      'engine', 'codexConfigDir', 'codexSandbox', 'codexIdentity', 'codexModel', 'codexEffort',
+      'engine', 'codexConfigDir', 'codexSandbox', 'codexIdentity', 'codexModel', 'codexEffort', 'codexBinary',
       'claudeMd', 'soulMd', 'mcpJson', 'model',
       'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
       'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName',
@@ -196,6 +196,8 @@ describe('checkConfigPutFields', () => {
       // Periodic and task-close tiers (CTXGUARDTIERS1107), same reason as daily.
       'periodicHandoffEnabled', 'periodicHandoffMinutes', 'periodicHandoffMinTokens',
       'taskCloseHandoffEnabled',
+      // Background-work restart hold bound (BGWORKDEFER1219).
+      'backgroundWorkDeferMaxMinutes',
     ])
   })
 })

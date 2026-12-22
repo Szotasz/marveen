@@ -325,6 +325,112 @@ grant, so the py approval gate and the scaffold, which read `agents` only,
 never meet a self-gated run. Removing the `selfGated` entry revokes it on the
 next invocation; no respawn is involved.
 
+## MCP send_email grants (`mcpSend`)
+
+Issue #3581. A top-level `mcpSend` map opens ONE named MCP `send_email` tool for
+ONE named sub-agent, and only through a per-letter approval. Without a grant
+every MCP `send_email` stays denied for every sub-agent, as before.
+
+```json
+{
+  "mcpSend": {
+    "botond": [
+      { "server": "posta-info", "tool": "send_email",
+        "pin": { "type": "http", "url": "https://mcp.example.test/posta-info",
+                 "headersSha256": null } }
+    ]
+  }
+}
+```
+
+- The tool name must be exactly `mcp__<server>__<tool>`. The server name may hold
+  only `A-Z a-z 0-9 _ -`, may not hold `__`, may not start or end with `_`, and may
+  not start with `plugin_` or `claude_ai_`; `tool` is
+  `send_email`. At most 16 items. An invalid item drops the agent's whole list.
+- `pin` is the server's whole definition, as a closed key set:
+  `{"type": "http"|"sse", "url": "https://...", "headersSha256": <hash>|null}` or
+  `{"type": "stdio", "command": "<absolute path>", "args": [...], "cwd": "<absolute path>"|null, "envSha256": <hash>|null}`.
+  `env` and `headers` hold secrets, so the pin carries the sha256 (64 lower-case
+  hex) of their canonical JSON: keys sorted by code point, no whitespace, UTF-8.
+  `null` means the definition has none, or an empty object. A missing key or a
+  malformed hash makes the grant invalid.
+- Make the pin with the read-only printer, never by hand:
+  `node scripts/email-send-gate.mjs --print-mcp-pin <agent> <server>`. It reads
+  the same layers as the gate, refuses a name defined differently in two
+  layers, and prints the pin JSON. It never prints an env or header value, and
+  its refusals name keys only. After a secret in `env` or `headers` changes, the
+  pin must be printed and set again.
+- On every call the gate reads the agent's MCP config layers
+  (`agents/<name>/.mcp.json`, the install root's `.mcp.json`,
+  `agents/<name>/.claude-config/.claude.json` and the session config dir's
+  `.claude.json`, user-level and every project map). Every definition of the
+  server name must be the pinned one: only the keys `type`, `command`, `args`,
+  `env`, `cwd` (stdio) or `type`, `url`, `headers` (http/sse) may stand in it,
+  any other key is refused, `env` and `headers` values must be strings and hash
+  to the pin, and `cwd` must equal the pin. No definition, an unreadable layer
+  or another definition anywhere means deny.
+- The send passes the send gate only when ALL of these hold:
+  - the `email_send` level is exactly 2: level 1 sends nothing, and level 3 is
+    refused too, because the grant means a per-letter approval;
+  - the py approval gate is bound in the agent's settings (the scaffold binds it
+    for a valid `mcpSend` grant, as for an `agents` grant; respawn after adding
+    one);
+  - the call carries only `to`, `cc`, `bcc`, `subject`, `body`, `reply_to_uid` and
+    `reply_to_folder` (the fields the approval anchor covers; any other non-empty
+    field is refused), `to` is not empty, `subject`, `body`, `reply_to_uid` and
+    `reply_to_folder` are strings when present, and `subject` and `body` are not
+    both empty;
+  - every recipient is one parseable address in the recipient ledger (`bcc`
+    included).
+- The py approval gate then needs an approved, unused `email_send` approval for
+  the exact envelope: to, cc, bcc, subject and body, and for a reply the
+  original message (`reply_to_uid` and `reply_to_folder` join the anchor as
+  `reply_to`). The approval is used once, within 30 minutes of the decision.
+- The anchor also carries `sender_tool`, the full tool name
+  (`mcp__<server>__send_email`), when a grant in the store names that tool
+  (MCPSENDANCHOR1218). The same letter through two granted servers has two
+  anchors, so an approval given for one is not consumed by the other. The owner's
+  card shows it as "Küldő eszköz" / "Sending tool", never as the account. A tool
+  no grant names keeps its anchor byte for byte. Granting a tool changes the
+  anchor of its pending requests, so check for open approved requests before
+  issuing or removing a grant.
+- Known limit: the gate checks the config files at the call. The running server
+  is the one the session loaded at its start. A `${VAR}` reference in a
+  definition is pinned as its raw text; its resolved value comes from the
+  session's start environment, which the config layers do not hold. Writing the MCP config is refused
+  to sub-agents by the db-write gate. That is a text-based brake, the same
+  boundary as the script grants.
+- Known limit: a key repeated in a config layer's JSON is read as the gate's
+  `JSON.parse` reads it, the last one wins. Whether Claude Code reads it the same
+  way is not measured; writing the config is the db-write gate's brake above.
+- Known limit: a machine-level managed MCP config is outside this check. Only an
+  administrator can write it, which is outside the threat model.
+- Known limit: a token in an http `url`'s query part stands in the pin and in
+  the printer's output in the clear. That is the same exposure as in `.mcp.json`
+  itself; keep secrets in `headers`, which the pin carries as a hash.
+
+### The approval on the owner's Gromzo app
+
+The level-2 deny prints the approval recipe and the envelope as one ASCII-only
+JSON line (also from the scripted senders' `sender_check.py`). Filed with
+`marveen-api.sh approval-request ... --payload-file`, the request goes to the
+owner's Gromzo Decisions tab, rendered only from an envelope the server re-hashes
+to the request's `content_hash`; the dashboard stays the fallback. Without the
+payload it is decided on the dashboard only, and the main agent is alerted when
+the install takes Gromzo decisions.
+
+- The "Kérte: <name>" line is the request's self-declared `agent_id` (the fleet
+  shares one token). The server keeps it to an agent-name shape; it does not
+  authenticate it. The py gate consumes an approval by the letter's anchor, not
+  by the requester, so the owner decides on the letter shown, not on the name.
+- The full letter (a quoted third-party passage included) stays in the mxd
+  decision row for 30 days and in the Gromzo room history with no expiry.
+- mxd refuses a dashboard row over 32 KiB in all (keys and values, in bytes) with
+  `too_large`. Such a letter's card does not go out: the main agent is alerted
+  with the code and the request id, and the request is decided on the dashboard.
+- The letter text goes into the row body as it is, not escaped. How the app
+  draws the body (plain text or markdown) is the app's side.
+
 ## Revoke
 
 Remove the agent's entry. The next spawn rewrites its settings and removes

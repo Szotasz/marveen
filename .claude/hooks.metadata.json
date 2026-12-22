@@ -283,6 +283,22 @@
       },
       {
         "index": 11,
+        "id": "pre-tool-use/outgoing-copy-gate/teams-reply",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing Teams reply / edit_message / create_poll / dm_member / post_to_channel / send_file / send_activity_notification / status_update / create_planner_task / create_channel text.",
+        "fingerprint": "57bf440000dabd3412722e28ab0e644702f36b00004b8c0c6b75f3a9d042a134"
+      },
+      {
+        "index": 12,
+        "id": "pre-tool-use/outgoing-copy-gate/gromzo-reply",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing Gromzo reply text and decision cards (the gromzo-channel plugin).",
+        "fingerprint": "9b1e1be675dd9482ca7b21b4d139f23c43ce4be24fa7e754bb2018059b2e4888"
+      },
+      {
+        "index": 13,
         "id": "pre-tool-use/email-approval-gate",
         "hook": "email-approval-gate",
         "gate": true,
@@ -290,7 +306,7 @@
         "fingerprint": "e0d2d23d6e00bf3229b97bef0cef9f29ed6a612aafcd6b6a1eda07fb8dd18a3f"
       },
       {
-        "index": 12,
+        "index": 14,
         "id": "pre-tool-use/email-approval-gate/send-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -298,7 +314,7 @@
         "fingerprint": "0bceb7060e12572d9fc8d42462e683b9b0f21f3db00262bebf02cd58647c1936"
       },
       {
-        "index": 13,
+        "index": 15,
         "id": "pre-tool-use/email-approval-gate/manage-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -306,7 +322,7 @@
         "fingerprint": "34820ee0424b6c57b5568fe354da86d2caf6f1333b3fee67a3903df3f393e402"
       },
       {
-        "index": 14,
+        "index": 16,
         "id": "pre-tool-use/email-approval-gate/messages",
         "hook": "email-approval-gate",
         "gate": true,
@@ -314,7 +330,7 @@
         "fingerprint": "e641bf0ebc30d6abe7a0fc521306dee3b2fccece25d6cdf4cfbed6ce0785aa5e"
       },
       {
-        "index": 15,
+        "index": 17,
         "id": "pre-tool-use/email-approval-gate/gmail",
         "hook": "email-approval-gate",
         "gate": true,
@@ -322,7 +338,7 @@
         "fingerprint": "9177dab0d9490b22fb4fae102cbcf54c77edd70aed8d2a11aa7c9418630c75e3"
       },
       {
-        "index": 16,
+        "index": 18,
         "id": "pre-tool-use/email-approval-gate/draft-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -330,7 +346,7 @@
         "fingerprint": "a26aef3122b6b05cd000f7304118770f79afce02d3c36139e1969352171eec2d"
       },
       {
-        "index": 17,
+        "index": 19,
         "id": "pre-tool-use/email-approval-gate/mail-tool-family",
         "hook": "email-approval-gate",
         "gate": true,
@@ -338,7 +354,15 @@
         "fingerprint": "5461116c9be98e62c88c69caf43c6def8b6644bdaf0d4260ea9dd32fc2a642ea"
       },
       {
-        "index": 18,
+        "index": 20,
+        "id": "pre-tool-use/calendar-invite-gate",
+        "hook": "calendar-invite-gate",
+        "gate": true,
+        "purpose": "Calendar-invite and Drive-sharing approval gate (PreToolUse, fail-closed).",
+        "fingerprint": "bc28948965aaa6a77bc46568a69e5ede6b902cc2067eb1d43304e8c6274c44cd"
+      },
+      {
+        "index": 21,
         "id": "pre-tool-use/channel-image-resize",
         "hook": "channel-image-resize",
         "gate": false,
@@ -346,7 +370,7 @@
         "fingerprint": "6470bb700bcc630a5566246b081d408a8816d9e2380bd7a34569cd1a76afefb6"
       },
       {
-        "index": 19,
+        "index": 22,
         "id": "pre-tool-use/egress-gate",
         "hook": "egress-gate",
         "gate": true,
@@ -354,7 +378,7 @@
         "fingerprint": "b3ac4d69ce38b3b984e910d8d64abce453716f74eb4d713844d8f4c094c448f8"
       },
       {
-        "index": 20,
+        "index": 23,
         "id": "pre-tool-use/memory-frontmatter-gate",
         "hook": "memory-frontmatter-gate",
         "gate": true,
@@ -362,7 +386,7 @@
         "fingerprint": "8fb3c47be81f397747a88bbf892cea7df2cd92b0cfd1fadf90a0a9a8e9f5379b"
       },
       {
-        "index": 21,
+        "index": 24,
         "id": "pre-tool-use/memory-frontmatter-bash-gate",
         "hook": "memory-frontmatter-bash-gate",
         "gate": true,
@@ -370,7 +394,7 @@
         "fingerprint": "4c2cc281846835bbf1614c13aeabd202f7e9f8f51b0d054b0611c5e791c088c6"
       },
       {
-        "index": 22,
+        "index": 25,
         "id": "pre-tool-use/db-write-gate",
         "hook": "db-write-gate",
         "gate": true,
@@ -378,7 +402,7 @@
         "fingerprint": "7cc7cbda3a758d7d94abffffb55f8534e27d700ced76ba2fdde34da7ab5bd3a0"
       },
       {
-        "index": 23,
+        "index": 26,
         "id": "pre-tool-use/shell-rescan-guard",
         "hook": "shell-rescan-guard",
         "gate": true,
@@ -386,7 +410,7 @@
         "fingerprint": "6987fa859ea6187a1518c16d72f8331a276c182006994e68df5f2777b77b32be"
       },
       {
-        "index": 24,
+        "index": 27,
         "id": "pre-tool-use/googlechat-thread-guard",
         "hook": "googlechat-thread-guard",
         "gate": true,
@@ -394,12 +418,20 @@
         "fingerprint": "d226afbb836e3ae6011082173f34c2f2746906a8aabed55bfce8305373379e8b"
       },
       {
-        "index": 25,
+        "index": 28,
         "id": "pre-tool-use/woo-webhook-egress-gate",
         "hook": "woo-webhook-egress-gate",
         "gate": true,
         "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
         "fingerprint": "299779eee9a2b4797d5792bf3b76d061b45400143239a687f8d585f8b78a29e6"
+      },
+      {
+        "index": 29,
+        "id": "pre-tool-use/download-exec-gate",
+        "hook": "download-exec-gate",
+        "gate": true,
+        "purpose": "PreToolUse hook (matcher: Bash): nothing fetched from a foreign source is run (GHCOMMENTMALWARE1220).",
+        "fingerprint": "6b1f9e100de1afcf7fe1afa49e2694706f5f829e98a1b0018cb14f33516cb0c9"
       }
     ],
     "Stop": [
@@ -468,8 +500,8 @@
         "id": "session-start/ledger-replay",
         "hook": "ledger-replay",
         "gate": false,
-        "purpose": "Replays the recent conversation ledger into a fresh, resumed or cleared session.",
-        "fingerprint": "d415fc95b3e1cfdd7b10fedfd9499087a7edd77adb32938b429cef2fffe4f697"
+        "purpose": "Replays the recent conversation ledger into a fresh, resumed, cleared or compacted session.",
+        "fingerprint": "abfcf08fe2c7dc0a75a9113f4c8dd0391308bcd70ecf0ce22765a62a0a39afc4"
       },
       {
         "index": 1,

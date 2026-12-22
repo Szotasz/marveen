@@ -85,6 +85,23 @@ export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<s
     : [`Scheduled task change: ${spec.task}`, 'The server writes exactly these fields (current -> proposed):', ...lines, ...pre, `Check code: ${hash.slice(0, 8)}`].join('\n')
 }
 
+/** SCHEDBOT1220: the owner's text of a request the Telegram approval bot may post, or null. The stored spec must still hash
+ *  to the request (row, spec and approval agree on the hash) and the description must end with that hash's check code.
+ *  shortcut: the description is the text the server wrote with the spec in ONE transaction at filing and cannot be
+ *  re-rendered (it carries the task's fields as they were then); upgrade if the description ever becomes editable. */
+export function verifiedScheduleChangeText(approval: Approval): string | null {
+  const hash = approval.content_hash
+  if (approval.category !== SCHEDULE_CHANGE_CATEGORY || !hash) return null
+  const row = getDb().prepare('SELECT spec_json, content_hash, task_name FROM schedule_change_specs WHERE approval_id = ?').get(approval.id) as { spec_json: string; content_hash: string; task_name: string } | undefined
+  if (!row || row.content_hash !== hash || sha256(row.spec_json) !== hash) return null
+  let task: unknown
+  try { task = (JSON.parse(row.spec_json) as { task?: unknown }).task } catch { return null }
+  if (task !== row.task_name) return null
+  const code = hash.slice(0, 8)
+  const d = approval.action_description
+  return d.endsWith(`Ellenőrző kód: ${code}`) || d.endsWith(`Check code: ${code}`) ? d : null
+}
+
 export function fileScheduleChange(body: unknown, requestedBy: string, lang: 'hu' | 'en'): { status: number; body: Record<string, unknown> } {
   if (!isObj(body) || typeof body.task !== 'string' || !isObj(body.changes)) return { status: 400, body: { error: 'body must be {"task": "<name>", "changes": {<field>: <value>, ...}}' } }
   const task = body.task

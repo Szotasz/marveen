@@ -7,7 +7,7 @@ Linux only (it reads /proc/meminfo and uses a systemd --user scope).
 Usage:
   heavy-job-gate.sh [--min-mb N] [--max-mem 2G] [--swap-max 256M]
                     [--wait-sec S] [--label TEXT] [--allow-uncapped]
-                    [--max-sec N] [--agent NAME] -- <command...>
+                    [--max-sec N] [--agent NAME] [--local-ok TEXT] -- <command...>
 
 What it does, in order:
   1. Takes a GLOBAL exclusive flock, so only ONE heavy job runs at a time,
@@ -151,26 +151,28 @@ is a queue_io_error (74); a malformed counter closes the lane (plain order).
 
 Side lane (ON when HEAVY_JOB_SIDE_LANE is unset or 1; any other value, e.g. 0: no
 candidate, no side lock opened, no "side" ticket field, and the main floor does
-not read the side lock): ONE extra job may run beside the main one, so it is
-NOT exclusive with it. Only a capped call with --max-mem <= SIDE_MAX_MB (1024)
+not read the side locks): up to SIDE_SLOTS (3) extra jobs may run beside the
+main one, each in its own slot lock, so they are NOT exclusive with it or with
+each other. Only a capped call with --max-mem <= SIDE_MAX_MB (1024)
 is a candidate (its ticket carries "side": 1); every other call, including the
 default 2G, is exactly as before. A candidate waits in the same FIFO queue and
 still takes the main lock in its turn; in every round in which it cannot, and
 no OLDER candidate is queued (the side lane is plain arrival order), it tries
-the side lock (<lock>.side, LOCK_NB) and keeps it only if
-  MemAvailable >= max(--min-mb, its cap + the main job's headroom + side reserve)
+the first free slot lock (<lock>.side, <lock>.side2, <lock>.side3; LOCK_NB) and keeps it only if
+  MemAvailable >= max(--min-mb, its cap + the main job's headroom
+                      + the headroom of the side jobs already running + side reserve)
 where the main job is the scope the lock record names, its headroom is
 memory.max - (memory.current - memory.stat file) (page cache is already in
 MemAvailable and is reclaimed at the cap), and the side reserve is
-max(SIDE_RESERVE_MB (1000), the reserve): what is left for the host with BOTH
+max(SIDE_RESERVE_MB (1000), the reserve): what is left for the host with ALL
 jobs at their caps. Fail closed: an unreadable MemAvailable, a main job
 without a live scope (uncapped, not started yet, still in its memory wait, or
 ended) or an unreadable usage admits nothing to the side lane. The side job
 writes its own record (same format) into the side lock file, leaves the
 short-lane counter alone, and a nested call inside it is verified against that
 record. In return the MAIN lane's floor becomes
-max(--min-mb, cap + reserve + the side job's headroom), the headroom counting
-as SIDE_MAX_MB while the side lock is held but its scope cannot be measured.
+max(--min-mb, cap + reserve + the side jobs' summed headroom), a slot's headroom
+counting as SIDE_MAX_MB while its lock is held but its scope cannot be measured.
 Start lines of side jobs carry "side_lane": true, "beside" (the main job's
 label) and "beside_headroom_mb" (its headroom). Exit codes do not change: a
 candidate that never gets in times out with 73 as before.
@@ -286,13 +288,15 @@ SHORT_OVERTAKE_MAX = 3            # at most this many short jobs in a row pass a
 _POS_RE = re.compile(r"^\d{20}-\d{10}$")
 
 SIDE_MAX_MB = 1024      # side lane: only a job with --max-mem <= this may run beside the main one
-SIDE_RESERVE_MB = 1000  # side lane: left for the host with BOTH jobs at their caps
+SIDE_RESERVE_MB = 1000  # side lane: left for the host with ALL jobs at their caps
+SIDE_SLOTS = 3          # side lane: at most this many small jobs beside the main one (memory decides first)
 
 # Lock, tickets and log are the invoking user's own: created 0600 (queue dir
 # 0700), the lock and the log opened without following a symlink.
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 CMD_LOG_PREFIX = 32           # the log keeps the program name + this many characters of its arguments
 LOG_MAX_BYTES = 5 * 1024 * 1024  # past this the log is rotated once to <log>.1
+LOCAL_OK = None  # --local-ok TEXT of this run: stamped on every log line it writes
 
 
 def env_path(name, default):
@@ -329,6 +333,11 @@ def open_lock_file(path):
 
 def side_lock_path():
     return lock_path() + ".side"
+
+
+def side_lock_paths():
+    """One lock per side slot: <lock>.side, <lock>.side2 ... <lock>.sideN (N = SIDE_SLOTS)."""
+    return [side_lock_path()] + ["%s%d" % (side_lock_path(), i) for i in range(2, SIDE_SLOTS + 1)]
 
 
 def side_lane_on():
@@ -385,6 +394,8 @@ def log(rec):
     """Append one JSONL line (see _open_log); at LOG_MAX_BYTES the log is first
     rotated once to <log>.1. A write error is ignored."""
     rec = dict({"ts": now_iso(), "pid": os.getpid()}, **rec)
+    if LOCAL_OK:
+        rec["local_ok"] = LOCAL_OK
     line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
     path = log_path()
     fd, st = _open_log(path)
@@ -459,7 +470,7 @@ def usage(err=None):
     sys.stderr.write(
         "usage: heavy-job-gate.sh [--min-mb N] [--max-mem 2G] [--swap-max 256M] "
         "[--wait-sec S] [--label TEXT] [--allow-uncapped] [--max-sec N] [--agent NAME] "
-        "-- <command...>\n")
+        "[--local-ok TEXT] -- <command...>\n")
     return EXIT_USAGE
 
 
@@ -491,6 +502,10 @@ def coerce_opt(key, flag, val):
             parse_size_mb(val, allow_zero=(key == "swap_max"))
         except ValueError as e:
             raise ValueError("%s: %s" % (flag, e))
+    if key == "local_ok":
+        val = val.strip()
+        if not 1 <= len(val) <= 200:
+            raise ValueError("%s must be 1-200 characters (why this job runs on this machine)" % flag)
     if key == "agent" and not _AGENT_RE.match(val):
         raise ValueError("%s must be 1-64 characters of A-Z a-z 0-9 . _ - (starting "
                          "with a letter or digit)" % flag)
@@ -514,7 +529,8 @@ def reserve_mb():
 def parse_args(argv):
     opts = {"min_mb": DEFAULT_MIN_MB, "max_mem": DEFAULT_MAX_MEM,
             "swap_max": DEFAULT_SWAP_MAX, "wait_sec": DEFAULT_WAIT_SEC,
-            "label": None, "allow_uncapped": False, "max_sec": None, "agent": None}
+            "label": None, "allow_uncapped": False, "max_sec": None, "agent": None,
+            "local_ok": None}
     for flag, key, var in _ENV_DEFAULTS:
         if os.environ.get(var):
             opts[key] = coerce_opt(key, var, os.environ[var])
@@ -534,7 +550,7 @@ def parse_args(argv):
             continue
         key = {"--min-mb": "min_mb", "--max-mem": "max_mem", "--swap-max": "swap_max",
                "--wait-sec": "wait_sec", "--label": "label", "--max-sec": "max_sec",
-               "--agent": "agent"}.get(a)
+               "--agent": "agent", "--local-ok": "local_ok"}.get(a)
         if key is None or i + 1 >= len(argv):
             raise ValueError("unknown or incomplete option: %s" % a)
         opts[key] = coerce_opt(key, a, argv[i + 1])
@@ -989,48 +1005,64 @@ def scope_headroom_mb(unit):
     return max(0, mx - max(0, cur - file_b)) // (1024 * 1024)
 
 
-def side_admit(fd, rec, cap_mb, min_mb, reserve):
-    """Side lane: take the side lock (non-blocking) and keep it only if
-    MemAvailable >= max(min_mb, cap_mb + the main job's headroom + side reserve),
-    the main job being the scope the lock record names. Fail closed: anything
-    unreadable (memory, the main job's scope or its usage) releases the side
-    lock and admits nothing. Returns the log fields on admission, else None."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+def side_admit(fds, rec, cap_mb, min_mb, reserve):
+    """Side lane: take the first free slot lock (non-blocking; fds are in
+    side_lock_paths() order) and keep it only if
+    MemAvailable >= max(min_mb, cap_mb + the main job's headroom + the headroom of
+    the side jobs already running + side reserve), the main job being the scope
+    the lock record names. Fail closed: anything unreadable (memory, a scope or
+    its usage) releases the slot lock and admits nothing. Returns the log fields
+    (side_slot is 1-based) on admission, else None."""
+    slot = None
+    for i, fd in enumerate(fds):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            slot = i
+            break
+        except BlockingIOError:
+            continue
+    if slot is None:
         return None
     avail = mem_available_mb()
     hr = scope_headroom_mb(rec.get("unit", ""))
-    need = None if hr is None else max(min_mb, cap_mb + hr + max(SIDE_RESERVE_MB, reserve))
+    need = None if hr is None else max(min_mb, cap_mb + hr + side_headroom_mb(skip=slot)
+                                       + max(SIDE_RESERVE_MB, reserve))
     if avail is None or need is None or avail < need:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        fcntl.flock(fds[slot], fcntl.LOCK_UN)
         return None
-    return {"side_lane": True, "mem_avail_mb": avail, "need_mb": need, "beside_headroom_mb": hr,
-            "beside": sanitize_label(rec.get("label", "?"))}
+    return {"side_lane": True, "side_slot": slot + 1, "mem_avail_mb": avail, "need_mb": need,
+            "beside_headroom_mb": hr, "beside": sanitize_label(rec.get("label", "?"))}
 
 
-def side_headroom_mb():
-    """For the MAIN lane's memory floor: the headroom of a job running in the
-    side lane, 0 when the side lock is free (or was never created). A held side
-    lock whose scope cannot be measured counts as SIDE_MAX_MB, the largest cap
+def side_headroom_mb(skip=None):
+    """For the MAIN lane's memory floor (and a new side job): the summed headroom
+    of the jobs running in the side slots, 0 when no slot lock is held (or none
+    was ever created). skip = the index of a slot the caller holds itself. A held
+    slot whose scope cannot be measured counts as SIDE_MAX_MB, the largest cap
     the side lane admits (fail closed: wait longer, never admit on a guess)."""
-    try:
-        sfd = os.open(side_lock_path(), os.O_RDONLY | O_NOFOLLOW)
-    except FileNotFoundError:
-        return 0
-    except OSError:
-        return SIDE_MAX_MB
-    try:
+    total = 0
+    for i, path in enumerate(side_lock_paths()):
+        if i == skip:
+            continue
         try:
-            fcntl.flock(sfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(sfd, fcntl.LOCK_UN)
-            return 0
-        except BlockingIOError:
-            pass
-        hr = scope_headroom_mb(read_record(side_lock_path()).get("unit", ""))
-        return SIDE_MAX_MB if hr is None else min(hr, SIDE_MAX_MB)
-    finally:
-        os.close(sfd)
+            sfd = os.open(path, os.O_RDONLY | O_NOFOLLOW)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            total += SIDE_MAX_MB
+            continue
+        try:
+            try:
+                fcntl.flock(sfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(sfd, fcntl.LOCK_UN)
+                continue
+            except BlockingIOError:
+                pass
+            hr = scope_headroom_mb(read_record(path).get("unit", ""))
+            total += SIDE_MAX_MB if hr is None else min(hr, SIDE_MAX_MB)
+        finally:
+            os.close(sfd)
+    return total
 
 
 def self_cgroup_parts():
@@ -1429,6 +1461,8 @@ def main(argv=None):
     except ValueError as e:
         return usage(str(e))
 
+    global LOCAL_OK
+    LOCAL_OK = opts["local_ok"]
     label = opts["label"] or os.path.basename(cmd[0])
     cmd_text = cmd_summary(cmd)
     agent = opts["agent"]
@@ -1444,7 +1478,7 @@ def main(argv=None):
     # descendants): the lock must be held and carry our token.
     if os.environ.get("HEAVY_JOB_ACTIVE") == "1":
         ok, why = nested_check(lock_path())
-        if not ok and side_lane_on() and nested_check(side_lock_path())[0]:
+        if not ok and side_lane_on() and any(nested_check(p)[0] for p in side_lock_paths()):
             ok = True  # the outer job runs in the side lane
         if ok:
             log({"event": "nested", "label": label, "cmd": cmd_text})
@@ -1494,12 +1528,15 @@ def main(argv=None):
         log({"event": "refuse", "reason": "lock_io_error", "label": label, "cmd": cmd_text,
              "error": str(e)[:200], "exit": EXIT_LOCK_IO})
         return EXIT_LOCK_IO
-    side_fd = None  # side lane: only an explicitly small, capped job is a candidate
+    side_fds = []  # side lane: only an explicitly small, capped job is a candidate
     if side_lane_on() and scoped and cap_mb <= SIDE_MAX_MB:
         try:
-            side_fd = open_lock_file(side_lock_path())
+            for sp in side_lock_paths():
+                side_fds.append(open_lock_file(sp))
         except OSError:
-            side_fd = None  # no side lock: the main lane only, as before
+            for f in side_fds:
+                os.close(f)
+            side_fds = []  # no side locks: the main lane only, as before
 
     # 1. global lock, taken in arrival order (FIFO ticket queue in front of it)
     def on_first_wait(ahead):
@@ -1542,10 +1579,10 @@ def main(argv=None):
             old_handlers[s] = signal.signal(s, on_signal)
     try:
         try:
-            ticket, ticket_body = queue_enter(label, agent, max_sec, side=side_fd is not None)
+            ticket, ticket_body = queue_enter(label, agent, max_sec, side=bool(side_fds))
         except OSError as e:
             raise QueueIOError("cannot create a ticket in %s: %s" % (queue_dir(), e))
-        side = (side_fd, cap_mb, opts["min_mb"], reserve) if side_fd is not None else None
+        side = (side_fds, cap_mb, opts["min_mb"], reserve) if side_fds else None
         got, ahead = acquire_in_turn(fd, ticket, ticket_body, deadline, on_first_wait,
                                      lp=lp, my_agent=agent, my_short=my_short, scan=scan, side=side)
     except QueueSignal as e:
@@ -1558,9 +1595,11 @@ def main(argv=None):
         queue_leave(ticket)
         for s, h in old_handlers.items():
             signal.signal(s, h)
-    side = scan.get("side") if got else None  # admitted to the side lane: side_fd holds its lock
-    if side_fd is not None and not side:
-        os.close(side_fd)
+    side = scan.get("side") if got else None  # admitted to the side lane: side_fd holds its slot lock
+    side_fd = side_fds[side["side_slot"] - 1] if side else None
+    for f in side_fds:
+        if f != side_fd:
+            os.close(f)
     caught = caught or state["pending"]
     if caught:
         # killed while queued (e.g. a supervisor's SIGTERM): leave no ticket

@@ -75,6 +75,11 @@ def content_anchor(env: dict) -> str:
     return _load("email_approval_gate", "email-approval-gate.py").content_anchor(env)
 
 
+def with_sender_tool(tool: str, env: dict) -> dict:
+    """MCPSENDANCHOR1218: the approval gate's sender_tool, so a granted MCP send keeps ONE anchor across both gates."""
+    return _load("email_approval_gate", "email-approval-gate.py").with_sender_tool(tool, env)
+
+
 def letter_of(tool: str, tool_input: dict):
     """(env, in_scope). env: {to, cc, bcc, text, unreadable_reason}."""
     if tool == "Bash":
@@ -83,7 +88,7 @@ def letter_of(tool: str, tool_input: dict):
             return None, False
         return collect_email_envelope(tool, tool_input), True
     if classify_mail_tool(tool) in _SEND_KINDS:
-        return collect_email_envelope(tool, tool_input), True
+        return with_sender_tool(tool, collect_email_envelope(tool, tool_input)), True
     if _LETTER_TOOL.search(tool):
         text = collect_mcp_body(tool_input, tool)
         to, cc, bcc, reason = collect_mcp_recipients(tool_input)

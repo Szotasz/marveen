@@ -314,6 +314,8 @@ _t() {
     hu:linux.nonadmin_node_missing) echo "Node.js 20 vagy újabb (most: nincs telepítve)" ;;
     en:linux.nonadmin_linger) echo "keeping this user's services running (loginctl linger): off; without it the dashboard stops after the install" ;;
     hu:linux.nonadmin_linger) echo "a felhasználó szolgáltatásainak futva tartása (loginctl linger): nincs bekapcsolva; nélküle a dashboard a telepítés után leáll" ;;
+    en:linux.nonadmin_swap) echo "a 2 GB swap file (the npm build needs 2 GB of memory; the administrator command creates it), now:" ;;
+    hu:linux.nonadmin_swap) echo "2 GB swap fájl (az npm build legalább 2 GB memóriát kér; a rendszergazdai parancs létrehozza), most:" ;;
     en:linux.adminprereq_user_needs_flag) echo "--user goes only with --admin-prereq." ;;
     hu:linux.adminprereq_user_needs_flag) echo "A --user csak az --admin-prereq mellett használható." ;;
     en:linux.adminprereq_user_unknown) echo "No such user:" ;;
@@ -366,10 +368,14 @@ _t() {
     # LINUXINSTPREREQ1104: Node.js >= 20, checked after the package step too.
     en:linux.node_too_old) echo "Node.js is too old for Marveen (v20 or newer is needed). The installed major version:" ;;
     hu:linux.node_too_old) echo "A Node.js túl régi a Marveenhez (legalább v20 kell). A telepített fő verzió:" ;;
-    en:linux.node_distro_too_old) echo "The nodesource repository could not be added, and this distribution's own nodejs package is too old (v20 or newer is needed), so it was not installed. Its major version:" ;;
-    hu:linux.node_distro_too_old) echo "A nodesource tárolót nem sikerült hozzáadni, a disztribúció saját nodejs csomagja pedig túl régi (legalább v20 kell), ezért nem telepítettem. A fő verziója:" ;;
-    en:linux.node_fix_lead) echo "Fix: run this (it needs internet access to deb.nodesource.com), then start the installer again:" ;;
-    hu:linux.node_fix_lead) echo "Javítás: futtasd ezt (a deb.nodesource.com elérése kell hozzá), majd indítsd újra a telepítőt:" ;;
+    en:linux.node_fix_apt) echo "Fix: install Node.js 20 or newer (on Debian 13, the distribution's own nodejs and npm packages; elsewhere NodeSource's signed apt repository, following its manual installation steps), then start the installer again." ;;
+    hu:linux.node_fix_apt) echo "Javítás: telepíts Node.js 20-at vagy újabbat (Debian 13-on a disztribúció saját nodejs és npm csomagját, máshol a NodeSource aláírt apt-tárolóját, a kézi telepítési lépései szerint), majd indítsd újra a telepítőt." ;;
+    en:linux.nodesource_arch) echo "The NodeSource repository serves Node.js 22 only for amd64 and arm64, and this distribution's own nodejs is too old (v20 or newer is needed). This machine's architecture:" ;;
+    hu:linux.nodesource_arch) echo "A NodeSource tárolója csak amd64-re és arm64-re ad Node.js 22-t, a disztribúció saját nodejs csomagja pedig túl régi (legalább v20 kell). A gép architektúrája:" ;;
+    en:linux.nodesource_key) echo "The downloaded NodeSource signing key is not the one this installer knows (or the file holds no key, or more than one), so it was not trusted and nothing was added. A newer version of the installer is needed. The key file's fingerprint:" ;;
+    hu:linux.nodesource_key) echo "A letöltött NodeSource aláíró kulcs nem az, amelyet ez a telepítő ismer (vagy a fájlban nincs kulcs, vagy több is van), ezért nem fogadtam el, és semmit nem adtam hozzá. Ilyenkor a telepítő újabb verziója kell. A kulcsfájl ujjlenyomata:" ;;
+    en:linux.nodesource_step) echo "Adding the NodeSource apt repository failed at this step:" ;;
+    hu:linux.nodesource_step) echo "A NodeSource apt-tároló hozzáadása ennél a lépésnél elakadt:" ;;
     en:linux.node_fix_rpm) echo "Fix: install Node.js 20 or newer (from your distribution's nodejs module stream or the nodejs.org packages), then start the installer again." ;;
     hu:linux.node_fix_rpm) echo "Javítás: telepíts Node.js 20-at vagy újabbat (a disztribúció nodejs modul-folyamából vagy a nodejs.org csomagjaiból), majd indítsd újra a telepítőt." ;;
     en:linux.apt_lock_unknown) echo "Cannot check who holds the package-manager lock (fuser not installed) -- if it is busy, apt itself will wait up to 3 minutes." ;;

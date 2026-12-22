@@ -21,10 +21,15 @@ awk '/^# Repo bootstrap$/{on=1} on{print} on && /^fi$/{exit}' "$REPO/install-lin
 assert_contains "the flag loop was cut from the real script" "$(cat "$TMP/flags.sh")" '--port|--web-port)'
 assert_contains "the re-exec was cut from the real script" "$(cat "$TMP/bootstrap.sh")" 'exec bash "$TARGET_DIR/install-linux.sh"'
 
+# NODERECHECKFLAKE1218: each case gets its own dir by a counter. A random name repeated in a CI run, and the
+# second case inherited the first one's files; a dir that already exists now stops the run instead.
+CASE_N=0
 # run_case <with existing checkout 1/0> <args...>: OUT = what the re-run install-linux.sh saw.
 run_case() {
   local existing="$1"; shift
-  local d="$TMP/c$RANDOM"; mkdir -p "$d/home" "$d/outside" "$d/bin"
+  CASE_N=$((CASE_N + 1)); local d="$TMP/c$CASE_N"
+  mkdir "$d" || { echo "FATAL: the case dir $d already exists" >&2; exit 1; }
+  mkdir -p "$d/home" "$d/outside" "$d/bin"
   # The re-run target: a checkout whose installer only reports its argv, one per line.
   local target="$d/home/marveen"
   printf '#!/bin/bash\necho "RERUN argc=$#"\nfor a in "$@"; do echo "ARG[$a]"; done\n' > "$d/rerun.sh"

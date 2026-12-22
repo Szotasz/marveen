@@ -50,6 +50,57 @@ Starting handles the automatic dismissal of the Claude Code "resume summary" mod
 
 The full lifecycle (start/stop/status/list) and inter-agent messaging **also work for a remote agent**, over ssh (see below). Local agents behave unchanged.
 
+### One Codex canary: launch overrides
+
+For a stopped, local Codex agent, set `codexBinary` (an absolute path) through
+the owner-session PUT `/api/agents/<name>`, or name it when creating the agent
+with the owner-session POST `/api/agents` (the first-run token cannot). It lives only in the owner-only
+engine boundary record (`store/agent-engine-boundary.json`, the same record that
+holds `codexModel` and `codexEffort`); the launch reads it through
+`readAgentEngineConfig`. It is never read from the agent's own
+`agent-config.json` and is never written there. `codexBinary` is an owner-only
+PUT field (the shared access token cannot set it); `codexBinary: null` removes
+it. A PUT while the agent runs is refused with 409: stop the agent first.
+
+Precedence at launch: the agent's own `codexBinary`, then the `MARVEEN_CODEX_BIN`
+environment variable, then the dashboard's own install, then `codex` on PATH.
+The agent's value must come first because otherwise a canary would be inert
+whenever `MARVEEN_CODEX_BIN` is set.
+
+Import/export: an executable path never travels in a bundle. Exports omit
+`codexBinary`, and an import drops one found in the imported config; the owner
+sets it again on the receiving install.
+
+Known limit: Codex login and the Codex CLI status keep using the installation
+binary, not the agent's `codexBinary`.
+
+An explicit binary must be an absolute path to a regular executable file, checked
+both while composing the launch and inside the pane. Missing, nonexecutable or
+unsupported binaries fail launch without falling back; errors for missing
+binaries name the configured path. Paths are literal data, including spaces and
+shell punctuation. This setting requires `engine: "codex"`; clear it with
+`codexBinary: null` before (or when) switching to Claude.
+
+The binary may not lie inside the agent's workspace or its `codexConfigDir`: create, PUT and start refuse it,
+checking the path, its real path, every symbolic link the path resolves through and the first missing entry it
+leads to (a relay agent could otherwise replace it from its sandbox). Any agent that runs as the dashboard user
+(a full-access Codex agent, a Claude agent) can replace a file the dashboard user can write, so choose a binary
+the dashboard user cannot write.
+
+**Behavior change for identity overrides users:** `.codex-overrides` now requires
+nonempty `key=value` lines with a nonempty value and keys containing only letters,
+digits, `_`, `.`, `/` or `-`. Blank lines are skipped; control characters and
+malformed lines refuse launch. Empty files also refuse launch. Prior overrides
+containing comments, table headers, CRLF or multiline values must be regenerated
+or rewritten in this format. Each accepted line is passed as one literal `-c`
+argument. Ordinary identity settings such as `tui.status_line=["model"]` remain
+supported.
+
+Actual activation and one-hour delivery observation are separate decisions.
+Refs #3490: this provides opt-in launch configuration; it does not certify every
+CLI/sandbox combination or fix the separate arg0 issue. The conservative pane
+detector and shared seat settings are unchanged.
+
 ### Plugins in an isolated config folder
 
 Every sub-agent (and, in isolated mode, the main agent too) runs from its own config folder (`agents/<név>/.claude-config`, for the main agent `.channels-config`). The plugin code is not duplicated: `plugins/cache`, `plugins/marketplaces` and `plugins/data` are symlinks into the shared `~/.claude/plugins`. The agent does have its own files, though: `plugins/installed_plugins.json` (which plugin is installed) and `settings.json` (`enabledPlugins`: which one is enabled).

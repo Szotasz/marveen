@@ -124,6 +124,7 @@ function autonomyLevel2HelperEn(name: string, f: ScaffoldFrags): string[] {
   return [
     `Requesting approval: write the description (what you plan to do and why) to this file with the Write tool: ${file}, then:`,
     `${f.apiHelper} approval-request ${name} CATEGORY_KEY 3600 ${file}`,
+    'The number is the request\'s life in seconds (the time the owner has to decide); a permission_change request ignores it and lives 24 hours.',
     ONE_FILE_ONE_SEND_REF_EN,
     'Use the id in the response to look up the decision.',
     '',
@@ -134,7 +135,7 @@ function autonomyLevel2HelperEn(name: string, f: ScaffoldFrags): string[] {
     `${f.apiHelper} approval-consume <id> CATEGORY_KEY ${name}`,
     'Carry out the action only after exit code 0 (HTTP 200). 409 (already_consumed, expired, not_approved, hash_mismatch) = do NOT do it: request a new approval.',
     ...(f.ownToken ? [ownTokenConsume403En(name, f)] : []),
-    'If the request had a content_hash (`--content-hash <h>`), give the same one when consuming (`--content-hash <h>`). Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves.',
+    'If the request had a content_hash (`--content-hash <h>`), give the same one when consuming (`--content-hash <h>`). Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves. Do not call it for calendar_invite and permission_change rows either: the calendar and sharing gate consumes them at the call, and a row consumed in advance makes it deny. File a permission_change or calendar_invite request with the full command the gate\'s denial prints, `--payload-file` included: without it the request does not reach the owner\'s Gromzo app. From the main agent\'s session an attendee-free event on the primary calendar goes without approval, but if the owner shared the calendar, its readers see it; from a sub-agent\'s session it follows the calendar_invite level as well. Every other calendar write (an event with attendees, a change to or deletion of an existing event, a reply to an invitation) follows the calendar_invite level: at level 1 the gate denies it, at level 2 it asks for an approval, and at level 3 it lets the main agent\'s new event with at most 10 attendees through without an approval and logs it, and asks for an approval in every other case.',
   ]
 }
 
@@ -184,7 +185,7 @@ export function buildAutonomyBodyEn(name: string, helper: boolean, strict: boole
       `curl -s -X POST ${f.dashboardOrigin}/api/approvals/<id>/consume -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"category":"CATEGORY_KEY","consumer":"${name}"}'`,
       'Carry out the action only after HTTP 200. 409 (already_consumed, expired, not_approved, hash_mismatch) = do NOT do it: request a new approval.',
       ...(f.ownToken ? [ownTokenConsume403En(name, f)] : []),
-      'If the request had a content_hash, give the same one when consuming. Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves.',
+      'If the request had a content_hash, give the same one when consuming. Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves. Do not call it for calendar_invite and permission_change rows either: the calendar and sharing gate consumes them at the call, and a row consumed in advance makes it deny. File a permission_change or calendar_invite request with the full command the gate\'s denial prints, `--payload-file` included: without it the request does not reach the owner\'s Gromzo app. From the main agent\'s session an attendee-free event on the primary calendar goes without approval, but if the owner shared the calendar, its readers see it; from a sub-agent\'s session it follows the calendar_invite level as well. Every other calendar write (an event with attendees, a change to or deletion of an existing event, a reply to an invitation) follows the calendar_invite level: at level 1 the gate denies it, at level 2 it asks for an approval, and at level 3 it lets the main agent\'s new event with at most 10 attendees through without an approval and logs it, and asks for an approval in every other case.',
     ]),
     '',
     '**Level 3 (autonomous)**: you carry out the action, then report it to the main agent.',
@@ -799,10 +800,7 @@ Before every context compaction (PreCompact hook) check automatically:
 - Is there an existing skill that should be fixed?`
 }
 
-export interface ClaudeMdPromptInput {
-  name: string
-  description: string
-  model: string
+export interface ClaudeMdFixedSectionsInput {
   ownerName: string
   appTz: string
   /** The zone a bare `date` prints in the agent's shell (the host's), which can differ from appTz (SCAFFOLDTZ1206). */
@@ -839,18 +837,23 @@ ALWAYS use the install's time zone: **${appTz}** (the whole install works in thi
 For heartbeats and every task that handles a point in time this is mandatory: the \`TZ=${appTz} date\` Bash command BEFORE the analysis.`
 }
 
+/**
+ * The end of the creation prompt, in both languages: the shared sections the server puts after the model's text. The model
+ * reads them so that its own part neither repeats nor contradicts them, and does not write them.
+ */
+export function appendedSectionsNote(fixed: string): string {
+  return `IMPORTANT: Write ONLY the part that is about this agent. The text between the <appended_sections> tags below is added
+after yours automatically, word for word. Read it, but do NOT write, copy, summarize or reword any of it, do not use its
+headings, and write nothing that contradicts it: where your text would touch one of its topics, leave the topic out.
+
+<appended_sections>
+${fixed}
+</appended_sections>`
+}
+
 /** The English creation prompt of a new sub-agent's CLAUDE.md (generateClaudeMd's twin). */
-export function buildClaudeMdPromptEn(i: ClaudeMdPromptInput): string {
-  const { name, description, model, ownerName, appTz, hostTz, driveFolder, agentsDir, helper, R, skillSection, f } = i
-  const tokenPath = f.tokenPath
-  const main = f.mainAgentId
-  const bot = f.botName
-  const ownTokenIntro = f.ownToken
-    ? `\nThis is your OWN token, and it is only for the agent API (messages, kanban, memory, daily log, approval requests, reading schedules, reading the vault). Every other endpoint gets a 403 from the server ("rule":"agent-token-scope"): send such a request to the main agent (${main}) on /api/messages. With your token you can write ONLY in your own name: the from, agent_id, author, actor, updated_by field is always your own name (AGENT_NAME), you can change only your own memories, and you can close only a message addressed to you; otherwise 403 ("rule":"agent-identity-binding").`
-    : ''
-  const ownTokenSchedule = f.ownToken
-    ? ', and the server enforces it too: with your token every non-GET call under /api/schedules gets a 403 ("only the main agent writes schedules")'
-    : ''
+export function buildClaudeMdPromptEn(i: { name: string; description: string; model: string; ownerName: string; fixed: string }): string {
+  const { name, description, model, ownerName, fixed } = i
   return `You are creating the CLAUDE.md (project instructions) file for an AI agent.
 Agent name: ${name}
 Description of what the agent should do: ${description}
@@ -872,9 +875,24 @@ IMPORTANT FORMATTING RULES:
 - The agent's first line description should reflect what the user typed as description.
 - Never use em dash (—), only simple hyphen (-).
 
-IMPORTANT: The CLAUDE.md MUST include the following sections at the end (copy them exactly, replacing AGENT_NAME with ${name}):
+${appendedSectionsNote(fixed)}
 
-## Memory system
+Output ONLY the markdown content, no code fences.`
+}
+
+/** The English sections every new sub-agent's CLAUDE.md shares, with the AGENT_NAME placeholder (claudeMdFixedSections' twin). */
+export function buildClaudeMdFixedSectionsEn(i: ClaudeMdFixedSectionsInput): string {
+  const { ownerName, appTz, hostTz, driveFolder, agentsDir, helper, R, skillSection, f } = i
+  const tokenPath = f.tokenPath
+  const main = f.mainAgentId
+  const bot = f.botName
+  const ownTokenIntro = f.ownToken
+    ? `\nThis is your OWN token, and it is only for the agent API (messages, kanban, memory, daily log, approval requests, reading schedules, reading the vault). Every other endpoint gets a 403 from the server ("rule":"agent-token-scope"): send such a request to the main agent (${main}) on /api/messages. With your token you can write ONLY in your own name: the from, agent_id, author, actor, updated_by field is always your own name (AGENT_NAME), you can change only your own memories, and you can close only a message addressed to you; otherwise 403 ("rule":"agent-identity-binding").`
+    : ''
+  const ownTokenSchedule = f.ownToken
+    ? ', and the server enforces it too: with your token every non-GET call under /api/schedules gets a 403 ("only the main agent writes schedules")'
+    : ''
+  return `## Memory system
 
 Memory has 3 tiers (hot/warm/cold) + the daily log.
 
@@ -893,7 +911,7 @@ Saving a memory:
 ${helper ? R.save : `curl -s -X POST ${f.dashboardOrigin}/api/memories -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"WHAT","category":"CATEGORY","keywords":"kulcsszo1, kulcsszo2"}'`}
 
 Daily log (append-only):
-${helper ? R.dailyLog : `curl -s -X POST ${f.dashboardOrigin}/api/daily-log -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"## HH:MM -- Topic\nWhat happened, what the result was"}'`}
+${helper ? R.dailyLog : `curl -s -X POST ${f.dashboardOrigin}/api/daily-log -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"## HH:MM -- Topic\\nWhat happened, what the result was"}'`}
 
 Search (before you answer, check whether there is a relevant memory):
 ${helper ? R.search : `curl -s -D /tmp/mem-fejlec-AGENT_NAME.txt -H "Authorization: Bearer $(cat ${tokenPath})" "${f.dashboardOrigin}/api/memories?agent=AGENT_NAME&q=KULCSSZO&category=warm"
@@ -954,9 +972,7 @@ you say a tool is "not available":
 (Measured case: HBCALMCP808. The heartbeat gave an empty calendar section for a day,
 while all 13 calendar tools sat in its own deferred list.)
 
-${fleetBaseRulesEn({ helper, tokenPath, driveFolder, ownerName, f, R })}
-
-Output ONLY the markdown content, no code fences.`
+${fleetBaseRulesEn({ helper, tokenPath, driveFolder, ownerName, f, R })}`
 }
 
 /** The inputs of the English fleet base rules (fleetBaseRulesTemplate's twin). */
@@ -1155,7 +1171,7 @@ export function compactLinesEn(id: string, name: string, isMain: boolean, F: Sca
       '## Autonomy and approval',
       'Before acting on your own, check the category\'s level in store/autonomy-config.json: with the Read tool or grep (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a command that hands the file\'s path to python or another interpreter is denied by the db-write-gate (APPROVALDBGATE1030).',
       '- 1: only notify the main agent in an inter-agent message, do not perform the action, and stop.',
-      '- 2: before acting, request approval with the helper (`approval-request`, then `approval-status`); once approved, `approval-consume`, and act only on exit code 0. On rejection, timeout, 403 or 409, do not act. Exception: for the email_send and data_delete categories do NOT call `approval-consume` (409 wrong_category); the send or the delete path consumes it itself.',
+      '- 2: before acting, request approval with the helper (`approval-request`, then `approval-status`); once approved, `approval-consume`, and act only on exit code 0. On rejection, timeout, 403 or 409, do not act. Exception: for the email_send and data_delete categories do NOT call `approval-consume` (409 wrong_category); the send or the delete path consumes it itself. Do not call it for calendar_invite and permission_change rows either: the calendar and sharing gate consumes them at the call, and a row consumed in advance makes it deny. File a permission_change or calendar_invite request with the full command the gate\'s denial prints, `--payload-file` included: without it the request does not reach the owner\'s Gromzo app. From the main agent\'s session an attendee-free event on the primary calendar goes without approval, but if the owner shared the calendar, its readers see it; from a sub-agent\'s session it follows the calendar_invite level as well. Every other calendar write (an event with attendees, a change to or deletion of an existing event, a reply to an invitation) follows the calendar_invite level: at level 1 the gate denies it, at level 2 it asks for an approval, and at level 3 it lets the main agent\'s new event with at most 10 attendees through without an approval and logs it, and asks for an approval in every other case.',
       '- 3: do it, then report to the main agent.',
     ]
     case 'skills-path-trap': return isMain ? [

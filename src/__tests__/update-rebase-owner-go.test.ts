@@ -9,9 +9,19 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { execFile, execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 vi.mock('../config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../config.js')>()
@@ -110,7 +120,7 @@ const commit = (cwd: string, file: string, msg: string) => {
 
 /** Install with one local commit; upstream has a new commit on another file: diverged, no conflict. */
 function divergedInstall(envPort: number): { inst: string; head: string; target: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'update-rebase-go-'))
+  const dir = trackTmp(mkdtempSync(join(tmpdir(), 'update-rebase-go-')))
   g(dir, 'init', '-q', '--bare', 'origin.git')
   g(dir, 'clone', '-q', join(dir, 'origin.git'), 'seed')
   const seed = join(dir, 'seed')
@@ -346,7 +356,7 @@ describe('update.sh auto-rebase needs the owner GO (AUTOUPDATEDIVERG1110)', () =
 // ---- AUTOUPDATEDIVERG1110 2nd PR: the F4 order, the recovery ref, the git-config lock, the conflict report ----
 /** A diverged install whose local and upstream commits are chosen per case. */
 function install(opts: { local: [string, string]; upstream: [string, string]; envPort: number }): { inst: string; head: string; target: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'update-rebase-pr2-'))
+  const dir = trackTmp(mkdtempSync(join(tmpdir(), 'update-rebase-pr2-')))
   g(dir, 'init', '-q', '--bare', 'origin.git')
   g(dir, 'clone', '-q', join(dir, 'origin.git'), 'seed')
   const seed = join(dir, 'seed')

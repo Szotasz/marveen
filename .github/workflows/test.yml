@@ -104,6 +104,10 @@ jobs:
       # DASHAUDITZAJ915: the dash audit's classifier is a gate instrument too --
       # same rot argument as the line above.
       - run: python3 scripts/__tests__/dash-audit-scan.test.py
+      # TMAUTOTHIN1216: the free-space watcher may delete local Time Machine
+      # snapshots; which ones it deletes and which it keeps is pinned here
+      # against a stand-in tmutil (hermetic, tmp directories only).
+      - run: python3 scripts/__tests__/disk-free-watch.test.py
       # A turn that died on an API error while a channel message waited must leave
       # a trace (StopFailure hook); hermetic, isolated ledger DB.
       - run: python3 scripts/__tests__/ledger-turn-failure.test.py
@@ -231,6 +235,9 @@ jobs:
       # hermetic (LEDGER_DB_PATH on a throwaway DB, temp dirs).
       - run: python3 scripts/__tests__/telegram-reply-guard.test.py
       - run: python3 scripts/__tests__/ledger-replay-reply-tool.test.py
+      # #3564: the compact-mode replay (budget fitting, fail-closed trust wrapping).
+      # Hermetic: the database lookups are stubbed, nothing is written.
+      - run: python3 scripts/__tests__/ledger-replay-compact.test.py
       # CREDGATE1003: the credential gate stops a letter carrying a password;
       # its fail-closed and never-log-the-value cases are gate instruments.
       # Hermetic: CREDENTIAL_GATE_STORE on throwaway dirs, made-up values.
@@ -291,7 +298,8 @@ jobs:
           set -e
           for t in scripts/__tests__/credential-gate.test.py scripts/__tests__/hook-load-watch.test.py \
                    scripts/__tests__/mail-api-send-cases.test.py \
-                   scripts/__tests__/email-approval-gate*.test.py scripts/__tests__/outgoing-copy-gate*.test.py; do
+                   scripts/__tests__/email-approval-gate*.test.py scripts/__tests__/outgoing-copy-gate*.test.py \
+                   scripts/__tests__/calendar-invite-gate.test.py; do
             echo "== $t"
             python3 "$t"
           done

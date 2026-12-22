@@ -68,6 +68,7 @@ echo started
 sleep 8 &
 echo $! > "$1"
 wait'
+mk localeprobe 'echo "msg=${LC_MESSAGES-unset} all=${LC_ALL-unset} ctype=${LC_CTYPE-unset} time=${LC_TIME-unset} lang=${LANG-unset} language=${LANGUAGE-unset}"'
 now() { perl -MTime::HiRes=time -e 'printf "%d\n", time*1000'; }
 PIDS=""
 
@@ -83,6 +84,33 @@ for c in subunbound subnull; do
   "$GUARD" "$T/$c.sh" >/dev/null 2>&1; rc=$?
   [ "$raw" = 0 ] && [ "$rc" = 1 ]; ok "$c: raw rc 0, pattern branch gives 1" $? "raw $raw guard $rc"
 done
+
+# Translated locale: bash prints its errors in the user's language, the patterns are
+# English. The child must get C messages, and only messages: the rest of the locale stays.
+out="$(LC_ALL=C.UTF-8 LANG=xx_XX.UTF-8 LANGUAGE=hu "$GUARD" "$T/localeprobe.sh" 2>/dev/null)"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = "msg=C all=unset ctype=C.UTF-8 time=C.UTF-8 lang=xx_XX.UTF-8 language=unset" ]
+ok "LC_ALL set: messages C, the other categories keep LC_ALL" $? "$rc: $out"
+out="$(env -u LC_ALL -u LC_CTYPE -u LC_TIME LANG=xx_XX.UTF-8 LC_MESSAGES=hu_HU.UTF-8 "$GUARD" "$T/localeprobe.sh" 2>/dev/null)"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = "msg=C all=unset ctype=unset time=unset lang=xx_XX.UTF-8 language=unset" ]
+ok "LANG only: messages C, LANG untouched" $? "$rc: $out"
+# The real thing, where the machine has a locale bash translates into (skipped otherwise).
+TL=""
+for l in hu_HU.UTF-8 hu_HU.utf8 de_DE.UTF-8 de_DE.utf8 fr_FR.UTF-8 fr_FR.utf8; do
+  m="$(env -u LANGUAGE LC_ALL="$l" "$B" -uc 'echo "$nope"' 2>&1 >/dev/null </dev/null; true)"
+  case "$m" in *"unbound variable"*|"") ;; *) TL="$l"; break ;; esac
+done
+if [ -n "$TL" ]; then
+  for c in badsubst arith2 readonly; do
+    LC_ALL="$TL" "$GUARD" "$T/$c.sh" >/dev/null 2>&1; rc=$?
+    [ "$rc" = 1 ]; ok "$c under LC_ALL=$TL: guard exits 1" $? "got $rc"
+  done
+  for c in subunbound subnull; do
+    LC_ALL="$TL" "$GUARD" "$T/$c.sh" >/dev/null 2>&1; rc=$?
+    [ "$rc" = 1 ]; ok "$c under LC_ALL=$TL: pattern branch gives 1" $? "got $rc"
+  done
+else
+  echo "SKIP  translated-locale cases (no locale here that bash translates its errors into)"
+fi
 
 "$GUARD" "$T/does-not-exist.sh" >/dev/null 2>&1; rc=$?
 [ "$rc" = 2 ]; ok "missing script -> 2" $? "$rc"

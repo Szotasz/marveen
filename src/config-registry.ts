@@ -47,7 +47,8 @@ import { readEnvFile } from './env.js'
 // transition); it recurred because that fix anchored the ceiling to this
 // constant instead of to "whatever the newest tier is", and nothing bumps
 // this constant automatically when a new tier ships.
-export const DISTRIBUTION_DEFAULT_AGENT_MODEL = 'claude-opus-5-5[1m]'
+// OPUS56SELECTOR1221 (owner decision 2026-12-21): the default moves to Opus 5.6.
+export const DISTRIBUTION_DEFAULT_AGENT_MODEL = 'claude-opus-5-6[1m]'
 
 // DEFAULTCLIGUARD927: the tier a MODEL-LESS launch falls back to when the
 // installed Claude Code CLI is measured (claude-cli-support.ts) not to launch
@@ -169,6 +170,21 @@ function validAbsoluteHttpUrlOrEmpty(v: string): string | null {
   return v.trim() === '' || isAbsoluteHttpUrl(v)
     ? null
     : 'Üres érték vagy teljes http(s) URL szükséges, sémával együtt (pl. https://marveen.example.com vagy http://localhost:3420).'
+}
+
+/**
+ * GSETTINGGROMZO1220: a Google Drive folder ID, the very shape the calendar gate takes as OWNER_DRIVE_FOLDER
+ * (scripts/hooks/calendar-invite-gate.py FOLDER_ID_RX, matched in full after a strip; a parity test pins the two).
+ * A value of any other shape would be saved and then silently ignored by the gate.
+ */
+export const DRIVE_FOLDER_ID_RX = /^[A-Za-z0-9_-]{10,100}$/
+
+// A '' (unset) or a Drive folder ID (the part of the folder URL after /folders/).
+function validDriveFolderIdOrEmpty(v: string): string | null {
+  const s = v.trim()
+  return s === '' || DRIVE_FOLDER_ID_RX.test(s)
+    ? null
+    : 'Üres érték vagy Google Drive mappa-ID szükséges (a mappa-URL /folders/ utáni része: 10-100 betű, szám, _ vagy -).'
 }
 
 // A '' (use the default) or a number in [0, 1], e.g. a cosine-similarity threshold.
@@ -313,9 +329,12 @@ function validFusionWeight(v: string): string | null {
 // MARVEEN_WORKER_MODEL_FAST so the two pickers can never drift apart (WORKERMODELFAST1109).
 export const AGENT_MODEL_CHOICES: readonly string[] = [
   // Opus 5.5: ONLY the 1M variant is offered (owner decision 2026-09-23, Marveen 28541).
+  // Opus 5.6: ONLY the 1M variant, as for 5.5 (OPUS56SELECTOR1221).
+  'claude-opus-5-6[1m]',
   'claude-opus-5-5[1m]',
   'claude-opus-5',
   'claude-opus-5[1m]',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-fable-5',
@@ -834,6 +853,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     // Where the owner's deliverables go: any change re-routes them, so it is overrides-only and a .env line never
     // counts (ENVRELAXGATE1104 follow-up, Samu 68119).
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+    validate: validDriveFolderIdOrEmpty,
   },
   // --- Heartbeat module (hot-reload via settings-store) ---
   {
@@ -1133,7 +1153,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     default: 0,
     min: 0,
     max: 120,
-    description: 'A fő ágenst a neki jött, NEM sürgős ügynök-üzenetek csak akkor ébresztik, ha a legrégebbi már ennyi perce vár: addig gyűlnek, és egy körben dolgozza fel őket (kevesebb kör, kevesebb token). A sürgős, a rendszer- és a gazda-üzenet, valamint a magas prioritású sor azonnal ébreszt. A gazda bármely üzenete közben is mindent felvesz. 0 = kikapcsolva (a korábbi viselkedés: kb. 10 másodperc után ébreszt).',
+    description: 'A fő ágenst a neki jött, NEM sürgős ügynök-üzenetek csak akkor ébresztik, ha a legrégebbi már ennyi perce vár: addig gyűlnek, és egy ébresztéssel legfeljebb 10 üzenetet kap meg (a többi a következő ébresztésnél jön; kevesebb kör, kevesebb token). A sürgős, a rendszer- és a gazda-üzenet, valamint a magas prioritású sor azonnal ébreszt. A gazda bármely üzenete közben is mindent felvesz. 0 = kikapcsolva (a korábbi viselkedés: kb. 10 másodperc után ébreszt).',
     module: 'system',
     secret: false,
     requiresRestart: false,
@@ -1240,6 +1260,19 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
   },
+  {
+    key: 'NOTIFY_GROMZO',
+    type: 'string',
+    default: 'off',
+    description: 'A tulajdonosnak szóló értesítések (heartbeat-összefoglaló, biztonsági és egyéb gazda-értesítések, üzemeltetési riasztások, notify.sh) Gromzo-útja, a fő ügynök Gromzo-csatornáján át, akkor is, ha a Gromzo nem az elsődleges csatorna. "off" (alapértelmezés): nincs Gromzo-út, minden a mai módon megy. "fallback": a Slack és a Telegram az első, és ha egyik sem viszi ki (vagy a Telegram-tartalék ki van kapcsolva), az értesítés a Gromzón megy ki, elöl jelölve, hogy a Slack nem ment ki. "on": a Gromzo az első, és ha a fő ügynöknek nincs Gromzo-csatornája, jön a Slack és a Telegram. A jelszó-visszaállító kód soha nem megy ezen az úton.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    validate: (v) => (['', 'off', 'fallback', 'on'].includes(v.trim()) ? null : 'off, fallback vagy on'),
+    // Re-routes owner notifications into the main agent's inbox: any change needs the owner's session, like the
+    // Slack targets above.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
   // Boot-time const in src/config.ts, like the opt-in switches further down this
   // module -- so a saved value takes effect only after the dashboard restarts.
   // It sits HERE, next to the notify switches, because its default is ON: the
@@ -1307,6 +1340,17 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     // Switching it ON opens one more way to approve: that needs the owner's session (Samu 67693: the owner's own step).
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
+    // MODELUPGRADEHINT1216: one owner message after a dashboard start when a sub-agent pins an older Claude model
+    // than the dashboard offers in its family (src/web/model-upgrade-notify.ts). Read once, at the start.
+    key: 'MODEL_UPGRADE_NOTIFY',
+    type: 'boolean',
+    default: '1',
+    description: 'Modellfrissítés-jelzés: bekapcsolva a dashboard indulása után két perccel egyetlen üzenet megy a gazdának, ha egy al-ügynök rögzített Claude-modellen fut, és ugyanabból a családból újabb is választható (például Sonnet 4.6 helyett Sonnet 5.5). Minden ügynök és új modell párosról csak egyszer szól (store/model-upgrade-notified.json); ha a küldés nem sikerül, a következő indításkor újra próbálja. Olyan modellről, amit a telepített Claude CLI még nem tud elindítani, csak a CLI frissítése után szól. Semmit nem vált át magától: váltani az ügynök beállításaiban lehet. A kártyán látható jelzést ez a kapcsoló nem érinti. A fő ügynök, az öröklött modell, a Codex-motor és az egyéni szolgáltató kimarad. Alapértelmezés: bekapcsolva. A módosítás a dashboard következő indításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: true,
   },
   {
     // AGENTCREATEPR2-1119: a new way to create an agent (a request the owner approves in a channel), so off by default

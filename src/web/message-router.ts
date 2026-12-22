@@ -1679,7 +1679,7 @@ async function callVoiceSTT(fileId: string, agentId: string): Promise<string | n
     if (!existsSync(join(resolvedDir, '.env'))) return null
 
     const { transcribeVoiceFile } = await import('./routes/voice.js')
-    return await transcribeVoiceFile(fileId, resolvedDir)
+    return await transcribeVoiceFile(fileId, resolvedDir, readAgentVoiceConfig(agentId).sttLanguages)
   } catch (err) {
     logger.warn({ err }, 'message-router: callVoiceSTT error')
     return null

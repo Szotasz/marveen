@@ -327,6 +327,7 @@ describe('marveen-dashboard MCP tools: the promise log', () => {
           'marveen_memory_search', 'marveen_memory_retract', 'marveen_daily_log_append', 'marveen_inter_agent_message',
           'marveen_promise_add', 'marveen_promise_close', 'marveen_promise_list',
           'marveen_gromzo_reply', 'marveen_gromzo_typing',
+          'marveen_telegram_reply', 'marveen_telegram_typing',
         ])
         // sha256 of the JSON of those eight definitions as they were committed before the promise log: a name,
         // a description or a field changed on any of them changes this

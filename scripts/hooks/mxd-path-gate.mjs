@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
+  altReadings, expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -105,15 +105,14 @@ class BudgetExceeded extends Error {}
 // The hook entry therefore resolves real paths in a CHILD process, against one deadline well inside the launcher's
 // limit, and the decision itself only reads what was resolved in time (gateDecisionAsync). Not in this process: a
 // lookup stuck in a blocking system call holds a libuv pool thread, and then process.exit itself does not return
-// (Dani's measurement on #3469); a child is killed (SIGKILL) at the deadline instead. Past the deadline only the
-// real-path step is left out: every check that needs no filesystem (the written form with `..` resolved, the glob and
-// brace patterns, the cwds, the variables, the env, entry-point and support-token rules) still runs, so a glob or a
-// `..` into a run dir is still denied. What stays unseen is a symlink on the slow path: the same limit as a path
-// built at run time. Running out of time is no denial in itself. The count caps above (budgetRule) are unchanged.
+// (Dani's measurement on #3469); a child is killed (SIGKILL) at the deadline instead. Every check that needs no
+// filesystem still runs, preserving concrete denial reasons. If any required real path remains unresolved, an
+// otherwise allowing decision denies with resolution-incomplete: a slow lookup must not hide a protected alias.
+// The count caps above (budgetRule) are unchanged.
 export const RESOLVE_BUDGET_MS = 2500
 
 // The real-path forms of a path. No resolver: pathKey, synchronously (gateDecision, the default). With one: only what it
-// has resolved; a path it has not is noted for the next round and read as null (the written form decides).
+// has resolved; a path it has not is noted and read as null. Unresolved paths prevent a final async allow.
 function realKey(p, resolver) {
   if (!resolver) return pathKey(p)
   const real = resolver.done.get(p)
@@ -779,6 +778,11 @@ function namesSupportToken(text) {
 // -> { deny: boolean, reason?: 'run-dir'|'ancestor'|'env'|'entry'|'cwd'|'budget'|'support-token'|'support-ancestor' }
 // opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths, opts.codexGromzoPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
+  // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+  for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
+    const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+    if (alt.deny) return alt
+  }
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)
   if (mxd.deny) return mxd
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}
@@ -820,7 +824,7 @@ const GROMZO_SPOOL_BUDGET_RX = /codex-gromzo/i
 // with nothing resolved, notes every path the decision reads by its real path (a missing real path never ends a pass
 // early, it only makes it read on, so the second pass asks for no path the first did not). Those are resolved
 // together (resolveInChild), and the second pass decides: with every one resolved, its answer is the one gateDecision
-// gives; a path still missing is read in its written form only and counted.
+// gives; a path still missing is counted and turns an otherwise allowing verdict into resolution-incomplete.
 // -> { verdict, unresolved: number }. opts.resolveBudgetMs, opts.resolvePaths: tests only.
 export async function gateDecisionAsync(toolName, toolInput, opts = {}) {
   const deadline = Date.now() + (opts.resolveBudgetMs ?? RESOLVE_BUDGET_MS)
@@ -830,7 +834,8 @@ export async function gateDecisionAsync(toolName, toolInput, opts = {}) {
   if (resolver.pending.size === 0) return { verdict: first, unresolved: 0 }
   for (const [p, real] of await resolvePaths([...resolver.pending], deadline)) resolver.done.set(p, real)
   resolver.closed = true
-  const verdict = gateDecision(toolName, toolInput, { ...opts, resolver })
+  let verdict = gateDecision(toolName, toolInput, { ...opts, resolver })
+  if (!verdict.deny && resolver.unresolved.size > 0) verdict = { deny: true, reason: 'resolution-incomplete' }
   return { verdict, unresolved: resolver.unresolved.size }
 }
 
@@ -859,6 +864,8 @@ function decideFor(toolName, toolInput, opts, protectedPaths, budgetRx) {
 
 const LIMIT = ' (Szoveg-fek, nem OS-hatar: a futaskor epitett utvonalat nem latja. MXDAGENTSOCKID1106.)'
 export const DENY_MSG = {
+  'resolution-incomplete': 'mxd-kapu: nem minden szukseges valodi utvonal volt feloldhato a korlatos vizsgalatban. ' +
+    'A vedett mappa vagy fajl elerese igy nem zarhato ki. Fail-closed: TILTVA. Probald ujra, ha az utvonalak feloldhatok.' + LIMIT,
   'run-dir': 'mxd-kapu: a hivas az mxd futasi mappajat nevezi (agent.sock, dash.sock vagy egy tokens/ fajl). ' +
     'Sub-agensnek ide nincs ut: a sajat Gromzo-pluginod a sajat folyamatabol kapcsolodik, a diagnozis a doctoron ' +
     'megy. Ha egy forrasfajlban keresel, ami ezt az utvonalat tartalmazza, olvasd a GitHub API-n, vagy a literal ' +
@@ -895,19 +902,19 @@ export const DENY_MSG = {
     'rg, find, tar, cp -r, Grep eszkoz) a store/codex-gromzo egy szulo-mappajan: igy a gazda varakozo szovege is ' +
     'beolvasodna.' + LIMIT,
 }
-// PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
-// Only on a denial a path decided: an env or entry-point denial reads no real path.
+// PATHGATESLOWFS1210: added to a concrete path denial when some required real paths remain unresolved.
+// Env/entry-point denials keep their own messages; resolution-incomplete has its dedicated message above.
 const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor', 'codex-home', 'codex-ancestor', 'gromzo-spool', 'gromzo-spool-ancestor'])
-export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
+export const UNRESOLVED_NOTE = ' Egyes valodi utvonalak nem voltak feloldhatok a korlatos vizsgalatban; a konkret tiltasi ok ettol fuggetlenul fennall.'
 
-// One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,
+// One line per incomplete resolution in the hooks' shared error log: the kind of call and paths still unresolved,
 // never the payload, so a deliberate slowdown shows. HOOK_ERRLOG_PATH: as in hook_errlog.py (tests).
 export function logBudgetOverrun(toolName, unresolved, denied, env = process.env) {
   const name = String(toolName ?? '')
   const kind = name === 'Bash' ? 'Bash' : /^mcp__/i.test(name) ? 'mcp' : FILE_TOOLS.has(name) || name === 'Grep' || name === 'Glob' ? name : 'other'
   const file = env.HOOK_ERRLOG_PATH || join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'hook-errors.log')
-  const line = `${new Date().toISOString()} [mxd-path-gate] time budget: ${kind} call, ${unresolved} path(s) not resolved ` +
-    `within ${RESOLVE_BUDGET_MS} ms (slow drive?), decided on the written form: ${denied ? 'deny' : 'allow'}\n`
+  const line = `${new Date().toISOString()} [mxd-path-gate] resolution incomplete: ${kind} call, ${unresolved} path(s) not resolved ` +
+    `after bounded resolution (${RESOLVE_BUDGET_MS} ms budget): ${denied ? 'deny' : 'allow'}\n`
   try { appendFileSync(file, line) } catch { /* no log, the decision stands */ }
 }
 

@@ -47,6 +47,12 @@ describe('canonicalAgentSpec: validated before anything is stored', () => {
     } })
   })
 
+  it('GMAINSLUGFIXDASH1217: a long name gives an id of at most 32 characters, the display name stays whole', async () => {
+    const r = await canonicalAgentSpec({ ...base, name: 'Árvíztűrő Tükörfúrógép Ügynök Asszisztens' }, READ)
+    expect(r.ok && r.spec.name).toBe('arvizturo-tukorfurogep-ugynok-as')
+    expect(r.ok && r.spec.display_name).toBe('Árvíztűrő Tükörfúrógép Ügynök Asszisztens')
+  })
+
   it('no model: the guarded install default is resolved now, so the owner approves the model that will be created', async () => {
     const r = await canonicalAgentSpec({ spec_version: 1, name: 'x1', description: 'd' }, READ)
     expect(r.ok && r.spec.model).toBe('claude-sonnet-5')

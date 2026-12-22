@@ -512,6 +512,7 @@ describe('every shipped gate leaves the verdict mark', () => {
   const GATES: [string, string][] = [
     ['scripts/hooks/db-write-gate.mjs', 'Bash'], ['scripts/hooks/egress-gate.mjs', 'WebFetch'],
     ['scripts/hooks/woo-webhook-egress-gate.mjs', 'mcp__x__create_webhook'], ['scripts/hooks/mxd-path-gate.mjs', 'Bash'],
+    ['scripts/hooks/download-exec-gate.mjs', 'Bash'],
     ['scripts/hooks/bash-egress-parser.mjs', 'Bash'], ['scripts/hooks/child-claude-channel-guard.mjs', 'Bash'],
     ['scripts/self-pace-gate.mjs', 'Bash'], ['scripts/email-send-gate.mjs', 'Bash'], ['scripts/kanban-write-gate.mjs', 'Bash'],
     ['scripts/digest-provenance-gate.mjs', 'Bash'],
@@ -520,6 +521,8 @@ describe('every shipped gate leaves the verdict mark', () => {
     ['scripts/hooks/destructive-gate.py', 'Bash'], ['scripts/hooks/credential-gate.py', 'Bash'],
     ['scripts/hooks/second-reviewer-gate.py', 'Bash'], ['scripts/hooks/sender-role-gate.py', 'Bash'],
     ['scripts/hooks/fleet-freeze-gate.sh', 'Bash'],
+    // a read-only tool: the gate's exit 0 with an empty stdout, the very case the launcher denies without the mark
+    ['scripts/hooks/calendar-invite-gate.py', 'mcp__google-calendar__list-events'],
   ]
   for (const [rel, tool] of GATES) {
     it(rel, () => {
@@ -554,7 +557,42 @@ describe('every shipped gate leaves the verdict mark', () => {
       }
     }, 30_000)
   }
+
+  // GCALGATEVERDICT1220: the list above is kept by hand, and calendar-invite-gate.py (#3260) shipped wired in mark mode
+  // without being on it, so it left no mark and nothing failed. Every gate a registration surface wires in mark mode
+  // must be on the list.
+  it('the list holds every gate a registration surface wires in mark mode', () => {
+    const wired = markWiredGates()
+    for (const known of ['email-approval-gate.py', 'calendar-invite-gate.py', 'db-write-gate.mjs', 'sender-role-gate.py', 'fleet-freeze-gate.sh']) {
+      expect(wired, `no ${known} found: the patterns in markWiredGates no longer match the wiring`).toContain(known)
+    }
+    const listed = new Set(GATES.map(([rel]) => rel.split('/').pop()!))
+    expect(wired.filter((n) => !listed.has(n))).toEqual([])
+  })
 })
+
+// The gates the registration surfaces wire in mark mode: the `gate=<name> mark` of the settings files and the installer,
+// and the script a builder call in src/ names (a literal, or a constant of the same file). A builder call on a variable
+// is not followed: the only ones are the install-local extras (verdictMark: false) and the worker's injector, whose one
+// caller passes a literal that the outgoing-copy-gate's own wiring already lists.
+function markWiredGates(): string[] {
+  const names = new Set<string>()
+  for (const rel of ['templates/settings.json.template', '.claude/settings.json', 'scripts/main-extra-plugins-settings.sh']) {
+    for (const m of readFileSync(join(REPO, rel), 'utf-8').matchAll(/gate=([A-Za-z0-9_.-]+) mark /g)) names.add(m[1])
+  }
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? (e.name === '__tests__' ? [] : walk(join(dir, e.name)))
+      : e.name.endsWith('.ts') && !e.name.endsWith('.test.ts') ? [join(dir, e.name)] : [])
+  for (const f of walk(join(REPO, 'src'))) {
+    const src = readFileSync(f, 'utf-8')
+    const consts = new Map([...src.matchAll(/const ([A-Z][A-Z0-9_]*) = '([^']+)'/g)].map((m) => [m[1], m[2]]))
+    for (const m of src.matchAll(/\b(?:hookCommand|pythonHookCommand)\(\s*(?:join\(PROJECT_ROOT,(?:\s*'[^']*',)*\s*(?:'([^']+)'|([A-Z][A-Z0-9_]*))\)|'[^']*\/([^'/]+)')/g)) {
+      names.add(m[1] ?? m[3] ?? consts.get(m[2]) ?? `unresolved constant ${m[2]} in ${f.slice(REPO.length + 1)}`)
+    }
+    for (const m of src.matchAll(/failClosedGateRun\(\s*`[^`]*`,\s*'([^']+)'/g)) names.add(m[1])
+  }
+  return [...names].sort()
+}
 
 describe('the verdict mark is bound to this run and to the main branch', () => {
   beforeAll(() => { setMarker(V2(), true); setMarker(FAILOPEN(), false) })

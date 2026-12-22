@@ -790,16 +790,40 @@ themeToggle.addEventListener('click', () => {
 const navLinks = document.querySelectorAll('.sb-link[data-page], .nav-link[data-page]')
 const pages = document.querySelectorAll('.page')
 
-function confirmSettingsLeave() {
-  if (settingsDirty.size === 0) return true
-  return window.confirm(t('settings.unsaved_warning'))
+// Leaving Settings with unsaved values asks first. The dialog does not freeze the page as the native confirm() did, so
+// another page can be asked for while it is open (the browser's Back button): the question stays the one, and the last
+// page asked for is the one that opens. Staying puts #settings back in the address, or the next Back would reload
+// Settings over the unsaved values.
+let settingsLeaveTarget = null
+async function askSettingsLeave(pageId) {
+  const asking = settingsLeaveTarget !== null
+  settingsLeaveTarget = pageId
+  if (asking) return
+  const leave = await confirmDialog({
+    title: t('common.confirm.unsaved_title'),
+    message: t('settings.unsaved_warning'),
+    okLabel: t('settings.leave_ok'),
+    danger: true,
+  })
+  const target = settingsLeaveTarget
+  settingsLeaveTarget = null
+  if (!leave || target === 'settings') {
+    if (location.hash !== '#settings') history.replaceState(null, '', '#settings')
+    return
+  }
+  settingsDirty.clear()
+  updateSettingsSaveBar()
+  switchPage(target)
 }
 
 function switchPage(pageId) {
   // 'team' is merged into 'agents'; any internal call still passing 'team' redirects.
   if (pageId === 'team') { _agentsActiveView = 'tree'; pageId = 'agents' }
   // Guard unsaved settings before leaving the settings page
-  if (!document.getElementById('settingsPage').hidden && pageId !== 'settings' && !confirmSettingsLeave()) return
+  if (!document.getElementById('settingsPage').hidden && (settingsLeaveTarget !== null || (pageId !== 'settings' && settingsDirty.size > 0))) {
+    askSettingsLeave(pageId)
+    return
+  }
   pages.forEach((p) => (p.hidden = p.id !== pageId + 'Page'))
   navLinks.forEach((l) => l.classList.toggle('active', l.dataset.page === pageId))
   openSidebarGroupForPage(pageId)
@@ -2516,6 +2540,39 @@ function kanbanAgentLiveBadge(card) {
   return `<span class="kanban-card-agent-live kanban-agent-live-${escapeAttr(level)}" data-agent-state="${escapeAttr(row.state)}" title="${escapeAttr(tip)}"><span class="kanban-agent-live-dot"></span>${escapeHtml(label)}</span>`
 }
 
+// How long ago the card last moved, as a level and its colour; null for a fresh or done card. Config thresholds and
+// colours come from window._marveen.kanbanAging.
+function kanbanAging(card) {
+  const cfg = window._marveen?.kanbanAging
+  // Age from the last STATUS CHANGE, not from updated_at. A comment sets
+  // updated_at (see addKanbanComment in src/db.ts), so a card that has not
+  // moved in weeks used to look fresh as soon as anyone wrote on it -- and the
+  // main agent writes on cards more than anyone. Falls back to updated_at only
+  // if the API is older than this field.
+  const basis = card.last_status_at ?? card.updated_at
+  if (!cfg || !basis || card.status === 'done') return null
+  const ageSec = Date.now() / 1000 - basis
+  const hoursOld = ageSec / 3600
+  let level = null
+  let color = null
+  if (hoursOld >= cfg.criticalH) {
+    level = 'critical'; color = cfg.criticalColor
+  } else if (hoursOld >= cfg.cautionH) {
+    level = 'caution'; color = cfg.cautionColor
+  } else if (hoursOld >= cfg.warnH) {
+    level = 'warn'; color = cfg.warnColor
+  }
+  if (!level) return null
+  return { level, color, basis, ageSec }
+}
+
+function kanbanAgingBadge(card) {
+  const aging = kanbanAging(card)
+  if (!aging) return ''
+  const date = new Date(aging.basis * 1000).toLocaleString(_lang === 'en' ? 'en-US' : 'hu-HU')
+  return `<span class="kanban-card-aging-badge kanban-card-aging-${escapeAttr(aging.level)}" style="color:${escapeHtml(safeCssColor(aging.color))}" title="${escapeAttr(t('kanban.aging.tooltip', { date }))}">⏳ ${escapeHtml(formatDurationShort(aging.ageSec))}</span>`
+}
+
 function createCardEl(card, embeddedChildren = []) {
   const el = document.createElement('div')
   el.className = 'kanban-card'
@@ -2603,35 +2660,11 @@ function createCardEl(card, embeddedChildren = []) {
     ? `<span class="kanban-card-wait ${waitReason ? `kind-${escapeHtml(waitReason.kind)}` : 'missing'} ${waitReason?.expired ? 'expired' : ''}"${waitReason?.note && waitReason.kind !== 'external' ? ` title="${escapeHtml(waitReason.note)}"` : ''}>${escapeHtml(kanbanWaitReasonText(card, waitReason))}</span>`
     : ''
 
-  // Card aging: left stripe + top-right badge based on hours since last update.
-  // Skipped for done cards. Config thresholds and colours come from window._marveen.kanbanAging.
-  let agingBadgeHtml = ''
-  const agingCfg = window._marveen?.kanbanAging
-  // Age from the last STATUS CHANGE, not from updated_at. A comment sets
-  // updated_at (see addKanbanComment in src/db.ts), so a card that has not
-  // moved in weeks used to look fresh as soon as anyone wrote on it -- and the
-  // main agent writes on cards more than anyone. Falls back to updated_at only
-  // if the API is older than this field.
-  const agingBasis = card.last_status_at ?? card.updated_at
-  if (agingCfg && agingBasis && card.status !== 'done') {
-    const hoursOld = (Date.now() / 1000 - agingBasis) / 3600
-    let agingLevel = null
-    let agingColor = null
-    if (hoursOld >= agingCfg.criticalH) {
-      agingLevel = 'critical'; agingColor = agingCfg.criticalColor
-    } else if (hoursOld >= agingCfg.cautionH) {
-      agingLevel = 'caution'; agingColor = agingCfg.cautionColor
-    } else if (hoursOld >= agingCfg.warnH) {
-      agingLevel = 'warn'; agingColor = agingCfg.warnColor
-    }
-    if (agingLevel) {
-      const days = Math.floor(hoursOld / 24)
-      const ageLabel = days >= 1 ? `${days}d` : `${Math.floor(hoursOld)}h`
-      const exact = new Date(agingBasis * 1000).toLocaleString('hu-HU')
-      agingBadgeHtml = `<span class="kanban-card-aging-badge kanban-card-aging-${agingLevel}" style="color:${escapeHtml(safeCssColor(agingColor))}" title="${t('kanban.aging.tooltip', { exact })}">⏳ ${ageLabel}</span>`
-      el.dataset.aging = agingLevel
-      el.style.setProperty('--card-aging-color', safeCssColor(agingColor))
-    }
+  // Card aging: left stripe here, top-right badge from kanbanAgingBadge().
+  const aging = kanbanAging(card)
+  if (aging) {
+    el.dataset.aging = aging.level
+    el.style.setProperty('--card-aging-color', safeCssColor(aging.color))
   }
 
   // Embedded subtasks: rendered as mini-cards below a divider when the subtask
@@ -2657,6 +2690,7 @@ function createCardEl(card, embeddedChildren = []) {
     : ''
 
   el.innerHTML = `
+    ${kanbanAgingBadge(card)}
     <div class="kanban-card-title">${seqHtml}${escapeHtml(card.title)}</div>
     <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${waitHtml}${blockedHtml}${evidenceHtml}</div>
     ${labelsHtml}
@@ -2664,7 +2698,6 @@ function createCardEl(card, embeddedChildren = []) {
     <div class="kanban-card-actions">
       <button class="card-breakdown-btn" title="${t('kanban.btn.breakdown')}" aria-label="${t('kanban.btn.breakdown')}">⚡</button>
     </div>
-    ${agingBadgeHtml}
     <div class="kanban-subtask-badge" style="display:none"></div>
     ${embeddedHtml}
   `
@@ -3379,7 +3412,7 @@ async function renderCardTokensSection(card) {
     div.textContent = line
     body.appendChild(div)
   }
-  box.title = t('kanban.tokens.tooltip', { agent: data.agent })
+  box.title = t('kanban.tokens.tooltip', { agent: chatDisplayName(data.agent) })
   box.hidden = false
 }
 
@@ -4148,6 +4181,9 @@ let wizardTextsLoaded = false
 // EXISTS and works), so `res.ok` alone cannot tell the operator anything -- without
 // reading this field the wizard would look exactly like a full success.
 let wizardPersonalityPending = null
+// WIZCLOSEGEN1216: which create run the open wizard follows. A close during the create, and every new open, moves it
+// on: the create still running then finishes on its own and leaves the wizard's state alone.
+let wizardRun = 0
 
 // === Modal helpers ===
 function openModal(overlay) {
@@ -4266,8 +4302,36 @@ document.getElementById('wizardClose').addEventListener('click', () => requestOv
 document.getElementById('agentDetailClose').addEventListener('click', () => requestOverlayClose(agentDetailOverlay))
 document.getElementById('skillModalClose').addEventListener('click', () => requestOverlayClose(skillModalOverlay))
 
+// WIZCLOSEGEN1216: the wizard's close question. While the agent is being created (step 2) no field holds anything to
+// lose, so the unsaved-input question let it close silently, and the create went on on the server: the agent appeared
+// later, stopped, and nothing said so. That close asks now, and a yes lets the create finish on its own, which then
+// reports the agent. A close once the agent exists (its review, or Back to step 1) reports it here: it stays stopped.
+async function confirmWizardClose() {
+  const ok = wizardStep === 2
+    ? await confirmDialog({
+        title: t('agents.wizard.close_generating_title'),
+        message: t('agents.wizard.close_generating'),
+        okLabel: t('agents.wizard.close_generating_ok'),
+      })
+    : await confirmUnsavedInputClose(agentWizardOverlay)
+  if (!ok) return false
+  wizardRun++
+  // While Create is still saving the texts and starting the agent (its button is disabled), Create reports how it
+  // ended: a "did not start" here would be followed a moment later by "created".
+  const creating = !!document.getElementById('wizardCreateBtn')?.disabled
+  if (wizardStep !== 2 && wizardCreatedName && !creating) reportWizardAgentLeft(wizardCreatedName)
+  return true
+}
+
+// WIZCLOSEGEN1216: the wizard closed after its agent was created, before Create: the agent exists with its generated
+// texts, stopped (it starts at Create, HOSTINGERAUTOSTART1208). The list shows it now, and the toast says how to go on.
+function reportWizardAgentLeft(name) {
+  showToast(t('agents.wizard.closed_not_started', { name }), { kind: 'warn', duration: 12000 })
+  loadAgents()
+}
+
 // Click-outside-to-close
-attachOverlayCloseGuard(agentWizardOverlay)
+attachOverlayCloseGuard(agentWizardOverlay, confirmWizardClose)
 attachOverlayCloseGuard(agentDetailOverlay)
 attachOverlayCloseGuard(skillModalOverlay)
 
@@ -4435,6 +4499,7 @@ function renderWizardPendingBanner() {
 
 function resetWizard() {
   wizardStep = 1
+  wizardRun++ // WIZCLOSEGEN1216: a create still running from an earlier open does not write into this one
   agentName.value = ''
   agentDesc.value = ''
   agentModel.value = 'inherit'
@@ -4511,6 +4576,9 @@ function renderCodexCli(s, note) {
   if (note) lines.push(note)
   if (!s) { state.textContent = lines.join(' ') || t('agents.codexCli.err_check'); btn.hidden = true; return }
   if (s.installing || codexCliInstalling) lines.push(t('agents.codexCli.installing'))
+  // CODEXINSTFOLLOW1214: no pin in this installation, nothing to install or compare against; with MARVEEN_CODEX_BIN
+  // set the launch runs the owner's binary, so the env line says it (Samu 43186)
+  else if (s.pinned === null) { if (!s.canInstall) lines.push(t('agents.codexCli.env_set')); else if (!note) lines.push(t('agents.codexCli.err_pin_missing')) }
   else if (!s.canInstall) lines.push(!s.found ? t('agents.codexCli.env_set') : s.current ? t('agents.codexCli.ok', { version: s.version }) : !s.version ? t('agents.codexCli.unknown_env') : t('agents.codexCli.old_env', { version: s.version, pinned: s.pinned }))
   else if (s.current) { if (!note) lines.push(t('agents.codexCli.ok', { version: s.version })) }
   else if (s.found && s.version) lines.push(t('agents.codexCli.old', { version: s.version, pinned: s.pinned }))
@@ -4518,7 +4586,7 @@ function renderCodexCli(s, note) {
   else lines.push(t('agents.codexCli.missing'))
   state.textContent = lines.join(' ')
   // no button at or above the pinned version (Dani 43064, D3); an unknown version is offered the install
-  const offer = s.canInstall && !s.current
+  const offer = s.canInstall && !s.current && s.pinned !== null
   btn.hidden = !offer
   btn.disabled = !!(s.installing || codexCliInstalling)
   if (offer && s.pinned) btn.textContent = t(s.version ? 'agents.codexCli.update_btn' : 'agents.codexCli.install_btn', { pinned: s.pinned })
@@ -4807,8 +4875,9 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
   const customProvider = modelVal.startsWith('custom:') ? modelVal.slice('custom:'.length) : null
   const customModelInput = document.getElementById('agentModelCustomModelId')
   const customModelId = customProvider ? customModelInput.value.trim() : ''
-  if (!name) { agentName.focus(); return }
-  if (!desc) { agentDesc.focus(); return }
+  // WIZCLOSEGEN1216: the toast says why Next did not go on; the focus alone said nothing.
+  if (!name) { agentName.focus(); showToast(t('agents.wizard.name_required'), 'warn'); return }
+  if (!desc) { agentDesc.focus(); showToast(t('agents.wizard.desc_required'), 'warn'); return }
   const codex = document.getElementById('agentEngine').value === 'codex'
   if (!codex && customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
   const codexLaunch = codex ? readCodexLaunchInputs(document.getElementById('agentCodexModel'), document.getElementById('agentCodexEffort')) : null
@@ -4818,8 +4887,17 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
     ? { engine: 'codex', codexSandbox: codexSandboxPicked('agent') || 'full-access', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }
     : { model: customProvider ? customModelId : modelVal, customProvider }
 
+  // WIZCLOSEGEN1216: the avatar picked now goes with this create, also when the wizard closes or opens again meanwhile.
+  const avatarFile = selectedAvatarFile
+  const avatarPick = selectedAvatar
+
   wizardStep = 2
   updateWizardUI()
+  // WIZCLOSEGEN1216: this create's run. Once the wizard closes (confirmWizardClose) or opens again (resetWizard), the
+  // create finishes on its own: it writes nothing into the wizard, and it reports the agent with a toast.
+  const run = wizardRun
+  const live = () => run === wizardRun
+  let createdName = ''
 
   const statusEl = document.getElementById('wizardGenStatus')
   statusEl.textContent = t('agents.claude_md_generating')
@@ -4849,46 +4927,52 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
     // Backend sanitizes the name (lowercase ASCII, NFD-stripped accents).
     // Use the sanitized form for every follow-up request so accented input
     // like "étrendíró" still resolves to the real agent dir "etrendiro".
-    const createdName = result.name || name
-    wizardCreatedName = createdName
-    // 200 + personalityPending means the agent was created but its personality
-    // came from a template. Captured here and painted when step 3 opens, where
-    // the operator both sees the placeholder text and can rewrite it.
-    wizardPersonalityPending = result.personalityPending
-      ? { detail: result.detail || '', warning: result.warning || '' }
-      : null
-    statusEl.textContent = t('agents.soul_md_generating')
+    createdName = result.name || name
+    if (live()) {
+      wizardCreatedName = createdName
+      // 200 + personalityPending means the agent was created but its personality
+      // came from a template. Captured here and painted when step 3 opens, where
+      // the operator both sees the placeholder text and can rewrite it.
+      wizardPersonalityPending = result.personalityPending
+        ? { detail: result.detail || '', warning: result.warning || '' }
+        : null
+      statusEl.textContent = t('agents.soul_md_generating')
 
-    // Fetch full agent details to get generated content
-    const detailRes = await fetch(`/api/agents/${encodeURIComponent(createdName)}`)
-    if (detailRes.ok) {
-      const detail = await detailRes.json()
-      generatedClaudeMd = detail.claudeMd || detail.content || ''
-      generatedSoulMd = detail.soulMd || ''
-      wizardTextsLoaded = true
+      // Fetch full agent details to get generated content (only for the review, so not once the wizard is closed)
+      const detailRes = await fetch(`/api/agents/${encodeURIComponent(createdName)}`)
+      if (detailRes.ok) {
+        const detail = await detailRes.json()
+        if (live()) {
+          generatedClaudeMd = detail.claudeMd || detail.content || ''
+          generatedSoulMd = detail.soulMd || ''
+          wizardTextsLoaded = true
+        }
+      }
+
+      if (live()) statusEl.textContent = t('kanban.breakdown.running')
     }
-
-    statusEl.textContent = t('kanban.breakdown.running')
 
     // Apply the chosen avatar. Custom upload wins over a gallery pick; both go
     // to the same endpoint (FormData for a file, JSON for a gallery name).
-    if (selectedAvatarFile) {
+    if (avatarFile) {
       const form = new FormData()
-      form.append('avatar', selectedAvatarFile, selectedAvatarFile.name)
+      form.append('avatar', avatarFile, avatarFile.name)
       await fetch(`/api/agents/${encodeURIComponent(createdName)}/avatar`, {
         method: 'POST',
         body: form,
       })
-    } else if (selectedAvatar) {
+    } else if (avatarPick) {
       await fetch(`/api/agents/${encodeURIComponent(createdName)}/avatar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ galleryAvatar: selectedAvatar }),
+        body: JSON.stringify({ galleryAvatar: avatarPick }),
       })
     }
 
+    if (!live()) { reportWizardAgentLeft(createdName); return }
     // Auto-advance to step 3
     setTimeout(() => {
+      if (!live()) { reportWizardAgentLeft(createdName); return }
       wizardStep = 3
       document.getElementById('wizardClaudeMd').value = generatedClaudeMd
       document.getElementById('wizardSoulMd').value = generatedSoulMd
@@ -4897,6 +4981,8 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
     }, 600)
   } catch (err) {
     showToast(err.plainToast ? err.message : `${t('common.error')}: ${err.message}`, 'error')
+    // WIZCLOSEGEN1216: the wizard was closed meanwhile: an agent that exists is reported, the wizard is left alone.
+    if (!live()) { if (createdName) reportWizardAgentLeft(createdName); return }
     // Back to step 1 only when the create POST itself failed. Once the agent exists, a later error (detail fetch,
     // avatar) goes on to its review: step 1 would only offer to create it again (#2845).
     if (wizardCreatedName) {
@@ -4966,13 +5052,15 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
     if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
     else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : engineStartErrorText(notStarted) }), { kind: 'warn', duration: 12000 })
     await loadAgents()
-    // Drop the operator straight into the Telegram tab of the new agent so
-    // the pairing step is in front of them -- easy to miss otherwise.
+    // CREATEOVERVIEW1219: the new agent opens on its Overview. A channel is optional, so it is a notice there with a
+    // button to the Channel tab, not the tab itself (whose footer Delete read as if it deleted the channel).
     // CODEXAGENTUX1214: a Codex agent has no channel and starts only after its own Codex login: that is its next step.
     try {
       await openAgentDetail(name)
-      if (currentAgent && currentAgent.name === name && currentAgent.engine === 'codex') showCodexLoginStep()
-      else switchAgentTab('channel')
+      if (currentAgent && currentAgent.name === name) {
+        if (currentAgent.engine === 'codex') showCodexLoginStep()
+        else if (!agentOwnChannelConnected(currentAgent)) document.getElementById('agentNoChannelNotice').hidden = false
+      }
     } catch { /* detail open failed, list refresh already happened */ }
   } catch (err) {
     showToast(`${t('common.error')}: ${err.message}`, 'error')
@@ -5116,6 +5204,51 @@ function formatContextTokens(n) {
 // Empty string when there is nothing to show (guard disabled, agent not
 // running, or the measurement genuinely failed) -- no badge is better than a
 // misleading "0%".
+// MODELUPGRADEHINT1216: a sub-agent pinned to an older Claude model gets a "↑ <newer model>" badge on its card
+// (agent.newerModel comes from the server: same family, strictly newer, Claude only). Nothing switches by itself.
+function agentNewerModelBadge(agent) {
+  const nm = agent && agent.newerModel
+  if (!nm) return ''
+  const title = t(nm.cliTooOld ? 'agents.model.newer_title_cli' : 'agents.model.newer_title', { label: nm.label })
+  return `<span class="agent-model-badge newer" title="${escapeHtml(title)}">${escapeHtml(t('agents.model.newer_badge', { label: nm.label }))}</span>`
+}
+
+// The same hint under the model picker in the agent settings. The button only SELECTS the newer model; the
+// existing Save button saves it. With a CLI too old to start the newer model it says so, and offers no button.
+// Both open paths call it right after applyMarveenReadonlyMode (null for the main agent), so the row never shows
+// another agent's hint while the model lists load; the select fill calls it again once the value is set.
+function renderNewerModelRow(agent) {
+  const row = document.getElementById('editAgentNewerModel')
+  if (!row) return
+  const nm = agent && agent.role !== 'main' ? agent.newerModel : null
+  row.textContent = ''
+  if (!nm) { row.hidden = true; return }
+  row.hidden = false
+  const oneM = /\[1m\]$/i
+  const nowOneM = oneM.test(String(agent.model || ''))
+  const key = nm.cliTooOld
+    ? 'agents.model.newer_title_cli'
+    : oneM.test(nm.id) && !nowOneM ? 'agents.model.newer_row_1m'
+      : !oneM.test(nm.id) && nowOneM ? 'agents.model.newer_row_no1m'
+        : 'agents.model.newer_row'
+  const text = document.createElement('span')
+  text.textContent = t(key, { label: nm.label })
+  row.appendChild(text)
+  if (nm.cliTooOld) return
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'btn-secondary'
+  btn.textContent = t('agents.model.newer_switch')
+  btn.addEventListener('click', () => {
+    const sel = document.getElementById('editAgentModel')
+    if (!sel) return
+    sel.value = nm.id
+    sel.dispatchEvent(new Event('change'))
+    showToast(t('agents.model.newer_switch_hint'))
+  })
+  row.appendChild(btn)
+}
+
 function contextPctBadgeHtml(agentName) {
   const pct = contextGuardPct[agentName]
   if (typeof pct !== 'number' || !isFinite(pct) || pct < 0) return ''
@@ -5459,6 +5592,7 @@ async function openMarveenDetail() {
     }
   } catch {}
   applyMarveenReadonlyMode(true)
+  renderNewerModelRow(null)
   // The main agent's voice reply section stayed blank: only the sub-agent detail loaded it (#2848).
   loadVoiceConfig(mainAgentId())
 
@@ -5477,6 +5611,7 @@ async function openMarveenDetail() {
   document.getElementById('deleteAgentBtn').style.display = 'none'
 
   document.getElementById('detailAvatarGallery').hidden = true
+  document.getElementById('agentNoChannelNotice').hidden = true
   switchAgentTab('overview')
   openModal(agentDetailOverlay)
 }
@@ -5755,6 +5890,7 @@ function renderAgents() {
               ? t('agents.model.provider_missing_card', { id: agent.missingCustomProvider })
               : t('agents.model.custom_model_broken', { model: agent.brokenCustomModel }))}">⚠ ${escapeHtml(modelLabel)}</span>`
           : `<span class="agent-model-badge ${escapeHtml(modelClass)}">${escapeHtml(modelLabel)}</span>`}
+        ${agentNewerModelBadge(agent)}
         ${contextPctBadgeHtml(agent.name)}
         <span class="process-indicator" title="${escapeHtml(processTip(isRunning))}"><span class="process-dot ${runDotClass}"></span>${runLabel}</span>
         <span class="tg-status" title="${escapeHtml(channelTip(chConnected))}"><span class="tg-dot ${chDotClass}"></span>${chLabel}</span>
@@ -6059,6 +6195,7 @@ async function openAgentDetail(agentName) {
     if (lastAvailableModelsData) applyClaudeCliGate(lastAvailableModelsData)
     updateCustomModelIdRow(sel)
     markMissingCustomProvider(sel, customProviderId, customProviderId ? null : (mv.startsWith('custom:') ? mv : null))
+    renderNewerModelRow(currentAgent)
   })
   populateProfileSelect(
     document.getElementById('editAgentProfile'),
@@ -6101,6 +6238,7 @@ async function openAgentDetail(agentName) {
 
   // Restore editable Settings (Marveen detail flips this to read-only).
   applyMarveenReadonlyMode(false)
+  renderNewerModelRow(currentAgent)
   // HOSTINGERRETEST1125: a subscription login started on another agent's page is not shown on this one.
   setAgentPlanLoginState({})
 
@@ -6171,6 +6309,8 @@ async function openAgentDetail(agentName) {
 
   // Reset to first tab, hide avatar gallery
   document.getElementById('detailAvatarGallery').hidden = true
+  // Only the create shows it, after this function: an agent left without a channel on purpose is not nagged.
+  document.getElementById('agentNoChannelNotice').hidden = true
   switchAgentTab('overview')
   openModal(agentDetailOverlay)
 }
@@ -6719,6 +6859,14 @@ document.getElementById('agentTabNav').addEventListener('click', (e) => {
   switchAgentTab(btn.dataset.tab)
 })
 
+// CREATEOVERVIEW1219: the new agent's "no channel" notice on the Overview tab
+document.getElementById('agentNoChannelConnect').addEventListener('click', () => {
+  switchAgentTab('channel')
+})
+document.getElementById('agentNoChannelClose').addEventListener('click', () => {
+  document.getElementById('agentNoChannelNotice').hidden = true
+})
+
 let currentChannelProvider = 'telegram'
 // Az induláskor a backend CHANNEL_PROVIDER-jét lekérjük, és a dropdown +
 // state default-ot ahhoz igazitjuk -- igy ha a backend discord-on van,
@@ -7125,7 +7273,12 @@ function agentPkgCardState(pkg, view, installed) {
   const have = installed[pkg.slug]
   if (have) {
     const newer = agentPkgVersionCmp(pkg.version, have.version) === 1
-    return { kind: newer ? 'update' : 'installed', installed: have }
+    // MIOPKGUPDBTN1217 (V11): an update the build cannot take is locked up front, by the install branch's rule below.
+    // V6: an interrupted update (the /api/agents trace) shows as one to finish, while the record still holds its `from`;
+    // a trace whose `to` is already installed is a leftover, not an interruption.
+    const tr = have.interrupted
+    const resume = tr && tr.from === have.version ? tr : null
+    return newer ? { kind: 'update', installed: have, lock: agentPkgUpdateLock(pkg, view), resume } : { kind: 'installed', installed: have }
   }
   if (cat.access === 'none') return { kind: 'locked_free' }
   if (cat.access === 'trial' && typeof cat.trial_pick === 'string' && cat.trial_pick !== pkg.slug) {
@@ -7221,7 +7374,7 @@ async function loadAgentCatalogPage() {
   const installed = {}
   for (const ag of agents) {
     if (ag && ag.package && typeof ag.package.slug === 'string') {
-      installed[ag.package.slug] = { name: ag.name, version: ag.package.version, running: !!ag.running }
+      installed[ag.package.slug] = { name: ag.name, version: ag.package.version, running: !!ag.running, interrupted: agentPkgTrace(ag.interruptedUpdate) }
     }
   }
   const pkgs = Array.isArray(view.catalog && view.catalog.packages) ? view.catalog.packages : []
@@ -7342,7 +7495,13 @@ function agentCatalogConnectForm() {
 }
 
 async function agentCatalogDisconnect() {
-  if (!confirm(t('agentCatalog.disconnect_confirm'))) return
+  const confirmed = await confirmDialog({
+    title: t('agentCatalog.disconnect'),
+    message: t('agentCatalog.disconnect_confirm'),
+    okLabel: t('agentCatalog.disconnect'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const r = await readActionReply(await fetch('/api/agent-packages/credential', { method: 'DELETE' }))
     if (!r.ok) { showToast(agentPkgErrorText(r.body), 'error'); return }
@@ -7403,7 +7562,29 @@ function agentCatalogCard(pkg, view, installed) {
   if (state.kind === 'installed' || state.kind === 'update') {
     const run = state.installed.running ? t('agentCatalog.running') : t('agentCatalog.stopped')
     foot.append(acEl('span', 'ac-state', t('agentCatalog.installed', { version: state.installed.version, run })))
-    if (state.kind === 'update') foot.append(acEl('span', 'ac-state ac-update', t('agentCatalog.update_available', { version: pkg.version })))
+    if (state.kind === 'update') {
+      foot.append(acEl('span', 'ac-state ac-update', t('agentCatalog.update_available', { version: pkg.version })))
+      if (state.resume) {
+        foot.append(acEl('p', 'ac-note ac-lock-why', t('agentCatalog.upd.card_interrupted', { from: state.resume.from, to: state.resume.to })))
+        // The next apply deletes the backups of every other target (update.ts dropOtherBackups): said before it runs.
+        if (state.resume.to !== pkg.version) foot.append(acEl('p', 'ac-warn ac-lock-why', t('agentCatalog.upd.card_interrupted_other', { to: state.resume.to, version: pkg.version })))
+      }
+      // Samu (#3595): a click while another install or update runs is not silent.
+      const busyNote = acEl('p', 'ac-muted ac-lock-why')
+      busyNote.hidden = true
+      const upd = acBtn('btn-primary ac-upd-btn', state.resume ? t('agentCatalog.upd.finish') : t('agentCatalog.upd.button', { version: pkg.version }), () => {
+        const opened = agentCatalogUpdateOpen(pkg, state.installed)
+        busyNote.hidden = !!opened
+        busyNote.textContent = opened ? '' : t('agentCatalog.upd.busy')
+      })
+      foot.append(upd, busyNote)
+      if (state.lock) {
+        upd.disabled = true
+        foot.append(acEl('p', 'ac-muted ac-lock-why', state.lock.reason === 'old'
+          ? t('agentCatalog.upd.lock_old', { need: state.lock.need, have: state.lock.have })
+          : t('agentCatalog.upd.lock_kid')))
+      }
+    }
   } else if (state.kind === 'locked_free') {
     foot.append(acEl('span', 'ac-state ac-locked', t('agentCatalog.locked_free')))
   } else if (state.kind === 'locked_trial') {
@@ -7565,6 +7746,503 @@ async function agentCatalogStart(name, item, status, box) {
     await agentCatalogStart(name, item, status, box)
   })
   box.append(again)
+}
+
+// ===================== MIOPKGUPDBTN1217: the package update from the card (check -> decisions -> apply) =====================
+// The page over POST /api/agents/<name>/package/check and /apply (src/web/routes/agent-packages.ts). The check writes
+// nothing; the apply runs the server's one block. Every server field, the file texts too, reaches the DOM as text.
+
+/** V11: why this build cannot take the update (the install branch's rule in agentPkgCardState), or null. */
+function agentPkgUpdateLock(pkg, view) {
+  if (agentPkgVersionCmp(view.marveenVersion, pkg.min_marveen_version) === -1) {
+    return { reason: 'old', need: pkg.min_marveen_version, have: view.marveenVersion }
+  }
+  if (typeof pkg.kid !== 'string' || !(view.knownKids || []).includes(pkg.kid)) return { reason: 'kid' }
+  return null
+}
+
+/**
+ * The answers the apply needs, from the check body alone (update.ts checkDecisions, 8.5): every skill folder, and every
+ * per-file decision except one a folder kept as mine holds (its skillFolders[].filePaths). `missing` is sorted the way
+ * the server's decision_required.paths is; `body` carries only keys the check gave, with an allowed choice.
+ */
+function agentPkgDecisions(check, answers) {
+  const missing = []
+  const body = {}
+  const held = new Set()
+  for (const f of (Array.isArray(check.skillFolders) ? check.skillFolders : [])) {
+    const a = answers[f.folder]
+    if (a === 'take-package' || a === 'keep-mine') body[f.folder] = a
+    else missing.push(f.folder)
+    if (a === 'keep-mine') for (const p of (f.filePaths || [])) held.add(p)
+  }
+  for (const it of (Array.isArray(check.items) ? check.items : [])) {
+    if (it.action !== 'decide' || it.folder !== undefined || held.has(it.path)) continue
+    const a = answers[it.path]
+    if ((it.choices || []).includes(a)) body[it.path] = a
+    else missing.push(it.path)
+  }
+  return { missing: missing.sort(), body }
+}
+
+/** The interrupted-update trace of an /api/agents row (agents.ts readUpdatingTrace), or null when it has another shape. */
+function agentPkgTrace(v) {
+  return v && typeof v.from === 'string' && typeof v.to === 'string' && typeof v.startedAt === 'string' ? { from: v.from, to: v.to, startedAt: v.startedAt } : null
+}
+
+/**
+ * V7: after plan_changed, the answers that still hold on the fresh check. A per-file answer stays if its item's state
+ * and both hashes are unchanged and the choice is still offered; a folder answer if its file sets and every file in
+ * them are unchanged. Every decision that does not carry over (changed, or new) is listed in `changed`.
+ */
+function agentPkgCarryAnswers(prev, answers, next) {
+  const was = new Map((Array.isArray(prev.items) ? prev.items : []).map((i) => [i.path, i]))
+  const now = new Map(next.items.map((i) => [i.path, i]))
+  const same = (path) => {
+    const a = was.get(path)
+    const b = now.get(path)
+    return !!a && !!b && a.state === b.state && a.diskSha256 === b.diskSha256 && a.newSha256 === b.newSha256
+  }
+  const sameSet = (x, y) => JSON.stringify([...(x || [])].sort()) === JSON.stringify([...(y || [])].sort())
+  const kept = {}
+  const changed = []
+  for (const it of next.items) {
+    if (it.action !== 'decide' || it.folder !== undefined) continue
+    if (!same(it.path)) { changed.push(it.path); continue }
+    if ((it.choices || []).includes(answers[it.path])) kept[it.path] = answers[it.path]
+  }
+  const prevFolders = new Map((Array.isArray(prev.skillFolders) ? prev.skillFolders : []).map((f) => [f.folder, f]))
+  for (const f of (Array.isArray(next.skillFolders) ? next.skillFolders : [])) {
+    const p = prevFolders.get(f.folder)
+    const ok = !!p && sameSet(p.paths, f.paths) && sameSet(p.filePaths, f.filePaths) && [...(f.paths || []), ...(f.filePaths || [])].every(same)
+    if (!ok) { changed.push(f.folder); continue }
+    if ((f.choices || []).includes(answers[f.folder])) kept[f.folder] = answers[f.folder]
+  }
+  return { answers: kept, changed }
+}
+
+/**
+ * V5: the disk paths the apply saves before it overwrites or deletes them, by the server's rule (update.ts
+ * checkDecisions: a decide item that takes the package, its state modified or foreign; a folder answer decides for its
+ * files). `sent` is the body agentPkgDecisions built: a file a folder kept as mine holds has no answer there.
+ */
+function agentPkgBackups(check, sent) {
+  const out = []
+  for (const it of check.items) {
+    if (it.action !== 'decide') continue
+    const take = it.folder !== undefined ? sent[it.folder] === 'take-package' : sent[it.path] === 'take-package'
+    if (take && (it.state === 'modified' || it.state === 'foreign')) out.push(it.disk)
+  }
+  return out
+}
+
+/** V13: whole minutes to wait from a 429's retryAfterSeconds, at least 1; null without a number. */
+function agentPkgRetryMinutes(d) {
+  const s = d && d.retryAfterSeconds
+  return typeof s === 'number' && Number.isFinite(s) && s >= 0 ? Math.max(1, Math.ceil(s / 60)) : null
+}
+function agentPkgUpdateErrorText(d) {
+  if (d && d.error === 'rate_limited' && agentPkgRetryMinutes(d) !== null) return t('agentCatalog.upd.rate_limited_in', { n: agentPkgRetryMinutes(d) })
+  const text = agentPkgErrorText(d)
+  return d && Array.isArray(d.paths) && d.paths.length ? `${text} ${t('agentCatalog.upd.affected', { paths: d.paths.join(', ') })}` : text
+}
+
+// The step an update error belongs to. The check's list is download, verify, compare; the apply's is download and
+// verify again, compare the decisions, write. Not agentPkgErrorStep: its default is the install's fourth step.
+const AGENT_PKG_UPDATE_ERR_STAGE = {
+  unknown_kid: 'verify', incompatible: 'verify', package_rejected: 'verify',
+  downgrade_refused: 'compare', version_conflict: 'compare', plan_changed: 'compare', decision_required: 'compare',
+  path_blocked: 'write', update_failed: 'write',
+}
+function agentPkgUpdateErrorIndex(d, apply) {
+  const stage = (d && AGENT_PKG_UPDATE_ERR_STAGE[d.error]) || 'download'
+  return (apply ? { download: 0, verify: 0, compare: 1, write: 2 } : { download: 0, verify: 1, compare: 2, write: 2 })[stage]
+}
+const AGENT_PKG_UPDATE_CHECK_STEPS = ['download', 'verify', 'compare']
+const AGENT_PKG_UPDATE_APPLY_STEPS = ['download_again', 'compare_again', 'write']
+
+function agentPkgUpdateSteps(keys) {
+  const box = acEl('div', 'ac-upd-steps')
+  const ol = acEl('ol', 'ac-steps')
+  const items = keys.map((k) => {
+    const li = acEl('li', 'ac-step', t(`agentCatalog.upd.step.${k}`))
+    ol.append(li)
+    return li
+  })
+  const status = acEl('p', 'ac-muted', t('agentCatalog.upd.working'))
+  box.append(ol, status)
+  return { box, items, status }
+}
+function agentPkgUpdateStepsFail(steps, i, text) {
+  for (let k = 0; k < i; k++) steps.items[k].classList.add('ac-done')
+  steps.items[i].classList.add('ac-failed')
+  steps.status.className = 'ac-error'
+  steps.status.textContent = text
+}
+
+/**
+ * The installed version of `slug` now and its interrupted-update trace ({ version, trace }), or null: the re-measure
+ * after an apply whose answer was lost (V12).
+ */
+async function agentCatalogInstalledRow(slug) {
+  try {
+    const a = await readActionReply(await fetch('/api/agents'))
+    const list = Array.isArray(a.body) ? a.body : (Array.isArray(a.body.agents) ? a.body.agents : [])
+    const hit = list.find((ag) => ag && ag.package && ag.package.slug === slug)
+    return hit ? { version: hit.package.version, trace: agentPkgTrace(hit.interruptedUpdate) } : null
+  } catch {
+    return null
+  }
+}
+// V12: the trace also stands while an apply runs (update.ts writes it first), so a trace is read as an interruption only
+// when it is still there this long after the first measure.
+const AGENT_PKG_TRACE_RECHECK_MS = 3000
+
+/**
+ * V9: the update runs in a dialog. Every way of closing it (its close button, Cancel, the backdrop, Escape) goes
+ * through the one close check: refused while the apply runs; otherwise the overlay goes, a late answer is dropped
+ * (the run token), and the catalog reloads if an apply ran. The catalog stays busy (no install meanwhile) until then.
+ */
+function agentCatalogUpdateOpen(pkg, installed) {
+  if (agentCatalogState.busy) return null
+  agentCatalogState.busy = true
+  const s = { run: 0, applying: false, applied: false, check: null, answers: {} }
+  const overlay = acEl('div', 'modal-overlay ac-upd-overlay')
+  const modal = acEl('div', 'modal modal-wide ac-upd')
+  modal.setAttribute('role', 'dialog')
+  modal.setAttribute('aria-modal', 'true')
+  modal.setAttribute('aria-labelledby', 'acUpdTitle')
+  const header = acEl('div', 'modal-header')
+  const head = acEl('div')
+  const title = acEl('h2', null, t('agentCatalog.upd.title', { title: pkg.title || pkg.slug }))
+  title.id = 'acUpdTitle'
+  const versions = acEl('p', 'ac-muted', `v${installed.version} → v${pkg.version}`)
+  head.append(title, versions)
+  const ctl = { overlay, body: acEl('div', 'modal-body ac-upd-body'), versions, pkg, installed, s }
+  const x = acBtn('modal-close', '×', () => requestOverlayClose(overlay))
+  x.setAttribute('aria-label', t('agentCatalog.upd.close'))
+  header.append(head, x)
+  modal.append(header, ctl.body)
+  overlay.append(modal)
+  attachOverlayCloseGuard(overlay, async () => {
+    if (s.applying) return false
+    s.run++
+    setTimeout(() => {
+      overlay.remove()
+      agentCatalogState.busy = false
+      if (s.applied) loadAgentCatalogPage()
+    }, 0)
+    return true
+  })
+  document.body.append(overlay)
+  openModal(overlay)
+  agentCatalogUpdateCheck(ctl)
+  return ctl
+}
+
+function agentCatalogUpdateActions(ctl, extra) {
+  const row = acEl('div', 'ac-actions')
+  row.append(acBtn('btn-secondary', t('agentCatalog.upd.close'), () => requestOverlayClose(ctl.overlay)), ...extra)
+  return row
+}
+function agentCatalogUpdateAgain(ctl) {
+  return acBtn('btn-primary', t('agentCatalog.upd.again'), () => agentCatalogUpdateCheck(ctl))
+}
+
+/** `prev` ({ check, answers }) is the plan the apply refused with plan_changed: V7 carries its answers over. */
+async function agentCatalogUpdateCheck(ctl, notice, prev) {
+  const { s } = ctl
+  const run = ++s.run
+  s.check = null
+  s.answers = {}
+  s.changed = new Set()
+  const steps = agentPkgUpdateSteps(AGENT_PKG_UPDATE_CHECK_STEPS)
+  steps.box.append(acEl('p', 'ac-muted', t('agentCatalog.upd.check_writes_nothing')))
+  ctl.body.replaceChildren(steps.box)
+  let r
+  try {
+    r = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(ctl.installed.name)}/package/check`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    }))
+  } catch {
+    r = { ok: false, body: {} }
+  }
+  if (run !== s.run) return
+  if (!r.ok) {
+    agentPkgUpdateStepsFail(steps, agentPkgUpdateErrorIndex(r.body, false), agentPkgUpdateErrorText(r.body))
+    steps.box.append(agentCatalogUpdateActions(ctl, [agentCatalogUpdateAgain(ctl)]))
+    return
+  }
+  const c = r.body
+  if (c.kind !== 'upgrade' || !c.available || !Array.isArray(c.items)) {
+    // An earlier apply finished (its answer may have been lost): nothing to update; the catalog reloads on close.
+    for (const li of steps.items) li.classList.add('ac-done')
+    steps.status.className = 'ac-ok'
+    steps.status.textContent = t('agentCatalog.upd.latest')
+    s.applied = true
+    steps.box.append(agentCatalogUpdateActions(ctl, []))
+    return
+  }
+  s.check = c
+  if (prev) {
+    const carried = agentPkgCarryAnswers(prev.check, prev.answers, c)
+    s.answers = carried.answers
+    s.changed = new Set(carried.changed)
+  }
+  ctl.versions.textContent = `v${c.installed.version} → v${c.available.version}`
+  agentCatalogUpdateDecide(ctl, notice)
+}
+
+function agentPkgUpdateEffect(it) {
+  if (it.state === 'blocked') return 'blocked'
+  if (it.folder !== undefined) return it.newSha256 === null ? 'folder_delete' : 'folder'
+  return it.action
+}
+
+function agentCatalogUpdateChoice(label, sub, onPick) {
+  const b = acBtn('ac-choice', null, onPick)
+  b.append(acEl('span', 'ac-choice-label', label), acEl('span', 'ac-choice-sub', sub))
+  b.setAttribute('aria-pressed', 'false')
+  return b
+}
+
+function agentCatalogUpdateText(head, text, note) {
+  const det = acEl('details', 'ac-upd-text')
+  det.open = true
+  det.append(acEl('summary', null, head))
+  if (note) det.append(acEl('p', 'ac-muted', note))
+  if (typeof text === 'string') det.append(acEl('pre', null, text))
+  return det
+}
+
+function agentCatalogUpdateDecide(ctl, notice) {
+  const { s } = ctl
+  const c = s.check
+  const box = acEl('div', 'ac-upd-decide')
+  if (notice) box.append(acEl('p', 'ac-warn', notice))
+  if (c.interruptedUpdate) {
+    const at = new Date(c.interruptedUpdate.startedAt)
+    box.append(acEl('p', 'ac-note', t('agentCatalog.upd.resume', {
+      from: c.interruptedUpdate.from, to: c.interruptedUpdate.to,
+      at: Number.isNaN(at.getTime()) ? c.interruptedUpdate.startedAt : at.toLocaleString(),
+    })))
+  }
+  // V3: what runs by itself, as a line and a full list; deletes stand out.
+  const auto = c.items.filter((i) => i.action !== 'decide' && i.state !== 'blocked')
+  const count = (a) => auto.filter((i) => i.action === a).length
+  box.append(acEl('p', null, t('agentCatalog.upd.summary', { write: count('write'), del: count('delete'), keep: count('keep') })))
+  const all = acEl('details', 'ac-upd-all')
+  all.append(acEl('summary', null, t('agentCatalog.upd.all_files', { n: c.items.length })))
+  const ul = acEl('ul', 'ac-files')
+  for (const it of c.items) {
+    const eff = agentPkgUpdateEffect(it)
+    const li = acEl('li', eff === 'delete' || eff === 'folder_delete' ? 'ac-upd-del' : null, `${it.disk} · ${t(`agentCatalog.upd.eff.${eff}`)}`)
+    ul.append(li)
+  }
+  all.append(ul)
+  box.append(all)
+  // A link on a path refuses every apply (update.ts:307): said now, before any answer is asked for.
+  const blocked = c.items.filter((i) => i.state === 'blocked')
+  if (blocked.length) {
+    box.append(acEl('p', 'ac-warn', `${t('agentCatalog.err.path_blocked')} ${t('agentCatalog.upd.affected', { paths: blocked.map((i) => i.disk).join(', ') })}`))
+  }
+  const hint = acEl('span', 'ac-muted ac-upd-hint')
+  const go = acBtn('btn-primary ac-upd-go', t('agentCatalog.upd.go'), () => agentCatalogUpdateApply(ctl))
+  const cards = []
+  const refresh = () => {
+    const { missing } = agentPkgDecisions(c, s.answers)
+    const held = new Set()
+    for (const f of (c.skillFolders || [])) if (s.answers[f.folder] === 'keep-mine') for (const p of (f.filePaths || [])) held.add(p)
+    for (const k of cards) {
+      k.card.hidden = held.has(k.key)
+      for (const [v, b] of k.buttons) {
+        const on = s.answers[k.key] === v
+        b.className = on ? 'ac-choice ac-choice-on' : 'ac-choice'
+        b.setAttribute('aria-pressed', on ? 'true' : 'false')
+      }
+    }
+    if (decideHead) decideHead.textContent = missing.length ? t('agentCatalog.upd.decide_head', { n: missing.length }) : t('agentCatalog.upd.decide_head_done')
+    go.disabled = blocked.length > 0 || missing.length > 0
+    hint.textContent = blocked.length ? '' : (missing.length ? t('agentCatalog.upd.missing_n', { n: missing.length }) : t('agentCatalog.upd.all_set'))
+  }
+  const pick = (key, v) => () => { s.answers[key] = v; refresh() }
+  const fileItems = c.items.filter((i) => i.action === 'decide' && i.folder === undefined)
+  const folders = Array.isArray(c.skillFolders) ? c.skillFolders : []
+  const decideHead = fileItems.length || folders.length ? acEl('h3', 'ac-upd-head') : null
+  if (decideHead) box.append(decideHead)
+  for (const it of fileItems) {
+    const card = acEl('div', 'ac-upd-item')
+    card.append(acEl('code', 'ac-upd-path', it.disk))
+    if (s.changed.has(it.path)) card.append(acEl('span', 'ac-upd-changed', t('agentCatalog.upd.changed')))
+    const removed = it.texts && it.texts.package === null
+    const missingOnDisk = it.state === 'missing'
+    card.append(acEl('p', null, t(`agentCatalog.upd.why.${missingOnDisk ? 'missing' : (it.state === 'foreign' ? 'foreign' : (removed ? 'removed' : 'modified'))}`)))
+    const row = acEl('div', 'ac-choices')
+    const buttons = []
+    if ((it.choices || []).includes('take-package')) {
+      const [l, sub] = removed ? ['take_delete', 'take_sub'] : (missingOnDisk ? ['take', 'take_restore_sub'] : ['take', 'take_sub'])
+      const b = agentCatalogUpdateChoice(t(`agentCatalog.upd.${l}`), t(`agentCatalog.upd.${sub}`), pick(it.path, 'take-package'))
+      row.append(b)
+      buttons.push(['take-package', b])
+    }
+    if ((it.choices || []).includes('keep-mine')) {
+      const b = agentCatalogUpdateChoice(t(`agentCatalog.upd.${missingOnDisk ? 'keep_missing' : 'keep'}`), t(`agentCatalog.upd.${removed ? 'keep_removed_sub' : 'keep_sub'}`), pick(it.path, 'keep-mine'))
+      row.append(b)
+      buttons.push(['keep-mine', b])
+    } else {
+      card.append(acEl('p', 'ac-muted', t('agentCatalog.upd.required')))
+    }
+    card.append(row)
+    // V2: both texts in full, open, as the skill approval shows them.
+    const tx = it.texts || {}
+    const mineNote = tx.diskBinary ? t('agentCatalog.upd.text_binary') : (tx.disk === null ? t('agentCatalog.upd.text_missing') : (tx.diskTruncated ? t('agentCatalog.upd.text_truncated') : null))
+    card.append(agentCatalogUpdateText(t('agentCatalog.upd.mine'), tx.disk, mineNote))
+    card.append(agentCatalogUpdateText(t('agentCatalog.upd.pkg'), tx.package, tx.package === null ? t('agentCatalog.upd.text_removed') : null))
+    box.append(card)
+    cards.push({ key: it.path, card, buttons })
+  }
+  // V4: the findings are the whole package's (update.ts updateSkillReport), so one line, before the folders.
+  const findings = c.skillReport && c.skillReport.findings ? Object.values(c.skillReport.findings).reduce((a, n) => a + (typeof n === 'number' ? n : 0), 0) : 0
+  if (findings > 0) box.append(acEl('p', 'ac-warn', t('agentCatalog.upd.findings', { n: findings })))
+  const collisions = Array.isArray(c.globalNameCollisions) ? c.globalNameCollisions : []
+  for (const f of folders) {
+    const card = acEl('div', 'ac-upd-item ac-upd-folder')
+    card.append(acEl('code', 'ac-upd-path', `.claude/${f.folder}`), acEl('span', 'ac-muted', t('agentCatalog.upd.folder_meta', { n: (f.paths || []).length })))
+    if (s.changed.has(f.folder)) card.append(acEl('span', 'ac-upd-changed', t('agentCatalog.upd.changed')))
+    card.append(acEl('p', null, t('agentCatalog.upd.folder_why')))
+    if (f.mixedWarning) card.append(acEl('p', 'ac-warn', t('agentCatalog.upd.folder_mixed')))
+    const name = f.folder.split('/')[1]
+    if (collisions.includes(name)) card.append(acEl('p', 'ac-muted', t('agentCatalog.upd.folder_collision', { name })))
+    const row = acEl('div', 'ac-choices')
+    const take = agentCatalogUpdateChoice(t('agentCatalog.upd.folder_take'), t('agentCatalog.upd.folder_take_sub'), pick(f.folder, 'take-package'))
+    const keep = agentCatalogUpdateChoice(t('agentCatalog.upd.folder_keep'), t('agentCatalog.upd.folder_keep_sub'), pick(f.folder, 'keep-mine'))
+    row.append(take, keep)
+    card.append(row)
+    box.append(card)
+    cards.push({ key: f.folder, card, buttons: [['take-package', take], ['keep-mine', keep]] })
+  }
+  const foot = acEl('div', 'ac-actions ac-upd-foot')
+  foot.append(hint, acBtn('btn-secondary', t('agentCatalog.cancel'), () => requestOverlayClose(ctl.overlay)), go)
+  box.append(foot)
+  ctl.body.replaceChildren(box)
+  refresh()
+}
+
+async function agentCatalogUpdateApply(ctl) {
+  const { s } = ctl
+  const c = s.check
+  if (!c) return
+  const { missing, body } = agentPkgDecisions(c, s.answers)
+  if (missing.length) return
+  const target = c.available.version
+  const run = ++s.run
+  s.applying = true
+  const steps = agentPkgUpdateSteps(AGENT_PKG_UPDATE_APPLY_STEPS)
+  const keepOpen = acEl('p', 'ac-muted', t('agentCatalog.upd.run_keep_open'))
+  steps.box.append(keepOpen)
+  ctl.body.replaceChildren(steps.box)
+  let r = null
+  try {
+    r = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(ctl.installed.name)}/package/apply`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planId: c.planId, decisions: body }),
+    }))
+  } catch {
+    // V12: the answer was lost; the apply may have finished. Measure, do not guess.
+    r = null
+  }
+  // Samu (#3595): a refusal without our error field is not our server's answer (a proxy's 502/504 in front of a remote
+  // dashboard): the apply may have run behind it, so it is a lost answer too.
+  if (r !== null && !r.ok && !(r.body && typeof r.body.error === 'string')) r = null
+  // Whatever came back, an apply ran: the catalog reloads when the dialog closes.
+  s.applied = true
+  keepOpen.remove()
+  try {
+    if (r === null) {
+      let row = await agentCatalogInstalledRow(ctl.pkg.slug)
+      if (row && row.version !== target && row.trace) {
+        await new Promise((res) => setTimeout(res, AGENT_PKG_TRACE_RECHECK_MS))
+        row = await agentCatalogInstalledRow(ctl.pkg.slug)
+      }
+      if (row && row.version === target) { agentCatalogUpdateDone(ctl, steps, target, null, body); return }
+      // No step is marked: which one the apply reached is not known.
+      steps.status.className = 'ac-error'
+      if (row && row.trace) {
+        // V12 -> V6: the version did not move and the trace stayed, so the run stopped midway; finishing is a new check.
+        steps.status.textContent = t('agentCatalog.upd.card_interrupted', { from: row.trace.from, to: row.trace.to })
+        steps.box.append(agentCatalogUpdateActions(ctl, [acBtn('btn-primary', t('agentCatalog.upd.finish'), () => agentCatalogUpdateCheck(ctl))]))
+        return
+      }
+      steps.status.textContent = t('agentCatalog.upd.lost')
+      steps.box.append(agentCatalogUpdateActions(ctl, [agentCatalogUpdateAgain(ctl)]))
+      return
+    }
+    if (run !== s.run) return
+    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body, body); return }
+    if (r.body.error === 'plan_changed') {
+      // V7: the 409's plan has no skillReport or collisions, so a fresh check; the answers that still hold carry over.
+      s.applying = false
+      agentCatalogUpdateCheck(ctl, t('agentCatalog.upd.plan_changed_kept'), { check: c, answers: s.answers })
+      return
+    }
+    agentPkgUpdateStepsFail(steps, agentPkgUpdateErrorIndex(r.body, true), agentPkgUpdateErrorText(r.body))
+    steps.box.append(agentCatalogUpdateActions(ctl, [agentCatalogUpdateAgain(ctl)]))
+  } finally {
+    s.applying = false
+  }
+}
+
+/** `sent` is the decisions body the apply carried: V5 names the backup folder when it saved anything. */
+function agentCatalogUpdateDone(ctl, steps, version, body, sent) {
+  for (const li of steps.items) li.classList.add('ac-done')
+  steps.status.className = 'ac-ok'
+  steps.status.textContent = t('agentCatalog.upd.done', { version })
+  if (body && body.applied) {
+    steps.box.append(acEl('p', null, t('agentCatalog.upd.done_counts', { write: body.applied.write || 0, del: body.applied.delete || 0 })))
+  }
+  const kept = body && Array.isArray(body.keptMine) ? body.keptMine : []
+  if (kept.length) {
+    const disk = new Map((ctl.s.check.items || []).map((i) => [i.path, i.disk]))
+    const ul = acEl('ul', 'ac-files')
+    for (const k of kept) ul.append(acEl('li', null, disk.get(k) || (k.startsWith('skills/') ? `.claude/${k}` : k)))
+    steps.box.append(acEl('p', null, t('agentCatalog.upd.kept')), ul)
+  }
+  // V5: the folder is computed here (update.ts: <agent>/.package/backup/<first 16 hex of the new payload hash>/); the
+  // server does not return it.
+  const c = ctl.s.check
+  if (c && sent && agentPkgBackups(c, sent).length && typeof c.available.payloadSha256 === 'string') {
+    const box = acEl('div', 'ac-note')
+    box.append(acEl('p', null, t('agentCatalog.upd.backup_head')))
+    box.append(acEl('code', 'ac-upd-path', `agents/${ctl.installed.name}/.package/backup/${c.available.payloadSha256.slice(0, 16)}/`))
+    box.append(acEl('p', null, t('agentCatalog.upd.backup_drop')))
+    steps.box.append(box)
+  }
+  // V8: the apply does not restart the agent. Whether a running agent sees the new files before a restart is NOT
+  // measured; the offer stands for that.
+  if (ctl.installed.running) {
+    const note = acEl('p', null, t('agentCatalog.upd.restart_note'))
+    const later = acBtn('btn-secondary', t('agentCatalog.upd.later'), () => requestOverlayClose(ctl.overlay))
+    const now = acBtn('btn-primary', t('agentCatalog.upd.restart_now'), () => agentCatalogUpdateRestart(ctl, now, note))
+    const row = acEl('div', 'ac-actions')
+    row.append(later, now)
+    steps.box.append(note, row)
+    return
+  }
+  steps.box.append(agentCatalogUpdateActions(ctl, []))
+}
+
+/** V8: the dashboard's existing agent restart (POST /api/agents/<name>/restart); 409 is an agent stopped on purpose. */
+async function agentCatalogUpdateRestart(ctl, btn, note) {
+  btn.disabled = true
+  let r
+  try {
+    r = await fetch(`/api/agents/${encodeURIComponent(ctl.installed.name)}/restart`, { method: 'POST' })
+  } catch {
+    r = null
+  }
+  const ok = !!(r && r.ok)
+  note.className = ok ? 'ac-ok' : 'ac-error'
+  note.textContent = ok ? t('agentCatalog.upd.restart_ok') : (r && r.status === 409 ? t('agentCatalog.upd.restart_stopped') : t('agentCatalog.upd.restart_failed'))
+  if (!ok && !(r && r.status === 409)) btn.disabled = false
 }
 
 // HOSTINGERWIZERRI18N1122: the Claude step's errors come from the server in one fixed language (the Claude branch
@@ -7808,6 +8486,8 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
     })
     if (!res.ok) throw new Error()
     currentAgent.model = newModel
+    // MODELUPGRADEHINT1216: the newer model is saved now, so the row stops offering it.
+    if (currentAgent.newerModel && currentAgent.newerModel.id === newModel) { currentAgent.newerModel = null; renderNewerModelRow(currentAgent) }
     markFieldSaved(customModelInput)
     const triggeredAt = Math.floor(Date.now() / 1000)
     document.getElementById('agentDetailModelRestarting').hidden = false
@@ -8068,6 +8748,8 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
         if (!confirmed) return
         createBtn.disabled = true
         createBtn.textContent = t('agents.model.creating_cards')
+        // MODELCARDOWNER1219: the install's own main agent; before /api/marveen answers, mainAgentId() is only a fallback.
+        await ensureMarveenLoaded()
         let created = 0
         for (const r of changes) {
           try {
@@ -8078,7 +8760,7 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
               body: JSON.stringify({
                 title: t('agents.model.card_title', { agent: r.agent }),
                 description: t('agents.model.card_desc', { current: r.currentModel, suggested: r.suggestedModel, reason: r.reason }),
-                assignee: 'marveen',
+                assignee: mainAgentId(),
                 priority: 'normal',
                 status: 'planned',
               }),
@@ -12148,6 +12830,8 @@ function trashIcon() {
 
 const connectorGrid = document.getElementById('connectorGrid')
 const connectorStats = document.getElementById('connectorStats')
+// Lives inside connectorGrid, which every load empties: kept here, because the page cannot find it once it is out.
+const externalPathsPanel = document.getElementById('externalPathsSection')
 const connectorModalOverlay = document.getElementById('connectorModalOverlay')
 const connectorDetailOverlay = document.getElementById('connectorDetailOverlay')
 const catalogInstallOverlay = document.getElementById('catalogInstallOverlay')
@@ -12520,10 +13204,6 @@ if (document.readyState === 'loading') {
 }
 
 function renderConnectors() {
-  // Detach panels that live inside connectorGrid before innerHTML wipes them
-  const _extPathsPanel = document.getElementById('externalPathsSection')
-  if (_extPathsPanel) _extPathsPanel.remove()
-
   // Stats
   if (connectors.length === 0 && connectorCacheWarming) {
     connectorStats.innerHTML = ''
@@ -12695,13 +13375,13 @@ function renderConnectors() {
   }
 
   // === Külső projektek ===
-  if (externalProjectScopes.length > 0 || _extPathsPanel) {
+  if (externalProjectScopes.length > 0 || externalPathsPanel) {
     const extHeading = document.createElement('div')
     extHeading.className = 'connector-group-heading'
     extHeading.textContent = t('connectors.heading.external')
     connectorGrid.appendChild(extHeading)
 
-    if (_extPathsPanel) connectorGrid.appendChild(_extPathsPanel)
+    if (externalPathsPanel) connectorGrid.appendChild(externalPathsPanel)
 
     for (const ps of externalProjectScopes) {
       const projLabel = ps.slice('project:external/'.length)
@@ -14457,7 +15137,11 @@ async function loadExternalPaths() {
       body: JSON.stringify({ path: val }),
     })
     const data = await res.json()
-    if (data.error) { showToast(data.error, 'error'); return }
+    if (data.error) {
+      const known = data.code === 'path_not_absolute' || data.code === 'path_not_found'
+      showToast(known ? t('connectors.toast.' + data.code) : data.error, 'error')
+      return
+    }
     input.value = ''
     loadExternalPaths()
     loadConnectors()
@@ -15685,7 +16369,10 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
 
     const wc = data.wouldCreate || {}
     const hasErrors = data.errors && data.errors.length > 0
-    const hasWarnings = data.warnings && data.warnings.length > 0
+    // IMPORTDROPPED1217: the comments and events the apply will leave out, shown with the warnings before the apply
+    const dropLine = fleetDroppedLine(data.wouldDrop, 'fleet.import.would_drop')
+    const warningLines = [...(data.warnings || []), ...(dropLine ? [dropLine] : [])]
+    const hasWarnings = warningLines.length > 0
 
     resultEl.className = `fleet-dry-run-result ${hasErrors ? 'has-errors' : 'ok'}`
     resultEl.hidden = false
@@ -15727,7 +16414,7 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
       ${agentNames.length ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:6px">${t('fleet.stat.agent_names')}: ${escapeHtml(agentNames.join(', '))}</div>` : ''}
       ` : ''}
       ${hasErrors ? `<div class="fleet-dry-run-errors">${data.errors.map(e => escapeHtml(e)).join('<br>')}</div>` : ''}
-      ${hasWarnings ? `<div class="fleet-dry-run-warnings">⚠️ ${data.warnings.map(w => escapeHtml(w)).join('<br>')}</div>` : ''}
+      ${hasWarnings ? `<div class="fleet-dry-run-warnings">⚠️ ${warningLines.map(w => escapeHtml(w)).join('<br>')}</div>` : ''}
     `
 
     if (!hasErrors) {
@@ -15742,6 +16429,14 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
     btn.querySelector('.btn-loading').hidden = true
   }
 })
+
+// IMPORTDROPPED1217: one line for the kanban comments and card events a fleet import leaves out because their card is
+// neither on this machine nor written by the import; null when there are none (or an older server sent no count).
+function fleetDroppedLine(drop, key) {
+  const comments = Number(drop && drop.kanbanComments) || 0
+  const events = Number(drop && drop.kanbanCardEvents) || 0
+  return comments + events > 0 ? t(key, { comments, events }) : null
+}
 
 document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
   if (!fleetLastBody) return
@@ -15773,6 +16468,7 @@ document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
 
     const imp = data.imported || {}
     const agentNames = Array.isArray(imp.agents) ? imp.agents : []
+    const droppedLine = fleetDroppedLine(data.dropped, 'fleet.import.dropped')
 
     resultEl.className = 'fleet-apply-result'
     resultEl.hidden = false
@@ -15786,6 +16482,7 @@ document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
         <div>${t('fleet.stat.skills')}: ${imp.globalSkills ?? 0}</div>
         <div>${t('fleet.stat.tasks')}: ${imp.scheduledTasks ?? 0}</div>
       </div>
+      ${droppedLine ? `<div class="fleet-dry-run-warnings">⚠️ ${escapeHtml(droppedLine)}</div>` : ''}
     `
 
     fleetLastBody = null
@@ -15948,20 +16645,124 @@ function pendingFileRow(f, origin) {
   return det
 }
 
+// SKILLBULKAPPROVE1217: the per-item outcome of the last "approve selected", kept across the reload that follows it,
+// so a partial failure stays on the page (which skill, and why) instead of passing in a toast.
+let pendingBulkResult = null
+// The server takes at most this many items in one approve-batch request; a longer selection goes in several.
+const PENDING_BATCH_MAX = 200
+
+function pendingWhere(p) {
+  return p.target && p.target.scope === 'agent'
+    ? t('skills.pending.target_agent', { agent: p.target.agent })
+    : p.target && p.target.scope === 'project' ? t('skills.pending.target_project')
+    : t('skills.pending.target_global')
+}
+
+function pendingBulkResultEl(r) {
+  const out = pendingEl('div', r.failures.length ? 'skills-pending-bulk-result skills-pending-warn' : 'skills-pending-bulk-result skills-pending-sub',
+    t('skills.pending.bulk_result', { approved: r.approved, failed: r.failures.length }))
+  if (r.failures.length) {
+    const ul = pendingEl('ul', 'skills-pending-findings')
+    for (const f of r.failures) ul.appendChild(pendingEl('li', null, t('skills.pending.bulk_item_failed', { name: f.name, error: f.error })))
+    out.appendChild(ul)
+  }
+  return out
+}
+
 function renderPendingSkills(box, list) {
   box.replaceChildren()
-  if (!list.length) { box.hidden = true; return }
+  if (!list.length) {
+    // A failed item that is no longer pending (not found) still has its line until the next decision.
+    box.hidden = !pendingBulkResult
+    if (pendingBulkResult) box.appendChild(pendingBulkResultEl(pendingBulkResult))
+    return
+  }
   box.hidden = false
   box.appendChild(pendingEl('h2', 'skills-pending-title', t('skills.pending.title', { n: list.length })))
   box.appendChild(pendingEl('p', 'skills-pending-intro', t('skills.pending.intro')))
+  if (pendingBulkResult) box.appendChild(pendingBulkResultEl(pendingBulkResult))
+  // SKILLBULKAPPROVE1217: tick the skills to approve, then one button. Every ticked skill is approved with the hash its
+  // own card showed, through the same owner-only path as its single button; one that cannot be approved here has no box.
+  const selected = new Set()
+  const picks = []
+  const approvableCount = list.filter((p) => p.approvable).length
+  const bulkBar = pendingEl('div', 'skills-pending-actions')
+  const allLabel = pendingEl('label')
+  const all = document.createElement('input')
+  all.type = 'checkbox'
+  all.disabled = !approvableCount
+  allLabel.append(all, ` ${t('skills.pending.bulk_select_all')}`)
+  const bulkApprove = pendingEl('button', 'btn-primary btn-compact', t('skills.pending.bulk_approve', { n: 0 }))
+  bulkApprove.disabled = true
+  const syncBulk = () => {
+    bulkApprove.textContent = t('skills.pending.bulk_approve', { n: selected.size })
+    bulkApprove.disabled = selected.size === 0
+    all.checked = approvableCount > 0 && selected.size === approvableCount
+  }
+  all.addEventListener('change', () => {
+    for (const { p, pick } of picks) {
+      if (!p.approvable) continue
+      pick.checked = all.checked
+      if (all.checked) selected.add(p.id); else selected.delete(p.id)
+    }
+    syncBulk()
+  })
+  bulkApprove.addEventListener('click', async () => {
+    const picked = list.filter((p) => p.approvable && selected.has(p.id))
+    if (!picked.length) return
+    const confirmed = await confirmDialog({
+      title: t('skills.pending.confirm_bulk_approve_title'),
+      message: t('skills.pending.confirm_bulk_approve', { n: picked.length, names: picked.map((p) => `${p.name} (${pendingWhere(p)})`).join(', ') }),
+      okLabel: t('skills.pending.confirm_bulk_approve_ok'),
+    })
+    if (!confirmed) return
+    bulkApprove.disabled = true
+    // One result per ticked skill. A request refused as a whole (no owner session, a network error) marks every item
+    // of it and of the requests after it as failed with that reason; what an earlier request approved stays approved.
+    const results = []
+    for (let i = 0; i < picked.length; i += PENDING_BATCH_MAX) {
+      const chunk = picked.slice(i, i + PENDING_BATCH_MAX)
+      try {
+        const res = await fetch(`/api/skills/pending/approve-batch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: chunk.map((p) => ({ id: p.id, hash: p.hash })) }),
+        })
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(refusalReason(res, body))
+        results.push(...(Array.isArray(body.results) ? body.results : []))
+      } catch (err) {
+        for (const p of picked.slice(i)) results.push({ id: p.id, ok: false, error: err.message })
+        break
+      }
+    }
+    const nameOf = new Map(picked.map((p) => [p.id, p.name]))
+    pendingBulkResult = {
+      approved: results.filter((r) => r.ok).length,
+      failures: results.filter((r) => !r.ok).map((r) => ({ name: nameOf.get(r.id) || r.id, error: r.error || String(r.status) })),
+    }
+    const summary = t('skills.pending.bulk_result', { approved: pendingBulkResult.approved, failed: pendingBulkResult.failures.length })
+    if (pendingBulkResult.failures.length) showToast(summary, 'error')
+    else showToast(summary, 'success')
+    loadGlobalSkills()
+  })
+  bulkBar.append(allLabel, bulkApprove)
+  box.appendChild(bulkBar)
   for (const p of list) {
     const card = pendingEl('div', 'skills-pending-card')
     const head = pendingEl('div', 'skills-pending-head')
+    const pick = document.createElement('input')
+    pick.type = 'checkbox'
+    pick.disabled = !p.approvable
+    pick.setAttribute('aria-label', t('skills.pending.bulk_pick', { name: p.name }))
+    pick.addEventListener('change', () => {
+      if (pick.checked) selected.add(p.id); else selected.delete(p.id)
+      syncBulk()
+    })
+    picks.push({ p, pick })
+    head.appendChild(pick)
     head.appendChild(pendingEl('strong', null, p.name))
-    const where = p.target && p.target.scope === 'agent'
-      ? t('skills.pending.target_agent', { agent: p.target.agent })
-      : p.target && p.target.scope === 'project' ? t('skills.pending.target_project')
-      : t('skills.pending.target_global')
+    const where = pendingWhere(p)
     const src = p.source === 'import' ? t('skills.pending.source_import')
       : p.source === 'propose' ? t('skills.pending.source_propose', { agent: p.proposedBy || '?' })
       : t('skills.pending.source_generate')
@@ -16024,6 +16825,7 @@ function renderPendingSkills(box, list) {
         okLabel: t('skills.pending.confirm_approve_ok'),
       })
       if (!confirmed) return
+      pendingBulkResult = null
       approve.disabled = true
       try {
         const res = await fetch(`/api/skills/pending/${encodeURIComponent(p.id)}/approve`, {
@@ -16048,6 +16850,7 @@ function renderPendingSkills(box, list) {
         danger: true,
       })
       if (!confirmed) return
+      pendingBulkResult = null
       reject.disabled = true
       try {
         const res = await fetch(`/api/skills/pending/${encodeURIComponent(p.id)}/reject`, { method: 'POST' })
@@ -21369,19 +22172,44 @@ async function pollFleetFreeze() {
   } catch { /* the next poll retries */ }
 }
 
+// The red button's question: why, and how far. A button for each answer, with a line on what it does; both wait for the
+// reason (the server requires it). Null when the owner backs out, whichever way.
+async function askFleetFreeze() {
+  const reason = confirmDialogInput(t('fleet_freeze.prompt.reason'), 500)
+  const box = document.createElement('div')
+  box.append(reason)
+  for (const key of ['fleet_freeze.dialog.freeze_hint', 'fleet_freeze.dialog.stop_hint']) {
+    const hint = document.createElement('p')
+    hint.className = 'confirm-dialog-hint'
+    hint.textContent = t(key)
+    box.append(hint)
+  }
+  const answer = await confirmDialog({
+    title: t('fleet_freeze.dialog.title'),
+    message: t('fleet_freeze.prompt.reason'),
+    okLabel: t('fleet_freeze.dialog.stop'),
+    danger: true,
+    alt: { label: t('fleet_freeze.dialog.freeze'), danger: true },
+    content: box,
+    focusField: reason,
+    required: true,
+  })
+  if (!answer) return null
+  return { reason: reason.value.trim(), mode: answer === 'alt' ? 'freeze' : 'stop' }
+}
+
 function wireFleetFreeze() {
   const btn = document.getElementById('fleetFreezeBtn')
   const unfreezeBtn = document.getElementById('fleetUnfreezeBtn')
   if (!btn || !unfreezeBtn) return
   btn.addEventListener('click', async () => {
-    const reason = (window.prompt(t('fleet_freeze.prompt.reason')) || '').trim()
-    if (!reason) return
-    const mode = window.confirm(t('fleet_freeze.prompt.stop')) ? 'stop' : 'freeze'
+    const choice = await askFleetFreeze()
+    if (!choice) return
     try {
       const res = await fetch('/api/fleet/freeze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason, mode }),
+        body: JSON.stringify(choice),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { showToast(data.error || ('HTTP ' + res.status), 'error'); return }
@@ -21390,7 +22218,12 @@ function wireFleetFreeze() {
     } catch (err) { showToast(String(err.message || err), 'error') }
   })
   unfreezeBtn.addEventListener('click', async () => {
-    if (!window.confirm(t('fleet_freeze.prompt.unfreeze'))) return
+    const confirmed = await confirmDialog({
+      title: t('fleet_freeze.dialog.unfreeze_title'),
+      message: t('fleet_freeze.prompt.unfreeze'),
+      okLabel: t('fleet_freeze.unfreeze'),
+    })
+    if (!confirmed) return
     try {
       const res = await fetch('/api/fleet/unfreeze', { method: 'POST' })
       const data = await res.json().catch(() => ({}))
@@ -22949,7 +23782,11 @@ function formatSettingValue(value) {
 // nothing. `danger` styles the confirm button for an action that cannot be
 // undone or cuts running work. Every text goes in through textContent; extra
 // markup (`content`) is built by the caller from elements, never from HTML.
-function confirmDialog({ title, message, okLabel, danger = false, content = null, wide = false, bodyClass = '', cancelLabel = '' }) {
+// A question with two ways to go on gets its second button from `alt`
+// ({ label, danger }), which resolves 'alt'. A dialog that asks for a text names
+// its field in `focusField`: the focus starts there instead of on Cancel, and
+// with `required` the answer buttons wait until something is typed in.
+function confirmDialog({ title, message, okLabel, danger = false, content = null, wide = false, bodyClass = '', cancelLabel = '', alt = null, focusField = null, required = false }) {
   return new Promise((resolve) => {
     // Where the focus was (the button that asked, usually), so it goes back there afterwards.
     const previous = document.activeElement
@@ -22987,7 +23824,22 @@ function confirmDialog({ title, message, okLabel, danger = false, content = null
     okBtn.type = 'button'
     okBtn.className = danger ? 'btn-danger' : 'btn-primary'
     okBtn.textContent = okLabel
-    actions.append(cancelBtn, okBtn)
+    const answerBtns = [okBtn]
+    if (alt) {
+      const altBtn = document.createElement('button')
+      altBtn.type = 'button'
+      altBtn.className = alt.danger ? 'btn-danger' : 'btn-primary'
+      altBtn.textContent = alt.label
+      altBtn.addEventListener('click', () => finish('alt'))
+      answerBtns.unshift(altBtn)
+      actions.className += ' confirm-dialog-actions-three'
+    }
+    if (focusField && required) {
+      const holdBack = () => { for (const b of answerBtns) b.disabled = !focusField.value.trim() }
+      focusField.addEventListener('input', holdBack)
+      holdBack()
+    }
+    actions.append(cancelBtn, ...answerBtns)
     body.appendChild(actions)
 
     modal.append(header, body)
@@ -23022,8 +23874,19 @@ function confirmDialog({ title, message, okLabel, danger = false, content = null
     okBtn.addEventListener('click', () => finish(true))
 
     document.body.appendChild(overlay)
-    cancelBtn.focus()
+    ;(focusField || cancelBtn).focus()
   })
+}
+
+// The one-line text field of a confirmDialog that asks for a reason; `label` names it for a screen reader,
+// `maxLength` is what the server takes.
+function confirmDialogInput(label, maxLength) {
+  const input = document.createElement('input')
+  input.type = 'text'
+  input.maxLength = maxLength
+  input.className = 'confirm-dialog-input'
+  input.setAttribute('aria-label', label)
+  return input
 }
 
 // The confirmation for a reset, per row and per tab. An override is often a
@@ -23296,6 +24159,10 @@ const TU_MODEL_PRICING = {
   'claude-opus-4-6':     { in: 5.0,   out: 25.0,  cw: 6.25,  cr: 0.50 },
   // Opus 4.0 / 4.1 -- the last generation still on the old Opus pricing.
   'claude-opus-4':       { in: 15.0,  out: 75.0,  cw: 18.75, cr: 1.50 },
+  // Opus 5.6 (4 / 20, cache read 0.20) and Sonnet 5.6 (2 / 10, cache read 0.10): official models
+  // overview, read 2026-12-21 (OPUS56SELECTOR1221). The cache-write column is DERIVED (1.25x input), not read.
+  'claude-opus-5-6':     { in: 4.0,   out: 20.0,  cw: 5.00,  cr: 0.20 },
+  'claude-sonnet-5-6':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.10 },
   // Sonnet 5.5: 2 / 10, from the official models overview (2026-09-28).
   'claude-sonnet-5-5':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.20 },
   'claude-sonnet-5':     TU_SONNET5_PRICE,
@@ -23466,7 +24333,7 @@ async function loadTokenUsage() {
     for (const s of summary) {
       const opt = document.createElement('option')
       opt.value = s.agent
-      opt.textContent = s.agent
+      opt.textContent = chatDisplayName(s.agent)
       agentSelect.appendChild(opt)
     }
   }
@@ -23519,7 +24386,7 @@ function renderTuSummary(summary) {
     return `
       <div class="overview-stat tu-agent-card${isActive ? ' tu-active' : ''}" data-agent="${escapeHtml(s.agent)}"
         style="border-left:3px solid ${tuGetColor(s.agent)};cursor:pointer;${dimmed ? 'opacity:0.4;' : ''}transition:opacity 0.2s">
-        <div class="overview-stat-label">${escapeHtml(s.agent)}</div>
+        <div class="overview-stat-label">${escapeHtml(chatDisplayName(s.agent))}</div>
         <div class="overview-stat-value">${tuFormatTokens(totalIn)}</div>
         <div class="overview-stat-sub">${t('tokenUsage.calls_sub', { calls: (s.totalCalls || 0).toLocaleString(), out: tuFormatTokens(s.totalOutput) })}</div>
         <div class="overview-stat-sub" style="margin-top:4px;color:var(--text-secondary)">${tuFormatCostUSD(costUSD)} &middot; ${sessions} sess</div>
@@ -23831,12 +24698,13 @@ function renderTuTimeline(data, filterAgent) {
   ctx.font = '11px sans-serif'
   ctx.textAlign = 'left'
   for (const agent of agents) {
-    const tw = ctx.measureText(agent).width + 28
+    const label = chatDisplayName(agent)
+    const tw = ctx.measureText(label).width + 28
     legWrap(tw)
     ctx.fillStyle = tuGetColor(agent)
     ctx.fillRect(legendX, legendY - 7, 10, 10)
     ctx.fillStyle = textPrimary
-    ctx.fillText(agent, legendX + 14, legendY + 2)
+    ctx.fillText(label, legendX + 14, legendY + 2)
     legendX += tw
   }
 
@@ -23899,7 +24767,7 @@ function renderTuTimeline(data, filterAgent) {
       let html = `<div style="font-weight:600;margin-bottom:4px">${tuFormatLocalShort(hit.bucket)}${isPeak ? ` <span style="color:#ef4444;font-size:10px">${t('tokenUsage.chart.peak')}</span>` : ''}</div>`
       let total = 0
       for (const seg of hit.segments) {
-        html += `<div><span style="color:${tuGetColor(seg.agent)}">&#9632;</span> ${escapeHtml(seg.agent)}: ${tuFormatTokens(seg.val)}</div>`
+        html += `<div><span style="color:${tuGetColor(seg.agent)}">&#9632;</span> ${escapeHtml(chatDisplayName(seg.agent))}: ${tuFormatTokens(seg.val)}</div>`
         total += seg.val
       }
       if (hit.segments.length > 1) html += `<div style="border-top:1px solid rgba(255,255,255,0.2);margin-top:4px;padding-top:4px;font-weight:600">${t('tokenUsage.total')} ${tuFormatTokens(total)}</div>`
@@ -24023,7 +24891,7 @@ function renderTuDetailsTable() {
       : ''
     return `<tr>
       <td style="white-space:nowrap">${timeStr}</td>
-      <td><span style="color:${tuGetColor(d.agent)};font-weight:600">${escapeHtml(d.agent)}</span>${taskInfo}</td>
+      <td><span style="color:${tuGetColor(d.agent)};font-weight:600">${escapeHtml(chatDisplayName(d.agent))}</span>${taskInfo}</td>
       <td style="text-align:right;font-variant-numeric:tabular-nums">${tuFormatTokens(totalIn)}</td>
       <td style="text-align:right;font-variant-numeric:tabular-nums">${tuFormatTokens(d.output_tokens)}</td>
       <td style="font-size:12px;color:var(--text-secondary);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(preview || '')}">${d.tool_name ? '<code>' + escapeHtml(d.tool_name) + '</code> ' : ''}${escapeHtml(preview)}</td>
@@ -24260,7 +25128,7 @@ function renderTuToolStats(data) {
       : `<span style="font-size:11px;color:var(--text-secondary);opacity:0.6">${t('tokenUsage.tool_stats_builtin')}</span>`
     const agentChips = Array.from(d.agentSet).map(a => {
       const color = tuGetColor(a)
-      return `<span style="display:inline-block;padding:1px 6px;border-radius:10px;font-size:11px;font-weight:500;border:1px solid ${color};color:${color};margin:1px 2px 1px 0;white-space:nowrap">${escapeHtml(a)}</span>`
+      return `<span style="display:inline-block;padding:1px 6px;border-radius:10px;font-size:11px;font-weight:500;border:1px solid ${color};color:${color};margin:1px 2px 1px 0;white-space:nowrap">${escapeHtml(chatDisplayName(a))}</span>`
     }).join('')
     const agentCell = showAgents ? `<td style="${tdStyle};white-space:normal">${agentChips}</td>` : ''
     return `<tr>
@@ -24514,15 +25382,23 @@ function wireNotesPage() {
   document.getElementById('notesTbody')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-note-done]')
     if (!btn) return
-    const reason = window.prompt(t('notes.prompt.reason'), '')
-    if (reason === null) return // cancelled
+    const reason = confirmDialogInput(t('notes.prompt.reason'), 2000)
+    const confirmed = await confirmDialog({
+      title: t('notes.delete.title'),
+      message: t('notes.prompt.reason'),
+      okLabel: t('common.delete'),
+      danger: true,
+      content: reason,
+      focusField: reason,
+    })
+    if (!confirmed) return
     btn.disabled = true
     await ensureMarveenLoaded()
     try {
       const r = await fetch(`/api/notes/${encodeURIComponent(btn.dataset.noteDone)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ by: kanbanMoveActor(), reason: reason.trim() || null }),
+        body: JSON.stringify({ by: kanbanMoveActor(), reason: reason.value.trim() || null }),
       })
       const data = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)
@@ -26253,6 +27129,10 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       return { cls: 'is-pending', text: t('gromzo.agents.state.pending', { min }) }
     }
     if (row.held) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+    // GAGENTAUTHHONESTY1218: "on" only without an error sign from the agent's own session (the server reads its pane):
+    // a session without a valid Claude sign-in, or whose channels never started, gets nothing from Gromzo.
+    if (row.gromzo && row.needsReauth === true) return { cls: 'is-error', text: t('gromzo.agents.state.needs_login') }
+    if (row.gromzo && row.channelDown === true) return { cls: 'is-error', text: t('gromzo.agents.state.channel_down') }
     if (row.main) return mainStateOf(row)
     return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
   }
@@ -26292,6 +27172,15 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         pic.className = 'gromzo-agent-state is-warn'
         pic.textContent = t('gromzo.agents.avatar.' + row.avatarProblem)
         main.append(pic)
+      }
+      // GMAINSLUGFIXDASH1217: an id Gromzo does not bind (over 32 characters) is said BEFORE the click, with the
+      // remedy, and the switch-on is not offered: the id cannot change, so a click could only fail.
+      if (row.badSlug) {
+        const bad = document.createElement('span')
+        bad.className = 'gromzo-agent-state is-error'
+        bad.dataset.gromzoBadSlug = row.slug
+        bad.textContent = t(row.main ? 'gromzo.agents.badslug.main' : 'gromzo.agents.badslug.sub')
+        main.append(bad)
       }
       // MXDAGENTSOCKID1106: the agent's agent.sock protection. Refused: its plugin sends no token for a protected
       // agent; unprotected: running for 10 minutes without a token yet. Protected shows nothing.
@@ -26357,7 +27246,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         // A held sub-agent always gets the switch-off, flag on or not (Dani 71938): mxd lists it, the switch-off is its
         // agent_remove, and it is the way to another name the held sentence names.
         if (row.gromzo || (row.held && !row.main)) actions.append(mk(false, false, 'gromzo.agents.btn.off'))
-        else if (!row.held) actions.append(mk(true, true, 'gromzo.agents.btn.on'))
+        else if (!row.held && !row.badSlug) actions.append(mk(true, true, 'gromzo.agents.btn.on'))
         li.append(actions)
       }
       listEl.append(li)

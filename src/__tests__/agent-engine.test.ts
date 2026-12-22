@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { CHANNEL_TOKEN_UNSET, CODEX_LAUNCH_VALUE_RE, codexHomeFor, codexHomeLoggedIn, codexLaunchValues, omitDefaultCodexIdentity, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, resolveCodexLaunchValue, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, CODEX_LAUNCH_VALUE_RE, codexHomeFor, codexHomeLoggedIn, codexLaunchValues, codexRelayChannelStatePaths, omitDefaultCodexIdentity, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, resolveCodexLaunchValue, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
 import { autoRestartSupportsEngine } from '../auto-restart.js'
 import { contextGuardSupportsEngine } from '../context-guard.js'
 import { detectPaneState, idleConsideringDimGhost } from '../pane-state.js'
@@ -68,8 +68,8 @@ describe('per-agent engine pilot', () => {
     expect(resolveAgentEngine('')).toBe('claude')
     expect(validateAgentEngine({})).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
     const source = readFileSync(join(root, 'src/web/agent-process.ts'), 'utf-8')
-    // Upstream develop adds ${disallowedToolsFlag()} after --model (#2987); it has its own pin (agent-disallowed-tools.test.ts), so the golden compares the line without it. Same for ${connectorsHuEnv} (connectors-hu-token-env.test.ts).
-    const expression = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1].replace('${disallowedToolsFlag()}', '').replace('${connectorsHuEnv}', '')
+    // Upstream develop adds ${disallowedToolsFlag()} after --model (#2987); it has its own pin (agent-disallowed-tools.test.ts), so the golden compares the line without it. Same for ${connectorsHuEnv} (connectors-hu-token-env.test.ts) and ${excludeDynamicPromptFlag(name)} (exclude-dynamic-prompt-flag.test.ts).
+    const expression = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1].replace('${disallowedToolsFlag()}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '')
     const golden = JSON.parse(readFileSync(join(root, 'src/__tests__/fixtures/agent-engine/claude-command.json'), 'utf-8')).expression
     // The captured pre-change expression includes every env component and flag.
     const names = ['umaskPrefix', 'venvPathPrefix', 'unsetTokens', 'stateFence', 'autoUpdaterEnv', 'byoUnsetEnv', 'promptSuggestionEnv', 'mcpEnv', 'channelSetup', 'apiKeyEnv', 'claudeConfigEnv', 'helperTokenEnvPiece', 'agentEgressEnv', 'oauthTokenEnv', 'providerEnv', 'stateObserverEnv', 'codeModeEnv', 'launchCwd', 'claudeBin', 'continueFlag', 'skipFlag', 'model', 'shSingleQuote', 'channelFlag', 'worksourceFlags', 'bashSandboxFlag']
@@ -234,7 +234,7 @@ describe('Codex review regressions', () => {
   })
 
   it('T6 preserves the exact channel scrub command', () => {
-    expect(CHANNEL_TOKEN_UNSET).toBe('unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR')
+    expect(CHANNEL_TOKEN_UNSET).toBe('unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR MARVEEN_MAIN_SESSION_ID')
   })
 
   it('T8 never writes a sensitive value: no expansion, withheld names refused even forwarded, plain forwarding kept', () => {
@@ -532,20 +532,22 @@ describe('relay profile refuses an incompatible existing seat config', () => {
 
   // CODEXRELAYOWNWORDS1214: a seat rendered before the read entries for the agent's own settings is brought up to date
   // in place, only when its filesystem table is exactly the earlier render; anything else stays with the strict check.
-  describe('existing seat without the own-settings read entries', () => {
-    const ownLines = ['agent-config.json', '.claude-config'].map(n => `${JSON.stringify(join(relayWorkspace, n))} = "read"\n`)
-    const freshFor = (home: string) => renderCodexConfig(relayWorkspace, {}, { ...relayOpts, codexHome: home })
-    const oldFor = (home: string) => {
-      const fresh = freshFor(home)
-      for (const line of ownLines) expect(fresh.split(line).length).toBe(2)
-      return ownLines.reduce((text, line) => text.replace(line, ''), fresh)
-    }
-    const homeWith = (name: string, text: (home: string) => string): string => {
-      const home = mkdtempSync(join(sandbox, name))
-      writeFileSync(join(home, 'config.toml'), text(home))
-      return home
-    }
+  const ownLines = ['agent-config.json', '.claude-config'].map(n => `${JSON.stringify(join(relayWorkspace, n))} = "read"\n`)
+  const chanLines = [...new Set(codexRelayChannelStatePaths(relayWorkspace))].map(p => `${JSON.stringify(p)} = "none"\n`)
+  const freshFor = (home: string) => renderCodexConfig(relayWorkspace, {}, { ...relayOpts, codexHome: home })
+  const without = (home: string, lines: string[]) => {
+    const fresh = freshFor(home)
+    for (const line of lines) expect(fresh.split(line).length).toBe(2)
+    return lines.reduce((text, line) => text.replace(line, ''), fresh)
+  }
+  const oldFor = (home: string) => without(home, [...ownLines, ...chanLines])
+  const homeWith = (name: string, text: (home: string) => string): string => {
+    const home = mkdtempSync(join(sandbox, name))
+    writeFileSync(join(home, 'config.toml'), text(home))
+    return home
+  }
 
+  describe('existing seat without the own-settings read entries', () => {
     it('an exact earlier render gets the two lines, logs once, starts, and then matches a fresh render byte for byte', async () => {
       const { logger } = await import('../logger.js')
       for (const run of ['scaffold', 'preflight'] as const) {
@@ -559,6 +561,7 @@ describe('relay profile refuses an incompatible existing seat config', () => {
         const own = info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYOWNWORDS1214'))
         expect(own).toHaveLength(1)
         expect(own[0][0]).toEqual({ agent: 'relay-agent', configPath: join(home, 'config.toml') })
+        expect(String(own[0][1])).toContain('CODEXRELAYCHANNELS1216')
         expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
         info.mockClear()
         expect(go).not.toThrow()
@@ -624,6 +627,56 @@ describe('relay profile refuses an incompatible existing seat config', () => {
         () => preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts),
       ]) expect(go).toThrow('it is not a plain file')
       expect(lstatSync(join(home, 'config.toml')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(target, 'utf-8')).toBe(before)
+    })
+  })
+
+  describe('existing seat without the channel-state entry (CODEXRELAYCHANNELS1216)', () => {
+    const noChan = (home: string) => without(home, chanLines)
+
+    it('the hidden channel-state path is the agent\'s whole .claude folder, not its channels subfolder', () => {
+      expect(chanLines[0]).toBe(`${JSON.stringify(join(relayWorkspace, '.claude'))} = "none"\n`)
+      expect(chanLines.some(l => l.includes(join('.claude', 'channels')))).toBe(false)
+    })
+
+    it('a seat with the own-settings lines but without the channel-state line is brought up to date, logs once, and then matches a fresh render byte for byte', async () => {
+      const { logger } = await import('../logger.js')
+      for (const run of ['scaffold', 'preflight'] as const) {
+        const home = homeWith(`relay-chan-old-${run}-`, noChan)
+        const info = vi.spyOn(logger, 'info')
+        const go = () => run === 'scaffold'
+          ? scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+          : preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+        expect(go).not.toThrow()
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+        const chan = info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYCHANNELS1216'))
+        expect(chan).toHaveLength(1)
+        expect(String(chan[0][1])).not.toContain('CODEXRELAYOWNWORDS1214')
+        expect(chan[0][0]).toEqual({ agent: 'relay-agent', configPath: join(home, 'config.toml') })
+        expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+        info.mockClear()
+        expect(go).not.toThrow()
+        expect(info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYCHANNELS1216'))).toHaveLength(0)
+        info.mockRestore()
+      }
+    })
+
+    it('a seat without the channel-state line and with one foreign filesystem line is refused and left as it was', () => {
+      const home = homeWith('relay-chan-foreign-', h => noChan(h).replace('[features]', '').replace(
+        '\n\n\napps = false', '\n"/marveen-chan-extra" = "read"\n\n[features]\napps = false'))
+      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+      expect(before).toContain('"/marveen-chan-extra" = "read"\n\n[features]')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    })
+
+    it('a config.toml that is a link to such a seat is refused and not written through', () => {
+      const home = mkdtempSync(join(sandbox, 'relay-chan-link-'))
+      const target = join(mkdtempSync(join(sandbox, 'relay-chan-target-')), 'real.toml')
+      writeFileSync(target, noChan(home))
+      fs.symlinkSync(target, join(home, 'config.toml'))
+      const before = readFileSync(target, 'utf-8')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow(/not a plain file/)
       expect(readFileSync(target, 'utf-8')).toBe(before)
     })
   })

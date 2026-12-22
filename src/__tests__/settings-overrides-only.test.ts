@@ -2,14 +2,24 @@
 // registry default. The .env can be written without the dashboard's owner check, so it must never loosen a control;
 // the owner's override still applies either way, a loosening one too (Samu 67933). The ignored lines and an unreadable
 // overrides file are made visible: the Settings page, the boot log, and one owner notice per overrides state change.
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, beforeEach, vi, afterAll } from 'vitest'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
-const SANDBOX = mkdtempSync(join(tmpdir(), 'settings-overrides-only-'))
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+const SANDBOX = trackTmp(mkdtempSync(join(tmpdir(), 'settings-overrides-only-')))
 const STORE = join(SANDBOX, 'store')
 const ROOT = join(__dirname, '..', '..')
 
@@ -304,7 +314,7 @@ describe('overrides health: one owner notice per state change (Samu 67962)', () 
 // The two script copies of the store order agree with the store, on real files in a tmp install.
 describe('script parity with the store', () => {
   function install(override: Record<string, string> | 'unreadable' | null, dotenv: Record<string, string>): string {
-    const root = mkdtempSync(join(tmpdir(), 'overrides-only-parity-'))
+    const root = trackTmp(mkdtempSync(join(tmpdir(), 'overrides-only-parity-')))
     mkdirSync(join(root, 'store'))
     if (override === 'unreadable') writeFileSync(join(root, 'store', 'config-overrides.json'), '{ bad')
     else if (override) writeFileSync(join(root, 'store', 'config-overrides.json'), JSON.stringify(override))
@@ -533,6 +543,36 @@ describe('script parity with the store', () => {
     }
   })
 
+  // GSHAREDFOLDERGATE1219 D2: the sharing gate takes the owner's work folder (OWNER_DRIVE_FOLDER, overrides-only) as an
+  // allowed Drive folder. It must see exactly the value the store answers (an override, never the .env line), and only
+  // one folder ID counts. The gate reads its own install's store (root from its path), so the tmp install links scripts/.
+  it('the calendar-invite-gate.py OWNER_DRIVE_FOLDER mirror (read_owner_work_folder)', () => {
+    const K = 'OWNER_DRIVE_FOLDER'
+    const ID = '1WoRkFoLdEr_-0123'
+    const FOLDER_ID_RX = /^[A-Za-z0-9_-]{10,100}$/
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: ID }, { K: '' }, { K: ` ${ID}\n` },
+      { K: `https://drive.google.com/drive/folders/${ID}` }, { K: 'rovid' }]
+    const envs: Array<Record<string, string>> = [{}, { K: '1EnVfOlDeR0123456' }]
+    const py = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("cig", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'print(m.read_owner_work_folder() or "")',
+    ].join('\n')
+    for (const ov of states) {
+      for (const env of envs) {
+        const o = sub(ov, K)
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
+        const stored = String(storeView(K, o, e)).trim()
+        const want = FOLDER_ID_RX.test(stored) ? stored : ''
+        const root = install(o, e)
+        symlinkSync(join(ROOT, 'scripts'), join(root, 'scripts'))
+        const got = execFileSync('python3', ['-c', py, join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')], { encoding: 'utf-8' }).trim()
+        expect(got, JSON.stringify([o, e])).toBe(want)
+      }
+    }
+  })
+
   it('ledger-capture keeps the .env for ALLOWED_CHAT_ID (no registry key)', () => {
     const hook = join(ROOT, 'scripts', 'hooks', 'ledger-capture.py')
     const py = [
@@ -559,6 +599,10 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/hooks/marveen-commands.py', // TELEGRAM_OWNER_USER_ID mirror, parity-tested above
     'scripts/patch-discord-plugin.py', // DISCORD_PLUGIN_EXT / DISCORD_OWNER_USER_ID mirror, parity-tested above
     'scripts/bash-sandbox-sync.mjs', // BASH_SANDBOX_AGENTS through dist/web/bash-sandbox.js (WDSANDBOXMARKER1119)
+    'scripts/hooks/calendar-invite-gate.py', // OWNER_DRIVE_FOLDER mirror, parity-tested above (GSHAREDFOLDERGATE1219 D2)
+    // SLACKNOTIFYGROMZO1218: NOTIFY_GROMZO through dist/settings-store.js (never setting_value, which falls back to
+    // .env); its other mention is the NOTIFY_SLACK_TARGET comment, the target itself read by slack-notify.mjs
+    'scripts/notify.sh',
   ])
   // file -> pinned mention count (comments and messages only, measured 2026-11-04)
   const MENTION_ONLY: Record<string, number> = {
@@ -567,7 +611,6 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // WDSANDBOXMARKER1119: + a log line naming BASH_SANDBOX_AGENTS; the list is read by scripts/bash-sandbox-sync.mjs
     'scripts/watchdog.sh': 2,
     'scripts/self-pace-gate.mjs': 1,
-    'scripts/notify.sh': 1,
     // WDSANDBOXMARKER1119: + a comment on the protected store/bash-sandbox directory
     // MAINEXTRAHOOKS1123: + 5 EXTRA_HOOKS_MAIN_AGENT_WRITE (comments, and the EXTRA_HOOKS_SWITCH constant that
     // mainExtraHooksWriteOn reads, an override-only mirror parity-tested above; the full deny texts are in the docs)
@@ -577,6 +620,9 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/hooks/persona-change-notify.py': 1,
     // DISCORDVOICE1204: a comment naming DISCORD_VOICE; the switch is read by scripts/patch-discord-plugin.py
     'scripts/install-voice.sh': 1,
+    // GSETTINGGROMZO1220: the setting-propose usage names OWNER_DRIVE_FOLDER; the helper files a proposal, it never reads
+    // or writes the setting (the server checks the key)
+    'scripts/lib/marveen_api.py': 1,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

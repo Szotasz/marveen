@@ -247,3 +247,14 @@ félrevezető kiírást ez a szakasz kezeli.
 fenti leírás a MEGFIGYELT viselkedésre és a saját kódunkra támaszkodik (a `TELEGRAM_STATE_DIR`-t a
 saját scriptjeink és az indítónk is így kezelik), nem a plugin implementációjára. Ha a plugin egy
 későbbi verzióban máshogy old fel, ez a szakasz elavulhat anélkül, hogy bármi látszana rajta.
+
+## Telegram Codex-ügynöknek
+
+A Codex-ügynöknek pontosan egy saját csatornája lehet: egy Telegram-bot. Ez az ügynök SAJÁT botja (saját tokennel), nem a telepítésé.
+
+- Beállítás `allowFrom`-mal (azok a felhasználó-azonosítók, akik írhatnak a botnak); párosítás nincs. A token és az `access.json` az ügynök saját csatornamappájában van (az ügynök mappájában, `.claude/channels/telegram/`). A `relay` sandbox-profil az ügynök teljes `.claude/` mappáját külön bejegyzéssel elrejti (a csatornaállapot ebben van; csak a csatornamappa elrejtése nem volt elég, mert a sandbox átnevezhette a szülőjét; az ügynök mappája írható, így az `agents/` elrejtése egymagában nem fedi le), így az ügynök nem olvashatja a tokenjét. Mindkét `codexSandbox`-profil (`relay` és `full-access`) működik; `full-access` alatt ez a határ nincs meg, ott az ügynök a saját tokenjét olvashatja.
+- Csak az engedélylistán álló privát chatek üzenetei érkeznek meg, minden profilban, és csak szöveg: média helyett egy „kimaradt” sor jön.
+- A `full-access` kockázata egyszerűen: az ügynöknek nincs sandboxa és nincsenek eszköz-kapui. Az engedélylista minden tagja írhat egy olyan ügynöknek, amely a gazdagép felhasználójának teljes jogával rendelkezik, ezért csak olyanokat vegyél fel a listára, akikre ezt rábíznád, és óvd a Telegram-fiókjukat: aki egyet birtokol közülük, az az ügynököt is irányítja.
+- A dashboard kérdezi le a botot, és minden üzenetet begépel az ügynök paneljébe. A híd az ügynökkel együtt indul és áll le, a dashboard újraindulása után pedig visszaáll.
+- Az ügynök a `marveen_telegram_reply` és a `marveen_telegram_typing` eszközzel válaszol.
+- Mellette a Gromzo is bekapcsolható. Minden más csatornát (Slack, Discord, Google Chat, Teams, extra csatornák) és a fő ügynököt továbbra is elutasítja ezzel: "Codex agents cannot own channel bindings".

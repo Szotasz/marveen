@@ -68,9 +68,10 @@ export interface GromzoAgentDeps {
   now: () => number
   /** GROMZOMAINAGENT1106: the main agent's launch state for its row (main-gromzo.ts); absent = 'idle'. */
   mainLaunchState?: () => string
-  /** GROMZOBRIDGEWIZARD1107: whether the main session shows a sign-in failure (its pane, reauth-detect.ts);
-   *  absent = unknown (the row says null). */
-  mainNeedsReauth?: () => boolean | null
+  /** GROMZOBRIDGEWIZARD1107, GAGENTAUTHHONESTY1218: what the agent's own session pane shows (reauth-detect.ts): a
+   *  sign-in failure, or channels that never started. null = no pane (no session, a failed capture): unknown.
+   *  Absent = unknown for every row. Asked for the main row always, for another row only while its switch is on. */
+  paneSignals?: (slug: string) => PaneSignals | null
   /** MXDAGENTSOCKID1106: the held agents and the agent.sock protection from ONE dash status call (statusFactsOf).
    *  When given, the list uses it instead of `held`, so a list load asks mxd once. */
   statusFacts?: () => Promise<{ held: Set<string>, protection: MxdProtection | null }>
@@ -165,9 +166,16 @@ export interface GromzoAgentRow {
    *  (added, refused, expired, used, or an error code such as consent_mismatch); null = none. The Bridge's wizard
    *  reads it so a lapsed request says so instead of falling back to the start button without a word. */
   lastResult: string | null
-  /** The main row only: the main session shows a sign-in failure ("Not logged in", 401, ...; reauth-detect.ts), so
-   *  it cannot answer on Gromzo even when mxd runs it. null on other rows and when unknown. */
+  /** The agent's session shows a sign-in failure ("Not logged in", 401, the rejected-sign-in startup notice;
+   *  reauth-detect.ts), so it cannot answer on Gromzo even when mxd runs it. null when unknown (no pane, or another
+   *  row with its switch off). GAGENTAUTHHONESTY1218: every row, no longer the main row only. */
   needsReauth: boolean | null
+  /** GAGENTAUTHHONESTY1218: the session's startup notice says its --channels were ignored, so no Gromzo message
+   *  reaches it. null when unknown, as needsReauth. */
+  channelDown: boolean | null
+  /** GMAINSLUGFIXDASH1217: the id is not one Gromzo binds (MXD_AGENT_SLUG_RE: at most 32 of [a-z0-9-]), so the enable
+   *  would be refused (slugRefusal). The panel says so BEFORE the click, with the remedy; the id itself cannot change. */
+  badSlug: boolean
 }
 
 export type GromzoAgentOutcome =
@@ -229,10 +237,21 @@ function remember(slug: string, outcome: GromzoAgentOutcome, now: number): Gromz
   lastResult.set(slug, { outcome, at: now })
   return outcome
 }
-/** The main row's needsReauth from the main session's pane (Dani 72997 m3): no pane (no session, a failed capture) is
- *  unknown (null), never "signed in"; a pane answers by the same markers as the dashboard's agent card. */
-export function needsReauthOfPane(pane: string | null, detect: (pane: string | null) => { needsReauth: boolean }): boolean | null {
-  return pane === null ? null : detect(pane).needsReauth
+/** What a row says about its session, from the session's pane. */
+export interface PaneSignals { needsReauth: boolean, channelDown: boolean }
+/** A row's signals from its session's pane (Dani 72997 m3): no pane (no session, a failed capture) is unknown (null),
+ *  never "signed in". A pane answers by the dashboard agent card's markers plus the startup notices
+ *  (GAGENTAUTHHONESTY1218): ignored channels are a channel down; the rejected-sign-in notice counts as needing a
+ *  sign-in ONLY together with the ignored channels (the measured failing pane shows both). Alone it changes nothing:
+ *  whether a healthy key-only install shows the same 401 notice is not measured (Samu's review 6418525965). */
+export function paneSignalsOf(
+  pane: string | null,
+  detect: (pane: string | null) => { needsReauth: boolean },
+  notices: (pane: string | null) => { authRejected: boolean, channelsIgnored: boolean },
+): PaneSignals | null {
+  if (pane === null) return null
+  const n = notices(pane)
+  return { needsReauth: detect(pane).needsReauth || (n.authRejected && n.channelsIgnored), channelDown: n.channelsIgnored }
 }
 /** The row's view of the last final answer: its state, or its error code; null when none within the TTL. */
 function lastResultOf(slug: string, now: number): string | null {
@@ -347,6 +366,11 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
   const prot = facts.protection
   const now = deps.now()
   dropExpired(now)
+  // GAGENTAUTHHONESTY1218: a pane capture per row only where it is read (the main row, a row switched on).
+  const signalsOf = (slug: string, wanted: boolean): Pick<GromzoAgentRow, 'needsReauth' | 'channelDown'> => {
+    const s = wanted && deps.paneSignals ? deps.paneSignals(slug) : null
+    return { needsReauth: s ? s.needsReauth : null, channelDown: s ? s.channelDown : null }
+  }
   const build = (): GromzoAgentRow[] => {
     // GROMZOMAINAGENT1106: the main row shows what is there (the .env id, mxd's held list, a pending consent,
     // the launch side), no longer a fixed "always on Gromzo".
@@ -357,7 +381,8 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
       mainLaunch: deps.mainLaunchState ? deps.mainLaunchState() : 'idle',
       protection: protectionOf(MAIN_AGENT_ID, deps.readFlag(MAIN_AGENT_ID), prot, now),
       lastResult: lastResultOf(MAIN_AGENT_ID, now),
-      needsReauth: deps.mainNeedsReauth ? deps.mainNeedsReauth() : null,
+      ...signalsOf(MAIN_AGENT_ID, true),
+      badSlug: !MXD_AGENT_SLUG_RE.test(MAIN_AGENT_ID),
     }]
     for (const slug of [...deps.agents()].sort()) {
       if (slug === MAIN_AGENT_ID) continue
@@ -374,7 +399,8 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
         mainLaunch: null,
         protection: protectionOf(slug, deps.readFlag(slug), prot, now),
         lastResult: lastResultOf(slug, now),
-        needsReauth: null,
+        ...signalsOf(slug, deps.readFlag(slug)),
+        badSlug: !MXD_AGENT_SLUG_RE.test(slug),
       })
     }
     return rows

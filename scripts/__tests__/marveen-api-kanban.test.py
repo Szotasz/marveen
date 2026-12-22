@@ -204,8 +204,11 @@ guard_def = re.search(r"SCHEDULE_ROUTE = '/api/schedules'", src)
 main_src = src[src.index('def main('):]
 guard_call = main_src.find('schedule_write_refused(method, path)')
 send_at = main_src.find('urllib.request.Request(')
-ok(paths and sched == ['/api/schedules', '/api/schedules'] and get_verb and guard_def and 0 <= guard_call < send_at,
-   'P13 INVARIANS: the schedule route only in the guard constant and the one GET verb; the guard runs before the send',
+# schedule-propose files an owner approval at the proposal route (a different route: nothing is written to a task);
+# that route may appear only in that verb.
+propose_verb = re.search(r"if verb == 'schedule-propose':\n(?:.*\n){0,16}?\s+return 'POST', '/api/schedule-proposals', ", src)
+ok(paths and sched == ['/api/schedules', '/api/schedule-proposals', '/api/schedules'] and propose_verb and get_verb and guard_def and 0 <= guard_call < send_at,
+   'P13 INVARIANS: the schedule route only in the guard constant and the one GET verb (the proposal route only in schedule-propose); the guard runs before the send',
    'sched=%r get_verb=%s guard=%s guard_call=%d send=%d' % (sched, bool(get_verb), bool(guard_def), guard_call, send_at))
 
 # --- P14-P16: the recipe sources name the helper, not a curl token header (source text) --------------
@@ -312,6 +315,67 @@ WRITE_VERBS = ['kanban-create', 'kanban-move', 'kanban-claim', 'kanban-release',
 ok('marveen-api.sh' in desc and all(v in desc for v in WRITE_VERBS),
    'P23 developer-junior profile: the description says marveen-api.sh also gives the kanban write verbs',
    'missing: %s' % [v for v in ['marveen-api.sh'] + WRITE_VERBS if v not in desc])
+
+# --- P24-P29: kanban-comment --automated and the read-only kanban-stuck verb ------------------------------
+# The comments route marks a comment automated only for a strict JSON true (src/web/routes/kanban.ts, KANBANSTUCKURES916),
+# and the stuck detector then skips it as a work-trace. A scheduled round's own notes need the flag; nothing else changes.
+cfile = fpath('auto.txt', 'kor jegyzet\n')
+rc, out, err, seen = run('kanban-comment', 'abcd1234', 'dani', cfile, '--automated')
+g, d = one(seen, 'POST', '/api/kanban/abcd1234/comments', {'author': 'dani', 'content': 'kor jegyzet\n', 'automated': True})
+strict_true = bool(seen) and seen[0]['body'].get('automated') is True  # 1 == True in Python: pin the JSON literal true
+ok(rc == 0 and g and strict_true, 'P24 kanban-comment --automated: "automated": true (the JSON literal) in the body',
+   'rc=%d %s strict_true=%s %s' % (rc, d, strict_true, err[:160]))
+
+rc, out, err, seen = run('kanban-comment', 'abcd1234', 'dani', cfile)
+ok(rc == 0 and len(seen) == 1 and 'automated' not in seen[0]['body'] and set(seen[0]['body']) == {'author', 'content'},
+   'P24b kanban-comment without --automated: no automated key at all, only author and content',
+   'rc=%d %r' % (rc, seen[0]['body'] if seen else None))
+
+rc, out, err, seen = run('kanban-comment', 'abcd1234', 'dani', cfile, '--automated', '--json',
+                         body='{"id":3,"content":"kor jegyzet\\n","automated":1}')
+ok(rc == 0 and len(seen) == 1 and seen[0]['body'].get('automated') is True and json.loads(out).get('content') == 'kor jegyzet\n',
+   'P24c kanban-comment --automated --json: both flags together, the answer printed whole', 'rc=%d %s %s' % (rc, out[:120], err[:120]))
+
+res = [run('kanban-comment', 'abcd1234', 'dani', cfile, flag) for flag in ('--automatic', '--automated=true')]
+ok(all(r[0] == 2 and not r[3] and 'unknown option' in r[2] for r in res),
+   'P24d kanban-comment: a misspelled --automated is an unknown option, exit 2, nothing sent',
+   ' | '.join('rc=%d n=%d %s' % (r[0], len(r[3]), r[2][:80].replace('\n', ' ')) for r in res))
+
+STUCK = '{"examined":4,"stuck":[{"id":"abcd1234","status":"in_progress","idle_days":5}],"params":{"planned_days":7,"active_days":3}}'
+rc, out, err, seen = run('kanban-stuck', '--planned-days', '7', '--active-days', '3', body=STUCK)
+g, d = one(seen, 'GET', '/api/kanban/stuck?planned_days=7&active_days=3', None)
+ok(rc == 0 and g and out.strip() == STUCK, 'P25 kanban-stuck: GET /api/kanban/stuck?planned_days=7&active_days=3, the raw JSON on stdout',
+   'rc=%d %s out=%r %s' % (rc, d, out[:160], err[:160]))
+
+rc, out, err, seen = run('kanban-stuck', body=STUCK)
+g, d = one(seen, 'GET', '/api/kanban/stuck', None)
+rc2, out2, err2, seen2 = run('kanban-stuck', '--json', '--active-days', '14', body=STUCK)
+g2, d2 = one(seen2, 'GET', '/api/kanban/stuck?active_days=14', None)
+ok(rc == 0 and g and rc2 == 0 and g2 and out == out2 and out.strip() == STUCK,
+   'P25b kanban-stuck: no option sends no query (the server defaults); one option only that one; --json prints the same',
+   '%s | %s | same=%s' % (d, d2, out == out2))
+
+bad = ['0', '-1', '1.5', 'abc', '', '7\n', '007', '1e3', '123456', '+3', ' 3']
+res = [(v, run('kanban-stuck', '--planned-days', v)) for v in bad] + [(v, run('kanban-stuck', '--active-days', v)) for v in bad]
+ok(all(r[0] == 2 and not r[3] and 'positive whole number' in r[2] for v, r in res),
+   'P26 kanban-stuck: a day count that is not a positive whole number exits 2, nothing sent',
+   ' | '.join('%r rc=%d n=%d' % (v, r[0], len(r[3])) for v, r in res if not (r[0] == 2 and not r[3])))
+
+cases = [('--planned_days', '7'), ('--days', '3'), ('--planned-days',), ('extra',), ('--planned-days', '7', '--planned-days', '8'),
+         ('--json', '--json'), ('--planned-days', '--active-days', '3')]
+res = [(c, run('kanban-stuck', *c)) for c in cases]
+ok(all(r[0] == 2 and not r[3] for c, r in res),
+   'P27 kanban-stuck: an unknown option, a missing value, an extra argument or a repeated option exits 2, nothing sent',
+   ' | '.join('%r rc=%d n=%d' % (c, r[0], len(r[3])) for c, r in res if not (r[0] == 2 and not r[3])))
+
+rc, out, err, seen = run('kanban-stuck', '--planned-days', '7', status=400, body='{"error":"invalid planned_days/active_days"}')
+ok(rc == 1 and len(seen) == 1 and 'HTTP 400' in err, 'P28 kanban-stuck: a refusal from the server is exit 1, the body on stderr',
+   'rc=%d n=%d %s' % (rc, len(seen), err[:160]))
+
+rc, out, err, seen = run('kanban-stuck', status=403, body='{"error":"this agent has a scoped board"}')
+ok(rc == 1 and len(seen) == 1 and 'HTTP 403' in err and not out.strip(),
+   'P29 kanban-stuck: a 403 (e.g. a board-scoped agent) is a failure, never an empty result',
+   'rc=%d n=%d out=%r %s' % (rc, len(seen), out[:80], err[:160]))
 
 SRV.shutdown()
 print('FAIL: %d' % len(FAILS) if FAILS else 'OK')

@@ -256,6 +256,41 @@ describe('getUpdates error classification', () => {
   })
 })
 
+describe('getUpdates abort signal', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('A1 an already aborted signal reaches fetch aborted', async () => {
+    const seen: boolean[] = []
+    vi.stubGlobal('fetch', vi.fn((_url: unknown, init: { signal: AbortSignal }) => {
+      seen.push(init.signal.aborted)
+      return Promise.reject(new Error('aborted'))
+    }))
+    const ac = new AbortController()
+    ac.abort()
+    await expect(getUpdates('tok', 1, 30, 100, ac.signal)).rejects.toMatchObject({ kind: 'transient' })
+    expect(seen).toEqual([true])
+  })
+
+  it('A2 aborting the signal during the long poll aborts the request', async () => {
+    const signals: AbortSignal[] = []
+    vi.stubGlobal('fetch', vi.fn((_url: unknown, init: { signal: AbortSignal }) => {
+      signals.push(init.signal)
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    }))
+    const ac = new AbortController()
+    const p = getUpdates('tok', 1, 30, 100, ac.signal)
+    expect(signals).toHaveLength(1)
+    expect(signals[0].aborted).toBe(false)
+    ac.abort()
+    // The client's own read timer would also abort after (30 + 10) s; the abort must come from the signal, well before.
+    const slow = new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('not aborted by the signal')), 2000) })
+    await expect(Promise.race([p, slow])).rejects.toMatchObject({ kind: 'transient' })
+    expect(signals[0].aborted).toBe(true)
+  })
+})
+
 // ---- backoff (pure) -----------------------------------------------------
 
 describe('backoff', () => {

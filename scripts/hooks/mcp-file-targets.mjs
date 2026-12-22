@@ -51,6 +51,36 @@ const KNOWN = new Map([
   ['meshy_download_model', { file: ['save_to'], dirOf: ['save_to'], required: true }],
 ])
 
+// GDRIVELOCALPATHSECRET1219 (Marveen 105392, Dani 47488): an uploader READS a local file and sends it off the machine
+// (a Drive upload, an image placed in a Doc or a slide, a mail attachment). Its source paths are reported apart, as
+// `uploads`, so a gate can judge them as an outbound read for every caller; the class above and its targets stay as
+// they were. Known uploaders by tool name (lower case), with the keys whose value (a string or a list of strings) is a
+// local source: the Drive server (@piotr-agier/google-drive-mcp 2.16.0) and the Gmail server
+// (@gongrzhe/server-gmail-autoauth-mcp 1.1.11, SendEmailSchema: "List of file paths to attach to the email").
+const UPLOAD_KEYS = new Map([
+  ['uploadfile', ['localPath']],
+  ['uploadpdfwithsplit', ['localPath']],
+  ['insertlocalimage', ['localImagePath']],
+  ['insertslideslocalimage', ['localImagePath']],
+  ['replaceslideimage', ['localImagePath']],
+  ['send_email', ['attachments']],
+  ['draft_email', ['attachments']],
+])
+// ...and by name, as the writer words do: a tool named for an upload or an attachment, on any server
+const UPLOADER_WORDS = new Set(['upload', 'uploads', 'attach', 'attachment', 'attachments'])
+export function isUploader(tool) {
+  return UPLOAD_KEYS.has(String(tool ?? '').toLowerCase()) || toolWords(tool).some((w) => UPLOADER_WORDS.has(w))
+}
+// ...and a generic name on one known server only (Dani 47499): a channel plugin's reply sends its `files` (absolute
+// paths) as attachments, and the telegram 0.0.6 and discord 0.0.4 plugins guard only their own state dir
+// (server.ts assertSendable); slack-channel 0.1.0 has its own root allowlist, judged here too. "reply" alone is on
+// many servers, so the pair names it, as INBOX_DOWNLOADERS does below.
+const UPLOAD_PAIRS = new Map([
+  ['plugin_telegram_telegram__reply', ['files']],
+  ['plugin_discord_discord__reply', ['files']],
+  ['plugin_slack-channel_slack__reply', ['files']],
+])
+
 // A channel plugin's download_attachment (MCPWRITEGATE1104 regression, Iris 70079) shares the Gmail tool's name but
 // takes no path at all: it writes into the plugin's own inbox under a name the plugin builds (Slack:
 // <ts>_<sanitised name>, Telegram: <time>-<unique id>.<ext>, Discord the same shape, Gromzo: a file per
@@ -192,5 +222,23 @@ export function mcpFileTargets(toolName, toolInput) {
     && !/^[-+]?\d+(?:[.,]\d+)?$/.test(v) && !looksLikePath(v, cls)))]
   // every leaf naming the dashboard DB by name, whatever the class (Dani 68192 (1)): judged for every caller
   const dbNamed = values.some((v) => /(?:^|\/)claudeclaw\.db(?:-wal|-shm|-journal)?$/i.test(fileUriPath(v.trim())))
-  return { server: parsed.server, tool: parsed.tool, cls, known: !!known, targets, missingPath, truncated, dbNamed, bare }
+  // an uploader's sources: its known keys' values (a bare name too: '.env' is relative to the server's cwd), and every
+  // leaf that would be a writer's path candidate, whatever its key. A missing source is no deny (no local file read).
+  const pair = `${parsed.server}__${parsed.tool}`.toLowerCase()
+  const uploader = isUploader(parsed.tool) || UPLOAD_PAIRS.has(pair)
+  const uploads = []
+  if (uploader) {
+    const want = new Set((UPLOAD_KEYS.get(parsed.tool.toLowerCase()) ?? UPLOAD_PAIRS.get(pair) ?? []).map(keyNorm))
+    const own = toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)
+      ? Object.entries(toolInput).filter(([k]) => want.has(keyNorm(k))).flatMap(([, v]) => (Array.isArray(v) ? v : [v])) : []
+    // a leaf outside the known keys counts only with no whitespace: a message or a letter body that MENTIONS a path
+    // ("store/... ne masold") is text, not a source; a known key's value counts whatever it holds. A pair's schema is
+    // known (UPLOAD_PAIRS): only its key counts, so a reply whose whole text is one path attaches nothing (Samu 105451)
+    const leafPaths = UPLOAD_PAIRS.has(pair) ? [] : values.filter((x) => !/\s/.test(x) && looksLikePath(x, 'writer'))
+    for (const v of [...own.filter((x) => typeof x === 'string' && x.trim()), ...leafPaths]) {
+      const p = fileUriPath(String(v).trim())
+      if (p && !uploads.includes(p)) uploads.push(p)
+    }
+  }
+  return { server: parsed.server, tool: parsed.tool, cls, known: !!known, targets, missingPath, truncated, dbNamed, bare, uploader, uploads }
 }

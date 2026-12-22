@@ -526,8 +526,12 @@ if (isInvokedDirectly()) {
   // Audited, not silent: the quarantine tier is the one grant a main agent
   // cannot obtain, so every use of it leaves a line next to the denials. The
   // other tiers are the ordinary allowlist and stay quiet.
+  // The open reader posture (quarantine_reader_posture: "denylist") is logged the same way: a read of a host nobody
+  // listed is exactly the one an owner may want to look up afterwards.
   if (decision.tier === 'quarantine') {
     logLine('ALLOWED_QUARANTINE', url, 'reason="quarantine-reader tier"', '', agentType)
+  } else if (decision.tier === 'quarantine-open') {
+    logLine('ALLOWED_QUARANTINE', url, 'reason="quarantine-reader open posture"', '', agentType)
   }
   allow()
 }

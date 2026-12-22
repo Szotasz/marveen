@@ -148,11 +148,11 @@ describe('(c) ensureAgentHooks on a sub-agent', () => {
   }
   beforeEach(() => rmSync(join(ROOT, 'agents'), { recursive: true, force: true }))
 
-  it('a fresh agent: the template\'s 4 fail-closed entries come out with onFailure, the fail-open ones without', () => {
+  it('a fresh agent: the template\'s 5 fail-closed entries come out with onFailure, the fail-open ones without', () => {
     expect(ensureAgentHooks(NAME, scopes())).toBe(true)
     const s = read()
     const { marked: m, other } = expectOnlyMarkedBlock(s, 'fresh')
-    expect(m).toBe(4)
+    expect(m).toBe(5)
     expect(other).toBeGreaterThan(5)
     // the fail-open template hooks are there, and without the field (a "block" on the resizer would stop every Read)
     for (const script of ['channel-image-resize.sh', 'memory-frontmatter-gate.py', 'googlechat-thread-guard.py', 'marveen-commands.py']) {
@@ -178,7 +178,7 @@ describe('(c) ensureAgentHooks on a sub-agent', () => {
     expect(ensureAgentHooks(NAME, scopes())).toBe(true)
     const s = read()
     const { marked: m } = expectOnlyMarkedBlock(s, 'upgraded')
-    expect(m).toBe(6)
+    expect(m).toBe(7) // the template's 5 plus the two spawn-written gates
     expect(commandCounts(s)).toEqual(before)
     // converged: the next boot writes nothing
     expect(ensureAgentHooks(NAME, scopes())).toBe(false)
@@ -238,18 +238,20 @@ describe('(c2) upgradeLegacyHookCommands: a template hook that moved from fail-c
     const s = JSON.parse(readFileSync(agentSettingsPath(NAME), 'utf-8')) as Record<string, unknown>
     const mfg = handlers(s).filter((h) => String(h.command).includes('memory-frontmatter-gate.py'))
     expect(mfg).toEqual([openForm()])
-    expect(expectOnlyMarkedBlock(s, 'downgraded').marked).toBe(4)
+    expect(expectOnlyMarkedBlock(s, 'downgraded').marked).toBe(5)
     expect(ensureAgentHooks(NAME, scopes)).toBe(false)
   })
 })
 
 describe('(d) the tracked main settings and the template', () => {
-  it('.claude/settings.json: every marked handler says "block" (22), no other handler has onFailure', () => {
+  it('.claude/settings.json: every marked handler says "block" (26), no other handler has onFailure', () => {
     const s = JSON.parse(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')) as Record<string, unknown>
-    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(22)
+    // 24 since REVFOLLOW3564T65-1218: the copy gate on the Teams reply/edit_message/create_poll tools.
+    // 25 since GROMZOCOPYGATE1218: the copy gate on the gromzo-channel reply tool.
+    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(26)
   })
-  it('templates/settings.json.template: every marked handler says "block" (4), no other handler has onFailure', () => {
-    expect(expectOnlyMarkedBlock(JSON.parse(tplText()), 'template').marked).toBe(4)
+  it('templates/settings.json.template: every marked handler says "block" (5), no other handler has onFailure', () => {
+    expect(expectOnlyMarkedBlock(JSON.parse(tplText()), 'template').marked).toBe(5)
   })
 })
 
@@ -335,7 +337,7 @@ describe('(f) the mark passes in the settings writers', () => {
     const old = resolvedTemplate()
     for (const h of handlers(old)) delete h.onFailure
     const tplMarked = handlers(old).filter(marked).map((h) => String(h.command))
-    expect(tplMarked.length).toBe(4) // positive control: the template carries marked gates the injectors do not write
+    expect(tplMarked.length).toBe(5) // positive control: the template carries marked gates the injectors do not write
     const foreignGate = hookCommand(join(ROOT, 'scripts', 'hooks', 'npm-symlink-gate.mjs'))
     expect(foreignGate).toContain(FAIL_CLOSED_MARK)
     const pre = (old.hooks as Record<string, Group[]>).PreToolUse

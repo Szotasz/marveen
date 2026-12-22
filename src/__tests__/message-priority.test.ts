@@ -410,6 +410,16 @@ describe('review point 1: system and owner rows rank above a peer high, so a pri
     expect(getPendingMessages('rang-celpont').map((m) => m.id)).toEqual([sys.id, high.id, ...normals.map((m) => m.id)])
     expect(claimPendingForAgent('rang-celpont', 2).map((m) => m.id)).toEqual([sys.id, high.id])
   })
+  it('an owner-alert row goes ahead of a peer high row; a notify-script row waits behind it, FIFO with the plain rows (NOTIFYGROMZOFOLLOW1218, Dani 46713)', () => {
+    const normals = fillQueue('riaszt-celpont', 2)
+    const script = createAgentMessage('notify-script', 'riaszt-celpont', 'napi jelentés')
+    setCreated(script.id, nowSec() - 5)
+    const alert = createAgentMessage('owner-alert', 'riaszt-celpont', 'a mentés nem futott le')
+    setCreated(alert.id, nowSec() - 10)
+    const high = createAgentMessage('kuldo-x', 'riaszt-celpont', 'peer high', null, null, { priority: 1 })
+    setCreated(high.id, nowSec() - 30)
+    expect(getPendingMessages('riaszt-celpont').map((m) => m.id)).toEqual([alert.id, high.id, ...normals.map((m) => m.id), script.id])
+  })
 
   it('⛔ an owner message from the dashboard compose (no priority field) goes ahead of a peer high row, even an older one', async () => {
     const normals = fillQueue(MAIN_AGENT_ID, 3)
@@ -451,9 +461,16 @@ describe('review point 1: system and owner rows rank above a peer high, so a pri
     expect(COORDINATOR_SENDER_ID).toBe(COORDINATOR_AGENT_ID)
     expect(voiceChannelSenderId()).toBe(VOICE_CHANNEL_AGENT_ID)
     expect(rankedSenders()).toEqual(expect.arrayContaining(['system', COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID, OWNER_NAME.trim()]))
+    expect(rankedSenders()).toContain('telegram-codex-owner')
+    expect(rankedSenders()).not.toContain('telegram-codex')
     expect(deliveryRank({ priority: 0, from_agent: 'system' })).toBe(2)
     expect(deliveryRank({ priority: 0, from_agent: 'kuldo-x' })).toBe(0)
     expect(deliveryRank({ priority: 1, from_agent: 'kuldo-x' })).toBe(1)
+    // NOTIFYGROMZOFOLLOW1218 (Dani 46713): the owner-alert relay ranks like 'system'; notify-script does not
+    expect(rankedSenders()).toContain('owner-alert')
+    expect(rankedSenders()).not.toContain('notify-script')
+    expect(deliveryRank({ priority: 0, from_agent: 'owner-alert' })).toBe(2)
+    expect(deliveryRank({ priority: 0, from_agent: 'notify-script' })).toBe(0)
     const sys = { id: 2, created_at: 400, priority: 0, from_agent: 'system' }
     const high = { id: 3, created_at: 300, priority: 1, from_agent: 'kuldo-x' }
     const normal = { id: 1, created_at: 100, priority: 0, from_agent: 'kuldo-y' }

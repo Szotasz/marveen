@@ -2680,7 +2680,7 @@
           </div>
           <div class="form-group">
             <label for="agentName" data-i18n="common.name">Név</label>
-            <input type="text" id="agentName" placeholder="pl. kutató, copywriter, fejlesztő" data-i18n-placeholder="agents.create.name_ph">
+            <input type="text" id="agentName" maxlength="32" placeholder="pl. kutató, copywriter, fejlesztő" data-i18n-placeholder="agents.create.name_ph">
           </div>
           <div class="form-group">
             <label for="agentDesc" data-i18n="agents.wizard.desc_label">Írd le szabadon, mit szeretnél hogy csináljon ez az ügynök</label>
@@ -2725,10 +2725,12 @@
                 <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
                 <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
-                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-6[1m]" data-i18n="agents.model.opus56_1m">Opus 5.6 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
                 <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus, alapértelmezett)</option>
-                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-sonnet-5-6" data-i18n="agents.model.sonnet56">Sonnet 5.6 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
                 <option value="claude-sonnet-4-6" data-i18n="agents.model.sonnet46">Sonnet 4.6 (gyors és okos)</option>
                 <option value="claude-haiku-5-5" data-i18n="agents.model.haiku55">Haiku 5.5 (legújabb Haiku, leggyorsabb)</option>
@@ -2824,6 +2826,11 @@
 
         <!-- Tab: Overview -->
         <div class="tab-panel" id="tabOverview">
+          <div class="tg-notice agent-no-channel-notice" id="agentNoChannelNotice" role="status" hidden>
+            <span data-i18n="agents.no_channel.text">Nincs csatorna bekötve. Az ügynök enélkül is használható, de Telegramról vagy más csatornáról nem lehet neki írni.</span>
+            <button type="button" class="btn-secondary btn-compact" id="agentNoChannelConnect" data-i18n="agents.no_channel.connect">Csatorna bekötése</button>
+            <button type="button" class="modal-close" id="agentNoChannelClose" aria-label="Bezárás" data-i18n-aria-label="common.btn.close">&times;</button>
+          </div>
           <div class="detail-top">
             <div class="detail-avatar-wrap">
               <div class="detail-avatar" id="agentDetailAvatar"></div>
@@ -2926,10 +2933,12 @@
                 <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
                 <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
-                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-6[1m]" data-i18n="agents.model.opus56_1m">Opus 5.6 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
                 <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus, alapértelmezett)</option>
-                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-sonnet-5-6" data-i18n="agents.model.sonnet56">Sonnet 5.6 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
                 <option value="claude-sonnet-4-6" data-i18n="agents.model.sonnet46">Sonnet 4.6 (gyors és okos)</option>
                 <option value="claude-haiku-5-5" data-i18n="agents.model.haiku55">Haiku 5.5 (legújabb Haiku, leggyorsabb)</option>
@@ -2948,6 +2957,7 @@
               <optgroup label="🔧 Egyéni szolgáltató" id="editAgentModelCustomProviderGroup" style="display:none">
               </optgroup>
             </select>
+            <div id="editAgentNewerModel" class="model-newer-row" hidden></div>
             <p class="model-cli-hint" id="editAgentModelCliHint" style="display:none;font-size:12px;color:var(--muted,#888);margin:4px 0 0"></p>
             <p id="editAgentModelProviderMissing" hidden style="font-size:12px;color:var(--danger);margin:4px 0 0" data-i18n="agents.model.provider_missing">Ez a szolgáltató már nem létezik, ezért az ügynök nem indul el. Válassz másik modellt.</p>
             <div id="editAgentModelCustomModelRow" style="display:none;margin-top:6px">
