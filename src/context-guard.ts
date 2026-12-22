@@ -711,6 +711,9 @@ export interface GuardInputs {
   /** BGWAIT1222: all of that background work was positively seen to only wait
    *  (heavy-job-owner backgroundShellsOnlyWait). Absent or false = not known. */
   backgroundWaitOnly?: boolean
+  /** BGWAIT1222: a check between two sweeps (a written handoff is looked at every minute). It does not count as a
+   *  measurement of the size stand-down, which confirms over whole sweeps. */
+  betweenSweeps?: boolean
   /** Session is ready to receive a prompt (post-restart readiness). */
   sessionReady: boolean
   /** Current HANDOFF.md mtime (ms), or null when the file does not exist. */
@@ -1757,7 +1760,7 @@ export function decideGuard(
       if (state.sizeSequence) {
         const band = cfg.actPct - STAND_DOWN_MARGIN
         if (inputs.pct !== null && inputs.pct < band) {
-          const streak = (state.sizeLowStreak ?? 0) + 1
+          const streak = (state.sizeLowStreak ?? 0) + (inputs.betweenSweeps ? 0 : 1)
           const measured = `${Math.round(inputs.pct * 100)}% < ${Math.round(band * 100)}%`
           if (streak >= STAND_DOWN_CONFIRM_SWEEPS) {
             return cooldown(

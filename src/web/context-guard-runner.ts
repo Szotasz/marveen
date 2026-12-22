@@ -1203,7 +1203,7 @@ export function restartLossLine(
  */
 export const RESTART_TURN_QUIET_MS = 20_000
 
-async function checkAgent(name: string, nowMs: number): Promise<void> {
+async function checkAgent(name: string, nowMs: number, betweenSweeps = false): Promise<void> {
   if (!contextGuardSupportsEngine(readAgentEngineConfigSafe(name).engine)) return
   const cfg = readContextGuardConfig(name)
   const state = guardStates.get(name) ?? INITIAL_GUARD_STATE
@@ -1385,6 +1385,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
 
   const inputs: GuardInputs = {
     nowMs,
+    betweenSweeps,
     running,
     // The proactive tiers own this field, and it stays gated on cfg.enabled
     // exactly as before: the await-handoff `pct >= hardPct` arm and the
@@ -2046,7 +2047,7 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     try {
       for (const [name, st] of [...guardStates]) {
         if (st.phase !== 'await-handoff' || !handoffWrittenSinceRequest(st, handoffMtime(name))) continue
-        try { await checkAgent(name, Date.now()) } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
+        try { await checkAgent(name, Date.now(), true) } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
         await closeEpisodesAfterSweep(name)
       }
     } finally {
