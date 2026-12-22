@@ -1262,6 +1262,13 @@ describe('an array assignment element reaching a recorded path', () => {
       `d=${d}; export PATH=$d:$PATH; install.sh`, `p=${d}:$PATH; PATH=$p install.sh`, `for d in ${d}; do PATH=$d:$PATH; done; install.sh`,
       `cd ${D()} && PATH=dl:$PATH install.sh`, `cd ${d} && PATH=.:$PATH install.sh`, `cd ${d} && PATH=:$PATH install.sh`, `cd ${d} && export PATH=$PWD:$PATH && install.sh`, `cd ${D()} && PATH=\${PWD}/dl:$PATH install.sh`, `(export PATH=${d}:$PATH; install.sh)`,
       `sh -c "PATH=${d}:$PATH; install.sh"`])
+    // `$(pwd)` is the current directory, after a cd too, and in a variable
+    deniedAll(file, [`cd ${D()} && PATH=$(pwd)/dl:$PATH install.sh`, `cd ${D()} && PATH="$(pwd)/dl:$PATH" install.sh`, `cd ${d} && export PATH=$PATH:$(pwd); install.sh`,
+      `cd ${D()} && PATH=\`pwd\`/dl:$PATH install.sh`, `cd ${D()} && PATH=$( pwd -P )/dl:$PATH make`, `cd ${D()} && path=($(pwd)/dl $path); install.sh`,
+      `cd ${D()}; sh -c 'PATH=$(pwd)/dl:$PATH; install.sh'`,
+      `cd ${D()}; S=sh; $S -c 'PATH=$(pwd)/dl:$PATH; install.sh'`, `cd ${D()}; S=sh; $S -c 'T=bash; $T -c "PATH=$(pwd)/dl:$PATH install.sh"'`])
+    const rel = join(D(), 'dl').slice(W.length + 1)
+    deniedAll(file, [`PATH=$(pwd)/${rel}:$PATH install.sh`, `PATH=$(pwd)/x:$(pwd)/${rel}:$PATH make`, `d=$(pwd)/${rel}; PATH=$d:$PATH install.sh`, `cd $(pwd)/${rel} && PATH=.:$PATH install.sh`])
     const link = join(D(), 'lnk')
     symlinkSync(join(D(), 'dl'), link)
     try { deniedAll(file, [`PATH=${link}:$PATH install.sh`]) } finally { rmSync(link) }
@@ -1269,6 +1276,8 @@ describe('an array assignment element reaching a recorded path', () => {
   it('stays free where PATH takes another folder, or a word only names PATH', () => inDl((_dir, file) => {
     for (const cmd of [`PATH=${D()}/x:$PATH install.sh`, `bash -c 'MYPATH=${D()}/dl; ls'`, `bash -c 'path=${D()}/dl; ls'`, `export PATH=/opt/homebrew/bin:$PATH; ls`, `export PATH=$PATH; ls`, `path=(/usr/bin $path); ls`,
       `MYPATH=${D()}/dl; ls`, `echo PATH=${D()}/dl:$PATH`, `PATH=/usr/bin:/bin ls ${D()}/dl`]) expect(inEnv(cmd, file).allow, cmd).toBe(true)
+    for (const cmd of [`cd ${D()}/dl && echo $(pwd); ls`, `PATH=$(pwd)/node_modules/.bin:$PATH tsc`, `cd ${D()} && PATH=$(pwd)/x:$PATH install.sh`,
+      `cd ${D()} && cat $(pwd)/dl/install.sh`]) expect(inEnv(cmd, file).allow, cmd).toBe(true)
     // `$PATH` itself is no new folder, also in a folder that holds a recorded file
     for (const cmd of [`cd ${D()}/dl && export PATH=$PATH:/usr/sbin; ls`, `cd ${D()}/dl && PATH=/x:\${PATH} ls`]) expect(inEnv(cmd, file).allow, cmd).toBe(true)
     // a recorded folder is no program: its parent on PATH offers nothing of it
