@@ -78,6 +78,8 @@ when every segment is a plain reader, a `sed -i` of substitutions and deletes on
 node on a script file that nothing is fed to (GATENARROW1222): `sed -i 's|a .*|b|' note.md; bash scripts/x.sh note.md`.
 What that script does with the note is the limit of any script file. A reader behind `timeout`, `nice` or `flock` is read
 as that reader; the lock file is a write, and `flock LOCK -c CODE` a shell.
+A value written onto its short option (`sort -o<path>`) is read as that path. Where the quoting does not resolve, a
+directory-changing command in a quoted substitution is judged by the folder its variable holds.
 The same list holds the instruction surfaces a session loads at its start (INSTRSURFACE1118): the CLAUDE.md,
 CLAUDE.local.md and .claude/CLAUDE.md files and the .claude/{rules,skills,commands,agents,output-styles} trees of
 the install root and of each ancestor of it the user may write, ~/.claude/CLAUDE.md and

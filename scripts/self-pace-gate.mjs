@@ -2991,7 +2991,8 @@ const FLAT_SUBST_RX = /\$\(([^()'"`$\\]*)\)/g
 const VAR_SUBST_RX = /\$\(\s*((?:date|basename|dirname)(?=[\s)])[^()'"`\\<>|;&]*)\)/g
 const PLAIN_VAR_RX = /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/g
 function resolveFlatSubst(cmd, opts) {
-  const keep = (inner) => strongRef(scheduleSurfaceRefs(inner, opts)) || opts?.keepSubst?.(inner)
+  // the first `)` ends the substitution only when it is no part of a comment, a heredoc body or a case pattern in it
+  const keep = (inner) => /(?:^|[\s;&|<>])#|<<|(?:^|[\s;&|])case\s/.test(inner) || strongRef(scheduleSurfaceRefs(inner, opts)) || opts?.keepSubst?.(inner)
   return cmd
     .replace(FLAT_SUBST_RX, (full, inner) => {
       // opts.keepSubst: a caller's own reference (db-write-gate: a protected install

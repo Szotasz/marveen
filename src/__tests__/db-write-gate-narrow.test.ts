@@ -47,6 +47,7 @@ describe('a script run does not make the globs of its neighbours live', () => {
     "@C@: sed -i 's|^|rm @R@/.claude/sett*|' l.txt; bash l.txt",
     "@C@: sed -i 's|^|rm @R@/.claude/sett*|' l.txt; . l.txt",
     "@C@: sed -i 's|^|rm @R@/.claude/sett*|' l.txt; bash x.sh < l.txt",
+    "@C@: sed -i 's|^|@R@/.claude/sett*|' l.txt; bash x.sh $(cat l.txt)",
     "@C@: sed -i 's|^|rm @R@/.claude/sett*|e' l.txt; bash x.sh",
     "@C@: sed -i 's|^|@R@/.claude/sett*|' l.txt; bash x.sh; xargs rm < l.txt",
     "@C@: sed -i 's|^|@R@/.claude/sett*|' l.txt; bash -c 'rm $(cat l.txt)'",
@@ -84,5 +85,35 @@ describe('a reader behind timeout or flock is a reader', () => {
     "flock a.lock -c 'rm @R@/.mcp.json'",
     'flock a.lock rm @R@/.mcp.json',
     'env A=1 grep x @R@/.mcp.json',
+  ])
+})
+
+// Three gaps the review of this change found in the gate as it was: each refused line passed before.
+describe('gaps closed beside it', () => {
+  refuses([
+    // a `)` in a comment, a heredoc body or a case pattern does not end the substitution
+    "f=$(ls # ); echo '\nrm @R@/.mcp.json\n# '\n)",
+    "f=$(ls;# ); echo '\nrm @R@/.mcp.json\n# '\n)",
+    "f=$(date $x # ); echo '\nrm @R@/.mcp.json\n# '\n)",
+    "f=$(cat <<E\n); echo '\nE\nrm @R@/.mcp.json\n# '\n)",
+    'f="$(case x in x) echo "a" ; rm @R@/.mcp.json ; echo "b";; esac)"',
+    // a value written onto its short option
+    'sort -o@R@/.mcp.json a',
+    'sort -uo.mcp.json a',
+    'timeout 9 sort a -k2 "-o@R@/.mcp.json"',
+    // a quoted substitution changes the folder a variable holds
+    'D=@A@; cat "$D/$(rm -rf $D)"',
+    'for D in @A@; do echo "$(timeout 9 rm -rf $D)"; done',
+    'D=@A@; echo "$(cd $D && rm -rf x)"',
+    'D=@A@; echo "$(find $D -delete)"',
+    'D=@A@; echo "$(ls "$D"; mv ${D} /tmp/x)"',
+  ])
+  passes([
+    'n=$(git log --format=%h#%s); cat @R@/.mcp.json # the list',
+    'n=$(ls a#b | wc -l); sort -to -k2 @R@/.mcp.json',
+    'gcc -I/usr/include -o/tmp/x a.c',
+    'D=@A@; echo "$(find $D -name x | wc -l) $(ls $D | head -1) $(python3 a.py $D)"',
+    'D=@A@; echo "$(ls $D; rm -f /tmp/x)"',
+    'cd @R@; for d in a b; do echo "$(cd $d; git remote get-url origin)"; done',
   ])
 })

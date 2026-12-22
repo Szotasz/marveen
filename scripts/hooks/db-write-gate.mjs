@@ -1644,6 +1644,14 @@ function hitsIn(text, ctx) {
     const why = {}
     const c = classifyWord(w, ctx, why)
     if (c) hits.push({ word: w.split(CUT_SUBST).join('$').replace(/\u0000[^\u0000]*\u0000/g, '$(...)'), kind: c, ...(why.expr ? { expr: true } : {}) })
+    // a value written onto its short option, alone or in a cluster (`sort -uo<path>`): the letters are not told apart, so
+    // every split counts, and only a path that is itself protected
+    const glued = /^-[A-Za-z]+/.exec(w)
+    for (let k = 2; glued && k <= glued[0].length && k < w.length; k++) {
+      const v = w.slice(k)
+      const kind = isCandidate(v, ctx) ? classifyWord(v, ctx) : null
+      if (kind === 'exact' || kind === 'under') { hits.push({ word: v, kind }); break }
+    }
   }
   return hits
 }
@@ -4604,6 +4612,7 @@ export function installFileDeny(command, opts = {}) {
     for (const s of subs) outer = outer.split('$(' + s + ')').join(' ').split('`' + s + '`').join(' ')
     const c = { ...ctx }
     const cwds = [c.cwd]
+    const named = [] // the names that hold such a directory: a substitution may read it, not change it (`D=<dir>; cat "$(rm -rf $D)"`)
     // Every command is measured from EVERY cwd the reading has passed, the caller's included: the rough reading follows
     // each cd unconditionally (one in a subshell, or after || / &&, may not run, Dani 57400), so a cd followed wrongly
     // can only make it stricter.
@@ -4612,13 +4621,26 @@ export function installFileDeny(command, opts = {}) {
       const line = words.map((w) => w.value).join(' ')
       for (const cwd of cwds) {
         const at = { ...ctx, cwd, cwdInsideDir: insideDir(cwd) }
-        if (hitsIn(line, at).some((h) => h.kind !== 'ancestor') || writes(words, at)) return false
+        const hits = hitsIn(line, at)
+        if (hits.some((h) => h.kind !== 'ancestor') || writes(words, at)) return false
+        if (hits.length) for (const n of words[0].value === 'for' ? [words[1]?.value] : words.map((w) => ASSIGN_RX.exec(w.value)?.[1])) if (n) named.push(n)
       }
       if (!['cd', 'pushd', 'popd'].includes(words[0].value)) continue
       cwdAfterSegment(line, c)
       if (!c.cwd) return false
       if (!cwds.includes(c.cwd)) cwds.push(c.cwd)
     }
+    const usesNamed = (t) => named.some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(t))
+    if (subs.some((s) => {
+      let inNamed = false
+      return roughCommands(s).some((all) => {
+        const w = peelWrappers(all) ?? all
+        const n = commandName(w)
+        const uses = usesNamed(w.map((v) => v.value).join(' '))
+        if (uses && (n === 'cd' || n === 'pushd')) inNamed = true
+        return (uses || inNamed) && DIR_CHANGERS.has(n) && (n !== 'find' || w.some((v) => /^-(?:exec|ok|delete|fprint|fls)/.test(v.value)))
+      })
+    })) return false
     return !subs.some((s) => cwds.some((cwd) => {
       const at = { ...ctx, cwd, cwdInsideDir: insideDir(cwd) }
       return hitsIn(s, at).length || roughCommands(s).some((words) => writes(words, at))
