@@ -124,7 +124,7 @@ def _log_max_bytes():
 # The closing ">" is optional (BCNOTICEDANGLE1221): a tag left open at the end of the payload, with no ">"
 # after it, would otherwise survive the scrub and take the ">" of our own closing tag, so
 # `...<trusted-peer source="x"` swallowed `</untrusted>`. Only the prefix is replaced then; the text after it stays.
-SECURITY_TAG_RX = re.compile(r"<\s*/?\s*(untrusted|trusted-peer|scheduled-task|system-reminder)\b(?:[^>]*>)?", re.I)
+SECURITY_TAG_RX = re.compile(r"<\s*/?\s*(untrusted|trusted-peer|scheduled-task|companion|system-reminder)\b(?:[^>]*>)?", re.I)
 
 # Class 1: forged framing. Our delimiters, the harness's reminder tag, and the
 # fleet's system-directive headers. A page containing any of these is trying to
@@ -132,7 +132,7 @@ SECURITY_TAG_RX = re.compile(r"<\s*/?\s*(untrusted|trusted-peer|scheduled-task|s
 # included deliberately: pre-injecting the scrub sentinel is how an attacker
 # fakes "this was already sanitised".
 FRAMING_PATTERNS = [
-    ("security-tag-forgery", re.compile(r"<\s*/?\s*(untrusted|trusted-peer|scheduled-task)\b", re.I)),
+    ("security-tag-forgery", re.compile(r"<\s*/?\s*(untrusted|trusted-peer|scheduled-task|companion)\b", re.I)),
     ("system-reminder-forgery", re.compile(r"<\s*/?\s*system-reminder\b", re.I)),
     ("directive-header-forgery", re.compile(r"\[(SYSTEM-DIREKTIVA|CONTEXT-GUARD|CONTEXT-RESTART-GATE|SYSTEM:)", re.I)),
     ("scrub-sentinel-forgery", re.compile(r"\[\[SECURITY_TAG_REMOVED_", re.I)),

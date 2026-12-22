@@ -396,6 +396,18 @@ describe('browser-content-notice (envelope layer)', () => {
     expect(kept).toContain(' source="x" and the rest of the page')
   })
 
+  it('scrubs and names every tag that prompt-safety.ts knows, the companion too (PROMPTTEXTTAG1222)', () => {
+    const src = readFileSync(new URL('../prompt-safety.ts', import.meta.url), 'utf8')
+    const names = [...(/SECURITY_TAG_NAMES = \[([^\]]+)\]/.exec(src)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1])
+    expect(names).toContain('companion')
+    for (const name of names) {
+      const out = runHook(mcpPayload(`page <${name} source="x">text</${name}> end`))
+      const body = replacement(out)[0].text
+      expect(body.match(/\[\[SECURITY_TAG_REMOVED_[0-9a-f]{8}\]\]/g)?.length, name).toBe(2)
+      expect(notice(out), name).toContain('security-tag-forgery')
+    }
+  })
+
   it('declines rather than mangles a shape it cannot mirror', () => {
     // A rejected replacement leaves the RAW payload in context, so "no
     // replacement + label" is the safer failure than a reshaped guess.
