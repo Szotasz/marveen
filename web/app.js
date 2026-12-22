@@ -8932,6 +8932,8 @@ document.getElementById('saveAutoRestartBtn').addEventListener('click', async ()
     const reply = await readActionReply(res)
     if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
     if (currentAgent) currentAgent.autoRestart = reply.body.autoRestart
+    // The main agent's pane opens from this cache, not from a new read (#3750).
+    if (window._marveen && id === mainAgentId()) window._marveen.autoRestart = reply.body.autoRestart
     showToast(t('agents.toast.auto_restart_saved'), 'success')
   } catch { showToast(t('common.error_save'), 'error') }
 })

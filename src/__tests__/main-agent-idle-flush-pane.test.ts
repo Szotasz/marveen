@@ -1,5 +1,6 @@
 // #3750: the Idle flush box of the MAIN agent's settings showed the defaults instead of the stored values, because
 // GET /api/marveen did not carry contextGuard, and Save then wrote the defaults over what the owner had set.
+// That box and the auto-restart box also showed the old values when the pane was opened again after a save.
 // The real route, the real store and the real pane code of web/app.js, on a store in a temp folder.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
@@ -16,6 +17,7 @@ vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../conf
 const { MAIN_AGENT_ID } = await import('../config.js')
 const { tryHandleMarveen } = await import('../web/routes/marveen.js')
 const { mergeContextGuardConfig, readContextGuardConfig, writeContextGuardConfig } = await import('../web/context-guard-store.js')
+const { readAutoRestartConfig, writeAutoRestartConfig } = await import('../web/auto-restart-store.js')
 
 async function getMarveen(): Promise<Record<string, unknown>> {
   const server = http.createServer(async (req, res) => {
@@ -42,6 +44,9 @@ function block(start: string): string {
   throw new Error(`not found: ${start}`)
 }
 
+/** The line of openMarveenDetail that fills currentAgent from the cached answer. */
+const openLine = /currentAgent = \{ \.\.\.m, .*\}/.exec(block('async function openMarveenDetail()'))![0].replace('...m', '...window._marveen')
+
 /** The pane: opened from the cached /api/marveen answer as openMarveenDetail does, saved through the real store. */
 function pane(marveen: Record<string, unknown>) {
   const fields = { ifEnabled: { checked: false }, ifTokens: { value: '' as unknown }, ifMinutes: { value: '' as unknown } }
@@ -66,7 +71,7 @@ function pane(marveen: Record<string, unknown>) {
     ${block('function setupIdleFlushUI(agent)')}
     function showIdleFlushScheduleWarning() {}
     ${block("document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =>")})
-    return () => { ${/currentAgent = \{ \.\.\.m, .*\}/.exec(block('async function openMarveenDetail()'))![0].replace('...m', '...window._marveen')}; setupIdleFlushUI(currentAgent) }
+    return () => { ${openLine}; setupIdleFlushUI(currentAgent) }
   `)(window, document, fakeFetch, (m: string) => toasts.push(m), (k: string) => k) as () => void
   return { fields, toasts, open, save: () => click() }
 }
@@ -109,5 +114,47 @@ describe("the main agent's Idle flush box", () => {
     expect(readContextGuardConfig(MAIN_AGENT_ID)).toMatchObject({ ...stored, idleFlushTokens: 300_000, idleMinutes: 45 })
     p.open()
     expect(p.fields).toEqual({ ifEnabled: { checked: true }, ifTokens: { value: 300 }, ifMinutes: { value: 45 } })
+  })
+})
+
+describe("the main agent's auto-restart box", () => {
+  function restartPane(marveen: Record<string, unknown>) {
+    const el = () => ({ value: '' as unknown, checked: false, hidden: false, dataset: {}, addEventListener: () => {} })
+    const f = { arEnabled: el(), arMode: el(), arSchedKind: el(), arDailyWrap: el(), arDailyTime: el(), arIntervalWrap: el(), arIntervalHours: el() }
+    let click: () => Promise<void> = async () => { throw new Error('no save handler') }
+    const document = {
+      getElementById: (id: string) => id === 'saveAutoRestartBtn'
+        ? { addEventListener: (_: string, fn: () => Promise<void>) => { click = fn } }
+        : f[id as keyof typeof f] ?? null,
+    }
+    const fakeFetch = async (url: string, init: { body: string }) => {
+      expect(url).toBe(`/api/agents/${MAIN_AGENT_ID}/auto-restart`)
+      return { ok: true, status: 200, json: async () => ({ ok: true, autoRestart: writeAutoRestartConfig(MAIN_AGENT_ID, JSON.parse(init.body)) }) }
+    }
+    const open = new Function('window', 'document', 'fetch', 'showToast', 't', 'formatContextTokens', `
+      let currentAgent = null
+      ${block('function mainAgentId()')}
+      ${block('async function readActionReply(res)')}
+      ${block('function setupAutoRestartUI(agent)')}
+      ${block("document.getElementById('saveAutoRestartBtn').addEventListener('click', async () =>")})
+      return () => { ${openLine}; setupAutoRestartUI(currentAgent) }
+    `)({ _marveen: marveen }, document, fakeFetch, () => {}, (k: string) => k, () => '') as () => void
+    return { f, open, save: () => click() }
+  }
+
+  it('a second Save, after the pane is opened again without a new load, keeps what the first one stored', async () => {
+    writeAutoRestartConfig(MAIN_AGENT_ID, { enabled: false, mode: 'continue', dailyTime: '04:00', intervalHours: null })
+    const p = restartPane(await getMarveen())
+    p.open()
+    expect(p.f.arDailyTime.value).toBe('04:00')
+    p.f.arEnabled.checked = true
+    p.f.arDailyTime.value = '05:30'
+    await p.save()
+    const saved = readAutoRestartConfig(MAIN_AGENT_ID)
+    expect(saved).toMatchObject({ enabled: true, dailyTime: '05:30' })
+    p.open()
+    await p.save()
+    expect(readAutoRestartConfig(MAIN_AGENT_ID)).toEqual(saved)
+    expect([p.f.arEnabled.checked, p.f.arDailyTime.value]).toEqual([true, '05:30'])
   })
 })
