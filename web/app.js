@@ -4481,7 +4481,9 @@ function renderWizardPendingBanner() {
     return
   }
   document.getElementById('wizardPendingTitle').textContent = t('agents.wizard.pending_title')
+  // Without the shared rules the agent runs without the fleet rules: said here, not only in the log.
   document.getElementById('wizardPendingBody').textContent = t('agents.wizard.pending_body')
+    + (wizardPersonalityPending.rulesMissing ? ' ' + t('agents.wizard.pending_rules_missing') : '')
   const detailEl = document.getElementById('wizardPendingDetail')
   const detail = wizardPersonalityPending.detail
   // The cause is shown, but only when the server actually sent one: an empty
@@ -4934,7 +4936,7 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       // came from a template. Captured here and painted when step 3 opens, where
       // the operator both sees the placeholder text and can rewrite it.
       wizardPersonalityPending = result.personalityPending
-        ? { detail: result.detail || '', warning: result.warning || '' }
+        ? { detail: result.detail || '', warning: result.warning || '', rulesMissing: result.rulesMissing === true }
         : null
       statusEl.textContent = t('agents.soul_md_generating')
 
@@ -13152,6 +13154,11 @@ async function loadConnectors() {
   } catch (err) {
     console.error('Connector betöltés hiba:', err)
     connectorGrid.innerHTML = `<div class="connector-loading">${t('connectors.load_error')}</div>`
+    // The paths panel has nothing to do with the list that failed: it stays, with its own list loaded on its own.
+    if (externalPathsPanel) {
+      connectorGrid.appendChild(externalPathsPanel)
+      loadExternalPaths()
+    }
   }
 }
 
