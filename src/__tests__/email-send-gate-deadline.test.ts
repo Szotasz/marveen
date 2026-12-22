@@ -73,6 +73,30 @@ describe('a long script that starts many programs is read within the deadline', 
   }, 60_000)
 })
 
+// The call is found where quoted prose is blanked, its argument read from the script as written: a character of two UTF-16 units
+// in the prose is one there, so a position counted in units would read another part of the script.
+describe('the argument read is the one of the call found, whatever characters stand before it', () => {
+  const before: [string, string][] = [
+    ['letters with accents', "const s = 'árvíztűrő tükörfúrógép, jó reggelt'"],
+    ['emoji in quoted prose', "const s = 'all is well 😀😀😀😀😀😀😀😀 here'"],
+    ['emoji in the code', 'const s = [] // 😀😀😀😀😀😀😀😀'],
+    ['combining marks and joined emoji', "const s = 'e\u0301e\u0301 and 👩‍👩‍👧‍👦 and 👍🏽 here'"],
+    ['a call before more emoji', "execSync('ls')\nconst s = 'all is well 😀😀😀😀 here'\nexecSync('ls')\nconst t = 'and well 😀😀😀😀 again'"],
+  ]
+  const judged = (head: string, call: string) => {
+    writeFileSync(join(dir, 'said.mjs'), `import { execSync } from 'node:child_process'\n${head}\n${call}\n`)
+    const r = run('node said.mjs')
+    expect([r.status, r.stderr]).toEqual([0, ''])
+    return r.stdout.includes('"deny"')
+  }
+  it.each(before)('%s', (_n, head) => {
+    expect(judged(head, "execSync('sendmail a')")).toBe(true)
+    expect(judged(head, "execSync('ls')")).toBe(false)
+    // The name further on in the call is not what it starts.
+    expect(judged(head, "execSync(a,        'sendmail')")).toBe(false)
+  }, 60_000)
+})
+
 describe('the whole decision reaches the main thread', () => {
   it('an address with no source is named in the deny', () => {
     const r = run('', { tool: 'mcp__gmail__draft_email', input: { to: ['nobody@example.invalid'], subject: 's', body: 'b' } })
