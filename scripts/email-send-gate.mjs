@@ -37,6 +37,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
 // broken recipient-ledger.mjs (a syntax error, a conflicted merge, a missing
@@ -5696,6 +5697,37 @@ export function buildThreadDenyMsg(botName, detail) {
 
 function allow() { process.exit(0) }
 
+// GATEDEADLINE1222: the decision runs in a worker thread against a deadline, as in the self-pace, db-write and download gates: a
+// decision that throws, never answers or outlives the deadline is a DENY, said by the main thread, which stays responsive.
+// EMAIL_SEND_GATE_DEADLINE_MS can only lower it. The thread check that may follow asks the network: the whole run ends within
+// RUN_DEADLINE_MS, inside the hook's own limit.
+const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.EMAIL_SEND_GATE_DEADLINE_MS) || 5000))
+const RUN_DEADLINE_MS = DECISION_DEADLINE_MS + 3000
+
+function decideInWorker(toolName, toolInput, cwd, agentName) {
+  return new Promise((done, fail) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { emailSendGateWorker: true, toolName, toolInput, cwd, agentName } })
+    const timer = setTimeout(() => {
+      w.terminate()
+      fail(new Error(`decision exceeded ${DECISION_DEADLINE_MS} ms`))
+    }, DECISION_DEADLINE_MS)
+    w.once('message', (m) => {
+      clearTimeout(timer)
+      w.terminate()
+      if (typeof m?.decision?.deny === 'boolean') done(m.decision)
+      else fail(new Error(m?.error ?? 'malformed verdict from the decision worker'))
+    })
+    w.once('error', (e) => { clearTimeout(timer); fail(e) })
+    w.once('exit', (code) => { clearTimeout(timer); fail(new Error(`decision worker exited ${code} without a verdict`)) })
+  })
+}
+
+function failClosed(err) {
+  process.stderr.write(`Email-kapu: a hivas nem vizsgalhato (${String(err?.message ?? err).split('\n')[0].slice(0, 200)}), ezert TILTVA. `
+    + 'Ha a parancs hosszu, bontsd kisebbre; a hosszu szoveget elobb ird fajlba a Write eszkozzel.\n')
+  process.exit(2)
+}
+
 function deny(reason) {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
@@ -5724,13 +5756,22 @@ function isInvokedDirectly() {
 }
 // MCPSENDGRANT3581: the read-only pin printer for the owner. It leaves no gate mark, so a hook run never ends here as
 // an allow (the launcher denies an exit without the mark).
-if (isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
+if (isMainThread && isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
   const r = printMcpPin(process.argv[3], process.argv[4])
   if (!r.ok) { process.stderr.write(`MCP pin: ${r.reason}\n`); process.exit(1) }
   process.stdout.write(`${JSON.stringify(r.pin)}\n`)
   process.exit(0)
 }
-if (isInvokedDirectly()) {
+if (!isMainThread && workerData?.emailSendGateWorker) {
+  try {
+    const { deny: shouldDeny, kind, addresses } = gateDecision(workerData.toolName, workerData.toolInput, null, workerData.cwd, workerData.agentName)
+    parentPort.postMessage({ decision: { deny: shouldDeny, kind, addresses } })
+  } catch (err) {
+    parentPort.postMessage({ error: String(err?.message ?? err) })
+  }
+} else if (isMainThread && isInvokedDirectly()) {
+  process.on('uncaughtException', failClosed)
+  process.on('unhandledRejection', failClosed)
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
   // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
   try { (await import('./hooks/gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
@@ -5744,11 +5785,11 @@ if (isInvokedDirectly()) {
   try {
     const agentFlag = process.argv.indexOf('--agent')
     const agentName = agentFlag >= 0 ? process.argv[agentFlag + 1] : null
-    decision = gateDecision(payload?.tool_name, payload?.tool_input, null, payload?.cwd || process.cwd(), agentName)
+    decision = await decideInWorker(payload?.tool_name, payload?.tool_input, payload?.cwd || process.cwd(), agentName)
   } catch (err) {
     // HOOKDEPLOAD1008: the call needed the ledger, and the ledger module did
-    // not load. Anything else that throws here is not this branch's to judge.
-    if (!LEDGER_LOAD_ERROR) throw err
+    // not load. Anything else that fails here is a deny too (GATEDEADLINE1222).
+    if (!LEDGER_LOAD_ERROR) failClosed(err)
     process.stderr.write(buildLedgerUnavailableMsg(LEDGER_LOAD_ERROR))
     process.exit(2)
   }
@@ -5776,7 +5817,10 @@ if (isInvokedDirectly()) {
       if (!req.ok) deny(buildThreadDenyMsg(botName, req.reason))
       let verdict
       try {
-        const participants = await fetchThreadParticipants(req.threadId)
+        const participants = await Promise.race([
+          fetchThreadParticipants(req.threadId),
+          new Promise((_, late) => { setTimeout(() => late(new Error('late')), RUN_DEADLINE_MS - performance.now()) }),
+        ])
         verdict = threadMembershipDecision(req.recipients, participants)
       } catch {
         verdict = { allow: false, reason: 'a szal resztvevoi nem olvashatok (fail-closed)' }
