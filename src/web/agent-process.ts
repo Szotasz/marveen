@@ -3005,13 +3005,14 @@ export async function stopDashboardRelay(name: string, opts: { readCmdline?: (pi
   }
 }
 
-// AGENTTOKENS1104: the token step of a start (agent-tokens.ts prepareAgentToken); an error text when the agent must not
-// start. Called only once the agent is known not to be running: it may remove the token file of a delisted agent.
-function agentTokenRefusal(name: string): string | null {
+// AGENTTOKENS1104: the token step of a start (agent-tokens.ts prepareAgentToken): an error text when the agent must not
+// start, else the launch piece of a listed agent, on the path the step has checked (null: not listed). Called only once
+// the agent is known not to be running: it may remove the token file of a delisted agent.
+function agentTokenStep(name: string): { refusal: string | null; ownEnv: string | null } {
   const t = prepareAgentToken(name)
-  if (t.kind !== 'refused') return null
+  if (t.kind !== 'refused') return { refusal: null, ownEnv: t.kind === 'own' ? `export MARVEEN_TOKEN_FILE=${shSingleQuote(t.path)} && ` : null }
   logger.error({ name, reason: t.reason }, 'agent token: agent NOT started (AGENT_TOKENS_FOR, no fallback to the shared token)')
-  return `agent token: ${t.reason}`
+  return { refusal: `agent token: ${t.reason}`, ownEnv: null }
 }
 
 export async function startAgentProcess(name: string, opts: StartOpts = {}): Promise<{ ok: boolean; pid?: number; error?: string }> {
@@ -3047,8 +3048,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
         return { ok: false, error: codexLoginMissingError(engineConfig.codexConfigDir!) }
       }
-      const codexTokenRefusal = agentTokenRefusal(name)
-      if (codexTokenRefusal) return { ok: false, error: codexTokenRefusal }
+      const codexToken = agentTokenStep(name)
+      if (codexToken.refusal) return { ok: false, error: codexToken.refusal }
       // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
       // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
       if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
@@ -3062,7 +3063,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         ? [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir, join(dir, '.codex-overrides')]
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
       // Under the fleet-wide AGENT_TOKENS the Codex command stays what it was; AGENT_TOKENS_FOR names the token file here too.
-      const codexTokenEnv = agentTokenMode(name) === 'fleet' ? '' : helperTokenEnv(name, shSingleQuote)
+      const codexTokenEnv = codexToken.ownEnv ?? (agentTokenMode(name) === 'fleet' ? '' : helperTokenEnv(name, shSingleQuote))
       const command = `${CHANNEL_TOKEN_UNSET} && ${codexTokenEnv}${execFileSync('bash', launcherArgs, {
         encoding: 'utf-8', timeout: 10000,
         // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
@@ -3198,8 +3199,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
 
 
   if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
-  const tokenRefusal = agentTokenRefusal(name)
-  if (tokenRefusal) return { ok: false, error: tokenRefusal }
+  const tokenStep = agentTokenStep(name)
+  if (tokenStep.refusal) return { ok: false, error: tokenStep.refusal }
 
   const agentProvider = resolveAgentProvider(name)
   const provider = getProvider(agentProvider)
@@ -3926,7 +3927,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     const claudeConfigEnv = claudeConfigDir ? `export CLAUDE_CONFIG_DIR="${claudeConfigDir}" && ` : ''
     // VOICETOKENLEAK1101 PR-A0: scripts/marveen-api.sh reads the agent's OWN token when it has one (AGENT_TOKENS).
-    const helperTokenEnvPiece = helperTokenEnv(name, shSingleQuote)
+    const helperTokenEnvPiece = tokenStep.ownEnv ?? helperTokenEnv(name, shSingleQuote)
     const agentEgressEnv = agentVendorHostsEnv(name, shSingleQuote)
     // `--continue` requires an existing session; on a brand-new agent the
     // Claude Code projects directory does not yet exist and `claude` exits

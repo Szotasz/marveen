@@ -1,6 +1,6 @@
 // AGENTTOKENS1104: AGENT_TOKENS_FOR lists the agents that run on their OWN dashboard token. A listed agent has a valid
 // one or does not start; everybody else runs exactly as without the setting.
-import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vitest'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,6 +53,44 @@ describe('agentTokenMode', () => {
   it('the setting needs the owner for any change, and a .env line never counts', () => {
     const def = SETTINGS_REGISTRY.find((s) => s.key === 'AGENT_TOKENS_FOR')!
     expect([def.default, def.ownerGated, isOverridesOnly(def), envValueTightens(def, 'alfa')]).toEqual(['', true, true, false])
+  })
+})
+
+describe('prepareAgentToken, a shared token file named from the home directory', () => {
+  const md = join(base, 'alfa', 'CLAUDE.md')
+  const read = () => readFileSync(md, 'utf-8')
+  beforeEach(() => { vi.stubEnv('HOME', root); settings.list = 'alfa' })
+  afterEach(() => { vi.unstubAllEnvs() })
+  it.each(['~', '$HOME', '${HOME}'])('%s/: rewritten to the own file, and back to the shared one after a delisting', (home) => {
+    writeFileSync(md, `curl -H "Authorization: Bearer $(cat ${home}/store/.dashboard-token)" x\n`)
+    expect(prepare('alfa')).toEqual({ kind: 'own', path: tokenOf('alfa') })
+    expect(read()).toBe(`curl -H "Authorization: Bearer $(cat ${tokenOf('alfa')})" x\n`)
+    settings.list = ''
+    expect(prepare('alfa')).toEqual({ kind: 'shared' })
+    expect(read()).toBe(`curl -H "Authorization: Bearer $(cat ${main})" x\n`)
+  })
+  it.each(['cat "$HOME"/store/.dashboard-token', 'cat "${HOME}"/store/.dashboard-token', 'cat ~marvin/store/.dashboard-token', 'cat $HOME/"store/.dashboard-token"'])('%s: no start while it stands there', (line) => {
+    writeFileSync(md, `${line}\n`)
+    expect(prepare('alfa')).toMatchObject({ kind: 'refused', reason: expect.stringContaining('CLAUDE.md still names') })
+    expect(read()).toBe(`${line}\n`)
+  })
+  it('a linked CLAUDE.md with such a path: no start', () => {
+    rmSync(md)
+    writeFileSync(join(root, 'linked.md'), 'cat ~/store/.dashboard-token\n')
+    symlinkSync(join(root, 'linked.md'), md)
+    expect(prepare('alfa')).toMatchObject({ kind: 'refused' })
+  })
+  it('another file is left as written, and starts', () => {
+    const text = 'cat ~/store/.dashboard-token.bak ~/other/store/.dashboard-token /x/~/store/.dashboard-token store/.dashboard-token\n'
+    writeFileSync(md, text)
+    expect(prepare('alfa')).toMatchObject({ kind: 'own' })
+    expect(read()).toBe(text)
+  })
+  it('an install outside the home directory has no such spelling', () => {
+    vi.stubEnv('HOME', `${root.slice(0, -1)}_`) // as long as the real one: only a true prefix counts
+    writeFileSync(md, 'cat ~/store/.dashboard-token\n')
+    expect(prepare('alfa')).toMatchObject({ kind: 'own' })
+    expect(read()).toBe('cat ~/store/.dashboard-token\n')
   })
 })
 

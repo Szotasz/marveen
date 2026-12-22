@@ -2,7 +2,7 @@
 // have its own token does not start, and the launch command names the token file. tmux and the Codex launcher are stubs.
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
 
 const { sandbox, settings, calls } = await vi.hoisted(async () => {
@@ -40,15 +40,22 @@ vi.mock('../platform.js', async original => ({
   makeLazyBinResolver: (name: string) => () => name,
 }))
 vi.mock('node:os', async original => ({
-  ...await original<typeof import('node:os')>(), homedir: () => resolve('test-tmp', 'isolated-home'),
+  ...await original<typeof import('node:os')>(), homedir: () => join(sandbox, 'home'),
 }))
-vi.mock('../web/agent-scaffold.js', () => ({ scaffoldAgentDir: vi.fn() }))
+vi.mock('../web/agent-scaffold.js', async original => ({
+  ...await original<typeof import('../web/agent-scaffold.js')>(), scaffoldAgentDir: vi.fn(), writeAgentSettingsFromProfile: vi.fn(),
+}))
+vi.mock('../web/hostinger-router.js', async original => ({
+  ...await original<typeof import('../web/hostinger-router.js')>(), subAgentClaudeAuthMissing: vi.fn(() => false),
+}))
 vi.mock('../web/requeue-notice.js', () => ({ requeueAbandonedAndNotify: vi.fn() }))
 vi.mock('../notify.js', () => ({ notifyChannel: vi.fn(), notifyTelegram: vi.fn() }))
 
 const { agentDir } = await import('../web/agent-config.js')
 const { agentTokenPath, loadAgentTokens } = await import('../web/agent-tokens.js')
 const { startAgentProcess } = await import('../web/agent-process.js')
+const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const { subAgentClaudeAuthMissing } = await import('../web/hostinger-router.js')
 
 const NAME = 'alfa'
 const dir = agentDir(NAME)
@@ -75,7 +82,7 @@ beforeEach(() => {
   settings.fleet = '0'; settings.list = ''
   rmSync(join(sandbox, 'agents'), { recursive: true, force: true })
   rmSync(join(sandbox, 'store'), { recursive: true, force: true })
-  mkdirSync(join(sandbox, 'store'), { recursive: true })
+  mkdirSync(join(sandbox, 'store'), { recursive: true }); mkdirSync(join(sandbox, 'home'), { recursive: true })
   writeFileSync(join(sandbox, 'store', '.dashboard-token'), 'test-not-a-token\n')
 })
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
@@ -95,6 +102,18 @@ describe('a listed agent that cannot have its own token does not start', () => {
     settings.list = NAME
     expect(await startAgentProcess(NAME)).toEqual({ ok: false, error: 'agent token: a remote agent cannot have its own token; take it off AGENT_TOKENS_FOR' })
     expect(calls.filter(c => c.args.join(' ').includes('devbox'))).toEqual([])
+  })
+})
+
+describe('the launch command of a listed agent', () => {
+  it.each([['codex', { engine: 'codex' }, scaffoldAgentDir], ['claude', {}, subAgentClaudeAuthMissing]])('%s: names the path the token step checked, also when the file is not valid a moment later', async (_engine, config, laterStep) => {
+    agent(config)
+    settings.list = NAME
+    vi.mocked(laterStep).mockImplementationOnce((() => { writeFileSync(agentTokenPath(NAME), '') }) as never)
+    expect(await startAgentProcess(NAME)).toMatchObject({ ok: true })
+    expect(laterStep).toHaveBeenCalled()
+    expect(sessionText()).toContain(`export MARVEEN_TOKEN_FILE='${agentTokenPath(NAME)}' && `)
+    expect(sessionText()).not.toContain('unset MARVEEN_TOKEN_FILE')
   })
 })
 

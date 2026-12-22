@@ -45,6 +45,7 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { HEARTBEAT_AGENT_ID, MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { getEffectiveSettingValue, getOverridesFileState } from '../settings-store.js'
@@ -384,6 +385,21 @@ function escapeRe(s: string): string { return s.replace(/[.*+?^${}()|[\]\\]/g, '
 // One agent-name path segment (isPlausibleAgentName's shape).
 const AGENT_SEG = '[A-Za-z0-9][A-Za-z0-9._-]*'
 
+// The shared token file as an agent's recipes spell it: absolute, and from the home directory when it lies there (`~/`,
+// `$HOME/`, `${HOME}/`; scripts/fix-agent-auth-headers.sh writes the first).
+function sharedTokenRefRe(mainPath: string): RegExp {
+  const home = `${homedir()}/`
+  const fromHome = mainPath.startsWith(home) ? `|(?:(?<![\\w/.~}-])~|\\$HOME|\\$\\{HOME\\})/${escapeRe(mainPath.slice(home.length))}` : ''
+  return new RegExp(`(?:${escapeRe(mainPath)}${fromHome})${PATH_CONT}`, 'g')
+}
+// Whether a text still names it, in any home spelling: also the ones the rewrite leaves (`"$HOME"/...`, `~user/...`).
+function namesSharedToken(text: string, mainPath: string): boolean {
+  if (sharedTokenRefRe(mainPath).test(text)) return true
+  const home = `${homedir()}/`
+  return mainPath.startsWith(home)
+    && new RegExp(`(?:(?<![\\w/.~}-])~[\\w.-]*|HOME)["'}]*/["']?${escapeRe(mainPath.slice(home.length))}${PATH_CONT}`).test(text)
+}
+
 // Every absolute reference to ANY agent's token file: under the current agents
 // dir literally (a root with a space in it is not an ABS_PREFIX match), then
 // <any root>/agents/<any agent>/.dashboard-token. An agent's CLAUDE.md has no
@@ -420,10 +436,10 @@ function rewriteAgentClaudeMd(name: string, baseDir: string, edit: (text: string
 }
 
 /**
- * Migration for EXISTING sub-agents (AGENT_TOKENS on): rewrite the literal
- * absolute shared-token path in the agent's own CLAUDE.md to its per-agent
- * token path. Narrow on purpose -- only the exact
- * `<PROJECT_ROOT>/store/.dashboard-token` string is touched, and only where it
+ * Migration for EXISTING sub-agents (AGENT_TOKENS on): rewrite the
+ * shared-token path in the agent's own CLAUDE.md to its per-agent
+ * token path. Narrow on purpose -- only `<PROJECT_ROOT>/store/.dashboard-token`
+ * is touched, absolute or from the home directory (sharedTokenRefRe), and only where it
  * is NOT followed by another path character (the relative form never worked
  * from agents/<name>/ anyway), and only after the per-agent file exists, so a
  * failed provisioning never leaves the agent pointing at a missing file. An
@@ -443,9 +459,8 @@ export function migrateAgentClaudeMdTokenRefs(
   if (!isPlausibleAgentName(name)) return false
   const perAgent = agentTokenPath(name, baseDir)
   if (readRegularTokenFile(perAgent) === null) return false
-  const mainRe = new RegExp(`${escapeRe(mainTokenPathArg)}${PATH_CONT}`, 'g')
   return rewriteAgentClaudeMd(name, baseDir, (text) =>
-    anyAgentTokenRefRes(baseDir).reduce((t, re) => t.replace(re, () => perAgent), text.replace(mainRe, () => perAgent)))
+    anyAgentTokenRefRes(baseDir).reduce((t, re) => t.replace(re, () => perAgent), text.replace(sharedTokenRefRe(mainTokenPathArg), () => perAgent)))
 }
 
 /**
@@ -528,7 +543,7 @@ export function prepareAgentToken(
     if (!loadAgentTokens(baseDir).has(name)) return { kind: 'refused', reason: 'the agent has no token of its own that the server accepts' }
     migrateAgentClaudeMdTokenRefs(name, baseDir, mainPath)
     const md = join(baseDir, name, 'CLAUDE.md')
-    if (existsSync(md) && new RegExp(`${escapeRe(mainPath)}${PATH_CONT}`).test(readFileSync(md, 'utf-8'))) {
+    if (existsSync(md) && namesSharedToken(readFileSync(md, 'utf-8'), mainPath)) {
       return { kind: 'refused', reason: 'CLAUDE.md still names the shared token file and could not be rewritten' }
     }
     return { kind: 'own', path }
