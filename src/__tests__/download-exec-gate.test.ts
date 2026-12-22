@@ -457,12 +457,13 @@ describe('a command word from a variable this command sets', () => {
 // (a Rust snippet in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, measured 2026-12-20).
 describe('brace expansion', () => {
   it('stays bounded with many groups, and still finds a recorded path', () => {
-    const many = Array.from({ length: 22 }, (_, k) => `{a${k},b${k}}`).join('')
+    const many = Array.from({ length: 25 }, (_, k) => `{a${k},b${k}}`).join('')
     const t0 = performance.now()
     expect(withLedger(`python3 -c "x='${many}'"`, fetched).allow).toBe(true)
     expect(withLedger(`bash ${root}/w/{fetched,other}/install.sh ${many}`, fetched).allow).toBe(false)
-    // milliseconds now; the cut-after expansion took seconds here
-    expect(performance.now() - t0).toBeLessThan(1000)
+    // Measured 2026-12-22: 0.1 s on a quiet machine, up to 1.4 s in CI, and more groups add nothing. The cut-after
+    // expansion doubles with each group: 38 s at these 25.
+    expect(performance.now() - t0).toBeLessThan(5000)
   })
 })
 
