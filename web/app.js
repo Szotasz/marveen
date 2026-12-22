@@ -8956,9 +8956,11 @@ document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =
     if (!cur.ok) throw new Error()
     current = (await cur.json()).contextGuard || {}
   } catch { showToast(t('common.error_save'), 'error'); return }
+  // The box shows whole thousands; an untouched one must not round the stored count.
+  const thousands = Number(document.getElementById('ifTokens').value)
   const cfg = Object.assign({}, current, {
     idleFlushEnabled: document.getElementById('ifEnabled').checked,
-    idleFlushTokens: Math.round(Number(document.getElementById('ifTokens').value) * 1000),
+    idleFlushTokens: thousands === Math.round(current.idleFlushTokens / 1000) ? current.idleFlushTokens : Math.round(thousands * 1000),
     idleMinutes: Number(document.getElementById('ifMinutes').value),
   })
   try {
@@ -8970,6 +8972,8 @@ document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =
     if (!res.ok) throw new Error()
     const body = await res.json()
     if (currentAgent) currentAgent.contextGuard = body.contextGuard
+    // The main agent's pane opens from this cache, not from a new read (#3750).
+    if (window._marveen && id === mainAgentId()) window._marveen.contextGuard = body.contextGuard
     showToast(t('agents.toast.idle_flush_saved'), 'success')
   } catch { showToast(t('common.error_save'), 'error') }
 })
