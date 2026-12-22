@@ -1546,9 +1546,10 @@ function withoutArmPattern(own, alternative) {
 }
 
 // ...and the quoted pattern of a grep: the shell expands nothing in it, and grep neither runs nor prints it. Only the pattern:
-// a file name or a --label can come out of grep and be run by what reads it. Not where the name grep may be another
+// a file name, a --label or a wrong option value can come out of grep and be run by what reads it, so only options known
+// to take no value (or a number) may stand before it, and -e right before it. Not where the name grep may be another
 // program, or where the shell hands the last argument on.
-const GREP_PATTERN_RX = /^(\s*(?:(?:do|then|else|if|while|until|!|\{)\s+)*(?:\/usr\/bin\/)?[ef]?grep\s+(?:(?:-(?!-)[A-Za-eg-z]*|--[a-z-]+|\d+)\s+)*(?:--\s+)?)('[^']*'|"(?:[^"\\$`]|\\.|\$(?![({\w]))*")(?=[\s)]|$)/
+const GREP_PATTERN_RX = /^(\s*(?:\/usr\/bin\/)?[ef]?grep\s+(?:-(?:[EFGPivwxclLnoqshHrRabIUzZy]+|[EFGPivwxclLnoqshHrRabIUzZy]*[ABCm]\s*\d+)\s+)*(?:-[EFGPivwxclLnoqshHrRabIUzZy]*e\s+|--\s+)?)('[^']*'|"(?:[^"\\$`]|\\.|\$(?![({\w]))*")(?=[\s)]|$)/
 const GREP_REPLACED_RX = /grep['"\\]*\s*\(\s*\)|\bfunction\b|\balias\b|\$\{?_(?!\w)|\bBASH_COMMAND\b|\b(?:fc|history)\b|!\$/
 const withoutGrepPattern = (own) => own.replace(GREP_PATTERN_RX, (_m, head, pattern) => head + pattern.replace(GLOB_CHARS_G, '_'))
 
