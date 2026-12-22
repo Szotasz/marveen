@@ -1042,11 +1042,11 @@ export function decideCatchUp(
 // a day loses half a day or more per miss, while every short-cadence heartbeat
 // the catch-up report was muted for (15 minutes, hourly, every 4 hours) stays
 // muted exactly as before. Eleven hours rather than twelve is a defensive
-// margin: a twice-a-day gap is 11 h on the spring-forward night, but the current
-// cron-parser (5.5.0) skips that night's occurrence when iterating forward, so
-// cronMinGapMs never yields the 11 h gap and the margin is not exercised today.
-// It is kept so that a parser fix or a different zone cannot flip a twice-a-day
-// schedule back under the line. No test pins the margin; the constant check does.
+// margin: a twice-a-day gap is 11 h on the spring-forward night. cron-parser
+// 5.5.0 skipped that night's occurrence when iterating forward, so cronMinGapMs
+// never yielded the 11 h gap; 5.11.0 does, and the margin keeps a twice-a-day
+// schedule from flipping back under the line that night. No test pins the
+// margin; the constant check does.
 export const HEARTBEAT_MISS_REPORT_MIN_CADENCE_MS = 11 * 60 * 60_000
 
 /**
