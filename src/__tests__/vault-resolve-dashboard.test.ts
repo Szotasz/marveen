@@ -266,6 +266,71 @@ describe('the mode from the Settings page file', () => {
   })
 })
 
+// AGENTTOKENS1104: an agent whose launch names its own token file (MARVEEN_TOKEN_FILE) gets its secrets with that token or
+// not at all. In audit mode (the default) every other failure still ends in the local read, which has no allowlist.
+describe('an agent bound to its own token never falls back', () => {
+  const dir = join(ROOT, 'agents', 'zz-agent')
+  const own = join(dir, '.dashboard-token')
+  const bound = { MARVEEN_TOKEN_FILE: own }
+  beforeEach(() => { rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); writeFileSync(own, 'tok-agent') })
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+  // both scripts: exit 5, nothing on stdout, no local vault, and the shared token never sent
+  async function expectStopped(env: Record<string, string>, why: string) {
+    for (const r of [await resolveRun('X=A\n', env), await headersRun(env)]) {
+      expect(r.code, r.stderr).toBe(5)
+      expect(r.stdout).toBe('')
+      expect(r.stderr).toContain(why)
+      expect(r.stderr).toContain('is resolved locally')
+    }
+    expect(existsSync(IMPORT_LOG)).toBe(false)
+    expect(requests.map(q => q.headers.authorization)).not.toContain('Bearer tok-x')
+  }
+
+  it('B1 its own token goes out, without a session claim, and over VAULT_RESOLVE_TOKEN_FILE', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    expect((await resolveRun('X=A\n', bound)).stdout).toBe('X=dash-A\n')
+    expect((await headersRun({ ...bound, VAULT_RESOLVE_TOKEN_FILE: TOKEN_FILE })).stdout).toBe('{"Authorization":"Bearer dash-A"}')
+    expect(requests.map(q => q.headers.authorization)).toEqual(['Bearer tok-agent', 'Bearer tok-agent'])
+  })
+  it('B2 the dashboard cannot be reached', async () => { await expectStopped({ ...bound, VAULT_RESOLVE_URL: deadUrl }, 'fetch failed') })
+  it('B3 the dashboard refuses the token', async () => {
+    const refusing = createServer((_req, res) => { res.statusCode = 401; res.end('{}') })
+    await new Promise<void>(r => refusing.listen(0, '127.0.0.1', () => r()))
+    try {
+      await expectStopped({ ...bound, VAULT_RESOLVE_URL: `http://127.0.0.1:${(refusing.address() as AddressInfo).port}/api/vault/resolve` }, 'HTTP 401')
+    } finally { await new Promise<void>(r => refusing.close(() => r())) }
+  })
+  it('B4 the file is missing, empty, a link to the shared token, a directory, or not a .dashboard-token', async () => {
+    rmSync(own)
+    await expectStopped(bound, 'is missing')
+    writeFileSync(own, '\n')
+    await expectStopped(bound, 'empty dashboard token')
+    rmSync(own); symlinkSync(TOKEN_FILE, own)
+    await expectStopped(bound, 'not a regular file')
+    rmSync(own); mkdirSync(own)
+    await expectStopped(bound, 'not a regular file')
+    writeFileSync(join(dir, 'token.txt'), 'tok-agent')
+    await expectStopped({ MARVEEN_TOKEN_FILE: join(dir, 'token.txt') }, 'must name a .dashboard-token file')
+    expect(requests).toHaveLength(0)
+  })
+  it('B5 only an id that cannot be sent: missing, never local, with no shared token file either', async () => {
+    rmSync(own); rmSync(TOKEN_FILE)
+    const L = 'a'.repeat(201)
+    expect((await resolveRun(`X=${L}\n`, bound)).code).toBe(3)
+    expect((await run('vault-headers-helper.mjs', [`Authorization=Bearer:::${L}`], { env: bound })).stdout).toBe('{}')
+    expect(existsSync(IMPORT_LOG)).toBe(false)
+  })
+  it('B6 the shared path, or no name, keeps the audit fallback as it was', async () => {
+    for (const MARVEEN_TOKEN_FILE of [TOKEN_FILE, '']) {
+      const r = await resolveRun('X=A\n', { MARVEEN_TOKEN_FILE, VAULT_RESOLVE_URL: deadUrl })
+      expect(r.code).toBe(0)
+      expect(r.stdout).toBe('X=local-A\n')
+      expect(r.stderr).toContain('WARNING')
+    }
+  })
+})
+
 describe('only ids that cannot be sent', () => {
   const L = 'a'.repeat(201)
   it('U1 enforce with a token file: missing, nothing local', async () => {

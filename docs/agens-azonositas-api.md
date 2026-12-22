@@ -217,6 +217,12 @@ ismeretlen azonosítóra is, így a FELHASZNÁLÁS válasza nem árulja el, lét
 `GET /api/approvals/:id` lekérdezés ettől még megmutatja). A közös token
 viselkedése nem változik.
 
-Ismert korlátok: a szigorú profilú (`dontAsk`) ügynökök receptjei a `scripts/marveen-api.sh`
-segéden mennek, ami a közös tokent olvassa, ezért ők a közös tokenen maradnak. A hookok és a
-flotta-szintű szkriptek szintén a közös tokent olvassák.
+A segédek a `MARVEEN_TOKEN_FILE` által megnevezett tokent küldik, a közöset csak akkor, ha nincs megnevezve
+semmi (AGENTTOKENS1104): `marveen-api.sh`, `agent-msg.sh`, `agent-msg-get.sh`, `agent-inbox.sh`, `supabase-q.sh`,
+`supabase-logs.py`, `approval-consume.py`. Hiányzó vagy nem `.dashboard-token` nevű fájlnál a segéd megáll, a közös
+tokenre nem esik vissza. A `vault-resolve.mjs` és a `vault-headers-helper.mjs` ilyenkor a vaultot helyben sem olvassa:
+ha a dashboard nem válaszol vagy elutasítja a saját tokent, a kilépési kód 5, `VAULT_ACL_MODE=audit` mellett is.
+Következmény `AGENT_TOKENS=1` mellett: a `supabase-q.sh` és a `supabase-logs.py` csak akkor kap kulcsot, ha a
+`store/vault-acl.json` annak az ügynöknek engedi.
+
+Ismert korlátok: a hookok és a flotta-szintű szkriptek a közös tokent olvassák.
