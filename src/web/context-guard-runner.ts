@@ -1955,6 +1955,16 @@ export function getHardGuardPhase(name: string): string {
   return guardStates.get(name)?.phase ?? 'idle'
 }
 
+/**
+ * A fresh restart from outside the guard (the manual restart route): the session the open handoff request was about is
+ * gone, so the request ends with it. Kept, it held the new session's messages until its deadline, then restarted it again.
+ */
+export function endHandoffRequestOnFreshRestart(name: string): void {
+  if (guardStates.get(name)?.phase !== 'await-handoff') return
+  guardStates.set(name, INITIAL_GUARD_STATE)
+  logger.info({ name }, 'context-guard: handoff request ended by a fresh restart from outside')
+}
+
 // The hold end already reported as lapsed, per agent: one warn per hold, not one
 // per router tick. One entry per agent, so it cannot grow with time.
 const lapsedHoldLogged = new Map<string, number>()

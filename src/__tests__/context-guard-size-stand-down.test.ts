@@ -448,4 +448,15 @@ describe('through the real runner', () => {
     expect(h.directives).toHaveLength(1)
     expect(h.directives.some((d) => d.includes('visszavonva'))).toBe(false)
   })
+
+  it('a fresh restart from outside ends the open handoff request: the hold is gone and no second restart follows', async () => {
+    const runner = await boot()
+    await vi.advanceTimersByTimeAsync(4.5 * MIN)
+    expect(runner.contextGuardDeliveryHold('boni', Date.now())).not.toBeNull()
+    runner.endHandoffRequestOnFreshRestart('boni')
+    h.tokens = 20_000 // the new session
+    expect(runner.contextGuardDeliveryHold('boni', Date.now())).toBeNull()
+    await vi.advanceTimersByTimeAsync(40 * MIN)
+    expect([h.restarts, h.directives.length, runner.getHardGuardPhase('boni')]).toEqual([0, 1, 'idle'])
+  })
 })

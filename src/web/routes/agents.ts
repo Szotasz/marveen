@@ -181,7 +181,7 @@ import { checkAgentPutFields, checkConfigPutFields, AGENT_PUT_WRITABLE_FIELDS, a
 import { detectReauthNeeded } from '../reauth-detect.js'
 import { readAutoRestartConfig, writeAutoRestartConfig } from '../auto-restart-store.js'
 import { readContextGuardConfig, mergeContextGuardConfig, previewContextGuardMerge, seedContextGuardForNewAgent } from '../context-guard-store.js'
-import { getContextGuardStatus } from '../context-guard-runner.js'
+import { endHandoffRequestOnFreshRestart, getContextGuardStatus } from '../context-guard-runner.js'
 import type { AutoRestartConfig } from '../../auto-restart.js'
 import type { ContextGuardConfig } from '../../context-guard.js'
 // Derived from the DEFAULT config objects, not hand-listed: a field added to
@@ -2892,6 +2892,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (!restartRaw) return true
     const restartBody = restartRaw.toString()
     const result = await restartAgentProcess(name, restartOptsFromBody(restartBody))
+    if (result.ok && restartOptsFromBody(restartBody).fresh) endHandoffRequestOnFreshRestart(name)
     if (result.ok) { json(res, { ok: true }); return true }
     json(res, { error: result.error }, 400)
     return true
