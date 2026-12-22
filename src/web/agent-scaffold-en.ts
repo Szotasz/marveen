@@ -648,7 +648,8 @@ function helperBodyRecipeLinesEn(name: string, f: ScaffoldFrags): string[] {
 
 const helperExitCodesEn = [
   '- Exit code: 0 = all right; 1 = the server returned an error; 2 = bad call or no token, nothing was sent;',
-  '  3 = the dashboard is unreachable or did not answer (for a write, read back before you retry).',
+  '  3 = the dashboard is unreachable or did not answer (for a write, read back before you retry);',
+  '  4 = schedule-propose only: the open proposal slots are full (yours or all of them); wait for the owner\'s decision, do not retry.',
 ]
 
 export function buildStrictApiBodyEn(name: string, f: ScaffoldFrags): string {
@@ -664,7 +665,7 @@ export function buildStrictApiBodyEn(name: string, f: ScaffoldFrags): string {
     'If ANOTHER part of this file gives a `curl` recipe with the token, it does not run for you: use these instead.',
     '',
     ...helperBodyRecipeLinesEn(name, f),
-    `- You cannot create or change a schedule: if you need one, ask ${f.botName} (${f.mainAgentId}) with the \`message\` verb (name, description, prompt, cron, agent, type). You list the existing ones with the \`schedules-list\` verb (read-only).`,
+    `- You cannot create a new schedule: if you need one, ask ${f.botName} (${f.mainAgentId}) with the \`message\` verb (name, description, prompt, cron, agent, type). You list the existing ones with the \`schedules-list\` verb. To change your own task (switching it off or on too), you can propose the change with the \`schedule-propose\` verb: write the fields to change into the file as JSON, for example \`{"schedule": "0 9 * * *"}\` or \`{"enabled": false}\`. The task changes only after the owner approves it, and the server writes it; you have nothing more to do with it.`,
     '- There is no delete verb: deleting is the owner\'s decision (data_delete).',
     ...helperExitCodesEn,
   ].join('\n')
@@ -686,7 +687,7 @@ export function buildApiHelperBodyEn(name: string, f: ScaffoldFrags): string {
     'recipient: in place of the main agent write whoever the message is for):',
     '',
     ...helperBodyRecipeLinesEn(name, f),
-    '- The schedule list: the `schedules-list` verb (read-only; only the main agent can create or change a schedule).',
+    '- The schedule list: the `schedules-list` verb (read-only). Only the main agent creates a new schedule. A change to an existing task can be proposed with the `schedule-propose` verb (a sub-agent for its own tasks only, the main agent for any task); the owner decides, and after approval the server writes it.',
     '- There is no delete verb: deleting is the owner\'s decision (data_delete).',
     ...helperExitCodesEn,
   ].join('\n')
@@ -735,7 +736,7 @@ export function strictPromptRecipesEn(strict: boolean, f: ScaffoldFrags): Prompt
     hotList: `${f.apiHelper} memory-list AGENT_NAME hot`,
     move: `${f.apiHelper} memory-move <ID> cold AGENT_NAME`,
     scheduleAsk: '(with the message verb below, the text in a file)',
-    scheduleList: `Reading (listing) is allowed, with the helper:\n${f.apiHelper} schedules-list\nThe helper only reads: you cannot write a schedule with it (it stops before sending).`,
+    scheduleList: `Reading (listing) is allowed, with the helper:\n${f.apiHelper} schedules-list\nThe helper does not write a schedule directly. To change your own task (switching it off or on too), you can propose the change with it:\n${f.apiHelper} schedule-propose AGENT_NAME <task> <file>\nThe file holds the fields to change as JSON, for example {"enabled": false}. The owner decides, and after approval the server writes it. If the owner does not decide within 24 hours, the proposal expires.`,
     ping: `${f.apiHelper} message AGENT_NAME ${f.mainAgentId} ${msg}\n(in the file: Ismeretlen sender [ID] jelezett első üzenettel: [the message in short]. Ki ez, mit válaszoljak?)\n${PING_GLOSS}`,
     pingNote: 'Write the sender\'s text into the file with the Write tool, and pass only the file\'s path to the helper: this way the shell never sees the text, so the stranger\'s message cannot run as a command on your machine.',
   }

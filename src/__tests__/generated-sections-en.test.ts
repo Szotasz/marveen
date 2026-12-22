@@ -143,6 +143,8 @@ const TRANSLATED_SPANS: Array<[hu: string, en: string]> = [
   ['"miért kell, mit javít"', '"why it is needed, what it fixes"'],
   ['[üzenet röviden]', '[the message in short]'],
   ['<tool_nev>', '<tool_name>'],
+  ['<feladat>', '<task>'],
+  ['<fájl>', '<file>'],
 ]
 const translate = (span: string) => TRANSLATED_SPANS.reduce((s, [hu, e]) => s.split(hu).join(e), span)
 
@@ -515,14 +517,14 @@ describe('the retired path of the English text (EGM review Major 2): per languag
 // update the hash here (the failing test prints the new one). The hash covers every branch combination above.
 const HU_SOURCE_HASHES: Record<string, string> = {
   'agent-id-header': 'aecb1a3b1848214a',
-  'api-helper': '8a10c6a3c36cd469',
+  'api-helper': '12671e290047ecbc',
   'autonomy': '37680101f37235c5',
   'background-checkpoint': '04505f8789507f70',
   'evidence': '7c2b382610a519b6',
   'fleet-auth': '93c48bc9916ec0da',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
-  'claude-md-prompt': '961d06bdb6713038',
+  'claude-md-prompt': 'ee90938cf64eaa7c',
   'precompact-prompt': 'ba0d64daf27b1316',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'mcp-list-channel-short': 'c1583023a1e8fec1',
@@ -530,7 +532,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'message-close': 'e29b78836bf9a895',
   'pane-at-escape': '81d1f7d930d89739',
   'skills-path-trap': '76b7632b730c8120',
-  'strict-api': 'dc821dc824d6f22c',
+  'strict-api': '89fa52fbb39cec40',
   'system-directive-auth': '0160fd06ac666254',
 }
 
