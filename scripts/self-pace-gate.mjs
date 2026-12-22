@@ -1725,6 +1725,25 @@ export const HEREDOC_TAG_CHARS = `[A-Za-z_][^ \\t\\n;&|()<>'\\"\\\\]*`
 export const heredocTagEnds = (s, at) => at >= s.length || /[ \t\n;&|()<>]/.test(s[at])
 export const HEREDOC_OPEN_AT = new RegExp(`^<<(-?)\\s*(?:'([^']*)'|"([^"]*)"|(${HEREDOC_TAG_CHARS}))`)
 
+// Index of the `}` closing an unquoted `${` whose text starts at `from`, or -1: no end, or a substitution in it, whose
+// commands do run (the text then stays as written).
+function paramEnd(s, from) {
+  let depth = 1
+  for (let i = from; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') i++
+    else if (c === '`' || /^[$<>]\(|^\$'/.test(s.slice(i, i + 2))) return -1
+    else if (c === "'") { i = s.indexOf("'", i + 1); if (i === -1) return -1 }
+    else if (c === '"') {
+      while (s[++i] !== '"') {
+        if (i >= s.length || s[i] === '`' || s.startsWith('$(', i)) return -1
+        if (s[i] === '\\') i++
+      }
+    } else if (s.startsWith('${', i)) { depth++; i++ } else if (c === '}' && --depth === 0) return i
+  }
+  return -1
+}
+
 export function maskInertLiterals(command, heredocs, lenient = false, comments = null) {
   const src = joinOrSpace(command)
   let cur = ''
@@ -1739,6 +1758,10 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
 
     // backslash escape outside quotes: consumes the next character
     if (c === '\\' && i + 1 < src.length) { cur += src.slice(i, i + 2); i += 2; continue }
+
+    // `${x:-;}` is one word: a separator in it ends nothing (read as a letter, same length), a # opens no comment.
+    const close = src.startsWith('${', i) ? paramEnd(src, i + 2) : -1
+    if (close !== -1) { cur += src.slice(i, close + 1).replace(/[;|&<>()\n]/g, '_'); i = close + 1; continue }
 
     // a here-string operator is one token: its 2nd and 3rd `<` must not start a heredoc (`<<<"$l"` read as `<<"$l"`
     // made the whole command unparseable, and `<<<x` took the body of a later heredoc)
