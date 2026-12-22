@@ -3,6 +3,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { isReadOnlyFsCommand } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -131,4 +133,13 @@ describe('a sed that only prints is a reader with any delimiter', () => {
     "grep -rn x @A@ --include=*.json | sed 's|a|b|e'",
     "grep -rn x @A@ --include=*.json | sed 's|a|b|e;s|c|d|'",
   ])
+  // the db gate's own sed rule refuses e and w as well, so the reader rule is asked directly
+  it.each([
+    ['s|a|b|gp', true],
+    ['s|a|b|e', false],
+    ['s|a|b|w', false],
+    ['s|a|b|x;s|c|d|', false],
+  ])('the reader rule: %s -> %s', (script, reads) => {
+    expect(isReadOnlyFsCommand([{ value: 'sed' }, { value: script }], 'sed')).toBe(reads)
+  })
 })
