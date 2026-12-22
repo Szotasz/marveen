@@ -1284,6 +1284,13 @@ describe('an array assignment element reaching a recorded path', () => {
       // the other ways to write it, and the directory before it
       `cd ${d} && sh $(pwd)/install.sh`, `cd ${d} && sh \`pwd\`/install.sh`, `cd ${d}; f=$(pwd)/install.sh; sh $f`, `cd ${d}; S=sh; $S -c 'sh $(pwd)/install.sh'`,
       `cd ${d} && sh ~+/install.sh`, `cd ${d}; f=~+/install.sh; sh $f`, `cd ${d}; cd ..; sh $OLDPWD/install.sh`, `cd ${d}; cd ..; sh ~-/install.sh`])
+    // a value the command gives the name is only one more: it may be set in a subshell or in a branch that does not run
+    const inside = (cmd: string): boolean => decide(cmd, d, { home: join(W, 'home'), allowed: none, env: {}, ledger: [{ path: file, real: realpathSync(file) }] }).allow
+    for (const cmd of [`(PWD=/x); PATH=$PWD:$PATH install.sh`, `true || PWD=/x; PATH=$PWD:$PATH install.sh`, `(PWD=/x); sh $PWD/install.sh`, `(PWD=/x); d=$PWD; sh $d/install.sh`, `(PWD=/x); cd $PWD; sh install.sh`,
+      `(for PWD in /x; do :; done); sh $PWD/install.sh`, `(PWD=(/x)); sh $PWD/install.sh`, `(OLDPWD=/x); cd /; sh $OLDPWD/install.sh`]) expect(inside(cmd), cmd).toBe(false)
+    deniedAll(file, [`cd ${d}; (PWD=/x); PATH=$PWD:$PATH install.sh`, `cd ${d}; (PWD=/x); sh $PWD/install.sh`, `cd ${D()}; PWD+=/dl; sh $PWD/install.sh`, `PWD=${d}; sh $PWD/install.sh`])
+    expect(inside(`(PWD=/x); cat $PWD/install.sh`)).toBe(true)
+    expect(inEnv(`(PWD=/x); sh $PWD/install.sh`, file).allow).toBe(true)
     for (const cmd of [`cd ${D()}/x && sh $PWD/install.sh`, `cd ${d} && cat $PWD/install.sh`, `cd ${d} && ls $(pwd)`, `cd ${d} && head ~+/install.sh`, `cd ${D()} && sh $PWD/x/install.sh`, `cd ${D()}/x; for f in $PWD/*; do sh $f; done`,
       `cd ${D()}/x && echo ~+x ~- a~+/b; sh $(pwd)/install.sh`,
       // inside a word `~+` is only its two signs

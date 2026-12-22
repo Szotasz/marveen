@@ -1522,9 +1522,13 @@ function textsOf(command, cmdVars = null) {
 // answer: does a word reach a ledger path).
 // Samu 49796 b: words before an assignment or a loop that open a body or hand the command on; it binds as it does alone
 const LEAD_WORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'builtin', 'command'])
+// The shell itself keeps these two on the directories it goes to, so a value the command gives one of them is only one more
+// (GATEOLDGAPS1222): it may be set in a subshell or in a branch that does not run.
+const CWD_NAMES = new Set(['PWD', 'OLDPWD'])
 function varsOf(texts, home, unset) {
   const vars = {}
   const bad = new Set()
+  const valuesOf = (name) => (name in vars ? [vars[name]].flat() : CWD_NAMES.has(name) ? unset(name) : [])
   // a value taken from a name that has no single known one has none either
   const solid = (w) => ([...String(w).matchAll(new RegExp(VAR_RX.source, 'g'))].some((m) => bad.has(m[1])) ? null : expandWord(w, home, vars))
   // a list's values: [the ones it may have, whether each is known]
@@ -1538,7 +1542,7 @@ function varsOf(texts, home, unset) {
   const arrays = new Set()
   const unite = (name, vals, scalar) => {
     if (!scalar) arrays.add(name)
-    const all = [...new Set([...(name in vars ? [vars[name]].flat() : []), ...vals])]
+    const all = [...new Set([...valuesOf(name), ...vals])]
     vars[name] = !arrays.has(name) && all.length === 1 ? all[0] : Object.assign(all, { scalar: !arrays.has(name) })
   }
   for (const parsed of texts) {
@@ -1548,7 +1552,7 @@ function varsOf(texts, home, unset) {
         const [known, all] = listOf(p.words.slice(3))
         if (!all) bad.add(p.words[1])
         // a name given values before the loop keeps them too (F25)
-        if (p.words[1] in vars) unite(p.words[1], known, false)
+        if (valuesOf(p.words[1]).length) unite(p.words[1], known, false)
         else if (known.length) vars[p.words[1]] = Object.assign(known, { loop: true })
         continue
       }
@@ -1591,7 +1595,7 @@ function varsOf(texts, home, unset) {
         if (known === null || known.length !== 1) bad.add(name)
         const v = known ?? reachWord(w.slice(eq + 1), home, vars, unset)
         if (v === null) continue
-        const had = name in vars ? [vars[name]].flat() : ['']
+        const had = valuesOf(name).length ? valuesOf(name) : ['']
         const own = element || arrays.has(name)
         if (plus && had.length > 1 && had.length * (v.length + 1) > MAX_VALUES) throw new TooManyValues()
         unite(name, plus ? [...had.flatMap((x) => v.map((y) => x + y)), ...(own ? v : [])] : v, !element)
