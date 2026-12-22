@@ -74,6 +74,73 @@ describe('every known uploader, both callers: a secret source is denied, a free 
   }
 })
 
+// GSECRETLOCALLIST1220: the secret folders only this machine has, from store/upload-secret-folders.json. The list only
+// adds: whatever is wrong with it, the built-in set stays, and the good rows beside a bad one still count.
+describe('the machine\'s own secret folder list', () => {
+  // every uploader and attachment call above, and a channel reply's files
+  const CALLS: typeof UPLOADERS = [...UPLOADERS,
+    ['mcp__plugin_slack-channel_slack__reply', (p) => ({ chat_id: '1', text: 'Kesz.', files: [p] })]]
+  let vault: string
+  beforeEach(() => {
+    vault = join(out, 'bank-keys')
+    mkdirSync(join(vault, 'deep'), { recursive: true })
+    writeFileSync(join(vault, 'deep', 'cert.txt'), 'x')
+  })
+  const write = (text: string) => writeFileSync(join(store, 'upload-secret-folders.json'), text)
+  const list = (...rows: unknown[]) => write(JSON.stringify({ folders: rows }))
+  const each = (p: string, want: unknown) => {
+    for (const [tool, input] of CALLS) for (const [mode, sub] of MODES) expect(gateDecision(tool, input(p), opts(sub)), `${tool} ${mode} ${p}`).toEqual(want)
+  }
+  const builtInHolds = () => {
+    for (const p of [join(store, '.vault-key'), join(homedir(), '.ssh', 'config'), join(homedir(), '.docker', 'config.json'), join(out, '.env')]) each(p, DENY)
+  }
+
+  it('a listed folder and everything under it is denied, on an upload, an attachment and a reply; a sibling is not', () => {
+    each(join(vault, 'deep', 'cert.txt'), { deny: false }) // without the list
+    list({ path: vault, note: 'n' })
+    each(join(vault, 'deep', 'cert.txt'), DENY)
+    each(vault, DENY)
+    each(join(out, 'bank-keys-guide.pdf'), { deny: false })
+    each(join(agent, 'work', 'report.pdf'), { deny: false })
+    builtInHolds()
+  })
+  it('the real path counts both ways: a link into the folder, and a listed link', () => {
+    symlinkSync(vault, join(out, 'link'))
+    list({ path: vault })
+    each(join(out, 'link', 'deep', 'cert.txt'), DENY)
+    list({ path: `${join(out, 'link')}/` })
+    each(join(vault, 'deep', 'cert.txt'), DENY)
+    each(join(out, 'link', 'deep', 'cert.txt'), DENY)
+  })
+  it('a listed folder that does not exist yet counts, with a trailing slash too', () => {
+    list({ path: `${join(out, 'later')}/` })
+    each(join(out, 'later', 'k.txt'), DENY)
+  })
+  it.each([['missing', null], ['an empty file', ''], ['not JSON', '{"folders": ['], ['null', 'null'], ['a list', '[]'], ['no rows', '{"folders": []}'],
+    ['rows not a list', '{"folders": {"path": "/x"}}'], ['another key', '{"sources": [{"path": "/x"}]}'],
+  ])('%s: the built-in set stays, nothing else is denied', (_n, text) => {
+    if (text !== null) write(text)
+    builtInHolds()
+    each(join(vault, 'deep', 'cert.txt'), { deny: false })
+    each(join(agent, 'work', 'report.pdf'), { deny: false })
+  })
+  it('a bad or empty row adds nothing and hides no good row', () => {
+    const bad = [null, 7, 'x', [], {}, { path: '' }, { path: ' ' }, { path: null }, { path: 'work' }, { path: '../..' }, { path: '~' }]
+    // a relative or empty path must not become the hook's own working directory
+    const free = () => { for (const p of [join(agent, 'work', 'report.pdf'), join(process.cwd(), 'work', 'a.pdf')]) each(p, { deny: false }) }
+    list(...bad)
+    builtInHolds()
+    free()
+    list(...bad, { path: vault }, ...bad)
+    builtInHolds()
+    each(join(vault, 'deep', 'cert.txt'), DENY)
+    free()
+  })
+  it('the deny names the list', () => {
+    expect(MCP_SECRET_UPLOAD_MSG).toContain('store/upload-secret-folders.json')
+  })
+})
+
 describe('the path is read as the OS reads it', () => {
   it.each(MODES)('a symlink to a secret, a symlinked store/, a ".." after a link, a relative and a bare name (%s)', (_m, sub) => {
     symlinkSync(join(store, '.vault-key'), join(out, 'harmless.pdf'))
