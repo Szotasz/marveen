@@ -129,6 +129,63 @@ describe('a channel plugin\'s reply files (Dani 47499): by server + tool, the fi
   })
 })
 
+// GUPLOADINVENTORY1220: every other tool of the installed MCP servers that sends a local file off the machine, each with
+// its own source key. A name with no dot and a path with a space are seen through the key only (no free leaf reads them).
+const MAIL = { to: ['a@b.hu'], subject: 's', body: 'Szia.', htmlBody: '<img src="cid:k">' }
+const INVENTORY: Array<[string, string, (p: string) => Record<string, unknown>]> = [
+  ['mcp__server-gmail-autoauth-mcp__send_email', 'inlineImages[].path', (p) => ({ ...MAIL, inlineImages: [{ cid: 'k', path: p }] })],
+  ['mcp__server-gmail-autoauth-mcp__draft_email', 'inlineImages[].path', (p) => ({ ...MAIL, inlineImages: [{ cid: 'k', path: '/tmp/ok.png' }, { cid: 'l', path: p }] })],
+  ['mcp__gmail__reply_all', 'attachments', (p) => ({ messageId: 'm', body: 'Szia.', attachments: [p] })],
+  ['mcp__gmail__reply_all', 'inlineImages[].path', (p) => ({ messageId: 'm', body: 'Szia.', inlineImages: [{ cid: 'k', path: p }] })],
+  ['mcp__gmail__update_draft', 'attachments', (p) => ({ draftId: 'd', ...MAIL, attachments: [p] })],
+  ['mcp__gmail__update_draft', 'inlineImages[].path', (p) => ({ draftId: 'd', ...MAIL, inlineImages: [{ cid: 'k', path: p }] })],
+  ['mcp__playwright__browser_file_upload', 'paths', (p) => ({ paths: [p] })],
+  ['mcp__marveen-browser__browser_drop', 'paths', (p) => ({ target: 'e1', paths: ['/tmp/ok.png', p] })],
+  ['mcp__meshy__meshy_image_to_3d', 'file_path', (p) => ({ file_path: p })],
+  ['mcp__meshy__meshy_multi_image_to_3d', 'file_paths', (p) => ({ file_paths: ['/tmp/ok.png', p] })],
+  ['mcp__meshy__meshy_image_to_image', 'reference_file_paths', (p) => ({ prompt: 'make it red', reference_file_paths: [p] })],
+  ['mcp__meshy__meshy_relief', 'file_path', (p) => ({ file_path: p })],
+  ['mcp__meshy__meshy_creative_lab', 'file_path', (p) => ({ product: 'keychain', file_path: p })],
+  ['mcp__aiam-blog__blog_upload_image', 'file_path', (p) => ({ post_id: 'x', file_path: p })],
+  ['mcp__plugin_teams_teams__send_file', 'path', (p) => ({ conversation_id: 'c', path: p })],
+  ['mcp__claude-artifacts__publish_files', 'files[].path', (p) => ({ title: 't', files: [{ as: 'index.html', path: '/tmp/ok.html' }, { as: 'a.txt', path: p }] })],
+  ['mcp__claude-artifacts__publish_files', 'files[].uri', (p) => ({ title: 't', files: [{ as: 'a.txt', uri: `file://${p}` }] })],
+  ['mcp__claude-artifacts__upload_asset', 'files[].path', (p) => ({ slug: 's', files: [{ name: 'a.png', path: p }] })],
+  ['mcp__claude-artifacts__upload_asset', 'files[].uri', (p) => ({ slug: 's', files: [{ name: 'a.png', uri: `file://${p}` }] })],
+  ['mcp__claude-artifacts__db_write_files', 'files[].file_path', (p) => ({ slug: 's', files: [{ op: 'set', path: 'notes/1', file_path: p }] })],
+  ['mcp__claude-artifacts__db_write_files', 'files[].uri', (p) => ({ slug: 's', files: [{ op: 'set', path: 'notes/1', uri: `file://${p}` }] })],
+]
+
+describe('the inventory of the installed servers (GUPLOADINVENTORY1220): a secret source is denied, a free one passes', () => {
+  it.each(INVENTORY.flatMap(([t, k, input]) => MODES.map(([m, sub]) => [t, k, m, sub, input] as const)))('%s %s (%s)', (tool, key, _m, sub, input) => {
+    const secrets = [join(store, '.vault-key'), join(store, 'old notes', 'token.txt'), join(homedir(), '.ssh', 'config')]
+    if (!key.endsWith('uri')) secrets.push('id_rsa', '~/.aws/credentials')
+    for (const s of secrets) expect(gateDecision(tool, input(s), opts(sub, out)), s).toEqual(DENY)
+    expect(gateDecision(tool, input(join(agent, 'work', 'report.pdf')), opts(sub))).toEqual({ deny: false })
+  })
+  it('the other keys of a known schema are no sources: a served path, an asset name, a document path, a caption', () => {
+    const ok = join(agent, 'work', 'report.pdf')
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['mcp__claude-artifacts__publish_files', { title: '.env', files: [{ as: 'docs/k.pem', path: ok }], remove: ['cfg/.env'] }],
+      ['mcp__claude-artifacts__upload_asset', { slug: 's', files: [{ name: 'k.pem', path: ok }] }],
+      ['mcp__plugin_teams_teams__send_file', { conversation_id: 'c', path: ok, filename: 'k.pem', caption: '.env' }],
+    ]
+    for (const [tool, input] of calls) for (const [, sub] of MODES) expect(gateDecision(tool, input, opts(sub)), tool).toEqual({ deny: false })
+    expect(mcpFileTargets('mcp__claude-artifacts__db_write_files', { files: [{ path: 'store/.vault-key', file_path: ok }] }).uploads).toEqual([ok])
+  })
+  it('the paired names on another server are not uploaders', () => {
+    for (const t of ['send_file', 'publish_files']) {
+      expect(mcpFileTargets(`mcp__whatever__${t}`, { path: '.env', files: [{ path: '.env' }] }).uploader, t).toBe(false)
+    }
+  })
+  it('a source key of another shape reads nothing and does not throw', () => {
+    for (const files of [null, 'x', 7, [null, 'x', 7, []], [{ path: null }], [{ path: { a: 1 } }]]) {
+      expect(mcpFileTargets('mcp__claude-artifacts__publish_files', { files }).uploads).toEqual([])
+    }
+    expect(mcpFileTargets('mcp__claude-artifacts__publish_files', { files: { path: '.env' } }).uploads).toEqual(['.env'])
+  })
+})
+
 describe('which tools are uploaders, and what an uploader call reports', () => {
   it.each(['uploadFile', 'uploadPdfWithSplit', 'insertLocalImage', 'insertSlidesLocalImage', 'replaceSlideImage', 'send_email',
     'draft_email', 'attach_file', 'add-attachment', 'uploadDocument', 'file_upload'])('%s is an uploader', (t) => {

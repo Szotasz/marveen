@@ -165,9 +165,11 @@ owner's approval becomes trustworthy only once GROMZODONTES1030 (F1-F3) moves th
 
 An uploader reads a local file and sends it off the machine: a Drive upload (`uploadFile`, `uploadPdfWithSplit`), an
 image placed in a Doc or a slide (`insertLocalImage`, `insertSlidesLocalImage`, `replaceSlideImage`), a mail attachment
-(the Gmail server's `send_email` and `draft_email` `attachments`), a channel plugin's `reply` `files` (the telegram,
-discord and slack-channel plugins, named by server and tool, because `reply` alone is on many servers), and any MCP
-tool whose name holds an upload or attach word. The classifier (`scripts/hooks/mcp-file-targets.mjs`, `isUploader`) reports its source paths apart; the
+or an inline image (the Gmail servers' `send_email`, `draft_email`, `reply_all` and `update_draft`), a channel plugin's
+`reply` `files` (the telegram, discord and slack-channel plugins, named by server and tool, because `reply` alone is on
+many servers), the Teams plugin's `send_file`, a file given to a web page (`browser_file_upload`, `browser_drop`), a
+file the artifacts server publishes (`publish_files`, `upload_asset`, `db_write_files`), a photo sent to Meshy, a blog
+image, and any MCP tool whose name holds an upload or attach word. The classifier (`scripts/hooks/mcp-file-targets.mjs`, `isUploader`) reports its source paths apart; the
 gate denies the call when a source is a secret, for the main session and a sub-agent alike, and no approval releases
 it (this gate reads none). A secret is:
 - anything in the install's `store/`, its subfolders included;
@@ -182,7 +184,8 @@ it (this gate reads none). A secret is:
   Read() names under any `store/` directory.
 
 A `~/` path is expanded before it is judged. Which values are sources: every value of the tool's known source key
-(`localPath`, `attachments`, `files`, ...), whatever it holds; on a channel `reply` (a known schema) nothing else;
+(`localPath`, `attachments`, `files`, `files[].path`, ...), whatever it holds; on a tool named by server and tool (a
+known schema: a channel `reply`, the artifacts server, `send_file`) nothing else;
 on any other uploader any other string leaf only when it reads as a path and holds no whitespace, so a message or a letter body that MENTIONS a secret's path is text, not a source. Stated
 limit of that rule: a source path with a space under a key the gate does not know is not seen.
 
