@@ -67,6 +67,16 @@ describe('the web logins section of the Vault page', () => {
     expect(JS).not.toMatch(/\.password\b(?!\s*=\s*password)/)
   })
 
+  // ISSUE3756WEBLOGIN1222: this form holds another site's login, so a password manager must not fill or offer to save it.
+  it('every field of the form asks the password managers to stay out', () => {
+    const inputs = SECTION.match(/<input type="(?:url|text|password)" id="webLogin[^>]*>/g) ?? []
+    expect(inputs).toHaveLength(10)
+    for (const i of inputs) {
+      for (const a of ['data-1p-ignore', 'data-lpignore="true"', 'data-bwignore="true"', 'data-form-type="other"']) expect(i).toContain(a)
+      expect(i).toMatch(/autocomplete="(?:off|new-password)"/)
+    }
+  })
+
   it('an edit sends the password only when one was typed', () => {
     expect(JS).toContain('if (password) body.password = password')
     expect(JS).not.toMatch(/body\s*=\s*\{[^}]*password/)
