@@ -58,6 +58,28 @@ describe('a times sign and the pattern of a case arm are no file patterns', () =
   ])('free: %s', (_n, c) => { expect(decide(c)).toEqual({ deny: false }) })
 })
 
+// beside a program that runs text (awk here), where a quoted star is otherwise read as a pattern
+describe('the quoted pattern of a grep is no file pattern', () => {
+  it.each([
+    ['at the end of a pipe', "cat a.log | awk '{print}' | grep -oE '[A-Za-z]+ *: .*'"],
+    ['in double quotes', 'cat a.log | awk \'{print}\' | grep -vE "a *b" | head -4'],
+    ['with a count option', "cat a.log | awk '{print}' | grep -m 5 -E ' * '"],
+    ['with a file after it', "grep -nE 'x *' a.log | awk '{print $1}'"],
+  ])('free: %s', (_n, c) => { expect(decide(c)).toEqual({ deny: false }) })
+  it.each([
+    ['a file name of the grep', "grep x ' * ' 2>&1 | bash"],
+    ['a label of the grep', "cat a | grep -H --label=' * ' x | bash"],
+    ['a pattern file of the grep', "grep -f ' * ' a 2>&1 | bash"],
+    ['a star outside the quotes', "awk 1 a | grep 'x' * > *"],
+    ['a substitution in the pattern', 'awk 1 a | grep "$(rm *)"'],
+    ['a grep that is a function', "grep() { bash -c \"$1\"; }; grep 'rm *' | awk 1"],
+    ['a grep that is an alias', "alias grep='bash -c'; grep 'rm *' | awk 1"],
+    ['the last argument handed on', "grep 'rm *' | awk 1; bash -c \"$_\""],
+    ['another program with the same argument', "bash -c 'rm *' | awk 1"],
+    ['a command after the grep', "awk 1 a | grep 'x *' ; rm *"],
+  ])('denied: %s', (_n, c) => { expect(decide(c)).toMatchObject({ deny: true }) })
+})
+
 describe('a star beside them is a pattern', () => {
   it.each([
     ['after a product', 'U=$((5 * 1000)); rm *'],

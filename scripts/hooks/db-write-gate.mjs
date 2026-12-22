@@ -1545,6 +1545,13 @@ function withoutArmPattern(own, alternative) {
   return own.slice(0, start) + ' '.repeat(end) + rest.slice(end)
 }
 
+// ...and the quoted pattern of a grep: the shell expands nothing in it, and grep neither runs nor prints it. Only the pattern:
+// a file name or a --label can come out of grep and be run by what reads it. Not where the name grep may be another
+// program, or where the shell hands the last argument on.
+const GREP_PATTERN_RX = /^(\s*(?:(?:do|then|else|if|while|until|!|\{)\s+)*(?:\/usr\/bin\/)?[ef]?grep\s+(?:(?:-(?!-)[A-Za-eg-z]*|--[a-z-]+|\d+)\s+)*(?:--\s+)?)('[^']*'|"(?:[^"\\$`]|\\.|\$(?![({\w]))*")(?=[\s)]|$)/
+const GREP_REPLACED_RX = /grep['"\\]*\s*\(\s*\)|\bfunction\b|\balias\b|\$\{?_(?!\w)|\bBASH_COMMAND\b|\b(?:fc|history)\b|!\$/
+const withoutGrepPattern = (own) => own.replace(GREP_PATTERN_RX, (_m, head, pattern) => head + pattern.replace(GLOB_CHARS_G, '_'))
+
 function hitsIn(text, ctx) {
   const hits = []
   const plain = withoutTimesSigns(text)
@@ -4756,7 +4763,8 @@ export function installFileDeny(command, opts = {}) {
     const literal = !ctx.reShell && !runsWritten
     const bodies = literal ? seg.bodies.map(literalHeredocBody) : seg.bodies
     const ownPlain = (caseArmStart[at] || armAlternative[at]) && !maybeSubshell(segs, at) ? withoutArmPattern(own, armAlternative[at]) : own
-    const ownText = literal ? literalQuotedGlobs(ownPlain) : ownPlain
+    const ownRead = GREP_REPLACED_RX.test(cmd) ? ownPlain : withoutGrepPattern(ownPlain)
+    const ownText = literal ? literalQuotedGlobs(ownRead) : ownRead
     const view = { ...seg, own, bodies, text: [ownText, ...bodies].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
