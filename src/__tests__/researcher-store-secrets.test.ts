@@ -62,6 +62,23 @@ describe('researcher profile: store/ secrets (RESEARCHERPERM1003)', () => {
     expect(bashDenied('cat internal/connectors-hu-secrets.txt')).toBe(true)
   })
 
+  // RESEARCHERRELPATH1222: a rule must hold from inside store/ too, step by step and for the folder itself.
+  for (const dir of ['backups', 'internal', 'rollback']) {
+    it(`denies the ${dir} folder without the store/ prefix`, () => {
+      expect(bashDenied(`cat ${dir}/x`)).toBe(true)
+      expect(bashDenied(`cat ./${dir}/x`)).toBe(true)
+      expect(bashDenied(`cd ${dir}`)).toBe(true)
+      expect(bashDenied(`tar cf /tmp/x.tar ${dir}`)).toBe(true)
+    })
+  }
+
+  it('denies vault.json and the env backups by their name alone', () => {
+    expect(bashDenied('cat vault.json')).toBe(true)
+    expect(bashDenied('cat env.bak')).toBe(true)
+    expect(bashDenied('cat .env.bak-1002')).toBe(true)
+    expect(bashDenied('cat env-bak-20261016')).toBe(true)
+  })
+
   it('denies a recursive grep over store/', () => {
     expect(bashDenied('grep -r token store')).toBe(true)
     expect(bashDenied('grep -rn token ../../store/')).toBe(true)
@@ -72,6 +89,8 @@ describe('researcher profile: store/ secrets (RESEARCHERPERM1003)', () => {
     expect(bashDenied('sqlite3 store/claudeclaw.db "SELECT 1"')).toBe(false)
     expect(bashDenied('cat store/autonomy-config.json')).toBe(false)
     expect(bashDenied('ls store/scheduled-runs')).toBe(false)
+    expect(bashDenied('cat claudeclaw.db.md5')).toBe(false)
+    expect(bashDenied('cat scheduled-runs/latest.json')).toBe(false)
     expect(bashDenied('cat store/mio-kozosseg-orszem-state.json')).toBe(false)
     expect(bashDenied(`bash ${PROJECT_ROOT}/scripts/marveen-api.sh memory-search orsi x`)).toBe(false)
   })
