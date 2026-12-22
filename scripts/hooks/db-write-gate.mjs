@@ -343,6 +343,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // DRIVELISTGZ1221: the local folders a PDF may be uploaded from without an approval (calendar-invite-gate.py
   // read_upload_sources). Written by the server on the owner's Gromzo approval, or by the owner: no agent, tool or script.
   { rel: 'store/drive-upload-sources.json' },
+  // GSECRETLOCALLIST1220: this machine's own secret folders no uploader may read from (localSecretDirs below). A row
+  // removed or changed would let one out. Written by the server or by the owner: no agent, tool or script.
+  { rel: 'store/upload-secret-folders.json' },
   // GHCOMMENTMALWARE1220: the download-exec-gate's ledger (what a foreign download wrote, written by the gate only: an
   // emptied ledger lets a downloaded file run) and the owner's list of extra GitHub owners and packages (owner-written).
   { rel: 'store/download-ledger.jsonl' },
@@ -783,7 +786,7 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
   // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
-  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json', 'drive-upload-sources.json',
+  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json', 'drive-upload-sources.json', 'upload-secret-folders.json',
   // GHCOMMENTMALWARE1220: the download ledger and the owner's download list, from their parent (`cd store && rm download-ledger.jsonl`)
   'download-ledger.jsonl', 'download-allowed.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
@@ -5203,6 +5206,14 @@ function mcpVerdict(m, opts) {
 const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', join('.config', 'gh'), '.gmail-mcp', join('.config', 'google-drive-mcp'),
   join('.config', 'google-calendar-mcp'), join('.config', 'gcloud'), join('.docker', 'config.json'),
   join('.config', 'marveen', 'google-service-account.json')]
+// GSECRETLOCALLIST1220: the secret folders only this machine has, from store/upload-secret-folders.json,
+// {"folders": [{"path": "<absolute>", "note"?}]}. It only ADDS to the set above: a missing or unreadable file, another
+// shape, or a row whose path is not an absolute path adds nothing, and the rows beside a bad one still count. Their
+// names stay out of the repo, so the deny text names the list, not the folder.
+function localSecretDirs(root) {
+  const rows = readJsonFile(join(root, 'store', 'upload-secret-folders.json'))?.folders
+  return (Array.isArray(rows) ? rows : []).map((e) => e?.path).filter((p) => typeof p === 'string' && isAbsolute(p))
+}
 const SECRET_STORE_NAMES = new Set(['.dashboard-totp.json', '.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.slack-config-rescue.json'])
 const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.claude\.json(?:\..*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
 function secretForms(abs) {
@@ -5220,7 +5231,7 @@ export function uploadSourceIsSecret(raw, opts = {}) {
   const w = String(raw ?? '').trim()
   if (!w) return false
   const root = resolve(String(opts.root ?? INSTALL_ROOT))
-  const roots = [...new Set([join(root, 'store'), ...SECRET_HOME_DIRS.map((d) => join(homedir(), d))]
+  const roots = [...new Set([join(root, 'store'), ...SECRET_HOME_DIRS.map((d) => join(homedir(), d)), ...localSecretDirs(root)]
     .flatMap((d) => [...pathKey(d), ...nameForms(d)]))]
   const bases = [...new Set([opts.cwd, opts.projectDir, root].filter(Boolean).map((b) => resolve(String(b))))]
   for (const base of bases) {
@@ -5935,8 +5946,8 @@ export const MCP_SECRET_UPLOAD_MSG =
   'Titok-fajl feltoltese vagy csatolasa TILTOTT (GDRIVELOCALPATHSECRET1219, minden ugynokre, a fo ugynokre is): egy ' +
   'feltolto MCP-eszkoz (Drive-feltoltes, kep a Doc-ba vagy a diara, level-csatolmany, csatorna-valasz files) helyi forras-utja a telepites store/ ' +
   'mappajara, a ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.config/gcloud ala, egy Google-, Gmail- vagy Drive-MCP tokenre, ~/.docker/config.json-ra, ' +
-  'egy .env, .credentials.json, .git-credentials, .netrc, .npmrc vagy .pypirc fajlra, vagy privat ' +
-  'kulcsfajlra mutat (a valodi utat nezi, symlink es .. utan is). Jovahagyas sem oldja fel: titkot kifele kuldeni nincs ' +
+  'egy .env, .credentials.json, .git-credentials, .netrc, .npmrc vagy .pypirc fajlra, privat ' +
+  'kulcsfajlra, vagy a gep sajat titok-mappa listajan (store/upload-secret-folders.json) allo mappaba mutat (a valodi utat nezi, symlink es .. utan is). Jovahagyas sem oldja fel: titkot kifele kuldeni nincs ' +
   'rendes eset. Ha a feladathoz fajl kell, a szallitando anyag a workspace/ vagy a sajat work/ mappad alatt legyen.' + LIMIT_MSG
 
 // The rescue path is named in the text (Samu 56320 2): the owner's own terminal, or an approval request for it.
