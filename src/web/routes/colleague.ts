@@ -56,7 +56,7 @@ import { listAgentNames } from '../agent-config.js'
 import { listSecrets, setSecret } from '../vault.js'
 import { syncSecret } from '../vault-bindings.js'
 import { ColleagueVaultError, colleagueVaultReady, listOwnKeys, saveColleagueKey } from '../colleague-vault.js'
-import { agentTokensEnabled, loadAgentTokens } from '../agent-tokens.js'
+import { fleetAgentTokensEnabled, loadAgentTokens } from '../agent-tokens.js'
 import { agentVaultMode } from '../vault-acl.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
@@ -78,7 +78,7 @@ function noStore(res: http.ServerResponse, status: number, body: unknown, extra:
 }
 
 // The same rule the auth gate uses for an agent's own token (loadAgentTokens), not a looser file check.
-const VAULT_READY_DEPS = { agentTokensOn: () => agentTokensEnabled(), agentTokens: () => loadAgentTokens(), agentVaultMode: () => agentVaultMode() }
+const VAULT_READY_DEPS = { agentTokensOn: () => fleetAgentTokensEnabled(), agentTokens: () => loadAgentTokens(), agentVaultMode: () => agentVaultMode() }
 
 async function jsonBody(req: http.IncomingMessage, maxBytes: number): Promise<Record<string, unknown> | null> {
   try {

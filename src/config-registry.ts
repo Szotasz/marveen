@@ -1042,6 +1042,18 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: false,
     loosens: (oldValue: string, newValue: string) => ['1', 'true', 'yes', 'on'].includes(oldValue.trim().toLowerCase()) && !['1', 'true', 'yes', 'on'].includes(newValue.trim().toLowerCase()),
   },
+  {
+    // AGENTTOKENS1104: ANY change needs the owner: adding a name narrows that agent, so an agent could cut off another.
+    key: 'AGENT_TOKENS_FOR',
+    type: 'string',
+    default: '',
+    description: 'Saját dashboard-token csak a felsorolt al-ügynököknek (név, vesszővel vagy szóközzel elválasztva). Ugyanazt a szűkített jogkört adja, mint az AGENT_TOKENS, de szigorúbb: a listás ügynök érvényes saját token nélkül NEM indul el, a közös tokenre nem esik vissza. Egy éppen futó ügynök a felvétel után is a közös tokennel megy tovább, a saját tokent a következő indulásakor kapja meg. Levétel után a következő indulása törli a token fájlját, és visszaáll a közös tokenre. A jegyzetek (/api/notes) és a PDF-készítés (/api/pdf/render) a saját tokennel nem érhetők el, titkot pedig csak a store/vault-acl.json szerint olvashat. A fő ügynökre, a heartbeatre és távoli gépen futó ügynökre nem állítható. Üresen (alapértelmezés) senkire nem vonatkozik. Módosítani csak dashboard-belépéssel lehet, a .env-ben álló érték nem érvényesül.',
+    module: 'audit',
+    secret: false,
+    requiresRestart: false,
+    overridesOnly: true,
+    ownerGated: true,
+  },
   // STOREWATCHEXCL1111 review B1: adding a name loosens the audit, so this key is overrides-only (a loosening .env line is ignored).
   {
     key: 'STORE_WATCH_EXCLUDE',
