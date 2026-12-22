@@ -1979,6 +1979,7 @@ window._i18n.en = {
   'agents.wizard.pending_title': 'Your agent is ready, but its personality came from a template',
   'agents.wizard.pending_body':  'The agent was created and works, nothing was lost. Its personality could not be generated, so what you see below is a template. You can rewrite it here now, or later in the agent\'s settings.',
   'agents.wizard.pending_detail': 'What failed: {detail}',
+  'agents.wizard.pending_rules_missing': 'The shared fleet rules did not make it into CLAUDE.md either, so the agent now runs without them. Delete it and create it again.',
   'agents.wizard.already_created': 'The agent already exists ({name}). Changes on the first step are not applied; you continue with the existing agent.',
   'agents.wizard.name_required': 'Give the agent a name.',
   'agents.wizard.desc_required': 'Describe what the agent should do.',

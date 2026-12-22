@@ -284,6 +284,8 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
   // a template-personality agent exists and is usable, so the fleet has to hear
   // about it for the same reason a fully generated one does.
   let personalityPendingDetail: string | null = null
+  // The template landed without the shared rules: the one case where an agent runs without the fleet rules.
+  let rulesMissing = false
   // PERSONANOCLOBBER923: the agent dir is visible from scaffoldAgentDir() on,
   // and generation below can take many minutes. Snapshot the personality files
   // NOW, and let both completion paths write only while each file is still
@@ -348,8 +350,10 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
       // The template carries the shared rules too: nothing adds them later, so without this the agent would run without
       // the fleet rules (no mail goes out without approval) for good.
       const template = fallbackClaudeMd(name, description, model)
+      let templateLacksRules = false
       const claudeMdTemplate = await withFixedSections(name, template).catch(rulesErr => {
         logger.error({ err: rulesErr, name }, 'The shared rules could not be added to the template CLAUDE.md')
+        templateLacksRules = true
         return template
       })
       for (const [f, content] of [
@@ -358,8 +362,10 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
       ] as const) {
         if (personaWrittenByUs.has(f.file)) continue
         const r = writePersonaFileIfUnchanged(f.path, f.baseline, content, { saveSidecarOnSkip: false })
-        if (r.written) templateWritten = true
-        else personaSkipped.push({ file: f.file, sidecarPath: null })
+        if (r.written) {
+          templateWritten = true
+          if (f === claudeMdFile && templateLacksRules) rulesMissing = true
+        } else personaSkipped.push({ file: f.file, sidecarPath: null })
       }
       // The sentinel says "this agent's personality is a placeholder", so it
       // is written only when a placeholder actually landed.
@@ -394,6 +400,15 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
     }
   }
 
+  // Said to the main agent too, as a skip is: the person who created the agent may have closed the page by now.
+  if (rulesMissing) {
+    try {
+      createAgentMessage('system', MAIN_AGENT_ID, `Az új ügynök (${name}) CLAUDE.md-je sablonból készült, és a közös flotta-szabályokat sem sikerült beletenni (az ok a dashboard naplójában). Amíg nincsenek benne, az ügynök ezek nélkül fut: érdemes törölni és újra létrehozni.`)
+    } catch (err) {
+      logger.warn({ err, name }, 'The shared rules are missing from the template, and the main-agent notice about it failed')
+    }
+  }
+
   // Notifications are deliberately OUTSIDE the try above. They used to sit
   // inside it, after the "Agent created successfully" log, so a failure here
   // (DB busy, a dead target session) ran the catch and deleted a fully
@@ -424,7 +439,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
     // What DOES exist is PUT /api/agents/:name with claudeMd/soulMd, so that is
     // what the message points at. The sentinel stays as a marker for whenever a
     // regeneration path gets built; it just must not be described as one today.
-    return { status: 200, body: { ok: true, name, personalityPending: true, warning: 'Agent created with a template personality because generation failed. Edit CLAUDE.md and SOUL.md to replace it.', detail: personalityPendingDetail, ...skippedField } }
+    return { status: 200, body: { ok: true, name, personalityPending: true, warning: 'Agent created with a template personality because generation failed. Edit CLAUDE.md and SOUL.md to replace it.', detail: personalityPendingDetail, ...(rulesMissing ? { rulesMissing: true } : {}), ...skippedField } }
   }
 
   if (personaSkipped.length > 0) {
