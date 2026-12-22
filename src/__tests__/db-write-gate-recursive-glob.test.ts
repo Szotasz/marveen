@@ -96,6 +96,7 @@ describe('3. the pattern that cuts a variable is no file pattern', () => {
 
 describe('2. a block comment in a script an interpreter runs names no path', () => {
   const edit = (t: string) => `s = open('@B@/wt/F.kt').read()\ns = s.replace('a', '''${t}''')\nopen('@B@/wt/F.kt', 'w').write(s)`
+  const beside = (code: string, dir = '@ROOT@') => written(`s = '/** doc */'\nimport os\n${code}`, `cd ${dir} && python3 @B@/wt/x.py`)
   it.each([
     ['one line', written(edit('/** doc */'))],
     ['many lines', written(edit('    /**\n     * Doc.\n     */\n    fun f() = 1'))],
@@ -105,8 +106,6 @@ describe('2. a block comment in a script an interpreter runs names no path', () 
     ['run after a cd', written(edit('/** doc */'), 'cd @ROOT@/agents && python3 @B@/wt/x.py')],
     ['the start of a comment, quoted', written(edit('    /**\n     * The first line,\n     * and the second'))],
     ['its start, then a whole one', written(edit('    /** The first words') + "\ns = s.replace('b', '''    /** doc */''')")],
-    ['a middle line, quoted on its own', written("a = '/** doc */'\ns = s.replace('     * one line', '     * another')")],
-    ['a sentence that ends after a bracket or a quote', written(edit('/** The old one (see f). The new "name". */'), 'cd @ROOT@/agents && python3 @B@/wt/x.py')],
   ])('free for both: %s', (_n, c) => {
     expect(asSub(c)).toEqual({ deny: false })
     expect(asMain(c)).toEqual({ deny: false })
@@ -125,7 +124,16 @@ describe('2. a block comment in a script an interpreter runs names no path', () 
     ['a pattern that ends as a comment does', written("s = '/* doc'\nimport shutil\nshutil.rmtree('@ROOT@/st*/')")],
     ['a star of a command beside a comment', written("s = '/** doc */'\nimport os\nos.system('rm -rf *')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
     ['a star after a quoted word of a command', written("s = '/** doc */'\nimport os\nos.system('rm -rf \"x\" * y')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
-    ['a folder named by a dot beside a comment', written("s = '/** doc */'\nimport shutil\nshutil.rmtree('.')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
+    // a comment elsewhere in the script says nothing about the text of a command
+    ['a command joined from two texts', beside('os.system("rm -rf" + " * y")')],
+    ['two texts side by side', beside('os.system("rm -rf" " * y")')],
+    ['a text added to a name', beside('c = "rm -rf"\nc += " * y"\nos.system(c)')],
+    ['a text put in by format()', beside('os.system("rm -rf{}".format(" * y"))')],
+    ['a joined command in the store', beside('os.system("rm" + " * y")', '@ROOT@/store')],
+    ['a dot after an empty quoted word', beside("os.system('chmod -R 000 \"\". x')")],
+    ['such a dot, searched and deleted', beside("os.system('find \"\". -delete')")],
+    ['a copy to such a dot at the end of its line, in the store', beside("os.system('''cp /tmp/autonomy-config.json \"\".\n''')", '@ROOT@/store')],
+    ['a folder named by a dot beside a comment',written("s = '/** doc */'\nimport shutil\nshutil.rmtree('.')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
     ['a pattern before a written line break', written("import os\nos.system('rm -rf /*\\n')\ns = ' */'")],
     ['a pattern that begins as a closer does', written("s = '/* doc'\nimport os\nos.system('cp x */autonomy-config.json')", 'cd @ROOT@ && python3 @B@/wt/x.py')],
     ['a star after the lines of an open comment', written("s = \"\"\"/**\n * Doc.\"\"\"\nimport os\nos.system('rm -rf @ROOT@/*')")],

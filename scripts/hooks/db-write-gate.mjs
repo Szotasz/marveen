@@ -1558,13 +1558,11 @@ function shellRunsOnly(segs, k, targets, text) {
 // comments in it: an opener (`/*`, `/**`) before a space, a tab or the end of its line, its closer, and
 // the `*` that starts a line between them. A script that edits Kotlin, Java, JS or CSS holds them, and none is a path there.
 // Such a script often quotes a part of a comment, so an opener with no closer counts too when its next line goes on with ` * `
-// (only those lines are read as its own). Where the script holds a comment, two more things are its text and no path: the
-// ` * ` that a quoted text starts with, and a full stop after a quote or a bracket. What the comment says is still read, and
-// so is an opener with anything else right behind it, a closer that goes on, and every text a shell may run.
+// (only those lines are read as its own). What the comment says is still read, and so is an opener with anything else right
+// behind it, a closer that goes on, and every text a shell may run.
 const COMMENT_OPEN_RX = /(?<![^\s'"`(,;])\/\*{1,2}(?=[ \t\n])/g
 const COMMENT_STAR_RX = /^[ \t]*\*(?=\s|$)/gm
 const COMMENT_LINES_RX = /(?:[ \t]*\n[ \t]*\*[ \t][^\n]*)+/y
-const COMMENT_TEXT_RX = /(?<=(?:^|[\s(,=+[{])(?:'''|"""|['"`])[ \t]+)\*(?=[ \t]+\S)|(?<=['"`)\]])\.(?=\s|$)/gm
 const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
 function withoutCommentMarks(text, segs, k, targets) {
   let seen = false
@@ -1601,8 +1599,7 @@ function withoutCommentMarks(text, segs, k, targets) {
     out += text.slice(from, x) + ' '
     from = y
   }
-  out += text.slice(from)
-  return marks.length ? out.replace(COMMENT_TEXT_RX, ' ') : out
+  return out + text.slice(from)
 }
 
 // GATEOPENFORMS1118 (Dani, #2883 review): run forms of a file this command writes that laterRuns alone does not see.
