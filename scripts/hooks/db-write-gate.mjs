@@ -1487,9 +1487,68 @@ export function classifyWord(word, ctx, why) {
   return best
 }
 
+// ENVRELAXHEREDOC1221: stars the shell never reads as a file pattern. The times sign of an arithmetic `$((a * b))`,
+// between two operands. Beside an inner command only when that is a plain one (`$(date +%s)`): one line of words, no
+// `case`. With any other the whole expression is left as it is, so no pair of brackets is guessed from a command's text.
+// An inner `$((` is arithmetic only when its two closing brackets stand together; apart, it is a command in a subshell...
+const ARITH_RX = /(?<!\\)\$\(\((?:[^()'"`;&|<>\\]|\((?:[^()'"`;&|<>\\]|\([^()'"`;&|<>\\]*\))*\))*\)\)/g
+const TIMES_RX = /(?<=[\w)}][ \t]*)\*{1,2}(?=[ \t]*[\w$(])/g
+const PLAIN_SUB_RX = /\$\((?!\()(?![^)]*\bcase\b)[\w +%./:=,-]*\)/g
+function withoutTimesSigns(text) {
+  const s = String(text)
+  if (!s.includes('$((') || !s.includes('*')) return s
+  return s.replace(ARITH_RX, (m) => {
+    const masked = m.replace(PLAIN_SUB_RX, (x) => 'X'.repeat(x.length)) // as long as they are, so the places stay the same
+    if (/\$\{\s/.test(masked)) return m
+    for (const { index } of masked.matchAll(/\$\(/g)) {
+      let j = index + 2, depth = 0
+      if (masked[j] !== '(') return m
+      do depth += masked[j] === '(' ? 1 : masked[j] === ')' ? -1 : 0; while (++j < masked.length && depth > 0)
+      if (masked[j] !== ')') return m
+    }
+    let out = m
+    for (const x of masked.matchAll(TIMES_RX)) out = out.slice(0, x.index) + ' '.repeat(x[0].length) + out.slice(x.index + x[0].length)
+    return out
+  })
+}
+// ...and the pattern of a case arm (`*) cmd`, `*"a b"*|c*) cmd`): it is matched against the word, never against the files.
+// What the arm runs is read as before. A pattern or a case word with a substitution in it is left alone: that runs.
+const RUNS_INSIDE_RX = /`|[$<>]\(/
+const CASE_LEAD_RX = /^\s*(?:(?:do|then|else|\{)\s+)*case(?=\s)/
+// where the arm's pattern begins in a segment (after `case WORD in`, or at its start), or -1
+function armPatternStart(own) {
+  const lead = CASE_LEAD_RX.exec(own)
+  if (!lead) return 0
+  const m = /^\s+((?:"[^"\\]*"|'[^']*'|[^\s"'\\])+)\s+in(?=\s)/.exec(own.slice(lead[0].length))
+  return m && !RUNS_INSIDE_RX.test(m[1]) ? lead[0].length + m[0].length : -1
+}
+// one whole pattern, as it stands between two `|`
+const ARM_ALTERNATIVE_RX = /^\s*\(?\s*(?:"[^"\\]*"|'[^']*'|[^\s"'\\();&<>`])+\s*$/
+// the segment ends at a `|` of an arm's pattern: only patterns follow, up to the one that the arm's `)` ends
+function endsInArmPattern(segs, i) {
+  const start = armPatternStart(segs[i].own)
+  if (start < 0 || !ARM_ALTERNATIVE_RX.test(segs[i].own.slice(start))) return false
+  for (let j = i; segs[j].sep === '|' && j + 1 < segs.length; j++) {
+    if (caseArmHeadEnd(segs[j + 1].own) >= 0) return true
+    if (!ARM_ALTERNATIVE_RX.test(segs[j + 1].own)) return false
+  }
+  return false
+}
+// `(x*) ...` after a plain `;` or a line end can be a subshell as well as an arm; after `;;` it is an arm
+const maybeSubshell = (segs, i) => /^\s*\(/.test(segs[i].own) && segs[i - 1]?.sep !== ';;'
+function withoutArmPattern(own, alternative) {
+  const start = armPatternStart(own)
+  if (start < 0) return own
+  const rest = own.slice(start)
+  const end = alternative ? rest.length : caseArmHeadEnd(rest)
+  if (end < 0 || RUNS_INSIDE_RX.test(rest.slice(0, end))) return own
+  return own.slice(0, start) + ' '.repeat(end) + rest.slice(end)
+}
+
 function hitsIn(text, ctx) {
   const hits = []
-  for (const w of pathWords(ctx.tmuxPlain === true ? tmuxTargetsBlanked(text) : text, ctx)) {
+  const plain = withoutTimesSigns(text)
+  for (const w of pathWords(ctx.tmuxPlain === true ? tmuxTargetsBlanked(plain) : plain, ctx)) {
     if (!isCandidate(w, ctx)) continue
     const why = {}
     const c = classifyWord(w, ctx, why)
@@ -4536,6 +4595,7 @@ export function installFileDeny(command, opts = {}) {
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)
   const caseArmStart = segs.map(() => false) // the segment opens a case (`case W in PATTERN) cmd`) or starts a later arm (`[(]PATTERN) cmd`)
+  const armAlternative = segs.map(() => false) // the segment ends inside an arm's pattern, at one of its `|` (`a*|b*) cmd`)
   const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group or compound that holds it (for the READERS branch)
   {
     const open = []
@@ -4547,6 +4607,7 @@ export function installFileDeny(command, opts = {}) {
       const gm = groupMarks(armNext ? sg.own.replace(/^\s*\(\s*/, '') : sg.own)
       const isCaseOpener = /^case\s/.test(gm.body)
       caseArmStart[i] = isCaseOpener || armNext
+      if (isCaseOpener || (top?.kind === 'compound' && top.isCase && !armNext)) armAlternative[i] = endsInArmPattern(segs, i)
       pipeIn[i] = (i > 0 && (segs[i - 1].sep === '|' || segs[i - 1].sep === '|&')) || (open.length > 0 && !!open[open.length - 1].piped)
       // the openers of this segment, in order: groups, subshells and the if / while / until / for / select / case compounds
       // (a compound hands its body the stdin that feeds it, until its fi / done / esac; only a compound entry is closed by
@@ -4694,7 +4755,8 @@ export function installFileDeny(command, opts = {}) {
     const runsWritten = !!words && laterRuns(segs, segs.indexOf(seg), words.redirects.map((t) => t.value).filter((v) => v !== '/dev/null'))
     const literal = !ctx.reShell && !runsWritten
     const bodies = literal ? seg.bodies.map(literalHeredocBody) : seg.bodies
-    const ownText = literal ? literalQuotedGlobs(own) : own
+    const ownPlain = (caseArmStart[at] || armAlternative[at]) && !maybeSubshell(segs, at) ? withoutArmPattern(own, armAlternative[at]) : own
+    const ownText = literal ? literalQuotedGlobs(ownPlain) : ownPlain
     const view = { ...seg, own, bodies, text: [ownText, ...bodies].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
