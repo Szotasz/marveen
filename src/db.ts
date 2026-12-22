@@ -9455,12 +9455,13 @@ export const GROMZO_EXPIRED_WATCH_S = 8 * 24 * 3600
  *  (with timeout_at and the approval's status, so the watcher can tell the two apart: a request PATCHed to timeout
  *  before its timeout_at is expired too, Dani 6421956631; the live ones first). GROMZOWITHDRAW1220: a request decided
  *  outside Gromzo (approved or rejected) is read in the same window, so an answer on its card is never spent and said
- *  once; resolved_by tells the watcher why a request closed. */
+ *  once; resolved_by tells the watcher why a request closed. A request with no timeout_at counts from its decision
+ *  (GROMZOREJECTSILENT1220, Dani 105664). */
 export function pendingApprovalGromzoPosts(limit = 50): ApprovalGromzoPost[] {
   const now = Math.floor(Date.now() / 1000)
   return db.prepare(`
     SELECT g.*, a.category AS category, a.timeout_at AS timeout_at, a.status AS approval_status, a.resolved_by AS approval_resolved_by FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
-    WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status IN ('timeout', 'approved', 'rejected') AND a.timeout_at > ?))
+    WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status IN ('timeout', 'approved', 'rejected') AND COALESCE(a.timeout_at, a.resolved_at) > ?))
     ORDER BY (a.status = 'pending') DESC, g.posted_at ASC LIMIT ?
   `).all(now - GROMZO_EXPIRED_WATCH_S, limit) as ApprovalGromzoPost[]
 }

@@ -841,6 +841,48 @@ describe('email_send on the owner\'s Gromzo app', () => {
     expect(f.calls.map((c) => c.verb)).toEqual(['decision_get'])
     expect(getApproval(a.id)!.status).toBe('approved')
     expect(getApprovalGromzoPost(a.id)).toMatchObject({ state: 'done', note: 'rejected:not_pending' })
+    // GROMZOREJECTSILENT1220: the approval may already have run, so the owner's no is said, once
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0].startsWith('[email_send]')).toBe(true)
+    expect(f.alerts[0]).toContain(a.id)
+    expect(f.alerts[0]).toContain('már jóváhagytak')
+    expect(await gromzoDecisionTick(f.deps)).toEqual([])
+    expect(f.alerts).toHaveLength(1)
+  })
+  it('GROMZOREJECTSILENT1220: approved elsewhere while mxd was asked, rejected on the card: said too', async () => {
+    const a = mailRequest()
+    await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+    const f = fake((r) => { if (r.verb === 'decision_get') resolveApproval(a.id, 'approved', 'dashboard'); return r.verb === 'decision_get' ? answered('reject') : { ok: true } })
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'rejected:not_pending' }])
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0]).toContain('már jóváhagytak')
+  })
+  for (const [status, by] of [['rejected', 'dashboard'], ['timeout', SUPERSEDED_GATE_BLOCK]] as const) {
+    it(`GROMZOREJECTSILENT1220: a request already ${status} outside Gromzo, rejected on its card: no alert, nothing was approved`, async () => {
+      const a = mailRequest()
+      await postApprovalToGromzo(a, 'hu', fake(ready).deps)
+      resolveApproval(a.id, status, by)
+      const f = fake((r) => (r.verb === 'decision_get' ? answered('reject') : { ok: true }))
+      expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: a.id, outcome: 'rejected:not_pending' }])
+      expect(f.alerts).toEqual([])
+      expect(getApproval(a.id)!.status).toBe(status)
+    })
+  }
+  it('GROMZOREJECTSILENT1220 (Dani 105664): a request with no timeout_at, approved elsewhere: its card is still read, for the watch window from the decision', async () => {
+    const decided = async (ageS: number) => {
+      const a = mailRequest()
+      getDb().prepare('UPDATE approvals SET timeout_at = NULL WHERE id = ?').run(a.id)
+      await postApprovalToGromzo(getApproval(a.id)!, 'hu', fake(ready).deps)
+      resolveApproval(a.id, 'approved', 'dashboard')
+      getDb().prepare('UPDATE approvals SET resolved_at = resolved_at - ? WHERE id = ?').run(ageS, a.id)
+      return a
+    }
+    const fresh = await decided(0)
+    await decided(GROMZO_EXPIRED_WATCH_S + 60)
+    const f = fake((r) => (r.verb === 'decision_get' ? answered('reject') : { ok: true }))
+    expect(await gromzoDecisionTick(f.deps)).toEqual([{ approvalId: fresh.id, outcome: 'rejected:not_pending' }])
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0]).toContain(fresh.id)
   })
 })
 

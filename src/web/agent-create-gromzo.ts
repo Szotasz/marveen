@@ -24,7 +24,7 @@
 // GCALGROMZOKIND1219: calendar_invite joins, on permission_change's filter (the calendar gate is the same gate, its
 // calendar ops) and with its card; the gate consumes the approval on the call sent again.
 // GSHAREDFOLDERGATE1219: both are verified by the gate's own render (verifyGateRow), once per post (Samu 105586 S1).
-import { decideApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, type Approval } from '../db.js'
+import { decideApproval, getApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
@@ -278,7 +278,12 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
     }
     if (got.choice === 'reject') {
       const d = decideApproval({ approvalId: id, status: 'rejected', evidence: { channel: 'gromzo', mode: 'decision' } })
-      moveApprovalGromzoPost(id, 'pending', 'done', `rejected:${d.outcome}`)
+      // GROMZOREJECTSILENT1220 (Samu 105655 1, Dani 105664): the request was approved outside Gromzo first, so the approval
+      // stands and may already have run; the owner's no on the card is said once. Read after the decision, not from the
+      // row: the other channel may have decided while mxd was asked.
+      if (moveApprovalGromzoPost(id, 'pending', 'done', `rejected:${d.outcome}`) && d.outcome === 'not_pending' && getApproval(id)?.status === 'approved') {
+        deps.alert(`[${k.label}] A gazda a Gromzóban elutasított egy kérést (${id}), amelyet a Gromzón kívül (például a dashboardon) már jóváhagytak. A jóváhagyás marad, az elutasítás nem vonta vissza: nézd meg, lefutott-e már, és kérdezd meg a gazdát, melyik döntés él.`)
+      }
       out.push({ approvalId: id, outcome: `rejected:${d.outcome}` })
       continue
     }
