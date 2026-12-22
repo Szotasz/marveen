@@ -67,7 +67,7 @@ describe('the "Paths" panel of the Connectors page', () => {
     set innerHTML(_: string) { for (const c of [...this.children]) c.remove() },
   })
 
-  it('is there after every load of the list, the same one, and also after a failed load', async () => {
+  it('is there after every load of the list, the same one, and also right after a failed load, its paths loaded', async () => {
     // index.html has the panel below the list; the first load moves it in.
     const page = node()
     const grid = node('connectorGrid')
@@ -77,6 +77,8 @@ describe('the "Paths" panel of the Connectors page', () => {
     const find = (n: Node, id: string): Node | null => (n.id === id ? n : n.children.map((c) => find(c, id)).find(Boolean) ?? null)
     let online = true
     const nothing = () => {}
+    let pathLoads = 0
+    const loadPaths = () => { pathLoads++ }
     const load = new Function('connectorGrid', 'connectorStats', 'externalPathsPanel', 'document', 'fetch', 't', 'tHtml', 'escapeHtml', 'BUILTIN_MCPS', 'console',
       'loadExternalPaths', 'loadGitHubRepos', 'loadOssInventory', 'loadVault', 'openBuiltinDetail', 'openConnectorDetail',
       `let connectors = [], connectorCacheWarming = true, connectorCacheError = ''\n${block('async function loadConnectors(')}\n${block('function renderConnectors(')}\nreturn loadConnectors`)(
@@ -86,14 +88,18 @@ describe('the "Paths" panel of the Connectors page', () => {
         return { ok: true, json: async () => (url.endsWith('/status') ? { cacheLastRefreshed: 1 } : [{ name: 'a', scope: 'global', type: 'local', status: 'connected' }]) }
       },
       (k: string) => k, (k: string) => k, (x: string) => x, [{ name: 'b', label: 'B', desc: '' }], { error: nothing },
-      nothing, nothing, nothing, nothing, nothing, nothing,
+      loadPaths, nothing, nothing, nothing, nothing, nothing,
     ) as () => Promise<void>
     for (const round of ['first', 'second', 'third']) {
       await load()
       expect(find(grid, 'externalPathsSection'), round).toBe(panel)
     }
     online = false
+    pathLoads = 0
     await load()
+    // A failed list must not take the panel with it: adding a folder has nothing to do with listing the connectors.
+    expect(find(grid, 'externalPathsSection'), 'after a failed load').toBe(panel)
+    expect(pathLoads, 'its own list is loaded on its own').toBe(1)
     online = true
     await load()
     expect(find(grid, 'externalPathsSection')).toBe(panel)

@@ -13142,6 +13142,11 @@ async function loadConnectors() {
   } catch (err) {
     console.error('Connector betöltés hiba:', err)
     connectorGrid.innerHTML = `<div class="connector-loading">${t('connectors.load_error')}</div>`
+    // The paths panel has nothing to do with the list that failed: it stays, with its own list loaded on its own.
+    if (externalPathsPanel) {
+      connectorGrid.appendChild(externalPathsPanel)
+      loadExternalPaths()
+    }
   }
 }
 
