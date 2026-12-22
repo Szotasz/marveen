@@ -750,7 +750,16 @@ export function workerConfigEntries(root) {
 }
 
 const targetCache = new Map()
+// GATESPEED1222: the worker lives for one decision and reads the protected list once. Every word asked for it again (each
+// time a stat of some fifty files), so a 2500-character command took 5 s of CPU and was refused for running out of time.
+let decisionTargets = null
 export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir = null, configDir = null) {
+  if (!decisionTargets) return readInstallTargets(root, subAgent, projectDir, configDir)
+  const k = JSON.stringify([root, subAgent, projectDir, configDir])
+  if (!decisionTargets.has(k)) decisionTargets.set(k, readInstallTargets(root, subAgent, projectDir, configDir))
+  return decisionTargets.get(k)
+}
+function readInstallTargets(root, subAgent, projectDir, configDir) {
   const k = resolve(root)
   const dyn = subAgent ? dynamicSources(k) : null
   // MAINEXTRAHOOKS1123 (a): the main agent's list carries the extras pair unless the owner's switch is on
@@ -6126,6 +6135,7 @@ function decideInWorker(toolName, toolInput, opts = {}) {
 }
 
 if (!isMainThread && workerData?.dbWriteGateWorker) {
+  decisionTargets = new Map()
   try {
     const verdict = gateDecision(workerData.toolName, workerData.toolInput, workerData.opts ?? {})
     const trigger = verdict.reason === 'install-file' ? installFileTrigger(workerData.toolInput?.command, workerData.opts ?? {}) : ''

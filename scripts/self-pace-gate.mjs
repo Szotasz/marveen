@@ -2503,9 +2503,24 @@ function globToRegexSource(glob, swapReversed) {
   }
   return rx
 }
+// GATESPEED1222: one decision asks the same pure questions tens of thousands of times; past the cap the memo starts over.
+const MEMO_CAP = 20000
+function memo(map, key, make) {
+  let v = map.get(key)
+  if (v === undefined) {
+    if (map.size >= MEMO_CAP) map.clear()
+    map.set(key, (v = make()))
+  }
+  return v
+}
+const globRx = new Map()
+function compileGlob(glob) {
+  try { return new RegExp(`^${globToRegexSource(glob, false)}$`, 'i') } catch { /* retry below */ }
+  try { return new RegExp(`^${globToRegexSource(glob, true)}$`, 'i') } catch { return null }
+}
 export function globMatchesName(glob, name) {
-  try { return new RegExp(`^${globToRegexSource(glob, false)}$`, 'i').test(name) } catch { /* retry below */ }
-  try { return new RegExp(`^${globToRegexSource(glob, true)}$`, 'i').test(name) } catch { return true } // unreadable glob: fail closed
+  const rx = memo(globRx, glob, () => compileGlob(glob))
+  return rx === null || rx.test(name) // unreadable glob: fail closed
 }
 
 // Bash brace expansion of one word: `api/sch{e,}dules` -> [api/schedules,
@@ -2680,14 +2695,17 @@ function globRefs(text, opts) {
 // them, so `~/.claude//sc*` and `~/.claude/./sc*` still show `.claude` as the
 // parent of `sc*`. (A `..` after a symlink can differ from the lexical result;
 // that is inside the stated symlink limit.)
+const pathSegments = new Map()
 export function normalizePathSegments(word) {
-  const out = []
-  for (const seg of String(word).split('/')) {
-    if (seg === '.' || (seg === '' && out.length)) continue
-    if (seg === '..' && out.length && out[out.length - 1] !== '..' && out[out.length - 1] !== '') { out.pop(); continue }
-    out.push(seg)
-  }
-  return out
+  return memo(pathSegments, String(word), () => {
+    const out = []
+    for (const seg of String(word).split('/')) {
+      if (seg === '.' || (seg === '' && out.length)) continue
+      if (seg === '..' && out.length && out[out.length - 1] !== '..' && out[out.length - 1] !== '') { out.pop(); continue }
+      out.push(seg)
+    }
+    return Object.freeze(out) // shared by every caller
+  })
 }
 
 // Does this text reference the schedule surface? { api, dir, cli, sql, db }
