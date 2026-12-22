@@ -12,12 +12,12 @@
 // allowed_agents: an empty list (the default) means NO agent may use the entry; the owner turns it on per entry.
 // A wrong password, and an unknown outcome after the password was submitted (VAULTUNKNOWNLOCK1129), lock the entry until
 // the owner unlocks it (no second guess that could lock the account on the site); any other non-success (2FA, an
-// unknown outcome before the submit, origin mismatch, no form) starts a 15-minute cool-down.
+// unknown outcome before the submit, origin mismatch, no form, no username field) starts a 15-minute cool-down.
 import { getDb } from '../db.js'
 import { deleteSecret, getSecret, setSecret } from './vault.js'
 import { WEB_LOGIN_SECRET_PREFIX } from './vault-acl.js'
 
-export type LoginOutcome = 'success' | '2fa' | 'wrong' | 'unknown' | 'origin-mismatch' | 'no-form' | 'browser-unavailable'
+export type LoginOutcome = 'success' | '2fa' | 'wrong' | 'unknown' | 'origin-mismatch' | 'no-form' | 'no-user-field' | 'browser-unavailable'
 
 /** Why a submitted login was not counted as a success, as the owner reads it on a locked entry (VAULTFALSESUCCESS1211).
  *  A code only: never page text, a URL or a field value. */
@@ -405,7 +405,7 @@ export type AttemptRefusal = 'not-allowed' | 'locked' | 'cooldown'
 /** A page answered, and it was not a login: no second try for 15 minutes. A browser that did not start is not the
  *  site's answer, so it does not count (and a wrong password, or an unknown outcome after the submit, locks instead,
  *  see recordAttempt). */
-const COOLDOWN_OUTCOMES: readonly string[] = ['2fa', 'unknown', 'origin-mismatch', 'no-form']
+const COOLDOWN_OUTCOMES: readonly string[] = ['2fa', 'unknown', 'origin-mismatch', 'no-form', 'no-user-field']
 
 /** Whether this agent may try this entry now. An empty allowedAgents list allows nobody. */
 export function attemptRefusal(entry: WebLogin, agent: string, nowSec: number): AttemptRefusal | null {

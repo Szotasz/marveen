@@ -2130,6 +2130,7 @@ window._i18n.hu = {
   'vault.weblogin.result.unknown': 'ismeretlen',
   'vault.weblogin.result.origin-mismatch': 'más oldalra vitt',
   'vault.weblogin.result.no-form': 'nem talált belépő űrlapot',
+  'vault.weblogin.result.no-user-field': 'a megadott felhasználónév-mezőt nem találta, a jelszót nem írta be',
   'vault.weblogin.result.browser-unavailable': 'a böngésző nem indult el',
   'vault.weblogin.confirm.delete_title': 'Webes belépés törlése',
   'vault.weblogin.confirm.delete': 'Törlöd ezt a belépést: {name}? A jelszó is törlődik a Vaultból.',

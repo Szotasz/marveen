@@ -1538,6 +1538,7 @@ window._i18n.en = {
   'vault.weblogin.result.unknown': 'unknown',
   'vault.weblogin.result.origin-mismatch': 'it went to another site',
   'vault.weblogin.result.no-form': 'no login form found',
+  'vault.weblogin.result.no-user-field': 'the given username field was not found, the password was not typed',
   'vault.weblogin.result.browser-unavailable': 'the browser did not start',
   'vault.weblogin.confirm.delete_title': 'Delete the web login',
   'vault.weblogin.confirm.delete': 'Delete this login: {name}? The password is removed from the Vault too.',
