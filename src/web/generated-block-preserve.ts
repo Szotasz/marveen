@@ -255,14 +255,45 @@ function recordBody(storeDir: string, file: string, name: string, body: string |
  * `updated` the same text with block `name` regenerated. Writes only when the
  * text changes; in every case records the generated body, and before a
  * write rescues the hand-written lines of the block (see the header comment).
+ * `legacyBody`, when supplied by a migrating section, recognizes its old template(s) with hand-line insertions
+ * even without a full body record. Other sections retain the existing preservation policy.
+ * `restoredBody`, when supplied by a section, is the generated body the section's launch fallback put back
+ * into the file outside this writer (PR 3497): while the block is that body or was edited from it, its
+ * lines are told apart from that body, whatever an older record says.
  * Returns true when the file was written.
  */
-export function writeGeneratedClaudeMd(path: string, existing: string, updated: string, name: string, storeDir: string = STORE_DIR): boolean {
+export function writeGeneratedClaudeMd(path: string, existing: string, updated: string, name: string, storeDir: string = STORE_DIR, legacyBody?: string | string[], restoredBody?: string): boolean {
   if (updated === existing) {
     recordBody(storeDir, path, name, generatedBlockBody(updated, name))
     return false
   }
-  const recorded = readRecords(storeDir)[resolve(path)]?.[name]
+  // A section may supply its previous template for first regeneration without a body record.
+  // Use it only when the old block is that template with insertions; unrelated stale text keeps the existing guard.
+  const oldBody = generatedBlockBody(existing, name)
+  const baselines = legacyBody === undefined ? [] : typeof legacyBody === 'string' ? [legacyBody] : legacyBody
+  const baseline = oldBody === null ? undefined : baselines.find(body => isInsertionOf(oldBody, body))
+  const fallback = baseline === undefined ? undefined : { body: baseline }
+  const stored = readRecords(storeDir)[resolve(path)]?.[name]
+  // An existing block that is byte for byte one of the section's generated templates carries no
+  // hand-written line, whatever an older record says (the launch fallback of PR 3497 restores the
+  // complete template outside this writer, so the record keeps naming the shortened body). Recognise it first.
+  const exact = oldBody === null ? undefined : baselines.find(body => body === oldBody)
+  // The same block with lines added since: those lines are the hand-written ones. Only when the
+  // record's body is no longer in the block (lines of it are missing). A record whose body the block
+  // still holds in full comes first: a line written again by hand that equals a template line is
+  // kept, not dropped.
+  const storedBody = typeof stored === 'object' && stored !== null && typeof stored.body === 'string' ? stored.body : undefined
+  const recordHeld = oldBody !== null && storedBody !== undefined && isInsertionOf(oldBody, storedBody)
+  const original = typeof stored === 'object' ? stored : fallback ?? stored
+  // Restored outside this writer, and edited since or no longer a current template: the record still names the
+  // shortened body, so the restored body tells the generated lines from the hand-written ones (a deleted line
+  // is not copied back). Not while the record's body is held in the block and the restored one is not: a later
+  // pass wrote the shortened body back and the receipt kept the mark of the restore (a rewrite that failed).
+  const restoredIsBase = restoredBody !== undefined && oldBody !== null && (!recordHeld || isInsertionOf(oldBody, restoredBody))
+  const recorded = exact !== undefined ? { body: exact }
+    : restoredIsBase ? { body: restoredBody }
+    : storedBody !== undefined && !recordHeld && baseline !== undefined ? { body: baseline }
+    : original
   const { text, moved, dropped } = keepHandLines(existing, updated, name, recorded)
   atomicWriteFileSync(path, text)
   recordBody(storeDir, path, name, generatedBlockBody(text, name))

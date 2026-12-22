@@ -178,6 +178,9 @@ local-hooks/
 # VOICETOKENLEAK1101 PR-A1 (Dani 64941/2): the main agent's dashboard-API payload files (written in the project root)
 /api-*.txt
 
+# PR 3497: the temp files of an atomic CLAUDE.md write (the restore's and the scaffold's); its receipts live in store/
+CLAUDE.md*.tmp
+
 # CODEXINSTALL1214: the Codex CLI the dashboard installs (npm ci from scripts/codex-cli), and its swap folders
 /.codex-cli/
 /.codex-cli.tmp-*/

@@ -1,3 +1,5 @@
+import { AGENT_HELPER_FLAGS, originalAgentLaunchLine } from './helpers/launch-contract.js'
+import { apiHelperLaunchPrefix } from '../web/api-helper-launch-command.js'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -68,15 +70,50 @@ describe('per-agent engine pilot', () => {
     expect(resolveAgentEngine('')).toBe('claude')
     expect(validateAgentEngine({})).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
     const source = readFileSync(join(root, 'src/web/agent-process.ts'), 'utf-8')
-    // Upstream develop adds ${disallowedToolsFlag()} after --model (#2987); it has its own pin (agent-disallowed-tools.test.ts), so the golden compares the line without it. Same for ${connectorsHuEnv} (connectors-hu-token-env.test.ts) and ${excludeDynamicPromptFlag(name)} (exclude-dynamic-prompt-flag.test.ts).
-    const expression = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1].replace('${disallowedToolsFlag()}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '')
+    // Upstream's disallowed-tools, connectors and exclude-dynamic-prompt pieces retain their dedicated pins
+    // (agent-disallowed-tools, connectors-hu-token-env, exclude-dynamic-prompt-flag tests).
+    const expression = originalAgentLaunchLine(source).split('=> ')[1].replace('${disallowedToolsFlag()}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '')
     const golden = JSON.parse(readFileSync(join(root, 'src/__tests__/fixtures/agent-engine/claude-command.json'), 'utf-8')).expression
     // The captured pre-change expression includes every env component and flag.
-    const names = ['umaskPrefix', 'venvPathPrefix', 'unsetTokens', 'stateFence', 'autoUpdaterEnv', 'byoUnsetEnv', 'promptSuggestionEnv', 'mcpEnv', 'channelSetup', 'apiKeyEnv', 'claudeConfigEnv', 'helperTokenEnvPiece', 'agentEgressEnv', 'oauthTokenEnv', 'providerEnv', 'stateObserverEnv', 'codeModeEnv', 'launchCwd', 'claudeBin', 'continueFlag', 'skipFlag', 'model', 'shSingleQuote', 'channelFlag', 'worksourceFlags', 'bashSandboxFlag']
+    const names = ['umaskPrefix', 'venvPathPrefix', 'unsetTokens', 'stateFence', 'autoUpdaterEnv', 'byoUnsetEnv', 'promptSuggestionEnv', 'mcpEnv', 'channelSetup', 'apiKeyEnv', 'claudeConfigEnv', 'helperTokenEnvPiece', 'agentEgressEnv', 'oauthTokenEnv', 'providerEnv', 'stateObserverEnv', 'connectorsHuEnv', 'codeModeEnv', 'launchCwd', 'claudeBin', 'continueFlag', 'skipFlag', 'model', 'shSingleQuote', 'channelFlag', 'worksourceFlags', 'bashSandboxFlag']
     const values = names.map(name => name === 'claudeBin' ? () => '/bin/claude' : name === 'shSingleQuote' ? (s: string) => `'${s}'` : `<${name}>`)
     const composeExpression = (expr: string) => new Function(...names, `return ${expr}`)(...values)
     expect(composeExpression(expression)).toBe(composeExpression(golden))
     expect(expression).toBe(golden)
+    // Independently evaluate the current expression and the actual prefix. The
+    // only extra bytes are preflight after cd, with the SAME final CLI flags.
+    const current = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1]
+    for (const skip of ['', '--dangerously-skip-permissions ']) {
+      const inputs: Record<string, string> = {
+        continueFlag: '--continue ', skipFlag: skip, model: 'synthetic-model',
+        channelFlag: '--channels plugin:telegram@claude-plugins-official ',
+        worksourceFlags: "--settings '/synthetic/settings file.json' ", bashSandboxFlag: '',
+      }
+      const actualValues = names.map((name, i) => inputs[name] ?? values[i])
+      const tools = () => " --disallowedTools 'Write,Edit'"
+      const flags = new Function(...names, 'disallowedToolsFlag', 'excludeDynamicPromptFlag', 'name', 'return `' + AGENT_HELPER_FLAGS + '`.trimEnd()')(...actualValues, tools, () => '', 'worker')
+      expect(flags).toBe(`--continue ${skip}--model 'synthetic-model' --disallowedTools 'Write,Edit' --channels plugin:telegram@claude-plugins-official --settings '/synthetic/settings file.json'`)
+      const target = { host: null, runAsUser: null }
+      const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+      // PR 3497: the only extra bytes are the non-fatal preflight group after cd. A failed or
+      // missing preflight restores from the receipt beside the CLAUDE.md (the main agent's at the
+      // project root, a worker's in its own directory), and even a missing restore script does not
+      // stop the CLI. The final CLI flags are the same as before the change.
+      for (const [agentName, mainId, claudeMd] of [
+        ['worker', 'chief', '/synthetic/project/agents/worker/CLAUDE.md'],
+        ['chief', 'chief', '/synthetic/project/CLAUDE.md'],
+      ] as const) {
+        const prefix = apiHelperLaunchPrefix('/synthetic/project', agentName, flags, '/bin/claude', target, claudeMd)
+        expect(prefix).toBe(`{ ${quote(process.execPath)} '/synthetic/project/dist/web/api-helper-launch.js' '${agentName}' '/bin/claude' ${flags} || ${quote(process.execPath)} '/synthetic/project/scripts/api-helper-restore.cjs' '${claudeMd}' || :; } && `)
+        const agentDir = (n: string) => join('/synthetic/project/agents', n)
+        const actual = new Function(...names, 'apiHelperLaunchPrefix', 'PROJECT_ROOT', 'name', 'apiHelperFlags', 'startTarget', 'MAIN_AGENT_ID', 'join', 'agentDir', `return ${current}`)(
+          ...actualValues, apiHelperLaunchPrefix, '/synthetic/project', agentName, flags, target, mainId, join, agentDir)
+        const original = new Function(...names, `return ${golden}`)(...actualValues).replace("--model 'synthetic-model'", "--model 'synthetic-model'" + tools()).replace('<codeModeEnv>', '<connectorsHuEnv><codeModeEnv>')
+        expect(actual).toBe(original.replace(' && /bin/claude ', ' && ' + prefix + '/bin/claude '))
+        expect(actual.split(prefix)).toHaveLength(2)
+      }
+    }
+
     // The shell entry point is for the channel owner; it must stay untouched.
     expect(source.indexOf("engineConfig.engine === 'codex'")).toBeLessThan(source.indexOf('const ownOauth = decideOwnOauthToken'))
   })

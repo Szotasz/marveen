@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/write-built-commit.cjs",
+    "build": "node scripts/package-api-helper-rules.cjs && tsc -p tsconfig.build.json && node scripts/write-built-commit.cjs",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "setup": "tsx scripts/setup.ts",

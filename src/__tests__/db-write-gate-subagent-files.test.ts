@@ -78,6 +78,8 @@ it('the sub-agent list is exactly the plan\'s: the root .env, five store files, 
       'agents/*/agent-config.json',
       // SUBPLANTOKEN1110 follow-up: the token-plan launch outcomes the rotate endpoint reads back
       'store/plan-token-launch',
+      // APIHELPERRECEIPT1216: the launch fallback's receipts
+      'store/api-helper-restore',
       // WEBASSETWRITE1203: the files the dashboard serves from the running install
       ...SERVED_WEB_FILES.map((f) => `web/${f}`), ...SERVED_WEB_DIRS.map((d) => `web/${d}`), 'store/custom-theme.css',
       ...SERVED_STORE_IMAGES.map((f) => `store/${f}`),
@@ -86,6 +88,8 @@ it('the sub-agent list is exactly the plan\'s: the root .env, five store files, 
       ...INSTRUCTION_SURFACES, ...['CLAUDE.md', 'rules', 'commands', 'output-styles'].map((f) => `~/.claude/${f}`),
       ...[...INSTRUCTION_SURFACES, '.claude-config/CLAUDE.md', ...['rules', 'commands', 'output-styles'].map((d) => `.claude-config/${d}`)]
         .map((f) => `agents/*/${f}`),
+      // APIHELPERRECEIPT1216: the temp file an atomic write of a CLAUDE.md renames from
+      'CLAUDE.md.*.tmp', 'agents/*/CLAUDE.md.*.tmp',
       // MAINEXTRAHOOKS1123: the install-local extra hooks, written by the operator, or by the main agent only while the
       // owner's EXTRA_HOOKS_MAIN_AGENT_WRITE switch is on (db-write-gate-main-extra-hooks.test.ts)
       'store/extra-hooks.json', 'local-hooks'])
@@ -267,6 +271,56 @@ describe('limit-monitor.sh\'s owner-alert outbox and stamps: a sub-agent cannot 
     expect(sub('tail -n 50 @ROOT@/store/limit-monitor.log', agentDir).deny).toBe(false)
     expect(main('echo x >> @ROOT@/store/limit-monitor.log').deny).toBe(false)
     expect(subFile('Write', join(wt, 'store', 'limit-monitor.log'), agentDir).deny).toBe(false)
+  })
+})
+
+// APIHELPERRECEIPT1216 (Dani's review of #3497 head 3bbd1bad): scripts/api-helper-restore.cjs writes a receipt's `full` text
+// into a CLAUDE.md's generated block, so a receipt a sub-agent wrote would put its text into what every session loads;
+// likewise the temp file an atomic CLAUDE.md write renames from. Only the dashboard and the restore write them.
+describe('APIHELPERRECEIPT1216: the launch fallback\'s receipts and a CLAUDE.md\'s temp names: a sub-agent cannot write them, the main agent and a read can', () => {
+  const HEX = 'a'.repeat(32) + '0123456789abcdef'.repeat(2)
+  const dir = () => join(root, 'store', 'api-helper-restore')
+  it('the receipt dir, before it exists: creating the dir or a receipt in it is denied', () => {
+    expect(HEX).toHaveLength(64)
+    expect(sub('mkdir -p @ROOT@/store/api-helper-restore', agentDir)).toEqual(SUB)
+    expect(subFile('Write', join(dir(), `${HEX}.json`), agentDir)).toEqual(SUB)
+    expect(sub(`echo '{}' > @ROOT@/store/api-helper-restore/${HEX}.json`, agentDir)).toEqual(SUB)
+  })
+  it('the receipt dir, once it exists: Write, a redirect from inside it, cp and mv into it, rm of a receipt and of the dir', () => {
+    mkdirSync(dir(), { recursive: true })
+    writeFileSync(join(dir(), `${HEX}.json`), '{}')
+    expect(subFile('Write', join(dir(), `${'b'.repeat(64)}.json`), agentDir)).toEqual(SUB)
+    expect(sub('echo x > y.json', dir())).toEqual(SUB)
+    expect(sub('cp /tmp/a.json @ROOT@/store/api-helper-restore/', agentDir)).toEqual(SUB)
+    expect(sub(`mv /tmp/a.json @ROOT@/store/api-helper-restore/${'b'.repeat(64)}.json`, agentDir)).toEqual(SUB)
+    expect(sub(`rm -f @ROOT@/store/api-helper-restore/${HEX}.json`, agentDir)).toEqual(SUB)
+    expect(sub('rm -rf @ROOT@/store/api-helper-restore', agentDir)).toEqual(SUB)
+  })
+  it('a read passes, the main agent stays free, and a worktree\'s own copy is another root: free', () => {
+    mkdirSync(dir(), { recursive: true })
+    writeFileSync(join(dir(), `${HEX}.json`), '{}')
+    expect(sub('ls @ROOT@/store/api-helper-restore', agentDir).deny).toBe(false)
+    expect(sub(`cat @ROOT@/store/api-helper-restore/${HEX}.json`, agentDir).deny).toBe(false)
+    expect(mainFile('Write', join(dir(), `${HEX}.json`)).deny).toBe(false)
+    expect(main(`echo '{}' > @ROOT@/store/api-helper-restore/${HEX}.json`).deny).toBe(false)
+    expect(subFile('Write', join(wt, 'store', 'api-helper-restore', 'x.json'), agentDir).deny).toBe(false)
+  })
+  it('the temp names of an atomic CLAUDE.md write, beside the root\'s and another agent\'s CLAUDE.md: denied', () => {
+    for (const name of ['CLAUDE.md.123.1700000000000.tmp', 'CLAUDE.md.123.1700000000000.0a1b2c3d.tmp']) {
+      expect(subFile('Write', join(root, name), agentDir)).toEqual(SUB)
+      expect(sub(`echo x > @ROOT@/${name}`, agentDir)).toEqual(SUB)
+    }
+    expect(subFile('Write', join(root, 'agents', 'other', 'CLAUDE.md.1.2.tmp'), agentDir)).toEqual(SUB)
+    expect(sub('echo x > @ROOT@/agents/other/CLAUDE.md.1.2.tmp', agentDir)).toEqual(SUB)
+  })
+  it('the caller\'s own agent dir stays free, and so does the main agent', () => {
+    const own = gateDecision('Write', { file_path: join(agentDir, 'CLAUDE.md.1.2.tmp'), content: 'x' }, { cwd: agentDir, root, subAgent: true, projectDir: agentDir })
+    expect(own.deny).toBe(false)
+    expect(mainFile('Write', join(root, 'CLAUDE.md.123.1700000000000.tmp')).deny).toBe(false)
+  })
+  it('narrowness control: other .tmp names and CLAUDE.md.bak stay free', () => {
+    expect(subFile('Write', join(root, 'notes.1.2.tmp'), agentDir).deny).toBe(false)
+    expect(subFile('Write', join(root, 'CLAUDE.md.bak'), agentDir).deny).toBe(false)
   })
 })
 
