@@ -63,6 +63,8 @@ import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import {
   altReadings,
+  bothCaseReadings,
+  caseTracker,
   commandName,
   cwdAfterSegment,
   substituteDefiniteCommand,
@@ -71,6 +73,8 @@ import {
   expandBraces,
   expandHome,
   globMatchesName,
+  heredocEndRx,
+  heredocTagEnds,
   isReadOnlyFsCommand,
   laterRuns,
   maskInertLiterals,
@@ -333,6 +337,16 @@ export const PROTECTED_INSTALL_PATHS = [
   // outgoing mail that no email gate reads, so one written address would be an open channel. Owner-written only.
   { rel: 'store/email-signature', dir: true },
   { rel: 'store/calendar-invite-allowlist.json' },
+  // GSHAREDFOLDERGATE1219 (Dani 47451 (a), 47484): the Drive folders a file may be placed in without an approval
+  // (calendar-invite-gate.py read_allowed_folders). Owner-written only: no agent, tool or script writes it.
+  { rel: 'store/drive-allowed-folders.json' },
+  // DRIVELISTGZ1221: the local folders a PDF may be uploaded from without an approval (calendar-invite-gate.py
+  // read_upload_sources). Written by the server on the owner's Gromzo approval, or by the owner: no agent, tool or script.
+  { rel: 'store/drive-upload-sources.json' },
+  // GHCOMMENTMALWARE1220: the download-exec-gate's ledger (what a foreign download wrote, written by the gate only: an
+  // emptied ledger lets a downloaded file run) and the owner's list of extra GitHub owners and packages (owner-written).
+  { rel: 'store/download-ledger.jsonl' },
+  { rel: 'store/download-allowed.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -781,7 +795,9 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
   // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
-  'email-signature', 'calendar-invite-allowlist.json',
+  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json', 'drive-upload-sources.json',
+  // GHCOMMENTMALWARE1220: the download ledger and the owner's download list, from their parent (`cd store && rm download-ledger.jsonl`)
+  'download-ledger.jsonl', 'download-allowed.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
   'plugins', 'marveen-local-plugins', 'gromzo',
   // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
@@ -1206,14 +1222,17 @@ function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
   // `$CLAUDE_CONFIG_DIR/settings.json` is read as that path, not as an unresolved word (it passed before: #2494's gap)
+  // GATEKDOC1222: the pattern of `${X% *}` or `${X#* }` cuts X's value and names no file, so it is read as `${X}`: split at its
+  // space, its `*` was a glob of its own. A pattern with a slash, a quote or an expansion keeps the earlier reading.
   const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
+    .replace(/(\$\{[A-Za-z_]\w*)(?:%%?|##?)[^\n{}$`'"\\/]*\}/g, '$1}')
   // DBGATEEXPR1212: a command substitution (`$(` or a backtick) leaves CUT_SUBST on the word the split below ends
   // there, so that word still shows an expansion (a `$` alone, such as a regex's end anchor, does not). Only an OPENING
   // backtick marks: the word before a closing one is inside the substitution (`tee *` there stays a glob word)
   let tick = 0
   const marked = src.replace(/\\`|\$\(|`/g, (m) => m === '\\`' ? m : m === '`' && tick++ % 2 === 1 ? m : CUT_SUBST + m.slice(-1))
   for (const v of scheduleSurfaceVariants(marked)) {
-    for (const t of v.split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
+    for (const t of v.replace(/\}\/[^\s'"`]*/g, oneLevel).split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
   }
   // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
@@ -1332,6 +1351,32 @@ function exprMayName(w, ctx, list) {
   return false
 }
 
+// GATEKDOC1222: a `**` (`***`) segment before another one stands for any number of directories, none too (zsh, bash's
+// globstar, python's recursive glob); a word whose only `**` is its last segment is read as before: one level, like `*`.
+// Where such a word W lands on a target of n segments: 'exact', 'under', 'ancestor' or null. fits(seg, i): does the word's
+// segment match the target's i-th one; at: how many of the target's segments the word may have covered so far.
+const ANY_DEPTH_RX = /^\*{2,3}$/
+// What is left of `$X/**/f` or `${X}/**/f` without its expansion (`/**/f`) starts nowhere known, so there a `**` stays one
+// level; a protected path's own tail after the expansion is read by classifyWord's tail rule.
+const oneLevel = (s) => s.replace(/\*{2,3}(?=\/)/g, '*')
+function anyDepthRel(W, n, fits) {
+  let at = new Set([0])
+  let under = false
+  for (const seg of W) {
+    if (at.has(n)) under = true
+    const next = new Set()
+    for (const i of at) {
+      if (ANY_DEPTH_RX.test(seg)) {
+        next.add(i)
+        for (let j = i; j < n && fits('*', j); j++) next.add(j + 1)
+      } else if (i < n && fits(seg, i)) next.add(i + 1)
+    }
+    at = next
+  }
+  if (at.has(n)) return 'exact'
+  return under ? 'under' : at.size ? 'ancestor' : null
+}
+
 // Where a word lands relative to the protected paths: 'exact' (the path
 // itself), 'under' (inside a protected directory), 'ancestor' (a directory at
 // or below the install root that contains a protected path), or null.
@@ -1377,7 +1422,7 @@ export function classifyWord(word, ctx, why) {
       }
     }
     if (named(plain) && !UNRESOLVED_RX.test(plain) && !plain.includes(CUT_SUBST)) {
-      const c = classifyWord(plain, ctx)
+      const c = classifyWord(oneLevel(plain), ctx)
       if (c === 'exact' || c === 'under') {
         if (why) why.expr = true
         return 'unresolved'
@@ -1393,6 +1438,7 @@ export function classifyWord(word, ctx, why) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
       const W = normalizePathSegments(abs)
+      const anyDepth = W.slice(0, -1).some((seg) => ANY_DEPTH_RX.test(seg))
       // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
       // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from
@@ -1409,10 +1455,15 @@ export function classifyWord(word, ctx, why) {
           const n = Math.min(W.length, T.length)
           let ok = true
           const dotRule = ctx.shellGlob === true && ctx.dotglob !== true
-          for (let i = 0; i < n && ok; i++) {
-            ok = T[i] === '*' && t.pattern ? W[i] !== ''
-              : nameForms(W[i]).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          const fits = (seg, i) => T[i] === '*' && t.pattern ? seg !== ''
+            : nameForms(seg).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          if (anyDepth) {
+            const r = anyDepthRel(W, T.length, fits)
+            if (r === 'exact' || (r === 'under' && t.dir)) return r
+            if (r === 'ancestor' && !t.pattern) best = r
+            continue
           }
+          for (let i = 0; i < n && ok; i++) ok = fits(W[i], i)
           if (!ok) continue
           if (W.length === T.length) return 'exact'
           if (W.length > T.length) { if (t.dir) return 'under'; continue }
@@ -1513,6 +1564,37 @@ function shellRunsOnly(segs, k, targets, text) {
     return false
   }
   return seen
+}
+
+// GATEKDOC1222: the text of a written script that only a python, node, perl, ruby or php runs, without the marks of the block
+// comments in it: an opener (`/*`, `/**`) before a space, a tab or the end of its line, its closer, and
+// the `*` that starts a line between them. A script that edits Kotlin, Java, JS or CSS holds them, and none is a path there.
+// What the comment says is still read, and so is an opener with no closer after it or with anything else right behind it, a
+// closer that goes on, and every text a shell may run.
+const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
+function withoutCommentMarks(text, segs, k, targets) {
+  let seen = false
+  for (const s of segs.slice(k + 1)) {
+    if (!targets.some((t) => [s.own, ...s.bodies].join('\n').includes(t))) continue
+    const words = shellWords(s.own)
+    const script = words?.slice(1).find((w) => !w.value.startsWith('-'))
+    if (!words?.length || s.bodies.length || !CODE_INTERPRETER_RX.test(words[0].value) || !script || !targets.includes(script.value)) return text
+    seen = true
+  }
+  if (!seen) return text
+  let out = ''
+  let from = 0
+  for (const m of text.matchAll(/(?<![^\s'"`(,;])\/\*{1,2}(?=[ \t\n])/g)) {
+    if (m.index < from) continue // inside the comment just read
+    const body = m.index + m[0].length
+    const end = text.indexOf('*/', body)
+    if (end < 0) break
+    out += text.slice(from, m.index) + ' ' + text.slice(body, end).replace(/^([ \t]*)\*(?=\s|$)/gm, '$1 ')
+    // the closer goes only where it stands alone too (`x*/`, `*/y` stay as they are)
+    const alone = /\s/.test(text[end - 1]) && !/[^\s'"`),;]/.test(text[end + 2] ?? ' ')
+    from = alone ? end + 2 : end
+  }
+  return out + text.slice(from)
 }
 
 // GATEOPENFORMS1118 (Dani, #2883 review): run forms of a file this command writes that laterRuns alone does not see.
@@ -2884,23 +2966,45 @@ export function liveSubstitutions(cmd) {
   const out = []
   const s = String(cmd ?? '')
   let i = 0
+  // HEREDOCTAG1221: the body of an unquoted heredoc (bodyFrom..bodyUntil), where a quote is text, a substitution runs,
+  // and no heredoc opens (Samu 49373: `<<EOF-X` read as `<<EOF` took a `: <<'Z'` line of its body for a heredoc and
+  // hid the next line). A tag word that goes on is not guessed at: the rest of the command is read as such a body.
+  let bodyFrom = -1
+  let bodyUntil = -1
   while (i < s.length) {
     const c = s[i]
+    const inBody = i >= bodyFrom && i < bodyUntil
     if (c === '\\') { i += 2; continue }
-    if (c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; continue }
-    if (c === '$' && s[i + 1] === "'") {
+    if (!inBody && s.startsWith('<<<', i)) { i += 3; continue }
+    if (!inBody && c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; continue }
+    if (!inBody && c === '$' && s[i + 1] === "'") {
       let j = i + 2
       while (j < s.length && s[j] !== "'") j += s[j] === '\\' ? 2 : 1
       i = j + 1
       continue
     }
-    const here = /^<<-?\s*(['"])([A-Za-z_]\w*)\1/.exec(s.slice(i))
-    if (here) {
+    const bare = inBody ? null : /^<<(-?)[ \t]*([A-Za-z_][^ \t\n;&|()<>'"\\]*)/.exec(s.slice(i))
+    if (bare) {
+      if (!heredocTagEnds(s, i + bare[0].length)) { bodyFrom = i; bodyUntil = s.length; continue }
       const nl = s.indexOf('\n', i)
-      const end = nl < 0 ? -1 : s.slice(nl + 1).search(new RegExp(`^[ \\t]*${here[2]}[ \\t]*$`, 'm'))
-      i = nl < 0 || end < 0 ? s.length : nl + 1 + end + here[2].length
+      const end = nl < 0 ? null : heredocEndRx(bare[2], bare[1] === '-').exec(s.slice(nl + 1))
+      bodyFrom = nl < 0 ? s.length : nl + 1
+      bodyUntil = end ? nl + 1 + end.index : s.length
+      i += bare[0].length
       continue
     }
+    const here = inBody ? null : /^<<(-?)\s*(['"])([^'"]*)\2/.exec(s.slice(i))
+    // HEREDOCTAG1221: a tag word that goes on past its quote: the rest of the command is read as an unquoted body
+    if (here && !heredocTagEnds(s, i + here[0].length)) { bodyFrom = i; bodyUntil = s.length; continue }
+    if (here) {
+      // the body ends where the shell ends it (HEREDOCTAG1221): a looser end read the body's next lines as live
+      const nl = s.indexOf('\n', i)
+      const end = nl < 0 ? null : heredocEndRx(here[3], here[1] === '-').exec(s.slice(nl + 1))
+      i = end ? nl + 1 + end.index + end[0].length : s.length
+      continue
+    }
+    // Samu 49497: a << read as no whole opener (<<\EOF, <<.E, <<"E'F"): the rest of the command is an unquoted body
+    if (!inBody && s.startsWith('<<', i)) { bodyFrom = i; bodyUntil = s.length; continue }
     if (c === '`') {
       let j = i + 1
       while (j < s.length && s[j] !== '`') j += s[j] === '\\' ? 2 : 1
@@ -2910,13 +3014,16 @@ export function liveSubstitutions(cmd) {
       continue
     }
     if (c === '$' && s[i + 1] === '(' && s[i + 2] !== '(') {
+      // F21: a `)` that ends a case pattern does not end the substitution (self-pace-gate.mjs substEnd)
       let j = i + 2
       let depth = 1
+      const cases = caseTracker(s)
       while (j < s.length && depth > 0) {
         if (s[j] === '\\') { j += 2; continue }
         if (s[j] === "'") { const e = s.indexOf("'", j + 1); j = e < 0 ? s.length : e + 1; continue }
         if (s[j] === '(') depth++
-        else if (s[j] === ')') depth--
+        else if (s[j] === ')') { if (!cases.pattern(depth)) depth-- }
+        else cases.see(j, depth)
         j++
       }
       const inner = s.slice(i + 2, j - 1)
@@ -4652,8 +4759,9 @@ export function installFileDeny(command, opts = {}) {
         const shellRunsOnlyJudge = () => shellRunsOnly(segs, k, spellings, text) && (!literalNamed || shellRunsOnly(segs, k, targets, text))
         const shellRunsOnlyLater = () => shellRunsOnly(segs, k, targets, text) || shellRunsOnly(segs, k, spellings, text)
         // judged at the cwd and, after a cd that may have failed, at the old directory too (INSTRFILES1104 A)
+        const read = withoutCommentMarks(text, segs, k, spellings)
         const judge = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           // The ancestor-only pass reads the text as shell (its cd followed). It holds only when a shell is what runs
@@ -4667,7 +4775,7 @@ export function installFileDeny(command, opts = {}) {
         // names the install root's subdirectories without running them). A later cd that cannot be followed is read as
         // its inline form is (PATHGLOBSPLIT1105).
         const judgeLater = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           return hits.length > 0 && shellRunsOnlyLater() && (!ancestorOnlyHolds(text) || dirChangeInScript(text))
@@ -5068,10 +5176,64 @@ function mcpVerdict(m, opts) {
   return worst
 }
 
+// GDRIVELOCALPATHSECRET1219 (Marveen 105392, Dani 47488): the local files no uploader may send off the machine, for
+// EVERY caller (the main session reads the most foreign text), and with no approval path: this gate reads no approval,
+// so a valid one for the same call changes nothing here. The set is wider than the Read() rules it covers (the drift
+// test in src/__tests__/mcp-upload-secret-gate.test.ts holds every Read() path of src/web/agent-scaffold.ts inside it):
+//   - the install's whole store/ and everything under it: it holds the tokens, the vault key, the rotation backups
+//     (.claude-oauth-token.bak.rotation.*), agent-tokens/ and the files no name list knows yet; nothing to deliver
+//     lives there (deliverables are under workspace/ and agents/*/work);
+//   - the Read() floor: ~/.ssh, ~/.aws, ~/.gnupg, and a .env (or .env.*) by name anywhere;
+//   - the sub-agent Read() names under any store/ directory (the //**/store/<name> form);
+//   - a Claude login (.credentials.json in any config dir), the gh, gcloud and docker logins, the product's Google
+//     logins (~/.gmail-mcp, ~/.config/google-drive-mcp, ~/.config/google-calendar-mcp, the service-account key
+//     ~/.config/marveen/google-service-account.json), and by name .claude.json (and its .claude.json.* backups: the
+//     MCP servers' env keys live there, Dani 47533), .git-credentials,
+//     .netrc, .npmrc, .pypirc, gcp-oauth.keys.json and private key files.
+// Judged on the real path (a symlink or a "..", the deepest existing ancestor resolved) AND on the given spelling, from
+// the payload cwd, the project dir and the install root (a relative source is relative to the SERVER's cwd, which this
+// gate cannot see). Stated limit: a path rule cannot see a COPY of a secret under a free name.
+// the product's own Google logins (src/google-api.ts, the Gmail and Drive MCP token dirs) and the gcloud and docker
+// logins too (Dani 47499); a file entry is matched exactly, a directory with everything under it
+const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', join('.config', 'gh'), '.gmail-mcp', join('.config', 'google-drive-mcp'),
+  join('.config', 'google-calendar-mcp'), join('.config', 'gcloud'), join('.docker', 'config.json'),
+  join('.config', 'marveen', 'google-service-account.json')]
+const SECRET_STORE_NAMES = new Set(['.dashboard-totp.json', '.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.slack-config-rescue.json'])
+const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.claude\.json(?:\..*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
+function secretForms(abs) {
+  // pathKey resolves the deepest existing ancestor natively: given the raw spelling, a ".." after a symlink is read
+  // from the link's target, as the OS reads it
+  return [...new Set([...pathKey(abs), ...nameForms(abs)])]
+}
+function isSecretForm(f, roots) {
+  if (SECRET_NAME_RX.test(basename(f))) return true
+  const parts = f.split('/')
+  if (parts.length >= 2 && parts[parts.length - 2].toLowerCase() === 'store' && SECRET_STORE_NAMES.has(basename(f).toLowerCase())) return true
+  return roots.some((d) => f === d || f.startsWith(d + '/'))
+}
+export function uploadSourceIsSecret(raw, opts = {}) {
+  const w = String(raw ?? '').trim()
+  if (!w) return false
+  const root = resolve(String(opts.root ?? INSTALL_ROOT))
+  const roots = [...new Set([join(root, 'store'), ...SECRET_HOME_DIRS.map((d) => join(homedir(), d))]
+    .flatMap((d) => [...pathKey(d), ...nameForms(d)]))]
+  const bases = [...new Set([opts.cwd, opts.projectDir, root].filter(Boolean).map((b) => resolve(String(b))))]
+  for (const base of bases) {
+    const given = w === '~' || w.startsWith('~/') ? expandHome(w === '~' ? '~/' : w) : w
+    // the raw join keeps a ".." for the OS to read (realpathSync.native); resolve() reads it lexically
+    const raws = [isAbsolute(given) ? given : `${base}/${given}`, resolve(base, given)]
+    for (const a of raws) if (secretForms(a).some((f) => isSecretForm(f, roots))) return true
+  }
+  return false
+}
+
 export function mcpDecision(toolName, toolInput, opts = {}) {
   const m = mcpFileTargets(toolName, toolInput)
   if (!m) return null
   if (m.dbNamed) return { deny: true, reason: 'db' } // the DB by name, any class, any caller (as the native tools)
+  // GDRIVELOCALPATHSECRET1219: before the class rules and for both callers; an input not read to the end is a deny
+  if (m.uploader && m.truncated) return { deny: true, reason: 'mcp-secret-upload' }
+  if (m.uploader && m.uploads.some((p) => uploadSourceIsSecret(p, opts))) return { deny: true, reason: 'mcp-secret-upload' }
   if (m.cls !== 'other' && (m.missingPath || m.truncated)) return { deny: true, reason: 'mcp-path' }
   if (m.cls === 'other' && opts.subAgent !== true) return { deny: false }
   const r = mcpVerdict(m, opts)
@@ -5385,8 +5547,7 @@ export function ansiCSpans(command, hereBodies = null) {
     while (pending.length) {
       const { tag, quoted, tabs } = pending.shift()
       // the end line is the tag alone; after <<- leading tabs are stripped first (the shell's rule, nothing looser)
-      const endRx = new RegExp(`^${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
-      const rel = endRx.exec(src.slice(i))
+      const rel = heredocEndRx(tag, tabs).exec(src.slice(i))
       if (!rel) return -1
       if (!quoted && dquoted(i, i + rel.index) < 0) return -1
       if (!quoted && hereBodies) hereBodies.push([i, i + rel.index])
@@ -5671,7 +5832,7 @@ export function gateDecision(toolName, toolInput, opts = {}) {
       const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
       if (alt.deny) return alt
     }
-    return decide(toolName, toolInput, opts)
+    return bothCaseReadings(() => decide(toolName, toolInput, opts), (r) => r.deny)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
@@ -5683,7 +5844,7 @@ const LIMIT_MSG =
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, auth_sessions, dashboard_users, ' +
+  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, setting_change_specs, skill_approve_specs, drive_folder_allow_specs, auth_sessions, dashboard_users, ' +
   'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log) semmilyen programmal (sqlite3, python, node, heredoc), ' +
   'az agent_messages-be NEM irhatsz foglalt vagy ismeretlen feladot (koordinator, hangcsatorna, system, gazda-hangu id) es kezbesitesi jelzot ' +
   '(stop_authorized, urgent, priority, affects_current_work), mas feladojanak sorat nem irhatod at (CHANINBOUNDFORGE1125), es NEM irhatod fajl ' +
@@ -5763,6 +5924,15 @@ export const MCP_PATH_GATE_MSG =
   'MCP-iro eszkoz ut nelkul TILTOTT (MCPWRITEGATE1104): egy ismert fajl-iro MCP-eszkoz ut-argumentum nelkul a szerver ' +
   'alapertelmezett helyere irna, amit ez a kapu nem lat (vagy a hivas bemenete tul nagy/tul melyen beagyazott, hogy vegigolvassa). ' +
   'Adj meg kifejezett, a munkakonyvtaradon beluli celutat (pl. savePath, save_to, localPath), es egyszeru fajlnevet.' + LIMIT_MSG
+
+// GDRIVELOCALPATHSECRET1219: a secret's path as an upload or attachment source; no approval releases it.
+export const MCP_SECRET_UPLOAD_MSG =
+  'Titok-fajl feltoltese vagy csatolasa TILTOTT (GDRIVELOCALPATHSECRET1219, minden ugynokre, a fo ugynokre is): egy ' +
+  'feltolto MCP-eszkoz (Drive-feltoltes, kep a Doc-ba vagy a diara, level-csatolmany, csatorna-valasz files) helyi forras-utja a telepites store/ ' +
+  'mappajara, a ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.config/gcloud ala, egy Google-, Gmail- vagy Drive-MCP tokenre, ~/.docker/config.json-ra, ' +
+  'egy .env, .credentials.json, .git-credentials, .netrc, .npmrc vagy .pypirc fajlra, vagy privat ' +
+  'kulcsfajlra mutat (a valodi utat nezi, symlink es .. utan is). Jovahagyas sem oldja fel: titkot kifele kuldeni nincs ' +
+  'rendes eset. Ha a feladathoz fajl kell, a szallitando anyag a workspace/ vagy a sajat work/ mappad alatt legyen.' + LIMIT_MSG
 
 // The rescue path is named in the text (Samu 56320 2): the owner's own terminal, or an approval request for it.
 export const RESCUE_DOC = 'docs/db-write-gate.md'
@@ -5900,7 +6070,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
   try {
     // MCP fast path: a call that names no local path (and is not a known writer missing one) needs no worker
     const mcp = mcpFileTargets(payload?.tool_name, payload?.tool_input)
-    if (mcp && mcp.targets.length === 0 && !mcp.missingPath && !mcp.truncated && !mcp.dbNamed && !mcp.bare.length) allow()
+    if (mcp && mcp.targets.length === 0 && !mcp.missingPath && !mcp.truncated && !mcp.dbNamed && !mcp.bare.length && !mcp.uploads.length) allow()
     const opts = {
       cwd: payload?.cwd,
       subAgent: isSubAgentCaller(process.env.CLAUDE_PROJECT_DIR, INSTALL_ROOT, process.env.CLAUDE_CONFIG_DIR || null),
@@ -5921,7 +6091,8 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
         : verdict.reason === 'quote-undecidable' ? QUOTE_UNDECIDABLE_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
-        : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG))
+        : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG
+        : verdict.reason === 'mcp-secret-upload' ? MCP_SECRET_UPLOAD_MSG : DB_GATE_MSG))
     }
     allow()
   } catch (err) {

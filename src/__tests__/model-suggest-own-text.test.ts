@@ -8,20 +8,16 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-own-text-'))
 process.env.CLAUDECLAW_ENV_DIR = tmpRoot
-const captured = { prompt: '' }
-vi.mock('../agent.js', () => ({ runAgent: async (prompt: string) => { captured.prompt = prompt; return { text: '# Generated\n' } } }))
 
 const { agentOwnText } = await import('../web/agent-own-text.js')
 const { suggestForAgent } = await import('../web/model-suggest.js')
 const scaffold = await import('../web/agent-scaffold.js')
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
 
-/** What a new agent's CLAUDE.md gets word for word: the part of the creation prompt after "copy them exactly". */
+/** What a new agent's CLAUDE.md gets word for word. */
 async function copiedSections(lang: 'hu' | 'en'): Promise<string> {
   writeFileSync(join(tmpRoot, '.env'), `AGENT_TEXT_LANG=${lang}\n`)
-  await scaffold.generateClaudeMd('probe', 'x', 'claude-sonnet-5')
-  const from = captured.prompt.indexOf('\n## ', captured.prompt.indexOf('MUST include the following sections'))
-  return captured.prompt.slice(from, captured.prompt.lastIndexOf('Output ONLY the markdown content'))
+  return scaffold.claudeMdFixedSections('probe')
 }
 
 describe('agentOwnText', () => {
@@ -54,6 +50,12 @@ describe('agentOwnText', () => {
   it('a begin marker without its end drops nothing', () => {
     const md = '## Szerep\n<!-- BEGIN GENERATED: evidence-rule (x) -->\nsajat'
     expect(agentOwnText(md)).toBe(md)
+  })
+
+  it('a marker line that is not closed is no marker, neither the begin nor the end', () => {
+    const begin = '<!-- BEGIN GENERATED: a (x)'
+    const end = '<!-- END GENERATED: a'
+    for (const md of [`${begin}\nsajat\n${end} -->`, `${begin} -->\nsajat\n${end}`]) expect(agentOwnText(md)).toBe(md)
   })
 
   it('a block ends at the first end marker with its own name, and an end marker before it does not count', () => {

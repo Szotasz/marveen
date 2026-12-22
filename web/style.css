@@ -5206,6 +5206,15 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .web-login-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .web-login-locked { flex-shrink: 0; }
 .web-login-locked-reason { font-size: 12px; line-height: 1.45; color: var(--text); }
+.web-login-secret { position: relative; display: block; }
+.web-login-secret .input { width: 100%; padding-right: 44px; }
+.web-login-eye {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: 0; color: var(--text-muted); cursor: pointer;
+}
+.web-login-eye[hidden] { display: none; }
+.web-login-eye[aria-pressed="true"] { color: var(--accent); }
 .web-login-advanced { margin: 0 0 16px; }
 .web-login-advanced > summary { cursor: pointer; font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
 .web-login-agents-group { margin-bottom: 16px; }
@@ -6845,6 +6854,21 @@ a.oss-inv-name:hover { text-decoration: underline; }
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.confirm-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 18px;
+  padding: 8px 10px;
+  font-size: 14px;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.confirm-dialog p.confirm-dialog-hint {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
 .settings-reset-confirm-keys {
   list-style: none;
   margin: 0 0 20px;
@@ -6902,6 +6926,17 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 0;
   padding: 10px 20px;
   font-size: 14px;
+}
+/* Three buttons of that width do not fit a phone: Cancel hung out of the dialog. */
+@media (max-width: 480px) {
+  .confirm-dialog-actions-three { flex-wrap: wrap; }
+  .confirm-dialog-actions-three .btn-primary,
+  .confirm-dialog-actions-three .btn-danger,
+  .confirm-dialog-actions-three .btn-secondary {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 10px 12px;
+  }
 }
 .settings-group-actions {
   display: flex;
@@ -8439,6 +8474,8 @@ body {
 .auth-device-name { color: var(--text); font-weight: 600; }
 .auth-device-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auth-device-row .auth-device-revoke { margin-left: auto; flex-shrink: 0; }
+.auth-operator-switch { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; font-size: 13px; cursor: pointer; }
+.auth-operator-switch input { flex-shrink: 0; margin: 2px 0 0; }
 .auth-device-mint { margin-top: 10px; }
 .auth-device-minted-row { flex-direction: row; max-width: none; }
 .auth-device-minted-row input { flex: 1; font-family: var(--mono, monospace); font-size: 12px; }

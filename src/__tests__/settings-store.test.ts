@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, rmSync, mkdtempSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -140,5 +140,50 @@ describe('clearOverride: the way back from a saved value', () => {
     expect(r.ok).toBe(false)
     expect(r.error).toContain('invalid-json')
     expect(readFileSync(OVERRIDES_PATH, 'utf-8')).toBe('{ "KANBAN_WIP_WARN_PCT": 55, broken')
+  })
+})
+
+// SETOVERRIDEUNREAD1220: setOverride rebuilt the file from loadFromDisk(), which is {} for an unreadable
+// file, so one save silently dropped every other override, a tightening one too. It now refuses, as
+// clearOverride does, and the file stays byte for byte what it was.
+describe('setOverride on an unreadable overrides file', () => {
+  beforeEach(() => {
+    mkdirSync(STORE, { recursive: true })
+    if (existsSync(OVERRIDES_PATH)) { chmodSync(OVERRIDES_PATH, 0o600); rmSync(OVERRIDES_PATH) }
+    reloadOverridesForTest()
+  })
+
+  const cases: Array<[string, string]> = [
+    ['invalid-json', '{ "KANBAN_SWIMLANE_DEFAULT_GROUP": "priority", broken'],
+    ['not-an-object', '[{ "KANBAN_SWIMLANE_DEFAULT_GROUP": "priority" }]'],
+  ]
+  for (const [cause, raw] of cases) {
+    it(`refuses and writes nothing (${cause})`, () => {
+      writeFileSync(OVERRIDES_PATH, raw)
+      const r = setOverride('KANBAN_WIP_WARN_PCT', 55)
+      expect(r.ok).toBe(false)
+      expect(r.error).toContain(cause)
+      expect(readFileSync(OVERRIDES_PATH, 'utf-8')).toBe(raw)
+    })
+  }
+
+  it('refuses and writes nothing (a read error)', () => {
+    const raw = JSON.stringify({ KANBAN_SWIMLANE_DEFAULT_GROUP: 'priority' })
+    writeFileSync(OVERRIDES_PATH, raw)
+    chmodSync(OVERRIDES_PATH, 0o000)
+    try {
+      const r = setOverride('KANBAN_WIP_WARN_PCT', 55)
+      expect(r.ok).toBe(false)
+      expect(r.error).toContain('EACCES')
+    } finally {
+      chmodSync(OVERRIDES_PATH, 0o600)
+    }
+    expect(readFileSync(OVERRIDES_PATH, 'utf-8')).toBe(raw)
+  })
+
+  it('still writes once the file is readable again, and keeps the other keys', () => {
+    writeFileSync(OVERRIDES_PATH, JSON.stringify({ KANBAN_SWIMLANE_DEFAULT_GROUP: 'priority' }))
+    expect(setOverride('KANBAN_WIP_WARN_PCT', 55)).toEqual({ ok: true })
+    expect(JSON.parse(readFileSync(OVERRIDES_PATH, 'utf-8'))).toEqual({ KANBAN_SWIMLANE_DEFAULT_GROUP: 'priority', KANBAN_WIP_WARN_PCT: 55 })
   })
 })

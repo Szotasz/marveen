@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { altReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, bothCaseReadings, caseTracker, HEREDOC_OPEN_AT, heredocEndRx, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -834,17 +834,20 @@ function expand(text, env) {
 // shell would run it (top level, inside "...", inside an unquoted-tag heredoc body). Inside '...',
 // $'...' and a quoted-tag heredoc body it is inert text. Lifting it there turned every HANDOFF.md
 // written with `cat > f <<'EOF'` that mentions a curl in backticks into a false deny.
-function substEnd(text, i) { // text[i..] starts with $( -> index just past the matching )
+// F21: a `)` that ends a case pattern (`case w in a) ...;; esac`) does not end the substitution (caseTracker).
+function substEnd(text, i, read = true) { // text[i..] starts with $( -> index just past the matching )
   let depth = 1, j = i + 2, q = null
+  const cases = caseTracker(text, read)
   while (j < text.length && depth > 0) {
     const c = text[j]
     if (q) { if (c === q) q = null; else if (c === '\\' && q === '"') j++ }
     else if (c === "'" || c === '"') q = c
     else if (c === '(') depth++
-    else if (c === ')') depth--
+    else if (c === ')') { if (!cases.pattern(depth)) depth-- }
+    else cases.see(j, depth)
     j++
   }
-  return j
+  return depth > 0 && read ? substEnd(text, i, false) : j
 }
 function backtickEnd(text, i) { // text[i] is ` -> index just past the closing `
   let j = i + 1
@@ -908,10 +911,10 @@ export function liftSubstitutions(text) {
     // tagged `$s` with no body and gives up. The operator carries no URL and no command: blank it,
     // and the word after it is parsed as ordinary (quoted or live) text.
     if (text.startsWith('<<<', i)) { herestrings.push(i); out += '   '; i += 3; continue }
-    const here = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(text.slice(i))
+    const here = HEREDOC_OPEN_AT.exec(text.slice(i))
     if (here) {
-      const tag = here[1] ?? here[2] ?? here[3]
-      const quotedTag = here[1] != null || here[2] != null
+      const tag = here[2] ?? here[3] ?? here[4]
+      const quotedTag = here[2] != null || here[3] != null
       out += here[0]; i += here[0].length
       const nl = text.indexOf('\n', i)
       if (nl === -1) { copyLive(i, text.length); break }
@@ -921,8 +924,7 @@ export function liftSubstitutions(text) {
       out += lineRest.stripped; inners.push(...lineRest.inners); innerAts.push(...lineRest.innerAts.map((p) => p + i))
       innerEnds.push(...lineRest.innerEnds.map((p) => p + i))
       herestrings.push(...lineRest.herestrings.map((p) => p + i)); i = nl + 1
-      const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
-      const rel = endRx.exec(text.slice(i))
+      const rel = heredocEndRx(tag, here[1] === '-').exec(text.slice(i))
       const bodyEnd = rel ? i + rel.index : text.length
       bodies.push([i, bodyEnd])
       if (quotedTag) out += text.slice(i, bodyEnd); else copyLive(i, bodyEnd)
@@ -1360,14 +1362,13 @@ function hereStringWord(text, i) {
 function stdinFeeds(orig, masked, herestrings, env) {
   const feeds = []
   // Heredoc operators are found in the MASKED text, so one inside quotes or another body is not one.
-  for (const m of masked.matchAll(/<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/g)) {
-    const tag = m[1] ?? m[2] ?? m[3]
+  for (const m of masked.matchAll(new RegExp(HEREDOC_OPEN_AT.source.slice(1), 'g'))) {
+    const tag = m[2] ?? m[3] ?? m[4]
     const nl = orig.indexOf('\n', m.index + m[0].length)
     if (nl === -1) continue
-    const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
-    const rel = endRx.exec(orig.slice(nl + 1))
+    const rel = heredocEndRx(tag, m[1] === '-').exec(orig.slice(nl + 1))
     const end = rel ? nl + 1 + rel.index : orig.length
-    feeds.push({ at: m.index, start: nl + 1, end, text: orig.slice(nl + 1, end), expands: m[3] != null })
+    feeds.push({ at: m.index, start: nl + 1, end, text: orig.slice(nl + 1, end), expands: m[4] != null })
   }
   for (const at of herestrings) {
     const raw = hereStringWord(orig, at + 3)
@@ -1574,7 +1575,7 @@ const MAX_DEPTH = 4
 // masked text, which keeps a double-quoted payload's content, so a span can start INSIDE a quoted
 // JSON body; its first word is then no command at all (measured on the fleet's commands: three
 // `-d "..."` payloads read as a computed command word).
-function insideQuote(text, at) {
+export function insideQuote(text, at) {
   let q = null
   for (let k = 0; k < at; k++) {
     const c = text[k]
@@ -2150,6 +2151,10 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
     const alt = classify(r, 0, vendorHosts, vendorDomains, stdinTainted)
     if (alt.deny) return alt
   }
+  if (depth === 0) return bothCaseReadings(() => classifyText(command, 0, vendorHosts, vendorDomains, stdinTainted), (r) => r.deny)
+  return classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted)
+}
+function classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted) {
   if (depth === 0) fnMemo = new Map()
   const norm = joinOrSpace(command) // GATEBSNEWLINE1212: as the shell joins it
   const lifted = liftSubstitutions(norm)

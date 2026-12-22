@@ -74,7 +74,80 @@ import unicodedata
 # resze es MEGMARAD -- csak a torzs esik ki. Enelkul (a) forditott
 # sorrendnel a torzs parancsnak latszott (FP), (b) a bevezeto sor
 # eldobasa a heredoc-taplalt VALODI kuldot vesztette volna el (FN).
-_HEREDOC = re.compile(r"(<<-?\s*'?(\w+)'?[^\n]*)\n.*?\n\2(?=\s|$)", re.S)
+# HEREDOCTAG1221: the line that ends a heredoc, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the
+# tag alone on its line, after <<- the tag after leading tabs only; a space before it or a blank after it is no end.
+# A looser end let a body continue as live commands the gate read as text. Twin of heredocEndRx in
+# email-send-gate.mjs and self-pace-gate.mjs; hooks/heredoc-end-cases.json binds them.
+def _heredoc_end_rx(tag: str, tabs: bool):
+    return re.compile(("^\t*" if tabs else "^") + re.escape(tag) + "$", re.M)
+
+
+# The heredoc openers: group 1 the intro (the operator to the end of its line), group 2 the dash of <<-, the tag in
+# group 3 (group 4 in _UV_HEREDOC_OPEN, whose quotes must pair).
+# The tag is the shell's whole word (Samu 49373): it ends only at a blank, a newline or a metacharacter.
+_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*'?(\w[^ \t\n;&|()<>'\"\\]*)'?[^\n]*)\n")
+_HEREDOC_TABS_OPEN = re.compile(r"(<<(-?)\s*['\"]?(\w[^ \t\n;&|()<>'\"\\]*)['\"]?[^\n]*)\n")   # Revizor 5939 P2 b
+_UV_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*(['\"]?)(\w[^ \t\n;&|()<>'\"\\]*)\3[^\n]*)\n")
+
+
+class _Heredoc:
+    """One heredoc as _heredoc_matches finds it, read like a match: group(0) the operator to the end of its closing
+    tag, group(1) the intro, group(tag_as) the tag; start(), end(), end(1), string."""
+    __slots__ = ("string", "_start", "_end", "_groups")
+
+    def __init__(self, string, start, end, intro, tag, tag_as):
+        self.string, self._start, self._end = string, start, end
+        self._groups = {0: string[start:end], 1: intro, tag_as: tag}
+
+    def group(self, i=0):
+        return self._groups[i]
+
+    def start(self, i=0):
+        return self._start
+
+    def end(self, i=0):
+        return self._end if i == 0 else self._start + len(self._groups[1])
+
+
+def _heredoc_matches(cmd: str, opener=_HEREDOC_OPEN, tag_group: int = 3, tag_as: int = 2):
+    """The heredocs of a command, the body ending where the shell ends it (_heredoc_end_rx). An opener whose body never
+    ends is skipped, and the search goes on from the next character (as a regex scan would). Twin: heredocMatches."""
+    out, at = [], cmd.find("<<")
+    while at != -1:
+        if cmd.startswith("<<<", at):   # a here-string opens no heredoc
+            at = cmd.find("<<", at + 3)
+            continue
+        # Samu 49497: every << is read as a whole opener, or nothing is taken out from here on: an opener this reading
+        # does not know, a quote not closed after the tag, a tag word that goes on past what the opener read
+        m = opener.match(cmd, at)
+        if not m:
+            return out
+        lead = re.match(r"<<-?\s*(['\"]?)", m.group(1))
+        tag_end = at + lead.end() + len(m.group(tag_group))
+        if lead.group(1):
+            if cmd[tag_end:tag_end + 1] != lead.group(1):
+                return out
+            tag_end += 1
+        if tag_end < len(cmd) and cmd[tag_end] not in " \t\n;&|()<>":
+            return out
+        e = _heredoc_end_rx(m.group(tag_group), m.group(2) == "-").search(cmd, m.end())
+        if not e:
+            at = cmd.find("<<", at + 2)
+            continue
+        out.append(_Heredoc(cmd, at, e.end(), m.group(1), m.group(tag_group), tag_as))
+        at = cmd.find("<<", e.end())
+    return out
+
+
+def _heredoc_intros(cmd: str, opener=_HEREDOC_OPEN) -> str:
+    """The command with each heredoc's body and closing line taken out, its intro kept. Twin: heredocIntros."""
+    out, last = [], 0
+    for m in _heredoc_matches(cmd, opener):
+        out.append(cmd[last:m.start()] + m.group(1))
+        last = m.end()
+    return "".join(out) + cmd[last:]
+
+
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # KWSPLIT924: shell reserved words that put the NEXT word in command position.
 # The segmenter splits on operators only, so `if true; then sendmail x; fi`
@@ -597,7 +670,7 @@ def _mask_subshell_markers(cmd: str) -> str:
 def _segments_tokens(cmd: str):
     """[[token, ...], ...] szegmensenkent -- quote-tudatosan, poziciot orizve."""
     import shlex
-    lex = shlex.shlex(_mask_subshell_markers(_HEREDOC.sub(r"\1", cmd)),
+    lex = shlex.shlex(_mask_subshell_markers(_heredoc_intros(cmd)),
                       posix=True, punctuation_chars="();|&")
     lex.whitespace_split = True
     lex.commenters = ""  # MAINGATENLCOMMENT1104: the mask drops comments as bash does; shlex's would not
@@ -2053,7 +2126,7 @@ def _written_then_run(cmd: str, written: dict, depth: int) -> bool:
 
 def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
     written = {}
-    for m in _HEREDOC.finditer(cmd):
+    for m in _heredoc_matches(cmd):
         opener = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
         w = _HEREDOC_REDIRECT.search(opener)
         if w:
@@ -2367,36 +2440,37 @@ def _bash_pre(cmd: str) -> str:
     """Revizor 5927 L1-L3: the command with its heredoc bodies taken out (_HEREDOC, as the tokenizer does) and its
     comments dropped by bash's rule (_strip_comments_bash), BEFORE any other added scanner runs: an apostrophe in
     `# it's` or in a heredoc line then cannot open a quote for them. Twin: bashPre."""
-    pre = _HEREDOC_TABS.sub(r"\1", cmd) if "<<" in cmd else cmd
+    pre = _heredoc_intros(cmd, _HEREDOC_TABS_OPEN) if "<<" in cmd else cmd
     return _strip_comments_bash(pre) if "#" in pre else pre
 
 
 # Revizor 5939 P2 b: a `<<-` heredoc ends at its delimiter after leading tabs; taking a body out a line early only adds
 # command text, so the tabs are allowed for `<<` too in this reading
-_HEREDOC_TABS = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*)\n.*?\n\t*\2(?=\s|$)", re.S)
 
 
 def _subst_bodies(plain) -> list:
     """KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text: inside double quotes (M1),
     of every plain reading and of its _bash_pre, and inside an unquoted heredoc body (J14)."""
     out = []
-    for p in plain:
-        for src in dict.fromkeys((p, _bash_pre(p))):
-            out += _dq_subst_bodies(src)
-        out += _heredoc_subst_bodies(p)
+    # F21 (Samu 49796): with the case patterns read, and with every `)` counted; a send in either reading is a send
+    for read_cases in (True, False):
+        for p in plain:
+            for src in dict.fromkeys((p, _bash_pre(p))):
+                out += _dq_subst_bodies(src, read_cases)
+            out += _heredoc_subst_bodies(p, read_cases)
     return list(dict.fromkeys(out))
 
 
 _HEREDOC_QUOTED = re.compile(r"<<-?\s*['\"\\]")
 
 
-def _heredoc_subst_bodies(cmd: str) -> list:
+def _heredoc_subst_bodies(cmd: str, read_cases: bool) -> list:
     """Revizor 5927 M2 (J14): in an UNQUOTED heredoc body bash expands $( ) and `...`, so their bodies run; quotes in
     the body are plain text there. Twin: heredocSubstBodies."""
     if "<<" not in cmd:
         return []
     out = []
-    for m in _HEREDOC.finditer(cmd):
+    for m in _heredoc_matches(cmd):
         if _HEREDOC_QUOTED.search(m.group(1)):
             continue
         body = m.group(0)[len(m.group(1)) + 1:]
@@ -2406,7 +2480,7 @@ def _heredoc_subst_bodies(cmd: str) -> list:
                 i += 2
                 continue
             if body.startswith("$(", i):
-                j = _dq_close_paren(body, i + 2)
+                j = _dq_close_paren(body, i + 2, read_cases)
                 out.append(body[i + 2:j])
                 i = j + 1
                 continue
@@ -2421,8 +2495,46 @@ def _heredoc_subst_bodies(cmd: str) -> list:
     return out
 
 
-def _dq_close_paren(cmd: str, i: int) -> int:
+# F21: twins of DQ_CASE_WORD, DQ_CMD_POS, DQ_ESAC_AFTER and dqCaseWord
+_DQ_CASE_WORD = re.compile(r"(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))")
+_DQ_CMD_POS = re.compile(r"(?:^|[;&|({!\n)]|(?:^|[\s;&|(){}])(?:if|then|else|elif|do|while|until|time|coproc|always|\{)"
+                         r"|(?:^|[\s;&|(){}])[A-Za-z_][A-Za-z0-9_]*\+?=\S*)[ \t]*\Z")
+_DQ_ESAC_AFTER = re.compile(r"(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*\Z")
+
+
+def _dq_case_word(cmd: str, i: int, depth: int, cases: list) -> None:
+    m = _DQ_CASE_WORD.match(cmd, i)
+    if not m:
+        return
+    w = m.group(0)
+    top = cases[-1] if cases and cases[-1]["depth"] == depth else None
+    before = cmd[max(0, i - 4096):i]
+    if w == "case":
+        if _DQ_CMD_POS.search(before):
+            cases.append({"depth": depth, "end": None, "groups": 0})
+    elif top is None:
+        return
+    elif top["end"] is None:
+        if w == "in":
+            top["end"] = "esac"
+        elif w == "{":
+            top["end"] = "}"
+    elif w == "esac":
+        if top["end"] == w and (_DQ_CMD_POS.search(before) or _DQ_ESAC_AFTER.search(before)):
+            cases.pop()
+    elif top["end"] == "}" and w == "{":
+        if _DQ_CMD_POS.search(before):
+            top["groups"] += 1
+    elif top["end"] == "}" and w == "}":
+        top["groups"] -= 1
+        if top["groups"] < 0:
+            cases.pop()
+
+
+def _dq_close_paren(cmd: str, i: int, read_cases: bool) -> int:
+    # F21: a `)` that ends a case pattern does not end the substitution (twin: dqCloseParen)
     depth, q, n = 1, None, len(cmd)
+    cases = []
     while i < n:
         ch = cmd[i]
         if q:
@@ -2441,14 +2553,19 @@ def _dq_close_paren(cmd: str, i: int) -> int:
         elif ch == "(":
             depth += 1
         elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i
+            while cases and cases[-1]["depth"] > depth:
+                cases.pop()
+            if not cases or not cases[-1]["end"] or cases[-1]["depth"] != depth:
+                depth -= 1
+                if depth == 0:
+                    return i
+        elif read_cases:
+            _dq_case_word(cmd, i, depth, cases)
         i += 1
     return n
 
 
-def _dq_subst_bodies(cmd: str) -> list:
+def _dq_subst_bodies(cmd: str, read_cases: bool) -> list:
     """KNOWNLIMITS1127 (M1): the bodies of the $( ) and `...` substitutions that stand inside double quotes (bash runs
     them; the tokenizers kept them as quoted text). Twin: dqSubstBodies."""
     if '"' not in cmd or ("$(" not in cmd and "`" not in cmd):
@@ -2474,7 +2591,7 @@ def _dq_subst_bodies(cmd: str) -> list:
             i += 1
             continue
         if cmd.startswith("$(", i):   # `$((` too: when it is no arithmetic, bash runs it as a substitution
-            j = _dq_close_paren(cmd, i + 2)
+            j = _dq_close_paren(cmd, i + 2, read_cases)
             out.append(cmd[i + 2:j])
             i = j + 1
             continue
@@ -4206,7 +4323,6 @@ def draft_isolation_hint(cmd: str, cwd, read_script=None) -> bool:
 #     inside their command (the tokenizer would cut the command at the `&`).
 # Not producers (so a pipe from them stays out of the class): any other program and a cat with a file operand.
 _UNVERIFIABLE_HINT = re.compile(r"<<|<\(|=\(|xargs|parallel|\||\$\(|`")
-_UV_HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*)\n(?:.*?\n)?\3(?=\s|$)", re.S)
 _UV_MARK = re.compile(r"^__GATE(HEREDOC|PROCSUBST)(\d+)__$")
 _UV_PIPE_OUT, _UV_PIPE_IN = "__GATEPIPEOUT__", "__GATEPIPEIN__"
 _UV_GROUP_OPEN, _UV_GROUP_CLOSE = "__GATEGROUPOPEN__", "__GATEGROUPCLOSE__"
@@ -4242,7 +4358,11 @@ def _uv_mark(cmd: str, texts: list) -> str:
         head = re.match(r"<<-?\s*(['\"]?)\w+\1", m.group(1))
         sep = "" if re.search(r"(?:^|[\s;&|(])\d+$", m.string[:m.start()]) else " "   # `0<<TAG` keeps its fd
         return f"{sep}<< __GATEHEREDOC{len(texts) - 1}__" + m.group(1)[head.end():]
-    cmd = _UV_HEREDOC.sub(heredoc, cmd)
+    parts, last = [], 0
+    for m in _heredoc_matches(cmd, _UV_HEREDOC_OPEN, 4, 3):
+        parts.append(cmd[last:m.start()] + heredoc(m))
+        last = m.end()
+    cmd = "".join(parts) + cmd[last:]
     out, q, i, n = [], None, 0, len(cmd)
     parens = []   # "s" for an open `$(`, "g" for a group `(`: which `)` closes a group
     scans = 0     # substitution scans after eval / -c, each up to the end of the command: bounded
@@ -4857,7 +4977,7 @@ _BIND_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z_0-9]*)(\[[^\]]*\])?(\+?)=")
 
 def _heredoc_body_spans(cmd: str):
     """The (start, end) of every heredoc body in `cmd` (the text between the opener line and the closing tag)."""
-    return [(m.end(1) + 1, m.end() - len(m.group(2))) for m in _HEREDOC.finditer(cmd)]
+    return [(m.end(1) + 1, m.end() - len(m.group(2))) for m in _heredoc_matches(cmd)]
 
 
 def _bind_scan(cmd: str):
@@ -5275,7 +5395,7 @@ def _written_scripts(cmd: str, cwd):
     """ISSUE2582 (B): {absolute path: heredoc body} for the scripts this command writes and then runs (see above)."""
     out = {}
     has_cd = bool(re.search(r"(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)|(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)", cmd))
-    for m in _HEREDOC.finditer(cmd):
+    for m in _heredoc_matches(cmd):
         line_start = cmd.rfind("\n", 0, m.start()) + 1
         opener = cmd[line_start:m.end(1)]
         w = _WRITTEN_OPENER.match(opener)
@@ -5593,7 +5713,7 @@ def _flat_addressed_run_sends(cmd: str, cwd, read_script, depth, cmd_words) -> b
     judged once more with every substitution as one undecidable word -- on the same base the segmenter reads, without
     heredoc bodies and comments (Revizor 4111 L1: an apostrophe in a comment or a heredoc body flipped the flattener
     into quote mode) -- but ONLY the runs that carry an address: an unaddressed `python3 $(...)/x.py` keeps its verdict."""
-    base = _strip_shell_comments(_HEREDOC.sub(r"\1", cmd))
+    base = _strip_shell_comments(_heredoc_intros(cmd))
     flat = flatten_substitutions(base)
     if flat == base:
         return False

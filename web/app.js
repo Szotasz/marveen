@@ -790,16 +790,40 @@ themeToggle.addEventListener('click', () => {
 const navLinks = document.querySelectorAll('.sb-link[data-page], .nav-link[data-page]')
 const pages = document.querySelectorAll('.page')
 
-function confirmSettingsLeave() {
-  if (settingsDirty.size === 0) return true
-  return window.confirm(t('settings.unsaved_warning'))
+// Leaving Settings with unsaved values asks first. The dialog does not freeze the page as the native confirm() did, so
+// another page can be asked for while it is open (the browser's Back button): the question stays the one, and the last
+// page asked for is the one that opens. Staying puts #settings back in the address, or the next Back would reload
+// Settings over the unsaved values.
+let settingsLeaveTarget = null
+async function askSettingsLeave(pageId) {
+  const asking = settingsLeaveTarget !== null
+  settingsLeaveTarget = pageId
+  if (asking) return
+  const leave = await confirmDialog({
+    title: t('common.confirm.unsaved_title'),
+    message: t('settings.unsaved_warning'),
+    okLabel: t('settings.leave_ok'),
+    danger: true,
+  })
+  const target = settingsLeaveTarget
+  settingsLeaveTarget = null
+  if (!leave || target === 'settings') {
+    if (location.hash !== '#settings') history.replaceState(null, '', '#settings')
+    return
+  }
+  settingsDirty.clear()
+  updateSettingsSaveBar()
+  switchPage(target)
 }
 
 function switchPage(pageId) {
   // 'team' is merged into 'agents'; any internal call still passing 'team' redirects.
   if (pageId === 'team') { _agentsActiveView = 'tree'; pageId = 'agents' }
   // Guard unsaved settings before leaving the settings page
-  if (!document.getElementById('settingsPage').hidden && pageId !== 'settings' && !confirmSettingsLeave()) return
+  if (!document.getElementById('settingsPage').hidden && (settingsLeaveTarget !== null || (pageId !== 'settings' && settingsDirty.size > 0))) {
+    askSettingsLeave(pageId)
+    return
+  }
   pages.forEach((p) => (p.hidden = p.id !== pageId + 'Page'))
   navLinks.forEach((l) => l.classList.toggle('active', l.dataset.page === pageId))
   openSidebarGroupForPage(pageId)
@@ -7471,7 +7495,13 @@ function agentCatalogConnectForm() {
 }
 
 async function agentCatalogDisconnect() {
-  if (!confirm(t('agentCatalog.disconnect_confirm'))) return
+  const confirmed = await confirmDialog({
+    title: t('agentCatalog.disconnect'),
+    message: t('agentCatalog.disconnect_confirm'),
+    okLabel: t('agentCatalog.disconnect'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const r = await readActionReply(await fetch('/api/agent-packages/credential', { method: 'DELETE' }))
     if (!r.ok) { showToast(agentPkgErrorText(r.body), 'error'); return }
@@ -7851,15 +7881,15 @@ function agentPkgUpdateStepsFail(steps, i, text) {
 }
 
 /**
- * The installed version of `slug` now and its interrupted-update trace ({ version, trace }), or null: the re-measure
- * after an apply whose answer was lost (V12).
+ * The installed version of `slug` now, whether its agent runs, and its interrupted-update trace ({ version, running,
+ * trace }), or null: the measure after an apply (V8), and after one whose answer was lost (V12).
  */
 async function agentCatalogInstalledRow(slug) {
   try {
     const a = await readActionReply(await fetch('/api/agents'))
     const list = Array.isArray(a.body) ? a.body : (Array.isArray(a.body.agents) ? a.body.agents : [])
     const hit = list.find((ag) => ag && ag.package && ag.package.slug === slug)
-    return hit ? { version: hit.package.version, trace: agentPkgTrace(hit.interruptedUpdate) } : null
+    return hit ? { version: hit.package.version, running: !!hit.running, trace: agentPkgTrace(hit.interruptedUpdate) } : null
   } catch {
     return null
   }
@@ -8133,7 +8163,7 @@ async function agentCatalogUpdateApply(ctl) {
         await new Promise((res) => setTimeout(res, AGENT_PKG_TRACE_RECHECK_MS))
         row = await agentCatalogInstalledRow(ctl.pkg.slug)
       }
-      if (row && row.version === target) { agentCatalogUpdateDone(ctl, steps, target, null, body); return }
+      if (row && row.version === target) { agentCatalogUpdateDone(ctl, steps, target, null, body, row); return }
       // No step is marked: which one the apply reached is not known.
       steps.status.className = 'ac-error'
       if (row && row.trace) {
@@ -8147,7 +8177,7 @@ async function agentCatalogUpdateApply(ctl) {
       return
     }
     if (run !== s.run) return
-    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body, body); return }
+    if (r.ok) { agentCatalogUpdateDone(ctl, steps, r.body.version || target, r.body, body, await agentCatalogInstalledRow(ctl.pkg.slug)); return }
     if (r.body.error === 'plan_changed') {
       // V7: the 409's plan has no skillReport or collisions, so a fresh check; the answers that still hold carry over.
       s.applying = false
@@ -8161,8 +8191,11 @@ async function agentCatalogUpdateApply(ctl) {
   }
 }
 
-/** `sent` is the decisions body the apply carried: V5 names the backup folder when it saved anything. */
-function agentCatalogUpdateDone(ctl, steps, version, body, sent) {
+/**
+ * `sent` is the decisions body the apply carried: V5 names the backup folder when it saved anything. `measured` is the
+ * agent after the apply (agentCatalogInstalledRow), or null when it could not be read.
+ */
+function agentCatalogUpdateDone(ctl, steps, version, body, sent, measured) {
   for (const li of steps.items) li.classList.add('ac-done')
   steps.status.className = 'ac-ok'
   steps.status.textContent = t('agentCatalog.upd.done', { version })
@@ -8187,8 +8220,9 @@ function agentCatalogUpdateDone(ctl, steps, version, body, sent) {
     steps.box.append(box)
   }
   // V8: the apply does not restart the agent. Whether a running agent sees the new files before a restart is NOT
-  // measured; the offer stands for that.
-  if (ctl.installed.running) {
+  // measured; the offer stands for that. The agent may have been started or stopped since the catalog loaded, so the
+  // measured state decides, and the loaded one only when there is none.
+  if (measured ? measured.running : ctl.installed.running) {
     const note = acEl('p', null, t('agentCatalog.upd.restart_note'))
     const later = acBtn('btn-secondary', t('agentCatalog.upd.later'), () => requestOverlayClose(ctl.overlay))
     const now = acBtn('btn-primary', t('agentCatalog.upd.restart_now'), () => agentCatalogUpdateRestart(ctl, now, note))
@@ -8902,6 +8936,8 @@ document.getElementById('saveAutoRestartBtn').addEventListener('click', async ()
     const reply = await readActionReply(res)
     if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
     if (currentAgent) currentAgent.autoRestart = reply.body.autoRestart
+    // The main agent's pane opens from this cache, not from a new read (#3750).
+    if (window._marveen && id === mainAgentId()) window._marveen.autoRestart = reply.body.autoRestart
     showToast(t('agents.toast.auto_restart_saved'), 'success')
   } catch { showToast(t('common.error_save'), 'error') }
 })
@@ -8926,9 +8962,11 @@ document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =
     if (!cur.ok) throw new Error()
     current = (await cur.json()).contextGuard || {}
   } catch { showToast(t('common.error_save'), 'error'); return }
+  // The box shows whole thousands; an untouched one must not round the stored count.
+  const thousands = Number(document.getElementById('ifTokens').value)
   const cfg = Object.assign({}, current, {
     idleFlushEnabled: document.getElementById('ifEnabled').checked,
-    idleFlushTokens: Math.round(Number(document.getElementById('ifTokens').value) * 1000),
+    idleFlushTokens: thousands === Math.round(current.idleFlushTokens / 1000) ? current.idleFlushTokens : Math.round(thousands * 1000),
     idleMinutes: Number(document.getElementById('ifMinutes').value),
   })
   try {
@@ -8940,6 +8978,8 @@ document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =
     if (!res.ok) throw new Error()
     const body = await res.json()
     if (currentAgent) currentAgent.contextGuard = body.contextGuard
+    // The main agent's pane opens from this cache, not from a new read (#3750).
+    if (window._marveen && id === mainAgentId()) window._marveen.contextGuard = body.contextGuard
     showToast(t('agents.toast.idle_flush_saved'), 'success')
   } catch { showToast(t('common.error_save'), 'error') }
 })
@@ -12800,6 +12840,8 @@ function trashIcon() {
 
 const connectorGrid = document.getElementById('connectorGrid')
 const connectorStats = document.getElementById('connectorStats')
+// Lives inside connectorGrid, which every load empties: kept here, because the page cannot find it once it is out.
+const externalPathsPanel = document.getElementById('externalPathsSection')
 const connectorModalOverlay = document.getElementById('connectorModalOverlay')
 const connectorDetailOverlay = document.getElementById('connectorDetailOverlay')
 const catalogInstallOverlay = document.getElementById('catalogInstallOverlay')
@@ -13172,10 +13214,6 @@ if (document.readyState === 'loading') {
 }
 
 function renderConnectors() {
-  // Detach panels that live inside connectorGrid before innerHTML wipes them
-  const _extPathsPanel = document.getElementById('externalPathsSection')
-  if (_extPathsPanel) _extPathsPanel.remove()
-
   // Stats
   if (connectors.length === 0 && connectorCacheWarming) {
     connectorStats.innerHTML = ''
@@ -13347,13 +13385,13 @@ function renderConnectors() {
   }
 
   // === Külső projektek ===
-  if (externalProjectScopes.length > 0 || _extPathsPanel) {
+  if (externalProjectScopes.length > 0 || externalPathsPanel) {
     const extHeading = document.createElement('div')
     extHeading.className = 'connector-group-heading'
     extHeading.textContent = t('connectors.heading.external')
     connectorGrid.appendChild(extHeading)
 
-    if (_extPathsPanel) connectorGrid.appendChild(_extPathsPanel)
+    if (externalPathsPanel) connectorGrid.appendChild(externalPathsPanel)
 
     for (const ps of externalProjectScopes) {
       const projLabel = ps.slice('project:external/'.length)
@@ -14518,6 +14556,20 @@ function _renderWebLoginAgentChecks(checked) {
     <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}</span></label>`).join('')
 }
 
+// The eye shows only what the owner has just typed into this form: a stored value never reaches the page. No typed value,
+// no button, and an emptied field is masked again.
+const WEB_LOGIN_SECRET_INPUTS = ['webLoginPassInput', 'webLoginExtraValueInput']
+
+function _setWebLoginSecretShown(id, shown) {
+  const input = document.getElementById(id)
+  const eye = document.getElementById(`${id}Eye`)
+  const on = shown && input.value !== ''
+  input.type = on ? 'text' : 'password'
+  if (!eye) return
+  eye.hidden = input.value === ''
+  eye.setAttribute('aria-pressed', String(on))
+}
+
 function openWebLoginForm(id) {
   const entry = id ? _webLogins.find(e => e.id === id) : null
   _webLoginEditingId = entry ? entry.id : null
@@ -14539,6 +14591,7 @@ function openWebLoginForm(id) {
   const extraVal = document.getElementById('webLoginExtraValueInput')
   extraVal.value = ''
   extraVal.placeholder = entry && entry.hasExtra ? t('vault.weblogin.form.password_keep_ph') : ''
+  WEB_LOGIN_SECRET_INPUTS.forEach(i => _setWebLoginSecretShown(i, false))
   const adv = document.querySelector('#webLoginPanel .web-login-advanced')
   if (adv) adv.open = !!(entry && (entry.hasExtra || entry.userSelector || entry.passSelector))
   _renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])
@@ -14553,6 +14606,7 @@ function closeWebLoginForm() {
   // The password never stays in the DOM once the form is closed or saved.
   document.getElementById('webLoginPassInput').value = ''
   document.getElementById('webLoginExtraValueInput').value = ''
+  WEB_LOGIN_SECRET_INPUTS.forEach(i => _setWebLoginSecretShown(i, false))
   document.getElementById('webLoginPanel').hidden = true
   _webLoginEditingId = null
 }
@@ -14562,6 +14616,11 @@ function closeWebLoginForm() {
   if (!newBtn) return
   newBtn.addEventListener('click', () => openWebLoginForm(null))
   document.getElementById('webLoginPanelClose')?.addEventListener('click', closeWebLoginForm)
+  for (const id of WEB_LOGIN_SECRET_INPUTS) {
+    const input = document.getElementById(id)
+    input.addEventListener('input', () => _setWebLoginSecretShown(id, input.type === 'text'))
+    document.getElementById(`${id}Eye`)?.addEventListener('click', () => _setWebLoginSecretShown(id, input.type === 'password'))
+  }
   document.getElementById('webLoginSaveBtn')?.addEventListener('click', async () => {
     const isEdit = !!_webLoginEditingId
     const origin = document.getElementById('webLoginOriginInput').value.trim()
@@ -15109,7 +15168,11 @@ async function loadExternalPaths() {
       body: JSON.stringify({ path: val }),
     })
     const data = await res.json()
-    if (data.error) { showToast(data.error, 'error'); return }
+    if (data.error) {
+      const known = data.code === 'path_not_absolute' || data.code === 'path_not_found'
+      showToast(known ? t('connectors.toast.' + data.code) : data.error, 'error')
+      return
+    }
     input.value = ''
     loadExternalPaths()
     loadConnectors()
@@ -22140,19 +22203,44 @@ async function pollFleetFreeze() {
   } catch { /* the next poll retries */ }
 }
 
+// The red button's question: why, and how far. A button for each answer, with a line on what it does; both wait for the
+// reason (the server requires it). Null when the owner backs out, whichever way.
+async function askFleetFreeze() {
+  const reason = confirmDialogInput(t('fleet_freeze.prompt.reason'), 500)
+  const box = document.createElement('div')
+  box.append(reason)
+  for (const key of ['fleet_freeze.dialog.freeze_hint', 'fleet_freeze.dialog.stop_hint']) {
+    const hint = document.createElement('p')
+    hint.className = 'confirm-dialog-hint'
+    hint.textContent = t(key)
+    box.append(hint)
+  }
+  const answer = await confirmDialog({
+    title: t('fleet_freeze.dialog.title'),
+    message: t('fleet_freeze.prompt.reason'),
+    okLabel: t('fleet_freeze.dialog.stop'),
+    danger: true,
+    alt: { label: t('fleet_freeze.dialog.freeze'), danger: true },
+    content: box,
+    focusField: reason,
+    required: true,
+  })
+  if (!answer) return null
+  return { reason: reason.value.trim(), mode: answer === 'alt' ? 'freeze' : 'stop' }
+}
+
 function wireFleetFreeze() {
   const btn = document.getElementById('fleetFreezeBtn')
   const unfreezeBtn = document.getElementById('fleetUnfreezeBtn')
   if (!btn || !unfreezeBtn) return
   btn.addEventListener('click', async () => {
-    const reason = (window.prompt(t('fleet_freeze.prompt.reason')) || '').trim()
-    if (!reason) return
-    const mode = window.confirm(t('fleet_freeze.prompt.stop')) ? 'stop' : 'freeze'
+    const choice = await askFleetFreeze()
+    if (!choice) return
     try {
       const res = await fetch('/api/fleet/freeze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason, mode }),
+        body: JSON.stringify(choice),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { showToast(data.error || ('HTTP ' + res.status), 'error'); return }
@@ -22161,7 +22249,12 @@ function wireFleetFreeze() {
     } catch (err) { showToast(String(err.message || err), 'error') }
   })
   unfreezeBtn.addEventListener('click', async () => {
-    if (!window.confirm(t('fleet_freeze.prompt.unfreeze'))) return
+    const confirmed = await confirmDialog({
+      title: t('fleet_freeze.dialog.unfreeze_title'),
+      message: t('fleet_freeze.prompt.unfreeze'),
+      okLabel: t('fleet_freeze.unfreeze'),
+    })
+    if (!confirmed) return
     try {
       const res = await fetch('/api/fleet/unfreeze', { method: 'POST' })
       const data = await res.json().catch(() => ({}))
@@ -23720,7 +23813,11 @@ function formatSettingValue(value) {
 // nothing. `danger` styles the confirm button for an action that cannot be
 // undone or cuts running work. Every text goes in through textContent; extra
 // markup (`content`) is built by the caller from elements, never from HTML.
-function confirmDialog({ title, message, okLabel, danger = false, content = null, wide = false, bodyClass = '', cancelLabel = '' }) {
+// A question with two ways to go on gets its second button from `alt`
+// ({ label, danger }), which resolves 'alt'. A dialog that asks for a text names
+// its field in `focusField`: the focus starts there instead of on Cancel, and
+// with `required` the answer buttons wait until something is typed in.
+function confirmDialog({ title, message, okLabel, danger = false, content = null, wide = false, bodyClass = '', cancelLabel = '', alt = null, focusField = null, required = false }) {
   return new Promise((resolve) => {
     // Where the focus was (the button that asked, usually), so it goes back there afterwards.
     const previous = document.activeElement
@@ -23758,7 +23855,22 @@ function confirmDialog({ title, message, okLabel, danger = false, content = null
     okBtn.type = 'button'
     okBtn.className = danger ? 'btn-danger' : 'btn-primary'
     okBtn.textContent = okLabel
-    actions.append(cancelBtn, okBtn)
+    const answerBtns = [okBtn]
+    if (alt) {
+      const altBtn = document.createElement('button')
+      altBtn.type = 'button'
+      altBtn.className = alt.danger ? 'btn-danger' : 'btn-primary'
+      altBtn.textContent = alt.label
+      altBtn.addEventListener('click', () => finish('alt'))
+      answerBtns.unshift(altBtn)
+      actions.className += ' confirm-dialog-actions-three'
+    }
+    if (focusField && required) {
+      const holdBack = () => { for (const b of answerBtns) b.disabled = !focusField.value.trim() }
+      focusField.addEventListener('input', holdBack)
+      holdBack()
+    }
+    actions.append(cancelBtn, ...answerBtns)
     body.appendChild(actions)
 
     modal.append(header, body)
@@ -23793,8 +23905,19 @@ function confirmDialog({ title, message, okLabel, danger = false, content = null
     okBtn.addEventListener('click', () => finish(true))
 
     document.body.appendChild(overlay)
-    cancelBtn.focus()
+    ;(focusField || cancelBtn).focus()
   })
+}
+
+// The one-line text field of a confirmDialog that asks for a reason; `label` names it for a screen reader,
+// `maxLength` is what the server takes.
+function confirmDialogInput(label, maxLength) {
+  const input = document.createElement('input')
+  input.type = 'text'
+  input.maxLength = maxLength
+  input.className = 'confirm-dialog-input'
+  input.setAttribute('aria-label', label)
+  return input
 }
 
 // The confirmation for a reset, per row and per tab. An override is often a
@@ -24067,6 +24190,10 @@ const TU_MODEL_PRICING = {
   'claude-opus-4-6':     { in: 5.0,   out: 25.0,  cw: 6.25,  cr: 0.50 },
   // Opus 4.0 / 4.1 -- the last generation still on the old Opus pricing.
   'claude-opus-4':       { in: 15.0,  out: 75.0,  cw: 18.75, cr: 1.50 },
+  // Opus 5.6 (4 / 20, cache read 0.20) and Sonnet 5.6 (2 / 10, cache read 0.10): official models
+  // overview, read 2026-12-21 (OPUS56SELECTOR1221). The cache-write column is DERIVED (1.25x input), not read.
+  'claude-opus-5-6':     { in: 4.0,   out: 20.0,  cw: 5.00,  cr: 0.20 },
+  'claude-sonnet-5-6':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.10 },
   // Sonnet 5.5: 2 / 10, from the official models overview (2026-09-28).
   'claude-sonnet-5-5':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.20 },
   'claude-sonnet-5':     TU_SONNET5_PRICE,
@@ -25286,15 +25413,23 @@ function wireNotesPage() {
   document.getElementById('notesTbody')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-note-done]')
     if (!btn) return
-    const reason = window.prompt(t('notes.prompt.reason'), '')
-    if (reason === null) return // cancelled
+    const reason = confirmDialogInput(t('notes.prompt.reason'), 2000)
+    const confirmed = await confirmDialog({
+      title: t('notes.delete.title'),
+      message: t('notes.prompt.reason'),
+      okLabel: t('common.delete'),
+      danger: true,
+      content: reason,
+      focusField: reason,
+    })
+    if (!confirmed) return
     btn.disabled = true
     await ensureMarveenLoaded()
     try {
       const r = await fetch(`/api/notes/${encodeURIComponent(btn.dataset.noteDone)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ by: kanbanMoveActor(), reason: reason.trim() || null }),
+        body: JSON.stringify({ by: kanbanMoveActor(), reason: reason.value.trim() || null }),
       })
       const data = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)

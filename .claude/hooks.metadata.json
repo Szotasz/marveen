@@ -359,7 +359,7 @@
         "hook": "calendar-invite-gate",
         "gate": true,
         "purpose": "Calendar-invite and Drive-sharing approval gate (PreToolUse, fail-closed).",
-        "fingerprint": "3728f554868409c2cab14bf73e92ba2041d23e69337680df5e8bbe48ef600518"
+        "fingerprint": "bc28948965aaa6a77bc46568a69e5ede6b902cc2067eb1d43304e8c6274c44cd"
       },
       {
         "index": 21,
@@ -424,6 +424,14 @@
         "gate": true,
         "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
         "fingerprint": "299779eee9a2b4797d5792bf3b76d061b45400143239a687f8d585f8b78a29e6"
+      },
+      {
+        "index": 29,
+        "id": "pre-tool-use/download-exec-gate",
+        "hook": "download-exec-gate",
+        "gate": true,
+        "purpose": "PreToolUse hook (matcher: Bash): nothing fetched from a foreign source is run (GHCOMMENTMALWARE1220).",
+        "fingerprint": "6b1f9e100de1afcf7fe1afa49e2694706f5f829e98a1b0018cb14f33516cb0c9"
       }
     ],
     "Stop": [

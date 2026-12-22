@@ -43,10 +43,14 @@ export const DEFAULT_MODEL = DEFAULT_AGENT_MODEL
 export const MODEL_ALIASES: Record<string, string> = {
   'opus': 'claude-opus-5[1m]',
   'sonnet': 'claude-sonnet-5',
+  'sonnet-5-6': 'claude-sonnet-5-6',
+  'sonnet56': 'claude-sonnet-5-6',
   'sonnet-5-5': 'claude-sonnet-5-5',
   'sonnet55': 'claude-sonnet-5-5',
   'sonnet-5': 'claude-sonnet-5',
   'sonnet5': 'claude-sonnet-5',
+  'opus-5-6': 'claude-opus-5-6[1m]',
+  'opus56': 'claude-opus-5-6[1m]',
   'opus-5': 'claude-opus-5',
   'opus5': 'claude-opus-5',
   'haiku': 'claude-haiku-4-5',
@@ -957,6 +961,10 @@ export interface AgentVoiceConfig {
   // (defaults 0 and 1.0); only non-default values are stored on disk.
   pitchSemitones?: number
   speed?: number
+  // Languages an inbound voice note may be in (ISO 639-1 codes, preferred
+  // first). Undefined = the toolkit default ('hu'). One code pins recognition;
+  // several make Whisper pick the most probable of THESE codes only.
+  sttLanguages?: string[]
 }
 
 // Canonical set of bundled voice model identifiers (basename without .onnx).
@@ -967,6 +975,21 @@ export const KNOWN_VOICE_MODELS = new Set<string>([
 ])
 
 const VALID_RESPONSE_MODES = new Set<VoiceResponseMode>(['text', 'voice', 'auto'])
+
+const STT_LANGUAGE_RE = /^[a-z]{2,3}$/
+const MAX_STT_LANGUAGES = 5
+
+// A valid sttLanguages value: a non-empty array of distinct lowercase 2-3
+// letter codes, at most MAX_STT_LANGUAGES. Anything else returns null.
+export function normalizeSttLanguages(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_STT_LANGUAGES) return null
+  const out: string[] = []
+  for (const v of value) {
+    if (typeof v !== 'string' || !STT_LANGUAGE_RE.test(v) || out.includes(v)) return null
+    out.push(v)
+  }
+  return out
+}
 
 export const DEFAULT_VOICE_CONFIG: AgentVoiceConfig = {
   responseMode: 'text',
@@ -993,6 +1016,8 @@ export function readAgentVoiceConfig(name: string): AgentVoiceConfig {
       // Out-of-range or non-numeric values fall back to neutral (no styling).
       pitchSemitones: isValidPitchSemitones(vc.pitchSemitones) ? vc.pitchSemitones : VOICE_PITCH_DEFAULT,
       speed: isValidSpeed(vc.speed) ? vc.speed : VOICE_SPEED_DEFAULT,
+      // An invalid list is treated as unset (toolkit default), never guessed at.
+      ...(normalizeSttLanguages(vc.sttLanguages) ? { sttLanguages: normalizeSttLanguages(vc.sttLanguages)! } : {}),
     }
   } catch {
     return { ...DEFAULT_VOICE_CONFIG }
@@ -1015,6 +1040,9 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
   if (patch.speed !== undefined && !isValidSpeed(patch.speed)) {
     throw new Error(`Invalid speed: ${String(patch.speed)} (expected a number ${VOICE_SPEED_MIN}..${VOICE_SPEED_MAX})`)
   }
+  if (patch.sttLanguages !== undefined && normalizeSttLanguages(patch.sttLanguages) === null) {
+    throw new Error(`Invalid sttLanguages: ${JSON.stringify(patch.sttLanguages)}`)
+  }
   const configPath = join(agentConfigRoot(name), 'agent-config.json')
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
@@ -1022,6 +1050,7 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
   const transcribeInbound = patch.transcribeInbound ?? current.transcribeInbound
   const pitchSemitones = patch.pitchSemitones ?? current.pitchSemitones ?? VOICE_PITCH_DEFAULT
   const speed = patch.speed ?? current.speed ?? VOICE_SPEED_DEFAULT
+  const sttLanguages = patch.sttLanguages ?? current.sttLanguages
   config.voice = {
     responseMode: patch.responseMode ?? current.responseMode,
     voiceModel: patch.voiceModel ?? current.voiceModel,
@@ -1029,6 +1058,7 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
     // Neutral values are not persisted, so setting them back to the default clears them.
     ...(pitchSemitones !== VOICE_PITCH_DEFAULT ? { pitchSemitones } : {}),
     ...(speed !== VOICE_SPEED_DEFAULT ? { speed } : {}),
+    ...(sttLanguages !== undefined ? { sttLanguages } : {}),
   }
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }

@@ -42,6 +42,11 @@ TASK_RUNS_MAX_LIMIT = 5000  # src/web/routes/schedules.ts TASK_RUNS_MAX_LIMIT
 DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
+SETTING_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]{1,63}$')
+# SKILLAPPROVEGZ1221: a quarantined skill's id (src/web/skill-quarantine.ts ID_RE)
+PENDING_SKILL_ID_RE = re.compile(r'^[a-z0-9-]{1,80}--[0-9a-f]{12}$')
+# GSETTINGGROMZO1220: the gate's FOLDER_ID_RX (scripts/hooks/calendar-invite-gate.py) and config-registry.ts DRIVE_FOLDER_ID_RX
+DRIVE_FOLDER_ID_RE = re.compile(r'^[A-Za-z0-9_-]{10,100}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
 MAX_AGE_RE = re.compile(r'^[1-9][0-9]{0,5}$')
 # kanban-stuck --planned-days / --active-days: a positive whole number of days (the route takes any positive number)
@@ -127,6 +132,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  without it the server's default window applies)
   skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
                 (each --ref-file goes as references/<its file name>, markdown only)
+  skill-approval-request <agent> <pending-skill-id>
+                (POST /api/skills/pending/<id>/request-approval, the main agent only: the owner approves the quarantined
+                 skill on a Gromzo card; the server reads the skill itself. One skill, one card. <agent>: the requester,
+                 a registered agent name, shown on the card as not verified)
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
@@ -134,6 +143,13 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
                  of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear)
+                (POST /api/setting-proposals, the main agent only; today the one key is OWNER_DRIVE_FOLDER, the value a Drive
+                 folder ID, --clear to remove the setting. Nothing is written here: only the owner's Gromzo approval writes it)
+  drive-folder-allow <agent> <request-json-file>
+                (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
+                 id>", "name": "<name>"}, ...]} (1..12 IDs) or {"list": "source", "path": "<absolute local folder>", "name":
+                 "<name>"}. Nothing is written here: only the owner's Gromzo approval adds the rows to the Drive gate's lists)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -622,7 +638,8 @@ def build_request(verb, args):
             if not isinstance(payload, dict) or not payload:
                 fail_usage('approval-request: the payload file must hold a non-empty JSON object')
             body['action_payload'] = json.dumps(payload, ensure_ascii=False)
-        return 'POST', '/api/approvals', body, headers, {}
+        # GSHAREDFOLDERGATE1219: a gate-shaped request the dashboard refuses (422/503) is printed in full, recipe included
+        return 'POST', '/api/approvals', body, headers, {'gate_refusal': True}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')
@@ -658,6 +675,38 @@ def build_request(verb, args):
             fail_usage('schedule-propose: the file must hold a non-empty JSON object of the changes')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
+    if verb == 'setting-propose':
+        # GSETTINGGROMZO1220: the server checks the key and the value's shape; the owner approves in the Gromzo app
+        if take_flag(args, '--clear'):
+            agent, key = positional(args, 2, verb)
+            value = ''
+        else:
+            agent, key, value = positional(args, 3, verb)
+            check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
+        check(agent, NAME_RE, 'agent name')
+        check(key, SETTING_KEY_RE, 'setting key')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/setting-proposals', {'key': key, 'value': value, 'requested_by': agent}, headers, {}
+    if verb == 'drive-folder-allow':
+        # DRIVELISTGZ1221: the server checks every ID and the folder; the owner approves in the Gromzo app
+        agent, request_file = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        try:
+            request = json.loads(read_text(request_file))
+        except ValueError as e:
+            fail_usage(f'drive-folder-allow: {request_file} is not valid JSON ({e})')
+        if not isinstance(request, dict) or request.get('list') not in ('target', 'source') or 'requested_by' in request:
+            fail_usage('drive-folder-allow: the file must hold {"list": "target", "folders": [...]} or {"list": "source", "path": ..., "name": ...}')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/drive-folder-allow', dict(request, requested_by=agent), headers, {}
+    if verb == 'skill-approval-request':
+        # SKILLAPPROVEGZ1221: the body names only the requester (setting-propose's pattern); the server reads the
+        # quarantined skill and its hash itself
+        agent, pending_id = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(pending_id, PENDING_SKILL_ID_RE, 'pending skill id')
+        headers['X-Agent-Id'] = agent
+        return 'POST', f'/api/skills/pending/{pending_id}/request-approval', {'requested_by': agent}, headers, {}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
         # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.
@@ -929,7 +978,7 @@ def build_request(verb, args):
         return 'POST', f'/api/kanban/{card}/archive', body, headers, {}
     if verb == 'vault-login':
         # VAULTLOGIN1112: the dashboard types the vault password into the agent's own browser; only the entry id goes
-        # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, ...).
+        # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, no-user-field, ...).
         agent, entry = positional(args, 2, verb)
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
@@ -1115,6 +1164,34 @@ def verb_usage(verb):
             note = next(l for l in lines if l.startswith('A <content-file>'))
             return block + '\n' + note if '<content-file>' in block else block
     return 'verbs: ' + ', '.join(re.findall(r'^ {2}([a-z-]+)(?= |$)', USAGE, re.M))
+
+
+def gate_refusal_report(status, text):
+    """GSHAREDFOLDERGATE1219: a 422/503 of POST /api/approvals that the sharing gate's check gave, in full (the
+    recipe's block is longer than the usual 500-character cut, and the agent files again from it). False when the body
+    is not that answer: the caller then prints it as any other failure."""
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(answer, dict) or not isinstance(answer.get('code'), str):
+        return False
+    lines = [f'FAIL: HTTP {status}: {answer["code"]} (retry: {"yes" if answer.get("retry") is True else "no"})']
+    if isinstance(answer.get('message'), str):
+        lines.append(answer['message'])
+    recipe = answer.get('recipe')
+    if isinstance(recipe, dict):
+        if isinstance(recipe.get('anchor'), str):
+            lines.append(f'Anchor (--content-hash): {recipe["anchor"]}')
+        if isinstance(recipe.get('block'), str):
+            lines.append('Owner summary block (into the description VERBATIM):')
+            lines.append(recipe['block'])
+        if isinstance(recipe.get('canon'), str):
+            lines.append('Canonical JSON (the --payload-file content):')
+            lines.append(recipe['canon'])
+    lines.append('Nothing was filed; the description and payload files were kept.')
+    print('\n'.join(lines), file=sys.stderr)
+    return True
 
 
 def card_rows(text):
@@ -1319,6 +1396,8 @@ def main(argv):
                 print('FAIL: sig_ok is not true: the dashboard did not sign this row, so it is not a verified directive.', file=sys.stderr)
                 return 1
         return 0
+    if flags.get('gate_refusal') and status in (422, 503) and gate_refusal_report(status, text):
+        return 1
     print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
     return 4 if status == flags.get('exit4_on') else 1
 

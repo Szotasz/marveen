@@ -161,10 +161,43 @@ A `PATH` the command sets before a plain reader (not `rg -z`) is not judged here
 
 **The limit.** This is a text-based brake, not an OS boundary: it reads the command text, and a program that builds a
 statement or a path at run time (a script file written earlier, a string assembled in an interpreter) passes. A file
-written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. What the caller's
+written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. In a script
+that only an interpreter runs, a comment is told from code by its marks, not by that language's grammar. What the caller's
 own script, a container or another host does with the file is not read: a script that copies it for a later shell, or
 a container that mounts the install, passes. The
 owner's approval becomes trustworthy only once GROMZODONTES1030 (F1-F3) moves the decision to the mxd store.
+
+## Secret files as an upload or attachment source (GDRIVELOCALPATHSECRET1219)
+
+An uploader reads a local file and sends it off the machine: a Drive upload (`uploadFile`, `uploadPdfWithSplit`), an
+image placed in a Doc or a slide (`insertLocalImage`, `insertSlidesLocalImage`, `replaceSlideImage`), a mail attachment
+(the Gmail server's `send_email` and `draft_email` `attachments`), a channel plugin's `reply` `files` (the telegram,
+discord and slack-channel plugins, named by server and tool, because `reply` alone is on many servers), and any MCP
+tool whose name holds an upload or attach word. The classifier (`scripts/hooks/mcp-file-targets.mjs`, `isUploader`) reports its source paths apart; the
+gate denies the call when a source is a secret, for the main session and a sub-agent alike, and no approval releases
+it (this gate reads none). A secret is:
+- anything in the install's `store/`, its subfolders included;
+- anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.config/gcloud`;
+- the product's own Google logins: `~/.gmail-mcp`, `~/.config/google-drive-mcp`, `~/.config/google-calendar-mcp`, and
+  the service-account key `~/.config/marveen/google-service-account.json` (every login path of `src/google-api.ts` is
+  pinned inside the set by a test that reads that file);
+- `~/.docker/config.json`;
+- by name anywhere: `.env`, `.env.*`, `.credentials.json`, `.claude.json` and `.claude.json.*` (the MCP servers'
+  env keys live in the home's copy), `.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`,
+  `gcp-oauth.keys.json`, `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519`, `*.pem`, `*.p12`, `*.pfx`, and the sub-agent
+  Read() names under any `store/` directory.
+
+A `~/` path is expanded before it is judged. Which values are sources: every value of the tool's known source key
+(`localPath`, `attachments`, `files`, ...), whatever it holds; on a channel `reply` (a known schema) nothing else;
+on any other uploader any other string leaf only when it reads as a path and holds no whitespace, so a message or a letter body that MENTIONS a secret's path is text, not a source. Stated
+limit of that rule: a source path with a space under a key the gate does not know is not seen.
+
+The path is judged as given and as the OS reads it (a symlink, a `..` after one), from the payload cwd, the project
+dir and the install root. A source the call does not give is no deny; an input the gate could not read to the end is.
+Every Read() rule of `src/web/agent-scaffold.ts` is pinned inside this set (`src/__tests__/mcp-upload-secret-gate.test.ts`).
+
+**The limit.** A path rule cannot see a copy of a secret under a free name; that is the local-upload approval's part
+(GSHAREDFOLDERGATE1219 D5), not this gate's.
 
 ## Vész-helyreállítás
 

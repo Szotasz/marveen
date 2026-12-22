@@ -608,8 +608,13 @@ export async function tryHandleGromzo(ctx: RouteContext): Promise<boolean> {
       if (orgBlock.length) out.orgBlock = orgBlock
       // Only a bool passes (never an id); a failure only as a lower-case code.
       if (wantOwner && out.linked === true) {
-        if (typeof r.owner_seat === 'boolean') out.ownerSeat = r.owner_seat
-        else if (typeof r.owner_seat_error === 'string' && /^[a-z0-9_]{1,40}$/.test(r.owner_seat_error)) out.ownerSeatError = r.owner_seat_error
+        if (typeof r.owner_seat === 'boolean') {
+          out.ownerSeat = r.owner_seat
+          // GOWNERGONECHECK1217 (marveen-mxd #152): mxd adds owner_gone beside the seat only when the controller
+          // said it (true: the owner's account is deactivated or erased, so the seat is false). Absent means unknown
+          // (an older mxd or controller, or the controller's Synapse check failed), and nothing is added here.
+          if (typeof r.owner_gone === 'boolean') out.ownerGone = r.owner_gone
+        } else if (typeof r.owner_seat_error === 'string' && /^[a-z0-9_]{1,40}$/.test(r.owner_seat_error)) out.ownerSeatError = r.owner_seat_error
       }
       json(res, out)
     } catch (e) {

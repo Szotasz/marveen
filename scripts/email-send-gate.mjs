@@ -829,7 +829,59 @@ const SEND_PATTERNS = [
 // is KEPT -- only the body is cut. Without this, marker-first spellings
 // leaked the body into command position (FP), and dropping the intro
 // would have lost a heredoc-fed real sender (FN).
-const HEREDOC_RE = /(<<-?\s*'?(\w+)'?[^\n]*)\n[\s\S]*?\n\2(?=\s|$)/g
+// HEREDOCTAG1221: the line that ends a heredoc, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the
+// tag alone on its line, after <<- the tag after leading tabs only; a space before it or a blank after it is no end.
+// A twin of heredocEndRx in self-pace-gate.mjs (not imported: that module costs ~26 ms to load on every call) and of
+// _heredoc_end_rx in hooks/outgoing-copy-gate.py; hooks/heredoc-end-cases.json binds the three.
+// A line ends at \n only (no `m` flag: in JavaScript it also ends a line at \r, U+2028 and U+2029; Samu 49373).
+export function heredocEndRx(tag, tabs) {
+  return new RegExp(`(?<![^\\n])${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^\\n])`)
+}
+// The heredoc openers: group 1 the intro (the operator to the end of its line), group 2 the dash of <<-, the tag in
+// group 3 (group 4 in UV_HEREDOC_OPEN, whose quotes must pair).
+// The tag is the shell's whole word (Samu 49373): it ends only at a blank, a newline or a metacharacter.
+const HEREDOC_OPEN = /(<<(-?)\s*'?(\w[^ \t\n;&|()<>'"\\]*)'?[^\n]*)\n/g
+const HEREDOC_TABS_OPEN = /(<<(-?)\s*['"]?(\w[^ \t\n;&|()<>'"\\]*)['"]?[^\n]*)\n/g // Revizor 5939 P2 b; see _HEREDOC_TABS_OPEN
+const UV_HEREDOC_OPEN = /(<<(-?)\s*(['"]?)(\w[^ \t\n;&|()<>'"\\]*)\3[^\n]*)\n/g
+// The heredocs of a command, each as [full, intro, tag] with .index: the full text runs from the operator to the end
+// of its closing tag, the body ending where the shell ends it (heredocEndRx). An opener whose body never ends is
+// skipped, and the search goes on from the next character (as a regex scan would).
+export function heredocMatches(cmd, open = HEREDOC_OPEN, tagGroup = 3) {
+  const out = []
+  const rx = new RegExp(open.source, 'y')
+  for (let at = cmd.indexOf('<<'); at !== -1; at = cmd.indexOf('<<', at)) {
+    if (cmd.startsWith('<<<', at)) { at += 3; continue } // a here-string opens no heredoc
+    // Samu 49497: every << is read as a whole opener, or no heredoc is taken out from here on and the rest is read as
+    // written: an opener this reading does not know (<<\EOF, <<.E, <<1), a quote not closed after the tag, a tag word
+    // that goes on past what the opener read (a quote, a backslash)
+    rx.lastIndex = at
+    const m = rx.exec(cmd)
+    if (!m) return out
+    const lead = /^<<-?\s*(['"]?)/.exec(m[1])
+    let tagEnd = at + lead[0].length + m[tagGroup].length
+    if (lead[1]) { if (cmd[tagEnd] !== lead[1]) return out; tagEnd++ }
+    if (tagEnd < cmd.length && !/[ \t\n;&|()<>]/.test(cmd[tagEnd])) return out
+    const bodyStart = at + m[0].length
+    const rel = heredocEndRx(m[tagGroup], m[2] === '-').exec(cmd.slice(bodyStart))
+    if (!rel) { at += 2; continue }
+    const end = bodyStart + rel.index + rel[0].length
+    const r = [cmd.slice(at, end), m[1], m[tagGroup]]
+    r.index = at
+    out.push(r)
+    at = end
+  }
+  return out
+}
+// The command with each heredoc's body and closing line taken out, its intro kept.
+function heredocIntros(cmd, open = HEREDOC_OPEN) {
+  let out = ''
+  let last = 0
+  for (const m of heredocMatches(cmd, open)) {
+    out += cmd.slice(last, m.index) + m[1]
+    last = m.index + m[0].length
+  }
+  return out + cmd.slice(last)
+}
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z_0-9]*=/
 // KWSPLIT924: shell reserved words that put the NEXT word in command position.
 // Stripped only at the head of a segment, never used as separators -- see the
@@ -1224,7 +1276,7 @@ const PROC_SUBST_OPENERS = ['<', '>', '=']
 const PROC_SUBST_WORD = '$__SUBST__' // the undecidable word flattenSubstitutions writes for a substitution
 
 export function segmentsTokens(cmd) {
-  const s = maskSubshellMarkers(cmd.replace(HEREDOC_RE, '$1'))
+  const s = maskSubshellMarkers(heredocIntros(cmd))
   const segments = []
   let cur = []
   let tok = ''
@@ -2292,7 +2344,7 @@ function writtenThenRun(cmd, written, depth) {
 }
 function heredocProgramSends(cmd, depth = 0) {
   const written = new Map()
-  for (const m of cmd.matchAll(HEREDOC_RE)) {
+  for (const m of heredocMatches(cmd)) {
     const opener = cmd.slice(cmd.lastIndexOf('\n', m.index - 1) + 1, m.index) + m[1]
     const w = HEREDOC_REDIRECT.exec(opener)
     if (w) written.set(w[2], cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
@@ -2534,9 +2586,8 @@ function stripCommentsBash(cmd, drop = true) {
   return out
 }
 // Revizor 5927 L1-L3: heredoc bodies out and bash's comments dropped before any other added scanner; see _bash_pre
-const HEREDOC_TABS = /(<<-?\s*['"]?(\w+)['"]?[^\n]*)\n[\s\S]*?\n\t*\2(?=\s|$)/g // Revizor 5939 P2 b; see _HEREDOC_TABS
 function bashPre(cmd) {
-  const pre = cmd.includes('<<') ? cmd.replace(HEREDOC_TABS, '$1') : cmd
+  const pre = cmd.includes('<<') ? heredocIntros(cmd, HEREDOC_TABS_OPEN) : cmd
   return pre.includes('#') ? stripCommentsBash(pre) : pre
 }
 function extraReadings(cmd) {
@@ -2558,25 +2609,28 @@ const LEAD_REDIR_TEXT = /(^|[;&|\n({])([ \t]*)(?:\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>
 // KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text; see _subst_bodies
 function substBodies(plain) {
   const out = []
-  for (const p of plain) {
-    for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src))
-    out.push(...heredocSubstBodies(p))
+  // F21 (Samu 49796): with the case patterns read, and with every `)` counted; a send in either reading is a send
+  for (const readCases of [true, false]) {
+    for (const p of plain) {
+      for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src, readCases))
+      out.push(...heredocSubstBodies(p, readCases))
+    }
   }
   return [...new Set(out)]
 }
 const HEREDOC_QUOTED = /<<-?\s*['"\\]/
 // Revizor 5927 M2 (J14): $( ) and `...` in an unquoted heredoc body; see _heredoc_subst_bodies
-function heredocSubstBodies(cmd) {
+function heredocSubstBodies(cmd, readCases) {
   if (!cmd.includes('<<')) return []
   const out = []
-  for (const m of cmd.matchAll(HEREDOC_RE)) {
+  for (const m of heredocMatches(cmd)) {
     if (HEREDOC_QUOTED.test(m[1])) continue
     const body = m[0].slice(m[1].length + 1)
     const n = body.length
     for (let i = 0; i < n;) {
       if (body[i] === '\\') { i += 2; continue }
       if (body.startsWith('$(', i)) {
-        const j = dqCloseParen(body, i + 2)
+        const j = dqCloseParen(body, i + 2, readCases)
         out.push(body.slice(i + 2, j))
         i = j + 1
         continue
@@ -2593,10 +2647,29 @@ function heredocSubstBodies(cmd) {
   }
   return out
 }
-function dqCloseParen(cmd, i) {
+// F21: a `)` that ends a case pattern does not end the substitution (the rule of caseTracker in self-pace-gate.mjs; the
+// python twin is _dq_close_paren). A case opens in command position; `in` closes at an `esac`, zsh's `{` at its `}`.
+const DQ_CASE_WORD = /(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))/y
+const DQ_CMD_POS = /(?:^|[;&|({!\n)]|(?:^|[\s;&|(){}])(?:if|then|else|elif|do|while|until|time|coproc|always|\{)|(?:^|[\s;&|(){}])[A-Za-z_]\w*\+?=\S*)[ \t]*$/
+const DQ_ESAC_AFTER = /(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*$/
+function dqCaseWord(cmd, i, depth, open) {
+  DQ_CASE_WORD.lastIndex = i
+  const w = DQ_CASE_WORD.exec(cmd)?.[0]
+  if (!w) return
+  const top = open.at(-1)?.depth === depth ? open.at(-1) : null
+  const before = cmd.slice(Math.max(0, i - 4096), i)
+  if (w === 'case') { if (DQ_CMD_POS.test(before)) open.push({ depth, end: null, groups: 0 }) }
+  else if (!top) return
+  else if (!top.end) { if (w === 'in') top.end = 'esac'; else if (w === '{') top.end = '}' }
+  else if (w === 'esac') { if (top.end === w && (DQ_CMD_POS.test(before) || DQ_ESAC_AFTER.test(before))) open.pop() }
+  else if (top.end === '}' && w === '{') { if (DQ_CMD_POS.test(before)) top.groups++ }
+  else if (top.end === '}' && w === '}' && --top.groups < 0) open.pop()
+}
+function dqCloseParen(cmd, i, readCases) {
   let depth = 1
   let q = null
   const n = cmd.length
+  const cases = []
   while (i < n) {
     const ch = cmd[i]
     if (q) {
@@ -2609,15 +2682,18 @@ function dqCloseParen(cmd, i) {
     if (ch === "'" || ch === '"') q = ch
     else if (ch === '(') depth++
     else if (ch === ')') {
-      depth--
-      if (depth === 0) return i
-    }
+      while (cases.length && cases.at(-1).depth > depth) cases.pop()
+      if (!cases.at(-1)?.end || cases.at(-1).depth !== depth) {
+        depth--
+        if (depth === 0) return i
+      }
+    } else if (readCases) dqCaseWord(cmd, i, depth, cases)
     i++
   }
   return n
 }
 // KNOWNLIMITS1127 (M1): the $( ) and `...` bodies inside double quotes; see _dq_subst_bodies in the python twin
-function dqSubstBodies(cmd) {
+function dqSubstBodies(cmd, readCases) {
   if (!cmd.includes('"') || (!cmd.includes('$(') && !cmd.includes('`'))) return []
   const out = []
   let q = null
@@ -2629,7 +2705,7 @@ function dqSubstBodies(cmd) {
     if (q === null) { if (ch === "'" || ch === '"') q = ch; i++; continue }
     if (ch === '"') { q = null; i++; continue }
     if (cmd.startsWith('$(', i)) { // `$((` too, see the python twin
-      const j = dqCloseParen(cmd, i + 2)
+      const j = dqCloseParen(cmd, i + 2, readCases)
       out.push(cmd.slice(i + 2, j))
       i = j + 1
       continue
@@ -2702,7 +2778,6 @@ function readingSends(cmd, depth, fallback = true) {
 // EMAILGATEPIPESH1116: a send whose command text a producer pipes or hands to a shell is refused the same way (the
 // producers are listed at the python twin).
 const UNVERIFIABLE_HINT = /<<|<\(|=\(|xargs|parallel|\||\$\(|`/
-const UV_HEREDOC = /(<<-?\s*(['"]?)(\w+)\2[^\n]*)\n(?:[\s\S]*?\n)?\3(?=\s|$)/g
 const UV_PIPE_OUT = '__GATEPIPEOUT__'
 const UV_PIPE_IN = '__GATEPIPEIN__'
 const UV_GROUP_OPEN = '__GATEGROUPOPEN__'
@@ -2733,12 +2808,17 @@ const XARGS_LONG_FLAG = ['null', 'no-run-if-empty', 'interactive', 'verbose', 'e
 const uvTokens = (cmd) => segmentsTokens(stripShellComments(cmd))
 
 function uvMark(cmdIn, texts) {
-  const cmd = cmdIn.replace(UV_HEREDOC, (g0, g1, _q, tag, offset, whole) => {
+  let cmd = ''
+  let last = 0
+  for (const g of heredocMatches(cmdIn, UV_HEREDOC_OPEN, 4)) {
+    const [g0, g1, tag] = g
     texts.push(['heredoc', g0.slice(g1.length + 1, g0.length - tag.length)])
     const head = /<<-?\s*(['"]?)\w+\1/.exec(g1)
-    const sep = /(?:^|[\s;&|(])\d+$/.test(whole.slice(0, offset)) ? '' : ' ' // `0<<TAG` keeps its fd
-    return `${sep}<< __GATEHEREDOC${texts.length - 1}__` + g1.slice(head.index + head[0].length)
-  })
+    const sep = /(?:^|[\s;&|(])\d+$/.test(cmdIn.slice(0, g.index)) ? '' : ' ' // `0<<TAG` keeps its fd
+    cmd += cmdIn.slice(last, g.index) + `${sep}<< __GATEHEREDOC${texts.length - 1}__` + g1.slice(head.index + head[0].length)
+    last = g.index + g0.length
+  }
+  cmd += cmdIn.slice(last)
   let out = ''
   let q = null
   const parens = [] // 's' for an open `$(`, 'g' for a group `(`: which `)` closes a group
@@ -4350,7 +4430,7 @@ function bindName(s, at) {
   return m ? { name: m[0], end: at + m[0].length } : null
 }
 function heredocBodySpans(cmd) {
-  return [...cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))].map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
+  return heredocMatches(cmd).map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
 }
 function bindScan(cmd) {
   const spans = heredocBodySpans(cmd)
@@ -4625,7 +4705,7 @@ export function writtenScripts(cmd, cwd) {
   const out = new Map()
   // a control word anywhere (outside the bodies) can make the write conditional: `if x; then :; cat > P <<TAG`
   const hasCd = /(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)|(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)/.test(cmd)
-  for (const m of cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))) {
+  for (const m of heredocMatches(cmd)) {
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
     const openerEnd = m.index + m[1].length
     const opener = cmd.slice(lineStart, openerEnd)
@@ -4683,7 +4763,7 @@ export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScri
   const cmd = resolveDeterministicSubst(bound, cwd)
   let segments
   try {
-    segments = segmentsTokens(stripShellComments(cmd.replace(HEREDOC_RE, '$1')))
+    segments = segmentsTokens(stripShellComments(heredocIntros(cmd)))
   } catch {
     return false // unparseable: isSendInvocation's legacy fallback already judged it
   }
@@ -4870,7 +4950,7 @@ function undoDquoteEscapes(s) {
 // more with every substitution as one undecidable word, on the base the segmenter reads (no heredoc bodies, no
 // comments), but ONLY the runs that carry an address. See _flat_addressed_run_sends in the python twin.
 function flatAddressedRunSends(cmd, cwd, readScript, depth, cmdWords) {
-  const base = stripShellComments(cmd.replace(HEREDOC_RE, '$1'))
+  const base = stripShellComments(heredocIntros(cmd))
   const flat = flattenSubstitutions(base)
   if (flat === base) return false
   let segments

@@ -3,7 +3,7 @@
 // the owner's override still applies either way, a loosening one too (Samu 67933). The ignored lines and an unreadable
 // overrides file are made visible: the Settings page, the boot log, and one owner notice per overrides state change.
 import { describe, it, expect, beforeEach, vi, afterAll } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -543,6 +543,36 @@ describe('script parity with the store', () => {
     }
   })
 
+  // GSHAREDFOLDERGATE1219 D2: the sharing gate takes the owner's work folder (OWNER_DRIVE_FOLDER, overrides-only) as an
+  // allowed Drive folder. It must see exactly the value the store answers (an override, never the .env line), and only
+  // one folder ID counts. The gate reads its own install's store (root from its path), so the tmp install links scripts/.
+  it('the calendar-invite-gate.py OWNER_DRIVE_FOLDER mirror (read_owner_work_folder)', () => {
+    const K = 'OWNER_DRIVE_FOLDER'
+    const ID = '1WoRkFoLdEr_-0123'
+    const FOLDER_ID_RX = /^[A-Za-z0-9_-]{10,100}$/
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: ID }, { K: '' }, { K: ` ${ID}\n` },
+      { K: `https://drive.google.com/drive/folders/${ID}` }, { K: 'rovid' }]
+    const envs: Array<Record<string, string>> = [{}, { K: '1EnVfOlDeR0123456' }]
+    const py = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("cig", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'print(m.read_owner_work_folder() or "")',
+    ].join('\n')
+    for (const ov of states) {
+      for (const env of envs) {
+        const o = sub(ov, K)
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
+        const stored = String(storeView(K, o, e)).trim()
+        const want = FOLDER_ID_RX.test(stored) ? stored : ''
+        const root = install(o, e)
+        symlinkSync(join(ROOT, 'scripts'), join(root, 'scripts'))
+        const got = execFileSync('python3', ['-c', py, join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')], { encoding: 'utf-8' }).trim()
+        expect(got, JSON.stringify([o, e])).toBe(want)
+      }
+    }
+  })
+
   it('ledger-capture keeps the .env for ALLOWED_CHAT_ID (no registry key)', () => {
     const hook = join(ROOT, 'scripts', 'hooks', 'ledger-capture.py')
     const py = [
@@ -569,6 +599,7 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/hooks/marveen-commands.py', // TELEGRAM_OWNER_USER_ID mirror, parity-tested above
     'scripts/patch-discord-plugin.py', // DISCORD_PLUGIN_EXT / DISCORD_OWNER_USER_ID mirror, parity-tested above
     'scripts/bash-sandbox-sync.mjs', // BASH_SANDBOX_AGENTS through dist/web/bash-sandbox.js (WDSANDBOXMARKER1119)
+    'scripts/hooks/calendar-invite-gate.py', // OWNER_DRIVE_FOLDER mirror, parity-tested above (GSHAREDFOLDERGATE1219 D2)
     // SLACKNOTIFYGROMZO1218: NOTIFY_GROMZO through dist/settings-store.js (never setting_value, which falls back to
     // .env); its other mention is the NOTIFY_SLACK_TARGET comment, the target itself read by slack-notify.mjs
     'scripts/notify.sh',
@@ -589,6 +620,9 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/hooks/persona-change-notify.py': 1,
     // DISCORDVOICE1204: a comment naming DISCORD_VOICE; the switch is read by scripts/patch-discord-plugin.py
     'scripts/install-voice.sh': 1,
+    // GSETTINGGROMZO1220: the setting-propose usage names OWNER_DRIVE_FOLDER; the helper files a proposal, it never reads
+    // or writes the setting (the server checks the key)
+    'scripts/lib/marveen_api.py': 1,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

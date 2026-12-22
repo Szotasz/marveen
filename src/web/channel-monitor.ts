@@ -667,6 +667,15 @@ export async function recoverStuckInputForSession(
   thresholds: StuckInputThresholds,
   allowPlainReinject: boolean,
 ): Promise<StuckInputState> {
+  // UNLOCKSTUCKENTER1219: while the /mcp unlock sequence types into this pane,
+  // stay out of it. The re-inject paths would already stop on the send lane the
+  // unlock holds, but the bare Enter does not take the lane, and an Enter there
+  // confirms whatever the menu has selected. Keep the spell as it was; the next
+  // pass after the sequence decides on a fresh read.
+  if (isUnlockSequenceInFlight(session)) {
+    logger.info({ session }, 'Stuck-input recovery skipped: a plugin unlock sequence is typing into this pane')
+    return prev
+  }
   // Ghost-stripped capture: a dim autocomplete hint in an empty box must NOT
   // read as parked input, or the recovery below would re-type + submit it
   // (phantom prompt-injection). See captureParkedInputView / stripGhostSuggestion.

@@ -1621,17 +1621,82 @@ export function splitSegments(command) {
 // Index of the `)` closing a `$(` whose body starts at `from`, or -1. Quotes
 // and nested substitutions inside the body are skipped as bash reads them, so
 // `"$(grep -o '"x": "[^"]*"' f)"` closes where bash closes it.
+// F21: which `)` inside a substitution ends a case pattern and not the substitution. Read once here for the readers that
+// find a substitution's end (self-pace, egress / download-exec, db-write); the mail gate and its python twin carry the
+// same rule. A case opens at the word `case` in command position; its head word says how it ends: `in` at an `esac`,
+// zsh's `{` at the matching `}`, each in command position.
+let caseReading = true
+let casePatternRead = false
+const CASE_WORD_AT = /(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))/y
+const ESAC_AFTER = /(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*$/
+// A reader that finds no end with the patterns read looks again without them (read: false): `case x in` was only text.
+export function caseTracker(text, read = true) {
+  const open = []
+  return {
+    // a `)` outside quotes: true when it ends a pattern of the case open at this depth
+    pattern(depth) {
+      while (open.length && open.at(-1).depth > depth) open.pop()
+      if (!open.at(-1)?.end || open.at(-1).depth !== depth) return false
+      casePatternRead = true
+      return true
+    },
+    // any other character outside quotes
+    see(k, depth) {
+      if (!read || !caseReading) return
+      CASE_WORD_AT.lastIndex = k
+      const w = CASE_WORD_AT.exec(text)?.[0]
+      if (!w) return
+      const top = open.at(-1)?.depth === depth ? open.at(-1) : null
+      const before = text.slice(Math.max(0, k - 4096), k)
+      if (w === 'case') { if (commandPosition(before)) open.push({ depth, end: null, groups: 0 }) }
+      else if (!top) return
+      else if (!top.end) { if (w === 'in') top.end = 'esac'; else if (w === '{') top.end = '}' }
+      else if (w === 'esac') { if (top.end === w && (commandPosition(before) || ESAC_AFTER.test(before))) open.pop() }
+      else if (top.end === '}' && w === '{') { if (commandPosition(before)) top.groups++ }
+      else if (top.end === '}' && w === '}' && --top.groups < 0) open.pop()
+    },
+  }
+}
+// F21 (Samu 49796): reading a pattern's `)` may only ADD a denial. The text rules above are no full shell parser, so a
+// command where one was read is judged a second time with every `)` counted, as before F21, and either denial denies.
+export function bothCaseReadings(judge, denies) {
+  if (!caseReading) return judge()
+  const outer = casePatternRead // a judge may call another one: what the inner one read counts for the outer one too
+  casePatternRead = false
+  try {
+    const read = judge()
+    if (denies(read) || !casePatternRead) return read
+    caseReading = false
+    const counted = judge()
+    return denies(counted) ? counted : read
+  } finally {
+    caseReading = true
+    casePatternRead ||= outer
+  }
+}
 function substEnd(src, from) {
   let depth = 1
+  const cases = caseTracker(src)
   for (let k = from; k < src.length; k++) {
     const c = src[k]
     if (c === '\\') { k++; continue }
     if (c === "'") { const e = src.indexOf("'", k + 1); if (e === -1) return -1; k = e; continue }
     if (c === '"') { const e = dquoteEnd(src, k + 1); if (e === -1) return -1; k = e; continue }
     if (c === '(') depth++
-    else if (c === ')' && --depth === 0) return k
+    else if (c === ')') { if (!cases.pattern(depth) && --depth === 0) return k }
+    else cases.see(k, depth)
   }
   return -1
+}
+// F21: caseBranches over the text and over every $( ) body in it (same length): self-pace reads a substitution's
+// commands in place, so a case inside one is read there.
+function caseBranchesDeep(text) {
+  let out = caseBranches(text)
+  for (let i = text.indexOf('$('); i !== -1; i = text.indexOf('$(', i + 2)) {
+    const e = substEnd(text, i + 2)
+    if (e !== -1) out = out.slice(0, i + 2) + caseBranches(out.slice(i + 2, e)) + out.slice(e)
+  }
+  return out
 }
 // Index of the `"` closing a double-quoted string whose body starts at `from`.
 function dquoteEnd(src, from) {
@@ -1644,6 +1709,21 @@ function dquoteEnd(src, from) {
   }
   return -1
 }
+
+// HEREDOCTAG1221: the line that ends a heredoc, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the
+// tag alone on its line; after <<- the tag after leading tabs only. A space before it, or a blank after it, does not
+// end the body. A looser end let a body continue as live commands a gate read as text. The one rule for every gate
+// that imports this file; email-send-gate.mjs and hooks/outgoing-copy-gate.py hold twins of it, bound to this one by
+// hooks/heredoc-end-cases.json. A line ends at \n only: the shell reads \r, U+2028 and U+2029 as characters of the
+// line, so no `m` flag (in JavaScript it ends a line at those too; Samu 49373).
+export function heredocEndRx(tag, tabs) {
+  return new RegExp(`(?<![^\\n])${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^\\n])`)
+}
+// HEREDOCTAG1221 (Samu 49373): the tag is the shell's whole word, which ends only at a blank, a newline or a
+// metacharacter. A word that goes on past what a gate reads (a quote, a backslash) is not guessed at.
+export const HEREDOC_TAG_CHARS = `[A-Za-z_][^ \\t\\n;&|()<>'\\"\\\\]*`
+export const heredocTagEnds = (s, at) => at >= s.length || /[ \t\n;&|()<>]/.test(s[at])
+export const HEREDOC_OPEN_AT = new RegExp(`^<<(-?)\\s*(?:'([^']*)'|"([^"]*)"|(${HEREDOC_TAG_CHARS}))`)
 
 export function maskInertLiterals(command, heredocs, lenient = false, comments = null) {
   const src = joinOrSpace(command)
@@ -1665,10 +1745,11 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
     if (src.startsWith('<<<', i)) { cur += '<<<'; i += 3; continue }
 
     // heredoc: <<TAG / <<-TAG / <<'TAG' / <<"TAG"
-    const here = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(src.slice(i))
+    const here = HEREDOC_OPEN_AT.exec(src.slice(i))
     if (here) {
-      const tag = here[1] ?? here[2] ?? here[3]
-      const quotedTag = here[1] != null || here[2] != null
+      if (!heredocTagEnds(src, i + here[0].length)) return null // the tag word goes on: not guessed at
+      const tag = here[2] ?? here[3] ?? here[4]
+      const quotedTag = here[2] != null || here[3] != null
       const opStart = i
       cur += here[0]
       i += here[0].length
@@ -1677,9 +1758,8 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
       if (nl === -1) return null // heredoc announced but no body -> cannot resolve
       cur += src.slice(i, nl + 1)
       i = nl + 1
-      // find the terminator line (leading tabs allowed for <<-)
-      const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
-      const rel = endRx.exec(src.slice(i))
+      // find the terminator line: the tag alone, after <<- leading tabs only (HEREDOCTAG1221)
+      const rel = heredocEndRx(tag, here[1] === '-').exec(src.slice(i))
       if (!rel) return null // unterminated heredoc
       const body = src.slice(i, i + rel.index)
       if (!quotedTag && !lenient && /\$\(|`/.test(body)) return null // unquoted tag expands the body
@@ -1688,6 +1768,8 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
       i += rel.index + rel[0].length
       continue
     }
+    // Samu 49497: a << the opener above does not read as a whole word (<<\EOF, <<.E, <<1, <<$'EOF') is not guessed at
+    if (src.startsWith('<<', i)) return null
 
     if (c === "'") { // literal until the next ' -- a backslash is NOT special here
       const end = src.indexOf("'", i + 1)
@@ -1899,18 +1981,36 @@ function heredocPipedIntoRunner(lineRest) {
 export function stripHeredocBodies(command) {
   const cmd = String(command ?? '')
   if (!/<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*/.test(cmd)) return cmd
-  return cmd.replace(
-    /(<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2)([\s\S]*?)(^\s*\3\s*$)/gm,
-    (full, open, quote, _marker, body, close, offset, string) => {
-      const literal = quote === "'" || quote === '"'
-      if (!literal && (body.includes('$(') || body.includes('`'))) return full
-      // A quoted body the shell will not expand is still executed when an
-      // interpreter/remote-executor owns the redirect -- keep it visible then.
-      if (heredocOwnerRunsBody(string.slice(0, offset))) return full
-      if (heredocPipedIntoRunner(body.split('\n', 1)[0])) return full
-      return `${open}\n${close}`
-    },
-  )
+  // HEREDOCTAG1221: the body ends where the shell ends it (heredocEndRx), not at a line that only holds the tag among
+  // blanks: a looser end left the lines after it out of the check, and a second heredoc there hid live commands.
+  const OPEN = new RegExp(`<<(-?)\\s*(['"]?)(${HEREDOC_TAG_CHARS})\\2`, 'y')
+  let out = ''
+  let last = 0
+  for (let at = cmd.indexOf('<<'); at !== -1; at = cmd.indexOf('<<', at)) {
+    if (cmd.startsWith('<<<', at)) { at += 3; continue } // a here-string opens no heredoc
+    // Samu 49497: a << not read as a whole opener (<<\EOF, <<.E, <<'E F') ends the stripping: the rest stays visible
+    OPEN.lastIndex = at
+    const m = OPEN.exec(cmd)
+    if (!m) break
+    const opEnd = at + m[0].length
+    if (!heredocTagEnds(cmd, opEnd)) break
+    const nl = cmd.indexOf('\n', opEnd)
+    if (nl === -1) break
+    const rel = heredocEndRx(m[3], m[1] === '-').exec(cmd.slice(nl + 1))
+    if (!rel) { at = opEnd; continue }
+    const body = cmd.slice(opEnd, nl + 1 + rel.index)
+    const stop = nl + 1 + rel.index + rel[0].length
+    at = stop
+    const literal = m[2] === "'" || m[2] === '"'
+    if (!literal && (body.includes('$(') || body.includes('`'))) continue
+    // A quoted body the shell will not expand is still executed when an
+    // interpreter/remote-executor owns the redirect -- keep it visible then.
+    if (heredocOwnerRunsBody(cmd.slice(0, m.index))) continue
+    if (heredocPipedIntoRunner(body.split('\n', 1)[0])) continue
+    out += cmd.slice(last, m.index) + `${m[0]}\n${rel[0]}`
+    last = stop
+  }
+  return out + cmd.slice(last)
 }
 
 export function stripGitCommitMessages(command) {
@@ -2083,6 +2183,10 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // it could swap the agent the owner approved for another one, or mark a spec consumed so it never runs.
 // schedule_change_specs (SCHEDPROPOSAL1126): the same for a proposed scheduled-task change (preCheck included).
 // voice_action_specs (VOICEACTION1204): the same for a text the owner approves word for word.
+// setting_change_specs (GSETTINGGROMZO1220): the same for a setting the owner approves in Gromzo and the server writes.
+// skill_approve_specs (SKILLAPPROVEGZ1221): the same for a quarantined skill the owner approves in Gromzo and the server puts live.
+// drive_folder_allow_specs (DRIVELISTGZ1221): the same for a Drive gate list row the owner approves in Gromzo and the
+// server writes.
 // support_consents and support_password_state (SUPPORTKULCS1109, D5): the owner's consent to support access, with
 // how and why it ended, and the support password bucket. An agent that could write them could forge or erase the
 // trail of an enabling, or lift the lock that stands in front of enabling.
@@ -2093,7 +2197,7 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // voice the next time the owner runs that command. The dashboard's owner-gated CRUD is the only writer.
 // inbound_sig_log (HMACINBOUND1125): how many times each server-signed agent_messages row was delivered and how many
 // times the server allowed; an agent that could write it could re-arm a delivered owner-voiced row or an old STOP.
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the
@@ -2640,10 +2744,13 @@ function cdsIntoStoreParent(command) {
 // can see it as a plain word. If the body contains a line equal to the tag, the
 // shell would have ended the heredoc THERE and run the rest; that case is left
 // untouched, and maskInertLiterals then fails closed on it.
-const LITERAL_HEREDOC_SUBST_RX = /"\$\(\s*cat\s+<<-?\s*(['"])([A-Za-z_]\w*)\1[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\2[ \t]*\r?\n\s*\)"/g
+// HEREDOCTAG1221: the closing line is taken as the shell takes it (heredocEndRx): a close with a space, or with tabs
+// after a plain <<, is no close, and such a command is left untouched too.
+const LITERAL_HEREDOC_SUBST_RX = /"\$\(\s*cat\s+<<(-?)\s*(['"])([A-Za-z_]\w*)\2[ \t]*\n([\s\S]*?)\n([ \t]*\3[ \t]*)\n\s*\)"/g
 function resolveLiteralHeredocSubst(cmd) {
-  return cmd.replace(LITERAL_HEREDOC_SUBST_RX, (full, _q, tag, body) => {
-    if (new RegExp(`^[ \\t]*${tag}[ \\t]*$`, 'm').test(body)) return full
+  return cmd.replace(LITERAL_HEREDOC_SUBST_RX, (full, dash, _q, tag, body, close) => {
+    const end = heredocEndRx(tag, dash === '-')
+    if (!end.test(close) || end.test(body)) return full
     return `'${body.replace(/'/g, '')}'`
   })
 }
@@ -2745,6 +2852,107 @@ function resolveFlatSubst(cmd, opts) {
 // when the quoting cannot be resolved -- the caller then denies.
 // A `|` right after a `>` is the `>|` (noclobber-override) redirection, not a pipe (ENVRELAXGATE1104, measured: the
 // db-write-gate read `echo x >| <protected>` as `echo x >` piped into running the protected path, and let it through).
+// F20/F21: read here once for every gate that segments a command (self-pace, download-exec). GROUP_BAR is
+// download-exec's mark for a `|` inside a zsh word group (markGroupBars); caseBranches reads it as a bar.
+export const GROUP_BAR = '\uE000'
+const RESERVED_BEFORE_CMD = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'coproc', 'nocorrect',
+  'noglob', '!', '{', 'exec', 'builtin', 'command', '-', 'always'])
+export function commandPosition(before) {
+  const tail = /[ \t]*$/.exec(before)[0]
+  const rest = before.slice(0, before.length - tail.length)
+  if (!rest.length || /(?:[;&|({!\n)]|\]\])$/.test(rest)) return true
+  if (/(?:^|[\s;&|(!{])(?:for|foreach|select)[ \t]+[A-Za-z_]\w*$/.test(rest)) return true
+  const tok = /\S+$/.exec(rest)[0]
+  return RESERVED_BEFORE_CMD.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(tok)
+}
+// F20 (Samu 49394 point 3): a case branch's command list runs, but the segmenter left it inside the segment that starts
+// with `case` (`case a in a) sh F;; esac`, a structural word), or after a `;;` behind a pattern word (`cat) sh F`), so
+// no command of a branch was judged. Here each pattern list (`a)`, `(a)`, `b|a)`, `(b | a)`) becomes blanks and its
+// closing `)` a `;` (same length, so the offsets hold): the branch's command starts a segment of its own. Read for
+// `case WORD in` and zsh's `case WORD {`, the case in command position; a branch list ends at `;;`, `;&`, `;|` or
+// `;;&`; a case inside a branch or a subshell is read the same way (its own `;;` stay its own). A pattern is words
+// joined by `|`; anything else there (two words, `;`, `&`, `<`, `>`, a line end, a missing `)`) ends the reading of
+// that case and leaves the rest as it was (the reading before F20, never weaker); the end word (`esac`, `}`) is such
+// a place too.
+const WORD_STOP = new Set([' ', '\t', '\n', ';', '&', '|', '<', '>', '(', ')'])
+export function caseBranches(text, skip = []) {
+  const n = text.length
+  const out = text.split('')
+  const bodyEnd = (i) => { for (const [a, z] of skip) if (i >= a && i < z) return z; return i }
+  const blanks = (i, nl) => { while (i < n && (text[i] === ' ' || text[i] === '\t' || (nl && text[i] === '\n'))) i++; return i }
+  // the end of the shell word at i (quotes, escapes, a group inside the word); i when there is none
+  const wordEnd = (i) => {
+    let j = i; let depth = 0
+    while (j < n) {
+      const c = text[j]
+      if (c === '\\') { j += 2; continue }
+      if (c === "'") { const e = text.indexOf("'", j + 1); if (e === -1) return n; j = e + 1; continue }
+      if (c === '"') { let e = j + 1; while (e < n && text[e] !== '"') e += text[e] === '\\' ? 2 : 1; j = e + 1; continue }
+      if (depth) { if (c === '(') depth++; else if (c === ')') depth--; j++; continue }
+      if (c === '(' && j > i) { depth = 1; j++; continue }
+      if (WORD_STOP.has(c)) break
+      j++
+    }
+    return Math.min(j, n)
+  }
+  const wordAt = (i) => text.slice(i, wordEnd(i))
+  // list mode from i: -> { i, term } at a branch end (`;;` and the like) when inCase, else { i } at the text end
+  const list = (i, inCase) => {
+    while (i < n) {
+      const b = bodyEnd(i)
+      if (b !== i) { i = b; continue }
+      const c = text[i]
+      if (c === '\\') { i += 2; continue }
+      if (c === '#' && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) { const e = text.indexOf('\n', i); i = e === -1 ? n : e; continue }
+      if (c === ';' && inCase) {
+        const t = /^;(?:;&|;|&|\|)/.exec(text.slice(i, i + 3))
+        if (t) return { i: i + t[0].length, term: true }
+      }
+      if (WORD_STOP.has(c)) { i++; continue }
+      const e = wordEnd(i)
+      const w = text.slice(i, e)
+      // only `case` is looked at, so commandPosition (which reads the text before) runs rarely
+      if (w === 'case' && commandPosition(text.slice(0, i))) { i = caseAt(e); continue }
+      i = e > i ? e : i + 1
+    }
+    return { i: n }
+  }
+  // after the word `case` (ending at i): the head, then each pattern list and its branch; -> where reading goes on
+  const caseAt = (i) => {
+    let k = blanks(i, false)
+    const subject = wordEnd(k)
+    if (subject === k) return i
+    k = blanks(subject, true)
+    const head = wordAt(k)
+    if (head !== 'in' && head !== '{') return i
+    k += head.length
+    for (;;) {
+      k = blanks(k, true)
+      while (text[k] === '#') { const e = text.indexOf('\n', k); k = blanks(e === -1 ? n : e, true) }
+      if (k >= n) return n
+      const start = k
+      if (text[k] === '(') k++
+      let close = -1
+      for (;;) {
+        k = blanks(k, false)
+        const e = wordEnd(k)
+        if (e === k) return start
+        k = blanks(e, false)
+        if (text[k] === '|' || text[k] === GROUP_BAR) { k++; continue }
+        if (text[k] === ')') close = k
+        break
+      }
+      if (close === -1) return start
+      for (let j = start; j < close; j++) out[j] = ' '
+      out[close] = ';'
+      const r = list(close + 1, true)
+      if (!r.term) return r.i
+      k = r.i
+    }
+  }
+  list(0, null)
+  return out.join('')
+}
 const SEGMENT_SEP_RX = /\|\||&&|\|&|;;|[;\n]|(?<!>)\||(?<![<>])&(?!>)/g
 export function shellSegments(command, opts) {
   const src = joinOrSpace(resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubst(String(command ?? '')), opts), opts))
@@ -2757,7 +2965,15 @@ export function shellSegments(command, opts) {
   for (const k of comments) plain = plain.slice(0, k.start) + ' '.repeat(k.end - k.start) + plain.slice(k.end)
   const ranges = []
   let start = 0
-  for (const m of masked.matchAll(SEGMENT_SEP_RX)) {
+  // F21: a case pattern's `)` ends a segment, so the branch's command is read as a command (`case a in a) crontab`)
+  const cased = caseBranchesDeep(masked)
+  // ... and a `|` that joins its patterns (`a.*|b.*)`) is no pipe: blanked in the segment's words as well
+  if (cased !== masked) {
+    const p = plain.split('')
+    for (let i = 0; i < p.length; i++) if (masked[i] === '|' && cased[i] === ' ') p[i] = ' '
+    plain = p.join('')
+  }
+  for (const m of cased.matchAll(SEGMENT_SEP_RX)) {
     ranges.push({ start, end: m.index, sep: m[0] })
     start = m.index + m[0].length
   }
@@ -4181,7 +4397,7 @@ export function gateDecision(toolName, toolInput, opts = {}) {
       const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
       if (alt.deny) return alt
     }
-    return decide(toolName, toolInput, opts)
+    return bothCaseReadings(() => decide(toolName, toolInput, opts), (r) => r.deny)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
@@ -5685,7 +5901,8 @@ function decide(toolName, toolInput, opts = {}) {
     // The transient-unit exemption lifts ONLY the scheduler-binary deny, and only for a
     // command that is one single transient-unit invocation; every check above still ran.
     const transientUnitOk = transientUserUnitAllowed(String(toolInput?.command ?? ''))
-    for (const seg of (masked == null ? naiveSegs : splitSegments(masked))) {
+    // F21: a case pattern's `)` is a segment boundary here too (`case a in a) crontab -r;; esac` passed)
+    for (const seg of splitSegments(caseBranchesDeep(masked == null ? safeCommand : masked))) {
       // scheduler binaries: deny the exec/submit forms, allow pure read-listing
       if (SCHEDULER_RX.test(seg) && !SCHEDULER_READ_RX.test(seg) && !transientUnitOk) return { deny: true }
     }

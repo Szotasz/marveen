@@ -472,6 +472,7 @@ export async function postDecision(call: MxdDashCall, id: string, kind: string, 
 export type DecisionGetResult =
   | { ok: true, state: 'open', hash: string }
   | { ok: true, state: 'answered', choice: string, consumed: boolean, hash: string }
+  | { ok: true, state: 'expired', hash: string }
   | { ok: false, code: string }
 /** The row's state, from mxd's store only (a posted field never makes it decided). */
 export async function getDecision(call: MxdDashCall, id: string): Promise<DecisionGetResult> {
@@ -480,6 +481,8 @@ export async function getDecision(call: MxdDashCall, id: string): Promise<Decisi
   if (r.ok !== true) return { ok: false, code: errorCode(r) }
   if (typeof r.hash !== 'string' || !DECISION_HASH_RE.test(r.hash)) return { ok: false, code: 'bad_reply' }
   if (r.state === 'open') return { ok: true, state: 'open', hash: r.hash }
+  // GDASHREPOSTEXPIRED1220 (Ábel 106334): mxd closed the row unanswered (its own expiry; a withdrawal runs as one)
+  if (r.state === 'expired') return { ok: true, state: 'expired', hash: r.hash }
   if (r.state === 'answered' && typeof r.choice === 'string') return { ok: true, state: 'answered', choice: r.choice, consumed: r.consumed === true, hash: r.hash }
   return { ok: false, code: 'bad_reply' }
 }

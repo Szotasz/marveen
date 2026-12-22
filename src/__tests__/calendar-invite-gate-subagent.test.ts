@@ -68,9 +68,22 @@ describe('the matcher', () => {
       expect(fires(`mcp__google-drive__${t}`)).toBe(true)
     }
   })
-  it('does not fire on a read or an unrelated Drive tool', () => {
+  it('fires on the google-drive image tools that can make a public link, and on no other server\'s (GSHAREDFOLDERGATE1219)', () => {
+    for (const t of ['insertLocalImage', 'insertSlidesLocalImage', 'replaceSlideImage']) {
+      expect(fires(`mcp__google-drive__${t}`)).toBe(true)
+      expect(fires(`mcp__x__${t}`)).toBe(false)
+    }
+  })
+  it('does not fire on a calendar read, another server\'s generic Drive names or a native tool', () => {
     for (const t of ['mcp__server-google-calendar-mcp__list-events', 'mcp__server-google-calendar-mcp__get-event',
-      'mcp__google-drive__listPermissions', 'mcp__google-drive__readGoogleDoc', 'Bash']) expect(fires(t)).toBe(false)
+      'mcp__x__uploadFile', 'mcp__x__copyFile', 'mcp__x__createFolder', 'mcp__x__readGoogleDoc', 'Bash']) expect(fires(t)).toBe(false)
+  })
+  // GSHAREDFOLDERGATE1219 PR-1: the gate judges every google-drive tool by its own table (a read passes there), so the
+  // whole server reaches it, and every drive-google tool too (its unmeasured writers are denied in the gate).
+  it('fires on every google-drive and drive-google tool, reads included', () => {
+    for (const t of ['mcp__google-drive__listPermissions', 'mcp__google-drive__readGoogleDoc', 'mcp__google-drive__createGoogleDoc',
+      'mcp__google-drive__moveItem', 'mcp__google-drive__someFutureTool', 'mcp__drive-google__search_files',
+      'mcp__drive-google__create_file']) expect(fires(t)).toBe(true)
   })
 })
 

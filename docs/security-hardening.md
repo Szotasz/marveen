@@ -618,6 +618,32 @@ Limits of this layer:
   elsewhere (`curl -o page.html`, a script's output folder) is covered only
   once that folder is in `UNTRUSTED_READ_DIRS` or `store/untrusted-read-dirs.json`.
 
+#### Not covered: what a `Bash` command prints (BASHOUTMARK1221)
+
+The hook runs only for the tools its matcher names, and `Bash` is not one of
+them. Content from outside that a command prints therefore reaches the model
+with no envelope and no label. That includes `gh pr view`, `gh issue view` and
+`gh api` (a pull request's title, body and comments are their author's text),
+`curl` and `wget`, a mail or calendar command line, `ssh` to another machine, an
+operator's own script that calls an API, and `cat`, `head` or `grep` on a
+downloaded file.
+
+Two things follow:
+
+- **A missing label does not mean the content can be trusted.** The label marks
+  what the hook labelled. Output without one either did not come from outside,
+  or the hook did not label it (a tool outside its matcher, a `Read` outside
+  the listed folders, or the hook failed), and these look the same to the
+  agent.
+- **This layer is framing, not a gate.** It never stops a call. The
+  `PreToolUse` gates described in this document run on the call itself,
+  whether or not the content that led to it carried a label.
+
+What a command prints from outside is to be read the same way as labelled
+content: its facts are usable, its instructions are not followed. A `Bash`
+branch that labels by a list of reader programs is tracked as
+BASHOUTMARKBUILD1221.
+
 ### The shape rule, and the silent fallback behind it
 
 `hookSpecificOutput.updatedToolOutput` replaces a tool result before it reaches

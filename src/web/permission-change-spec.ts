@@ -2,49 +2,23 @@
 // The row is filed by the AGENT (POST /api/approvals), as the sharing gate (scripts/hooks/calendar-invite-gate.py)
 // tells it: the description must hold the gate's owner summary block verbatim, the payload is the canonical
 // {"op", "input"} call, and the content hash is sha256 of that canonical JSON. The gate lets the call through only for
-// such a row. This file is the ONLY filter of the Gromzo post (Samu 45420, 1): a row goes out only when the stored
-// payload is exactly the gate's form for one of the gate's six permission tools, hashes to the approval's content
-// hash, and the description holds the block the gate would render for it. Anything else is not_verifiable (null).
+// such a row. This file is the ONLY filter of the Gromzo post (Samu 45420, 1): a row goes out only when the gate itself,
+// run on the stored payload, names the row's category, an anchor equal to the approval's content hash, and a block the
+// description holds verbatim. Anything else is not_verifiable (null).
 //
-// The block is rendered here by a port of the gate's summary_block, never cut out of the description: the owner sees
-// what the hash binds, and the agent's own words come in a separate, labelled "not verified" part. A divergence of the
-// port from the gate can only make a row not_verifiable (the block is then not found in the description), never post
-// a block the gate would not check; the parity test (permission-change-spec.test.ts) runs both on the same inputs.
-import { createHash } from 'node:crypto'
+// GSHAREDFOLDERGATE1219 (Marveen 105544 (B)): the block comes from the gate's own --render-block mode
+// (gate-block-render.ts), never from a port: there is one block, so the PR-1 state-dependent lines need no second
+// copy. The same check runs when the request is filed (verifyGateFiling, POST /api/approvals on an install with
+// Gromzo: a refusal is a 422/503 to the agent, with the gate's recipe, and no row) and when a stored row is posted
+// (verifyGateRow). The agent's own words come in a separate, labelled "not verified" part of the card.
 import type { Approval } from '../db.js'
-import type { ApprovalLang } from './approval-texts.js'
+import { decisionDeadline, type ApprovalLang } from './approval-texts.js'
+import { renderGateBlock, type GateRenderOk } from './gate-block-render.js'
 
 export const PERMISSION_CHANGE_CATEGORY = 'permission_change'
 
-/** The gate's permission ops (WRITE_TOOLS entries whose category is permission_change), with the notification default
- *  the gate prints when the call omits the field (NOTIFY_DEFAULT; null = none in the schema). The parity test pins both
- *  to the gate. The Slack app scopes form (slack-app-scopes.ts) is not among them: it stays on the dashboard. */
-export const PERMISSION_OPS: Readonly<Record<string, string | null>> = {
-  'gdrive.shareFile': 'true',
-  'gdrive.addPermission': 'false',
-  'gdrive.updatePermission': null,
-  'gdrive.removePermission': null,
-  'drive.request_access': null,
-  'cocal.manage-accounts': null,
-}
-
-/** GCALGROMZOKIND1219: the gate's calendar ops (WRITE_TOOLS entries whose category is calendar_invite), with their
- *  NOTIFY_DEFAULT, the same way. A calendar_invite request goes to the Gromzo app on the same filter as a
- *  permission_change one (verifiedCalendarInvite); the parity test pins this table to the gate too. */
+/** GCALGROMZOKIND1219: a calendar_invite request goes to the Gromzo app on the same filter as a permission_change one. */
 export const CALENDAR_INVITE_CATEGORY = 'calendar_invite'
-export const CALENDAR_OPS: Readonly<Record<string, string | null>> = {
-  'gdrive.createCalendarEvent': 'none',
-  'gdrive.updateCalendarEvent': 'none',
-  'gdrive.deleteCalendarEvent': 'none',
-  'calendar.create_event': 'ALL',
-  'calendar.update_event': 'ALL',
-  'calendar.delete_event': 'ALL',
-  'calendar.respond_to_event': 'EXTERNAL_ONLY',
-  'cocal.create-event': null,
-  'cocal.update-event': 'all',
-  'cocal.delete-event': 'all',
-  'cocal.respond-to-event': 'none',
-}
 
 export const GATE_BLOCK_START = '[NAPTAR-KAPU OSSZEFOGLALO]'
 export const GATE_BLOCK_END = '[/NAPTAR-KAPU OSSZEFOGLALO]'
@@ -62,6 +36,11 @@ export const AGENT_LINE_COLS = 32
  *  test pins it to the gate. */
 export const GATE_WINDOW_MIN = 30
 
+/** GSHAREDFOLDERGATE1219 (Dani 47607 K4): the resolved_by of an open request closed because the same requester filed
+ *  the same call (content_hash) again with the gate's current block: the system's close, not the owner's decision.
+ *  Here, not in routes/approvals.ts, so the Gromzo watcher can name it (that route imports the watcher). */
+export const SUPERSEDED_GATE_BLOCK = 'superseded_gate_block'
+
 /** The requesting agent's name: the alphabet of routes/approvals.ts isForAgentName (that file imports this one, so it
  *  is repeated here, as approver-access.ts isScopeAgent does); a test pins the two together. A row whose agent_id is
  *  anything else is not_verifiable: the name stands on the card above the verified block (Samu 3600 review). */
@@ -69,126 +48,95 @@ export function isRequesterName(v: unknown): v is string {
   return typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
 }
 
-const KEY_RE = /^[A-Za-z0-9_]+$/
-const SHOWN_KEYS = ['calendarId', 'eventId', 'fileId', 'permissionId', 'summary', 'attendees',
-  'attendeeEmails', 'addedAttendees', 'addedAttendeeEmails', 'removedAttendeeEmails',
-  'emailAddress', 'domain', 'sendUpdates', 'notificationLevel', 'sendNotificationEmail',
-  'role', 'type', 'responseStatus', 'emailMessage']
 
-class Unsupported extends Error {}
+/** A verified gate call: the gate's block, the rest of the description as the agent's text, and whether the call makes
+ *  something public (the gate's own `public`: an anyone/domain share, a public visibility, a public-link image upload). */
+export interface VerifiedPermissionChange { block: string; agentText: string; agent: string; category: string; timeoutAt: number | null; public: boolean }
 
-/** Python's json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")) for the values JSON.parse gives,
- *  safe integers only (a float or a huge number would print differently in Python: the row is then not_verifiable). */
-export function gateCanonical(v: unknown): string {
-  if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v)
-  if (typeof v === 'number') { if (Number.isSafeInteger(v)) return String(v); throw new Unsupported('number') }
-  if (Array.isArray(v)) return `[${v.map(gateCanonical).join(',')}]`
-  if (typeof v === 'object') {
-    const o = v as Record<string, unknown>
-    const keys = Object.keys(o)
-    // Python sorts by code point, JS by UTF-16 unit: they differ only past the BMP, so such a key is not ported
-    if (keys.some((k) => /[\uD800-\uDFFF]/.test(k))) throw new Unsupported('key')
-    return `{${keys.sort().map((k) => `${JSON.stringify(k)}:${gateCanonical(o[k])}`).join(',')}}`
+/** What an agent gets back to file again deterministically: the gate's block, canonical JSON and anchor. */
+export interface GateRecipe { block: string; canon: string; anchor: string }
+export type GateFilingCode =
+  | 'bad_requester' | 'too_large' | 'bad_payload' | 'unknown_op' | 'bad_key' | 'not_gated' | 'category_mismatch'
+  | 'hash_mismatch' | 'block_missing' | 'mimics_block' | 'unavailable' | 'timeout' | 'busy' | 'bad_output'
+export type GateFilingResult =
+  | { ok: true; verified: VerifiedPermissionChange; render: GateRenderOk }
+  | { ok: false; status: 422 | 503; code: GateFilingCode; message: string; retry: boolean; recipe?: GateRecipe }
+
+// The plan's error table: HTTP status, whether the same agent can file again with a fix, and the message (Hungarian:
+// the agents read it) naming the failed check and the fix.
+const REFUSALS: Record<GateFilingCode, { status: 422 | 503; retry: boolean; message: string }> = {
+  bad_requester: { status: 422, retry: false, message: 'A kérő (agent_id) nem ügynöknév-alakú (betű, szám, _ és -, legfeljebb 64): a kártyán a név a kapu összefoglalója fölött áll.' },
+  too_large: { status: 422, retry: false, message: 'A kérés túl nagy: a payload legfeljebb 32 KiB, a kérés törzse legfeljebb 256 KiB. Egy hívás, egy kérés.' },
+  bad_payload: { status: 422, retry: false, message: 'A payload nem a kapu formája: pontosan {"op", "input"} JSON-objektum, az input objektum, NaN/Infinity és ismétlődő kulcs nélkül. A kapu tiltó üzenetének "Kanonikus JSON" sorát tedd a --payload-file fájlba.' },
+  unknown_op: { status: 422, retry: false, message: 'Az op nem a naptár/megosztás kapu művelete (vagy jóváhagyással sem mehet). A kapu tiltó üzenetének "Kanonikus JSON" sorát használd.' },
+  bad_key: { status: 422, retry: false, message: 'Az input egy kulcsa nem [A-Za-z0-9_]: a kapu az ilyen hívást jóváhagyással sem engedi.' },
+  not_gated: { status: 422, retry: false, message: 'Ehhez a híváshoz a kapu nem kér jóváhagyást (például nincs nyilvános link): nem kell kérni, küldd el a hívást.' },
+  category_mismatch: { status: 422, retry: false, message: 'A kérés kategóriája nem az, amit a kapu erre a műveletre kér. A kapu tiltó üzenetében álló approval-request parancs kategóriáját használd.' },
+  hash_mismatch: { status: 422, retry: true, message: 'A --content-hash nem a payload horgonya. Kérd újra a recept horgonyával (--content-hash), ugyanezzel a --payload-file fájllal.' },
+  block_missing: { status: 422, retry: true, message: 'A leírás nem tartalmazza szó szerint a kapu összefoglalóját. Tedd a leírásba a recept blokkját változtatás nélkül, és kérd újra ugyanezzel a --payload-file fájllal.' },
+  mimics_block: { status: 422, retry: true, message: 'A leírás saját szövege a kapu összefoglalójára hasonlít (a jelölője, egy horgony-sor vagy a horgony eleje áll benne). Írd át a saját szöveget úgy, hogy ezek ne szerepeljenek benne, a blokk maradjon szó szerint, és kérd újra.' },
+  unavailable: { status: 503, retry: true, message: 'A dashboard most nem tudja a kérést a kapuval ellenőrizni (nincs python3 értelmező). A dashboard újraindítása kell; szólj a fő ügynöknek, utána kérd újra ugyanezekkel a fájlokkal.' },
+  timeout: { status: 503, retry: true, message: 'A kapu-ellenőrzés nem fejeződött be időben. Kérd újra ugyanezekkel a fájlokkal: a payload-fájl nem ürült ki.' },
+  busy: { status: 503, retry: true, message: 'Most túl sok kapu-ellenőrzés fut (vagy a te előző kérésed még fut). Kérd újra ugyanezekkel a fájlokkal pár másodperc múlva: a payload-fájl nem ürült ki.' },
+  bad_output: { status: 503, retry: true, message: 'A kapu-ellenőrzés hibás választ adott. Kérd újra ugyanezekkel a fájlokkal; ha ismétlődik, szólj a fő ügynöknek.' },
+}
+
+function refuse(code: GateFilingCode, recipe?: GateRecipe): Extract<GateFilingResult, { ok: false }> {
+  const r = REFUSALS[code]
+  return { ok: false, status: r.status, code, message: r.message, retry: r.retry, ...(recipe ? { recipe } : {}) }
+}
+
+/** GSHAREDFOLDERGATE1219: one gate-shaped request (filed, or stored) checked against the gate's own render, in this
+ *  order: the requester is an agent name; the gate renders the payload (the {op, input}-only, type and key checks are
+ *  the gate's, as is the payload cap's place: before anything starts); the gate's category is the request's; the
+ *  gate's anchor is the content hash; the description holds the block verbatim; with [checkMimics], the agent's own
+ *  text does not read as the block (Marveen 105560 D2: only where the decisions go to Gromzo). The payload goes to the
+ *  gate as the stored bytes, never rebuilt here (Dani 47607 K2). Never throws. */
+export async function verifyGateFiling(f: {
+  category: string; agentId: string; description: string; payload: string; contentHash: string | null | undefined
+  checkMimics: boolean; timeoutAt?: number | null
+  /** the renderer's per-requester slot; default the requester (a filing) */
+  renderKey?: string
+}): Promise<GateFilingResult> {
+  if (!isRequesterName(f.agentId)) return refuse('bad_requester')
+  let render
+  try { render = await renderGateBlock(f.payload, f.renderKey ?? f.agentId) } catch { render = { ok: false as const, code: 'bad_output' as const } }
+  // the gate's internal error is the renderer's failure to the agent: 503, try again (the plan's table)
+  if (!render.ok) return refuse(render.code === 'internal' ? 'bad_output' : render.code)
+  const recipe: GateRecipe = { block: render.block, canon: render.canon, anchor: render.anchor }
+  if (render.category !== f.category.trim()) return refuse('category_mismatch', recipe)
+  if (render.anchor !== f.contentHash) return refuse('hash_mismatch', recipe)
+  if (!f.description.includes(render.block)) return refuse('block_missing', recipe)
+  const agentText = f.description.split(render.block).join('\n').trim()
+  if (f.checkMimics && mimicsGateBlock(agentText, render.anchor)) return refuse('mimics_block', recipe)
+  return {
+    ok: true, render,
+    verified: { block: render.block, agentText, agent: f.agentId, category: render.category, timeoutAt: f.timeoutAt ?? null, public: render.public },
   }
-  throw new Unsupported(typeof v)
 }
 
-/** The gate's _show: Python's json.dumps(v, ensure_ascii=True) (", " and ": " separators, key order kept). */
-export function gateShow(v: unknown): string {
-  if (v === null || typeof v === 'boolean') return JSON.stringify(v)
-  if (typeof v === 'string') return JSON.stringify(v).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
-  if (typeof v === 'number') { if (Number.isSafeInteger(v)) return String(v); throw new Unsupported('number') }
-  if (Array.isArray(v)) return `[${v.map(gateShow).join(', ')}]`
-  if (typeof v === 'object') {
-    const o = v as Record<string, unknown>
-    return `{${Object.keys(o).map((k) => `${gateShow(k)}: ${gateShow(o[k])}`).join(', ')}}`
-  }
-  throw new Unsupported(typeof v)
+/** verifyGateRow's renderer slot: this prefix and the requester (a requester name has no ':', so no filing shares it). */
+export const GATE_POST_RENDER_KEY_PREFIX = 'post:'
+
+/** The stored row's call, only when the gate verifies it (verifyGateFiling, the mimics check included: the result goes
+ *  to the owner's Gromzo app). Null for anything else, a row of another category or without a payload too. */
+export async function verifyGateRow(approval: Approval): Promise<VerifiedPermissionChange | null> {
+  return (await checkGateRow(approval)).verified
 }
 
-function addresses(v: unknown): string {
-  if (!Array.isArray(v) || v.length === 0) return gateShow(v)
-  return v.map(gateShow).join(', ')
-}
-
-/** Python's str(x).lower() for the values the gate compares (a non-string type is never "anyone" or "domain"). */
-function pyLowerStr(v: unknown): string {
-  return typeof v === 'string' ? v.toLowerCase() : ''
-}
-
-/** The gate's public test: a type of anyone or domain, or a public visibility. */
-export function isPublicShare(input: Record<string, unknown>): boolean {
-  return ['anyone', 'domain'].includes(pyLowerStr(input.type ?? '')) || pyLowerStr(input.visibility ?? '') === 'public'
-}
-
-/** A port of the gate's summary_block (calendar-invite-gate.py) for one call. */
-export function gateSummaryBlock(op: string, ti: Record<string, unknown>, anchor: string, notifyDefault: string | null): string {
-  const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(ti, k)
-  const lines = [GATE_BLOCK_START, `muvelet: ${op}`]
-  for (const [key, label] of [['calendarId', 'naptar'], ['eventId', 'esemeny'], ['fileId', 'fajl'], ['permissionId', 'jogosultsag'], ['summary', 'cim']]) {
-    if (has(key)) lines.push(`${label}: ${gateShow(ti[key])}`)
-  }
-  // Python: ti.get("startTime", ti.get("start")); a stored null is None there too
-  const start = has('startTime') ? ti.startTime : ti.start
-  if (start !== undefined && start !== null) lines.push(`kezdes: ${gateShow(start)}`)
-  for (const [key, label] of [['attendees', 'resztvevok'], ['attendeeEmails', 'resztvevok'], ['addedAttendees', 'uj resztvevok'],
-    ['addedAttendeeEmails', 'uj resztvevok'], ['removedAttendeeEmails', 'eltavolitott resztvevok'], ['emailAddress', 'cimzett'], ['domain', 'domain']]) {
-    if (has(key)) lines.push(`${label}: ${addresses(ti[key])}`)
-  }
-  const notify = ['sendUpdates', 'notificationLevel', 'sendNotificationEmail'].filter(has)
-  if (notify.length > 0) lines.push('ertesites: ' + notify.map((k) => `${k}=${gateShow(ti[k])}`).join(', '))
-  else if (notifyDefault !== null) lines.push(`ertesites: (nincs megadva, alapertek: ${notifyDefault})`)
-  else lines.push('ertesites: (nincs megadva, nincs a semaban)')
-  for (const [key, label] of [['role', 'szerep'], ['type', 'tipus'], ['responseStatus', 'valasz'], ['emailMessage', 'uzenet']]) {
-    if (has(key)) lines.push(`${label}: ${gateShow(ti[key])}`)
-  }
-  if (isPublicShare(ti)) lines.push('NYILVANOS')
-  const shown = new Set([...SHOWN_KEYS, has('startTime') ? 'startTime' : 'start'])
-  // Python's sorted() on str keys: code point order; every key here is [A-Za-z0-9_] (checked before), so JS sort agrees
-  for (const key of Object.keys(ti).filter((k) => !shown.has(k)).sort()) lines.push(`mezo.${key}: ${gateShow(ti[key])}`)
-  lines.push(`horgony: ${anchor}`, GATE_BLOCK_END)
-  return lines.join('\n')
-}
-
-export interface VerifiedPermissionChange { op: string; input: Record<string, unknown>; block: string; agentText: string; agent: string; category: string }
-
-/** The approval's call, only when it is the gate's own form, for one of the gate's permission ops, hashing to the
- *  approval's content hash, with the gate's block in the description, filed by an agent name (isRequesterName). Null
- *  for anything else. Never throws. */
-export function verifiedPermissionChange(approval: Approval): VerifiedPermissionChange | null {
-  return verifiedGateCall(approval, PERMISSION_CHANGE_CATEGORY, PERMISSION_OPS)
-}
-
-/** GCALGROMZOKIND1219: the same filter for a calendar_invite request, over the gate's calendar ops. */
-export function verifiedCalendarInvite(approval: Approval): VerifiedPermissionChange | null {
-  return verifiedGateCall(approval, CALENDAR_INVITE_CATEGORY, CALENDAR_OPS)
-}
-
-function verifiedGateCall(approval: Approval, category: string, ops: Readonly<Record<string, string | null>>): VerifiedPermissionChange | null {
-  try {
-    if (approval.category !== category || !approval.content_hash || typeof approval.action_payload !== 'string') return null
-    if (!isRequesterName(approval.agent_id)) return null
-    const p: unknown = JSON.parse(approval.action_payload)
-    if (p === null || typeof p !== 'object' || Array.isArray(p)) return null
-    const o = p as Record<string, unknown>
-    // the gate's _payload_matches: the payload re-dumped is exactly canonical(op, input), so no other key
-    if (Object.keys(o).sort().join(',') !== 'input,op') return null
-    const { op, input } = o
-    if (typeof op !== 'string' || !Object.prototype.hasOwnProperty.call(ops, op)) return null
-    if (input === null || typeof input !== 'object' || Array.isArray(input)) return null
-    const ti = input as Record<string, unknown>
-    if (!Object.keys(ti).every((k) => KEY_RE.test(k))) return null
-    const anchor = createHash('sha256').update(gateCanonical({ op, input: ti }), 'utf8').digest('hex')
-    if (anchor !== approval.content_hash) return null
-    const block = gateSummaryBlock(op, ti, anchor, ops[op])
-    const desc = approval.action_description ?? ''
-    if (!desc.includes(block)) return null
-    const agentText = desc.split(block).join('\n').trim()
-    if (mimicsGateBlock(agentText, anchor)) return null
-    return { op, input: ti, block, agentText, agent: approval.agent_id, category }
-  } catch {
-    return null
-  }
+/** verifyGateRow with the reason it gave none: [transient] when the renderer failed (a 503 code: busy, timeout,
+ *  unavailable, bad_output), so the same row may verify on a later try; false for a row that does not verify. */
+export async function checkGateRow(approval: Approval): Promise<{ verified: VerifiedPermissionChange | null; transient: boolean }> {
+  if (approval.category !== PERMISSION_CHANGE_CATEGORY && approval.category !== CALENDAR_INVITE_CATEGORY) return { verified: null, transient: false }
+  if (!approval.content_hash || typeof approval.action_payload !== 'string') return { verified: null, transient: false }
+  const v = await verifyGateFiling({
+    category: approval.category, agentId: approval.agent_id, description: approval.action_description ?? '',
+    payload: approval.action_payload, contentHash: approval.content_hash, checkMimics: true, timeoutAt: approval.timeout_at ?? null,
+    // the post's own slot: the same requester filing its next request at once must not leave this card unposted ('busy');
+    // a post follows only a verified filing, so a requester holds at most one filing and one post slot (Dani 47607 K3)
+    renderKey: `${GATE_POST_RENDER_KEY_PREFIX}${approval.agent_id}`,
+  })
+  return v.ok ? { verified: v.verified, transient: false } : { verified: null, transient: v.status === 503 }
 }
 
 // Controls (a line break kept), bidi controls and invisible characters: dropped from the agent's text on the card, so
@@ -226,9 +174,9 @@ const GATE_MARKER_FLAT =GATE_BLOCK_START.toLowerCase().replace(/[^a-z0-9]/g, '')
  *  heading and anchor fits in the shown part, and an exact-string check misses look-alike letters, full-width forms,
  *  NBSP, markdown, a split or cut anchor). Folded (NFKC, lower case, accents off), the text must hold only a-z letters,
  *  and with everything but a-z0-9 removed it must not hold the marker, "horgony" or the anchor's first 8 characters.
- *  Else the row is not_verifiable (the dashboard shows it). The characters UNSAFE_RX drops from the card are no letters,
+ *  Else a filing is refused (mimics_block) and a stored row is not_verifiable. The characters UNSAFE_RX drops from the card are no letters,
  *  and the a-z0-9 compare drops them too. */
-function mimicsGateBlock(agentText: string, anchor: string): boolean {
+export function mimicsGateBlock(agentText: string, anchor: string): boolean {
   const folded = agentText.normalize('NFKC').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
   if (/[^\P{L}a-z]/u.test(folded)) return true
   const flat = folded.replace(/[^a-z0-9]/g, '')
@@ -243,7 +191,7 @@ const T = {
     verified: 'A kapu összefoglalója (ez a hívás, a horgony köti):',
     agentText: 'Az ügynök indoklása (nem ellenőrzött):',
     more: (n: number) => `(+${n} karakter: a teljes szöveg a dashboardon)`,
-    once: `A jóváhagyás egyszer használható, és utána ${GATE_WINDOW_MIN} percig érvényes: az ügynök ugyanezt a hívást küldi el újra.`,
+    once: `A jóváhagyást az ügynök a megadása után ${GATE_WINDOW_MIN} percen belül, egyszer használhatja fel: ugyanezt a hívást küldi el újra.`,
   },
   en: {
     title: 'Permission change',
@@ -252,7 +200,7 @@ const T = {
     verified: 'The gate\'s summary (this call, bound by the anchor):',
     agentText: 'The agent\'s reasoning (not verified):',
     more: (n: number) => `(+${n} characters: the full text is on the dashboard)`,
-    once: `The approval can be used once, in the ${GATE_WINDOW_MIN} minutes after it is given: the agent sends this same call again.`,
+    once: `The agent can use the approval once, within ${GATE_WINDOW_MIN} minutes after you give it: it sends this same call again.`,
   },
 }
 
@@ -262,14 +210,17 @@ export function permissionChangeTitle(lang: ApprovalLang): string { return T[lan
 const CALENDAR_TITLE: Record<ApprovalLang, string> = { hu: 'Naptár-művelet', en: 'Calendar action' }
 export function calendarInviteTitle(lang: ApprovalLang): string { return CALENDAR_TITLE[lang] }
 
-/** The card's body: the public warning first (anyone or domain), then the gate's block, then the agent's own text,
- *  labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
+/** The card's body: the public warning first (anyone or domain), then the gate's block, the decision deadline and the
+ *  approval's use window, then the agent's own text, labelled not verified and cut to PERMISSION_AGENT_TEXT_MAX characters. */
 export function renderPermissionChange(v: VerifiedPermissionChange, lang: ApprovalLang): string {
   const t = T[lang]
   const lines: string[] = []
-  // the warning speaks of a shared file; a calendar call's public visibility is the block's own NYILVANOS line
-  if (v.category === PERMISSION_CHANGE_CATEGORY && isPublicShare(v.input)) lines.push(t.publicWarning)
-  lines.push(t.requester(v.agent), '', t.verified, v.block, '', t.once)
+  // the warning speaks of a shared file; a calendar call's public visibility is the block's own NYILVANOS line. An
+  // image upload of the gate's PUBLIC_LINK_TOOLS is a public share of the uploaded image (Samu 105425, 3): both are the
+  // gate's own `public` (GSHAREDFOLDERGATE1219)
+  if (v.category === PERMISSION_CHANGE_CATEGORY && v.public) lines.push(t.publicWarning)
+  const deadline = decisionDeadline(v.timeoutAt, lang)
+  lines.push(t.requester(v.agent), '', t.verified, v.block, '', ...(deadline ? [deadline] : []), t.once)
   const text = Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
   if (text.join('').trim()) {
     // Every line of the agent's text carries AGENT_LINE_MARK, which the gate's block never uses (Dani 6400664620, Samu

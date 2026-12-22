@@ -82,6 +82,8 @@ import {
   READY_TIMEOUT_MS,
   RESUME_GIVE_UP_REASON,
   BUSY_OVERDUE_REASON_PREFIX,
+  SIZE_STAND_DOWN_REASON_PREFIX,
+  SIZE_STAND_DOWN_PENDING_REASON_PREFIX,
   BACKGROUND_WORK_CAP_REASON_MARKER,
   STALE_REFRESH_REASON_PREFIX,
   SATURATION_CREDIBLE_MIN_PCT,
@@ -528,6 +530,20 @@ export function handoffPrompt(pctRound: number, handoffPath: string): string {
     `(purpose: a folyamatban lévő feladat folytatása friss kontextusban; Goal / Current Progress / What Worked / What Didn't Work / Next Steps szekciók, ` +
     `konkrét fájl-útvonalakkal és kanban kártya-azonosítókkal; a Next Steps MINDEN tétele mellé írd a kártyája azonosítóját, vagy ha nincs kártyája, azt, hogy "KÁRTYA NÉLKÜL"). Ha nincs aktív feladatod, írd bele hogy nincs. ` +
     `Utána ÁLLJ MEG -- a rendszer friss kontextussal újraindít és a HANDOFF.md-ből folytatod.`
+  )
+}
+
+/**
+ * CGUARDSTANDDOWN1221: the size handoff request is withdrawn. The request told
+ * the agent to stop working and wait for the restart; when the context has
+ * since dropped well below the threshold (a compaction) the guard stands down,
+ * and the agent has to hear that, or it keeps waiting for a restart that will
+ * not come.
+ */
+export function sizeStandDownPrompt(pctRound: number): string {
+  return (
+    `[CONTEXT-GUARD] Az átadás-kérés visszavonva: a kontextusod közben ~${pctRound}%-ra esett (tömörítés után), újraindítás nem lesz. ` +
+    `Folytasd a munkát onnan, ahol abbahagytad; a megírt HANDOFF.md maradhat.`
   )
 }
 
@@ -1474,6 +1490,27 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
   if (decision.action === 'none') {
     if (decision.reason === RESUME_GIVE_UP_REASON) await reportResumeGiveUp(name)
     if (decision.reason.startsWith(BUSY_OVERDUE_REASON_PREFIX)) logger.warn({ name, reason: decision.reason }, 'context-guard: pane still busy far past the handoff deadline -- restart stays deferred')
+    // CGUARDSTANDDOWN1221: the first low reading of a size sequence, and the
+    // stand-down that the second one confirms. The stand-down moves the state
+    // to cooldown, which also ends the delivery hold (contextGuardDeliveryHold
+    // only holds in await-handoff and await-ready), and the agent is told once
+    // that the request it was stopped by is withdrawn. A failed send is a
+    // warning; the stand-down stays.
+    if (decision.reason.startsWith(SIZE_STAND_DOWN_PENDING_REASON_PREFIX)) {
+      logger.info({ name, reason: decision.reason, pct: inputs.pct !== null ? Math.round(inputs.pct * 100) : null }, 'context-guard: size handoff sequence measured below the band -- restart held for the confirmation sweep')
+    }
+    if (decision.reason.startsWith(SIZE_STAND_DOWN_REASON_PREFIX)) {
+      const pctNow = inputs.pct !== null ? Math.round(inputs.pct * 100) : 0
+      logger.info({ name, reason: decision.reason, pct: pctNow }, 'context-guard: size handoff sequence stood down -- no restart')
+      if (inputs.running) {
+        try {
+          const outcome = await sendSystemDirective(name, session, sizeStandDownPrompt(pctNow))
+          if (outcome !== 'sent') logger.warn({ name, outcome }, 'context-guard: stand-down directive not delivered -- the stand-down stays')
+        } catch (err) {
+          logger.warn({ err, name }, 'context-guard: stand-down directive failed -- the stand-down stays')
+        }
+      }
+    }
     // Idle-flush non-decisions carry the measurement that blocked them
     // ("quiet for only 4m of 20m"), which is the only way to see the tier
     // failing to reach its threshold. It matters because the idle clock is the

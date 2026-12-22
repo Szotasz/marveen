@@ -161,7 +161,7 @@ describe('the CLI gate follows a language applied after the models answer', () =
   const gateSrc = slice('function applyClaudeCliGate(data) {', '\n}\n') + '\n}'
   const setup = () => {
     const mk = (value: string, key?: string) => ({ value, textContent: key ? HU[key] : value, dataset: (key ? { i18n: key } : {}) as Record<string, string>, disabled: false })
-    const sel = { value: 'inherit', options: [mk('inherit', 'agents.model.inherit'), mk('claude-opus-5-5[1m]', 'agents.model.opus55_1m'), mk('claude-haiku-4-5', 'agents.model.haiku45')] }
+    const sel = { value: 'inherit', options: [mk('inherit', 'agents.model.inherit'), mk('claude-opus-5-6[1m]', 'agents.model.opus56_1m'), mk('claude-haiku-4-5', 'agents.model.haiku45')] }
     const hint = { textContent: '', style: { display: 'none' } }
     const window = { _lang: 'hu' as 'hu' | 'en' }
     const t = (key: string) => (window._lang === 'hu' ? HU : EN)[key] ?? EN[key] ?? key
@@ -170,7 +170,7 @@ describe('the CLI gate follows a language applied after the models answer', () =
     vm.runInContext('var lastAvailableModelsData = null\n' + gateSrc, ctx)
     return { sel, hint, window, ctx, gate: (data: unknown) => vm.runInContext('applyClaudeCliGate(d)', Object.assign(ctx, { d: data })) }
   }
-  const GATED = { cli: { error: null }, claudeSupport: { measured: true, installedVersion: '2.1.110', unsupported: [{ id: 'claude-opus-5-5', minCli: '2.1.280' }] } }
+  const GATED = { cli: { error: null }, claudeSupport: { measured: true, installedVersion: '2.1.110', unsupported: [{ id: 'claude-opus-5-6', minCli: '2.1.169' }] } }
   const UNMEASURED = { cli: { error: 'claude binary not found on PATH' }, claudeSupport: { measured: false, installedVersion: null, unsupported: [] } }
 
   it('a gated option drawn on the hu fallback is relabelled in English when the gate runs again', () => {
@@ -179,9 +179,9 @@ describe('the CLI gate follows a language applied after the models answer', () =
     expect(sel.options[1].textContent).toContain('legújabb Opus')
     window._lang = 'en'
     // What renderStaticI18n does: the data-i18n sweep resets the text, then the gate runs from the cache.
-    sel.options[1].textContent = EN['agents.model.opus55_1m']
+    sel.options[1].textContent = EN['agents.model.opus56_1m']
     gate(GATED)
-    expect(sel.options[1].textContent).toBe(`${EN['agents.model.opus55_1m']} (not launchable by the installed CLI (2.1.110), needs at least 2.1.280)`)
+    expect(sel.options[1].textContent).toBe(`${EN['agents.model.opus56_1m']} (not launchable by the installed CLI (2.1.110), needs at least 2.1.169)`)
     expect(sel.options[1].disabled).toBe(true)
     expect(sel.options[2].textContent).toBe(HU['agents.model.haiku45'])
   })

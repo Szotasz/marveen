@@ -757,6 +757,8 @@ def _read_claude_statusline(max_age_minutes, now_utc=None, path=None):
 # MAIN_AGENT_CONFIG_DIR) the entry makes no call: the token read below is the
 # host's default login, not necessarily the active plan, so it answers ok:false
 # and this collector falls through to the estimate (QUOTAHDRROT1118).
+# Exception (ISSUE3746QUOTABLIND1222): with no plan recorded for the main agent the
+# entry asks with the fleet setup-token it reads itself, not with the token read below.
 RATELIMIT_ENTRY = os.path.join(REPO_ROOT, "dist", "claude-ratelimit-reading.js")
 
 

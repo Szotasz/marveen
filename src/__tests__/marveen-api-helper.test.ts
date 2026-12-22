@@ -558,6 +558,36 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     expect(seen.length).toBe(before)
   })
 
+  // GSHAREDFOLDERGATE1219: the dashboard refuses a gate-shaped request with the failed check and the gate's recipe; the
+  // block is longer than the usual 500-character cut, and the agent files again from it.
+  it('approval-request refused by the gate check (422/503): code, retry, message and the whole recipe; exit 1; both files kept', async () => {
+    const block = `[NAPTAR-KAPU OSSZEFOGLALO]\nmuvelet: gdrive.addPermission\n${'mezo.x: "y"\n'.repeat(60)}horgony: ${'b'.repeat(64)}\n[/NAPTAR-KAPU OSSZEFOGLALO]`
+    expect(block.length).toBeGreaterThan(600)
+    const canon = '{"input":{"fileId":"1"},"op":"gdrive.addPermission"}'
+    reply = { status: 422, body: JSON.stringify({ error: 'The request does not verify against the sharing gate (block_missing); nothing was filed', code: 'block_missing', message: 'A leírás nem tartalmazza szó szerint a kapu összefoglalóját.', retry: true, recipe: { block, canon, anchor: 'b'.repeat(64) } }) }
+    const d = file('gate-desc.txt', 'Megosztás')
+    const p = file('gate-payload.json', canon)
+    const r = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--content-hash', 'b'.repeat(64), '--payload-file', p])
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain('FAIL: HTTP 422: block_missing (retry: yes)')
+    expect(r.stderr).toContain('A leírás nem tartalmazza szó szerint a kapu összefoglalóját.')
+    expect(r.stderr).toContain(`Anchor (--content-hash): ${'b'.repeat(64)}`)
+    expect(r.stderr).toContain(`\n${block}\n`)
+    expect(r.stderr).toContain(`\n${canon}\n`)
+    expect(content(d)).toBe('Megosztás')
+    expect(content(p)).toBe(canon)
+    reply = { status: 503, body: JSON.stringify({ error: 'x', code: 'busy', message: 'Kérd újra ugyanezekkel a fájlokkal.', retry: true }) }
+    const busy = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--payload-file', p])
+    expect(busy.code).toBe(1)
+    expect(busy.stderr).toContain('FAIL: HTTP 503: busy (retry: yes)')
+    expect(busy.stderr).not.toContain('Anchor')
+    expect(content(p)).toBe(canon)
+    // any other failure body: as before, cut at 500
+    reply = { status: 422, body: 'x'.repeat(900) }
+    const other = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--payload-file', p])
+    expect(other.stderr).toContain(`FAIL: HTTP 422: ${'x'.repeat(500)}\n`)
+  })
+
   it('every payload verb of the recipes empties it: message-close --result-file, approval-request, memory-update', async () => {
     const r = file('api-eredmeny.txt', 'kész')
     expect((await run(['message-close', '7', '--result-file', r])).code).toBe(0)
@@ -761,6 +791,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '    d = sys.argv[3]',
     '    f = os.path.join(d, "pin-x.txt"); open(f, "w").write("x")',
     '    j = os.path.join(d, "pin-s.json"); open(j, "w").write("{\\"a\\": 1}")',
+    '    t = os.path.join(d, "pin-t.json"); open(t, "w").write("{\\"list\\": \\"target\\", \\"folders\\": []}")',
     '    s = {',
     '        "message-close": ["7", "--result-file", f], "directive-verify": ["1"], "memory-search": ["dani", "q"],',
     '        "memory-save": ["dani", "warm", "k", f], "memory-retract": ["5", "dani"],',
@@ -779,6 +810,9 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "promise-list": ["dani"],',
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '        "schedule-propose": ["dani", "t", j],',
+    '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
+    '        "drive-folder-allow": ["marveen", t],',
+    '        "skill-approval-request": ["marveen", "time-handling--800520bccc8d"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
@@ -797,6 +831,49 @@ describe('marveen-api.sh: schedules are read only', () => {
       env: { PATH: process.env.PATH!, MARVEEN_API_BASE: `http://127.0.0.1:${port(api)}`, MARVEEN_TOKEN_FILE: tokenFile },
       timeout: 20_000,
     }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, stdout, stderr }))
+  })
+
+  it('drive-folder-allow: a POST of the file\'s request plus requested_by and X-Agent-Id; a bad file or name never leaves (DRIVELISTGZ1221)', async () => {
+    const t = file('dfa-target.json', JSON.stringify({ list: 'target', folders: [{ id: '1AaaaFolder_-00001', name: 'december' }] }))
+    const r = await run(['drive-folder-allow', 'marveen', t])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/drive-folder-allow', { list: 'target', folders: [{ id: '1AaaaFolder_-00001', name: 'december' }], requested_by: 'marveen' }, 'marveen'],
+    ])
+    const forged = file('dfa-forged.json', JSON.stringify({ list: 'source', path: '/x', requested_by: 'samu' }))
+    for (const bad of [['marveen', file('dfa-bad.json', '{nem json')], ['marveen', file('dfa-other.json', JSON.stringify({ list: 'both' }))], ['marveen', forged], ['../x', t], ['marveen']]) {
+      expect((await run(['drive-folder-allow', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
+  })
+
+  it('setting-propose: a POST of {key, value, requested_by}; --clear sends an empty value; a value that is not a folder ID never leaves (GSETTINGGROMZO1220)', async () => {
+    const r = await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', '1AaaaFolder_-00001'])
+    expect(r.code, r.stderr).toBe(0)
+    const c = await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', '--clear'])
+    expect(c.code, c.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'OWNER_DRIVE_FOLDER', value: '1AaaaFolder_-00001', requested_by: 'marveen' }],
+      ['POST', '/api/setting-proposals', { key: 'OWNER_DRIVE_FOLDER', value: '', requested_by: 'marveen' }],
+    ])
+    for (const bad of [['marveen', 'OWNER_DRIVE_FOLDER', 'https://drive.google.com/x'], ['marveen', 'owner_drive', '1AaaaFolder_-00001'], ['marveen', 'OWNER_DRIVE_FOLDER']]) {
+      expect((await run(['setting-propose', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
+  it('skill-approval-request: a POST to the pending skill\'s request-approval route naming the requester; a malformed id or name never leaves (SKILLAPPROVEGZ1221)', async () => {
+    const r = await run(['skill-approval-request', 'marveen', 'time-handling--800520bccc8d'])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/skills/pending/time-handling--800520bccc8d/request-approval', { requested_by: 'marveen' }],
+    ])
+    expect(seen[0].headers['x-agent-id']).toBe('marveen')
+    for (const bad of [['marveen', '../x--800520bccc8d'], ['marveen', 'time-handling'], ['marveen', 'time-handling--800520BCCC8D'],
+      ['time-handling--800520bccc8d'], ['../marveen', 'time-handling--800520bccc8d'], ['marveen'], []]) {
+      expect((await run(['skill-approval-request', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
   })
 
   it('schedules-list: a GET of the schedule list with the token header, nothing else', async () => {

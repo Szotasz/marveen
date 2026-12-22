@@ -21,6 +21,8 @@ export interface FillRequest {
   loginUrl: string
   username: string
   password: string
+  /** The username field, when the entry names one. On a page that shows the password field but not this one the outcome
+   *  is 'no-user-field', nothing typed (ISSUE3756WEBLOGIN1222). Unset: a guess, and a form without a match is allowed. */
   userSelector?: string | null
   passSelector?: string | null
   /** An optional third field of the same form (a company id): typed into the frame of the username, before the
@@ -185,7 +187,7 @@ export const LOGIN_FAILED_TEXT = new RegExp([
   'lej[aá]rt (?:a )?munkamenet', 'hozz[aá]f[eé]r[eé]s megtagadva',
   '(?:login|log[- ]?in|sign[- ]?in|authentication) (?:failed|error|unsuccessful|was unsuccessful)',
   '(?:invalid|incorrect|wrong) (?:user ?name|username|e-?mail|password|credentials|login)',
-  "(?:could not|couldn't|cannot|can't|unable to) (?:sign|log) (?:you )?in", 'trouble signing you in',
+  "(?:could not|couldn't|cannot|can't|unable to) (?:sign|log) (?:you )?(?:in|on)", 'trouble signing you in',
   'access[_ ]denied', 'session (?:has )?expired', 'AADB2C\\d{4,}',
 ].join('|'), 'i')
 /**
@@ -334,6 +336,8 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       // The extra field must be there before anything is typed: a form without it is not this entry's form.
       if (req.extra && !await firstVisible(pw.frame, req.extra.selector)) return result('no-form')
       const user = await firstVisible(pw.frame, userSelector)
+      // A field the entry names must be there: without it the site would get the password with an empty username.
+      if (!user && req.userSelector) return result('no-user-field')
       if (user) await user.fill(req.username, { timeout: left() })
       const ex = await fillExtra(page, pw.frame)
       if (ex !== 'ok') return result(ex)

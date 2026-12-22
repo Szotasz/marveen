@@ -42,7 +42,7 @@ describe('the web logins section of the Vault page', () => {
       expect(hu.has(k), `hu ${k}`).toBe(true)
       expect(en.has(k), `en ${k}`).toBe(true)
     }
-    for (const o of ['success', '2fa', 'wrong', 'unknown', 'origin-mismatch', 'no-form', 'browser-unavailable']) {
+    for (const o of ['success', '2fa', 'wrong', 'unknown', 'origin-mismatch', 'no-form', 'no-user-field', 'browser-unavailable']) {
       expect(hu.has(`vault.weblogin.result.${o}`), o).toBe(true)
       expect(en.has(`vault.weblogin.result.${o}`), o).toBe(true)
     }
@@ -65,6 +65,16 @@ describe('the web logins section of the Vault page', () => {
     expect(JS).not.toMatch(/webLoginPassInput'\)\.value = entry/)
     expect(JS).toContain("pass.value = ''")
     expect(JS).not.toMatch(/\.password\b(?!\s*=\s*password)/)
+  })
+
+  // ISSUE3756WEBLOGIN1222: this form holds another site's login, so a password manager must not fill or offer to save it.
+  it('every field of the form asks the password managers to stay out', () => {
+    const inputs = SECTION.match(/<input type="(?:url|text|password)" id="webLogin[^>]*>/g) ?? []
+    expect(inputs).toHaveLength(10)
+    for (const i of inputs) {
+      for (const a of ['data-1p-ignore', 'data-lpignore="true"', 'data-bwignore="true"', 'data-form-type="other"']) expect(i).toContain(a)
+      expect(i).toMatch(/autocomplete="(?:off|new-password)"/)
+    }
   })
 
   it('an edit sends the password only when one was typed', () => {
