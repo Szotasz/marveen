@@ -442,9 +442,11 @@ describe('a command word from a variable this command sets', () => {
   it('takes a second pass only when there is a value to read', () => {
     const allowed = { owners: new Set(['szotasz']), npm: new Set(['netlify-cli']), pip: new Set<string>() }
     const passes = (cmd: string) => { const p: string[] = []; judge(cmd, { allowed, passes: p }); return p }
-    for (const cmd of ['ls -la', 'npx -y netlify-cli@17', 'T=ls; echo $T', 'echo $T', '$T -la', 'T=$(pwd); $T x']) {
+    for (const cmd of ['ls -la', 'npx -y netlify-cli@17', 'T=ls; echo $T', 'echo $T', '$T -la', 'T=$(whoami); $T x']) {
       expect(passes(cmd), cmd).toEqual(['asWritten'])
     }
+    // the current directory written as `$(pwd)` is asked by its name as well
+    expect(passes('ls $(pwd)')).toEqual(['asWritten', 'asWritten'])
     for (const cmd of ['T=ls; $T -la', 'T=npx; $T -y netlify-cli@17', 'export T=ls; "${T}" -la']) {
       expect(passes(cmd), cmd).toEqual(['asWritten', 'byValue'])
     }
@@ -1272,6 +1274,20 @@ describe('an array assignment element reaching a recorded path', () => {
     const link = join(D(), 'lnk')
     symlinkSync(join(D(), 'dl'), link)
     try { deniedAll(file, [`PATH=${link}:$PATH install.sh`]) } finally { rmSync(link) }
+  }))
+  it('is refused where the current directory is named after a cd', () => inDl((_dir, file) => {
+    const d = `${D()}/dl`
+    deniedAll(file, [`cd ${d} && sh $PWD/install.sh`, `cd ${d}; $PWD/install.sh`, `cd ${d} && sh "\${PWD}/install.sh"`, `cd ${D()} && sh $PWD/dl/install.sh`, `cd ${D()}; cd dl; . $PWD/install.sh`,
+      `pushd ${d}; sh $PWD/install.sh`, `(cd ${d} && sh $PWD/install.sh)`, `cd ${d} && cat $PWD/install.sh | sh`, `cd ${d} && sh < $PWD/install.sh`, `d=${d}; cd $d && sh $PWD/install.sh`,
+      // the name in a variable, in a loop's list, and a cd to such a variable
+      `cd ${d}; f=$PWD/install.sh; sh $f`, `cd ${d}; d=$PWD; sh $d/install.sh`, `cd ${d}; for f in $PWD/*; do sh $f; done`, `cd ${D()}; d=$PWD/dl; cd $d; sh install.sh`,
+      // the other ways to write it, and the directory before it
+      `cd ${d} && sh $(pwd)/install.sh`, `cd ${d} && sh \`pwd\`/install.sh`, `cd ${d}; f=$(pwd)/install.sh; sh $f`, `cd ${d}; S=sh; $S -c 'sh $(pwd)/install.sh'`,
+      `cd ${d} && sh ~+/install.sh`, `cd ${d}; f=~+/install.sh; sh $f`, `cd ${d}; cd ..; sh $OLDPWD/install.sh`, `cd ${d}; cd ..; sh ~-/install.sh`])
+    for (const cmd of [`cd ${D()}/x && sh $PWD/install.sh`, `cd ${d} && cat $PWD/install.sh`, `cd ${d} && ls $(pwd)`, `cd ${d} && head ~+/install.sh`, `cd ${D()} && sh $PWD/x/install.sh`, `cd ${D()}/x; for f in $PWD/*; do sh $f; done`,
+      `cd ${D()}/x && echo ~+x ~- a~+/b; sh $(pwd)/install.sh`,
+      // inside a word `~+` is only its two signs
+      `cd ${D()} && sh dl~+/install.sh`]) expect(inEnv(cmd, file).allow, cmd).toBe(true)
   }))
   it('stays free where PATH takes another folder, or a word only names PATH', () => inDl((_dir, file) => {
     for (const cmd of [`PATH=${D()}/x:$PATH install.sh`, `bash -c 'MYPATH=${D()}/dl; ls'`, `bash -c 'path=${D()}/dl; ls'`, `export PATH=/opt/homebrew/bin:$PATH; ls`, `export PATH=$PATH; ls`, `path=(/usr/bin $path); ls`,
