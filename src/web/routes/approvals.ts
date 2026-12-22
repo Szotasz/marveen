@@ -1207,7 +1207,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // widens it. The shared token, the owner session and the approver are unchanged.
     const caller = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
     const items = listApprovals({ agent_id, category, status, limit, visible_to: caller })
-    json(res, items)
+    // GSETTINGFOLLOW1220: the dashboard offers no Approve on a request only the Gromzo app can approve
+    json(res, items.map((a) => (GROMZO_ONLY_APPROVAL_CATEGORIES.has(a.category) ? { ...a, gromzo_only: true } : a)))
     return true
   }
 

@@ -283,7 +283,7 @@ describe('the consumer', () => {
     const { body } = await file()
     db.decideApproval({ approvalId: body.approvalId, status: 'approved', evidence: { channel: 'gromzo', mode: 'decision' }, expectedContentHash: body.contentHash })
     expect(toMain()).toHaveLength(1)
-    expect(toMain()[0]).toContain('egy aláírt Gromzo-eszközön')
+    expect(toMain()[0]).toContain('egy ellenőrzött Gromzo-eszközön')
   })
 })
 

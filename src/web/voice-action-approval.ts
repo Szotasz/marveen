@@ -96,7 +96,7 @@ function alertMain(text: string): void {
 /** Where the owner decided, from the decision's audit value (resolved_by). */
 function decidedWhere(resolvedBy: string | null): string {
   const r = resolvedBy ?? ''
-  if (r.startsWith('gromzo_')) return 'egy aláírt Gromzo-eszközön'
+  if (r.startsWith('gromzo_')) return 'egy ellenőrzött Gromzo-eszközön'
   if (r.startsWith('dashboard_')) return 'a dashboardon'
   const channel = r.split(/[_:]/)[0]
   return channel ? `ezen a csatornán: ${channel}` : 'a dashboardon'

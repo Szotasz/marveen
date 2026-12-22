@@ -259,6 +259,34 @@ async function resolveApproval(reply: Reply, lang: 'hu' | 'en') {
   return toasts
 }
 
+describe('GSETTINGFOLLOW1220: the approvals table and a request only Gromzo can approve', () => {
+  const RENDER = slice('function _renderApprovalsTable() {', '\nfunction _approvalBadge(')
+  function render(row: Record<string, unknown>, lang: 'hu' | 'en'): string {
+    const tbody = { innerHTML: '', querySelectorAll: () => [] }
+    new Function(
+      'document', 't', 'escapeHtml', 'escapeAttr', '_filterApprovals', '_approvalsState', 'APPROVALS_PAGE_LIMIT',
+      '_approvalBadge', '_updateCountdowns', '_renderApprovalsPagination', '_resolveApproval',
+      `${RENDER}\n_renderApprovalsTable()`,
+    )({ getElementById: () => tbody }, makeT(lang), String, String, () => [row], { offset: 0 }, 50, () => '', () => {}, () => {}, () => {})
+    return tbody.innerHTML
+  }
+  const row = { id: 'r1', status: 'pending', agent_id: 'marveen', category: 'setting_change', action_description: 'x' }
+
+  it.each(['hu', 'en'] as const)('%s: no Approve button, the reason instead; Reject stays', (lang) => {
+    const html = render({ ...row, gromzo_only: true }, lang)
+    expect(html).not.toContain('data-decision="approved"')
+    expect(html).toContain(DICTS[lang]['approvals.gromzo_only'])
+    expect(html).toContain('data-decision="rejected"')
+  })
+
+  it('any other pending request keeps both buttons', () => {
+    const html = render({ ...row, category: 'permission_change' }, 'en')
+    expect(html).toContain('data-decision="approved"')
+    expect(html).toContain('data-decision="rejected"')
+    expect(html).not.toContain(DICTS.en['approvals.gromzo_only'])
+  })
+})
+
 describe('#2427 the owner-session refusal is shown in the page language', () => {
   it.each(['hu', 'en'] as const)('approvals, %s: the translated owner-login text, not the English server text', async (lang) => {
     const toasts = await resolveApproval(OWNER_403, lang)
