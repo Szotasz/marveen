@@ -86,8 +86,8 @@
 // `npm test`, a test file then vitest, conftest.py then pytest, .vscode/tasks.json) and home places off the (f) list
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
-// Read and Write tools copying a downloaded text into an own file, a brace word that stands for more than 64 paths (cut
-// at 64: a recorded path after it passes; checked in a runner it denied inline code texts, Samu F4 / 106573), a glob
+// Read and Write tools copying a downloaded text into an own file, a variable whose end the gate cannot tell or that is
+// changed in another way than a trim (card GHCOMMENTMALWAREFU1220), a glob
 // whose walk reads more than GLOB_WALK entries and reaches a recorded path through a symlink outside the recorded content
 // that the walk had not met yet (walkedOut matches the paths, Samu 106851), a recorded path written out inside
 // a longer word in another case when the path has no ASCII letter to test the disk's folding with (Samu F7: the walk
@@ -148,6 +148,18 @@ const REDIR_OUT = /^(\d*|&)(>>|>\||>)(.*)$/
 const REDIR_IN = /^(\d*)<(?![<(])(.*)$/
 
 class BudgetExceeded extends Error {}
+// Samu 49796 a: the most values a word or a name is read with once they multiply (`$x$y`, `{a,b}{c,d}`, a repeated
+// `+=`); one list written out is not cut. A value left out is a path nobody checked, so past it a word stands for
+// everything below its fixed start when the question is the ledger (anyBelow), and elsewhere the command is denied.
+const MAX_VALUES = 1024
+class TooManyValues extends Error {}
+// start: the text before the part that has too many values, read up to a group it opens; rest: that part. A value may be
+// absolute, or climb (a path part that is only dots).
+function anyBelow(start, rest) {
+  const fixed = start.replace(/[{(].*/s, '')
+  if (fixed === '' || /(?:^|[/{,\s])\.\.?(?=[/{},\s]|$)/.test(rest)) return ['/***/*']
+  return [fixed, fixed + '*', fixed + '*/***/*']
+}
 
 const lc = (s) => String(s ?? '').toLowerCase()
 const isPip = (c) => /^pip[0-9.]*$/.test(c)
@@ -616,12 +628,17 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
 const VAR_RX = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/
 // -> the literal values a word stands for, or null. A variable this command assigned a literal to
 // (`S=/x/y; gh ... > $S/f`) or loops over (`for f in a b; do ...`) is expanded; any other expansion is unknown.
-function expandWord(w, home, vars = {}) {
+// below: past MAX_VALUES the answer is the anyBelow patterns, not a throw (the ledger question, candidates)
+// trim: `${a%x}`, `${a%%x}`, `${a#x}`, `${a##x}` are read as what is left of the value (reach only: a destination
+// written so stays unknown)
+function expandWord(w, home, vars = {}, { below = false, trim = false } = {}) {
   if (typeof w !== 'string' || w === '' || w.includes('`')) return null
   let out = [w]
-  for (let guard = 0; out.some((x) => VAR_RX.test(x)); guard++) {
-    if (guard > 8 || out.length > 64) return null
-    out = out.flatMap((x) => {
+  // a value holds no `$`, so every round leaves one variable less in the word
+  while (out.some((x) => VAR_RX.test(x))) {
+    const n = out.length
+    let many = false
+    const next = out.flatMap((x) => {
       const m = VAR_RX.exec(x)
       if (!m) return [x]
       const v = vars[m[1]]
@@ -629,13 +646,27 @@ function expandWord(w, home, vars = {}) {
       // F19 (Samu 49502): a subscript of an array (`$a[2]`, `${a[2]}`, `${a[@]}`) stands for any one of its values
       let end = m.index + m[0].length
       const sub = Array.isArray(v) && !v.scalar && (m[0].startsWith('${') && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]\}/ : /^\\?\[[^\]]*\]/).exec(x.slice(end))
+      const cut = trim && m[0].startsWith('${') && !sub ? /^(%%?|##?)([^{}$]*)\}/.exec(x.slice(end)) : null
       if (sub) end += sub[0].length
+      else if (cut) end += cut[0].length
       // F25: `${a%x}`, `${a:-x}`, `${a[1]}` on a scalar and the other `${a<op>...}` forms are not the value: unknown
       // (they were read as the value with the rest left as text, so a destination was recorded under a wrong name)
       else if (m[0].startsWith('${') && !m[0].endsWith('}')) return [null]
-      return (Array.isArray(v) ? v : [v]).map((val) => x.slice(0, m.index) + val + x.slice(end))
+      const own = Array.isArray(v) ? v : [v]
+      const vals = cut ? own.map((val) => trimmed(val, cut[1], cut[2])).filter((val) => val !== null) : own
+      if (!vals.length) return [null]
+      if (n > 1 && vals.length > 1 && n * vals.length > MAX_VALUES) {
+        if (!below) throw new TooManyValues()
+        many = true
+        return anyBelow(x.slice(0, m.index), vals.join(' ') + x.slice(end))
+      }
+      // the same name again in the word has the same value (an array's elements apart)
+      const again = new RegExp(`\\$(?:\\{${m[1]}\\}|${m[1]}(?![A-Za-z0-9_]|\\\\?\\[))`, 'g')
+      return vals.map((val) => x.slice(0, m.index) + val + (sub || cut ? x.slice(end) : x.slice(end).replace(again, () => val)))
     })
-    if (out.includes(null)) return null
+    if (next.includes(null)) return null
+    out = many ? [...new Set(next)] : next
+    if (many) break
   }
   const res = []
   for (let x of out) {
@@ -646,19 +677,36 @@ function expandWord(w, home, vars = {}) {
   }
   return res
 }
+// What `${a%pat}` (shortest end), `%%` (longest end), `#` (shortest start) and `##` (longest start) leave of a value.
+// null for a glob: the shell trims the names it matched, not the pattern (what is left of `*.md` would be every file);
+// a closing slash is the same on both.
+function trimmed(val, op, pat) {
+  if (/[*?[]/.test(val) && pat !== '/') return null
+  let rx
+  try { rx = new RegExp('^(?:' + globRx(loneOf(pat)) + ')$', 's') } catch { return val }
+  const end = op[0] === '%'
+  const at = Array.from({ length: val.length + 1 }, (_, i) => i)
+  if (end !== (op.length === 2)) at.reverse()
+  const i = at.find((k) => rx.test(end ? val.slice(k) : val.slice(0, k)))
+  return i === undefined ? val : end ? val.slice(0, i) : val.slice(i)
+}
 // Samu N2 (#3694): `{a,b}` and a glob stand for the paths the shell finds; a glob is matched against what exists
 // (bounded), and one that matches nothing stays as written, as the shell leaves it.
-// The 64 cut is made while expanding: cut after, a word with n brace groups built 2^n words first (a Rust snippet
-// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial). Same first 64.
-function braces(w) {
+// The count is held while expanding: after it, a word with n brace groups built 2^n words first (a Rust snippet
+// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial).
+function braces(w, below = false) {
   const out = []
-  const walk = (x) => {
-    if (out.length >= 64) return
+  const walk = (x, groups) => {
+    if (groups > 1 && out.length >= MAX_VALUES) throw new TooManyValues()
     const m = /\{([^{}]*,[^{}]*)\}/.exec(x)
     if (!m) { out.push(x); return }
-    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length))
+    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length), groups + 1)
   }
-  walk(w)
+  try { walk(w, 0) } catch (e) {
+    if (!below || !(e instanceof TooManyValues)) throw e
+    const at = w.search(/\{[^{}]*,[^{}]*\}/)
+    return anyBelow(w.slice(0, at), w.slice(at))
+  }
   return out
 }
 // Samu F4 (48249, decided B in 106573): with `ledger` (the question "does it reach a ledger path", hitsOf only), no
@@ -1063,9 +1111,9 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
   // Samu 49394 (2): with globstarshort zsh reads a `**` (`***`) that starts a longer path part as `**/*` (`***/*`)
   const short = zsh?.short ? own.replace(/(^|\/)(\*\*\*?)(?=[^/*])/g, '$1$2/*') : own
   const ws = [own, ...(rest !== own ? [rest] : []), ...(over ? [over] : []), ...(short !== own ? [short] : [])]
-    .map((f) => expandWord(f, eb(home), gv))
+    .map((f) => expandWord(f, eb(home), gv, { below: ledger !== null, trim: ledger !== null }))
   if (ws.includes(null)) return null
-  return ws.flat().flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
+  return ws.flat().flatMap((w) => braces(w, ledger !== null)).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
     .flatMap((a) => globbed(a, ledger))
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
@@ -1487,6 +1535,8 @@ function textsOf(command, cmdVars = null) {
 // a=D/dl` reaches D/dl). Returns { vars, reach }: vars without a name that had an unknown value (where an unknown
 // value is the strict answer: a cd, a recorded destination), reach with its known values (where a value is the strict
 // answer: does a word reach a ledger path).
+// Samu 49796 b: words before an assignment or a loop that open a body or hand the command on; it binds as it does alone
+const LEAD_WORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'builtin', 'command'])
 function varsOf(texts, home) {
   const vars = {}
   const bad = new Set()
@@ -1500,7 +1550,8 @@ function varsOf(texts, home) {
     vars[name] = !arrays.has(name) && all.length === 1 ? all[0] : Object.assign(all, { scalar: !arrays.has(name) })
   }
   for (const parsed of texts) {
-    for (const p of parsed) {
+    for (const { words: all } of parsed) {
+      const p = { words: all.slice(all.findIndex((w) => !LEAD_WORDS.has(w))) }
       if (p.words[0] === 'for' && p.words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[1] ?? '')) {
         const vals = p.words.slice(3).map((w) => expandWord(w, home, vars))
         const known = vals.filter((v) => v !== null).flat()
@@ -1531,23 +1582,28 @@ function varsOf(texts, home) {
       // F25: a declaration (`typeset a=1`, `local -x a=1 b`) assigns as a plain assignment does; a bare name in it
       // gives no value
       let d = /^(?:export|local|typeset|declare|readonly)$/.test(p.words[0] ?? '') ? 1 : 0
-      while (d && /^[-+][A-Za-z]+$/.test(p.words[d] ?? '')) d++
+      while (d && /^(?:--|[-+][A-Za-z]+)$/.test(p.words[d] ?? '')) d++
       const ws = p.words.slice(d)
       if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(w) || (d && /^[A-Za-z_][A-Za-z0-9_]*$/.test(w)))) continue
       for (const w of ws) {
         const eq = w.indexOf('=')
         if (eq === -1) continue
         const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(w)[0]
-        const v = expandWord(w.slice(eq + 1), home, vars)
+        // `a=` is a known value, the empty one (a substitution leaves its `$` signs in the word)
+        const known = eq === w.length - 1 ? [''] : expandWord(w.slice(eq + 1), home, vars)
         // an element assignment (`a[1]=x`) adds a value to the array; `+=` appends to each value, and on an array or an
         // element (`a+=x` on `a=(...)`, `a[1]+=x`) the appended word is also a value of its own (zsh adds an element,
         // bash appends to the first; a new element is the word alone) (F25)
         const element = w[name.length] === '['
         const plus = w[eq - 1] === '+'
-        if (v === null || v.length !== 1) { bad.add(name); continue }
+        // several values (`c=$b`) or a trimmed one (`c=${b%/}`) are no single known one, and each is one the name may have
+        if (known === null || known.length !== 1) bad.add(name)
+        const v = known ?? expandWord(w.slice(eq + 1), home, vars, { trim: true })
+        if (v === null) continue
         const had = name in vars ? [vars[name]].flat() : ['']
         const own = element || arrays.has(name)
-        unite(name, plus ? [...had.map((x) => x + v[0]), ...(own ? v : [])] : v, !element)
+        if (plus && had.length > 1 && had.length * (v.length + 1) > MAX_VALUES) throw new TooManyValues()
+        unite(name, plus ? [...had.flatMap((x) => v.map((y) => x + y)), ...(own ? v : [])] : v, !element)
       }
     }
   }
@@ -1901,6 +1957,13 @@ export function decide(command, cwd, opts = {}) {
 }
 
 function decideOnce(command, cwd, opts, readVarCmd, info) {
+  try { return judgeOnce(command, cwd, opts, readVarCmd, info) } catch (e) {
+    if (!(e instanceof TooManyValues)) throw e
+    return deny(`a name or a word of the command stands for more values than the gate reads (${MAX_VALUES}): loops, brace groups or \`+=\` that multiply. Write the paths out, or split the command.`)
+  }
+}
+
+function judgeOnce(command, cwd, opts, readVarCmd, info) {
   // for the tests: how many passes a call took (opts.passes, an array, when given)
   if (Array.isArray(opts.passes)) opts.passes.push(readVarCmd ? 'byValue' : 'asWritten')
   if (typeof command !== 'string' || command.trim() === '') return { allow: true, record: [] }
