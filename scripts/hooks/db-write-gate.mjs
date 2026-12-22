@@ -864,6 +864,9 @@ export function unquotedForQualifier(cmd) {
 }
 const namesDotglob = (cmd, reShell) => DOTGLOB_OPTION_RX.test(cmd.replace(/_/g, ''))
   || ZSH_DOT_QUALIFIER_RX.test(reShell ? cmd : unquotedForQualifier(cmd))
+// zsh's GLOB_STAR_SHORT: a segment that starts with `**` and goes on (or ends the word) is read as `**/*` and the rest
+const namesStarShort = (cmd) => /globstarshort/i.test(cmd.replace(/_/g, ''))
+const starShortWord = (w) => w.replace(/(^|\/)\*{2,}(?![*/])/g, '$1**/*')
 
 // Does a shell segment hold an UNQUOTED bare-glob word (`*`, `?`, `./*`)? The text outside '...' and "..." spans (a
 // backslash inside double quotes escapes the next character) is split into words; backslashes outside quotes are
@@ -1434,7 +1437,7 @@ export function classifyWord(word, ctx, why) {
     const exps = /[{}]/.test(w) ? expandBraces(w, 1024) : [w]
     if (!exps) return 'unresolved' // too many expansions to prove harmless
     let best = null
-    for (const e of exps) {
+    for (const e of ctx.starShort === true ? exps.map(starShortWord) : exps) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
       const W = normalizePathSegments(abs)
@@ -4236,7 +4239,7 @@ export function installFileDeny(command, opts = {}) {
   const ctx0 = strictCtx(cmd, opts)
   const insideDir = (cwd) => !!cwd && installTargets(ctx0.root, ctx0.subAgent, ctx0.projectDir, ctx0.configDir).list.some((t) => t.dir
     && (t.pattern ? ['exact', 'under'].includes(patternRel(pathKey(cwd), t)) : underKey(pathKey(cwd), t.key)))
-  const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd) }
+  const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd), starShort: namesStarShort(cmd) }
   // fast path: nothing in any spelling of the whole command reaches a target,
   // and no program in it writes into the cwd on its own
   // (a .claude source, or a dot-glob that may be one, goes on to the segments: claudeDirCopyIn)
@@ -4592,7 +4595,20 @@ export function installFileDeny(command, opts = {}) {
     return false
   }
   const tainted = new Set()
-  const taintedIn = (text) => [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(text))
+  // GATEKDOC1222: a name whose value is a quoted pattern on a protected path. The quotes keep it from being a pattern where
+  // it is assigned; it is one where the name is used outside double quotes (`$~G`, GLOB_SUBST, bash's plain `$G`).
+  const patternNames = new Set()
+  // `$G`, `${G`, and zsh's flags before the name: `$~G`, `$=G`, `$^G`, `${~G}`, `${(e)G}`
+  const usesName = (names, text) => [...names].some((n) => new RegExp(`\\$(?:\\{(?:\\([^()]*\\))?)?[~=^]*${n}(?!\\w)`).test(text))
+  const taintedIn = (text) => usesName(tainted, text) || (patternNames.size > 0 && usesName(patternNames, unquotedForQualifier(text)))
+  // the names a segment gives a value: plain assignments, a declaration, the variable of a loop
+  const namesGiven = (own, words) => {
+    const loop = /^\s*(?:for|foreach|select)\s+([A-Za-z_]\w*)/.exec(own)
+    if (loop) return [loop[1]]
+    if (!words) return [...own.matchAll(/(?:^|[\s;])([A-Za-z_]\w*)\+?=/g)].map((m) => m[1])
+    if (!words.every((w) => ASSIGN_RX.test(w.value)) && !/^(?:export|local|declare|readonly|typeset)$/.test(words[0]?.value ?? '')) return []
+    return words.map((w) => ASSIGN_RX.exec(w.value)?.[1]).filter(Boolean)
+  }
   // INSTRFILES1104 A: a check run at the cwd and, after a cd that may have failed (moveCwd), at the old directory too
   const atAlt = (fn) => {
     if (!ctx.altCwd) return undefined
@@ -4781,6 +4797,10 @@ export function installFileDeny(command, opts = {}) {
     // decide the noBareGlob skip
     ctx.bareGlobQuoted = ctx.reShell === false && !unquotedBareGlob(own)
     const rawHits = hitsBoth(view.text)
+    if (literal && (ownText !== ownRead || patternNames.size)) {
+      const given = namesGiven(own, words)
+      if (given.length && ((ownText !== ownRead && hitsBoth(ownRead).length) || usesName(patternNames, own))) for (const n of given) patternNames.add(n)
+    }
     const usesTainted = taintedIn(own)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
