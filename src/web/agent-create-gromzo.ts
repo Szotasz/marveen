@@ -30,7 +30,7 @@ import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
-import { SETTING_CHANGE_CATEGORY, renderSettingChange, verifiedSettingChange } from './setting-change-spec.js'
+import { SETTING_CHANGE_CATEGORY, renderSettingChange, settingChangeTitle, verifiedSettingChange } from './setting-change-spec.js'
 import { SKILL_APPROVE_CATEGORY, skillApproveCardText } from './skill-approve-spec.js'
 import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText } from './drive-folder-allow-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
@@ -49,7 +49,7 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   permission_change: { kind: PERMISSION_CHANGE_CATEGORY, gate: PERMISSION_CHANGE_CATEGORY, label: PERMISSION_CHANGE_CATEGORY, notDone: 'a jogosultság-változás NEM kapott jóváhagyást', title: { hu: permissionChangeTitle('hu'), en: permissionChangeTitle('en') } },
   calendar_invite: { kind: CALENDAR_INVITE_CATEGORY, gate: CALENDAR_INVITE_CATEGORY, label: CALENDAR_INVITE_CATEGORY, notDone: 'a naptár-művelet NEM kapott jóváhagyást', title: { hu: calendarInviteTitle('hu'), en: calendarInviteTitle('en') } },
   // GSETTINGGROMZO1220: approved only here (db.ts GROMZO_ONLY_APPROVAL_CATEGORIES); the consumer writes the setting
-  setting_change: { kind: SETTING_CHANGE_CATEGORY, gate: SETTING_CHANGE_CATEGORY, label: SETTING_CHANGE_CATEGORY, notDone: 'a beállítás NEM változott', title: { hu: 'Munkamappa módosítása', en: 'Change the work folder' } },
+  setting_change: { kind: SETTING_CHANGE_CATEGORY, gate: SETTING_CHANGE_CATEGORY, label: SETTING_CHANGE_CATEGORY, notDone: 'a beállítás NEM változott', title: { hu: 'Beállítás módosítása', en: 'Change a setting' } },
   // SKILLAPPROVEGZ1221: approved only here, as setting_change; the consumer puts the quarantined skill live
   skill_approve: { kind: SKILL_APPROVE_CATEGORY, gate: SKILL_APPROVE_CATEGORY, label: SKILL_APPROVE_CATEGORY, notDone: 'a skill NEM élesedett', title: { hu: 'Skill élesítése', en: 'Put a skill live' } },
   // DRIVELISTGZ1221: approved only here, as setting_change; the consumer adds the rows to the Drive gate's list
@@ -216,8 +216,10 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     } else {
       logger.warn({ approvalId: approval.id, takesExpiry, timeoutAt: approval.timeout_at }, `${label}: the Gromzo row is posted without its own expiry (the mxd does not take expires_in, or the request has no timeout)`)
     }
+    // a setting_change has one title per key (AGENTTOKENS1104)
+    const setting = verifiedSettingChange(approval)
     const r = await postDecision(deps.call, approval.id, k.kind, {
-      title: k.title[lang],
+      title: setting ? settingChangeTitle(setting, lang) : k.title[lang],
       body,
       spec_hash: approval.content_hash,
     }, expiresIn)
