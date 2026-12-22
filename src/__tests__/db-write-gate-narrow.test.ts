@@ -117,3 +117,18 @@ describe('gaps closed beside it', () => {
     'cd @R@; for d in a b; do echo "$(cd $d; git remote get-url origin)"; done',
   ])
 })
+
+describe('a sed that only prints is a reader with any delimiter', () => {
+  passes([
+    'grep -rn x @A@ --include=*.json | sed "s|@A@/||"',
+    "cat @R@/.mcp.json | sed 's#a#b#g;s,c,d,' | head -3",
+    "sed -n 's|^a\\|b|c|p' @R@/.mcp.json",
+  ])
+  refuses([
+    "sed 's|a|b|w @R@/.mcp.json' a",
+    "sed -n 's#a#b#gw @R@/.mcp.json' a",
+    "sed -i 's|a|b|' @R@/.mcp.json",
+    "grep -rn x @A@ --include=*.json | sed 's|a|b|e'",
+    "grep -rn x @A@ --include=*.json | sed 's|a|b|e;s|c|d|'",
+  ])
+})

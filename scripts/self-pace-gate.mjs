@@ -3394,8 +3394,8 @@ const FIND_ACTION_RX = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf
 // substitution printing its result (`s/^WEB_PORT=//p`, the seed skills' port read, ENVRELAXGATE1104) with only the
 // g/p/I/i/number flags -- no `w file`, no `e command`, no second command, no -i.
 const SED_ADDR = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)`
-const SED_PART = String.raw`(?:[^/\\\n]|\\.)*`
-const SED_SCRIPT_RX = new RegExp(String.raw`^(?:(?:${SED_ADDR}(?:,${SED_ADDR})?)?(?:[pd]|s/${SED_PART}/${SED_PART}/[gpIi0-9]*);?)+$`)
+const SED_PART = String.raw`(?:(?!\1)[^\\\n]|\\.)*` // \1: the delimiter, any sign (`s|/a/|/b/|` is how a path is cut)
+const SED_SCRIPT_RX = new RegExp(String.raw`^(?:(?:${SED_ADDR}(?:,${SED_ADDR})?)?(?:[pd]|s([^\w\s\\])${SED_PART}\1${SED_PART}\1[gpIi0-9]*);?)+$`)
 function sedIsPrintOnly(words) {
   let script = 0
   for (const w of words.slice(1)) {
