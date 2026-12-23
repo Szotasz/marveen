@@ -520,7 +520,7 @@ function scheduleRequest(opts: { spec?: ScheduleChangeSpec; description?: string
   const spec = opts.spec ?? CHANGE
   const json = canonicalJson(spec)
   const hash = sha(json)
-  const approval = createApproval({ id, agent_id: 'samu', category: SCHEDULE_CHANGE_CATEGORY, action_description: opts.description ?? renderScheduleChange(spec, { schedule: '0 9 * * *', enabled: false }, 'samu', hash, 'hu', null),
+  const approval = createApproval({ id, agent_id: 'samu', category: SCHEDULE_CHANGE_CATEGORY, action_description: opts.description ?? renderScheduleChange(spec, { schedule: '0 9 * * *', enabled: false }, 'samu', hash, 'hu', null, 0).text,
     action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: hash })
   if (!opts.noSpec) getDb().prepare('INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, spec.task, json, hash, spec.base_hash, 'samu', Math.floor(Date.now() / 1000))
   return approval

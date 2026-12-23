@@ -1,9 +1,10 @@
 // GAPPROVALSUMMARY1223: the changed lines on an approval card. The new text is rebuilt from the SHOWN text and the old one
 // (Dani 52512, 1), so a line that is missing, cut or without its place fails here.
 import { describe, it, expect } from 'vitest'
-import { MAX_LINE_PAIRS, SERVER_MARK, changedLines, quoted, quotedLines } from '../web/text-change-lines.js'
+import { MAX_LINE_PAIRS, SERVER_MARK, changedLines as shownLines, quoted, quotedLines, textChange, type TextChange } from '../web/text-change-lines.js'
 
 type Lang = 'hu' | 'en'
+const changedLines = (before: string, after: string, lang: Lang): string[] => shownLines(textChange(before, after, lang), lang)
 const EMPTY = { hu: '\\{üres sor}', en: '\\{empty line}' }
 
 /** Reads a quoted line back, from its visible form only. */
@@ -41,6 +42,29 @@ function rebuilt(before: string, shown: string[], lang: Lang): string {
   return [...out, ...old.slice(at)].join('\n')
 }
 
+/** The new text from the old one and the blocks in parts (GAPPRDETSRV1223); every number and count is checked on the way. */
+function rebuiltFromBlocks(before: string, change: TextChange, lang: Lang): string {
+  const old = before.split('\n')
+  const out: string[] = []
+  let at = 0
+  let same = 0
+  for (const b of change.blocks) {
+    expect(b.old - 1).toBeGreaterThanOrEqual(at)
+    same += b.old - 1 - at
+    out.push(...old.slice(at, b.old - 1))
+    at = b.old - 1
+    expect(b.new).toBe(out.length + 1)
+    for (const [mark, line] of b.lines) {
+      const text = unquoted(line, lang)
+      if (mark !== '+') expect(old[at++]).toBe(text)
+      if (mark !== '-') out.push(text)
+      if (mark === '=') same++
+    }
+  }
+  expect(change.unchanged).toBe(same + old.length - at)
+  return [...out, ...old.slice(at)].join('\n')
+}
+
 // A small seeded generator: a failure repeats.
 function random(seed: number): (n: number) => number {
   let s = seed
@@ -59,11 +83,15 @@ describe('changedLines', () => {
       const edited = old.flatMap((l) => (next(4) ? [l] : next(3) ? [line(), ...(next(2) ? [l] : [])] : []))
       const [before, after] = [old.join('\n'), edited.join('\n')]
       expect(rebuilt(before, changedLines(before, after, lang), lang)).toBe(after)
+      expect(rebuiltFromBlocks(before, textChange(before, after, lang), lang)).toBe(after)
     }
   })
 
   it.each([['a', 'a\n'], ['a\n', 'a'], ['a\nb', 'a\r\nb'], ['', 'x'], ['x', ''], ['a\na\na', 'a\na\na\na'], ['a\n\n', 'a\n\n\n']])('%j -> %j comes back too', (before, after) => {
-    for (const lang of ['hu', 'en'] as const) expect(rebuilt(before, changedLines(before, after, lang), lang)).toBe(after)
+    for (const lang of ['hu', 'en'] as const) {
+      expect(rebuilt(before, changedLines(before, after, lang), lang)).toBe(after)
+      expect(rebuiltFromBlocks(before, textChange(before, after, lang), lang)).toBe(after)
+    }
   })
 
   it('one new line in a long text: the line, its place, a line of each side, and how many are not shown', () => {

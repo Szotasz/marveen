@@ -56,6 +56,7 @@ const io = await import('../web/scheduled-tasks-io.js')
 const { tryHandleApprovals, _setEmailSendTelegramPosterForTest } = await import('../web/routes/approvals.js')
 const { agentScopeDenial } = await import('../web/auth-gate.js')
 const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, renderScheduleChange, verifiedScheduleChangeText, PRECHECK_TEXT_MAX_BYTES } = await import('../web/schedule-change-approval.js')
+const { detailBytes } = await import('../web/schedule-change-detail.js')
 registerScheduleChangeConsumer()
 
 const TASK = 'nightly-check'
@@ -181,9 +182,11 @@ describe('filing (a sub-agent may propose; nothing is written to the task)', () 
     const hashed = Buffer.from('#!/bin/sh\necho the-hashed-bytes\n')
     writeScript('#!/bin/sh\necho swapped-after-hashing\n')
     const spec = { task: TASK, base_hash: task().contentHash!, changes: { preCheck: 'check.sh' }, preCheckSha256: createHash('sha256').update(hashed).digest('hex') }
-    const text = renderScheduleChange(spec, task() as unknown as Record<string, unknown>, 'samu', 'f'.repeat(64), 'en', hashed)
-    expect(text).toContain('the-hashed-bytes')
-    expect(text).not.toContain('swapped-after-hashing')
+    const { text, detail } = renderScheduleChange(spec, task() as unknown as Record<string, unknown>, 'samu', 'f'.repeat(64), 'en', hashed, 0)
+    for (const card of [text, JSON.stringify(detail)]) {
+      expect(card).toContain('the-hashed-bytes')
+      expect(card).not.toContain('swapped-after-hashing')
+    }
   })
 
   it('the filing reads the preCheck script once: the bound hash and the owner text come from the same bytes', async () => {
@@ -304,8 +307,10 @@ describe('the owner approves once on the dashboard; the server applies exactly t
 describe('the owner text: facts, the agent\'s summary, the change, the check code', () => {
   const HASH = 'abcdef0123456789'.repeat(4)
   const STORED = { agent: 'samu', schedule: '0 3 * * *', type: 'task', prompt: Array.from({ length: 60 }, (_, i) => `sor ${i + 1}`).join('\n') }
-  const text = (changes: Record<string, string | number | boolean | null>, more: { summary?: string; stored?: Record<string, unknown>; lang?: 'hu' | 'en' } = {}) =>
-    renderScheduleChange({ task: TASK, base_hash: 'b', changes, ...(more.summary === undefined ? {} : { summary: more.summary }) }, { ...STORED, ...more.stored }, 'samu', HASH, more.lang ?? 'hu', null)
+  const shown = (changes: Record<string, string | number | boolean | null>, more: { summary?: string; stored?: Record<string, unknown>; lang?: 'hu' | 'en'; script?: string } = {}) =>
+    renderScheduleChange({ task: TASK, base_hash: 'b', changes, ...(more.summary === undefined ? {} : { summary: more.summary }), ...(more.script === undefined ? {} : { preCheckSha256: 'e'.repeat(64) }) },
+      { ...STORED, ...more.stored }, 'samu', HASH, more.lang ?? 'hu', more.script === undefined ? null : Buffer.from(more.script), 1_800_000_000)
+  const text = (...a: Parameters<typeof shown>): string => shown(...a).text
 
   it('one new line of a long prompt: the whole card', () => {
     const lines = STORED.prompt.split('\n')
@@ -329,7 +334,7 @@ describe('the owner text: facts, the agent\'s summary, the change, the check cod
   })
 
   it('the task\'s agent and the one who asked are two names', () => {
-    const card = renderScheduleChange({ task: TASK, base_hash: 'b', changes: { schedule: '0 4 * * *' } }, STORED, 'marveen', HASH, 'hu', null)
+    const card = renderScheduleChange({ task: TASK, base_hash: 'b', changes: { schedule: '0 4 * * *' } }, STORED, 'marveen', HASH, 'hu', null, 0).text
     expect(card).toContain('\nÜgynök: "samu"\nKérte: "marveen"\n')
   })
 
@@ -369,6 +374,99 @@ describe('the owner text: facts, the agent\'s summary, the change, the check cod
     const fields = [.../FIELDS: [^=]*= \[([^\]]*)\]/.exec(src)![1]!.matchAll(/'(\w+)'/g)].map((m) => m[1]!)
     expect(fields.length).toBeGreaterThan(15)
     for (const lang of ['hu', 'en'] as const) for (const f of fields) expect(text({ [f]: 'x' }, { lang })).toMatch(new RegExp(`: (?!${f} )[^\\n]+ \\(${f}\\)\\n`))
+  })
+
+  // GAPPRDETSRV1223: the same card in parts, for the app's own layout.
+  it('the attachment, whole: a new time and one new line', () => {
+    const lines = STORED.prompt.split('\n')
+    const prompt = [...lines.slice(0, 30), 'új\u200b sor', ...lines.slice(30)].join('\n')
+    const whole = (t: string) => ({ chars: t.length, lines: t.split('\n').map((l) => l.replace('\u200b', '\\u200b')) })
+    expect(shown({ prompt, schedule: '0 4 * * *' }, { summary: 'Egy új sor.' }).detail).toEqual({
+      v: 1,
+      lang: 'hu',
+      facts: [{ label: 'Feladat', value: TASK }, { label: 'Ügynök', value: 'samu' }, { label: 'Kérte', value: 'samu' }, { label: 'Ezt írja át', value: 'Feladatleírás, Időzítés' }],
+      summary: { by: 'samu', text: 'Egy új sor.' },
+      changes: [
+        { field: 'schedule', label: 'Időzítés', before: '0 3 * * *', after: '0 4 * * *' },
+        { field: 'prompt', label: 'Feladatleírás', unchanged: 60, blocks: [{ old: 30, new: 30, spaces_only: false, lines: [['=', 'sor 30'], ['+', 'új\\u200b sor'], ['=', 'sor 31']] }] },
+      ],
+      runs: [],
+      texts: [{ field: 'prompt', label: 'Feladatleírás', before: whole(STORED.prompt), after: whole(prompt) }],
+      deadline: 1_800_000_000,
+      code: 'abcdef01',
+    })
+  })
+
+  it('the attachment shows what the text shows: every value, changed line, command and script line, in the same order', () => {
+    const command = 'cd /x\n./run.sh --all'
+    const cases: Array<Parameters<typeof shown>> = [
+      [{ schedule: '0 4 * * *' }],
+      [{ schedule: '0 3 * * *', enabled: false, description: '' }],
+      [{ prompt: 'sor 1\n\u202eforged\n\nx  y' }, { summary: 'Rövid.' }],
+      [{ command: `${command} --force`, prompt: STORED.prompt }, { stored: { type: 'command', command } }],
+      [{ schedule: '0 4 * * *' }, { stored: { type: 'command', command, prompt: '' } }],
+      [{ preCheck: 'check.sh', timeoutMs: 5 }, { script: '#!/bin/sh\necho "\u200b"\n' }],
+      [{ preCheck: null }, { stored: { preCheck: 'check.sh' }, lang: 'en' }],
+    ]
+    for (const [changes, more] of cases) {
+      const { text: card, detail } = shown(changes, more)
+      const runs = (field: string) => detail.runs.filter((r) => r.field === field).flatMap((r) => r.lines)
+      const rows = [...runs('command'), ...detail.changes.flatMap((c) => ('blocks' in c ? c.blocks.flatMap((b) => b.lines) : [])), ...runs('preCheck')]
+      expect(card.split('\n').filter((l) => /^[-+=|] /.test(l))).toEqual(rows.map(([mark, line]) => `${mark} ${line}`))
+      const values = detail.changes.flatMap((c) => ('blocks' in c ? [] : [c]))
+      expect(values.map((c) => c.field)).toEqual(Object.keys(changes).filter((k) => k !== 'prompt' && k !== 'command').sort())
+      for (const c of values) {
+        const head = card.split('\n').find((l) => l.startsWith(`▸ ${c.label} (${c.field}): `))!.replace(/"/g, '')
+        expect(head.endsWith(c.before === c.after ? `: ${c.before}, nem változik` : `: ${c.before} -> ${c.after}`.replace(/"/g, ''))).toBe(true)
+      }
+      expect(detail.changes.some((c) => c.field === 'prompt')).toBe(/^▸ (?:Feladatleírás|Prompt) \(prompt\)/m.test(card))
+    }
+  })
+
+  it('an unchanged prompt is attached as its length only, the one the text names', () => {
+    const { text: card, detail } = shown({ schedule: '0 4 * * *' }, { stored: { prompt: `${STORED.prompt}\n` } })
+    expect(card).toContain('nem változik, 60 sor')
+    expect(detail.changes[1]).toEqual({ field: 'prompt', label: 'Feladatleírás', unchanged: 60, blocks: [] })
+    expect(detail.texts).toEqual([])
+  })
+
+  it('an attached value that could be read as something else keeps its quotes', () => {
+    const of = (description: string, stored?: string) => shown({ description }, { stored: { description: stored } }).detail.changes[0]
+    expect(of('sima szöveg')).toMatchObject({ before: '(nincs)', after: 'sima szöveg' })
+    expect(of('', '(nincs)')).toMatchObject({ before: '"(nincs)"', after: '""' })
+    expect(of('a → b', 'a -> b')).toMatchObject({ before: '"a -> b"', after: '"a → b"' })
+    expect(of('""')).toMatchObject({ after: '"\\"\\""' })
+    expect(of('a', ' a')).toMatchObject({ before: '"\\{1 szóköz}a"', after: 'a' })
+    expect(of('a b', 'a  b')).toMatchObject({ before: 'a\\{2 szóköz}b', after: 'a b' })
+    expect(of('"a b"', '"a  b"')).toMatchObject({ before: '"\\"a\\{2 szóköz}b\\""', after: '"\\"a b\\""' })
+  })
+
+  it('a value of the wrong type in the task file: its hidden characters are visible, on the card and in the attachment', () => {
+    const { text: card, detail } = shown({ description: 'új' }, { stored: { description: ['a\u202e'] } })
+    expect(card).toContain('(description): a\\u202e -> "új"')
+    expect(detail.changes[0]).toMatchObject({ before: 'a\\u202e', after: 'új' })
+  })
+
+  it('no raw control, invisible or direction character in the attachment, wherever it comes from', () => {
+    const bad = 'a\u202e\u200b\u0007\u00a0\r\ud800b'
+    const { detail } = shown({ prompt: bad, command: bad, description: bad, preCheck: 'check.sh' },
+      { stored: { agent: bad, prompt: `${bad}\n1`, command: `${bad}2`, description: `${bad}3` }, script: bad })
+    const strings = (v: unknown): string[] => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : [])
+    expect(strings(detail).filter((s) => s.includes('\\u202e')).length).toBeGreaterThan(8)
+    for (const s of strings(detail)) expect(s).toMatch(/^[^\p{C}\p{Zl}\p{Zp}\u00a0]*$/u)
+  })
+
+  it('over 20 000 lines in one text, or over 1 MiB, there is no attachment', () => {
+    const lines = (n: number) => detailBytes(shown({ prompt: Array(n).fill('x').join('\n') }).detail)
+    expect(lines(20_000)).not.toBeNull()
+    expect(lines(20_001)).toBeNull()
+    const command = Array(10_000).fill('x').join('\n')
+    expect(detailBytes(shown({ command: `${command}\nx` }, { stored: { command } }).detail)).toBeNull()
+    const { detail } = shown({ prompt: 'x' })
+    detail.texts[0]!.after.lines = ['x'.repeat(1 + 1024 * 1024 - detailBytes(detail)!.length)]
+    expect(detailBytes(detail)!.length).toBe(1024 * 1024)
+    detail.texts[0]!.after.lines[0] += 'x'
+    expect(detailBytes(detail)).toBeNull()
   })
 })
 

@@ -1071,11 +1071,13 @@ describe('a Gromzo row and its request\'s time', () => {
       expect(f.calls).toEqual([{ verb: 'decision_post', id: 'row-00000001', row: 'approval', kind: 'create_agent', fields: { title: 't' }, expires_in: good }])
     }
   })
-  it('probeDecisionsAccepts: unknown_verb and an unreachable mxd never take expires_in', async () => {
-    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_verb', accepts: ['expires_in'] })).deps.call)).toEqual({ cap: 'old_mxd', expiresIn: false })
-    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unavailable', accepts: ['expires_in'] })).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false })
-    expect(await probeDecisionsAccepts(fake(() => new Error('timeout')).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false })
-    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_id', accepts: 'expires_in' })).deps.call)).toEqual({ cap: 'ready', expiresIn: false })
+  it('probeDecisionsAccepts: unknown_verb and an unreachable mxd never take expires_in or detail', async () => {
+    const both = ['expires_in', 'detail']
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_verb', accepts: both })).deps.call)).toEqual({ cap: 'old_mxd', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unavailable', accepts: both })).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => new Error('timeout')).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_id', accepts: 'expires_in detail' })).deps.call)).toEqual({ cap: 'ready', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_id', accepts: ['detail'] })).deps.call)).toEqual({ cap: 'ready', expiresIn: false, detail: true })
   })
   it('a live request\'s unknown_id stays a read error, never closes the row', async () => {
     const a = withLife(request(), 3600)
