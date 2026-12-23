@@ -599,7 +599,14 @@ function maybeAlertSharedConfigCollision(name: string): void {
 //
 // Consequence for a fresh agent: no `projects` entry is provisioned, and Claude Code
 // creates its own inside the isolated config dir. That is the intended end state.
-const ISOLATED_CONFIG_SKIP = new Set(['settings.json', 'plugins', '.credentials.json', 'projects'])
+//
+// `.claude.json` is skipped for the same reason (ISOCLAUDEJSONKEEP1223): it is the
+// agent's OWN state file (oauthAccount of an own-credential login, numStartups,
+// projects trust flags), seeded below from a COPY of ~/.claude.json when absent. Left
+// out of this set, every spawn deleted the real file and symlinked the 8-key
+// ~/.claude/.claude.json in its place; measured 2026-12-23 on a main agent logged in
+// with its own account: 68 keys -> 19, oauthAccount gone, at a dashboard restart.
+const ISOLATED_CONFIG_SKIP = new Set(['settings.json', 'plugins', '.credentials.json', 'projects', '.claude.json'])
 
 // The isolated dir must carry no Anthropic credential, but on Linux Claude Code
 // also keeps remote MCP servers' OAuth tokens in that same .credentials.json.
@@ -1671,6 +1678,18 @@ function provisionIsolatedConfigDir(
       const perUser = readAgentRunAsUser(name) != null
       const dotClaude = join(cfg, '.claude.json')
       const sharedDot = join(homedir(), '.claude.json')
+      // ISOCLAUDEJSONKEEP1223: an install provisioned before .claude.json joined
+      // ISOLATED_CONFIG_SKIP still holds the old symlink to ~/.claude/.claude.json,
+      // and every Claude Code write would keep landing in that shared file. Turn it
+      // into a real file with the content it points at now (nothing is lost), so
+      // the branch below works on the agent's own copy from here on.
+      if (lstatSync(dotClaude, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        let linked: unknown = null
+        try { linked = JSON.parse(readFileSync(dotClaude, 'utf-8')) } catch { /* dangling or unparseable */ }
+        rmSync(dotClaude, { force: true })
+        if (isPlainObject(linked)) writeJsonAtomic(dotClaude, linked, { groupShared: perUser })
+        logger.info({ name, kept: isPlainObject(linked) }, 'isolated-config: .claude.json symlink replaced by a real file')
+      }
       if (!existsSync(dotClaude)) {
         let seed: Record<string, unknown> = { hasCompletedOnboarding: true }
         let notInheritedOnSeed: string[] = []
