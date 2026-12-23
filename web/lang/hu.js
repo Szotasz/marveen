@@ -849,7 +849,7 @@ window._i18n.hu = {
   'agents.model.minimax_m3':        'MiniMax M3 (közvetlen API)',
   'agents.model.cliUnmeasured':  'A telepített Claude Code verziója nem mérhető ({err}), a lista nem szűrt: egy régebbi CLI-n nem minden modell indul el.',
   'agents.model.opus5':          'Opus 5',
-  'agents.model.opus48':         'Opus 4.8 (1M kontextus, alapértelmezett)',
+  'agents.model.opus48':         'Opus 4.8 (1M kontextus)',
   'agents.model.sonnet56':       'Sonnet 5.6 (legújabb Sonnet, gyors és olcsóbb)',
   'agents.model.sonnet55':       'Sonnet 5.5 (gyors és olcsóbb)',
   'agents.model.sonnet5':        'Sonnet 5 (Opus-közeli)',
