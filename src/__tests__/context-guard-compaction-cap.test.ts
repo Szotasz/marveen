@@ -53,10 +53,13 @@ vi.mock('../web/agent-config.js', async (orig) => ({
   readAgentModel: () => model,
   readAgentRemoteHost: () => null,
 }))
+/** Set: the point is read from this working dir's transcript by the real reader. */
+let fromDir: string | null = null
+const real = await vi.importActual<typeof import('../web/active-model.js')>('../web/active-model.js')
 vi.mock('../web/active-model.js', async (orig) => ({
   ...(await orig<typeof import('../web/active-model.js')>()),
   readContextTokensFromProjectDir: () => tokens,
-  readAutoCompactPointFromProjectDir: () => measuredPoint,
+  readAutoCompactPointFromProjectDir: (w: string, r?: string) => (fromDir ? real.readAutoCompactPointFromProjectDir(fromDir, r) : measuredPoint),
   readActiveModelFromProjectDir: () => model,
   readTranscriptMtimeFromProjectDir: () => null,
 }))
@@ -79,6 +82,7 @@ beforeEach(() => {
   tokens = 330_000
   measuredPoint = null
   limitTokens = null
+  fromDir = null
   delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
   clearSettings()
 })
@@ -174,6 +178,115 @@ describe('readAutoCompactPointFromProjectDir', () => {
     mkdirSync(d2, { recursive: true })
     writeFileSync(join(d2, 's2.jsonl'), usage + boundary('manual', 120_000) + usage)
     expect(readAutoCompactPointFromProjectDir(w2, root)).toBeNull()
+  })
+})
+
+describe('an idle compaction is not the point (CGUARDDENOMLOW1221)', () => {
+  const root = CONFIG_ROOT
+  const T0 = Date.UTC(2026, 11, 23, 6)
+  const iso = (min: number): string => new Date(T0 + min * 60_000).toISOString()
+  const line = (o: unknown): string => JSON.stringify(o) + '\n'
+  const answer = (min: number | null, over: Record<string, unknown> = {}): string =>
+    line({ type: 'assistant', ...(min === null ? {} : { timestamp: iso(min) }), message: { usage: { input_tokens: 10, cache_read_input_tokens: 220_000 } }, ...over })
+  const compacted = (min: number | null, preTokens: number): string =>
+    line({ type: 'system', subtype: 'compact_boundary', ...(min === null ? {} : { timestamp: iso(min) }), compactMetadata: { trigger: 'auto', preTokens, postTokens: 30_000 } })
+  let n = 0
+  const session = (content: string): { work: string; file: string } => {
+    const work = join(SANDBOX, `idle-work-${n++}`)
+    const d = projectsDirFor(work, root)
+    mkdirSync(d, { recursive: true })
+    const file = join(d, 's.jsonl')
+    writeFileSync(file, content)
+    return { work, file }
+  }
+  const point = (content: string): number | null => readAutoCompactPointFromProjectDir(session(content).work, root)
+
+  it('the measured case: 55 minutes after the last answer -> no point; while working -> the point', () => {
+    expect(point(answer(0) + compacted(55, 226_557))).toBeNull()
+    expect(point(answer(0) + compacted(1, 367_722))).toBe(367_722)
+  })
+  it('40 minutes still counts, a moment more does not', () => {
+    expect(point(answer(0) + compacted(40, 300_000))).toBe(300_000)
+    expect(point(answer(0) + compacted(40.001, 300_000))).toBeNull()
+  })
+  it('only the newest three are looked at: an older one never takes an idle one\'s place', () => {
+    const threeIdle = answer(2) + compacted(60, 249_006) + answer(61) + compacted(120, 224_642) + answer(121) + compacted(180, 227_144)
+    // The measured case (2026-12-23): one near 1M behind idle ones would have become the point.
+    expect(point(answer(0) + compacted(1, 969_365) + threeIdle)).toBeNull()
+    expect(point(answer(0) + compacted(1, 500_000) + answer(2) + compacted(3, 366_000) + answer(4) + compacted(65, 210_000) + answer(66) + compacted(67, 364_000))).toBe(366_000)
+  })
+  it('the same when the transcript is read as it grows', () => {
+    const { work, file } = session(answer(0) + compacted(1, 969_365))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(969_365)
+    appendFileSync(file, answer(2) + compacted(60, 249_006))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(969_365)
+    appendFileSync(file, answer(61) + compacted(120, 224_642) + answer(121))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(969_365)
+    appendFileSync(file, compacted(180, 227_144))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBeNull()
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBeNull()
+  })
+  it.each([
+    ['no answer before it', compacted(55, 226_557)],
+    ['an answer without a time', answer(0) + answer(null) + compacted(55, 226_557)],
+    ['an answer with an unreadable time', answer(null, { timestamp: 'soon' }) + compacted(55, 226_557)],
+    ['no time of its own', answer(0) + compacted(null, 226_557)],
+  ])('%s: it counts, as before', (_case, content) => {
+    expect(point(content)).toBe(226_557)
+  })
+  it('a sub-agent\'s answer, an empty usage and a user line are not the last answer', () => {
+    const noise = answer(54, { isSidechain: true }) + line({ type: 'assistant', timestamp: iso(54), message: { usage: { input_tokens: 0 } } }) + line({ type: 'user', timestamp: iso(54), message: { content: 'x' } })
+    expect(point(answer(0) + noise + compacted(55, 226_557))).toBeNull()
+  })
+  it('a transcript read before the compaction was written: the answer is found in the part already read', () => {
+    const { work, file } = session(answer(0) + compacted(1, 368_000) + answer(2) + line({ type: 'user', message: { content: 'x' } }) + line({ type: 'user', message: { content: 'y' } }))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(368_000)
+    appendFileSync(file, compacted(57, 226_557))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(368_000)
+    appendFileSync(file, answer(58) + compacted(59, 371_000))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(371_000)
+    appendFileSync(file, compacted(130, 210_000) + answer(131) + answer(132))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(371_000)
+  })
+
+  it('the same with no working compaction in the file: still no point', () => {
+    const { work, file } = session(answer(0) + line({ type: 'user', message: { content: 'x' } }))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBeNull()
+    appendFileSync(file, compacted(55, 226_557))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBeNull()
+  })
+  it('two compactions without an answer between them: the one read before is not counted twice', () => {
+    const { work, file } = session(answer(0) + compacted(1, 368_000) + answer(2) + compacted(3, 366_000))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(368_000)
+    appendFileSync(file, compacted(4, 365_000))
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(368_000)
+  })
+  it('three idle ones in a row, no answer between them: none counts', () => {
+    expect(point(answer(0) + compacted(55, 226_000) + compacted(56, 225_000) + compacted(57, 224_000))).toBeNull()
+  })
+  it('three working ones are enough: the rest of a long transcript is not read', () => {
+    const filler = line({ type: 'user', message: { content: 'x'.repeat(3_000_000) } })
+    const { work } = session(filler + [1, 3, 5].map((m) => answer(m) + compacted(m + 1, 360_000 + m)).join(''))
+    real.resetTranscriptScansForTests()
+    expect(readAutoCompactPointFromProjectDir(work, root)).toBe(360_005)
+    expect(real.transcriptScanBytesReadForTests()).toBeLessThan(1_000_000)
+  })
+
+  describe('with only idle compactions the model\'s own default holds', () => {
+    beforeEach(() => { fromDir = session(answer(0) + compacted(55, 215_000)).work })
+    it('an Anthropic 1M model: the documented point', () => {
+      expect(measurePct('a', null, { learn: false })).toBeCloseTo(330_000 / DEFAULT_1M_COMPACT_POINT)
+    })
+    it('a 200k model: never above its window', () => {
+      model = 'claude-haiku-4-5'
+      tokens = 190_000
+      expect(measurePct('a', null, { learn: false })).toBeCloseTo(190_000 / 200_000)
+    })
+    it('a configured compaction window, and a pinned limit, still win', () => {
+      settings(CONFIG_ROOT, { autoCompactWindow: 300_000 })
+      expect(measurePct('a', null, { learn: false })).toBeCloseTo(330_000 / compactPointForWindow(300_000))
+      expect(measurePct('a', 250_000, { learn: false })).toBeCloseTo(330_000 / 250_000)
+    })
   })
 })
 

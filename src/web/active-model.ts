@@ -362,13 +362,42 @@ export function readLastCompactionFromProjectDir(
 /** How many of the newest automatic compactions readAutoCompactPointFromProjectDir looks at. */
 export const AUTO_COMPACT_POINTS_KEPT = 3
 
+/**
+ * CGUARDDENOMLOW1221: an automatic compaction this long after the session's last answer is Claude Code's idle
+ * compaction (changelog 2.1.314: it summarizes an idle conversation above 200k tokens), not the point where a working
+ * session compacts. Measured 2026-12-21..23 on 322 automatic compactions: 279 came at most 1544 s after the last
+ * answer, all at 340k tokens or more; 43 came 3235 to 3307 s after it, most of them far below that.
+ */
+export const IDLE_COMPACTION_AFTER_MS = 40 * 60_000
+
+// linesBackward over [from, to), then on over [0, from) for as long as `goOn` says so.
+function* linesFromEnd(fd: number, from: number, to: number, goOn: () => boolean): Generator<{ start: number; text: string }> {
+  yield* linesBackward(fd, from, to)
+  if (from === 0 || !goOn()) return
+  for (const line of linesBackward(fd, 0, from)) {
+    yield line
+    if (!goOn()) return
+  }
+}
+
 type PointScan = {
   dev: number; ino: number; size: number; mtimeMs: number; lastLineStart: number; anchor: Buffer
-  points: { start: number; value: number }[] // newest first, at most AUTO_COMPACT_POINTS_KEPT
+  points: { start: number; value: number; idle: boolean }[] // newest first, at most AUTO_COMPACT_POINTS_KEPT
 }
 const pointScans = new Map<string, PointScan>()
+const workingPoints = (points: PointScan['points']): number[] => points.filter(p => !p.idle).map(p => p.value)
 
-// The preTokens of the file's newest automatic compactions, newest first. The scan is remembered the way
+// When the main session's last answer was written (NaN: the line has no readable time), or undefined for any other line.
+function answerTime(entry: any): number | undefined {
+  const u = entry?.message?.usage
+  if (!u || typeof u !== 'object' || entry.isSidechain === true) return undefined
+  const total = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0)
+  return total > 0 ? Date.parse(entry.timestamp) : undefined
+}
+
+// The preTokens of the file's newest AUTO_COMPACT_POINTS_KEPT automatic compactions, newest first, the idle ones among
+// them left out; one whose last answer or own time is unknown counts. An older one never takes an idle one's place:
+// it can be from another window (measured 2026-12-23: 969k behind five idle ones). The scan is remembered the way
 // lastAnswerInTranscript remembers its own (identity, size, mtime, last line start, anchor), so a grown file is read
 // only from the start of its previous last line, and an unchanged one not at all.
 function lastAutoCompactPoints(file: string): number[] {
@@ -377,46 +406,63 @@ function lastAutoCompactPoints(file: string): number[] {
   let from = 0
   let kept: PointScan['points'] = []
   if (prev && prev.dev === st.dev && prev.ino === st.ino) {
-    if (st.size === prev.size && st.mtimeMs === prev.mtimeMs) return prev.points.map(p => p.value)
+    if (st.size === prev.size && st.mtimeMs === prev.mtimeMs) return workingPoints(prev.points)
     if (st.size > prev.size && sameBytes(file, prev.lastLineStart - prev.anchor.length, prev.anchor)) {
       from = prev.lastLineStart
       kept = prev.points.filter(p => p.start < prev.lastLineStart)
     }
   }
-  const fresh: PointScan['points'] = []
+  // Newest first. `at`: the compaction's own time while the answer before it is still looked for.
+  const fresh: { start: number; value: number; idle: boolean; at?: number }[] = []
   let lastLineStart = from
   let anchor: Buffer = Buffer.alloc(0)
   const fd = openSync(file, 'r')
   try {
+    const looking = () => fresh.some(p => p.at !== undefined)
     let first = true
-    for (const { start, text } of linesBackward(fd, from, st.size)) {
+    // Past `from` only for the answer before a new compaction: the compactions there are in `kept`.
+    for (const { start, text } of linesFromEnd(fd, from, st.size, looking)) {
       if (first) { lastLineStart = start; first = false }
-      if (!text.includes('"compact_boundary"')) continue
+      const boundary = text.includes('"compact_boundary"')
+      if (!boundary && !(looking() && text.includes('"usage"'))) continue
       let entry: any
       try { entry = JSON.parse(text.trim()) } catch { continue /* a malformed line */ }
+      const answeredAt = answerTime(entry)
+      if (answeredAt !== undefined) {
+        for (const p of fresh) {
+          if (p.at === undefined) continue
+          p.idle = p.at - answeredAt > IDLE_COMPACTION_AFTER_MS
+          p.at = undefined
+        }
+        if (fresh.length >= AUTO_COMPACT_POINTS_KEPT) break
+        continue
+      }
+      if (start < from) continue
       if (entry?.type !== 'system' || entry?.subtype !== 'compact_boundary') continue
       if (entry?.compactMetadata?.trigger !== 'auto') continue
       const pre = Number(entry.compactMetadata.preTokens)
       if (!Number.isFinite(pre) || pre <= 0) continue
-      fresh.push({ start, value: pre })
-      if (fresh.length >= AUTO_COMPACT_POINTS_KEPT) break
+      const at = Date.parse(entry.timestamp)
+      fresh.push({ start, value: pre, idle: false, at: Number.isFinite(at) ? at : undefined })
+      if (fresh.length >= AUTO_COMPACT_POINTS_KEPT && !looking()) break
     }
     const anchorLen = Math.min(ANCHOR_BYTES, lastLineStart)
     anchor = Buffer.alloc(anchorLen)
     if (anchorLen > 0) scanBytesRead += readSync(fd, anchor, 0, anchorLen, lastLineStart - anchorLen)
   } finally { closeSync(fd) }
-  const points = [...fresh, ...kept].slice(0, AUTO_COMPACT_POINTS_KEPT)
+  const points = [...fresh.map(({ start, value, idle }) => ({ start, value, idle })), ...kept].slice(0, AUTO_COMPACT_POINTS_KEPT)
   if (pointScans.size >= MAX_REMEMBERED_SCANS && !pointScans.has(file)) pointScans.clear()
   pointScans.set(file, { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, lastLineStart, anchor, points })
-  return points.map(p => p.value)
+  return workingPoints(points)
 }
 
 /**
  * CGCOMPACT1212: the context size (tokens) at which Claude Code auto-compacts the live session, read from the
  * newest transcript's `compact_boundary` lines with `compactMetadata.trigger === "auto"` (their `preTokens`): the
- * LARGEST of the last AUTO_COMPACT_POINTS_KEPT. One early compaction must not set the denominator (Samu, 2026-12-12:
+ * LARGEST of the last AUTO_COMPACT_POINTS_KEPT, the idle ones among them left out (IDLE_COMPACTION_AFTER_MS). One early compaction must not set the denominator (Samu, 2026-12-12:
  * 11 of 84 compactions of one [1m] session fell below 340k, the smallest near 201k; taken alone, that one would bring
- * the handoff at about half the window). Null when the session has not auto-compacted yet. This is where the CLI
+ * the handoff at about half the window). Null when none of those is left; the caller
+ * then takes the model's own default. This is where the CLI
  * actually compacts, measured, so it needs no knowledge of the CLI's default window (measured on this host
  * 2026-12-12: 340k-400k on "[1m]" sessions).
  */
