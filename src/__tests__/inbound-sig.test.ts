@@ -417,6 +417,13 @@ describe('guards on the source', () => {
     'cat `cd store; pwd`/.inb* `true`', 'cat `cd store && pwd`/.inb* `date`', 'cat `cd store; pwd`/.inb* `date +%H; true`', 'cat `cd store; pwd`"/".inb* `true`',
     // ... but a dot or a name there begins a word that is read as it stands
     'cat $(cd store; echo "$PWD/").inb*', 'cat `cd store; echo "$PWD/"`.inb*', "case x in x)grep -r foo store --include='.i*';; esac",
+    // ... in the script of another shell too
+    `bash -c 'cat $(cd store; echo "$PWD/").inb*'`, `bash -c 'cat "$(cd store; echo "$PWD/")".inb*'`, "bash -c 'cat `cd store; echo \"$PWD/\"`.inb*'",
+    "bash -c 'case x in x). .inb*;; esac'", "bash -c '(cd store; cat .inb*)'", "bash -c '(cd store); cat store/.inb*'",
+    // ... also where it looks like a text pattern: a `$(` the reading closed too early, an extglob or a zsh group may be empty
+    "flock /tmp/l -c 'cat store/$(: ${x%)}).inb*'", "script -qc 'cat store/$(: ${x%)}).inb*' /dev/null", "cd s*e && watch -n1 'cat $(: ${x:-)}).inb*'",
+    "flock /tmp/l -c 'cat store/$(: ${x%)} \\(a).inb*'", "flock /tmp/l -c 'cat store/$(: # (a\n).inb*'", `script -qc "bash -O extglob -c 'cat store/?(x).inb*'" /dev/null`,
+    ...['*(x)', '@(x|)', '!(x)', '(|x)', '(x|)', '(x|(y|))', '(x#)', '(#i)', '(^x)'].map((g) => `flock /tmp/l -c 'cat store/${g}.inb*'`),
     // an operator in a bracket glob cuts no word, in the loose reading either
     `echo "$(date)" # x\nfind store -name '.[!<]*' -exec cat {} +`, `echo "$(date)" # x\nfind store -name '.[i(]*' -exec cat {} +`,
   ])('a word only the shell makes is read: %s', async (cmd) => {
