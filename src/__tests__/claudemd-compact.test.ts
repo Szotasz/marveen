@@ -285,6 +285,7 @@ describe('CLAUDEMD_COMPACT on, Hungarian sub-agent', () => {
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd/)
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/calendar_invite és a permission_change sorra se hívd[\s\S]*megosztotta a naptárát/)
     expect(blockOf(md, 'fleet-auth')).toMatch(/soha ne másold/)
+    expect(blockOf(md, 'fleet-auth')).toMatch(/`ps aux` és `pgrep -fl` tilos/)
     expectClauses('hu', n, md)
     // A CLAUDE.md reads an at-sign plus path as an import: the compact text carries none.
     expect(blockOf(md, 'pane-at-escape')).not.toContain('@')
