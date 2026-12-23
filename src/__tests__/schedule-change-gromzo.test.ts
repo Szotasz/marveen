@@ -7,6 +7,7 @@
 // SANDBOX: HOME is a temp dir (SCHEDULED_TASKS_DIR follows it), the DB is in memory, mxd is a fake call.
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import type http from 'node:http'
+import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,6 +49,7 @@ const io = await import('../web/scheduled-tasks-io.js')
 const { tryHandleApprovals, gromzoInstallDeps, _setEmailSendTelegramPosterForTest } = await import('../web/routes/approvals.js')
 const { fileScheduleChange, registerScheduleChangeConsumer, scheduleChangeOutcome, verifiedScheduleChangeText } = await import('../web/schedule-change-approval.js')
 const { postApprovalToGromzo, gromzoDecisionTick } = await import('../web/agent-create-gromzo.js')
+const { DETAIL_MAX_BYTES } = await import('../web/schedule-change-detail.js')
 const { formatExpiry } = await import('../web/approval-texts.js')
 type Deps = import('../web/agent-create-gromzo.js').GromzoDecisionDeps
 type Req = import('../web/mxd-dash.js').MxdDashRequest
@@ -56,18 +58,25 @@ registerScheduleChangeConsumer()
 const TASK = 'nightly-check'
 const MXD_HASH = 'd'.repeat(64)
 const LIMIT = 32 * 1024
+const sha = (b: Buffer): string => createHash('sha256').update(b).digest('hex')
 /** mxd decisions.rs post_with_expiry: every field's key and value bytes, then the options' (an approval row's two). */
 const mxdBytes = (fields: Record<string, string>) => Object.entries(fields).reduce((s, [k, v]) => s + Buffer.byteLength(k) + Buffer.byteLength(v), 0) + 'approve'.length + 'reject'.length
 
-/** A fake mxd: takes a row up to mxd's limit, answers it with [choice] once set, and spends it once. */
-function mxd() {
+/** A fake mxd: takes a row up to mxd's limit, answers it with [choice] once set, and spends it once. [accepts]: the fields
+ *  it names; as the real one, it refuses a field it does not know, and an attachment without its own sum on the row. */
+function mxd(accepts: string[] = []) {
   const s = { calls: [] as Req[], alerts: [] as string[], choice: null as string | null, spent: false }
   const deps: Deps = {
     alert: (t) => { s.alerts.push(t) },
     call: async (r) => {
       s.calls.push(r)
-      if (r.verb === 'decision_post') return mxdBytes(r.fields as Record<string, string>) > LIMIT ? { ok: false, error: 'too_large' } : { ok: true, id: r.id, hash: MXD_HASH }
-      if (r.verb === 'decision_get' && String(r.id).startsWith('probe-')) return { ok: false, error: 'unknown_id' }
+      if (r.verb === 'decision_post') {
+        const fields = r.fields as Record<string, string>
+        if (['expires_in', 'detail'].some((f) => f in r && !accepts.includes(f))) return { ok: false, error: 'bad_request' }
+        if ((r.detail === undefined ? undefined : sha(Buffer.from(String(r.detail), 'base64'))) !== fields.detail_sha256) return { ok: false, error: 'bad_detail' }
+        return mxdBytes(fields) > LIMIT ? { ok: false, error: 'too_large' } : { ok: true, id: r.id, hash: MXD_HASH }
+      }
+      if (r.verb === 'decision_get' && String(r.id).startsWith('probe-')) return { ok: false, error: 'unknown_id', ...(accepts.length ? { accepts } : {}) }
       if (r.verb === 'decision_get') return s.choice ? { ok: true, state: 'answered', choice: s.choice, note: '', hash: MXD_HASH, consumed: s.spent } : { ok: true, state: 'open', hash: MXD_HASH }
       if (r.verb === 'decision_consume') { const ok = !s.spent; s.spent = true; return ok ? { ok: true } : { ok: false, error: 'consumed' } }
       return { ok: false, error: 'unexpected' }
@@ -143,6 +152,93 @@ describe('the card', () => {
       await expect(r.gromzoPost).resolves.toBe('error')
       expect(db.getApproval(String(r.body.approvalId))!.status).toBe('pending')
     }
+  })
+})
+
+// GAPPRDETSRV1223: the card's parts and the whole texts, bound to the row by their sum.
+describe('the attachment of the card', () => {
+  const TAKES = ['expires_in', 'detail']
+  const sent = (m: Mxd) => JSON.parse(Buffer.from(String(m.verbs('decision_post')[0]!.detail), 'base64').toString('utf8'))
+  const stored = (id: string) => db.getDb().prepare('SELECT detail_json, detail_sha256 FROM schedule_change_specs WHERE approval_id = ?').get(id) as { detail_json: string | null; detail_sha256: string | null }
+
+  it('goes to an mxd that takes it, with its sum on the row; the rest of the card is as without it', async () => {
+    const [m, old] = [mxd(TAKES), mxd(['expires_in'])]
+    const r = await file(m, { ...CHANGES, prompt: 'check things\nőrizd meg' })
+    expect([r.status, r.outcome]).toEqual([201, 'posted'])
+    const a = db.getApproval(r.id)!
+    const { detail_sha256, ...rest } = m.card()
+    expect(sent(m)).toMatchObject({ v: 1, lang: 'hu', deadline: a.timeout_at, code: a.content_hash!.slice(0, 8), texts: [{ before: { lines: ['check things'] }, after: { chars: 22, lines: ['check things', 'őrizd meg'] } }] })
+    expect(stored(r.id)).toEqual({ detail_json: JSON.stringify(sent(m)), detail_sha256 })
+    expect(await postApprovalToGromzo(a, 'hu', old.deps)).toBe('posted')
+    expect(rest).toEqual(old.card())
+  })
+
+  it('an mxd that does not take it: the request holds neither the attachment nor its sum', async () => {
+    for (const m of [mxd(), mxd(['expires_in'])]) {
+      expect((await file(m)).outcome).toBe('posted')
+      expect(m.verbs('decision_post')).toHaveLength(1)
+      expect(Object.keys(m.card())).toEqual(['title', 'body', 'spec_hash'])
+      expect(m.verbs('decision_post')[0]).not.toHaveProperty('detail')
+    }
+  })
+
+  it('is never made again: the task edited since the filing, the card posted again with the texts of the filing', async () => {
+    const first = mxd(TAKES)
+    const r = await file(first, { prompt: 'új' })
+    io.writeScheduledTask(TASK, { prompt: 'edited by hand' })
+    const again = mxd(TAKES)
+    await postApprovalToGromzo(db.getApproval(r.id)!, 'hu', again.deps)
+    expect(again.verbs('decision_post')[0]!.detail).toBe(first.verbs('decision_post')[0]!.detail)
+    expect(sent(again).texts[0].before.lines).toEqual(['check things'])
+  })
+
+  it('changed in the store, or none stored: the card goes out without it', async () => {
+    for (const sql of ["detail_json = replace(detail_json, 'check', 'chekc')", 'detail_json = NULL, detail_sha256 = NULL']) {
+      const r = await file(mxd(TAKES), { prompt: 'új' })
+      expect(db.getDb().prepare(`UPDATE schedule_change_specs SET ${sql} WHERE approval_id = ?`).run(r.id).changes).toBe(1)
+      const m = mxd(TAKES)
+      expect(await postApprovalToGromzo(db.getApproval(r.id)!, 'hu', m.deps)).toBe('posted')
+      expect(Object.keys(m.card())).toEqual(['title', 'body', 'spec_hash'])
+      expect(m.verbs('decision_post')[0]).not.toHaveProperty('detail')
+    }
+  })
+
+  it('too large to attach: the proposal is filed and its card goes out without it', async () => {
+    io.writeScheduledTask(TASK, { prompt: Array(20_001).fill('x').join('\n') })
+    const m = mxd(TAKES)
+    const r = await file(m, { prompt: `${Array(20_001).fill('x').join('\n')}\ny` })
+    expect([r.status, r.outcome]).toEqual([201, 'posted'])
+    expect(stored(r.id)).toEqual({ detail_json: null, detail_sha256: null })
+    expect(Object.keys(m.card())).toEqual(['title', 'body', 'spec_hash'])
+  })
+
+  it('a card that fills the row leaves no room for the sum: it goes out whole, without the attachment', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const probe = mxd()
+    await file(probe, { prompt: 'x' })
+    const room = LIMIT - mxdBytes(probe.card())
+    const sum = 'detail_sha256'.length + 64
+    for (const [free, attached] of [[sum, true], [sum - 1, false]] as const) {
+      const m = mxd(TAKES)
+      const r = await file(m, { prompt: 'x'.repeat(1 + room - free) })
+      expect([r.status, r.outcome]).toEqual([201, 'posted'])
+      expect('detail_sha256' in m.card()).toBe(attached)
+    }
+  })
+
+  it('the largest attachment with the largest card stays under mxd\'s 3 MiB line', () => {
+    const fields = { title: 't', body: '\u0001'.repeat(LIMIT), spec_hash: 'a'.repeat(64), detail_sha256: 'b'.repeat(64) }
+    const line = JSON.stringify({ verb: 'decision_post', id: 'x'.repeat(64), row: 'approval', kind: 'schedule_change', fields, expires_in: 86400, detail: Buffer.alloc(DETAIL_MAX_BYTES).toString('base64') })
+    expect(Buffer.byteLength(line)).toBeLessThan(3 * 1024 * 1024)
+  })
+
+  it('a store from before the attachment gets the two columns, and its rows stay', () => {
+    const path = join(tmpHome, 'old.db')
+    db.initDatabase(path)
+    db.getDb().exec('ALTER TABLE schedule_change_specs DROP COLUMN detail_json; ALTER TABLE schedule_change_specs DROP COLUMN detail_sha256')
+    db.getDb().exec("INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at) VALUES ('old', 't', '{}', 'c', 'b', 'samu', 1)")
+    db.initDatabase(path)
+    expect(stored('old')).toEqual({ detail_json: null, detail_sha256: null })
   })
 })
 

@@ -435,19 +435,20 @@ export async function probeDecisions(call: MxdDashCall): Promise<DecisionsCapabi
   return (await probeDecisionsAccepts(call)).cap
 }
 /** GDECSTALECORE1218 (Samu 45733 2, marveen-mxd #149): the same probe, and whether decision_post takes the row's own
- *  expiry: every decision_get answer of an mxd that does names it in "accepts". An older mxd never gets the field (its
- *  dash.sock refuses an unknown field). */
-export async function probeDecisionsAccepts(call: MxdDashCall): Promise<{ cap: DecisionsCapability, expiresIn: boolean }> {
+ *  expiry and the card's attachment (GAPPRDETSRV1223): every decision_get answer of an mxd that does names them in
+ *  "accepts". An older mxd never gets such a field (its dash.sock refuses an unknown field). */
+export async function probeDecisionsAccepts(call: MxdDashCall): Promise<{ cap: DecisionsCapability, expiresIn: boolean, detail: boolean }> {
   try {
     const r = await call({ verb: 'decision_get', id: `probe-${randomBytes(8).toString('hex')}` })
-    const expiresIn = Array.isArray(r.accepts) && r.accepts.includes('expires_in')
-    if (r.ok === true) return { cap: 'ready', expiresIn }
+    const takes = (field: string): boolean => Array.isArray(r.accepts) && r.accepts.includes(field)
+    const ready = { cap: 'ready', expiresIn: takes('expires_in'), detail: takes('detail') } as const
+    if (r.ok === true) return ready
     const code = errorCode(r)
-    if (code === 'unknown_id') return { cap: 'ready', expiresIn }
-    if (code === 'unknown_verb') return { cap: 'old_mxd', expiresIn: false }
-    return { cap: 'unavailable', expiresIn: false }
+    if (code === 'unknown_id') return ready
+    if (code === 'unknown_verb') return { cap: 'old_mxd', expiresIn: false, detail: false }
+    return { cap: 'unavailable', expiresIn: false, detail: false }
   } catch {
-    return { cap: 'unavailable', expiresIn: false }
+    return { cap: 'unavailable', expiresIn: false, detail: false }
   }
 }
 
@@ -457,14 +458,17 @@ export const DECISION_EXPIRES_IN_MAX_S = 7 * 24 * 3600
 
 export type DecisionPostResult = { ok: true, hash: string } | { ok: false, code: string }
 /** Posts an approval row (options: mxd's own approve/reject). The reply's hash is mxd's, over the canonical row.
- *  expiresIn (seconds, GDECSTALECORE1218): the row's own open time, sent only to an mxd that names it in "accepts". */
-export async function postDecision(call: MxdDashCall, id: string, kind: string, fields: Record<string, string>, expiresIn?: number): Promise<DecisionPostResult> {
+ *  expiresIn (seconds, GDECSTALECORE1218): the row's own open time, sent only to an mxd that names it in "accepts".
+ *  detail (GAPPRDETSRV1223): the card's attachment, on the same terms; fields then hold its detail_sha256. */
+export async function postDecision(call: MxdDashCall, id: string, kind: string, fields: Record<string, string>, expiresIn?: number, detail?: Buffer): Promise<DecisionPostResult> {
   const keys = Object.keys(fields)
   if (!DECISION_ID_RE.test(id) || !DECISION_KEY_RE.test(kind) || keys.length === 0 || keys.length > 12 || !keys.every((k) => DECISION_KEY_RE.test(k))) return { ok: false, code: 'bad_request' }
   if (expiresIn !== undefined && !(Number.isSafeInteger(expiresIn) && expiresIn >= DECISION_EXPIRES_IN_MIN_S && expiresIn <= DECISION_EXPIRES_IN_MAX_S)) return { ok: false, code: 'bad_request' }
-  const r = await call(expiresIn === undefined
-    ? { verb: 'decision_post', id, row: 'approval', kind, fields }
-    : { verb: 'decision_post', id, row: 'approval', kind, fields, expires_in: expiresIn })
+  const r = await call({
+    verb: 'decision_post', id, row: 'approval', kind, fields,
+    ...(expiresIn === undefined ? {} : { expires_in: expiresIn }),
+    ...(detail === undefined ? {} : { detail: detail.toString('base64') }),
+  })
   if (r.ok !== true) return { ok: false, code: errorCode(r) }
   return typeof r.hash === 'string' && DECISION_HASH_RE.test(r.hash) ? { ok: true, hash: r.hash } : { ok: false, code: 'bad_reply' }
 }

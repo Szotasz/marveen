@@ -24,7 +24,8 @@ import { GROMZO_KINDS, MXD_ROW_MAX_BYTES, gromzoRowBytes, postApprovalToGromzo }
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody } from './schedule-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
 import { oneLine } from '../approval-envelope.js'
-import { SERVER_MARK, changedLines, quoted, quotedLines } from './text-change-lines.js'
+import { SERVER_MARK, changedLines, quoted, quotedLines, textChange } from './text-change-lines.js'
+import { detailBytes, type ScheduleChangeDetail } from './schedule-change-detail.js'
 
 export { SCHEDULE_CHANGE_CATEGORY, verifiedScheduleChangeText } from './schedule-change-spec.js'
 /** The owner decides at his own pace: the approvals' default timeout (DEFAULT_TIMEOUT_MINUTES). */
@@ -109,19 +110,46 @@ function shownValue(v: unknown, lang: ApprovalLang): string {
   return typeof v === 'string' ? `"${v === '' ? '' : quoted(v, lang).replace(/"/g, '\\"')}"` : String(v)
 }
 
+/** The same value in the attachment, where it stands alone: without the quotes, unless it could be read as something else
+ *  (no value, a quoted one, or two values with an arrow between them). */
+function plainValue(v: unknown, lang: ApprovalLang): string {
+  return typeof v === 'string' && !/^$|^\(|["→]|->/.test(v) ? quoted(v, lang) : shownValue(v, lang)
+}
+
 const lineCount = (text: string): number => text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
 
 /** The owner's text (GAPPROVALSUMMARY1223): the server's facts, the agent's own summary marked as such, then the change as
  *  the server works it out, and the check code last. Of the prompt only the changed lines, never cut; a command always
  *  whole, an unchanged one too: it is what will run.
- *  script: the very bytes preCheckSha256 was taken from; never re-read here, or the file could be swapped in between. */
-export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<string, unknown>, requestedBy: string, hash: string, lang: ApprovalLang, script: Buffer | null): string {
+ *  script: the very bytes preCheckSha256 was taken from; never re-read here, or the file could be swapped in between.
+ *  detail (GAPPRDETSRV1223): the same in parts, and the whole old and new prompt, for the Gromzo app's own layout of the
+ *  card; made in the same walk as the text, so the two cannot differ. deadline: seconds, only in the detail. */
+export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<string, unknown>, requestedBy: string, hash: string, lang: ApprovalLang, script: Buffer | null, deadline: number): { text: string; detail: ScheduleChangeDetail } {
   const hu = lang === 'hu'
   const { changes } = spec
   const keys = Object.keys(changes).sort()
   const text = (v: unknown): string => (typeof v === 'string' ? v : '')
   const head = (k: string, rest: string): string => `${SERVER_MARK}${fieldName(k, lang)}${rest}`
   const same = hu ? 'nem változik' : 'does not change'
+  const label = (k: string): string => FIELD_LABELS[k]?.[lang] ?? k
+  const marked = <M extends string>(value: string, mark: M): Array<[M, string]> => value.split('\n').map((l) => [mark, quoted(l, lang)])
+  const whole = (value: string): { chars: number; lines: string[] } => ({ chars: [...value].length, lines: value.split('\n').map((l) => quoted(l, lang)) })
+  const detail: ScheduleChangeDetail = {
+    v: 1,
+    lang,
+    facts: [
+      { label: hu ? 'Feladat' : 'Task', value: spec.task },
+      { label: hu ? 'Ügynök' : 'Agent', value: plainValue(current.agent, lang) },
+      { label: hu ? 'Kérte' : 'Requested by', value: plainValue(requestedBy, lang) },
+      { label: hu ? 'Ezt írja át' : 'Rewrites', value: keys.map(label).join(', ') },
+    ],
+    summary: spec.summary === undefined ? null : { by: plainValue(requestedBy, lang), text: quoted(spec.summary, lang) },
+    changes: [],
+    runs: [],
+    texts: [],
+    deadline,
+    code: hash.slice(0, 8),
+  }
   const out = [
     `${hu ? 'Ütemezett feladat módosítása' : 'Scheduled task change'}: ${spec.task}`,
     `${hu ? 'Ügynök' : 'Agent'}: ${shownValue(current.agent, lang)}`,
@@ -136,29 +164,39 @@ export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<s
     if (k === 'prompt' || k === 'command') continue
     const [was, will] = [shownValue(current[k], lang), shownValue(changes[k], lang)]
     out.push(head(k, was === will ? `: ${was}, ${same}` : `: ${was} -> ${will}`))
+    detail.changes.push({ field: k, label: label(k), before: plainValue(current[k], lang), after: plainValue(changes[k], lang) })
   }
   const [command, nextCommand] = [text(current.command), text(changes.command ?? current.command)]
   if (command !== nextCommand) {
     out.push(head('command', hu ? ', a mostani (-) és az új (+), teljes egészében:' : ', the present (-) and the new one (+), in full:'))
     out.push(quotedLines(command, '-', lang).join('\n'), quotedLines(nextCommand, '+', lang).join('\n'))
+    detail.runs.push({ field: 'command', label: label('command'), lines: [...marked(command, '-'), ...marked(nextCommand, '+')] })
   } else if ((changes.type ?? current.type) === 'command' || 'command' in changes) {
     out.push(head('command', `, ${same}:`), quotedLines(command, '=', lang).join('\n'))
+    detail.runs.push({ field: 'command', label: label('command'), lines: marked(command, '=') })
   }
   const [prompt, nextPrompt] = [text(current.prompt), text(changes.prompt ?? current.prompt)]
   if (prompt !== nextPrompt) {
     out.push(head('prompt', hu ? ', a törölt (-) és az új (+) sorok; a sorszám a mostani szövegé:' : ', the removed (-) and the new (+) lines; the numbers are of the present text:'))
-    out.push(changedLines(prompt, nextPrompt, lang).join('\n'))
+    const change = textChange(prompt, nextPrompt, lang)
+    out.push(changedLines(change, lang).join('\n'))
+    detail.changes.push({ field: 'prompt', label: label('prompt'), unchanged: change.unchanged, blocks: change.blocks })
+    detail.texts.push({ field: 'prompt', label: label('prompt'), before: whole(prompt), after: whole(nextPrompt) })
   } else if (prompt || 'prompt' in changes) {
     out.push(head('prompt', `: ${same}, ${lineCount(prompt)} ${hu ? 'sor' : lineCount(prompt) === 1 ? 'line' : 'lines'}`))
+    detail.changes.push({ field: 'prompt', label: label('prompt'), unchanged: lineCount(prompt), blocks: [] })
   }
   if (spec.preCheckSha256) {
     const sha = spec.preCheckSha256.slice(0, 16)
     out.push(`${SERVER_MARK}${hu
       ? `A preCheck-szkript tartalma kötve (sha256 ${sha}), ha eltér, nem fut le. A szkript:`
       : `The preCheck script's bytes are bound (sha256 ${sha}); if they differ, nothing is applied. Script:`}`)
-    if (script) out.push(quotedLines(script.toString('utf8'), '|', lang).join('\n'))
+    if (script) {
+      out.push(quotedLines(script.toString('utf8'), '|', lang).join('\n'))
+      detail.runs.push({ field: 'preCheck', label: label('preCheck'), lines: marked(script.toString('utf8'), '|') })
+    }
   }
-  return [...out, '', `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`].join('\n')
+  return { text: [...out, '', `${hu ? 'Ellenőrző kód' : 'Check code'}: ${detail.code}`].join('\n'), detail }
 }
 
 /** GAPPROVALSUMMARY1223: the agent's own words on the card. */
@@ -220,7 +258,9 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
   const id = randomUUID()
   const now = Math.floor(Date.now() / 1000)
   const timeoutAt = now + SCHEDULE_CHANGE_TIMEOUT_S
-  const description = renderScheduleChange(spec, current as unknown as Record<string, unknown>, requestedBy, hash, lang, bytes)
+  const { text: description, detail } = renderScheduleChange(spec, current as unknown as Record<string, unknown>, requestedBy, hash, lang, bytes, timeoutAt)
+  const attachment = detailBytes(detail)
+  if (!attachment) logger.warn({ approvalId: id, task }, 'schedule_change: the card goes out without its attachment (too large)')
   // GSCHEDCHGKIND1223 (Samu 51564): with Gromzo, a proposal whose card mxd would refuse as too large is refused here. It
   // is never cut: the owner approves only what is shown in full.
   if (gromzoSource !== null) {
@@ -237,8 +277,8 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
     if (open.length >= SCHEDULE_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === requestedBy).length >= SCHEDULE_CHANGE_MAX_OPEN_PER_REQUESTER) return false
     createApproval({ id, agent_id: requestedBy, category: SCHEDULE_CHANGE_CATEGORY, action_description: description, action_payload: null, timeout_at: timeoutAt, content_hash: hash })
     getDb().prepare(`
-      INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, task, json, hash, spec.base_hash, requestedBy, now)
+      INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at, detail_json, detail_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, task, json, hash, spec.base_hash, requestedBy, now, attachment?.toString('utf8') ?? null, attachment && sha256Bytes(attachment))
     return true
   })()
   if (!filed) return { status: 429, body: { error: 'Too many open schedule_change proposals; wait for the owner to decide the open ones.' } }

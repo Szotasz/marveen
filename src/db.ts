@@ -2084,6 +2084,7 @@ export function initDatabase(dbPathOverride?: string): void {
   // SCHEDPROPOSAL1126: the stored proposal behind a schedule_change approval (schedule-change-approval.ts). spec_json is
   // the canonical {task, base_hash, changes} the owner was shown, content_hash its sha256 (equal to the approvals row's),
   // base_hash the task's registry hash when it was filed. A security table, like agent_create_specs.
+  // GAPPRDETSRV1223: detail_json is the Gromzo card's attachment as filed, detail_sha256 the sum of its bytes; null: none.
   db.exec(`
     CREATE TABLE IF NOT EXISTS schedule_change_specs (
       approval_id TEXT PRIMARY KEY,
@@ -2095,9 +2096,14 @@ export function initDatabase(dbPathOverride?: string): void {
       created_at INTEGER NOT NULL,
       consumed_at INTEGER,
       outcome TEXT,
-      outcome_at INTEGER
+      outcome_at INTEGER,
+      detail_json TEXT,
+      detail_sha256 TEXT
     )
   `)
+  for (const col of ['detail_json TEXT', 'detail_sha256 TEXT']) {
+    try { db.exec(`ALTER TABLE schedule_change_specs ADD COLUMN ${col}`) } catch { /* already exists */ }
+  }
   // VOICEACTION1204: the stored text behind a voice_action approval (voice-action-approval.ts). spec_json is the
   // canonical {text, requested_by, conv_ref?} the owner was shown, content_hash its sha256 (equal to the approvals
   // row's). The consumer stamps consumed_at in the same transaction as the approval's consume, then the outcome. A
