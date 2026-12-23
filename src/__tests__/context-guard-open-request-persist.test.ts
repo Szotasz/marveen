@@ -17,6 +17,9 @@ const h = vi.hoisted(() => ({
   panes: [100] as number[] | null,
   tokens: 180_000 as number | null,
   engine: 'claude',
+  armed: true,
+  lastTurn: 0,
+  send: (async () => 'sent') as () => Promise<string>,
   restarts: 0,
   directives: [] as string[],
   warn: [] as Array<{ why?: string }>,
@@ -31,7 +34,7 @@ vi.mock('../web/heavy-job-owner.js', async (orig) => ({
 }))
 vi.mock('../web/context-guard-store.js', async () => {
   const { normalizeContextGuardConfig } = await import('../context-guard.js')
-  return { readContextGuardConfig: () => normalizeContextGuardConfig({ enabled: true, limitTokens: 200_000 }) }
+  return { readContextGuardConfig: () => normalizeContextGuardConfig({ enabled: h.armed, saturationRestart: h.armed, limitTokens: 200_000 }) }
 })
 vi.mock('../web/agent-process.js', () => ({
   withTmuxBatch: (fn: () => unknown) => fn(),
@@ -45,7 +48,11 @@ vi.mock('../web/agent-process.js', () => ({
   clearSaturationBannerOverride: () => {},
   tmuxInvocationFor: (args: string[]) => ({ file: 'tmux', args }),
 }))
-vi.mock('../web/system-directive.js', () => ({ sendSystemDirective: async (_n: string, _s: string, text: string) => { h.directives.push(text); return 'sent' } }))
+vi.mock('../web/system-directive.js', () => ({ sendSystemDirective: async (_n: string, _s: string, text: string) => {
+  const outcome = await h.send()
+  if (outcome === 'sent') h.directives.push(text)
+  return outcome
+} }))
 vi.mock('../web/channel-monitor.js', () => ({
   hardRestartMarveenChannels: () => ({ ok: true }), lastMainRespawnAt: () => null, MARVEEN_POST_RESPAWN_GRACE_MS: 0, markAgentRestartPending: () => {},
 }))
@@ -64,7 +71,7 @@ vi.mock('../web/main-transcript-root.js', () => ({ configDirFor: () => undefined
 vi.mock('../web/active-model.js', () => ({
   readContextTokensFromProjectDir: () => h.tokens,
   readActiveModelFromProjectDir: () => null,
-  readTranscriptMtimeFromProjectDir: () => T0,
+  readTranscriptMtimeFromProjectDir: () => h.lastTurn,
   readTranscriptTailFromProjectDir: () => null,
   readLastTurnActivityMs: () => null,
 }))
@@ -108,7 +115,7 @@ beforeEach(() => {
   mkdirSync(join(ROOT, 'agents', 'boni'), { recursive: true })
   vi.useFakeTimers()
   vi.setSystemTime(new Date(T0))
-  Object.assign(h, { panes: [100], tokens: 180_000, engine: 'claude', restarts: 0, directives: [], warn: [] })
+  Object.assign(h, { panes: [100], tokens: 180_000, engine: 'claude', armed: true, lastTurn: T0, send: async () => 'sent', restarts: 0, directives: [], warn: [] })
 })
 afterEach(() => {
   clearInterval(timer)
@@ -154,7 +161,6 @@ describe('an open handoff request across a dashboard restart', () => {
 
   it.each([
     ['the session was replaced', () => { h.panes = [200] }, 'session replaced'],
-    ['the session cannot be read', () => { h.panes = null }, 'session not readable'],
     ['the agent moved to an unguarded engine', () => { h.engine = 'codex' }, 'engine not guarded'],
     ['the request is old', () => { vi.setSystemTime(kept().boni!.state.deadlineMs + 30 * MIN) }, 'too old'],
   ])('dropped with a warning when %s', async (_case, change, why) => {
@@ -163,6 +169,29 @@ describe('an open handoff request across a dashboard restart', () => {
     const next = await bootDashboard()
     expect(next.getHardGuardPhase('boni')).toBe('idle')
     expect(h.warn.map((w) => w.why)).toContain(why)
+    expect(kept()).toEqual({})
+  })
+
+  it('a session that cannot be read at start is tried once more by the first sweep', async () => {
+    await requested()
+    h.panes = null
+    await bootDashboard()
+    expect(kept()).toHaveProperty('boni')
+    h.panes = [100]
+    h.tokens = 90_000
+    await minutes(10)
+    expect(withdrawn()).toHaveLength(1)
+    expect(h.warn.map((w) => w.why)).not.toContain('session not readable')
+  })
+
+  it('still unreadable then: dropped with a warning', async () => {
+    await requested()
+    h.panes = null
+    h.tokens = 90_000
+    const next = await bootDashboard()
+    await minutes(5)
+    expect(next.getHardGuardPhase('boni')).toBe('idle')
+    expect(h.warn.map((w) => w.why)).toContain('session not readable')
     expect(kept()).toEqual({})
   })
 
@@ -197,6 +226,98 @@ describe('an open handoff request across a dashboard restart', () => {
     runner.endHandoffRequestOnFreshRestart('boni')
     expect(kept()).toEqual({})
   })
+})
+
+// Dani 52188: the file follows the state only once the directive landed.
+describe('the dashboard stops, or the send fails, before the directive reached the agent', () => {
+  const never = () => new Promise<string>(() => {})
+
+  it('stopped while the request is being sent: the next process asks, and does not restart unasked', async () => {
+    h.send = never
+    const runner = await bootDashboard()
+    await minutes(5)
+    expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
+    expect(kept()).toEqual({})
+    h.send = async () => 'sent'
+    await bootDashboard()
+    await minutes(5)
+    expect(requests()).toBe(1)
+    expect(h.restarts).toBe(0)
+    expect(kept()).toHaveProperty('boni')
+  })
+
+  it.each([
+    ['was refused', async () => 'busy'],
+    ['threw', async () => { throw new Error('tmux') }],
+  ])('the request %s: later sweeps do not keep it either', async (_case, send) => {
+    h.send = send
+    const runner = await bootDashboard()
+    await minutes(10)
+    expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
+    expect(kept()).toEqual({})
+  })
+
+  it('stopped while the withdrawal is being sent: the next process withdraws it', async () => {
+    await requested()
+    h.tokens = 90_000
+    h.send = never
+    await minutes(10)
+    expect(kept()).toHaveProperty('boni')
+    h.send = async () => 'sent'
+    await bootDashboard()
+    await minutes(10)
+    expect(withdrawn()).toHaveLength(1)
+    expect(h.restarts).toBe(0)
+    expect(kept()).toEqual({})
+  })
+
+  it('a withdrawal that failed is not sent again: the request is gone at once', async () => {
+    const runner = await bootDashboard()
+    await minutes(5)
+    h.tokens = 90_000
+    h.send = async () => 'busy'
+    for (let i = 0; i < 15 && runner.getHardGuardPhase('boni') === 'await-handoff'; i++) await minutes(1)
+    expect(runner.getHardGuardPhase('boni')).toBe('cooldown')
+    expect(kept()).toEqual({})
+  })
+
+  it('a request ended from outside while it is being sent is not kept when the send lands', async () => {
+    let land = (_: string) => {}
+    h.send = () => new Promise((r) => { land = r })
+    const runner = await bootDashboard()
+    await minutes(5)
+    runner.endHandoffRequestOnFreshRestart('boni')
+    land('sent')
+    await minutes(0)
+    expect(requests()).toBe(1)
+    expect(kept()).toEqual({})
+  })
+})
+
+it('a second request in the sequence is on its way: the file keeps the first one, and a restart from outside ends it at once', async () => {
+  const runner = await bootDashboard()
+  await minutes(5)
+  const first = kept()
+  const asked = Date.now()
+  h.tokens = 170_000
+  await minutes(8)
+  writeFileSync(HANDOFF, '# handoff\n')
+  utimesSync(HANDOFF, asked / 1000 + 1, asked / 1000 + 1)
+  h.lastTurn = asked + 7 * MIN // worked on after the handoff: the guard asks for a refresh
+  let sends = 0
+  h.send = () => { sends++; return new Promise(() => {}) }
+  await minutes(1)
+  expect(sends).toBe(1)
+  expect(kept()).toEqual(first)
+  runner.endHandoffRequestOnFreshRestart('boni')
+  expect(kept()).toEqual({})
+})
+
+it('a guard switched off ends the persisted request', async () => {
+  await requested()
+  h.armed = false
+  await minutes(5)
+  expect(kept()).toEqual({})
 })
 
 describe('parseOpenRequests', () => {

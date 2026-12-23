@@ -94,10 +94,12 @@ export function writeOpenRequests(map: OpenRequestMap, path: string = OPEN_REQUE
   atomicWriteFileSync(path, JSON.stringify(map, null, 2))
 }
 
+export const SESSION_NOT_READABLE = 'session not readable'
+
 /** Why a persisted request may not be taken up, or null when it may. `panes`: the session's now, null = not readable. */
 export function requestDropReason(req: OpenRequest, panes: number[] | null, nowMs: number): string | null {
   if (nowMs >= req.state.deadlineMs + OPEN_REQUEST_TTL_MS) return 'too old'
-  if (!panes) return 'session not readable'
+  if (!panes) return SESSION_NOT_READABLE
   if (sessionReplaced(req.panes, panes)) return 'session replaced'
   return null
 }
