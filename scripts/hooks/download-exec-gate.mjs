@@ -407,9 +407,10 @@ export function runs(cmd, args) {
 // ---------------------------------------------------------------------------------------------------------------
 // Packages (d)
 
-// `npm it` (install-test) and `npm link <pkg>` install too (Samu B6)
+// `npm it` (install-test) and `npm link <pkg>` install too (Samu B6). npm takes a command by any beginning only it has, and in
+// camel case (its own table, cmd-list.js, 10.9.8)
 const NPM_INSTALL = { npm: new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal', 'isntall', 'add',
-  'it', 'install-test', 'link', 'ln']),
+  'it', 'install-test', 'install-t', 'install-te', 'install-tes', 'installT', 'installTe', 'installTes', 'installTest', 'link', 'lin', 'ln']),
   pnpm: new Set(['add', 'install', 'i']), yarn: new Set(['add']), bun: new Set(['add', 'a', 'install', 'i']) }
 // The options whose next word is their value, per tool: an entry the tool reads as a plain flag hides a package
 // (`pnpm add -w x`, `npm install -p x`). npm 11 and pip 26.3 from their own parsers, uv and bun from their help (`-p` is uv pip's --python).
@@ -479,13 +480,16 @@ const PIP_STEER_ARG = /^--(?:proxy|cert|client-cert|trusted-host|index-url|extra
 const PIP_STEER_ENV = /^(?:PIP_|UV_|PYTHONHTTPSVERIFY)/i
 const NPM_CONFIG_FILES = ['.npmrc', '.yarnrc', '.yarnrc.yml', 'bunfig.toml', '.bunfig.toml']
 // A key in every form the tools read (measured with npm 10, pip 24, uv 0.13): quoted, `:` for `=`, `_` for `-`, a `--`
-// or a TOML table before it, yarn 1's `registry "<url>"`. An escape or `${...}` inside a key can spell any name: it steers.
+// (yarn 1's `--install.registry` too) or a TOML table before it, yarn 1's `registry "<url>"`. An escape or `${...}` inside a
+// key can spell any name: it steers.
 const configLine = (names, tables) => new RegExp(
-  `^\\s*["']?(?:--|(?:pip|install)["']?\\s*\\.\\s*["']?)?(?:${names})["']?(?:\\s*\\[\\])?(?:\\s*[=:]|[ \\t]+\\S)`
+  `^\\s*["']?(?:--(?:[\\w-]+\\.)*|(?:pip|install)["']?\\s*\\.\\s*["']?)?(?:${names})["']?(?:\\s*\\[\\])?(?:\\s*[=:]|[ \\t]+\\S)`
   + `|^\\s*\\[+\\s*["']?(?:${tables})["']?\\s*\\]|^\\s*"[^"\\r\\n]*\\\\[^\\r\\n]*=|^[^=\\r\\n]*\\$\\{[^=\\r\\n]*=`, 'mi')
 // userconfig and globalconfig name another config file; node-options, script-shell, git and yarn-path name code to run
 const NPM_CONFIG_LINE = configLine('(?:@[^:\\s"\']+:)?registry|(?:https?-)?proxy|cafile|ca|strict-ssl|npmRegistryServer|httpsProxy|httpProxy'
-  + '|npmScopes|userconfig|globalconfig|node-options|script-shell|git|yarn-?path', 'install(?:\\.scopes)?')
+  + '|npmScopes|npmRegistries|networkSettings|httpsCaFilePath|unsafeHttpWhitelist|userconfig|globalconfig|node-options|script-shell|git|yarn-?path'
+  // bunfig.toml: `install.scopes.x = `, `scopes = {`, `install = {` (measured with bun)
+  + '|install|scopes(?:\\s*\\.[^=\\r\\n]*)?', 'install(?:\\.scopes[^\\]\\r\\n]*)?')
 const PIP_CONFIG_LINE = configLine('(?:extra[-_])?index(?:[-_]url)?|default[-_]index|find[-_]links|proxy|trusted[-_]host|allow-insecure-host'
   + '|cert|client[-_]cert|(?:python|pypy)-install-mirror', '(?:tool\\.uv\\.)?index')
 const CONFIG_WRITE_NAME = /^(?:\.npmrc|npmrc|\.yarnrc(?:\.yml)?|\.?bunfig\.toml|pip\.conf|pip\.ini|uv\.toml|pyproject\.toml)$/
@@ -516,9 +520,11 @@ const DENO_REMOTE = /^(?:https?:|npm:|jsr:|data:)/i
 const VALUES = { npm: NPM_VALUE, npx: NPM_VALUE, pnpm: PNPM_VALUE, pnpx: PNPM_VALUE, yarn: words('--cwd --registry --package'),
   bun: BUN_VALUE, bunx: BUN_VALUE, uv: TOOL_VALUE, uvx: TOOL_VALUE, pipx: TOOL_VALUE, deno: DENO_VALUE }
 const valuesOf = (cmd) => (isPip(cmd) ? PIP_VALUE : VALUES[cmd])
-const NPM_VERBS = ['exec', 'x', 'dlx', 'init', 'create', 'innit', 'global']
+const NPM_EXEC = ['exec', 'exe', 'x']
+const NPM_INIT = ['init', 'ini', 'innit', 'inni', 'inn', 'create', 'creat', 'crea', 'cre', 'cr']
+const NPM_VERBS = [...NPM_EXEC, 'dlx', ...NPM_INIT, 'global']
 const VERBS = { npm: new Set([...NPM_INSTALL.npm, ...NPM_VERBS]), pnpm: new Set([...NPM_INSTALL.pnpm, ...NPM_VERBS]),
-  yarn: new Set([...NPM_INSTALL.yarn, ...NPM_VERBS]), bun: new Set([...NPM_INSTALL.bun, ...NPM_VERBS]),
+  yarn: new Set([...NPM_INSTALL.yarn, ...NPM_VERBS, 'set', 'policies']), bun: new Set([...NPM_INSTALL.bun, ...NPM_VERBS]),
   uv: words('pip tool add run'), pipx: words('install run inject upgrade'), deno: words('run compile x serve bench test install i add cache') }
 // download, wheel and lock run a source package's build too
 const verbsOf = (cmd) => (isPip(cmd) ? words('install download wheel lock') : VERBS[cmd])
@@ -526,7 +532,10 @@ const verbsOf = (cmd) => (isPip(cmd) ? words('install download wheel lock') : VE
 // Any option may take the next word as its value, and one without an entry above is not guessed to be a plain flag:
 // `pip --timeout 60 install x` was read as the subcommand `60`, which installs nothing.
 const PLAIN_FLAG = /^-[gqsvy]+$|^--(?:no-.*|global|quiet|silent|verbose|yes)$/
-const mayTakeValue = (o) => !!o?.startsWith('-') && o !== '--' && !o.includes('=') && !PLAIN_FLAG.test(o)
+// npm's options that take a word as their value behind `--no-` too (its argument parser, 10.9.8)
+const NPM_NO_VALUE = words(`--no-_auth --no-browser --no-ca --no-cert --no-cidr --no-cpu --no-diff --no-key --no-libc
+  --no-node-options --no-noproxy --no-os --no-otp --no-replace-registry-host --no-script-shell --no-workspace`)
+const mayTakeValue = (o) => !!o?.startsWith('-') && o !== '--' && !o.includes('=') && (!PLAIN_FLAG.test(o) || NPM_NO_VALUE.has(o))
 // The options npm's own table reads as plain switches (npm 10.9), so no value follows; and the runners' own.
 const NPM_SWITCH = words(`--all --allow-same-version --audit --bin-links --color --commit-hooks --description --dev --dry-run
   --engine-strict --expect-results --force --foreground-scripts --format-package-lock --fund --git-tag-version --global-style
@@ -536,6 +545,21 @@ const NPM_SWITCH = words(`--all --allow-same-version --audit --bin-links --color
   --rebuild-bundle --save --save-bundle --save-dev --save-exact --save-optional --save-peer --save-prod --shrinkwrap
   --strict-peer-deps --strict-ssl --timing --unicode --update-notifier --usage --version --versions --workspaces
   --workspaces-update --help --local --porcelain --readonly --iwr -a -d -dd -ddd -f -l -h -S -B -D -E -O -P -ws`)
+// npm reads `--all=<word>`, a value on a switch, as the switch and then the word; so it does behind `--no-` and on a beginning
+// of an option (its argument parser, 10.9.8; an option it does not know keeps the value). -> the args with those two apart
+const NPM_OPTIONS = [...NPM_SWITCH, ...NPM_VALUE, ...words(`--diff-ignore-all-space --diff-name-only --diff-no-prefix --diff-text
+  --global --no --quiet --silent --sign-git-commit --sign-git-tag --verbose --yes`)]
+const npmShort = (name) => NPM_SWITCH.has(`-${name}`)
+  || (/^[a-zA-Z?]+$/.test(name) && [...name].every((c) => /[gqsvyH?]/.test(c) || NPM_SWITCH.has(`-${c}`)))
+function npmArgs(args) {
+  return args.flatMap((a) => {
+    const [, name, word] = /^--?([^=]+)=(.+)$/.exec(a) ?? []
+    if (!word || /^(?:true|false|null)$/.test(word)) return [a]
+    const split = name.startsWith('no-') ? !NPM_NO_VALUE.has(`--${name}`)
+      : npmShort(name) || NPM_OPTIONS.some((o) => o.startsWith(`--${name}`))
+    return split ? [a.slice(0, a.indexOf('=')), word] : [a]
+  })
+}
 const RUNNER_SWITCH = { bun: words('--bun -b'), bunx: words('--bun -b'), pnpm: words('--shell-mode -c'), pnpx: words('--shell-mode -c') }
 // -> the args once per word that may be the subcommand and is one of `verbs`, that word first; none: the args as they are.
 function readings(args, values, verbs) {
@@ -631,7 +655,9 @@ function computedIn(cmd, args) {
 // home }; the steering checks run only when a name passes because it is on the owner's list.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   ;[cmd, args] = packageTool(cmd, args)
-  for (const r of verbsOf(cmd) ? toolLines(cmd, args).flatMap((line) => readings(line, valuesOf(cmd), verbsOf(cmd))) : [args]) {
+  // the args as they are too: the second reading only adds
+  const all = cmd === 'npm' || cmd === 'npx' ? [args, npmArgs(args)].filter((l, k) => !k || l.some((a, i) => a !== args[i])) : [args]
+  for (const r of verbsOf(cmd) ? all.flatMap((l) => toolLines(cmd, l)).flatMap((line) => readings(line, valuesOf(cmd), verbsOf(cmd))) : all) {
     const pkg = packageIn(cmd, r, cwds, allowed, env, ctx)
     if (pkg !== null) return pkg
   }
@@ -659,7 +685,7 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const subAt = args.findIndex((a, k) => !a.startsWith('-') && !values?.has(args[k - 1]))
   const npmSub = args[subAt]
   if (cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpx') execArgs = args
-  else if (cmd === 'npm' && ['exec', 'x'].includes(npmSub)) execArgs = args.slice(subAt + 1)
+  else if (cmd === 'npm' && NPM_EXEC.includes(npmSub)) execArgs = args.slice(subAt + 1)
   else if ((cmd === 'pnpm' || cmd === 'yarn') && npmSub === 'dlx') execArgs = args.slice(subAt + 1)
   else if (cmd === 'bun' && npmSub === 'x') execArgs = args.slice(subAt + 1)
   // a registry or index other than the default one, in the command or its environment: the spec is from elsewhere
@@ -668,19 +694,23 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   if (isNpmish && installing && (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
   if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
     const pos = positionals(args, values)
-    if (['init', 'create', 'innit'].includes(pos[0]) && pos[1] !== undefined) {
+    // yarn downloads itself from a URL, or builds itself from a repository, and runs that from then on
+    if (cmd === 'yarn' && /^(?:set version|policies set-version)$/.test(pos.slice(0, 2).join(' '))) return args.find((a) => /:\/\/|^(?:--repository=)?git@/.test(a)) ?? null
+    if (NPM_INIT.includes(pos[0]) && pos[1] !== undefined) {
       const p = createPkg(pos[1])
       return npmOk(p) ? null : p
     }
   }
   if (execArgs) {
-    // npx takes the word after an option it does not know as that option's value (npx-cli.js), so the package may be
-    // the next one: read once with that word as the package and once without it
+    // the word after an option without an entry may be its value (`npx --browser left x`) or the package (`npx --newflag x`:
+    // npm 10.9.8 runs the word after an option it does not know): read once with that word as the package and once without it
     for (let rest = execArgs; ;) {
       // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
       const at = rest.findIndex((a, k) => !a.startsWith('-') && !values.has(rest[k - 1]) && rest[k - 1] !== '-p')
       const own = at === -1 ? rest : rest.slice(0, at)
-      if (own.includes('--no-install') || own.includes('--no')) return null
+      // `--no` runs only what is installed, unless a later option or its own `false` takes it back
+      if (own.some((a) => a === '--no-install' || a === '--no') && !own.some((a) => /^-[a-z]*[yn]|^--(?:no-)*(?:y[a-z]*|no)(?:=|$)/.test(a) && a !== '--no')
+        && !(rest[at - 1] === '--no' && /^(?:false|null)$/.test(rest[at]))) return null
       const pkgs = []
       for (let k = 0; k < own.length; k++) {
         if (['-p', '--package'].includes(own[k])) pkgs.push(own[++k] ?? '')
@@ -1052,6 +1082,17 @@ function globRx(lone) {
   }
   return out
 }
+// A folder's entries, read once per decision: the readings of one command walk the same folders again and again, and the hook
+// has seconds (a command that took 4 s of them took 7 with the folder-name reading). None for a folder that cannot be read.
+const listings = new Map()
+function listing(d) {
+  if (!listings.has(d)) {
+    let ents = []
+    try { ents = readdirSync(d, { withFileTypes: true }) } catch { /* none */ }
+    listings.set(d, ents)
+  }
+  return listings.get(d)
+}
 function globWalk(abs, ledger) {
   let walked = 0
   const links = [] // symlinks met at a level the walk follows, with the pattern part their target continues at
@@ -1079,8 +1120,7 @@ function globWalk(abs, ledger) {
             if (seen.has(r)) return []
             seen.add(r)
           }
-          let ents
-          try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
+          const ents = listing(d)
           walked += ents.length
           const takesLinks = depth === 0 || follow
           if (takesLinks) for (const e of ents) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi })
@@ -1097,8 +1137,7 @@ function globWalk(abs, ledger) {
     let rx
     try { rx = new RegExp('^' + globRx(loneOf(part)) + '$') } catch { rx = { test: () => true } }
     found = found.flatMap((d) => {
-      let ents
-      try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
+      const ents = listing(d)
       walked += ents.length
       const hit = ents.filter((e) => rx.test(e.name))
       for (const e of hit) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi + 1 })
@@ -1280,6 +1319,10 @@ function qualifierKinds(g) {
   return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds,
     ...(GLOB_PARAM.test(g) ? ['code'] : [])]
 }
+// A sign of a name no expansion reads (asName), and the same sign with a backslash before it (named)
+const NAME_SIGNS = '*?[]{},\\'
+const asName = (s) => s.replace(/[*?[\]{},\\]/g, (c) => String.fromCharCode(0xE010 + NAME_SIGNS.indexOf(c)))
+const named = (s) => s.replace(/[\uE010-\uE017]/g, (c) => `\\${NAME_SIGNS[c.charCodeAt(0) - 0xE010]}`)
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
 // What enters the glob form from outside the word (a variable's value, the home) keeps its backslashes literal and its
@@ -1308,10 +1351,22 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
       return known && more ? [...new Set([...known, ...more])] : known ?? more
     })
   if (ws.includes(null)) return null
+  // a value's signs, and a brace list the word quotes, may be the letters of a folder's name (`D='app[1]'; bash "$D/s"*/x`,
+  // `'{x,y}'/x`): the word is read that way too, apart, so a name that holds one of asName's characters itself stays as it is
+  const asNames = []
+  const signed = own.includes('$') && Object.values(vars).flat().some((v) => typeof v === 'string' && /[*?[{]/.test(v))
+  const list = /\{[^{}]*,[^{}]*\}/.test(own)
+  if (signed || list) {
+    const names = { ...gv }
+    for (const k of Object.keys(vars)) names[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map((v) => (typeof v === 'string' ? asName(v) : v)), { scalar: vars[k].scalar, loop: vars[k].loop }) : typeof vars[k] === 'string' ? asName(vars[k]) : vars[k]
+    const lists = own.replace(/\{[^{}]*,[^{}]*\}/g, (x) => asName(x))
+    for (const f of [...(signed ? [own] : []), ...(list ? [lists] : [])]) asNames.push((expandWord(f, eb(home), names, { below: ledger !== null, trim: ledger !== null }) ?? []))
+  }
   const inCwd = cwds.map((c) => c.replace(/[\\*?[]/g, '\\$&'))
   // the path as written is always one of the answers: a variable's glob sign is literal where the word quotes it
   // (`D='app[1]'; bash "$D/x"`), and the glob form does not say whether it did
-  return ws.flat().flatMap((w) => braces(w, ledger !== null)).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : inCwd.map((c) => resolve(c, w))))
+  const below = (words) => words.flat().flatMap((w) => braces(w, ledger !== null))
+  return [...below(ws), ...below(asNames).map(named)].flatMap((w) => (w.startsWith('/') ? [resolve(w)] : inCwd.map((c) => resolve(c, w))))
     .flatMap((a) => [...new Set([unescapeGlob(a), ...globbed(a, ledger)])])
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
@@ -1591,7 +1646,11 @@ function markGroupBars(text) {
 // `NAME=`, blanks in place of the rest (same length), or null when no word follows one. skip: the here-document bodies.
 const ASSIGN_HEAD = /(\w+)(\[[^\n]*?\])?(\+?)=/y
 const WORD_BEHIND = /[ \t]*[^\s;&|)]/y
-function plainAssignments(text, skip = []) {
+// words the shell runs the command behind, an assignment before it included: `eval X=a cmd`, zsh's `repeat 2 cmd` and
+// `f() cmd` (measured)
+const LEAD_HEAD = /(?:eval(?=[ \t]+(?:--[ \t]+)?\w+(?:\[[^\n\]]*\])?\+?=)(?:[ \t]+--)?|repeat[ \t]+\S+(?=[ \t]+[^\s;&|)])|(?:[\w-]{1,64}(?:[ \t]+[\w-]{1,64}){0,8})?[ \t]*\(\)(?=[ \t]*[^\s;&|(){}]))/y
+// braces: a `)` or a blank inside `${...}` closes nothing
+function plainAssignments(text, skip = [], braces = false) {
   const n = text.length
   const out = text.split('')
   let found = false
@@ -1606,6 +1665,18 @@ function plainAssignments(text, skip = []) {
     while (j < n && text[j] !== c) j += escapes && text[j] === '\\' ? 2 : 1
     return j + 1
   }
+  // past the `}` that closes the `${` at i
+  const pastBrace = (i) => {
+    let depth = 0
+    for (let j = i; j < n;) {
+      const q = pastQuote(j)
+      if (q !== j) { j = q; continue }
+      if (text.startsWith('${', j)) { depth++; j += 2; continue }
+      if (text[j] === '}' && --depth === 0) return j + 1
+      j++
+    }
+    return n
+  }
   const lineEnd = (i) => { const e = text.indexOf('\n', i); return e === -1 ? n : e }
   const comment = (i) => text[i] === '#' && /[\s;&|(]/.test(text[i - 1] ?? ' ')
   // past the `)` that closes the `(` at i
@@ -1615,6 +1686,7 @@ function plainAssignments(text, skip = []) {
       if (comment(j)) { j = lineEnd(j); continue }
       const q = pastQuote(j)
       if (q !== j) { j = q; continue }
+      if (braces && text.startsWith('${', j)) { j = pastBrace(j); continue }
       if (text[j] === '(') depth++
       else if (text[j] === ')' && --depth === 0) return j + 1
       j++
@@ -1626,14 +1698,25 @@ function plainAssignments(text, skip = []) {
     const body = skip.find(([a, z]) => i >= a && i < z)
     if (body) { i = body[1]; start = true; continue }
     if (comment(i)) { i = lineEnd(i); continue }
+    if (text.startsWith('\\\n', i)) { i += 2; continue } // the shell drops it
+    LEAD_HEAD.lastIndex = i
+    const lead = start && /\S/.test(text[i]) ? LEAD_HEAD.exec(text) : null
+    if (lead) {
+      i += lead[0].length
+      out.fill(' ', i - lead[0].length, i)
+      found = true
+      continue
+    }
     ASSIGN_HEAD.lastIndex = i
     const m = start ? ASSIGN_HEAD.exec(text) : null
     if (m) {
       const value = i + m[0].length
       const array = text[value] === '('
       let end = array ? pastGroup(value) : value
-      while (!array && end < n && !/[\s;&|<>()]/.test(text[end])) { const q = pastQuote(end); end = q === end ? end + 1 : q }
-      const noValue = array || /^\$?["'\\]+\(/.test(text.slice(value, end))
+      while (!array && end < n && !/[\s;&|<>()]/.test(text[end])) { const q = pastQuote(end); end = q !== end ? q : braces && text.startsWith('${', end) ? pastBrace(end) : end + 1 }
+      end = Math.min(end, n)
+      // a quoted `(` first, or an escaped quote in `$'...'`
+      const noValue = array || /^\$?["'\\]+\(|\$'(?:[^'\\]|\\[^'])*\\'/.test(text.slice(value, end))
       if (noValue || m[2] !== undefined || m[3] !== '' || /^\d/.test(m[1])) {
         out.fill(' ', i, noValue ? end : value)
         const at = noValue ? i : value - m[1].length - 1
@@ -1675,8 +1758,10 @@ function textsOf(command, cmdVars = null) {
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
     const hereAt = lift.bodies ?? []
-    const plain = plainAssignments(lift.stripped, hereAt)
-    if (plain !== null) queue.push({ text: plain, depth: depth + 1, zsh })
+    for (const braces of lift.stripped.includes('${') ? [false, true] : [false]) {
+      const plain = plainAssignments(lift.stripped, hereAt, braces)
+      if (plain !== null) queue.push({ text: plain, depth: depth + 1, zsh })
+    }
     const read = caseBranches(zsh ? markGroupBars(lift.stripped) : lift.stripped, hereAt)
     const quoted = shellSegments(read)
     const segs = quoted
@@ -2154,6 +2239,7 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  * opts: { ledger: [{path, real}], allowed: readAllowed() shape, home }
  */
 export function decide(command, cwd, opts = {}) {
+  listings.clear()
   const cut = closedFdReading(command) // a deny in this reading denies too
   if (cut != null) { const r = decide(cut, cwd, opts); if (!r.allow) return r }
   return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)

