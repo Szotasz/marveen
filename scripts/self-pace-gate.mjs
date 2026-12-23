@@ -564,6 +564,45 @@ function pathPatternElsewhere(pattern) {
 }
 
 const bareWord = (w) => w.replace(/\$(?=['"])|["'\\]/g, '')
+const QUOTED_RX = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g
+
+/** For each word of bareWord(text) split at its blanks: that word as written, or null for a piece of a word with a blank in
+ *  it. null for all of them when that is not certain: a quote that does not close, `$'...'` (bareWord does not decode it),
+ *  a parenthesis outside the quotes of a word with a blank. */
+function wordsAsWritten(text) {
+  const own = []
+  for (const w of rawWords(text) ?? ["$''"]) {
+    const plain = w.replace(QUOTED_RX, "''")
+    const pieces = bareWord(w).split(/\s+/)
+    if (plain.includes("$''") || (pieces.length > 1 && /[()`]/.test(plain))) return null
+    own.push(...pieces.filter(Boolean).map(() => (pieces.length > 1 ? null : w)))
+  }
+  return own
+}
+
+/** The start of a command whose program is find. */
+const FIND_HEAD_RX = /^ *(?:(?:[{!]|if|then|elif|else|while|until|do|time|env|nice(?: -n ?-?\d+| -\d+)?|timeout(?: -[ks] \w+| -\S+)* \d\S*|\w+=\S*) +)*(?:(?:\/usr)?\/bin\/)?find /
+
+/** Is the word at `i` surely the pattern of a find's own test? Only when find is the program of the command it stands in and
+ *  no -exec comes before it: `cat -- -path link/.inb*` and `find . -exec cat -- -path link/.inb* \;` read the file.
+ *  `own`: wordsAsWritten. */
+function patternOfFind(own, i) {
+  if (!own?.[i] || !own[i - 1]) return false
+  // the commands still open before the word, the innermost last (`ls $(find . -path`)
+  const open = ['']
+  for (const w of own.slice(0, i)) {
+    const plain = w?.replace(QUOTED_RX, (q) => bareWord(q).replace(/[\s()`;|&]/g, '_')) ?? '_'
+    for (const part of plain.split(/([()`;|]|(?<![<>])&)/)) {
+      if (part === '`') return false
+      if (part === '(') open.push('')
+      else if (part !== ')') open.push(/^[;|&]$/.test(part) ? (open.pop(), '') : open.pop() + part)
+      else if (open.length < 2) return false
+      else open.pop()
+    }
+    open.push(`${open.pop()} `)
+  }
+  return FIND_HEAD_RX.test(open.at(-1)) && !/ -(?:exec|ok)(?:dir)? /.test(open.at(-1))
+}
 
 /** The words of one command as written, or null when a quote in it does not close. */
 function rawWords(text) {
@@ -672,11 +711,19 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
   const unquoted = bareWord(raw)
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
   // the text patterns are taken out before the values go in: a quote inside a value quotes nothing
-  const words = (ownText ? bareWord(substituteDefinite(withoutTextPatterns(String(seg ?? '')), definite)) : unquoted).split(/\s+/)
+  const text = ownText ? substituteDefinite(withoutTextPatterns(String(seg ?? '')), definite) : raw
+  const words = bareWord(text).split(/\s+/).filter(Boolean)
+  // For the exception below: a piece of `"a -path "x` is no word of its own. At an odd blank rawWords splits and the shell
+  // does not: no exception at all.
+  const own = /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
   const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
   // `node_modules/../store` goes into a folder and out again: find prints both names, so a spelled folder proves
-  // nothing. The `..` a word starts with leads into no folder it names.
-  const backsOut = words.some((w) => /(?:^|\/)\.\.(?![\w.-])/.test(w.replace(/^(?:\.\.?(?:\/+|$))+/, '')))
+  // nothing. The `..` a word starts with leads into no folder it names. A brace list next to a dot may spell the `..`
+  // (`{..,}`, `.{.,}`), -files0-from takes the folders from a file, and a folder of the reading process
+  // (`/proc/self/cwd`, `/dev/fd/3`) may be the store; the plain exclusion `/proc/*` names none.
+  const backsOut = words.some((w) => /(?:^|\/)\.\.(?![\w.-])/.test(w.replace(/^(?:\.\.?(?:\/+|$))+/, ''))
+    || (/\{\S*,/.test(w) && /[{,}]\.\.|(?:\.(?=[{,}])|(?<=[{,}])\.).*(?:\.(?=[{,}])|(?<=[{,}])\.)/.test(w))
+    || w === '-files0-from' || /(?:^|\/)(?:proc\/+(?!\*?$)|dev\/+fd)/.test(w))
   for (let i = 0; i < words.length; i++) {
     // grep's --include=.* picks files by name, dotfiles too
     const w = (grep && /^--inc[a-z]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
@@ -686,7 +733,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
     // match the leading dot with any pattern.
     const afterFindName = /^-(?:i?name|(i?path|i?wholename))$/.exec(words[i - 1] ?? '')
     if (!afterFindName && !last.startsWith('.')) continue
-    if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w)) continue
+    if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w) && patternOfFind(own, i)) continue
     const rx = globComponentRegex(last)
     if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
   }

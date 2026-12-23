@@ -321,6 +321,12 @@ describe('guards on the source', () => {
     "cat a.txt | sed -e 's|k: .* |k|' -e '3d'",
     // a `..` that only leads up from where the command stands is in no spelled folder
     "find ../app -not -path '*/node_modules/*' -name '*.ts'",
+    "timeout 20 find . -path '*/node_modules/*' -prune -o -name '*.{ts,js}' -print",
+    "D=/x; if /usr/bin/find $D -not -path '*/dist/*' -exec grep -l x {} +; then echo y; fi",
+    "n=$(find . \\( -name a -o -name b \\) -print | wc -l); m=$(find . -name '*.ts' -not -path '*/dist/*' | wc -l)",
+    `find "$(git rev-parse --show-toplevel)" -not -path '*/node_modules/*' -name '*.ts'`,
+    "ls -t $(find / -name x.csv -not -path '/proc/*' 2>/dev/null)",
+    "D=$(find . -type d \\( -name a -o -name b \\) -not -path './output/*' 2>/dev/null)",
   ])('a harmless pattern is free: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(false)
   })
@@ -335,6 +341,18 @@ describe('guards on the source', () => {
     "find ./node_modules/../store -path '*/node_modules/*' -exec cat {} +",
     "find ./node_modules/.bin/../../store -path './node_modules/*' -exec cat {} +",
     'cat -- -path ./node_modules/../store/.inb*',
+    "find ./node_modules/{..,}/store -path '*/node_modules/*' -exec cat {} +",
+    "find ./node_modules/.{.,}/store -path '*/node_modules/*' -exec cat {} +",
+    "find ./node_modules/{,x}../store -path '*/node_modules/*' -exec cat {} +",
+    "find ./node_modules/$'\\x2e\\x2e'/store -path '*/node_modules/*' -exec cat {} +",
+    "printf 'node_modules/../store\\0' | find -files0-from - -path '*/node_modules/*' -exec cat {} +",
+    // -path is find's own test only in a find, before an -exec: elsewhere the word is a file that is read
+    `cat -- -path /proc/self/root${TMP}/store/.inb*`, `find /proc/self/cwd/ -path '/proc/*' -exec cat {} +`,
+    'cat -- -path link/x/.inb*', 'head -n1 -- -wholename link/x/.inb*', 'grep . -e -path link/x/.inb*',
+    'find . -exec cat -- -path link/x/.inb* \\;', 'timeout 5 cat find -path link/x/.inb*', "A=' find' cat -- -path link/x/.inb*",
+    'x=$(cat find -path link/x/.inb*)', 'x=$(find . -type f) cat -- -path link/x/.inb*', 'find . $(cat -- -path link/x/.inb*)',
+    "cat '$(find' -path link/x/.inb*", "$(find . -name '(') cat -- -path link/x/.inb*", 'find "a b"$(cat -- -path link/x/.inb*)',
+    "find . '-exec' cat -- -path link/x/.inb* \\;", 'find . `cat -- -path link/x/.inb*`',
     // grep: the options that pick files, unquoted, a substitution, not the command itself
     "grep -r --include='.*' x .", "grep -r --include '.*' x .", 'grep -r --include ".*" x .',
     "grep -r --exclude '.*' x .", "grep -r --exclude-dir '.*' x .", "grep -r $'\\x2d-include' '.*' .",
