@@ -684,11 +684,11 @@ export function ensureIsolatedChannelConfigDir(
 // ROTATING macOS Keychain OAuth session, or (Linux) the shared
 // ~/.claude/.credentials.json, which self-refreshes on its own ~8h cycle --
 // either way, a periodic-401 risk: the refresh can hit a transient error and
-// never retry, and Claude Code prefers an on-disk .credentials.json over an
-// otherwise-valid CLAUDE_CODE_OAUTH_TOKEN env var (claude-credentials-guard.ts),
-// so a stale file wins even with a live token sitting right next to it
-// (confirmed root cause of the 2026-07-23 marveen-channels silent outage,
-// PLAN.md GAP 1). The isolated sub-agents, which authenticate from the
+// never retry. At the 2026-07-23 marveen-channels silent outage (PLAN.md GAP 1)
+// a stale file was seen to win over a live CLAUDE_CODE_OAUTH_TOKEN env var
+// (claude-credentials-guard.ts). Measured since, the env token wins next to an
+// expired file (2.1.294, 2.1.354; AUTHRULEREASON1223); the Keychain login was
+// not measured. The isolated sub-agents, which authenticate from the
 // long-lived fleet setup-token via an isolated CLAUDE_CONFIG_DIR carrying no
 // .credentials.json at all, never hit this. This gives the main agent the SAME
 // isolated CLAUDE_CONFIG_DIR as the sub-agents so it too authenticates from
@@ -3743,12 +3743,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     // Isolation must also cover CHANNEL-LESS Claude-OAuth agents, not just
     // channel ones. A shared-root agent authenticates from the ROTATING shared
-    // credential (macOS Keychain entry / .credentials.json), which Claude Code
-    // prefers over an otherwise-valid CLAUDE_CODE_OAUTH_TOKEN env var (see the
-    // ensureMainAgentIsolatedConfigDir header) -- so when that credential
-    // rotates or expires, the agent parks on a 401 even though the fleet token
-    // exported right next to it is fine (dani/geri recurring outage,
-    // 2026-07-25). Only agents that never touch Anthropic OAuth stay on the
+    // credential (macOS Keychain entry / .credentials.json) -- so when that
+    // credential rotated or expired, the agent was seen to park on a 401 even
+    // though the fleet token exported right next to it was fine (dani/geri
+    // recurring outage, 2026-07-25; what later measurements say: the
+    // ensureMainAgentIsolatedConfigDir header). Only agents that never touch Anthropic OAuth stay on the
     // shared root: local/BYO-endpoint models (Ollama/DeepSeek/OpenRouter) and
     // per-agent API-key (authMode 'api') agents.
     if (!claudeConfigDir && (hasAnyChannel || needsFleetOauth || isOwnTeam) && name !== MAIN_AGENT_ID) {
@@ -3813,9 +3812,10 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         if (hasAnyChannel) maybeAlertSharedConfigCollision(name)
       }
     }
-    // 2fb86ef2: a Claude agent with its own token must run isolated. On the
-    // shared ~/.claude the rotating host credential wins over the env token, so
-    // the agent would silently authenticate as the host, not with its own token.
+    // 2fb86ef2: a Claude agent with its own token must run isolated. The shared
+    // ~/.claude holds the host's login too, and next to a Keychain login it was
+    // not measured which one wins (ensureMainAgentIsolatedConfigDir header): the
+    // agent could silently authenticate as the host, not with its own token.
     // APIKEYSCOPE1107: an authMode=api agent that would run on the shared ~/.claude of a subscription install gets its
     // own config dir: its key's approval stamp must never land in the shared ~/.claude.json (the main agent and the
     // operator's own CLI read it and would switch to billing the key). Its project dir (memory, transcripts) is
