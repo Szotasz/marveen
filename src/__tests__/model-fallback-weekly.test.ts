@@ -400,6 +400,33 @@ describe('the plan\'s own measurement (WEEKLYBANNERTRUST1223)', () => {
     })
   }
 
+  for (const [label, config] of [['a fixed model', { model: OPUS, claudePlan: 'p1' }], ['"always the newest Opus"', { model: 'latest:opus', claudePlan: 'p1' }]] as const) {
+    const chain = [OPUS, SONNET, HAIKU]
+    const onFirst = () => model() !== SONNET && model() !== HAIKU
+
+    it(`${label}: a second step down before the measurement catches up keeps the reset`, async () => {
+      for (const second of [WEEKLY, "You've hit your session limit · resets 1pm"]) {
+        io.reset()
+        seed('a', config)
+        h.spent = (_p, t) => t >= NOW + HOUR
+        h.pane = () => pane(now >= RESET ? '' : onFirst() ? WEEKLY : model() === SONNET ? second : '')
+        const switches = await run(NOW, RESET + DAY, 'a', chain)
+        expect(switches.map(([t]) => t), second).toEqual([NOW, NOW + 10 * MIN, RESET])
+        expect(onFirst()).toBe(true)
+      }
+    })
+
+    it(`${label}: a second step down on another plan does not keep the first plan's reset`, async () => {
+      seed('a', config)
+      h.pane = () => pane(onFirst() && now < NOW + HOUR ? WEEKLY : '')
+      await run(NOW, NOW + 10 * MIN, 'a', chain)
+      seed('a', { ...JSON.parse(readFileSync(pathOf('a'), 'utf8')), claudePlan: 'p2' })
+      const second = NOW + 10 * MIN
+      h.pane = () => pane(model() === SONNET ? "You've hit your session limit · resets 1pm" : '')
+      expect((await run(second, RESET + DAY, 'a', chain)).map(([t]) => t)).toEqual([second, second + WINDOW])
+    })
+  }
+
   it('the start of an agent on "always the newest Opus" asks it too', () => {
     const at = Date.now() - 7 * HOUR
     seed('a', { model: 'latest:opus', claudePlan: 'p1', latestModel: { choice: 'latest:opus', model: 'claude-opus-5', fallback: { model: SONNET, at, until: Date.now() + 3 * DAY, plan: 'p1' } } })

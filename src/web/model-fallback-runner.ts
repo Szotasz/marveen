@@ -79,8 +79,9 @@ function holdForDowngrade(name: string, pane: string, nowMs: number, onFirst: bo
   if (plan === null) return null
   const reset = seenClearOn.get(name) === plan ? weeklyResetAt(pane, nowMs, Intl.DateTimeFormat().resolvedOptions().timeZone) : null
   // One more step down keeps what the step before it waits for: the revert goes to the first model. An agent already on
-  // that one (set back by hand) waits for nothing.
-  const kept = onFirst ? 0 : holdUntilOf(name, nowMs) ?? 0
+  // that one (set back by hand) waits for nothing. What is measured now does not count here: it may still be from before
+  // the limit, and only the way back asks it.
+  const kept = onFirst ? 0 : fallbackHoldUntil(holdOf(name), () => plan, () => true) ?? 0
   const until = Math.max(reset ?? 0, kept)
   return until ? { until, plan } : null
 }
@@ -183,9 +184,12 @@ function downgradedAtOf(name: string): number | null {
   return downgradedAt.get(name) ?? null
 }
 
+function holdOf(name: string): { until?: number; plan?: string } | undefined {
+  return name !== MAIN_AGENT_ID && agentLatestModel(name) ? readAgentLatestRecord(name)?.fallback : weeklyHold.get(name)
+}
+
 function holdUntilOf(name: string, nowMs: number): number | null {
-  const hold = name !== MAIN_AGENT_ID && agentLatestModel(name) ? readAgentLatestRecord(name)?.fallback : weeklyHold.get(name)
-  return fallbackHoldUntil(hold, () => agentPlanKey(name), (plan) => weeklyMeasuredSpent(plan, nowMs))
+  return fallbackHoldUntil(holdOf(name), () => agentPlanKey(name), (plan) => weeklyMeasuredSpent(plan, nowMs))
 }
 
 function applyModelAction(name: string, action: Exclude<ModelAction, { kind: 'none' }>, nowMs: number, hold: WeeklyHold | null = null): { inRecord: boolean } {
