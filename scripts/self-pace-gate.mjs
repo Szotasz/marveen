@@ -533,6 +533,10 @@ function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, fragment =
 // that is not on the way to the store (`-path '*/node_modules/*'`, pathPatternElsewhere), and a lone `.*` in a quoted
 // pattern of grep or in a quoted, plain sed script (`sed 's/.*: //'`, withoutTextPatterns). What these two cannot prove
 // keeps the reading above, and so does a find -path pattern in a command that goes into a folder and back out with `..`.
+//
+// SIGNKEYGATE1223: the text inside a `${x:-...}` is read as a part of its word (parameterTextNamesKey), and a glob without a
+// leading dot counts when the command names a setting that lets one match a dotfile (globsMatchDots). A setting switched on
+// in the user's shell rc is not visible here.
 const INBOUND_SIG_KEY_NAME = '.inbound-sig-key'
 const INBOUND_SIG_KEY_MENTION_RX = /\.inbound[-_]?sig[-_]?key\b|\.inbound[-_]?sig[\w.-]*[*?[]/i
 
@@ -843,14 +847,140 @@ function writtenOut(word) {
  *  The words as they stand stay in front: an operator inside a bracket glob (`.[!<]*`) cuts no word. */
 const looselyMadeText = (text) => bareWord(text) + ' ' + bareWord(text).replace(/(?<!(?<!store\/)\.\*\??\/*)[<>&|;()`]+(?!\.\*)/g, ' $& ').split(/\s+/).flatMap(writtenOut).join(' ')
 
+// SIGNKEYGATE1223: the text a `${name...}` carries in the command itself, which the shell may put in its place: after
+// `:-`, `:=`, `:+` (and without the colon), and as the replacement of `/pattern/text`; zsh's flags and nested names too.
+const PARAMETER_TEXT_RX = /(?:\([^)\s]{0,64}\))?[!#~=^+]*?(?:\w+|\$\{[^{}]{0,200}\}|\$\([^()]{0,200}\)|[@*#?$!-])?(?:\[[^\]]{0,64}\])?(::=|:?[-=+]|(?::(?:g?s)?)?\/)/y
+const PARAMETER_REF_RX = /\$(?:[A-Za-z_]\w*|[\d@*#?$!-])/y
+const GLOB_CLASS_RX = /\[[!^]?\]?(?:\[:\w{1,9}:\]|[^\]\s{}$]){0,64}\]/y
+const FIND_NAME_OPTION_RX = /^-(?:i?name|i?path|i?wholename)$/
+const NAME_WALK_DEPTH = 100
+
+/** Can a word of this text (quotes removed) be the key's name through the text inside a `${...}`? Each such expansion is read
+ *  as that text, and as nothing where it may be empty, next to whatever stands beside it: `store/.i${x:-nb}*`,
+ *  `.in${x:+q}b*`. The walk keeps the set of positions in the name the word may have reached (`at`, one bit each), so many
+ *  expansions in one word cost no more than a few. `dots`: a glob matches a leading dot. A word with no such expansion is
+ *  not judged here. */
+function parameterTextNamesKey(text, dots) {
+  const name = INBOUND_SIG_KEY_NAME
+  let at = 1
+  let found = false
+  let inText = false // inside the text of an expansion
+  let seen = false // such a text is a part of this path component
+  let free = dots
+  let word = ''
+  let open = 0
+  let inClass = false // in a `[...]` that a `${...}` cuts: it stands for any one letter
+  const step = (fits, from = 0) => {
+    let next = 0
+    for (let p = from; p < name.length; p++) if ((at >> p) & 1 && fits(name[p])) next |= 2 << p
+    at = next
+  }
+  const star = () => {
+    let p = free ? 0 : 1
+    while (p <= name.length && !((at >> p) & 1)) p++
+    at = p > name.length ? 0 : (2 << name.length) - (1 << p)
+  }
+  const endWord = () => {
+    if (seen && at >> name.length) found = true
+    at = 1
+    seen = inText
+  }
+  const expansion = (t, i, depth) => {
+    const before = at
+    const outer = inText
+    PARAMETER_TEXT_RX.lastIndex = i
+    const m = PARAMETER_TEXT_RX.exec(t)
+    if (!m) {
+      // a value the command does not spell (`${x}`, `${x%.*}`) is part of no name here
+      const end = walk(t, i, '}', depth)
+      at = 0
+      return end + 1
+    }
+    const replaces = m[1].endsWith('/')
+    at = replaces ? 0 : before
+    inText = seen = true
+    let end = walk(t, i + m[0].length, replaces ? '}/' : '}', depth)
+    while (t[end] === '/') {
+      at = before | 1
+      end = walk(t, end + 1, '}/', depth)
+    }
+    if (!/^::?=|^:-/.test(m[1])) at |= before // those two put their text wherever the value is empty
+    inText = outer
+    return end + 1
+  }
+  const list = (t, i, closers, depth) => {
+    const before = at
+    let all = 0
+    do {
+      at = before
+      i = walk(t, i + 1, `,}${closers}`, depth)
+      all |= at
+    } while (t[i] === ',')
+    at = all
+    return t[i] === '}' ? i + 1 : i
+  }
+  function walk(t, i, closers, depth) {
+    if (depth > NAME_WALK_DEPTH) { found = true; return t.length }
+    while (i < t.length && !found && !closers.includes(t[i])) {
+      const c = t[i]
+      PARAMETER_REF_RX.lastIndex = GLOB_CLASS_RX.lastIndex = i
+      let m
+      if (t.startsWith('${', i)) { word += c; i = expansion(t, i + 2, depth + 1); continue }
+      if ((m = PARAMETER_REF_RX.exec(t))) { at = 0; word += c; i += m[0].length; continue }
+      if (c === '{' && depth < NAME_WALK_DEPTH / 2 && /\S/.test(t[i + 1] ?? '')) { i = list(t, i, closers, depth + 1); continue }
+      if (/[\s;|&<>()`]/.test(c)) {
+        endWord()
+        inClass = false
+        if (word || /\S/.test(c)) free = dots || (/\s/.test(c) && FIND_NAME_OPTION_RX.test(word))
+        word = ''
+      } else if (c === '/') { at = 1; seen = inText; inClass = false }
+      else if (inClass) inClass = c !== ']'
+      else if (c === '=') at = 1
+      else if (c === '{') open++
+      // one that closes no `{ ...}` is left over from a `${...}` that was cut, or whose end was read too early
+      else if (c === '}') open > 0 ? open-- : (seen = true)
+      else if (c === '*') star()
+      else if (c === '?') step(() => true, free ? 0 : 1)
+      else if (c === '[' && (m = GLOB_CLASS_RX.exec(t))) {
+        const rx = m[0].includes('[:') ? null : globComponentRegex(m[0])
+        step((n) => !rx || rx.test(n), free ? 0 : 1)
+        i += m[0].length - 1
+      } else if (c === '[' && /\S/.test(t[i + 1] ?? '')) { step(() => true, free ? 0 : 1); inClass = true }
+      else step((n) => n === c.toLowerCase())
+      word += /\s/.test(c) ? '' : c
+      i++
+    }
+    return i
+  }
+  walk(text, 0, '', 0)
+  endWord()
+  return found
+}
+
+// The settings that let a shell glob match a leading dot, read the way the shells read their names (case, `_`, `-` and quotes
+// ignored): bash's dotglob and GLOBIGNORE, zsh's GLOB_DOTS (also `-4`, and a `(D)` behind a glob), ksh's FIGNORE.
+const DOT_GLOB_OPTION_RX = /dotglob|globdots|globignore|fignore/i
+const ZSH_DOT_FLAG_RX = /\b(?:zsh|set|setopt)\s(?:[^;|&\n]{0,200}\s)?-[A-Za-z0-9]{0,20}4/
+// A `(...)` behind a glob, up to its first blank or parenthesis; with a `|` in it, it is a pattern (`'*(MODEL|DATE)'`).
+const ZSH_QUALIFIER_RX = /(?:[*?\]}][^\s;|&<>()]{0,200}|\))\((?:#q)?([^\s()|]{0,200})(?!\|)[\s()]/g
+// D is a flag of its own there, behind other flags or behind the `:text:` of one
+const ZSH_DOT_QUALIFIER_RX = /^[-\/F.@=p*%rwxAIERWXstfSedlUGugamcLMTNnYOo\d^,+[\]]*D|:.*D/
+const globsMatchDots = (command) => DOT_GLOB_OPTION_RX.test(command.replace(/[-_'"\\]/g, ''))
+  || ZSH_DOT_FLAG_RX.test(command) || [...command.matchAll(ZSH_QUALIFIER_RX)].some((m) => ZSH_DOT_QUALIFIER_RX.test(m[1]))
+
 /** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
- *  `part`: partsOfCommand. `fragment`: the segment may start inside a quote. */
-export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, part = false, fragment = false) {
+ *  `part`: partsOfCommand. `fragment`: the segment may start inside a quote. `dots`: globsMatchDots of the command. */
+export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, part = false, fragment = false, dots = false) {
   // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
   // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = bareWord(raw)
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
+  if (/[{}]/.test(unquoted)) {
+    // a quoted brace closes no `${`: read once as such, and once with every quote dropped (the script of another shell)
+    const quotedBraces = String(seg ?? '').replace(QUOTED_RX, (q) => (q.includes('${') ? q : q.replace(/[{},]/g, '\ue000')))
+    if ([String(seg ?? ''), quotedBraces].some((t) => parameterTextNamesKey(bareWord(substituteDefinite(t, definite)), dots))) return false
+  }
   // the text patterns are taken out before the values go in: a quote inside a value quotes nothing
   // the `)` of `x=$(cat f | sed '...')` stands against the last pattern
   const written = ownText ? withoutTextPatterns(String(seg ?? '').replace(/(?<=['"])\)+$/, ' $&')) : String(seg ?? '')
@@ -874,10 +1004,10 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, 
     const w = (grep && /^--inc[a-z]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
     if (!/[*?[]/.test(w)) continue
     const last = w.replace(/\/+$/, '').split('/').pop() ?? ''
-    // A shell glob reaches a dotfile only when its last component starts with a dot; find's -name / -iname / -path
-    // match the leading dot with any pattern.
+    // A shell glob reaches a dotfile only when its last component starts with a dot or a setting says so (`dots`);
+    // find's -name / -iname / -path match the leading dot with any pattern.
     const afterFindName = /^-(?:i?name|(i?path|i?wholename))$/.exec(words[i - 1] ?? '')
-    if (!afterFindName && !last.startsWith('.')) continue
+    if (!afterFindName && !dots && !last.startsWith('.')) continue
     if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w) && (patterns ??= findPatterns(own)).has(i)) continue
     const rx = globComponentRegex(last)
     if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
@@ -6318,12 +6448,13 @@ function decide(toolName, toolInput, opts = {}) {
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
     const parts = partsOfCommand(protSplit)
+    const dots = globsMatchDots(safeCommand)
     for (const [idx, seg] of protSegs.entries()) {
       protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
       const ownText = protSplit.quoteAware && !protectedCtx.fragment
-      if ([definite, definiteGuarded].some((d) => !inboundSigKeyBashSegmentAllowed(seg, d[idx], ownText, parts[idx], protSplit.fragments?.[idx]))) {
+      if ([definite, definiteGuarded].some((d) => !inboundSigKeyBashSegmentAllowed(seg, d[idx], ownText, parts[idx], protSplit.fragments?.[idx], dots))) {
         return { deny: true, reason: 'inbound-sig-key' }
       }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
