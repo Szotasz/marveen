@@ -762,12 +762,14 @@ function shellMadeText(text, script = false, depth = 0) {
     word = ''
     behind = []
   }
-  // a substitution that opens at k: its text goes behind the word; the index of its end, or -1
+  // a substitution that opens at k: its text goes behind the word; the index of its end, -1 when it does not close, null
+  // when its text cannot be read (then nor can the whole: trying the ones inside it again would double per level)
   const taken = (k) => {
     const from = k + (text[k] === '`' ? 1 : 2)
     const e = text[k] === '`' ? text.indexOf('`', from) : substEnd(text, from)
-    const inner = e < 0 ? null : shellMadeText(text.slice(from, e), script, depth + 1)
-    if (inner === null) return -1
+    if (e < 0) return -1
+    const inner = shellMadeText(text.slice(from, e), script, depth + 1)
+    if (inner === null) return null
     behind.push('(', inner, ')')
     return e
   }
@@ -791,7 +793,7 @@ function shellMadeText(text, script = false, depth = 0) {
       let body = c
       for (i++; i < text.length && text[i] !== '"'; i++) {
         const e = text[i] === '`' || text.startsWith('$(', i) ? taken(i) : 0
-        if (e < 0) return null
+        if (e === null || e < 0) return null
         if (e) { body += '$_'; i = e } else body += text[i] === '\\' ? text.slice(i, ++i + 1) : text[i]
       }
       if (i >= text.length) return null
@@ -802,9 +804,11 @@ function shellMadeText(text, script = false, depth = 0) {
       const e = taken(i)
       word += '$_'
       // each unclosed one costs a walk to the end of the text: past a handful the text is read without its words
-      if (e < 0 && ++unclosed > 20) return null
+      if (e === null || (e < 0 && ++unclosed > 20)) return null
       // the split cut inside it (`x=$(find . | wc -l)`): what follows is its text
       if (e < 0) { end(); out.push('(') }
+      // or it is the closing one of a cut pair (`` `cd store; pwd`/.x* ``): what follows belongs to its word
+      if (e < 0 && c === '`' && /[^\s\w<>&|;()]/.test(text[i + 1] ?? '')) word = '$_'
       i = e < 0 ? i + (c === '`' ? 0 : 1) : e
       continue
     }
@@ -816,6 +820,8 @@ function shellMadeText(text, script = false, depth = 0) {
     if (script && (PATTERN_END_RX.test(word) || PATTERN_START_RX.test(text.slice(i + 1, i + 4)))) { word += op; continue }
     end()
     out.push(op)
+    // the split cut inside `$(cd store; pwd)/.x*`: what stands against the `)` is the rest of a word, no path of its own
+    if (op === ')' && /[^\s<>&|;()]/.test(text[i + 1] ?? '')) word = '$_'
   }
   end()
   return [...out, ...scripts].join(' ')
@@ -829,8 +835,9 @@ function writtenOut(word) {
   return all.map((w) => w.replace(/[\ue000-\ue002]/g, (c) => '{},'[c.charCodeAt(0) - 0xe000]))
 }
 
-/** shellMadeText for a text whose quotes are not certain (a piece the naive split cut inside a quote): every quote is dropped. */
-const looselyMadeText = (text) => bareWord(text).replace(/(?<!(?<!store\/)\.\*\??\/*)[<>&|;()`]+(?!\.\*)/g, ' $& ').split(/\s+/).flatMap(writtenOut).join(' ')
+/** shellMadeText for a text whose quotes are not certain (a piece the naive split cut inside a quote): every quote is dropped.
+ *  The words as they stand stay in front: an operator inside a bracket glob (`.[!<]*`) cuts no word. */
+const looselyMadeText = (text) => bareWord(text) + ' ' + bareWord(text).replace(/(?<!(?<!store\/)\.\*\??\/*)[<>&|;()`]+(?!\.\*)/g, ' $& ').split(/\s+/).flatMap(writtenOut).join(' ')
 
 /** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
  *  `part`: partsOfCommand. `fragment`: the segment may start inside a quote. */

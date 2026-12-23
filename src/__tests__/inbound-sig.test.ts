@@ -411,6 +411,11 @@ describe('guards on the source', () => {
     // the script of another shell
     "bash -c '(cat store/.inb*)'", "bash -c 'cat store/.inb*;ls'", "bash -c 'cd store; cat <.inb*'", 'bash -c "cat store/{.inb*,x}"', `bash -c "cat {x'}',store/.inb*}"`,
     "bash -c '(cat store/.*)'",
+    // the split cuts inside a substitution: what stands against its end is the rest of a word, no path from the root
+    'cat $(cd store; pwd)/.inb*', 'cat $(cd store && pwd)/.inb*', 'cat $(ls -d store | head -1)/.inb*', 'for f in $(cd store; pwd)/.inb*; do cat "$f"; done',
+    'cat `cd store && pwd`/.inb*', 'cat `cd store && pwd`"/".inb*', 'cat $(cd store; pwd)"/".inb*', 'echo "$(date)"; cat $(cd store; pwd)/.inb*',
+    // an operator in a bracket glob cuts no word, in the loose reading either
+    `echo "$(date)" # x\nfind store -name '.[!<]*' -exec cat {} +`, `echo "$(date)" # x\nfind store -name '.[i(]*' -exec cat {} +`,
   ])('a word only the shell makes is read: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(true)
   })
@@ -420,7 +425,7 @@ describe('guards on the source', () => {
     `python3 -c "import re; print(re.findall(r'<b[^>]*>(.*?)</b>', s))"`, `jq '[.a[]|[(.src|sub(".*/";"")),.start]]' f.json`, "jq '{a:.b[0],c:.d[]}' f.json",
     `x=$(cat f | sed 's/.*"//;s/".*//')`, `echo "$(cat f | sed 's/<.*//')"`, "python3 - <<'E'\nx = re.sub(r'https://a/.*/', '', y)\nE", "grep -E 'a{1,3}.*b' f",
     "grep -nE '1[0-9]{2}.{0,20}V|X' a.md; find . -not -path '*/node_modules/*' 2>/dev/null", "x=$(find . -not -path '*/node_modules/*')", "(find . -not -path '*/dist/*')",
-    `x="$(find . -not -path '*/dist/*')"`,
+    `x="$(find . -not -path '*/dist/*')"`, "x=`find . -not -path '*/dist/*' | wc -l`", 'ls $(cd src; pwd)/*.ts',
   ])('a harmless word next to an operator or in a brace list is free: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(false)
   })
@@ -431,11 +436,12 @@ describe('guards on the source', () => {
     }
     expect(sp.inboundSigKeyBashSegmentAllowed("grep '$(a .* b)' x", undefined, true)).toBe(true)
   })
-  it('thousands of unclosed substitutions cost no walk to the end each, and hide no word', async () => {
+  it('thousands of unclosed substitutions, or 150 inside each other, take no long time and hide no word', async () => {
     const sp = await import('../../scripts/self-pace-gate.mjs' as string)
     const start = Date.now()
     expect(sp.inboundSigKeyBashSegmentAllowed(`echo ${'$(echo x '.repeat(3000)} cat $(echo store)/.inb*`, undefined)).toBe(false)
-    // some milliseconds; about 30 s with a walk per substitution
+    expect(sp.inboundSigKeyBashSegmentAllowed(`echo ${'$(echo '.repeat(150)}x${')'.repeat(150)} store/.inb*`, undefined)).toBe(false)
+    // some milliseconds; about 30 s with a walk per unclosed one, far more when each level tries the ones inside it again
     expect(Date.now() - start).toBeLessThan(5000)
   }, 120_000)
 
