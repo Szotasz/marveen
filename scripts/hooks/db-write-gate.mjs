@@ -882,7 +882,7 @@ export function unquotedBareGlob(text) {
     if (c === "'" || c === '"') { q = c; out += ' '; continue }
     out += c
   }
-  const plain = (q === null ? out : src).replace(/\\/g, '')
+  const plain = (q === null ? out : src).replace(/\u0000[^\u0000]*\u0000/g, '').replace(/\\/g, '')
   return plain.split(/[\s;&|<>()`=,{}]+/).some((w) => /^(?:\.\/)*[*?]+$/.test(w))
 }
 
@@ -1404,6 +1404,13 @@ export function classifyWord(word, ctx, why) {
       if (c === 'ancestor') cutAncestor = c
       else if (c) return c
     }
+    // GATEOLDGAPS1222: a command substitution may print nothing, and what is left of its word is then a path of its own, read
+    // as with a backtick, which the split cuts there. One left with a `/` in front stays as it is (`$(mktemp -d)/*`).
+    const left = w.replace(/\u0000[^\u0000]*\u0000/g, '')
+    if (left !== w && /^[^/]/.test(left)) {
+      const c = classifyWord(left, ctx, why)
+      if (c) return c
+    }
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
       for (const t of list) {
@@ -1562,7 +1569,11 @@ function withoutArmPattern(own, alternative) {
 // to take no value (or a number) may stand before it, and -e right before it. Not where the name grep may be another
 // program, or where the shell hands the last argument on.
 const GREP_PATTERN_RX = /^(\s*(?:\/usr\/bin\/)?[ef]?grep\s+(?:-(?:[EFGPivwxclLnoqshHrRabIUzZy]+|[EFGPivwxclLnoqshHrRabIUzZy]*[ABCm]\s*\d+)\s+)*(?:-[EFGPivwxclLnoqshHrRabIUzZy]*e\s+|--\s+)?)('[^']*'|"(?:[^"\\$`]|\\.|\$(?![({\w]))*")(?=[\s)]|$)/
-const GREP_REPLACED_RX = /grep['"\\]*\s*\(\s*\)|\bfunction\b|\balias\b|\$\{?_(?!\w)|\bBASH_COMMAND\b|\b(?:fc|history)\b|!\$/
+const GREP_REPLACED_RX = /grep['"\\]*\s*\(\s*\)|\b(?:functions|g?aliases)\s*(?:\[|\+?=)|\bfunction\b|\balias\b|\$\{?_(?!\w)|\bBASH_COMMAND\b|\b(?:fc|history)\b|!\$/
+// GATEOLDGAPS1222: a reading program's name that the command itself gives to a function or an alias may run what it is handed
+const NAME_TABLE_RX = /\b(?:functions|g?aliases)\s*(?:\[|\+?=)/
+const redefinesName = (cmd, name) => NAME_TABLE_RX.test(cmd)
+  || new RegExp(String.raw`(?:^|[\s;&|({])(?:function\s+${escapeRx(name)}(?=[\s({])|${escapeRx(name)}\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?${escapeRx(name)}['"]?=`).test(cmd)
 const withoutGrepPattern = (own) => own.replace(GREP_PATTERN_RX, (_m, head, pattern) => head + pattern.replace(GLOB_CHARS_G, '_'))
 
 function hitsIn(text, ctx) {
@@ -4979,7 +4990,7 @@ export function installFileDeny(command, opts = {}) {
     let hits
     try { hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' })) } finally { ctx.scriptArgs = false }
     if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
-    if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
+    if ((READERS.has(name) || isReadOnlyFsCommand(words, name)) && !redefinesName(cmd, name)) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
       // SENDERSTDIN: when every hit is only a directory on the way (a `.` in prose), a sender stage takes the text as
       // its request body, so it counts as a stage that only reads (the stages after it are still judged)
