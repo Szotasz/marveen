@@ -6,12 +6,12 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import {
-  decideAndRecord, pendingFleetReport, activeReadingNearLimit, activeReadingFromUsageCollect, activeReadingFromProbe, exhaustedReadingFrom429,
+  decideAndRecord, pendingFleetReport, activeReadingNearLimit, activeReadingFromUsageCollect, activeReadingFromResult,
   type ActiveReading,
 } from './claude-plan-rotate-heartbeat.js'
 import { readClaudePlans, subAgentTokenPlanIds, type ClaudePlan } from './web/claude-plans.js'
 import { readClaudePlansState, writeClaudePlansState, recordPlanObservation } from './web/claude-plans-state.js'
-import { probePlanUsage, observationFromProbe, selectPlansToProbe, usageFromProbe, PROBE_SOURCE } from './claude-plan-usage-probe.js'
+import { probePlanUsage, observationFromProbe, selectPlansToProbe, usageFromProbe } from './claude-plan-usage-probe.js'
 import { getSecret } from './web/vault.js'
 import { getEffectiveSettingValue } from './settings-store.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from './config.js'
@@ -95,14 +95,12 @@ async function probeActivePlan(plan: ClaudePlan): Promise<ActiveReading | null> 
   const previousProbe = state.plans[plan.id]?.lastProbe
   writeClaudePlansState(recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs)))
   if (!result.ok) console.error(`claude-plan-rotate-check: active probe plan=${plan.id} error=${result.error} status=${result.httpStatus ?? '-'}`)
-  const reading = activeReadingFromProbe(usageFromProbe(result), PROBE_SOURCE)
-  if (reading || result.ok || result.error !== 'rate_limited') return reading
-  // PLANROTATEDEADLOCK1115 P4: a 429 the reading above could not use (no 5h window).
-  const exhausted = exhaustedReadingFrom429({
-    usage: usageFromProbe(result), retryAfterSec: result.retryAfterSec, previous: previousProbe, nowMs, source: PROBE_SOURCE,
-  })
-  console.error(`claude-plan-rotate-check: active probe plan=${plan.id} 429 without a 5h window: ${exhausted ? 'read as exhausted' : 'no reading (a single short header-less 429)'}`)
-  return exhausted
+  const reading = activeReadingFromResult(result, previousProbe, nowMs)
+  if (!result.ok && result.error === 'rate_limited' && !usageFromProbe(result)?.fiveHour) {
+    const how = reading?.fiveHour ? 'read as exhausted' : reading ? 'the weekly window decides' : 'no reading (a single short header-less 429)'
+    console.error(`claude-plan-rotate-check: active probe plan=${plan.id} 429 without a 5h window: ${how}`)
+  }
+  return reading
 }
 
 /**

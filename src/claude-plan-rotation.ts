@@ -233,9 +233,9 @@ export type RotationDecision =
 /**
  * The proactive, heartbeat-cycle decision (design 6.3). The caller is
  * responsible for the upstream fail-open checks (untrusted/stale snapshot,
- * missing window) before calling this -- by the time this runs, the active
- * plan's 5-hour window is known-good. The 7-day window is optional: absent
- * means "not known", which is never pressure (fail open).
+ * no window at all) before calling this. Either window may be absent: that
+ * means "not known", which is never pressure (fail open), and the other one
+ * decides alone.
  *
  * Each window is judged on its own: over its threshold AND not about to
  * reset -> it demands a rotation. The 7d window wins the trigger label when
@@ -247,7 +247,7 @@ export type RotationDecision =
  */
 export function decideRotationAction(input: {
   activePlanId: string
-  activeFiveHour: ObservedWindow
+  activeFiveHour?: ObservedWindow
   activeSevenDay?: ObservedWindow
   candidates: RotationCandidate[]
   nowMs: number
@@ -269,9 +269,11 @@ export function decideRotationAction(input: {
   const fmt = (x: { key: string; used: number }) => `${x.key}=${x.used}%`
 
   if (pressured.length === 0) {
-    const five = effectiveUsedPct(activeFiveHour, nowMs)
-    const seven = activeSevenDay ? `,7d=${effectiveUsedPct(activeSevenDay, nowMs)}%` : ''
-    return { action: 'no-pressure', reason: `pressure:5h=${five}%${seven}` }
+    const known = [
+      ...(activeFiveHour ? [`5h=${effectiveUsedPct(activeFiveHour, nowMs)}%`] : []),
+      ...(activeSevenDay ? [`7d=${effectiveUsedPct(activeSevenDay, nowMs)}%`] : []),
+    ]
+    return { action: 'no-pressure', reason: `pressure:${known.join(',')}` }
   }
 
   const demanding = pressured.filter((x) => x.untilResetMs > ROTATION_GATE.nearResetMs)
