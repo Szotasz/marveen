@@ -1,9 +1,10 @@
 // GCALGROMZOKIND1219 (Samu 47141, 104778): on an install that has Gromzo, an owner approval of a Gromzo kind never goes
-// to the owner's Slack. Per kind (agent_create, email_send, permission_change, calendar_invite, voice_action), each
+// to the owner's Slack. Per kind (agent_create, email_send, permission_change, calendar_invite, voice_action and, with
+// GSCHEDCHGKIND1223, schedule_change), each
 // filed on its own real path: the card went out ("posted") -> no Slack DM and no reaction prompt, the request counts as
 // notified; any other outcome (unavailable, refused, not_verifiable, old_mxd, the wait running out) -> no Slack DM, one
 // [OWNER_UNREACHED gromzo_<outcome>] row to the main agent. An install without Gromzo keeps today's DM. A request with
-// no Gromzo kind (schedule_change) and an owner with no Slack target are unchanged. "Has Gromzo" is durable state only:
+// no Gromzo kind (data_delete) and an owner with no Slack target are unchanged. "Has Gromzo" is durable state only:
 // the main agent's .env gromzo id or a sub-agent's agent-config flag (both written after the owner approved in the app).
 // SANDBOX: the DB is in memory; the Slack DM, the provider send, the Gromzo posts and the main agent's queue are
 // recorders; nothing reaches mxd, Slack or Telegram.
@@ -56,6 +57,11 @@ vi.mock('../web/agent-create-gromzo.js', async (orig) => ({
   postAgentCreateToGromzo: () => outcome(),
   postApprovalToGromzo: () => outcome(),
 }))
+// One stored task, for the schedule_change proposals.
+vi.mock('../web/scheduled-tasks-io.js', async (orig) => ({
+  ...(await orig<typeof import('../web/scheduled-tasks-io.js')>()),
+  readScheduledTask: (name: string) => (name === 'nightly-check' ? { name, description: 'd', prompt: 'check things', schedule: '0 3 * * *', agent: 'samu', enabled: true, type: 'task', contentHash: 'c'.repeat(64) } : null),
+}))
 vi.mock('../web/approval-telegram-bot.js', async (orig) => ({
   ...(await orig<typeof import('../web/approval-telegram-bot.js')>()),
   postAgentCreateToTelegramBot: async () => 'switch_off',
@@ -93,6 +99,11 @@ const FILERS: Record<string, () => Promise<string>> = {
   calendar_invite: () => viaApprovals('calendar_invite'),
   voice_action: async () => {
     const r = await call('/api/voice-actions', { text: `Holnap tízkor hívd vissza a könyvelőt. ${n++}`, requested_by: 'samu' }, SUB)
+    expect(r.status).toBe(201)
+    return r.body.approvalId as string
+  },
+  schedule_change: async () => {
+    const r = await call('/api/schedule-proposals', { task: 'nightly-check', changes: { schedule: `${n++ % 60} 4 * * *` } }, SUB)
     expect(r.status).toBe(201)
     return r.body.approvalId as string
   },
@@ -266,7 +277,7 @@ describe('"has Gromzo" is the agents\' Gromzo switches, never the post\'s outcom
 // filed again on the filing path posts its own card (permission_change and agent_create re-filing the same call get
 // the open row reposted instead, approvals-permission-change-gromzo.test.ts).
 describe('filed again after a miss, with Gromzo back: the new request gets its card', () => {
-  for (const kind of ['calendar_invite', 'email_send', 'permission_change', 'voice_action']) {
+  for (const kind of ['calendar_invite', 'email_send', 'permission_change', 'voice_action', 'schedule_change']) {
     it(kind, async () => {
       h.outcome = 'unavailable'
       await FILERS[kind]()
@@ -284,10 +295,10 @@ describe('filed again after a miss, with Gromzo back: the new request gets its c
   }
 })
 
-describe('a kind without a Gromzo card (schedule_change, data_delete, second_review): unchanged', () => {
+describe('a kind without a Gromzo card (data_delete, second_review): unchanged', () => {
   it('a server-filed request on an install with Gromzo: today\'s Slack DM, no main-agent row', async () => {
     const a = db.createApproval({
-      id: `sc-${n++}`, agent_id: 'samu', category: 'schedule_change', action_description: 'Ütemezés módosítása', action_payload: null,
+      id: `dd-${n++}`, agent_id: 'samu', category: 'data_delete', action_description: 'Egy sor törlése', action_payload: null,
       timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: 'b'.repeat(64),
     })
     routes._notifyOwnerForTest(a, 'hu')

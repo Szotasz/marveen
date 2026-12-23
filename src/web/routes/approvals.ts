@@ -805,11 +805,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     const declared = typeof header === 'string' && /^[a-z0-9_-]{1,64}$/i.test(header) ? header : 'unknown'
     const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? claimedAgentOf(ctx.auth) ?? declared) : declared
     const lang = approvalTextLang()
-    const r = fileScheduleChange(body, requestedBy, lang)
+    const r = fileScheduleChange(body, requestedBy, lang, gromzoInstallDeps.gromzoSource())
     if (r.status === 201 && typeof r.body.approvalId === 'string') {
       try {
         const approval = getApproval(r.body.approvalId)
-        if (approval) notifyOwner(approval, null, true, lang)
+        // GSCHEDCHGKIND1223: the notice waits for the card's outcome, as voice_action's does
+        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
       } catch (err) {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'schedule_change proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
       }
