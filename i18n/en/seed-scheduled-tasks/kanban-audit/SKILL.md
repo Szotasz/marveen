@@ -10,15 +10,10 @@ description: Kanban board audit every 4 hours. Cleanup (archive done cards older
 
 ## Autonomy level (config-driven, MANDATORY FIRST)
 
-Read it (with python3, because `jq` is NOT installed on an average Linux machine):
+Read it with `grep`, in a Bash call of its OWN (the db-write-gate denies a command that hands the file's path to python3,
+and `jq` is not installed on an average Linux machine); the `"level"` line under the key is the level:
 ```bash
-python3 -c "
-import json
-d=json.load(open('{{INSTALL_DIR}}/store/autonomy-config.json'))
-for c in d.get('categories',[]):
-    if c.get('key') in ('kanban_archive_done','kanban_stuck_nudge'):
-        print(c['key'], c.get('level'))
-" 2>/dev/null
+grep -A4 -E '"(kanban_archive_done|kanban_stuck_nudge)"' {{INSTALL_DIR}}/store/autonomy-config.json
 ```
 
 The levels of the two categories control steps 2 and 4:

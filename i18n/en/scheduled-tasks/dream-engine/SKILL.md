@@ -318,7 +318,7 @@ line: then follow the procedure below.
 
 **PROCEDURE: if the query of a bucket FAILS WITH AN ERROR, that is not an empty result but missing input.** Either fix it and run it again in the same run, or state in the `## ⚠️ Errors` section of DREAM.md that the given bucket worked from truncated input. Silently moving on is the worst option, because the output looks just as confident.
 
-Output: 3 lines, each in the format `<project>: <card title / action> -- <reason in 1 sentence>`.
+Output: 3 lines, each in the format `<project>: <card title / action>. <reason in 1 sentence>`.
 
 ### Bucket 4: 🌐 External opportunities (new skill repo recommendations)
 
@@ -360,7 +360,7 @@ Output: 0-3 suggestions: "skill <name> is stale (last use >30 days), deletion or
 ## Output format (DREAM.md)
 
 ```markdown
-# 💭 Dream Engine -- 2026-05-12 02:07
+# 💭 Dream Engine, 2026-05-12 02:07
 
 ## 🔁 Recurring errors (30 days, X of Y log rows, X of Y cold rows read)
 - <theme> (N cases): <WHAT WAS DONE> (or "fixed on <date> in <where>, N cases since", or "Owner decision: ...")
@@ -372,7 +372,7 @@ Output: 0-3 suggestions: "skill <name> is stale (last use >30 days), deletion or
 346 / 346 vectorized, 5 moved hot→cold, 0 duplicates.
 
 ## 🎯 Top 3 suggestions for tomorrow
-1. <project>: <action> -- <reason>
+1. <project>: <action>. <reason>
 2. ...
 3. ...
 
@@ -387,13 +387,13 @@ Output: 0-3 suggestions: "skill <name> is stale (last use >30 days), deletion or
 
 - **READ DREAM.md FIRST, only then overwrite it (2026-08-15 02:1x, one wasted call every night).** The file is overwritten every night, but Write refuses a file you have not read in this run (`File has not been read yet`). You have to read it anyway: the PREVIOUS copy of the External opportunity section is the authoritative source for when the search last ran. So one Read at the start of the run gives you two things at once, and saves a failed write.
 - DO NOT send a message to the channel. DREAM.md is sent out by the morning briefing (07:30).
-- The `Bash` and dashboard API calls are all local: no external API call of any kind (except the Ollama embedding if needed). Do not open the database directly (`sqlite3`, the python `sqlite3` module).
+- The `Bash` and dashboard API calls are all local: no external API call of any kind (except the Ollama embedding if needed, and the at most weekly WebSearch of Bucket 4). Do not open the database directly (`sqlite3`, the python `sqlite3` module).
 - If there is an obstacle (e.g. DB lock, missing embedding model), add a `## ⚠️ Errors` section at the end of DREAM.md: I will see it in the morning.
 - **EM DASH GATE BEFORE CLOSING THE FILE, AND THE GATE PREVENTS THE WRITE, it does not just report (2026-08-08, caught)**: DREAM.md is NOT an internal note but OUTGOING text: the morning briefing takes it to the channel. So the owner's standing rule (no em dash, ever) applies to it too, it just was not stated anywhere in this task until now, and in the 2026-08-08 run SIX em dashes got into the file. The lesson is more general, and that same evening it already went off on two other surfaces: **an outgoing gate does not belong to the TYPE of the text but to the ACT of publishing**: if you built it into only one path, the other one lets it through silently.
   ```bash
   N=$(grep -oE '—|–|―' DREAM.md | wc -l | tr -d ' '); echo "dash=$N"
   [ "$N" = "0" ] || { echo "STOP: em dash in DREAM.md, fix it before you close the file"; }
   ```
-  Fix it with Python (` — ` -> ` -- `, then any remaining long dash -> `--`), after that READ IT BACK and run the grep again.
+  Fix it with Python (` — ` -> `: ` or `, `, then any remaining long dash -> `-`; NOT to ` -- `, the outgoing gate stops that too), after that READ IT BACK and run the grep again.
 - **AND THE GATE REPEATED ITSELF, BECAUSE WRITING TO DISK DOES NOT ARM IT (2026-08-11, the same six em dashes)**: on 08-08 the gate above went here, onto the DISK, but the running round gets the REGISTERED prompt, and that does not contain it. Measured: on disk 9142 bytes and one `GONDOLATJEL-KAPU` match, in `/api/schedules` 8147 bytes and ZERO. So the gate has not run a single time since it was written, and the 08-11 DREAM.md was produced with six em dashes just the same. **The lesson is not about the em dash: any pitfall of a scheduled task written in here DOES NOT EXIST until the registered prompt knows about it** (`project_scheduled_task_rules`: the file is not the registration). So the run must NOT expect the gate only from here: run it before closing `DREAM.md` even if it is not in the prompt you received. Syncing has to go the correct way (on disk there is a `{{BOT_NAME}}` placeholder, in the registered prompt the name is burned in, so a raw copy would break it); the open item sits on the `TASKSYNC811` card.
-- To finish, write at the end of DREAM.md: `*{{BOT_NAME}}, 02:XX -- now I go to sleep too.*`
+- To finish, write at the end of DREAM.md: `*{{BOT_NAME}}, 02:XX. Now I go to sleep too.*`

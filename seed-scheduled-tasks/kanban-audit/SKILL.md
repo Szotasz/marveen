@@ -10,15 +10,10 @@ description: 4 óránkénti kanban-tábla audit. Tisztítás (7+ napos done arch
 
 ## Autonómia-szint (config-vezérelt, KÖTELEZŐ ELŐSZÖR)
 
-Olvasd be (python3-mal, mert `jq` NINCS telepítve egy átlagos Linux gépen):
+Olvasd be `grep`-pel, KÜLÖN Bash-hívásban (a db-write-gate a fájl útját python3-nak átadó parancsot tiltja, `jq` pedig
+nincs telepítve egy átlagos Linux gépen); a kulcs alatti `"level"` sor a szint:
 ```bash
-python3 -c "
-import json
-d=json.load(open('{{INSTALL_DIR}}/store/autonomy-config.json'))
-for c in d.get('categories',[]):
-    if c.get('key') in ('kanban_archive_done','kanban_stuck_nudge'):
-        print(c['key'], c.get('level'))
-" 2>/dev/null
+grep -A4 -E '"(kanban_archive_done|kanban_stuck_nudge)"' {{INSTALL_DIR}}/store/autonomy-config.json
 ```
 
 A két kategória szintje szabályozza a 2. és 4. lépést:

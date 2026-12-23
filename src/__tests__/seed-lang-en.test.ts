@@ -405,7 +405,7 @@ describe('the shipped English seed texts', () => {
   // Where a Hungarian word in an English file is a protocol: the server or a parser uses it (kept on purpose).
   const PROTOCOL_HU = [/\[JÓVÁHAGYÁS KELL\]/g, /cim-kapu \(trigger\)/g, /<a hibás minta>|<kulcsszó>|<rendszer>|<tunet>/g, /GONDOLATJEL-KAPU/g]
   // dream-engine's em-dash gate names the characters it looks for; so does ai-fleet-project-execution's diff re-grep
-  const DASH_OK = [/grep -oE '—\|–\|―'/g, /` — ` -> ` -- `/g, /grep -cE "\^\\\+\.\*\(—\| -- \)"/g]
+  const DASH_OK = [/grep -oE '—\|–\|―'/g, /` — ` -> `: ` or `, `/g, /grep -cE "\^\\\+\.\*\(—\| -- \)"/g]
 
   it('covers the A group (Samu 72774, 10 files), the DOCKERI18N1119 group (16 files) and the memory consistency pass (MEMCONSONCE1118, 4 files)', () => {
     expect(pairs.sort()).toEqual([
