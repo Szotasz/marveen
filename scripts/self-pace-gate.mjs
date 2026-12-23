@@ -3533,7 +3533,8 @@ export function shellSegments(command, opts) {
 // parsed, not rejected: an output target lands on `words.redirects` (the caller
 // decides whether it may be written), an fd dup (2>&1) and an input redirect
 // are dropped.
-const HEREDOC_OP_RX = /<<-?\s*(?:'[^']*'|"[^"]*"|[A-Za-z_]\w*)/g
+// the quoted spans are matched first, so that an operator inside one stays (`watch "sh <<< 'cp a b'"` is one whole word)
+const HEREDOC_OP_RX = /'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|<<-?\s*(?:'[^']*'|"[^"]*"|[A-Za-z_]\w*)/g
 const REDIRECT_OP_RX = /^(?:\d|&)?(?:>>|>\||>|<(?![<(]))/
 
 function readWord(s, i) {
@@ -3597,7 +3598,7 @@ function readWord(s, i) {
 }
 
 export function shellWords(text) {
-  const s = String(text).replace(HEREDOC_OP_RX, ' ')
+  const s = String(text).replace(HEREDOC_OP_RX, (m) => (m[0] === '<' ? ' ' : m))
   const words = []
   words.redirects = []
   let i = 0
@@ -4447,8 +4448,11 @@ function outputsToDb(words, name, isDb) {
     return !!m && isDb(v.slice(m[0].length) || (vals[i + 1] ?? ''))
   })
 }
+// find deletes what it finds, and these name a file it writes
+const FIND_OUT_RX = /^-f(?:print[0f]?|ls)$/
 function dbSegmentWrites(words, name, text, isDb) {
   if (DB_FILE_WRITERS.has(name)) return true
+  if ((name === 'find' || name === 'gfind') && words.some((w, i) => w.value === '-delete' || (FIND_OUT_RX.test(w.value) && isDb(words[i + 1]?.value ?? '')))) return true
   if (outputsToDb(words, name, isDb)) return true
   if (name === 'sed' && words.some((w) => /^-[a-zA-Z]*i/.test(w.value) || w.value.startsWith('--in-place'))) return true
   if ((name === 'perl' || name === 'ruby') && words.some((w) => /^-[a-zA-Z]*i/.test(w.value))) return true
