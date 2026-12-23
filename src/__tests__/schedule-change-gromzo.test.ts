@@ -226,6 +226,47 @@ describe('the attachment of the card', () => {
     }
   })
 
+  /** mxd's answers to the posts, one after the other, before the fake's own; 'drop' is a call that never came back. */
+  const answering = (...replies: Array<Record<string, unknown> | 'drop'>) => {
+    const m = mxd(TAKES)
+    const own = m.deps.call
+    m.deps.call = async (r) => {
+      const reply = await own(r)
+      const next = r.verb === 'decision_post' ? replies.shift() : undefined
+      if (next === 'drop') throw new Error('timeout')
+      return next ?? reply
+    }
+    return m
+  }
+  const attachedPosts = (m: Mxd) => m.verbs('decision_post').map((p) => ['detail' in p, 'detail_sha256' in (p.fields as object)])
+
+  it('refused with the attachment: posted once more without it, and nobody is alerted', async () => {
+    const m = answering({ ok: false, error: 'bad_detail' })
+    const r = await file(m)
+    expect([r.status, r.outcome, m.s.alerts]).toEqual([201, 'posted', []])
+    expect(attachedPosts(m)).toEqual([[true, true], [false, false]])
+    const [{ detail, ...first }, second] = m.verbs('decision_post') as any[]
+    delete first.fields.detail_sha256
+    expect(second).toEqual(first)
+    expect(db.getApprovalGromzoPost(r.id)).toMatchObject({ mxd_hash: MXD_HASH, state: 'pending' })
+  })
+
+  it('refused both ways: one alert with the second code, as without an attachment', async () => {
+    const m = answering({ ok: false, error: 'bad_detail' }, { ok: false, error: 'no_owner' })
+    expect((await file(m)).outcome).toBe('refused')
+    expect(attachedPosts(m)).toEqual([[true, true], [false, false]])
+    expect(m.s.alerts).toHaveLength(1)
+    expect(m.s.alerts[0]).toContain('(no_owner)')
+  })
+
+  it('a dropped call, or a yes that cannot be read: the row may stand, so no second post', async () => {
+    for (const [reply, outcome] of [['drop', 'unavailable'], [{ ok: true, hash: 'x' }, 'refused']] as const) {
+      const m = answering(reply)
+      expect((await file(m)).outcome).toBe(outcome)
+      expect(attachedPosts(m)).toEqual([[true, true]])
+    }
+  })
+
   it('the largest attachment with the largest card stays under mxd\'s 3 MiB line', () => {
     const fields = { title: 't', body: '\u0001'.repeat(LIMIT), spec_hash: 'a'.repeat(64), detail_sha256: 'b'.repeat(64) }
     const line = JSON.stringify({ verb: 'decision_post', id: 'x'.repeat(64), row: 'approval', kind: 'schedule_change', fields, expires_in: 86400, detail: Buffer.alloc(DETAIL_MAX_BYTES).toString('base64') })

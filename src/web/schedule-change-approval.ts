@@ -104,16 +104,18 @@ const FIELD_LABELS: Record<string, { hu: string; en: string }> = {
 }
 const fieldName = (k: string, lang: ApprovalLang): string => `${FIELD_LABELS[k]?.[lang] ?? k} (${k})`
 
-/** A value on one line. A string stands in quotes and its own quotes are escaped, so it cannot look like a second value. */
-function shownValue(v: unknown, lang: ApprovalLang): string {
+/** A value on one line. A string stands in quotes and its own quotes are escaped, so it cannot look like a second value.
+ *  exact: every run of spaces that could be misread as its number. */
+function shownValue(v: unknown, lang: ApprovalLang, exact = false): string {
   if (v === null || v === undefined) return lang === 'hu' ? '(nincs)' : '(none)'
-  return typeof v === 'string' ? `"${v === '' ? '' : quoted(v, lang).replace(/"/g, '\\"')}"` : String(v)
+  // Not a string: a number or a switch, or whatever else a hand-edited task file holds.
+  return typeof v === 'string' ? `"${v === '' ? '' : quoted(v, lang, exact).replace(/"/g, '\\"')}"` : quoted(String(v), lang, exact)
 }
 
 /** The same value in the attachment, where it stands alone: without the quotes, unless it could be read as something else
- *  (no value, a quoted one, or two values with an arrow between them). */
+ *  (no value, a quoted one, two values with an arrow between them, or the value without its first space). */
 function plainValue(v: unknown, lang: ApprovalLang): string {
-  return typeof v === 'string' && !/^$|^\(|["→]|->/.test(v) ? quoted(v, lang) : shownValue(v, lang)
+  return typeof v === 'string' && !/^$|^[( ]|["→]|->/.test(v) ? quoted(v, lang, true) : shownValue(v, lang, true)
 }
 
 const lineCount = (text: string): number => text.split('\n').length - (text.endsWith('\n') ? 1 : 0)

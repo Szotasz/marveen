@@ -242,9 +242,14 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     // GAPPRDETSRV1223: only to an mxd that takes it, and only while its hash fits on the row: the card is whole without it
     const detail = takesDetail && approval.category === SCHEDULE_CHANGE_CATEGORY ? storedScheduleChangeDetail(approval.id) : null
     const withDetail = detail && { ...fields, detail_sha256: detail.sha256 }
-    const r = withDetail && gromzoRowBytes(withDetail) <= MXD_ROW_MAX_BYTES
+    const attached = withDetail && gromzoRowBytes(withDetail) <= MXD_ROW_MAX_BYTES
       ? await postDecision(deps.call, approval.id, k.kind, withDetail, expiresIn, detail.bytes)
-      : await postDecision(deps.call, approval.id, k.kind, fields, expiresIn)
+      : null
+    // Refused with the attachment: once more without it. Only when mxd said no: a dropped call throws, and bad_reply
+    // is an ok without its hash; after either of those the row may stand already.
+    const refused = attached && !attached.ok && attached.code !== 'bad_reply'
+    if (refused) logger.warn({ approvalId: approval.id, code: attached.code }, `${label}: mxd refused the approval row with its attachment; posting it without`)
+    const r = attached && !refused ? attached : await postDecision(deps.call, approval.id, k.kind, fields, expiresIn)
     if (!r.ok) {
       logger.warn({ approvalId: approval.id, code: r.code }, `${label}: mxd refused the Gromzo approval row (the dashboard decides)`)
       deps.alert(`[${label}] Az mxd visszautasította a Gromzo-jóváhagyás kiküldését (${r.code}), ezért a kérés (${approval.id}) nem jelent meg a Gromzo-appban. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}`)

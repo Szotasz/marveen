@@ -436,6 +436,15 @@ describe('the owner text: facts, the agent\'s summary, the change, the check cod
     expect(of('', '(nincs)')).toMatchObject({ before: '"(nincs)"', after: '""' })
     expect(of('a → b', 'a -> b')).toMatchObject({ before: '"a -> b"', after: '"a → b"' })
     expect(of('""')).toMatchObject({ after: '"\\"\\""' })
+    expect(of('a', ' a')).toMatchObject({ before: '"\\{1 szóköz}a"', after: 'a' })
+    expect(of('a b', 'a  b')).toMatchObject({ before: 'a\\{2 szóköz}b', after: 'a b' })
+    expect(of('"a b"', '"a  b"')).toMatchObject({ before: '"\\"a\\{2 szóköz}b\\""', after: '"\\"a b\\""' })
+  })
+
+  it('a value of the wrong type in the task file: its hidden characters are visible, on the card and in the attachment', () => {
+    const { text: card, detail } = shown({ description: 'új' }, { stored: { description: ['a\u202e'] } })
+    expect(card).toContain('(description): a\\u202e -> "új"')
+    expect(detail.changes[0]).toMatchObject({ before: 'a\\u202e', after: 'új' })
   })
 
   it('no raw control, invisible or direction character in the attachment, wherever it comes from', () => {
