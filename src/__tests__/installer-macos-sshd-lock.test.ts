@@ -74,7 +74,7 @@ describe('sshd_lock_step', () => {
     const r = step({ root: { say: 'sshd-streamlocal-lock: drop-in written.', rc: 0 } })
     expect(r.rootCalls).toEqual(['USER'])
     expect(r.out.trim().split('\n').map((l) => l.trim())).toEqual([
-      'SSH: one sshd setting is tightened for your user; macOS may ask for your password.',
+      'SSH: tightening one SSH setting for your user; macOS may ask for your password for this.',
       'OK SSH: no unix-socket forwarding through sshd for USER',
       'END',
     ])
