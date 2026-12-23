@@ -555,8 +555,10 @@ function globComponentRegex(glob) {
 }
 
 /** Can this find -path pattern (quotes removed) match no path of the key? True when a folder between two of its slashes is
- *  spelled out in full (no glob, no expansion) and is not on the way to the store, as the install is spelled or resolves. */
+ *  spelled out in full (no glob, no expansion) and is not on the way to the store, as the install is spelled or resolves.
+ *  A bracket may hold a slash, and an expansion may hold a bracket: with either, the folder may be a set of letters. */
 function pathPatternElsewhere(pattern) {
+  if (/[[$`]/.test(pattern)) return false
   const way = [DEFAULT_STORE_DIR, realOrSelf(DEFAULT_STORE_DIR), 'store'].flatMap((d) => d.toLowerCase().split(sep))
   return pattern.split('/').slice(1, -1).some((c) => /^[\w.@+-]+$/.test(c) && c !== '.' && c !== '..' && !way.includes(c.toLowerCase()))
 }
@@ -632,8 +634,9 @@ function plainSedScript(script) {
 function withoutTextPatterns(seg) {
   const words = rawWords(seg)
   if (!words) return seg
-  const live = words.join(' ').replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, (q) => (q[0] === "'" ? '' : q))
-  if (/\$\(|`|[<>]\(/.test(live)) return seg
+  const live = words.join(' ').replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, (q) => (q[0] === "'" ? "''" : q))
+  // $'...' decodes escapes (`$'\x2d'` is a dash), which bareWord does not
+  if (/\$[(']|`|[<>]\(/.test(live)) return seg
   const name = /^(?:\/usr\/bin\/|\/bin\/)?(?:[ef]?(grep)|sed)$/.exec(words[0] ?? '')
   if (!name) return seg
   const patterns = new Set()
@@ -672,8 +675,8 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
   const words = (ownText ? bareWord(substituteDefinite(withoutTextPatterns(String(seg ?? '')), definite)) : unquoted).split(/\s+/)
   const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
   for (let i = 0; i < words.length; i++) {
-    // grep's --include=, --exclude= and --exclude-dir= take a file-name pattern
-    const w = (grep && /^--(?:inc|exc)[a-z-]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
+    // grep's --include=.* picks files by name, dotfiles too
+    const w = (grep && /^--inc[a-z]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
     if (!/[*?[]/.test(w)) continue
     const last = w.replace(/\/+$/, '').split('/').pop() ?? ''
     // A shell glob reaches a dotfile only when its last component starts with a dot; find's -name / -iname / -path
