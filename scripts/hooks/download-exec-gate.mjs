@@ -1247,8 +1247,8 @@ function qualifierKinds(g) {
 }
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
-// What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
-// and its glob signs as they are (Samu #3721 review).
+// What enters the glob form from outside the word (a variable's value, the home) keeps its backslashes literal and its
+// glob signs as they are (Samu #3721 review); a cwd is a folder's name, so its glob signs are literal too.
 // zsh: for the ledger question in a text zsh reads, { ext } (extendedglob set in the command): its other patterns
 // are read too (zshPatternOver, Samu F15).
 function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined, zsh = null) {
@@ -1273,8 +1273,11 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
       return known && more ? [...new Set([...known, ...more])] : known ?? more
     })
   if (ws.includes(null)) return null
-  return ws.flat().flatMap((w) => braces(w, ledger !== null)).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
-    .flatMap((a) => globbed(a, ledger))
+  const inCwd = cwds.map((c) => c.replace(/[\\*?[]/g, '\\$&'))
+  // the path as written is always one of the answers: a variable's glob sign is literal where the word quotes it
+  // (`D='app[1]'; bash "$D/x"`), and the glob form does not say whether it did
+  return ws.flat().flatMap((w) => braces(w, ledger !== null)).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : inCwd.map((c) => resolve(c, w))))
+    .flatMap((a) => [...new Set([unescapeGlob(a), ...globbed(a, ledger)])])
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
 // `é` open the recorded `W/m/zz` and `é`), so a path and a ledger entry are compared in the form the disk stores
