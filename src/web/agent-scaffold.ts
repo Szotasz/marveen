@@ -1596,6 +1596,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   }
   if (agentGetsTelegramCopyGate(name)) injectTelegramCopyGate(existing)
   if (agentGetsSlackCopyGate(name)) injectSlackCopyGate(existing)
+  if (agentGetsDiscordCopyGate(name)) injectDiscordCopyGate(existing)
   if (agentGetsTeamsCopyGate(name)) injectTeamsCopyGate(existing)
   if (agentGetsGromzoCopyGate(name)) injectGromzoCopyGate(existing)
   const senderRolePolicy = agentGetsSenderRoleGate(name) ? readAgentSenderRoleGatePolicy(name) : null
@@ -2949,6 +2950,12 @@ export const TELEGRAM_COPY_GATE_MATCHER =
 export const SLACK_COPY_GATE_MATCHER =
   'mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message'
 
+// DISCORDCOPYGATE1222. The same two tools on Discord. The hook's own dispatch has had a Discord branch since
+// GATEDISCORD905 and the main agent's committed .claude/settings.json routes both tools to it, but no sub-agent matcher
+// named them: a sub-agent's Discord reply went out unaudited while the same text was blocked on Telegram and Slack.
+export const DISCORD_COPY_GATE_MATCHER =
+  'mcp__plugin_discord_discord__reply|mcp__plugin_discord_discord__edit_message'
+
 // TEAMSCOPYGATE2-1218. The Teams tools that send text of ours, the same list as the main agent's committed project
 // settings (.claude/settings.json). Measured 2026-12-18: no sub-agent on this host owns a Teams bot yet; the matcher is
 // wired anyway, so the next install that gives one a Teams bot does not start without the gate.
@@ -2990,6 +2997,11 @@ export function agentGetsTelegramCopyGate(name: string): boolean {
 // Same rule for Slack: every sub-agent. The main agent carries both matchers in
 // its own committed project settings.
 export function agentGetsSlackCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID
+}
+
+// Same rule for Discord (DISCORDCOPYGATE1222): every sub-agent.
+export function agentGetsDiscordCopyGate(name: string): boolean {
   return name !== MAIN_AGENT_ID
 }
 
@@ -3049,6 +3061,29 @@ export function injectSlackCopyGate(existing: Record<string, unknown>): void {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
       return (e as { matcher?: unknown })?.matcher !== SLACK_COPY_GATE_MATCHER
+    }),
+    entry,
+  ]
+}
+
+// Same shape as injectSlackCopyGate, for the Discord send tools (DISCORDCOPYGATE1222).
+export function injectDiscordCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: DISCORD_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return (e as { matcher?: unknown })?.matcher !== DISCORD_COPY_GATE_MATCHER
     }),
     entry,
   ]
@@ -3628,6 +3663,27 @@ export function ensureSlackCopyGate(name: string): boolean {
     && hookCommandWired(JSON.stringify(e), command))
   if (wiredHere) return false
   injectSlackCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Discord send tools (DISCORDCOPYGATE1222).
+export function ensureDiscordCopyGate(name: string): boolean {
+  if (!agentGetsDiscordCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram and Slack above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === DISCORD_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectDiscordCopyGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }
