@@ -2974,6 +2974,8 @@ export function gitDecision(words, ctx) {
   if (sub === 'remote') return args.length === 0 || ['-v', '--verbose', 'show', 'get-url'].includes(args[0]) ? null : 'deny'
   if (sub === 'config') return args.some((a) => /^--(?:get|get-all|get-regexp|get-urlmatch|list)$|^-l$/.test(a)) || ['get', 'list'].includes(args[0]) ? null : 'deny'
   if (sub === 'stash') return ['list', 'show'].includes(args[0]) ? null : 'deny'
+  // `git reflog` reads unless a writing verb is named anywhere in it (expire, delete, drop, write)
+  if (sub === 'reflog') return (!args.length || args[0].startsWith('-') || ['show', 'list', 'exists'].includes(args[0])) && !args.some((a) => ['expire', 'delete', 'drop', 'write'].includes(a)) ? null : 'deny'
   // A worktree is added, moved or removed only OUTSIDE the install (Samu 56807): one inside it would be a second
   // checkout of the tree the install runs.
   if (sub === 'worktree') {
