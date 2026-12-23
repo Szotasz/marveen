@@ -1807,10 +1807,18 @@ const DB_WRAPPERS = {
   lockf: ['-t'], 'sandbox-exec': ['-f', '-n', '-p', '-D'],
 }
 DB_WRAPPERS.gxargs = DB_WRAPPERS.xargs
-// Wrappers whose options are not listed: the command may start at any word behind them, and a word with a blank in it may be
-// a text for a shell (`flock f -c 'cp a b'`, `watch 'cp a b'`)
+// Wrappers whose options are not listed: the command may start at any word behind them, and any word may be a text for a
+// shell (`flock f -c 'cp a b'`, `watch 'cp a b'`)
 const OPEN_WRAPPERS = new Set(['flock', 'watch', 'chrt', 'taskset', 'chroot', 'setarch', 'linux32', 'linux64', 'runuser', 'su',
   'unbuffer', 'parallel', 'strace', 'busybox'])
+// such a text without the option it is joined to (`--command='cp a b'`, `-nc'cp a b'`), or null: it holds a blank, an operator,
+// a brace list, or a `$` that only a further shell expands
+function shellText(w) {
+  const v = w.value.replace(/^(?:--[a-z-]+=|-[A-Za-z]*?c)/, '')
+  return /[\s<>|;&]|^\{/.test(v) || (/[$`]/.test(v) && !w.dollar && !w.dqDollar) ? v : null
+}
+// a word whose every expansion is a plain variable
+const PLAIN_VARS_RX = /^(?:[^$\0]|\$\w+|\$\{\w+\})*$/
 // the options that name a file these write, the joined value captured
 const OPEN_OUT_RX = { __proto__: null, strace: /^(?:-[A-Za-z]*?o|--o[a-z]*=?)(.*)$/, parallel: /^--(?:jobl|resul)[a-z]*=?(.*)$/ }
 // GNU xargs: the value of these stands joined to them or not at all, so the next word is never theirs (`xargs -in cp`)
@@ -1921,19 +1929,21 @@ function readBehind(words, bsd, open = true) {
   }
   const found = [{ command: rest.length && rest.length < words.length ? rest : null, outs, texts: [] },
     { command: either, outs: [], texts: [] }]
+  const outRx = rest.length ? OPEN_OUT_RX[wordName(rest[0])] : undefined
+  for (let i = 1; outRx && i < rest.length; i++) {
+    const out = outRx.exec(rest[i].value)
+    if (out) outs.push(out[1] || (rest[i + 1]?.value ?? ''))
+  }
   if (!open || !rest.length || !OPEN_WRAPPERS.has(wordName(rest[0]))) return found
   if (rest.length > OPEN_WORDS) return [...found, UNREAD]
   for (let i = 1; i < rest.length; i++) {
-    const v = rest[i].value
-    const out = OPEN_OUT_RX[wordName(rest[0])]?.exec(v)
-    if (out) found[0].outs.push(out[1] || (rest[i + 1]?.value ?? ''))
-    const text = /\s/.test(v)
-    const command = text ? [...wordsOf(v), ...rest.slice(i + 1)] : rest.slice(i)
+    const text = shellText(rest[i])
+    const command = text === null ? rest.slice(i) : [...wordsOf(text), ...rest.slice(i + 1)]
     // a path is most often an operand here (flock's lock file, the database a reader is given), so it is judged by its last
-    // part alone. Every word is tried, so a further wrapper of this kind needs no turn of its own.
+    // part alone, `$X/db` too. Every word is tried, so a further wrapper of this kind needs no turn of its own.
     const last = command.length ? wordName(command[0]) : ''
-    if (last) command[0] = { ...command[0], value: last }
-    found.push({ command: last ? command : null, outs: [], texts: text ? [v] : [] })
+    if (last) command[0] = { ...command[0], value: last, dollar: command[0].dollar && !PLAIN_VARS_RX.test(command[0].value) }
+    found.push({ command: last ? command : null, outs: [], texts: text === null ? [] : [text] })
     if (last) found.push(...readBehind(command, bsd, false))
   }
   return found
