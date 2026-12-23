@@ -374,7 +374,7 @@ describe('mail-tool names are classified by suffix, identically in Python and JS
       })
     }
     expect(narrowed.slice(0, 10)).toEqual([])
-  })
+  }, 180_000) // two Python passes over the whole corpus: 44 s alone on a slower machine (#3844)
 
   // The hook only runs when the matcher fires, so the matcher must be a
   // superset of what the classifiers gate, on EVERY server name, not only on

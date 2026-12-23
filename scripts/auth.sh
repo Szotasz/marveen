@@ -89,7 +89,9 @@ ok "Szolgaltatasok ujrainditva (${SLUG}-dashboard / ${SLUG}-channels)"
 # --- 4. Verify (auth status = no API-spend; doctor for the rest) ---
 echo ""
 echo -e "  Ellenorzes..."
-if command -v claude >/dev/null 2>&1 && timeout 25 claude auth status </dev/null >/dev/null 2>&1; then
+# macOS ships no `timeout`; without this check a good login was reported as unconfirmed there.
+TMO=""; if command -v timeout >/dev/null 2>&1; then TMO="timeout 25"; fi
+if command -v claude >/dev/null 2>&1 && $TMO claude auth status </dev/null >/dev/null 2>&1; then
   ok "claude auth status: bejelentkezve"
 else
   warn "claude auth status nem erositi meg a bejelentkezest -- ellenorizd a tokent/halozatot."
