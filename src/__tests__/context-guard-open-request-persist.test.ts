@@ -1,0 +1,209 @@
+// CGUARDSEQPERSIST1220: an open handoff request survives a dashboard restart. The agent was told to write its handoff
+// and stop, so the next dashboard process owes it the restart or the withdrawal. Behaviour tests through the real
+// runner and state machine; a "dashboard restart" is vi.resetModules() plus a fresh start with nothing but store/.
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+const ROOT = mkdtempSync(join(homedir(), '.cgreq-test-'))
+const FILE = join(ROOT, 'store', 'context-guard-open-requests.json')
+const PENDING = join(ROOT, 'store', 'context-guard-pending-resume.json')
+const HANDOFF = join(ROOT, 'agents', 'boni', 'HANDOFF.md')
+const MIN = 60_000
+const T0 = 1_790_000_000_000
+
+const h = vi.hoisted(() => ({
+  panes: [100] as number[] | null,
+  tokens: 180_000 as number | null,
+  engine: 'claude',
+  restarts: 0,
+  directives: [] as string[],
+  warn: [] as Array<{ why?: string }>,
+}))
+
+vi.mock('../config.js', async (orig) => ({ ...(await orig<Record<string, unknown>>()), MAIN_AGENT_ID: 'marveen', PROJECT_ROOT: ROOT }))
+vi.mock('../logger.js', () => ({ logger: { info: () => {}, warn: (o: { why?: string }) => { h.warn.push(o) }, debug: () => {}, error: () => {} } }))
+vi.mock('../web/heavy-job-owner.js', async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  sessionPanePids: () => h.panes,
+  agentHeavyJobs: () => [],
+}))
+vi.mock('../web/context-guard-store.js', async () => {
+  const { normalizeContextGuardConfig } = await import('../context-guard.js')
+  return { readContextGuardConfig: () => normalizeContextGuardConfig({ enabled: true, limitTokens: 200_000 }) }
+})
+vi.mock('../web/agent-process.js', () => ({
+  withTmuxBatch: (fn: () => unknown) => fn(),
+  agentRunState: () => 'running',
+  agentSessionName: (n: string) => `agent-${n}`,
+  restartAgentProcess: async () => { h.restarts++; return { ok: true } },
+  capturePane: (s: string) =>
+    s.startsWith('agent-') ? ['  done.', '', '─'.repeat(40), '❯ ', '─'.repeat(40), '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n') : null,
+  isSessionReadyForPrompt: async () => false,
+  noteSaturationBannerUntrusted: () => {},
+  clearSaturationBannerOverride: () => {},
+  tmuxInvocationFor: (args: string[]) => ({ file: 'tmux', args }),
+}))
+vi.mock('../web/system-directive.js', () => ({ sendSystemDirective: async (_n: string, _s: string, text: string) => { h.directives.push(text); return 'sent' } }))
+vi.mock('../web/channel-monitor.js', () => ({
+  hardRestartMarveenChannels: () => ({ ok: true }), lastMainRespawnAt: () => null, MARVEEN_POST_RESPAWN_GRACE_MS: 0, markAgentRestartPending: () => {},
+}))
+vi.mock('../web/stuck-tool-call-watcher.js', () => ({ shouldDeferForRecentRespawn: () => false }))
+vi.mock('../web/agent-config.js', () => ({
+  listAgentNames: () => ['boni'],
+  listAllAgentNames: () => ['boni'],
+  agentDir: (n: string) => join(ROOT, 'agents', n),
+  readAgentModel: () => null,
+  readAgentRemoteHost: () => null,
+  readAgentEngineConfig: () => ({ engine: h.engine, codexConfigDir: null }),
+  readAgentEngineConfigSafe: () => ({ engine: h.engine, codexConfigDir: null }),
+  readAgentWorksourceChannel: () => true,
+}))
+vi.mock('../web/main-transcript-root.js', () => ({ configDirFor: () => undefined }))
+vi.mock('../web/active-model.js', () => ({
+  readContextTokensFromProjectDir: () => h.tokens,
+  readActiveModelFromProjectDir: () => null,
+  readTranscriptMtimeFromProjectDir: () => T0,
+  readTranscriptTailFromProjectDir: () => null,
+  readLastTurnActivityMs: () => null,
+}))
+vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))
+vi.mock('../notify.js', () => ({ notifyChannel: async () => {} }))
+vi.mock('../db.js', () => ({
+  createAgentMessage: () => ({ id: 1 }),
+  countRestartQueueState: () => ({ pending: 0, failed: 0 }),
+  getPendingMessages: () => [],
+}))
+
+type Runner = typeof import('../web/context-guard-runner.js')
+let timer: NodeJS.Timeout | undefined
+
+async function bootDashboard(): Promise<Runner> {
+  clearInterval(timer)
+  const now = Date.now()
+  vi.clearAllTimers()
+  vi.setSystemTime(now)
+  vi.resetModules()
+  const runner = await import('../web/context-guard-runner.js')
+  timer = runner.startContextGuardRunner()
+  return runner
+}
+const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * MIN)
+const kept = (): Record<string, { panes: number[]; state: { deadlineMs: number } }> => (existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf-8')) : {})
+const withdrawn = () => h.directives.filter((d) => d.includes('Az átadás-kérés visszavonva'))
+const requests = () => h.directives.length - withdrawn().length
+
+/** The first dashboard process asks boni for a handoff at 90%. */
+async function requested(): Promise<void> {
+  const runner = await bootDashboard()
+  await minutes(5)
+  expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
+  expect(requests()).toBe(1)
+}
+
+beforeEach(() => {
+  rmSync(ROOT, { recursive: true, force: true })
+  mkdirSync(join(ROOT, 'store'), { recursive: true })
+  mkdirSync(join(ROOT, 'agents', 'boni'), { recursive: true })
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date(T0))
+  Object.assign(h, { panes: [100], tokens: 180_000, engine: 'claude', restarts: 0, directives: [], warn: [] })
+})
+afterEach(() => {
+  clearInterval(timer)
+  vi.clearAllTimers()
+  vi.useRealTimers()
+})
+afterAll(() => rmSync(ROOT, { recursive: true, force: true }))
+
+describe('an open handoff request across a dashboard restart', () => {
+  it('the measured case: the session compacted itself, and the next process withdraws the request', async () => {
+    await requested()
+    h.tokens = 90_000
+    const next = await bootDashboard()
+    expect(next.getHardGuardPhase('boni')).toBe('await-handoff')
+    await minutes(10)
+    expect(withdrawn()).toHaveLength(1)
+    expect(h.restarts).toBe(0)
+    expect(kept()).toEqual({})
+  })
+
+  it('a handoff written meanwhile: the next process restarts the session, without a second request', async () => {
+    await requested()
+    await minutes(1)
+    writeFileSync(HANDOFF, '# handoff\n')
+    utimesSync(HANDOFF, Date.now() / 1000, Date.now() / 1000)
+    await bootDashboard()
+    await minutes(5)
+    expect(h.restarts).toBe(1)
+    expect(requests()).toBe(1)
+    expect(kept()).toEqual({})
+    expect(existsSync(PENDING)).toBe(true)
+  })
+
+  it('several dashboard restarts do not move the deadline', async () => {
+    await requested()
+    const { deadlineMs } = kept().boni!.state
+    for (let i = 0; i < 3; i++) {
+      await bootDashboard()
+      await minutes(1)
+      expect(kept().boni!.state.deadlineMs).toBe(deadlineMs)
+    }
+  })
+
+  it.each([
+    ['the session was replaced', () => { h.panes = [200] }, 'session replaced'],
+    ['the session cannot be read', () => { h.panes = null }, 'session not readable'],
+    ['the agent moved to an unguarded engine', () => { h.engine = 'codex' }, 'engine not guarded'],
+    ['the request is old', () => { vi.setSystemTime(kept().boni!.state.deadlineMs + 30 * MIN) }, 'too old'],
+  ])('dropped with a warning when %s', async (_case, change, why) => {
+    await requested()
+    change()
+    const next = await bootDashboard()
+    expect(next.getHardGuardPhase('boni')).toBe('idle')
+    expect(h.warn.map((w) => w.why)).toContain(why)
+    expect(kept()).toEqual({})
+  })
+
+  it('still taken up just before it is too old, and with a window opened beside the old one', async () => {
+    await requested()
+    vi.setSystemTime(kept().boni!.state.deadlineMs + 30 * MIN - 1)
+    h.panes = [100, 200]
+    expect((await bootDashboard()).getHardGuardPhase('boni')).toBe('await-handoff')
+  })
+
+  it('a resume owed to the same agent is the later state and wins', async () => {
+    await requested()
+    writeFileSync(PENDING, JSON.stringify({ boni: { restartedAtMs: Date.now(), handoffStaleMinutes: null, reason: 'x' } }))
+    expect((await bootDashboard()).getHardGuardPhase('boni')).toBe('await-ready')
+    expect(kept()).toEqual({})
+  })
+
+  it('a fresh restart from outside ends the persisted request too', async () => {
+    const runner = await bootDashboard()
+    await minutes(5)
+    expect(kept()).toHaveProperty('boni')
+    runner.endHandoffRequestOnFreshRestart('boni')
+    expect(kept()).toEqual({})
+  })
+})
+
+describe('parseOpenRequests', () => {
+  const good = { phase: 'await-handoff', handoffMtimeAtRequest: null, deadlineMs: T0, handoffRequestReason: 'r', sizeSequence: true }
+  it('keeps a well-formed entry and drops one with a field of the wrong type', async () => {
+    const { parseOpenRequests } = await import('../web/context-guard-request-store.js')
+    expect(parseOpenRequests({ a: { panes: [1], state: good } }).a!.state).toMatchObject(good)
+    const bad = [null, 7, {}, { panes: [], state: good }, { panes: ['1'], state: good }, { state: good },
+      ...[{ phase: 'await-ready' }, { deadlineMs: '1' }, { handoffMtimeAtRequest: 'x' }, { handoffRequestReason: 5 }, { sizeSequence: 'yes' }, { staleRefreshCount: null }]
+        .map((over) => ({ panes: [1], state: { ...good, ...over } }))]
+    for (const entry of bad) expect(parseOpenRequests({ a: entry }), JSON.stringify(entry)).toEqual({})
+    for (const raw of [null, [], 'x']) expect(parseOpenRequests(raw)).toEqual({})
+  })
+
+  it('a corrupt file is said and read as empty', async () => {
+    writeFileSync(FILE, '{')
+    expect((await bootDashboard()).getHardGuardPhase('boni')).toBe('idle')
+    expect(h.warn.length).toBeGreaterThan(0)
+  })
+})

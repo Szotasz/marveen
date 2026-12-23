@@ -55,6 +55,7 @@ import {
   type PendingResume,
   type PendingResumeMap,
 } from './context-guard-resume-store.js'
+import { readOpenRequests, requestDropReason, writeOpenRequests, type OpenRequestMap } from './context-guard-request-store.js'
 import { localMidnightMs } from '../auto-restart.js'
 import { ownerQuestionHolds } from './open-question.js'
 import { recordRescueFailure, clearRescueFailures } from './rescue-failure-tracker.js'
@@ -126,16 +127,88 @@ const HANDOFF_CHECK_MS = 60_000
 const SATURATION_OVERRIDE_TTL_MS = 3 * INTERVAL_MS
 
 // agent name -> guard state. In-memory: a dashboard restart re-arms every
-// agent at 'idle', which is safe -- the worst case is a repeated handoff
-// request, and cooldown prevents restart loops within a run.
+// agent at 'idle', which is safe for the phases that owe the agent nothing.
 //
-// ONE exception: 'await-ready' is NOT safe to lose. It is the
+// TWO exceptions. 'await-handoff': the agent was told to stop, so the request
+// must end in a restart or in its withdrawal. Every write to this map mirrors
+// it to store/context-guard-open-requests.json (context-guard-request-store.ts),
+// and restoreOpenRequests() takes it up again when the runner starts.
+//
+// And 'await-ready' is NOT safe to lose. It is the
 // only record that a fresh session is still owed its resume prompt, and
 // nothing else will ever send it -- the agent just sits at an empty prompt.
 // That obligation is mirrored to store/context-guard-pending-resume.json
 // (context-guard-resume-store.ts) and re-armed by restorePendingResumes() when
 // the runner starts.
-const guardStates = new Map<string, GuardState>()
+class GuardStates extends Map<string, GuardState> {
+  override set(name: string, state: GuardState): this {
+    super.set(name, state)
+    mirrorOpenRequest(name, state)
+    return this
+  }
+
+  override delete(name: string): boolean {
+    mirrorOpenRequest(name, null)
+    return super.delete(name)
+  }
+}
+const guardStates = new GuardStates()
+
+// What the open-requests file holds; it is written only when an entry changes.
+let openRequests: OpenRequestMap = {}
+
+function panesOf(session: string): number[] | null {
+  return sessionPanePids(session, (args) => tmuxInvocationFor(args))
+}
+
+function mirrorOpenRequest(name: string, state: GuardState | null): void {
+  const kept = openRequests[name]
+  if (state?.phase !== 'await-handoff') {
+    if (!kept) return
+    const { [name]: _ended, ...rest } = openRequests
+    openRequests = rest
+  } else {
+    if (kept && JSON.stringify(kept.state) === JSON.stringify(state)) return
+    // The session is the one the sequence started in, whatever runs there later.
+    const panes = kept?.panes ?? panesOf(sessionFor(name))
+    if (!panes) {
+      logger.info({ name }, 'context-guard: session not readable, this handoff request would not survive a dashboard restart')
+      return
+    }
+    openRequests = { ...openRequests, [name]: { panes, state } }
+  }
+  persistOpenRequests()
+}
+
+function persistOpenRequests(): void {
+  try { writeOpenRequests(openRequests) }
+  catch (err) { logger.warn({ err }, 'context-guard: open-requests persist failed') }
+}
+
+/**
+ * Take up the handoff requests a previous dashboard process left open, each only
+ * while the session it went to still runs and the request is recent. The next
+ * sweep decides on it the way the old process would have. A resume obligation of
+ * the same agent is the later state and wins, so this runs after its restore.
+ */
+export function restoreOpenRequests(nowMs: number): string[] {
+  const restored: string[] = []
+  openRequests = readOpenRequests()
+  for (const [name, req] of Object.entries(openRequests)) {
+    const why = !contextGuardSupportsEngine(readAgentEngineConfigSafe(name).engine) ? 'engine not guarded'
+      : guardStates.has(name) ? 'a later state is known'
+      : requestDropReason(req, panesOf(sessionFor(name)), nowMs)
+    if (why === null) {
+      guardStates.set(name, req.state)
+      restored.push(name)
+      continue
+    }
+    logger.warn({ name, why, deadlineMs: req.state.deadlineMs, reason: req.state.handoffRequestReason }, 'context-guard: handoff request of a previous dashboard run dropped')
+    mirrorOpenRequest(name, null)
+  }
+  if (restored.length > 0) logger.info({ agents: restored }, 'context-guard: took up open handoff request(s) from a previous dashboard run')
+  return restored
+}
 
 // Write-through mirror of the persisted resume obligations. Held in memory so
 // the per-sweep "drop if present" checks cost no I/O; the file is written only
@@ -2030,6 +2103,8 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     }
   }
   catch (err) { logger.warn({ err }, 'context-guard: pending-resume restore failed') }
+  try { restoreOpenRequests(Date.now()) }
+  catch (err) { logger.warn({ err }, 'context-guard: open-request restore failed') }
   let tickRunning = false
   let sweepDue = false
   async function sweep() {
