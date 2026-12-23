@@ -6530,7 +6530,7 @@ export function buildFleetAuthBody(): string {
     '   adatához is hozzáférést ad.',
     '3. Folyamatokat CSAK így listázz: `ps -axo pid,ppid,lstart,comm`. A `ps aux` és a `pgrep -fl`',
     '   tilos: más folyamatok parancssorát és környezeti változóit is kiírhatja, tokennel együtt.',
-    '   A `pgrep -f` csak `-l` nélkül mehet, ha elég az azonosító. Teljes parancssort csak egy már',
+    '   A `pgrep -f` csak `-l` és `-a` nélkül mehet, ha elég az azonosító. Teljes parancssort csak egy már',
     '   ismert, saját folyamat azonosítójára kérj le, és azt se tedd üzenetbe vagy kártyára.',
   ].join('\n')
 }

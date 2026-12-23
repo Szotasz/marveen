@@ -620,7 +620,7 @@ export function buildFleetAuthBodyEn(): string {
     '   to another principal\'s data too.',
     '3. List processes ONLY like this: `ps -axo pid,ppid,lstart,comm`. `ps aux` and `pgrep -fl` are',
     '   forbidden: they can print the command line and the environment of other processes, tokens',
-    '   included. `pgrep -f` only without `-l`, when the id is enough. Ask for a full command line only',
+    '   included. `pgrep -f` only without `-l` and `-a`, when the id is enough. Ask for a full command line only',
     '   for the known id of a process of your own, and never put it into a message or on a card.',
   ].join('\n')
 }
