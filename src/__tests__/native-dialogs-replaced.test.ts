@@ -200,11 +200,13 @@ describe('the fleet\'s red button', () => {
 })
 
 describe('leaving Settings with unsaved values', () => {
-  function setup(dirty = true) {
+  // `save`: what the page's own save does; one that goes through leaves nothing unsaved.
+  function setup(dirty = true, save: (d: Map<string, object>) => unknown = (d) => d.clear()) {
     const dom = makeDom()
+    let saves = 0
     const shown: string[] = []
     const urls: string[] = []
-    const settingsDirty = new Map(dirty ? [['KEY', {}]] : [])
+    const settingsDirty = new Map<string, object>(dirty ? [['KEY', {}]] : [])
     const settingsPage = dom.document.getElementById('settingsPage') as El & { hidden?: boolean; id?: string }
     settingsPage.hidden = false
     settingsPage.id = 'settingsPage'
@@ -214,6 +216,7 @@ describe('leaving Settings with unsaved values', () => {
       t: hu, settingsDirty, location,
       history: { replaceState: (_s: unknown, _t: string, u: string) => { urls.push(u); location.hash = u } },
       updateSettingsSaveBar: () => {},
+      saveAllSettings: async () => { saves++; await save(settingsDirty) },
       pages: [settingsPage], navLinks: [],
       openSidebarGroupForPage: (id: string) => { shown.push(id) }, stopAgentsBusyPoll: () => {}, stopKanbanRefresh: () => {},
       loadDocs: () => {}, loadVaultPage: () => {}, loadSettings: () => { shown.push('settings reloaded') },
@@ -221,9 +224,10 @@ describe('leaving Settings with unsaved values', () => {
     vm.createContext(ctx)
     vm.runInContext(`let settingsLeaveTarget = null\n${['confirmDialog', 'askSettingsLeave', 'switchPage'].map(fn).join('\n')}`, ctx)
     const go = (id: string) => { location.hash = `#${id}`; (ctx.switchPage as (p: string) => void)(id) }
-    return { dom, shown, urls, settingsDirty, location, go }
+    return { dom, shown, urls, settingsDirty, location, go, saves: () => saves }
   }
-  const LEAVE = hu('settings.leave_ok')
+  const LEAVE = hu('common.confirm.unsaved_discard')
+  const SAVE = hu('common.save')
 
   it('nothing unsaved: the page changes at once, with no question', () => {
     const { dom, shown, go } = setup(false)
@@ -232,8 +236,8 @@ describe('leaving Settings with unsaved values', () => {
     expect(shown).toEqual(['docs'])
   })
 
-  it('unsaved: the page stays while the question is open, and changes on the confirm button', async () => {
-    const { dom, shown, settingsDirty, go } = setup()
+  it('unsaved: the page stays while the question is open, and changes on Discard, unsaved', async () => {
+    const { dom, shown, settingsDirty, go, saves } = setup()
     go('docs')
     expect(dom.texts()).toContain(hu('settings.unsaved_warning'))
     expect(shown).toEqual([])
@@ -241,16 +245,55 @@ describe('leaving Settings with unsaved values', () => {
     await settle()
     expect(shown).toEqual(['docs'])
     expect(settingsDirty.size).toBe(0) // left behind on purpose: closing the tab must not ask about them again
+    expect(saves()).toBe(0)
+  })
+
+  it('Save saves them, then the page changes', async () => {
+    const { dom, shown, go, saves } = setup()
+    go('docs')
+    expect(dom.button(LEAVE).className).toBe('btn-danger')
+    expect(dom.button(SAVE).className).toBe('btn-primary')
+    dom.click(dom.button(SAVE))
+    await settle()
+    expect(saves()).toBe(1)
+    expect(shown).toEqual(['docs'])
+  })
+
+  it('a value the server refused keeps the user on Settings, with the value', async () => {
+    const { dom, shown, settingsDirty, location, go } = setup(true, () => {})
+    go('docs')
+    dom.click(dom.button(SAVE))
+    await settle()
+    expect(shown).toEqual([])
+    expect(settingsDirty.size).toBe(1)
+    expect(location.hash).toBe('#settings')
+    go('docs')
+    expect(dom.open()).toHaveLength(1)
+  })
+
+  it('another page asked for while the save runs: no second question, the last page opens', async () => {
+    let finish = () => {}
+    const { dom, shown, go } = setup(true, async (d) => { await new Promise<void>((r) => { finish = r }); d.clear() })
+    go('docs')
+    dom.click(dom.button(SAVE))
+    await settle()
+    go('vault')
+    expect(dom.open()).toEqual([])
+    expect(shown).toEqual([])
+    finish()
+    await settle()
+    expect(shown).toEqual(['vault'])
   })
 
   it.each(CLOSERS)('%s stays on Settings, keeps the values, and the address says Settings again', async (_n, close) => {
-    const { dom, shown, settingsDirty, location, go } = setup()
+    const { dom, shown, settingsDirty, location, go, saves } = setup()
     go('docs')
     close(dom)
     await settle()
     expect(shown).toEqual([])
     expect(settingsDirty.size).toBe(1)
     expect(location.hash).toBe('#settings')
+    expect(saves()).toBe(0)
   })
 
   it('another page asked for while the question is open (the Back button): still one question, the last page wins', async () => {
@@ -350,7 +393,7 @@ describe('the texts', () => {
   it('every new text exists in both languages, and the old "OK = stop, Cancel = freeze" question is gone', () => {
     for (const code of ['hu', 'en'] as const) {
       for (const k of ['fleet_freeze.dialog.title', 'fleet_freeze.dialog.freeze', 'fleet_freeze.dialog.stop', 'fleet_freeze.dialog.freeze_hint',
-        'fleet_freeze.dialog.stop_hint', 'fleet_freeze.dialog.unfreeze_title', 'settings.leave_ok', 'notes.delete.title']) expect(LANG[code][k], `${code} ${k}`).toBeTruthy()
+        'fleet_freeze.dialog.stop_hint', 'fleet_freeze.dialog.unfreeze_title', 'common.confirm.unsaved_discard', 'notes.delete.title']) expect(LANG[code][k], `${code} ${k}`).toBeTruthy()
       expect(LANG[code]['fleet_freeze.prompt.stop']).toBeUndefined()
     }
   })

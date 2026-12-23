@@ -799,12 +799,15 @@ async function askSettingsLeave(pageId) {
   const asking = settingsLeaveTarget !== null
   settingsLeaveTarget = pageId
   if (asking) return
-  const leave = await confirmDialog({
+  const answer = await confirmDialog({
     title: t('common.confirm.unsaved_title'),
     message: t('settings.unsaved_warning'),
-    okLabel: t('settings.leave_ok'),
-    danger: true,
+    okLabel: t('common.save'),
+    alt: { label: t('common.confirm.unsaved_discard'), danger: true },
   })
+  // A value the server refused stays unsaved: then the page stays too, with the error beside the field.
+  if (answer === true) await saveAllSettings()
+  const leave = answer === 'alt' || (answer === true && settingsDirty.size === 0)
   const target = settingsLeaveTarget
   settingsLeaveTarget = null
   if (!leave || target === 'settings') {
@@ -3202,7 +3205,7 @@ function populateAssigneeSelect(selectId, selected) {
 }
 
 // Save card (create or update)
-document.getElementById('saveCardBtn').addEventListener('click', async () => {
+async function saveCardFromModal() {
   const title = document.getElementById('cardTitle').value.trim()
   if (!title) { document.getElementById('cardTitle').focus(); return }
 
@@ -3257,7 +3260,8 @@ document.getElementById('saveCardBtn').addEventListener('click', async () => {
   } catch (err) {
     showToast(t('kanban.toast.save_error_msg', { msg: err.message }), 'error')
   }
-})
+}
+wireOverlaySave(cardModalOverlay, document.getElementById('saveCardBtn'), saveCardFromModal)
 
 // === Card labels (in the detail modal) ===
 // Always re-fetches the card's own labels via the dedicated endpoint instead
@@ -4235,8 +4239,21 @@ function markFieldSaved(el) {
 // The default question before a guarded modal closes: none for an empty form; with typed input, a
 // confirm dialog, so the close has to be deliberate. The dialog opens on top of this modal; its own
 // backdrop click and Escape are a "no".
+// A modal with one save of its own (wireOverlaySave) is offered that too. The save closes the modal itself when it
+// went through; when it did not, the modal stays, with the text. So this answers "do not close" either way.
 async function confirmUnsavedInputClose(overlay) {
   if (!overlayHasUnsavedInput(overlay)) return true
+  if (overlay._save) {
+    const answer = await confirmDialog({
+      title: t('common.confirm.unsaved_title'),
+      message: t('common.confirm.unsaved_save'),
+      okLabel: t('common.save'),
+      alt: { label: t('common.confirm.unsaved_discard'), danger: true },
+    })
+    // A save started by the button before the question may have closed the modal by now: nothing is left to save.
+    if (answer === true && overlay.classList.contains('active')) await overlay._save()
+    return answer === 'alt'
+  }
   return confirmDialog({
     title: t('common.confirm.unsaved_title'),
     message: t('common.confirm.unsaved'),
@@ -4263,6 +4280,17 @@ function attachOverlayCloseGuard(overlay, check = () => confirmUnsavedInputClose
     if (e.target !== overlay) return
     await requestOverlayClose(overlay)
   })
+}
+
+// The save of a modal that has exactly one: its Save button and the question at closing both start it. While one runs,
+// a second start only waits for it, so a new card is not created twice.
+function wireOverlaySave(overlay, button, save) {
+  let running = null
+  overlay._save = () => {
+    running ??= save().finally(() => { running = null })
+    return running
+  }
+  button.addEventListener('click', () => overlay._save())
 }
 
 // OWNERGATE2-1104: creating an agent (POST /api/agents, then the PUT of its CLAUDE.md/SOUL.md) needs the owner. The
@@ -11421,7 +11449,7 @@ document.getElementById('expandPromptBtn').addEventListener('click', async () =>
   }
 })
 
-saveScheduleBtn.addEventListener('click', async () => {
+async function saveScheduleFromModal() {
   const editName = document.getElementById('scheduleEditName').value
   const name = document.getElementById('scheduleName').value.trim()
   const description = document.getElementById('scheduleDesc').value.trim()
@@ -11491,7 +11519,8 @@ saveScheduleBtn.addEventListener('click', async () => {
     saveScheduleBtn.querySelector('.btn-text').hidden = false
     saveScheduleBtn.querySelector('.btn-loading').hidden = true
   }
-})
+}
+wireOverlaySave(scheduleModalOverlay, saveScheduleBtn, saveScheduleFromModal)
 
 // ============================================================
 // === Memories (Tier System + Daily Log) ===
@@ -11630,7 +11659,7 @@ async function saveMemoryFromModal() {
     showToast(t('common.error_save'), 'error')
   }
 }
-document.getElementById('saveMemBtn').addEventListener('click', saveMemoryFromModal)
+wireOverlaySave(memModalOverlay, document.getElementById('saveMemBtn'), saveMemoryFromModal)
 
 // Card ca046c9a (#570): nothing moves a hot memory down on its own, so hot rows
 // pile up. The stats endpoint counts the ones with no write for staleHotDays;
@@ -24036,7 +24065,9 @@ async function saveAllSettings() {
 
   // Remove successfully saved keys from dirty map
   for (const [key, { input, type }] of settingsDirty) {
-    if (settingInputValue(input, type) === input.dataset.originalValue) settingsDirty.delete(key)
+    // The same form as the one saved above: a number typed as 05 was saved as 5.
+    const now = type === 'int' ? String(Number(input.value)) : settingInputValue(input, type)
+    if (now === input.dataset.originalValue) settingsDirty.delete(key)
   }
   updateSettingsSaveBar()
 

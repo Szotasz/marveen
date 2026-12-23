@@ -38,7 +38,7 @@ describe('schedule editor: command tasks', () => {
   })
 
   it('save sends the command only when it changed, and refuses an empty one for a command task', () => {
-    const save = between("saveScheduleBtn.addEventListener('click'", 'closeModal(scheduleModalOverlay)')
+    const save = between('async function saveScheduleFromModal()', 'closeModal(scheduleModalOverlay)')
     expect(save).toContain("if (type === 'command' && !commandEl.value.trim()) { commandEl.focus(); return }")
     const line = save.split('\n').find((l) => l.includes('advanced.command ='))!
     const run = (value: string, defaultValue: string) => {
