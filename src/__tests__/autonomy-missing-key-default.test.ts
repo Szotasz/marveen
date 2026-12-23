@@ -52,7 +52,8 @@ describe('missing autonomy config or key: the fallback is level 1', () => {
         }),
         encoding: 'utf-8',
       })
-      expect(`${r.status} ${r.stdout}`, p).not.toMatch(/^2 |"deny"/)
+      expect(r.status, `${p}: ${r.stderr}`).toBe(0)
+      expect(r.stdout, p).not.toContain('"deny"')
     }
   })
 })

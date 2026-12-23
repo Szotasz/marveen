@@ -10,12 +10,12 @@ import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { taskRecipe } from './helpers/task-recipe.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const read = (...p: string[]) => readFileSync(join(ROOT, ...p), 'utf-8')
 const RECIPES = {
-  hu: read('scheduled-tasks', 'dream-engine', 'SKILL.md'),
-  en: read('i18n', 'en', 'scheduled-tasks', 'dream-engine', 'SKILL.md'),
+  hu: taskRecipe(join(ROOT, 'scheduled-tasks', 'dream-engine')),
+  en: taskRecipe(join(ROOT, 'i18n', 'en', 'scheduled-tasks', 'dream-engine')),
 }
 
 const section = (text: string, from: string, to: string) => {

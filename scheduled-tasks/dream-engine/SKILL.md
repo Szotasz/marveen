@@ -22,77 +22,7 @@ Miért: a többi bucket a tegnapi 24 órát nézi, ezért egy hetek óta visszat
 - Skill-patch csak úgy, ahogy a `{{INSTALL_DIR}}/store/autonomy-config.json` `skill_patch` kategóriája engedi. Ha a config vagy a kategória hiányzik, kezeld `level 1`-ként (fail closed). `level 1` vagy `level 2`: a kész patch a DREAM.md-be megy "Gazda-döntés: ..." sorként (nem patchelsz). `level 3`: csak a futó ágens saját skilljei; globális skill csak `POST /api/skills/propose` úton.
 - Patch csak ott, ahol van verziótörténet: git által követett fájl, vagy a propose-út (az megőrzi az előző változatot). Máshol a kész patch "Gazda-döntés: ...".
 
-1. Források, 30 nap, MINDEN ágensre, a segéden át (lásd lent: "Adatelérés"; NINCS `sqlite3`). ELŐBB méret-próba, mert a teljes olvasás több százezer karakter lehet (14 ágenses flottán mérve: 803 naplósor, kb. 481 000 karakter, plusz kb. 336 000 a cold memóriákban), és a levágott kimenet ugyanolyan magabiztosnak látszik, mint az egész. A lenti blokk három módban fut, a `probe` szót cseréld: `probe` (méret-próba, ágensenként sorszám és karakterösszeg, nyers szöveg nélkül), `log <ágens> <tól> <ig>` (egy menet napi naplója; a napok visszafelé számolnak, 29 = a 30. nap, 0 = ma), `cold <ágens>` (egy ágens cold memóriái: tanulság, hiba, döntés, soronként 300 karakter).
-```bash
-# Méret-próba: sorok és karakterek ágensenként, még semmi nyers szöveg
-python3 -I - probe <<'PY'
-import datetime, json, subprocess, sys, time
-API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
-def api(*args):
-    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
-    if r.returncode != 0:
-        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
-    return json.loads(r.stdout)
-today = datetime.date.today()
-since = int(time.time()) - 2592000  # 30 days, in seconds
-def logs(ag, hi, lo):  # days back, hi >= lo (29 = the 30th day back, 0 = today)
-    out = []
-    for d in range(hi, lo - 1, -1):
-        day = (today - datetime.timedelta(days=d)).isoformat()
-        out += [(day, e) for e in api("daily-log-read", ag, "--date", day)]
-    return out
-def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
-    rows, ids, off, moved, last = [], set(), 0, False, None
-    for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
-        page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
-        new = page
-        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
-            if page and page[0]["id"] == last:
-                new = page[1:]
-            else:
-                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
-        for m in new:
-            if m["id"] in ids:
-                moved = True  # a row came twice: the list moved between pages, so another may have been skipped
-            else:
-                ids.add(m["id"])
-                rows.append(m)
-        if len(page) < 200:
-            return rows, moved, False
-        last, off = page[-1]["id"], off + 199
-    return rows, moved, True
-def cold(ag):
-    rows, moved, capped = listing(ag, "cold")
-    keep = sorted((m for m in rows if int(m["created_at"]) > since), key=lambda m: int(m["created_at"]))
-    return keep, moved or capped
-def cut_note(cut):
-    return "| a lista lapozás közben elmozdult vagy elérte a 100 lapot: lehet csonka" if cut else ""
-mode = sys.argv[1:]
-if mode == ["probe"]:
-    agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
-    for ag in agents:
-        L = logs(ag, 29, 0)
-        C, cut = cold(ag)
-        print(ag, "| naplósor:", len(L), "kar:", sum(len(e["content"]) for _, e in L),
-              "| cold sor:", len(C), "kar:", sum(len(m["content"][:300]) for m in C),
-              cut_note(cut))
-elif len(mode) == 4 and mode[0] == "log":
-    ag, hi, lo = mode[1], int(mode[2]), int(mode[3])
-    for day, e in logs(ag, hi, lo):
-        print(ag, "|", day, "|", e["content"])
-elif len(mode) == 2 and mode[0] == "cold":
-    C, cut = cold(mode[1])
-    for m in C:
-        print(mode[1], "|", m["content"][:300].replace("\n", " "))
-    print("cold sor olvasva:", len(C), cut_note(cut))
-else:
-    raise SystemExit("használat: probe | log <agent> <from> <to> | cold <agent>")
-PY
-```
-   Legfeljebb 100 000 karakteres menetekben olvass: ágensenként egy menet (`log <ágens> 29 0`, utána `cold <ágens>`), és ha egyetlen ágens magában is nagyobb ennél, annak az ágensnek hetenként (`log <ágens> 29 23`, `log <ágens> 22 16`, és így tovább). A menetek között csak egy sort tarts meg talált hibánként (dátum, ágens, rövid leírás), a nyers szöveget nem.
-   A cold memóriákat a `memory-list` adja, egy hívás legfeljebb 200 sort, a legutóbb olvasottakkal kezdve; a blokk a `--offset` kapcsolóval lapoz, amíg rövid lap nem jön (legfeljebb 100 lapot), minden lap egy sorral visszább kezdődik (az átfedő sornak az előző lap utolsó sorának kell lennie), és minden sort egyszer számol. Ha egy ágensnél a blokk azt írja, hogy a lista lapozás közben elmozdult vagy elérte a 100 lapot, akkor ott egy sor kimaradhatott: a kimeneti sorban ennél az ágensnél ne "X / Y" álljon, hanem "X cold sor olvasva, a lista lehet csonka", ugyanez a `## ⚠️ Hibák` szekcióba is bekerül, és erre az ágensre a bucketre "Nincs" nem írható, ugyanúgy, mint egy be nem olvasott menetnél.
-   A kimeneti sor kimondja, hány sort olvastál a meglévőből ("30 nap, 803 / 803 naplósor, 1129 / 1129 cold sor"). Ha egy menetet nem sikerült beolvasni, az a `## ⚠️ Hibák` szekcióba kerül, az ágens és a hét megnevezésével; ilyenkor a bucketre "Nincs" nem írható.
-   Ha a gazda a naplót máshol is vezeti (pl. egy jegyzet-vaultban), és a CLAUDE.md megnevezi, azt is olvasd, ugyanezzel a menet-szabállyal.
+1. Források, 30 nap, MINDEN ágensre, a segéden át. **KÖTELEZŐ beolvasni és aszerint olvasni**: `~/.claude/scheduled-tasks/dream-engine/references/dream-engine-bucket0-forras.md` (a lekérdezés és a menetek szabálya). ELŐBB méret-próba, utána legfeljebb 100 000 karakteres menetek. A kimeneti sor kimondja, hány sort olvastál a meglévőből. Ha egy menetet nem sikerült beolvasni, vagy a blokk elmozdult, illetve csonka listát jelez, az a `## ⚠️ Hibák` szekcióba kerül, és a bucketre "Nincs" nem írható. Ugyanígy, ha maga a referenciafájl hiányzik: a bucket kimarad, a Hibák megnevezi a bucketet és a fájlt, fejből ne pótold.
 2. Csoportosítsd témára (pl. "jóváhagyott szöveg nem szó szerint ment ki", "ellenőrzés nélküli állítás egy kimenő állapotról", "elavult kártyából jelen idejű állítás"). Téma = legalább 2 eset, KÜLÖNBÖZŐ napon.
 3. Minden témánál nézd meg, van-e rá VÉDELEM: gépi kapu (hook), skill-lépés (grep a skill-mappákban), CLAUDE.md-szabály. Ha van, de az utolsó eset a védelem születése UTÁN történt, a védelem nem fog: az is javítandó.
 4. Javítás azon a ponton, ahol a következő ágens UTOLJÁRA dönt, a fenti határon belül. Elsőbbség: gépi ellenőrzés > a hívó skill lépése (buktató + ellenőrző parancs) > szabálysor. A gépi ellenőrzés, a `CLAUDE.md`-be kerülő szabálysor, és a persona vagy egy másik ágens viselkedésének bármely változása mindig "Gazda-döntés: ..." sor, kész szöveggel; ez a bucket maga csak skill-lépést ír, és csak úgy, ahogy a `skill_patch` engedi. Minden változtatása olyan nyomba kerül, amit semmi nem ír felül: a napi naplóba (`POST /api/daily-log`, a futó ágens azonosítójával) a fájllal, az előző tartalom sha256-jával (`shasum -a 256 <fájl>` az írás ELŐTT) és egy soros összefoglalóval, és ugyanez a fájl és hash az állapotfájl `where` és `prev_hash` mezőjébe. A DREAM.md minden éjjel felülíródik, tehát az ottani sor nem nyom.
@@ -174,108 +104,12 @@ Output: 0-2 konkrét skill-javaslat. Mindegyikhez: cím + 1 mondat indoklás + "
 
 ### Bucket 2: 🧹 Memória-egészség (NE delete, COLD-tier-be mozgatás)
 
-```bash
-# Vektorizálás: a backfill a hiányzó vektorú memóriákat embeddeli (Ollamával), és megmondja, hányat talált.
-# attempted = ennyi memóriának nem volt vektora; embedded = ennyit pótolt most; failed = ennyi nem sikerült.
-# 1-es kilépési kód (a szerver 502-t adott): volt pótolnivaló, de egy sem sikerült, vagyis az embedding-háttér
-# nem működik. Ez hiba, nem "nincs teendő": a Hibák közé.
-bash {{INSTALL_DIR}}/scripts/marveen-api.sh memory-backfill
-```
-
-Antikvált hot-tier (7 napnál régebben írt hot memóriák) és pontos duplikátumok, ügynökönként:
-```bash
-python3 -I - <<'PY'
-import json, subprocess, time
-from collections import defaultdict
-API = ["bash", "{{INSTALL_DIR}}/scripts/marveen-api.sh"]
-def api(*args):
-    r = subprocess.run(API + list(args), capture_output=True, text=True, timeout=120)
-    if r.returncode != 0:
-        raise SystemExit(f"HIBA: {' '.join(args)} -> rc={r.returncode} {r.stderr.strip()[:200]}")
-    return json.loads(r.stdout)
-agents = ["{{MAIN_AGENT_ID}}"] + [a["name"] for a in api("agents-list") if a.get("name") != "{{MAIN_AGENT_ID}}"]
-cut = int(time.time()) - 604800  # seven days, in seconds
-def last_write(m):
-    # the AGE decides, not how often it is read: updated_at, or created_at when updated_at is empty
-    return int(m.get("updated_at") or m["created_at"])
-def listing(ag, tier):  # every row of a tier: 200 a page (the server's cap), each id once, at most 100 pages
-    rows, ids, off, moved, last = [], set(), 0, False, None
-    for _ in range(100):  # page cap: a helper that always answers a full page must not spin forever
-        page = api("memory-list", ag, tier, "--limit", "200", "--offset", str(off), "--json")
-        new = page
-        if last is not None:  # a later page starts one row back: its first row must be the last row of the page before
-            if page and page[0]["id"] == last:
-                new = page[1:]
-            else:
-                moved = True  # the boundary shifted (a row left or came in above it): a row may have been skipped
-        for m in new:
-            if m["id"] in ids:
-                moved = True  # a row came twice: the list moved between pages, so another may have been skipped
-            else:
-                ids.add(m["id"])
-                rows.append(m)
-        if len(page) < 200:
-            return rows, moved, False
-        last, off = page[-1]["id"], off + 199
-    return rows, moved, True
-stale, newest = [], 0
-for ag in agents:
-    hot, hot_moved, hot_capped = listing(ag, "hot")
-    warm, warm_moved, warm_capped = listing(ag, "warm")
-    for tier, rows, moved, capped in (("hot", hot, hot_moved, hot_capped), ("warm", warm, warm_moved, warm_capped)):
-        if moved:
-            print(f"FIGYELEM: {ag}/{tier}: a lista lapozás közben elmozdult, egy sor kimaradhatott")
-        if capped:
-            print(f"FIGYELEM: {ag}/{tier}: elérte a 100 lapot, {len(rows)} sor olvasva, a lista csonka")
-    for m in hot:
-        if last_write(m) < cut:
-            stale.append(m)
-            newest = max(newest, last_write(m))
-    seen = defaultdict(list)
-    for m in hot + warm:
-        seen[m["content"].strip()].append(m)
-    for same in seen.values():
-        if len(same) > 1:
-            keep = max(same, key=last_write)
-            print("DUPLA", ag, "| megtartva:", keep["id"], "| cold-ba:", ",".join(str(m["id"]) for m in same if m is not keep))
-print("ANTIKVALT hot:", len(stale), "| a legfrissebb utolsó írás:",
-      time.strftime("%Y-%m-%d %H:%M", time.localtime(newest)) if newest else "-")
-for m in sorted(stale, key=last_write):
-    print(m["id"], "|", m["agent_id"], "|", time.strftime("%Y-%m-%d", time.localtime(last_write(m))), "|",
-          m["content"][:120].replace("\n", " "))
-PY
-```
-A szűrő az utolsó írás ideje (`updated_at`, ha üres, akkor `created_at`), nem az olvasottság
-(DREAMHOTKOR916): az `accessed_at`-et a memória-kereső és a heartbeat minden olvasáskor frissíti, ezért
-a gyakran olvasott sorok sosem öregednének ki (2026-09-16: 57 hot sorból 38 ilyen). Így a ma átírt régi
-sor sem esik ki.
-
-A fenti blokk csak olvas: minden ügynök minden lapját beolvassa, és csak utána írja ki a jelölteket. A
-mozgatás a blokk lefutása UTÁN jön, a kiírt id-listán: egy saját áthelyezés a még be nem olvasott lapokon
-eltolná a sorokat, és egy sor kimaradna.
-
-**A TÖMEGES MOZGATÁS ELŐTT KÖTELEZŐ:** nézd meg a DARABSZÁMOT és a legfrissebb találat dátumát. Ha
-az a mai nap, a szűrő hibás: állj meg. A mozgatás PONTOSAN a kiírt id-listán fusson, ne a szűrőt
-ismételd meg (2026-07-30-án és 31-én egy hibás szűrő aznapi sorokat is cold-ba vitt, és id-lista nélkül
-csak tartalmi mintára lehetett helyreállítani).
-
-Műveletek:
-1. Vektorizálatlan memóriák: jelezd, hányat talált és pótolt a backfill.
-2. Antikvált hot → COLD-tier. Sosem törlés.
-3. Pontos dupla-content: jelezd, a régebbi példányokat mozgasd cold-ba.
-
-A mozgatás memóriánként a segéddel megy (category-only változtatás, a tartalom és a gazda nem változik):
-```bash
-bash {{INSTALL_DIR}}/scripts/marveen-api.sh memory-move <ID> cold {{MAIN_AGENT_ID}}
-```
-Egy sub-agent memóriájánál a válaszban `owner_mismatch` figyelmeztetés jöhet: ez várt, a sor nem a
-fő-ágensé, a mozgatás attól még megtörtént.
-
-**A SIKER BIZONYÍTÉKA A VISSZAOLVASÁS, nem a kilépési kód (2026-08-07, a régi SQL-es úton mérve: a
-`changes()` 14 sikeres mozgatásra is 0-t mutatott).** Mozgatás után: `memory-get <ID>` minden
-mozgatott id-re (`category` = `cold`), és a fenti lekérdezés újrafuttatása (a mozgatott id-k már nem
-szerepelnek benne). A rossz műszer csendben hazudik, itt a pesszimista irányba is: ne futtasd újra a
-mozgatást csak azért, mert egy szám 0-t mutatott.
+A lekérdezések és a mozgatás lépései a referenciafájlban: `~/.claude/scheduled-tasks/dream-engine/references/dream-engine-bucket2-memoria.md`. **KÖTELEZŐ beolvasni, mielőtt bármit mozgatsz.** Ha ez a fájl hiányzik, hagyd ki a bucketet, és a `## ⚠️ Hibák` szekcióban nevezd meg a bucketet és a fájlt; fejből ne pótold. A szabályai:
+- Előbb a vektorizálás (`memory-backfill`): jelezd, hányat talált és pótolt. Az 1-es kilépési kód hiba, nem "nincs teendő": a Hibák közé.
+- Antikvált hot (7 napnál régebben írt) → COLD-tier. Sosem törlés. A kort az utolsó írás ideje adja, nem az olvasottság.
+- Pontos dupla-content: jelezd, a régebbi példányokat mozgasd cold-ba.
+- **A tömeges mozgatás előtt** nézd meg a darabszámot és a legfrissebb találat dátumát. Ha az a mai nap, a szűrő hibás: állj meg. A mozgatás pontosan a kiírt id-listán fusson.
+- **A siker bizonyítéka a visszaolvasás**, nem a kilépési kód: `memory-get <ID>` minden mozgatott id-re, és a lekérdezés újrafuttatása.
 
 Output: rövid statisztika ("X memória cold-tier-be áthelyezve, Y vektorizálatlan rendezve").
 
@@ -386,15 +220,15 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 
 ## Szabályok
 
-- **A DREAM.md-t ELŐSZÖR OLVASD BE, csak utána írd felül (2026-08-15 02:1x, minden éjjel egy elvesztegetett hívás).** A fájl minden éjjel felülíródik, a Write viszont visszautasítja azt a fájlt, amit ebben a menetben nem olvastál (`File has not been read yet`). Amúgy is olvasni kell: az External opportunity szekció ELŐZŐ példánya a mérvadó forrás arra, mikor futott utoljára a keresés. Tehát egy Read a kör elején két dolgot ad meg egyszerre, és megspórol egy bukott írást.
+- **A DREAM.md-t ELŐSZÖR OLVASD BE, csak utána írd felül**: a Write visszautasítja azt a fájlt, amit ebben a menetben nem olvastál, és az External opportunity szekció ELŐZŐ példánya mondja meg, mikor futott utoljára a keresés. (A lenti szabályok esetei: `~/.claude/scheduled-tasks/dream-engine/references/dream-engine-esetek.md`.)
 - NE küldj üzenetet a csatornára. A DREAM.md a reggeli napindítóból kerül kiküldésre (07:30).
 - A `Bash` és a dashboard API hívásai mind helyiek: semmilyen külső API hívás (kivéve az Ollama embedding, ha kell, és a Bucket 4 legfeljebb heti WebSearch-e). Az adatbázist közvetlenül (`sqlite3`, python `sqlite3`-modul) ne nyisd meg.
 - Ha akadály van (pl. DB lock, missing embedding model), írd be a DREAM.md végére `## ⚠️ Hibák` szekciót: reggel látom.
-- **GONDOLATJEL-KAPU A FÁJL LEZÁRÁSA ELŐTT, ÉS A KAPU AKADÁLYOZZA MEG AZ ÍRÁST, ne csak jelentsen (2026-08-08, elkapva)**: a DREAM.md NEM belső jegyzet, hanem KIMENŐ szöveg -- a reggeli napindító viszi a csatornára. A gazda álló szabálya (nincs gondolatjel, soha) tehát rá is áll, csak ez eddig sehol nem volt kimondva ebben a taskban, és a 2026-08-08-i futásban HAT gondolatjel került a fájlba. A tanulság általánosabb, és aznap este már két másik felületen is elsült: **egy kimenő kapu nem a szöveg TÍPUSÁHOZ tartozik, hanem a PUBLIKÁLÁS aktusához** -- ha csak az egyik útvonalon építetted be, a másik csendben átengedi.
+- **GONDOLATJEL-KAPU A FÁJL LEZÁRÁSA ELŐTT, ÉS A KAPU AKADÁLYOZZA MEG AZ ÍRÁST, ne csak jelentsen**: a DREAM.md NEM belső jegyzet, hanem KIMENŐ szöveg, a reggeli napindító viszi a csatornára. A gazda álló szabálya (nincs gondolatjel, soha) rá is áll.
   ```bash
   N=$(grep -oE '—|–|―' DREAM.md | wc -l | tr -d ' '); echo "dash=$N"
   [ "$N" = "0" ] || { echo "STOP: gondolatjel a DREAM.md-ben, javitsd mielott lezarod"; }
   ```
   Javítás Python-nal (` — ` -> `: ` vagy `, `, majd a maradék bármely hosszú kötőjel -> `-`; NE ` -- `-ra, mert azt a kimenő kapu ugyanúgy megfogja), utána OLVASD VISSZA és futtasd újra a grepet.
-- **ÉS A KAPU MEGISMÉTELTE MAGÁT, MERT A LEMEZRE ÍRÁS NEM ÉLESÍT (2026-08-11, ugyanaz a hat gondolatjel)**: a fenti kapu 08-08-án ide, a LEMEZRE került, a futó kör viszont a REGISZTRÁLT promptot kapja, és abban nincs benne. Mérve: a lemezen 9142 bajt és egy `GONDOLATJEL-KAPU` találat, a `/api/schedules`-ban 8147 bajt és NULLA. Vagyis a kapu a megírása óta egyszer sem futott le, és a 08-11-i DREAM.md ugyanúgy hat gondolatjellel készült el. **A tanulság nem a gondolatjelről szól: egy ütemezett task bármely, ide beírt buktatója NEM LÉTEZIK, amíg a regisztrált prompt nem tud róla** (`project_scheduled_task_rules`: a fájl nem a regisztráció). Ezért a kaput a kör NE csak innen várja -- futtasd le a `DREAM.md` lezárása előtt akkor is, ha a kapott promptban nem szerepel. Szinkronizálni a helyes úton kell (a lemezen `{{BOT_NAME}}` placeholder van, a regisztráltban a név beégetve, tehát a nyers bemásolás elrontaná); a nyitott tétel a `TASKSYNC811` kártyán ül.
+- Ezt a kaput akkor is futtasd le a `DREAM.md` lezárása előtt, ha a kapott promptban nem szerepel: a futó kör a regisztrált szöveget kapja, és az elmaradhat a lemezen állótól.
 - Befejezésként, írd a DREAM.md végére: `*{{BOT_NAME}}, 02:XX. Most már alszom én is.*`
