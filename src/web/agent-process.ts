@@ -687,8 +687,9 @@ export function ensureIsolatedChannelConfigDir(
 // never retry. At the 2026-07-23 marveen-channels silent outage (PLAN.md GAP 1)
 // a stale file was seen to win over a live CLAUDE_CODE_OAUTH_TOKEN env var
 // (claude-credentials-guard.ts). Measured since, the env token wins next to an
-// expired file (2.1.294, 2.1.354; AUTHRULEREASON1223); the Keychain login was
-// not measured. The isolated sub-agents, which authenticate from the
+// expired file (2.1.294, 2.1.354; AUTHRULEREASON1223) and next to a login
+// answered by a fake Keychain command (2.1.356, `claude -p`;
+// AUTHEXPIREDSTART1223). The isolated sub-agents, which authenticate from the
 // long-lived fleet setup-token via an isolated CLAUDE_CONFIG_DIR carrying no
 // .credentials.json at all, never hit this. This gives the main agent the SAME
 // isolated CLAUDE_CONFIG_DIR as the sub-agents so it too authenticates from
@@ -3813,9 +3814,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       }
     }
     // 2fb86ef2: a Claude agent with its own token must run isolated. The shared
-    // ~/.claude holds the host's login too, and next to a Keychain login it was
-    // not measured which one wins (ensureMainAgentIsolatedConfigDir header): the
-    // agent could silently authenticate as the host, not with its own token.
+    // ~/.claude holds the host's login, settings and plugins too. An exported
+    // token won over the host's login there (measured on 2.1.356 with `claude -p`
+    // and a fake Keychain command, AUTHEXPIREDSTART1223). The real Keychain and
+    // the interactive mode next to a Keychain login were not measured, so the
+    // launch still refuses.
     // APIKEYSCOPE1107: an authMode=api agent that would run on the shared ~/.claude of a subscription install gets its
     // own config dir: its key's approval stamp must never land in the shared ~/.claude.json (the main agent and the
     // operator's own CLI read it and would switch to billing the key). Its project dir (memory, transcripts) is
@@ -3835,7 +3838,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     if (ownTokenFile && isClaude && !claudeConfigDir) {
       logger.error(
         { name, path: ownTokenFile },
-        'oauthTokenFile: isolated config dir could not be provisioned -- agent NOT started (the shared ~/.claude would authenticate it with the host credential)',
+        'oauthTokenFile: isolated config dir could not be provisioned -- agent NOT started (an agent with its own token does not run in the shared ~/.claude)',
       )
       return { ok: false, error: 'oauthTokenFile: isolated config dir could not be provisioned' }
     }
