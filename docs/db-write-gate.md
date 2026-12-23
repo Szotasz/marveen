@@ -66,8 +66,12 @@ from the root passes); an unquoted `cp x *` there is denied.
 A bare `*` in a sub-agent's own directory reaches that file, so an UNQUOTED glob there is denied (`cp x *`). A QUOTED
 argument of a python/node script file is data, its glob no pattern (GATESCRIPTARG1111):
 `python3 scripts/supabase-logs.py <ref> "select count(*) ..."` passes, like `sqlite3 x.db "select count(*) ..."`.
-Inline code (`-c`, `-e`, `-m`, stdin), a heredoc a script reads, bun/deno and the shell family stay strict, and a
-protected path handed to a script is still denied.
+The same holds behind a wrapper (`timeout 80 python3 x.py`), and a shell script file with no glob in its own words does not
+make the rest of the command strict (`bash x.sh list | python3 -c 'print("*")'`, SCRIPTRUN1223), as long as nothing else in
+the command can write a file the script may source.
+Inline code (`-c`, `-e`, `-m`, stdin, also as `/dev/stdin`), a heredoc a script reads, bun/deno, a shell script that gets a
+glob or a pipe, and a script the same command names elsewhere next to a shell
+call (`child_process`, `os.system`) stay strict, and a protected path handed to a script is still denied.
 The same list holds the instruction surfaces a session loads at its start (INSTRSURFACE1118): the CLAUDE.md,
 CLAUDE.local.md and .claude/CLAUDE.md files and the .claude/{rules,skills,commands,agents,output-styles} trees of
 the install root and of each ancestor of it the user may write, ~/.claude/CLAUDE.md and

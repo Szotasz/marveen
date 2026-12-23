@@ -984,15 +984,49 @@ export function scriptFileRun(words, quotedExpansions = false) {
     if (!py || !PY_SCRIPT_FLAGS.has(words[i].value)) return false
   }
   const script = i < words.length ? String(words[i].value) : ''
-  return script !== '' && !/[*?[{$]/.test(script)
+  return script !== '' && !/[*?[{$]/.test(script) && !isStdinPath(script)
 }
-// The command text the re-shell reading sees: every segment but the script-file runs above (unsplittable: the whole text).
+// SCRIPTRUN1223: `... | node /dev/stdin` runs the text of the pipe, not a file. Everything under /dev and /proc, and the names of the
+// descriptor files after a `cd /dev`.
+const isStdinPath = (script) => /^\/(?:dev|proc)\/|\/(?:stdin|\d+)$/.test(resolve('/', script))
+// SCRIPTRUN1223: `bash x.sh ... | python3 -c '...'`: the shell runs a file here too and reads none of the command's text as code. A shell
+// script may expand an argument again, source a file or run its stdin, so reShellText asks more of it than of python and node.
+const SHELL_FILE_NAMES = new Set(['bash', 'sh', 'zsh', 'dash'])
+function shellFileRun(words) {
+  const script = words[1]?.value ?? ''
+  return SHELL_FILE_NAMES.has(commandName(words)) && /^[^-+]/.test(script) && !isStdinPath(script)
+}
+// The script a segment runs from a file, also behind a wrapper (`timeout 80 python3 x.py`), or null. An assignment, an `env -S` text and an
+// `env -C` directory keep the segment strict, and so does a shell script unless [shellToo].
+function fileRunScript(words, shellToo) {
+  if (!words || words.some((w) => w.dollar || w.value.includes('$'))) return null
+  const { rest, assigns, splits, chdirs } = unwrapRun(words)
+  if (assigns.length || splits.length || chdirs.length || !(scriptFileRun(rest) || (shellToo && shellFileRun(rest)))) return null
+  return basename(rest.slice(1).find((w) => !w.value.startsWith('-')).value)
+}
+// Can this segment put the command's text into a file? All but a `cd` or a plain reader without a redirect and inline python that opens nothing.
+function mayWriteFile(seg) {
+  const words = shellWords(seg.own)
+  if (!words?.length || seg.bodies?.length || words.redirects.some((r) => r.value !== '/dev/null')) return true
+  const name = commandName(words)
+  return !(READERS.has(name) || isReadOnlyFsCommand(words, name) || (SCRIPT_PY_RX.test(name) && !scriptFileRun(words) && !/open/i.test(seg.own)))
+}
+// The command text the re-shell reading sees: every segment but the script-file runs above (unsplittable: the whole text). The whole is
+// read when the text a script runs may be this command's own: a python or node script the rest names, when the rest also holds a sign of a
+// shell call (`printf '...child_process...' > t.js; node t.js`), or a start-up variable (BASH_ENV). A shell script is left out only when
+// no script in the command gets a glob or a pipe and nothing else in it can write a file.
 export function reShellText(cmd, root = INSTALL_ROOT) {
   const segs = shellSegments(cmd, { surface: 'security', projectRoot: root })
   if (!segs) return cmd
-  const kept = segs.filter((seg) => (seg.bodies?.length ?? 0) > 0 || !scriptFileRun(shellWords(seg.own)))
-  if (kept.length === segs.length) return cmd
-  return kept.map((seg) => [seg.own, ...(seg.bodies ?? [])].join('\n')).join('\n')
+  const run = (seg, shellToo) => (seg.bodies?.length ? null : fileRunScript(shellWords(seg.own), shellToo))
+  const fed = (k) => /^\|&?$/.test(segs[k - 1]?.sep ?? '')
+  const quiet = segs.every((seg, k) => (run(seg, true) && !fed(k) && !/[*?[{]/.test(seg.own)) || !mayWriteFile(seg))
+  const scripts = segs.map((seg) => run(seg, quiet))
+  if (!scripts.some(Boolean)) return cmd
+  const kept = segs.filter((_, k) => !scripts[k]).map((seg) => [seg.own, ...(seg.bodies ?? [])].join('\n')).join('\n')
+  const plain = kept.replace(/['"\\]/g, '')
+  const callsShell = SHELL_CALL_RX.test(kept) || HIDDEN_CALL_RX.test(kept) || PROCESS_REF_RX.test(kept.replace(/-os\b/g, '')) // `10-os` is a Hungarian suffix
+  return (callsShell && scripts.some((name) => name && plain.includes(name))) || plain.split(/\W+/).some((w) => STARTUP_VARS.has(w)) ? cmd : kept
 }
 
 // INSTRFILES1104 A: the text a glob reading sees when no program in the command re-runs text as shell code
