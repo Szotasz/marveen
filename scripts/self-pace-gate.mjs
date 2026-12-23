@@ -1993,9 +1993,17 @@ export function closedFdReading(command) {
   return read === s ? null : read
 }
 
+// bash reads a name in `coproc curl if <url>`, zsh knows no name there and runs curl with the rest as arguments. The gates
+// read it as bash does; read once more without the coproc word, as zsh. null when the command has none.
+export function coprocReading(command) {
+  const s = String(command ?? '')
+  const read = s.replace(/(?<![\w./-])coproc(?=[\s\\])/g, '')
+  return read === s ? null : read
+}
+
 // Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
 export function altReadings(command) {
-  return [blindJoinReading(command), commentBreakReading(command), closedFdReading(command)].filter((r) => r != null)
+  return [blindJoinReading(command), commentBreakReading(command), closedFdReading(command), coprocReading(command)].filter((r) => r != null)
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the

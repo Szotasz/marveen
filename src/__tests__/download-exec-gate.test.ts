@@ -2408,6 +2408,12 @@ describe('a command behind an assignment form, coproc or a keyword\'s subshell (
   })
   it('a name before a simple command is the command', () => {
     expect(judge('coproc pip install {').allow).toBe(false)
+    expect(judge('coproc npx if nothere').allow).toBe(false) // zsh: npx runs, bash: a coproc named npx
+  })
+  it('a row of redirections in front takes no exponential time', () => {
+    const t = performance.now()
+    for (const r of ['2>&1 ', '>>x ', '<x ']) expect(judge(`${r.repeat(200)}X=(a b) npx nothere`).allow, r).toBe(false)
+    expect(performance.now() - t).toBeLessThan(4000)
   })
   it.each(['arr+=(pip install nothere)', 'arr[2]="pip install nothere"', 'echo coproc pip install nothere', 'ls a[1 pip install',
     'files=(a.txt b.txt) && cat "${files[@]}"', '(cd a; ls) 2>&1 | tail -3', 'echo "X=(a b) pip install nothere"', 'time (ls; ls)'])('passes: %s', (cmd) => {

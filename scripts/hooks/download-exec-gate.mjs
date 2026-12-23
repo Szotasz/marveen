@@ -116,7 +116,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, GROUP_BAR, shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, GROUP_BAR, shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -1483,10 +1483,11 @@ const KEYWORD_SUBSHELL = new RegExp(String.raw`^([\s(]*)(${KEYWORD}(?:[\s(]|${KE
 // have lost the quotes that tell `a=("x)" y) npx pkg` where the literal ends. A literal over several lines leaves its last
 // line, `y) npx pkg`.
 const TEXT_CHAR = String.raw`(?:[^\s'"\\()]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")`
-const ASSIGN_HEAD = String.raw`[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=`
-const REDIRECTION = String.raw`\d*[<>]{1,3}[&|]?\s*${TEXT_CHAR}+(?=\s)`
+const ASSIGN_HEAD_TEXT = String.raw`[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=`
+// The lookahead leaves one way to read `2>&1`: with two, a row of them doubles the time at each one.
+const REDIRECTION = String.raw`\d*[<>]{1,3}[&|]?(?![<>&|])\s*${TEXT_CHAR}+(?=\s)`
 const ARRAY_THEN_COMMAND = new RegExp(
-  String.raw`^(?:(?:[\s(]|${KEYWORD}|${REDIRECTION}|${ASSIGN_HEAD}${TEXT_CHAR}*(?=\s))*${ASSIGN_HEAD}\((?:\s|${TEXT_CHAR})*\)\s+(?=\S)`
+  String.raw`^(?:(?:[\s(]|${KEYWORD}|${REDIRECTION}|${ASSIGN_HEAD_TEXT}${TEXT_CHAR}*(?=\s))*${ASSIGN_HEAD_TEXT}\((?:\s|${TEXT_CHAR})*\)\s+(?=\S)`
   + String.raw`|(?:\s|${TEXT_CHAR})*\)\s+(?=\S))`)
 function cutArrayLiterals(seg) {
   const out = []
@@ -2268,8 +2269,9 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  */
 export function decide(command, cwd, opts = {}) {
   listings.clear()
-  const cut = closedFdReading(command) // a deny in this reading denies too
-  if (cut != null) { const r = decide(cut, cwd, opts); if (!r.allow) return r }
+  for (const alt of [closedFdReading(command), coprocReading(command)]) { // a deny in one of these readings denies too
+    if (alt != null) { const r = decide(alt, cwd, opts); if (!r.allow) return r }
+  }
   return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
 }
 function decideReadings(command, cwd, opts) {

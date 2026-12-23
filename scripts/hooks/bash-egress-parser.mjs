@@ -686,7 +686,8 @@ export function commandIndex(mw) {
       i++; continue
     }
     if (ASSIGNMENT.test(mw[i])) { i++; continue }
-    if (/^[A-Za-z_]\w*\[/.test(mw[i])) {
+    // `X[1 + 2]=1`: the subscript is open at the end of the word; `cur[l]` is a glob, and the shell runs what it names
+    if (/^[A-Za-z_]\w*\[[^\]]*$/.test(mw[i])) {
       let j = i + 1
       while (j < mw.length && !/\]\+?=/.test(mw[j])) j++
       if (j < mw.length) { i = j + 1; continue }
