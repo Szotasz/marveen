@@ -8,9 +8,11 @@ import { tmpdir } from 'node:os'
 
 const ROOT = mkdtempSync(join(tmpdir(), 'fallback-weekly-'))
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }))
-vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: ROOT }))
+vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: ROOT, STORE_DIR: join(ROOT, 'store') }))
 vi.mock('../logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }))
-const h = vi.hoisted(() => ({ pane: (): string => '', restarts: 0 }))
+const h = vi.hoisted(() => ({ pane: (): string => '', restarts: 0, spent: (_plan: string, _nowMs: number): boolean => true }))
+// The plan's measured week is spent, unless a test says otherwise; "the plan's own measurement" below runs the real one.
+vi.mock('../web/weekly-spent.js', () => ({ weeklyMeasuredSpent: (plan: string, nowMs: number) => h.spent(plan, nowMs) }))
 vi.mock('../web/agent-process.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-process.js')>()),
   agentRunState: () => 'running',
@@ -30,6 +32,7 @@ const { settleLatestModelForStart } = await import('../web/latest-model-notify.j
 const { _mainModelIoForTest, readModelFor: readModel } = await import('../web/model-fallback-runner.js')
 const plans = await import('../web/claude-plans-state.js')
 const { agentPlanKey } = await import('../web/agent-plan-key.js')
+const { weeklyMeasuredSpent, WEEKLY_SPENT_PCT } = await vi.importActual<typeof import('../web/weekly-spent.js')>('../web/weekly-spent.js')
 const { MAIN_AGENT_ID } = await import('../config.js')
 
 const OPUS = 'claude-opus-4-8'
@@ -90,6 +93,7 @@ beforeEach(() => {
   io.reset()
   h.restarts = 0
   h.pane = () => pane()
+  h.spent = () => true
   seed('a', { model: OPUS })
 })
 
@@ -205,7 +209,7 @@ describe('an agent on "always the newest Opus"', () => {
 
   it('its own start keeps the lower model until the reset too', () => {
     const rec = { choice: 'latest:opus' as const, model: 'claude-opus-5', fallback: { model: SONNET, at: NOW, until: RESET, plan: 'p1' } }
-    const start = (t: number, plan: string | null = 'p1') => settleLatestModel('latest:opus', rec, { cliVersion: null, now: t, revertAfterMs: WINDOW, plan: () => plan })
+    const start = (t: number, plan: string | null = 'p1', spent = true) => settleLatestModel('latest:opus', rec, { cliVersion: null, now: t, revertAfterMs: WINDOW, plan: () => plan, spent: () => spent })
     expect(start(NOW + WINDOW)).toBe(rec)
     expect(start(RESET - 1)).toBe(rec)
     expect(start(RESET).fallback).toBeUndefined()
@@ -214,6 +218,8 @@ describe('an agent on "always the newest Opus"', () => {
       expect(start(NOW + WINDOW - 1, plan)).toBe(rec)
       expect(start(NOW + WINDOW, plan).fallback, String(plan)).toBeUndefined()
     }
+    expect(start(NOW + WINDOW - 1, 'p1', false)).toBe(rec)
+    expect(start(NOW + WINDOW, 'p1', false).fallback, 'its week is not measured spent').toBeUndefined()
   })
 
   it('a record without the reset, or with a damaged one, keeps the window', async () => {
@@ -331,6 +337,75 @@ describe('a switch of the plan ends the wait (Samu, #3877)', () => {
     await run(NOW, NOW + HOUR)
     plansState('{broken')
     expect((await run(NOW + HOUR, NOW + DAY)).map(([t]) => t)).toEqual([NOW + WINDOW])
+  })
+})
+
+describe('the plan\'s own measurement (WEEKLYBANNERTRUST1223)', () => {
+  const sec = (ms: number) => Math.floor(ms / 1000)
+  /** The default plan's reading as the status line writes it, a named plan's as the probe records it. */
+  const sources: Array<[string, string, (pct: number, at: number, resetsAt?: number) => void]> = [
+    ['the default plan', '', (pct, at, resetsAt = RESET) => {
+      mkdirSync(join(ROOT, 'store'), { recursive: true })
+      writeFileSync(join(ROOT, 'store', '.claude-rate-limits.json'), JSON.stringify({ written_at: sec(at), rate_limits: { seven_day: { used_percentage: pct, resets_at: sec(resetsAt) } } }))
+    }],
+    ['a named plan', 'p1', (pct, at, resetsAt = RESET) => plansState({ activePlanByAgent: {}, plans: { p1: { observedAt: at, source: 'probe', windows: { seven_day: { usedPercent: pct, resetsAt: sec(resetsAt) } } } } })],
+  ]
+  for (const [label, plan, measured] of sources) {
+    const config = plan ? { model: OPUS, claudePlan: plan } : { model: OPUS }
+    /** `reading`: what was measured last, at each check; null: nothing. */
+    const week = async (reading: (t: number) => [number, number, number?] | null) => {
+      seed('a', config)
+      h.spent = (p, t) => {
+        rmSync(join(ROOT, 'store'), { recursive: true, force: true })
+        const r = reading(t)
+        if (r) measured(...r)
+        return weeklyMeasuredSpent(p, t)
+      }
+      h.pane = () => pane(model() === OPUS && now < NOW + HOUR ? WEEKLY : '')
+      return run(NOW, RESET + HOUR)
+    }
+    const today = [[NOW, SONNET], [NOW + WINDOW, OPUS]]
+
+    it(`${label}: a spent week agrees with the line, the reset is waited for`, async () => {
+      expect(await week((t) => [100, t])).toEqual([[NOW, SONNET], [RESET, OPUS]])
+      io.reset()
+      expect(await week((t) => [WEEKLY_SPENT_PCT, t - 5 * HOUR]), 'measured some hours ago').toEqual([[NOW, SONNET], [RESET, OPUS]])
+    })
+
+    it(`${label}: a week that is not spent contradicts it, back after the window`, async () => {
+      expect(await week((t) => [40, t])).toEqual(today)
+      io.reset()
+      expect(await week((t) => [WEEKLY_SPENT_PCT - 1, t])).toEqual(today)
+    })
+
+    it(`${label}: no measurement, or only an old one, back after the window`, async () => {
+      expect(await week(() => null)).toEqual(today)
+      io.reset()
+      expect(await week((t) => [100, t - 7 * HOUR])).toEqual(today)
+    })
+
+    it(`${label}: the last measurement from before the limit does not decide, the one at the window's end does`, async () => {
+      expect(await week((t) => (t < NOW + HOUR ? [90, t] : [100, t]))).toEqual([[NOW, SONNET], [RESET, OPUS]])
+    })
+
+    it(`${label}: the measured week ends sooner than the line says, back then`, async () => {
+      const ends = NOW + 2 * DAY
+      expect(await week((t) => [100, t, ends])).toEqual([[NOW, SONNET], [ends, OPUS]])
+    })
+
+    it(`${label}: only its own week counts`, () => {
+      const other = plan ? '' : 'p1'
+      measured(100, NOW)
+      expect([weeklyMeasuredSpent(plan, NOW), weeklyMeasuredSpent(other, NOW)]).toEqual([true, false])
+    })
+  }
+
+  it('the start of an agent on "always the newest Opus" asks it too', () => {
+    const at = Date.now() - 7 * HOUR
+    seed('a', { model: 'latest:opus', claudePlan: 'p1', latestModel: { choice: 'latest:opus', model: 'claude-opus-5', fallback: { model: SONNET, at, until: Date.now() + 3 * DAY, plan: 'p1' } } })
+    h.spent = (p) => p !== 'p1'
+    settleLatestModelForStart('a', () => null)
+    expect(model()).toBe('claude-opus-5')
   })
 })
 

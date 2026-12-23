@@ -63,16 +63,24 @@ export interface SettleOpts {
   revertAfterMs: number
   /** The plan the agent is on now (agentPlanKey); read only for a fallback with an `until`. */
   plan?: () => string | null
+  /** Whether that plan's measured week is spent (weeklyMeasuredSpent); read only on the fallback's own plan. */
+  spent?: (plan: string) => boolean
 }
 
-/** The time a fallback's weekly limit holds it until: null without one, or once the agent is on another plan. */
-export function fallbackHoldUntil(hold: { until?: number; plan?: string } | undefined, plan: () => string | null): number | null {
-  return hold?.until !== undefined && hold.plan === plan() ? hold.until : null
+/**
+ * The time a fallback's weekly limit holds it until: null without one, once the agent is on another plan, or while that
+ * plan's measured week is not spent. Asked at every use, not at the downgrade: the last measurement then may be from before
+ * the limit.
+ */
+export function fallbackHoldUntil(
+  hold: { until?: number; plan?: string } | undefined, plan: () => string | null, spent: (plan: string) => boolean,
+): number | null {
+  return hold?.until !== undefined && hold.plan !== undefined && hold.plan === plan() && spent(hold.plan) ? hold.until : null
 }
 
 /** The record a start runs on. An unmeasured CLI keeps the recorded model, which is known to start. */
 export function settleLatestModel(choice: LatestModelChoice, rec: LatestModelRecord | null, opts: SettleOpts): LatestModelRecord {
-  if (rec?.fallback && opts.now < Math.max(rec.fallback.at + opts.revertAfterMs, fallbackHoldUntil(rec.fallback, opts.plan ?? (() => null)) ?? 0)) return rec
+  if (rec?.fallback && opts.now < Math.max(rec.fallback.at + opts.revertAfterMs, fallbackHoldUntil(rec.fallback, opts.plan ?? (() => null), opts.spent ?? (() => false)) ?? 0)) return rec
   const model = rec && opts.cliVersion === null ? rec.model : newestForChoice(choice, opts.cliVersion)
   const from = rec && rec.model !== model ? rec.switchedFrom ?? rec.model : rec?.switchedFrom
   return from && from !== model ? { choice, model, switchedFrom: from } : { choice, model }

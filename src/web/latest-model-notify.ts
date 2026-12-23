@@ -7,6 +7,7 @@ import { approvalTextLang } from './agent-text-lang.js'
 import { humanModelLabel } from './claude-models.js'
 import { measureClaudeCliVersionSync } from './claude-cli-version.js'
 import { readModelFallbackConfig } from './model-fallback-store.js'
+import { weeklyMeasuredSpent } from './weekly-spent.js'
 
 // MODELLATEST1223: the two launch steps of an agent set to "always the newest Sonnet / Opus" (latest-model.ts).
 
@@ -19,11 +20,13 @@ export function settleLatestModelForStart(
   cliVersion: () => string | null = () => measureClaudeCliVersionSync().version,
 ): void {
   try {
+    const now = Date.now()
     settleAgentLatestModel(name, {
       cliVersion,
-      now: Date.now(),
+      now,
       revertAfterMs: readModelFallbackConfig().revertAfterMinutes * 60_000,
       plan: () => agentPlanKey(name),
+      spent: (plan) => weeklyMeasuredSpent(plan, now),
     })
   } catch (err) {
     logger.warn({ err, name }, 'latest model: could not settle the model for this start')
