@@ -9,7 +9,7 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "agents-skills.ts DELETE <skillActionMatch>", cls: "pending", why: "an agent's own skills" },
   { key: "agents-skills.ts POST <skillsMatch>", cls: "pending", why: "an agent's own skills" },
   { key: "agents.ts POST /api/agents/model-suggest", cls: "agent", why: "a model suggestion, no state change" },
-  { key: "agents.ts POST <avatarUploadMatch>", cls: "unreviewed", why: "agent avatar upload; not reviewed" },
+  { key: "agents.ts POST <avatarUploadMatch>", cls: "unreviewed", why: "agent avatar upload; not reviewed (only its send to Gromzo asks for the owner session, pushSavedAvatar)" },
   { key: "agents.ts POST <smokeTestMatch>", cls: "agent", why: "agent smoke test" },
   { key: "agents.ts POST <reconnectMatch>", cls: "agent", why: "agent lifecycle: the main agent reconnects agents" },
   { key: "agents.ts POST <testMatch>", cls: "agent", why: "agent channel test" },

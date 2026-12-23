@@ -234,10 +234,10 @@ export const AVATAR_APPLIED_RETRY_MS = 65_000
 const AVATAR_APPLIED_TRIES = 3
 
 /** One send, with a few tries while mxd may still be settling after its reload (transport failure or "unavailable"). */
-async function sendAvatarSettling(slug: string, retryDelayMs: number): Promise<GromzoAgentOutcome> {
+async function sendAvatarSettling(slug: string, retryDelayMs: number, saved?: Buffer): Promise<GromzoAgentOutcome> {
   let o: GromzoAgentOutcome = { ok: false, code: 'io' }
   for (let attempt = 1; attempt <= 3; attempt++) {
-    try { o = await sendGromzoAvatar(slug, agentDeps) } catch (e) {
+    try { o = await sendGromzoAvatar(slug, agentDeps, saved) } catch (e) {
       o = { ok: false, code: e instanceof MxdDashError ? e.code : 'io' }
     }
     if (o.ok) return o
@@ -311,6 +311,79 @@ async function retryUntilApplied(slug: string, retryDelayMs: number, gapMs: numb
     }
   }
   logger.warn({ slug, tries: AVATAR_APPLIED_TRIES }, 'gromzo agents: picture still NOT set on the agent; mxd sets the stored one at the agent\'s next start')
+}
+
+// GAVATARPUSH1223: the owner saved a new picture for an agent on the dashboard, and Gromzo shows it without another
+// step. Only the owner's own session sends (Dani 64587: an agent must not change the picture the team sees), and what
+// goes is the bytes of that save, held here: the file sits in the agent's folder, and the agent could change it while a
+// send waits.
+/** mxd takes one picture per agent per minute and says no more than rate_limited; a refused one does not move the
+ *  minute, so asking again this often puts the picture up soon after it is allowed. */
+export const AVATAR_LIMITED_RETRY_MS = 10_000
+/** Longer than two of mxd's minutes: a try again after an add may take the first one. */
+const AVATAR_LIMITED_TRIES = 15
+
+/** The newest saved picture per agent, while its send runs. An entry means a send runs. */
+const savedAvatars = new Map<string, Buffer>()
+
+/** Called after the save succeeded. Never throws and never waits: the save stands whatever happens here. */
+export function pushSavedAvatar(
+  slug: string, auth: RouteContext['auth'], req: http.IncomingMessage, image: () => Buffer,
+  retryDelayMs = 2_000, limitedRetryMs = AVATAR_LIMITED_RETRY_MS, appliedRetryMs = AVATAR_APPLIED_RETRY_MS,
+): void {
+  try {
+    if (slug === MAIN_AGENT_ID || !agentDeps.readFlag(slug)) return
+    if (!isOwnerSession(auth, req)) {
+      logger.warn({ slug }, 'gromzo agents: saved picture NOT sent to Gromzo (only the owner\'s dashboard session sends it)')
+      return
+    }
+    const running = savedAvatars.has(slug)
+    savedAvatars.set(slug, image())
+    if (running) return // the running send takes the newest one
+    void sendSavedAvatar(slug, retryDelayMs, limitedRetryMs, appliedRetryMs)
+      .catch((e) => logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture send failed (the save stands)'))
+  } catch (e) {
+    logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture NOT sent to Gromzo (the save stands)')
+  }
+}
+
+async function sendSavedAvatar(slug: string, retryDelayMs: number, limitedRetryMs: number, appliedRetryMs: number): Promise<void> {
+  let limited = 0
+  let stored = 0
+  try {
+    for (;;) {
+      if (!agentDeps.readFlag(slug)) {
+        logger.info({ slug }, 'gromzo agents: saved picture not sent (the switch went off)')
+        return
+      }
+      const image = savedAvatars.get(slug)
+      const o = await sendAvatarSettling(slug, retryDelayMs, image)
+      if (savedAvatars.get(slug) !== image) { // a newer one was saved meanwhile: it starts over
+        limited = stored = 0
+        continue
+      }
+      if (!o.ok && o.code === 'rate_limited' && ++limited < AVATAR_LIMITED_TRIES) {
+        await new Promise((r) => setTimeout(r, limitedRetryMs))
+        continue
+      }
+      if (!o.ok || o.state !== 'avatar_sent') {
+        logger.warn({ slug, code: o.ok ? o.state : o.code }, 'gromzo agents: saved picture NOT sent to Gromzo (the save stands)')
+        return
+      }
+      if (o.applied || o.pending) {
+        logger.info({ slug, bytes: o.bytes, applied: o.applied, pending: o.pending }, 'gromzo agents: saved picture sent to Gromzo')
+        return
+      }
+      if (++stored >= AVATAR_APPLIED_TRIES) {
+        logger.warn({ slug, tries: stored }, 'gromzo agents: saved picture stored by mxd but NOT set on the agent; mxd sets it at the agent\'s next start')
+        return
+      }
+      limited = 0
+      await new Promise((r) => setTimeout(r, appliedRetryMs))
+    }
+  } finally {
+    savedAvatars.delete(slug) // in the same step as the last look at it, so a save is never left behind
+  }
 }
 
 /** A row's pane signals as the live dashboard reads them: the agent's own session pane (the main channels session for

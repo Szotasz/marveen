@@ -41,7 +41,7 @@
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { MXD_AGENT_SLUG_RE, checkAgentAdd, requestAgentAdd, requestAgentAvatar, requestAgentRemove, type MxdDashCall } from './mxd-dash.js'
-import type { AvatarProblem, AvatarRead } from './gromzo-avatar.js'
+import { checkAvatarBytes, type AvatarProblem, type AvatarRead } from './gromzo-avatar.js'
 
 export interface GromzoAgentDeps {
   call: MxdDashCall
@@ -529,13 +529,15 @@ export async function disableGromzoAgent(slug: string, deps: GromzoAgentDeps): P
   return { ok: true, state: 'removed' }
 }
 
-/** Sends the agent's dashboard picture to Gromzo (mxd agent_avatar), after an add. The slug is checked first; the
- *  file is read only for a slug that passed. A failure is only that: it never undoes the add. There is no other
- *  path: a picture the agent writes later is never sent automatically (Dani 64587, Samu 64633). */
-export async function sendGromzoAvatar(slug: string, deps: GromzoAgentDeps): Promise<GromzoAgentOutcome> {
+/** Sends the agent's dashboard picture to Gromzo (mxd agent_avatar): after an add (the agent's file), or after the
+ *  owner saved a new one on the dashboard (GAVATARPUSH1223: `saved`, the very bytes of that save). The slug is checked
+ *  first; the file is read only for a slug that passed. A failure is only that: it never undoes the add or the save.
+ *  There is no other path: a picture the agent writes into its own folder later is never sent automatically
+ *  (Dani 64587, Samu 64633). */
+export async function sendGromzoAvatar(slug: string, deps: GromzoAgentDeps, saved?: Buffer): Promise<GromzoAgentOutcome> {
   const refused = slugRefusal(slug, deps)
   if (refused) return { ok: false, code: refused }
-  const img = deps.readAvatar(slug)
+  const img = saved ? checkAvatarBytes(saved) : deps.readAvatar(slug)
   if (!img.ok) return { ok: false, code: img.code }
   const r = await requestAgentAvatar(deps.call, slug, img.bytes)
   if (!r.ok) return { ok: false, code: r.code }

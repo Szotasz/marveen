@@ -233,6 +233,7 @@ import { getTokenSummary } from '../token-usage.js'
 import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js'
 import { configDirFor } from '../main-transcript-root.js'
 import { managedSettingsPath } from '../org-managed-settings.js'
+import { pushSavedAvatar } from './gromzo.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { agentOwnTelegramBot } from '../codex-telegram-channel.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
@@ -1777,6 +1778,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const destPath = join(agentDir(name), `avatar${ext}`)
       copyFileSync(srcPath, destPath)
       sendAvatarChangeMessage(name, destPath).catch(() => {})
+      pushSavedAvatar(name, ctx.auth, req, () => readFileSync(srcPath))
       json(res, { ok: true })
       return true
     } else {
@@ -1786,6 +1788,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const destPath = join(agentDir(name), `avatar${ext}`)
       writeFileSync(destPath, file.data)
       sendAvatarChangeMessage(name, destPath).catch(() => {})
+      pushSavedAvatar(name, ctx.auth, req, () => file.data)
       json(res, { ok: true })
       return true
     }
