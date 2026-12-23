@@ -26001,6 +26001,31 @@ function syncTerminalInputToggleUI() {
   }
 }
 
+// TERMTYPING1223: one key request at a time, so the letters arrive in the order they were typed. What is typed while a
+// request is under way goes together in the next one (a paste and a special key stay on their own). After a refused or
+// a lost request the waiting keys are dropped: an Enter behind a missing half line would send that half line.
+function createTerminalKeySender(post, onRefused) {
+  const queue = []
+  let sending = false
+  const pump = async () => {
+    if (sending) return
+    sending = true
+    while (queue.length) {
+      try {
+        const r = await post(queue.shift())
+        if (!r.ok) { queue.length = 0; Promise.resolve(onRefused(r)).catch(() => {}) }
+      } catch { queue.length = 0 }
+    }
+    sending = false
+  }
+  return (body) => {
+    const last = queue[queue.length - 1]
+    if (body.typed && last && last.typed) last.keys += body.keys
+    else queue.push(body)
+    pump()
+  }
+}
+
 function openTerminalModal(agentName) {
   const overlay = document.getElementById('terminalOverlay')
   const container = document.getElementById('terminalContainer')
@@ -26122,6 +26147,18 @@ function openTerminalModal(agentName) {
     '\x7f': 'BSpace', '\t': 'Tab', '\x1b[Z': 'S-Tab',
     '\x03': 'C-c', '\x04': 'C-d', '\x15': 'C-u', '\x0c': 'C-l',
   }
+  const sendKeys = createTerminalKeySender((body) => fetch(`/api/agents/${encodeURIComponent(agentName)}/keys`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }), async (r) => {
+    // OWNERGATE3-1104: a refused keystroke (403 owner_session_required, or the toggle OFF on the server) was dropped
+    // silently; say why, at most once every 5 s, so typing does not stack a toast per key.
+    const reply = await readActionReply(r)
+    const now = Date.now()
+    if (now - terminalKeysRefusalToastAt < 5000) return
+    terminalKeysRefusalToastAt = now
+    showToast(t('common.not_done', { msg: refusalReason(r, reply.body) }), 'error')
+  })
   term.onData(data => {
     if (data === '\x1b[5~') { term.scrollPages(-1); return } // PageUp -> scroll history up
     if (data === '\x1b[6~') { term.scrollPages(1); return }  // PageDown -> scroll history down
@@ -26132,20 +26169,7 @@ function openTerminalModal(agentName) {
       return
     }
     const special = ESC_TO_SPECIAL[data]
-    const body = special ? { special } : { keys: data }
-    // OWNERGATE3-1104: a refused keystroke (403 owner_session_required, or the toggle OFF on the server) was dropped
-    // silently; say why, at most once every 5 s, so typing does not stack a toast per key.
-    fetch(`/api/agents/${encodeURIComponent(agentName)}/keys`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }).then(async (r) => {
-      if (r.ok) return
-      const reply = await readActionReply(r)
-      const now = Date.now()
-      if (now - terminalKeysRefusalToastAt < 5000) return
-      terminalKeysRefusalToastAt = now
-      showToast(t('common.not_done', { msg: refusalReason(r, reply.body) }), 'error')
-    }).catch(() => {})
+    sendKeys(special ? { special } : data.length === 1 ? { keys: data, typed: true } : { keys: data })
   })
 
   // Resize fit on modal resize — observe the modal wrapper (not the xterm container
