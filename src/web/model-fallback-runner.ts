@@ -57,8 +57,9 @@ const downgradedAt = new Map<string, number>()
 // agent stays on that plan: a rotation is there to go on. In memory beside downgradedAt, with the same limit.
 interface WeeklyHold { until: number; plan: string }
 const weeklyHold = new Map<string, WeeklyHold>()
-/** The last weekly reset waited for, kept after the revert: a line left on the pane is told from a new limit by it. */
-const lastWeeklyHold = new Map<string, WeeklyHold>()
+/** The plan on which the agent was last seen idle without a banner, since its last downgrade. A banner seen after that on
+ *  the same plan is that plan's; any other may be an old line, of the plan before a switch or of a limit already waited out. */
+const seenClearOn = new Map<string, string | null>()
 
 const DAY_MS = 86_400_000
 
@@ -70,20 +71,15 @@ export function weeklyResetAt(pane: string, nowMs: number, localZone: string): n
   return at !== null && at > nowMs && at <= nowMs + 7 * DAY_MS ? at : null
 }
 
-/** Until when a downgrade made now holds, null for the window alone (an unreadable plan too). A weekly limit resets a week
- *  after the last time, so a line that names a much earlier one is the old line --continue drew again ("resets 6am"
- *  always reads as the next 6am). After a switch the other plan's old line is told by its hour. */
+/** Until when a downgrade made now holds, null for the window alone (an unreadable plan too). */
 function holdForDowngrade(name: string, pane: string, nowMs: number, onFirst: boolean): WeeklyHold | null {
   const plan = agentPlanKey(name)
   if (plan === null) return null
-  const reset = weeklyResetAt(pane, nowMs, Intl.DateTimeFormat().resolvedOptions().timeZone)
-  const last = lastWeeklyHold.get(name)
-  const old = reset !== null && last !== undefined &&
-    (last.plan === plan ? nowMs >= last.until && reset < last.until + 6 * DAY_MS : (reset - last.until) % DAY_MS === 0)
+  const reset = seenClearOn.get(name) === plan ? weeklyResetAt(pane, nowMs, Intl.DateTimeFormat().resolvedOptions().timeZone) : null
   // One more step down keeps what the step before it waits for: the revert goes to the first model. An agent already on
   // that one (set back by hand) waits for nothing.
   const kept = onFirst ? 0 : holdUntilOf(name) ?? 0
-  const until = Math.max(old ? 0 : reset ?? 0, kept)
+  const until = Math.max(reset ?? 0, kept)
   return until ? { until, plan } : null
 }
 
@@ -199,7 +195,7 @@ function applyModelAction(name: string, action: Exclude<ModelAction, { kind: 'no
 
 export const modelFallbackIoForTest = {
   applyModelAction, downgradedAtOf, checkAgent,
-  reset: () => { downgradedAt.clear(); weeklyHold.clear(); lastWeeklyHold.clear() },
+  reset: () => { downgradedAt.clear(); weeklyHold.clear(); seenClearOn.clear() },
 }
 
 function sessionFor(name: string): string {
@@ -237,6 +233,7 @@ async function checkAgent(name: string, nowMs: number, revertAfterMs: number, ch
   if (pane == null) return
 
   const limitDetected = detectsUsageLimit(pane)
+  if (!limitDetected && paneLooksIdle(pane)) seenClearOn.set(name, agentPlanKey(name))
   const currentModel = readModelFor(name)
   const action = decideModelAction({
     limitDetected,
@@ -264,7 +261,7 @@ async function checkAgent(name: string, nowMs: number, revertAfterMs: number, ch
     else downgradedAt.delete(name)
     if (hold && !inRecord) weeklyHold.set(name, hold)
     else weeklyHold.delete(name)
-    if (hold) lastWeeklyHold.set(name, hold)
+    if (action.kind === 'downgrade') seenClearOn.delete(name)
     logger.info(
       { name, from: currentModel, to: action.model, action: action.kind, ...(hold ? { until: new Date(hold.until).toISOString() } : {}) },
       'model-fallback: switched model',
@@ -292,6 +289,7 @@ export function startModelFallbackRunner(): NodeJS.Timeout {
       if (!cfg.enabled) {
         if (downgradedAt.size > 0) downgradedAt.clear() // re-seed cleanly if re-enabled
         weeklyHold.clear()
+        seenClearOn.clear()
         return
       }
       const now = Date.now()

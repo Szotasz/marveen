@@ -56,14 +56,23 @@ const seed = (name: string, config: unknown) => {
 }
 const model = (name = 'a') => cfg.readAgentModel(name)
 const record = () => JSON.parse(readFileSync(pathOf('a'), 'utf8')).latestModel
-/** Sweeps every ten minutes over [from, to); the times at which the agent was restarted, with the model after it. */
+/** The sweep before the limit: the agent waits for work, no banner on its pane. */
+async function seenClear(at: number, name = 'a'): Promise<void> {
+  const limited = h.pane
+  h.pane = () => pane()
+  await io.checkAgent(name, at, WINDOW, [OPUS, SONNET])
+  h.pane = limited
+}
+/** Sweeps every ten minutes over [from, to); the times at which the agent was restarted, with the model after it. A run
+ *  from NOW begins on an agent seen without a banner. */
 async function run(from: number, to: number, name = 'a', chain = [OPUS, SONNET]): Promise<Array<[number, string]>> {
+  if (from === NOW) await seenClear(NOW - 10 * MIN, name)
   const switches: Array<[number, string]> = []
   for (let t = from; t < to; t += 10 * MIN) {
     now = t
     const before = h.restarts
     await io.checkAgent(name, t, WINDOW, chain)
-    if (h.restarts !== before) switches.push([t, model(name)])
+    if (h.restarts !== before) switches.push([t, readModel(name)])
   }
   return switches
 }
@@ -121,6 +130,19 @@ describe('a weekly limit', () => {
     const reset = new Date(2026, 11, 8, 6, 0).getTime()
     const s = await run(NOW, reset + DAY)
     expect(s.slice(0, 4)).toEqual([[NOW, SONNET], [reset, OPUS], [reset + 10 * MIN, SONNET], [reset + 10 * MIN + WINDOW, OPUS]])
+  })
+
+  it('a line that was there when the dashboard started holds nothing, and neither does a busy pane without one', async () => {
+    h.pane = () => pane(model() === OPUS && now < NOW + HOUR ? WEEKLY : '')
+    const from = NOW + 10 * MIN
+    expect(await run(from, RESET + DAY)).toEqual([[from, SONNET], [from + WINDOW, OPUS]])
+    io.reset()
+    seed('a', { model: OPUS })
+    const limited = h.pane
+    h.pane = () => pane().replace('? for shortcuts', '⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt')
+    await io.checkAgent('a', NOW, WINDOW, [OPUS, SONNET])
+    h.pane = limited
+    expect(await run(from, RESET + DAY)).toEqual([[from, SONNET], [from + WINDOW, OPUS]])
   })
 
   it('the next week\'s limit is waited for again', async () => {
@@ -214,16 +236,6 @@ describe('a switch of the plan ends the wait (Samu, #3877)', () => {
     ['an agent on the shared token', 'a', { model: OPUS }, fleetOn],
     ['the main agent', MAIN_AGENT_ID, null, (p) => plansState({ activePlanByAgent: { [MAIN_AGENT_ID]: p }, plans: {} })],
   ]
-  const times = async (name: string, from: number, to: number) => {
-    const out: Array<[number, string]> = []
-    for (let t = from; t < to; t += 10 * MIN) {
-      now = t
-      const before = h.restarts
-      await io.checkAgent(name, t, WINDOW, [OPUS, SONNET])
-      if (h.restarts !== before) out.push([t, readModel(name)])
-    }
-    return out
-  }
   for (const [label, name, config, setPlan] of cases) {
     const start = () => {
       if (config) seed(name, config)
@@ -236,30 +248,55 @@ describe('a switch of the plan ends the wait (Samu, #3877)', () => {
         io.reset()
         start()
         h.pane = () => pane(readModel(name) === OPUS ? banner : '')
-        expect(await times(name, NOW, NOW + 6 * HOUR)).toEqual([[NOW, SONNET]])
+        expect(await run(NOW, NOW + 6 * HOUR, name)).toEqual([[NOW, SONNET]])
         setPlan('p2')
         h.pane = () => pane(banner)
         const back = NOW + 6 * HOUR
-        expect(await times(name, back, back + 8 * HOUR), banner).toEqual([[back, OPUS], [back + 10 * MIN, SONNET], [back + 10 * MIN + WINDOW, OPUS], [back + 20 * MIN + WINDOW, SONNET]])
+        expect(await run(back, back + 8 * HOUR, name), banner).toEqual([[back, OPUS], [back + 10 * MIN, SONNET], [back + 10 * MIN + WINDOW, OPUS], [back + 20 * MIN + WINDOW, SONNET]])
       }
+    })
+
+    it(`${label}: switched before the first check, the old plan's line holds nothing`, async () => {
+      for (const restarted of [false, true]) {
+        io.reset()
+        start()
+        await seenClear(NOW - 10 * MIN, name)
+        if (restarted) io.reset()
+        setPlan('p2')
+        h.pane = () => pane(readModel(name) === OPUS && now < NOW + HOUR ? WEEKLY : '')
+        const from = NOW + 10 * MIN
+        expect(await run(from, RESET + DAY, name), String(restarted)).toEqual([[from, SONNET], [from + WINDOW, OPUS]])
+      }
+    })
+
+    it(`${label}: switched before the first check, then a real limit of the new plan is waited for`, async () => {
+      start()
+      await seenClear(NOW - 10 * MIN, name)
+      setPlan('p2')
+      await seenClear(NOW, name)
+      // The same hour as the old plan's reset would have had: the line is new on this plan all the same.
+      h.pane = () => pane(readModel(name) === OPUS && now < RESET ? WEEKLY : '')
+      expect(await run(NOW + 10 * MIN, RESET + DAY, name)).toEqual([[NOW + 10 * MIN, SONNET], [RESET, OPUS]])
     })
 
     it(`${label}: the same plan throughout waits for the reset`, async () => {
       start()
       h.pane = () => pane(readModel(name) === OPUS && now < RESET ? WEEKLY : '')
-      expect(await times(name, NOW, RESET + DAY)).toEqual([[NOW, SONNET], [RESET, OPUS]])
+      expect(await run(NOW, RESET + DAY, name)).toEqual([[NOW, SONNET], [RESET, OPUS]])
     })
   }
 
-  it('a real weekly limit of the new plan is waited for', async () => {
-    seed('a', { model: OPUS, claudePlan: 'p1' })
-    h.pane = () => pane(model() === OPUS ? WEEKLY : '')
-    await run(NOW, NOW + 6 * HOUR)
-    seed('a', { model: SONNET, claudePlan: 'p2' })
-    const reset2 = new Date(2026, 11, 10, 14, 0).getTime()
-    h.pane = () => pane(model() === OPUS && now < reset2 ? "You've hit your weekly limit · resets Dec 10, 2pm" : '')
+  it('after the way back, a weekly limit of the new plan is waited for, at the old one\'s hour too', async () => {
     const back = NOW + 6 * HOUR
-    expect(await run(back, reset2 + HOUR)).toEqual([[back, OPUS], [back + 10 * MIN, SONNET], [reset2, OPUS]])
+    for (const [reset2, printed] of [[new Date(2026, 11, 10, 14, 0).getTime(), 'Dec 10, 2pm'], [new Date(2026, 11, 10, 6, 0).getTime(), 'Dec 10, 6am']] as const) {
+      io.reset()
+      seed('a', { model: OPUS, claudePlan: 'p1' })
+      h.pane = () => pane(model() === OPUS ? WEEKLY : '')
+      await run(NOW, back)
+      seed('a', { model: SONNET, claudePlan: 'p2' })
+      h.pane = () => pane(model() === OPUS && now < reset2 ? `You've hit your weekly limit · resets ${printed}` : '')
+      expect(await run(back, reset2 + HOUR), printed).toEqual([[back, OPUS], [back + 10 * MIN, SONNET], [reset2, OPUS]])
+    }
   })
 
   it('an agent on "always the newest Opus": the next check goes back after the switch', async () => {
