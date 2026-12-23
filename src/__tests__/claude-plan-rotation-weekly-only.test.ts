@@ -9,6 +9,10 @@ const plan = (id: string): ClaudePlan => ({ id, label: `L-${id}`, tokenSecretId:
 let plans: ClaudePlan[] = []
 let state: ClaudePlansState = { activePlanByAgent: {}, plans: {} }
 let isolated = '1'
+// The sub-agent stage of the main agent's tick, off unless a test sets it.
+let subPlanIds = new Set<string>()
+let subStage: (s: ClaudePlansState) => ClaudePlansState = (s) => s
+vi.mock('../web/claude-plan-subagent-wiring.js', () => ({ runSubAgentStage: async (_p: ClaudePlan[], s: ClaudePlansState) => ({ lines: [], state: subStage(s) }) }))
 vi.mock('../config.js', async (o) => ({ ...(await o<typeof import('../config.js')>()), MAIN_AGENT_ID: 'marveen' }))
 vi.mock('../settings-store.js', () => ({
   getEffectiveSettingValue: (k: string) =>
@@ -17,7 +21,7 @@ vi.mock('../settings-store.js', () => ({
 vi.mock('../web/vault.js', () => ({ getSecret: (id: string) => id }))
 vi.mock('../web/agent-config.js', async (o) => ({ ...(await o<typeof import('../web/agent-config.js')>()), readAgentAuthMode: () => 'shared' }))
 vi.mock('../web/claude-plans.js', async (o) => ({
-  ...(await o<typeof import('../web/claude-plans.js')>()), readClaudePlans: () => plans, subAgentTokenPlanIds: () => new Set<string>(),
+  ...(await o<typeof import('../web/claude-plans.js')>()), readClaudePlans: () => plans, subAgentTokenPlanIds: () => subPlanIds,
 }))
 vi.mock('../web/claude-plans-state.js', async (o) => ({
   ...(await o<typeof import('../web/claude-plans-state.js')>()),
@@ -83,6 +87,8 @@ async function subTick(opts: { answers: Record<string, Answer>; agents?: Record<
 
 beforeEach(() => {
   isolated = '1'
+  subPlanIds = new Set()
+  subStage = (s) => s
   plans = [plan('m'), plan('a'), plan('b')]
   state = { activePlanByAgent: { marveen: 'a' }, plans: {} }
 })
@@ -184,6 +190,22 @@ describe('a 429 without a 5h window: one rule for both', () => {
     const r = await subTick({ answers: { a: { http: 429, retryAfter: 30 } }, agents: { iris: 'a', zara: 'a' } })
     expect(r.probes).toEqual(['a', 'a'])
     expect(r.lines).toEqual([])
+  })
+})
+
+describe('the main agent on the same plan as a sub-agent (Dani 51181)', () => {
+  it('a short 429 the sub-agent recorded in this tick is not the main agent\'s previous one; the next tick\'s is', async () => {
+    subPlanIds = new Set(['a'])
+    let stages = 0
+    subStage = (s) => {
+      stages++
+      return { ...s, plans: { ...s.plans, a: { observedAt: 0, source: 'probe', windows: {}, lastProbe: { at: Date.now(), ok: false, error: 'rate_limited', httpStatus: 429, headerless: true } } } }
+    }
+    const burst: Answer = { http: 429, retryAfter: 30 }
+    expect(await mainTick(burst)).toEqual([])
+    expect(state.plans.a.lastProbe).toMatchObject({ error: 'rate_limited', headerless: true })
+    expect((await mainTick(burst))[0]).toMatch(/^ROTATE agent=marveen target=\S+ /)
+    expect(stages).toBe(2)
   })
 })
 
