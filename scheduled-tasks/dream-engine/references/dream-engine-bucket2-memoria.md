@@ -1,5 +1,13 @@
 # Dream Engine: Bucket 2, memória-egészség (references)
 
+## Tartalom
+- Vektorizálás: a hiányzó vektorok pótlása (backfill)
+- Antikvált hot-tier és pontos duplikátumok: a csak olvasó lekérdezés
+- Mi dönti el, hogy egy sor antikvált
+- Kötelező ellenőrzés a tömeges mozgatás előtt
+- Műveletek és a mozgatás parancsa
+- A siker bizonyítéka: visszaolvasás
+
 ```bash
 # Vektorizálás: a backfill a hiányzó vektorú memóriákat embeddeli (Ollamával), és megmondja, hányat talált.
 # attempted = ennyi memóriának nem volt vektora; embedded = ennyit pótolt most; failed = ennyi nem sikerült.

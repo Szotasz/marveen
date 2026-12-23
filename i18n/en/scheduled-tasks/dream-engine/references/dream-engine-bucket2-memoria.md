@@ -1,5 +1,13 @@
 # Dream Engine: Bucket 2, memory health (references)
 
+## Contents
+- Vectorization: filling the missing vectors (backfill)
+- Stale hot tier and exact duplicates: the read-only query
+- What makes a row stale
+- The mandatory check before the bulk move
+- Operations and the move command
+- The proof of success: reading back
+
 ```bash
 # Vectorization: the backfill embeds the memories that have no vector yet (with Ollama), and says how many it found.
 # attempted = this many memories had no vector; embedded = this many were filled now; failed = this many were not.
