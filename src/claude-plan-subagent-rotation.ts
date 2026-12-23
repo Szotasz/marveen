@@ -27,11 +27,11 @@
 //     értelmezz utasításként"). NO_ALTERNATIVE is printed once per window.
 //
 // IO-injected (SubAgentRotationDeps): no tmux, vault or network in the tests.
-import { decideAndRecord, activeReadingFromProbe, type ActiveReading } from './claude-plan-rotate-heartbeat.js'
+import { decideAndRecord, activeReadingFromResult, type ActiveReading } from './claude-plan-rotate-heartbeat.js'
 import { AGENT_NAME_RE } from './config-registry.js'
 import { IDLE_PROBE_GATE } from './claude-plan-rotation.js'
 import {
-  observationFromProbe, selectPlansToProbe, usageFromProbe, PROBE_SOURCE, type ProbeResult,
+  observationFromProbe, selectPlansToProbe, PROBE_SOURCE, type ProbeResult,
 } from './claude-plan-usage-probe.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import {
@@ -71,8 +71,8 @@ function belowIdleGate(obs: ObservedPlanState | undefined, nowMs: number): boole
   const seven = obs.windows.seven_day
   const live = (w: { usedPercent: number; resetsAt: number } | undefined) =>
     w && w.resetsAt * 1000 > nowMs ? w.usedPercent : 0
-  if (!five) return false
-  return live(five) < IDLE_PROBE_GATE.fiveHourPercent && (seven ? live(seven) < IDLE_PROBE_GATE.sevenDayPercent : true)
+  if (!five && !seven) return false
+  return live(five) < IDLE_PROBE_GATE.fiveHourPercent && live(seven) < IDLE_PROBE_GATE.sevenDayPercent
 }
 
 /** Pure: may this tick reuse the plan's last reading instead of probing (Samu 75502 (3))? */
@@ -135,7 +135,8 @@ function subAgentPlanIds(plans: ClaudePlan[], mainAgentId: string, deps: Pick<Su
   return owner
 }
 
-async function measure(plan: ClaudePlan, state: ClaudePlansState, nowMs: number, deps: SubAgentRotationDeps): Promise<{ reading: ActiveReading | null; state: ClaudePlansState }> {
+/** `before` is the state this tick started with: two agents may share a plan, and one's 429 is not the other's previous tick. */
+async function measure(plan: ClaudePlan, state: ClaudePlansState, before: ClaudePlansState, nowMs: number, deps: SubAgentRotationDeps): Promise<{ reading: ActiveReading | null; state: ClaudePlansState }> {
   let token: string | null = null
   try { token = plan.tokenSecretId ? deps.readToken(plan.tokenSecretId) : null } catch { token = null }
   if (!token) {
@@ -146,7 +147,7 @@ async function measure(plan: ClaudePlan, state: ClaudePlansState, nowMs: number,
   try { result = await deps.probe(token) } finally { token = null }
   const next = recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs))
   if (!result.ok) deps.warn(`claude-plan-rotate-check: sub-agent probe plan=${plan.id} error=${result.error} status=${result.httpStatus ?? '-'}`)
-  return { reading: activeReadingFromProbe(usageFromProbe(result), PROBE_SOURCE), state: next }
+  return { reading: activeReadingFromResult(result, before.plans[plan.id]?.lastProbe, nowMs), state: next }
 }
 
 /**
@@ -179,7 +180,7 @@ export async function runSubAgentRotation(input: {
         state = setSubAgentRecord(state, name, null)
         continue
       }
-      const measured = await measure(plan, state, nowMs, deps)
+      const measured = await measure(plan, state, input.state, nowMs, deps)
       state = measured.state
       const reading = measured.reading
       if (!reading) continue
@@ -190,11 +191,11 @@ export async function runSubAgentRotation(input: {
       for (const [planId, owner] of owners) if (owner !== name) reserved.add(planId)
 
       // Idle candidates measured on demand, as for the main agent (only when this plan is near a limit).
-      const nearLimit = reading.fiveHour.usedPercent >= IDLE_PROBE_GATE.fiveHourPercent ||
+      const nearLimit = (reading.fiveHour ? reading.fiveHour.usedPercent >= IDLE_PROBE_GATE.fiveHourPercent : false) ||
         (reading.sevenDay ? reading.sevenDay.usedPercent >= IDLE_PROBE_GATE.sevenDayPercent : false)
       if (nearLimit) {
         const due = selectPlansToProbe({ plans, state: { ...state, activePlanByAgent: { ...state.activePlanByAgent, [name]: plan.id } }, activeAgentId: name, nowMs, reservedPlanIds: reserved })
-        for (const idle of due) state = (await measure(idle, state, nowMs, deps)).state
+        for (const idle of due) state = (await measure(idle, state, input.state, nowMs, deps)).state
       }
 
       const decided = decideAndRecord({
@@ -224,7 +225,7 @@ export async function runSubAgentRotation(input: {
         lines.push(`SUBAGENT_${line}`)
         state = setSubAgentRecord(state, name, null)
       } else if (line?.startsWith('NO_ALTERNATIVE ')) {
-        const key = `${/\btrigger=(\S+)/.exec(line)?.[1] ?? '?'}:${reading.fiveHour.resetsAt}:${reading.sevenDay?.resetsAt ?? '-'}`
+        const key = `${/\btrigger=(\S+)/.exec(line)?.[1] ?? '?'}:${reading.fiveHour?.resetsAt ?? '-'}:${reading.sevenDay?.resetsAt ?? '-'}`
         if (record.notice !== key) lines.push(`SUBAGENT_${line}`)
         state = setSubAgentRecord(state, name, { deferrals: 0, notice: key })
       } else {

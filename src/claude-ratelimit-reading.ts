@@ -50,11 +50,15 @@ export type RateLimitReading =
 /** Pure: a probe result -> the reading usage-collect.py stores (window keys and units as the usage endpoint's). */
 export function readingFromProbe(result: ProbeResult, nowMs: number): RateLimitReading {
   const usage = usageFromProbe(result)
-  const reading = activeReadingFromProbe(usage, 'ratelimit_headers')
-    ?? (!result.ok && result.error === 'rate_limited'
+  const probed = activeReadingFromProbe(usage, 'ratelimit_headers')
+  // Only a reading with a 5h window counts here: without it usage-collect.py goes on to its next source. The rotation
+  // decides on the weekly window alone, this entry does not.
+  const reading = probed?.fiveHour
+    ? probed
+    : !result.ok && result.error === 'rate_limited'
       ? exhaustedReadingFrom429({ usage, retryAfterSec: result.retryAfterSec, nowMs, source: 'ratelimit_headers' })
-      : null)
-  if (!reading) {
+      : null
+  if (!reading?.fiveHour) {
     return { ok: false, reason: result.ok ? 'no 5h window in the rate-limit headers' : `${result.error} (HTTP ${result.httpStatus ?? '-'})` }
   }
   const win = (w: { usedPercent: number; resetsAt: number; status?: string }): OutWindow =>
