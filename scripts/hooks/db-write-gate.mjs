@@ -83,6 +83,7 @@ import {
   nameForms,
   normalizePathSegments,
   pathKey,
+  pipesPastAssignments,
   protectedSplit,
   sameKey,
   scheduleSurfaceDeny,
@@ -2642,11 +2643,7 @@ function literalCdSegments(cmd, segs) {
   let defs
   try {
     split = protectedSplit(bare)
-    // A pipe between the assignment and the use does not touch the assignment (`S=/x; cd /y && git log | tail -2; cd $S/z`): it reads as `;`
-    // there, unless a neighbour of the pipe is an assignment segment (an assignment in a pipeline runs in a subshell and is lost).
-    const assignSeg = (k) => { const w = k >= 0 && k < split.segs.length ? shellWords(split.segs[k]) : null; return !!w && w.length > 0 && w.every((x) => ASSIGN_RX.test(x.value)) }
-    const seps = split.seps.map((sep, k) => ((sep === '|' || sep === '|&') && !assignSeg(k) && !assignSeg(k + 1) ? ';' : sep))
-    defs = definiteAssignments({ ...split, seps })
+    defs = definiteAssignments(pipesPastAssignments(split))
   } catch { return out }
   if (!split.quoteAware || split.segs.length !== segs.length) return out
   segs.forEach((seg, i) => {

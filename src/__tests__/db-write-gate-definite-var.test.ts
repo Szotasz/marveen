@@ -261,6 +261,28 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
     }
   })
 
+  // DEFPIPE1223: a pipe after the assignment does not touch it (`A=/x; p $A/a | tail -3; p $A/b`)
+  it('Q1 the value is read inside a pipeline and after it', () => {
+    for (const c of ['W=/tmp/wt; git -C $W log | tail -3; git -C $W status', 'W=/tmp/wt && git -C $W log |& tail -3; git -C $W status',
+      'W=/tmp/wt; cat x | git -C $W apply', 'cd /tmp; W=/tmp/wt; ls | sort | tail -1 && git -C "$W" log',
+      'cd /x && W=/tmp/wt && git -C $W log | tail -3 && git -C $W status']) {
+      expect(spg.substituteDefiniteCommand(c), c).toBe(c.replace(/^(.*?W=\/tmp\/wt)(.*)$/, (_, h, t) => h + t.replaceAll('$W', '/tmp/wt')))
+    }
+  })
+  // an assignment in a pipeline or in a background list runs in a subshell; one behind an `&&` may not have run at all
+  it('Q2 the value stays unresolved where the shell may not have it', () => {
+    for (const c of ['W=/tmp/wt | cat; git -C $W log', 'ls | W=/tmp/wt; git -C $W log', 'ls | W=/tmp/wt && git -C $W log',
+      'W=/tmp/wt |& cat; git -C $W log', 'cd /x && W=/tmp/wt && ls | tail -1; git -C $W log', 'W=/tmp/wt && ls | tail -1 & git -C $W log',
+      'cd /x && W=/tmp/wt && ls | tail -1 || git -C $W log']) {
+      expect(spg.substituteDefiniteCommand(c), c).toBe(c)
+    }
+  })
+  it('Q3 at the gate: a place outside the install passes, the install stays denied, sub-agent or not', () => {
+    for (const v of both(`W=${sp}/wt; git -C $W log | tail -3; git -C $W fetch -q origin develop`)) expect(v).toEqual(PASS)
+    for (const c of [`W=${root}; ls | tail -3; git -C $W reset --hard`, `W=${root}; ls | tail -3; rm -rf $W/scripts`,
+      `W=${sp}/wt | cat; git -C $W reset --hard`]) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+  })
+
   // A long `a=a=a=...` prefix must not backtrack exponentially (the worker kills a slow decision).
   it('H13 a long a=a=a=... prefix is decided at once', () => {
     const t = Date.now()
