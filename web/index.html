@@ -3241,8 +3241,8 @@
               </label>
             </div>
             <div id="authModeSharedSection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <div style="flex:1 1 220px;min-width:0">
                   <div style="font-size:13px;font-weight:500;color:var(--text)" data-i18n="agents.auth.host_oauth_title">Host OAuth alkalmazása</div>
                   <small style="color:var(--text-muted);font-size:12px" data-i18n="agents.auth.host_oauth_desc">Újraindítja az agentet a host hitelesítésével. Nincs külön bejelentkezés.</small>
                 </div>
@@ -3254,12 +3254,12 @@
               <div id="authSharedError" hidden style="margin-top:10px;font-size:12px;color:var(--danger)"></div>
             </div>
             <div id="authModeOwnTeamSection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <div style="flex:1 1 220px;min-width:0">
                   <div style="font-size:13px;font-weight:500;color:var(--text)" data-i18n="agents.auth.flow_title">Auth-flow indítása</div>
                   <small style="color:var(--text-muted);font-size:12px" data-i18n-html="agents.auth.flow_desc">Az agent tmux session-jében elindítja a <code>/login</code> parancsot és visszaadja az auth URL-t.</small>
                 </div>
-                <button class="btn-primary btn-compact" id="authFlowInitBtn">
+                <button class="btn-primary btn-compact" id="authFlowInitBtn" style="max-width:100%;white-space:normal">
                   <span class="btn-text" data-i18n="agents.settings.login_btn">Bejelentkezés</span>
                   <span class="btn-loading" hidden><span class="spinner"></span></span>
                 </button>
