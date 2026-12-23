@@ -407,13 +407,16 @@ describe('the shipped English seed texts', () => {
   // dream-engine's em-dash gate names the characters it looks for; so does ai-fleet-project-execution's diff re-grep
   const DASH_OK = [/grep -oE '—\|–\|―'/g, /` — ` -> `: ` or `, `/g, /grep -cE "\^\\\+\.\*\(—\| -- \)"/g]
 
-  it('covers the A group (Samu 72774, 10 files), the DOCKERI18N1119 group (16 files) and the memory consistency pass (MEMCONSONCE1118, 4 files)', () => {
+  it('covers the A group (Samu 72774, 10 files), the DOCKERI18N1119 group (16 files) and the memory consistency pass (MEMCONSONCE1118, 4 files), plus the references of TASKTEXTSIZE1223 (5 files)', () => {
     expect(pairs.sort()).toEqual([
-      'scheduled-tasks/dream-engine/SKILL.md', 'scheduled-tasks/ledger-live-drain/SKILL.md', 'scheduled-tasks/memoria-heartbeat/SKILL.md',
+      'scheduled-tasks/dream-engine/SKILL.md', 'scheduled-tasks/dream-engine/references/dream-engine-bucket0-forras.md',
+      'scheduled-tasks/dream-engine/references/dream-engine-bucket2-memoria.md', 'scheduled-tasks/dream-engine/references/dream-engine-esetek.md',
+      'scheduled-tasks/ledger-live-drain/SKILL.md', 'scheduled-tasks/memoria-heartbeat/SKILL.md',
       'scheduled-tasks/memoria-konzisztencia/SKILL.md',
       'scheduled-tasks/reggeli-napindito/SKILL.md', 'seed-scheduled-tasks/bumblebee-hygiene-scan/SKILL.md',
       'seed-scheduled-tasks/idle-agent-round/SKILL.md', 'seed-scheduled-tasks/intel-collector/SKILL.md', 'seed-scheduled-tasks/intel-daily-brief/SKILL.md', 'seed-scheduled-tasks/kanban-audit/SKILL.md',
       'seed-scheduled-tasks/kanban-audit/references/kanban-audit-buktatok.md', 'seed-scheduled-tasks/kanban-audit/references/kanban-audit-step4b-waiting.md',
+      'seed-scheduled-tasks/kanban-audit/references/kanban-audit-step4c-kikuldes.md', 'seed-scheduled-tasks/kanban-audit/references/kanban-audit-step6b-cimbelyeg.md',
       'seed-scheduled-tasks/nap-zaro/SKILL.md', 'seed-scheduled-tasks/post-rollback-diagnose/SKILL.md',
       'seed-skills/ai-fleet-project-execution/SKILL.md', 'seed-skills/approval-request-handling/SKILL.md', 'seed-skills/bridge-szolgaltatas-lapok/SKILL.md',
       'seed-skills/channel-plugin-duplicate-socket/SKILL.md', 'seed-skills/fleet-helper/SKILL.md', 'seed-skills/fleet-helper/scripts/README.md',

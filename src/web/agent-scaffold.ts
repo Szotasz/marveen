@@ -26,7 +26,7 @@ import { shellWord } from './sanitize.js'
 import { agentTokenMode, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
 import { agentTextLang, type AgentTextLang } from './agent-text-lang.js'
 import { timeSectionRetiredHu, timeSectionRetiredEn } from './time-section-retired.js'
-import { seedSourceFor } from './seed-lang.js'
+import { isRegularFile, seedSourceFor } from './seed-lang.js'
 import {
   type ScaffoldFrags, type RosterText, ROSTER_TEXT_EN, buildMcpListChannelBodyEn, buildMcpListChannelShortBodyEn, buildAutonomyBodyEn, buildEvidenceBodyEn, buildMessageCloseBodyEn,
   buildBackgroundCheckpointBodyEn, buildPaneAtEscapeBodyEn, buildSkillsPathTrapBodyEn, buildSystemDirectiveAuthBodyEn, buildAgentIdHeaderBodyEn,
@@ -4381,6 +4381,19 @@ export function decideDefaultTaskSeed(seedWhen: DefaultTaskSeedWhen | undefined,
 }
 
 /**
+ * The files of a shipped task, relative to its directory: the top-level ones and the regular files right under
+ * references/, which a SKILL.md points at (TASKTEXTSIZE1223; the shell seeders copy the same set). Any other nested
+ * directory is left out rather than letting a read throw EISDIR and abort the whole seed for every remaining task.
+ */
+function shippedTaskFiles(src: string): string[] {
+  return readdirSync(src).flatMap((file) => {
+    if (!statSync(join(src, file)).isDirectory()) return [file]
+    if (file !== 'references') return []
+    return readdirSync(join(src, file)).map((ref) => join(file, ref)).filter((ref) => isRegularFile(join(src, ref)))
+  })
+}
+
+/**
  * Seeds the repo's top-level scheduled tasks into ~/.claude. `lang` (PERSONAESC1107 seed A): the install's agent-text
  * language, read only; on en a Markdown file comes from i18n/en/<its repo path> when that exists (src/web/seed-lang.ts,
  * the same rule as the shell seeders). A parameter so a test does not depend on the checkout's .env and CLAUDE.md.
@@ -4414,13 +4427,10 @@ export function ensureDefaultScheduledTasks(lang: AgentTextLang = agentTextLang(
       continue
     }
     mkdirSync(dest, { recursive: true })
-    for (const file of readdirSync(src)) {
+    for (const file of shippedTaskFiles(src)) {
       const srcFile = join(src, file)
       const destFile = join(dest, file)
-      // Seeded task dirs are flat; skip any nested directory rather than
-      // letting readFileSync/copyFileSync throw EISDIR and abort the whole
-      // seed for every remaining task.
-      if (statSync(srcFile).isDirectory()) continue
+      mkdirSync(dirname(destFile), { recursive: true })
       if (file === 'task-config.json') {
         copyTaskConfigWithAgentRewrite(srcFile, destFile)
       } else {
