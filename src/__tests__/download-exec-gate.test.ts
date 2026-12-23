@@ -1730,7 +1730,7 @@ describe('a bracket class with a collating or equivalence element', () => {
 // A folder's own name may hold a glob sign (`app/[slug]`). Read as a pattern it stood for the folder beside it, so the gate
 // looked for the recorded file and for the .npmrc in the wrong place.
 describe('a folder whose name holds a glob sign', () => {
-  const dirs = [['app[1]', 'app1'], ['[slug]', 's'], ['a*b', 'axb'], ['a?c', 'abc'], ['b\\[1]', 'b1']]
+  const dirs = [['app[1]', 'app1'], ['[slug]', 's'], ['a*b', 'axb'], ['a?c', 'abc'], ['b\\[1]', 'b1'], ['\uE010', 'x'], ['q\uE012z', 'q']]
   const make = (dir: string, beside: string) => {
     const base = join(W, 'signs')
     for (const d of [dir, beside]) for (const s of ['sub', 'own']) mkdirSync(join(base, d, s), { recursive: true })
@@ -1757,7 +1757,7 @@ describe('a folder whose name holds a glob sign', () => {
   it.each(dirs)('%s in the value of a variable, quoted where it is used', (dir, beside) => {
     const t = make(dir, beside)
     const rec = join(t.here, 'sub', 'run.sh')
-    for (const cmd of [`cd '${dir}' && bash sub/run.sh`, `D='${dir}'; bash "$D/sub/run.sh"`, `D='${dir}'; cd "$D" && bash sub/run.sh`,
+    for (const cmd of [`bash '${dir}'/sub/run.sh`, `D=('${dir}'); bash "\${D[1]}/sub/run.sh"`, `cd '${dir}' && bash sub/run.sh`, `D='${dir}'; bash "$D/sub/run.sh"`, `D='${dir}'; cd "$D" && bash sub/run.sh`,
       `for d in '${dir}'; do bash "$d/sub/run.sh"; done`]) expect(at(t.base, cmd, rec).allow, cmd).toBe(false)
     expect(at(t.here, 'bash "$PWD/sub/run.sh"', rec).allow).toBe(false)
   })

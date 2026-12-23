@@ -1352,19 +1352,21 @@ function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined
     })
   if (ws.includes(null)) return null
   // a value's signs, and a brace list the word quotes, may be the letters of a folder's name (`D='app[1]'; bash "$D/s"*/x`,
-  // `'{x,y}'/x`): the word is read that way too
+  // `'{x,y}'/x`): the word is read that way too, apart, so a name that holds one of asName's characters itself stays as it is
+  const asNames = []
   const signed = own.includes('$') && Object.values(vars).flat().some((v) => typeof v === 'string' && /[*?[{]/.test(v))
   const list = /\{[^{}]*,[^{}]*\}/.test(own)
   if (signed || list) {
     const names = { ...gv }
     for (const k of Object.keys(vars)) names[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map((v) => (typeof v === 'string' ? asName(v) : v)), { scalar: vars[k].scalar, loop: vars[k].loop }) : typeof vars[k] === 'string' ? asName(vars[k]) : vars[k]
     const lists = own.replace(/\{[^{}]*,[^{}]*\}/g, (x) => asName(x))
-    for (const f of [...(signed ? [own] : []), ...(list ? [lists] : [])]) ws.push((expandWord(f, eb(home), names, { below: ledger !== null, trim: ledger !== null }) ?? []))
+    for (const f of [...(signed ? [own] : []), ...(list ? [lists] : [])]) asNames.push((expandWord(f, eb(home), names, { below: ledger !== null, trim: ledger !== null }) ?? []))
   }
   const inCwd = cwds.map((c) => c.replace(/[\\*?[]/g, '\\$&'))
   // the path as written is always one of the answers: a variable's glob sign is literal where the word quotes it
   // (`D='app[1]'; bash "$D/x"`), and the glob form does not say whether it did
-  return ws.flat().flatMap((w) => braces(w, ledger !== null)).map(named).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : inCwd.map((c) => resolve(c, w))))
+  const below = (words) => words.flat().flatMap((w) => braces(w, ledger !== null))
+  return [...below(ws), ...below(asNames).map(named)].flatMap((w) => (w.startsWith('/') ? [resolve(w)] : inCwd.map((c) => resolve(c, w))))
     .flatMap((a) => [...new Set([unescapeGlob(a), ...globbed(a, ledger)])])
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
