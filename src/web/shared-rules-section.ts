@@ -18,8 +18,8 @@ const END = `<!-- END GENERATED: ${SHARED_RULES_BLOCK} -->`
  * except the NEVER_REPLACED ones. Runs before the section writers, so they see the list of this start, and again
  * 'after-writers': the block's last line names CLAUDE-details.md and the sections that are now left out.
  *
- * No file set: the block is emptied and the sections come back. A file that cannot be read, or holds no text besides
- * comments: the block keeps its last text.
+ * No file set: the block is emptied and the sections come back. A file that cannot be read, holds no text besides
+ * comments, or holds a generated-section marker: the block keeps its last text.
  */
 export function ensureSharedRulesSection(name: string, pass?: 'after-writers'): void {
   const claudeMdPath = join(name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name), 'CLAUDE.md')
@@ -44,6 +44,11 @@ export function ensureSharedRulesSection(name: string, pass?: 'after-writers'): 
     }
     if (!body.replace(/<!--[\s\S]*?-->/g, '').trim()) {
       logger.warn({ file, name }, 'CLAUDEMD_SHARED_RULES_FILE holds no text: the shared-rules block keeps its last text')
+      return
+    }
+    // The section writers look for these markers in the whole file: a copy in here would be taken for the section itself.
+    if (/(BEGIN|END) GENERATED:/.test(body)) {
+      logger.warn({ file, name }, 'CLAUDEMD_SHARED_RULES_FILE holds a generated-section marker: the shared-rules block keeps its last text')
       return
     }
     const listed = replacesIds(body)

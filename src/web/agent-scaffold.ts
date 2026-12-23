@@ -12,7 +12,7 @@ import { runAgent } from '../agent.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
-import { sharedRulesReplace, writeGeneratedClaudeMd } from './generated-block-preserve.js'
+import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
@@ -6370,8 +6370,9 @@ export function ensureMemorySearchLabelSection(name: string): void {
   const hasBlock = MEMORY_SEARCH_LABEL_BLOCK_RE.test(existing)
   // Already carries the label from the generating surface (#1380) and has no
   // block of ours: nothing to back-fill, and a second copy would only cost
-  // context on every session start.
-  if (!hasBlock && /x-memory-search/i.test(existing)) return
+  // context on every session start. A mention in the operator's shared rules is
+  // not that documentation.
+  if (!hasBlock && /x-memory-search/i.test(withoutBlock(existing, SHARED_RULES_BLOCK))) return
 
   const helper = agentUsesApiHelper(name)
   const block = sectionBlock(claudeMdPath, MEMORY_SEARCH_LABEL_BEGIN, MEMORY_SEARCH_LABEL_END, MEMORY_SEARCH_LABEL_BLOCK_RE,
@@ -6555,8 +6556,9 @@ export function ensureFleetAuthSection(name: string): void {
   }
 
   const hasBlock = FLEET_AUTH_BLOCK_RE.test(existing)
-  // Hand-written copy already present and no block of ours: leave it alone.
-  if (!hasBlock && /AUTH-szabály/i.test(existing)) return
+  // Hand-written copy already present and no block of ours: leave it alone. The
+  // operator's shared rules are no such copy.
+  if (!hasBlock && /AUTH-szabály/i.test(withoutBlock(existing, SHARED_RULES_BLOCK))) return
 
   const block = sectionBlock(claudeMdPath, FLEET_AUTH_BEGIN, FLEET_AUTH_END, FLEET_AUTH_BLOCK_RE, buildFleetAuthBody(), 'fleet-auth', name)
   const updated = hasBlock

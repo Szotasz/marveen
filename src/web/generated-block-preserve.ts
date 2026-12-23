@@ -93,7 +93,7 @@ function inDetailsFile(path: string, name: string, body: string | null): boolean
   }
 }
 
-function withoutBlock(text: string, name: string): string {
+export function withoutBlock(text: string, name: string): string {
   const m = blockRe(name).exec(text)
   if (!m) return text
   return [text.slice(0, m.index).trimEnd(), text.slice(m.index + m[0].length).trim()].filter(Boolean).join('\n\n') + '\n'

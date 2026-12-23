@@ -134,6 +134,30 @@ describe('CLAUDEMD_SHARED_RULES_FILE', () => {
       expect(start('agent-b')).toBe(text)
     })
 
+  it.each(['agent-a', 'agent-b'].flatMap((n) => [
+    [n, 'a whole section', '<!-- BEGIN GENERATED: evidence-rule (auto-generated, do not edit by hand) -->\nmine\n<!-- END GENERATED: evidence-rule -->'],
+    [n, 'a lone begin marker', '<!-- BEGIN GENERATED: fleet-auth (auto-generated, do not edit by hand) -->'],
+    [n, 'a lone end marker', '<!-- END GENERATED: shared-rules -->'],
+  ]))('%s: %s in the shared text: the last text stays, with a warning', (n, _what, marker) => {
+    const text = start(n)
+    writeFileSync(FILE, `## Shared, new\n\n${marker}\n\nrest\n`)
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never)
+    const after = start(n)
+    const said = warn.mock.calls.filter((c) => String(c[1]).includes('generated-section marker')).length
+    warn.mockRestore()
+    expect(after).toBe(text)
+    expect(said).toBeGreaterThan(0)
+  })
+
+  it.each(['agent-a', 'agent-b'])('%s: a mention in the shared text does not stand for the section; one written by hand does', (n) => {
+    writeFileSync(FILE, '## Shared\n\nLook at the X-Memory-Search line. AUTH-szabály: see below.\n')
+    const text = start(n)
+    for (const id of ['memory-search-label', 'fleet-auth']) expect(text).toContain(begin(id))
+    writeFileSync(mdPath(n), `# ${n}\n\nX-Memory-Search, AUTH-szabály by hand\n\n${MARKERS}\n`)
+    const byHand = start(n)
+    for (const id of ['memory-search-label', 'fleet-auth']) expect(byHand).not.toContain(begin(id))
+  })
+
   it('the details file cannot be written: the section stays in CLAUDE.md', () => {
     failOn = 'CLAUDE-details.md'
     const text = start('agent-b')
