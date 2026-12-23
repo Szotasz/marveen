@@ -178,6 +178,7 @@ function compactLines(id: string, name: string): string[] {
       '## Flotta-szintű AUTH-szabály',
       '- "Not logged in" esetén a javítás a token-forrás, soha nem kézzel elhelyezett vagy symlinkelt `.credentials.json`.',
       '- Másik agent tokenjét vagy credentialját soha ne másold át; új agent saját tokent és saját külső-szolgáltatás setupot kap.',
+      '- Folyamatlista csak `ps -axo pid,ppid,lstart,comm` alakban; `ps aux` és `pgrep -fl` tilos (más folyamat tokenjét is kiírhatja). Teljes parancssort csak ismert, saját folyamatra kérj le, és ne tedd üzenetbe vagy kártyára.',
     ]
     case 'mcp-list-channel': return [
       '## `claude mcp list` és gyerek-`claude`',
@@ -6527,6 +6528,10 @@ export function buildFleetAuthBody(): string {
     '   per-agent tokent és saját külső-szolgáltatás setupot kap (saját email, egyedi port,',
     '   saját creds-könyvtár, saját OAuth). A másolás auditálhatatlan, és más megbízó',
     '   adatához is hozzáférést ad.',
+    '3. Folyamatokat CSAK így listázz: `ps -axo pid,ppid,lstart,comm`. A `ps aux` és a `pgrep -fl`',
+    '   tilos: más folyamatok parancssorát és környezeti változóit is kiírhatja, tokennel együtt.',
+    '   A `pgrep -f` csak `-l` nélkül mehet, ha elég az azonosító. Teljes parancssort csak egy már',
+    '   ismert, saját folyamat azonosítójára kérj le, és azt se tedd üzenetbe vagy kártyára.',
   ].join('\n')
 }
 

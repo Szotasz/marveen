@@ -618,6 +618,10 @@ export function buildFleetAuthBodyEn(): string {
     '   per-agent token and its own external-service setup (its own email, a unique port,',
     '   its own creds folder, its own OAuth). Copying cannot be audited, and it gives access',
     '   to another principal\'s data too.',
+    '3. List processes ONLY like this: `ps -axo pid,ppid,lstart,comm`. `ps aux` and `pgrep -fl` are',
+    '   forbidden: they can print the command line and the environment of other processes, tokens',
+    '   included. `pgrep -f` only without `-l`, when the id is enough. Ask for a full command line only',
+    '   for the known id of a process of your own, and never put it into a message or on a card.',
   ].join('\n')
 }
 
@@ -1191,6 +1195,7 @@ export function compactLinesEn(id: string, name: string, isMain: boolean, F: Sca
       '## Fleet-wide AUTH rule',
       '- On "Not logged in" the fix is the token source, never a hand-placed or symlinked `.credentials.json`.',
       '- Never copy another agent\'s token or credentials; a new agent gets its own token and its own external-service setup.',
+      '- List processes only with `ps -axo pid,ppid,lstart,comm`; `ps aux` and `pgrep -fl` are forbidden (they can print another process\'s token). Ask for a full command line only for a known process of your own, and never put it into a message or on a card.',
     ]
     case 'mcp-list-channel': return [
       '## `claude mcp list` and a child `claude`',
