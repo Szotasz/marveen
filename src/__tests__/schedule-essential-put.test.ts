@@ -8,6 +8,7 @@
 // directory BEFORE any module that reaches scheduled-tasks-io is imported (as schedule-once.test.ts does).
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { safeRmTmp } from './helpers/safe-rm-tmp.js'
 import { tmpdir } from 'node:os'
@@ -28,8 +29,11 @@ process.env.HOME = tmpHome
 
 let io: typeof import('../web/scheduled-tasks-io.js')
 let route: typeof import('../web/routes/schedules.js')
+let changeTypeProblem: typeof import('../web/schedule-change-approval.js')['changeTypeProblem']
 
 beforeAll(async () => {
+  ;(await import('../db.js')).initDatabase(':memory:')
+  changeTypeProblem = (await import('../web/schedule-change-approval.js')).changeTypeProblem
   io = await import('../web/scheduled-tasks-io.js')
   route = await import('../web/routes/schedules.js')
 })
@@ -87,5 +91,55 @@ describe('PUT essential (SCHEDESSENTIALPUT1223)', () => {
 
   it('essential is not an owner field (a bearer PUT may set it, like skipIfBusy)', () => {
     expect((route.SCHEDULE_OWNER_FIELDS as readonly string[]).includes('essential')).toBe(false)
+  })
+})
+
+// The route itself (review k773 N1): the create used to drop `essential` behind a 200 as the update did.
+async function call(method: string, path: string, body?: unknown): Promise<number> {
+  const req = new EventEmitter() as never as import('../web/routes/types.js').RouteContext['req'] & { destroy(): void }
+  ;(req as unknown as { headers: Record<string, string> }).headers = {}
+  ;(req as { destroy(): void }).destroy = () => {}
+  const state = { statusCode: 0 }
+  const res = { writeHead(code: number) { state.statusCode = code; return res }, end() {}, setHeader() {} } as never
+  process.nextTick(() => {
+    if (body !== undefined) (req as unknown as EventEmitter).emit('data', Buffer.from(JSON.stringify(body)))
+    ;(req as unknown as EventEmitter).emit('end')
+  })
+  const ctx = { req, res, path, method, url: new URL(`http://localhost${path}`), fedPeer: null, auth: { kind: 'token', agent: 'ops-agent' } } as never
+  expect(await route.tryHandleSchedules(ctx)).toBe(true)
+  return state.statusCode
+}
+
+describe('the schedules route carries essential (SCHEDESSENTIALPUT1223, k773 N1)', () => {
+  it('POST create with essential: true writes it', async () => {
+    mkdirSync(io.SCHEDULED_TASKS_DIR, { recursive: true })
+    expect(await call('POST', '/api/schedules', { name: 'uj-alap', prompt: 'x', schedule: '0 8 * * *', type: 'heartbeat', essential: true })).toBe(200)
+    expect(cfgOf('uj-alap').essential).toBe(true)
+  })
+  it('POST create without it writes no essential key (unchanged shape)', async () => {
+    mkdirSync(io.SCHEDULED_TASKS_DIR, { recursive: true })
+    expect(await call('POST', '/api/schedules', { name: 'uj-nelkul', prompt: 'x', schedule: '0 8 * * *' })).toBe(200)
+    expect('essential' in cfgOf('uj-nelkul')).toBe(false)
+  })
+  it('POST create with a non-boolean essential is 400 and creates nothing', async () => {
+    mkdirSync(io.SCHEDULED_TASKS_DIR, { recursive: true })
+    expect(await call('POST', '/api/schedules', { name: 'uj-rossz', prompt: 'x', schedule: '0 8 * * *', essential: 'true' })).toBe(400)
+    expect(io.readScheduledTask('uj-rossz')).toBeFalsy()
+  })
+  it('PUT through the route writes it, and a bad value is 400', async () => {
+    fixture('meglevo', { schedule: '0 8 * * *', enabled: true, type: 'heartbeat' })
+    expect(await call('PUT', '/api/schedules/meglevo', { essential: true })).toBe(200)
+    expect(cfgOf('meglevo').essential).toBe(true)
+    expect(await call('PUT', '/api/schedules/meglevo', { essential: 1 })).toBe(400)
+    expect(cfgOf('meglevo').essential).toBe(true)
+  })
+})
+
+describe('schedule_change proposals accept essential as a boolean (k773 N2)', () => {
+  it('a boolean passes, anything else is refused by type', () => {
+    expect(changeTypeProblem({ essential: true })).toBeNull()
+    expect(changeTypeProblem({ essential: false })).toBeNull()
+    expect(changeTypeProblem({ essential: 'true' })).toBe('essential must be true or false')
+    expect(changeTypeProblem({ essential: null })).toBe('essential cannot be null')
   })
 })

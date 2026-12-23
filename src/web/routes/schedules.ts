@@ -397,7 +397,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       throw err
     }
     const data = JSON.parse(body.toString()) as {
-      name: string; description: string; prompt: string; schedule: string; agent?: string; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean
+      name: string; description: string; prompt: string; schedule: string; agent?: string; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; essential?: boolean
     }
     const name = sanitizeScheduleName(data.name || '')
     if (!name) { json(res, { error: 'Name is required' }, 400); return true }
@@ -411,6 +411,8 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!data.schedule?.trim()) { json(res, { error: 'Schedule is required' }, 400); return true }
     if (!isValidCronShape(data.schedule)) { json(res, { error: 'Invalid cron expression' }, 400); return true }
     if (data.once !== undefined && typeof data.once !== 'boolean') { json(res, { error: 'once must be true or false' }, 400); return true }
+    // SCHEDESSENTIALPUT1223 (review k773 N1): the create wrote no `essential` either, and answered 200.
+    if (data.essential !== undefined && typeof data.essential !== 'boolean') { json(res, { error: 'essential must be true or false' }, 400); return true }
     // The create below writes only type and targetSession of the owner fields; any other one with a value used to be
     // dropped behind a 200. Refuse it by name, so the caller sets it after creation instead of believing it is set.
     // telegramChatId 'none' is no delivery instruction, not a value: skipped here as in changedScheduleOwnerFields.
@@ -453,6 +455,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       targetSession: data.targetSession || undefined,
       telegramChatId: pairedChatId ?? undefined,
       once: data.once,
+      essential: data.essential === true ? true : undefined,
     })
     if (!registerAfterWrite(res, name, 'api:create', written, { noUnwrittenDirFiles: true })) return true
     logger.info({ name, schedule: data.schedule, once: data.once === true }, 'Scheduled task created')
