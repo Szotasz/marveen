@@ -17,11 +17,20 @@ vi.mock('../web/agent-process.js', async (orig) => ({
   capturePane: () => h.pane(),
   restartAgentProcess: async () => { h.restarts++ },
 }))
+vi.mock('../web/channel-monitor.js', async (orig) => ({
+  ...(await orig<typeof import('../web/channel-monitor.js')>()),
+  hardRestartMarveenChannels: async () => { h.restarts++; return { ok: true } },
+}))
 
 const cfg = await import('../web/agent-config.js')
 const { modelFallbackIoForTest: io, weeklyResetAt } = await import('../web/model-fallback-runner.js')
 const { decideModelAction } = await import('../model-fallback.js')
 const { settleLatestModel } = await import('../web/latest-model.js')
+const { settleLatestModelForStart } = await import('../web/latest-model-notify.js')
+const { _mainModelIoForTest, readModelFor: readModel } = await import('../web/model-fallback-runner.js')
+const plans = await import('../web/claude-plans-state.js')
+const { agentPlanKey } = await import('../web/agent-plan-key.js')
+const { MAIN_AGENT_ID } = await import('../config.js')
 
 const OPUS = 'claude-opus-4-8'
 const SONNET = 'claude-sonnet-5'
@@ -46,6 +55,7 @@ const seed = (name: string, config: unknown) => {
   writeFileSync(pathOf(name), JSON.stringify(config))
 }
 const model = (name = 'a') => cfg.readAgentModel(name)
+const record = () => JSON.parse(readFileSync(pathOf('a'), 'utf8')).latestModel
 /** Sweeps every ten minutes over [from, to); the times at which the agent was restarted, with the model after it. */
 async function run(from: number, to: number, name = 'a', chain = [OPUS, SONNET]): Promise<Array<[number, string]>> {
   const switches: Array<[number, string]> = []
@@ -59,7 +69,15 @@ async function run(from: number, to: number, name = 'a', chain = [OPUS, SONNET])
 }
 let now = NOW
 
+const plansState = (state: unknown) => {
+  mkdirSync(join(ROOT, 'store'), { recursive: true })
+  writeFileSync(plans.CLAUDE_PLANS_STATE_PATH, typeof state === 'string' ? state : JSON.stringify(state))
+}
+const fleetOn = (fleetPlanId: string) => plansState({ activePlanByAgent: {}, plans: {}, fleet: { fleetPlanId, rotatedAt: 1, outcome: 'rotated' } })
+
 beforeEach(() => {
+  rmSync(join(ROOT, 'store'), { recursive: true, force: true })
+  mkdirSync(join(ROOT, '.claude'), { recursive: true })
   io.reset()
   h.restarts = 0
   h.pane = () => pane()
@@ -139,12 +157,11 @@ describe('every other limit is as before', () => {
 
 describe('an agent on "always the newest Opus"', () => {
   beforeEach(() => seed('a', { model: 'latest:opus', latestModel: { choice: 'latest:opus', model: 'claude-opus-5' } }))
-  const record = () => JSON.parse(readFileSync(pathOf('a'), 'utf8')).latestModel
 
   it('the reset is kept beside the choice, so a dashboard restart does not lose it', async () => {
     h.pane = () => pane(WEEKLY)
     await run(NOW, NOW + 10 * MIN)
-    expect(record().fallback).toEqual({ model: SONNET, at: NOW, until: RESET })
+    expect(record().fallback).toEqual({ model: SONNET, at: NOW, until: RESET, plan: '' })
     io.reset()
     h.pane = () => pane()
     expect((await run(NOW + HOUR, RESET + HOUR)).map(([t]) => t)).toEqual([RESET])
@@ -165,19 +182,137 @@ describe('an agent on "always the newest Opus"', () => {
   })
 
   it('its own start keeps the lower model until the reset too', () => {
-    const rec = { choice: 'latest:opus' as const, model: 'claude-opus-5', fallback: { model: SONNET, at: NOW, until: RESET } }
-    const start = (t: number) => settleLatestModel('latest:opus', rec, { cliVersion: null, now: t, revertAfterMs: WINDOW })
+    const rec = { choice: 'latest:opus' as const, model: 'claude-opus-5', fallback: { model: SONNET, at: NOW, until: RESET, plan: 'p1' } }
+    const start = (t: number, plan: string | null = 'p1') => settleLatestModel('latest:opus', rec, { cliVersion: null, now: t, revertAfterMs: WINDOW, plan: () => plan })
     expect(start(NOW + WINDOW)).toBe(rec)
     expect(start(RESET - 1)).toBe(rec)
     expect(start(RESET).fallback).toBeUndefined()
+    // Another plan, or one that cannot be read: the window alone.
+    for (const plan of ['p2', '', null]) {
+      expect(start(NOW + WINDOW - 1, plan)).toBe(rec)
+      expect(start(NOW + WINDOW, plan).fallback, String(plan)).toBeUndefined()
+    }
   })
 
   it('a record without the reset, or with a damaged one, keeps the window', async () => {
-    for (const until of [undefined, 'soon', null]) {
+    for (const [until, plan] of [[undefined, ''], ['soon', ''], [null, ''], [RESET, undefined], [RESET, 7], [NOW + 7 * DAY + 1, '']]) {
       io.reset()
-      seed('a', { model: 'latest:opus', latestModel: { choice: 'latest:opus', model: 'claude-opus-5', fallback: { model: SONNET, at: NOW, until } } })
+      seed('a', { model: 'latest:opus', latestModel: { choice: 'latest:opus', model: 'claude-opus-5', fallback: { model: SONNET, at: NOW, until, plan } } })
+      expect(cfg.readAgentLatestRecord('a')?.fallback).toEqual({ model: SONNET, at: NOW })
       expect((await run(NOW + HOUR, NOW + DAY)).map(([t]) => t - NOW), String(until)).toEqual([HOUR + Math.ceil((WINDOW - HOUR) / (10 * MIN)) * 10 * MIN])
     }
+    const week = { model: SONNET, at: NOW, until: NOW + 7 * DAY, plan: '' }
+    seed('a', { model: 'latest:opus', latestModel: { choice: 'latest:opus', model: 'claude-opus-5', fallback: week } })
+    expect(cfg.readAgentLatestRecord('a')?.fallback, 'a week at most').toEqual(week)
+  })
+})
+
+describe('a switch of the plan ends the wait (Samu, #3877)', () => {
+  // The switched agent is on its new plan's fresh limits; the old line may still be on the pane (--continue).
+  const cases: Array<[string, string, unknown, (plan: string) => void]> = [
+    ['a sub-agent on its own plan', 'a', { model: OPUS, claudePlan: 'p1' }, (p) => seed('a', { ...JSON.parse(readFileSync(pathOf('a'), 'utf8')), claudePlan: p })],
+    ['an agent on the shared token', 'a', { model: OPUS }, fleetOn],
+    ['the main agent', MAIN_AGENT_ID, null, (p) => plansState({ activePlanByAgent: { [MAIN_AGENT_ID]: p }, plans: {} })],
+  ]
+  const times = async (name: string, from: number, to: number) => {
+    const out: Array<[number, string]> = []
+    for (let t = from; t < to; t += 10 * MIN) {
+      now = t
+      const before = h.restarts
+      await io.checkAgent(name, t, WINDOW, [OPUS, SONNET])
+      if (h.restarts !== before) out.push([t, readModel(name)])
+    }
+    return out
+  }
+  for (const [label, name, config, setPlan] of cases) {
+    const start = () => {
+      if (config) seed(name, config)
+      else _mainModelIoForTest.writeMainModel(OPUS)
+      setPlan('p1')
+    }
+
+    it(`${label}: back at the next check, and the old line does not hold it again`, async () => {
+      for (const banner of [WEEKLY, "You've hit your weekly limit · resets 6am"]) {
+        io.reset()
+        start()
+        h.pane = () => pane(readModel(name) === OPUS ? banner : '')
+        expect(await times(name, NOW, NOW + 6 * HOUR)).toEqual([[NOW, SONNET]])
+        setPlan('p2')
+        h.pane = () => pane(banner)
+        const back = NOW + 6 * HOUR
+        expect(await times(name, back, back + 8 * HOUR), banner).toEqual([[back, OPUS], [back + 10 * MIN, SONNET], [back + 10 * MIN + WINDOW, OPUS], [back + 20 * MIN + WINDOW, SONNET]])
+      }
+    })
+
+    it(`${label}: the same plan throughout waits for the reset`, async () => {
+      start()
+      h.pane = () => pane(readModel(name) === OPUS && now < RESET ? WEEKLY : '')
+      expect(await times(name, NOW, RESET + DAY)).toEqual([[NOW, SONNET], [RESET, OPUS]])
+    })
+  }
+
+  it('a real weekly limit of the new plan is waited for', async () => {
+    seed('a', { model: OPUS, claudePlan: 'p1' })
+    h.pane = () => pane(model() === OPUS ? WEEKLY : '')
+    await run(NOW, NOW + 6 * HOUR)
+    seed('a', { model: SONNET, claudePlan: 'p2' })
+    const reset2 = new Date(2026, 11, 10, 14, 0).getTime()
+    h.pane = () => pane(model() === OPUS && now < reset2 ? "You've hit your weekly limit · resets Dec 10, 2pm" : '')
+    const back = NOW + 6 * HOUR
+    expect(await run(back, reset2 + HOUR)).toEqual([[back, OPUS], [back + 10 * MIN, SONNET], [reset2, OPUS]])
+  })
+
+  it('an agent on "always the newest Opus": the next check goes back after the switch', async () => {
+    seed('a', { model: 'latest:opus', claudePlan: 'p1' })
+    h.pane = () => pane(model() === SONNET ? '' : WEEKLY)
+    await run(NOW, NOW + 6 * HOUR)
+    expect(record().fallback).toEqual({ model: SONNET, at: NOW, until: RESET, plan: 'p1' })
+    seed('a', { ...JSON.parse(readFileSync(pathOf('a'), 'utf8')), claudePlan: 'p2' })
+    h.pane = () => pane()
+    expect((await run(NOW + 6 * HOUR, NOW + DAY)).map(([t]) => t)).toEqual([NOW + 6 * HOUR])
+    expect(record().fallback).toBeUndefined()
+  })
+
+  it('an agent on "always the newest Opus": its own start leaves the fallback after the switch', async () => {
+    const latest = { choice: 'latest:opus', model: 'claude-opus-5', fallback: { model: SONNET, at: Date.now() - 7 * HOUR, until: Date.now() + 3 * DAY, plan: 'p1' } }
+    seed('a', { model: 'latest:opus', claudePlan: 'p1', latestModel: latest })
+    settleLatestModelForStart('a', () => null)
+    expect(model()).toBe(SONNET)
+    seed('a', { model: 'latest:opus', claudePlan: 'p2', latestModel: latest })
+    settleLatestModelForStart('a', () => null)
+    expect(model()).toBe('claude-opus-5')
+  })
+
+  it('a plan that cannot be read holds nothing', async () => {
+    plansState('{broken')
+    h.pane = () => pane(model() === OPUS && now < NOW + HOUR ? WEEKLY : '')
+    expect(await run(NOW, NOW + DAY)).toEqual([[NOW, SONNET], [NOW + WINDOW, OPUS]])
+    // Readable at the step down, not any more later.
+    io.reset()
+    rmSync(join(ROOT, 'store'), { recursive: true, force: true })
+    seed('a', { model: OPUS })
+    await run(NOW, NOW + HOUR)
+    plansState('{broken')
+    expect((await run(NOW + HOUR, NOW + DAY)).map(([t]) => t)).toEqual([NOW + WINDOW])
+  })
+})
+
+describe('agentPlanKey', () => {
+  it('the three sources, "" for surely none, null when it cannot be told', () => {
+    expect(agentPlanKey('a')).toBe('')
+    expect(agentPlanKey(MAIN_AGENT_ID)).toBe('')
+    plansState({ activePlanByAgent: { [MAIN_AGENT_ID]: 'm1' }, plans: {}, fleet: { fleetPlanId: 'f1', rotatedAt: 1, outcome: 'rotated' } })
+    expect([agentPlanKey('a'), agentPlanKey(MAIN_AGENT_ID)]).toEqual(['f1', 'm1'])
+    seed('a', { model: OPUS, claudePlan: 'p1' })
+    expect(agentPlanKey('a')).toBe('p1')
+    // Its own login: no source names its plan, and the shared token's is not its.
+    seed('a', { model: OPUS, authMode: 'own_team' })
+    expect(agentPlanKey('a')).toBe('')
+    plansState('{broken')
+    expect([agentPlanKey('a'), agentPlanKey(MAIN_AGENT_ID)]).toEqual(['', null])
+    fleetOn('f1')
+    writeFileSync(pathOf('a'), '{broken')
+    expect(agentPlanKey('a')).toBeNull()
   })
 })
 

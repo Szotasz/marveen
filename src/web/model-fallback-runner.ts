@@ -29,6 +29,8 @@ import { readModelFallbackConfig } from './model-fallback-store.js'
 import { detectsUsageLimit, decideModelAction, usageLimitBannerLine, type ModelAction } from '../model-fallback.js'
 import { resetsAtFrom } from '../model-limit-banner.js'
 import { whileNotFrozen } from './fleet-freeze.js'
+import { agentPlanKey } from './agent-plan-key.js'
+import { fallbackHoldUntil } from './latest-model.js'
 
 // Drives the model-fallback-on-limit feature (see src/model-fallback.ts for the
 // why and the pure decision logic). Mirrors the auto-restart runner: a 60s
@@ -51,10 +53,12 @@ const downgradedAt = new Map<string, number>()
 
 // FALLBACKWEEKLY1223: a weekly limit outlives the revert window, so the agent climbed back once per window, met the limit
 // and stepped down again, two restarts each time. A downgrade for one therefore keeps the reset it printed, and the
-// revert waits for it (the window alone when it cannot be read). In memory beside downgradedAt, with the same limit.
-const holdUntil = new Map<string, number>()
+// revert waits for it (the window alone when it cannot be read). The limit is the plan's, so it holds only while the
+// agent stays on that plan: a rotation is there to go on. In memory beside downgradedAt, with the same limit.
+interface WeeklyHold { until: number; plan: string }
+const weeklyHold = new Map<string, WeeklyHold>()
 /** The last weekly reset waited for, kept after the revert: a line left on the pane is told from a new limit by it. */
-const lastWeeklyReset = new Map<string, number>()
+const lastWeeklyHold = new Map<string, WeeklyHold>()
 
 const DAY_MS = 86_400_000
 
@@ -66,16 +70,21 @@ export function weeklyResetAt(pane: string, nowMs: number, localZone: string): n
   return at !== null && at > nowMs && at <= nowMs + 7 * DAY_MS ? at : null
 }
 
-/** Until when a downgrade made now holds. A weekly limit resets a week after the last time, so a line that names a much
- *  earlier one is the old line --continue drew again ("resets 6am" always reads as the next 6am). */
-function holdForDowngrade(name: string, pane: string, nowMs: number, onFirst: boolean): number | null {
+/** Until when a downgrade made now holds, null for the window alone (an unreadable plan too). A weekly limit resets a week
+ *  after the last time, so a line that names a much earlier one is the old line --continue drew again ("resets 6am"
+ *  always reads as the next 6am). After a switch the other plan's old line is told by its hour. */
+function holdForDowngrade(name: string, pane: string, nowMs: number, onFirst: boolean): WeeklyHold | null {
+  const plan = agentPlanKey(name)
+  if (plan === null) return null
   const reset = weeklyResetAt(pane, nowMs, Intl.DateTimeFormat().resolvedOptions().timeZone)
-  const last = lastWeeklyReset.get(name)
-  const old = reset !== null && last !== undefined && nowMs >= last && reset < last + 6 * DAY_MS
+  const last = lastWeeklyHold.get(name)
+  const old = reset !== null && last !== undefined &&
+    (last.plan === plan ? nowMs >= last.until && reset < last.until + 6 * DAY_MS : (reset - last.until) % DAY_MS === 0)
   // One more step down keeps what the step before it waits for: the revert goes to the first model. An agent already on
   // that one (set back by hand) waits for nothing.
   const kept = onFirst ? 0 : holdUntilOf(name) ?? 0
-  return Math.max(old ? 0 : reset ?? 0, kept) || null
+  const until = Math.max(old ? 0 : reset ?? 0, kept)
+  return until ? { until, plan } : null
 }
 
 const MAIN_SETTINGS_PATH = join(PROJECT_ROOT, '.claude', 'settings.json')
@@ -177,12 +186,12 @@ function downgradedAtOf(name: string): number | null {
 }
 
 function holdUntilOf(name: string): number | null {
-  if (name !== MAIN_AGENT_ID && agentLatestModel(name)) return readAgentLatestRecord(name)?.fallback?.until ?? null
-  return holdUntil.get(name) ?? null
+  if (name !== MAIN_AGENT_ID && agentLatestModel(name)) return fallbackHoldUntil(readAgentLatestRecord(name)?.fallback, () => agentPlanKey(name))
+  return fallbackHoldUntil(weeklyHold.get(name), () => agentPlanKey(name))
 }
 
-function applyModelAction(name: string, action: Exclude<ModelAction, { kind: 'none' }>, nowMs: number, until: number | null = null): { inRecord: boolean } {
-  const fallback = action.kind === 'downgrade' ? { model: action.model, at: nowMs, ...(until === null ? {} : { until }) } : null
+function applyModelAction(name: string, action: Exclude<ModelAction, { kind: 'none' }>, nowMs: number, hold: WeeklyHold | null = null): { inRecord: boolean } {
+  const fallback = action.kind === 'downgrade' ? { model: action.model, at: nowMs, ...hold } : null
   if (name !== MAIN_AGENT_ID && setAgentLatestFallback(name, fallback)) return { inRecord: true }
   writeModelFor(name, action.model)
   return { inRecord: false }
@@ -190,7 +199,7 @@ function applyModelAction(name: string, action: Exclude<ModelAction, { kind: 'no
 
 export const modelFallbackIoForTest = {
   applyModelAction, downgradedAtOf, checkAgent,
-  reset: () => { downgradedAt.clear(); holdUntil.clear(); lastWeeklyReset.clear() },
+  reset: () => { downgradedAt.clear(); weeklyHold.clear(); lastWeeklyHold.clear() },
 }
 
 function sessionFor(name: string): string {
@@ -248,16 +257,16 @@ async function checkAgent(name: string, nowMs: number, revertAfterMs: number, ch
   }
 
   try {
-    const until = action.kind === 'downgrade' ? holdForDowngrade(name, pane, nowMs, currentModel === chain[0]) : null
-    const { inRecord } = applyModelAction(name, action, nowMs, until)
+    const hold = action.kind === 'downgrade' ? holdForDowngrade(name, pane, nowMs, currentModel === chain[0]) : null
+    const { inRecord } = applyModelAction(name, action, nowMs, hold)
     await restartFor(name)
     if (action.kind === 'downgrade' && !inRecord) downgradedAt.set(name, nowMs)
     else downgradedAt.delete(name)
-    if (until !== null && !inRecord) holdUntil.set(name, until)
-    else holdUntil.delete(name)
-    if (until !== null) lastWeeklyReset.set(name, until)
+    if (hold && !inRecord) weeklyHold.set(name, hold)
+    else weeklyHold.delete(name)
+    if (hold) lastWeeklyHold.set(name, hold)
     logger.info(
-      { name, from: currentModel, to: action.model, action: action.kind, ...(until === null ? {} : { until: new Date(until).toISOString() }) },
+      { name, from: currentModel, to: action.model, action: action.kind, ...(hold ? { until: new Date(hold.until).toISOString() } : {}) },
       'model-fallback: switched model',
     )
   } catch (err) {
@@ -282,7 +291,7 @@ export function startModelFallbackRunner(): NodeJS.Timeout {
       const cfg = readModelFallbackConfig()
       if (!cfg.enabled) {
         if (downgradedAt.size > 0) downgradedAt.clear() // re-seed cleanly if re-enabled
-        holdUntil.clear()
+        weeklyHold.clear()
         return
       }
       const now = Date.now()

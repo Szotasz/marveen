@@ -231,7 +231,7 @@ function updateLatestRecord(name: string, next: (choice: LatestModelChoice, rec:
 }
 
 /** The start's step, the only one that moves the model. The CLI is measured only for an agent on a "latest" choice. */
-export function settleAgentLatestModel(name: string, opts: { cliVersion: () => string | null; now: number; revertAfterMs: number }): void {
+export function settleAgentLatestModel(name: string, opts: { cliVersion: () => string | null; now: number; revertAfterMs: number; plan?: () => string | null }): void {
   updateLatestRecord(name, (choice, rec) => settleLatestModel(choice, rec, { ...opts, cliVersion: opts.cliVersion() }))
 }
 

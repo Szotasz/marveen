@@ -15,8 +15,9 @@ export interface LatestModelRecord {
   model: string
   /** The model before the last switch, until the owner was told about it. */
   switchedFrom?: string
-  /** The usage-limit fallback the agent runs on for now, since when, and for a weekly limit until when (epoch ms). */
-  fallback?: { model: string; at: number; until?: number }
+  /** The usage-limit fallback the agent runs on for now, since when (epoch ms); for a weekly limit until when, and on
+   *  which plan (agentPlanKey): `until` counts only while the agent is on that plan. */
+  fallback?: { model: string; at: number; until?: number; plan?: string }
 }
 
 export function isLatestModelChoice(raw: unknown): raw is LatestModelChoice {
@@ -45,11 +46,12 @@ export function readLatestModelRecord(config: { model?: unknown; latestModel?: u
   const out: LatestModelRecord = { choice, model }
   const from = modelOrUndefined(rec.switchedFrom)
   if (from) out.switchedFrom = from
-  const fb = rec.fallback as { model?: unknown; at?: unknown; until?: unknown } | null | undefined
+  const fb = rec.fallback as { model?: unknown; at?: unknown; until?: unknown; plan?: unknown } | null | undefined
   const fbModel = modelOrUndefined(fb?.model)
   if (fbModel && typeof fb?.at === 'number' && Number.isFinite(fb.at)) {
     out.fallback = { model: fbModel, at: fb.at }
-    if (typeof fb.until === 'number' && Number.isFinite(fb.until)) out.fallback.until = fb.until
+    // A weekly limit ends within a week: a damaged time further off must not keep the agent down for good (Dani, #3877).
+    if (typeof fb.until === 'number' && fb.until <= fb.at + 7 * 86_400_000 && typeof fb.plan === 'string') Object.assign(out.fallback, { until: fb.until, plan: fb.plan })
   }
   return out
 }
@@ -59,11 +61,18 @@ export interface SettleOpts {
   now: number
   /** The model fallback's revert window: a start past it (and past the fallback's `until`) leaves the fallback. */
   revertAfterMs: number
+  /** The plan the agent is on now (agentPlanKey); read only for a fallback with an `until`. */
+  plan?: () => string | null
+}
+
+/** The time a fallback's weekly limit holds it until: null without one, or once the agent is on another plan. */
+export function fallbackHoldUntil(hold: { until?: number; plan?: string } | undefined, plan: () => string | null): number | null {
+  return hold?.until !== undefined && hold.plan === plan() ? hold.until : null
 }
 
 /** The record a start runs on. An unmeasured CLI keeps the recorded model, which is known to start. */
 export function settleLatestModel(choice: LatestModelChoice, rec: LatestModelRecord | null, opts: SettleOpts): LatestModelRecord {
-  if (rec?.fallback && opts.now < Math.max(rec.fallback.at + opts.revertAfterMs, rec.fallback.until ?? 0)) return rec
+  if (rec?.fallback && opts.now < Math.max(rec.fallback.at + opts.revertAfterMs, fallbackHoldUntil(rec.fallback, opts.plan ?? (() => null)) ?? 0)) return rec
   const model = rec && opts.cliVersion === null ? rec.model : newestForChoice(choice, opts.cliVersion)
   const from = rec && rec.model !== model ? rec.switchedFrom ?? rec.model : rec?.switchedFrom
   return from && from !== model ? { choice, model, switchedFrom: from } : { choice, model }
