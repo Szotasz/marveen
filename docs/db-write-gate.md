@@ -80,6 +80,8 @@ The same list holds the temp file an atomic write of such a CLAUDE.md renames fr
 beside the root's and every other agent's CLAUDE.md), and store/api-helper-restore/, the receipts the launch fallback
 (scripts/api-helper-restore.cjs) puts a CLAUDE.md's api-helper block back from (APIHELPERRECEIPT1216). Only the dashboard
 writes them and the launch fallback marks one as restored, neither a tool call; the main agent stays free.
+It also holds store/api-helper-hook-allowlist.json, the owner's attestation of the Read hooks the api-helper reference check
+relies on (APIHELPERHOOKLIST1223): a sub-agent that wrote it would attest its own hook.
 
 **A file the command writes and then runs** (INSTRWRITEEXEC1105) is judged as the commands it holds. GATEOPENFORMS1118
 widened what counts as running it: a copy of it under another name (a copier, a link, a redirect or a pipe that takes

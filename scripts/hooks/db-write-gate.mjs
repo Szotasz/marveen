@@ -552,6 +552,11 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // session loads. Only the dashboard writes them (src/web/api-helper-restore-receipt.ts) and the restore marks one as
   // restored, neither a tool call: the whole directory, as a directory; the main agent stays free.
   { rel: 'store/api-helper-restore', dir: true },
+  // APIHELPERHOOKLIST1223 (the N2 condition of the #3497 review): the owner's attestation that a Read hook is harmless.
+  // src/web/api-helper-reference-access.ts takes it as the owner's own statement when it decides whether an agent can
+  // read the shared reference, so a sub-agent that wrote it would attest its own hook. The owner writes it, or the main
+  // agent on the owner's word; nothing in the code does. Listed before it exists: creating it is a write.
+  { rel: 'store/api-helper-hook-allowlist.json' },
   // WEBASSETWRITE1203 (Dani's #3283 delta review, Marveen 89266): the files the dashboard SERVES from the running
   // install, the owner's own interface. A sub-agent that wrote one (Write, Edit, a redirect, cp/mv/ln) would change what
   // the owner reads and approves on (a CSS rule can hide or rewrite text, a script runs in the owner's session), and a

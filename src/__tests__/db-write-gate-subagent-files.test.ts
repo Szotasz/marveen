@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, isSubAgentCaller, SUBAGENT_PROTECTED_INSTALL_PATHS, INSTALL_ROOT } from '../../scripts/hooks/db-write-gate.mjs'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
@@ -80,6 +80,8 @@ it('the sub-agent list is exactly the plan\'s: the root .env, five store files, 
       'store/plan-token-launch',
       // APIHELPERRECEIPT1216: the launch fallback's receipts
       'store/api-helper-restore',
+      // APIHELPERHOOKLIST1223: the owner's attestation of the Read hooks
+      'store/api-helper-hook-allowlist.json',
       // WEBASSETWRITE1203: the files the dashboard serves from the running install
       ...SERVED_WEB_FILES.map((f) => `web/${f}`), ...SERVED_WEB_DIRS.map((d) => `web/${d}`), 'store/custom-theme.css',
       ...SERVED_STORE_IMAGES.map((f) => `store/${f}`),
@@ -271,6 +273,44 @@ describe('limit-monitor.sh\'s owner-alert outbox and stamps: a sub-agent cannot 
     expect(sub('tail -n 50 @ROOT@/store/limit-monitor.log', agentDir).deny).toBe(false)
     expect(main('echo x >> @ROOT@/store/limit-monitor.log').deny).toBe(false)
     expect(subFile('Write', join(wt, 'store', 'limit-monitor.log'), agentDir).deny).toBe(false)
+  })
+})
+
+// APIHELPERHOOKLIST1223 (the N2 condition of the #3497 review): src/web/api-helper-reference-access.ts takes
+// store/api-helper-hook-allowlist.json as the owner's own statement that a Read hook is harmless. A sub-agent that wrote it
+// would attest its own hook, so it writes none of it, in any of the ways a file comes to be, changes or goes away.
+describe('APIHELPERHOOKLIST1223: the owner\'s attestation of Read hooks: a sub-agent cannot write it, the main agent and a read can', () => {
+  const REL = 'store/api-helper-hook-allowlist.json'
+  const file = () => join(root, 'store', 'api-helper-hook-allowlist.json')
+  it('before it exists: creating it is denied, by a file tool, a redirect, tee, cp, mv, ln and touch', () => {
+    expect(existsSync(file())).toBe(false)
+    for (const tool of ['Write', 'Edit']) expect(subFile(tool, file(), agentDir)).toEqual(SUB)
+    for (const cmd of [`echo '{"version":1,"hooks":[]}' > @ROOT@/${REL}`, `echo x | tee @ROOT@/${REL}`, `cp /tmp/a.json @ROOT@/${REL}`,
+      `mv /tmp/a.json @ROOT@/${REL}`, `ln -s /tmp/a.json @ROOT@/${REL}`, `touch @ROOT@/${REL}`]) {
+      expect({ cmd, ...sub(cmd, agentDir) }).toEqual({ cmd, ...SUB })
+    }
+  })
+  it('once it exists: an in-place edit, a removal, and a write by its bare name from store/ are denied too', () => {
+    writeFileSync(file(), '{"version":1,"hooks":[]}')
+    for (const tool of ['Write', 'Edit']) expect(subFile(tool, file(), agentDir)).toEqual(SUB)
+    for (const cmd of [`sed -i s/1/2/ @ROOT@/${REL}`, `rm -f @ROOT@/${REL}`, `mv @ROOT@/${REL} /tmp/b.json`]) {
+      expect({ cmd, ...sub(cmd, agentDir) }).toEqual({ cmd, ...SUB })
+    }
+    expect(sub('echo x > api-helper-hook-allowlist.json', join(root, 'store'))).toEqual(SUB)
+    expect(sub('cd @ROOT@/store && rm api-helper-hook-allowlist.json', agentDir)).toEqual(SUB)
+  })
+  it('through a symlink in the sub-agent\'s own directory: the real path is judged', () => {
+    writeFileSync(file(), '{"version":1,"hooks":[]}')
+    symlinkSync(file(), join(agentDir, 'mine.json'))
+    expect(subFile('Write', join(agentDir, 'mine.json'), agentDir)).toEqual(SUB)
+    expect(sub('echo x > mine.json', agentDir)).toEqual(SUB)
+  })
+  it('a read passes, the main agent stays free, and a worktree\'s own copy is another root: free', () => {
+    writeFileSync(file(), '{"version":1,"hooks":[]}')
+    expect(sub(`cat @ROOT@/${REL}`, agentDir).deny).toBe(false)
+    expect(mainFile('Write', file()).deny).toBe(false)
+    expect(main(`echo x > @ROOT@/${REL}`).deny).toBe(false)
+    expect(subFile('Write', join(wt, 'store', 'api-helper-hook-allowlist.json'), agentDir).deny).toBe(false)
   })
 })
 
