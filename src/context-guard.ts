@@ -523,6 +523,11 @@ export interface GuardState {
    *  sent. A re-send carries a reason of its own, and the runner needs the
    *  original one to word the prompt the same way (act / idle / daily / stale). */
   handoffRequestReason?: string
+  /** await-handoff only (CGUARDREQRESEND1223): the last handoff request did not
+   *  reach the session. Every sweep sends it again until deadlineMs, which
+   *  stays the first attempt's own: a session that can not be reached is still
+   *  restarted then. */
+  requestUnsent?: boolean
   /** await-handoff only: this sequence was started by the idle-flush tier. Set
    *  when the sequence starts and carried by `...state` through stale-refresh
    *  and re-send requests, which overwrite handoffRequestReason. The restart
@@ -853,6 +858,9 @@ export const USAGE_LIMIT_MAX_PARK_MS = 12 * 60 * 60_000
  * daily slot, which is why it has a prefix of its own.
  */
 export const HANDOFF_RESEND_REASON_PREFIX = 'handoff-resend-after-usage-limit'
+
+/** The same re-send for a request that never reached the session (GuardState.requestUnsent). */
+export const HANDOFF_RETRY_REASON_PREFIX = 'handoff-retry-after-failed-send'
 
 /** What the transcript says about the session's current usage-limit episode. */
 export interface UsageLimitEvidence {
@@ -1836,6 +1844,20 @@ export function decideGuard(
         }
         return decideGuard(unparked, inputs, cfg)
       }
+      if (state.requestUnsent && !handoffWritten && nowMs < state.deadlineMs && !(inputs.pct !== null && inputs.pct >= cfg.hardPct)) {
+        return {
+          action: 'request-handoff',
+          reason: `${HANDOFF_RETRY_REASON_PREFIX}: the request did not reach the session -- sending it again (${state.handoffRequestReason ?? 'original reason unknown'})`,
+          nextState: {
+            ...state,
+            requestUnsent: false,
+            // The agent gets its whole window from the request it can read. A
+            // refresh never moves the deadline, so its re-send does not either.
+            deadlineMs: state.staleRefreshCount > 0 ? state.deadlineMs : nowMs + cfg.handoffTimeoutMinutes * 60_000,
+            ...askedNow(inputs),
+          },
+        }
+      }
       if (handoffWritten && inputs.paneIdle) {
         // mtime-advanced is necessary but NOT sufficient: the agent may have
         // written the handoff and then kept working while we waited for an
@@ -1904,7 +1926,7 @@ export function decideGuard(
         // anyway: taskstate + kanban + hot memories are the fallback context.
         // An OLD HANDOFF.md may still exist; measure how far behind it is so
         // the resume prompt does not present it as current.
-        return restartDecision(nowMs, bgCapped('handoff timeout -- force restart'), handoffStaleMinutes(inputs))
+        return restartDecision(nowMs, bgCapped(state.requestUnsent ? 'handoff timeout -- force restart (the last request did not reach the session)' : 'handoff timeout -- force restart'), handoffStaleMinutes(inputs))
       }
       return none(handoffWritten ? 'handoff written, waiting for idle pane' : 'waiting for handoff')
     }
