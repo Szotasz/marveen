@@ -808,6 +808,13 @@ export function definiteAssignments(split) {
   }
   return out
 }
+// A pipe between an assignment and a use does not touch the assignment (`S=/x; cd /y && git log | tail -2; cd $S/z`): the
+// pipeline is one member of its list, so the pipe reads as `&&` there. Not next to an assignment segment: in a pipeline
+// that one runs in a subshell and is lost.
+export function pipesPastAssignments(split) {
+  const assigns = (k) => { const w = shellWords(split.segs[k] ?? ''); return !!w && w.length > 0 && w.every((x) => ASSIGN_RX.test(x.value)) }
+  return { ...split, seps: split.seps.map((sep, k) => ((sep === '|' || sep === '|&') && !assigns(k) && !assigns(k + 1) ? '&&' : sep)) }
+}
 
 // VARDEFDB1121: the command with every DEFINITE literal variable use (definiteAssignments) put in as its
 // value, for a gate that does not follow variables itself (db-write-gate: `W=/abs/wt; git -C $W ...`, `S=/abs; cd $S/x`).
@@ -932,7 +939,7 @@ export function substituteDefiniteCommand(command) {
   if (!split.quoteAware) return String(command ?? '')
   if (split.segs.some(firstWordBlocks)) return String(command ?? '') // rule (A)
   if (hasGluedPieces(src)) return String(command ?? '') // a name built from pieces, class level
-  const definite = definiteAssignments(split).map((m) => new Map([...m].filter(([n]) => !nameSetIndirectly(src, n))))
+  const definite = definiteAssignments(pipesPastAssignments(split)).map((m) => new Map([...m].filter(([n]) => !nameSetIndirectly(src, n))))
   if (!definite.some((m) => m.size)) return String(command ?? '')
   // The replacement is only for the SIMPLE form, by an ALLOWLIST (a blocklist of glob characters misses zsh
   // extendedglob `W#T`, `^X`). Outside quotes only these characters may occur: [A-Za-z0-9_./@%+=,:-], blanks (space,
