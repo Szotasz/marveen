@@ -742,6 +742,8 @@ const OPERATORS_RX = /[<>&|;]+|[()]/y
 /** A `.*` at the end or the start of a text pattern (`'(.*?)x'`, `'sub(".*"; "")'`), not one under a store folder. */
 const PATTERN_END_RX = /(?<!(?:^|\/)store\/)\.\*\??\/*["']?$/
 const PATTERN_START_RX = /^["']?\.\*/
+/** What a word that names a path from the root can start with. */
+const ROOT_PATH_START_RX = /^[\/"'\\{]/
 
 /** The text with its words set apart the way the shell makes them: the checks below cut at blanks only, the shell at its
  *  operators too (`(cat .inb*)`, `<.inb*`, `.inb*>x`), and it writes a brace list out (`store/{.inb*,x}`). What stands in
@@ -768,7 +770,9 @@ function shellMadeText(text, script = false, depth = 0) {
     const from = k + (text[k] === '`' ? 1 : 2)
     const e = text[k] === '`' ? text.indexOf('`', from) : substEnd(text, from)
     if (e < 0) return -1
-    const inner = shellMadeText(text.slice(from, e), script, depth + 1)
+    // the closing backquote of a cut pair pairs with the next one (`` `cd store; pwd`/.x* `true` ``): the rest of a word too
+    const rest = text[k] === '`' && ROOT_PATH_START_RX.test(text[from]) ? '$_' : ''
+    const inner = shellMadeText(rest + text.slice(from, e), script, depth + 1)
     if (inner === null) return null
     behind.push('(', inner, ')')
     return e
@@ -808,7 +812,7 @@ function shellMadeText(text, script = false, depth = 0) {
       // the split cut inside it (`x=$(find . | wc -l)`): what follows is its text
       if (e < 0) { end(); out.push('(') }
       // or it is the closing one of a cut pair (`` `cd store; pwd`/.x* ``): what follows belongs to its word
-      if (e < 0 && c === '`' && /[^\s\w<>&|;()]/.test(text[i + 1] ?? '')) word = '$_'
+      if (e < 0 && c === '`' && ROOT_PATH_START_RX.test(text[i + 1] ?? '')) word = '$_'
       i = e < 0 ? i + (c === '`' ? 0 : 1) : e
       continue
     }
@@ -821,7 +825,7 @@ function shellMadeText(text, script = false, depth = 0) {
     end()
     out.push(op)
     // the split cut inside `$(cd store; pwd)/.x*`: what stands against the `)` is the rest of a word, no path of its own
-    if (op === ')' && /[^\s<>&|;()]/.test(text[i + 1] ?? '')) word = '$_'
+    if (op === ')' && ROOT_PATH_START_RX.test(text[i + 1] ?? '')) word = '$_'
   }
   end()
   return [...out, ...scripts].join(' ')

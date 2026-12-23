@@ -414,6 +414,9 @@ describe('guards on the source', () => {
     // the split cuts inside a substitution: what stands against its end is the rest of a word, no path from the root
     'cat $(cd store; pwd)/.inb*', 'cat $(cd store && pwd)/.inb*', 'cat $(ls -d store | head -1)/.inb*', 'for f in $(cd store; pwd)/.inb*; do cat "$f"; done',
     'cat `cd store && pwd`/.inb*', 'cat `cd store && pwd`"/".inb*', 'cat $(cd store; pwd)"/".inb*', 'echo "$(date)"; cat $(cd store; pwd)/.inb*',
+    'cat `cd store; pwd`/.inb* `true`', 'cat `cd store && pwd`/.inb* `date`', 'cat `cd store; pwd`/.inb* `date +%H; true`', 'cat `cd store; pwd`"/".inb* `true`',
+    // ... but a dot or a name there begins a word that is read as it stands
+    'cat $(cd store; echo "$PWD/").inb*', 'cat `cd store; echo "$PWD/"`.inb*', "case x in x)grep -r foo store --include='.i*';; esac",
     // an operator in a bracket glob cuts no word, in the loose reading either
     `echo "$(date)" # x\nfind store -name '.[!<]*' -exec cat {} +`, `echo "$(date)" # x\nfind store -name '.[i(]*' -exec cat {} +`,
   ])('a word only the shell makes is read: %s', async (cmd) => {
