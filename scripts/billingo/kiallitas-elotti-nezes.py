@@ -354,6 +354,9 @@ def expected_gross(row):
 
 
 def look(src, project, pid, row=None):
+    # it goes into a Stripe path and an SQL text, so its shape is checked before the first read
+    if not isinstance(pid, str) or not PAYMENT.fullmatch(pid):
+        raise Unmeasured('hibasor', 'nem hasznalhato fizetes-azonosito')
     pi, ids = resolve_payment(src, pid)
     gross, day, sessions = check_payment(src, pi, ids)
     check_webhook_rows(src, project, ids)
@@ -489,7 +492,7 @@ class Fake:
     @staticmethod
     def doc(i, **over):
         return {'id': i, 'invoice_number': f'A-{i}', 'type': 'receipt', 'gross_total': 9525,
-                'cancelled': False, 'comment': '', **over}
+                'cancelled': False, 'comment': '', 'invoice_date': '2026-12-19', **over}
 
     def stripe(self, path, *params):
         if self.fail == 'stripe':
@@ -522,7 +525,11 @@ class Fake:
     def billingo(self, *args):
         if self.fail == 'billingo':
             raise Unmeasured('billingo', 'x')
-        rows = self.by_ref if '--query' in args else self.docs
+        if '--query' in args:
+            rows = self.by_ref
+        else:
+            start, end = (args[args.index(k) + 1] for k in ('--start_date', '--end_date'))
+            rows = [d for d in self.docs if start <= d['invoice_date'] <= end]
         return {'data': rows, 'total': len(rows) + self.total_off, 'last_page': 1}
 
     def now(self):
@@ -580,6 +587,11 @@ def cases():
         ('elofizetes es masik fizetes a megjegyzesben',
          {'docs': [Fake.doc(9, comment='sub_barmelyik1, Stripe ref: pi_other1')]}, ok, None),
         ('azonos brutto, ures megjegyzes', {'docs': [Fake.doc(9)]}, stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
+        # paid 12-19, looked at 12-20: the listing must reach one day past both ends
+        ('azonos brutto, a fizetes elotti napon', {'docs': [Fake.doc(9, invoice_date='2026-12-18')]},
+         stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
+        ('azonos brutto, napokkal a fizetes utan', {'docs': [Fake.doc(9, invoice_date='2026-12-21')]},
+         stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
         ('azonos brutto, null megjegyzes', {'docs': [Fake.doc(9, comment=None)]}, stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
         ('azonosito nelkuli invoices-sor nem ment fel',
          {'ledger': [{'doc': 9, 'szam': 'A-9'}], 'docs': [Fake.doc(9)]}, stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
@@ -595,6 +607,8 @@ def cases():
         ('elofizetes ket fizetessel', {**row(stripe_payment_id='cs_mine01'), 'session': sub,
                                        'payments': base.payments * 2}, blind, 'NEM_MERT_stripe'),
         ('hianyzo visszaterites-mezo', charge(amount_refunded=None), blind, 'NEM_MERT_stripe'),
+        ('hibas alaku session-azonosito', row(stripe_payment_id="cs_mine01'x"), blind, 'NEM_MERT_hibasor'),
+        ('hibas alaku fizetes-azonosito', row(stripe_payment_id='pi_mine01/x'), blind, 'NEM_MERT_hibasor'),
         ('olvashatatlan osszeg', row(context={'amount': 'x'}), blind, 'NEM_MERT_hibasor'),
         ('varatlan alak', {'sessions': [{}]}, blind, 'NEM_MERT_varatlan'),
     ]
