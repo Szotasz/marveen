@@ -22,7 +22,7 @@ echo "================="
 # references/. They now run the loop cut out of each shipped script, and count files.
 SEED_SKILLS_DIR="$INSTALL_DIR/seed-skills"
 
-# The seed-skills loop of script $1, verbatim (from its `for` line to the `done` at the same indent). Nothing at all when
+# The seed-skills loop of the script file $1, verbatim (from its `for` line to the `done` at the same indent). Nothing at all when
 # another line at that indent or further out comes first: the code after the loop must never run from here.
 skill_loop() {
   awk '
@@ -31,7 +31,7 @@ skill_loop() {
     { buf = buf $0 "\n" }
     $0 == ind "done" { printf "%s", buf; exit }
     match($0, /[^ ]/) - 1 <= length(ind) { exit }
-  ' "$INSTALL_DIR/$1"
+  ' "$1"
 }
 
 # Run the loop of script $1 against the shipped seed-skills/, into $2, with the seed language $3.
@@ -43,13 +43,42 @@ run_skill_loop() {
     printf 'INSTALL_DIR=%q; SEED_SKILLS_DIR=%q; SKILLS_DIR=%q; SEED_LANG=%q\n' "$INSTALL_DIR" "$SEED_SKILLS_DIR" "$2" "$3"
     echo 'RESEED_FLEET=0; SEED_NEW=0; SEED_SKIP=0; SEED_FORCED=0'
     echo '. "$INSTALL_DIR/scripts/lib/seed-lang.sh"'
-    skill_loop "$1"
+    skill_loop "$INSTALL_DIR/$1"
     echo 'echo "$SEED_NEW $SEED_SKIP"'
   } > "$probe"
   bash "$probe"
 }
 
 count_lines() { grep -c . || true; }
+
+# --- Test 0: the cut-out finds the loop, and is empty when it cannot ---
+echo ""
+echo "Test 0: the seeding loop is cut out of each script, and nothing is when its first or last line is not found"
+SCRIPTS=""   # the scripts tests 1 and 2 run; one without a loop has failed here already
+for script in install-linux.sh install-macos.sh update.sh; do
+  if [ -z "$(skill_loop "$INSTALL_DIR/$script")" ]; then
+    fail "$script: the seed-skills loop was not found (its 'for' line or its closing 'done' changed): update skill_loop"
+    continue
+  fi
+  SCRIPTS="$SCRIPTS $script"
+  pass "$script: loop found"
+
+  sed 's/for skill_dir in /for other_dir in /' "$INSTALL_DIR/$script" > "$TMPDIR_BASE/no-start.sh"
+  awk '
+    /^ *for skill_dir in / { on = 1; ind = $0; sub(/for.*/, "", ind) }
+    on && $0 == ind "done" { $0 = $0 " # end"; on = 0 }
+    { print }
+  ' "$INSTALL_DIR/$script" > "$TMPDIR_BASE/no-end.sh"
+  for broken in no-start no-end; do
+    if cmp -s "$INSTALL_DIR/$script" "$TMPDIR_BASE/$broken.sh"; then
+      fail "$script ($broken): the broken copy equals the script, this case checks nothing"
+    elif [ -z "$(skill_loop "$TMPDIR_BASE/$broken.sh")" ]; then
+      pass "$script ($broken): nothing is cut out"
+    else
+      fail "$script ($broken): $(skill_loop "$TMPDIR_BASE/$broken.sh" | count_lines) lines cut out, expected none"
+    fi
+  done
+done
 
 # --- Test 1: every tracked file of every shipped skill is installed ---
 echo ""
@@ -66,7 +95,7 @@ else
   fail "no shipped skill has a file in a subdir: this test cannot see a dropped subdir"
 fi
 
-for script in install-linux.sh install-macos.sh update.sh; do
+for script in $SCRIPTS; do
   for lang in hu en; do
     out="$TMPDIR_BASE/t1-$script-$lang"
     mkdir -p "$out"
@@ -83,7 +112,7 @@ done
 # --- Test 2: an existing skill directory is left alone ---
 echo ""
 echo "Test 2: each script's own loop leaves an existing skill directory alone"
-for script in install-linux.sh install-macos.sh update.sh; do
+for script in $SCRIPTS; do
   out="$TMPDIR_BASE/t2-$script"
   mkdir -p "$out/fleet-helper"
   echo "custom content" > "$out/fleet-helper/SKILL.md"
