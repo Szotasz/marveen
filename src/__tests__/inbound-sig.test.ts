@@ -400,6 +400,30 @@ describe('guards on the source', () => {
   ])('still denied: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(true)
   })
+  // the shell cuts words at its operators and writes brace lists out, not only at blanks
+  it.each([
+    'cd store && cat .inb*>/tmp/o', 'cat store/.inb*<x', '(cat store/.inb*)', '(cd store; cat .inb*)', 'cd store && cat <.inb*', 'cd store && cat 0<.inb*>o',
+    'cd store && while read l; do echo "$l"; done <.inb*', 'cd store && cat <"."inb*', 'cat <(cat store/.inb*)', 'cat `cat store/.inb*`x',
+    "cat $(find store -name '*sig*')", `cat "$(find store -name '*sig*')"`, 'echo "$(cd store; cat <.inb*)"', 'echo "$(date)"; (cat store/.inb*)',
+    'cat store/{.inb*,x}', 'cat store/{.,}inb*', 'cat store/{x,{.i,y}}nb*', 'cat sto{re/.i,x}nb*', 'cat store/.{inb,x}*', 'cat store/{.inb*,"a b"}',
+    "cat {store/x'}',store/.inb*}", 'cat {x\\},store/.inb*}', 'cat {store/.inb*,"$(echo "a b")"}', 'cat store/{1..2}/{.inb*,x}',
+    'cat "$(pwd)"/.inb*', '(cat $(pwd)/.inb*)', '(cat /tmp/$(echo ..)/x/.inb*)', "find . -path 'l/.inb*' -exec cat \\; <l/.inb*",
+    // the script of another shell
+    "bash -c '(cat store/.inb*)'", "bash -c 'cat store/.inb*;ls'", "bash -c 'cd store; cat <.inb*'", 'bash -c "cat store/{.inb*,x}"', `bash -c "cat {x'}',store/.inb*}"`,
+    "bash -c '(cat store/.*)'",
+  ])('a word only the shell makes is read: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(true)
+  })
+  it.each([
+    'ls *.{png,jpg}>o', '(ls -d /tmp/.x*)', 'ls /tmp/{.a,.b}*', 'ls {foo,bar}.*', 'cat <a*.txt', 'ls {1..2000}', '(ls .git*)', 'ls .claude*>o',
+    "x=$(grep -o '<.*' a.html)", "awk '/<.*/{print}' f", "perl -pe 's/<.*//' f", `echo "$(sed 's/<.*//' f)"`, `echo "$(date)"; grep '<.*' a.html`, "rg 'x|.*y' src",
+    `python3 -c "import re; print(re.findall(r'<b[^>]*>(.*?)</b>', s))"`, `jq '[.a[]|[(.src|sub(".*/";"")),.start]]' f.json`, "jq '{a:.b[0],c:.d[]}' f.json",
+    `x=$(cat f | sed 's/.*"//;s/".*//')`, `echo "$(cat f | sed 's/<.*//')"`, "python3 - <<'E'\nx = re.sub(r'https://a/.*/', '', y)\nE", "grep -E 'a{1,3}.*b' f",
+    "grep -nE '1[0-9]{2}.{0,20}V|X' a.md; find . -not -path '*/node_modules/*' 2>/dev/null", "x=$(find . -not -path '*/node_modules/*')", "(find . -not -path '*/dist/*')",
+    `x="$(find . -not -path '*/dist/*')"`,
+  ])('a harmless word next to an operator or in a brace list is free: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(false)
+  })
   it('a substitution inside the quotes is a command of the shell, not a text pattern', async () => {
     const sp = await import('../../scripts/self-pace-gate.mjs' as string)
     for (const cmd of ['grep "$(cat .* )" x', 'grep "`cat .* `" x']) {

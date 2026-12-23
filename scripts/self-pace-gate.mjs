@@ -738,20 +738,113 @@ function opensExpansion(text) {
  *  redirection of the messages. No quote, expansion, brace list or glob. */
 const PLAIN_AFTER_FIND_RX = /^(?:[\w.,/:=@%+-]*\\?|\{\}\\?|\\?\)+|[2&]>\/dev\/null|2>&1)$/
 
+const OPERATORS_RX = /[<>&|;]+|[()]/y
+/** A `.*` at the end or the start of a text pattern (`'(.*?)x'`, `'sub(".*"; "")'`), not one under a store folder. */
+const PATTERN_END_RX = /(?<!(?:^|\/)store\/)\.\*\??\/*["']?$/
+const PATTERN_START_RX = /^["']?\.\*/
+
+/** The text with its words set apart the way the shell makes them: the checks below cut at blanks only, the shell at its
+ *  operators too (`(cat .inb*)`, `<.inb*`, `.inb*>x`), and it writes a brace list out (`store/{.inb*,x}`). What stands in
+ *  `$(...)`, `<(...)` or backquotes, quoted or not, goes behind the word it is a part of, and `$_` holds its place there.
+ *  A quoted string may be the script of another shell (`bash -c '...'`): if it has an operator or a brace list, its words as
+ *  a script (`script`) follow behind a `;`; there a `.*` at an operator is taken for a text pattern. null: a quote does not close. */
+function shellMadeText(text, script = false, depth = 0) {
+  if (depth > 20) return null
+  const out = []
+  const scripts = []
+  let word = ''
+  let behind = []
+  const end = () => {
+    if (word) out.push(...writtenOut(word))
+    out.push(...behind)
+    word = ''
+    behind = []
+  }
+  // a substitution that opens at k: its text goes behind the word; the index of its end, or -1
+  const taken = (k) => {
+    const from = k + (text[k] === '`' ? 1 : 2)
+    const e = text[k] === '`' ? text.indexOf('`', from) : substEnd(text, from)
+    const inner = e < 0 ? null : shellMadeText(text.slice(from, e), script, depth + 1)
+    if (inner === null) return -1
+    behind.push('(', inner, ')')
+    return e
+  }
+  const quoted = (body) => {
+    word += body.replace(/[{},]/g, (c) => QUOTED_BRACE[c])
+    if (!/[*?[]/.test(body) || !/[<>&|;(){`]/.test(body)) return
+    const inner = shellMadeText(body.slice(1, -1).replace(/\\([\\"`$])/g, body[0] === '"' ? '$1' : '$&'), true, depth + 1)
+    if (inner !== null) scripts.push(';', inner)
+  }
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '\\') { quoted(text.slice(i, ++i + 1)); continue }
+    if (c === "'") {
+      const e = text.indexOf("'", i + 1)
+      if (e < 0) return null
+      quoted(text.slice(i, e + 1))
+      i = e
+      continue
+    }
+    if (c === '"') {
+      let body = c
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        const e = text[i] === '`' || text.startsWith('$(', i) ? taken(i) : 0
+        if (e < 0) return null
+        if (e) { body += '$_'; i = e } else body += text[i] === '\\' ? text.slice(i, ++i + 1) : text[i]
+      }
+      if (i >= text.length) return null
+      quoted(`${body}"`)
+      continue
+    }
+    if (c === '`' || (/^[$<>]\(/.test(text.slice(i, i + 2)) && !(script && PATTERN_START_RX.test(text.slice(i + 2, i + 5))))) {
+      const e = taken(i)
+      word += '$_'
+      // the split cut inside it (`x=$(find . | wc -l)`): what follows is its text
+      if (e < 0) { end(); out.push('(') }
+      i = e < 0 ? i + (c === '`' ? 0 : 1) : e
+      continue
+    }
+    if (/\s/.test(c)) { end(); continue }
+    OPERATORS_RX.lastIndex = i
+    const op = OPERATORS_RX.exec(text)?.[0]
+    if (!op) { word += c; continue }
+    i += op.length - 1
+    if (script && (PATTERN_END_RX.test(word) || PATTERN_START_RX.test(text.slice(i + 1, i + 4)))) { word += op; continue }
+    end()
+    out.push(op)
+  }
+  end()
+  return [...out, ...scripts].join(' ')
+}
+
+const QUOTED_BRACE = { '{': '\ue000', '}': '\ue001', ',': '\ue002' }
+
+/** The words a brace list makes of this one, when a glob may be in it; more than the cap: as if one were `.*`. */
+function writtenOut(word) {
+  const all = /[*?[$]/.test(word) && word.includes('{') ? expandBraces(word, BRACE_EXPANSION_CAP) ?? [word, '.*'] : [word]
+  return all.map((w) => w.replace(/[\ue000-\ue002]/g, (c) => '{},'[c.charCodeAt(0) - 0xe000]))
+}
+
+/** shellMadeText for a text whose quotes are not certain (a piece the naive split cut inside a quote): every quote is dropped. */
+const looselyMadeText = (text) => bareWord(text).replace(/(?<!(?<!store\/)\.\*\??\/*)[<>&|;()`]+(?!\.\*)/g, ' $& ').split(/\s+/).flatMap(writtenOut).join(' ')
+
 /** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
- *  `part`: partsOfCommand. */
-export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, part = false) {
+ *  `part`: partsOfCommand. `fragment`: the segment may start inside a quote. */
+export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, part = false, fragment = false) {
   // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
   // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = bareWord(raw)
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
   // the text patterns are taken out before the values go in: a quote inside a value quotes nothing
-  const text = ownText ? substituteDefinite(withoutTextPatterns(String(seg ?? '')), definite) : raw
+  // the `)` of `x=$(cat f | sed '...')` stands against the last pattern
+  const written = ownText ? withoutTextPatterns(String(seg ?? '').replace(/(?<=['"])\)+$/, ' $&')) : String(seg ?? '')
+  const made = fragment ? null : shellMadeText(written)
+  const text = substituteDefinite(made ?? looselyMadeText(written), definite)
   const words = bareWord(text).split(/\s+/).filter(Boolean)
   // For the exception below: a piece of `"a -path "x` is no word of its own. At an odd blank rawWords splits and the shell
   // does not: no exception at all, and none for a part of a command.
-  const own = part || /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
+  const own = part || made === null || /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
   let patterns = null
   const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
   // `node_modules/../store` goes into a folder and out again: find prints both names, so a spelled folder proves
@@ -6108,7 +6201,7 @@ function decide(toolName, toolInput, opts = {}) {
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
       const ownText = protSplit.quoteAware && !protectedCtx.fragment
-      if ([definite, definiteGuarded].some((d) => !inboundSigKeyBashSegmentAllowed(seg, d[idx], ownText, parts[idx]))) {
+      if ([definite, definiteGuarded].some((d) => !inboundSigKeyBashSegmentAllowed(seg, d[idx], ownText, parts[idx], protSplit.fragments?.[idx]))) {
         return { deny: true, reason: 'inbound-sig-key' }
       }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
