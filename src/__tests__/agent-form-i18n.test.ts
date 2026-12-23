@@ -236,3 +236,38 @@ describe('the voice settings on the agent panel', () => {
     expect(HU['agents.voice.model']).toBe('Hangmodell')
   })
 })
+
+// RELVOICELABELEN1215: three texts of the sign-in sections had no key either.
+describe('the sign-in sections on the agent panel', () => {
+  const start = HTML.indexOf('<div id="authModeSharedSection"')
+  const section = HTML.slice(start, HTML.indexOf('id="saveAuthModeBtn"', start))
+
+  it('every text carries a key', () => {
+    expect(start).toBeGreaterThan(-1)
+    const raw = section
+      .replace(/<(\w+)[^>]*\sdata-i18n="[^"]+"[^>]*>[^<]*<\/\1>/g, '')
+      .replace(/<small[^>]*\sdata-i18n-html="[^"]+"[^>]*>.*?<\/small>/g, '')
+      .split(/<[^>]*>/)
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith('<'))
+    expect(raw).toEqual([])
+  })
+
+  it('the three labels read in both languages', () => {
+    for (const [key, hu, en] of [
+      ['agents.auth.open_url', 'Nyisd meg a böngésződben:', 'Open in your browser:'],
+      ['common.copy', 'Másolás', 'Copy'],
+      ['agents.settings.auth_api', 'API kulcs', 'API key'],
+    ]) {
+      expect(section).toContain(`data-i18n="${key}">${hu}</`)
+      expect(HU[key]).toBe(hu)
+      expect(EN[key]).toBe(en)
+    }
+  })
+
+  it('a sign-in answer without a link and without an error reads in the page language', () => {
+    expect(APP).toContain("errorDiv.textContent = data.error || t('agents.error.auth_no_url')")
+    expect(HU['agents.error.auth_no_url']).toBe('Nem találom a bejelentkezési linket')
+    expect(EN['agents.error.auth_no_url']).toBe('Sign-in link not found')
+  })
+})

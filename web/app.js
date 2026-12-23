@@ -9385,7 +9385,7 @@ document.getElementById('authFlowInitBtn').addEventListener('click', async () =>
       urlEl.textContent = data.authUrl
       resultDiv.hidden = false
     } else {
-      errorDiv.textContent = data.error || 'Auth URL nem talalhato'
+      errorDiv.textContent = data.error || t('agents.error.auth_no_url')
       errorDiv.hidden = false
     }
   } catch {

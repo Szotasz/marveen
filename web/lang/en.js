@@ -1816,6 +1816,7 @@ window._i18n.en = {
   'agents.btn.conversation':			'Conversation',
   'agents.claude_md_generating':			'Generating CLAUDE.md...',
   'agents.error.apply':			'Error applying changes',
+  'agents.error.auth_no_url':			'Sign-in link not found',
   'agents.error.auth_network':			'Network error starting auth flow',
   'agents.error.restart':			'Failed to restart agent',
   'agents.main_badge':			'main assistant',
@@ -2441,6 +2442,7 @@ window._i18n.en = {
   'tokenUsage.tool_stats_agent_toggle': 'Per-agent breakdown',
 
   // --- Agents auth flow ---
+  'agents.auth.open_url':        'Open in your browser:',
   'agents.auth.btn_starting':    'Starting...',
   'agents.auth.btn_confirming':  'Confirming...',
   'agents.auth.btn_confirm':     'Auth done → Confirm',
