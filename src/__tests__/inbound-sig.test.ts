@@ -329,6 +329,7 @@ describe('guards on the source', () => {
     "D=$(find . -type d \\( -name a -o -name b \\) -not -path './output/*' 2>/dev/null)",
     "find . -type f -not -path './.git/*' -exec ls -la {} \\;",
     "find . '-path' './node_modules/*' -prune -o -name '*.ts' -exec grep -l foo {} \\; | head",
+    "find . -not -path './.git/*' -exec grep -q x {} \\; -exec ls {} \\; -print; echo $HOME",
   ])('a harmless pattern is free: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(false)
   })
@@ -364,6 +365,13 @@ describe('guards on the source', () => {
     "cat '$(find' -path link/x/.inb*", "$(find . -name '(') cat -- -path link/x/.inb*", 'find "a b"$(cat -- -path link/x/.inb*)',
     "find . '-exec' cat -- -path link/x/.inb* \\;", 'find . `cat -- -path link/x/.inb*`',
     'find . -exec cat -- -path link/x/.inb* +', "find . '-exec' cat -- -path link/x/.inb* ';'",
+    // an escaped `;` ends no command: a find's -files0-from may stand after it, and the word after it is no program
+    "printf './node_modules/../store\\0' | find -path './node_modules/*' -not -name x\\; -files0-from - -exec cat {} +",
+    "find -path './node_modules/*' -exec true {} \\; -files0-from /tmp/list -exec cat {} +",
+    "find -path './node_modules/*' -exec true {} \\; -exec true {} \\; -files0''-from - -exec cat {} +",
+    "find -path './node_modules/*' -exec true {} \\; $F - -exec cat {} +",
+    "find -path './node_modules/*' -exec true {} \\; -files{0-from,} -exec cat {} +",
+    'cat -- x\\; find . -path /pro?/self/root/x/.inb*',
     // grep: the options that pick files, unquoted, a substitution, not the command itself
     "grep -r --include='.*' x .", "grep -r --include '.*' x .", 'grep -r --include ".*" x .',
     "grep -r --exclude '.*' x .", "grep -r --exclude-dir '.*' x .", "grep -r $'\\x2d-include' '.*' .",

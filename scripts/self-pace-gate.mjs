@@ -708,8 +708,22 @@ function withoutTextPatterns(seg) {
   return words.map((w, k) => (patterns.has(k) ? w.split(/(\s+)/).map((x) => (lone(x) ? '' : x)).join('') : w)).join(' ')
 }
 
-/** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs. */
-export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) {
+/** For each segment: is it only a part of its command, so that what it reads is not settled by its own words? The segments
+ *  are cut at an escaped `;` too and the shell does not cut there: the piece after one belongs to the program before it
+ *  (`cat -- x\; find . -path ...` is a cat), and the piece before one is a find whose -files0-from may still come, in
+ *  plain words or from an expansion. */
+function partsOfCommand(segs) {
+  const cut = segs.map((s) => /(?<!\\)(?:\\\\)*\\$/.test(s))
+  const opens = []
+  for (let i = segs.length - 2; i >= 0; i--) {
+    opens[i] = cut[i] && (opens[i + 1] || /files0|[$`]|\{(?!\})/.test(segs[i + 1]) || /files0/.test(bareWord(segs[i + 1])))
+  }
+  return segs.map((_, i) => Boolean(cut[i - 1] || opens[i]))
+}
+
+/** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
+ *  `part`: partsOfCommand. */
+export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, part = false) {
   // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
   // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
   const raw = substituteDefinite(String(seg ?? ''), definite)
@@ -719,8 +733,8 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
   const text = ownText ? substituteDefinite(withoutTextPatterns(String(seg ?? '')), definite) : raw
   const words = bareWord(text).split(/\s+/).filter(Boolean)
   // For the exception below: a piece of `"a -path "x` is no word of its own. At an odd blank rawWords splits and the shell
-  // does not: no exception at all.
-  const own = /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
+  // does not: no exception at all, and none for a part of a command.
+  const own = part || /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
   let patterns = null
   const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
   // `node_modules/../store` goes into a folder and out again: find prints both names, so a spelled folder proves
@@ -6071,12 +6085,13 @@ function decide(toolName, toolInput, opts = {}) {
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
+    const parts = partsOfCommand(protSegs)
     for (const [idx, seg] of protSegs.entries()) {
       protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
       const ownText = protSplit.quoteAware && !protectedCtx.fragment
-      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx], ownText) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx], ownText)) {
+      if ([definite, definiteGuarded].some((d) => !inboundSigKeyBashSegmentAllowed(seg, d[idx], ownText, parts[idx]))) {
         return { deny: true, reason: 'inbound-sig-key' }
       }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
