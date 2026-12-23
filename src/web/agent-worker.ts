@@ -1448,7 +1448,10 @@ async function runWorkerAttempt(ctx: WorkerCtx, message: string, timeoutMs: numb
         return { kind: 'auth' }
       }
       if (decision === 'timeout') {
-        logger.warn({ reqId, timeoutMs, session: ctx.session }, 'agent-worker: request timed out')
+        // The session still holds the request, running or never submitted: the next one's /clear would be typed
+        // behind it and send it late.
+        logger.warn({ reqId, timeoutMs, session: ctx.session }, 'agent-worker: request timed out, restarting the session')
+        restartWorkerSession(ctx)
         return { kind: 'fail', error: `worker timeout after ${Math.round(timeoutMs / 1000)}s` }
       }
       if (decision === 'dead') {
