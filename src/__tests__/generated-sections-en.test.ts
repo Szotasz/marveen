@@ -521,7 +521,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'autonomy': '37680101f37235c5',
   'background-checkpoint': '04505f8789507f70',
   'evidence': '7c2b382610a519b6',
-  'fleet-auth': '93c48bc9916ec0da',
+  'fleet-auth': '3a6773e6b37640e9',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
   'claude-md-prompt': 'ee90938cf64eaa7c',
