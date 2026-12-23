@@ -56,7 +56,8 @@ CLAIM_MINUTES = 30
 BUDAPEST = ZoneInfo('Europe/Budapest')
 UUID = re.compile(r'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
 PAYMENT = re.compile(r'^(pi|cs)_[A-Za-z0-9_]{4,200}$')
-STRIPE_ID = re.compile(r'\b(?:pi|cs|in|ch|py|sub)_[A-Za-z0-9_]{6,}')
+# No sub_: a subscription has many payments, so naming one does not tell whose document it is.
+STRIPE_ID = re.compile(r'\b(?:pi|cs|in|ch|py)_[A-Za-z0-9_]{6,}')
 # Not a document about money received; every other type counts.
 NOT_A_DOCUMENT = {'draft', 'proforma', 'offer'}
 
@@ -574,6 +575,10 @@ def cases():
         # an empty comment search proves nothing: only one-off purchases carry the Stripe ref
         ('nulla talalat, de egy sajat bizonylat megjegyzes nelkul',
          {'sessions': [], 'by_ref': [], 'docs': [Fake.doc(1), Fake.doc(9)]}, stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
+        ('azonos brutto, csak elofizetes a megjegyzesben',
+         {'docs': [Fake.doc(9, comment='sub_barmelyik1')]}, stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
+        ('elofizetes es masik fizetes a megjegyzesben',
+         {'docs': [Fake.doc(9, comment='sub_barmelyik1, Stripe ref: pi_other1')]}, ok, None),
         ('azonos brutto, ures megjegyzes', {'docs': [Fake.doc(9)]}, stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
         ('azonos brutto, null megjegyzes', {'docs': [Fake.doc(9, comment=None)]}, stop, 'LEHET_HOGY_VAN_BIZONYLAT'),
         ('azonosito nelkuli invoices-sor nem ment fel',
