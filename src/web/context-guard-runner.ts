@@ -55,6 +55,7 @@ import {
   type PendingResume,
   type PendingResumeMap,
 } from './context-guard-resume-store.js'
+import { readOpenRequests, requestDropReason, SESSION_NOT_READABLE, writeOpenRequests, type OpenRequestMap } from './context-guard-request-store.js'
 import { localMidnightMs } from '../auto-restart.js'
 import { ownerQuestionHolds } from './open-question.js'
 import { recordRescueFailure, clearRescueFailures } from './rescue-failure-tracker.js'
@@ -126,16 +127,117 @@ const HANDOFF_CHECK_MS = 60_000
 const SATURATION_OVERRIDE_TTL_MS = 3 * INTERVAL_MS
 
 // agent name -> guard state. In-memory: a dashboard restart re-arms every
-// agent at 'idle', which is safe -- the worst case is a repeated handoff
-// request, and cooldown prevents restart loops within a run.
+// agent at 'idle', which is safe for the phases that owe the agent nothing.
 //
-// ONE exception: 'await-ready' is NOT safe to lose. It is the
+// TWO exceptions. 'await-handoff': the agent was told to stop, so the request
+// must end in a restart or in its withdrawal. Every write to this map mirrors
+// it, once the directive landed, to store/context-guard-open-requests.json (context-guard-request-store.ts),
+// and restoreOpenRequests() takes it up again when the runner starts.
+//
+// And 'await-ready' is NOT safe to lose. It is the
 // only record that a fresh session is still owed its resume prompt, and
 // nothing else will ever send it -- the agent just sits at an empty prompt.
 // That obligation is mirrored to store/context-guard-pending-resume.json
 // (context-guard-resume-store.ts) and re-armed by restorePendingResumes() when
 // the runner starts.
-const guardStates = new Map<string, GuardState>()
+class GuardStates extends Map<string, GuardState> {
+  override set(name: string, state: GuardState): this {
+    super.set(name, state)
+    mirrorOpenRequest(name, state)
+    return this
+  }
+
+  override delete(name: string): boolean {
+    mirrorOpenRequest(name, null)
+    return super.delete(name)
+  }
+}
+const guardStates = new GuardStates()
+
+// What the open-requests file holds; it is written only when an entry changes.
+let openRequests: OpenRequestMap = {}
+
+// The phase whose directive to the agent has not landed. While the agent stays in it, the file keeps what it said
+// before: a request that never arrived must not end in a restart after a dashboard restart, and a request must not be
+// forgotten before its withdrawal arrived.
+const undelivered = new Map<string, GuardState['phase']>()
+
+/** The directive landed: the file may follow the state again. */
+function directiveLanded(name: string): void {
+  undelivered.delete(name)
+  mirrorOpenRequest(name, guardStates.get(name) ?? null)
+}
+
+function panesOf(session: string): number[] | null {
+  return sessionPanePids(session, (args) => tmuxInvocationFor(args))
+}
+
+function mirrorOpenRequest(name: string, state: GuardState | null): void {
+  if (undelivered.has(name)) {
+    if (undelivered.get(name) === state?.phase) return
+    undelivered.delete(name)
+  }
+  const kept = openRequests[name]
+  if (state?.phase !== 'await-handoff') {
+    if (!kept) return
+    const { [name]: _ended, ...rest } = openRequests
+    openRequests = rest
+  } else {
+    if (kept && JSON.stringify(kept.state) === JSON.stringify(state)) return
+    // The session is the one the sequence started in, whatever runs there later.
+    const panes = kept?.panes ?? panesOf(sessionFor(name))
+    if (!panes) {
+      logger.info({ name }, 'context-guard: session not readable, this handoff request would not survive a dashboard restart')
+      return
+    }
+    openRequests = { ...openRequests, [name]: { panes, state } }
+  }
+  persistOpenRequests()
+}
+
+function persistOpenRequests(): void {
+  try { writeOpenRequests(openRequests) }
+  catch (err) { logger.warn({ err }, 'context-guard: open-requests persist failed') }
+}
+
+/**
+ * Take up the handoff requests a previous dashboard process left open, each only
+ * while the session it went to still runs and the request is recent. The next
+ * sweep decides on it the way the old process would have. A resume obligation of
+ * the same agent is the later state and wins, so this runs after its restore.
+ */
+export function restoreOpenRequests(nowMs: number): string[] {
+  openRequests = readOpenRequests()
+  return takeUpOpenRequests(Object.keys(openRequests), nowMs, false)
+}
+
+// Agents whose session could not be read at start (one slow tmux call is enough): the first sweep tries them once more.
+let unreadableAtStart: string[] = []
+
+function takeUpOpenRequests(names: string[], nowMs: number, lastTry: boolean): string[] {
+  const restored: string[] = []
+  unreadableAtStart = []
+  for (const name of names) {
+    const req = openRequests[name]
+    if (!req) continue
+    const why = !contextGuardSupportsEngine(readAgentEngineConfigSafe(name).engine) ? 'engine not guarded'
+      : guardStates.has(name) ? 'a later state is known'
+      : requestDropReason(req, panesOf(sessionFor(name)), nowMs)
+    if (why === null) {
+      guardStates.set(name, req.state)
+      restored.push(name)
+      continue
+    }
+    if (why === SESSION_NOT_READABLE && !lastTry) {
+      unreadableAtStart.push(name)
+      continue
+    }
+    logger.warn({ name, why, deadlineMs: req.state.deadlineMs, reason: req.state.handoffRequestReason }, 'context-guard: handoff request of a previous dashboard run dropped')
+    mirrorOpenRequest(name, null)
+  }
+  if (restored.length > 0) logger.info({ agents: restored }, 'context-guard: took up open handoff request(s) from a previous dashboard run')
+  return restored
+}
 
 // Write-through mirror of the persisted resume obligations. Held in memory so
 // the per-sweep "drop if present" checks cost no I/O; the file is written only
@@ -1548,6 +1650,8 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
     taskCloseArmed.set(name, false)
   }
 
+  const standsDown = decision.action === 'none' && decision.reason.startsWith(SIZE_STAND_DOWN_REASON_PREFIX)
+  if (decision.action === 'request-handoff' || standsDown) undelivered.set(name, decision.nextState.phase)
   guardStates.set(name, decision.nextState)
   // Leaving await-ready WITHOUT delivering (ready timeout, guard disabled
   // mid-wait) ends the obligation too; delivery clears it in inject-resume.
@@ -1567,7 +1671,7 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
     if (decision.reason.startsWith(SIZE_STAND_DOWN_PENDING_REASON_PREFIX)) {
       logger.info({ name, reason: decision.reason, pct: inputs.pct !== null ? Math.round(inputs.pct * 100) : null }, 'context-guard: size handoff sequence measured below the band -- restart held for the confirmation sweep')
     }
-    if (decision.reason.startsWith(SIZE_STAND_DOWN_REASON_PREFIX)) {
+    if (standsDown) {
       const pctNow = inputs.pct !== null ? Math.round(inputs.pct * 100) : 0
       logger.info({ name, reason: decision.reason, pct: pctNow }, 'context-guard: size handoff sequence stood down -- no restart')
       if (inputs.running) {
@@ -1578,6 +1682,7 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
           logger.warn({ err, name }, 'context-guard: stand-down directive failed -- the stand-down stays')
         }
       }
+      directiveLanded(name) // or it failed: the stand-down stays, and nobody sends it again
     }
     // Idle-flush non-decisions carry the measurement that blocked them
     // ("quiet for only 4m of 20m"), which is the only way to see the tier
@@ -1618,7 +1723,7 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
         // bare sendPromptToSession -- this text asks the agent to drop work
         // and STOP, which without a queue anchor is indistinguishable from a
         // prompt injection (measured 2026-09-03: Boni correctly refused it).
-        await sendSystemDirective(
+        const outcome = await sendSystemDirective(
           name,
           session,
           promptReason.startsWith(STALE_REFRESH_REASON_PREFIX)
@@ -1642,6 +1747,7 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
                     ? taskCloseHandoffPrompt(handoffPathFor(name))
                     : handoffPrompt(pctRound ?? 0, handoffPathFor(name)),
         )
+        if (outcome === 'sent') directiveLanded(name)
         break
       case 'restart': {
         let heavyNote: HeavyJobNote | null = null
@@ -2030,6 +2136,8 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     }
   }
   catch (err) { logger.warn({ err }, 'context-guard: pending-resume restore failed') }
+  try { restoreOpenRequests(Date.now()) }
+  catch (err) { logger.warn({ err }, 'context-guard: open-request restore failed') }
   let tickRunning = false
   let sweepDue = false
   async function sweep() {
@@ -2046,6 +2154,7 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     tickRunning = true
     try {
       const now = Date.now()
+      if (unreadableAtStart.length > 0) takeUpOpenRequests(unreadableAtStart, now, true)
       try {
         for (const name of guardSweepAgentNames()) {
           try { await checkAgent(name, now) } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
