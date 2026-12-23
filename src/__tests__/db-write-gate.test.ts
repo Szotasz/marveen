@@ -794,6 +794,8 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
     ['a config read', 'git config --get remote.origin.url'],
     ['a branch listing', 'git branch -a --contains HEAD'],
     ['a stash listing', 'git stash list'],
+    ['the reflog', "git reflog --format='%h %gs' | head -8"],
+    ['the reflog of a ref', 'git reflog show --date=iso HEAD'],
     ['a worktree for development', 'git worktree add /tmp/wt-x -b bence/x origin/develop'],
   ])('%s passes in the install', (_, cmd) => {
     expect(bash(cmd)).toEqual(ALLOW)
@@ -812,6 +814,9 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
     ['an am', 'git am /tmp/x.mbox'],
     ['a stash', 'git stash'],
     ['a stash pop', 'git stash pop'],
+    ['a reflog expiry', 'git reflog expire --expire=now --all'],
+    ['a reflog entry deleted', 'git reflog delete HEAD@{1}'],
+    ['a writing reflog verb after an option', 'git reflog --all expire'],
     ['a clean', 'git clean -fdx'],
     ['a restore from a ref', 'git restore --source=origin/develop scripts/x.py'],
     ['a restore from a ref, short', 'git restore -s HEAD~3 scripts/x.py'],
