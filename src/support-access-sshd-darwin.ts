@@ -113,9 +113,9 @@ export function darwinJobCheck(text: string | null): DarwinCheck {
   return OK
 }
 
-/** The listeners on port 22 in `netstat -an`, sorted, as "tcp4 *.22"; null when netstat gave no answer. */
-export function darwinPort22Listeners(text: string | null): string[] | null {
-  if (text === null) return null
+/** D4: `netstat -an`: the listeners on port 22 are exactly launchd's pair, tcp4 *.22 and tcp6 *.22. */
+export function darwinListenersCheck(text: string | null): DarwinCheck {
+  if (text === null) return UNKNOWN
   const on22: string[] = []
   for (const raw of text.split('\n')) {
     const cols = raw.trim().split(/\s+/)
@@ -124,12 +124,7 @@ export function darwinPort22Listeners(text: string | null): string[] | null {
     // after a colon is counted as well: a listener in a form this did not expect must count, not slip past.
     if (/[.:]22$/.test(cols[3])) on22.push(cols[0] + ' ' + cols[3])
   }
-  return on22.sort()
-}
-
-/** D4: `netstat -an`: the listeners on port 22 are exactly launchd's pair, tcp4 *.22 and tcp6 *.22. */
-export function darwinListenersCheck(text: string | null): DarwinCheck {
-  return darwinPort22Listeners(text)?.join(',') === 'tcp4 *.22,tcp6 *.22' ? OK : UNKNOWN
+  return on22.sort().join(',') === 'tcp4 *.22,tcp6 *.22' ? OK : UNKNOWN
 }
 
 /** B1 on macOS, Dani 78522 (2): what the walk read belongs to root and is writable by nobody else. */

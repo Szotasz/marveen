@@ -20,7 +20,7 @@
 //            (measured, 9.6p1), and the hint would otherwise repeat on every update after the step was run.
 import { join } from 'node:path'
 import { checkDaemon, pidfileOf, SSHD_MAIN_CONFIG, walkIncludes } from './support-access-sshd-nonroot.js'
-import { darwinPort22Listeners, NETSTAT_PROGRAM } from './support-access-sshd-darwin.js'
+import { NETSTAT_PROGRAM } from './support-access-sshd-darwin.js'
 import { askDarwinDaemon, SSH_KEYGEN_PROGRAM, SSHD_PROBE_TIMEOUT_MS, SSHD_PROGRAM, type SshdProbeDeps } from './support-access-sshd-run.js'
 
 export type StreamLocalStatus = 'none' | 'closed' | 'open' | 'unknown' | 'placed'
@@ -56,6 +56,14 @@ export function lockDropInText(who: string): string {
     '    AllowStreamLocalForwarding local\n' +
     'Match all\n'
   )
+}
+
+/** macOS `netstat -an`: does anything listen on port 22, on any address? (which listener it is, darwinListenersCheck asks) */
+function listensOnPort22(netstat: string): boolean {
+  return netstat.split('\n').some((line) => {
+    const cols = line.trim().split(/\s+/)
+    return cols[5] === 'LISTEN' && /[.:]22$/.test(cols[3])
+  })
 }
 
 /** One program's standard output, or null when it failed. */
@@ -157,7 +165,7 @@ async function ask(deps: Deps): Promise<StreamLocalStatus> {
   if (mac) {
     // Every Mac ships sshd; with Remote Login off nothing listens, and an update need not talk about it.
     const net = await deps.run(NETSTAT_PROGRAM, ['-an'], SSHD_PROBE_TIMEOUT_MS)
-    if (net.code === 0 && darwinPort22Listeners(net.stdout)?.length === 0) return 'none'
+    if (net.code === 0 && !listensOnPort22(net.stdout)) return 'none'
   }
   if (!USER_NAME.test(deps.user.name)) return 'unknown'
   let names: string[] | null = [deps.user.name]

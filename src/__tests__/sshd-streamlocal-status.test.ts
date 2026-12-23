@@ -197,6 +197,14 @@ describe('streamLocalStatus on macOS', () => {
     expect(await streamLocalStatus(w.deps)).toBe('none')
     expect(w.calls.some((c) => c.args[0] === '-T')).toBe(false)
   })
+  it('not none: something listens on port 22, on one address only or in another shape', async () => {
+    for (const line of ['tcp4 0 0 127.0.0.1.22 *.* LISTEN\n', 'tcp46 0 0 ::1:22 *.* LISTEN\n']) {
+      expect(await streamLocalStatus(macWorld({ netstat: line, values: { '127.0.0.1': 'yes' } }).deps)).toBe('open')
+    }
+    // a connection to port 22 or port 122 is not a listener on it
+    const other = 'tcp4 0 0 10.0.0.2.22 10.0.0.3.50000 ESTABLISHED\ntcp4 0 0 *.122 *.* LISTEN\nudp4 0 0 *.22 *.*\n'
+    expect(await streamLocalStatus(macWorld({ netstat: other, values: { '127.0.0.1': 'yes' } }).deps)).toBe('none')
+  })
   it('netstat gives no answer: not none; open stays open, local is unknown', async () => {
     expect(await streamLocalStatus(macWorld({ netstat: null, values: { '127.0.0.1': 'yes' } }).deps)).toBe('open')
     expect(await streamLocalStatus(macWorld({ netstat: null }).deps)).toBe('unknown')
