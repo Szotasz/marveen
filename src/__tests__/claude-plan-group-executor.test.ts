@@ -411,6 +411,16 @@ describe('the first member is a probe', () => {
     for (let i = 0; i < 6 && w.state.activePlanByAgent[MAIN] === 'a'; i++) await w.tick()
     expect(w.state.activePlanByAgent[MAIN]).toBe('b')
   })
+  it('members known to fail do not come before the healthy ones because they are idle', async () => {
+    const w = new World(shared(4))
+    w.state = { ...w.state, groups: { failedMembers: { s01: T0 + 1e9, s02: T0 + 1e9 } } }
+    w.busy = new Set(['s03', 's04'])
+    w.onRotate = (i) => (['s01', 's02'].includes(i.agentId) && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    for (let i = 0; i < 12; i++) await w.tick()
+    // The two at the end fail in a row, so the main agent stays: its plan is not used up.
+    expect(w.rotations).toEqual(['s03->b', 's04->b', 's01->b', 's02->b'])
+    expect(w.state.activePlanByAgent[MAIN]).toBe('a')
+  })
   it('known failures only: two are tried, the rest stays, and from a spent plan the main agent goes', async () => {
     const w = new World(shared(4))
     w.answers.a = week(100)
@@ -719,6 +729,12 @@ describe('the dashboard stops in the middle and starts again', () => {
     await w.tick()
     expect(w.rotations).toEqual(['s01->a', 's02->b', 's02->a'])
     expect(w.state.activePlanByAgent[MAIN]).toBe('a')
+  })
+  it('the probe cut off in the middle decides first, also when it is known to fail', async () => {
+    const w = await cutAt((i) => i.agentId === 's01', 'after the write')
+    w.state = { ...w.state, groups: { ...w.state.groups, failedMembers: { s01: w.clock + 1e9 } } }
+    await w.tick()
+    expect(w.rotations[0]).toBe('s01->b')
   })
   it('after the main agent came up: it is not restarted a second time', async () => {
     const w = await cutAt((i) => i.agentId === MAIN, 'after the write')

@@ -240,9 +240,9 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
   if (move.phase === 'probe') {
     // The dashboard stopped after the probe had failed and before it was put back.
     if (move.moving && move.members[move.moving] === 'failed') { newFailure = true; await putBack(move.moving, 'interrupted') }
-    // The member whose switch was cut off decides first; otherwise an idle one, when there is any.
+    // The member whose switch was cut off decides first; then one not known to fail, an idle one when there is any.
     const idle = new Map(await Promise.all(waitingAgents().map(async (n) => [n, cutOff(n) || spent || await deps.paneIdle(n)] as const)))
-    const queue = waitingAgents().sort((a, b) => Number(cutOff(b)) - Number(cutOff(a)) || Number(idle.get(b)) - Number(idle.get(a)))
+    const queue = waitingAgents().sort((a, b) => Number(cutOff(b)) - Number(cutOff(a)) || Number(failedBefore(a)) - Number(failedBefore(b)) || Number(idle.get(b)) - Number(idle.get(a)))
     for (const name of queue) {
       if (move.fails >= MAX_FAILS) break
       // The second one is looked at again: the first one's two restarts took minutes.
