@@ -478,14 +478,14 @@ describe('lost-redelivery wiring in the watchdog sweep', () => {
     const giveupBlock = lostBranch.slice(giveupIdx, lostBranch.indexOf('} else {', giveupIdx))
     expect(giveupBlock).toMatch(/'lost-giveup'/)
     expect(giveupBlock).toMatch(/sendLostRedeliveryGiveUpNotice/)
-    expect(giveupBlock).not.toMatch(/insertPendingTaskRetryIfNew/)
+    expect(giveupBlock).not.toMatch(/queueRetry/)
   })
 
   it('a plain retry (not yet at the cap) still enqueues the pending retry, unchanged from before', () => {
     const lostBranch = SRC.slice(lostBranchIdx, lostBranchIdx + 3600)
     const elseIdx = lostBranch.indexOf('} else {')
     const retryBlock = lostBranch.slice(elseIdx, lostBranch.indexOf('}', elseIdx + 8))
-    expect(retryBlock).toMatch(/insertPendingTaskRetryIfNew\(entry\.taskName, entry\.agentName, now, 'lost-injection'\)/)
+    expect(retryBlock).toMatch(/queueRetry\(entry\.taskName, entry\.agentName, now, 'lost-injection', entry\.finding\)/)
   })
 
   it('done only forgets the attempt count on genuine success, not on max-track abandonment', () => {
@@ -521,7 +521,7 @@ describe('in-flight registration wiring', () => {
   it('registers the entry with deliveryPending and clears it on every resubmit exit', () => {
     expect(SRC).toMatch(/deliveryPending: true,\s*\n\s*\}\s*\n\s*taskInflightMap\.set/)
     expect(SRC).toMatch(/if \(res\.value === 'done'\) \{ endDelivery\(\); return \}/)
-    expect(SRC).toMatch(/'lane-busy'\)\s*\n\s*endDelivery\(\)\s*\n\s*return/)
+    expect(SRC).toMatch(/'lane-busy', inflightEntry\.finding\)\s*\n\s*endDelivery\(\)\s*\n\s*return/)
     expect(SRC).toMatch(/'Post-send resubmit failed'\)\s*\n\s*endDelivery\(\)/)
   })
 })

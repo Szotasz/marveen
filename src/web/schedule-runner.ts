@@ -243,6 +243,8 @@ export interface TaskInflightEntry {
   // re-send (SCHEDLOST915: kanban-audit 2026-09-15, delivered twice, the second
   // copy with spliced sentences).
   deliveryPending: boolean
+  // The pre-check finding this prompt carries: a lost injection is queued again with it.
+  finding?: string
   // True when this injection went through the agent's worksource queue, not the
   // keyboard. The queue's reader owns the delivery from there (it re-offers
   // anything the agent does not acknowledge), so the sweep can never call it
@@ -1898,10 +1900,32 @@ export function runPreCheckAsync(
   })
 }
 
-// A pending retry re-runs its task's preCheck at most once per this interval;
-// the ticks in between (every SCHEDULE_TICK_MS) reuse the last answer
-// (df2e0d97 2a). The answer is the task's, not the target agent's (the cron
-// loop runs it once per task too), so the rows of one task share it, and the
+// PRECHECKONCE1223: what the fire that queued a retry row was carrying ('' for nothing); the row fires with it instead
+// of running the preCheck again. A second run is not neutral: a preCheck that marks its finding as reported answers
+// "nothing" then, and the finding is lost with the row (log of 2026-12-23: target busy at 07:20:53, the retry's own
+// preCheck said nothing at 07:21:24 and the row was dropped). The price is a wake for work done by someone meanwhile.
+// shortcut: kept in memory, a dashboard restart runs the preCheck again; store it on the retry row if that loses one.
+const rowFindings = new Map<string, string>()
+
+// Every retry row is queued here, with the finding of the fire that failed. A row that already waits takes it over too:
+// a run-now may have queued that row while the round with the finding was on its way.
+function queueRetry(taskName: string, agentName: string, now: number, reason: string, finding = ''): void {
+  const added = insertPendingTaskRetryIfNew(taskName, agentName, now, reason)
+  if (!added && !finding) return
+  const key = `${taskName}@${agentName}`
+  const waits = added ? '' : rowFindings.get(key) ?? ''
+  const known = `\n${waits}\n`.includes(`\n${finding}\n`)
+  rowFindings.set(key, known ? waits : [waits, finding].filter(Boolean).join('\n'))
+}
+
+function dropRetry(taskName: string, agentName: string): void {
+  deletePendingTaskRetry(taskName, agentName)
+  rowFindings.delete(`${taskName}@${agentName}`)
+}
+
+// A row without a finding of its own (queued before a dashboard restart) runs its task's preCheck, at most once per
+// this interval; the ticks in between (every SCHEDULE_TICK_MS) reuse the last answer (df2e0d97 2a). The answer is the
+// task's, not the target agent's (the cron loop runs it once per task too), so the rows of one task share it, and the
 // cron loop's fresh run of the same task refreshes it.
 export const RETRY_PRECHECK_MIN_INTERVAL_MS = 60_000
 const preCheckAnswers = new Map<string, { atMs: number; result: PreCheckResult }>()
@@ -1916,20 +1940,26 @@ export function rememberPreCheckAnswer(task: ScheduledTask, nowMs: number, resul
 
 export async function retryPreCheck(
   task: ScheduledTask,
+  agentName: string,
   nowMs: number,
   run: (task: ScheduledTask) => Promise<PreCheckResult> = runPreCheckAsync,
 ): Promise<PreCheckResult> {
+  const key = `${task.name}@${agentName}`
+  const finding = rowFindings.get(key)
+  if (finding !== undefined) return finding ? { skip: false, prefix: finding } : { skip: false }
   if (!task.preCheck) return { skip: false }
   const last = preCheckAnswers.get(preCheckAnswerKey(task))
-  if (last && nowMs >= last.atMs && nowMs - last.atMs < RETRY_PRECHECK_MIN_INTERVAL_MS) return last.result
-  const result = await run(task)
-  rememberPreCheckAnswer(task, nowMs, result)
+  const recent = last && nowMs >= last.atMs && nowMs - last.atMs < RETRY_PRECHECK_MIN_INTERVAL_MS
+  const result = recent ? last.result : await run(task)
+  if (!recent) rememberPreCheckAnswer(task, nowMs, result)
+  if (!result.skip) rowFindings.set(key, result.prefix ?? '')
   return result
 }
 
 // Test hook: forget every remembered answer.
 export function resetPreCheckAnswersForTests(): void {
   preCheckAnswers.clear()
+  rowFindings.clear()
 }
 
 // SCHEDRECHECK1007: the task as it is on disk now, or null when it was deleted
@@ -2639,6 +2669,7 @@ async function attemptFireTask(
     // previous entry (task re-fired before the prior one completed -- e.g. a
     // manual "run now" overlapping a cron tick; track the latest injection
     // because the agent is processing that one).
+    const replaced = taskInflightMap.get(`${task.name}@${agentName}`)
     const inflightEntry: TaskInflightEntry = {
       taskName: task.name,
       agentName,
@@ -2701,6 +2732,8 @@ async function attemptFireTask(
       // Local agents only: a remote agent's transcript is on its own host.
       ...(host == null ? { sentText: paneTyped(fullPrompt), typedAt } : {}),
       ...(host != null ? { remoteWorkdir: readAgentRemoteConfig(agentName).workdir ?? undefined } : {}),
+      // A run-now may replace the entry of a round that has shown no turn yet: that finding stays with the new entry.
+      finding: preCheckPrefix ?? (replaced?.sawTurn ? undefined : replaced?.finding),
       deliveryPending: true,
     }
     taskInflightMap.set(`${task.name}@${agentName}`, inflightEntry)
@@ -2739,7 +2772,7 @@ async function attemptFireTask(
           if (pane == null && !sessionExistsOnHost(host, session)) {
             logger.warn({ task: task.name, session, attempt }, 'Scheduled prompt: the session is gone after the send -- run marked error, retried once the session is back')
             if (firedRunId != null) markTaskRunFireError(firedRunId)
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'session-gone')
+            queueRetry(task.name, agentName, now, 'session-gone', inflightEntry.finding)
             return 'done'
           }
           const stuck = isScheduledPromptStuck(pane, marker)
@@ -2758,7 +2791,7 @@ async function attemptFireTask(
             // top of the still-parked prompt), and the age-threshold alert
             // names a long-stuck one. Without this a swallowed-Enter giveup
             // is a run-log row that says 'fired' for a task that never ran.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'giveup')
+            queueRetry(task.name, agentName, now, 'giveup', inflightEntry.finding)
             return 'done'
           }
           if (action === 'reinject') {
@@ -2794,7 +2827,7 @@ async function attemptFireTask(
             // be parked and this chain will never look again. Same shape as
             // the 'giveup' action above, so it gets the same compensation --
             // otherwise the skip budget is a second silent-lost-task exit.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'lane-busy')
+            queueRetry(task.name, agentName, now, 'lane-busy', inflightEntry.finding)
             endDelivery()
             return
           }
@@ -3054,7 +3087,7 @@ export async function runScheduledTaskNow(
     // soon as the banner is gone.
     if (result === 'starting' || result === 'busy' || result === 'mcp-missing' || result === 'first-run' || result === 'respawning' || result === 'usage-limited') {
       const reason = result === 'mcp-missing' ? mcpMissingReason(task.name, agentName) : result
-      insertPendingTaskRetryIfNew(task.name, agentName, now, reason)
+      queueRetry(task.name, agentName, now, reason)
     }
     summary.push(`${agentName}: ${result}`)
   }
@@ -3952,7 +3985,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
           sendLostRedeliveryGiveUpNotice(entry, attempts)
           lostRedeliveryCounts.delete(lostKey)
         } else {
-          insertPendingTaskRetryIfNew(entry.taskName, entry.agentName, now, 'lost-injection')
+          queueRetry(entry.taskName, entry.agentName, now, 'lost-injection', entry.finding)
         }
         taskInflightMap.delete(key)
       }
@@ -3980,14 +4013,14 @@ export function startScheduleRunner(): NodeJS.Timeout {
         // fire the stale retry at once. Matched on `name`, the key the retry
         // rows are written under (insertPendingTaskRetryIfNew(task.name, ...)).
         if (onDisk.some(t => t.name === row.task_name && t.enabled !== false)) continue
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
       // Honor the operator's disable action: if the task was toggled off
       // while the retry sat in the queue, drop the retry so a long-stuck
       // task doesn't surprise-fire the moment the session frees up.
       if (!taskDef.enabled) {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
 
@@ -3996,11 +4029,9 @@ export function startScheduleRunner(): NodeJS.Timeout {
       const key = `${row.task_name}@${row.agent_name}`
       pendingKeys.add(key)
 
-      // Re-run pre-check on retry: state may have changed since the task
-      // was first scheduled (e.g. kanban cards already processed). Off the
-      // event loop and at most once a minute per task (df2e0d97 2a): the
-      // ticks in between reuse the last answer.
-      const retryPc = await retryPreCheck(taskDef, now)
+      // The finding this row was queued with (PRECHECKONCE1223, queueRetry). The
+      // pre-check runs here only when there is none: a dashboard restart since.
+      const retryPc = await retryPreCheck(taskDef, row.agent_name, now)
       // TESTFOLLOWUP1007G: a pre-check runs off the event loop for up to its
       // time limit, and the operator may disable or delete the task, or cancel
       // this retry, meanwhile. The checks above saw the state from before the
@@ -4013,7 +4044,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
       if (!current) continue
       if (taskDef.preCheck && !getPendingTaskRetry(row.task_name, row.agent_name)) continue
       if (retryPc.skip) {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         appendTaskRun(row.task_name, row.agent_name, 'skipped')
         continue
       }
@@ -4030,7 +4061,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
       // minute.
       const result = await attemptFireTask(current, row.agent_name, now, retryPc.prefix, undefined, { kind: 'occurrence', at: row.first_attempt })
       if (result === 'fired') {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
       // 'missing' used to DELETE the retry row here -- a silent abandonment
@@ -4219,6 +4250,9 @@ export function startScheduleRunner(): NodeJS.Timeout {
       // CRONPRECHECKSYNC1007: off the event loop, like the retry loop's, so a
       // pre-check that calls the dashboard's own API gets its answer. The
       // tickRunning guard holds the next tick while this one awaits.
+      // PRECHECKONCE1223: a target that waits fires with the finding it waits with; when all of them do, a new one is for nobody.
+      const notWaiting = targetAgents.filter((a) => !pendingKeys.has(`${task.name}@${a}`))
+      if (task.preCheck && notWaiting.length === 0) continue
       const cronPc = await runPreCheckAsync(task)
       rememberPreCheckAnswer(task, now, cronPc)
       // The await is new here, so a task disabled or deleted while its
@@ -4310,13 +4344,16 @@ export function startScheduleRunner(): NodeJS.Timeout {
           continue
         }
         const result = await attemptFireTask(current, agentName, now, cronPc.prefix, lateCatchUpMs, { kind: 'occurrence', at: occurrenceMs })
+        // Some of the branches below queue nothing (skipIfBusy, a failed send). A row that a run-now queued during this round
+        // takes the finding then too (PRECHECKONCE1223).
+        if (result !== 'fired' && getPendingTaskRetry(task.name, agentName)) queueRetry(task.name, agentName, now, result, cronPc.prefix)
         if (result === 'starting') {
           // Agent was auto-started this tick. ALWAYS enqueue the retry that
           // delivers the prompt once the session is ready -- skipIfBusy must
           // NOT drop it (that flag is for genuinely-busy short-cadence tasks;
           // here we deliberately woke the agent for its scheduled run). The
           // pending-retry loop then sends as soon as Claude has booted.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'starting')
+          queueRetry(task.name, agentName, now, 'starting', cronPc.prefix)
         } else if (result === 'busy') {
           // A forceSend task only ever reports 'busy' from the context-
           // saturation deferral inside attemptFireTask -- every other busy
@@ -4338,18 +4375,18 @@ export function startScheduleRunner(): NodeJS.Timeout {
           // First encounter -- insert a new pending row. If somehow a
           // row already exists (race with a just-cancelled retry), do
           // nothing so the cancel wins the tiebreak.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'busy')
+          queueRetry(task.name, agentName, now, 'busy', cronPc.prefix)
         } else if (result === 'mcp-missing') {
           // Deliberately NOT honoring skipIfBusy here: dropping a tick because
           // a required MCP is dead would be exactly the silent starvation this
           // pre-check exists to eliminate. The retry row keeps the task alive
           // until the server returns, and the alert names the dead server.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, mcpMissingReason(task.name, agentName))
+          queueRetry(task.name, agentName, now, mcpMissingReason(task.name, agentName), cronPc.prefix)
         } else if (result === 'respawning') {
           // #1954: exempt from skipIfBusy like 'first-run'. The hold lasts
           // under two minutes, so the retry lands within a tick or two; a
           // dropped tick would make the respawn itself cost a scheduled run.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'respawning')
+          queueRetry(task.name, agentName, now, 'respawning', cronPc.prefix)
         } else if (result === 'usage-limited') {
           if (current.skipIfBusy && !current.forceSend) {
             // Short-cadence task (same rule as 'busy' above): recorded, not
@@ -4365,7 +4402,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
             // loop goes through the same gate, so the occurrence is delivered
             // by the gate's next probe (or as soon as the banner is gone)
             // instead of being lost for the day.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'usage-limited')
+            queueRetry(task.name, agentName, now, 'usage-limited', cronPc.prefix)
           }
         } else if (result === 'first-run') {
           // Also exempt from skipIfBusy: a session parked on a first-run
@@ -4373,7 +4410,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
           // busy one does, so dropping ticks would starve the task with no
           // trace. The retry row keeps it alive and the aged alert names the
           // actual blocker instead of a generic "busy".
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'first-run')
+          queueRetry(task.name, agentName, now, 'first-run', cronPc.prefix)
         }
       }
     }
