@@ -28,7 +28,9 @@ vi.mock('../web/agent-config.js', async (orig) => {
 const cfg = await import('../web/agent-config.js')
 const { agentNewerModel } = await import('../web/agent-newer-model.js')
 const { latestModelText } = await import('../web/latest-model.js')
-const { latestModelSwitchMessage, notifyLatestModelSwitch } = await import('../web/latest-model-notify.js')
+const { latestModelSwitchMessage, notifyLatestModelSwitch, settleLatestModelForStart } = await import('../web/latest-model-notify.js')
+const { remoteClaudeCliVersion } = await import('../web/claude-cli-version.js')
+const { buildRemoteClaudeProbe, buildRemoteLaunchCommand } = await import('../web/ssh-tmux.js')
 const { newestClaudeModel } = await import('../web/claude-models.js')
 const { modelFallbackIoForTest } = await import('../web/model-fallback-runner.js')
 
@@ -238,11 +240,73 @@ describe('the start path', () => {
     expect(at('void notifyLatestModelSwitch(name)')).toBeGreaterThan(at("runTmux(startTarget, ['new-session'"))
   })
 
-  it('a remote agent does the same', () => {
-    const settleAt = REMOTE.indexOf('settleLatestModelForStart(name)')
+  it('a remote agent does the same, by the version of its own host', () => {
+    expect(REMOTE).toContain("buildRemoteClaudeProbe(host, 'which claude')")
+    const settleAt = REMOTE.indexOf('settleLatestModelForStart(name, () => remoteClaudeCliVersion(host))')
     expect(settleAt).toBeGreaterThan(REMOTE.indexOf("if (state === 'running') return"))
     expect(settleAt).toBeLessThan(REMOTE.indexOf('const model = readAgentModel(name)'))
     expect(REMOTE.indexOf('void notifyLatestModelSwitch(name)')).toBeGreaterThan(REMOTE.indexOf("['new-session'"))
+  })
+})
+
+// LATESTMODELREMOTE1223: the CLI that has to run the model is the one on the agent's host, not the dashboard's.
+describe('the version of a remote host decides for its agent', () => {
+  const RECORD = { choice: 'latest:sonnet', model: 'claude-sonnet-5' }
+  const start = (remote: string | null) => {
+    seed('r', { model: 'latest:sonnet', latestModel: RECORD })
+    process.env.MARVEEN_CLAUDE_CLI_VERSION = NEW_CLI // the dashboard's own CLI is new enough for every model
+    try { settleLatestModelForStart('r', () => remote) } finally { delete process.env.MARVEEN_CLAUDE_CLI_VERSION }
+    return cfg.readAgentModel('r')
+  }
+
+  it('an older one, or one that cannot be measured, keeps the recorded model', () => {
+    expect(start(OLD_CLI)).toBe('claude-sonnet-5')
+    expect(start(null)).toBe('claude-sonnet-5')
+    expect(stored('r').latestModel).toEqual(RECORD)
+  })
+
+  it('a new enough one switches', () => {
+    expect(start(NEW_CLI)).toBe(NEWEST_SONNET)
+    expect(stored('r').latestModel.switchedFrom).toBe('claude-sonnet-5')
+  })
+
+  it('a local agent goes by the dashboard\'s CLI, as before', () => {
+    seed('l', { model: 'latest:sonnet', latestModel: RECORD })
+    process.env.MARVEEN_CLAUDE_CLI_VERSION = NEW_CLI
+    try { settleLatestModelForStart('l') } finally { delete process.env.MARVEEN_CLAUDE_CLI_VERSION }
+    expect(cfg.readAgentModel('l')).toBe(NEWEST_SONNET)
+  })
+
+  it('is read over ssh, from the line Claude Code prints and from no other', () => {
+    const asked: string[][] = []
+    const from = (out: string) => remoteClaudeCliVersion('user@laptop', (file, args) => { asked.push([file, ...args]); return out })
+    expect(from('2.1.354 (Claude Code)\n')).toBe('2.1.354')
+    expect(from('Welcome to Ubuntu 24.04.3 LTS\n2.1.110 (Claude Code)\n')).toBe('2.1.110')
+    expect(from('Welcome to Ubuntu 24.04.3 LTS\n')).toBeNull()
+    expect(from('')).toBeNull()
+    expect(asked[0][0]).toBe('ssh')
+    expect(asked[0].at(-2)).toBe('user@laptop')
+    expect(asked[0].at(-1)).toMatch(/ && claude --version$/)
+  })
+
+  it('is asked of the claude the launch command starts, also with two installs on the host', () => {
+    const home = join(ROOT, 'remote-home')
+    const other = join(ROOT, 'remote-other')
+    for (const [dir, version] of [[join(home, '.local', 'bin'), OLD_CLI], [other, NEW_CLI]]) {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'claude'), `#!/bin/sh\necho "${version} (Claude Code)"\n`, { mode: 0o755 })
+    }
+    const onHost = (cmd: string) =>
+      execFileSync('/bin/sh', ['-c', cmd], { encoding: 'utf-8', env: { HOME: home, PATH: `${other}:/usr/bin:/bin` } })
+    expect(onHost('claude --version')).toContain(NEW_CLI) // the bare ssh PATH finds the other install
+    expect(onHost(buildRemoteLaunchCommand({ workdir: home, model: 'm', continue: false }))).toContain(OLD_CLI)
+    expect(remoteClaudeCliVersion('user@laptop', (_file, args) => onHost(args.at(-1)!))).toBe(OLD_CLI)
+    // the check before the start looks for that one too
+    expect(onHost(buildRemoteClaudeProbe('user@laptop', 'which claude').args.at(-1)!).trim()).toBe(join(home, '.local', 'bin', 'claude'))
+  })
+
+  it('a failed ssh is an unmeasured version, not an error', () => {
+    expect(remoteClaudeCliVersion('user@laptop', () => { throw new Error('timeout') })).toBeNull()
   })
 })
 

@@ -78,6 +78,7 @@ import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } fro
 import {
   buildTmuxInvocation,
   buildSshExec,
+  buildRemoteClaudeProbe,
   buildRemoteLaunchCommand,
   buildContinueProbeCommand,
   buildRemoteTranscriptMtimeCommand,
@@ -94,7 +95,7 @@ import { parseTelegramToken } from './telegram.js'
 import { getProvider, getProviderType, channelStateDir, providerCapabilities, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, resolvedProjectsRoot, verifyContinueLaunch } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
-import { measureClaudeCliVersion } from './claude-cli-version.js'
+import { measureClaudeCliVersion, remoteClaudeCliVersion } from './claude-cli-version.js'
 import { connectorsHuTokenLaunchEnv } from './connectors-hu-token-env.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
 import { launchableInstallDefault } from './default-model-guard.js'
@@ -2647,7 +2648,7 @@ function startRemoteAgentProcess(
   // Pre-flight: claude must be on PATH on the laptop, else the session starts
   // and instantly dies with a silent "command not found".
   try {
-    const probe = buildSshExec(host, 'which claude')
+    const probe = buildRemoteClaudeProbe(host, 'which claude')
     execFileSync(probe.file, probe.args, { timeout: 8000, stdio: 'ignore' })
   } catch {
     return { ok: false, error: `claude not found on PATH on '${host}' (or host unreachable)` }
@@ -2669,7 +2670,7 @@ function startRemoteAgentProcess(
     logger.info({ name, host }, 'remote agent opted out of --continue (agent-config.json "continue": false), launching fresh')
   }
 
-  settleLatestModelForStart(name)
+  settleLatestModelForStart(name, () => remoteClaudeCliVersion(host))
   const model = readAgentModel(name)
   const cmd = buildRemoteLaunchCommand({ workdir, model, continue: hasPriorSession })
 
