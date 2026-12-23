@@ -541,6 +541,12 @@ export interface GuardState {
    *  sequence that measured the context below the stand-down band. Reset by a
    *  measurement at or above the band and by an unmeasurable one. */
   sizeLowStreak?: number
+  /** await-handoff only (CGUARDDENOMLOW1221): when the request the agent is
+   *  answering was decided, and the session (transcript id) it went to. A
+   *  compaction counts as its answer only in that session and only when newer.
+   *  Absent = unknown, and the stand-down keeps its confirmation sweeps. */
+  requestedAtMs?: number
+  requestSession?: string
 
   /** await-handoff only: the busy-pane deferral already reported, once, that
    *  the pane stayed busy a whole handoffTimeoutMinutes past the deadline.
@@ -604,6 +610,33 @@ export const STAND_DOWN_MARGIN = 0.20
  *  restart branch for one sweep; a single wrong low reading (a half-written
  *  transcript line) must not withdraw a real request. */
 export const STAND_DOWN_CONFIRM_SWEEPS = 2
+
+/**
+ * CGUARDDENOMLOW1221: a compaction the session recorded, with its size
+ * afterwards as a fraction of the same limit GuardInputs.pct uses.
+ */
+export interface RecordedCompaction {
+  session: string
+  atMs: number
+  /** null = the record carries no readable size. */
+  pct: number | null
+}
+
+/**
+ * Did the session compact itself below the stand-down band after this sequence
+ * asked for the handoff? For an open size request only (the callers check).
+ * Such a record is a finished fact, not a reading that may be half-written, so
+ * it needs no confirmation sweep (measured 2026-12-21..23: 124 requests
+ * withdrawn, a compaction behind every one, 1212 minutes between the
+ * compactions and the withdrawals). Anything unknown -- the request's time or
+ * session, the size -- is a no.
+ */
+export function compactedSinceRequest(state: GuardState, compaction: RecordedCompaction | null | undefined, cfg: ContextGuardConfig): boolean {
+  if (!compaction || state.requestedAtMs === undefined || state.requestSession === undefined) return false
+  return compaction.session === state.requestSession
+    && compaction.atMs > state.requestedAtMs
+    && compaction.pct !== null && compaction.pct < cfg.actPct - STAND_DOWN_MARGIN
+}
 
 /** Reason prefix of the decision that stands a size sequence down. The runner
  *  tells the agent, once, with a system directive. */
@@ -714,6 +747,10 @@ export interface GuardInputs {
   /** BGWAIT1222: a check between two sweeps (a written handoff is looked at every minute). It does not count as a
    *  measurement of the size stand-down, which confirms over whole sweeps. */
   betweenSweeps?: boolean
+  /** CGUARDDENOMLOW1221: the live session's transcript id, read where a request may go out. */
+  session?: string | null
+  /** CGUARDDENOMLOW1221: the live session's newest compaction, read only while a size request is open. */
+  compaction?: RecordedCompaction | null
   /** Session is ready to receive a prompt (post-restart readiness). */
   sessionReady: boolean
   /** Current HANDOFF.md mtime (ms), or null when the file does not exist. */
@@ -1762,10 +1799,14 @@ export function decideGuard(
         if (inputs.pct !== null && inputs.pct < band) {
           const streak = (state.sizeLowStreak ?? 0) + (inputs.betweenSweeps ? 0 : 1)
           const measured = `${Math.round(inputs.pct * 100)}% < ${Math.round(band * 100)}%`
-          if (streak >= STAND_DOWN_CONFIRM_SWEEPS) {
+          const compacted = compactedSinceRequest(state, inputs.compaction, cfg)
+          if (compacted || streak >= STAND_DOWN_CONFIRM_SWEEPS) {
             return cooldown(
               nowMs, cfg,
-              `${SIZE_STAND_DOWN_REASON_PREFIX} context measured below the band for ${streak} sweeps (${measured}) -- ` +
+              `${SIZE_STAND_DOWN_REASON_PREFIX} ` +
+                (compacted
+                  ? `the session compacted itself after the request (${measured}) -- `
+                  : `context measured below the band for ${streak} sweeps (${measured}) -- `) +
                 `the size handoff request is withdrawn, no restart (${state.handoffRequestReason ?? 'original reason unknown'})`,
             )
           }
@@ -1790,7 +1831,7 @@ export function decideGuard(
           return {
             action: 'request-handoff',
             reason: `${HANDOFF_RESEND_REASON_PREFIX}: limit lifted with no handoff written -- re-sending (${state.handoffRequestReason ?? 'original reason unknown'})`,
-            nextState: { ...unparked, deadlineMs: nowMs + cfg.handoffTimeoutMinutes * 60_000 },
+            nextState: { ...unparked, deadlineMs: nowMs + cfg.handoffTimeoutMinutes * 60_000, ...askedNow(inputs) },
           }
         }
         return decideGuard(unparked, inputs, cfg)
@@ -1823,6 +1864,7 @@ export function decideGuard(
               handoffMtimeAtRequest: inputs.handoffMtime,
               staleRefreshCount: state.staleRefreshCount + 1,
               handoffRequestReason: reason,
+              ...askedNow(inputs),
             },
           }
         }
@@ -2033,6 +2075,11 @@ function decideIdleFlush(
   )
 }
 
+/** Every request, a repeated one too, is only answered by a compaction after it. */
+function askedNow(inputs: GuardInputs): Pick<GuardState, 'requestedAtMs' | 'requestSession'> {
+  return { requestedAtMs: inputs.nowMs, requestSession: inputs.session ?? undefined }
+}
+
 /**
  * Ask the agent to write HANDOFF.md and enter await-handoff.
  *
@@ -2064,6 +2111,7 @@ function handoffRequest(
       handoffRequestReason: reason,
       idleFlushSequence: reason.startsWith(IDLE_FLUSH_REASON_PREFIX),
       sizeSequence: reason.startsWith(ACT_THRESHOLD_REASON_PREFIX) || reason.startsWith(HARD_THRESHOLD_REASON_PREFIX),
+      ...askedNow(inputs),
     },
   }
 }

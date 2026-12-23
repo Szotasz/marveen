@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   engine: 'claude',
   armed: true,
   lastTurn: 0,
+  compaction: null as { session: string; atMs: number; postTokens: number | null } | null,
   send: (async () => 'sent') as () => Promise<string>,
   restarts: 0,
   directives: [] as string[],
@@ -74,6 +75,8 @@ vi.mock('../web/active-model.js', () => ({
   readTranscriptMtimeFromProjectDir: () => h.lastTurn,
   readTranscriptTailFromProjectDir: () => null,
   readLastTurnActivityMs: () => null,
+  readTranscriptSessionFromProjectDir: () => 'live',
+  readLastCompactionFromProjectDir: () => h.compaction,
 }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))
 vi.mock('../notify.js', () => ({ notifyChannel: async () => {} }))
@@ -115,7 +118,7 @@ beforeEach(() => {
   mkdirSync(join(ROOT, 'agents', 'boni'), { recursive: true })
   vi.useFakeTimers()
   vi.setSystemTime(new Date(T0))
-  Object.assign(h, { panes: [100], tokens: 180_000, engine: 'claude', armed: true, lastTurn: T0, send: async () => 'sent', restarts: 0, directives: [], warn: [] })
+  Object.assign(h, { panes: [100], tokens: 180_000, engine: 'claude', armed: true, lastTurn: T0, compaction: null, send: async () => 'sent', restarts: 0, directives: [], warn: [] })
 })
 afterEach(() => {
   clearInterval(timer)
@@ -134,6 +137,28 @@ describe('an open handoff request across a dashboard restart', () => {
     expect(withdrawn()).toHaveLength(1)
     expect(h.restarts).toBe(0)
     expect(kept()).toEqual({})
+  })
+
+  it('a compaction recorded while the dashboard was down: withdrawn at the first sweep, and never again', async () => {
+    await requested()
+    h.tokens = 20_000
+    h.compaction = { session: 'live', atMs: Date.now() + 1, postTokens: 20_000 }
+    await bootDashboard()
+    await minutes(5)
+    expect(withdrawn()).toHaveLength(1)
+    expect(kept()).toEqual({})
+    // The same line is still the newest one in the transcript of the next process.
+    await bootDashboard()
+    await minutes(15)
+    expect(withdrawn()).toHaveLength(1)
+    // Nor does it answer a later request.
+    h.tokens = 180_000
+    await minutes(5)
+    expect(requests()).toBe(2)
+    h.tokens = 20_000
+    await minutes(4)
+    expect(withdrawn()).toHaveLength(1)
+    expect(h.restarts).toBe(0)
   })
 
   it('a handoff written meanwhile: the next process restarts the session, without a second request', async () => {

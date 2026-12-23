@@ -25,7 +25,7 @@ import { deliverWhenReady, RESUME_DELIVERY_OPTIONS } from './resume-delivery.js'
 import { notifyChannel } from '../notify.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { detectBackgroundWork, detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
-import { readContextTokensFromProjectDir, readAutoCompactPointFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
+import { readContextTokensFromProjectDir, readAutoCompactPointFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs, readTranscriptSessionFromProjectDir, readLastCompactionFromProjectDir } from './active-model.js'
 import { readContextGuardConfig } from './context-guard-store.js'
 import { agentHeavyJobs, backgroundShellsOnlyWait, gateAlive, heavyJobPaths, liveHeavyJobDeps, sessionPanePids, type GatedJob } from './heavy-job-owner.js'
 import {
@@ -85,6 +85,8 @@ import {
   BUSY_OVERDUE_REASON_PREFIX,
   SIZE_STAND_DOWN_REASON_PREFIX,
   SIZE_STAND_DOWN_PENDING_REASON_PREFIX,
+  compactedSinceRequest,
+  type RecordedCompaction,
   BACKGROUND_WORK_CAP_REASON_MARKER,
   BACKGROUND_WAIT_REASON_MARKER,
   handoffWrittenSinceRequest,
@@ -1078,6 +1080,19 @@ export function compactionPoint(name: string): number | null {
 const unknownModelWarned = new Map<string, string>()
 
 export function measurePct(name: string, cfgLimit: number | null, opts: { learn?: boolean } = {}): number | null {
+  const m = measureContext(name, cfgLimit, opts)
+  return m === null ? null : m.tokens / m.limit
+}
+
+/** CGUARDDENOMLOW1221: the live session's newest compaction, its size against the limit measurePct uses. */
+function measureCompaction(name: string, cfgLimit: number | null): RecordedCompaction | null {
+  const last = readLastCompactionFromProjectDir(workingDirFor(name), configDirFor(name))
+  if (last === null) return null
+  const m = last.postTokens === null ? null : measureContext(name, cfgLimit, { learn: false })
+  return { session: last.session, atMs: last.atMs, pct: m === null || last.postTokens === null ? null : last.postTokens / m.limit }
+}
+
+function measureContext(name: string, cfgLimit: number | null, opts: { learn?: boolean }): { tokens: number; limit: number } | null {
   if (!contextGuardSupportsEngine(readAgentEngineConfigSafe(name).engine)) return null
   const workingDir = workingDirFor(name)
   const configDir = configDirFor(name)
@@ -1107,7 +1122,7 @@ export function measurePct(name: string, cfgLimit: number | null, opts: { learn?
   // CGCOMPACT1212: a declared or inferred window is capped where the CLI compacts; a pinned limitTokens is not. With
   // nothing set or measured, an Anthropic 1M model takes the documented default point (an inferred window only).
   if (!cfgLimit) limit = capAtCompaction(limit, compactionPoint(name) ?? (declared === null ? defaultCompactPoint(guardModelFor(name)) : null))
-  return tokens / limit
+  return { tokens, limit }
 }
 
 // ---------------------------------------------------------------------------
@@ -1507,6 +1522,11 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
     // work"; not captured = unknown, and unknown must not let a flush through.
     paneBackgroundWork: pane === null ? true : hasBackgroundWork(pane),
     backgroundWaitOnly: pane !== null && state.phase === 'await-handoff' && hasBackgroundWork(pane) && backgroundOnlyWaits(name, session, pane),
+    // Read only where they can matter: a request may go out, or a size request is open.
+    session: cfg.enabled && measuredPct !== null && (state.phase === 'await-handoff' || measuredPct >= cfg.actPct)
+      ? readTranscriptSessionFromProjectDir(workingDirFor(name), configDirFor(name))
+      : null,
+    compaction: cfg.enabled && running && state.phase === 'await-handoff' && state.sizeSequence ? measureCompaction(name, cfg.limitTokens) : null,
     sessionReady,
     handoffMtime: needPct ? handoffMtime(name) : null,
     // Already reconciled with the measurement above, so decideGuard itself
@@ -2121,6 +2141,12 @@ export function contextGuardDeliveryHold(name: string, nowMs: number): DeliveryH
   return nowMs < untilMs ? { phase: st.phase, untilMs } : lapsed(name, st.phase, untilMs, nowMs)
 }
 
+function compactedMeanwhile(name: string, st: GuardState): boolean {
+  if (!st.sizeSequence) return false
+  const cfg = readContextGuardConfig(name)
+  return cfg.enabled && compactedSinceRequest(st, measureCompaction(name, cfg.limitTokens), cfg)
+}
+
 export function startContextGuardRunner(): NodeJS.Timeout {
   // Before anything can put an agent into a restart sequence -- including the
   // await-ready states re-armed just below.
@@ -2168,14 +2194,19 @@ export function startContextGuardRunner(): NodeJS.Timeout {
   }
   // BGWAIT1222: between two sweeps, only the agents whose requested handoff is
   // written are checked, so a finished agent does not stand idle for a sweep.
+  // CGUARDDENOMLOW1221: and those whose session compacted itself after the
+  // request, so the withdrawal does not wait for two sweeps either.
   async function checkFinishedHandoffs() {
     if (tickRunning) return
     tickRunning = true
     sweepDue = false
     try {
       for (const [name, st] of [...guardStates]) {
-        if (st.phase !== 'await-handoff' || !handoffWrittenSinceRequest(st, handoffMtime(name))) continue
-        try { await checkAgent(name, Date.now(), true) } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
+        if (st.phase !== 'await-handoff') continue
+        try {
+          if (!handoffWrittenSinceRequest(st, handoffMtime(name)) && !compactedMeanwhile(name, st)) continue
+          await checkAgent(name, Date.now(), true)
+        } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
         await closeEpisodesAfterSweep(name)
       }
     } finally {

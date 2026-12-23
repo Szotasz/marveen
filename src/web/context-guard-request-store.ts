@@ -40,6 +40,8 @@ const FIELDS = {
   idleFlushSequence: 'boolean',
   sizeSequence: 'boolean',
   sizeLowStreak: 'number',
+  requestedAtMs: 'number',
+  requestSession: 'string',
   busyOverdueWarned: 'boolean',
   backgroundDeferSinceMs: 'number',
   backgroundWaitStreak: 'number',

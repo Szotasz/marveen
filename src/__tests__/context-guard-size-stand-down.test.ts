@@ -296,6 +296,53 @@ describe('the stand-down does not silence the guard', () => {
   })
 })
 
+describe('a compaction recorded after the request (CGUARDDENOMLOW1221)', () => {
+  const asked = () => actRequest({ session: 's1' }).nextState
+  const low = (o: Partial<GuardInputs> = {}) =>
+    inputs({ nowMs: NOW + 2 * MIN, pct: 0.12, betweenSweeps: true, session: 's1', compaction: { session: 's1', atMs: NOW + 1, pct: 0.12 }, ...o })
+
+  it('withdraws at once, and says why', () => {
+    const d = decideGuard(asked(), low(), CFG)
+    expect(d.nextState.phase).toBe('cooldown')
+    expect(d.reason).toContain('size stand-down: the session compacted itself after the request (12% < 70%)')
+  })
+
+  it.each<[string, Partial<GuardInputs>]>([
+    ['the same moment as the request', { compaction: { session: 's1', atMs: NOW, pct: 0.12 } }],
+    ['another session', { compaction: { session: 's2', atMs: NOW + 1, pct: 0.12 } }],
+    ['no readable size', { compaction: { session: 's1', atMs: NOW + 1, pct: null } }],
+    ['a size at the band', { compaction: { session: 's1', atMs: NOW + 1, pct: CFG.actPct - STAND_DOWN_MARGIN } }],
+    ['no compaction', { compaction: null }],
+  ])('%s: waits for the confirmation sweeps', (_case, over) => {
+    const d = decideGuard(asked(), low(over), CFG)
+    expect(d.reason.startsWith(SIZE_STAND_DOWN_PENDING_REASON_PREFIX)).toBe(true)
+    expect(d.nextState.phase).toBe('await-handoff')
+  })
+
+  it('a context that grew back over the band since is not withdrawn', () => {
+    expect(decideGuard(asked(), low({ pct: 0.92 }), CFG).nextState.phase).toBe('await-handoff')
+  })
+
+  it.each(['requestedAtMs', 'requestSession'] as const)('a request without %s (from an older dashboard) waits for the confirmation sweeps', (key) => {
+    const { [key]: _gone, ...old } = asked()
+    expect(decideGuard(old as GuardState, low(), CFG).nextState.phase).toBe('await-handoff')
+  })
+
+  it('not a size request: a compaction does not withdraw it', () => {
+    expect(decideGuard({ ...asked(), sizeSequence: false }, low(), CFG).nextState.phase).toBe('await-handoff')
+  })
+
+  it('a repeated request is only answered by a compaction after the repeat', () => {
+    const later = NOW + 10 * MIN
+    const refresh = decideGuard(asked(), inputs({ nowMs: later, pct: 0.92, session: 's1', handoffMtime: HANDOFF_AT, idleMs: 0 }), CFG)
+    expect(refresh.reason.startsWith(STALE_REFRESH_REASON_PREFIX)).toBe(true)
+    expect(refresh.nextState).toMatchObject({ requestedAtMs: later, requestSession: 's1' })
+    const resend = decideGuard({ ...asked(), handoffParkedByLimit: true }, inputs({ nowMs: later, pct: 0.92, session: 's1' }), CFG)
+    expect(resend.action).toBe('request-handoff')
+    expect(resend.nextState).toMatchObject({ requestedAtMs: later, requestSession: 's1' })
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Through the real runner: one directive, and the delivery hold ends
 // ---------------------------------------------------------------------------
@@ -321,6 +368,7 @@ const h = vi.hoisted(() => ({
   pane: '' as string,
   tokens: 0,
   restarts: 0,
+  compaction: null as { session: string; atMs: number; postTokens: number | null } | null,
 }))
 
 vi.mock('../web/context-guard-store.js', async () => {
@@ -366,6 +414,8 @@ vi.mock('../web/active-model.js', () => ({
   readTranscriptMtimeFromProjectDir: () => T0 - 120 * MIN,
   readTranscriptTailFromProjectDir: () => null,
   readLastTurnActivityMs: () => null,
+  readTranscriptSessionFromProjectDir: () => 'live',
+  readLastCompactionFromProjectDir: () => h.compaction,
 }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))
 vi.mock('../notify.js', () => ({ notifyChannel: async () => {} }))
@@ -396,6 +446,7 @@ describe('through the real runner', () => {
     h.pane = IDLE_PANE
     h.tokens = 186_000 // 93% of the pinned 200k: act, below hard
     h.restarts = 0
+    h.compaction = null
   })
 
   afterEach(() => {
@@ -438,6 +489,62 @@ describe('through the real runner', () => {
     await vi.advanceTimersByTimeAsync(5 * MIN)
     expect(h.directives).toHaveLength(2)
     expect(h.restarts).toBe(0)
+  })
+
+  // CGUARDDENOMLOW1221: the recorded compaction is the confirmation.
+  const requested = async (): Promise<Runner> => {
+    const runner = await boot()
+    await vi.advanceTimersByTimeAsync(4.5 * MIN)
+    expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
+    return runner
+  }
+  const compacted = (over: Partial<NonNullable<typeof h.compaction>> = {}) => {
+    h.tokens = 20_000
+    h.compaction = { session: 'live', atMs: Date.now(), postTokens: 20_000, ...over }
+  }
+
+  it.each([['not written yet', false], ['already written', true]])('a compaction the session recorded after the request, handoff %s: withdrawn at the next minute, once', async (_case, writtenAlready) => {
+    const runner = await requested()
+    await vi.advanceTimersByTimeAsync(40_000) // past the 5th-minute sweep
+    if (writtenAlready) writeFileSync(join(ROOT, 'agents', 'boni', 'HANDOFF.md'), '# handoff\n')
+    compacted()
+    await vi.advanceTimersByTimeAsync(MIN)
+    expect(runner.getHardGuardPhase('boni')).toBe('cooldown')
+    expect(h.directives).toHaveLength(2)
+    expect(h.directives[1]).toContain('Az átadás-kérés visszavonva')
+    expect(runner.contextGuardDeliveryHold('boni', Date.now())).toBeNull()
+    await vi.advanceTimersByTimeAsync(10 * MIN)
+    expect([h.directives.length, h.restarts]).toEqual([2, 0])
+  })
+
+  it.each([
+    ['another session', { session: 'other' }],
+    ['a time before the request', { atMs: T0 }],
+    ['no readable size', { postTokens: null }],
+    ['a size at the band', { postTokens: 140_000 }],
+  ])('a compaction with %s keeps the two sweeps', async (_case, over) => {
+    const runner = await requested()
+    await vi.advanceTimersByTimeAsync(40_000) // past the 5th-minute sweep
+    compacted(over)
+    await vi.advanceTimersByTimeAsync(5 * MIN)
+    expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
+    expect(h.directives).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5 * MIN)
+    expect(runner.getHardGuardPhase('boni')).toBe('cooldown')
+    expect(h.directives).toHaveLength(2)
+  })
+
+  it('no open request: a recorded compaction is not even read', async () => {
+    h.tokens = 20_000
+    let reads = 0
+    Object.defineProperty(h, 'compaction', { configurable: true, get: () => { reads++; return null }, set: () => {} })
+    try {
+      await boot()
+      await vi.advanceTimersByTimeAsync(15 * MIN)
+      expect(reads).toBe(0)
+    } finally {
+      Object.defineProperty(h, 'compaction', { configurable: true, writable: true, enumerable: true, value: null })
+    }
   })
 
   it('no compaction: the written handoff restarts as before, and no stand-down directive goes out', async () => {
