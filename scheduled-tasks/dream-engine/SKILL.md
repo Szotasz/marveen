@@ -319,7 +319,7 @@ szerint járj el.
 
 **ELJÁRÁS: ha egy bucket lekérdezése HIBÁRA fut, az nem üres eredmény, hanem hiányzó bemenet.** Vagy javítsd és futtasd újra ugyanabban a körben, vagy a DREAM.md `## ⚠️ Hibák` szekciójában mondd ki, hogy az adott bucket csonka bemenetből dolgozott. Csendben továbbmenni a legrosszabb, mert a kimenet ugyanúgy magabiztosnak látszik.
 
-Output: 3 sor, mindegyik formátum `<project>: <kártya cím / akció> -- <indok 1 mondatban>`.
+Output: 3 sor, mindegyik formátum `<project>: <kártya cím / akció>. <indok 1 mondatban>`.
 
 ### Bucket 4: 🌐 External opportunities (új skill-repo ajánlások)
 
@@ -361,7 +361,7 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 ## Output formátum (DREAM.md)
 
 ```markdown
-# 💭 Dream Engine -- 2026-05-12 02:07
+# 💭 Dream Engine, 2026-05-12 02:07
 
 ## 🔁 Visszatérő hibák (30 nap, X / Y naplósor, X / Y cold sor beolvasva)
 - <téma> (N eset): <MI KÉSZÜLT> (vagy "javítva <dátum>, hol: <where>, azóta N eset", vagy "Gazda-döntés: ...")
@@ -373,7 +373,7 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 346 / 346 vektorizált, 5 hot→cold mozgatva, 0 duplikátum.
 
 ## 🎯 Top-3 holnapi javaslat
-1. <project>: <akció> -- <indok>
+1. <project>: <akció>. <indok>
 2. ...
 3. ...
 
@@ -388,13 +388,13 @@ Output: 0-3 javaslat: "skill <név> antikvált (utolsó használat >30 nap), tö
 
 - **A DREAM.md-t ELŐSZÖR OLVASD BE, csak utána írd felül (2026-08-15 02:1x, minden éjjel egy elvesztegetett hívás).** A fájl minden éjjel felülíródik, a Write viszont visszautasítja azt a fájlt, amit ebben a menetben nem olvastál (`File has not been read yet`). Amúgy is olvasni kell: az External opportunity szekció ELŐZŐ példánya a mérvadó forrás arra, mikor futott utoljára a keresés. Tehát egy Read a kör elején két dolgot ad meg egyszerre, és megspórol egy bukott írást.
 - NE küldj üzenetet a csatornára. A DREAM.md a reggeli napindítóból kerül kiküldésre (07:30).
-- A `Bash` és a dashboard API hívásai mind helyiek: semmilyen külső API hívás (kivéve az Ollama embedding, ha kell). Az adatbázist közvetlenül (`sqlite3`, python `sqlite3`-modul) ne nyisd meg.
+- A `Bash` és a dashboard API hívásai mind helyiek: semmilyen külső API hívás (kivéve az Ollama embedding, ha kell, és a Bucket 4 legfeljebb heti WebSearch-e). Az adatbázist közvetlenül (`sqlite3`, python `sqlite3`-modul) ne nyisd meg.
 - Ha akadály van (pl. DB lock, missing embedding model), írd be a DREAM.md végére `## ⚠️ Hibák` szekciót: reggel látom.
 - **GONDOLATJEL-KAPU A FÁJL LEZÁRÁSA ELŐTT, ÉS A KAPU AKADÁLYOZZA MEG AZ ÍRÁST, ne csak jelentsen (2026-08-08, elkapva)**: a DREAM.md NEM belső jegyzet, hanem KIMENŐ szöveg -- a reggeli napindító viszi a csatornára. A gazda álló szabálya (nincs gondolatjel, soha) tehát rá is áll, csak ez eddig sehol nem volt kimondva ebben a taskban, és a 2026-08-08-i futásban HAT gondolatjel került a fájlba. A tanulság általánosabb, és aznap este már két másik felületen is elsült: **egy kimenő kapu nem a szöveg TÍPUSÁHOZ tartozik, hanem a PUBLIKÁLÁS aktusához** -- ha csak az egyik útvonalon építetted be, a másik csendben átengedi.
   ```bash
   N=$(grep -oE '—|–|―' DREAM.md | wc -l | tr -d ' '); echo "dash=$N"
   [ "$N" = "0" ] || { echo "STOP: gondolatjel a DREAM.md-ben, javitsd mielott lezarod"; }
   ```
-  Javítás Python-nal (` — ` -> ` -- `, majd a maradék bármely hosszú kötőjel -> `--`), utána OLVASD VISSZA és futtasd újra a grepet.
+  Javítás Python-nal (` — ` -> `: ` vagy `, `, majd a maradék bármely hosszú kötőjel -> `-`; NE ` -- `-ra, mert azt a kimenő kapu ugyanúgy megfogja), utána OLVASD VISSZA és futtasd újra a grepet.
 - **ÉS A KAPU MEGISMÉTELTE MAGÁT, MERT A LEMEZRE ÍRÁS NEM ÉLESÍT (2026-08-11, ugyanaz a hat gondolatjel)**: a fenti kapu 08-08-án ide, a LEMEZRE került, a futó kör viszont a REGISZTRÁLT promptot kapja, és abban nincs benne. Mérve: a lemezen 9142 bajt és egy `GONDOLATJEL-KAPU` találat, a `/api/schedules`-ban 8147 bajt és NULLA. Vagyis a kapu a megírása óta egyszer sem futott le, és a 08-11-i DREAM.md ugyanúgy hat gondolatjellel készült el. **A tanulság nem a gondolatjelről szól: egy ütemezett task bármely, ide beírt buktatója NEM LÉTEZIK, amíg a regisztrált prompt nem tud róla** (`project_scheduled_task_rules`: a fájl nem a regisztráció). Ezért a kaput a kör NE csak innen várja -- futtasd le a `DREAM.md` lezárása előtt akkor is, ha a kapott promptban nem szerepel. Szinkronizálni a helyes úton kell (a lemezen `{{BOT_NAME}}` placeholder van, a regisztráltban a név beégetve, tehát a nyers bemásolás elrontaná); a nyitott tétel a `TASKSYNC811` kártyán ül.
-- Befejezésként, írd a DREAM.md végére: `*{{BOT_NAME}}, 02:XX -- most már alszom én is.*`
+- Befejezésként, írd a DREAM.md végére: `*{{BOT_NAME}}, 02:XX. Most már alszom én is.*`

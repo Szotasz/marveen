@@ -147,7 +147,7 @@ average Linux machine (the installer's dependencies: ffmpeg, git, tmux, lsof, cu
 unzip), and there the call dies with `exit 127`. The way to the board is the dashboard API: the same
 helper as for memory. For filtering/counting, `python3` is always at hand.
 
-Listing cards (JSON array: id, title, status, assignee, priority, updated_at, archived_at):
+Listing cards (text lines by default: id, status, assignee, priority, title; a JSON array with every field only with the `--json` flag):
 ```bash
 bash scripts/marveen-api.sh kanban-list
 ```

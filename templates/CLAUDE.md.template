@@ -147,7 +147,7 @@ parancssori eszközzel nyúlj hozzá, és `jq`-t se feltételezz**: egyik sincs 
 unzip), és ott a hívás `exit 127`-tel elhal. A tábla útja a dashboard API -- ugyanaz a
 segéd, mint a memóriánál. Szűréshez/számoláshoz `python3` van mindig kéznél.
 
-Kártyák listázása (JSON tömb: id, title, status, assignee, priority, updated_at, archived_at):
+Kártyák listázása (alapból szöveges sorok: id, státusz, felelős, prioritás, cím; JSON tömb, minden mezővel, csak a `--json` kapcsolóval):
 ```bash
 bash scripts/marveen-api.sh kanban-list
 ```
