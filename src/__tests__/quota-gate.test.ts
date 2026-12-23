@@ -82,6 +82,12 @@ describe('decideQuotaAction -- fail open', () => {
     expect(d.reason).toBe('pressure:95%')
   })
 
+  it("accepts the main agent's own observer reading as evidence (QUOTAAUTHHOST1222)", () => {
+    const s = snap({ seven_day: { used: 95 } }, { source: 'mod' })
+    expect(background(s).action).toBe('defer')
+    expect(quotaBlindness(s, NOW)).toBeNull()
+  })
+
   it('runs when the snapshot is too old to describe now', () => {
     const d = background(
       snap({ five_hour: { used: 99 } }, { ageMs: QUOTA_GATE.staleAfterMs + 60_000 }),

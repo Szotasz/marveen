@@ -67,9 +67,11 @@ vi.mock('../claude-plan-usage-probe.js', async (importOriginal) => {
 // when it is null.
 let usageJson: string | null = null
 let usageCollectCalls = 0
+let usageCollectArgs: string[] = []
 vi.mock('node:child_process', () => ({
-  execFileSync: () => {
+  execFileSync: (_file: string, args: string[]) => {
     usageCollectCalls++
+    usageCollectArgs = args
     if (usageJson === null) throw new Error('usage-collect mocked out')
     return usageJson
   },
@@ -163,6 +165,14 @@ describe('runRotateCheck -> idle-plan probe wiring', () => {
     usageJson = activeUsage(10, IDLE_PROBE_GATE.sevenDayPercent)
     await runRotateCheck()
     expect(probeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks the collector for the host's own login, whatever the main agent spends (QUOTAAUTHHOST1222)", async () => {
+    settings.set('CLAUDE_PLAN_USAGE_REFRESH', '1')
+    plans = [tokenPlan('a'), tokenPlan('b')]
+    usageJson = activeUsage(10)
+    await runRotateCheck()
+    expect(usageCollectArgs.slice(1)).toEqual(['--json', '--host-login'])
   })
 
   it('usage-collect failed: no probe (not knowing is no reason to spend quota)', async () => {
