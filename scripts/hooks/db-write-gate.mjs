@@ -14,7 +14,7 @@
 //      the new name and renamed back without its name ever being spelled.
 //   2. A FILE-level write of the database (store/claudeclaw.db and its -wal,
 //      -shm, -journal): a redirect onto it, cp/mv/tee/dd/rm/ln/... naming it, an
-//      output option of git/sort/curl/wget that names it, a
+//      output option of git/sort/curl/wget/base64 that names it (a wrapper such as timeout, nice or env is looked through), a
 //      sqlite3 dot-command that replaces or runs files, a native Write/Edit.
 //   3. A write of this gate's own wiring and of the autonomy levels, in THIS
 //      INSTALL: .claude/settings.json, .claude/settings.local.json,
@@ -1837,6 +1837,15 @@ export function unwrapRun(words) {
     if ((name === 'timeout' || name === 'gtimeout') && i < words.length) i++
   }
   return { rest: words.slice(i), assigns, chdirs, splits, wrapped }
+}
+// DLGATEHOLES1223: the words of the command a wrapper or an assignment stands before, the text of `env -S` included; null: none
+function behindWrapper(words) {
+  const { rest, splits } = unwrapRun(words)
+  if (splits.length) {
+    const inner = [...wordsOf(splits.join(' ')), ...rest]
+    return behindWrapper(inner) ?? inner
+  }
+  return rest.length && rest.length < words.length ? rest : null
 }
 const segCommand = (rest) => (rest.length ? wordName(rest[0]) : '')
 const namesAny = (text, names) => names.some((t) => text.includes(t))
@@ -6056,7 +6065,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
     if (dashboardUserWrite(command)) return { deny: true, reason: 'dashboard-user' }
-    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
+    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT, behindWrapper })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
     const paths = substituteDefiniteCommand(command)
