@@ -1791,9 +1791,11 @@ const RUN_WRAPPERS = {
 }
 // DLGATEHOLES1223: the wrappers only behindWrapper takes off (unwrapRun's other callers read them as programs of their own),
 // each with the options whose value is a word of its own. BSD and GNU options stand together; doas, chronic, gtime and the
-// GNU options of script and xargs were not on the machine the rest was measured on.
+// GNU options of script and xargs were not on the machine the rest was measured on. The list must be complete: a missing
+// option's joined value may be read as a cluster (`env -Pbinu cp`: -u would take cp).
+const DB_ENV = [...RUN_WRAPPERS.env, '-P', '-a', '--argv0']
 const DB_WRAPPERS = {
-  __proto__: null, ...RUN_WRAPPERS,
+  __proto__: null, ...RUN_WRAPPERS, env: DB_ENV, sudo: [...RUN_WRAPPERS.sudo, '-R', '--chroot'],
   arch: ['-arch', '-d', '-e'], xcrun: ['--sdk', '-sdk', '--toolchain', '-toolchain'],
   xargs: ['-E', '-I', '-J', '-L', '-n', '-P', '-R', '-S', '-s', '-a', '-d', '--arg-file', '--delimiter', '--max-args', '--max-procs',
     '--max-chars', '--process-slot-var'],
@@ -1801,7 +1803,7 @@ const DB_WRAPPERS = {
   script: ['-t', '-T', '-c', '--command', '-O', '--log-out', '-B', '--log-io', '-I', '--log-in', '--log-timing', '-E', '--echo',
     '-m', '--logging-format', '-o', '--output-limit'],
   doas: ['-a', '-C', '-u'], chronic: [], noglob: [], nocorrect: [], '-': [], coproc: [], repeat: [],
-  gnice: RUN_WRAPPERS.nice, gnohup: [], genv: RUN_WRAPPERS.env, gstdbuf: RUN_WRAPPERS.stdbuf, gtime: RUN_WRAPPERS.time,
+  gnice: RUN_WRAPPERS.nice, gnohup: [], genv: DB_ENV, gstdbuf: RUN_WRAPPERS.stdbuf, gtime: RUN_WRAPPERS.time,
 }
 // the options of a wrapper that hold a command's text, and the ones that name a file the wrapper itself writes
 const WRAPPER_TEXT_RX = { __proto__: null, env: /^(?:-S|--split-string)$/, genv: /^(?:-S|--split-string)$/, script: /^(?:-c|--command)$/ }
@@ -1844,7 +1846,8 @@ export function unwrapRun(words, table = RUN_WRAPPERS) {
       if (!v.startsWith('-') || v === '-') break
       if (clusters && /^-[^-]./.test(v)) {
         const at = [...v].findIndex((c, k) => k > 0 && opts.includes(`-${c}`))
-        if (at > 1) v = `-${v.slice(at)}`
+        // only option letters before it: a path there is the value of an option this table does not know
+        if (at > 1 && /^-[A-Za-z0-9]+$/.test(v.slice(0, at))) v = `-${v.slice(at)}`
       }
       const eq = v.indexOf('=')
       const long = v.startsWith('--')

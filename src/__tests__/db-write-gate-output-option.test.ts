@@ -2,7 +2,7 @@
 // file. The database rule knew the programs that write (cp, tee, dd, a redirect), not these options.
 import { afterAll, describe, expect, it } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, unwrapRun } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -204,6 +204,23 @@ describe('more wrappers, and the file a wrapper itself writes', () => {
     'env -iS "cp a store/claudeclaw.db"',
     'env -iu X cp a store/claudeclaw.db',
     'timeout -vk 1 5 cp a store/claudeclaw.db',
+    // the value written on to its option (a path here) is no cluster of further options
+    'env -P/bin:/u cp a store/claudeclaw.db',
+    'env -P/bin:/C cp a store/claudeclaw.db',
+    'env -vP/bin:/u cp a store/claudeclaw.db',
+    'env -Pbinu cp a store/claudeclaw.db',
+    'env -P /bin cp a store/claudeclaw.db',
+    'genv -a/x/u cp a store/claudeclaw.db',
+    'genv -a x cp a store/claudeclaw.db',
+    'genv --argv0 x cp a store/claudeclaw.db',
+    'sudo -R/x/u cp a store/claudeclaw.db',
+    'sudo -nR/x/u cp a store/claudeclaw.db',
+    'sudo -Rjailu cp a store/claudeclaw.db',
+    'sudo -R /x cp a store/claudeclaw.db',
+    'genv -axu cp a store/claudeclaw.db',
+    'sudo --chroot ls cp a store/claudeclaw.db',
+    // an option the table does not know
+    'sudo -Z/x/u cp a store/claudeclaw.db',
     '/usr/bin/time -o store/claudeclaw.db ls',
     '/usr/bin/time -ostore/claudeclaw.db ls',
     '/usr/bin/time -ao store/claudeclaw.db ls',
@@ -262,7 +279,14 @@ describe('more wrappers, and the file a wrapper itself writes', () => {
     'script -qt 0 /tmp/t ls store/claudeclaw.db',
     'sudo -Hu tee ls store/claudeclaw.db',
     'timeout -vk 1 5 ls store/claudeclaw.db',
+    'env -P/bin:/u ls store/claudeclaw.db',
+    'sudo -nR/x/u ls store/claudeclaw.db',
   ])('a reader there stays free: %s', (command) => {
     expect(denied(command)).toBe(false)
+  })
+
+  it('only this rule reads clustered options: the other callers of unwrapRun see the words as before', () => {
+    const words = ['sudo', '-Hu', 'x', 'cp', 'a'].map((value) => ({ value }))
+    expect(unwrapRun(words).rest.map((w: { value: string }) => w.value)).toEqual(['x', 'cp', 'a'])
   })
 })
