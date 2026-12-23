@@ -24,6 +24,7 @@ import { snapshotPersonaFile, writePersonaFileIfUnchanged } from './persona-writ
 import { atomicWriteFileSync } from './atomic-write.js'
 import { newAgentId } from './sanitize.js'
 import { launchableInstallDefault } from './default-model-guard.js'
+import { latestModelText } from './latest-model.js'
 import { isAgentRunning } from './agent-process.js'
 import { loadProfileTemplate } from './profiles.js'
 import { seedContextGuardForNewAgent } from './context-guard-store.js'
@@ -244,6 +245,8 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
   // model the caller never picked.
   // ENGINEPILOT: a codex agent has no launchable Claude install to guard, so it takes DEFAULT_MODEL directly.
   const model = resolveModelId(rawModel || (engineConfig.engine === 'codex' ? DEFAULT_MODEL : await launchableInstallDefault('agent-create', { fresh: true })))
+  // MODELLATEST1223: "latest:sonnet" reads as words in the agent's own CLAUDE.md.
+  const modelText = latestModelText(model, agentTextLang()) ?? model
   const profileId = (rawProfile || 'default').trim() || 'default'
 
   // Every refusal (name, model id, custom provider, the CLI gate, description, the main agent's id, a
@@ -303,7 +306,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
   const personaWrittenByUs = new Set<string>()
   try {
     const [claudeMd, soulMd] = await Promise.all([
-      generateClaudeMd(name, description, model),
+      generateClaudeMd(name, description, modelText),
       generateSoulMd(name, description),
     ])
     for (const [f, content] of [[claudeMdFile, claudeMd], [soulMdFile, soulMd]] as const) {
@@ -349,7 +352,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
     try {
       // The template carries the shared rules too: nothing adds them later, so without this the agent would run without
       // the fleet rules (no mail goes out without approval) for good.
-      const template = fallbackClaudeMd(name, description, model)
+      const template = fallbackClaudeMd(name, description, modelText)
       let templateLacksRules = false
       const claudeMdTemplate = await withFixedSections(name, template).catch(rulesErr => {
         logger.error({ err: rulesErr, name }, 'The shared rules could not be added to the template CLAUDE.md')

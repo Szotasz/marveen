@@ -10,6 +10,9 @@ import {
   readAgentRemoteHost,
   readAgentModel,
   writeAgentModel,
+  agentLatestModel,
+  readAgentLatestRecord,
+  setAgentLatestFallback,
   resolveModelId,
   DEFAULT_MODEL,
   readJsonObjectForWrite,
@@ -23,7 +26,7 @@ import {
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { paneLooksIdle } from '../pane-state.js'
 import { readModelFallbackConfig } from './model-fallback-store.js'
-import { detectsUsageLimit, decideModelAction } from '../model-fallback.js'
+import { detectsUsageLimit, decideModelAction, type ModelAction } from '../model-fallback.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 
 // Drives the model-fallback-on-limit feature (see src/model-fallback.ts for the
@@ -136,6 +139,21 @@ function writeModelFor(name: string, model: string): void {
   else writeAgentModel(name, model)
 }
 
+// MODELLATEST1223: an agent on "always the newest ..." keeps its choice. The fallback model goes beside it, and the
+// revert returns to the choice instead of the chain's first model. The record also holds the time of the downgrade.
+function downgradedAtOf(name: string): number | null {
+  if (name !== MAIN_AGENT_ID && agentLatestModel(name)) return readAgentLatestRecord(name)?.fallback?.at ?? null
+  return downgradedAt.get(name) ?? null
+}
+
+function applyModelAction(name: string, action: Exclude<ModelAction, { kind: 'none' }>, nowMs: number): { inRecord: boolean } {
+  if (name !== MAIN_AGENT_ID && setAgentLatestFallback(name, action.kind === 'downgrade' ? { model: action.model, at: nowMs } : null)) return { inRecord: true }
+  writeModelFor(name, action.model)
+  return { inRecord: false }
+}
+
+export const modelFallbackIoForTest = { applyModelAction, downgradedAtOf }
+
 function sessionFor(name: string): string {
   return name === MAIN_AGENT_ID ? MAIN_CHANNELS_SESSION : agentSessionName(name)
 }
@@ -176,7 +194,7 @@ async function checkAgent(name: string, nowMs: number, revertAfterMs: number, ch
     limitDetected,
     currentModel,
     chain,
-    downgradedAt: downgradedAt.get(name) ?? null,
+    downgradedAt: downgradedAtOf(name),
     now: nowMs,
     revertAfterMs,
   })
@@ -190,9 +208,9 @@ async function checkAgent(name: string, nowMs: number, revertAfterMs: number, ch
   }
 
   try {
-    writeModelFor(name, action.model)
+    const { inRecord } = applyModelAction(name, action, nowMs)
     await restartFor(name)
-    if (action.kind === 'downgrade') downgradedAt.set(name, nowMs)
+    if (action.kind === 'downgrade' && !inRecord) downgradedAt.set(name, nowMs)
     else downgradedAt.delete(name)
     logger.info(
       { name, from: currentModel, to: action.model, action: action.kind },

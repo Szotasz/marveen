@@ -97,6 +97,7 @@ import { measureClaudeCliVersion } from './claude-cli-version.js'
 import { connectorsHuTokenLaunchEnv } from './connectors-hu-token-env.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
 import { launchableInstallDefault } from './default-model-guard.js'
+import { notifyLatestModelSwitch, settleLatestModelForStart } from './latest-model-notify.js'
 import { getClaudePidForSession, probeChannelPluginLiveness } from '../channel-coordinator/liveness.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, STORE_DIR, PROJECT_ROOT, SUBAGENT_INBOX_TEE, FLEET_PYTHON_VENV } from '../config.js'
 import { fleetVenvBin } from '../fleet-venv.js'
@@ -2666,12 +2667,14 @@ function startRemoteAgentProcess(
     logger.info({ name, host }, 'remote agent opted out of --continue (agent-config.json "continue": false), launching fresh')
   }
 
+  settleLatestModelForStart(name)
   const model = readAgentModel(name)
   const cmd = buildRemoteLaunchCommand({ workdir, model, continue: hasPriorSession })
 
   try {
     runTmux(host, ['new-session', '-d', '-s', session, cmd], { timeout: 10000 })
     logger.info({ name, session, host, workdir }, 'Remote agent tmux session started')
+    void notifyLatestModelSwitch(name)
     // Fire-and-forget: scheduleIdentitySetup only schedules delayed timers and
     // resolves immediately; startRemoteAgentProcess stays synchronous (out of scope).
     void scheduleIdentitySetup(session, readAgentDisplayName(name), host)
@@ -3311,6 +3314,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // custom Anthropic-compatible endpoint.
     // DEFAULTCLIGUARD927: an agent that resolved no model of its own launches
     // the install default, guarded against a CLI that cannot run it.
+    settleLatestModelForStart(name)
     const resolvedModel = resolveAgentModelDetailed(name)
     const rawModel = resolvedModel.source === 'default' ? await launchableInstallDefault(`agent:${name}`) : resolvedModel.model
     const customProviderId = readAgentCustomProvider(name)
@@ -4140,6 +4144,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // fallback-model pattern rather than a configured source; this line lets a
     // later audit tell the two apart without re-deriving the resolution by hand.
     logger.info({ name, model, source: resolveAgentModelDetailed(name).source }, 'Agent launch model resolved')
+    void notifyLatestModelSwitch(name)
 
     // Condition 3 of the resume narrowing: a resumed channel agent must bring
     // its plugin up (bun poller under the claude pid + bot.pid) within the

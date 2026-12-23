@@ -5215,6 +5215,16 @@ function agentNewerModelBadge(agent) {
   return `<span class="agent-model-badge newer" title="${escapeHtml(title)}">${escapeHtml(t('agents.model.newer_badge', { label: nm.label }))}</span>`
 }
 
+// MODELLATEST1223: an agent set to "always the newest Sonnet / Opus" (agent.latestModel from the server). The shown
+// model stays the concrete one and says that it moves by itself; the picker shows the choice.
+function withLatestModelSuffix(text, agent) {
+  const lm = agent && agent.latestModel
+  return lm ? `${text} (${t(lm.fallback ? 'agents.model.latest_fallback_suffix' : 'agents.model.latest_suffix')})` : text
+}
+function agentPickerModel(agent) {
+  return (agent.latestModel && agent.latestModel.choice) || agent.activeModel || agent.model || 'claude-opus-4-8[1m]'
+}
+
 // The same hint under the model picker in the agent settings. The button only SELECTS the newer model; the
 // existing Save button saves it. With a CLI too old to start the newer model it says so, and offers no button.
 // Both open paths call it right after applyMarveenReadonlyMode (null for the main agent), so the row never shows
@@ -5870,7 +5880,7 @@ function renderAgents() {
       : initial
 
     const modelClass = agent.model && agent.model !== 'inherit' ? agent.model : ''
-    const modelLabel = agent.model || 'inherit'
+    const modelLabel = withLatestModelSuffix(agent.latestModel ? agent.latestModel.label : (agent.model || 'inherit'), agent)
     const chConnected = agentOwnChannelConnected(agent)
     const chDotClass = chConnected ? 'connected' : 'disconnected'
     const chLabel = chConnected ? t('agents.status.online') : t('agents.status.offline')
@@ -6128,7 +6138,7 @@ async function openAgentDetail(agentName) {
   document.getElementById('agentDetailName').textContent = detailLabel
   document.getElementById('agentDetailDesc').textContent = currentAgent.description || ''
   resetAgentRename(true)
-  document.getElementById('agentDetailModel').textContent = currentAgent.activeModel || currentAgent.model || 'inherit'
+  document.getElementById('agentDetailModel').textContent = withLatestModelSuffix(currentAgent.activeModel || currentAgent.model || 'inherit', currentAgent)
   document.getElementById('agentDetailModelRestarting').hidden = true
 
   const chConnected = agentOwnChannelConnected(currentAgent)
@@ -6158,7 +6168,7 @@ async function openAgentDetail(agentName) {
   loadAvailableModels()
   loadOllamaModels().then(() => {
     const sel = document.getElementById('editAgentModel')
-    const mv = currentAgent.activeModel || currentAgent.model || 'claude-opus-4-8[1m]'
+    const mv = agentPickerModel(currentAgent)
     const customProviderId = currentAgent.customProvider || null
     // The model <select> is one shared element reused per agent. A manual
     // OpenRouter id (or openrouter-auto:tier, or custom model) may not be
@@ -8450,9 +8460,10 @@ function startModelRestartPolling(name, expectedModel, triggeredAt) {
           currentAgent.activeModel = data.activeModel
           currentAgent.runningSince = data.runningSince
           currentAgent.model = data.model
+          currentAgent.latestModel = data.latestModel
           currentAgent.running = !!data.running
           currentAgent.session = data.session
-          display.textContent = displayModel
+          display.textContent = withLatestModelSuffix(displayModel, currentAgent)
         }
         badge.hidden = true
         processDot.className = 'process-dot running'

@@ -193,9 +193,17 @@ nyilván. Ha a küldés nem sikerül, nem jegyzi fel, és a következő indulás
 még újabb modell jelenik meg, arról ismét szól. A kapcsoló csak az üzenetet érinti, a kártya és a
 beállítások jelzését nem.
 
+Az az ügynök, amelyiknek a modellje „Mindig a legújabb Opus” vagy „Mindig a legújabb Sonnet”
+(`latest:opus`, `latest:sonnet` az `agent-config.json`-ban), magától követi a családot:
+minden indulásakor a legújabb olyan modellt kapja, amelyet a dashboard kínál és a telepített Claude
+CLI el tud indítani. Futás közben nem vált. Ha egy induláskor más modellt kapott, erről ugyanez a
+kapcsoló szerint megy üzenet, ügynökönként és váltásonként egy. Ha a használati limit miatt a
+modell-visszaváltás (fallback) átmenetileg másik modellre teszi, a beállítás megmarad, és utána
+visszatér rá.
+
 Nem kap jelzést a fő ügynök (a modellje a telepítés alapbeállítását követi), az öröklött (`inherit`)
-modellű, a modellprofilt használó, a Codex-motoros és az egyéni szolgáltatón futó ügynök. Semmi nem vált át
-magától. Kikapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=0`, vagy a Beállítások oldalon.
+modellű, a modellprofilt használó, a Codex-motoros és az egyéni szolgáltatón futó ügynök. A „Mindig a legújabb” értéken álló
+ügynökökön kívül semmi nem vált át magától. Kikapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=0`, vagy a Beállítások oldalon.
 
 **Registry -- Heartbeat modul:**
 
