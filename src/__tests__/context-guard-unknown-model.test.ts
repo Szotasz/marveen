@@ -11,6 +11,9 @@ const SANDBOX = mkdtempSync(join(tmpdir(), 'guard-unknown-model-'))
 afterAll(() => { rmSync(SANDBOX, { recursive: true, force: true }) })
 mkdirSync(join(SANDBOX, 'store'), { recursive: true })
 
+// The guard reads this from the environment; a session that exports it would change every percentage here.
+delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+
 let model = 'qwen3:14b'
 let limitTokens: number | null = null
 let agents: string[] = ['local']
