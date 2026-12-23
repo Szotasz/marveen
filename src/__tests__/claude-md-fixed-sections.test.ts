@@ -47,7 +47,9 @@ const ROSTER = '<!-- BEGIN GENERATED: fleet-roster '
 const AUTONOMY = '<!-- BEGIN GENERATED: autonomy-wiring '
 const count = (text: string, part: string) => text.split(part).length - 1
 
-beforeEach(() => { model.answer = OWN })
+const { logger } = await import('../logger.js')
+const info = vi.spyOn(logger, 'info')
+beforeEach(() => { model.answer = OWN; info.mockClear() })
 
 describe.each(CASES)('a new CLAUDE.md (%s, %s recipes)', (lang, name) => {
   beforeEach(() => setLang(lang))
@@ -80,6 +82,18 @@ describe.each(CASES)('a new CLAUDE.md (%s, %s recipes)', (lang, name) => {
       expect(out, heading).not.toContain('whenever you like')
       expect(out.startsWith(`${OWN}\n\n## Own notes\n\nkept\n\n### Details\n\nalso kept\n\n${RULES[lang][0]}`), heading).toBe(true)
     }
+  })
+
+  // Sections are matched by the start of the heading, so an agent's own one can go too: the log is where that shows.
+  it('the dropped headings are logged as the model wrote them, and nothing is logged when none was dropped', async () => {
+    const logged = () => info.mock.calls.filter(([o]) => typeof o === 'object' && o !== null && 'dropped' in o).map(([o]) => o)
+    await sc.generateClaudeMd(name, 'Books invoices.', 'm')
+    expect(logged()).toEqual([])
+    const own = lang === 'hu' ? '## Időkezelés a naptárban' : '## Time handling in the calendar'
+    const long = `### ${RULES[lang][1].slice(3)} ${'x'.repeat(300)}`
+    model.answer = `${OWN}\n\n${own}\n\nMeetings.\n\n### Details\n\n## Own notes\n\n${long}\n\ntext`
+    await sc.generateClaudeMd(name, 'Books invoices.', 'm')
+    expect(logged()).toEqual([{ name, dropped: [own, long.slice(0, 120)] }])
   })
 
   it('the model is told to write its own part only, and sees what follows it', async () => {

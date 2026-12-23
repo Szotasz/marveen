@@ -6894,7 +6894,14 @@ Output ONLY the markdown content, no code fences.`
   }
   // A shared section the model wrote anyway is dropped, or the file would carry a rule twice, the second time reworded.
   // Matched by the start of its heading, as the model analysis matches them (agentOwnText): the model shortens headings.
-  cleaned = dropSections(cleaned, isCopiedSection).trim()
+  // So an own section whose heading starts like a shared one goes too; the log says which headings were dropped.
+  const dropped: string[] = []
+  cleaned = dropSections(cleaned, (title, line) => {
+    const copied = isCopiedSection(title)
+    if (copied) dropped.push(line.slice(0, 120))
+    return copied
+  }).trim()
+  if (dropped.length) logger.info({ name, dropped }, 'new agent: sections of the generated CLAUDE.md dropped, their headings start like a shared section')
   if (!cleaned) throw new Error(noOutputHint('CLAUDE.md'))
   return withFixedSections(name, cleaned, fixed)
 }
