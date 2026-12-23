@@ -4046,8 +4046,8 @@ const SQLITE_FILE_DOT_RX = /(?:^|[\s'"])\.(?:read|restore|import|load|shell|syst
 // DLGATEHOLES1223: the option that names the file a reader writes, by program. A short one may follow flags without a value
 // and carry its file attached; sort, base64 and wget also take a shortened long one, git and curl do not (all but wget measured).
 const DB_OUTPUT_OPTS = {
-  git: /^--output(?:=|$)/,
-  'git archive': /^(?:--output(?:=|$)|-o)/,
+  git: /^(?:--output(?:=|$)|-o)/, // -o is git archive's
+  'git reader': /^--output(?:=|$)/, // grep and ls-files: their -o names no file
   base64: /^(?:-[dDh]*o|--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=|$))/,
   sort: /^(?:-[bcCdfghimMnrRsuVz]*o|--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=|$))/,
   curl: /^(?:-[#0-9BGIJLNORSafgijklnpqsv]*[oDc]|--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|libcurl|hsts|alt-svc)$)/,
@@ -4059,11 +4059,14 @@ const WGET_DOCUMENT_RX = /^(?:-[cdEFHKLNmnpqrSvx]*O|--output-d)/
 function outputsToDb(words, name, isDb) {
   const vals = words.slice(1).map((w) => w.value)
   // uniq [option ...] [input [output]]
-  if (name === 'uniq') return isDb(vals.filter((v, i) => !/^-./.test(v) && !/^-[A-Za-z]*[fsw]$/.test(vals[i - 1] ?? ''))[1] ?? '')
+  if (name === 'uniq') return isDb(vals.filter((v, i) => !/^-./.test(v) && !/^(?:-[A-Za-z]*[fsw]|--(?:s|ch)[a-z-]*)$/.test(vals[i - 1] ?? ''))[1] ?? '')
   if (name === 'curl' ? vals.some((v) => CURL_REMOTE_NAME_RX.test(v)) : name === 'wget' && !vals.some((v) => WGET_DOCUMENT_RX.test(v))) {
     if (vals.some((v) => /^[^-\s]\S*$/.test(v) && isDb(v.replace(/[?#].*$/, '').split('/').pop()))) return true
   }
-  const key = name === 'git' && vals.includes('archive') ? 'git archive' : name
+  // the subcommand is the first word after git's own options; one that is not spelled out may be archive
+  let sub = 0
+  while (vals[sub]?.startsWith('-')) sub += /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env|attr-source))$/.test(vals[sub]) ? 2 : 1
+  const key = name === 'git' && ['grep', 'ls-files'].includes(vals[sub]) ? 'git reader' : name
   const rx = Object.hasOwn(DB_OUTPUT_OPTS, key) ? DB_OUTPUT_OPTS[key] : null
   return !!rx && vals.some((v, i) => {
     const m = rx.exec(v)
