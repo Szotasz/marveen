@@ -855,13 +855,12 @@ const GLOB_CLASS_RX = /\[[!^]?\]?(?:\[:\w{1,9}:\]|[^\]\s{}$]){0,64}\]/y
 const FIND_NAME_OPTION_RX = /^-(?:i?name|i?path|i?wholename)$/
 const NAME_WALK_DEPTH = 100
 
-/** Can a word of this text (quotes removed) be the key's name through the text inside a `${...}`? Each such expansion is read
+/** Can a word of this text (quotes removed) be `name`, a secret's file name, through the text inside a `${...}`? Each such expansion is read
  *  as that text, and as nothing where it may be empty, next to whatever stands beside it: `store/.i${x:-nb}*`,
  *  `.in${x:+q}b*`. The walk keeps the set of positions in the name the word may have reached (`at`, one bit each), so many
  *  expansions in one word cost no more than a few. `dots`: a glob matches a leading dot. A word with no such expansion is
  *  not judged here. */
-function parameterTextNamesKey(text, dots) {
-  const name = INBOUND_SIG_KEY_NAME
+function parameterTextNamesKey(text, dots, name) {
   let at = 1
   let found = false
   let inText = false // inside the text of an expansion
@@ -968,18 +967,27 @@ const ZSH_DOT_QUALIFIER_RX = /^[-\/F.@=p*%rwxAIERWXstfSedlUGugamcLMTNnYOo\d^,+[\
 const globsMatchDots = (command) => DOT_GLOB_OPTION_RX.test(command.replace(/[-_'"\\]/g, ''))
   || ZSH_DOT_FLAG_RX.test(command) || [...command.matchAll(ZSH_QUALIFIER_RX)].some((m) => ZSH_DOT_QUALIFIER_RX.test(m[1]))
 
-/** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
+/** What may stand before the dot of a name and leave it a dotfile: an expansion that comes out empty (`store/$x.inb*`; `$_`
+ *  stands for a substitution), or the end of one that a slash cut (`${x:-store/}.inb*`). */
+const MAYBE_EMPTY_RX = /^(?:\$(?:\w+|[@*#?!$-]|\{[^{}]*\})|[^.${}]*\})+(?=\.)/
+
+/** The secret of the store this segment may read, as the reason of the denial ('inbound-sig-key', 'secret-store-file'), or null.
+ *  `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
  *  `part`: partsOfCommand. `fragment`: the segment may start inside a quote. `dots`: globsMatchDots of the command. */
-export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, part = false, fragment = false, dots = false) {
+function secretReadReason(seg, definite, ownText = false, part = false, fragment = false, dots = false) {
   // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
   // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = bareWord(raw)
-  if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
+  if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return 'inbound-sig-key'
+  if (SECRET_MENTION_RX.test(raw) || SECRET_MENTION_RX.test(unquoted)) return 'secret-store-file'
   if (/[{}]/.test(unquoted)) {
     // a quoted brace closes no `${`: read once as such, and once with every quote dropped (the script of another shell)
     const quotedBraces = String(seg ?? '').replace(QUOTED_RX, (q) => (q.includes('${') ? q : q.replace(/[{},]/g, '\ue000')))
-    if ([String(seg ?? ''), quotedBraces].some((t) => parameterTextNamesKey(bareWord(substituteDefinite(t, definite)), dots))) return false
+    const texts = [String(seg ?? ''), quotedBraces].map((t) => bareWord(substituteDefinite(t, definite)))
+    const reaches = (name) => texts.some((t) => parameterTextNamesKey(t, dots, name))
+    if (reaches(INBOUND_SIG_KEY_NAME)) return 'inbound-sig-key'
+    if ([...SECRET_STORE_FILES].some(reaches)) return 'secret-store-file'
   }
   // the text patterns are taken out before the values go in: a quote inside a value quotes nothing
   // the `)` of `x=$(cat f | sed '...')` stands against the last pattern
@@ -991,6 +999,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, 
   // does not: no exception at all, and none for a part of a command.
   const own = part || made === null || /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
   let patterns = null
+  const namesStore = /\bstore\b/i.test(text)
   const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
   // `node_modules/../store` goes into a folder and out again: find prints both names, so a spelled folder proves
   // nothing. The `..` a word starts with leads into no folder it names. A brace list next to a dot may spell the `..`
@@ -1003,17 +1012,22 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, 
     // grep's --include=.* picks files by name, dotfiles too
     const w = (grep && /^--inc[a-z]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
     if (!/[*?[]/.test(w)) continue
-    const last = w.replace(/\/+$/, '').split('/').pop() ?? ''
+    const spelled = w.replace(/\/+$/, '').split('/').pop() ?? ''
+    // only in a segment that names a store: `ls $x.i*` alone is an everyday word
+    const last = namesStore ? spelled.replace(MAYBE_EMPTY_RX, '') : spelled
     // A shell glob reaches a dotfile only when its last component starts with a dot or a setting says so (`dots`);
     // find's -name / -iname / -path match the leading dot with any pattern.
     const afterFindName = /^-(?:i?name|(i?path|i?wholename))$/.exec(words[i - 1] ?? '')
     if (!afterFindName && !dots && !last.startsWith('.')) continue
     if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w) && (patterns ??= findPatterns(own)).has(i)) continue
     const rx = globComponentRegex(last)
-    if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
+    if (rx?.test(INBOUND_SIG_KEY_NAME)) return 'inbound-sig-key'
+    if (rx && [...SECRET_STORE_FILES].some((name) => rx.test(name))) return 'secret-store-file'
   }
-  return true
+  return null
 }
+
+export const inboundSigKeyBashSegmentAllowed = (...args) => secretReadReason(...args) === null
 
 export function protectedStoreBashSegmentAllowed(seg, ctx) {
   return readOnlyMentionAllowed(seg, (text) => PROTECTED_MENTION_RX.test(text), ctx?.rgConfigNamed, ctx?.fragment)
@@ -1469,10 +1483,6 @@ function substituteDefinite(text, definite) {
 // --dangerously-skip-permissions session; this gate does not see Read calls.
 export const SECRET_STORE_FILES = new Set(['.approval-bot-token', '.approval-bot-key'])
 const SECRET_MENTION_RX = /\.approval[-_]?bot[-_]?(?:token|key)\b|\.approval[-_]?bot[\w.-]*[*?[]/i
-
-export function secretStoreBashSegmentAllowed(seg) {
-  return !SECRET_MENTION_RX.test(String(seg ?? ''))
-}
 
 // Does a native file-tool call target one of the protected store files? By name anywhere
 // (fail-closed, as for the allowlist), or by real path, so a symlink under another name does
@@ -6465,13 +6475,12 @@ function decide(toolName, toolInput, opts = {}) {
     for (const [idx, seg] of protSegs.entries()) {
       protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
-      // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
+      // The inbound signature key (HMACINBOUND1125) and the approval bot's two files (#2160): secrets, so not even a read.
       const ownText = protSplit.quoteAware && !protectedCtx.fragment
-      if ([definite, definiteGuarded].some((d) => !inboundSigKeyBashSegmentAllowed(seg, d[idx], ownText, parts[idx], protSplit.fragments?.[idx], dots))) {
-        return { deny: true, reason: 'inbound-sig-key' }
+      for (const d of [definite, definiteGuarded]) {
+        const reason = secretReadReason(seg, d[idx], ownText, parts[idx], protSplit.fragments?.[idx], dots)
+        if (reason) return { deny: true, reason }
       }
-      // The secrets among the store files (#2160): not even a read.
-      if (!secretStoreBashSegmentAllowed(seg)) return { deny: true, reason: 'secret-store-file' }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
       // name only, so a segment that names one of them gets that file's message even when
       // the allowlist check below would also deny it on an unresolved word (`> $TARGET`).

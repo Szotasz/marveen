@@ -118,6 +118,41 @@ describe('Bash is fail-closed on the protected files', () => {
   it.each(['cp /tmp/x store/.approval-bot*', 'cat store/.approval-bot*', 'ls store/.approval-bot*'])('a glob on a secret is denied, even to a reader: %s', (command) => {
     expect(decide('Bash', { command })).toEqual(SECRET_DENY)
   })
+  // SECRETGLOB1223: a glob that reaches the name without spelling it, and a name in pieces
+  it.each(['cat store/.app*token', 'cat store/.*token', 'cat store/.a*', 'cat store/.app*key', 'cat store/.[a]pproval*', 'find store -name ".app*"', 'find store -name "*bot-token" -exec cat {} +',
+    'cat store/.approval-bot""-token', 'cat store/.approval\\-bot-key', 'F=.approval; cat store/$F-bot-token', 'cat store/$x.app*', 'cat $(echo store/).app*',
+    'cat ${x:-store/.app*}', 'cat store/.ap${x:-p}*',
+  ])('a glob or a split name that reaches a secret is denied: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual(SECRET_DENY)
+  })
+  // an expansion before the dot may be empty or hold the folder
+  it.each(['cat `echo store/`.inb*', 'cat $(echo store/).inb*', 'cat store/`true`.inb*', 'cat store/$x.inb*', 'cat store/${x}.inb*', 'cat store/$x$y.inb*',
+    'cat ${x:-store/}.inb*', 'cat "store/$x".inb*', 'cat store/${x:-}.inb*', 'cat store/$1.inb*', 'cat store/$@.inb*', 'cat /srv/app/store/$x.inb*', 'cat store//$x.inb*',
+    "bash -c 'cat store/$x.inb*'", 'cat /tmp/$(echo ../srv/store/).inb*', 'cat store/$x.*',
+  ])('the inbound key behind an expansion is denied: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual({ deny: true, reason: 'inbound-sig-key' })
+  })
+  it.each(['ls $x.in*', 'cat $f.i*', 'ls "$d/$x".*', 'ls /tmp/$x.*', 'ls store/*.db', 'ls store/$x*', 'ls store/a$x.i*', 'ls store/$x.db*', 'ls $(pwd).i*', 'ls store/x.*',
+  ])('an everyday glob stays free: %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
+  })
+  // bash's dotglob (and GLOBIGNORE), zsh's GLOB_DOTS and (D): a glob reaches a dotfile without a leading dot
+  it.each(['shopt -s dotglob; cat store/[.]inb*', 'shopt -s dotglob\ncat store/*sig-key', "bash -O dotglob -c 'cat store/[.]inb*'", 'shopt -s dotglob; cat store/?inbound-sig-key',
+    'shopt -s dotglob; cat store/*', 'shopt -s dotglob; cat store/[!a]inbound-sig-key', 'shopt -s dot""glob; cat store/*key', 'GLOBIGNORE=x; cat store/*sig-key', 'shopt -s dotglob; cat st*/*sig-key',
+    "zsh -c 'setopt globdots; cat store/[.]inb*'", "zsh -c 'setopt GLOB_DOTS; cat store/*key'", "zsh -c 'cat store/*sig-key(D)'", "zsh -c 'cat store/*(.D)'", 'S=store; shopt -s dotglob; cat $S/*sig-key',
+    // since #3888 any glob counts once the command lets globs match dotfiles
+    'shopt -s dotglob; ls "$tmp"/*', 'shopt -s dotglob; ls *', 'shopt -s dotglob; diff build/* store/x.json',
+  ])('a glob that matches dotfiles reaches the inbound key: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual({ deny: true, reason: 'inbound-sig-key' })
+  })
+  it('a glob that matches dotfiles reaches the approval bot token', () => {
+    expect(decide('Bash', { command: 'shopt -s dotglob; cat store/[.]approval-bot-t*' })).toEqual(SECRET_DENY)
+  })
+  it.each(['cat store/*', 'cat store/[.]inb*', 'cat store/*sig-key', 'shopt -s dotglob; ls store/*.json',
+    'cat store/[a-m]*.md', "node -e 'f(D)'; ls store/*",
+  ])('without the switch, or when no secret name matches, it stays free: %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
+  })
 
   const reads = (f: string) => [
     `cat store/${f}`,
