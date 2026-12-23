@@ -26,7 +26,20 @@ describe('download gate, a separator inside ${...}', () => {
     expect(allow('echo ${x:-;} ; pip install evil-pkg')).toBe(false)
     expect(allow('echo ${x:-$(pip install evil-pkg)}')).toBe(false)
   })
+  it.each([
+    // $$ is the process id: no ${ opens there
+    'echo $${;pip install evil-pkg;echo }', 'echo ${x:-$${a}; pip install evil-pkg; echo }',
+    // zsh: =(...) is a process substitution
+    'echo ${x:-=(true;pip install evil-pkg)}', 'echo ${x:-a=(true;pip install evil-pkg)}',
+    // newer bash: ${ cmd; } and ${| cmd; } run cmd
+    'echo ${ true; pip install evil-pkg; }', 'echo ${| pip install evil-pkg; }', 'echo ${x:-${| pip install evil-pkg; }}', 'echo ${x:-${ true; pip install evil-pkg; }}',
+    'echo ${;pip install evil-pkg;echo }',
+  ])('a command the shell may run in there is judged, as before: %s', (command) => {
+    expect(allow(command)).toBe(false)
+  })
   it('the same texts without the second name pass', () => {
+    expect(allow('echo $$; ls /tmp/x.$$')).toBe(true)
+    expect(allow('echo ${x:-a=b}; ls')).toBe(true)
     expect(allow('pip install requests')).toBe(true)
     expect(allow('echo "${x:-;}" ; echo done')).toBe(true)
     expect(allow('echo ${x:-a}; ls')).toBe(true)
@@ -50,4 +63,8 @@ it('the name in front of an operator is still read (a loop variable cut with # a
 
 it('bash hands the word after the brace to the same command', () => {
   expect(execFileSync('bash', ['-c', 'printf "[%s]" a ${x:-;} b'], { encoding: 'utf-8' })).toBe('[a][;][b]')
+})
+
+it('bash runs the command after $${;', () => {
+  expect(execFileSync('bash', ['-c', 'echo $${;printf ran;echo }'], { encoding: 'utf-8' })).toContain('ran}')
 })

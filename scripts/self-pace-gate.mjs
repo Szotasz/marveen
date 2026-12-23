@@ -1726,20 +1726,27 @@ export const heredocTagEnds = (s, at) => at >= s.length || /[ \t\n;&|()<>]/.test
 export const HEREDOC_OPEN_AT = new RegExp(`^<<(-?)\\s*(?:'([^']*)'|"([^"]*)"|(${HEREDOC_TAG_CHARS}))`)
 
 // Index of the `}` closing an unquoted `${` whose text starts at `from`, or -1: no end, or a substitution in it, whose
-// commands do run (the text then stays as written).
+// commands do run (the text then stays as written): `$(`, a backtick, `<(`, `>(`, zsh's `=(`, and a `${` no parameter
+// follows (`${ cmd; }` and `${| cmd; }` of newer bash versions). A `$${` (the process id and a brace) is not guessed at.
 function paramEnd(s, from) {
+  const runs = (k) => !/[\w#!@*?$-]/.test(s[k] ?? '')
+  if (runs(from)) return -1
   let depth = 1
   for (let i = from; i < s.length; i++) {
     const c = s[i]
     if (c === '\\') i++
-    else if (c === '`' || /^[$<>]\(|^\$'/.test(s.slice(i, i + 2))) return -1
+    else if (c === '`' || /^[$<>=]\(|^\$'|^\$\$\{/.test(s.slice(i, i + 3))) return -1
     else if (c === "'") { i = s.indexOf("'", i + 1); if (i === -1) return -1 }
     else if (c === '"') {
       while (s[++i] !== '"') {
-        if (i >= s.length || s[i] === '`' || s.startsWith('$(', i)) return -1
+        if (i >= s.length || s[i] === '`' || s.startsWith('$(', i) || (s.startsWith('${', i) && runs(i + 2))) return -1
         if (s[i] === '\\') i++
       }
-    } else if (s.startsWith('${', i)) { depth++; i++ } else if (c === '}' && --depth === 0) return i
+    } else if (s.startsWith('${', i)) {
+      if (runs(i + 2)) return -1
+      depth++
+      i++
+    } else if (c === '}' && --depth === 0) return i
   }
   return -1
 }
@@ -1758,6 +1765,9 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
 
     // backslash escape outside quotes: consumes the next character
     if (c === '\\' && i + 1 < src.length) { cur += src.slice(i, i + 2); i += 2; continue }
+
+    // `$$` is one token: in `$${;cmd;echo }` no `${` opens, and cmd runs
+    if (src.startsWith('$$', i)) { cur += '$$'; i += 2; continue }
 
     // `${x:-;}` is one word: a separator in it ends nothing (read as a letter, same length), a # opens no comment.
     const close = src.startsWith('${', i) ? paramEnd(src, i + 2) : -1
