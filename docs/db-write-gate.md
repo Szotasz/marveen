@@ -20,8 +20,8 @@
    - no DROP / ALTER / CREATE TABLE or VIEW on it, no trigger or index on it, no trigger that writes it.
    The real lock is a server-side mark on the row (HMACINBOUND1125); this rule is the text brake below.
 2. a file-level write of `store/claudeclaw.db` (and its `-wal`, `-shm`, `-journal`), an output option of `git`, `sort`,
-   `curl`, `wget` or `base64` that names it included, and a writer behind a wrapper (`timeout`, `nice`, `env`, ...) or an
-   assignment;
+   `curl`, `wget` or `base64` that names it included, a writer behind a wrapper (`timeout`, `nice`, `env`, `xargs`,
+   `arch`, ...) or an assignment, and the file a wrapper itself writes (`time -o`, `script`);
 3. a write of this install's gate wiring and autonomy levels: `.claude/settings.json`, `.claude/settings.local.json`,
    `scripts/hooks/`, `scripts/self-pace-gate.mjs`, `store/autonomy-config.json`, the main
    checkout's `.git/config`, `.git/packed-refs`, `.git/refs/remotes/`, `.git/hooks/`, and the user's `~/.gitconfig` and
