@@ -66,9 +66,9 @@ async function mainTick(answers: Record<string, Answer>): Promise<string[]> {
 /** A sub-agent on plan a, under pressure, the main agent on m. */
 async function subTick(answers: Record<string, Answer>): Promise<string[]> {
   const r = await runSubAgentRotation({
-    plans: [plan('m'), ...plans], mainAgentId: 'marveen', nowMs: Date.now(), state: { ...state, activePlanByAgent: { marveen: 'm' } },
+    plans: [plan('m'), ...plans], mainAgentId: 'marveen', mainPlanId: null, nowMs: Date.now(), state: { ...state, activePlanByAgent: { marveen: 'm' } },
     deps: {
-      listAgents: () => ['iris'], planOf: () => 'a', isRemote: () => false, isRunning: () => true, readToken: (s) => s,
+      listAgents: () => ['iris'], planOf: () => 'a', configUnreadable: () => false, isRemote: () => false, isRunning: () => true, takesPlanToken: () => true, readToken: (s) => s,
       probe: (token) => {
         const id = token.replace('S-', '')
         return probePlanUsage(token, { fetchImpl: async () => response(id === 'a' ? PRESSED : answers[id] ?? CALM) })
@@ -206,9 +206,9 @@ describe('the active plan keeps its own 30 minutes', () => {
 describe('two agents on one plan', () => {
   it('one short 429 seen by both in one tick does not mark the plan', async () => {
     const r = await runSubAgentRotation({
-      plans, mainAgentId: 'marveen', nowMs: T0, state: { activePlanByAgent: { marveen: 'b' }, plans: {} },
+      plans, mainAgentId: 'marveen', mainPlanId: null, nowMs: T0, state: { activePlanByAgent: { marveen: 'b' }, plans: {} },
       deps: {
-        listAgents: () => ['iris', 'zara'], planOf: () => 'a', isRemote: () => false, isRunning: () => true, readToken: (s) => s,
+        listAgents: () => ['iris', 'zara'], planOf: () => 'a', configUnreadable: () => false, isRemote: () => false, isRunning: () => true, takesPlanToken: () => true, readToken: (s) => s,
         probe: (token) => probePlanUsage(token, { fetchImpl: async () => response(SHORT) }), paneIdleSamples: async () => [true], warn: () => {},
       },
     })
@@ -218,7 +218,7 @@ describe('two agents on one plan', () => {
   it('the main agent after a sub-agent: the same', async () => {
     const own = { at: T0, ok: false, error: 'rate_limited', httpStatus: 429, headerless: true }
     vi.doMock('../web/claude-plan-subagent-wiring.js', () => ({ runSubAgentStage: async (_p: unknown, s: ClaudePlansState) => ({
-      lines: [], state: { ...s, plans: { ...s.plans, a: { observedAt: 0, source: 'probe', windows: {}, lastProbe: own } } },
+      lines: [], mainHandled: false, groupTargets: new Set(), state: { ...s, plans: { ...s.plans, a: { observedAt: 0, source: 'probe', windows: {}, lastProbe: own } } },
     }) }))
     const registry = await import('../web/claude-plans.js')
     const spy = vi.spyOn(registry, 'subAgentTokenPlanIds')

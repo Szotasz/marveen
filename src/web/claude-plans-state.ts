@@ -96,6 +96,49 @@ export interface ClaudePlansState {
   subAgents?: Record<string, SubAgentRotationRecord>
   /** PLANROTATEDEADLOCK1115: the dashboard-backend rotation's own bookkeeping. Absent = it never ran. */
   backend?: RotationBackendRecord
+  /** QUOTAROTGROUP1223: agents that share one token plan and switch together. Absent = nothing to remember. */
+  groups?: GroupRotationState
+}
+
+/**
+ * `waiting`: still on `from`. `moved`: came up on the target. `failed`: its plan field names the target, but it did not
+ * come up on it. `dropped`: it left the move (set by hand meanwhile, refused, not running) and is not taken again.
+ */
+export type GroupMemberState = 'waiting' | 'moved' | 'failed' | 'dropped'
+
+/**
+ * One group switch in progress. It may take several ticks (a busy member waits) and must survive a dashboard restart.
+ * Only the executor writes it, under the rotation lock and before the first member's plan field changes; the check,
+ * which also runs as a separate process, only reads it.
+ */
+export interface GroupMoveRecord {
+  from: string
+  target: string
+  /** Unix epoch ms. */
+  startedAt: number
+  /** Unix epoch ms after which the move is closed, whoever still waits. */
+  expiresAt: number
+  /** `probe`: nobody is on the target yet, the first member decides. `bulk`: the first one came up on it. */
+  phase: 'probe' | 'bulk'
+  /** Ticks in which a member was left waiting because its pane was busy. */
+  deferrals: number
+  members: Record<string, GroupMemberState>
+  /** Members in a row that did not come up on the target; one that did sets it back to 0. */
+  fails: number
+  /** The member being switched right now, or a failed probe on its way back: after a crash its field alone does not say. */
+  moving?: string
+}
+
+export interface GroupRotationState {
+  moves?: GroupMoveRecord[]
+  /** Plan id -> Unix epoch ms until which it is no target for a group: the members sent there first did not come up on it. */
+  failedTargets?: Record<string, number>
+  /** Agent -> Unix epoch ms until which it goes last in a group switch: it did not come up on a new plan. */
+  failedMembers?: Record<string, number>
+  /** Agent -> Unix epoch ms of its last switch as a group member (the group's minimum gap). */
+  movedAt?: Record<string, number>
+  /** Plan id -> the reasons already told to the owner while that plan keeps asking for a switch. */
+  notices?: Record<string, string[]>
 }
 
 export interface RotationBackendRecord {
@@ -161,6 +204,50 @@ function readBackend(v: unknown): RotationBackendRecord | undefined {
   return Object.keys(out).length ? out : undefined
 }
 
+const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const GROUP_MEMBER_STATES: readonly unknown[] = ['waiting', 'moved', 'failed', 'dropped']
+
+function readGroupMove(v: unknown): GroupMoveRecord | null {
+  if (!isPlainObject(v) || !isPlainObject(v.members)) return null
+  if (typeof v.from !== 'string' || typeof v.target !== 'string' || !isTime(v.startedAt) || !isTime(v.expiresAt)) return null
+  if (v.phase !== 'probe' && v.phase !== 'bulk') return null
+  if (!Object.values(v.members).every((m) => GROUP_MEMBER_STATES.includes(m))) return null
+  return {
+    from: v.from, target: v.target, startedAt: v.startedAt, expiresAt: v.expiresAt, phase: v.phase,
+    deferrals: isTime(v.deferrals) ? v.deferrals : 0,
+    fails: isTime(v.fails) ? v.fails : 0,
+    members: v.members as Record<string, GroupMemberState>,
+    ...(typeof v.moving === 'string' ? { moving: v.moving } : {}),
+  }
+}
+
+function readGroups(v: unknown): GroupRotationState | undefined {
+  if (!isPlainObject(v)) return undefined
+  const pick = <T>(x: unknown, ok: (y: unknown) => y is T): Record<string, T> =>
+    isPlainObject(x) ? Object.fromEntries(Object.entries(x).filter((e): e is [string, T] => ok(e[1]))) : {}
+  const isStrings = (y: unknown): y is string[] => Array.isArray(y) && y.every((s) => typeof s === 'string')
+  return compactGroups({
+    moves: Array.isArray(v.moves) ? v.moves.map(readGroupMove).filter((m): m is GroupMoveRecord => m !== null) : [],
+    failedTargets: pick(v.failedTargets, isTime),
+    failedMembers: pick(v.failedMembers, isTime),
+    movedAt: pick(v.movedAt, isTime),
+    notices: pick(v.notices, isStrings),
+  })
+}
+
+/** Leaves the empty parts out; undefined when nothing is left. */
+function compactGroups(g: GroupRotationState): GroupRotationState | undefined {
+  const parts = Object.entries(g).filter(([, v]) => v !== undefined && Object.keys(v as object).length > 0)
+  return parts.length ? (Object.fromEntries(parts) as GroupRotationState) : undefined
+}
+
+// Pure state transition (QUOTAROTGROUP1223): replace the given parts of the group bookkeeping.
+export function patchGroups(state: ClaudePlansState, patch: GroupRotationState): ClaudePlansState {
+  const { groups, ...rest } = state
+  const next = compactGroups({ ...groups, ...patch })
+  return next ? { ...rest, groups: next } : rest
+}
+
 export function readClaudePlansState(): ClaudePlansState {
   if (!existsSync(CLAUDE_PLANS_STATE_PATH)) return EMPTY_STATE
   try {
@@ -173,11 +260,13 @@ export function readClaudePlansState(): ClaudePlansState {
       : undefined
     const subAgents = readSubAgents(raw.subAgents)
     const backend = readBackend(raw.backend)
+    const groups = readGroups(raw.groups)
     return {
       activePlanByAgent, plans,
       ...(fleet ? { fleet } : {}),
       ...(subAgents ? { subAgents } : {}),
       ...(backend ? { backend } : {}),
+      ...(groups ? { groups } : {}),
     }
   } catch {
     return EMPTY_STATE

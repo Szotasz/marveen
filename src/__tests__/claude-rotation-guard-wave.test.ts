@@ -93,6 +93,7 @@ async function wave(ticks: number, unguarded = false) {
     rotationOn: () => true,
     now: () => Date.now(),
     lang: () => 'en' as const,
+    agents: { listAgents: () => [], planOf: () => null, configUnreadable: () => false, isRunning: () => false, paneIdle: async () => true, sleep: async () => {} },
   }
   const refused: number[] = []
   for (let i = 1; i <= ticks; i++) {
