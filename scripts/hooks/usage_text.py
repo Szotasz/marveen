@@ -67,6 +67,9 @@ def format_claude_usage(snapshot):
     if len(lines) == 1:
         reason = c.get("auth_error") or "nincs autoritatív adat, csak becslés lenne, de az sem elérhető"
         return f"Kvóta: nem mérhető ({reason})."
+    unseen = [label for key, label in WINDOW_LABELS if key in (c.get("windows_not_seen") or [])]
+    if unseen:
+        lines.append(f"- Ebből a forrásból nem látszik: {', '.join(unseen)}")
     return "\n".join(lines)
 
 

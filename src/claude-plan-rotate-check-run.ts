@@ -186,7 +186,9 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
     }
   } else {
     try {
-      const out = execFileSync('python3', [join(PROJECT_ROOT, 'scripts', 'usage-collect.py'), '--json'], {
+      // --host-login: the collector answers from the main agent's own session when that may be on another login
+      // (QUOTAAUTHHOST1222); the rotation keeps the reading it has always decided on.
+      const out = execFileSync('python3', [join(PROJECT_ROOT, 'scripts', 'usage-collect.py'), '--json', '--host-login'], {
         cwd: PROJECT_ROOT,
         encoding: 'utf-8',
         timeout: 30_000,

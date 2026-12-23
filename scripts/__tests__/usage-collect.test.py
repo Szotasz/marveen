@@ -27,6 +27,12 @@ uc = importlib.util.module_from_spec(_spec)  # type: ignore[arg-type]
 _spec.loader.exec_module(uc)  # type: ignore[union-attr]
 
 
+# The endpoint chain below is that of a main agent on the host's own login. Whatever .env or token file the checkout
+# running these tests has must not decide it: only TestMainAgentLogin runs the real decision.
+_real_main_agent_login = uc._main_agent_login
+uc._main_agent_login = lambda: "host"
+
+
 def _future_ts(**kwargs):
     return int((datetime.now(timezone.utc) + timedelta(**kwargs)).timestamp())
 
@@ -1227,7 +1233,7 @@ class TestSetupTokenInstall(unittest.TestCase):
              patch.object(uc, "_read_claude_statusline", return_value=(None, None)), \
              patch("urllib.request.urlopen", side_effect=urlopen), \
              patch.object(uc.subprocess, "run", side_effect=run):
-            result = uc.collect_claude()
+            result = uc.collect_claude(host_login=True)  # the plan rotation's reading (--host-login)
         self.assertEqual(calls, [("usage", "setup-tok"), ("headers", "setup-tok")])
         self.assertEqual(result["source"], "ratelimit_headers")
         self.assertEqual(result["windows"], {"five_hour": {"used_percent": 12.0}})
@@ -1363,10 +1369,272 @@ class TestExpiredKeychainLogin(unittest.TestCase):
              patch.object(uc, "_read_claude_statusline", return_value=(None, None)), \
              patch("urllib.request.urlopen", side_effect=urlopen), \
              patch.object(uc.subprocess, "run", side_effect=run):
-            result = uc.collect_claude()
+            result = uc.collect_claude(host_login=True)  # the plan rotation's reading (--host-login)
         self.assertEqual(calls, [("usage", "setup-tok"), ("headers", "setup-tok")])
         self.assertEqual(result["source"], "ratelimit_headers")
         self.assertEqual(result["windows"], self.OK["windows"])
+
+
+class TestMainAgentLogin(unittest.TestCase):
+    """QUOTAAUTHHOST1222: the usage endpoint answers for the HOST's own login. When the main agent may spend another one,
+    that answer (and its cache) must not reach the quota gate as a trusted reading. A throwaway install tree with FAKE
+    tokens; the network, the Keychain, node and the transcripts are stand-ins."""
+
+    USAGE = {"five_hour": {"utilization": 91.0, "resets_at": "2099-01-01T00:00:00Z"},
+             "seven_day": {"utilization": 40.0, "resets_at": "2099-01-02T00:00:00Z"},
+             "seven_day_opus": {"utilization": 30.0, "resets_at": "2099-01-02T00:00:00Z"}}
+    HEADERS = {"five_hour": {"used_percent": 12.0, "resets_at": 4070908800.0}}
+    FIVE = [{"kind": "five_hour", "percentUsed": 21, "resetsAt": "2099-01-01T00:00:00.000Z"}]
+    WEEK = [{"kind": "seven_day", "percentUsed": 79, "resetsAt": "2099-01-02T00:00:00.000Z"}]
+
+    def setUp(self):
+        p = patch.object(uc, "_main_agent_login", _real_main_agent_login)
+        p.start()
+        self.addCleanup(p.stop)
+        self.tmp = tempfile.mkdtemp(prefix="mainlogin-")
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        for d in ("store/mod-state", "agents/marveen", "agents/scout", "home/.claude"):
+            os.makedirs(os.path.join(self.tmp, d))
+        self._write("entry.js", "//")
+        self._write("home/.claude/.credentials.json", json.dumps({"claudeAiOauth": {"accessToken": "HOST-SENTINEL"}}))
+
+    def _path(self, rel):
+        return os.path.join(self.tmp, rel)
+
+    def _write(self, rel, text):
+        with open(self._path(rel), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _mod(self, agent="marveen", age_min=2.0, state="idle", limits=None, updated_min=None):
+        now_ms = datetime.now(timezone.utc).timestamp() * 1000
+        at = now_ms - age_min * 60_000
+        limits = self.FIVE + self.WEEK if limits is None else limits
+        history = [{"ts": at - 3_600_000, "reason": "turn.complete:done"}, {"ts": at - 1000, "reason": "turn.start"},
+                   {"ts": at, "reason": "turn.complete:done"}]
+        updated = at if updated_min is None else now_ms - updated_min * 60_000
+        # alive_at and read_at are fresh on an idle session too: neither is the age of the numbers.
+        self._write(f"store/mod-state/{agent}.json", json.dumps({
+            "agent": agent, "state": state, "alive_at": now_ms, "updated_at": updated, "history": history,
+            "usage": {"read_at": now_ms, "rateLimits": limits}}))
+
+    def _statusline(self, kinds=("five_hour",), **who):
+        self._write("store/.claude-rate-limits.json", json.dumps({
+            "written_at": datetime.now(timezone.utc).timestamp() - 120, **(who or {"cwd": self.tmp}),
+            "rate_limits": {k: {"used_percentage": 33, "resets_at": 4070908800} for k in kinds}}))
+
+    def _collect(self, env="", entry=None, usage_status=200, **kw):
+        """(result, who was asked with which token)"""
+        self._write(".env", env)
+        calls = []
+
+        def urlopen(req, timeout=10):
+            calls.append(("usage", req.headers["Authorization"].split(" ", 1)[1]))
+            if usage_status != 200:
+                raise urllib.error.HTTPError(req.full_url, usage_status, "x", {}, None)
+            resp = MagicMock()
+            resp.read.return_value = json.dumps(self.USAGE).encode()
+            resp.__enter__.return_value = resp
+            return resp
+
+        def run(argv, **k):
+            if argv[:1] == ["claude"]:
+                return subprocess.CompletedProcess(argv, 0, stdout="2.1.0 (Claude Code)\n", stderr="")
+            self.assertEqual(argv, ["node", self._path("entry.js")])  # never the token
+            calls.append(("headers", k["env"]["CLAUDE_RATELIMIT_TOKEN"]))
+            if isinstance(entry, BaseException):
+                raise entry
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(entry or {"ok": True, "windows": self.HEADERS}) + "\n", stderr="")
+
+        real_expanduser = os.path.expanduser
+        cred = self._path("home/.claude/.credentials.json")
+        with patch.object(uc, "STORE_DIR", self._path("store")), patch.object(uc, "REPO_ROOT", self.tmp), patch.object(uc, "ENV_PATH", self._path(".env")), \
+             patch.object(uc, "SETUP_TOKEN_PATH", self._path("store/.claude-oauth-token")), \
+             patch.object(uc, "OVERRIDES_PATH", self._path("store/config-overrides.json")), \
+             patch.object(uc, "PLANS_PATH", self._path("store/claude-plans.json")), \
+             patch.object(uc, "MOD_STATE_DIR", self._path("store/mod-state")), patch.object(uc, "AGENTS_DIR", self._path("agents")), \
+             patch.object(uc, "LATEST_PATH", self._path("store/usage-latest.json")), \
+             patch.object(uc, "STATUSLINE_PATH", self._path("store/.claude-rate-limits.json")), \
+             patch.object(uc, "RATELIMIT_ENTRY", self._path("entry.js")), patch.object(uc.sys, "platform", "linux"), \
+             patch.object(uc.os.path, "expanduser", side_effect=lambda p: cred if p.endswith(".credentials.json") else real_expanduser(p)), \
+             patch("urllib.request.urlopen", side_effect=urlopen), patch.object(uc.subprocess, "run", side_effect=run), \
+             patch.object(uc, "_collect_claude_estimate", return_value={"files_scanned": 0}):
+            result = uc.collect_claude(**kw)
+        text = json.dumps(result) + uc.render_summary({"generated_at_local": "x", "codex": {"ok": False}, "claude": result})
+        self.assertNotIn("SENTINEL", text)
+        return result, calls, text
+
+    FLEET_ENV = "CLAUDE_CODE_OAUTH_TOKEN=ENV-SENTINEL\n"
+
+    def test_a_main_agent_on_the_host_login_is_read_as_before(self):
+        self._mod()          # the free readings are there and fresh, and still not used
+        self._statusline()
+        for env in ("", "MAIN_AGENT_ID=marveen\nMAIN_AGENT_ISOLATED_CONFIG=0\nMAIN_AGENT_CONFIG_DIR=\n",
+                    "MAIN_AGENT_ISOLATED_CONFIG=1\n"):  # isolated without a fleet token keeps the shared root
+            result, calls, _ = self._collect(env)
+            self.assertEqual(calls, [("usage", "HOST-SENTINEL")], env)
+            self.assertEqual(sorted(result), ["ok", "provider", "source", "windows"])
+            self.assertEqual(result["source"], "authoritative")
+            self.assertEqual(result["windows"]["five_hour"]["used_percent"], 91.0)
+
+    def test_the_host_chain_keeps_its_fallbacks(self):
+        self._statusline()
+        result, _, text = self._collect(usage_status=403)
+        self.assertEqual(result["source"], "statusline")
+        self.assertNotIn("windows_not_seen", result)
+        self.assertNotIn("not visible", text)
+
+    def test_another_login_never_asks_the_endpoint_nor_reads_its_cache(self):
+        self._write("store/usage-latest.json", json.dumps({
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "claude": {"source": "authoritative", "windows": {"five_hour": {"used_percent": 91.0, "resets_at": 4070908800.0}}}}))
+        config = {
+            "an own config dir": ("MAIN_AGENT_CONFIG_DIR=/x\n", {}),
+            "an own config dir next to a fleet token": ("MAIN_AGENT_CONFIG_DIR=/x\n" + self.FLEET_ENV, {}),
+            "an own config dir set on the dashboard": ("", {"store/config-overrides.json": {"MAIN_AGENT_CONFIG_DIR": "/x"}}),
+            "a key-only install": ("ANTHROPIC_API_KEY=KEY-SENTINEL\n", {}),
+            "the main agent switched to a key": (self.FLEET_ENV, {"agents/marveen/agent-config.json": {"authMode": "api"}}),
+            "a custom provider": ("", {"agents/marveen/agent-config.json": {"customProvider": "p"}}),
+            "a renamed main agent on a key": ("MAIN_AGENT_ID=scout\n", {"agents/scout/agent-config.json": {"authMode": "api"}}),
+            "isolated with registered plans": ("MAIN_AGENT_ISOLATED_CONFIG=1\n", {"store/claude-plans.json": {}}),
+        }
+        for name, (env, files) in config.items():
+            with self.subTest(name):
+                for rel, content in files.items():
+                    self._write(rel, json.dumps(content))
+                result, calls, _ = self._collect(env)
+                self.assertEqual(calls, [])
+                self.assertEqual(result["source"], "estimate")  # untrusted: the gate stays open and says it is blind
+                self.assertNotIn("windows", result)
+                self.assertTrue(result["ok"])
+                self.assertIn("not asked", result["auth_error"])
+                for rel in files:
+                    os.remove(self._path(rel))
+
+    def test_the_dashboard_setting_wins_over_the_env_line(self):
+        self._write("store/config-overrides.json", json.dumps({"MAIN_AGENT_CONFIG_DIR": ""}))
+        self.assertEqual(self._collect("MAIN_AGENT_CONFIG_DIR=/x\n")[0]["source"], "authoritative")
+
+    def test_a_fleet_token_ends_in_one_header_call_with_that_token(self):
+        self._write("store/.claude-oauth-token", "FILE-SENTINEL\n")
+        for env, token in (("", "FILE-SENTINEL"), (self.FLEET_ENV, "ENV-SENTINEL"),
+                           (self.FLEET_ENV + "MAIN_AGENT_ISOLATED_CONFIG=1\n", "FILE-SENTINEL")):
+            result, calls, text = self._collect(env)
+            self.assertEqual(calls, [("headers", token)], env)
+            self.assertEqual(result["source"], "ratelimit_headers")
+            self.assertEqual(result["windows"], self.HEADERS)
+            self.assertIn("measured_at", result)
+            self.assertEqual(result["windows_not_seen"], ["seven_day", "seven_day_opus", "seven_day_sonnet"])
+            self.assertIn("not visible from this source: weekly, weekly (Opus / Fable-tier), weekly (Sonnet)", text)
+
+    def test_a_failed_header_call_is_not_repeated(self):
+        self._write("store/.claude-oauth-token", "FILE-SENTINEL")
+        for entry, reason in (({"ok": False, "reason": "invalid_token (HTTP 401)"}, "invalid_token (HTTP 401) (fleet token)"),
+                              ([], "unexpected entry output (fleet token)"),
+                              (subprocess.TimeoutExpired(["node"], 10, output="FILE-SENTINEL"), "TimeoutExpired")):
+            if entry == []:
+                entry = ["x"]
+            result, calls, _ = self._collect(self.FLEET_ENV, entry=entry)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(result["source"], "estimate")
+            self.assertEqual(result["ratelimit_headers_error"], reason)
+
+    def test_the_header_entry_not_built(self):
+        os.remove(self._path("entry.js"))
+        result, calls, _ = self._collect(self.FLEET_ENV)
+        self.assertEqual((calls, result["ratelimit_headers_error"]), ([], "dist/claude-ratelimit-reading.js not built"))
+
+    def test_the_free_readings_come_first_the_observer_before_the_statusline(self):
+        self._statusline()
+        for env in (self.FLEET_ENV, "MAIN_AGENT_CONFIG_DIR=/x\n"):
+            result, calls, _ = self._collect(env)
+            self.assertEqual((calls, result["source"]), ([], "statusline"))
+            self.assertEqual(result["windows"]["five_hour"]["used_percent"], 33)
+            self.assertIn("seven_day", result["windows_not_seen"])
+        self._mod()
+        for env in (self.FLEET_ENV, "MAIN_AGENT_CONFIG_DIR=/x\n"):
+            result, calls, text = self._collect(env)
+            self.assertEqual((calls, result["source"]), ([], "mod"))
+            self.assertEqual(result["windows"], {"five_hour": {"used_percent": 21, "resets_at": 4070908800.0},
+                                                 "seven_day": {"used_percent": 79, "resets_at": 4070995200.0}})
+            self.assertEqual(result["windows_not_seen"], ["seven_day_opus", "seven_day_sonnet"])
+            self.assertAlmostEqual(result["mod_age_minutes"], 2.0, places=1)
+            self.assertIn("weekly limit: 79.0% used", text)
+            self.assertNotIn("not visible from this source: 5-hour", text)
+
+    def test_a_reading_without_the_5_hour_window_goes_on_to_the_next_source(self):
+        self._mod(limits=self.WEEK)
+        result, calls, _ = self._collect(self.FLEET_ENV)
+        self.assertEqual((calls, result["source"]), ([("headers", "ENV-SENTINEL")], "ratelimit_headers"))
+        self._statusline()
+        result, calls, _ = self._collect(self.FLEET_ENV)
+        self.assertEqual((calls, result["source"]), ([], "statusline"))
+        self._statusline(kinds=("seven_day",))
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers")
+
+    def test_the_weekly_reading_stands_when_nothing_else_answers_and_says_so(self):
+        self._mod(limits=self.WEEK)
+        failed = {"ok": False, "reason": "rate_limited (HTTP 429)"}
+        for env, calls_wanted in ((self.FLEET_ENV, 1), ("MAIN_AGENT_CONFIG_DIR=/x\n", 0)):
+            for with_statusline in (False, True):  # another weekly-only reading does not replace the first
+                if with_statusline:
+                    self._statusline(kinds=("seven_day",))
+                result, calls, text = self._collect(env, entry=failed)
+                self.assertEqual((len(calls), result["source"]), (calls_wanted, "mod"))
+                self.assertEqual(result["windows"]["seven_day"]["used_percent"], 79)
+                self.assertEqual(result["windows_not_seen"][0], "five_hour")
+                self.assertIn("not visible from this source: 5-hour, ", text)
+                os.path.exists(self._path("store/.claude-rate-limits.json")) and os.remove(self._path("store/.claude-rate-limits.json"))
+
+    def test_a_statusline_from_another_folder_does_not_count(self):
+        for who in ({"cwd": self._path("agents/scout")}, {"cwd": None}, {"session_id": "s"}):
+            self._statusline(**who)
+            self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers", who)
+        os.symlink(self.tmp, self.tmp + "-link")
+        self.addCleanup(os.remove, self.tmp + "-link")
+        self._statusline(cwd=self.tmp + "-link")
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "statusline")
+
+    def test_only_the_main_agents_own_observer_file_counts(self):
+        self._mod(agent="scout")
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers")
+        self.assertEqual(self._collect(self.FLEET_ENV + "MAIN_AGENT_ID=scout\n")[0]["source"], "mod")
+        self._write("store/outside.json", open(self._path("store/mod-state/scout.json")).read())
+        self.assertEqual(self._collect(self.FLEET_ENV + "MAIN_AGENT_ID=../outside\n")[0]["source"], "ratelimit_headers")
+
+    def test_the_age_is_that_of_the_numbers(self):
+        # A running turn counts from its last event, an idle session from the end of its last turn.
+        for turn_end, updated, state, source in (
+                (9.5, 9.5, "idle", "mod"), (10.5, 1, "idle", "ratelimit_headers"), (-1, -1, "idle", "ratelimit_headers"),
+                (60, 9.5, "working", "mod"), (60, 10.5, "working", "ratelimit_headers"), (60, 9.5, "awaiting_approval", "mod")):
+            self._mod(age_min=turn_end, state=state, updated_min=updated)
+            self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], source, (turn_end, updated, state))
+        # An idle session with no finished turn (just restarted): its numbers have no known age.
+        self._write("store/mod-state/marveen.json", json.dumps({
+            "state": "idle", "updated_at": datetime.now(timezone.utc).timestamp() * 1000, "history": [{"ts": 1, "reason": "session.start"}],
+            "usage": {"rateLimits": self.FIVE + self.WEEK}}))
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers")
+
+    def test_unusable_observer_readings_are_dropped(self):
+        bad = [{"kind": "five_hour", "percentUsed": 99, "resetsAt": "2020-01-01T00:00:00Z"}, {"kind": "five_hour", "percentUsed": 99},
+               {"kind": "five_hour", "percentUsed": True, "resetsAt": "2099-01-01T00:00:00Z"}, {"kind": "spend", "percentUsed": 99, "resetsAt": "2099-01-01T00:00:00Z"}, "x"]
+        self._mod(limits=self.FIVE + bad)
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["windows"], {"five_hour": {"used_percent": 21, "resets_at": 4070908800.0}})
+        self._mod(limits=bad)
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers")
+        self._write("store/mod-state/marveen.json", "{half")
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers")
+
+    def test_the_plan_rotation_still_gets_the_host_login(self):
+        self._mod()
+        result, calls, _ = self._collect(self.FLEET_ENV + "MAIN_AGENT_ISOLATED_CONFIG=1\n", host_login=True)
+        self.assertEqual((calls, result["source"]), ([("usage", "HOST-SENTINEL")], "authoritative"))
+
+    def test_the_command_line_flag_reaches_the_reading(self):
+        for argv, expected in ((["x", "--json"], False), (["x", "--json", "--host-login"], True)):
+            with patch.object(uc.sys, "argv", argv), patch.object(uc, "collect_codex", return_value={}), \
+                 patch.object(uc, "collect_claude", return_value={}) as collect, patch("builtins.print"):
+                uc._run()
+            collect.assert_called_once_with(expected)
 
 
 class TestCodexSnapshotFreshness(unittest.TestCase):

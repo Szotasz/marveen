@@ -79,7 +79,12 @@ Where the numbers come from:
 - **Default subscription** (the fleet token / host login): the fresher of the statusLine block
   (`store/.claude-rate-limits.json`), the observer mod's readings and the usage collector's `store/usage-latest.json`.
   On a setup-token install only the collector gives numbers: switch on the `usage-collect` scheduled task. The
-  collector reads one token, the default one.
+  collector asks the usage endpoint with the host's own login only when the main agent surely spends that login.
+  Otherwise it takes the main agent's own observer file (`MAIN_AGENT_STATE_OBSERVER=1`), then the statusLine block, each
+  at most 10 minutes old and with its 5-hour window, and last, with the fleet token, one small Messages call for its rate-limit headers: at most
+  96 calls a day on the task's default 15-minute schedule. A reading
+  with only the weekly window stands when nothing after it answers. These sources carry no Opus or Sonnet weekly window;
+  the snapshot names what it does not see (`windows_not_seen`).
 - **Named subscription**: `store/claude-plans-state.json`. The plan rotation writes it (the active plan's reading, and
   the live probe of idle token plans), and so does the per-plan probe below. A plan with no fresh numbers gets no
   percentage notice.
