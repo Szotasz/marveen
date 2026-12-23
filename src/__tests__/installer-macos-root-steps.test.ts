@@ -53,6 +53,18 @@ describe('the root steps run no clone code', () => {
     expect(heredoc("/usr/bin/sudo /usr/bin/python3 -I -S - \"$@\" <<'MSW_PY'\n", 'MSW_PY')).toBe(WRITER)
   })
 
+  // BRIDGESSHDSTREAMLOCALMAC1207
+  it('the sshd step is embedded, byte-equal to scripts/sshd-streamlocal-lock.sh, under a clean environment', () => {
+    const call = `/usr/bin/sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --norc -c 's="$(/bin/cat)"; eval "$s"' sshd-streamlocal-lock.sh --user "$1" <<'SL_SH'\n`
+    expect(heredoc(call, 'SL_SH')).toBe(readFileSync(join(ROOT, 'scripts', 'sshd-streamlocal-lock.sh'), 'utf8'))
+  })
+
+  it('the sshd step is called once, before the reset', () => {
+    const calls = CODE.filter(({ l }) => l.trim() === 'sshd_lock_step').map(({ i }) => i)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toBeLessThan(RESET)
+  })
+
   it('every sudo in command position names /usr/bin/sudo (a PATH entry like ~/.bun/bin is the user\'s)', () => {
     // the Bridge derive step's own command-position rule, so the same lines are judged
     const bare = /(^\s*(?:(?:if|elif|while|until|then|do|else|!)\s+)?|\|\|?\s*|&&\s*|;\s*|\$\(\s*)sudo /

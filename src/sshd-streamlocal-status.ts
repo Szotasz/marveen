@@ -4,9 +4,12 @@
 // answers that question without root, with the support code's own non-root reading of sshd
 // (support-access-sshd-run.ts, support-access-sshd-nonroot.ts): a throwaway host key for `sshd -T`, the same answer
 // for `-f /etc/ssh/sshd_config`, every Include readable, and a running listener that read the files after their last
-// change. Without that proof the answer is `unknown`, never `closed`.
+// change. Without that proof the answer is `unknown`, never `closed`. On macOS (BRIDGESSHDSTREAMLOCALMAC1207) there is
+// no listener process: launchd starts a fresh sshd per connection, so the proof is the four launchd checks of
+// support-access-sshd-darwin.ts, and a drop-in is never "not read yet" (measured in a VM).
 //
-//   none     no sshd on this machine, or not Linux (the macOS path is not built yet): nothing to say
+//   none     no sshd on this machine, a Mac with nothing listening on port 22 (Remote Login off), or a system other
+//            than Linux and macOS: nothing to say
 //   closed   sshd's effective AllowStreamLocalForwarding for this user is local or no, and the listener runs with it
 //   open     it is yes/all/remote, or the files say local but the running listener has not read them yet
 //   unknown  sshd could not be asked, or its answer cannot be proven to be the one the listener uses
@@ -16,7 +19,8 @@
 //            (measured, 9.6p1), and the hint would otherwise repeat on every update after the step was run.
 import { join } from 'node:path'
 import { checkDaemon, pidfileOf, SSHD_MAIN_CONFIG, walkIncludes } from './support-access-sshd-nonroot.js'
-import { SSH_KEYGEN_PROGRAM, SSHD_PROBE_TIMEOUT_MS, SSHD_PROGRAM, type SshdProbeDeps } from './support-access-sshd-run.js'
+import { darwinPort22Listeners, NETSTAT_PROGRAM } from './support-access-sshd-darwin.js'
+import { askDarwinDaemon, SSH_KEYGEN_PROGRAM, SSHD_PROBE_TIMEOUT_MS, SSHD_PROGRAM, type SshdProbeDeps } from './support-access-sshd-run.js'
 
 export type StreamLocalStatus = 'none' | 'closed' | 'open' | 'unknown' | 'placed'
 
@@ -76,9 +80,15 @@ export async function streamLocalStatus(deps: Deps): Promise<StreamLocalStatus> 
 }
 
 async function ask(deps: Deps): Promise<StreamLocalStatus> {
-  if (deps.platform !== 'linux') return 'none'
+  const mac = deps.platform === 'darwin'
+  if (deps.platform !== 'linux' && !mac) return 'none'
   const version = await deps.run(SSHD_PROGRAM, ['-V'], SSHD_PROBE_TIMEOUT_MS)
   if (version.code === null) return 'none'
+  if (mac) {
+    // Every Mac ships sshd; with Remote Login off nothing listens, and an update need not talk about it.
+    const net = await deps.run(NETSTAT_PROGRAM, ['-an'], SSHD_PROBE_TIMEOUT_MS)
+    if (net.code === 0 && darwinPort22Listeners(net.stdout)?.length === 0) return 'none'
+  }
   if (!USER_NAME.test(deps.user.name)) return 'unknown'
   let keyDir: string | null = null
   try {
@@ -114,6 +124,7 @@ async function ask(deps: Deps): Promise<StreamLocalStatus> {
     const values = answers.map(streamLocalValue)
     if (values.some((v) => v === null)) return 'unknown'
     if (values.some((v) => !CLOSED_VALUES.has(v as string))) return 'open'
+    if (mac) return (await askDarwinDaemon(deps, walk.files)).ok ? 'closed' : 'unknown'
     const daemon = checkDaemon(deps.fs, pidfileOf(answers[0]), walk.files)
     if (daemon.ok) return 'closed'
     // The files close it, the running listener has not read them: open until a reload.

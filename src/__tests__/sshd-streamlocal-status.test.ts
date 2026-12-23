@@ -30,6 +30,12 @@ interface World {
   noListener?: boolean
   /** sshd -T fails */
   tFails?: boolean
+  /** macOS: what netstat -an says (default: launchd's pair on port 22); null: netstat fails */
+  netstat?: string | null
+  /** macOS: launchctl print-disabled says something else than enabled */
+  jobNotEnabled?: boolean
+  /** macOS: a config file is writable by others */
+  looseMode?: boolean
   /** the user's drop-in: the script's exact text, another text, or absent (default: another text) */
   dropIn?: 'exact' | 'other' | 'absent'
 }
@@ -83,6 +89,73 @@ function world(w: World) {
   return { deps, calls, removed }
 }
 
+// What a real Mac prints (the shapes pinned in support-access-sshd-darwin.test.ts).
+const PAIR = 'tcp4       0      0  *.22                   *.*                    LISTEN\ntcp6       0      0  *.22                   *.*                    LISTEN\n'
+const PLIST = JSON.stringify({
+  Label: 'com.openssh.sshd',
+  Program: '/usr/libexec/sshd-keygen-wrapper',
+  ProgramArguments: ['sshd-keygen-wrapper'],
+  inetdCompatibility: { Wait: false },
+  Sockets: { Listeners: { SockServiceName: 'ssh' } },
+})
+const JOB = [
+  'path = /System/Library/LaunchDaemons/ssh.plist',
+  'program = /usr/libexec/sshd-keygen-wrapper',
+  'arguments = {',
+  'sshd-keygen-wrapper',
+  '}',
+  'sockets = {',
+  '"Listeners" = {',
+  'service name = ssh',
+  '}',
+  '}',
+  'properties = inetd-compatible | system service',
+].join('\n')
+
+function macWorld(w: World) {
+  const base = world({ ...w, platform: 'darwin', noListener: true })
+  const run: SshdProbeDeps['run'] = async (file, args, ms) => {
+    const said = (stdout: string | null): ProgramResult => {
+      base.calls.push({ file, args })
+      return stdout === null ? { code: 1, stdout: '', stderr: '' } : { code: 0, stdout, stderr: '' }
+    }
+    if (file.endsWith('/netstat')) return said(w.netstat === undefined ? PAIR : w.netstat)
+    if (file.endsWith('/plutil')) return said(PLIST)
+    if (args[0] === 'print-disabled') return said(`"com.openssh.sshd" => ${w.jobNotEnabled ? 'disabled' : 'enabled'}`)
+    if (file.endsWith('/launchctl')) return said(JOB)
+    return base.deps.run(file, args, ms)
+  }
+  const fs = { ...base.deps.fs, owner: () => ({ uid: 0, mode: w.looseMode ? 0o666 : 0o644 }) }
+  return { ...base, deps: { ...base.deps, run, fs } }
+}
+
+describe('streamLocalStatus on macOS', () => {
+  it('closed: local, and the four launchd checks hold (no pidfile is looked for)', async () => {
+    expect(await streamLocalStatus(macWorld({}).deps)).toBe('closed')
+  })
+  it('open: sshd says yes, for either address', async () => {
+    expect(await streamLocalStatus(macWorld({ values: { '127.0.0.1': 'yes' } }).deps)).toBe('open')
+    expect(await streamLocalStatus(macWorld({ values: { '127.0.0.1': 'local', '198.51.100.7': 'yes' } }).deps)).toBe('open')
+  })
+  it('none: nothing listens on port 22 (Remote Login off), and sshd is not asked', async () => {
+    const w = macWorld({ netstat: 'tcp4 0 0 127.0.0.1.3420 *.* LISTEN\n', values: { '127.0.0.1': 'yes' } })
+    expect(await streamLocalStatus(w.deps)).toBe('none')
+    expect(w.calls.some((c) => c.args[0] === '-T')).toBe(false)
+  })
+  it('netstat gives no answer: not none; open stays open, local is unknown', async () => {
+    expect(await streamLocalStatus(macWorld({ netstat: null, values: { '127.0.0.1': 'yes' } }).deps)).toBe('open')
+    expect(await streamLocalStatus(macWorld({ netstat: null }).deps)).toBe('unknown')
+  })
+  it('unknown, never closed: a check on the daemon or the files does not hold', async () => {
+    expect(await streamLocalStatus(macWorld({ jobNotEnabled: true }).deps)).toBe('unknown')
+    expect(await streamLocalStatus(macWorld({ looseMode: true }).deps)).toBe('unknown')
+    expect(await streamLocalStatus(macWorld({ netstat: PAIR + 'tcp4 0 0 127.0.0.1.22 *.* LISTEN\n' }).deps)).toBe('unknown')
+  })
+  it('placed: the same unprovable answers with our own drop-in intact', async () => {
+    expect(await streamLocalStatus(macWorld({ jobNotEnabled: true, dropIn: 'exact' }).deps)).toBe('placed')
+  })
+})
+
 describe('streamLocalValue', () => {
   it('reads the first allowstreamlocalforwarding line, lower case', () => {
     expect(streamLocalValue('port 22\nallowstreamlocalforwarding Local\nallowstreamlocalforwarding yes\n')).toBe('local')
@@ -129,11 +202,11 @@ describe('streamLocalStatus', () => {
     expect(await streamLocalStatus(w.deps)).toBe('unknown')
     expect(w.calls.some((c) => c.args.includes('-T'))).toBe(false)
   })
-  it('none: no sshd, or not Linux', async () => {
+  it('none: no sshd, or neither Linux nor macOS', async () => {
     expect(await streamLocalStatus(world({ versionCode: null }).deps)).toBe('none')
-    const mac = world({ platform: 'darwin' })
-    expect(await streamLocalStatus(mac.deps)).toBe('none')
-    expect(mac.calls).toEqual([])
+    const other = world({ platform: 'freebsd' })
+    expect(await streamLocalStatus(other.deps)).toBe('none')
+    expect(other.calls).toEqual([])
   })
   it('asks sshd with the throwaway host key, for this user, both addresses, and the named main file', async () => {
     const w = world({})

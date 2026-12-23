@@ -26,12 +26,12 @@
 // Include (100-macos.conf includes /etc/ssh/crypto.conf, measured), which the
 // walk follows with its depth limit and its cycle guard.
 //
-// Not relied on, stated: whether an edited drop-in applies to the NEXT
-// connection without anything else was not measured (writing a drop-in needs
-// root). Every connection is a fresh process, so a reload check would have
-// nothing to compare against; the configuration is read by the process that
-// serves the connection. Remote Login's "only these users" list is not looked
-// at: it decides nothing here, and is never reported as an allow (Dani F2).
+// A drop-in applies to the NEXT connection without a reload: measured in a
+// 15.7.7 VM (BRIDGESSHDSTREAMLOCALMAC1207), where an already open connection
+// kept its old setting until it ended. Every connection is a fresh process, so
+// a reload check would have nothing to compare against. Remote Login's "only
+// these users" list is not looked at: it decides nothing here, and is never
+// reported as an allow (Dani F2).
 import type { NonRootProblem } from './support-access-sshd-nonroot.js'
 
 export const DARWIN_SSH_PLIST = '/System/Library/LaunchDaemons/ssh.plist'
@@ -113,9 +113,9 @@ export function darwinJobCheck(text: string | null): DarwinCheck {
   return OK
 }
 
-/** D4: `netstat -an`: the listeners on port 22 are exactly launchd's pair, tcp4 *.22 and tcp6 *.22. */
-export function darwinListenersCheck(text: string | null): DarwinCheck {
-  if (text === null) return UNKNOWN
+/** The listeners on port 22 in `netstat -an`, sorted, as "tcp4 *.22"; null when netstat gave no answer. */
+export function darwinPort22Listeners(text: string | null): string[] | null {
+  if (text === null) return null
   const on22: string[] = []
   for (const raw of text.split('\n')) {
     const cols = raw.trim().split(/\s+/)
@@ -124,7 +124,12 @@ export function darwinListenersCheck(text: string | null): DarwinCheck {
     // after a colon is counted as well: a listener in a form this did not expect must count, not slip past.
     if (/[.:]22$/.test(cols[3])) on22.push(cols[0] + ' ' + cols[3])
   }
-  return on22.sort().join(',') === 'tcp4 *.22,tcp6 *.22' ? OK : UNKNOWN
+  return on22.sort()
+}
+
+/** D4: `netstat -an`: the listeners on port 22 are exactly launchd's pair, tcp4 *.22 and tcp6 *.22. */
+export function darwinListenersCheck(text: string | null): DarwinCheck {
+  return darwinPort22Listeners(text)?.join(',') === 'tcp4 *.22,tcp6 *.22' ? OK : UNKNOWN
 }
 
 /** B1 on macOS, Dani 78522 (2): what the walk read belongs to root and is writable by nobody else. */

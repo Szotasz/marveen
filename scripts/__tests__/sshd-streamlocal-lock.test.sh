@@ -22,11 +22,15 @@ BIN="$T/bin"; mkdir -p "$BIN"
 cat > "$BIN/sshd" <<'EOF'
 #!/usr/bin/env bash
 # -t: rc STUB_T_RC. -T: the pidfile, plus for -C user=U,..,addr=A the effective AllowStreamLocalForwarding:
+# STUB_NOKEYS=1: without -h, -t and -T refuse as a Mac's sshd does before its first login (no host keys).
 # STUB_EARLY (an earlier Match block's value, any address), STUB_OUTSIDE (only for 198.51.100.7), else local when our
 # drop-in for U is in place and the main file reads the folder, else yes. STUB_T_FAIL=1: -T exits 255.
 echo "sshd $*" >> "$SL_ROOT/../calls.log"
+if [ "${STUB_NOKEYS:-0}" = 1 ]; then
+  case " $* " in *" -h "*) ;; *) echo "sshd: no hostkeys available -- exiting." >&2; exit 1 ;; esac
+fi
 case "$1" in
-  -t) exit "${STUB_T_RC:-0}" ;;
+  -t) [ -z "${STUB_T_SAY:-}" ] || echo "$STUB_T_SAY" >&2; exit "${STUB_T_RC:-0}" ;;
   -T)
     [ "${STUB_T_FAIL:-0}" = 1 ] && exit 255
     echo "port 22"
@@ -51,14 +55,23 @@ case "$1" in
   reload) [ "$2" = "${STUB_UNIT:-none}" ] && [ -n "$LISTENER_PID" ] && kill -HUP "$LISTENER_PID" ;;
 esac
 EOF
-chmod +x "$BIN/sshd" "$BIN/systemctl"
-export PATH="$BIN:$PATH" SL_SSHD="$BIN/sshd" SL_RELOAD_WAIT=6
+cat > "$BIN/keygen" <<'EOF'
+#!/usr/bin/env bash
+echo "keygen $*" >> "$SL_ROOT/../calls.log"
+[ "${STUB_KEYGEN_RC:-0}" = 0 ] || exit "$STUB_KEYGEN_RC"
+while [ $# -gt 0 ]; do if [ "$1" = -f ]; then echo key > "$2"; fi; shift; done
+EOF
+chmod +x "$BIN/sshd" "$BIN/systemctl" "$BIN/keygen"
+mkdir -p "$T/keytmp"
+# SL_OS: the cases below are the same on a Mac and on Linux; the macOS ones set Darwin themselves.
+export PATH="$BIN:$PATH" SL_SSHD="$BIN/sshd" SL_RELOAD_WAIT=6 SL_OS=Linux SL_KEYGEN="$BIN/keygen" SL_KEYTMP="$T/keytmp"
 
 fresh() { # a new throwaway root with the stock Ubuntu shape: Include at the top, settings after it
   rm -rf "$T/r" "$T/calls.log"; R="$T/r"; export SL_ROOT="$R"
   mkdir -p "$R/etc/ssh/sshd_config.d" "$R/run"
   printf 'Include /etc/ssh/sshd_config.d/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\n' > "$R/etc/ssh/sshd_config"
-  unset STUB_T_RC STUB_EARLY STUB_OUTSIDE STUB_T_FAIL STUB_UNIT
+  export SL_OS=Linux
+  unset STUB_NOKEYS STUB_KEYGEN_RC STUB_T_SAY STUB_T_RC STUB_EARLY STUB_OUTSIDE STUB_T_FAIL STUB_UNIT
 }
 listener() { # $1: rewrite the pidfile on HUP (1) or ignore it (0)
   stop_listener
@@ -164,6 +177,36 @@ check "systemd: reloaded through the unit, confirmed" '[ "$rc" = 0 ] && grep -q 
 fresh; listener 0
 run --user "$ME"
 check "the daemon does not rewrite its pidfile: exit 1, drop-in stays (valid)" '[ "$rc" = 1 ] && printf "%s" "$out" | grep -q "did not confirm" && [ -f "$(F)" ]'
+
+# --- macOS (BRIDGESSHDSTREAMLOCALMAC1207) ----------------------------------------------------------------------------
+mac() { fresh; stop_listener; export SL_OS=Darwin; printf 'Include /etc/ssh/sshd_config.d/*\n' > "$R/etc/ssh/sshd_config"; }
+keys_left() { ls -A "$T/keytmp"; }
+mac
+run --user "$ME"
+check "macOS: exit 0, the exact drop-in, the next connection reads it" '[ "$rc" = 0 ] && [ "$(cat "$(F)")" = "$WANT" ] && printf "%s" "$out" | grep -q "a fresh sshd for every connection"'
+check "macOS: host keys are there, no throwaway key" '! grep -q "^keygen" "$T/calls.log" && ! grep -q -- " -h " "$T/calls.log"'
+run --user "$ME"
+check "macOS: a second run changes nothing" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "nothing to change"'
+mac; export STUB_NOKEYS=1
+run --user "$ME"
+check "macOS, no host keys yet: exit 0, the exact drop-in" '[ "$rc" = 0 ] && [ "$(cat "$(F)")" = "$WANT" ]'
+check "macOS, no host keys yet: a throwaway key, gone afterwards" 'grep -q "^keygen .*$T/keytmp/" "$T/calls.log" && [ -z "$(keys_left)" ]'
+check "macOS, no host keys yet: none was put into /etc/ssh" '[ "$(ls -A "$R/etc/ssh" | tr "\n" " ")" = "sshd_config sshd_config.d " ]'
+mac; export STUB_NOKEYS=1 STUB_KEYGEN_RC=1
+run --user "$ME"
+check "macOS, the throwaway key cannot be made: exit 1, nothing written, no key left" '[ "$rc" = 1 ] && [ ! -e "$(F)" ] && [ -z "$(keys_left)" ]'
+mac; export STUB_NOKEYS=1 STUB_EARLY=yes
+run --user "$ME"
+check "macOS, no host keys, an earlier block wins: taken back, no key left" '[ "$rc" = 1 ] && [ ! -e "$(F)" ] && [ -z "$(keys_left)" ]'
+mac; export STUB_T_RC=1 STUB_T_SAY="Bad configuration option: x"
+run --user "$ME"
+check "macOS, sshd -t rejects for another reason: taken back, no throwaway key" '[ "$rc" = 1 ] && [ ! -e "$(F)" ] && ! grep -q "^keygen" "$T/calls.log" && printf "%s" "$out" | grep -q "Bad configuration option"'
+mac; listener 1
+run --user "$ME"
+check "macOS with an sshd of its own (a pidfile): reloaded and confirmed" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "sshd reloaded"'
+fresh; stop_listener; export STUB_NOKEYS=1
+run --user "$ME"
+check "Linux without host keys: still refused, no throwaway key" '[ "$rc" = 1 ] && [ ! -e "$(F)" ] && ! grep -q "^keygen" "$T/calls.log"'
 
 printf '\n%d passed, %d failed\n' "$pass" "$failn"
 [ "$failn" = 0 ]
