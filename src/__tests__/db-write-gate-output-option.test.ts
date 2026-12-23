@@ -389,3 +389,120 @@ describe('a wrapper whose options are written in a GNU form', () => {
     expect(rest('nice - cp a')).toEqual(['-', 'cp', 'a'])
   })
 })
+
+// A wrapper whose options are not in the table (none of these is on a Mac): the command may start at any of its words, and a
+// word with a blank in it may be a text it hands to a shell.
+describe('the remaining wrappers, and a program whose name holds a `=`', () => {
+  it.each([
+    'lockf /tmp/l cp a store/claudeclaw.db',
+    'lockf -kst 5 /tmp/l cp a store/claudeclaw.db',
+    // lockf removes its lock file when it is done
+    'lockf store/claudeclaw.db ls',
+    'lockf -t 5 store/claudeclaw.db ls',
+    'sandbox-exec -p x cp a store/claudeclaw.db',
+    'sandbox-exec -D a=b -f p cp a store/claudeclaw.db',
+    'sandbox-exec -n no-network cp a store/claudeclaw.db',
+    'gxargs -n 1 cp a store/claudeclaw.db',
+    'gxargs -in cp a store/claudeclaw.db',
+    'flock /tmp/l cp a store/claudeclaw.db',
+    'flock -nE 3 /tmp/l cp a store/claudeclaw.db',
+    'flock /tmp/l -c "cp a store/claudeclaw.db"',
+    'flock /tmp/l -c "ls; cp a store/claudeclaw.db"',
+    'flock /tmp/l timeout 5 cp a store/claudeclaw.db',
+    'flock /tmp/l env -S "cp a store/claudeclaw.db"',
+    'nice flock /tmp/l cp a store/claudeclaw.db',
+    'flock /tmp/l ./cp a store/claudeclaw.db',
+    'flock /tmp/l a=b/cp a store/claudeclaw.db',
+    'D=store/claudeclaw.db; flock /tmp/l cp a $D',
+    'D=store/claudeclaw.db; flock /tmp/l -c "cp a $D"',
+    'watch -n 5 cp a store/claudeclaw.db',
+    'watch "cp a store/claudeclaw.db"',
+    'watch "ls && cp a store/claudeclaw.db"',
+    'chrt -f 5 cp a store/claudeclaw.db',
+    'taskset -c 0 cp a store/claudeclaw.db',
+    'chroot --userspec=a /x cp a store/claudeclaw.db',
+    'setarch x86_64 -R cp a store/claudeclaw.db',
+    'linux32 cp a store/claudeclaw.db',
+    'linux64 cp a store/claudeclaw.db',
+    'runuser -u x -- cp a store/claudeclaw.db',
+    'runuser -l x -c "cp a store/claudeclaw.db"',
+    'su x -c "cp a store/claudeclaw.db"',
+    'su -c "cp a store/claudeclaw.db" x',
+    'unbuffer -p cp a store/claudeclaw.db',
+    'parallel -j 4 cp a store/claudeclaw.db',
+    'parallel cp a ::: store/claudeclaw.db',
+    'parallel "cp a {}" ::: store/claudeclaw.db',
+    'parallel ::: "cp a store/claudeclaw.db"',
+    'strace -e trace=file cp a store/claudeclaw.db',
+    'strace -f -o store/claudeclaw.db ls',
+    'strace -ostore/claudeclaw.db ls',
+    'strace -fo store/claudeclaw.db ls',
+    'strace --output=store/claudeclaw.db ls',
+    'strace --output store/claudeclaw.db ls',
+    'parallel --joblog store/claudeclaw.db ls ::: a',
+    'parallel --results=store/claudeclaw.db ls ::: a',
+    'flock /tmp/l time -o store/claudeclaw.db ls',
+    'busybox cp a store/claudeclaw.db',
+    'busybox nice cp a store/claudeclaw.db',
+    'script -qc "ls; cp a store/claudeclaw.db" /dev/null',
+    // only the shell's own prefixes, env and sudo take `X=1` for a variable; behind the others it is the program
+    'nice a=b/cp a store/claudeclaw.db',
+    'timeout 5 a=b/cp a store/claudeclaw.db',
+    'nohup a=b/cp a store/claudeclaw.db',
+    'stdbuf -o L a=b/cp a store/claudeclaw.db',
+    '/usr/bin/time a=b/cp a store/claudeclaw.db',
+    'time nice a=b/cp a store/claudeclaw.db',
+    'noglob a=b/cp a store/claudeclaw.db',
+    'time X=1 cp a store/claudeclaw.db',
+    'nocorrect X=1 cp a store/claudeclaw.db',
+    'repeat 1 X=1 cp a store/claudeclaw.db',
+    'coproc X=1 cp a store/claudeclaw.db',
+    'nice env X=1 cp a store/claudeclaw.db',
+    // behind two of them the shells differ (measured on bash 3.2 and zsh): either reading denies
+    'time time a=b/cp a store/claudeclaw.db',
+    '! time a=b/cp a store/claudeclaw.db',
+    'coproc time a=b/cp a store/claudeclaw.db',
+    '! time X=1 cp a store/claudeclaw.db',
+    'time nocorrect X=1 cp a store/claudeclaw.db',
+  ])('is denied: %s', (command) => {
+    expect(denied(command)).toBe(true)
+    expect(denied(command, root, true)).toBe(true)
+  })
+
+  it.each([
+    'lockf /tmp/l ls store/claudeclaw.db',
+    'lockf -t 5 /tmp/l sqlite3 -readonly store/claudeclaw.db "select 1"',
+    'sandbox-exec -p x ls store/claudeclaw.db',
+    'flock /tmp/l ls -la store/claudeclaw.db',
+    'flock /tmp/l ls -lo store/claudeclaw.db',
+    'flock /tmp/l ls /tmp/ store/claudeclaw.db',
+    'flock /tmp/l sqlite3 -readonly store/claudeclaw.db "select 1"',
+    'flock /tmp/l -c "sqlite3 -readonly store/claudeclaw.db \'select 1\'"',
+    'watch -n 5 ls -la store/claudeclaw.db',
+    'watch "ls -la store/claudeclaw.db | tail -1"',
+    'taskset -c 0 grep -c x store/claudeclaw.db',
+    'su x -c "ls store/claudeclaw.db"',
+    'strace -f -o /tmp/o ls store/claudeclaw.db',
+    'parallel ls ::: store/claudeclaw.db',
+    'busybox ls store/claudeclaw.db',
+    'script -qc "ls; ls store/claudeclaw.db" /dev/null',
+    'time X=1 ls store/claudeclaw.db',
+    'time X=/tmp/a ls store/claudeclaw.db',
+    '! time X=1 ls store/claudeclaw.db',
+    'if true; then time X=/tmp/a ls store/claudeclaw.db; fi',
+    'nice ls a=b store/claudeclaw.db',
+  ])('a reader there stays free: %s', (command) => {
+    expect(denied(command)).toBe(false)
+  })
+
+  it('a line with too many words to try is denied, and takes no long time', () => {
+    const start = Date.now()
+    const db = 'store/claudeclaw.db'
+    for (const n of [250, 4000]) {
+      for (const c of [`flock /tmp/l ls ${'a '.repeat(n)}${db}`, `watch ${'nice '.repeat(n)}ls ${db}`, `watch ${'env -S '.repeat(n)}ls ${db}`]) expect(denied(c), c.slice(0, 30)).toBe(true)
+    }
+    for (const c of [`flock /tmp/l ls ${'a '.repeat(190)}${db}`, `watch ${'nice '.repeat(190)}ls ${db}`, `${'watch '.repeat(190)}ls ${db}`, `watch ${'env -S '.repeat(90)}ls ${db}`,
+      `ls ${'a '.repeat(4000)}${db}`, `nice ls ${'a '.repeat(4000)}${db}`]) expect(denied(c), c.slice(0, 30)).toBe(false)
+    expect(Date.now() - start).toBeLessThan(20_000)
+  }, 60_000)
+})
