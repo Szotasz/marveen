@@ -596,8 +596,10 @@ function findPatterns(own) {
     const here = open.at(-1)
     if (w && /(?:path|wholename)['"]?$/.test(own[i - 1] ?? '') && FIND_HEAD_RX.test(here)
       && !/ -(?:exec|ok)(?:dir)? /.test(here)) found.add(i)
-    const plain = w?.replace(QUOTED_RX, (q) => bareWord(q).replace(/[\s()`;|&]/g, '_')) ?? '_'
-    for (const part of plain.split(/([()`;|]|(?<![<>])&)/)) {
+    const plain = w?.replace(QUOTED_RX, (q) => bareWord(q).replace(/[\s()`;|&$]/g, '_')) ?? '_'
+    // the `;` in `${x:-;find ...}` starts no command
+    if (opensExpansion(plain)) return found
+    for (const part of plain.split(/([()`;]|(?<!>)\||(?<![<>])&)/)) {
       if (part === '`') return found
       if (part === '(') open.push('')
       else if (part !== ')') open.push(/^[;|&]$/.test(part) ? (open.pop(), '') : open.pop() + part)
@@ -710,16 +712,31 @@ function withoutTextPatterns(seg) {
 
 /** For each segment: is it only a part of its command, so that what it reads is not settled by its own words? The segments
  *  are cut at an escaped `;` too and the shell does not cut there: the piece after one belongs to the program before it
- *  (`cat -- x\; find . -path ...` is a cat), and the piece before one is a find whose -files0-from may still come, in
- *  plain words or from an expansion. */
-function partsOfCommand(segs) {
-  const cut = segs.map((s) => /(?<!\\)(?:\\\\)*\\$/.test(s))
-  const opens = []
+ *  (`cat -- x\; find . -path ...` is a cat), and the piece before one is a find whose -files0-from may still come. In
+ *  `\;;` the second one does cut. The naive split also cuts inside quotes and redirections: there the rest is not known.
+ *  Both splits cut in `${x:-;find ...}`, the naive one after the `>` of `>&find` too. A command that names -files0-from
+ *  takes its folders from elsewhere: every piece is in doubt. */
+function partsOfCommand({ segs, seps, quoteAware }) {
+  if (segs.some((s) => /files0/.test(bareWord(s)))) return segs.map(() => true)
+  const cut = segs.map((s, i) => seps?.[i] !== ';;' && /(?<!\\)(?:\\\\)*\\$/.test(s))
+  const open = []
   for (let i = segs.length - 2; i >= 0; i--) {
-    opens[i] = cut[i] && (opens[i + 1] || /files0|[$`]|\{(?!\})/.test(segs[i + 1]) || /files0/.test(bareWord(segs[i + 1])))
+    open[i] = cut[i] && (!quoteAware || open[i + 1] || !segs[i + 1].split(/\s+/).every((w) => PLAIN_AFTER_FIND_RX.test(w)))
   }
-  return segs.map((_, i) => Boolean(cut[i - 1] || opens[i]))
+  const inside = segs.findIndex((s) => opensExpansion(s.replace(QUOTED_RX, '')))
+  return segs.map((_, i) => Boolean(cut[i - 1] || open[i] || /[<>]$/.test(segs[i - 1] ?? '') || (inside >= 0 && i > inside)))
 }
+
+/** Does a `${` in this text (quotes removed) stay open at its end? */
+function opensExpansion(text) {
+  let depth = 0
+  for (const [m] of text.matchAll(/\$\{|\}/g)) depth = m === '}' ? Math.max(0, depth - 1) : depth + 1
+  return depth > 0
+}
+
+/** What may follow a find's `\;` and leaves no doubt about a -files0-from: plain words, `{}`, a closing parenthesis, a
+ *  redirection of the messages. No quote, expansion, brace list or glob. */
+const PLAIN_AFTER_FIND_RX = /^(?:[\w.,/:=@%+-]*\\?|\{\}\\?|\\?\)+|[2&]>\/dev\/null|2>&1)$/
 
 /** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
  *  `part`: partsOfCommand. */
@@ -6085,7 +6102,7 @@ function decide(toolName, toolInput, opts = {}) {
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
-    const parts = partsOfCommand(protSegs)
+    const parts = partsOfCommand(protSplit)
     for (const [idx, seg] of protSegs.entries()) {
       protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)

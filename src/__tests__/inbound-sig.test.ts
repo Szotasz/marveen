@@ -330,6 +330,9 @@ describe('guards on the source', () => {
     "find . -type f -not -path './.git/*' -exec ls -la {} \\;",
     "find . '-path' './node_modules/*' -prune -o -name '*.ts' -exec grep -l foo {} \\; | head",
     "find . -not -path './.git/*' -exec grep -q x {} \\; -exec ls {} \\; -print; echo $HOME",
+    "find . -not -path './.git/*' -exec grep x {} \\; 2>/dev/null | head -n $N", "x=$(find . -not -path './.git/*' -exec ls {} \\;)",
+    "find . -name a -exec ls {} \\;; find . -not -path './.git/*'", 'find ${D} "${E%/}" -not -path \'./.git/*\'',
+    "echo a\\\\; find . -not -path './.git/*'", "echo ${D%/}; find ${D%/} -not -path './.git/*' | head; echo \"$(date)\"",
   ])('a harmless pattern is free: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(false)
   })
@@ -371,7 +374,19 @@ describe('guards on the source', () => {
     "find -path './node_modules/*' -exec true {} \\; -exec true {} \\; -files0''-from - -exec cat {} +",
     "find -path './node_modules/*' -exec true {} \\; $F - -exec cat {} +",
     "find -path './node_modules/*' -exec true {} \\; -files{0-from,} -exec cat {} +",
+    "find -path './node_modules/*' -exec true {} \\; -fi''les0-from - -exec cat {} +",
+    "find -path './node_modules/*' -not -name x\\; -not -newer <(:;) -files0-from - -exec cat {} +",
+    "find -path './node_modules/*' -not -name x\\; -newer <(true|true) $F - -exec cat {} +",
+    "find -path './node_modules/*' -not -name x\\; -not -name -files{},0}-from - -exec cat {} +",
+    "find -path './node_modules/*' -not -name x\\; `cat f` - -exec cat {} +",
+    "find -path './node_modules/*' -not -name x\\&&>/dev/null $F - -exec cat {} +",
+    `echo "$(date)"; find -path './node_modules/*' -not -name x\\; 2>&1 -files0-from - -exec cat {} +`,
+    `echo "$(date)"; find -path './node_modules/*' -not -name x\\; &>/dev/null $F - -exec cat {} +`,
+    `echo "$(date)"; find -path './node_modules/*' -not -name x\\; -not -name 'a;b' $F - -exec cat {} +`,
+    "find -newer <(:;) -path './node_modules/*' -files0-from - -exec cat {} +",
     'cat -- x\\; find . -path /pro?/self/root/x/.inb*',
+    'cat -- ${x:-;find . -path /pro?/self/root/x/.inb* }', 'cat -- ${x:- ${y};find . -path /pro?/self/root/x/.inb* }',
+    "cat -- }${x:- ${y:-z}'}';find . -path /pro?/self/root/x/.inb* }", 'cat -- >|find . -path /pro?/self/root/x/.inb*', `echo "$(date)"; cat -- >&find . -path /pro?/self/root/x/.inb*`,
     // grep: the options that pick files, unquoted, a substitution, not the command itself
     "grep -r --include='.*' x .", "grep -r --include '.*' x .", 'grep -r --include ".*" x .',
     "grep -r --exclude '.*' x .", "grep -r --exclude-dir '.*' x .", "grep -r $'\\x2d-include' '.*' .",
