@@ -490,7 +490,13 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
 
   CHAN_DIR="$AGENT_DIR/.claude/channels/$AGENT_PROVIDER"
   BOT_TOKEN=$(grep "$TOKEN_VAR" "$CHAN_DIR/.env" 2>/dev/null | cut -d= -f2- | head -1)
-  MODEL=$(python3 -c "import json; d=json.load(open('$AGENT_DIR/agent-config.json')); print(d.get('model','claude-haiku-4-5'))" 2>/dev/null || echo "claude-haiku-4-5")
+  # MODELLATEST1223: "latest:<family>" is a choice, not a model id. The model its last start settled on is recorded beside
+  # it (src/web/latest-model.ts); without a usable record the family name itself is an alias the CLI knows.
+  MODEL=$(python3 -c "exec('''import json; d=json.load(open('$AGENT_DIR/agent-config.json')); m=d.get('model','claude-haiku-4-5')
+if str(m).startswith('latest:'):
+    r=d.get('latestModel'); r=r if isinstance(r,dict) and r.get('choice')==m else {}
+    f=r.get('fallback'); m=(f.get('model') if isinstance(f,dict) else None) or r.get('model') or m[7:]
+print(m)''')" 2>/dev/null || echo "claude-haiku-4-5")
 
   if [ -z "$BOT_TOKEN" ]; then
     echo "$(timestamp) [watchdog] $AGENT_ID: no $AGENT_PROVIDER bot token, skipping" >> "$LOG"

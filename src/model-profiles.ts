@@ -80,6 +80,8 @@ export interface AgentModelConfig {
   model?: unknown;
   // Optional generic tier.
   modelProfile?: unknown;
+  // The model a "latest:<family>" choice was last started with (src/web/latest-model.ts).
+  latestModel?: unknown;
 }
 
 /**

@@ -33,7 +33,8 @@ import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, pac
 import { readUpdatingTrace } from '../agent-package/update.js'
 
 import { claudeSupportForCli } from '../../claude-cli-support.js'
-import { CLAUDE_PICKER_MODELS, type NewerModel } from '../claude-models.js'
+import { CLAUDE_PICKER_MODELS, humanModelLabel, type NewerModel } from '../claude-models.js'
+import { newestForChoice, type LatestModelChoice } from '../latest-model.js'
 import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
@@ -49,6 +50,7 @@ import {
   findAvatarForAgent,
   AGENTS_BASE_DIR,
   readAgentModel,
+  agentLatestModel,
   resolveAgentModelDetailed,
   readModelProfileMap,
   writeAgentModelProfile,
@@ -611,6 +613,15 @@ export interface AgentSummary {
    *  (never for the main agent, an inherited model, a model profile or a custom provider), else null.
    *  Drives the "↑" badge on the card and the row under the model picker; nothing switches by itself. */
   newerModel: NewerModel | null
+  /** MODELLATEST1223: the agent is set to "always the newest ...": the choice, the readable name of `model`, and
+   *  whether `model` is the usage-limit fallback for now. Null for a model of its own, Codex and a custom provider. */
+  latestModel: { choice: LatestModelChoice; label: string; fallback: boolean } | null
+}
+
+function latestModelField(name: string): AgentSummary['latestModel'] {
+  const latest = agentLatestModel(name)
+  if (!latest || readAgentCustomProvider(name) || readAgentEngineConfigSafe(name).engine === 'codex') return null
+  return { choice: latest.choice, label: humanModelLabel(latest.model), fallback: latest.fallback }
 }
 
 interface AgentDetail extends AgentSummary {
@@ -770,6 +781,7 @@ function getAgentSummary(name: string): AgentSummary {
     missingCustomProvider: (() => { const id = readAgentCustomProvider(name); return id && !loadCustomProvider(id) ? id : null })(),
     brokenCustomModel: typeof agentModelConfig.model === 'string' && agentModelConfig.model.startsWith('custom:') && !readAgentCustomProvider(name) ? agentModelConfig.model : null,
     newerModel: agentNewerModel(name),
+    latestModel: latestModelField(name),
   }
 }
 
@@ -1660,7 +1672,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const personaPath = join(PROJECT_ROOT, 'personas', `${name}.md`)
       const personaMd = existsSync(personaPath) ? readFileSync(personaPath, 'utf-8') : ''
       const personaText = [claudeMd, personaMd].filter(Boolean).join('\n')
-      const currentModel = readAgentModel(name)
+      // MODELLATEST1223: an agent that follows the newest model is judged by the one its next start brings, so the
+      // analysis never proposes a change that happens by itself.
+      const latest = agentLatestModel(name)
+      const currentModel = latest ? newestForChoice(latest.choice, cachedClaudeCliVersion()) : readAgentModel(name)
       // GATECTX910: read the transcript where the session actually writes it.
       // The bare `dir` read had two blind spots: an agent with an isolated
       // config root (CLAUDE_CONFIG_DIR) read as a false 0, and the MAIN agent

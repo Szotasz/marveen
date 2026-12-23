@@ -13,6 +13,8 @@ import { LAUNCHER_CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { safeJoin } from './sanitize.js'
 import { hasPackageManifestFile, isHiddenByInstallMarker, startsWithPackageShell } from './agent-package/marker.js'
 import { isValidModelId, InvalidModelIdError } from '../model-id.js'
+import { cachedClaudeCliVersion } from './claude-cli-version.js'
+import { latestModelChoice, newestForChoice, readLatestModelRecord, settleLatestModel, type LatestModelChoice, type LatestModelRecord } from './latest-model.js'
 import {
   resolveAgentModelFromConfig,
   validateModelProfileMap,
@@ -190,7 +192,68 @@ export function resolveAgentModelDetailed(name: string): ModelResolution {
   } catch {
     return { model: DEFAULT_MODEL, source: 'default' }
   }
+  const latest = latestModelOf(config)
+  if (latest) return { model: latest.model, source: 'explicit_model' }
   return resolveAgentModelFromConfig(config, readModelProfileMap(), DEFAULT_MODEL, resolveModelId)
+}
+
+// MODELLATEST1223: "always the newest Sonnet / Opus" (latest-model.ts). The model of the last start, the fallback's while
+// one is active; before the first start, the newest one the installed CLI can launch.
+export interface AgentLatestModel { choice: LatestModelChoice; model: string; fallback: boolean }
+
+function latestModelOf(config: AgentModelConfig): AgentLatestModel | null {
+  const choice = config && latestModelChoice(config)
+  if (!choice) return null
+  const rec = readLatestModelRecord(config)
+  return { choice, model: rec?.fallback?.model ?? rec?.model ?? newestForChoice(choice, cachedClaudeCliVersion()), fallback: !!rec?.fallback }
+}
+
+export function agentLatestModel(name: string): AgentLatestModel | null {
+  try { return latestModelOf(JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))) } catch { return null }
+}
+
+export function readAgentLatestRecord(name: string): LatestModelRecord | null {
+  try { return readLatestModelRecord(JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))) } catch { return null }
+}
+
+/** Rewrites the record of an agent on a "latest" choice; false (and no write) for any other agent or an unchanged record. */
+function updateLatestRecord(name: string, next: (choice: LatestModelChoice, rec: LatestModelRecord | null) => LatestModelRecord | null): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  if (!agentLatestModel(name)) return false
+  const config = readJsonObjectForWrite(configPath)
+  const choice = latestModelChoice(config)
+  if (!choice) return false
+  const record = next(choice, readLatestModelRecord(config))
+  if (!record || JSON.stringify(record) === JSON.stringify(config.latestModel)) return false
+  config.latestModel = record
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+  return true
+}
+
+/** The start's step, the only one that moves the model. The CLI is measured only for an agent on a "latest" choice. */
+export function settleAgentLatestModel(name: string, opts: { cliVersion: () => string | null; now: number; revertAfterMs: number }): void {
+  updateLatestRecord(name, (choice, rec) => settleLatestModel(choice, rec, { ...opts, cliVersion: opts.cliVersion() }))
+}
+
+/** The usage-limit fallback of such an agent, kept beside its choice (null ends it). False: not on a "latest" choice. */
+export function setAgentLatestFallback(name: string, fallback: { model: string; at: number } | null): boolean {
+  const latest = agentLatestModel(name)
+  if (!latest) return false
+  if (fallback && !isValidModelId(fallback.model)) throw new InvalidModelIdError(fallback.model)
+  updateLatestRecord(name, (choice, rec) => {
+    const { fallback: _ended, ...base } = rec ?? { choice, model: latest.model }
+    return fallback ? { ...base, fallback } : base
+  })
+  return true
+}
+
+/** The owner was told about the switch to `model`; a newer switch recorded meanwhile stays. */
+export function clearAgentLatestSwitch(name: string, model: string): void {
+  updateLatestRecord(name, (_choice, rec) => {
+    if (!rec || rec.model !== model) return null
+    const { switchedFrom: _told, ...rest } = rec
+    return rest
+  })
 }
 
 // Unchanged contract: the concrete model id this agent runs on. For every
@@ -218,6 +281,7 @@ export function writeAgentModel(name: string, model: string): void {
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
   config.model = model
+  delete config.latestModel // the last start's record belongs to the previous choice (MODELLATEST1223)
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
