@@ -33,8 +33,11 @@ STATE_OK = ('{"last_run_at": 1789480000, "last_user_at": "2026-09-15 10:00:00+00
             ' "last_purchase_at": "2026-09-15 10:00:00+00", "outcome": "quiet"}')
 
 
+OWNER = '00000000-1111-4222-8333-444444444444'
+
+
 def run(state=None, query_json=None, pat='dummy-pat-value-44chars-aaaaaaaaaaaaaaaaaaaa',
-        supabase_exit=0, vault_missing=False):
+        supabase_exit=0, vault_missing=False, owner=OWNER):
     tmp = tempfile.mkdtemp(prefix='miopre-')
     env = dict(os.environ)
 
@@ -45,6 +48,12 @@ def run(state=None, query_json=None, pat='dummy-pat-value-44chars-aaaaaaaaaaaaaa
         env['MIO_PRECHECK_STATE'] = state_path
     else:
         env['MIO_PRECHECK_STATE'] = os.path.join(tmp, 'missing.json')
+
+    owner_path = os.path.join(tmp, 'owner-id')
+    if owner is not None:
+        with open(owner_path, 'w') as fh:
+            fh.write(owner + '\n')
+    env['MIO_PRECHECK_OWNER_FILE'] = owner_path
 
     # Stub vault resolver with the real `--value <label>` contract (VAULTRESOLVECASE1105): the raw value on stdout,
     # exit 3 for a missing label, exit 6 for an empty value, exit 2 for any other argument shape. It records argv.
@@ -85,8 +94,8 @@ def run(state=None, query_json=None, pat='dummy-pat-value-44chars-aaaaaaaaaaaaaa
     return proc, argv
 
 
-ZERO = '[{"users": 0, "posts": 0, "comments": 0, "purchases": 0}]'
-SOME = 'NOTICE: noise before\n[{"users": 1, "posts": 0, "comments": 2, "purchases": 0}]\ntrailing noise'
+ZERO = '[{"users": 0, "posts": 0, "comments": 0, "purchases": 0, "dms": 0}]'
+SOME = 'NOTICE: noise before\n[{"users": 1, "posts": 0, "comments": 2, "purchases": 0, "dms": 0}]\ntrailing noise'
 
 
 class MioOrszemPrecheck(unittest.TestCase):
@@ -101,6 +110,37 @@ class MioOrszemPrecheck(unittest.TestCase):
         self.assertNotEqual(proc.stdout.strip(), 'SKIP')
         self.assertIn('users=1', proc.stdout)
         self.assertIn('comments=2', proc.stdout)
+
+    # MIOPRECHECKDM1013
+    def test_an_unanswered_owner_message_alone_wakes_the_round(self):
+        proc, argv = run(state=STATE_OK, query_json=ZERO.replace('"dms": 0', '"dms": 1'))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn('SKIP', proc.stdout)
+        self.assertIn('dms=1', proc.stdout)
+        # The rule itself: the last message is not the owner's, is 12 hours old, and got there since the last round.
+        sql = ' '.join(argv.split())
+        self.assertIn(f"where '{OWNER}' in (t.member_low, t.member_high) and m.sender_id <> '{OWNER}'", sql)
+        self.assertIn('order by d.created_at desc limit 1', sql)
+        self.assertIn("m.created_at < now() - interval '12 hours' and m.created_at >= to_timestamp(1789480000) - interval '12 hours 15 minutes'", sql)
+
+    def test_an_answer_without_the_message_count_fails_open(self):
+        proc, _ = run(state=STATE_OK, query_json=ZERO.replace(', "dms": 0', ''))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn('SKIP', proc.stdout)
+
+    def test_a_missing_or_misshapen_owner_id_fails_open_and_never_reaches_the_query(self):
+        for owner in (None, '', "x' or '1'='1", OWNER + "'", OWNER + '\n' + OWNER):
+            proc, argv = run(state=STATE_OK, query_json=ZERO, owner=owner)
+            self.assertNotEqual(proc.returncode, 0, repr(owner))
+            self.assertNotIn('SKIP', proc.stdout)
+            self.assertEqual(argv, '')
+
+    def test_a_last_run_that_is_no_time_fails_open(self):
+        for bad in ('0', '"1789480000"', 'null', '1789480000.5', '"1) or (1=1"'):
+            proc, argv = run(state=STATE_OK.replace('"last_run_at": 1789480000', f'"last_run_at": {bad}'), query_json=ZERO)
+            self.assertNotEqual(proc.returncode, 0, bad)
+            self.assertNotIn('SKIP', proc.stdout)
+            self.assertEqual(argv, '')
 
     def test_missing_state_is_an_intentional_model_round(self):
         proc, _ = run(state=None, query_json=ZERO)
