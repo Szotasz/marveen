@@ -101,6 +101,7 @@ describe('saving an agent picture on the dashboard', () => {
     expect((await gallery('zara')).status).toBe(200)
     expect(existsSync(file('zara'))).toBe(true)
     expect(calls).toEqual([])
+    expect(logged.join('\n')).not.toContain('gromzo agents')
   })
 
   it('the main agent: nothing sent, even with its switch on', async () => {
