@@ -1611,7 +1611,10 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   else removeSecondReviewerGate(existing)
   injectEgressGate(existing)
   if (agentGetsBashEgressParser(name)) injectBashEgressParser(existing)
-  if (name !== MAIN_AGENT_ID) injectWebSearchEnvelope(existing)
+  if (name !== MAIN_AGENT_ID) {
+    injectWebSearchEnvelope(existing)
+    injectBashFailureLabel(existing)
+  }
   // Install-local extras LAST, so they land after every built-in gate.
   injectExtraHookEntries(name, existing, extraHooksPath)
   // claudeMdExcludes is dashboard-owned: set for the agents .env lists, dropped for every other sub-agent so taking a
@@ -3206,8 +3209,10 @@ export function agentGetsDestructiveGate(name: string, profile?: ProfileTemplate
 // operator-wired (the doc shows how). UNTRUSTEDREAD1126: Read is in the group too, because a browser snapshot or a
 // download saved to disk is the same external text read back from a file; the hook acts only on files in an
 // untrusted directory (`.playwright-mcp` and the operator's list) and returns silently on every other Read.
+// BASHOUTMARKBUILD1221: Bash is in the group too: a command can print the same external text (a pull request, a page, a
+// mail). The hook acts only on commands that name a listed reader and returns silently on every other one.
 export const WEBSEARCH_ENVELOPE_SCRIPT = 'browser-content-notice.py'
-export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
+export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read', 'Bash'] as const
 // CLAUDEAICONN1205: the hosted claude.ai connectors (Gmail, Google Calendar, Google Drive, Claude Docs) reach the agent as
 // mcp__claude_ai_<Server>__<tool> (measured 2026-12-05 in live transcripts: mcp__claude_ai_Gmail__,
 // mcp__claude_ai_Google_Calendar__, mcp__claude_ai_Google_Drive__, mcp__claude_ai_Claude_Docs__). They carry the same mail, invites and shared
@@ -3219,10 +3224,10 @@ export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'go
 // manage_email, manage_calendar, manage_drive, manage_docs and manage_sheets; measured 2026-12-07 on a live install, 844
 // transcripts used it and none of its results reached the envelope log. The whole server joins: a send or a draft result
 // wrapped in an envelope costs nothing, a read left bare is the injection path.
-// Read is anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
+// Read and Bash are anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
-export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
+export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|^Bash$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
 // The managed matcher before MCPUNTRUSTED1114: still ours, so it is migrated, not kept as an operator group.
 const LEGACY_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
 // GWSENVELOPEFLEET1208: the managed matcher before stripe joined it (#2809). Also ours, migrated in place. Measured
@@ -3236,6 +3241,8 @@ const PRE_READ_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|googl
 const PRE_CONNECTOR_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
 // GWSENVELOPE1207: the managed matcher before google-workspace joined it. Also ours, migrated in place.
 const PRE_GWS_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
+// BASHOUTMARKBUILD1221: the managed matcher before Bash joined it. Also ours, migrated in place.
+const PRE_BASH_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3292,7 +3299,7 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
     const managed = typeof g?.matcher === 'string' && (
       g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_STRIPE_ENVELOPE_MATCHER ||
       g.matcher === PRE_READ_ENVELOPE_MATCHER ||
-      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER ||
+      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER || g.matcher === PRE_BASH_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {
@@ -3324,6 +3331,31 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
   return JSON.stringify(hooks.PostToolUse) !== before
 }
 
+// BASHOUTMARKBUILD1221: a command that exits non-zero fires PostToolUseFailure, never PostToolUse, and its output still
+// reaches the model. The same hook labels it there, for Bash only. A managed group already in place is left where it is.
+export function injectBashFailureLabel(existing: Record<string, unknown>): boolean {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = webSearchEnvelopeCommand()
+  if (isUnsafeHookCommand(command)) return false
+  type G = { matcher?: unknown; hooks?: Array<{ command?: unknown }> }
+  const groups = (Array.isArray(hooks.PostToolUseFailure) ? hooks.PostToolUseFailure : []) as G[]
+  const isEnvelope = (h: { command?: unknown }) => typeof h?.command === 'string' && h.command.includes(WEBSEARCH_ENVELOPE_SCRIPT)
+  // ours from an earlier install path: only the command changes
+  let changed = false
+  for (const g of groups) {
+    if (g?.matcher !== 'Bash' || !Array.isArray(g.hooks)) continue
+    for (const h of g.hooks) if (isEnvelope(h) && h.command !== command) { h.command = command; changed = true }
+  }
+  if (!groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isEnvelope) && envelopeToolsCovered(g.matcher).has('Bash'))) {
+    groups.push({ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 10 } as { command: string }] })
+    changed = true
+  }
+  hooks.PostToolUseFailure = groups
+  return changed
+}
+
 // Startup migration twin for the EXISTING fleet (the scaffold rewrites a
 // sub-agent's settings only on spawn). A settings file that is not there is
 // not created. Returns true if written.
@@ -3334,7 +3366,8 @@ export function ensureWebSearchEnvelope(name: string): boolean {
   let settings: Record<string, unknown> = {}
   try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false
-  if (!injectWebSearchEnvelope(settings)) return false
+  const envelope = injectWebSearchEnvelope(settings)
+  if (!injectBashFailureLabel(settings) && !envelope) return false
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }

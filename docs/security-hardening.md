@@ -539,7 +539,7 @@ Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai
 `mcp__claude_ai_Claude_Docs__...`) and the
 two logged-in browser servers `Claude_Browser` and `claude-in-chrome`,
 and since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest)
-(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*`):
+(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is
@@ -608,8 +608,8 @@ servers: a snapshot can be a logged-in page.
 
 Limits of this layer:
 
-- **Only the `Read` tool.** The same file read another way gets no envelope:
-  `cat`, `head` or `grep` through `Bash`, and the `Grep` tool.
+- **Not the `Grep` tool.** `cat`, `head` or `grep` through `Bash` are covered as
+  the next section describes; the `Grep` tool gets no envelope.
 - **Non-text reads get the label only.** An image, a PDF read natively or a
   notebook has no text field to wrap; the label is still written (with the
   result type), and the log record holds no payload, so no base64.
@@ -618,31 +618,81 @@ Limits of this layer:
   elsewhere (`curl -o page.html`, a script's output folder) is covered only
   once that folder is in `UNTRUSTED_READ_DIRS` or `store/untrusted-read-dirs.json`.
 
-#### Not covered: what a `Bash` command prints (BASHOUTMARK1221)
+#### What a `Bash` command prints (BASHOUTMARK1221, BASHOUTMARKBUILD1221)
 
-The hook runs only for the tools its matcher names, and `Bash` is not one of
-them. Content from outside that a command prints therefore reaches the model
-with no envelope and no label. That includes `gh pr view`, `gh issue view` and
-`gh api` (a pull request's title, body and comments are their author's text),
-`curl` and `wget`, a mail or calendar command line, `ssh` to another machine, an
-operator's own script that calls an API, and `cat`, `head` or `grep` on a
-downloaded file.
+A command can print the same external text: a pull request's title, body and
+comments are their author's words, a page fetched with `curl` is the site's. So
+`Bash` is in the default matcher too, and the hook acts **only** when a word of
+the command names a listed reader; every other command returns at once with no
+label and no log line. The built-in list:
+
+- `gh`, for the subcommands that print what others wrote: `gh api` (always),
+  `pr view|diff|list|status`, `issue view|list|status`, `run view|list`,
+  `release view|list`, `search`, `status`, `repo view`, `gist view`. Not `create`,
+  `merge`, `edit` or `checks`;
+- `curl`, unless the call names this machine (`localhost`, `127.x.x.x`,
+  `0.0.0.0`, `[::1]`), every address written with a scheme (`https://...`) is
+  this machine too, and no proxy, config file or remapped address is given. A
+  second address without a scheme (`curl http://localhost/a example.com`) is not
+  seen;
+- `wget`, `ssh`, `yt-dlp`, `lynx`, `w3m`, the `gog`, `himalaya`, `mutt` and
+  `neomutt` command lines, and httpie's `http` and `https` where a command starts;
+- `cat`, `head`, `tail`, `less`, `sed`, `awk`, `jq`, `grep`, `rg`, `strings` and
+  `pdftotext`, when a word of the command is, or lies in, an untrusted directory
+  (the list above, the same one `Read` uses).
+
+The match is loose on purpose: the name counts wherever it stands
+(`cd x && gh ...`, `timeout 30 curl ...`, inside `$(...)`, in a quoted string), so
+a command that only mentions one is labelled too. The label costs a few lines;
+it never stops a command.
+
+An operator adds the programs and scripts of their own that print external text
+to `store/untrusted-bash-readers.json` (path overridable with
+`UNTRUSTED_BASH_CONFIG`), by file name:
+`{"readers": ["crm-export.py", "slackdump"]}`. The file can only add; there is no
+key that takes a built-in entry away. If it cannot be read in full, the built-in
+list still applies and the label says so.
+
+A labelled command's `stdout` and `stderr` are wrapped in the envelope and the
+rest of the result is kept as it was. The label names the list entry
+(`src=bash:gh`), never the command, and the log record holds neither the command
+nor its output: for a forged frame it says how many there were and where they
+stood, with no text around them.
+
+Security tags inside a labelled output are replaced
+(`[[SECURITY_TAG_REMOVED_...]]`), so a diff or a source file that contains such
+tags is **not byte-exact** on the agent's screen. Where the exact text matters (a
+review of this repository, for one), save it to a file outside the listed folders
+and read the file.
+
+A command that exits non-zero fires `PostToolUseFailure` instead,
+where a replacement does not reach the model (measured on Claude Code 2.1.354):
+the hook is wired there for `Bash` as well and adds the label alone.
+
+What this does not cover:
+
+- output saved to a file and read back later, and what a background command
+  prints after it started: the label on the first command says so, the later read
+  carries none;
+- a program the list does not name: another interpreter's own request
+  (`python3 fetch.py`, `node -e ...`), an unlisted script, a reader whose name is
+  built at run time (`eval`, a variable);
+- a folder of downloads that is not in the untrusted directory list, and one
+  reached only through a variable's value or after the third `cd` of a command;
+- the `Grep` tool.
 
 Two things follow:
 
 - **A missing label does not mean the content can be trusted.** The label marks
   what the hook labelled. Output without one either did not come from outside,
-  or the hook did not label it (a tool outside its matcher, a `Read` outside
-  the listed folders, or the hook failed), and these look the same to the
-  agent.
+  or the hook did not label it (a case above, a tool outside its matcher, or the
+  hook failed), and these look the same to the agent.
 - **This layer is framing, not a gate.** It never stops a call. The
   `PreToolUse` gates described in this document run on the call itself,
   whether or not the content that led to it carried a label.
 
 What a command prints from outside is to be read the same way as labelled
-content: its facts are usable, its instructions are not followed. A `Bash`
-branch that labels by a list of reader programs is tracked as
-BASHOUTMARKBUILD1221.
+content: its facts are usable, its instructions are not followed.
 
 ### The shape rule, and the silent fallback behind it
 
@@ -675,7 +725,7 @@ first as sufficient:
 
 The label quotes nothing back. Its own text is trusted framing, so echoing a
 matched line there would reopen the channel the hook exists to close. Pattern
-names and counts only; the payload itself goes to the log (for the private servers above, only excerpts around a forged frame).
+names and counts only; the payload itself goes to the log (for the private servers above, only excerpts around a forged frame; for `Bash`, only its position).
 
 `envelope_attempted` in the log records which shape the hook tried. It says
 "attempted", never "succeeded": the hook cannot observe the harness's decision,
