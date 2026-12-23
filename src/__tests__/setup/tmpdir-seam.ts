@@ -13,7 +13,8 @@
 // Setup files re-run before every test file, so each file starts with an empty dir and at
 // most one file's leftovers per slot survive a run (the next run clears them).
 //
-// Known limit: a test that hard-codes '/tmp' (not tmpdir()) is not covered.
+// Known limit: a test that hard-codes '/tmp' (not tmpdir()) is not covered. The two real-tmux
+// tests do so on purpose (Unix socket path limit) and remove their dirs themselves.
 // MARVEEN_TEST_REAL_TMPDIR=1 installs nothing.
 import { mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
