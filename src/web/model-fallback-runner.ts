@@ -68,12 +68,13 @@ export function weeklyResetAt(pane: string, nowMs: number, localZone: string): n
 
 /** Until when a downgrade made now holds. A weekly limit resets a week after the last time, so a line that names a much
  *  earlier one is the old line --continue drew again ("resets 6am" always reads as the next 6am). */
-function holdForDowngrade(name: string, pane: string, nowMs: number): number | null {
+function holdForDowngrade(name: string, pane: string, nowMs: number, onFirst: boolean): number | null {
   const reset = weeklyResetAt(pane, nowMs, Intl.DateTimeFormat().resolvedOptions().timeZone)
   const last = lastWeeklyReset.get(name)
   const old = reset !== null && last !== undefined && nowMs >= last && reset < last + 6 * DAY_MS
-  // One more step down keeps what the step before it waits for: the revert goes to the first model.
-  const kept = downgradedAtOf(name) === null ? 0 : holdUntilOf(name) ?? 0
+  // One more step down keeps what the step before it waits for: the revert goes to the first model. An agent already on
+  // that one (set back by hand) waits for nothing.
+  const kept = onFirst ? 0 : holdUntilOf(name) ?? 0
   return Math.max(old ? 0 : reset ?? 0, kept) || null
 }
 
@@ -247,7 +248,7 @@ async function checkAgent(name: string, nowMs: number, revertAfterMs: number, ch
   }
 
   try {
-    const until = action.kind === 'downgrade' ? holdForDowngrade(name, pane, nowMs) : null
+    const until = action.kind === 'downgrade' ? holdForDowngrade(name, pane, nowMs, currentModel === chain[0]) : null
     const { inRecord } = applyModelAction(name, action, nowMs, until)
     await restartFor(name)
     if (action.kind === 'downgrade' && !inRecord) downgradedAt.set(name, nowMs)

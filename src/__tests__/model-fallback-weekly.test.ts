@@ -112,12 +112,16 @@ describe('a weekly limit', () => {
   })
 
   it('back on the first model by hand, then a session limit: the old weekly reset is not used', async () => {
-    h.pane = () => pane(model() === OPUS ? WEEKLY : '')
-    await run(NOW, NOW + HOUR)
-    io.reset() // the dashboard restarted, the owner set the model back
-    seed('a', { model: OPUS })
-    h.pane = () => pane(model() === OPUS && now < NOW + 3 * HOUR ? "You've hit your session limit · resets 1pm" : '')
-    expect(await run(NOW + 2 * HOUR, NOW + DAY)).toEqual([[NOW + 2 * HOUR, SONNET], [NOW + 2 * HOUR + WINDOW, OPUS]])
+    for (const restarted of [false, true]) {
+      io.reset()
+      seed('a', { model: OPUS })
+      h.pane = () => pane(model() === OPUS ? WEEKLY : '')
+      await run(NOW, NOW + HOUR)
+      if (restarted) io.reset()
+      cfg.writeAgentModel('a', OPUS)
+      h.pane = () => pane(model() === OPUS && now < NOW + 3 * HOUR ? "You've hit your session limit · resets 1pm" : '')
+      expect(await run(NOW + 2 * HOUR, NOW + DAY), String(restarted)).toEqual([[NOW + 2 * HOUR, SONNET], [NOW + 2 * HOUR + WINDOW, OPUS]])
+    }
   })
 })
 
@@ -145,6 +149,19 @@ describe('an agent on "always the newest Opus"', () => {
     h.pane = () => pane()
     expect((await run(NOW + HOUR, RESET + HOUR)).map(([t]) => t)).toEqual([RESET])
     expect(record().fallback).toBeUndefined()
+  })
+
+  it('the owner picks the model again within the week: the same limit is waited for again', async () => {
+    h.pane = () => pane(model() !== SONNET && now < RESET ? WEEKLY : '')
+    await run(NOW, NOW + HOUR)
+    cfg.writeAgentModel('a', 'latest:opus')
+    expect(record()?.fallback).toBeUndefined()
+    expect((await run(NOW + DAY, RESET + HOUR)).map(([t]) => t)).toEqual([NOW + DAY, RESET])
+  })
+
+  it('a session limit on the next model keeps the weekly reset in the record', async () => {
+    h.pane = () => pane(now >= RESET ? '' : model() === SONNET ? "You've hit your session limit · resets 1pm" : model() === HAIKU ? '' : WEEKLY)
+    expect((await run(NOW, RESET + HOUR, 'a', [OPUS, SONNET, HAIKU])).map(([t]) => t)).toEqual([NOW, NOW + 10 * MIN, RESET])
   })
 
   it('its own start keeps the lower model until the reset too', () => {
