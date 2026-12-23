@@ -814,6 +814,15 @@ class TestWindowLengthAndIteration(unittest.TestCase):
         keys = [k for k, _, _ in uc._iter_pace_windows(snap)]
         self.assertIn("claude_seven_day", keys)
 
+    def test_iter_yields_every_window_of_every_source_with_real_numbers(self):
+        for source in ("authoritative", "authoritative_cached", "mod", "statusline", "ratelimit_headers"):
+            snap = {"claude": {"ok": True, "source": source, "windows": {
+                "five_hour": {"used_percent": 1, "resets_at": 1}, "seven_day": {"used_percent": 1, "resets_at": 1}}}}
+            self.assertEqual([k for k, _, _ in uc._iter_pace_windows(snap)], ["claude_five_hour", "claude_seven_day"], source)
+        for source in ("estimate", "claude-plans-state", None):
+            snap = {"claude": {"ok": True, "source": source, "windows": {"seven_day": {"used_percent": 1, "resets_at": 1}}}}
+            self.assertEqual(list(uc._iter_pace_windows(snap)), [], source)
+
     def test_iter_skips_not_ok(self):
         snap = {
             "claude": {"ok": False, "source": "authoritative", "windows": {
@@ -869,6 +878,33 @@ class TestComputeAlerts(unittest.TestCase):
         )
         alerts = uc.compute_alerts(snap, {}, now_utc=self.NOW)
         self.assertEqual(alerts, [])
+
+    # --- the main agent's own readings (QUOTAALERTSRC1223) -------------------
+
+    def test_each_own_session_source_gives_the_pace_and_the_near_full_alert(self):
+        for source in ("mod", "statusline", "ratelimit_headers"):
+            windows = {"five_hour": {"used_percent": 95, "resets_at": self._resets_at(self.FIVE_H, 0.9)},
+                       "seven_day": {"used_percent": 50, "resets_at": self._resets_at(self.WEEK, 0.2)}}
+            alerts = uc.compute_alerts(self._snapshot(claude_source=source, claude_windows=windows), {}, now_utc=self.NOW)
+            self.assertEqual(len(alerts), 2, (source, alerts))
+            self.assertIn("5-hour limit nearly exhausted (95%)", alerts[0])
+            self.assertIn("OVERUSE: weekly limit 50% used at 20% elapsed", alerts[1])
+
+    def test_a_window_the_reading_does_not_have_gives_no_alert_and_keeps_its_state(self):
+        for source in ("mod", "statusline", "ratelimit_headers"):
+            five_hour = {"used_percent": 95, "resets_at": self._resets_at(self.FIVE_H, 0.9)}
+            week = {"used_percent": 20, "resets_at": self._resets_at(self.WEEK, 0.2)}
+            state = {}
+            both = self._snapshot(claude_source=source, claude_windows={"five_hour": five_hour, "seven_day": week})
+            self.assertEqual(len(uc.compute_alerts(both, state, now_utc=self.NOW)), 1, source)
+            kept = {k: dict(v) for k, v in state.items() if k.startswith("claude_five_hour")}
+            self.assertTrue(kept["claude_five_hour_near_exhaustion"]["active"])
+            week_only = self._snapshot(claude_source=source, claude_windows={"seven_day": week})
+            week_only["claude"]["windows_not_seen"] = ["five_hour", "seven_day_opus", "seven_day_sonnet"]
+            self.assertEqual(uc.compute_alerts(week_only, state, now_utc=self.NOW + timedelta(minutes=15)), [], source)
+            self.assertEqual({k: v for k, v in state.items() if k.startswith("claude_five_hour")}, kept, source)
+            # Seen again within the refire gap: the same warning is not repeated.
+            self.assertEqual(uc.compute_alerts(both, state, now_utc=self.NOW + timedelta(minutes=20)), [], source)
 
     # --- OVERUSE ------------------------------------------------------------
 

@@ -339,13 +339,18 @@ def _window_length_seconds(scope_key, window_data):
     return None
 
 
+# The Claude sources that carry a real percentage and reset time: every one but the token-count estimate (QUOTAALERTSRC1223).
+CLAUDE_ALERT_SOURCES = ("authoritative", "authoritative_cached", "mod", "statusline", "ratelimit_headers")
+
+
 def _iter_pace_windows(snapshot):
     """Yield (scope_key, window_dict, window_len_sec) for every window with
     a usable length, across both providers -- but only from a source worth
-    alerting on (authoritative / authoritative_cached for Claude,
-    authoritative for Codex). Never yields from the token-count estimate."""
+    alerting on (CLAUDE_ALERT_SOURCES, authoritative for Codex). Never yields
+    from the token-count estimate. A window the reading does not have is not
+    yielded: no alert, and its de-dup state stays as it was."""
     claude = snapshot.get("claude") or {}
-    if claude.get("ok") and claude.get("source") in ("authoritative", "authoritative_cached"):
+    if claude.get("ok") and claude.get("source") in CLAUDE_ALERT_SOURCES:
         for key, w in (claude.get("windows") or {}).items():
             scope_key = f"claude_{key}"
             length = _window_length_seconds(scope_key, w)
@@ -1404,7 +1409,7 @@ def compute_alerts(snapshot, state, now_utc=None):
     OVERUSE and the near-exhaustion backstop apply to every window,
     including short ones (e.g. "you'll run out of your 5h window in ~2h
     at this pace" is exactly the kind of early warning that's wanted).
-    Only evaluated on authoritative/authoritative_cached sources -- never
+    Evaluated on every source with real numbers (CLAUDE_ALERT_SOURCES) -- never
     on the token-count estimate (compute_pace has no %/reset to work with
     there anyway, and _iter_pace_windows already excludes it).
     """

@@ -114,6 +114,7 @@ export function readQuotaSnapshot(
     return fromPlans
   }
   const windows = { ...fromPlans.windows }
-  for (const [key, w] of Object.entries(snapshot?.windows ?? {})) windows[`session:${key}`] = w
+  // The space keeps it apart from every plan: a plan id cannot have one (PLAN_ID_ALLOWED).
+  for (const [key, w] of Object.entries(snapshot?.windows ?? {})) windows[`own session:${key}`] = w
   return { ...fromPlans, generatedAtMs: Math.min(fromPlans.generatedAtMs ?? readAtMs, readAtMs), windows }
 }
