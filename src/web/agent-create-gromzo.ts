@@ -24,6 +24,8 @@
 // GCALGROMZOKIND1219: calendar_invite joins, on permission_change's filter (the calendar gate is the same gate, its
 // calendar ops) and with its card; the gate consumes the approval on the call sent again.
 // GSHAREDFOLDERGATE1219: both are verified by the gate's own render (verifyGateRow), once per post (Samu 105586 S1).
+// GSCHEDCHGKIND1223: schedule_change joins, with the text its filing stored (verifiedScheduleChangeText); it is not
+// Gromzo-only, and its consumer applies the change.
 import { decideApproval, getApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
@@ -33,6 +35,7 @@ import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
 import { SETTING_CHANGE_CATEGORY, renderSettingChange, settingChangeTitle, verifiedSettingChange } from './setting-change-spec.js'
 import { SKILL_APPROVE_CATEGORY, skillApproveCardText } from './skill-approve-spec.js'
 import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText } from './drive-folder-allow-spec.js'
+import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody, verifiedScheduleChangeText } from './schedule-change-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
@@ -54,12 +57,20 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   skill_approve: { kind: SKILL_APPROVE_CATEGORY, gate: SKILL_APPROVE_CATEGORY, label: SKILL_APPROVE_CATEGORY, notDone: 'a skill NEM élesedett', title: { hu: 'Skill élesítése', en: 'Put a skill live' } },
   // DRIVELISTGZ1221: approved only here, as setting_change; the consumer adds the rows to the Drive gate's list
   drive_folder_allow: { kind: DRIVE_FOLDER_ALLOW_CATEGORY, gate: DRIVE_FOLDER_ALLOW_CATEGORY, label: DRIVE_FOLDER_ALLOW_CATEGORY, notDone: 'a lista NEM változott', title: { hu: 'Drive-lista bővítése', en: 'Extend a Drive list' } },
+  // GSCHEDCHGKIND1223: also approved elsewhere (the dashboard, the Telegram bot), so not Gromzo-only; the consumer writes the task
+  schedule_change: { kind: SCHEDULE_CHANGE_CATEGORY, gate: SCHEDULE_CHANGE_CATEGORY, label: SCHEDULE_CHANGE_CATEGORY, notDone: 'az ütemezett feladat NEM változott', title: { hu: 'Ütemezett feladat módosítása', en: 'Change a scheduled task' } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
 /** mxd's reserved prefix (the agent path's kinds): a dashboard post or consume with it is refused here, before mxd. */
 export const MXD_RESERVED_KIND_PREFIX = 'agent_'
 export function mxdKindAllowed(kind: string): boolean { return !kind.startsWith(MXD_RESERVED_KIND_PREFIX) }
+/** GSCHEDCHGKIND1223: mxd's limit of one row (decisions.rs MAX_ROW_BYTES; past it the post is refused as too_large) and
+ *  the size it checks: the UTF-8 bytes of every field name and value and of an approval row's two options. */
+export const MXD_ROW_MAX_BYTES = 32 * 1024
+export function gromzoRowBytes(fields: Record<string, string>): number {
+  return ['approve', 'reject', ...Object.entries(fields).flat()].reduce((n, s) => n + Buffer.byteLength(s, 'utf8'), 0)
+}
 /** The consume answers that mean "mxd could not be asked now" (a socket error or timeout is reported as unreachable;
  *  unavailable is mxd's own "decisions not available"): retried. Every other code fails the row. */
 export const GROMZO_TRANSIENT_CONSUME_CODES: ReadonlySet<string> = new Set(['unreachable', 'timeout', 'unavailable'])
@@ -111,6 +122,10 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
     const text = driveFolderAllowCardText(approval, lang)
     const deadline = decisionDeadline(deadlineAt, lang)
     return text ? text + (deadline ? `\n\n${deadline}` : '') : null
+  }
+  if (approval.category === SCHEDULE_CHANGE_CATEGORY) {
+    const text = verifiedScheduleChangeText(approval)
+    return text ? scheduleChangeCardBody(text, deadlineAt, lang) : null
   }
   if (approval.category === PERMISSION_CHANGE_CATEGORY) {
     return gate ? renderPermissionChange(gate, lang) : null
