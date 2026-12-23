@@ -34,7 +34,7 @@ import { detectLanIp } from './web/network-info.js'
 import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-config.js'
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { retireRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
-import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureTeamsCopyGate, ensureGromzoCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
+import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureDiscordCopyGate, ensureTeamsCopyGate, ensureGromzoCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
 import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile, pruneUserScopeDuplicateHooksFile } from './web/hook-registration-guard.js'
 import { extraHookScriptNames } from './web/extra-hook-entries.js'
 import { mainAgentConfigDirIfSeparate, resumeGromzoCodexBridges, resumeTelegramCodexBridges } from './web/agent-process.js'
@@ -51,6 +51,7 @@ import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
 import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
 import { startLiveVaultKeyServer } from './web/vault-key-live.js'
+import { startLiveGromzoCommands } from './web/gromzo-commands-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
@@ -664,6 +665,8 @@ export function startWebServer(port = 3420): http.Server {
   const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
   // GROMZOVOICEPROVIDER1207 (step 5): the keys the owner sends from the app's verified device, into the vault.
   const vaultKeyServer = servicesOff ? undefined : startLiveVaultKeyServer()
+  // GSLASHCMD1222: the owner's slash commands typed in Gromzo.
+  const gromzoCommands = servicesOff ? undefined : startLiveGromzoCommands()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -986,6 +989,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
         if (ensureGovernanceGateCommands(agentName)) govPatched.push(agentName)
         if (ensureTelegramCopyGate(agentName)) copyGatePatched.push(agentName)
         if (ensureSlackCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureDiscordCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureTeamsCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureGromzoCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureChildClaudeGuard(agentName)) childGuardPatched.push(agentName)
@@ -1078,6 +1082,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
     voiceTokenServer?.stop()
     vaultKeyServer?.stop()
+    gromzoCommands?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)

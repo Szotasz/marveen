@@ -23,6 +23,7 @@ import {
   renderHelp,
   listCommands,
   listInvalidCustomCommands,
+  type CommandChannel,
   type CommandContext,
 } from './commands.js'
 import {
@@ -60,7 +61,7 @@ function clip(s: string, n: number): string {
 
 // ---- /status ----------------------------------------------------------------
 
-async function statusText(channel?: 'telegram' | 'discord'): Promise<string> {
+async function statusText(channel?: CommandChannel): Promise<string> {
   // The external lookup runs in parallel and never blocks the local rows.
   const [system, anthropic] = await Promise.all([
     getSystemStatus({ channel }),
@@ -748,7 +749,7 @@ const reply = (ctx: CommandContext, text: string) => ctx.reply(text)
 export function registerBuiltinCommands(): void {
   // OLVAS
   // "/help ?" is the help itself (owner, 2026-09-24).
-  registerCommand({ name: 'help', kind: 'read', description: 'ez a parancslista', help: () => renderHelp(), run: ctx => reply(ctx, renderHelp(ctx.channel)) })
+  registerCommand({ name: 'help', kind: 'read', description: 'ez a parancslista', help: channel => renderHelp(channel), run: ctx => reply(ctx, renderHelp(ctx.channel)) })
   registerCommand({ name: 'status', kind: 'read', description: 'rendszer-állapot', run: async ctx => reply(ctx, await statusText(ctx.channel)) })
   registerCommand({ name: 'queue', kind: 'read', description: 'mi vár rád, mi indul magától', run: ctx => reply(ctx, formatBlocks(collectQueue(ctx.now))) })
   registerCommand({
@@ -849,7 +850,7 @@ export function registerBuiltinCommands(): void {
     run: ctx => {
       const st = readFleetFreeze()
       if (!st) return reply(ctx, 'A flotta nincs fagyasztva.')
-      return reply(ctx, `A flotta ${st.mode === 'stop' ? 'leállítva' : 'fagyasztva'} (${st.by}): ${st.reason}\nFeloldani csak a dashboardon lehet, a dashboard-jelszóval bejelentkezve: a piros sáv Feloldás gombja. Innen nem, mert ez az út a közös tokennel fut.`)
+      return reply(ctx, `A flotta ${st.mode === 'stop' ? 'leállítva' : 'fagyasztva'} (${st.by}): ${st.reason}\nFeloldani csak a dashboardon lehet, a dashboard-jelszóval bejelentkezve: a piros sáv Feloldás gombja. Innen nem${ctx.channel === 'gromzo' ? ', mert ahhoz bejelentkezés kell' : ', mert ez az út a közös tokennel fut'}.`)
     },
   })
 

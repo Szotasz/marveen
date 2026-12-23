@@ -72,11 +72,11 @@ const BRIEF_FIELD_MAX_PASSES = 8
 /** Stands in for a field that would not settle (see briefField). */
 export const BRIEF_FIELD_UNSETTLED = '(nem megjelenitheto mezo)'
 
-// The shared filter only matches a tag that is closed. A field that ENDS inside
-// one (`<trusted-peer source=...` with no `>`) would stay, and the next field
-// could supply the `>`. So the field is filtered with a `>` appended: if the
-// filter consumed it, a tag head was open at the end, and it goes with it. Same
-// deny-list, no second pattern.
+// A field can END inside a tag (`<trusted-peer source=...` with no `>`). The
+// shared filter takes only the head of such a tag, and the rest of it would stay
+// as text. So the field is filtered with a `>` appended: if the filter consumed
+// it, a tag was open at the end, and all of it goes. Same deny-list, no second
+// pattern.
 function stripWrappers(flat: string): string {
   const closed = sanitizePromptText(flat + '>')
   return closed.endsWith('>') ? closed.slice(0, -1) : closed

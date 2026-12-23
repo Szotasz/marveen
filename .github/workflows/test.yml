@@ -125,6 +125,10 @@ jobs:
       # only ran by hand while it lived in the scheduled-task store. Hermetic:
       # temp dir, no network, no database.
       - run: python3 scripts/__tests__/kiallitasi-kapu.test.py
+      # BILLORSZEMREFUND1223: the last look before that document is issued. It
+      # must stop on a refund, on an existing document and on anything it could
+      # not read. Hermetic: no network, no database, no vault.
+      - run: python3 scripts/__tests__/kiallitas-elotti-nezes.test.py
       # MEMLINKAUDIT915: the audit's own footer calls UNRESOLVED the repair
       # queue, so an over-report sends someone to rewrite working links. The
       # over-report GROWS with every consolidation round, which is why this

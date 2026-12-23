@@ -247,7 +247,7 @@ describe('POST /api/security/bridge-enroll (HTTP)', () => {
     const { line } = makeKeyLine()
     const r = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', {
       auth: { kind: 'session', user: 'owner' },
-      body: { key_line: line, name: 'Route Phone', host: 'jaequas2605@gmail.com' },
+      body: { key_line: line, name: 'Route Phone', host: 'a@example.com' },
     })
     expect(r.statusCode).toBe(400)
     expect(String(r.json().error)).toMatch(/email/i)

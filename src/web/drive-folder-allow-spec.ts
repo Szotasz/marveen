@@ -3,7 +3,9 @@
 //   - target: 1..12 Drive folder IDs for store/drive-allowed-folders.json, where a new file goes without asking;
 //   - source: one local folder for store/drive-upload-sources.json, from which a PDF may be uploaded into a listed
 //     folder without asking (the owner's GO, Marveen 48754; the gate's rule: Dani 48847).
-// One request is a target or a source, never both (Samu 48842). The names come from the agent: nothing checks them,
+// or to the list the upload gate reads (scripts/hooks/db-write-gate.mjs localSecretDirs, GSECRETLOCALLIST1220):
+//   - secret: 1..12 local folders for store/upload-secret-folders.json, from which no upload or attachment may go.
+// One request is one list, never two (Samu 48842). The names come from the agent: nothing checks them,
 // nor whether a folder is shared (the gate has no Drive client, Dani 48747), and the card says so.
 // This file holds what the Gromzo post, the filing and the consumer all need; the filing, the consumer and the sweep
 // are in drive-folder-allow-approval.ts.
@@ -20,14 +22,17 @@ export const TARGET_IDS_MAX = 12
 export const NAME_MAX = 100
 
 export interface TargetFolder { id: string; name: string }
+export interface SecretFolder { path: string; name: string }
 export type DriveFolderAllowSpec =
   | { list: 'target'; folders: TargetFolder[]; requested_by: string }
   | { list: 'source'; path: string; name: string; requested_by: string }
+  | { list: 'secret'; folders: SecretFolder[]; requested_by: string }
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const keysAre = (o: Record<string, unknown>, keys: string[]): boolean => Object.keys(o).sort().join(',') === [...keys].sort().join(',')
 const nameOk = (v: unknown): v is string => typeof v === 'string' && [...v].length <= NAME_MAX
+const pathOk = (v: unknown): v is string => typeof v === 'string' && v.startsWith('/') && v.length <= 1024 && !/[\0\n\r]/.test(v)
 
 /** The first problem of a spec's CONTENT, or null. The consumer checks this after the hash too. A target spec keeps its
  *  folders sorted by id, each id once, so the hash binds the sorted, repeat-free list (Samu 48842 1). */
@@ -49,11 +54,24 @@ export function driveFolderAllowSpecProblem(spec: unknown): string | null {
   }
   if (spec.list === 'source') {
     if (!keysAre(spec, ['list', 'path', 'name', 'requested_by'])) return 'a source spec has exactly list, path, name and requested_by'
-    if (typeof spec.path !== 'string' || !spec.path.startsWith('/') || spec.path.length > 1024 || /[\0\n\r]/.test(spec.path)) return 'path must be an absolute path'
+    if (!pathOk(spec.path)) return 'path must be an absolute path'
     if (!nameOk(spec.name)) return `name must be a string of at most ${NAME_MAX} characters`
     return null
   }
-  return 'list must be target or source'
+  if (spec.list === 'secret') {
+    if (!keysAre(spec, ['list', 'folders', 'requested_by'])) return 'a secret spec has exactly list, folders and requested_by'
+    const f = spec.folders
+    if (!Array.isArray(f) || f.length < 1 || f.length > TARGET_IDS_MAX) return `folders must hold 1 to ${TARGET_IDS_MAX} folders`
+    for (let i = 0; i < f.length; i++) {
+      const e = f[i]
+      if (!isObj(e) || !keysAre(e, ['path', 'name'])) return 'each folder has exactly path and name'
+      if (!pathOk(e.path)) return 'each path must be an absolute path'
+      if (!nameOk(e.name)) return `each name must be a string of at most ${NAME_MAX} characters`
+      if (i > 0 && !((f[i - 1] as SecretFolder).path < e.path)) return 'folders must be sorted by path, each path once'
+    }
+    return null
+  }
+  return 'list must be target, source or secret'
 }
 
 /** A quote, a backslash, or a character that reads as a quote on the phone (Dani 6441244345): every Quotation_Mark
@@ -87,6 +105,19 @@ export function renderDriveFolderAllow(spec: DriveFolderAllowSpec, hash: string,
     lines.push(hu
       ? 'Ha jóváhagyod: az ügynökök ezekbe a mappákba új fájlt kérdés nélkül tehetnek, és aki egy mappát látja, ezeket a fájlokat is látja. Ha egy mappát később megosztasz, a felvett forrásmappa minden PDF-je kérdés nélkül azokhoz is eljut.'
       : 'If you approve: agents may put a new file into these folders without asking, and anyone who can see a folder sees these files too. If you share a folder later, every PDF of a listed source folder reaches those people too, without asking.')
+  } else if (spec.list === 'secret') {
+    lines.push(hu
+      ? `Titok-mappák felvétele a feltöltés tiltólistájára (${spec.folders.length} mappa)`
+      : `Add secret folders to the upload ban list (${spec.folders.length} folders)`)
+    lines.push(hu
+      ? `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`
+      : `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`)
+    spec.folders.forEach((f, i) => {
+      lines.push(`${i + 1}. ${quoted(f.path)}${f.name ? ` ${hu ? 'az ügynök szerint' : 'named by the agent'} ${quoted(f.name)}` : ''}`)
+    })
+    lines.push(hu
+      ? 'Ha jóváhagyod: az ügynökök feltöltő és csatoló eszközei ezekből a mappákból semmit nem küldhetnek ki, és ezt jóváhagyás sem oldja fel. A felvétel csak szigorít, más tiltást nem gyengít. A listáról levenni ügynök nem tud.'
+      : 'If you approve: the agents\' upload and attachment tools can send nothing out of these folders, and no approval releases that. It only tightens: no other ban gets weaker. No agent can take a folder off the list.')
   } else {
     lines.push(hu
       ? 'Helyi forrásmappa felvétele: innen PDF kérdés nélkül tölthető fel az engedett Drive-mappákba'

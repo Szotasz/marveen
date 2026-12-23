@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { projectsDirFor, readContextTokensFromProjectDir } from '../web/active-model.js'
+import { projectsDirFor, readContextTokensFromProjectDir, readLastCompactionFromProjectDir, readTranscriptSessionFromProjectDir } from '../web/active-model.js'
 
 // COMPACTCTX1220: a compaction written after the last usage line ends that reading. The context-token reader gives the
 // boundary's postTokens (or null without one) until the next turn's usage, never the pre-compaction usage, which reads
@@ -80,5 +80,39 @@ describe('readContextTokensFromProjectDir after a compaction', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('readLastCompactionFromProjectDir (CGUARDDENOMLOW1221)', () => {
+  const at = (min: number): string => new Date(Date.UTC(2026, 11, 23, 12, min)).toISOString()
+  // The transcript file is s.jsonl, so the live session is 's'.
+  const compaction = (min: number, over: Record<string, unknown> = {}, meta: Record<string, unknown> = { trigger: 'auto', preTokens: 369_026, postTokens: 44_724 }): string =>
+    line({ type: 'system', subtype: 'compact_boundary', sessionId: 's', isSidechain: false, timestamp: at(min), compactMetadata: meta, ...over })
+
+  it('gives the newest one: its session, time and size', () => {
+    const { work, file } = transcript(compaction(1) + usage(2, 300_000) + compaction(9, {}, { trigger: 'manual', postTokens: 18_000 }) + summary + usage(2, 30_000))
+    expect(readLastCompactionFromProjectDir(work, ROOT)).toEqual({ session: 's', atMs: Date.parse(at(9)), postTokens: 18_000 })
+    appendFileSync(file, compaction(12))
+    expect(readLastCompactionFromProjectDir(work, ROOT)).toEqual({ session: 's', atMs: Date.parse(at(12)), postTokens: 44_724 })
+  })
+  it.each([
+    ['of another session', { sessionId: 'other' }],
+    ['of a sub-agent', { isSidechain: true }],
+    ['without a time', { timestamp: undefined }],
+    ['with an unreadable time', { timestamp: 'soon' }],
+  ])('a line %s is passed over', (_case, over) => {
+    const { work } = transcript(compaction(1) + compaction(9, over))
+    expect(readLastCompactionFromProjectDir(work, ROOT)?.atMs).toBe(Date.parse(at(1)))
+  })
+  it.each([undefined, null, 0, -5, '44724'])('a size of %s is null, the line still counts', (postTokens) => {
+    const { work } = transcript(compaction(9, {}, { trigger: 'auto', postTokens }))
+    expect(readLastCompactionFromProjectDir(work, ROOT)).toEqual({ session: 's', atMs: Date.parse(at(9)), postTokens: null })
+  })
+  it('no compaction, or no transcript -> null; the session is the newest transcript', () => {
+    const { work } = transcript(usage(2, 100_000))
+    expect(readLastCompactionFromProjectDir(work, ROOT)).toBeNull()
+    expect(readTranscriptSessionFromProjectDir(work, ROOT)).toBe('s')
+    expect(readLastCompactionFromProjectDir(join(SANDBOX, 'nowhere'), ROOT)).toBeNull()
+    expect(readTranscriptSessionFromProjectDir(join(SANDBOX, 'nowhere'), ROOT)).toBeNull()
   })
 })

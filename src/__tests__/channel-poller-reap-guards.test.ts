@@ -20,6 +20,7 @@
 // guards they fail because the process was stopped, not on a missing export.
 // A real tmux server is never touched: a fake tmux answers every query.
 import { describe, it, expect, afterAll, vi } from 'vitest'
+import { processAlive as alive } from './helpers/process-alive.js'
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync, chmodSync, mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -96,7 +97,6 @@ function fakeTmuxPrints(body: string): void {
   writeFileSync(fakeTmux, `#!/bin/sh\n${body}\n`)
   chmodSync(fakeTmux, 0o755)
 }
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const clearBotPid = () => { rmSync(join(chanDir, 'bot.pid'), { force: true }) }
 

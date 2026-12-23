@@ -37,7 +37,7 @@ import { agentEffortLevel } from './agent-scaffold.js'
 import { switchVerdict, humanBusy, SWITCH_TURN_QUIET_MS, type QuietVerdict } from './session-control.js'
 import { notifyChannel } from '../notify.js'
 import { registerCommand, parseCommand, resolveCommand } from './commands.js'
-import { queuePendingWrite, readPendingWrite, runPendingWrite, clearPendingWrite, PENDING_WRITE_FILE, PENDING_WRITE_TTL_MS } from './pending-write.js'
+import { queuePendingWrite, readPendingWrite, runPendingWrite, clearPendingWrite, loggedCommand, tellDropped, PENDING_WRITE_FILE, PENDING_WRITE_TTL_MS, type PendingOrigin } from './pending-write.js'
 import { formatDayClock, formatSpan, modelsDiffer, formatTokens } from './system-status.js'
 import { EFFORT_LEVELS } from '../config-registry.js'
 
@@ -817,7 +817,7 @@ export function supersedes(ranText: string, queuedText: string): boolean {
   return touchesOf(queuedText).some(x => ran.includes(x))
 }
 
-export function withRetry(text: string, r: StepResult, ctx: { ownerId: number; now: number }, file: string = PENDING_WRITE_FILE): string {
+export function withRetry(text: string, r: StepResult, ctx: PendingOrigin & { now: number; deferWrite?: (text: string) => void }, file: string = PENDING_WRITE_FILE): string {
   // The owner's latest word wins: a write that went through drops an older
   // one still queued for the turn end (measured on the test bot: a queued
   // "/model low 5m" outlived the "/model default" typed after it, and would
@@ -828,13 +828,15 @@ export function withRetry(text: string, r: StepResult, ctx: { ownerId: number; n
     // /model (measured: it did, in the first version of this rule).
     if (stale && supersedes(text, stale.text)) {
       clearPendingWrite(file)
-      logger.info({ dropped: stale.text, by: text }, 'pending-write: dropped, a later write ran')
+      tellDropped(stale, text)
+      logger.info({ dropped: loggedCommand(stale.text), by: loggedCommand(text) }, 'pending-write: dropped, a later write ran')
       return `${r.text}\n(A sorban várakozó „${stale.text}” törölve: ez a parancs felülírta.)`
     }
     return r.text
   }
   if (!r.busy) return r.text
-  queuePendingWrite(text, ctx.ownerId, ctx.now, file)
+  if (ctx.deferWrite) ctx.deferWrite(text)
+  else queuePendingWrite(text, ctx, ctx.now, file)
   return `${r.text} A kör végén megpróbálom, és szólok az eredményről (legfeljebb ${Math.round(PENDING_WRITE_TTL_MS / 60_000)} percig).`
 }
 

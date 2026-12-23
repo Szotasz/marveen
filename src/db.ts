@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, chmodSync, openSync, closeSync, statSync } from 'node:fs'
 import { STORE_DIR, DB_FILENAME, ALLOWED_CHAT_ID, OLLAMA_URL, APP_TZ, EMBED_URL, EMBED_API_KEY, EMBED_MODEL, EMBED_DIMS, MAIN_AGENT_ID, KANBAN_LABEL_COLORS } from './config.js'
+import { stampDailyLogHeading } from './daily-log-heading.js'
 import { isSearchStopword } from './memory-search-stopwords.js'
 import { getEffectiveSettingValue } from './settings-store.js'
 import { logger } from './logger.js'
@@ -2114,7 +2115,7 @@ export function initDatabase(dbPathOverride?: string): void {
     )
   `)
   // GSETTINGGROMZO1220: the stored change behind a setting_change approval (setting-change-approval.ts). spec_json is
-  // the canonical {key, from, to, requested_by} the owner was shown, content_hash its sha256 (equal to the approvals
+  // the canonical spec (setting-change-spec.ts SettingChangeSpec) the owner was shown, content_hash its sha256 (equal to the approvals
   // row's), setting_key the key (one open proposal per key). A security table, like agent_create_specs.
   db.exec(`
     CREATE TABLE IF NOT EXISTS setting_change_specs (
@@ -3487,14 +3488,16 @@ export function dailyLogMirrorText(
 ): { content: string; keywords: string } {
   const keywords = `napi-naplo, ${date}`
   if (opts.backfilled === true) return { content: `[Napló ${date}] ${text}`, keywords }
+  return { content: `[Napló ${date} ${dailyLogClock(createdAt)}] ${text}`, keywords }
+}
+
+/** `HH:MM` of `at` (unix seconds) in the install zone. */
+function dailyLogClock(at: number): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(createdAt * 1000))
+  }).formatToParts(new Date(at * 1000))
   const get = (t: string) => parts.find(p => p.type === t)?.value ?? '00'
-  return {
-    content: `[Napló ${date} ${get('hour')}:${get('minute')}] ${text}`,
-    keywords,
-  }
+  return `${get('hour')}:${get('minute')}`
 }
 
 /**
@@ -3511,10 +3514,14 @@ export function dailyLogMirrorText(
  * so the memory search date filter (a created_at range) finds a backfilled
  * entry under the day it was written; the label and the keyword carry the
  * filed day.
+ *
+ * The heading of an entry for today gets the save time (marveen#3838,
+ * stampDailyLogHeading); a backfilled entry keeps its own text, because the
+ * write time belongs to another day.
  */
 export function appendDailyLog(
   agentId: string,
-  content: string,
+  text: string,
   opts: { mirror?: boolean; date?: string } = {},
 ): { id: number; memoryId: number | null; date: string } {
   const now = Math.floor(Date.now() / 1000)
@@ -3522,6 +3529,7 @@ export function appendDailyLog(
   // midnight cannot be filed under one day and stamped on the next.
   const day = opts.date ?? dailyLogToday(now)
   const backfilled = day !== dailyLogToday(now)
+  const content = backfilled ? text : stampDailyLogHeading(text, dailyLogClock(now))
   const mirror = opts.mirror === true ? dailyLogMirrorText(day, now, content, { backfilled }) : null
   const result = db.transaction((): { id: number; memoryId: number | null } => {
     const info = db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at) VALUES (?, ?, ?, ?)').run(agentId, day, content, now)
@@ -4532,6 +4540,12 @@ export interface MoveKanbanCardOptions {
   // Stored in done_evidence with the move, in the same statement. Only
   // honoured when the move goes to done; a move elsewhere leaves it alone.
   evidence?: string
+  // New sort_order values for other cards of the TARGET column, written with
+  // the move: a drop between two cards with the same sort_order has no value
+  // to take until they move apart. Only the place changes, so updated_at stays
+  // (the neighbours were not worked on); a card that has left the column since
+  // is skipped.
+  shifts?: readonly { id: string; sort_order: number }[]
 }
 
 export function moveKanbanCard(
@@ -4579,6 +4593,10 @@ export function moveKanbanCard(
       ? db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=?`).run(...setArgs, id)
       : db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=? AND status=?`).run(...setArgs, id, expected)
     ).changes > 0
+    if (changed && opts?.shifts?.length) {
+      const shift = db.prepare('UPDATE kanban_cards SET sort_order=? WHERE id=? AND status=? AND archived_at IS NULL')
+      for (const s of opts.shifts) shift.run(s.sort_order, s.id, status)
+    }
     if (changed && leavesWaiting) clearKanbanWaitReasonOnLeave(id, row?.wait_kind)
     if (changed) touchAncestorChain(row?.parent_id, now, id)
     // With the guard, a successful UPDATE proves the status WAS `expected` at
@@ -9189,7 +9207,8 @@ export function pushApprovalDecision(a: Approval | undefined): void {
   const to = a.for_agent ?? a.agent_id
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(a.category) || !/^[A-Za-z0-9_-]{1,64}$/.test(to)) return
   const parts = [`[APPROVAL_DECISION] id=${a.id}`, `category=${a.category}`, `status=${a.status}`, `resolved_at=${a.resolved_at}`]
-  if (a.status === 'approved' && a.resolved_at != null) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
+  // GSETTINGFOLLOW1220: a category with a registered consumer is spent by the server right after the decision, so no window
+  if (a.status === 'approved' && a.resolved_at != null && !approvalConsumers.has(a.category)) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
   try { createAgentMessage('system', to, parts.join(' ')) } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err), approvalId: a.id }, 'approval decision push failed; the decision stands')
   }
@@ -9455,12 +9474,13 @@ export const GROMZO_EXPIRED_WATCH_S = 8 * 24 * 3600
  *  (with timeout_at and the approval's status, so the watcher can tell the two apart: a request PATCHed to timeout
  *  before its timeout_at is expired too, Dani 6421956631; the live ones first). GROMZOWITHDRAW1220: a request decided
  *  outside Gromzo (approved or rejected) is read in the same window, so an answer on its card is never spent and said
- *  once; resolved_by tells the watcher why a request closed. */
+ *  once; resolved_by tells the watcher why a request closed. A request with no timeout_at counts from its decision
+ *  (GROMZOREJECTSILENT1220, Dani 105664). */
 export function pendingApprovalGromzoPosts(limit = 50): ApprovalGromzoPost[] {
   const now = Math.floor(Date.now() / 1000)
   return db.prepare(`
     SELECT g.*, a.category AS category, a.timeout_at AS timeout_at, a.status AS approval_status, a.resolved_by AS approval_resolved_by FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
-    WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status IN ('timeout', 'approved', 'rejected') AND a.timeout_at > ?))
+    WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status IN ('timeout', 'approved', 'rejected') AND COALESCE(a.timeout_at, a.resolved_at) > ?))
     ORDER BY (a.status = 'pending') DESC, g.posted_at ASC LIMIT ?
   `).all(now - GROMZO_EXPIRED_WATCH_S, limit) as ApprovalGromzoPost[]
 }

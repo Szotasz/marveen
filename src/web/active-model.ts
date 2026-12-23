@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { encodeClaudeProjectDir } from '../claude-project-dir.js'
 
@@ -316,6 +316,47 @@ export function readContextTokensFromProjectDir(workingDir: string, configDir?: 
   } catch { /* fall through */ }
   ctxCache.set(cacheKey, { value, expiresAt: now + TTL_MS })
   return value
+}
+
+function newestTranscript(workingDir: string, configDir?: string): string | null {
+  const dir = projectsDirFor(workingDir, configDir)
+  if (!existsSync(dir)) return null
+  const newest = readdirSync(dir)
+    .filter(f => f.endsWith('.jsonl'))
+    .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)[0]
+  return newest ? join(dir, newest.f) : null
+}
+
+/** CGUARDDENOMLOW1221: the live session's id, which is the name of its newest transcript. Null when there is none. */
+export function readTranscriptSessionFromProjectDir(workingDir: string, configDir?: string): string | null {
+  try {
+    const file = newestTranscript(workingDir, configDir)
+    return file ? basename(file, '.jsonl') : null
+  } catch { return null }
+}
+
+/**
+ * CGUARDDENOMLOW1221: the live session's newest compaction (automatic or by hand): when it ended and how many tokens
+ * it left (null when the line does not say). A line of another session copied into the file does not count, nor a
+ * sub-agent's, nor one without a readable time.
+ */
+export function readLastCompactionFromProjectDir(
+  workingDir: string, configDir?: string,
+): { session: string; atMs: number; postTokens: number | null } | null {
+  try {
+    const file = newestTranscript(workingDir, configDir)
+    if (!file) return null
+    const session = basename(file, '.jsonl')
+    return lastAnswerInTranscript('last-compaction', file, (entry) => {
+      if (entry?.type !== 'system' || entry?.subtype !== 'compact_boundary') return undefined
+      if (entry.sessionId !== session || entry.isSidechain === true) return undefined
+      const atMs = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN
+      if (!Number.isFinite(atMs)) return undefined
+      const post = entry.compactMetadata?.postTokens
+      return { session, atMs, postTokens: typeof post === 'number' && Number.isFinite(post) && post > 0 ? post : null }
+    })
+  } catch { return null }
 }
 
 /** How many of the newest automatic compactions readAutoCompactPointFromProjectDir looks at. */

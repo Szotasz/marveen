@@ -1,6 +1,6 @@
 # Custom model providers
 
-> Lets agents other than the main agent run on any endpoint compatible with the Anthropic Messages API, with no provider-specific code, configured from the dashboard.
+> Lets agents other than the main agent run on any endpoint compatible with the Anthropic Messages API, with no provider-specific code, configured from the dashboard. The main agent can run on one too, but not from the model picker: on a Hostinger install, the setup wizard can connect it to the Hostinger AI Router.
 
 ---
 

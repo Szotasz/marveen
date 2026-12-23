@@ -302,7 +302,7 @@ describe('the warnings: something to fix, or a step that is not allowed', () => 
     'kanban.toast.blocker_not_on_board', 'kanban.toast.stale_version_form', 'kanban.toast.stale_version',
     'kanban.toast.comment_no_author', 'kanban.breakdown.select_one', 'common.owner_session_required',
     'agents.model.custom_model_required', 'agents.settings.ctx_guard_pct_hint', 'agents.toast.avatar_format',
-    'agents.toast.avatar_size', 'agents.main_auth.unverified', 'skills.toast.name_required', 'skills.toast.desc_required',
+    'agents.toast.avatar_size', 'agents.toast.avatar_not_on_gromzo', 'agents.main_auth.unverified', 'skills.toast.name_required', 'skills.toast.desc_required',
     'skills.toast.select_file', 'tasks.expand.need_answer', 'tasks.toast.select_schedule', 'connectors.toast.required_field',
     'vault.ssh.toast.label_user_required', 'vault.scan.none_selected', 'memories.toast.select_files',
     'memories.toast.no_content', 'fleet.import.no_file', 'team.drop.cycle', 'bgTasks.select_agent', 'bgTasks.enter_task',

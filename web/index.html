@@ -2722,13 +2722,15 @@
             <select id="agentModel">
               <option value="inherit" data-i18n="agents.model.inherit">Öröklött (alapértelmezett)</option>
               <optgroup label="☁️ Claude (felhő)">
+                <option value="latest:opus" data-i18n="agents.model.latest_opus">Mindig a legújabb Opus (a következő induláskor vált)</option>
+                <option value="latest:sonnet" data-i18n="agents.model.latest_sonnet">Mindig a legújabb Sonnet (a következő induláskor vált)</option>
                 <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
                 <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
                 <option value="claude-opus-5-6[1m]" data-i18n="agents.model.opus56_1m">Opus 5.6 (1M kontextus, legújabb Opus)</option>
                 <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
-                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus, alapértelmezett)</option>
+                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus)</option>
                 <option value="claude-sonnet-5-6" data-i18n="agents.model.sonnet56">Sonnet 5.6 (legújabb Sonnet, gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
@@ -2930,13 +2932,15 @@
             <label for="editAgentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="editAgentModel">
               <optgroup label="☁️ Claude (felhő)">
+                <option value="latest:opus" data-i18n="agents.model.latest_opus">Mindig a legújabb Opus (a következő induláskor vált)</option>
+                <option value="latest:sonnet" data-i18n="agents.model.latest_sonnet">Mindig a legújabb Sonnet (a következő induláskor vált)</option>
                 <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
                 <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
                 <option value="claude-opus-5-6[1m]" data-i18n="agents.model.opus56_1m">Opus 5.6 (1M kontextus, legújabb Opus)</option>
                 <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
-                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus, alapértelmezett)</option>
+                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus)</option>
                 <option value="claude-sonnet-5-6" data-i18n="agents.model.sonnet56">Sonnet 5.6 (legújabb Sonnet, gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
@@ -3237,8 +3241,8 @@
               </label>
             </div>
             <div id="authModeSharedSection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <div style="flex:1 1 220px;min-width:0">
                   <div style="font-size:13px;font-weight:500;color:var(--text)" data-i18n="agents.auth.host_oauth_title">Host OAuth alkalmazása</div>
                   <small style="color:var(--text-muted);font-size:12px" data-i18n="agents.auth.host_oauth_desc">Újraindítja az agentet a host hitelesítésével. Nincs külön bejelentkezés.</small>
                 </div>
@@ -3250,27 +3254,27 @@
               <div id="authSharedError" hidden style="margin-top:10px;font-size:12px;color:var(--danger)"></div>
             </div>
             <div id="authModeOwnTeamSection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <div style="flex:1 1 220px;min-width:0">
                   <div style="font-size:13px;font-weight:500;color:var(--text)" data-i18n="agents.auth.flow_title">Auth-flow indítása</div>
                   <small style="color:var(--text-muted);font-size:12px" data-i18n-html="agents.auth.flow_desc">Az agent tmux session-jében elindítja a <code>/login</code> parancsot és visszaadja az auth URL-t.</small>
                 </div>
-                <button class="btn-primary btn-compact" id="authFlowInitBtn">
+                <button class="btn-primary btn-compact" id="authFlowInitBtn" style="max-width:100%;white-space:normal">
                   <span class="btn-text" data-i18n="agents.settings.login_btn">Bejelentkezés</span>
                   <span class="btn-loading" hidden><span class="spinner"></span></span>
                 </button>
               </div>
               <div id="authFlowResult" hidden style="margin-top:10px;padding:10px 12px;background:var(--bg-card);border-radius:var(--radius-sm);border:1px solid var(--border)">
-                <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">Nyisd meg a bongeszodben:</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px" data-i18n="agents.auth.open_url">Nyisd meg a böngésződben:</div>
                 <div style="display:flex;align-items:center;gap:8px">
                   <a id="authFlowUrl" href="#" target="_blank" style="font-size:13px;color:var(--accent);word-break:break-all;flex:1"></a>
-                  <button class="btn-secondary btn-compact" id="authFlowCopyBtn" style="flex-shrink:0">Masolas</button>
+                  <button class="btn-secondary btn-compact" id="authFlowCopyBtn" style="flex-shrink:0" data-i18n="common.copy">Másolás</button>
                 </div>
               </div>
               <div id="authFlowError" hidden style="margin-top:10px;font-size:12px;color:var(--danger)"></div>
             </div>
             <div id="authModeApiKeySection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="font-size:13px;font-weight:500;color:var(--text);margin-bottom:8px">API kulcs</div>
+              <div style="font-size:13px;font-weight:500;color:var(--text);margin-bottom:8px" data-i18n="agents.settings.auth_api">API kulcs</div>
               <input type="password" id="editAgentApiKey" placeholder="sk-ant-..." style="width:100%;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-card);color:var(--text);font-family:monospace;font-size:13px">
               <small id="authModeApiKeyStatus" style="display:block;margin-top:6px;font-size:12px"></small>
             </div>
@@ -3298,7 +3302,7 @@
                   <input type="radio" name="voiceResponseMode" value="auto"> Auto
                 </label>
               </div>
-              <label for="editAgentVoiceModel" style="font-size:12px;color:var(--text-muted)">Hangmodell</label>
+              <label for="editAgentVoiceModel" style="font-size:12px;color:var(--text-muted)" data-i18n="agents.voice.model">Hangmodell</label>
               <select id="editAgentVoiceModel" style="margin-top:4px"></select>
               <button class="btn-secondary btn-compact agent-save-section" id="saveVoiceConfigBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
             </div>

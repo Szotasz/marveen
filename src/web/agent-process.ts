@@ -41,6 +41,7 @@ import {
   devChannelsAcceptKeys,
   detectsBlockingMenu,
   typedTailEchoed,
+  TYPED_ECHO_TAIL_CHARS,
   detectsHeldPeerMessage,
   type FirstRunGateKind,
 } from '../pane-state.js'
@@ -78,6 +79,7 @@ import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } fro
 import {
   buildTmuxInvocation,
   buildSshExec,
+  buildRemoteClaudeProbe,
   buildRemoteLaunchCommand,
   buildContinueProbeCommand,
   buildRemoteTranscriptMtimeCommand,
@@ -94,10 +96,11 @@ import { parseTelegramToken } from './telegram.js'
 import { getProvider, getProviderType, channelStateDir, providerCapabilities, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, resolvedProjectsRoot, verifyContinueLaunch } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
-import { measureClaudeCliVersion } from './claude-cli-version.js'
+import { measureClaudeCliVersion, remoteClaudeCliVersion } from './claude-cli-version.js'
 import { connectorsHuTokenLaunchEnv } from './connectors-hu-token-env.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
 import { launchableInstallDefault } from './default-model-guard.js'
+import { notifyLatestModelSwitch, settleLatestModelForStart } from './latest-model-notify.js'
 import { getClaudePidForSession, probeChannelPluginLiveness } from '../channel-coordinator/liveness.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, STORE_DIR, PROJECT_ROOT, SUBAGENT_INBOX_TEE, FLEET_PYTHON_VENV } from '../config.js'
 import { fleetVenvBin } from '../fleet-venv.js'
@@ -119,7 +122,7 @@ import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInher
 import { isSingleLineEnvValue, readEnvFile } from '../env.js'
 import { loadProfileTemplate, decideStartProfile, profileWantsThinChiefHandoff, type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile } from './agent-team.js'
-import { dashboardTokenPathFor, helperTokenEnv, syncAgentTokenOnStart } from './agent-tokens.js'
+import { agentTokenMode, dashboardTokenPathFor, helperTokenEnv, prepareAgentToken, syncAgentTokenOnStart } from './agent-tokens.js'
 import { agentVendorHostsEnv } from './agent-egress-env.js'
 import { scaffoldAgentDir, enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureTimeHandlingSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, agentEffortLevel, setEffortEnv } from './agent-scaffold.js'
 import { packageStartRefusal, reportPackageLayersAtStart, prepareFallbackClaudeMd } from './agent-package/install.js'
@@ -685,11 +688,12 @@ export function ensureIsolatedChannelConfigDir(
 // ROTATING macOS Keychain OAuth session, or (Linux) the shared
 // ~/.claude/.credentials.json, which self-refreshes on its own ~8h cycle --
 // either way, a periodic-401 risk: the refresh can hit a transient error and
-// never retry, and Claude Code prefers an on-disk .credentials.json over an
-// otherwise-valid CLAUDE_CODE_OAUTH_TOKEN env var (claude-credentials-guard.ts),
-// so a stale file wins even with a live token sitting right next to it
-// (confirmed root cause of the 2026-07-23 marveen-channels silent outage,
-// PLAN.md GAP 1). The isolated sub-agents, which authenticate from the
+// never retry. At the 2026-07-23 marveen-channels silent outage (PLAN.md GAP 1)
+// a stale file was seen to win over a live CLAUDE_CODE_OAUTH_TOKEN env var
+// (claude-credentials-guard.ts). Measured since, the env token wins next to an
+// expired file (2.1.294, 2.1.354; AUTHRULEREASON1223) and next to a login
+// answered by a fake Keychain command (2.1.356, `claude -p`;
+// AUTHEXPIREDSTART1223). The isolated sub-agents, which authenticate from the
 // long-lived fleet setup-token via an isolated CLAUDE_CONFIG_DIR carrying no
 // .credentials.json at all, never hit this. This gives the main agent the SAME
 // isolated CLAUDE_CONFIG_DIR as the sub-agents so it too authenticates from
@@ -2645,7 +2649,7 @@ function startRemoteAgentProcess(
   // Pre-flight: claude must be on PATH on the laptop, else the session starts
   // and instantly dies with a silent "command not found".
   try {
-    const probe = buildSshExec(host, 'which claude')
+    const probe = buildRemoteClaudeProbe(host, 'which claude')
     execFileSync(probe.file, probe.args, { timeout: 8000, stdio: 'ignore' })
   } catch {
     return { ok: false, error: `claude not found on PATH on '${host}' (or host unreachable)` }
@@ -2667,12 +2671,14 @@ function startRemoteAgentProcess(
     logger.info({ name, host }, 'remote agent opted out of --continue (agent-config.json "continue": false), launching fresh')
   }
 
+  settleLatestModelForStart(name, () => remoteClaudeCliVersion(host))
   const model = readAgentModel(name)
   const cmd = buildRemoteLaunchCommand({ workdir, model, continue: hasPriorSession })
 
   try {
     runTmux(host, ['new-session', '-d', '-s', session, cmd], { timeout: 10000 })
     logger.info({ name, session, host, workdir }, 'Remote agent tmux session started')
+    void notifyLatestModelSwitch(name)
     // Fire-and-forget: scheduleIdentitySetup only schedules delayed timers and
     // resolves immediately; startRemoteAgentProcess stays synchronous (out of scope).
     void scheduleIdentitySetup(session, readAgentDisplayName(name), host)
@@ -3006,6 +3012,16 @@ export async function stopDashboardRelay(name: string, opts: { readCmdline?: (pi
   }
 }
 
+// AGENTTOKENS1104: the token step of a start (agent-tokens.ts prepareAgentToken): an error text when the agent must not
+// start, else the launch piece of a listed agent, on the path the step has checked (null: not listed). Called only once
+// the agent is known not to be running: it may remove the token file of a delisted agent.
+function agentTokenStep(name: string): { refusal: string | null; ownEnv: string | null } {
+  const t = prepareAgentToken(name)
+  if (t.kind !== 'refused') return { refusal: null, ownEnv: t.kind === 'own' ? `export MARVEEN_TOKEN_FILE=${shSingleQuote(t.path)} && ` : null }
+  logger.error({ name, reason: t.reason }, 'agent token: agent NOT started (AGENT_TOKENS_FOR, no fallback to the shared token)')
+  return { refusal: `agent token: ${t.reason}`, ownEnv: null }
+}
+
 export async function startAgentProcess(name: string, opts: StartOpts = {}): Promise<{ ok: boolean; pid?: number; error?: string }> {
   const dir = agentDir(name)
   if (!existsSync(dir)) return { ok: false, error: 'Agent not found' }
@@ -3039,6 +3055,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
         return { ok: false, error: codexLoginMissingError(engineConfig.codexConfigDir!) }
       }
+      const codexToken = agentTokenStep(name)
+      if (codexToken.refusal) return { ok: false, error: codexToken.refusal }
       // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
       // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
       if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
@@ -3051,7 +3069,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       const launcherArgs = engineConfig.codexIdentity === 'overrides'
         ? [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir, join(dir, '.codex-overrides')]
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
-      const command = `${CHANNEL_TOKEN_UNSET} && ${execFileSync('bash', launcherArgs, {
+      // Under the fleet-wide AGENT_TOKENS the Codex command stays what it was; AGENT_TOKENS_FOR names the token file here too.
+      const codexTokenEnv = codexToken.ownEnv ?? (agentTokenMode(name) === 'fleet' ? '' : helperTokenEnv(name, shSingleQuote))
+      const command = `${CHANNEL_TOKEN_UNSET} && ${codexTokenEnv}${execFileSync('bash', launcherArgs, {
         encoding: 'utf-8', timeout: 10000,
         // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
         // CODEXINSTALL1214: the binary the launcher checks and passes on: the owner's MARVEEN_CODEX_BIN, else the
@@ -3150,6 +3170,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   }
 
   if (remote.host && remote.workdir) {
+    // The token file is on this machine, so a listed agent on another host could only run on the shared token.
+    if (agentTokenMode(name) === 'listed') {
+      logger.error({ name }, 'agent token: agent NOT started (listed in AGENT_TOKENS_FOR, but it runs on a remote host)')
+      return { ok: false, error: 'agent token: a remote agent cannot have its own token; take it off AGENT_TOKENS_FOR' }
+    }
     return startRemoteAgentProcess(name, remote.host, remote.workdir, opts)
   }
 
@@ -3181,6 +3206,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
 
 
   if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+  const tokenStep = agentTokenStep(name)
+  if (tokenStep.refusal) return { ok: false, error: tokenStep.refusal }
 
   const agentProvider = resolveAgentProvider(name)
   const provider = getProvider(agentProvider)
@@ -3291,6 +3318,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // custom Anthropic-compatible endpoint.
     // DEFAULTCLIGUARD927: an agent that resolved no model of its own launches
     // the install default, guarded against a CLI that cannot run it.
+    settleLatestModelForStart(name)
     const resolvedModel = resolveAgentModelDetailed(name)
     const rawModel = resolvedModel.source === 'default' ? await launchableInstallDefault(`agent:${name}`) : resolvedModel.model
     const customProviderId = readAgentCustomProvider(name)
@@ -3723,12 +3751,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     // Isolation must also cover CHANNEL-LESS Claude-OAuth agents, not just
     // channel ones. A shared-root agent authenticates from the ROTATING shared
-    // credential (macOS Keychain entry / .credentials.json), which Claude Code
-    // prefers over an otherwise-valid CLAUDE_CODE_OAUTH_TOKEN env var (see the
-    // ensureMainAgentIsolatedConfigDir header) -- so when that credential
-    // rotates or expires, the agent parks on a 401 even though the fleet token
-    // exported right next to it is fine (dani/geri recurring outage,
-    // 2026-07-25). Only agents that never touch Anthropic OAuth stay on the
+    // credential (macOS Keychain entry / .credentials.json) -- so when that
+    // credential rotated or expired, the agent was seen to park on a 401 even
+    // though the fleet token exported right next to it was fine (dani/geri
+    // recurring outage, 2026-07-25; what later measurements say: the
+    // ensureMainAgentIsolatedConfigDir header). Only agents that never touch Anthropic OAuth stay on the
     // shared root: local/BYO-endpoint models (Ollama/DeepSeek/OpenRouter) and
     // per-agent API-key (authMode 'api') agents.
     if (!claudeConfigDir && (hasAnyChannel || needsFleetOauth || isOwnTeam) && name !== MAIN_AGENT_ID) {
@@ -3793,9 +3820,12 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         if (hasAnyChannel) maybeAlertSharedConfigCollision(name)
       }
     }
-    // 2fb86ef2: a Claude agent with its own token must run isolated. On the
-    // shared ~/.claude the rotating host credential wins over the env token, so
-    // the agent would silently authenticate as the host, not with its own token.
+    // 2fb86ef2: a Claude agent with its own token must run isolated. The shared
+    // ~/.claude holds the host's login, settings and plugins too. An exported
+    // token won over the host's login there (measured on 2.1.356 with `claude -p`
+    // and a fake Keychain command, AUTHEXPIREDSTART1223). The real Keychain and
+    // the interactive mode next to a Keychain login were not measured, so the
+    // launch still refuses.
     // APIKEYSCOPE1107: an authMode=api agent that would run on the shared ~/.claude of a subscription install gets its
     // own config dir: its key's approval stamp must never land in the shared ~/.claude.json (the main agent and the
     // operator's own CLI read it and would switch to billing the key). Its project dir (memory, transcripts) is
@@ -3815,7 +3845,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     if (ownTokenFile && isClaude && !claudeConfigDir) {
       logger.error(
         { name, path: ownTokenFile },
-        'oauthTokenFile: isolated config dir could not be provisioned -- agent NOT started (the shared ~/.claude would authenticate it with the host credential)',
+        'oauthTokenFile: isolated config dir could not be provisioned -- agent NOT started (an agent with its own token does not run in the shared ~/.claude)',
       )
       return { ok: false, error: 'oauthTokenFile: isolated config dir could not be provisioned' }
     }
@@ -3907,7 +3937,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     const claudeConfigEnv = claudeConfigDir ? `export CLAUDE_CONFIG_DIR="${claudeConfigDir}" && ` : ''
     // VOICETOKENLEAK1101 PR-A0: scripts/marveen-api.sh reads the agent's OWN token when it has one (AGENT_TOKENS).
-    const helperTokenEnvPiece = helperTokenEnv(name, shSingleQuote)
+    const helperTokenEnvPiece = tokenStep.ownEnv ?? helperTokenEnv(name, shSingleQuote)
     const agentEgressEnv = agentVendorHostsEnv(name, shSingleQuote)
     // `--continue` requires an existing session; on a brand-new agent the
     // Claude Code projects directory does not yet exist and `claude` exits
@@ -4121,6 +4151,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // fallback-model pattern rather than a configured source; this line lets a
     // later audit tell the two apart without re-deriving the resolution by hand.
     logger.info({ name, model, source: resolveAgentModelDetailed(name).source }, 'Agent launch model resolved')
+    void notifyLatestModelSwitch(name)
 
     // Condition 3 of the resume narrowing: a resumed channel agent must bring
     // its plugin up (bun poller under the claude pid + bot.pid) within the
@@ -5552,7 +5583,8 @@ export async function sendPromptToSession(
   //     ('clear-and-resend'). The same Ctrl-C path also clears an expanded
   //     multi-row verbatim buffer that a plain Enter cannot submit, so a
   //     resend that itself parks is re-cleared and retried until it lands.
-  const payloadHint = oneLine.slice(0, Math.min(oneLine.length, 96))
+  const payloadHead = oneLine.slice(0, 96)
+  const payloadTail = oneLine.slice(-TYPED_ECHO_TAIL_CHARS)
   for (let attempt = 0; ; attempt++) {
     await delay(SUBMIT_RETRY_POLL_MS)
     const pane = capturePane(session, host)
@@ -5566,6 +5598,8 @@ export async function sendPromptToSession(
     // #2144: once the wait budget is spent, the attempts count as used up, so a still-parked
     // prompt ends exactly as at the retry limit: decideSubmitFollowup's 'give-up' below.
     const budgetSpent = waitBudgetLeftMs <= 0
+    // SCROLLEDBOX1223: a scrolled box shows only the end of a long prompt.
+    const payloadHint = typedTailEchoed(pane, oneLine) ? payloadTail : payloadHead
     const action = decideSubmitFollowup(pane, payloadHint, attempt, budgetSpent ? attempt : SUBMIT_RETRY_MAX_ATTEMPTS)
     if (action === 'done') break
     if (action === 'give-up') {

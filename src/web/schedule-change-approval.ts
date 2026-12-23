@@ -1,7 +1,8 @@
 // SCHEDPROPOSAL1126: a change to an existing scheduled task, owner fields (preCheck, command, ...) included, proposed by
 // any agent and applied by the server only after the owner's approval. The agent_create pattern (agent-create-approval.ts):
 //   1. fileScheduleChange: validates the change with the PUT's own checks, stores the canonical {task, base_hash,
-//      changes} and opens a schedule_change approval bound to its sha256, with the owner's text rendered from it.
+//      changes} and opens a schedule_change approval bound to its sha256, with the owner's text rendered from it; posts it
+//      to the owner's Gromzo app (GSCHEDCHGKIND1223, agent-create-gromzo.ts) when mxd can take decisions.
 //   2. consumeScheduleChange (registerApprovalConsumer): after the decision committed, in ONE transaction it consumes the
 //      approval (the stored hash, once), stamps the spec row, re-hashes the stored JSON and refuses a task edited since
 //      the filing (base_hash). Then it applies through applyScheduleUpdate, the PUT's write path.
@@ -19,8 +20,11 @@ import { readScheduledTask, parseChannelProvider, SCHEDULED_TASKS_DIR } from './
 import { preCheckScriptPath } from './precheck-path.js'
 import { scheduleUpdateProblem, applyScheduleUpdate, type ScheduleUpdate } from './routes/schedules.js'
 import { unregisterScheduledTask } from './schedule-registry.js'
+import { GROMZO_KINDS, MXD_ROW_MAX_BYTES, gromzoRowBytes, postApprovalToGromzo } from './agent-create-gromzo.js'
+import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody } from './schedule-change-spec.js'
+import type { ApprovalLang } from './approval-texts.js'
 
-export const SCHEDULE_CHANGE_CATEGORY = 'schedule_change'
+export { SCHEDULE_CHANGE_CATEGORY, verifiedScheduleChangeText } from './schedule-change-spec.js'
 /** The owner decides at his own pace: the approvals' default timeout (DEFAULT_TIMEOUT_MINUTES). */
 export const SCHEDULE_CHANGE_TIMEOUT_S = 24 * 3600
 export const SCHEDULE_CHANGE_CONSUME_WINDOW_S = 7 * 86400
@@ -85,24 +89,12 @@ export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<s
     : [`Scheduled task change: ${spec.task}`, 'The server writes exactly these fields (current -> proposed):', ...lines, ...pre, `Check code: ${hash.slice(0, 8)}`].join('\n')
 }
 
-/** SCHEDBOT1220: the owner's text of a request the Telegram approval bot may post, or null. The stored spec must still hash
- *  to the request (row, spec and approval agree on the hash) and the description must end with that hash's check code.
- *  shortcut: the description is the text the server wrote with the spec in ONE transaction at filing and cannot be
- *  re-rendered (it carries the task's fields as they were then); upgrade if the description ever becomes editable. */
-export function verifiedScheduleChangeText(approval: Approval): string | null {
-  const hash = approval.content_hash
-  if (approval.category !== SCHEDULE_CHANGE_CATEGORY || !hash) return null
-  const row = getDb().prepare('SELECT spec_json, content_hash, task_name FROM schedule_change_specs WHERE approval_id = ?').get(approval.id) as { spec_json: string; content_hash: string; task_name: string } | undefined
-  if (!row || row.content_hash !== hash || sha256(row.spec_json) !== hash) return null
-  let task: unknown
-  try { task = (JSON.parse(row.spec_json) as { task?: unknown }).task } catch { return null }
-  if (task !== row.task_name) return null
-  const code = hash.slice(0, 8)
-  const d = approval.action_description
-  return d.endsWith(`Ellenőrző kód: ${code}`) || d.endsWith(`Check code: ${code}`) ? d : null
-}
+type GromzoPost = (approval: Approval, lang: ApprovalLang) => Promise<unknown>
+const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approval, lang)
 
-export function fileScheduleChange(body: unknown, requestedBy: string, lang: 'hu' | 'en'): { status: number; body: Record<string, unknown> } {
+/** gromzoSource: which switch says this install has Gromzo, null for none (a proposal is filed either way). post: the
+ *  Gromzo post (a seam for the tests); it never blocks the filing, and its outcome goes back with it. */
+export function fileScheduleChange(body: unknown, requestedBy: string, lang: ApprovalLang, gromzoSource: string | null = null, post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.task !== 'string' || !isObj(body.changes)) return { status: 400, body: { error: 'body must be {"task": "<name>", "changes": {<field>: <value>, ...}}' } }
   const task = body.task
   if (!task || sanitizeScheduleName(task) !== task) return { status: 400, body: { error: 'task must be an existing task name' } }
@@ -136,13 +128,23 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: 'hu
   const hash = sha256(json)
   const id = randomUUID()
   const now = Math.floor(Date.now() / 1000)
+  const timeoutAt = now + SCHEDULE_CHANGE_TIMEOUT_S
+  const description = renderScheduleChange(spec, current as unknown as Record<string, unknown>, hash, lang, bytes)
+  // GSCHEDCHGKIND1223 (Samu 51564): with Gromzo, a proposal whose card mxd would refuse as too large is refused here. It
+  // is never cut: the owner approves only what is shown in full.
+  if (gromzoSource !== null) {
+    const size = gromzoRowBytes({ title: GROMZO_KINDS[SCHEDULE_CHANGE_CATEGORY].title[lang], body: scheduleChangeCardBody(description, timeoutAt, lang), spec_hash: hash })
+    if (size > MXD_ROW_MAX_BYTES) {
+      return { status: 400, body: { error: `The proposal is ${size} bytes on the owner's Gromzo card, over its ${MXD_ROW_MAX_BYTES} byte limit; the owner must see all of it (the stored and the proposed values, and the preCheck script), so it is not proposed`, size, limit: MXD_ROW_MAX_BYTES } }
+    }
+  }
   // The count and the insert in one synchronous transaction (the agent_create lesson, Dani 81221).
   const filed = getDb().transaction((): boolean => {
     const open = getDb().prepare(`
       SELECT agent_id FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
     `).all(SCHEDULE_CHANGE_CATEGORY, now) as Array<{ agent_id: string }>
     if (open.length >= SCHEDULE_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === requestedBy).length >= SCHEDULE_CHANGE_MAX_OPEN_PER_REQUESTER) return false
-    createApproval({ id, agent_id: requestedBy, category: SCHEDULE_CHANGE_CATEGORY, action_description: renderScheduleChange(spec, current as unknown as Record<string, unknown>, hash, lang, bytes), action_payload: null, timeout_at: now + SCHEDULE_CHANGE_TIMEOUT_S, content_hash: hash })
+    createApproval({ id, agent_id: requestedBy, category: SCHEDULE_CHANGE_CATEGORY, action_description: description, action_payload: null, timeout_at: timeoutAt, content_hash: hash })
     getDb().prepare(`
       INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(id, task, json, hash, spec.base_hash, requestedBy, now)
@@ -150,7 +152,15 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: 'hu
   })()
   if (!filed) return { status: 429, body: { error: 'Too many open schedule_change proposals; wait for the owner to decide the open ones.' } }
   logger.info({ approvalId: id, requestedBy, task, fields: keys }, 'schedule_change proposal filed; waiting for the owner')
-  return { status: 201, body: { ok: true, approvalId: id, contentHash: hash } }
+  // As voice_action (GCALGROMZOKIND1219): a post that throws or fails is the outcome 'error', never a lost notice.
+  let gromzoPost: Promise<unknown> = Promise.resolve('error')
+  try {
+    const approval = getDb().prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Approval | undefined
+    if (approval) gromzoPost = post(approval, lang).catch((err) => { logger.error({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'schedule_change: the Gromzo post failed'); return 'error' })
+  } catch (err) {
+    logger.error({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'schedule_change: the Gromzo post failed')
+  }
+  return { status: 201, body: { ok: true, approvalId: id, contentHash: hash }, gromzoPost }
 }
 
 /** The stored outcome of a proposal (applied, refused:..., failed:...), null while none is recorded. */

@@ -19,7 +19,9 @@
      `from_agent` literal (your own pending row), no `OR`, no subquery; a status / result / timestamp update is free;
    - no DROP / ALTER / CREATE TABLE or VIEW on it, no trigger or index on it, no trigger that writes it.
    The real lock is a server-side mark on the row (HMACINBOUND1125); this rule is the text brake below.
-2. a file-level write of `store/claudeclaw.db` (and its `-wal`, `-shm`, `-journal`);
+2. a file-level write of `store/claudeclaw.db` (and its `-wal`, `-shm`, `-journal`), an output option of `git`, `sort`,
+   `curl`, `wget` or `base64` that names it included, a writer behind a wrapper (`timeout`, `nice`, `env`, `xargs`,
+   `arch`, ...) or an assignment, and the file a wrapper itself writes (`time -o`, `script`);
 3. a write of this install's gate wiring and autonomy levels: `.claude/settings.json`, `.claude/settings.local.json`,
    `scripts/hooks/`, `scripts/self-pace-gate.mjs`, `store/autonomy-config.json`, the main
    checkout's `.git/config`, `.git/packed-refs`, `.git/refs/remotes/`, `.git/hooks/`, and the user's `~/.gitconfig` and
@@ -66,8 +68,20 @@ from the root passes); an unquoted `cp x *` there is denied.
 A bare `*` in a sub-agent's own directory reaches that file, so an UNQUOTED glob there is denied (`cp x *`). A QUOTED
 argument of a python/node script file is data, its glob no pattern (GATESCRIPTARG1111):
 `python3 scripts/supabase-logs.py <ref> "select count(*) ..."` passes, like `sqlite3 x.db "select count(*) ..."`.
-Inline code (`-c`, `-e`, `-m`, stdin), a heredoc a script reads, bun/deno and the shell family stay strict, and a
-protected path handed to a script is still denied.
+The same holds behind a wrapper (`timeout 80 python3 x.py`), and a shell script file with no glob in its own words does not
+make the rest of the command strict (`bash x.sh list | python3 -c 'print("*")'`, SCRIPTRUN1223), as long as nothing else in
+the command can write a file the script may source.
+Inline code (`-c`, `-e`, `-m`, stdin, also as `/dev/stdin`), a heredoc a script reads, bun/deno, a shell script that gets a
+glob or a pipe, and a script the same command names elsewhere next to a shell
+call (`child_process`, `os.system`) stay strict, and a protected path handed to a script is still denied.
+Apart from the SCRIPTRUN1223 case, a shell elsewhere in the command makes a quoted glob live too, because something
+may carry it there. It stays data only
+when every segment is a plain reader, a `sed -i` of substitutions and deletes on a `.md` or `.txt`, or a shell, python or
+node on a script file that nothing is fed to (GATENARROW1222): `sed -i 's|a .*|b|' note.md; bash scripts/x.sh note.md`.
+What that script does with the note is the limit of any script file. A reader behind `timeout`, `nice` or `flock` is read
+as that reader; the lock file is a write, and `flock LOCK -c CODE` a shell.
+A value written onto its short option (`sort -o<path>`) is read as that path. Where the quoting does not resolve, a
+directory-changing command in a quoted substitution is judged by the folder its variable holds.
 The same list holds the instruction surfaces a session loads at its start (INSTRSURFACE1118): the CLAUDE.md,
 CLAUDE.local.md and .claude/CLAUDE.md files and the .claude/{rules,skills,commands,agents,output-styles} trees of
 the install root and of each ancestor of it the user may write, ~/.claude/CLAUDE.md and
@@ -164,7 +178,8 @@ A `PATH` the command sets before a plain reader (not `rg -z`) is not judged here
 **The limit.** This is a text-based brake, not an OS boundary: it reads the command text, and a program that builds a
 statement or a path at run time (a script file written earlier, a string assembled in an interpreter) passes. A file
 written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. In a script
-that only an interpreter runs, a comment is told from code by its marks, not by that language's grammar. What the caller's
+that only an interpreter runs, a comment is told from code by its marks, not by that language's grammar; so is a comment
+that is opened and never closed, when its next lines go on as a comment's do. What the caller's
 own script, a container or another host does with the file is not read: a script that copies it for a later shell, or
 a container that mounts the install, passes. The
 owner's approval becomes trustworthy only once GROMZODONTES1030 (F1-F3) moves the decision to the mxd store.
@@ -173,9 +188,11 @@ owner's approval becomes trustworthy only once GROMZODONTES1030 (F1-F3) moves th
 
 An uploader reads a local file and sends it off the machine: a Drive upload (`uploadFile`, `uploadPdfWithSplit`), an
 image placed in a Doc or a slide (`insertLocalImage`, `insertSlidesLocalImage`, `replaceSlideImage`), a mail attachment
-(the Gmail server's `send_email` and `draft_email` `attachments`), a channel plugin's `reply` `files` (the telegram,
-discord and slack-channel plugins, named by server and tool, because `reply` alone is on many servers), and any MCP
-tool whose name holds an upload or attach word. The classifier (`scripts/hooks/mcp-file-targets.mjs`, `isUploader`) reports its source paths apart; the
+or an inline image (the Gmail servers' `send_email`, `draft_email`, `reply_all` and `update_draft`), a channel plugin's
+`reply` `files` (the telegram, discord and slack-channel plugins, named by server and tool, because `reply` alone is on
+many servers), the Teams plugin's `send_file`, a file given to a web page (`browser_file_upload`, `browser_drop`), a
+file the artifacts server publishes (`publish_files`, `upload_asset`, `db_write_files`), a photo sent to Meshy, a blog
+image, and any MCP tool whose name holds an upload or attach word. The classifier (`scripts/hooks/mcp-file-targets.mjs`, `isUploader`) reports its source paths apart; the
 gate denies the call when a source is a secret, for the main session and a sub-agent alike, and no approval releases
 it (this gate reads none). A secret is:
 - anything in the install's `store/`, its subfolders included;
@@ -187,10 +204,18 @@ it (this gate reads none). A secret is:
 - by name anywhere: `.env`, `.env.*`, `.credentials.json`, `.claude.json` and `.claude.json.*` (the MCP servers'
   env keys live in the home's copy), `.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`,
   `gcp-oauth.keys.json`, `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519`, `*.pem`, `*.p12`, `*.pfx`, and the sub-agent
-  Read() names under any `store/` directory.
+  Read() names under any `store/` directory;
+- anything under a folder on this machine's own list, `store/upload-secret-folders.json`
+  (`{"folders": [{"path": "<absolute>", "note": "..."}]}`, GSECRETLOCALLIST1220): secret folders the product does not
+  know by name. The list only adds to the set above: a missing or unreadable file, another shape, or a row whose path is
+  not absolute adds nothing, and the good rows beside a bad one still count. No agent, tool or script writes it:
+  the main agent files a request (`marveen-api.sh drive-folder-allow`, `"list": "secret"`) and the server adds the rows
+  after the owner approved it in the Gromzo app (`src/web/drive-folder-allow-approval.ts`). A folder inside the install
+  is refused: the agents deliver from there.
 
 A `~/` path is expanded before it is judged. Which values are sources: every value of the tool's known source key
-(`localPath`, `attachments`, `files`, ...), whatever it holds; on a channel `reply` (a known schema) nothing else;
+(`localPath`, `attachments`, `files`, `files[].path`, ...), whatever it holds; on a tool named by server and tool (a
+known schema: a channel `reply`, the artifacts server, `send_file`) nothing else;
 on any other uploader any other string leaf only when it reads as a path and holds no whitespace, so a message or a letter body that MENTIONS a secret's path is text, not a source. Stated
 limit of that rule: a source path with a space under a key the gate does not know is not seen.
 

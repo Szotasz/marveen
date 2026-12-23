@@ -25,9 +25,9 @@ import { deliverWhenReady, RESUME_DELIVERY_OPTIONS } from './resume-delivery.js'
 import { notifyChannel } from '../notify.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { detectBackgroundWork, detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
-import { readContextTokensFromProjectDir, readAutoCompactPointFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
+import { readContextTokensFromProjectDir, readAutoCompactPointFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs, readTranscriptSessionFromProjectDir, readLastCompactionFromProjectDir } from './active-model.js'
 import { readContextGuardConfig } from './context-guard-store.js'
-import { agentHeavyJobs, gateAlive, heavyJobPaths, liveHeavyJobDeps, sessionPanePids, type GatedJob } from './heavy-job-owner.js'
+import { agentHeavyJobs, backgroundShellsOnlyWait, gateAlive, heavyJobPaths, liveHeavyJobDeps, sessionPanePids, type GatedJob } from './heavy-job-owner.js'
 import {
   aliveBeforeRestart,
   continuesHoldEpisode,
@@ -55,6 +55,7 @@ import {
   type PendingResume,
   type PendingResumeMap,
 } from './context-guard-resume-store.js'
+import { readOpenRequests, requestDropReason, SESSION_NOT_READABLE, writeOpenRequests, type OpenRequestMap } from './context-guard-request-store.js'
 import { localMidnightMs } from '../auto-restart.js'
 import { ownerQuestionHolds } from './open-question.js'
 import { recordRescueFailure, clearRescueFailures } from './rescue-failure-tracker.js'
@@ -84,7 +85,11 @@ import {
   BUSY_OVERDUE_REASON_PREFIX,
   SIZE_STAND_DOWN_REASON_PREFIX,
   SIZE_STAND_DOWN_PENDING_REASON_PREFIX,
+  compactedSinceRequest,
+  type RecordedCompaction,
   BACKGROUND_WORK_CAP_REASON_MARKER,
+  BACKGROUND_WAIT_REASON_MARKER,
+  handoffWrittenSinceRequest,
   STALE_REFRESH_REASON_PREFIX,
   SATURATION_CREDIBLE_MIN_PCT,
   saturationBannerCredible,
@@ -112,6 +117,8 @@ import { whileNotFrozen } from './fleet-freeze.js'
 
 const INITIAL_DELAY_MS = 270_000
 const INTERVAL_MS = 300_000
+/** A whole fraction of INTERVAL_MS: every fifth tick is the full sweep. */
+const HANDOFF_CHECK_MS = 60_000
 
 // How long the dispatch gate honours one sweep's "this banner is not
 // credible" verdict. Expressed in SWEEPS, not minutes, so it cannot silently
@@ -122,16 +129,117 @@ const INTERVAL_MS = 300_000
 const SATURATION_OVERRIDE_TTL_MS = 3 * INTERVAL_MS
 
 // agent name -> guard state. In-memory: a dashboard restart re-arms every
-// agent at 'idle', which is safe -- the worst case is a repeated handoff
-// request, and cooldown prevents restart loops within a run.
+// agent at 'idle', which is safe for the phases that owe the agent nothing.
 //
-// ONE exception: 'await-ready' is NOT safe to lose. It is the
+// TWO exceptions. 'await-handoff': the agent was told to stop, so the request
+// must end in a restart or in its withdrawal. Every write to this map mirrors
+// it, once the directive landed, to store/context-guard-open-requests.json (context-guard-request-store.ts),
+// and restoreOpenRequests() takes it up again when the runner starts.
+//
+// And 'await-ready' is NOT safe to lose. It is the
 // only record that a fresh session is still owed its resume prompt, and
 // nothing else will ever send it -- the agent just sits at an empty prompt.
 // That obligation is mirrored to store/context-guard-pending-resume.json
 // (context-guard-resume-store.ts) and re-armed by restorePendingResumes() when
 // the runner starts.
-const guardStates = new Map<string, GuardState>()
+class GuardStates extends Map<string, GuardState> {
+  override set(name: string, state: GuardState): this {
+    super.set(name, state)
+    mirrorOpenRequest(name, state)
+    return this
+  }
+
+  override delete(name: string): boolean {
+    mirrorOpenRequest(name, null)
+    return super.delete(name)
+  }
+}
+const guardStates = new GuardStates()
+
+// What the open-requests file holds; it is written only when an entry changes.
+let openRequests: OpenRequestMap = {}
+
+// The phase whose directive to the agent has not landed. While the agent stays in it, the file keeps what it said
+// before: a request that never arrived must not end in a restart after a dashboard restart, and a request must not be
+// forgotten before its withdrawal arrived.
+const undelivered = new Map<string, GuardState['phase']>()
+
+/** The directive landed: the file may follow the state again. */
+function directiveLanded(name: string): void {
+  undelivered.delete(name)
+  mirrorOpenRequest(name, guardStates.get(name) ?? null)
+}
+
+function panesOf(session: string): number[] | null {
+  return sessionPanePids(session, (args) => tmuxInvocationFor(args))
+}
+
+function mirrorOpenRequest(name: string, state: GuardState | null): void {
+  if (undelivered.has(name)) {
+    if (undelivered.get(name) === state?.phase) return
+    undelivered.delete(name)
+  }
+  const kept = openRequests[name]
+  if (state?.phase !== 'await-handoff') {
+    if (!kept) return
+    const { [name]: _ended, ...rest } = openRequests
+    openRequests = rest
+  } else {
+    if (kept && JSON.stringify(kept.state) === JSON.stringify(state)) return
+    // The session is the one the sequence started in, whatever runs there later.
+    const panes = kept?.panes ?? panesOf(sessionFor(name))
+    if (!panes) {
+      logger.info({ name }, 'context-guard: session not readable, this handoff request would not survive a dashboard restart')
+      return
+    }
+    openRequests = { ...openRequests, [name]: { panes, state } }
+  }
+  persistOpenRequests()
+}
+
+function persistOpenRequests(): void {
+  try { writeOpenRequests(openRequests) }
+  catch (err) { logger.warn({ err }, 'context-guard: open-requests persist failed') }
+}
+
+/**
+ * Take up the handoff requests a previous dashboard process left open, each only
+ * while the session it went to still runs and the request is recent. The next
+ * sweep decides on it the way the old process would have. A resume obligation of
+ * the same agent is the later state and wins, so this runs after its restore.
+ */
+export function restoreOpenRequests(nowMs: number): string[] {
+  openRequests = readOpenRequests()
+  return takeUpOpenRequests(Object.keys(openRequests), nowMs, false)
+}
+
+// Agents whose session could not be read at start (one slow tmux call is enough): the first sweep tries them once more.
+let unreadableAtStart: string[] = []
+
+function takeUpOpenRequests(names: string[], nowMs: number, lastTry: boolean): string[] {
+  const restored: string[] = []
+  unreadableAtStart = []
+  for (const name of names) {
+    const req = openRequests[name]
+    if (!req) continue
+    const why = !contextGuardSupportsEngine(readAgentEngineConfigSafe(name).engine) ? 'engine not guarded'
+      : guardStates.has(name) ? 'a later state is known'
+      : requestDropReason(req, panesOf(sessionFor(name)), nowMs)
+    if (why === null) {
+      guardStates.set(name, req.state)
+      restored.push(name)
+      continue
+    }
+    if (why === SESSION_NOT_READABLE && !lastTry) {
+      unreadableAtStart.push(name)
+      continue
+    }
+    logger.warn({ name, why, deadlineMs: req.state.deadlineMs, reason: req.state.handoffRequestReason }, 'context-guard: handoff request of a previous dashboard run dropped')
+    mirrorOpenRequest(name, null)
+  }
+  if (restored.length > 0) logger.info({ agents: restored }, 'context-guard: took up open handoff request(s) from a previous dashboard run')
+  return restored
+}
 
 // Write-through mirror of the persisted resume obligations. Held in memory so
 // the per-sweep "drop if present" checks cost no I/O; the file is written only
@@ -337,10 +445,12 @@ let episodeContinuesThisSweep = new Set<string>()
 
 /** End of a sweep: an episode is one UNBROKEN run of restarting sweeps. An
  *  episode still holding an unreported 'killed' fact reports it first. */
-async function closeEpisodesAfterSweep(): Promise<void> {
+async function closeEpisodesAfterSweep(checked?: string): Promise<void> {
   const continuing = episodeContinuesThisSweep
   episodeContinuesThisSweep = new Set()
   for (const name of Object.keys(loadEpisodes())) {
+    // A single-agent check says nothing about the other agents' episodes.
+    if (checked !== undefined && name !== checked) continue
     if (continuing.has(name)) continue
     await reportKilledFacts(name, episodeFor(name), 'the restart need is over')
     logger.info({ name }, 'context-guard: heavy-job hold episode closed -- the restart need is over')
@@ -436,6 +546,54 @@ function probeAgentJobs(name: string, session: string): { jobs: GatedJob[]; pane
   }
 }
 
+/** BGWAIT1222: the idle pane's background shells and Monitors all only wait.
+ *  Sub-agents are work, and so is anything that cannot be measured. */
+function backgroundOnlyWaits(name: string, session: string, pane: string): boolean {
+  const w = detectBackgroundWork(pane)
+  if (!w || w.agents > 0) return false
+  const probe = probeAgentJobs(name, session)
+  if (!probe) return false
+  try {
+    const queued = new Set(probe.jobs.filter((j) => j.state === 'queued').map((j) => j.pid))
+    return backgroundShellsOnlyWait(probe.panes, w.shells + w.monitors, queued, liveHeavyJobDeps)
+  } catch (err) {
+    logger.warn({ err, name, session }, 'context-guard: background shells unmeasurable -- counted as work')
+    return false
+  }
+}
+
+// BGWAIT1222: a finished handoff whose restart is held this long while messages
+// wait for the agent is reported to the main agent, once per handoff sequence.
+const HANDOFF_STALL_ALERT_MS = 5 * 60_000
+const handoffStallAlerted = new Set<string>()
+
+function alertHandoffStall(name: string, state: GuardState, inputs: GuardInputs, why: string): void {
+  if (state.phase !== 'await-handoff') {
+    handoffStallAlerted.delete(name)
+    return
+  }
+  if (handoffStallAlerted.has(name) || !inputs.paneIdle || !handoffWrittenSinceRequest(state, inputs.handoffMtime)) return
+  const stalledMs = Math.min(inputs.nowMs - inputs.handoffMtime, inputs.idleMs ?? Infinity)
+  if (stalledMs < HANDOFF_STALL_ALERT_MS) return
+  const pending = restartQueueAtRestart(name)?.pending ?? 0
+  if (pending === 0) return
+  handoffStallAlerted.add(name)
+  logger.warn({ name, stalledMs, pending, why }, 'context-guard: handoff finished, restart still held while messages wait')
+  // The main agent's own queue is the one that stands still: the log line has to do.
+  if (name === MAIN_AGENT_ID) return
+  try {
+    createAgentMessage(
+      name,
+      MAIN_AGENT_ID,
+      `[CONTEXT-GUARD] A(z) "${name}" ágens ${Math.floor(stalledMs / 60_000)} perce kész az átadóval és áll, de az újraindítása vár, ` +
+        `közben ${pending} üzenet vár rá. Ok: ${why}. Magától újraindul, amint az ok megszűnik vagy letelik a felső határ; ha addig nem várhat, indítsd újra kézzel.`,
+      'context-guard handoff stall alert',
+    )
+  } catch (err) {
+    logger.error({ err, name }, 'context-guard: FAILED TO RAISE the handoff stall alert')
+  }
+}
+
 /**
  * A restart was decided: hold it while the agent owns a live gated job and
  * the agent's episode is younger than capMinutes (heavy-job-hold.ts
@@ -523,13 +681,17 @@ function handoffMtime(name: string): number | null {
   try { return statSync(handoffPathFor(name)).mtimeMs } catch { return null }
 }
 
+// A plain sleep counts as work (backgroundShellsOnlyWait), so a forgotten watcher holds the restart up to the busy cap.
+// Only the agent knows which of its shells just wait.
+export const STOP_WAITING_SHELLS = 'Ha van háttér-shelled, ami csak vár (sleep, figyelő), írd az átadóba, mire vár, és állítsd le; futó munkát ne állíts le. '
+
 export function handoffPrompt(pctRound: number, handoffPath: string): string {
   return (
     `[CONTEXT-GUARD] A munkakontextusod ~${pctRound}%-on van -- kritikus. ` +
     `NE folytasd a feladatot. EGYETLEN dolgod ebben a körben: írj HANDOFF.md-t a /handoff skill struktúrája szerint ide: ${handoffPath} ` +
     `(purpose: a folyamatban lévő feladat folytatása friss kontextusban; Goal / Current Progress / What Worked / What Didn't Work / Next Steps szekciók, ` +
     `konkrét fájl-útvonalakkal és kanban kártya-azonosítókkal; a Next Steps MINDEN tétele mellé írd a kártyája azonosítóját, vagy ha nincs kártyája, azt, hogy "KÁRTYA NÉLKÜL"). Ha nincs aktív feladatod, írd bele hogy nincs. ` +
-    `Utána ÁLLJ MEG -- a rendszer friss kontextussal újraindít és a HANDOFF.md-ből folytatod.`
+    `${STOP_WAITING_SHELLS}Utána ÁLLJ MEG -- a rendszer friss kontextussal újraindít és a HANDOFF.md-ből folytatod.`
   )
 }
 
@@ -538,12 +700,14 @@ export function handoffPrompt(pctRound: number, handoffPath: string): string {
  * the agent to stop working and wait for the restart; when the context has
  * since dropped well below the threshold (a compaction) the guard stands down,
  * and the agent has to hear that, or it keeps waiting for a restart that will
- * not come.
+ * not come. No restart means no resume prompt either, so the shells it stopped
+ * on the request (STOP_WAITING_SHELLS) are named here.
  */
 export function sizeStandDownPrompt(pctRound: number): string {
   return (
     `[CONTEXT-GUARD] Az átadás-kérés visszavonva: a kontextusod közben ~${pctRound}%-ra esett (tömörítés után), újraindítás nem lesz. ` +
-    `Folytasd a munkát onnan, ahol abbahagytad; a megírt HANDOFF.md maradhat.`
+    `Folytasd a munkát onnan, ahol abbahagytad; a megírt HANDOFF.md maradhat. ` +
+    `Amit a kérésre leállítottál (figyelő, várakozó shell), indítsd újra; az átadóban áll, mire vártál.`
   )
 }
 
@@ -564,7 +728,7 @@ export function idleFlushHandoffPrompt(tokens: number, idleMinutes: number, hand
     `EGYETLEN dolgod: írj HANDOFF.md-t a /handoff skill struktúrája szerint ide: ${handoffPath} ` +
     `(Goal / Current Progress / What Worked / What Didn't Work / Next Steps, konkrét fájl-útvonalakkal és kanban kártya-azonosítókkal; a Next Steps MINDEN tétele mellé írd a kártyája azonosítóját, vagy ha nincs kártyája, azt, hogy "KÁRTYA NÉLKÜL"). ` +
     `Ha nincs félbehagyott feladatod, írd bele hogy nincs -- az is teljes értékű válasz. ` +
-    `Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
+    `${STOP_WAITING_SHELLS}Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
   )
 }
 
@@ -585,7 +749,7 @@ export function dailyHandoffPrompt(atTime: string, handoffPath: string): string 
     `EGYETLEN dolgod ebben a körben: írj HANDOFF.md-t a /handoff skill struktúrája szerint ide: ${handoffPath} ` +
     `(Goal / Current Progress / What Worked / What Didn't Work / Next Steps, konkrét fájl-útvonalakkal és kanban kártya-azonosítókkal; a Next Steps MINDEN tétele mellé írd a kártyája azonosítóját, vagy ha nincs kártyája, azt, hogy "KÁRTYA NÉLKÜL"). ` +
     `Ha nincs félbehagyott feladatod, írd bele hogy nincs -- az is teljes értékű válasz. ` +
-    `Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
+    `${STOP_WAITING_SHELLS}Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
   )
 }
 
@@ -601,7 +765,7 @@ export function periodicHandoffPrompt(everyMinutes: number, handoffPath: string)
     `EGYETLEN dolgod ebben a körben: írj HANDOFF.md-t a /handoff skill struktúrája szerint ide: ${handoffPath} ` +
     `(Goal / Current Progress / What Worked / What Didn't Work / Next Steps, konkrét fájl-útvonalakkal és kanban kártya-azonosítókkal; a Next Steps MINDEN tétele mellé írd a kártyája azonosítóját, vagy ha nincs kártyája, azt, hogy "KÁRTYA NÉLKÜL"). ` +
     `Ha nincs félbehagyott feladatod, írd bele hogy nincs -- az is teljes értékű válasz. ` +
-    `Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
+    `${STOP_WAITING_SHELLS}Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
   )
 }
 
@@ -616,7 +780,7 @@ export function taskCloseHandoffPrompt(handoffPath: string): string {
     `EGYETLEN dolgod ebben a körben: írj HANDOFF.md-t a /handoff skill struktúrája szerint ide: ${handoffPath} ` +
     `(Goal / Current Progress / What Worked / What Didn't Work / Next Steps, konkrét fájl-útvonalakkal és kanban kártya-azonosítókkal; a Next Steps MINDEN tétele mellé írd a kártyája azonosítóját, vagy ha nincs kártyája, azt, hogy "KÁRTYA NÉLKÜL"). ` +
     `Ha nincs félbehagyott feladatod, írd bele hogy nincs -- az is teljes értékű válasz. ` +
-    `Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
+    `${STOP_WAITING_SHELLS}Utána ÁLLJ MEG; a rendszer újraindít és a HANDOFF.md-ből folytatod.`
   )
 }
 
@@ -631,7 +795,7 @@ export function staleRefreshHandoffPrompt(staleMinutes: number, handoffPath: str
     `[CONTEXT-GUARD] A HANDOFF.md-d megvan, de az írása óta ~${staleMinutes} perc érdemi munka történt, ` +
     `tehát a mostani állapotot MÁR NEM fedi (döntések, verdiktek, üzenetváltások hiányoznak belőle). ` +
     `EGYETLEN dolgod ebben a körben: frissítsd a HANDOFF.md-t itt: ${handoffPath} úgy, hogy a legutóbbi munkát is tartalmazza ` +
-    `(mi dőlt el, mi került leadásra, mi a következő lépés). Utána ÁLLJ MEG -- a rendszer friss kontextussal újraindít és ebből folytatod.`
+    `(mi dőlt el, mi került leadásra, mi a következő lépés). ${STOP_WAITING_SHELLS}Utána ÁLLJ MEG -- a rendszer friss kontextussal újraindít és ebből folytatod.`
   )
 }
 
@@ -737,6 +901,7 @@ export function resumePrompt(
   hadHandoff: boolean,
   staleMinutes: HandoffStaleness = null,
   heavyJobs: HeavyJobNote | null = null,
+  restartReason = '',
 ): string {
   const base =
     // Wording covers both tiers that lead here: "grew too large" is true at the
@@ -760,6 +925,9 @@ export function resumePrompt(
       : `Első lépés: olvasd be ${handoffPath} -- ez az előző session átadója. `
   return (
     base + source + heavyJobResumeText(heavyJobs) +
+    (restartReason.includes(BACKGROUND_WAIT_REASON_MARKER)
+      ? `HÁTTÉR-VÁRAKOZÁS: a restart leállította a háttérben várakozó figyelőidet. Amire az átadó szerint még vársz, arra indíts új figyelőt. `
+      : '') +
     `Utána ellenőrizd a kanban tábládat (in_progress kártyák, assignee=${name}) és a hot memóriáidat, ` +
     `és FOLYTASD a megkezdett munkát magadtól. Ne kezdd elölről ami a handoff szerint már kész. ` +
     // HANDOFFKARTYA1118: a fresh session that continued from the kanban alone
@@ -912,6 +1080,19 @@ export function compactionPoint(name: string): number | null {
 const unknownModelWarned = new Map<string, string>()
 
 export function measurePct(name: string, cfgLimit: number | null, opts: { learn?: boolean } = {}): number | null {
+  const m = measureContext(name, cfgLimit, opts)
+  return m === null ? null : m.tokens / m.limit
+}
+
+/** CGUARDDENOMLOW1221: the live session's newest compaction, its size against the limit measurePct uses. */
+function measureCompaction(name: string, cfgLimit: number | null): RecordedCompaction | null {
+  const last = readLastCompactionFromProjectDir(workingDirFor(name), configDirFor(name))
+  if (last === null) return null
+  const m = last.postTokens === null ? null : measureContext(name, cfgLimit, { learn: false })
+  return { session: last.session, atMs: last.atMs, pct: m === null || last.postTokens === null ? null : last.postTokens / m.limit }
+}
+
+function measureContext(name: string, cfgLimit: number | null, opts: { learn?: boolean }): { tokens: number; limit: number } | null {
   if (!contextGuardSupportsEngine(readAgentEngineConfigSafe(name).engine)) return null
   const workingDir = workingDirFor(name)
   const configDir = configDirFor(name)
@@ -941,7 +1122,7 @@ export function measurePct(name: string, cfgLimit: number | null, opts: { learn?
   // CGCOMPACT1212: a declared or inferred window is capped where the CLI compacts; a pinned limitTokens is not. With
   // nothing set or measured, an Anthropic 1M model takes the documented default point (an inferred window only).
   if (!cfgLimit) limit = capAtCompaction(limit, compactionPoint(name) ?? (declared === null ? defaultCompactPoint(guardModelFor(name)) : null))
-  return tokens / limit
+  return { tokens, limit }
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,7 +1202,7 @@ function startResumeDelivery(name: string): void {
     session,
     () => {
       const e = pendingResumes[name] ?? entry
-      return resumePrompt(name, handoffPathFor(name), handoffMtime(name) !== null, e.handoffStaleMinutes, e.heavyJobs ?? null)
+      return resumePrompt(name, handoffPathFor(name), handoffMtime(name) !== null, e.handoffStaleMinutes, e.heavyJobs ?? null, e.reason)
     },
     { ...RESUME_DELIVERY_OPTIONS, firstMs: Math.max(0, RESUME_DELIVERY_OPTIONS.firstMs - spentMs), deadlineMs: READY_TIMEOUT_MS },
     {
@@ -1145,7 +1326,7 @@ export function restartLossLine(
  */
 export const RESTART_TURN_QUIET_MS = 20_000
 
-async function checkAgent(name: string, nowMs: number): Promise<void> {
+async function checkAgent(name: string, nowMs: number, betweenSweeps = false): Promise<void> {
   if (!contextGuardSupportsEngine(readAgentEngineConfigSafe(name).engine)) return
   const cfg = readContextGuardConfig(name)
   const state = guardStates.get(name) ?? INITIAL_GUARD_STATE
@@ -1327,6 +1508,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
 
   const inputs: GuardInputs = {
     nowMs,
+    betweenSweeps,
     running,
     // The proactive tiers own this field, and it stays gated on cfg.enabled
     // exactly as before: the await-handoff `pct >= hardPct` arm and the
@@ -1339,6 +1521,12 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
     // IDLEFLUSHVETO812: only a pane we actually captured can say "no background
     // work"; not captured = unknown, and unknown must not let a flush through.
     paneBackgroundWork: pane === null ? true : hasBackgroundWork(pane),
+    backgroundWaitOnly: pane !== null && state.phase === 'await-handoff' && hasBackgroundWork(pane) && backgroundOnlyWaits(name, session, pane),
+    // Read only where they can matter: a request may go out, or a size request is open.
+    session: cfg.enabled && measuredPct !== null && (state.phase === 'await-handoff' || measuredPct >= cfg.actPct)
+      ? readTranscriptSessionFromProjectDir(workingDirFor(name), configDirFor(name))
+      : null,
+    compaction: cfg.enabled && running && state.phase === 'await-handoff' && state.sizeSequence ? measureCompaction(name, cfg.limitTokens) : null,
     sessionReady,
     handoffMtime: needPct ? handoffMtime(name) : null,
     // Already reconciled with the measurement above, so decideGuard itself
@@ -1456,6 +1644,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
     const gate = await heavyJobGate(name, session, nowMs, cfg.heavyJobDeferMaxMinutes)
     if (gate === null) {
       guardStates.set(name, state)
+      alertHandoffStall(name, state, inputs, `${decision.reason}, de fut a nehéz-feladat kapus feladata (legfeljebb ${cfg.heavyJobDeferMaxMinutes} percig tartom miatta)`)
       return
     }
     heavyToAlert = gate
@@ -1481,6 +1670,8 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
     taskCloseArmed.set(name, false)
   }
 
+  const standsDown = decision.action === 'none' && decision.reason.startsWith(SIZE_STAND_DOWN_REASON_PREFIX)
+  if (decision.action === 'request-handoff' || standsDown) undelivered.set(name, decision.nextState.phase)
   guardStates.set(name, decision.nextState)
   // Leaving await-ready WITHOUT delivering (ready timeout, guard disabled
   // mid-wait) ends the obligation too; delivery clears it in inject-resume.
@@ -1488,6 +1679,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
     dropPendingResume(name, decision.reason)
   }
   if (decision.action === 'none') {
+    alertHandoffStall(name, state, inputs, decision.reason)
     if (decision.reason === RESUME_GIVE_UP_REASON) await reportResumeGiveUp(name)
     if (decision.reason.startsWith(BUSY_OVERDUE_REASON_PREFIX)) logger.warn({ name, reason: decision.reason }, 'context-guard: pane still busy far past the handoff deadline -- restart stays deferred')
     // CGUARDSTANDDOWN1221: the first low reading of a size sequence, and the
@@ -1499,7 +1691,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
     if (decision.reason.startsWith(SIZE_STAND_DOWN_PENDING_REASON_PREFIX)) {
       logger.info({ name, reason: decision.reason, pct: inputs.pct !== null ? Math.round(inputs.pct * 100) : null }, 'context-guard: size handoff sequence measured below the band -- restart held for the confirmation sweep')
     }
-    if (decision.reason.startsWith(SIZE_STAND_DOWN_REASON_PREFIX)) {
+    if (standsDown) {
       const pctNow = inputs.pct !== null ? Math.round(inputs.pct * 100) : 0
       logger.info({ name, reason: decision.reason, pct: pctNow }, 'context-guard: size handoff sequence stood down -- no restart')
       if (inputs.running) {
@@ -1510,6 +1702,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
           logger.warn({ err, name }, 'context-guard: stand-down directive failed -- the stand-down stays')
         }
       }
+      directiveLanded(name) // or it failed: the stand-down stays, and nobody sends it again
     }
     // Idle-flush non-decisions carry the measurement that blocked them
     // ("quiet for only 4m of 20m"), which is the only way to see the tier
@@ -1550,7 +1743,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
         // bare sendPromptToSession -- this text asks the agent to drop work
         // and STOP, which without a queue anchor is indistinguishable from a
         // prompt injection (measured 2026-09-03: Boni correctly refused it).
-        await sendSystemDirective(
+        const outcome = await sendSystemDirective(
           name,
           session,
           promptReason.startsWith(STALE_REFRESH_REASON_PREFIX)
@@ -1574,6 +1767,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
                     ? taskCloseHandoffPrompt(handoffPathFor(name))
                     : handoffPrompt(pctRound ?? 0, handoffPathFor(name)),
         )
+        if (outcome === 'sent') directiveLanded(name)
         break
       case 'restart': {
         let heavyNote: HeavyJobNote | null = null
@@ -1788,7 +1982,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
           outcome = await sendResumeWithDrain(
             name,
             session,
-            resumePrompt(name, handoffPathFor(name), hadHandoff, state.handoffStaleMinutes, pendingResumes[name]?.heavyJobs ?? null),
+            resumePrompt(name, handoffPathFor(name), hadHandoff, state.handoffStaleMinutes, pendingResumes[name]?.heavyJobs ?? null, pendingResumes[name]?.reason),
           )
         } catch (err) {
           // Not retried: a throw from the tmux layer can come after part of
@@ -1893,6 +2087,16 @@ export function getHardGuardPhase(name: string): string {
   return guardStates.get(name)?.phase ?? 'idle'
 }
 
+/**
+ * A fresh restart from outside the guard (the manual restart route): the session the open handoff request was about is
+ * gone, so the request ends with it. Kept, it held the new session's messages until its deadline, then restarted it again.
+ */
+export function endHandoffRequestOnFreshRestart(name: string): void {
+  if (guardStates.get(name)?.phase !== 'await-handoff') return
+  guardStates.set(name, INITIAL_GUARD_STATE)
+  logger.info({ name }, 'context-guard: handoff request ended by a fresh restart from outside')
+}
+
 // The hold end already reported as lapsed, per agent: one warn per hold, not one
 // per router tick. One entry per agent, so it cannot grow with time.
 const lapsedHoldLogged = new Map<string, number>()
@@ -1937,6 +2141,12 @@ export function contextGuardDeliveryHold(name: string, nowMs: number): DeliveryH
   return nowMs < untilMs ? { phase: st.phase, untilMs } : lapsed(name, st.phase, untilMs, nowMs)
 }
 
+function compactedMeanwhile(name: string, st: GuardState): boolean {
+  if (!st.sizeSequence) return false
+  const cfg = readContextGuardConfig(name)
+  return cfg.enabled && compactedSinceRequest(st, measureCompaction(name, cfg.limitTokens), cfg)
+}
+
 export function startContextGuardRunner(): NodeJS.Timeout {
   // Before anything can put an agent into a restart sequence -- including the
   // await-ready states re-armed just below.
@@ -1952,7 +2162,10 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     }
   }
   catch (err) { logger.warn({ err }, 'context-guard: pending-resume restore failed') }
+  try { restoreOpenRequests(Date.now()) }
+  catch (err) { logger.warn({ err }, 'context-guard: open-request restore failed') }
   let tickRunning = false
+  let sweepDue = false
   async function sweep() {
     // Re-entrancy guard: checkAgent's 'restart' action now awaits a real
     // restartAgentProcess (no longer a blocking execSync('sleep N')), so a
@@ -1960,12 +2173,14 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     // interval fires. Skip an overlapping tick; the next tick re-evaluates
     // every agent, so nothing is missed.
     if (tickRunning) {
+      sweepDue = true
       logger.debug('context-guard: previous sweep still running, skipping this tick')
       return
     }
     tickRunning = true
     try {
       const now = Date.now()
+      if (unreadableAtStart.length > 0) takeUpOpenRequests(unreadableAtStart, now, true)
       try {
         for (const name of guardSweepAgentNames()) {
           try { await checkAgent(name, now) } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
@@ -1977,8 +2192,33 @@ export function startContextGuardRunner(): NodeJS.Timeout {
       tickRunning = false
     }
   }
+  // BGWAIT1222: between two sweeps, only the agents whose requested handoff is
+  // written are checked, so a finished agent does not stand idle for a sweep.
+  // CGUARDDENOMLOW1221: and those whose session compacted itself after the
+  // request, so the withdrawal does not wait for two sweeps either.
+  async function checkFinishedHandoffs() {
+    if (tickRunning) return
+    tickRunning = true
+    sweepDue = false
+    try {
+      for (const [name, st] of [...guardStates]) {
+        if (st.phase !== 'await-handoff') continue
+        try {
+          if (!handoffWrittenSinceRequest(st, handoffMtime(name)) && !compactedMeanwhile(name, st)) continue
+          await checkAgent(name, Date.now(), true)
+        } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
+        await closeEpisodesAfterSweep(name)
+      }
+    } finally {
+      tickRunning = false
+    }
+    // A restart in this check can outlast the minute: the sweep it kept out runs now.
+    if (sweepDue) await sweep()
+  }
+  let ticks = 0
+  const tick = () => (++ticks % (INTERVAL_MS / HANDOFF_CHECK_MS) === 0 ? sweep() : checkFinishedHandoffs())
   setTimeout(whileNotFrozen('context-guard', sweep), INITIAL_DELAY_MS)
-  return setInterval(whileNotFrozen('context-guard', sweep), INTERVAL_MS)
+  return setInterval(whileNotFrozen('context-guard', tick), HANDOFF_CHECK_MS)
 }
 
 export { checkAgent as checkContextGuardAgent }

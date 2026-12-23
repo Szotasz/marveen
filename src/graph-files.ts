@@ -84,7 +84,7 @@ export interface SiteAddress {
 }
 
 /**
- * Split `pecibt.sharepoint.com:/sites/Marveen` into its two halves.
+ * Split `contoso.sharepoint.com:/sites/Marveen` into its two halves.
  * Pure: the separator is a colon that also appears in Graph's own path syntax,
  * and getting it wrong addresses a site that does not exist.
  */

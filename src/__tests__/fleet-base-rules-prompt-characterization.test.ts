@@ -101,23 +101,24 @@ const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 // Re-pinned for the memory-search wording (#1974 relaxed pass): only that sentence differs in each variant.
 // Re-pinned when the server began to append the shared sections itself (claude-md-fixed-sections.test.ts): the prompt shows them
 // with the agent's name filled in and asks for the agent's own part only; the curl daily log has its line break escaped.
+// Re-pinned for the helper's schedule-propose recipe (SCHEDPROPOSETEXT1219): only the helper variants change.
 const EXPECTED: Record<string, string> = {
   'en:own-curl:drive=none': 'cd2a7aeaf7d70bfcea2455150959b1866874a62c7e4bdc7dcdb1c3e6606833c9',
   'en:own-curl:drive=set': '80b76e604ecc07c8fbc9129e45d5f234766755b57f7a66db217e417c2ca82913',
-  'en:own-helper:drive=none': '7dc2605db4e181a88d42373eea3bbe224388d1bce4b5fa5c1b9bc460edc29ed0',
-  'en:own-helper:drive=set': '91470b4a18c9db7d2a02577823f2d156e7be0d885e6b9bd5bc0422ce3e3a5dae',
+  'en:own-helper:drive=none': '8fcecef54148505b26d7446906ae1997b9319bf470c8461e4649b2c35f08cfea',
+  'en:own-helper:drive=set': '786a84a1cbc52e34162c202c9550f6841ca86589bdfce12db7a2bbf151bbfc0d',
   'en:shared-curl:drive=none': '442dcae3ed866e8a9d579ec52ab26e2e17d46c8a1cd5756a011c02e2de270e8b',
   'en:shared-curl:drive=set': '2ba60820f6d17a54b7454b0542b57c009d94e1b270f02921ba84b596436fddfa',
-  'en:shared-helper:drive=none': '3bbe32d8a508a11fae914e2b25a957f9976de8259a0bc5d962fa2392086d4d9e',
-  'en:shared-helper:drive=set': '05798f3a22a2dc1afd6ecfa35f8a9c6a3c4166c1acfab3dbc3eba7ce6edef92c',
+  'en:shared-helper:drive=none': 'c0aded0bd582c82b7311ea1a2223bcc1ec7541f2455b540ac4d9d7088955d4f9',
+  'en:shared-helper:drive=set': 'e661e31780965d36ffc0e98f715eaa4abbf8713eef030c45ae76fda70efb0e5f',
   'hu:own-curl:drive=none': '4b9c68ba22f7297cf12ae8124724303e1bc4d55209762da264738d72d5f13d87',
   'hu:own-curl:drive=set': '78202f07a7f20e1ce7b5ef5aa27857697bdd80476bad688fab1739eb7ec4580b',
-  'hu:own-helper:drive=none': '9e6d83bd3e39fb6bd3a4aba797a0d9a542afdaf210936b9608564751724ccfc5',
-  'hu:own-helper:drive=set': '029890ee33f0bbc8321255f98e7256159b3b26b7a0140e2caaa12ad17d4815da',
+  'hu:own-helper:drive=none': 'a47ec59176e4eb6d2b15a7680cba1659a49dbe8e5135263be989af45599e8022',
+  'hu:own-helper:drive=set': '57ccf13618fafbe7bd4191152ac1e9af86505e194ee77f90aeb8ef0c8e472981',
   'hu:shared-curl:drive=none': '4e3dc2a1a77e8a01cc9a5ce2089d7b83b7e95ad589ad95287aabca5862b5798b',
   'hu:shared-curl:drive=set': 'da1cc66264241fc564b77faa3746f46f4ba1313fa2a397a137dd7aba9a9e2481',
-  'hu:shared-helper:drive=none': '15256e56408a7a56a47a6b8b633b684347ca93a66d295c762c3ca3522f58d193',
-  'hu:shared-helper:drive=set': '797b8e89569c3d7bece3874cd8b09f648da25beb7d4184ae8735a7007306392c',
+  'hu:shared-helper:drive=none': 'dad620c0e6a6983f7a71fa6eefcdd6c8b017f598555846a622e9577af4d1e2c1',
+  'hu:shared-helper:drive=set': '99f7b62f11121f700fcd6b0577887caad9a3ca2cf1979640f82b38af9dcc3528',
 }
 
 describe('the sub-agent creation prompt is byte-identical across the fleet base rules lift (N12)', () => {

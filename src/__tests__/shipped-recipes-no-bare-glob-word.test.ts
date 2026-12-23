@@ -11,6 +11,7 @@ import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
 import { readFileSync, readdirSync, statSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { taskRecipe } from './helpers/task-recipe.js'
 
 const ROOT = join(__dirname, '..', '..')
 
@@ -37,8 +38,8 @@ const bareGlobWords = (block: string): string[] =>
   block.split('\n').filter((line) => /(?:^|\s)[*?]+(?=\s|$)/.test(line)).map((line) => line.trim())
 
 const RECIPES = {
-  hu: readFileSync(join(ROOT, 'scheduled-tasks', 'dream-engine', 'SKILL.md'), 'utf-8'),
-  en: readFileSync(join(ROOT, 'i18n', 'en', 'scheduled-tasks', 'dream-engine', 'SKILL.md'), 'utf-8'),
+  hu: taskRecipe(join(ROOT, 'scheduled-tasks', 'dream-engine')),
+  en: taskRecipe(join(ROOT, 'i18n', 'en', 'scheduled-tasks', 'dream-engine')),
 }
 const OLD_LINE = 'since = int(time.time()) - 30 * 86400  # 30 days, in seconds'
 const NEW_LINE = 'since = int(time.time()) - 2592000  # 30 days, in seconds'

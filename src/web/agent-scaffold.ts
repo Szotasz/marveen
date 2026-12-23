@@ -12,7 +12,7 @@ import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
-import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor } from '../config-registry.js'
+import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
 import { generatedBlockBody, writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { recordApiHelperRestoreReceipt, removeApiHelperRestoreReceipt, restoredApiHelperBody } from './api-helper-restore-receipt.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
@@ -25,10 +25,10 @@ import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
 import { sanitizeCapabilityTag, CAPABILITY_TAG_MAX_PER_AGENT } from '../prompt-safety.js'
 import { TMP_ROOT_PREFIXES as _TMP_PREFIXES } from './tmp-root-prefixes.js'
 import { shellWord } from './sanitize.js'
-import { agentTokensEnabled, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
+import { agentTokenMode, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
 import { agentTextLang, type AgentTextLang } from './agent-text-lang.js'
 import { timeSectionRetiredHu, timeSectionRetiredEn } from './time-section-retired.js'
-import { seedSourceFor } from './seed-lang.js'
+import { isRegularFile, seedSourceFor } from './seed-lang.js'
 import {
   type ScaffoldFrags, type RosterText, ROSTER_TEXT_EN, buildMcpListChannelBodyEn, buildMcpListChannelShortBodyEn, buildAutonomyBodyEn, buildEvidenceBodyEn, buildMessageCloseBodyEn,
   buildBackgroundCheckpointBodyEn, buildPaneAtEscapeBodyEn, buildSkillsPathTrapBodyEn, buildSystemDirectiveAuthBodyEn, buildAgentIdHeaderBodyEn,
@@ -37,7 +37,7 @@ import {
   buildClaudeMdFixedSectionsEn, appendedSectionsNote, timeHandlingSectionEn,
   buildSoulPromptEn, buildSkillPromptEn, PRECOMPACT_PROMPT_EN_TPL, fleetBaseRulesEn, compactLinesEn,
 } from './agent-scaffold-en.js'
-import { dropSections, sectionTitles } from './agent-own-text.js'
+import { dropSections, isCopiedSection } from './agent-own-text.js'
 import { FLEET_ROSTER_BEGIN, PACKAGE_SHELL_PREFIX_TEXT, hasPackageManifestFile } from './agent-package/marker.js'
 import { EXTRA_HOOKS_DIR, EXTRA_HOOKS_FILE, EXTRA_HOOKS_SWITCH_KEY, applyExtraHookEntries, checkExtraHooksDigestState, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps, type ExtraHookEntry } from './extra-hook-entries.js'
 import { codexTelegramChannel } from './codex-telegram-channel.js'
@@ -1599,6 +1599,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   }
   if (agentGetsTelegramCopyGate(name)) injectTelegramCopyGate(existing)
   if (agentGetsSlackCopyGate(name)) injectSlackCopyGate(existing)
+  if (agentGetsDiscordCopyGate(name)) injectDiscordCopyGate(existing)
   if (agentGetsTeamsCopyGate(name)) injectTeamsCopyGate(existing)
   if (agentGetsGromzoCopyGate(name)) injectGromzoCopyGate(existing)
   const senderRolePolicy = agentGetsSenderRoleGate(name) ? readAgentSenderRoleGatePolicy(name) : null
@@ -1614,7 +1615,10 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   else removeSecondReviewerGate(existing)
   injectEgressGate(existing)
   if (agentGetsBashEgressParser(name)) injectBashEgressParser(existing)
-  if (name !== MAIN_AGENT_ID) injectWebSearchEnvelope(existing)
+  if (name !== MAIN_AGENT_ID) {
+    injectWebSearchEnvelope(existing)
+    injectBashFailureLabel(existing)
+  }
   // Install-local extras LAST, so they land after every built-in gate.
   injectExtraHookEntries(name, existing, extraHooksPath)
   // claudeMdExcludes is dashboard-owned: set for the agents .env lists, dropped for every other sub-agent so taking a
@@ -1711,6 +1715,12 @@ export function sanitizeAgentLocalSettings(name: string, permissionMode?: string
 /** AGENT_EFFORT_LEVEL resolved for this agent; an unreadable or invalid setting counts as empty (null). */
 export function agentEffortLevel(name: string): string | null {
   try { return effortLevelFor(String(getEffectiveSettingValue('AGENT_EFFORT_LEVEL')), name) } catch { return null }
+}
+
+/** The background workers' level: only an explicit worker=<level> pair. A bare level or '*' is meant for the agents and
+ *  must not raise the use of the heartbeat, the memory digest and the other background work. */
+export function workerEffortLevel(): string | null {
+  try { return explicitEffortLevelFor(String(getEffectiveSettingValue('AGENT_EFFORT_LEVEL')), 'worker') } catch { return null }
 }
 
 /** Sets env.CLAUDE_CODE_EFFORT_LEVEL (measured to win over effortLevel) and keeps every other env entry as it is. */
@@ -2943,6 +2953,12 @@ export const TELEGRAM_COPY_GATE_MATCHER =
 export const SLACK_COPY_GATE_MATCHER =
   'mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message'
 
+// DISCORDCOPYGATE1222. The same two tools on Discord. The hook's own dispatch has had a Discord branch since
+// GATEDISCORD905 and the main agent's committed .claude/settings.json routes both tools to it, but no sub-agent matcher
+// named them: a sub-agent's Discord reply went out unaudited while the same text was blocked on Telegram and Slack.
+export const DISCORD_COPY_GATE_MATCHER =
+  'mcp__plugin_discord_discord__reply|mcp__plugin_discord_discord__edit_message'
+
 // TEAMSCOPYGATE2-1218. The Teams tools that send text of ours, the same list as the main agent's committed project
 // settings (.claude/settings.json). Measured 2026-12-18: no sub-agent on this host owns a Teams bot yet; the matcher is
 // wired anyway, so the next install that gives one a Teams bot does not start without the gate.
@@ -2984,6 +3000,11 @@ export function agentGetsTelegramCopyGate(name: string): boolean {
 // Same rule for Slack: every sub-agent. The main agent carries both matchers in
 // its own committed project settings.
 export function agentGetsSlackCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID
+}
+
+// Same rule for Discord (DISCORDCOPYGATE1222): every sub-agent.
+export function agentGetsDiscordCopyGate(name: string): boolean {
   return name !== MAIN_AGENT_ID
 }
 
@@ -3043,6 +3064,29 @@ export function injectSlackCopyGate(existing: Record<string, unknown>): void {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
       return (e as { matcher?: unknown })?.matcher !== SLACK_COPY_GATE_MATCHER
+    }),
+    entry,
+  ]
+}
+
+// Same shape as injectSlackCopyGate, for the Discord send tools (DISCORDCOPYGATE1222).
+export function injectDiscordCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: DISCORD_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return (e as { matcher?: unknown })?.matcher !== DISCORD_COPY_GATE_MATCHER
     }),
     entry,
   ]
@@ -3203,23 +3247,30 @@ export function agentGetsDestructiveGate(name: string, profile?: ProfileTemplate
 // operator-wired (the doc shows how). UNTRUSTEDREAD1126: Read is in the group too, because a browser snapshot or a
 // download saved to disk is the same external text read back from a file; the hook acts only on files in an
 // untrusted directory (`.playwright-mcp` and the operator's list) and returns silently on every other Read.
+// BASHOUTMARKBUILD1221: Bash is in the group too: a command can print the same external text (a pull request, a page, a
+// mail). The hook acts only on commands that name a listed reader and returns silently on every other one.
 export const WEBSEARCH_ENVELOPE_SCRIPT = 'browser-content-notice.py'
-export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
+export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read', 'Bash'] as const
 // CLAUDEAICONN1205: the hosted claude.ai connectors (Gmail, Google Calendar, Google Drive, Claude Docs) reach the agent as
 // mcp__claude_ai_<Server>__<tool> (measured 2026-12-05 in live transcripts: mcp__claude_ai_Gmail__,
 // mcp__claude_ai_Google_Calendar__, mcp__claude_ai_Google_Drive__, mcp__claude_ai_Claude_Docs__). They carry the same mail, invites and shared
 // documents as the catalog servers, and before this their output reached the agent with no envelope and no label.
 // The two logged-in browser servers seen live (mcp__Claude_Browser__, mcp__claude-in-chrome__) return page text,
 // like playwright (Revizor 98e19bf6 injection finding, gap 1).
-export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'google-workspace'] as const
+export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'google-workspace',
+  // ENVSUFFIX1215: a second account of a catalog server is wired under a suffixed name (gmail-erik, google-drive-erik,
+  // google-calendar-maslenaptar; measured 2026-12-15 on a live install, two agents, six servers). Same mail, invites
+  // and Drive files, and before this their output reached the agent with no envelope and was logged with its payload.
+  // Regex fragments, not names: the list is only ever joined into the matcher.
+  'gmail-[A-Za-z0-9-]+', 'google-calendar-[A-Za-z0-9-]+', 'google-drive-[A-Za-z0-9-]+'] as const
 // GWSENVELOPE1207: the google-workspace MCP server (workspace-mcp) reads the same mail, invites, Drive files and Docs through
 // manage_email, manage_calendar, manage_drive, manage_docs and manage_sheets; measured 2026-12-07 on a live install, 844
 // transcripts used it and none of its results reached the envelope log. The whole server joins: a send or a draft result
 // wrapped in an envelope costs nothing, a read left bare is the injection path.
-// Read is anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
+// Read and Bash are anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
-export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
+export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|^Bash$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
 // The managed matcher before MCPUNTRUSTED1114: still ours, so it is migrated, not kept as an operator group.
 const LEGACY_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
 // GWSENVELOPEFLEET1208: the managed matcher before stripe joined it (#2809). Also ours, migrated in place. Measured
@@ -3233,6 +3284,10 @@ const PRE_READ_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|googl
 const PRE_CONNECTOR_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
 // GWSENVELOPE1207: the managed matcher before google-workspace joined it. Also ours, migrated in place.
 const PRE_GWS_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
+// BASHOUTMARKBUILD1221: the managed matcher before Bash joined it. Also ours, migrated in place.
+const PRE_BASH_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+// ENVSUFFIX1215: the managed matcher before the suffixed second-account servers joined it. Also ours, migrated in place.
+const PRE_SUFFIX_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3289,7 +3344,8 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
     const managed = typeof g?.matcher === 'string' && (
       g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_STRIPE_ENVELOPE_MATCHER ||
       g.matcher === PRE_READ_ENVELOPE_MATCHER ||
-      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER ||
+      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER || g.matcher === PRE_BASH_ENVELOPE_MATCHER ||
+      g.matcher === PRE_SUFFIX_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {
@@ -3321,6 +3377,31 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
   return JSON.stringify(hooks.PostToolUse) !== before
 }
 
+// BASHOUTMARKBUILD1221: a command that exits non-zero fires PostToolUseFailure, never PostToolUse, and its output still
+// reaches the model. The same hook labels it there, for Bash only. A managed group already in place is left where it is.
+export function injectBashFailureLabel(existing: Record<string, unknown>): boolean {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = webSearchEnvelopeCommand()
+  if (isUnsafeHookCommand(command)) return false
+  type G = { matcher?: unknown; hooks?: Array<{ command?: unknown }> }
+  const groups = (Array.isArray(hooks.PostToolUseFailure) ? hooks.PostToolUseFailure : []) as G[]
+  const isEnvelope = (h: { command?: unknown }) => typeof h?.command === 'string' && h.command.includes(WEBSEARCH_ENVELOPE_SCRIPT)
+  // ours from an earlier install path: only the command changes
+  let changed = false
+  for (const g of groups) {
+    if (g?.matcher !== 'Bash' || !Array.isArray(g.hooks)) continue
+    for (const h of g.hooks) if (isEnvelope(h) && h.command !== command) { h.command = command; changed = true }
+  }
+  if (!groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isEnvelope) && envelopeToolsCovered(g.matcher).has('Bash'))) {
+    groups.push({ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 10 } as { command: string }] })
+    changed = true
+  }
+  hooks.PostToolUseFailure = groups
+  return changed
+}
+
 // Startup migration twin for the EXISTING fleet (the scaffold rewrites a
 // sub-agent's settings only on spawn). A settings file that is not there is
 // not created. Returns true if written.
@@ -3331,7 +3412,8 @@ export function ensureWebSearchEnvelope(name: string): boolean {
   let settings: Record<string, unknown> = {}
   try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false
-  if (!injectWebSearchEnvelope(settings)) return false
+  const envelope = injectWebSearchEnvelope(settings)
+  if (!injectBashFailureLabel(settings) && !envelope) return false
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }
@@ -3584,6 +3666,27 @@ export function ensureSlackCopyGate(name: string): boolean {
     && hookCommandWired(JSON.stringify(e), command))
   if (wiredHere) return false
   injectSlackCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Discord send tools (DISCORDCOPYGATE1222).
+export function ensureDiscordCopyGate(name: string): boolean {
+  if (!agentGetsDiscordCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram and Slack above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === DISCORD_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectDiscordCopyGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }
@@ -4281,6 +4384,19 @@ export function decideDefaultTaskSeed(seedWhen: DefaultTaskSeedWhen | undefined,
 }
 
 /**
+ * The files of a shipped task, relative to its directory: the top-level ones and the regular files right under
+ * references/, which a SKILL.md points at (TASKTEXTSIZE1223; the shell seeders copy the same set). Any other nested
+ * directory is left out rather than letting a read throw EISDIR and abort the whole seed for every remaining task.
+ */
+function shippedTaskFiles(src: string): string[] {
+  return readdirSync(src).flatMap((file) => {
+    if (!statSync(join(src, file)).isDirectory()) return [file]
+    if (file !== 'references') return []
+    return readdirSync(join(src, file)).map((ref) => join(file, ref)).filter((ref) => isRegularFile(join(src, ref)))
+  })
+}
+
+/**
  * Seeds the repo's top-level scheduled tasks into ~/.claude. `lang` (PERSONAESC1107 seed A): the install's agent-text
  * language, read only; on en a Markdown file comes from i18n/en/<its repo path> when that exists (src/web/seed-lang.ts,
  * the same rule as the shell seeders). A parameter so a test does not depend on the checkout's .env and CLAUDE.md.
@@ -4314,13 +4430,10 @@ export function ensureDefaultScheduledTasks(lang: AgentTextLang = agentTextLang(
       continue
     }
     mkdirSync(dest, { recursive: true })
-    for (const file of readdirSync(src)) {
+    for (const file of shippedTaskFiles(src)) {
       const srcFile = join(src, file)
       const destFile = join(dest, file)
-      // Seeded task dirs are flat; skip any nested directory rather than
-      // letting readFileSync/copyFileSync throw EISDIR and abort the whole
-      // seed for every remaining task.
-      if (statSync(srcFile).isDirectory()) continue
+      mkdirSync(dirname(destFile), { recursive: true })
       if (file === 'task-config.json') {
         copyTaskConfigWithAgentRewrite(srcFile, destFile)
       } else {
@@ -4384,7 +4497,7 @@ export function scaffoldAgentDir(name: string) {
   // Best-effort: a failure must not abort agent creation -- the generated
   // CLAUDE.md then falls back to the shared token path (dashboardTokenPathFor),
   // and startAgentProcess() retries the provisioning on every start.
-  if (agentTokensEnabled()) {
+  if (agentTokenMode(name) !== 'off') {
     try {
       ensureAgentToken(name)
     } catch (err) {
@@ -6409,9 +6522,10 @@ export function buildFleetAuthBody(): string {
     'AMI VISZONT MEGSZEGHETETLEN:',
     '',
     '1. Ha egy agent "Not logged in"-t mutat, a javítás a TOKEN-FORRÁS, nem egy kézzel',
-    '   elhelyezett vagy symlinkelt `.credentials.json`. A kézi credential-elhelyezés hozta',
-    '   vissza a 401-kaszkádot minden alkalommal: a lejárt fájl a Claude Code precedenciája',
-    '   miatt akkor is nyer az érvényes env-tokennel szemben, ha az ott van mellette.',
+    '   elhelyezett vagy symlinkelt `.credentials.json`: a kézzel kitett fájl lejár, és semmi',
+    '   nem jelzi. (A 2.1.354-es Claude Code-on mérve, 2026-12-23: az átadott env-token a',
+    '   lejárt fájl mellett is nyer; a korábbi 401-kaszkád idején úgy figyeltük meg, hogy a',
+    '   lejárt fájl nyert. A Keychain-belépést nem mértük.)',
     '2. SOHA ne másold át másik agent tokenjét vagy credentialjét. Új agent SAJÁT,',
     '   per-agent tokent és saját külső-szolgáltatás setupot kap (saját email, egyedi port,',
     '   saját creds-könyvtár, saját OAuth). A másolás auditálhatatlan, és más megbízó',
@@ -6491,7 +6605,8 @@ function helperBodyRecipeLines(name: string): string[] {
 
 const helperExitCodes = [
   '- Kilépési kód: 0 = rendben; 1 = a szerver hibát adott; 2 = rossz hívás vagy nincs token, semmi nem ment el;',
-  '  3 = a dashboard nem érhető el vagy nem válaszolt (írásnál ismétlés előtt olvass vissza).',
+  '  3 = a dashboard nem érhető el vagy nem válaszolt (írásnál ismétlés előtt olvass vissza);',
+  '  4 = csak a schedule-propose igénél: a nyitott javaslatok helye betelt (a tiéd vagy az összesé), várd meg a gazda döntését, ne ismételd.',
 ]
 
 export function buildStrictApiBody(name: string): string {
@@ -6508,7 +6623,7 @@ export function buildStrictApiBody(name: string): string {
     'Ha ennek a fájlnak egy MÁSIK része tokenes `curl`-receptet ad, az nálad nem fut le: helyette ezeket használd.',
     '',
     ...helperBodyRecipeLines(name),
-    `- Ütemezést nem hozhatsz létre és nem módosíthatsz: ha kell, kérd ${BOT_NAME}-t (${MAIN_AGENT_ID}) a \`message\` igével (név, leírás, prompt, cron, ágens, típus). A meglévőket a \`schedules-list\` igével listázod (csak olvas).`,
+    `- Új ütemezést nem hozhatsz létre: ha kell, kérd ${BOT_NAME}-t (${MAIN_AGENT_ID}) a \`message\` igével (név, leírás, prompt, cron, ágens, típus). A meglévőket a \`schedules-list\` igével listázod. A saját feladatod módosítására (a ki- és bekapcsolására is) a \`schedule-propose\` igével adhatsz javaslatot: a fájlba a módosítandó mezőket írd JSON-ban, például \`{"schedule": "0 9 * * *"}\` vagy \`{"enabled": false}\`. A feladat csak a gazda jóváhagyása után változik, azt a szerver írja át, neked nincs vele több dolgod.`,
     '- Törlő ige nincs: a törlés gazda-döntés (data_delete).',
     ...helperExitCodes,
   ].join('\n')
@@ -6614,7 +6729,7 @@ export function buildLegacyApiHelperBody(name: string): string {
     'a fő ágens helyére azt írd, akinek az üzenet szól):',
     '',
     ...helperBodyRecipeLines(name),
-    '- Az ütemezések listája: a `schedules-list` ige (csak olvas; ütemezést létrehozni vagy módosítani csak a fő ágens tud).',
+    '- Az ütemezések listája: a `schedules-list` ige (csak olvas). Új ütemezést csak a fő ágens hoz létre. Meglévő feladat módosítására a `schedule-propose` igével adható javaslat (sub-ügynök csak a saját feladatára, a fő ágens bármelyikre); a gazda dönt róla, és jóváhagyás után a szerver írja át.',
     '- Törlő ige nincs: a törlés gazda-döntés (data_delete).',
     ...helperExitCodes,
   ].join('\n')
@@ -6724,7 +6839,7 @@ function strictPromptRecipes(name: string, strict = true): PromptRecipes {
     hotList: `${apiHelper} memory-list AGENT_NAME hot`,
     move: `${apiHelper} memory-move <ID> cold AGENT_NAME`,
     scheduleAsk: '(a lenti message igével, a szöveg fájlban)',
-    scheduleList: `Olvasni (listázni) szabad, a segéddel:\n${apiHelper} schedules-list\nA segéd csak olvas: ütemezést írni vele nem lehet (a küldés előtt megáll).`,
+    scheduleList: `Olvasni (listázni) szabad, a segéddel:\n${apiHelper} schedules-list\nA segéd közvetlenül nem ír ütemezést. A saját feladatod módosítására (a ki- és bekapcsolására is) javaslatot adhatsz vele:\n${apiHelper} schedule-propose AGENT_NAME <feladat> <fájl>\nA fájlban a módosítandó mezők állnak JSON-ban, például {"enabled": false}. A gazda dönt róla, jóváhagyás után a szerver írja át. Ha 24 órán belül nem dönt, a javaslat lejár.`,
     ...huPingRecipe(name),
   }
 }
@@ -6947,8 +7062,15 @@ Output ONLY the markdown content, no code fences.`
     cleaned = cleaned.replace(/^```\w*\n?/, '').replace(/\n?```$/, '')
   }
   // A shared section the model wrote anyway is dropped, or the file would carry a rule twice, the second time reworded.
-  const shared = new Set(sectionTitles(fixed))
-  cleaned = dropSections(cleaned, title => shared.has(title)).trim()
+  // Matched by the start of its heading, as the model analysis matches them (agentOwnText): the model shortens headings.
+  // So an own section whose heading starts like a shared one goes too; the log says which headings were dropped.
+  const dropped: string[] = []
+  cleaned = dropSections(cleaned, (title, line) => {
+    const copied = isCopiedSection(title)
+    if (copied) dropped.push(line.slice(0, 120))
+    return copied
+  }).trim()
+  if (dropped.length) logger.info({ name, dropped }, 'new agent: sections of the generated CLAUDE.md dropped, their headings start like a shared section')
   if (!cleaned) throw new Error(noOutputHint('CLAUDE.md'))
   return withFixedSections(name, cleaned, fixed)
 }

@@ -200,6 +200,47 @@ function runUpdateRefresh(install: string, home: string, extraEnv: Record<string
   return { code: r.status ?? -1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
 }
 
+// UPDATEHELPERNOTFOUND1021: the shell helpers read a not-ok verdict from the CLI's "<verdict> <name>" line. The fake
+// CLI above cannot show a drift of that line, so the REAL CLI's fixed verify lines are taken from its source here.
+describe('the registry CLI verify lines are readable by the shell verdict helpers', () => {
+  const cliSrc = readFileSync(join(ROOT, 'src', 'web', 'schedule-registry-cli.ts'), 'utf-8')
+  const verifyBlock = cliSrc.slice(cliSrc.indexOf("if (cmd === 'verify')"), cliSrc.indexOf("if (cmd === 'register')"))
+  const lines = [...verifyBlock.matchAll(/console\.log\(`((?:not-found|invalid) .*?)`\)/g)]
+    .map((m) => m[1].replace(/\$\{\w+\}/, 'demo-task'))
+  const helpers: Array<[string, string]> = [
+    ['update.sh', UPDATE],
+    ['docker/seed-refresh-docker.sh', readFileSync(join(ROOT, 'docker', 'seed-refresh-docker.sh'), 'utf-8')],
+  ]
+
+  function verdictFor(helperSrc: string, line: string): number | null {
+    const install = mkdtempSync(join(tmpdir(), 'schedreg-line-'))
+    try {
+      const cli = join(install, 'dist', 'web', 'schedule-registry-cli.js')
+      mkdirSync(dirname(cli), { recursive: true })
+      writeFileSync(join(install, 'dist', 'package.json'), '{"type":"commonjs"}\n')
+      writeFileSync(cli, `console.log(${JSON.stringify(line)}); process.exit(1)\n`)
+      const fn = sliceShellFn(helperSrc, 'sched_task_verified_ok')
+      if (!fn) throw new Error('sched_task_verified_ok() not found')
+      const probe = join(install, 'probe.sh')
+      writeFileSync(probe, `INSTALL_DIR="${install}"\n${fn}\nsched_task_verified_ok demo-task\n`)
+      return spawnSync('bash', [probe], { encoding: 'utf-8' }).status
+    } finally {
+      rmSync(install, { recursive: true, force: true })
+    }
+  }
+
+  it('finds both fixed verdict lines in the CLI source', () => {
+    expect(lines.map((l) => l.split(' ')[0]).sort()).toEqual(['invalid', 'not-found'])
+  })
+
+  for (const [label, src] of helpers) {
+    it(`${label}: not-found and invalid are a real not-ok verdict (1), registry-error stays unknown (2)`, () => {
+      for (const line of lines) expect([line, verdictFor(src, line)]).toEqual([line, 1])
+      expect(verdictFor(src, 'registry-error demo-task')).toBe(2)
+    })
+  }
+})
+
 describe('update.sh seed refresh re-registers only provably trusted tasks', () => {
   it('a never-registered task with a TAMPERED task-config.json stays unregistered when its SKILL.md is refreshed', () => {
     const f = makeUpdateFixture(['demo-task'])

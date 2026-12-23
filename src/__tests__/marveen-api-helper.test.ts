@@ -840,11 +840,14 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
       ['POST', '/api/drive-folder-allow', { list: 'target', folders: [{ id: '1AaaaFolder_-00001', name: 'december' }], requested_by: 'marveen' }, 'marveen'],
     ])
+    const s = file('dfa-secret.json', JSON.stringify({ list: 'secret', folders: [{ path: '/x/keys', name: 'k' }] }))
+    expect((await run(['drive-folder-allow', 'marveen', s])).code).toBe(0)
+    expect(JSON.parse(seen[1].body)).toEqual({ list: 'secret', folders: [{ path: '/x/keys', name: 'k' }], requested_by: 'marveen' })
     const forged = file('dfa-forged.json', JSON.stringify({ list: 'source', path: '/x', requested_by: 'samu' }))
     for (const bad of [['marveen', file('dfa-bad.json', '{nem json')], ['marveen', file('dfa-other.json', JSON.stringify({ list: 'both' }))], ['marveen', forged], ['../x', t], ['marveen']]) {
       expect((await run(['drive-folder-allow', ...bad])).code, bad.join(' ')).toBe(2)
     }
-    expect(seen).toHaveLength(1)
+    expect(seen).toHaveLength(2)
   })
 
   it('setting-propose: a POST of {key, value, requested_by}; --clear sends an empty value; a value that is not a folder ID never leaves (GSETTINGGROMZO1220)', async () => {
@@ -858,6 +861,21 @@ describe('marveen-api.sh: schedules are read only', () => {
     ])
     for (const bad of [['marveen', 'OWNER_DRIVE_FOLDER', 'https://drive.google.com/x'], ['marveen', 'owner_drive', '1AaaaFolder_-00001'], ['marveen', 'OWNER_DRIVE_FOLDER']]) {
       expect((await run(['setting-propose', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
+  it('setting-propose AGENT_TOKENS_FOR: --add or --remove sends {key, op, agent, requested_by}, one name; anything else never leaves (AGENTTOKENS1104)', async () => {
+    for (const flag of ['--add', '--remove']) {
+      const r = await run(['setting-propose', 'marveen', 'AGENT_TOKENS_FOR', flag, 'qwen'])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'AGENT_TOKENS_FOR', op: 'add', agent: 'qwen', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'AGENT_TOKENS_FOR', op: 'remove', agent: 'qwen', requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [['--add', 'qwen,orsi'], ['--add'], ['--add', 'qwen', '--remove', 'orsi'], ['--add', 'qwen', '--add', 'orsi'], ['--add', 'qwen', '--clear'], ['--add', ''], ['qwen']]) {
+      expect((await run(['setting-propose', 'marveen', 'AGENT_TOKENS_FOR', ...bad])).code, bad.join(' ')).toBe(2)
     }
     expect(seen).toHaveLength(2)
   })

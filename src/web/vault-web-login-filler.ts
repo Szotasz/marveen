@@ -371,6 +371,9 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     if (judged.outcome === '2fa') keepOpen = true
     return { ...result(judged.outcome), seen: judged.seen }
   } catch {
+    // A page that leaves on a typed value makes the next call throw when the new page arrives between two origin checks
+    // (LOGINFILLERFLAKY1223): the same mismatch as those checks report. A page that did not load has no http address.
+    if (typed && page && /^https?:/.test(page.url()) && originOf(page.url()) !== req.origin) return result('origin-mismatch')
     // An error after the fill or the submit reports submitted (typed or submitted stays true): the caller locks on it.
     return result('unknown')
   } finally {

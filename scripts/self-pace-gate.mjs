@@ -528,6 +528,11 @@ function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, fragment =
 // that is never told the name (`grep -r . store/`, `xargs`) passes. The same class: a read of the whole store directory
 // without the name carries the key too (`cp -r store/ x`, `grep -ra . store/`, `zip -r x store/`; `tar` is denied, but by
 // db-write-gate, not by this rule). inbound-sig.test.ts lists them as documented passes. The key is a file of the same OS user, as src/inbound-sig.ts says.
+//
+// GATEHMACFP1223: two kinds of harmless word are not read as a file name: a find -path pattern with a folder spelled out
+// that is not on the way to the store (`-path '*/node_modules/*'`, pathPatternElsewhere), and a lone `.*` in a quoted
+// pattern of grep or in a quoted, plain sed script (`sed 's/.*: //'`, withoutTextPatterns). What these two cannot prove
+// keeps the reading above, and so does a find -path pattern in a command that goes into a folder and back out with `..`.
 const INBOUND_SIG_KEY_NAME = '.inbound-sig-key'
 const INBOUND_SIG_KEY_MENTION_RX = /\.inbound[-_]?sig[-_]?key\b|\.inbound[-_]?sig[\w.-]*[*?[]/i
 
@@ -549,21 +554,331 @@ function globComponentRegex(glob) {
   try { return new RegExp(`^${rx}$`, 'i') } catch { return null }
 }
 
-export function inboundSigKeyBashSegmentAllowed(seg, definite) {
+/** Can this find -path pattern (quotes removed) match no path of the key? True when a folder between two of its slashes is
+ *  spelled out in full (no glob, no expansion) and is not on the way to the store, as the install is spelled or resolves.
+ *  A bracket may hold a slash, and an expansion may hold a bracket: with either, the folder may be a set of letters. */
+function pathPatternElsewhere(pattern) {
+  if (/[[$`]/.test(pattern)) return false
+  const way = [DEFAULT_STORE_DIR, realOrSelf(DEFAULT_STORE_DIR), 'store'].flatMap((d) => d.toLowerCase().split(sep))
+  return pattern.split('/').slice(1, -1).some((c) => /^[\w.@+-]+$/.test(c) && c !== '.' && c !== '..' && !way.includes(c.toLowerCase()))
+}
+
+const bareWord = (w) => w.replace(/\$(?=['"])|["'\\]/g, '')
+const QUOTED_RX = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g
+
+/** For each word of bareWord(text) split at its blanks: that word as written, or null for a piece of a word with a blank in
+ *  it. null for all of them when that is not certain: a quote that does not close, `$'...'` (bareWord does not decode it),
+ *  a parenthesis outside the quotes of a word with a blank. */
+function wordsAsWritten(text) {
+  const own = []
+  // the `;` of `-exec ... \;` ends the segment and leaves its backslash behind
+  for (const w of rawWords(text) ?? rawWords(text.replace(/\\$/, '')) ?? ["$''"]) {
+    const plain = w.replace(QUOTED_RX, "''")
+    const pieces = bareWord(w).split(/\s+/)
+    if (plain.includes("$''") || (pieces.length > 1 && /[()`]/.test(plain))) return null
+    own.push(...pieces.filter(Boolean).map(() => (pieces.length > 1 ? null : w)))
+  }
+  return own
+}
+
+/** The start of a command whose program is find. */
+const FIND_HEAD_RX = /^ *(?:(?:[{!]|if|then|elif|else|while|until|do|time|env|nice(?: -n ?-?\d+| -\d+)?|timeout(?: -[ks] \w+| -\S+)* \d\S*|\w+=\S*) +)*(?:(?:\/usr)?\/bin\/)?find /
+
+/** The positions of the words that are surely the pattern of a find's own -path test. Only when find is the program of the
+ *  command the word stands in and no -exec comes before it: `cat -- -path link/.inb*` and
+ *  `find . -exec cat -- -path link/.inb* \;` read the file. All of them in one pass: a scan per word took a command with
+ *  1700 -path words past the hook's time limit. `own`: wordsAsWritten. */
+function findPatterns(own) {
+  const found = new Set()
+  // the commands still open before the word, the innermost last (`ls $(find . -path`)
+  const open = ['']
+  for (const [i, w] of (own ?? []).entries()) {
+    const here = open.at(-1)
+    if (w && /(?:path|wholename)['"]?$/.test(own[i - 1] ?? '') && FIND_HEAD_RX.test(here)
+      && !/ -(?:exec|ok)(?:dir)? /.test(here)) found.add(i)
+    const plain = w?.replace(QUOTED_RX, (q) => bareWord(q).replace(/[\s()`;|&$]/g, '_')) ?? '_'
+    // the `;` in `${x:-;find ...}` starts no command
+    if (opensExpansion(plain)) return found
+    for (const part of plain.split(/([()`;]|(?<!>)\||(?<![<>])&)/)) {
+      if (part === '`') return found
+      if (part === '(') open.push('')
+      else if (part !== ')') open.push(/^[;|&]$/.test(part) ? (open.pop(), '') : open.pop() + part)
+      else if (open.length < 2) return found
+      else open.pop()
+    }
+    open.push(`${open.pop()} `)
+  }
+  return found
+}
+
+/** The words of one command as written, or null when a quote in it does not close. */
+function rawWords(text) {
+  const words = []
+  let cur = ''
+  const rx = /'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\]+|(\s+)/gy
+  while (rx.lastIndex < text.length) {
+    const m = rx.exec(text)
+    if (!m) return null
+    if (m[1] === undefined) cur += m[0]
+    else if (cur) { words.push(cur); cur = '' }
+  }
+  if (cur) words.push(cur)
+  return words
+}
+
+/** The text of a word that is one quoted string and nothing else, as the program gets it; else null. */
+function wholeQuoted(word) {
+  if (/^'[^']*'$/.test(word)) return word.slice(1, -1)
+  if (/^"(?:\\[\s\S]|[^"\\])*"$/.test(word)) return word.slice(1, -1).replace(/\\([\\"`$])/g, '$1')
+  return null
+}
+
+/** Is this sed script only `s` commands without the `e` and `w` flags, and d, p, q, =, each with plain addresses? GNU sed's
+ *  `e` runs a shell, so anything else is not vouched for. A field with its delimiter inside a bracket is refused too: its
+ *  end is not certain. */
+function plainSedScript(script) {
+  let i = 0
+  const take = (rx) => { rx.lastIndex = i; const m = rx.exec(script); if (m) i = rx.lastIndex; return m }
+  const field = (d, pattern) => {
+    while (i < script.length) {
+      const c = script[i]
+      if (c === d) { i++; return true }
+      if (c === '\n') return false
+      if (c === '\\') {
+        if (i + 1 >= script.length || script[i + 1] === '\n') return false
+        i += 2
+      } else if (c === '[' && pattern) {
+        const m = take(/\[\^?\]?(?:\[:[a-z]+:\]|\\[^\]\n]|[^\]\\[\n])*\]/y)
+        if (!m || m[0].replace(/\\./g, '').includes(d)) return false
+      } else i++
+    }
+    return false
+  }
+  // true: read one; null: there is none; false: not certain
+  const address = () => {
+    if (take(/\d+|\$/y)) return true
+    if (script[i] !== '/') return null
+    i++
+    return field('/', true)
+  }
+  while (take(/[\s;]*/y) && i < script.length) {
+    const from = address()
+    if (from === false || (from && take(/\s*,\s*/y) && !address())) return false
+    take(/\s*!?\s*/y)
+    if (take(/s(?=[^\w\s\\;])/y)) {
+      const d = script[i++]
+      if (!field(d, true) || !field(d, false)) return false
+      take(/[gpI\d]*/y)
+    } else if (!take(/[dpq=]/y)) return false
+  }
+  return true
+}
+
+/** One command as written, with every lone `.*` taken out of the text patterns it surely has: the wholly quoted words of a
+ *  grep, and the wholly quoted, plain scripts of a sed, when that is the command itself. The word after a grep long option
+ *  stays (`--include '.*'` picks files by name), and so does `store/.*`. A command with a substitution stays as it is. */
+function withoutTextPatterns(seg) {
+  const words = rawWords(seg)
+  if (!words) return seg
+  const live = words.join(' ').replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, (q) => (q[0] === "'" ? "''" : q))
+  // $'...' decodes escapes (`$'\x2d'` is a dash), which bareWord does not
+  if (/\$[(']|`|[<>]\(/.test(live)) return seg
+  const name = /^(?:\/usr\/bin\/|\/bin\/)?(?:[ef]?(grep)|sed)$/.exec(words[0] ?? '')
+  if (!name) return seg
+  const patterns = new Set()
+  const bare = words.map(bareWord)
+  if (name[1]) {
+    for (let k = 1; k < words.length; k++) {
+      const before = k > 1 ? bare[k - 1] : ''
+      const longOption = /^--./.test(before) && !before.includes('=') && before !== '--regexp'
+      if (!longOption && !/[${]/.test(before) && wholeQuoted(words[k]) !== null) patterns.add(k)
+    }
+  } else {
+    let scripts = bare.flatMap((w, k) => (k > 0 && /^(?:-[nErsu]*e|--e[a-z]*)$/.test(w) ? [k + 1] : []))
+    if (!scripts.length) scripts = [bare.findIndex((w, k) => k > 0 && w !== '' && !w.startsWith('-'))]
+    for (const k of scripts) {
+      const script = wholeQuoted(words[k] ?? '')
+      // in double quotes a `$NAME` is text this check does not see
+      if (script === null || (words[k][0] === '"' && /\$[\w{@*#?!$-]/.test(words[k])) || !plainSedScript(script)) return seg
+      patterns.add(k)
+    }
+  }
+  const lone = (piece) => {
+    const parts = bareWord(piece).replace(/\/+$/, '').split('/')
+    return parts.pop() === '.*' && parts.pop()?.toLowerCase() !== 'store'
+  }
+  return words.map((w, k) => (patterns.has(k) ? w.split(/(\s+)/).map((x) => (lone(x) ? '' : x)).join('') : w)).join(' ')
+}
+
+/** For each segment: is it only a part of its command, so that what it reads is not settled by its own words? The segments
+ *  are cut at an escaped `;` too and the shell does not cut there: the piece after one belongs to the program before it
+ *  (`cat -- x\; find . -path ...` is a cat), and the piece before one is a find whose -files0-from may still come. In
+ *  `\;;` the second one does cut. The naive split also cuts inside quotes and redirections: there the rest is not known.
+ *  Both splits cut in `${x:-;find ...}`, the naive one after the `>` of `>&find` too. A command that names -files0-from
+ *  takes its folders from elsewhere: every piece is in doubt. */
+function partsOfCommand({ segs, seps, quoteAware }) {
+  if (segs.some((s) => /files0/.test(bareWord(s)))) return segs.map(() => true)
+  const cut = segs.map((s, i) => seps?.[i] !== ';;' && /(?<!\\)(?:\\\\)*\\$/.test(s))
+  const open = []
+  for (let i = segs.length - 2; i >= 0; i--) {
+    open[i] = cut[i] && (!quoteAware || open[i + 1] || !segs[i + 1].split(/\s+/).every((w) => PLAIN_AFTER_FIND_RX.test(w)))
+  }
+  const inside = segs.findIndex((s) => opensExpansion(s.replace(QUOTED_RX, '')))
+  return segs.map((_, i) => Boolean(cut[i - 1] || open[i] || /[<>]$/.test(segs[i - 1] ?? '') || (inside >= 0 && i > inside)))
+}
+
+/** Does a `${` in this text (quotes removed) stay open at its end? */
+function opensExpansion(text) {
+  let depth = 0
+  for (const [m] of text.matchAll(/\$\{|\}/g)) depth = m === '}' ? Math.max(0, depth - 1) : depth + 1
+  return depth > 0
+}
+
+/** What may follow a find's `\;` and leaves no doubt about a -files0-from: plain words, `{}`, a closing parenthesis, a
+ *  redirection of the messages. No quote, expansion, brace list or glob. */
+const PLAIN_AFTER_FIND_RX = /^(?:[\w.,/:=@%+-]*\\?|\{\}\\?|\\?\)+|[2&]>\/dev\/null|2>&1)$/
+
+const OPERATORS_RX = /[<>&|;]+|[()]/y
+/** A `.*` at the end or the start of a text pattern (`'(.*?)x'`, `'sub(".*"; "")'`), not one under a store folder. */
+const PATTERN_END_RX = /(?<!(?:^|\/)store\/)\.\*\??\/*["']?$/
+const PATTERN_START_RX = /^["']?\.\*/
+/** What a word that names a path from the root can start with. */
+const ROOT_PATH_START_RX = /^[\/"'\\{]/
+
+/** The text with its words set apart the way the shell makes them: the checks below cut at blanks only, the shell at its
+ *  operators too (`(cat .inb*)`, `<.inb*`, `.inb*>x`), and it writes a brace list out (`store/{.inb*,x}`). What stands in
+ *  `$(...)`, `<(...)` or backquotes, quoted or not, goes behind the word it is a part of, and `$_` holds its place there.
+ *  A quoted string may be the script of another shell (`bash -c '...'`): if it has an operator or a brace list, its words as
+ *  a script (`script`) follow behind a `;`; there a `.*` at an operator is taken for a text pattern. null: a quote does not close,
+ *  or too many substitutions do not. */
+function shellMadeText(text, script = false, depth = 0) {
+  if (depth > 20) return null
+  const out = []
+  const scripts = []
+  let word = ''
+  let behind = []
+  let unclosed = 0
+  const end = () => {
+    if (word) out.push(...writtenOut(word))
+    out.push(...behind)
+    word = ''
+    behind = []
+  }
+  // a substitution that opens at k: its text goes behind the word; the index of its end, -1 when it does not close, null
+  // when its text cannot be read (then nor can the whole: trying the ones inside it again would double per level)
+  const taken = (k) => {
+    const from = k + (text[k] === '`' ? 1 : 2)
+    const e = text[k] === '`' ? text.indexOf('`', from) : substEnd(text, from)
+    if (e < 0) return -1
+    // the closing backquote of a cut pair pairs with the next one (`` `cd store; pwd`/.x* `true` ``): the rest of a word too
+    const rest = text[k] === '`' && ROOT_PATH_START_RX.test(text[from]) ? '$_' : ''
+    const inner = shellMadeText(rest + text.slice(from, e), script, depth + 1)
+    if (inner === null) return null
+    behind.push('(', inner, ')')
+    return e
+  }
+  const quoted = (body) => {
+    word += body.replace(/[{},]/g, (c) => QUOTED_BRACE[c])
+    if (!/[*?[]/.test(body) || !/[<>&|;(){`]/.test(body)) return
+    const inner = shellMadeText(body.slice(1, -1).replace(/\\([\\"`$])/g, body[0] === '"' ? '$1' : '$&'), true, depth + 1)
+    if (inner !== null) scripts.push(';', inner)
+  }
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '\\') { quoted(text.slice(i, ++i + 1)); continue }
+    if (c === "'") {
+      const e = text.indexOf("'", i + 1)
+      if (e < 0) return null
+      quoted(text.slice(i, e + 1))
+      i = e
+      continue
+    }
+    if (c === '"') {
+      let body = c
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        const e = text[i] === '`' || text.startsWith('$(', i) ? taken(i) : 0
+        if (e === null || e < 0) return null
+        if (e) { body += '$_'; i = e } else body += text[i] === '\\' ? text.slice(i, ++i + 1) : text[i]
+      }
+      if (i >= text.length) return null
+      quoted(`${body}"`)
+      continue
+    }
+    if (c === '`' || (/^[$<>]\(/.test(text.slice(i, i + 2)) && !(script && PATTERN_START_RX.test(text.slice(i + 2, i + 5))))) {
+      const e = taken(i)
+      word += '$_'
+      // each unclosed one costs a walk to the end of the text: past a handful the text is read without its words
+      if (e === null || (e < 0 && ++unclosed > 20)) return null
+      // the split cut inside it (`x=$(find . | wc -l)`): what follows is its text
+      if (e < 0) { end(); out.push('(') }
+      // or it is the closing one of a cut pair (`` `cd store; pwd`/.x* ``): what follows belongs to its word
+      if (e < 0 && c === '`' && ROOT_PATH_START_RX.test(text[i + 1] ?? '')) word = '$_'
+      i = e < 0 ? i + (c === '`' ? 0 : 1) : e
+      continue
+    }
+    if (/\s/.test(c)) { end(); continue }
+    OPERATORS_RX.lastIndex = i
+    const op = OPERATORS_RX.exec(text)?.[0]
+    if (!op) { word += c; continue }
+    i += op.length - 1
+    if (script && (PATTERN_END_RX.test(word) || PATTERN_START_RX.test(text.slice(i + 1, i + 4)))) { word += op; continue }
+    end()
+    out.push(op)
+    // the split cut inside `$(cd store; pwd)/.x*`: what stands against the `)` is the rest of a word, no path of its own
+    if (op === ')' && ROOT_PATH_START_RX.test(text[i + 1] ?? '')) word = '$_'
+  }
+  end()
+  return [...out, ...scripts].join(' ')
+}
+
+const QUOTED_BRACE = { '{': '\ue000', '}': '\ue001', ',': '\ue002' }
+
+/** The words a brace list makes of this one, when a glob may be in it; more than the cap: as if one were `.*`. */
+function writtenOut(word) {
+  const all = /[*?[$]/.test(word) && word.includes('{') ? expandBraces(word, BRACE_EXPANSION_CAP) ?? [word, '.*'] : [word]
+  return all.map((w) => w.replace(/[\ue000-\ue002]/g, (c) => '{},'[c.charCodeAt(0) - 0xe000]))
+}
+
+/** shellMadeText for a text whose quotes are not certain (a piece the naive split cut inside a quote): every quote is dropped.
+ *  The words as they stand stay in front: an operator inside a bracket glob (`.[!<]*`) cuts no word. */
+const looselyMadeText = (text) => bareWord(text) + ' ' + bareWord(text).replace(/(?<!(?<!store\/)\.\*\??\/*)[<>&|;()`]+(?!\.\*)/g, ' $& ').split(/\s+/).flatMap(writtenOut).join(' ')
+
+/** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
+ *  `part`: partsOfCommand. `fragment`: the segment may start inside a quote. */
+export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false, part = false, fragment = false) {
   // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
   // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
   const raw = substituteDefinite(String(seg ?? ''), definite)
-  const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
+  const unquoted = bareWord(raw)
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
-  const words = unquoted.split(/\s+/)
+  // the text patterns are taken out before the values go in: a quote inside a value quotes nothing
+  // the `)` of `x=$(cat f | sed '...')` stands against the last pattern
+  const written = ownText ? withoutTextPatterns(String(seg ?? '').replace(/(?<=['"])\)+$/, ' $&')) : String(seg ?? '')
+  const made = fragment ? null : shellMadeText(written)
+  const text = substituteDefinite(made ?? looselyMadeText(written), definite)
+  const words = bareWord(text).split(/\s+/).filter(Boolean)
+  // For the exception below: a piece of `"a -path "x` is no word of its own. At an odd blank rawWords splits and the shell
+  // does not: no exception at all, and none for a part of a command.
+  const own = part || made === null || /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
+  let patterns = null
+  const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
+  // `node_modules/../store` goes into a folder and out again: find prints both names, so a spelled folder proves
+  // nothing. The `..` a word starts with leads into no folder it names. A brace list next to a dot may spell the `..`
+  // (`{..,}`, `.{.,}`), -files0-from takes the folders from a file, and a folder of the reading process
+  // (`/proc/self/cwd`, `/dev/fd/3`) may be the store; the plain exclusion `/proc/*` names none.
+  const backsOut = words.some((w) => /(?:^|\/)\.\.(?![\w.-])/.test(w.replace(/^(?:\.\.?(?:\/+|$))+/, ''))
+    || (/\{\S*,/.test(w) && /[{,}]\.\.|(?:\.(?=[{,}])|(?<=[{,}])\.).*(?:\.(?=[{,}])|(?<=[{,}])\.)/.test(w))
+    || w === '-files0-from' || /(?:^|\/)(?:proc\/+(?!\*?$)|dev\/+fd)/.test(w))
   for (let i = 0; i < words.length; i++) {
-    const w = words[i]
+    // grep's --include=.* picks files by name, dotfiles too
+    const w = (grep && /^--inc[a-z]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
     if (!/[*?[]/.test(w)) continue
     const last = w.replace(/\/+$/, '').split('/').pop() ?? ''
     // A shell glob reaches a dotfile only when its last component starts with a dot; find's -name / -iname / -path
     // match the leading dot with any pattern.
-    const afterFindName = /^-(?:i?name|i?path|i?wholename)$/.test(words[i - 1] ?? '')
+    const afterFindName = /^-(?:i?name|(i?path|i?wholename))$/.exec(words[i - 1] ?? '')
     if (!afterFindName && !last.startsWith('.')) continue
+    if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w) && (patterns ??= findPatterns(own)).has(i)) continue
     const rx = globComponentRegex(last)
     if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
   }
@@ -808,6 +1123,13 @@ export function definiteAssignments(split) {
   }
   return out
 }
+// A pipe between an assignment and a use does not touch the assignment (`S=/x; cd /y && git log | tail -2; cd $S/z`): the
+// pipeline is one member of its list, so the pipe reads as `&&` there. Not next to an assignment segment: in a pipeline
+// that one runs in a subshell and is lost.
+export function pipesPastAssignments(split) {
+  const assigns = (k) => { const w = shellWords(split.segs[k] ?? ''); return !!w && w.length > 0 && w.every((x) => ASSIGN_RX.test(x.value)) }
+  return { ...split, seps: split.seps.map((sep, k) => ((sep === '|' || sep === '|&') && !assigns(k) && !assigns(k + 1) ? '&&' : sep)) }
+}
 
 // VARDEFDB1121: the command with every DEFINITE literal variable use (definiteAssignments) put in as its
 // value, for a gate that does not follow variables itself (db-write-gate: `W=/abs/wt; git -C $W ...`, `S=/abs; cd $S/x`).
@@ -932,13 +1254,13 @@ export function substituteDefiniteCommand(command) {
   if (!split.quoteAware) return String(command ?? '')
   if (split.segs.some(firstWordBlocks)) return String(command ?? '') // rule (A)
   if (hasGluedPieces(src)) return String(command ?? '') // a name built from pieces, class level
-  const definite = definiteAssignments(split).map((m) => new Map([...m].filter(([n]) => !nameSetIndirectly(src, n))))
+  const definite = definiteAssignments(pipesPastAssignments(split)).map((m) => new Map([...m].filter(([n]) => !nameSetIndirectly(src, n))))
   if (!definite.some((m) => m.size)) return String(command ?? '')
   // The replacement is only for the SIMPLE form, by an ALLOWLIST (a blocklist of glob characters misses zsh
   // extendedglob `W#T`, `^X`). Outside quotes only these characters may occur: [A-Za-z0-9_./@%+=,:-], blanks (space,
   // tab, newline), the separators ; & |, a standalone `[` `[[` `]` `]]` word (a test), and a `$` that is a plain
   // `$NAME` / `${NAME}` use of a name replaced here. Inside double quotes only that `$` use is allowed, and no
-  // backtick. No redirection `<` `>`: zsh runs an assignment that has only redirections as a prefix of NULLCMD, so in
+  // backtick. No redirection `<` `>` but the two below: zsh runs an assignment that has only redirections as a prefix of NULLCMD, so in
   // `W=/x &>/dev/null </dev/null; git -C "$W"` W is unset there. Anything else (`#`, `^`, `~`, `!`, `?`, `*`, a
   // backslash, `(`, `$n:u`, `$(..)`, `${W:-x}`, `$1`, another name's use) could build or set the target name, which
   // the text rules cannot see: no replacement at all, the denying behaviour of the unpatched gate.
@@ -966,8 +1288,13 @@ export function substituteDefiniteCommand(command) {
       const w = /^(?:\[\[?|\]\]?)(?=[ \t\n;&|]|$)/.exec(src.slice(i))
       if (w && /(?:^|[ \t\n;&|])$/.test(src.slice(0, i))) { i += w[0].length - 1; continue }
     }
+    // DEFREDIR1223: a copy onto stdout/stderr and /dev/null write no file and set no name (`python3 $A/x.py 2>&1 | tail`)
+    const r = /^>(?:&[12]|>?[ \t]*\/dev\/null)(?=[ \t\n;&|]|$)/.exec(src.slice(i))
+    if (r) { i += r[0].length - 1; continue }
     return UNCHANGED
   }
+  // ...but not after an assignment: with no command there the name may stay unset (NULLCMD, above)
+  if (split.segs.some((s) => s.includes('>') && /^\s*[A-Za-z_]\w*\+?=/.test(s))) return UNCHANGED
   const bounds = []
   let start = 0
   for (const m of split.masked.matchAll(SEGMENT_SEP_RX)) { bounds.push([start, m.index]); start = m.index + m[0].length }
@@ -1528,9 +1855,17 @@ export function commentBreakReading(command) {
   return changed ? lines.join('\n') : null
 }
 
+// bash ends the redirection at `>&-` and `<&-` (close it), so a word glued behind is an argument: `rm >&-f` removes f, while
+// the gates read one redirection there. Read once more with the word on its own. null when the command has none.
+export function closedFdReading(command) {
+  const s = String(command ?? '')
+  const read = s.replace(/[<>]&-(?=[^\s;&|<>()])/g, '$& ')
+  return read === s ? null : read
+}
+
 // Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
 export function altReadings(command) {
-  return [blindJoinReading(command), commentBreakReading(command)].filter((r) => r != null)
+  return [blindJoinReading(command), commentBreakReading(command), closedFdReading(command)].filter((r) => r != null)
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
@@ -1659,7 +1994,26 @@ export function caseTracker(text, read = true) {
 }
 // F21 (Samu 49796): reading a pattern's `)` may only ADD a denial. The text rules above are no full shell parser, so a
 // command where one was read is judged a second time with every `)` counted, as before F21, and either denial denies.
+// The same for a `${...}` read as one word (maskInertLiterals): `eval`, `| sh` or `trap` reads that word again, and a separator
+// in it counts there. A command where such a word was read is judged once more as it is written.
+let wordReading = true
+let wordRead = false
 export function bothCaseReadings(judge, denies) {
+  if (!wordReading) return caseReadings(judge, denies)
+  const outer = wordRead
+  wordRead = false
+  try {
+    const read = caseReadings(judge, denies)
+    if (denies(read) || !wordRead) return read
+    wordReading = false
+    const written = caseReadings(judge, denies)
+    return denies(written) ? written : read
+  } finally {
+    wordReading = true
+    wordRead ||= outer
+  }
+}
+function caseReadings(judge, denies) {
   if (!caseReading) return judge()
   const outer = casePatternRead // a judge may call another one: what the inner one read counts for the outer one too
   casePatternRead = false
@@ -1725,6 +2079,26 @@ export const HEREDOC_TAG_CHARS = `[A-Za-z_][^ \\t\\n;&|()<>'\\"\\\\]*`
 export const heredocTagEnds = (s, at) => at >= s.length || /[ \t\n;&|()<>]/.test(s[at])
 export const HEREDOC_OPEN_AT = new RegExp(`^<<(-?)\\s*(?:'([^']*)'|"([^"]*)"|(${HEREDOC_TAG_CHARS}))`)
 
+// Index of the `}` closing an unquoted `${` whose text starts at `from`, or -1: no end, or a substitution in it (`$(`, a
+// backtick, `<(`, `>(`), where a `}` may close something else. What it takes for one word is judged as written too
+// (bothCaseReadings), so a form that is none, `$${;cmd;}` or `${ cmd; }`, loses no denial.
+function paramEnd(s, from) {
+  let depth = 1
+  for (let i = from; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') i++
+    else if (c === '`' || /^[$<>]\(|^\$'/.test(s.slice(i, i + 2))) return -1
+    else if (c === "'") { i = s.indexOf("'", i + 1); if (i === -1) return -1 }
+    else if (c === '"') {
+      while (s[++i] !== '"') {
+        if (i >= s.length || s[i] === '`' || s.startsWith('$(', i)) return -1
+        if (s[i] === '\\') i++
+      }
+    } else if (s.startsWith('${', i)) { depth++; i++ } else if (c === '}' && --depth === 0) return i
+  }
+  return -1
+}
+
 export function maskInertLiterals(command, heredocs, lenient = false, comments = null) {
   const src = joinOrSpace(command)
   let cur = ''
@@ -1739,6 +2113,16 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
 
     // backslash escape outside quotes: consumes the next character
     if (c === '\\' && i + 1 < src.length) { cur += src.slice(i, i + 2); i += 2; continue }
+
+    // `${x:-;}` is one word: a separator in it ends nothing (read as a letter, same length), a # opens no comment.
+    const close = wordReading && src.startsWith('${', i) ? paramEnd(src, i + 2) : -1
+    if (close !== -1) {
+      const word = src.slice(i, close + 1)
+      if (/[\s;|&<>()'"\\]/.test(word)) wordRead = true
+      cur += word.replace(/[;|&<>()\n]/g, '_')
+      i = close + 1
+      continue
+    }
 
     // a here-string operator is one token: its 2nd and 3rd `<` must not start a heredoc (`<<<"$l"` read as `<<"$l"`
     // made the whole command unparseable, and `<<<x` took the body of a later heredoc)
@@ -2503,9 +2887,24 @@ function globToRegexSource(glob, swapReversed) {
   }
   return rx
 }
+// GATESPEED1222: one decision asks the same pure questions tens of thousands of times; past the cap the memo starts over.
+const MEMO_CAP = 20000
+function memo(map, key, make) {
+  let v = map.get(key)
+  if (v === undefined) {
+    if (map.size >= MEMO_CAP) map.clear()
+    map.set(key, (v = make()))
+  }
+  return v
+}
+const globRx = new Map()
+function compileGlob(glob) {
+  try { return new RegExp(`^${globToRegexSource(glob, false)}$`, 'i') } catch { /* retry below */ }
+  try { return new RegExp(`^${globToRegexSource(glob, true)}$`, 'i') } catch { return null }
+}
 export function globMatchesName(glob, name) {
-  try { return new RegExp(`^${globToRegexSource(glob, false)}$`, 'i').test(name) } catch { /* retry below */ }
-  try { return new RegExp(`^${globToRegexSource(glob, true)}$`, 'i').test(name) } catch { return true } // unreadable glob: fail closed
+  const rx = memo(globRx, glob, () => compileGlob(glob))
+  return rx === null || rx.test(name) // unreadable glob: fail closed
 }
 
 // Bash brace expansion of one word: `api/sch{e,}dules` -> [api/schedules,
@@ -2680,14 +3079,17 @@ function globRefs(text, opts) {
 // them, so `~/.claude//sc*` and `~/.claude/./sc*` still show `.claude` as the
 // parent of `sc*`. (A `..` after a symlink can differ from the lexical result;
 // that is inside the stated symlink limit.)
+const pathSegments = new Map()
 export function normalizePathSegments(word) {
-  const out = []
-  for (const seg of String(word).split('/')) {
-    if (seg === '.' || (seg === '' && out.length)) continue
-    if (seg === '..' && out.length && out[out.length - 1] !== '..' && out[out.length - 1] !== '') { out.pop(); continue }
-    out.push(seg)
-  }
-  return out
+  return memo(pathSegments, String(word), () => {
+    const out = []
+    for (const seg of String(word).split('/')) {
+      if (seg === '.' || (seg === '' && out.length)) continue
+      if (seg === '..' && out.length && out[out.length - 1] !== '..' && out[out.length - 1] !== '') { out.pop(); continue }
+      out.push(seg)
+    }
+    return Object.freeze(out) // shared by every caller
+  })
 }
 
 // Does this text reference the schedule surface? { api, dir, cli, sql, db }
@@ -2833,7 +3235,8 @@ const FLAT_SUBST_RX = /\$\(([^()'"`$\\]*)\)/g
 const VAR_SUBST_RX = /\$\(\s*((?:date|basename|dirname)(?=[\s)])[^()'"`\\<>|;&]*)\)/g
 const PLAIN_VAR_RX = /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/g
 function resolveFlatSubst(cmd, opts) {
-  const keep = (inner) => strongRef(scheduleSurfaceRefs(inner, opts)) || opts?.keepSubst?.(inner)
+  // the first `)` ends the substitution only when it is no part of a comment, a heredoc body or a case pattern in it
+  const keep = (inner) => /(?:^|[\s;&|<>])#|<<|(?:^|[\s;&|])case\s/.test(inner) || strongRef(scheduleSurfaceRefs(inner, opts)) || opts?.keepSubst?.(inner)
   return cmd
     .replace(FLAT_SUBST_RX, (full, inner) => {
       // opts.keepSubst: a caller's own reference (db-write-gate: a protected install
@@ -3235,8 +3638,8 @@ const FIND_ACTION_RX = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf
 // substitution printing its result (`s/^WEB_PORT=//p`, the seed skills' port read, ENVRELAXGATE1104) with only the
 // g/p/I/i/number flags -- no `w file`, no `e command`, no second command, no -i.
 const SED_ADDR = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)`
-const SED_PART = String.raw`(?:[^/\\\n]|\\.)*`
-const SED_SCRIPT_RX = new RegExp(String.raw`^(?:(?:${SED_ADDR}(?:,${SED_ADDR})?)?(?:[pd]|s/${SED_PART}/${SED_PART}/[gpIi0-9]*);?)+$`)
+const SED_PART = String.raw`(?:(?!\1)[^\\\n]|\\.)*` // \1: the delimiter, any sign (`s|/a/|/b/|` is how a path is cut)
+const SED_SCRIPT_RX = new RegExp(String.raw`^(?:(?:${SED_ADDR}(?:,${SED_ADDR})?)?(?:[pd]|s([^\w\s\\])${SED_PART}\1${SED_PART}\1[gpIi0-9]*);?)+$`)
 function sedIsPrintOnly(words) {
   let script = 0
   for (const w of words.slice(1)) {
@@ -3884,8 +4287,39 @@ function isGitSourceCommand(words, name) {
 const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch',
   'ditto', 'jar', 'pax', 'ar', 'xar', 'unar'])
 const SQLITE_FILE_DOT_RX = /(?:^|[\s'"])\.(?:read|restore|import|load|shell|system|clone|backup|save)\b|(?:^|\s)-init\b/
-function dbSegmentWrites(words, name, text) {
+// DLGATEHOLES1223: the option that names the file a reader writes, by program. A short one may follow flags without a value
+// and carry its file attached; sort, base64 and wget also take a shortened long one, git and curl do not (all but wget measured).
+const DB_OUTPUT_OPTS = {
+  git: /^(?:--output(?:=|$)|-o)/, // -o is git archive's
+  'git reader': /^--output(?:=|$)/, // grep and ls-files: their -o names no file
+  base64: /^(?:-[dDh]*o|--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=|$))/,
+  sort: /^(?:-[bcCdfghimMnrRsuVz]*o|--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=|$))/,
+  curl: /^(?:-[#0-9BGIJLNORSafgijklnpqsv]*[oDc]|--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|libcurl|hsts|alt-svc)$)/,
+  wget: /^(?:-[cdEFHKLNmnpqrSvx]*[Ooa]|--(?:output-[df]|app|save-c|rejected-l)[a-z-]*(?:=|$))/,
+}
+// curl -O, and a wget without -O, name the file after the last part of the URL
+const CURL_REMOTE_NAME_RX = /^(?:-[#0-9BGIJLNRSafgijklnpqsv]*O|--remote-name(?:-all)?$)/
+const WGET_DOCUMENT_RX = /^(?:-[cdEFHKLNmnpqrSvx]*O|--output-d)/
+function outputsToDb(words, name, isDb) {
+  const vals = words.slice(1).map((w) => w.value)
+  // uniq [option ...] [input [output]]
+  if (name === 'uniq') return isDb(vals.filter((v, i) => !/^-./.test(v) && !/^(?:-[A-Za-z]*[fsw]|--(?:s|ch)[a-z-]*)$/.test(vals[i - 1] ?? ''))[1] ?? '')
+  if (name === 'curl' ? vals.some((v) => CURL_REMOTE_NAME_RX.test(v)) : name === 'wget' && !vals.some((v) => WGET_DOCUMENT_RX.test(v))) {
+    if (vals.some((v) => /^[^-\s]\S*$/.test(v) && isDb(v.replace(/[?#].*$/, '').split('/').pop()))) return true
+  }
+  // the subcommand is the first word after git's own options; one that is not spelled out may be archive
+  let sub = 0
+  while (vals[sub]?.startsWith('-')) sub += /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env|attr-source|shallow-file))$/.test(vals[sub]) ? 2 : 1
+  const key = name === 'git' && ['grep', 'ls-files'].includes(vals[sub]) ? 'git reader' : name
+  const rx = Object.hasOwn(DB_OUTPUT_OPTS, key) ? DB_OUTPUT_OPTS[key] : null
+  return !!rx && vals.some((v, i) => {
+    const m = rx.exec(v)
+    return !!m && isDb(v.slice(m[0].length) || (vals[i + 1] ?? ''))
+  })
+}
+function dbSegmentWrites(words, name, text, isDb) {
   if (DB_FILE_WRITERS.has(name)) return true
+  if (outputsToDb(words, name, isDb)) return true
   if (name === 'sed' && words.some((w) => /^-[a-zA-Z]*i/.test(w.value) || w.value.startsWith('--in-place'))) return true
   if ((name === 'perl' || name === 'ruby') && words.some((w) => /^-[a-zA-Z]*i/.test(w.value))) return true
   if (/^sqlite3?$/.test(name) && SQLITE_FILE_DOT_RX.test(text)) return true
@@ -4064,7 +4498,13 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
-      if (dbSegmentWrites(words, name, view.text)) return true
+      // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null, and
+      // the files the wrapper itself writes (`time -o`), once per way to read the wrapper's options
+      if (dbSegmentWrites(words, name, view.text, dbRefsIn)) return true
+      for (const { command: behind, outs } of gateOpts.behindWrapper?.(words) ?? []) {
+        if (outs.some(dbRefsIn)) return true
+        if (behind && dbSegmentWrites(behind, commandName(behind), view.text, dbRefsIn)) return true
+      }
       continue
     }
     // A reference that sits in a heredoc body, with the command's output going
@@ -4490,7 +4930,7 @@ function splitCodeWords(text) {
       let j = i
       while (j < text.length && '<>&|-'.includes(text[j])) j++
       words.push({ value: prefix + text.slice(i, j), ansi: false, redirect: true })
-      expectTarget = true
+      expectTarget = !/[<>]&-$/.test(text.slice(i, j)) // `>&-` closes the descriptor: the next word is no target
       i = j
     } else {
       if (c === '`') tick = !tick
@@ -5877,11 +6317,13 @@ function decide(toolName, toolInput, opts = {}) {
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
+    const parts = partsOfCommand(protSplit)
     for (const [idx, seg] of protSegs.entries()) {
       protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
-      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx]) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx])) {
+      const ownText = protSplit.quoteAware && !protectedCtx.fragment
+      if ([definite, definiteGuarded].some((d) => !inboundSigKeyBashSegmentAllowed(seg, d[idx], ownText, parts[idx], protSplit.fragments?.[idx]))) {
         return { deny: true, reason: 'inbound-sig-key' }
       }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by

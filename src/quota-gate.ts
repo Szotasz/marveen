@@ -71,7 +71,11 @@ export const QUOTA_GATE = {
    * command (scripts/statusline-ratelimit.sh): the same numbers the official
    * endpoint reports, which usage-collect.py only uses when it is fresh.
    */
-  trustedSources: ['authoritative', 'authoritative_cached', 'statusline', 'ratelimit_headers', 'plans_state'],
+  trustedSources: ['authoritative', 'authoritative_cached', 'mod', 'statusline', 'ratelimit_headers', 'plans_state'],
+  /**
+   * 'mod' (above): the main agent's own agent-state-observer file. usage-collect.py reads it, never the usage endpoint
+   * or its cache, when the main agent may not be on the host's own login (QUOTAAUTHHOST1222).
+   */
   /**
    * 'plans_state' (above): with Claude plan rotation on, the per-plan readings of
    * store/claude-plans-state.json (src/quota-snapshot.ts snapshotFromPlansState), only

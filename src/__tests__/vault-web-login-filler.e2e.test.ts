@@ -179,6 +179,16 @@ function siteA(): Server {
       res.end(html('Login', `<form action="/login-company" method="post"><input name="c" id="company" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><input name="u" autocomplete="username"><input type="password" name="p"><button>Sign in</button></form>`))
       return
     }
+    // The same without holding the thread, to a page that answers late: the origin check still reads this origin, and
+    // the next Playwright call waits for the navigation and throws (LOGINFILLERFLAKY1223).
+    const lateTo = ({ '/company-extra-leaves-late': `${B}/late`, '/company-extra-reloads-late': '/late', '/company-extra-breaks-late': '/late-broken' } as Record<string, string>)[url.pathname]
+    if (lateTo) {
+      res.end(html('Login', `<form action="/login-company" method="post"><input name="c" id="company" oninput="location.href='${lateTo}'"><input name="u" autocomplete="username"><input type="password" name="p"><button>Sign in</button></form>`))
+      return
+    }
+    if (url.pathname === '/late') { setTimeout(() => res.end(html('Late', '<h1>No form here</h1>')), 800); return }
+    if (url.pathname === '/late-broken') { setTimeout(() => req.socket.destroy(), 800); return }
+    if (url.pathname === '/password-leaves-late') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/late'"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/two-step-company') { res.end(html('User', '<form action="/two-step-company-user" method="post"><input name="c" id="company"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     if (url.pathname === '/two-step-company-later') { res.end(html('User', '<form action="/two-step-company-later-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     // A script-driven form with the company field that shows a captcha after the submit: the tab stays open, and the
@@ -216,6 +226,9 @@ function siteB(): Server {
       return
     }
     if (url.pathname === '/login') { res.end(html('Other origin', form('/login'))); return }
+    if (url.pathname === '/late') { setTimeout(() => res.end(html('Other origin', '<h1>No form here</h1>')), 800); return }
+    // The start of a page whose rest never comes: the load times out with the page already on this origin.
+    if (url.pathname === '/start-hangs') { res.write('<!doctype html><title>Loading</title><p>Loading</p>' + ' '.repeat(4096)); return }
     // Szotasz #3379: the other origin's page has a company field of its own; any value typed into it is reported with a
     // synchronous request, so the server has it before the fill returns.
     if (url.pathname === '/saw') { bSaw.push(url.searchParams.get('v') ?? ''); res.end('ok'); return }
@@ -499,6 +512,19 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect(posts.filter((p) => p.site === 'B')).toEqual([])
   }, 60_000)
 
+  it('a page that leaves on the password input and arrives late: the call that throws is still an origin-mismatch', async () => {
+    posts.length = 0
+    expect(await run('/password-leaves-late', { timeoutMs: 6000 })).toEqual({ outcome: 'origin-mismatch', submitted: true })
+    expect(posts).toEqual([])
+  }, 60_000)
+
+  it('a start page on another origin that does not finish loading: unknown, nothing typed', async () => {
+    posts.length = 0
+    expect(await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-hangs`, username: USER, password: SECRET, timeoutMs: 3000 }))
+      .toEqual({ outcome: 'unknown', submitted: false })
+    expect(posts).toEqual([])
+  }, 60_000)
+
   // The page leaves on the username's input: the gate before the password fill refuses, nothing secret was typed, so
   // it is not reported as submitted (a cool-down for the caller, not a lock).
   it('a page that leaves for another origin on the username input: origin-mismatch before the fill, not submitted', async () => {
@@ -590,6 +616,18 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
       expect(await run('/company-extra-leaves', { extra })).toEqual({ outcome: 'origin-mismatch', submitted: true })
       expect(posts.filter((p) => p.site === 'B')).toEqual([])
       expect(posts.some((p) => p.body.includes(SECRET))).toBe(false)
+    }, 60_000)
+
+    it('a page that leaves on the extra field\'s input and arrives late: the call that throws is still an origin-mismatch', async () => {
+      posts.length = 0
+      expect(await run('/company-extra-leaves-late', { extra, timeoutMs: 6000 })).toEqual({ outcome: 'origin-mismatch', submitted: true })
+      expect(posts).toEqual([])
+    }, 60_000)
+
+    it.each([['another page of its OWN origin', '/company-extra-reloads-late'], ['a page that does not load', '/company-extra-breaks-late']])('a page that goes to %s on that input: the call that throws stays unknown', async (_what, path) => {
+      posts.length = 0
+      expect(await run(path, { extra, timeoutMs: 6000 })).toEqual({ outcome: 'unknown', submitted: true })
+      expect(posts).toEqual([])
     }, 60_000)
 
     it('a page that keeps the values and shows a captcha: 2fa, the tab stays open, the extra field is EMPTY', async () => {

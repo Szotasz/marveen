@@ -151,8 +151,8 @@ field is not usable if:
   is the fleet file itself or a copy of it;
 - it could not take effect next to the agent's settings: main agent, remote agent, `authMode`
   `own_team` or `api`, an explicit `claudeConfigDir` or `claudePlan`;
-- for a Claude model, the isolated config directory cannot be created (the rotating owner credential
-  of the shared `~/.claude` would override the env token).
+- for a Claude model, the isolated config directory cannot be created (the shared `~/.claude` holds the
+  owner's login too; next to an expired login file the env token wins, the macOS Keychain login was not measured).
 
 Only the file path and the fingerprint (the first 8 characters of the token's sha256) may go into the log
 and the API; the token value never. The field can only be written by hand into `agent-config.json`

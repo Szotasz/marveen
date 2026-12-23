@@ -77,7 +77,7 @@ describe('threadReplyRequest', () => {
 })
 
 describe('threadMembershipDecision (the two control arms)', () => {
-  const participants = ['szota.szabolcs.ai@gmail.com', 'partner@ceg.hu']
+  const participants = ['a@example.com', 'partner@ceg.hu']
 
   it('ALLOWS a recipient already in the thread (control 1: the open arm)', () => {
     expect(threadMembershipDecision(['partner@ceg.hu'], participants).allow).toBe(true)
@@ -109,17 +109,17 @@ describe('extractParticipants', () => {
       messages: [
         { payload: { headers: [
           { name: 'From', value: 'Kiss Sara <sara@ceg.hu>' },
-          { name: 'To', value: 'szota.szabolcs.ai@gmail.com, Masik <masik@ceg.hu>' },
+          { name: 'To', value: 'a@example.com, Masik <masik@ceg.hu>' },
           { name: 'Subject', value: 'nem cim, nem szamit' },
         ] } },
         { payload: { headers: [
-          { name: 'from', value: 'szota.szabolcs.ai@gmail.com' },
+          { name: 'from', value: 'a@example.com' },
           { name: 'Cc', value: 'SARA@CEG.HU' },
         ] } },
       ],
     }
     const got = extractParticipants(thread)
-    expect(got.sort()).toEqual(['masik@ceg.hu', 'sara@ceg.hu', 'szota.szabolcs.ai@gmail.com'].sort())
+    expect(got.sort()).toEqual(['masik@ceg.hu', 'sara@ceg.hu', 'a@example.com'].sort())
   })
 
   it('returns [] on an empty or malformed payload', () => {

@@ -33,7 +33,8 @@ import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, pac
 import { readUpdatingTrace } from '../agent-package/update.js'
 
 import { claudeSupportForCli } from '../../claude-cli-support.js'
-import { CLAUDE_PICKER_MODELS, type NewerModel } from '../claude-models.js'
+import { CLAUDE_PICKER_MODELS, humanModelLabel, type NewerModel } from '../claude-models.js'
+import { newestForChoice, type LatestModelChoice } from '../latest-model.js'
 import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
@@ -49,6 +50,7 @@ import {
   findAvatarForAgent,
   AGENTS_BASE_DIR,
   readAgentModel,
+  agentLatestModel,
   resolveAgentModelDetailed,
   readModelProfileMap,
   writeAgentModelProfile,
@@ -181,7 +183,7 @@ import { checkAgentPutFields, checkConfigPutFields, AGENT_PUT_WRITABLE_FIELDS, a
 import { detectReauthNeeded } from '../reauth-detect.js'
 import { readAutoRestartConfig, writeAutoRestartConfig } from '../auto-restart-store.js'
 import { readContextGuardConfig, mergeContextGuardConfig, previewContextGuardMerge, seedContextGuardForNewAgent } from '../context-guard-store.js'
-import { getContextGuardStatus } from '../context-guard-runner.js'
+import { endHandoffRequestOnFreshRestart, getContextGuardStatus } from '../context-guard-runner.js'
 import type { AutoRestartConfig } from '../../auto-restart.js'
 import type { ContextGuardConfig } from '../../context-guard.js'
 // Derived from the DEFAULT config objects, not hand-listed: a field added to
@@ -231,6 +233,7 @@ import { getTokenSummary } from '../token-usage.js'
 import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js'
 import { configDirFor } from '../main-transcript-root.js'
 import { managedSettingsPath } from '../org-managed-settings.js'
+import { pushSavedAvatar } from './gromzo.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { agentOwnTelegramBot } from '../codex-telegram-channel.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
@@ -611,6 +614,15 @@ export interface AgentSummary {
    *  (never for the main agent, an inherited model, a model profile or a custom provider), else null.
    *  Drives the "↑" badge on the card and the row under the model picker; nothing switches by itself. */
   newerModel: NewerModel | null
+  /** MODELLATEST1223: the agent is set to "always the newest ...": the choice, the readable name of `model`, and
+   *  whether `model` is the usage-limit fallback for now. Null for a model of its own, Codex and a custom provider. */
+  latestModel: { choice: LatestModelChoice; label: string; fallback: boolean } | null
+}
+
+function latestModelField(name: string): AgentSummary['latestModel'] {
+  const latest = agentLatestModel(name)
+  if (!latest || readAgentCustomProvider(name) || readAgentEngineConfigSafe(name).engine === 'codex') return null
+  return { choice: latest.choice, label: humanModelLabel(latest.model), fallback: latest.fallback }
 }
 
 interface AgentDetail extends AgentSummary {
@@ -770,6 +782,7 @@ function getAgentSummary(name: string): AgentSummary {
     missingCustomProvider: (() => { const id = readAgentCustomProvider(name); return id && !loadCustomProvider(id) ? id : null })(),
     brokenCustomModel: typeof agentModelConfig.model === 'string' && agentModelConfig.model.startsWith('custom:') && !readAgentCustomProvider(name) ? agentModelConfig.model : null,
     newerModel: agentNewerModel(name),
+    latestModel: latestModelField(name),
   }
 }
 
@@ -1660,7 +1673,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const personaPath = join(PROJECT_ROOT, 'personas', `${name}.md`)
       const personaMd = existsSync(personaPath) ? readFileSync(personaPath, 'utf-8') : ''
       const personaText = [claudeMd, personaMd].filter(Boolean).join('\n')
-      const currentModel = readAgentModel(name)
+      // MODELLATEST1223: an agent that follows the newest model is judged by the one its next start brings, so the
+      // analysis never proposes a change that happens by itself.
+      const latest = agentLatestModel(name)
+      const currentModel = latest ? newestForChoice(latest.choice, cachedClaudeCliVersion()) : readAgentModel(name)
       // GATECTX910: read the transcript where the session actually writes it.
       // The bare `dir` read had two blind spots: an agent with an isolated
       // config root (CLAUDE_CONFIG_DIR) read as a false 0, and the MAIN agent
@@ -1762,7 +1778,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const destPath = join(agentDir(name), `avatar${ext}`)
       copyFileSync(srcPath, destPath)
       sendAvatarChangeMessage(name, destPath).catch(() => {})
-      json(res, { ok: true })
+      const gromzo = pushSavedAvatar(name, ctx.auth, req, () => readFileSync(srcPath))
+      json(res, gromzo ? { ok: true, gromzo } : { ok: true })
       return true
     } else {
       const { file } = parseMultipart(body, contentType)
@@ -1771,7 +1788,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const destPath = join(agentDir(name), `avatar${ext}`)
       writeFileSync(destPath, file.data)
       sendAvatarChangeMessage(name, destPath).catch(() => {})
-      json(res, { ok: true })
+      const gromzo = pushSavedAvatar(name, ctx.auth, req, () => file.data)
+      json(res, gromzo ? { ok: true, gromzo } : { ok: true })
       return true
     }
   }
@@ -2892,6 +2910,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (!restartRaw) return true
     const restartBody = restartRaw.toString()
     const result = await restartAgentProcess(name, restartOptsFromBody(restartBody))
+    if (result.ok && restartOptsFromBody(restartBody).fresh) endHandoffRequestOnFreshRestart(name)
     if (result.ok) { json(res, { ok: true }); return true }
     json(res, { error: result.error }, 400)
     return true

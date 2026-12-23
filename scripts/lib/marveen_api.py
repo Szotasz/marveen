@@ -143,13 +143,16 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
                  of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear)
-                (POST /api/setting-proposals, the main agent only; today the one key is OWNER_DRIVE_FOLDER, the value a Drive
-                 folder ID, --clear to remove the setting. Nothing is written here: only the owner's Gromzo approval writes it)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name>)
+                (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
+                 remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
+                 next start. Nothing is written here: only the owner's Gromzo approval writes it)
   drive-folder-allow <agent> <request-json-file>
                 (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
-                 id>", "name": "<name>"}, ...]} (1..12 IDs) or {"list": "source", "path": "<absolute local folder>", "name":
-                 "<name>"}. Nothing is written here: only the owner's Gromzo approval adds the rows to the Drive gate's lists)
+                 id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
+                 "<name>"}, or {"list": "secret", "folders": [{"path": "<absolute local folder>", "name": "<name>"}, ...]}
+                 (1..12 folders outside the install no upload may come from). Nothing is written here: only the owner's Gromzo approval adds
+                 the rows to the gates' lists)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -677,6 +680,18 @@ def build_request(verb, args):
         return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
     if verb == 'setting-propose':
         # GSETTINGGROMZO1220: the server checks the key and the value's shape; the owner approves in the Gromzo app
+        add, remove = take_opt(args, '--add'), take_opt(args, '--remove')
+        if add is not None or remove is not None:
+            # AGENTTOKENS1104: one agent put on the list or taken off it, never a whole list
+            if add is not None and remove is not None:
+                fail_usage('setting-propose: one of --add and --remove')
+            agent, key = positional(args, 2, verb)
+            name = add if add is not None else remove
+            check(agent, NAME_RE, 'agent name')
+            check(key, SETTING_KEY_RE, 'setting key')
+            check(name, NAME_RE, 'agent name (--add / --remove)')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', {'key': key, 'op': 'add' if add is not None else 'remove', 'agent': name, 'requested_by': agent}, headers, {}
         if take_flag(args, '--clear'):
             agent, key = positional(args, 2, verb)
             value = ''
@@ -695,8 +710,8 @@ def build_request(verb, args):
             request = json.loads(read_text(request_file))
         except ValueError as e:
             fail_usage(f'drive-folder-allow: {request_file} is not valid JSON ({e})')
-        if not isinstance(request, dict) or request.get('list') not in ('target', 'source') or 'requested_by' in request:
-            fail_usage('drive-folder-allow: the file must hold {"list": "target", "folders": [...]} or {"list": "source", "path": ..., "name": ...}')
+        if not isinstance(request, dict) or request.get('list') not in ('target', 'source', 'secret') or 'requested_by' in request:
+            fail_usage('drive-folder-allow: the file must hold {"list": "target" or "secret", "folders": [...]} or {"list": "source", "path": ..., "name": ...}')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/drive-folder-allow', dict(request, requested_by=agent), headers, {}
     if verb == 'skill-approval-request':

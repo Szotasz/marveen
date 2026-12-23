@@ -37,6 +37,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
 // broken recipient-ledger.mjs (a syntax error, a conflicted merge, a missing
@@ -2819,7 +2820,7 @@ function uvMark(cmdIn, texts) {
     last = g.index + g0.length
   }
   cmd += cmdIn.slice(last)
-  let out = ''
+  const out = [] // pieces as in the python twin: slicing the tail off one growing string copies all of it each time
   let q = null
   const parens = [] // 's' for an open `$(`, 'g' for a group `(`: which `)` closes a group
   let scans = 0 // substitution scans after eval / -c, each up to the end of the command: bounded
@@ -2829,9 +2830,9 @@ function uvMark(cmdIn, texts) {
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
       if (ch === q) q = null
-      out += ch
+      out.push(ch)
       continue
     }
     if (ch === '"' && cmd.slice(i + 1, i + 3) === '$(' && uvSubstArg(out)) {
@@ -2839,17 +2840,17 @@ function uvMark(cmdIn, texts) {
       const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 3) : -2
       if (end > 0 && end < cmd.length && cmd[end] === '"') {
         texts.push(['cmdsubst', cmd.slice(i + 3, end - 1)])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
         i = end
         continue
       }
       if (end === -2) { // past the scan bound: cannot be told
         texts.push(['cmdsubst', null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       }
     }
-    if (ch === "'" || ch === '"') { q = ch; out += ch; continue }
-    if (ch === '\\' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+    if (ch === "'" || ch === '"') { q = ch; out.push(ch); continue }
+    if (ch === '\\' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
     if (ch === '`') {
       // EMAILGATEPIPESH1116 R1: an unquoted backquote pair after eval / a -c flag, or in a producer's word
       const kind = uvSubstArg(out) ? 'cmdsubst' : uvProducerContext(out, cmdStart, first) ? 'wordsubst' : null
@@ -2857,25 +2858,25 @@ function uvMark(cmdIn, texts) {
         let j = i + 1
         while (j < cmd.length && cmd[j] !== '`') j += cmd[j] === '\\' ? 2 : 1
         texts.push([kind, j < cmd.length ? cmd.slice(i + 1, j) : null])
-        out += kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`)
         i = j
         continue
       }
-      out += ch
+      out.push(ch)
       cmdStart = out.length
       continue
     }
     if (ch === '&' && ((i > 0 && '<>'.includes(cmd[i - 1])) || cmd[i + 1] === '>')) continue // R1: `2>&1`, `&>f`
-    if (ch === ';' || ch === '&' || ch === '\n') { out += ch; cmdStart = out.length; continue }
+    if (ch === ';' || ch === '&' || ch === '\n') { out.push(ch); cmdStart = out.length; continue }
     if (ch === '#' && (i === 0 || ' \t\n;&|('.includes(cmd[i - 1]))) {
-      while (i < cmd.length && cmd[i] !== '\n') out += cmd[i++] // a comment: an apostrophe in it opens no quote
+      while (i < cmd.length && cmd[i] !== '\n') out.push(cmd[i++]) // a comment: an apostrophe in it opens no quote
       i--
       continue
     }
     if (ch === '|' && !(i > 0 && cmd[i - 1] === '>')) {
-      if (cmd[i + 1] === '|') { out += '||'; i++; cmdStart = out.length; continue }
+      if (cmd[i + 1] === '|') { out.push('||'); i++; cmdStart = out.length; continue }
       // a pipe: the segment before it ends in UV_PIPE_OUT, the one after it starts with UV_PIPE_IN
-      out += ` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `
+      out.push(` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `)
       if (cmd[i + 1] === '&') i++
       cmdStart = out.length
       continue
@@ -2892,7 +2893,7 @@ function uvMark(cmdIn, texts) {
         else if (c === ')') depth--
       }
       texts.push(['procsubst', depth === 0 ? cmd.slice(i + 2, j - 1) : null])
-      out += ` __GATEPROCSUBST${texts.length - 1}__ `
+      out.push(` __GATEPROCSUBST${texts.length - 1}__ `)
       i = j - 1
       continue
     }
@@ -2901,36 +2902,36 @@ function uvMark(cmdIn, texts) {
       if (uvSubstArg(out)) {
         const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 2) : -1 // past the bound: cannot tell
         texts.push(['cmdsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       } else if (uvProducerContext(out, cmdStart, first)) {
         // EMAILGATEPIPESH1116 R1: an unquoted substitution in an echo / printf word (python twin)
         const end = uvCloseParen(cmd, i + 2)
         texts.push(['wordsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(`__GATEWORDSUBST${texts.length - 1}__`)
         i = end > 0 ? end - 1 : cmd.length
         continue
       }
       parens.push('s')
       starts.push(cmdStart)
-      out += '$('
+      out.push('$(')
       i++
       cmdStart = out.length
       continue
     }
-    if (ch === '(') { parens.push('g'); out += `( ${UV_GROUP_OPEN} `; cmdStart = out.length; continue }
+    if (ch === '(') { parens.push('g'); out.push(`( ${UV_GROUP_OPEN} `); cmdStart = out.length; continue }
     if (ch === ')' && parens.length) {
-      if (parens.pop() === 'g') { out += `) ${UV_GROUP_CLOSE} `; cmdStart = out.length; continue }
+      if (parens.pop() === 'g') { out.push(`) ${UV_GROUP_CLOSE} `); cmdStart = out.length; continue }
       cmdStart = starts.length ? starts.pop() : out.length
     }
-    out += ch
+    out.push(ch)
   }
-  return out
+  return out.join('')
 }
 
 // EMAILGATEPIPESH1116 R1: see _uv_producer_context in hooks/outgoing-copy-gate.py
 function uvProducerContext(out, start, cache) {
   if (cache.has(start)) return cache.get(start)
-  const text = out.slice(start)
+  const text = out.slice(start).join('')
   let words = text.split(/\s+/).filter(Boolean)
   while (words.length && (UV_PRODUCER_SKIP.includes(words[0]) || /^[A-Za-z0-9_]+=/.test(words[0]))) words = words.slice(1)
   // the substitution in the command name itself (no complete name before it) makes no producer
@@ -2938,7 +2939,10 @@ function uvProducerContext(out, start, cache) {
   return cache.get(start)
 }
 
-const uvSubstArg = (out) => UV_SUBST_ARG.test((out.length <= 64 ? ' ' : 'x') + out.slice(-64))
+function uvSubstArg(out) {
+  const tail = out.slice(-64).join('')
+  return UV_SUBST_ARG.test((out.length <= 64 && tail.length <= 64 ? ' ' : 'x') + tail.slice(-64))
+}
 
 function uvCloseParen(s, jIn) {
   let depth = 1
@@ -4069,12 +4073,17 @@ const FILE_EXEC_CALL = new RegExp(
 const FILE_EXEC_ARG = new RegExp(
   String.raw`^\s*\[?\s*['"` + '`' + String.raw`](?:[^'"` + '`' + String.raw`\s]*\/)?(?:sendmail|msmtp|swaks)(?=['"` + '`' + String.raw`\s])`)
 function fileExecSends(raw, masked) {
-  const rawCp = Array.from(raw)
   // not expected; the raw text is then judged alone, which errs toward a send
-  if (rawCp.length !== Array.from(masked).length) masked = raw
+  if (Array.from(raw).length !== Array.from(masked).length) masked = raw
+  const width = (s, i) => (s.codePointAt(i) > 0xffff ? 2 : 1)
+  let at = 0 // the same code point in the masked text and
+  let rawAt = 0 // in the raw one
   for (const m of masked.matchAll(FILE_EXEC_CALL)) {
-    const at = Array.from(masked.slice(0, m.index + m[0].length)).length
-    if (FILE_EXEC_ARG.test(rawCp.slice(at).join(''))) return true
+    for (const end = m.index + m[0].length; at < end;) {
+      at += width(masked, at)
+      rawAt += width(raw, rawAt)
+    }
+    if (FILE_EXEC_ARG.test(raw.slice(rawAt))) return true
   }
   return false
 }
@@ -5776,6 +5785,37 @@ export function buildThreadDenyMsg(botName, detail) {
 
 function allow() { process.exit(0) }
 
+// GATEDEADLINE1222: the decision runs in a worker thread against a deadline, as in the self-pace, db-write and download gates: a
+// decision that throws, never answers or outlives the deadline is a DENY, said by the main thread, which stays responsive.
+// EMAIL_SEND_GATE_DEADLINE_MS can only lower it. The thread check that may follow asks the network: the whole run ends within
+// RUN_DEADLINE_MS, inside the hook's own limit.
+const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.EMAIL_SEND_GATE_DEADLINE_MS) || 5000))
+const RUN_DEADLINE_MS = DECISION_DEADLINE_MS + 3000
+
+function decideInWorker(toolName, toolInput, cwd, agentName) {
+  return new Promise((done, fail) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { emailSendGateWorker: true, toolName, toolInput, cwd, agentName } })
+    const timer = setTimeout(() => {
+      w.terminate()
+      fail(new Error(`decision exceeded ${DECISION_DEADLINE_MS} ms`))
+    }, DECISION_DEADLINE_MS)
+    w.once('message', (m) => {
+      clearTimeout(timer)
+      w.terminate()
+      if (typeof m?.decision?.deny === 'boolean') done(m.decision)
+      else fail(new Error(m?.error ?? 'malformed verdict from the decision worker'))
+    })
+    w.once('error', (e) => { clearTimeout(timer); fail(e) })
+    w.once('exit', (code) => { clearTimeout(timer); fail(new Error(`decision worker exited ${code} without a verdict`)) })
+  })
+}
+
+function failClosed(err) {
+  process.stderr.write(`Email-kapu: a hivas nem vizsgalhato (${String(err?.message ?? err).split('\n')[0].slice(0, 200)}), ezert TILTVA. `
+    + 'Ha a parancs hosszu, bontsd kisebbre; a hosszu szoveget elobb ird fajlba a Write eszkozzel.\n')
+  process.exit(2)
+}
+
 function deny(reason) {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
@@ -5804,13 +5844,22 @@ function isInvokedDirectly() {
 }
 // MCPSENDGRANT3581: the read-only pin printer for the owner. It leaves no gate mark, so a hook run never ends here as
 // an allow (the launcher denies an exit without the mark).
-if (isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
+if (isMainThread && isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
   const r = printMcpPin(process.argv[3], process.argv[4])
   if (!r.ok) { process.stderr.write(`MCP pin: ${r.reason}\n`); process.exit(1) }
   process.stdout.write(`${JSON.stringify(r.pin)}\n`)
   process.exit(0)
 }
-if (isInvokedDirectly()) {
+if (!isMainThread && workerData?.emailSendGateWorker) {
+  try {
+    const { deny: shouldDeny, kind, addresses } = gateDecision(workerData.toolName, workerData.toolInput, null, workerData.cwd, workerData.agentName)
+    parentPort.postMessage({ decision: { deny: shouldDeny, kind, addresses } })
+  } catch (err) {
+    parentPort.postMessage({ error: String(err?.message ?? err) })
+  }
+} else if (isMainThread && isInvokedDirectly()) {
+  process.on('uncaughtException', failClosed)
+  process.on('unhandledRejection', failClosed)
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
   // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
   try { (await import('./hooks/gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
@@ -5824,11 +5873,11 @@ if (isInvokedDirectly()) {
   try {
     const agentFlag = process.argv.indexOf('--agent')
     const agentName = agentFlag >= 0 ? process.argv[agentFlag + 1] : null
-    decision = gateDecision(payload?.tool_name, payload?.tool_input, null, payload?.cwd || process.cwd(), agentName)
+    decision = await decideInWorker(payload?.tool_name, payload?.tool_input, payload?.cwd || process.cwd(), agentName)
   } catch (err) {
     // HOOKDEPLOAD1008: the call needed the ledger, and the ledger module did
-    // not load. Anything else that throws here is not this branch's to judge.
-    if (!LEDGER_LOAD_ERROR) throw err
+    // not load. Anything else that fails here is a deny too (GATEDEADLINE1222).
+    if (!LEDGER_LOAD_ERROR) failClosed(err)
     process.stderr.write(buildLedgerUnavailableMsg(LEDGER_LOAD_ERROR))
     process.exit(2)
   }
@@ -5856,7 +5905,10 @@ if (isInvokedDirectly()) {
       if (!req.ok) deny(buildThreadDenyMsg(botName, req.reason))
       let verdict
       try {
-        const participants = await fetchThreadParticipants(req.threadId)
+        const participants = await Promise.race([
+          fetchThreadParticipants(req.threadId),
+          new Promise((_, late) => { setTimeout(() => late(new Error('late')), RUN_DEADLINE_MS - performance.now()) }),
+        ])
         verdict = threadMembershipDecision(req.recipients, participants)
       } catch {
         verdict = { allow: false, reason: 'a szal resztvevoi nem olvashatok (fail-closed)' }

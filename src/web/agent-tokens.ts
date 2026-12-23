@@ -45,9 +45,10 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { HEARTBEAT_AGENT_ID, MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
-import { getEffectiveSettingValue } from '../settings-store.js'
+import { getEffectiveSettingValue, getOverridesFileState } from '../settings-store.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { logger } from '../logger.js'
 
@@ -60,15 +61,42 @@ function agentsBaseDir(): string { return join(PROJECT_ROOT, 'agents') }
 export const AGENT_TOKEN_FILENAME = '.dashboard-token'
 export function mainTokenPath(): string { return join(PROJECT_ROOT, 'store', '.dashboard-token') }
 
-/** The AGENT_TOKENS switch (config-registry.ts, default off), read at call
+/** The AGENT_TOKENS switch for the WHOLE fleet (config-registry.ts, default off), read at call
  *  time so the Settings page applies it to the next agent start. A settings
- *  read that throws counts as off: the shared-token behaviour. */
-export function agentTokensEnabled(): boolean {
+ *  read that throws counts as off: the shared-token behaviour. For one agent ask agentTokenMode(). */
+export function fleetAgentTokensEnabled(): boolean {
   try {
     return ['1', 'true', 'yes', 'on'].includes(String(getEffectiveSettingValue('AGENT_TOKENS')).trim().toLowerCase())
   } catch {
     return false
   }
+}
+
+/** AGENTTOKENS1104: the names in an AGENT_TOKENS_FOR value, lower case. The main agent and the heartbeat worker never
+ *  have their own token, so they are left out here too. */
+export function parseAgentTokensFor(raw: unknown): Set<string> {
+  const out = new Set<string>()
+  for (const w of String(raw ?? '').split(/[\s,]+/)) {
+    const name = w.toLowerCase()
+    if (isPlausibleAgentName(name) && name !== MAIN_AGENT_ID.toLowerCase() && name !== HEARTBEAT_AGENT_ID) out.add(name)
+  }
+  return out
+}
+
+function listedAgents(): Set<string> {
+  try { return parseAgentTokensFor(getEffectiveSettingValue('AGENT_TOKENS_FOR')) } catch { return new Set() }
+}
+
+/**
+ * Which token an agent runs with, the one place that decides it:
+ *   'listed' -> on the owner's AGENT_TOKENS_FOR list: its own token, or it does not start (prepareAgentToken);
+ *   'fleet'  -> AGENT_TOKENS is on: its own token, and the shared one when that cannot be provisioned (as before);
+ *   'off'    -> the shared token.
+ */
+export type AgentTokenMode = 'off' | 'fleet' | 'listed'
+export function agentTokenMode(name: string): AgentTokenMode {
+  if (listedAgents().has(name.toLowerCase())) return 'listed'
+  return fleetAgentTokensEnabled() ? 'fleet' : 'off'
 }
 
 // A token file shorter than this is treated as absent: an empty or truncated
@@ -207,12 +235,13 @@ function isDanglingLink(path: string): boolean {
  * a sub-agent without its own file says so in the log (it is on the shared token, a wider scope) instead of
  * looking like the narrowed one. Only the PATH is exported, never the token value (the launch command shows in
  * pane_start_command and ps). With the switch off (the default) the piece is empty: the launch command stays
- * byte for byte what it was.
+ * byte for byte what it was -- unless AGENT_TOKENS_FOR lists some OTHER agent: then the variable is unset here, so
+ * this agent never inherits that one's path.
  * Not an isolation boundary: the agent runs as the same OS user, can read store/.dashboard-token and can override
  * the variable. It keeps an agent from widening its scope BY ACCIDENT.
  */
-export function helperTokenEnv(name: string, quote: (s: string) => string, baseDir: string = agentsBaseDir(), enabled: boolean = agentTokensEnabled()): string {
-  if (!enabled) return ''
+export function helperTokenEnv(name: string, quote: (s: string) => string, baseDir: string = agentsBaseDir(), enabled: boolean = agentTokenMode(name) !== 'off'): string {
+  if (!enabled) return listedAgents().size > 0 ? 'unset MARVEEN_TOKEN_FILE && ' : ''
   const own = dashboardTokenPathFor(name, baseDir, true)
   if (own !== mainTokenPath()) return `export MARVEEN_TOKEN_FILE=${quote(own)} && `
   if (isPlausibleAgentName(name)) {
@@ -230,7 +259,7 @@ export function helperTokenEnv(name: string, quote: (s: string) => string, baseD
  * never points at a missing file (which would send an empty Bearer and 401
  * silently).
  */
-export function dashboardTokenPathFor(name: string, baseDir: string = agentsBaseDir(), enabled: boolean = agentTokensEnabled()): string {
+export function dashboardTokenPathFor(name: string, baseDir: string = agentsBaseDir(), enabled: boolean = agentTokenMode(name) !== 'off'): string {
   if (!enabled || !isPlausibleAgentName(name)) return mainTokenPath()
   const p = agentTokenPath(name, baseDir)
   return readRegularTokenFile(p) !== null ? p : mainTokenPath()
@@ -356,6 +385,21 @@ function escapeRe(s: string): string { return s.replace(/[.*+?^${}()|[\]\\]/g, '
 // One agent-name path segment (isPlausibleAgentName's shape).
 const AGENT_SEG = '[A-Za-z0-9][A-Za-z0-9._-]*'
 
+// The shared token file as an agent's recipes spell it: absolute, and from the home directory when it lies there (`~/`,
+// `$HOME/`, `${HOME}/`; scripts/fix-agent-auth-headers.sh writes the first).
+function sharedTokenRefRe(mainPath: string): RegExp {
+  const home = `${homedir()}/`
+  const fromHome = mainPath.startsWith(home) ? `|(?:(?<![\\w/.~}-])~|\\$HOME|\\$\\{HOME\\})/${escapeRe(mainPath.slice(home.length))}` : ''
+  return new RegExp(`(?:${escapeRe(mainPath)}${fromHome})${PATH_CONT}`, 'g')
+}
+// Whether a text still names it, in any home spelling: also the ones the rewrite leaves (`"$HOME"/...`, `~user/...`).
+function namesSharedToken(text: string, mainPath: string): boolean {
+  if (sharedTokenRefRe(mainPath).test(text)) return true
+  const home = `${homedir()}/`
+  return mainPath.startsWith(home)
+    && new RegExp(`(?:(?<![\\w/.~}-])~[\\w.-]*|HOME)["'}]*/["']?${escapeRe(mainPath.slice(home.length))}${PATH_CONT}`).test(text)
+}
+
 // Every absolute reference to ANY agent's token file: under the current agents
 // dir literally (a root with a space in it is not an ABS_PREFIX match), then
 // <any root>/agents/<any agent>/.dashboard-token. An agent's CLAUDE.md has no
@@ -392,10 +436,10 @@ function rewriteAgentClaudeMd(name: string, baseDir: string, edit: (text: string
 }
 
 /**
- * Migration for EXISTING sub-agents (AGENT_TOKENS on): rewrite the literal
- * absolute shared-token path in the agent's own CLAUDE.md to its per-agent
- * token path. Narrow on purpose -- only the exact
- * `<PROJECT_ROOT>/store/.dashboard-token` string is touched, and only where it
+ * Migration for EXISTING sub-agents (AGENT_TOKENS on): rewrite the
+ * shared-token path in the agent's own CLAUDE.md to its per-agent
+ * token path. Narrow on purpose -- only `<PROJECT_ROOT>/store/.dashboard-token`
+ * is touched, absolute or from the home directory (sharedTokenRefRe), and only where it
  * is NOT followed by another path character (the relative form never worked
  * from agents/<name>/ anyway), and only after the per-agent file exists, so a
  * failed provisioning never leaves the agent pointing at a missing file. An
@@ -415,9 +459,8 @@ export function migrateAgentClaudeMdTokenRefs(
   if (!isPlausibleAgentName(name)) return false
   const perAgent = agentTokenPath(name, baseDir)
   if (readRegularTokenFile(perAgent) === null) return false
-  const mainRe = new RegExp(`${escapeRe(mainTokenPathArg)}${PATH_CONT}`, 'g')
   return rewriteAgentClaudeMd(name, baseDir, (text) =>
-    anyAgentTokenRefRes(baseDir).reduce((t, re) => t.replace(re, () => perAgent), text.replace(mainRe, () => perAgent)))
+    anyAgentTokenRefRes(baseDir).reduce((t, re) => t.replace(re, () => perAgent), text.replace(sharedTokenRefRe(mainTokenPathArg), () => perAgent)))
 }
 
 /**
@@ -448,10 +491,63 @@ export function syncAgentTokenOnStart(
   opts: { enabled?: boolean; baseDir?: string; mainTokenPath?: string } = {},
 ): { provisioned: boolean; rewritten: boolean } {
   if (name === MAIN_AGENT_ID || name === HEARTBEAT_AGENT_ID) return { provisioned: false, rewritten: false }
-  const enabled = opts.enabled ?? agentTokensEnabled()
+  const enabled = opts.enabled ?? agentTokenMode(name) !== 'off'
   const baseDir = opts.baseDir ?? agentsBaseDir()
   const mainPath = opts.mainTokenPath ?? mainTokenPath()
   if (!enabled) return { provisioned: false, rewritten: revertAgentClaudeMdTokenRefs(name, baseDir, mainPath) }
   const r = ensureAgentToken(name, baseDir)
   return { provisioned: r?.created ?? false, rewritten: migrateAgentClaudeMdTokenRefs(name, baseDir, mainPath) }
+}
+
+/**
+ * AGENTTOKENS1104: the token step in front of EVERY start of a sub-agent, before the engine is chosen: the dashboard's
+ * start and, through scripts/agent-token-prepare.mjs, the watchdog's restart.
+ *   shared  -> not on the AGENT_TOKENS_FOR list: the start goes on as before (AGENT_TOKENS included);
+ *   own     -> listed, its token is one the server accepts, and its CLAUDE.md no longer names the shared token;
+ *   refused -> listed without all of that, or the owner's list cannot be read: the agent must NOT start. Falling back
+ *              to the shared token here would hand a listed agent the wider scope without anyone noticing.
+ * An agent that is on neither setting loses a token file it still has: the vault scripts use that file wherever it
+ * stands, and the server accepts it. Its old session is gone at this point, so no running agent is cut off.
+ */
+export type AgentTokenPreparation = { kind: 'shared' } | { kind: 'own'; path: string } | { kind: 'refused'; reason: string }
+export function prepareAgentToken(
+  name: string,
+  opts: { mode?: AgentTokenMode; settingsReadable?: boolean; baseDir?: string; mainTokenPath?: string } = {},
+): AgentTokenPreparation {
+  if (!isPlausibleAgentName(name) || name === HEARTBEAT_AGENT_ID) return { kind: 'shared' }
+  const mode = opts.mode ?? agentTokenMode(name)
+  const baseDir = opts.baseDir ?? agentsBaseDir()
+  const mainPath = opts.mainTokenPath ?? mainTokenPath()
+  const path = agentTokenPath(name, baseDir)
+  const hasFile = existsSync(path) || isDanglingLink(path)
+  if (mode === 'off') {
+    if (!hasFile) return { kind: 'shared' }
+    // An unreadable settings file reads as an EMPTY list. An agent with a token file may well be listed in it.
+    if (!(opts.settingsReadable ?? getOverridesFileState().state !== 'unreadable')) {
+      return { kind: 'refused', reason: 'store/config-overrides.json cannot be read, so AGENT_TOKENS_FOR is unknown' }
+    }
+    try {
+      // CLAUDE.md first: a failure here leaves the token file, so the next start tries both again
+      revertAgentClaudeMdTokenRefs(name, baseDir, mainPath)
+      rmSync(path, { recursive: true, force: true })
+    } catch (err) {
+      return { kind: 'refused', reason: `its old token could not be taken away: ${err instanceof Error ? err.message : String(err)}` }
+    }
+    invalidateAgentTokenCache()
+    logger.info({ name }, 'agent token: the agent is no longer on its own token; its token file was removed')
+    return { kind: 'shared' }
+  }
+  if (mode === 'fleet') return { kind: 'shared' }
+  try {
+    ensureAgentToken(name, baseDir)
+    if (!loadAgentTokens(baseDir).has(name)) return { kind: 'refused', reason: 'the agent has no token of its own that the server accepts' }
+    migrateAgentClaudeMdTokenRefs(name, baseDir, mainPath)
+    const md = join(baseDir, name, 'CLAUDE.md')
+    if (existsSync(md) && namesSharedToken(readFileSync(md, 'utf-8'), mainPath)) {
+      return { kind: 'refused', reason: 'CLAUDE.md still names the shared token file and could not be rewritten' }
+    }
+    return { kind: 'own', path }
+  } catch (err) {
+    return { kind: 'refused', reason: err instanceof Error ? err.message : String(err) }
+  }
 }

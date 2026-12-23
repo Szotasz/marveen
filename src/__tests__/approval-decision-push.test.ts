@@ -2,7 +2,7 @@
 // the default consume window, so an agent that does not poll still learns of it inside the window. The DB is in memory.
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
-  initDatabase, createApproval, getApproval, decideApproval, resolveApproval, pushApprovalDecision, getPendingMessages,
+  initDatabase, createApproval, getApproval, decideApproval, resolveApproval, pushApprovalDecision, getPendingMessages, registerApprovalConsumer,
   CATEGORY_CONSUME_DEFAULT_WINDOW_S,
 } from '../db.js'
 
@@ -30,6 +30,15 @@ describe('decision push', () => {
     expect(m.content).toContain('status=approved')
     expect(m.content).toContain(`consume_window_ends=${r.resolved_at! + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
     expect(pushed('marveen')).toHaveLength(0)
+  })
+
+  it('GSETTINGFOLLOW1220: a category the server spends itself: the decision goes out, without a window the agent has no use for', () => {
+    registerApprovalConsumer('push_server_spent', () => {})
+    const a = createApproval({ id: `push-${n++}`, agent_id: 'marveen', category: 'push_server_spent', action_description: 'x', timeout_at: now() + 3600 })
+    decideApproval({ approvalId: a.id, status: 'approved', evidence: EV })
+    const [m] = pushed('marveen')
+    expect(m.content).toContain('status=approved')
+    expect(m.content).not.toContain('consume_window_ends')
   })
 
   it('rejected without for_agent: goes to the filer, no window end', () => {

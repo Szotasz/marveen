@@ -146,6 +146,28 @@ describe('channels.sh shared-root guard alerts: the token is not on curl\'s argv
     expectHeaderNotArgv()
   })
 
+  // AUTHEXPIREDSTART1223: an exported setup-token wins over the shared login, so only a launch without one is warned of a 401.
+  it.each([
+    ['trigger 1, which only fires with a setup-token', 'fresh', { CLAUDE_CODE_OAUTH_TOKEN: 'not-a-real-setup-token' }, false],
+    ['trigger 2 with a setup-token', 'lost', { CLAUDE_CODE_OAUTH_TOKEN: 'not-a-real-setup-token' }, false],
+    ['trigger 2 without one', 'lost', {}, true],
+    ['trigger 2 with an empty one', 'lost', { CLAUDE_CODE_OAUTH_TOKEN: '' }, true],
+  ] as Array<[string, 'fresh' | 'lost', Record<string, string>, boolean]>)('the 401 warning, in the message and in the log: %s', async (_l, kind, env, warned) => {
+    const r = install(kind)
+    const res = await run(r, env)
+    expect(res.code, res.out).toBe(0)
+    const message = JSON.parse(seen[0].body).content as string
+    const log = readFileSync(join(r, 'store', 'channels-failures.log'), 'utf-8')
+    for (const text of [message, log]) {
+      expect(/401/.test(text)).toBe(warned)
+      expect(text).toContain('~/.claude')
+      expect(text).not.toContain('not-a-real-setup-token')
+    }
+    expect(message.includes('A belepest a setup-token adja.')).toBe(!warned)
+    expect(log.includes('It signs in with the setup-token.')).toBe(!warned)
+    expect(message).toContain('Teendo: MAIN_AGENT_ISOLATED_CONFIG=1')
+  })
+
   it('an exported TOKEN in the caller\'s environment does not change it (the token is read from the file, inline)', async () => {
     const res = await run(install('lost'), { TOKEN: 'ambient-foreign-value' })
     expect(res.code, res.out).toBe(0)

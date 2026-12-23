@@ -1,30 +1,45 @@
-// GSETTINGGROMZO1220: the stored spec behind a setting_change approval: one setting (today only OWNER_DRIVE_FOLDER, the
-// owner's work folder) set to a new value or cleared, which the owner approves on the Gromzo app only and the server
-// then writes. This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
+// GSETTINGGROMZO1220: the stored spec behind a setting_change approval, which the owner approves on the Gromzo app only
+// and the server then writes: OWNER_DRIVE_FOLDER (the owner's work folder) set to a new value or cleared, or ONE agent
+// put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
 // owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are in
 // setting-change-approval.ts.
 import { createHash } from 'node:crypto'
 import { getDb, type Approval } from '../db.js'
 import { DRIVE_FOLDER_ID_RX } from '../config-registry.js'
 import { isRequesterName } from './permission-change-spec.js'
+import type { AgentTokenOp } from './agent-tokens-for.js'
 
 export const SETTING_CHANGE_CATEGORY = 'setting_change'
-/** The one key a setting_change may change. A second key comes with its own table of texts, not before. */
+/** The two keys a setting_change may change. Another key comes with its own spec and texts, not before. */
 export const SETTING_CHANGE_KEY = 'OWNER_DRIVE_FOLDER'
+export const AGENT_TOKENS_KEY = 'AGENT_TOKENS_FOR'
 
 /** from: the effective value at filing ('' when unset); to: the new value, '' to clear the setting. */
-export interface SettingChangeSpec { key: string; from: string; to: string; requested_by: string }
+export interface WorkFolderChangeSpec { key: typeof SETTING_CHANGE_KEY; from: string; to: string; requested_by: string }
+/** One agent (lower case) put on the list or taken off it. No list in it: the change starts from the list at approval. */
+export interface AgentTokensChangeSpec { key: typeof AGENT_TOKENS_KEY; op: AgentTokenOp; agent: string; requested_by: string }
+export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const SPEC_FIELDS = ['from', 'key', 'requested_by', 'to']
+const AGENT_SPEC_FIELDS = ['agent', 'key', 'op', 'requested_by']
+const AGENT_NAME_RX = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const driveFolderUrl = (id: string): string => `https://drive.google.com/drive/folders/${id}`
 
 /** The first problem of a spec's CONTENT as an error text; null when it may be filed or applied (Samu F1: the consumer
- *  checks this after the hash too, so a stored row with a valid hash still changes only the one key to a folder ID). */
+ *  checks this after the hash too, so a stored row with a valid hash still changes only one of the two keys, each in
+ *  its own way). */
 export function settingChangeSpecProblem(spec: unknown): string | null {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return 'spec must be an object'
   const s = spec as Record<string, unknown>
+  if (s.key === AGENT_TOKENS_KEY) {
+    if (Object.keys(s).sort().join(',') !== AGENT_SPEC_FIELDS.join(',')) return 'spec must have exactly key, op, agent and requested_by'
+    if (s.op !== 'add' && s.op !== 'remove') return 'op must be add or remove'
+    if (typeof s.agent !== 'string' || !AGENT_NAME_RX.test(s.agent)) return 'agent must be one agent name'
+    if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
+    return null
+  }
   if (Object.keys(s).sort().join(',') !== SPEC_FIELDS.join(',')) return 'spec must have exactly key, from, to and requested_by'
   if (s.key !== SETTING_CHANGE_KEY) return `key must be ${SETTING_CHANGE_KEY}`
   if (typeof s.to !== 'string' || (s.to !== '' && !DRIVE_FOLDER_ID_RX.test(s.to))) return 'to must be empty (clear) or a Google Drive folder ID'
@@ -42,9 +57,61 @@ function folderLines(label: string, id: string, hu: boolean): string[] {
   return [`${label}: ${id}`, `${hu ? 'Megnyitás' : 'Open'}: ${driveFolderUrl(id)}`]
 }
 
+/** The title of the owner's Gromzo card. */
+export function settingChangeTitle(spec: SettingChangeSpec, lang: 'hu' | 'en'): string {
+  if (spec.key === AGENT_TOKENS_KEY) return lang === 'hu' ? 'Ügynök saját kulcsa' : "An agent's own key"
+  return lang === 'hu' ? 'Munkamappa módosítása' : 'Change the work folder'
+}
+
+/** The owner's text for one agent put on AGENT_TOKENS_FOR or taken off it. What the own token may do is
+ *  AGENT_TOKEN_ALLOWLIST (auth-gate.ts), when it takes effect and what refuses the start is prepareAgentToken. */
+function renderAgentTokensChange(spec: AgentTokensChangeSpec, hash: string, hu: boolean): string {
+  const a = spec.agent
+  const add = spec.op === 'add'
+  const lines = hu
+    ? [
+        add ? `Saját kulcs bekapcsolása egy ügynöknek: ${a}` : `Saját kulcs kikapcsolása egy ügynöknél: ${a}`,
+        `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`,
+        ...(add
+          ? [
+              `Ha jóváhagyod: ${a} a következő indulásától saját, szűkebb kulccsal éri el a rendszerünket a közös kulcs helyett. Addig a közös kulccsal megy tovább. A többi ügynököt nem érinti.`,
+              `Mit nyersz: ${a} továbbra is tud üzenni, kártyát és emléket írni, de ütemezést és beállítást nem módosíthat, emléket nem törölhet, és a széfből (alapbeállítás mellett) csak azt olvashatja, amit külön engedünk neki. Amit ezzel a kulccsal kér, arról tudjuk, hogy ő kérte.`,
+              `Mit kockáztatsz: ha egy parancsát a szűkebb kulcs nem engedi (például jegyzet vagy PDF készítése), az a parancs hibát ad. Ha a kulcsával baj van, ${a} nem indul el.`,
+              `Ez önmagában nem teljes védelem: ha ${a} nem elzárva fut, a közös kulcs fájlját el tudja olvasni.`,
+              'Visszavonás: bármikor, egy ugyanilyen Gromzo-kéréssel vagy a dashboard Beállítások oldalán. Az ügynök a következő indulásakor kapja vissza a közös kulcsot.',
+            ]
+          : [
+              `Ha jóváhagyod: ${a} a következő indulásakor visszakapja a közös kulcsot, a saját kulcsa pedig törlődik. Addig a saját kulcsával megy tovább. A többi ügynököt nem érinti.`,
+              `Mit nyersz: ${a} parancsait nem akadályozza többé a szűkebb kulcs.`,
+              `Mit kockáztatsz: a közös kulccsal ${a} mindent elér, amit a többi ügynök, az ütemezések módosítását és az emlékek törlését is. Ha elzárva fut, előbb azt kell kikapcsolni, különben a közös kulcsot nem tudja elolvasni.`,
+              'Visszavonás: bármikor, egy ugyanilyen Gromzo-kéréssel vagy a dashboard Beállítások oldalán.',
+            ]),
+      ]
+    : [
+        add ? `Turn on an own key for one agent: ${a}` : `Turn off the own key of one agent: ${a}`,
+        `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
+        ...(add
+          ? [
+              `If you approve: from its next start ${a} reaches our system with its own, narrower key instead of the shared one. Until then it goes on with the shared key. No other agent is affected.`,
+              `What you gain: ${a} can still send messages and write cards and memories, but it cannot change schedules or settings, cannot delete memories, and (with the default setting) reads only what we allow it from the vault. What is asked with this key, we know ${a} asked.`,
+              `What you risk: a command the narrower key does not allow (making a note or a PDF, for example) fails. If something is wrong with its key, ${a} does not start.`,
+              `This alone is not full protection: unless ${a} runs in a sandbox, it can read the file of the shared key.`,
+              'To undo: any time, with another request like this in Gromzo or on the Settings page of the dashboard. The agent gets the shared key back at its next start.',
+            ]
+          : [
+              `If you approve: at its next start ${a} gets the shared key back, and its own key is deleted. Until then it goes on with its own key. No other agent is affected.`,
+              `What you gain: the narrower key no longer stops any command of ${a}.`,
+              `What you risk: with the shared key ${a} reaches everything the other agents do, changing schedules and deleting memories included. If it runs in a sandbox, turn that off first, or it cannot read the shared key.`,
+              'To undo: any time, with another request like this in Gromzo or on the Settings page of the dashboard.',
+            ]),
+      ]
+  return [...lines, `${hu ? 'Beállítás' : 'Setting'}: ${spec.key}`, `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`].join('\n')
+}
+
 /** The owner's text. The requester is self-declared on the shared token, and the card says so. */
 export function renderSettingChange(spec: SettingChangeSpec, hash: string, lang: 'hu' | 'en'): string {
   const hu = lang === 'hu'
+  if (spec.key === AGENT_TOKENS_KEY) return renderAgentTokensChange(spec, hash, hu)
   const clear = spec.to === ''
   return [
     clear

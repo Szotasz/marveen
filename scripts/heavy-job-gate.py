@@ -81,7 +81,12 @@ timeout (73), refusal, exception, and SIGTERM/SIGINT/SIGHUP while queued (exit
 ignored (nohup, setsid + SIG_IGN) stays ignored while queued. A ticket that
 exists but cannot be read right now (EIO, EMFILE, EACCES) is not deleted: it is
 judged by the pid in its name. A waiter whose --wait-sec runs out loses its
-place. The "wait" and lock-timeout "refuse" lines carry the queue position
+place. A waiter started with --label and stopped by a signal (its agent was
+restarted) keeps it: the ticket becomes <time_ns>-<pid>.place, and the next call
+with the same label and --agent within PLACE_KEEP_SEC queues with that arrival
+time ("kept_place_sec" on its wait line: how old it is). A place is used once,
+and it is not a ticket: nobody waits for a job that does not come back.
+The "wait" and lock-timeout "refuse" lines carry the queue position
 ("queue_pos", 1 = next) and the labels ahead ("ahead", sanitized: whitespace
 collapsed, non-printables replaced, at most 100 characters).
 They also carry, as measurement only, MemAvailable at that moment
@@ -281,6 +286,8 @@ DEFAULT_STOP_WAIT_SEC = 10.0  # bound on the cgroup-empty wait after the stop
 
 TICKET_SUFFIX = ".ticket"
 TICKET_TMP_PREFIX = ".tmp-"
+PLACE_SUFFIX = ".place"
+PLACE_KEEP_SEC = 1800             # measured: 72 of the 75 stopped jobs that came back did so within 16 minutes
 QUEUE_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 SHORT_MAX_SEC = 300               # --max-sec <= this is a short job
@@ -639,11 +646,45 @@ def queue_pos(name):
     return name.split(".", 1)[0]
 
 
-def queue_enter(label, agent=None, max_sec=None, side=False):
+def take_place(label, agent=None):
+    """The arrival time (time_ns) that the oldest stopped waiter of this label and
+    agent left behind, or None. Expired places are removed on the way."""
+    d = queue_dir()
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        return None
+    for name in names:
+        if not name.endswith(PLACE_SUFFIX):
+            continue
+        full = os.path.join(d, name)
+        try:
+            if time.time() - os.stat(full).st_mtime > PLACE_KEEP_SEC:
+                os.unlink(full)
+                continue
+            info = read_ticket(full) or {}
+            if info.get("label") == label[:100] and info.get("agent") == agent:
+                os.unlink(full)  # of two callers only one succeeds, the other looks on
+                return int(name.split("-", 1)[0])
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def keep_place(ticket):
+    try:
+        os.utime(ticket)  # PLACE_KEEP_SEC counts from the stop, not from the arrival
+        os.rename(ticket, ticket[:-len(TICKET_SUFFIX)] + PLACE_SUFFIX)
+    except OSError:
+        queue_leave(ticket)
+
+
+def queue_enter(label, agent=None, max_sec=None, side=False, arrived=None):
     """Create this process's ticket atomically (write a temp file, then rename).
     The name sorts by arrival: <time_ns, 20 digits>-<pid, 10 digits>.ticket.
     "fair": 1 says this gate knows the deferral and the short-lane rules;
-    "agent", "max_sec" and "side" (side-lane candidate) are written only when given."""
+    "agent", "max_sec" and "side" (side-lane candidate) are written only when given.
+    arrived: the time_ns of a kept place (take_place) instead of now."""
     d = queue_dir()
     os.makedirs(d, mode=0o700, exist_ok=True)
     pid = os.getpid()
@@ -651,7 +692,7 @@ def queue_enter(label, agent=None, max_sec=None, side=False):
         start = proc_stat(pid)[1]
     except (OSError, IndexError, TypeError):
         start = None
-    path = os.path.join(d, "%020d-%010d%s" % (time.time_ns(), pid, TICKET_SUFFIX))
+    path = os.path.join(d, "%020d-%010d%s" % (arrived or time.time_ns(), pid, TICKET_SUFFIX))
     info = {"pid": pid, "start": start, "label": label[:100], "created": now_iso(), "fair": 1}
     if agent:
         info["agent"] = agent
@@ -1557,6 +1598,8 @@ def main(argv=None):
             rec["agent"] = agent
         if my_short:
             rec["short"] = True
+        if arrived:
+            rec["kept_place_sec"] = round(time.time() - arrived / 1e9)
         log(dict(rec, **fields, **mem))
 
     state = {"cleanup": False, "pending": None}
@@ -1567,7 +1610,7 @@ def main(argv=None):
             return
         raise QueueSignal(signo)
 
-    ticket = None
+    ticket = arrived = None
     got, ahead, caught, qerr = False, [], None, None
     scan = {}
     my_short = is_short({"max_sec": max_sec})  # one definition for every waiter's view
@@ -1579,7 +1622,8 @@ def main(argv=None):
             old_handlers[s] = signal.signal(s, on_signal)
     try:
         try:
-            ticket, ticket_body = queue_enter(label, agent, max_sec, side=bool(side_fds))
+            arrived = take_place(label, agent) if opts["label"] else None
+            ticket, ticket_body = queue_enter(label, agent, max_sec, side=bool(side_fds), arrived=arrived)
         except OSError as e:
             raise QueueIOError("cannot create a ticket in %s: %s" % (queue_dir(), e))
         side = (side_fds, cap_mb, opts["min_mb"], reserve) if side_fds else None
@@ -1592,7 +1636,10 @@ def main(argv=None):
     finally:
         # a signal from here on is remembered, not raised: the ticket must go
         state["cleanup"] = True
-        queue_leave(ticket)
+        if caught and ticket and opts["label"]:
+            keep_place(ticket)
+        else:
+            queue_leave(ticket)
         for s, h in old_handlers.items():
             signal.signal(s, h)
     side = scan.get("side") if got else None  # admitted to the side lane: side_fd holds its slot lock

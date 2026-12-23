@@ -9,7 +9,7 @@
 // (Dani 56100). The gate is a text-based brake, not an OS boundary (stated in both messages).
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, DB_GATE_MSG, GIT_GATE_MSG, INSTALL_FILE_GATE_MSG, PROTECTED_INSTALL_PATHS, withCaught } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, DB_GATE_MSG, GIT_GATE_MSG, INSTALL_FILE_GATE_MSG, PROTECTED_INSTALL_PATHS, TARGET_SEGMENT_NAMES, withCaught } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { SECURITY_TABLES, gateDecision as selfPaceDecision } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync, realpathSync } from 'node:fs'
@@ -256,11 +256,13 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     // PR #2983 (Dani B2/B4): the outgoing-mail signature (a file under the folder) and the calendar invite allowlist
     'store/email-signature/signature.html', 'store/calendar-invite-allowlist.json',
     // GSHAREDFOLDERGATE1219: the Drive folders a file may be placed in without an approval
-    'store/drive-allowed-folders.json', 'store/drive-upload-sources.json']
+    'store/drive-allowed-folders.json', 'store/drive-upload-sources.json',
+    // GSECRETLOCALLIST1220: this machine's own secret folders
+    'store/upload-secret-folders.json']
   it('the protected list is the decided one', () => {
     expect(PROTECTED_INSTALL_PATHS.map((t: { rel?: string, home?: string }) => t.rel ?? `~/${t.home}`)).toEqual(['.claude/settings.json',
       '.claude/settings.local.json', 'scripts/hooks', 'scripts/self-pace-gate.mjs', 'store/autonomy-config.json',
-      'store/agent-sender-role-gates.json', 'store/agent-engine-boundary.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/.extra-hooks-digest.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.slack-config-rescue.json', 'store/.dashboard-node', 'store/.platform', 'store/.gate-run-v2', 'store/.gate-crash-failopen', 'store/.hook-python', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', 'store/colleague-vault-keys.json', 'store/email-signature', 'store/calendar-invite-allowlist.json', 'store/drive-allowed-folders.json', 'store/drive-upload-sources.json',
+      'store/agent-sender-role-gates.json', 'store/agent-engine-boundary.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/.extra-hooks-digest.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.slack-config-rescue.json', 'store/.dashboard-node', 'store/.platform', 'store/.gate-run-v2', 'store/.gate-crash-failopen', 'store/.hook-python', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', 'store/colleague-vault-keys.json', 'store/email-signature', 'store/calendar-invite-allowlist.json', 'store/drive-allowed-folders.json', 'store/drive-upload-sources.json', 'store/upload-secret-folders.json',
       // GHCOMMENTMALWARE1220: the download-exec-gate's ledger and the owner's download list
       'store/download-ledger.jsonl', 'store/download-allowed.json',
       '.git/config', '.git/packed-refs', '.git/refs/remotes', '.git/hooks', '~/.gitconfig', '~/git/config',
@@ -392,6 +394,19 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
       expect(gateDecision('Bash', { command: `cat ${list}` }, opts)).toEqual(ALLOW)
     }
     expect(file('Write', join(wt, 'store', 'drive-allowed-folders.json'), wt)).toEqual(ALLOW)
+  })
+  // GSECRETLOCALLIST1220: a row taken off this list lets a secret folder out, and so does the file's removal
+  it('the local secret folder list: no write or removal from a tool or a shell, main or sub-agent; reads pass', () => {
+    expect(TARGET_SEGMENT_NAMES.has('upload-secret-folders.json')).toBe(true)
+    const list = join(root, 'store', 'upload-secret-folders.json')
+    writeFileSync(list, '{"folders":[]}')
+    for (const opts of [{ cwd: root, root }, { cwd: join(root, 'agents', 'soma'), root, subAgent: true }]) {
+      for (const tool of ['Write', 'Edit']) expect(gateDecision(tool, { file_path: list, content: '{}' }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: `echo '{"folders":[]}' > ${list}` }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: 'cd store && rm upload-secret-folders.json' }, { ...opts, cwd: root }).deny).toBe(true)
+      expect(gateDecision('mcp__google-drive__downloadFile', { fileId: 'f1', localPath: list }, opts).deny).toBe(true)
+      expect(gateDecision('Bash', { command: `cat ${list}` }, opts)).toEqual(ALLOW)
+    }
   })
   it('another file of the install is not protected', () => {
     expect(file('Write', join(root, 'scripts', 'other.py'))).toEqual(ALLOW)
@@ -779,6 +794,8 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
     ['a config read', 'git config --get remote.origin.url'],
     ['a branch listing', 'git branch -a --contains HEAD'],
     ['a stash listing', 'git stash list'],
+    ['the reflog', "git reflog --format='%h %gs' | head -8"],
+    ['the reflog of a ref', 'git reflog show --date=iso HEAD'],
     ['a worktree for development', 'git worktree add /tmp/wt-x -b bence/x origin/develop'],
   ])('%s passes in the install', (_, cmd) => {
     expect(bash(cmd)).toEqual(ALLOW)
@@ -797,6 +814,9 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
     ['an am', 'git am /tmp/x.mbox'],
     ['a stash', 'git stash'],
     ['a stash pop', 'git stash pop'],
+    ['a reflog expiry', 'git reflog expire --expire=now --all'],
+    ['a reflog entry deleted', 'git reflog delete HEAD@{1}'],
+    ['a writing reflog verb after an option', 'git reflog --all expire'],
     ['a clean', 'git clean -fdx'],
     ['a restore from a ref', 'git restore --source=origin/develop scripts/x.py'],
     ['a restore from a ref, short', 'git restore -s HEAD~3 scripts/x.py'],
@@ -1069,12 +1089,47 @@ describe('the gate itself', () => {
     expect(cp).toMatch(/^Telepitesi kapu-fajl irasa TILTOTT [^.]*\. Elkapva: [^.]*autonomy-config\.json/)
     const git = reason({ tool_name: 'Bash', cwd: REPO, tool_input: { command: 'git status && git reset --hard HEAD~1' } })
     expect(git).toMatch(/^Git-iras a telepitesben TILTOTT [^.]*\. Elkapva: git status \| git reset --hard HEAD~1\. Helyes ut: /)
+    // a credentialed push URL is echoed without its userinfo
+    const url = reason({ tool_name: 'Bash', cwd: REPO, tool_input: { command: 'git push https://bot:s3cretTok3n@github.com/o/r.git main' } })
+    expect(url).toContain('Elkapva: git push https://***@github.com/o/r.git main')
+    expect(url).not.toContain('s3cretTok3n')
     const a = run({ tool_name: 'Bash', cwd: REPO, tool_input: { command: 'ls -la' } })
     expect(a.status).toBe(0)
     expect(a.stdout).toBe('')
     const n = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf-8' })
     expect(n.status).toBe(0)
     expect(n.stdout).toBe('')
+  })
+  // the named item is split into words and cut to length before it is shown: the userinfo mask has to run first
+  const denyText = (tool_input: unknown, tool_name = 'Bash', cwd = REPO): string => {
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ tool_name, cwd, tool_input }), encoding: 'utf-8' })
+    return String(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason)
+  }
+  // fake secrets, put together at run time
+  const credUrl = (secret: string, tail = 'o/r.git') => `https://bot:${secret}@example.invalid/${tail}`
+  const longSecret = 'x7'.repeat(100)
+  const atSecret = 'qhead@qtail'
+  it('a userinfo longer than the cut of a git item leaves no part of itself in the deny text', () => {
+    const text = denyText({ command: `git push ${credUrl(longSecret)} main` })
+    expect(text).toContain('Elkapva: git push https://***@example.invalid/o/r.git main')
+    expect(text).not.toContain('x7x7')
+  })
+  it('a password with an "@" in it is masked up to the last "@"', () => {
+    const text = denyText({ command: `git push ${credUrl(atSecret)} main` })
+    expect(text).toContain('Elkapva: git push https://***@example.invalid/o/r.git main')
+    expect(text).not.toMatch(/qhead|qtail/)
+  })
+  it('the same userinfo is masked where a deny names a path, a file tool path or a written script', () => {
+    const hooks = join(REPO, 'scripts', 'hooks')
+    const script = `tee ${credUrl(atSecret, '../../scripts/hooks/a.mjs')} < /tmp/x`
+    for (const text of [
+      denyText({ command: `cp /tmp/x ${credUrl(atSecret, 'a.mjs')}` }, 'Bash', hooks), // the word is split at ":"
+      denyText({ file_path: `${hooks}/${credUrl(longSecret)}`, content: '' }, 'Write'), // cut at 200
+      denyText({ command: `cat > /tmp/s.sh <<'EOF'\n${script}\nEOF\nsh /tmp/s.sh` }), // the "written file" suffix
+    ]) {
+      expect(text).toContain('https://***@example.invalid/')
+      expect(text).not.toMatch(/qhead|qtail|x7x7/)
+    }
   })
   it('the self-pace gate (sub-agents) keeps its own schedule-surface reading', () => {
     expect(selfPaceDecision('Bash', { command: `sqlite3 ${DB} "UPDATE approvals SET status=1"` }, { cwd: root }).deny).toBe(false)

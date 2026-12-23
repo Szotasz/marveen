@@ -805,11 +805,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     const declared = typeof header === 'string' && /^[a-z0-9_-]{1,64}$/i.test(header) ? header : 'unknown'
     const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? claimedAgentOf(ctx.auth) ?? declared) : declared
     const lang = approvalTextLang()
-    const r = fileScheduleChange(body, requestedBy, lang)
+    const r = fileScheduleChange(body, requestedBy, lang, gromzoInstallDeps.gromzoSource())
     if (r.status === 201 && typeof r.body.approvalId === 'string') {
       try {
         const approval = getApproval(r.body.approvalId)
-        if (approval) notifyOwner(approval, null, true, lang)
+        // GSCHEDCHGKIND1223: the notice waits for the card's outcome, as voice_action's does
+        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
       } catch (err) {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'schedule_change proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
       }
@@ -848,7 +849,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   }
 
   // POST /api/setting-proposals -- GSETTINGGROMZO1220: the main agent proposes the owner's work folder
-  // (OWNER_DRIVE_FOLDER) set or cleared. The server validates and stores it and opens a setting_change approval bound
+  // (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104). The server validates and stores it and opens a setting_change approval bound
   // to its hash, approved only on the owner's Gromzo app; only that approval writes the setting.
   // D4: a sub-agent's own token is refused; on the shared token requested_by is self-declared (a registered agent's
   // name), and the card says it is not verified. This is not a security boundary: the owner's decision is.
@@ -886,9 +887,10 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   }
 
   // POST /api/drive-folder-allow -- DRIVELISTGZ1221: the main agent asks the owner to add Drive folders (target, 1..12
-  // IDs) or one local source folder to the Drive gate's lists. The server validates and stores it and opens a
-  // drive_folder_allow approval bound to its hash, approved only on the owner's Gromzo app; only that approval writes
-  // the list (drive-folder-allow-approval.ts). As setting_change: a sub-agent's own token is refused (that token exists
+  // IDs) or one local source folder to the Drive gate's lists, or secret folders (1..12) to the upload gate's
+  // (GSECRETLOCALLIST1220). The server validates and stores it and opens a drive_folder_allow approval bound to its
+  // hash, approved only on the owner's Gromzo app; only that approval writes the list
+  // (drive-folder-allow-approval.ts). As setting_change: a sub-agent's own token is refused (that token exists
   // only with AGENT_TOKENS); on the shared token requested_by is self-declared (a registered agent's name) and the card
   // says it is not verified. Not a security boundary: the owner's decision is.
   if (path === '/api/drive-folder-allow' && method === 'POST') {
@@ -1206,7 +1208,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // widens it. The shared token, the owner session and the approver are unchanged.
     const caller = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
     const items = listApprovals({ agent_id, category, status, limit, visible_to: caller })
-    json(res, items)
+    // GSETTINGFOLLOW1220: the dashboard offers no Approve on a request only the Gromzo app can approve
+    json(res, items.map((a) => (GROMZO_ONLY_APPROVAL_CATEGORIES.has(a.category) ? { ...a, gromzo_only: true } : a)))
     return true
   }
 

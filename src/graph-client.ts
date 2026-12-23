@@ -35,7 +35,7 @@ export interface GraphCredentials {
   mailbox: string
   /**
    * SharePoint site for the shared folder, as `hostname:/sites/<name>`
-   * (e.g. `pecibt.sharepoint.com:/sites/Marveen`). Optional: OneDrive works
+   * (e.g. `contoso.sharepoint.com:/sites/Marveen`). Optional: OneDrive works
    * without it, and a tenant may never grant a site. Empty means "not
    * configured", NOT "no access" -- graph-files says which one it hit.
    */
