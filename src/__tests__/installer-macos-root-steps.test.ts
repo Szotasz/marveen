@@ -55,8 +55,11 @@ describe('the root steps run no clone code', () => {
 
   // BRIDGESSHDSTREAMLOCALMAC1207
   it('the sshd step is embedded, byte-equal to scripts/sshd-streamlocal-lock.sh, under a clean environment', () => {
-    const call = `/usr/bin/sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --norc -c 's="$(/bin/cat)"; eval "$s"' sshd-streamlocal-lock.sh --user "$1" <<'SL_SH'\n`
-    expect(heredoc(call, 'SL_SH')).toBe(readFileSync(join(ROOT, 'scripts', 'sshd-streamlocal-lock.sh'), 'utf8'))
+    const run = `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --norc -c 's="$(/bin/cat)"; eval "$s"' sshd-streamlocal-lock.sh`
+    expect(heredoc("sshd_lock_src() {\n  /bin/cat <<'SL_SH'\n", 'SL_SH')).toBe(readFileSync(join(ROOT, 'scripts', 'sshd-streamlocal-lock.sh'), 'utf8'))
+    expect(MAC).toContain(`\n  /usr/bin/sudo ${run} --user "$1" <<<"$(sshd_lock_src)"\n}\n`)
+    // the question of a repeated install: the same code, without root, writes nothing
+    expect(MAC).toContain(`\n  ${run} --check --user "$1" <<<"$(sshd_lock_src)" >/dev/null 2>&1\n}\n`)
   })
 
   it('the sshd step is called once, before the reset', () => {

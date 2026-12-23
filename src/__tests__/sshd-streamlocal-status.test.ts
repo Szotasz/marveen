@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { lockDropInPath, lockDropInText, STREAMLOCAL_ASK_ADDRESSES, streamLocalStatus, streamLocalValue } from '../sshd-streamlocal-status.js'
+import { accountNames, LOCK_GROUP_MARK, lockDropInPath, lockDropInText, lockGroupName, STREAMLOCAL_ASK_ADDRESSES, streamLocalStatus, streamLocalValue } from '../sshd-streamlocal-status.js'
 import type { ProgramResult, SshdProbeDeps } from '../support-access-sshd-run.js'
 import type { DirList, TextRead } from '../support-access-sshd-nonroot.js'
 
@@ -38,6 +38,14 @@ interface World {
   looseMode?: boolean
   /** the user's drop-in: the script's exact text, another text, or absent (default: another text) */
   dropIn?: 'exact' | 'other' | 'absent'
+  /** macOS: this name of the account gets `yes`, whatever the others get */
+  openName?: string
+  /** macOS: this name leads to no account */
+  strangerName?: string
+  /** macOS: what dscl says about the account; null: dscl fails */
+  account?: string | null
+  /** macOS: keys of the group's record that differ from the script's; null: the key is not there */
+  group?: Record<string, string | null>
 }
 
 function world(w: World) {
@@ -48,7 +56,7 @@ function world(w: World) {
     '/etc/ssh/sshd_config': { kind: 'ok', text: MAIN, ctimeNs: t(10) },
     ...(w.dropIn === 'absent'
       ? {}
-      : { [lockDropInPath('u')]: { kind: 'ok' as const, text: w.dropIn === 'exact' ? lockDropInText('u') : 'Match User u\n', ctimeNs: t(20) } }),
+      : { [lockDropInPath('u')]: { kind: 'ok' as const, text: w.dropIn === 'exact' ? lockDropInText(w.platform === 'darwin' ? 'Group _marveen_sl_501' : 'User u') : 'Match User u\n', ctimeNs: t(20) } }),
     '/run/sshd.pid': w.noListener ? { kind: 'missing' } : { kind: 'ok', text: '42\n', ctimeNs: w.reloadPending ? t(15) : t(30) },
     '/proc/42/comm': { kind: 'ok', text: 'sshd\n', ctimeNs: t(1) },
     '/proc/42/cmdline': { kind: 'ok', text: LISTENER, ctimeNs: t(1) },
@@ -68,7 +76,7 @@ function world(w: World) {
     if (w.tFails) return { code: 255, stdout: '', stderr: 'no' }
     const conn = args[args.indexOf('-C') + 1]
     const addr = /addr=([^,]+)/.exec(conn)?.[1] ?? ''
-    let text = answer(addr)
+    let text = w.openName !== undefined && conn.startsWith(`user=${w.openName},`) ? 'port 22\nallowstreamlocalforwarding yes\n' : answer(addr)
     if (w.namedDiffers && args.includes('-f')) text += 'x\n'
     return { code: 0, stdout: text, stderr: '' }
   }
@@ -119,6 +127,14 @@ function macWorld(w: World) {
       base.calls.push({ file, args })
       return stdout === null ? { code: 1, stdout: '', stderr: '' } : { code: 0, stdout, stderr: '' }
     }
+    if (file.endsWith('/id')) return said(args[2] === w.strangerName ? null : '501\n')
+    if (file.endsWith('/dsmemberutil')) return said('GUID-U\n')
+    if (file.endsWith('/dscl') && args[0] === '/Search') return said(w.account === undefined ? 'RecordName: u alias.example\nRealName:\n Full Name\n' : w.account)
+    if (file.endsWith('/dscl')) {
+      const record: Record<string, string | null> = { RealName: LOCK_GROUP_MARK, GroupMembership: 'u', GroupMembers: 'GUID-U', NestedGroups: null, ...w.group }
+      const value = args[2] === '/Groups/_marveen_sl_501' ? record[args[3]] : null
+      return said(value === null ? `No such key: ${args[3]}\n` : `${args[3]}: ${value}\n`)
+    }
     if (file.endsWith('/netstat')) return said(w.netstat === undefined ? PAIR : w.netstat)
     if (file.endsWith('/plutil')) return said(PLIST)
     if (args[0] === 'print-disabled') return said(`"com.openssh.sshd" => ${w.jobNotEnabled ? 'disabled' : 'enabled'}`)
@@ -130,8 +146,47 @@ function macWorld(w: World) {
 }
 
 describe('streamLocalStatus on macOS', () => {
-  it('closed: local, and the four launchd checks hold (no pidfile is looked for)', async () => {
-    expect(await streamLocalStatus(macWorld({}).deps)).toBe('closed')
+  it('closed: local, the four launchd checks hold (no pidfile is looked for), the drop-in and its group are in order', async () => {
+    expect(await streamLocalStatus(macWorld({ dropIn: 'exact' }).deps)).toBe('closed')
+  })
+  it('closed: no drop-in of ours, the owner\'s own lines close it', async () => {
+    expect(await streamLocalStatus(macWorld({ dropIn: 'absent' }).deps)).toBe('closed')
+  })
+  it('asks about every name of the account, from both addresses', async () => {
+    const w = macWorld({ dropIn: 'exact' })
+    await streamLocalStatus(w.deps)
+    const asked = w.calls.filter((c) => c.args[0] === '-T' && !c.args.includes('-f')).map((c) => c.args[c.args.length - 1])
+    expect(asked).toEqual(
+      ['u', 'U', 'alias.example', 'Full Name'].flatMap((n) => STREAMLOCAL_ASK_ADDRESSES.map((a) => `user=${n},host=localhost,addr=${a}`)),
+    )
+  })
+  it.each(['U', 'alias.example', 'Full Name'])('open: sshd says yes for the name %s only', async (openName) => {
+    expect(await streamLocalStatus(macWorld({ dropIn: 'exact', openName }).deps)).toBe('open')
+  })
+  it('a name that leads to no account is not asked about; the upper case always is', async () => {
+    expect(await streamLocalStatus(macWorld({ dropIn: 'exact', openName: 'alias.example', strangerName: 'alias.example' }).deps)).toBe('closed')
+    expect(await streamLocalStatus(macWorld({ dropIn: 'exact', openName: 'U', strangerName: 'U' }).deps)).toBe('open')
+  })
+  it('a name with a comma cannot be asked about, and does not stop the answer', async () => {
+    const w = macWorld({ dropIn: 'exact', account: 'RecordName: u\nRealName:\n Name, Full\n' })
+    expect(await streamLocalStatus(w.deps)).toBe('closed')
+    expect(w.calls.some((c) => c.args.some((a) => a.startsWith('user=Name')))).toBe(false)
+  })
+  it('unknown: the names of the account cannot be read, and the drop-in is not ours', async () => {
+    expect(await streamLocalStatus(macWorld({ dropIn: 'absent', account: null }).deps)).toBe('unknown')
+  })
+  it.each<[string, Record<string, string | null>]>([
+    ['made by someone else', { RealName: 'x' }],
+    ['with another member', { GroupMembership: 'u v' }],
+    ['with another member id', { GroupMembers: 'GUID-U GUID-V' }],
+    ['with a group in it', { NestedGroups: 'GUID-G' }],
+    ['without the user', { GroupMembership: null, GroupMembers: null }],
+  ])('a group %s: neither closed nor placed', async (_name, group) => {
+    expect(await streamLocalStatus(macWorld({ dropIn: 'exact', group }).deps)).toBe('unknown')
+    expect(await streamLocalStatus(macWorld({ dropIn: 'exact', group, jobNotEnabled: true }).deps)).toBe('unknown')
+  })
+  it('a drop-in that matches the user, not the group, is not the script\'s', async () => {
+    expect(await streamLocalStatus(macWorld({ dropIn: 'other' }).deps)).toBe('unknown')
   })
   it('open: sshd says yes, for either address', async () => {
     expect(await streamLocalStatus(macWorld({ values: { '127.0.0.1': 'yes' } }).deps)).toBe('open')
@@ -153,6 +208,15 @@ describe('streamLocalStatus on macOS', () => {
   })
   it('placed: the same unprovable answers with our own drop-in intact', async () => {
     expect(await streamLocalStatus(macWorld({ jobNotEnabled: true, dropIn: 'exact' }).deps)).toBe('placed')
+  })
+})
+
+describe('accountNames', () => {
+  it('reads both shapes of dscl, once each, and nothing of another key', () => {
+    expect(accountNames('u', 'RealName: Solo\nRecordName: u a.b')).toEqual(['u', 'U', 'Solo', 'a.b'])
+    expect(accountNames('u', 'RecordName:\n u\n old name\nRealName:\n Full Name\nOther:\n nope')).toEqual(['u', 'U', 'old name', 'Full Name'])
+    expect(accountNames('u', 'RecordName: u\nNo such key: RealName')).toEqual(['u', 'U'])
+    expect(accountNames('u', null)).toBeNull()
   })
 })
 
@@ -256,7 +320,11 @@ describe('streamLocalStatus', () => {
       const m = /^text="([^"]*)"$/m.exec(script)
       expect(m).not.toBeNull()
       // the script writes it with printf '%s\n'
-      expect(lockDropInText('inst')).toBe((m as RegExpExecArray)[1].replace(/\$U/g, 'inst') + '\n')
+      expect(lockDropInText('User inst')).toBe((m as RegExpExecArray)[1].replace(/\$WHO/g, 'User inst') + '\n')
+      expect(script).toContain('WHO="User $U"; GRP=""\n')
+      expect(script).toContain('GRP="_marveen_sl_$(id -u -- "$U")"; WHO="Group $GRP"\n')
+      expect(lockGroupName('501')).toBe('_marveen_sl_501')
+      expect(script).toContain(`\nGMARK=${LOCK_GROUP_MARK}\n`)
       expect(script).toContain('FILE="$DIR/00-marveen-streamlocal-$U.conf"')
       expect(lockDropInPath('inst')).toBe('/etc/ssh/sshd_config.d/00-marveen-streamlocal-inst.conf')
     })
