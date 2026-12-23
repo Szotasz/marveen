@@ -299,6 +299,56 @@ describe('guards on the source', () => {
     expect(db.PROTECTED_INSTALL_PATHS.map((e: { rel?: string }) => e.rel)).toContain('store/.inbound-sig-key')
   })
 
+  // GATEHMACFP1223: patterns that cannot be the file's name are free; everything else reads as before.
+  const denied = async (cmd: string) => {
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    const v = sp.gateDecision('Bash', { command: cmd }, { projectRoot: TMP, subAgent: true, cwd: TMP })
+    return Boolean(v?.deny && v.reason === 'inbound-sig-key')
+  }
+  it.each([
+    "find . -path '*/node_modules/*' -prune -o -name '*.ts' -print",
+    "find . -name '*.ts' -not -path '*/target/*'",
+    'find . -type f -not -path "*/dist/*" | head',
+    "find . -ipath '*/Build/*'",
+    "grep -n 'const .* = 1' src/a.ts",
+    'grep -E "^test .* FAILED" run.log | head',
+    "grep -e 'a .* b' -e 'c .* d' x.log",
+    "grep -rn --include='*.ts' 'import .* from' src",
+    "grep -r --exclude='.*' x .", "grep -r --exclude-dir='.*' x .", "grep -E 'ok .* end$' a.txt", 'grep -E "ok .* end$" a.txt',
+    "sed 's/x .* y/z/' a.txt",
+    "sed -E 's/^ok .* //; s/a/b/g' a.txt",
+    "sed -n '/from .* to/p' a.txt",
+    "cat a.txt | sed -e 's|k: .* |k|' -e '3d'",
+  ])('a harmless pattern is free: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(false)
+  })
+  it.each([
+    // find: no folder spelled out in full, or one on the way to the store
+    "find . -path '*/target*/*'", "find . -path '*/[t]arget/*'", "find . -path '*/store/*'", "find . -path '*/STORE/*'",
+    "find . -path '*'", "find . -path 'target/*'", "find . -path '*/../*'", 'find . -path "*/$D/*"', "find . -name '*'",
+    "find . -path '*/node_modules/*' -o -name '.*'", "find . -name '*/x/*'",
+    "find . -path '*[/target/]*/*'", "find . -path '*[/target/]*/.*'", "find . -path '*[!/target/]*/*'", 'find . -path "$P/target/]*/*"',
+    // grep: the options that pick files, unquoted, a substitution, not the command itself
+    "grep -r --include='.*' x .", "grep -r --include '.*' x .", 'grep -r --include ".*" x .',
+    "grep -r --exclude '.*' x .", "grep -r --exclude-dir '.*' x .", "grep -r $'\\x2d-include' '.*' .",
+    'grep x .*', 'grep x store/.*', "grep 'x' 'store/.*'", 'grep "$(cat .*)" x', 'grep "$(cat store/.* )" x', 'grep "`cat .* `" x',
+    "ls | xargs grep 'a .* b'", "ls | xargs cat .* 'grep'", "find . -exec sed 's/a .* b/c/' {} +", "bash -c 'grep x .* '", "eval 'grep x .* '",
+    "grep() { cat x; }; grep 'a .* b' x", `grep 'a .* b' x "unclosed`,
+    // sed: unquoted files, and scripts that are more than plain commands
+    "sed 's/a/b/' .*", "sed -n p store/.*", "sed '1e cat .* ' x", "sed 's/a/cat .* /e' x", "sed 's/a/b/w .* ' x", "sed -f '.*' x",
+    'sed "s/a/$X .* /" x', "sed 's/a/b/;e cat .* ' x", "sed 's/a/b/\ne cat .* ' x", "sed 's/[/]/x/e cat .* ' x",
+    "sed 's/[/]/e .* /' x", "sed -e's/a/b/' -e '1e cat .* ' x", "sed -e'1e cat .* ' x",
+  ])('still denied: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(true)
+  })
+  it('a substitution inside the quotes is a command of the shell, not a text pattern', async () => {
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    for (const cmd of ['grep "$(cat .* )" x', 'grep "`cat .* `" x']) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd, undefined, true), cmd).toBe(false)
+    }
+    expect(sp.inboundSigKeyBashSegmentAllowed("grep '$(a .* b)' x", undefined, true)).toBe(true)
+  })
+
   it('the delivery log is a security table of the db-write-gate', async () => {
     const gate = await import('../../scripts/self-pace-gate.mjs' as string)
     expect(gate.SECURITY_TABLES).toContain('inbound_sig_log')

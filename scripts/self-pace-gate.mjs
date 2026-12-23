@@ -528,6 +528,11 @@ function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, fragment =
 // that is never told the name (`grep -r . store/`, `xargs`) passes. The same class: a read of the whole store directory
 // without the name carries the key too (`cp -r store/ x`, `grep -ra . store/`, `zip -r x store/`; `tar` is denied, but by
 // db-write-gate, not by this rule). inbound-sig.test.ts lists them as documented passes. The key is a file of the same OS user, as src/inbound-sig.ts says.
+//
+// GATEHMACFP1223: two kinds of harmless word are not read as a file name: a find -path pattern with a folder spelled out
+// that is not on the way to the store (`-path '*/node_modules/*'`, pathPatternElsewhere), and a lone `.*` in a quoted
+// pattern of grep or in a quoted, plain sed script (`sed 's/.*: //'`, withoutTextPatterns). What these two cannot prove
+// keeps the reading above.
 const INBOUND_SIG_KEY_NAME = '.inbound-sig-key'
 const INBOUND_SIG_KEY_MENTION_RX = /\.inbound[-_]?sig[-_]?key\b|\.inbound[-_]?sig[\w.-]*[*?[]/i
 
@@ -549,21 +554,136 @@ function globComponentRegex(glob) {
   try { return new RegExp(`^${rx}$`, 'i') } catch { return null }
 }
 
-export function inboundSigKeyBashSegmentAllowed(seg, definite) {
+/** Can this find -path pattern (quotes removed) match no path of the key? True when a folder between two of its slashes is
+ *  spelled out in full (no glob, no expansion) and is not on the way to the store, as the install is spelled or resolves.
+ *  A bracket may hold a slash, and an expansion may hold a bracket: with either, the folder may be a set of letters. */
+function pathPatternElsewhere(pattern) {
+  if (/[[$`]/.test(pattern)) return false
+  const way = [DEFAULT_STORE_DIR, realOrSelf(DEFAULT_STORE_DIR), 'store'].flatMap((d) => d.toLowerCase().split(sep))
+  return pattern.split('/').slice(1, -1).some((c) => /^[\w.@+-]+$/.test(c) && c !== '.' && c !== '..' && !way.includes(c.toLowerCase()))
+}
+
+const bareWord = (w) => w.replace(/\$(?=['"])|["'\\]/g, '')
+
+/** The words of one command as written, or null when a quote in it does not close. */
+function rawWords(text) {
+  const words = []
+  let cur = ''
+  const rx = /'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\]+|(\s+)/gy
+  while (rx.lastIndex < text.length) {
+    const m = rx.exec(text)
+    if (!m) return null
+    if (m[1] === undefined) cur += m[0]
+    else if (cur) { words.push(cur); cur = '' }
+  }
+  if (cur) words.push(cur)
+  return words
+}
+
+/** The text of a word that is one quoted string and nothing else, as the program gets it; else null. */
+function wholeQuoted(word) {
+  if (/^'[^']*'$/.test(word)) return word.slice(1, -1)
+  if (/^"(?:\\[\s\S]|[^"\\])*"$/.test(word)) return word.slice(1, -1).replace(/\\([\\"`$])/g, '$1')
+  return null
+}
+
+/** Is this sed script only `s` commands without the `e` and `w` flags, and d, p, q, =, each with plain addresses? GNU sed's
+ *  `e` runs a shell, so anything else is not vouched for. A field with its delimiter inside a bracket is refused too: its
+ *  end is not certain. */
+function plainSedScript(script) {
+  let i = 0
+  const take = (rx) => { rx.lastIndex = i; const m = rx.exec(script); if (m) i = rx.lastIndex; return m }
+  const field = (d, pattern) => {
+    while (i < script.length) {
+      const c = script[i]
+      if (c === d) { i++; return true }
+      if (c === '\n') return false
+      if (c === '\\') {
+        if (i + 1 >= script.length || script[i + 1] === '\n') return false
+        i += 2
+      } else if (c === '[' && pattern) {
+        const m = take(/\[\^?\]?(?:\[:[a-z]+:\]|\\[^\]\n]|[^\]\\[\n])*\]/y)
+        if (!m || m[0].replace(/\\./g, '').includes(d)) return false
+      } else i++
+    }
+    return false
+  }
+  // true: read one; null: there is none; false: not certain
+  const address = () => {
+    if (take(/\d+|\$/y)) return true
+    if (script[i] !== '/') return null
+    i++
+    return field('/', true)
+  }
+  while (take(/[\s;]*/y) && i < script.length) {
+    const from = address()
+    if (from === false || (from && take(/\s*,\s*/y) && !address())) return false
+    take(/\s*!?\s*/y)
+    if (take(/s(?=[^\w\s\\;])/y)) {
+      const d = script[i++]
+      if (!field(d, true) || !field(d, false)) return false
+      take(/[gpI\d]*/y)
+    } else if (!take(/[dpq=]/y)) return false
+  }
+  return true
+}
+
+/** One command as written, with every lone `.*` taken out of the text patterns it surely has: the wholly quoted words of a
+ *  grep, and the wholly quoted, plain scripts of a sed, when that is the command itself. The word after a grep long option
+ *  stays (`--include '.*'` picks files by name), and so does `store/.*`. A command with a substitution stays as it is. */
+function withoutTextPatterns(seg) {
+  const words = rawWords(seg)
+  if (!words) return seg
+  const live = words.join(' ').replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, (q) => (q[0] === "'" ? "''" : q))
+  // $'...' decodes escapes (`$'\x2d'` is a dash), which bareWord does not
+  if (/\$[(']|`|[<>]\(/.test(live)) return seg
+  const name = /^(?:\/usr\/bin\/|\/bin\/)?(?:[ef]?(grep)|sed)$/.exec(words[0] ?? '')
+  if (!name) return seg
+  const patterns = new Set()
+  const bare = words.map(bareWord)
+  if (name[1]) {
+    for (let k = 1; k < words.length; k++) {
+      const before = k > 1 ? bare[k - 1] : ''
+      const longOption = /^--./.test(before) && !before.includes('=') && before !== '--regexp'
+      if (!longOption && !/[${]/.test(before) && wholeQuoted(words[k]) !== null) patterns.add(k)
+    }
+  } else {
+    let scripts = bare.flatMap((w, k) => (k > 0 && /^(?:-[nErsu]*e|--e[a-z]*)$/.test(w) ? [k + 1] : []))
+    if (!scripts.length) scripts = [bare.findIndex((w, k) => k > 0 && w !== '' && !w.startsWith('-'))]
+    for (const k of scripts) {
+      const script = wholeQuoted(words[k] ?? '')
+      // in double quotes a `$NAME` is text this check does not see
+      if (script === null || (words[k][0] === '"' && /\$[\w{@*#?!$-]/.test(words[k])) || !plainSedScript(script)) return seg
+      patterns.add(k)
+    }
+  }
+  const lone = (piece) => {
+    const parts = bareWord(piece).replace(/\/+$/, '').split('/')
+    return parts.pop() === '.*' && parts.pop()?.toLowerCase() !== 'store'
+  }
+  return words.map((w, k) => (patterns.has(k) ? w.split(/(\s+)/).map((x) => (lone(x) ? '' : x)).join('') : w)).join(' ')
+}
+
+/** `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs. */
+export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) {
   // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
   // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
   const raw = substituteDefinite(String(seg ?? ''), definite)
-  const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
+  const unquoted = bareWord(raw)
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
-  const words = unquoted.split(/\s+/)
+  // the text patterns are taken out before the values go in: a quote inside a value quotes nothing
+  const words = (ownText ? bareWord(substituteDefinite(withoutTextPatterns(String(seg ?? '')), definite)) : unquoted).split(/\s+/)
+  const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
   for (let i = 0; i < words.length; i++) {
-    const w = words[i]
+    // grep's --include=.* picks files by name, dotfiles too
+    const w = (grep && /^--inc[a-z]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
     if (!/[*?[]/.test(w)) continue
     const last = w.replace(/\/+$/, '').split('/').pop() ?? ''
     // A shell glob reaches a dotfile only when its last component starts with a dot; find's -name / -iname / -path
     // match the leading dot with any pattern.
-    const afterFindName = /^-(?:i?name|i?path|i?wholename)$/.test(words[i - 1] ?? '')
+    const afterFindName = /^-(?:i?name|(i?path|i?wholename))$/.exec(words[i - 1] ?? '')
     if (!afterFindName && !last.startsWith('.')) continue
+    if (afterFindName?.[1] && pathPatternElsewhere(w)) continue
     const rx = globComponentRegex(last)
     if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
   }
@@ -5899,7 +6019,8 @@ function decide(toolName, toolInput, opts = {}) {
       protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
-      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx]) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx])) {
+      const ownText = protSplit.quoteAware && !protectedCtx.fragment
+      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx], ownText) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx], ownText)) {
         return { deny: true, reason: 'inbound-sig-key' }
       }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
