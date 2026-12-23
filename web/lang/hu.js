@@ -631,6 +631,7 @@ window._i18n.hu = {
   'agents.engine.codex_limits_relay': 'Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.',
   'agents.engine.codex_model_label': 'Codex-modell',
   'agents.engine.codex_effort_label': 'Gondolkodási szint (effort)',
+  'agents.model.codex_default': 'Codex (alapértelmezés)',
   'agents.engine.codex_default_ph': 'A Codex alapértelmezése',
   'agents.engine.codex_value_hint': 'Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.',
   'agents.engine.codex_value_invalid': 'Csak betű, szám, pont, kötőjel és aláhúzás lehet benne, legfeljebb 64 karakter, és betűvel vagy számmal kezdődjön.',
