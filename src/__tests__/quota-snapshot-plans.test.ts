@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readQuotaSnapshot, snapshotFromPlansState, PLANS_STATE_SOURCE } from '../quota-snapshot.js'
 import { decideQuotaAction, quotaBlindness } from '../quota-gate.js'
+import { PLAN_ID_ALLOWED } from '../web/claude-plans.js'
 import type { ClaudePlansState } from '../web/claude-plans-state.js'
 
 const NOW = Date.parse('2026-11-25T15:30:00Z')
@@ -98,12 +99,24 @@ describe('readQuotaSnapshot', () => {
       session(source, 95)
       const snap = read(scoutOnly(20))
       expect(snap.source).toBe(PLANS_STATE_SOURCE)
-      expect(Object.keys(snap.windows!).sort()).toEqual(['b:five_hour', 'b:seven_day', 'session:five_hour'])
+      expect(Object.keys(snap.windows!).sort()).toEqual(['b:five_hour', 'b:seven_day', 'own session:five_hour'])
       expect(background(snap)).toMatchObject({ action: 'defer', pressure: 95 })
       session(source, 20)
       expect(background(read(scoutOnly(95)))).toMatchObject({ action: 'defer', pressure: 95 })
       session(source, 20)
       expect(background(read(scoutOnly(30)))).toMatchObject({ action: 'run', pressure: 40 })
+    })
+
+    it('a plan of any allowed id keeps its own windows beside the session\'s', () => {
+      const prefix = 'own session'
+      expect(PLAN_ID_ALLOWED.test(prefix)).toBe(false)
+      for (const id of ['session', 'own-session', 'ownsession']) {
+        expect(PLAN_ID_ALLOWED.test(id)).toBe(true)
+        session('mod', 20)
+        const snap = read(() => state({ activePlanByAgent: { scout: id }, plans: { [id]: plan(3, 95) }, fleet: undefined }))
+        expect(Object.keys(snap.windows!).sort()).toEqual([`${id}:five_hour`, `${id}:seven_day`, `${prefix}:five_hour`].sort())
+        expect(background(snap)).toMatchObject({ action: 'defer', pressure: 95 })
+      }
     })
 
     it('dated by the older of the two', () => {
