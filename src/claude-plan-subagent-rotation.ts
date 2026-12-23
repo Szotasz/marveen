@@ -206,7 +206,7 @@ export async function runSubAgentRotation(input: {
   const mainActive = state.activePlanByAgent[mainAgentId]
   const givenOut = new Set<string>(groups.targets)
   // The shared fleet token's plan has users of its own: the agents without a plan field.
-  if (state.fleet) givenOut.add(state.fleet.fleetPlanId)
+  if (state.fleet?.fleetPlanId) givenOut.add(state.fleet.fleetPlanId)
 
   for (const { name, plan } of managed) {
     if (groups.handled.has(name)) {

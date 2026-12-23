@@ -63,8 +63,9 @@ export interface ObservedPlanState {
  *  src/claude-plan-fleet-rotation.ts): which plan's token the shared fleet
  *  token file was switched to, and which sub-agents were restarted. */
 export interface FleetRotationRecord {
-  /** Plan the fleet was pointed at (or would have been, when skipped). */
-  fleetPlanId: string
+  /** Stored: the plan the shared token file is on, null when not known (see recordFleetRotation). Fresh from
+   *  performFleetRotation: the plan the leg was meant to switch to, which `line` names in every case. */
+  fleetPlanId: string | null
   /** Unix epoch ms. */
   rotatedAt: number
   /** 'rotated': file written (or already held that token) and restarts ran.
@@ -255,7 +256,7 @@ export function readClaudePlansState(): ClaudePlansState {
     if (!isPlainObject(raw)) return EMPTY_STATE
     const activePlanByAgent = isStringRecord(raw.activePlanByAgent) ? raw.activePlanByAgent : {}
     const plans = isPlainObject(raw.plans) ? (raw.plans as unknown as ClaudePlansState['plans']) : {}
-    const fleet = isPlainObject(raw.fleet) && typeof raw.fleet.fleetPlanId === 'string'
+    const fleet = isPlainObject(raw.fleet) && (typeof raw.fleet.fleetPlanId === 'string' || raw.fleet.fleetPlanId === null)
       ? (raw.fleet as unknown as FleetRotationRecord)
       : undefined
     const subAgents = readSubAgents(raw.subAgents)
@@ -344,9 +345,12 @@ export function applyRotation(
 
 // Pure state transition: record the outcome of a fleet leg. Replaces any
 // previous record (only the latest one is interesting, and a fresh record
-// has no reportedAt, so the heartbeat reports it once).
+// has no reportedAt, so the heartbeat reports it once). A skipped or failed leg
+// left the token file as it was, so the plan it is on stays the earlier one:
+// the rotation reads this field to tell which plan is taken (ROTFLEETID1223).
 export function recordFleetRotation(state: ClaudePlansState, record: FleetRotationRecord): ClaudePlansState {
-  return { ...state, fleet: record }
+  const fleetPlanId = record.outcome === 'rotated' ? record.fleetPlanId : state.fleet?.fleetPlanId ?? null
+  return { ...state, fleet: { ...record, fleetPlanId } }
 }
 
 // Pure state transition: mark the current fleet record as reported.

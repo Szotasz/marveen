@@ -152,6 +152,12 @@ describe('fleet record (CLAUDE_ROTATION_FLEET)', () => {
     expect(readClaudePlansState().fleet).toEqual(fleet)
   })
 
+  it('a skipped leg with no known fleet plan is read back too, so its line is still reported', () => {
+    const skipped = { ...fleet, outcome: 'skipped' as const, line: 'FLEET_SKIPPED plan=team' }
+    writeClaudePlansState(recordFleetRotation({ activePlanByAgent: {}, plans: {} }, skipped))
+    expect(readClaudePlansState().fleet).toEqual({ ...skipped, fleetPlanId: null })
+  })
+
   it('survives every other transition (observation, rotation)', () => {
     const s0 = recordFleetRotation({ activePlanByAgent: {}, plans: {} }, fleet)
     expect(recordPlanObservation(s0, 'x', obs).fleet).toEqual(fleet)
