@@ -179,6 +179,7 @@ export const IDLE_PROBE_GATE = {
 export interface CandidateObservation {
   observedAt?: number
   windows?: Record<string, ObservedWindow | undefined>
+  exhaustedUntil?: number
   lastProbe?: { at: number; ok: boolean; error?: string }
 }
 
@@ -195,6 +196,8 @@ export interface CandidateObservation {
  * - its 5-hour window is exhausted (100% / "rejected") and has not reset:
  *   a plan at e.g. 92% 5h is still a better landing spot than a spent one, so
  *   only true exhaustion excludes on the 5h side; ranking handles the rest.
+ * - its own probe answered a 429 that means exhausted, and `exhaustedUntil`
+ *   has not passed: without a 5h window its windows alone may look free.
  *
  * No observation at all -> full-headroom candidate (fail open).
  */
@@ -207,6 +210,7 @@ export function candidateFromObservation(
   if (probe && !probe.ok && probe.error === 'invalid_token' && probe.at >= (observed?.observedAt ?? 0)) {
     return null
   }
+  if (nowMs < (observed?.exhaustedUntil ?? 0) * 1000) return null
   const five = observed?.windows?.five_hour
   const seven = observed?.windows?.seven_day
   if (effectiveUsedPct(seven, nowMs) >= ROTATION_GATE.switchAtSevenDayPercent) return null

@@ -35,7 +35,12 @@ vi.mock('../web/claude-plans-state.js', async (importOriginal) => {
     writeClaudePlansState: (next: ClaudePlansState) => { state = next },
   }
 })
-const probeMock = vi.fn(async (_token: string) => ({ ok: false as const, error: 'rate_limited' as const, message: 'm', httpStatus: 429, retryAfterSec: 30 }))
+// A probe takes a second, as a real one does: with none at all an idle plan's two probes are exactly 30 minutes apart
+// and count as "in a row", which excludes it as a target (QUOTATARGET429X1223) and ends the wave measured here.
+const probeMock = vi.fn(async (_token: string) => {
+  vi.setSystemTime(Date.now() + 1000)
+  return { ok: false as const, error: 'rate_limited' as const, message: 'm', httpStatus: 429, retryAfterSec: 30 }
+})
 vi.mock('../claude-plan-usage-probe.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../claude-plan-usage-probe.js')>()
   return { ...actual, probePlanUsage: (token: string) => probeMock(token) }
