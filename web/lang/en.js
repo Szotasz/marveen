@@ -2010,7 +2010,7 @@ window._i18n.en = {
   'agents.model.minimax_m3':        'MiniMax M3 (direct API)',
   'agents.model.cliUnmeasured':  'The installed Claude Code version could not be measured ({err}); the list is unfiltered: on an older CLI not every model launches.',
   'agents.model.opus5':          'Opus 5',
-  'agents.model.opus48':         'Opus 4.8 (1M context, default)',
+  'agents.model.opus48':         'Opus 4.8 (1M context)',
   'agents.model.sonnet56':       'Sonnet 5.6 (newest Sonnet, fast and cheaper)',
   'agents.model.sonnet55':       'Sonnet 5.5 (fast and cheaper)',
   'agents.model.sonnet5':        'Sonnet 5 (near-Opus)',

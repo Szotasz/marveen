@@ -24227,38 +24227,25 @@ let tuChartState = null
 
 // Model pricing in USD per million tokens (input / output / cache-write / cache-read).
 // Fallback row is used when model is unknown or not yet captured.
-// cache-write is 1.25x input, cache-read is 0.1x input -- keep the derived
-// columns consistent with `in` when editing a row.
-// Sonnet 5 launched on introductory pricing (2 / 10) that ends 2026-08-31;
-// the standard rate (3 / 15) applies from 2026-09-01. Resolved by date at load
-// time instead of pinned to one of the two, so the table neither understates
-// spend today nor silently overstates it the morning the intro rate expires.
-const TU_SONNET5_INTRO_END = Date.parse('2026-09-01T00:00:00Z')
-const TU_SONNET5_PRICE = Date.now() < TU_SONNET5_INTRO_END
-  ? { in: 2.0, out: 10.0, cw: 2.50, cr: 0.20 }
-  : { in: 3.0, out: 15.0, cw: 3.75, cr: 0.30 }
-
+// Rates: official pricing page, read 2026-12-23 (MODELSELFU1221). cache-write is the 5-minute column,
+// 1.25x input; cache-read is NOT one multiplier for every model, so read it from the page.
 const TU_MODEL_PRICING = {
-  // INFERRED, not from the published catalogue: Opus 5 is not listed in the
-  // model reference this table was checked against. The value follows the rest
-  // of the current Opus tier (4.6/4.7/4.8 at 5 / 25); treat it as an estimate
-  // until a published rate confirms it.
   'claude-opus-5':       { in: 5.0,   out: 25.0,  cw: 6.25,  cr: 0.50 },
   'claude-opus-4-8':     { in: 5.0,   out: 25.0,  cw: 6.25,  cr: 0.50 },
   'claude-opus-4-7':     { in: 5.0,   out: 25.0,  cw: 6.25,  cr: 0.50 },
   'claude-opus-4-6':     { in: 5.0,   out: 25.0,  cw: 6.25,  cr: 0.50 },
   // Opus 4.0 / 4.1 -- the last generation still on the old Opus pricing.
   'claude-opus-4':       { in: 15.0,  out: 75.0,  cw: 18.75, cr: 1.50 },
-  // Opus 5.6 (4 / 20, cache read 0.20) and Sonnet 5.6 (2 / 10, cache read 0.10): official models
-  // overview, read 2026-12-21 (OPUS56SELECTOR1221). The cache-write column is DERIVED (1.25x input), not read.
   'claude-opus-5-6':     { in: 4.0,   out: 20.0,  cw: 5.00,  cr: 0.20 },
+  'claude-opus-5-5':     { in: 4.0,   out: 20.0,  cw: 5.00,  cr: 0.20 },
   'claude-sonnet-5-6':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.10 },
-  // Sonnet 5.5: 2 / 10, from the official models overview (2026-09-28).
-  'claude-sonnet-5-5':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.20 },
-  'claude-sonnet-5':     TU_SONNET5_PRICE,
+  'claude-sonnet-5-5':   { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.10 },
+  // The introductory 2 / 10 became the standard price; the planned 3 / 15 did not happen.
+  'claude-sonnet-5':     { in: 2.0,   out: 10.0,  cw: 2.50,  cr: 0.20 },
   'claude-sonnet-4-6':   { in: 3.0,   out: 15.0,  cw: 3.75,  cr: 0.30 },
   'claude-sonnet-4-5':   { in: 3.0,   out: 15.0,  cw: 3.75,  cr: 0.30 },
   'claude-fable-5':      { in: 10.0,  out: 50.0,  cw: 12.50, cr: 1.00 },
+  'claude-fable-5-1':    { in: 10.0,  out: 50.0,  cw: 12.50, cr: 0.25 },
   // Fable 5.2: official pricing page, read 2026-11-09 (FABLE52SELECTOR1109): $8 in, $40 out, $10 5m cache write, $0.20 cache hit.
   'claude-fable-5-2':    { in: 8.0,   out: 40.0,  cw: 10.00, cr: 0.20 },
   'claude-mythos-5':     { in: 10.0,  out: 50.0,  cw: 12.50, cr: 1.00 },
