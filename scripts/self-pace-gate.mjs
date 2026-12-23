@@ -532,7 +532,7 @@ function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, fragment =
 // GATEHMACFP1223: two kinds of harmless word are not read as a file name: a find -path pattern with a folder spelled out
 // that is not on the way to the store (`-path '*/node_modules/*'`, pathPatternElsewhere), and a lone `.*` in a quoted
 // pattern of grep or in a quoted, plain sed script (`sed 's/.*: //'`, withoutTextPatterns). What these two cannot prove
-// keeps the reading above.
+// keeps the reading above, and so does a find -path pattern in a command that goes into a folder and back out with `..`.
 const INBOUND_SIG_KEY_NAME = '.inbound-sig-key'
 const INBOUND_SIG_KEY_MENTION_RX = /\.inbound[-_]?sig[-_]?key\b|\.inbound[-_]?sig[\w.-]*[*?[]/i
 
@@ -674,6 +674,9 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
   // the text patterns are taken out before the values go in: a quote inside a value quotes nothing
   const words = (ownText ? bareWord(substituteDefinite(withoutTextPatterns(String(seg ?? '')), definite)) : unquoted).split(/\s+/)
   const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
+  // `node_modules/../store` goes into a folder and out again: find prints both names, so a spelled folder proves
+  // nothing. The `..` a word starts with leads into no folder it names.
+  const backsOut = words.some((w) => /(?:^|\/)\.\.(?![\w.-])/.test(w.replace(/^(?:\.\.?(?:\/+|$))+/, '')))
   for (let i = 0; i < words.length; i++) {
     // grep's --include=.* picks files by name, dotfiles too
     const w = (grep && /^--inc[a-z]*=(\..*)$/.exec(words[i])?.[1]) || words[i]
@@ -683,7 +686,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
     // match the leading dot with any pattern.
     const afterFindName = /^-(?:i?name|(i?path|i?wholename))$/.exec(words[i - 1] ?? '')
     if (!afterFindName && !last.startsWith('.')) continue
-    if (afterFindName?.[1] && pathPatternElsewhere(w)) continue
+    if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w)) continue
     const rx = globComponentRegex(last)
     if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
   }

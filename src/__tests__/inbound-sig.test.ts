@@ -319,6 +319,8 @@ describe('guards on the source', () => {
     "sed -E 's/^ok .* //; s/a/b/g' a.txt",
     "sed -n '/from .* to/p' a.txt",
     "cat a.txt | sed -e 's|k: .* |k|' -e '3d'",
+    // a `..` that only leads up from where the command stands is in no spelled folder
+    "find ../app -not -path '*/node_modules/*' -name '*.ts'",
   ])('a harmless pattern is free: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(false)
   })
@@ -328,6 +330,11 @@ describe('guards on the source', () => {
     "find . -path '*'", "find . -path 'target/*'", "find . -path '*/../*'", 'find . -path "*/$D/*"', "find . -name '*'",
     "find . -path '*/node_modules/*' -o -name '.*'", "find . -name '*/x/*'",
     "find . -path '*[/target/]*/*'", "find . -path '*[/target/]*/.*'", "find . -path '*[!/target/]*/*'", 'find . -path "$P/target/]*/*"',
+    // find: a `..` leads out of the spelled folder again, so the printed path holds both that folder and the store
+    `find ${TMP}/node_modules/../store -path '*/node_modules/../store/.inb*' -exec cat {} +`,
+    "find ./node_modules/../store -path '*/node_modules/*' -exec cat {} +",
+    "find ./node_modules/.bin/../../store -path './node_modules/*' -exec cat {} +",
+    'cat -- -path ./node_modules/../store/.inb*',
     // grep: the options that pick files, unquoted, a substitution, not the command itself
     "grep -r --include='.*' x .", "grep -r --include '.*' x .", 'grep -r --include ".*" x .',
     "grep -r --exclude '.*' x .", "grep -r --exclude-dir '.*' x .", "grep -r $'\\x2d-include' '.*' .",
