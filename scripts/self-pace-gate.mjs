@@ -4044,18 +4044,33 @@ const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate'
   'ditto', 'jar', 'pax', 'ar', 'xar', 'unar'])
 const SQLITE_FILE_DOT_RX = /(?:^|[\s'"])\.(?:read|restore|import|load|shell|system|clone|backup|save)\b|(?:^|\s)-init\b/
 // DLGATEHOLES1223: the option that names the file a reader writes, by program. A short one may follow flags without a value
-// and carry its file attached; `sort` also takes a shortened --output (measured), git and curl do not.
+// and carry its file attached; sort, base64 and wget also take a shortened long one, git and curl do not (all but wget measured).
 const DB_OUTPUT_OPTS = {
   git: /^(?:--output(?:=|$)|-o)/, // -o is git archive's
+  'git reader': /^--output(?:=|$)/, // grep and ls-files: their -o names no file
+  base64: /^(?:-[dDh]*o|--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=|$))/,
   sort: /^(?:-[bcCdfghimMnrRsuVz]*o|--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=|$))/,
-  curl: /^(?:-[#0-9BGIJLNORSafgijklnpqsv]*[oDc]|--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr)$)/,
-  wget: /^(?:-[cdEFHKLNmnpqrSvx]*[Ooa]|--(?:output-document|output-file|append-output)(?:=|$))/,
+  curl: /^(?:-[#0-9BGIJLNORSafgijklnpqsv]*[oDc]|--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|libcurl|hsts|alt-svc)$)/,
+  wget: /^(?:-[cdEFHKLNmnpqrSvx]*[Ooa]|--(?:output-[df]|app|save-c|rejected-l)[a-z-]*(?:=|$))/,
 }
+// curl -O, and a wget without -O, name the file after the last part of the URL
+const CURL_REMOTE_NAME_RX = /^(?:-[#0-9BGIJLNRSafgijklnpqsv]*O|--remote-name(?:-all)?$)/
+const WGET_DOCUMENT_RX = /^(?:-[cdEFHKLNmnpqrSvx]*O|--output-d)/
 function outputsToDb(words, name, isDb) {
-  const rx = Object.hasOwn(DB_OUTPUT_OPTS, name) ? DB_OUTPUT_OPTS[name] : null
-  return !!rx && words.some((w, i) => {
-    const m = i > 0 && rx.exec(w.value)
-    return !!m && isDb(w.value.slice(m[0].length) || (words[i + 1]?.value ?? ''))
+  const vals = words.slice(1).map((w) => w.value)
+  // uniq [option ...] [input [output]]
+  if (name === 'uniq') return isDb(vals.filter((v, i) => !/^-./.test(v) && !/^(?:-[A-Za-z]*[fsw]|--(?:s|ch)[a-z-]*)$/.test(vals[i - 1] ?? ''))[1] ?? '')
+  if (name === 'curl' ? vals.some((v) => CURL_REMOTE_NAME_RX.test(v)) : name === 'wget' && !vals.some((v) => WGET_DOCUMENT_RX.test(v))) {
+    if (vals.some((v) => /^[^-\s]\S*$/.test(v) && isDb(v.replace(/[?#].*$/, '').split('/').pop()))) return true
+  }
+  // the subcommand is the first word after git's own options; one that is not spelled out may be archive
+  let sub = 0
+  while (vals[sub]?.startsWith('-')) sub += /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env|attr-source))$/.test(vals[sub]) ? 2 : 1
+  const key = name === 'git' && ['grep', 'ls-files'].includes(vals[sub]) ? 'git reader' : name
+  const rx = Object.hasOwn(DB_OUTPUT_OPTS, key) ? DB_OUTPUT_OPTS[key] : null
+  return !!rx && vals.some((v, i) => {
+    const m = rx.exec(v)
+    return !!m && isDb(v.slice(m[0].length) || (vals[i + 1] ?? ''))
   })
 }
 function dbSegmentWrites(words, name, text, isDb) {
@@ -4239,7 +4254,9 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
-      if (dbSegmentWrites(words, name, view.text, dbRefsIn)) return true
+      // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null
+      const behind = gateOpts.behindWrapper?.(words) ?? null
+      if (dbSegmentWrites(words, name, view.text, dbRefsIn) || (behind && dbSegmentWrites(behind, commandName(behind), view.text, dbRefsIn))) return true
       continue
     }
     // A reference that sits in a heredoc body, with the command's output going
