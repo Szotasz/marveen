@@ -34,6 +34,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CATEGORIES = ('hot', 'warm', 'cold', 'shared')
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 ID_RE = re.compile(r'^[0-9]{1,18}$')
+SESSION_ID_RE = re.compile(r'^[A-Za-z0-9_-]{8,128}\Z')
 # TASKRUNSWINDOW1214: an epoch in SECONDS, as the /api/task-runs route takes it (12 digits at most: a millisecond
 # value by mistake is refused here, before anything is sent).
 EPOCH_S_RE = re.compile(r'^[0-9]{1,12}$')
@@ -119,6 +120,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--offset <n>] [--json]
                 (search and list print one row per memory, the content whole; --json prints the raw answer)
                 (a page holds at most 200 rows, the most recently read first; --offset skips that many to read the next)
+  memory-by-source <agent> <source> [--limit <n>] [--json]
+                (read only: the memories whose writer had read this external source before; a host or part of one, or
+                 web-search, mcp:<server>, bash:<program>, file:<name>. Search, list and this verb show it as read=<sources>)
   memory-get <memory-id>
                 (read only: one memory by its id, the full text)
   memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
@@ -471,6 +475,13 @@ def schedule_write_refused(method, path):
     return None
 
 
+def session_header():
+    """The Claude Code session this call runs in (MEMSOURCE1223): the server labels the memory with the external content
+    that session had read. Taken from the environment, so the model neither types nor sees it; absent = unknown."""
+    session = os.environ.get('CLAUDE_CODE_SESSION_ID', '')
+    return {'X-Session-Id': session} if SESSION_ID_RE.match(session) else {}
+
+
 def build_request(verb, args):
     """(method, path, body or None, extra headers, flags) for one verb. Pure: no IO except reading files."""
     args = list(args)
@@ -565,6 +576,7 @@ def build_request(verb, args):
             # The server retracts these rows in the same transaction as the insert, and only the author's own.
             body['supersedes'] = replaced
         headers['X-Agent-Id'] = agent
+        headers.update(session_header())
         return 'POST', '/api/memories', body, headers, {}
     if verb == 'memory-retract':
         mem_id, agent = positional(args, 2, verb)
@@ -587,6 +599,15 @@ def build_request(verb, args):
         if offset is not None:
             q['offset'] = check(offset, ID_RE, 'offset')
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json}
+    if verb == 'memory-by-source':
+        # MEMSOURCE1223: one bad source, every memory saved after it was read.
+        as_json = take_flag(args, '--json')
+        limit = take_opt(args, '--limit')
+        agent, source = positional(args, 2, verb)
+        q = {'agent': check(agent, NAME_RE, 'agent name'), 'source': source}
+        if limit is not None:
+            q['limit'] = check(limit, ID_RE, 'limit')
+        return 'GET', '/api/memories/by-source?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json}
     if verb == 'memory-get':
         # APIVERBS1123: follow a memory pointer by id (GET /api/memories/:id), read only.
         (mem_id,) = positional(args, 1, verb)
@@ -607,6 +628,7 @@ def build_request(verb, args):
         if not content.strip():
             fail_usage('memory-update: the content is empty')
         headers['X-Agent-Id'] = updated_by
+        headers.update(session_header())
         return 'PUT', f'/api/memories/{mem_id}', {'content': content, 'updated_by': updated_by}, headers, {}
     if verb == 'daily-log':
         agent, content_file = positional(args, 2, verb)
@@ -1306,6 +1328,9 @@ def memory_rows(text, match_kind=False):
         if match_kind:
             sim = r.get('similarity')
             kind = f" match={r.get('match_kind') or '?'}" + (f' sim={sim:.3f}' if isinstance(sim, (int, float)) else '')
+        read = r.get('external_sources')
+        if read:
+            kind += f" read={','.join(read)}"
         out.append(f"#{r.get('id')} {r.get('category')} {when(r.get('created_at') or 0)}{upd} {r.get('agent_id')}{kind} "
                    f"[{r.get('keywords') or ''}] {r.get('content')}")
     return '\n'.join(out)

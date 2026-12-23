@@ -97,6 +97,26 @@ curl -s -G -D /tmp/mem-fejlec.txt -H "Authorization: Bearer $(cat store/.dashboa
 grep -i '^x-memory-search' /tmp/mem-fejlec.txt
 ```
 
+### Forrás-jelölés: mit olvasott az ágens az emlék előtt
+
+Egy weboldal, levél vagy pull request hatással lehet arra, amit az ágens utána a saját emlékeként ment el. Minden emlék `external_sources` mezője megmutatja, milyen külső tartalmat olvasott a mentő munkamenet az írás előtt:
+
+| Érték | Jelentés |
+|---|---|
+| `["marveen.io", "web-search"]` | ezeket olvasta előtte ugyanabban a munkamenetben |
+| `[]` | a munkamenet ismert, külső olvasás nincs róla feljegyezve |
+| `null` | ismeretlen: a mentés nem küldött munkamenet-azonosítót (nyers `curl`, import, régi sor) |
+
+A mezőt a szerver tölti ki, a modell egyik felét sem írja: a külső olvasást a `browser-content-notice.py` hook jelenti (`POST /api/external-reads`; csak gépnév vagy rövid címke: `web-search`, `mcp:<szerver>`, `bash:<program>`, `file:<név>`), a munkamenetet a `marveen-api.sh` küldi az `X-Session-Id` fejlécben. Átíráskor a régi és az új források összeadódnak, a `supersedes`-szel mentett új sor örökli a leváltottakét, a tier-mozgatás nem változtat rajta.
+
+Ha egy forrásról kiderül, hogy rossz, az utána mentett emlékek kikereshetők:
+
+```bash
+bash scripts/marveen-api.sh memory-by-source AGENS marveen.io
+```
+
+Csak jelöl: semmit nem tilt, és nem bizonyítja, hogy a szöveg onnan származik. Amit nem lát: a fájlon át (pl. `HANDOFF.md`) a következő munkamenetbe vitt szöveg, és az olyan szkript letöltése, amelyet a hook nem ismer külső olvasónak (ezek felvehetők a `store/untrusted-bash-readers.json` `readers` listájára). A munkamenet-azonosító önbevallott, mint az `X-Agent-Id`. A 90 napja tétlen munkamenetek olvasásai törlődnek; a már kiírt jelölés megmarad.
+
 ### PreCompact hook (automatikus mentés)
 
 Mielőtt a Claude Code kontextusablaka tömörítődik, a `PreCompact` hook átnézi a beszélgetést, kiemeli a fontos döntéseket/preferenciákat/tanulságokat, elmenti a megfelelő tierbe, és napi napló bejegyzést ír — így a tömörítéskor semmi fontos nem vész el.
@@ -111,6 +131,7 @@ A dashboard memória-oldalán force-directed (HTML5 Canvas) gráf: zoom/pan, ker
 POST /api/memories                       # mentés (agent_id, content, tier, keywords)
 GET  /api/memories?agent=&q=&tier=        # keresés (kulcsszó); &date= | &since=&until= időszakra szűr
 GET  /api/memories?agent=&q=&mode=hybrid  # hibrid (FTS5 + vektor); tier/category és date/since/until itt is szűr, strict nem
+GET  /api/memories/by-source?source=&agent= # a megadott külső forrás olvasása után mentett emlékek
 POST /api/daily-log                       # napi napló (append-only); opcionális "date": "ÉÉÉÉ-HH-NN" egy múltbeli nap pótlására (rossz vagy jövőbeli dátum: 400, nem a mai nap)
 POST /api/memories/backfill               # embedding backfill
 ```

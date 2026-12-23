@@ -665,6 +665,66 @@ def log_record(record):
             pass
 
 
+# MEMSOURCE1223: the same read is also reported to the dashboard, which labels the memories this session saves afterwards
+# (src/memory-sources.ts). Hosts and fixed tags only: never a path, a query, a login or a piece of the command.
+BASH_URL_READERS = ("curl", "wget", "http", "https", "lynx", "w3m", "yt-dlp")
+
+
+def read_sources(tool_name, tool_input, reader, read_file):
+    if read_file is not None:
+        return ["file:" + os.path.basename(read_file)]
+    if reader is not None:
+        hosts = []
+        if reader in BASH_URL_READERS:
+            command = re.sub(r"[\"'\\]", "", tool_input["command"][:SCAN_LIMIT])
+            for h in re.findall(r"://([^\s/?#;|&<>()`]*)", command):
+                h = re.sub(r":\d*$", "", h.rpartition("@")[2]).lower()
+                if re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", h) and not re.fullmatch(LOCAL_HOST, h) and h not in hosts:
+                    hosts.append(h)
+        return hosts[:5] or ["bash:" + reader]
+    url = next((tool_input[k] for k in ("url", "href", "link") if isinstance(tool_input.get(k), str)), "") if isinstance(tool_input, dict) else ""
+    m = re.match(r"\s*(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^\s/?#]*@)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?=[:/?#\s]|$)", url)
+    if m:
+        return [m.group(1).lower()]
+    mcp = re.match(r"mcp__(.+?)__", tool_name)
+    return ["mcp:" + mcp.group(1) if mcp else "web-search" if tool_name == "WebSearch" else tool_name]
+
+
+def _env_file(key):
+    try:
+        with open(REPO_ROOT / ".env", encoding="utf-8") as f:
+            return next((l.split("=", 1)[1].strip().strip("\"'") for l in f if l.startswith(key + "=")), "")
+    except OSError:
+        return ""
+
+
+def report_read(payload, sources):
+    """Best effort and short: a dashboard that is down costs the memory label, never the notice itself."""
+    session = payload.get("session_id")
+    try:
+        with open(os.environ.get("MARVEEN_TOKEN_FILE") or REPO_ROOT / "store" / ".dashboard-token", encoding="utf-8") as f:
+            token = f.read().strip()
+    except OSError:
+        return  # no dashboard on this checkout
+    if not token or not isinstance(session, str) or not session:
+        return
+    try:
+        import urllib.request
+        import ledger_lib
+        host = "[::1]" if _env_file("WEB_HOST") == "::1" else "127.0.0.1"
+        port = os.environ.get("WEB_PORT") or _env_file("WEB_PORT") or "3420"
+        body = {"session_id": session, "sources": sources, "agent_id": ledger_lib.agent_id_from_payload(payload)}
+        req = urllib.request.Request("http://%s:%s/api/external-reads" % (host, port), data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=2).close()
+    except Exception as exc:
+        try:
+            import hook_errlog  # noqa: E402
+            hook_errlog.report("browser-content-notice", "external read not reported to the dashboard: %s; the label was still emitted" % type(exc).__name__)
+        except Exception:
+            pass
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -831,7 +891,8 @@ def main():
     if replacement is not None:
         hook_output["updatedToolOutput"] = replacement
 
-    print(json.dumps({"hookSpecificOutput": hook_output}))
+    print(json.dumps({"hookSpecificOutput": hook_output}), flush=True)
+    report_read(payload, read_sources(tool_name, tool_input, reader, read_file))
 
 
 if __name__ == "__main__":

@@ -138,6 +138,7 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "skills.ts POST /api/skills/import", cls: "pending", why: "global skill import" },
   { key: "spans.ts POST /api/spans", cls: "agent", why: "trace spans from the agents" },
   { key: "token-usage.ts POST /api/token-usage/collect", cls: "agent", why: "token-usage collection" },
+  { key: "tool-log.ts POST /api/external-reads", cls: "agent", why: "the content-notice hook reports an external read (MEMSOURCE1223)" },
   { key: "tool-log.ts POST /api/tool-log", cls: "agent", why: "tool-log capture hook and its retention prune" },
   { key: "tool-log.ts POST /api/tool-log/prune", cls: "agent", why: "tool-log capture hook and its retention prune" },
   { key: "updates.ts POST /api/updates/apply|/api/updates/cli/apply", cls: "by-design", why: "the Docker branch: refuses with 409 (the image owns the version)" },

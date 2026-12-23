@@ -481,6 +481,13 @@ The defence against that is framing, not filtering: content the agent knows is
 content cannot impersonate an instruction. `WebFetch` gets that framing from
 the wrapper. A browser payload gets none.
 
+## Memories saved after an external read
+
+Every read the envelope hook (next section) marks is also reported to the dashboard, as a host or a short tag, and each
+memory the same session saves afterwards carries those sources in `external_sources`. Nothing is blocked. When a source
+turns out to be hostile, `bash scripts/marveen-api.sh memory-by-source <agent> <source>` lists what was saved after it was
+read. States, limits and blind spots: [memory-system.md](memory-system.md).
+
 ## The envelope hook (default on WebSearch, WebFetch and the catalog's mail, calendar, Drive and browser MCP servers)
 
 `scripts/hooks/browser-content-notice.py` is a `PostToolUse` hook that wraps

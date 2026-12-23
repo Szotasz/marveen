@@ -706,6 +706,24 @@ export function initDatabase(dbPathOverride?: string): void {
   } catch {
     // column already exists
   }
+  // MEMSOURCE1223: what external content the writing session had read (src/memory-sources.ts). JSON list; NULL = unknown.
+  try {
+    db.exec('ALTER TABLE memories ADD COLUMN external_sources TEXT')
+  } catch {
+    // column already exists
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS external_reads (
+      session_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      agent_id TEXT,
+      reads INTEGER NOT NULL DEFAULT 1,
+      first_at INTEGER NOT NULL,
+      last_at INTEGER NOT NULL,
+      PRIMARY KEY (session_id, source)
+    )
+  `)
+  db.exec('CREATE INDEX IF NOT EXISTS idx_external_reads_last ON external_reads(last_at)')
   // Stamp updated_at on CONTENT-shaped updates only. Maintenance writes
   // (salience decay, accessed_at bumps, embedding backfills) must NOT stamp,
   // or updated_at would degrade into "last decay time". A separate trigger
@@ -2671,6 +2689,8 @@ export interface Memory {
   retracted_at?: number | null
   /** Comma-separated ids this row replaced (and retracted); null when none. */
   supersedes?: string | null
+  /** JSON list of what the writing session had read from outside; null = unknown (src/memory-sources.ts). */
+  external_sources?: string | null
 }
 
 export function saveMemory(
