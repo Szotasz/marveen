@@ -6174,12 +6174,17 @@ function deny(reason) {
 // What a git / install-file / subagent-file deny caught, for its message; computed only after the verdict, never part of it.
 const CAUGHT_FALLBACK = 'nincs megnevezheto ut (a parancs szerkezete tilt: cwd egy vedett fan belul, feloldatlan valtozo, ' +
   'idezett behelyettesites vagy shell-kod)'
+// A credentialed URL in the call (https://user:token@host) is echoed without its userinfo: up to the LAST "@" before a "/"
+// or a blank, as git and curl read the authority. Mask the call BEFORE it is split into words or cut to length, either can
+// drop the "@" or the "://" and leave the secret. The pattern starts at "://" so it stays linear on a long command.
+// Other credential shapes (-u user:pass, an Authorization header) are not masked.
+const maskUserinfo = (s) => s.replace(/:\/\/[^\s/]+@/g, '://***@')
 // out (optional, DBGATEEXPR1212): out.expr is set when every strong catch came only from the expansion-in-the-name rule.
 export function caughtItem(toolName, toolInput, opts = {}, reason = '', out) {
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(String(toolName))) {
-    return String(toolInput?.file_path ?? toolInput?.notebook_path ?? '').slice(0, 200) || CAUGHT_FALLBACK
+    return maskUserinfo(String(toolInput?.file_path ?? toolInput?.notebook_path ?? '')).slice(0, 200) || CAUGHT_FALLBACK
   }
-  const cmd = String(toolInput?.command ?? '')
+  const cmd = maskUserinfo(String(toolInput?.command ?? ''))
   if (reason === 'git') {
     const gits = [...cmd.matchAll(/(?:^|[\s;&|(])((?:GIT_\w+=\S*\s+)*git\b[^;&|\n]*)/g)].map((m) => m[1].trim().slice(0, 100))
     return [...new Set(gits)].slice(0, 3).join(' | ') || CAUGHT_FALLBACK
@@ -6196,11 +6201,11 @@ export function caughtItem(toolName, toolInput, opts = {}, reason = '', out) {
 }
 
 // The caught item goes right after the rule (the first sentence).
-export const withCaught = (msg, caught) => (caught ? msg.replace('. ', `. Elkapva: ${caught}. `) : msg)
+export const withCaught = (msg, caught) => (caught ? msg.replace('. ', `. Elkapva: ${maskUserinfo(caught)}. `) : msg)
 
 function installFileTrigger(command, opts) {
   scriptDetail = null
-  installFileDeny(String(command ?? ''), opts)
+  installFileDeny(maskUserinfo(String(command ?? '')), opts)
   return scriptDetail
     ? ` [written file treated as run: ${String(scriptDetail.file).slice(0, 200)}; protected name matched: ${String(scriptDetail.name).slice(0, 200)}]`
     : ''
