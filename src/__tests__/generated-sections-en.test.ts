@@ -524,7 +524,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'fleet-auth': '3a6773e6b37640e9',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
-  'claude-md-prompt': 'ee90938cf64eaa7c',
+  'claude-md-prompt': '21ea572c63365e6b',
   'precompact-prompt': 'ba0d64daf27b1316',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'mcp-list-channel-short': 'c1583023a1e8fec1',
@@ -532,7 +532,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'message-close': 'e29b78836bf9a895',
   'pane-at-escape': '81d1f7d930d89739',
   'skills-path-trap': '76b7632b730c8120',
-  'strict-api': '89fa52fbb39cec40',
+  'strict-api': '3e97d03f2ffe4ca9',
   'system-directive-auth': '0160fd06ac666254',
 }
 

@@ -666,7 +666,7 @@ export function buildStrictApiBodyEn(name: string, f: ScaffoldFrags): string {
     'If ANOTHER part of this file gives a `curl` recipe with the token, it does not run for you: use these instead.',
     '',
     ...helperBodyRecipeLinesEn(name, f),
-    `- You cannot create a new schedule: if you need one, ask ${f.botName} (${f.mainAgentId}) with the \`message\` verb (name, description, prompt, cron, agent, type). You list the existing ones with the \`schedules-list\` verb. To change your own task (switching it off or on too), you can propose the change with the \`schedule-propose\` verb: write the fields to change into the file as JSON, for example \`{"schedule": "0 9 * * *"}\` or \`{"enabled": false}\`. The task changes only after the owner approves it, and the server writes it; you have nothing more to do with it.`,
+    `- You cannot create a new schedule: if you need one, ask ${f.botName} (${f.mainAgentId}) with the \`message\` verb (name, description, prompt, cron, agent, type). You list the existing ones with the \`schedules-list\` verb. To change your own task (switching it off or on too), you can propose the change with the \`schedule-propose\` verb: write the fields to change into the file as JSON, for example \`{"schedule": "0 9 * * *"}\` or \`{"enabled": false}\`. Write a one-sentence summary into a separate file too, and pass it at the end: \`--summary-file <file>\`. The owner reads it first. The task changes only after the owner approves it, and the server writes it; you have nothing more to do with it.`,
     '- There is no delete verb: deleting is the owner\'s decision (data_delete).',
     ...helperExitCodesEn,
   ].join('\n')
@@ -737,7 +737,7 @@ export function strictPromptRecipesEn(strict: boolean, f: ScaffoldFrags): Prompt
     hotList: `${f.apiHelper} memory-list AGENT_NAME hot`,
     move: `${f.apiHelper} memory-move <ID> cold AGENT_NAME`,
     scheduleAsk: '(with the message verb below, the text in a file)',
-    scheduleList: `Reading (listing) is allowed, with the helper:\n${f.apiHelper} schedules-list\nThe helper does not write a schedule directly. To change your own task (switching it off or on too), you can propose the change with it:\n${f.apiHelper} schedule-propose AGENT_NAME <task> <file>\nThe file holds the fields to change as JSON, for example {"enabled": false}. The owner decides, and after approval the server writes it. If the owner does not decide within 24 hours, the proposal expires.`,
+    scheduleList: `Reading (listing) is allowed, with the helper:\n${f.apiHelper} schedules-list\nThe helper does not write a schedule directly. To change your own task (switching it off or on too), you can propose the change with it:\n${f.apiHelper} schedule-propose AGENT_NAME <task> <file>\nThe file holds the fields to change as JSON, for example {"enabled": false}. Write a one-sentence summary into a separate file too, and pass it at the end: --summary-file <file>. The owner reads it first. The owner decides, and after approval the server writes it. If the owner does not decide within 24 hours, the proposal expires.`,
     ping: `${f.apiHelper} message AGENT_NAME ${f.mainAgentId} ${msg}\n(in the file: Ismeretlen sender [ID] jelezett első üzenettel: [the message in short]. Ki ez, mit válaszoljak?)\n${PING_GLOSS}`,
     pingNote: 'Write the sender\'s text into the file with the Write tool, and pass only the file\'s path to the helper: this way the shell never sees the text, so the stranger\'s message cannot run as a command on your machine.',
   }

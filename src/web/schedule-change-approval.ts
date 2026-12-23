@@ -23,6 +23,8 @@ import { unregisterScheduledTask } from './schedule-registry.js'
 import { GROMZO_KINDS, MXD_ROW_MAX_BYTES, gromzoRowBytes, postApprovalToGromzo } from './agent-create-gromzo.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody } from './schedule-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
+import { oneLine } from '../approval-envelope.js'
+import { SERVER_MARK, changedLines, quoted, quotedLines } from './text-change-lines.js'
 
 export { SCHEDULE_CHANGE_CATEGORY, verifiedScheduleChangeText } from './schedule-change-spec.js'
 /** The owner decides at his own pace: the approvals' default timeout (DEFAULT_TIMEOUT_MINUTES). */
@@ -60,8 +62,9 @@ export function changeTypeProblem(changes: Record<string, unknown>): string | nu
   return null
 }
 
-/** preCheckSha256: the bytes of the proposed preCheck script at filing; the owner approves those, not just a path. */
-export interface ScheduleChangeSpec { task: string; base_hash: string; changes: Record<string, string | number | boolean | null>; preCheckSha256?: string }
+/** preCheckSha256: the bytes of the proposed preCheck script at filing; the owner approves those, not just a path.
+ *  summary: the agent's words on the card, absent when it wrote none; it changes nothing on the task. */
+export interface ScheduleChangeSpec { task: string; base_hash: string; changes: Record<string, string | number | boolean | null>; preCheckSha256?: string; summary?: string }
 
 /** The approval text carries the whole preCheck script (the owner approves code they saw); above this, no proposal. */
 export const PRECHECK_TEXT_MAX_BYTES = 16 * 1024
@@ -74,19 +77,102 @@ function preCheckBytes(task: string, preCheck: string): Buffer | null {
 }
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** The owner's text: the task, then each proposed field as stored -> proposed, and the check code.
+/** GAPPROVALSUMMARY1223: each field as the owner reads it; the technical name stands next to it on the card. */
+const FIELD_LABELS: Record<string, { hu: string; en: string }> = {
+  description: { hu: 'Leírás', en: 'Description' },
+  prompt: { hu: 'Feladatleírás', en: 'Prompt' },
+  schedule: { hu: 'Időzítés', en: 'Schedule' },
+  agent: { hu: 'Ügynök', en: 'Agent' },
+  enabled: { hu: 'Bekapcsolva', en: 'Enabled' },
+  type: { hu: 'Típus', en: 'Type' },
+  skipIfBusy: { hu: 'Kimarad, ha az ügynök dolgozik', en: 'Skip if the agent is busy' },
+  forceSend: { hu: 'Akkor is elküldi, ha az ügynök dolgozik', en: 'Send even if the agent is busy' },
+  targetSession: { hu: 'Cél-munkamenet', en: 'Target session' },
+  command: { hu: 'Parancs', en: 'Command' },
+  timeoutMs: { hu: 'Időkorlát, ezredmásodperc', en: 'Time limit, milliseconds' },
+  failThreshold: { hu: 'Hibaküszöb', en: 'Failure threshold' },
+  preCheck: { hu: 'Futás előtti ellenőrző szkript', en: 'Script run before the task' },
+  preCheckTimeoutSeconds: { hu: 'Az ellenőrző szkript időkorlátja, másodperc', en: 'Time limit of that script, seconds' },
+  catchUpMaxAgeMinutes: { hu: 'Kimaradt futás pótlása eddig, perc', en: 'Catch up a missed run within, minutes' },
+  stuckAfterMinutes: { hu: 'Elakadtnak számít ennyi idő után, perc', en: 'Counts as stuck after, minutes' },
+  injectMetrics: { hu: 'Mérőszámok a feladatleírásban', en: 'Metrics added to the prompt' },
+  sendDigestDirect: { hu: 'Összefoglaló közvetlen küldése', en: 'Digest sent directly' },
+  telegramChatId: { hu: 'Telegram-csevegés azonosítója', en: 'Telegram chat ID' },
+  channelProvider: { hu: 'Csatorna', en: 'Channel' },
+  once: { hu: 'Egyszer fut', en: 'Runs once' },
+}
+const fieldName = (k: string, lang: ApprovalLang): string => `${FIELD_LABELS[k]?.[lang] ?? k} (${k})`
+
+/** A value on one line. A string stands in quotes and its own quotes are escaped, so it cannot look like a second value. */
+function shownValue(v: unknown, lang: ApprovalLang): string {
+  if (v === null || v === undefined) return lang === 'hu' ? '(nincs)' : '(none)'
+  return typeof v === 'string' ? `"${v === '' ? '' : quoted(v, lang).replace(/"/g, '\\"')}"` : String(v)
+}
+
+const lineCount = (text: string): number => text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+
+/** The owner's text (GAPPROVALSUMMARY1223): the server's facts, the agent's own summary marked as such, then the change as
+ *  the server works it out, and the check code last. Of the prompt only the changed lines, never cut; a command always
+ *  whole, an unchanged one too: it is what will run.
  *  script: the very bytes preCheckSha256 was taken from; never re-read here, or the file could be swapped in between. */
-export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<string, unknown>, hash: string, lang: 'hu' | 'en', script: Buffer | null): string {
-  const lines = Object.keys(spec.changes).sort().map((k) => `- ${k}: ${JSON.stringify(current[k] ?? null)} -> ${JSON.stringify(spec.changes[k])}`)
-  const text = script ? JSON.stringify(script.toString('utf8')) : ''
-  const pre = spec.preCheckSha256
-    ? [lang === 'hu'
-        ? `A preCheck-szkript tartalma kötve (sha256 ${spec.preCheckSha256.slice(0, 16)}), ha eltér, nem fut le. A szkript: ${text}`
-        : `The preCheck script's bytes are bound (sha256 ${spec.preCheckSha256.slice(0, 16)}); if they differ, nothing is applied. Script: ${text}`]
-    : []
-  return lang === 'hu'
-    ? [`Ütemezett feladat módosítása: ${spec.task}`, 'A szerver pontosan ezeket a mezőket írja át (jelenlegi -> javasolt):', ...lines, ...pre, `Ellenőrző kód: ${hash.slice(0, 8)}`].join('\n')
-    : [`Scheduled task change: ${spec.task}`, 'The server writes exactly these fields (current -> proposed):', ...lines, ...pre, `Check code: ${hash.slice(0, 8)}`].join('\n')
+export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<string, unknown>, requestedBy: string, hash: string, lang: ApprovalLang, script: Buffer | null): string {
+  const hu = lang === 'hu'
+  const { changes } = spec
+  const keys = Object.keys(changes).sort()
+  const text = (v: unknown): string => (typeof v === 'string' ? v : '')
+  const head = (k: string, rest: string): string => `${SERVER_MARK}${fieldName(k, lang)}${rest}`
+  const same = hu ? 'nem változik' : 'does not change'
+  const out = [
+    `${hu ? 'Ütemezett feladat módosítása' : 'Scheduled task change'}: ${spec.task}`,
+    `${hu ? 'Ügynök' : 'Agent'}: ${shownValue(current.agent, lang)}`,
+    `${hu ? 'Kérte' : 'Requested by'}: ${shownValue(requestedBy, lang)}`,
+    `${hu ? 'A szerver pontosan ezeket a mezőket írja át' : 'The server writes exactly these fields'}: ${keys.map((k) => fieldName(k, lang)).join(', ')}`,
+    spec.summary === undefined
+      ? (hu ? 'Az ügynök nem írt összefoglalót.' : 'The agent wrote no summary.')
+      : `${hu ? 'Az ügynök összefoglalója (nem ellenőrzött)' : "The agent's summary (not checked)"}: ${shownValue(spec.summary, lang)}`,
+    '',
+  ]
+  for (const k of keys) {
+    if (k === 'prompt' || k === 'command') continue
+    const [was, will] = [shownValue(current[k], lang), shownValue(changes[k], lang)]
+    out.push(head(k, was === will ? `: ${was}, ${same}` : `: ${was} -> ${will}`))
+  }
+  const [command, nextCommand] = [text(current.command), text(changes.command ?? current.command)]
+  if (command !== nextCommand) {
+    out.push(head('command', hu ? ', a mostani (-) és az új (+), teljes egészében:' : ', the present (-) and the new one (+), in full:'))
+    out.push(quotedLines(command, '-', lang).join('\n'), quotedLines(nextCommand, '+', lang).join('\n'))
+  } else if ((changes.type ?? current.type) === 'command' || 'command' in changes) {
+    out.push(head('command', `, ${same}:`), quotedLines(command, '=', lang).join('\n'))
+  }
+  const [prompt, nextPrompt] = [text(current.prompt), text(changes.prompt ?? current.prompt)]
+  if (prompt !== nextPrompt) {
+    out.push(head('prompt', hu ? ', a törölt (-) és az új (+) sorok; a sorszám a mostani szövegé:' : ', the removed (-) and the new (+) lines; the numbers are of the present text:'))
+    out.push(changedLines(prompt, nextPrompt, lang).join('\n'))
+  } else if (prompt || 'prompt' in changes) {
+    out.push(head('prompt', `: ${same}, ${lineCount(prompt)} ${hu ? 'sor' : lineCount(prompt) === 1 ? 'line' : 'lines'}`))
+  }
+  if (spec.preCheckSha256) {
+    const sha = spec.preCheckSha256.slice(0, 16)
+    out.push(`${SERVER_MARK}${hu
+      ? `A preCheck-szkript tartalma kötve (sha256 ${sha}), ha eltér, nem fut le. A szkript:`
+      : `The preCheck script's bytes are bound (sha256 ${sha}); if they differ, nothing is applied. Script:`}`)
+    if (script) out.push(quotedLines(script.toString('utf8'), '|', lang).join('\n'))
+  }
+  return [...out, '', `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`].join('\n')
+}
+
+/** GAPPROVALSUMMARY1223: the agent's own words on the card. */
+export const SUMMARY_MAX_CHARS = 300
+// shortcut: a bare address is known by the usual endings only, so a file name (SKILL.md) stays allowed; upgrade by adding an ending.
+const WEB_ADDRESS = /:\/\/|\bwww\.|[\p{L}\d-]\.(?:com|hu|io|net|org|eu|dev|app|ai|info|me|co)(?![\p{L}\d])/iu
+
+/** Why the summary is refused, or null. A hidden character is refused here, not shown as a code. */
+export function summaryProblem(v: unknown): string | null {
+  if (typeof v !== 'string' || !v.trim()) return 'summary must be a non-empty text'
+  if ([...v].length > SUMMARY_MAX_CHARS) return `summary must be at most ${SUMMARY_MAX_CHARS} characters`
+  const plain = v.replace(/\\/g, '')
+  if (oneLine(plain) !== plain) return 'summary must be one line without control, invisible or special space characters'
+  return WEB_ADDRESS.test(v) ? 'summary must not contain a web address' : null
 }
 
 type GromzoPost = (approval: Approval, lang: ApprovalLang) => Promise<unknown>
@@ -95,7 +181,7 @@ const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approva
 /** gromzoSource: which switch says this install has Gromzo, null for none (a proposal is filed either way). post: the
  *  Gromzo post (a seam for the tests); it never blocks the filing, and its outcome goes back with it. */
 export function fileScheduleChange(body: unknown, requestedBy: string, lang: ApprovalLang, gromzoSource: string | null = null, post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
-  if (!isObj(body) || typeof body.task !== 'string' || !isObj(body.changes)) return { status: 400, body: { error: 'body must be {"task": "<name>", "changes": {<field>: <value>, ...}}' } }
+  if (!isObj(body) || typeof body.task !== 'string' || !isObj(body.changes)) return { status: 400, body: { error: 'body must be {"task": "<name>", "changes": {<field>: <value>, ...}, "summary": "<one line, optional>"}' } }
   const task = body.task
   if (!task || sanitizeScheduleName(task) !== task) return { status: 400, body: { error: 'task must be an existing task name' } }
   const current = readScheduledTask(task)
@@ -117,6 +203,11 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
   const problem = scheduleUpdateProblem(changes as ScheduleUpdate)
   if (problem) return { status: problem.status, body: { error: problem.error } }
   const spec: ScheduleChangeSpec = { task, base_hash: current.contentHash, changes: { ...changes } }
+  if (body.summary !== undefined) {
+    const wrong = summaryProblem(body.summary)
+    if (wrong) return { status: 400, body: { error: wrong } }
+    spec.summary = body.summary as string
+  }
   let bytes: Buffer | null = null
   if (typeof changes.preCheck === 'string') {
     bytes = preCheckBytes(task, changes.preCheck)
@@ -129,13 +220,13 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
   const id = randomUUID()
   const now = Math.floor(Date.now() / 1000)
   const timeoutAt = now + SCHEDULE_CHANGE_TIMEOUT_S
-  const description = renderScheduleChange(spec, current as unknown as Record<string, unknown>, hash, lang, bytes)
+  const description = renderScheduleChange(spec, current as unknown as Record<string, unknown>, requestedBy, hash, lang, bytes)
   // GSCHEDCHGKIND1223 (Samu 51564): with Gromzo, a proposal whose card mxd would refuse as too large is refused here. It
   // is never cut: the owner approves only what is shown in full.
   if (gromzoSource !== null) {
     const size = gromzoRowBytes({ title: GROMZO_KINDS[SCHEDULE_CHANGE_CATEGORY].title[lang], body: scheduleChangeCardBody(description, timeoutAt, lang), spec_hash: hash })
     if (size > MXD_ROW_MAX_BYTES) {
-      return { status: 400, body: { error: `The proposal is ${size} bytes on the owner's Gromzo card, over its ${MXD_ROW_MAX_BYTES} byte limit; the owner must see all of it (the stored and the proposed values, and the preCheck script), so it is not proposed`, size, limit: MXD_ROW_MAX_BYTES } }
+      return { status: 400, body: { error: `The proposal is ${size} bytes on the owner's Gromzo card, over its ${MXD_ROW_MAX_BYTES} byte limit; the owner must see all of it (the changed lines, the command and the preCheck script), so it is not proposed`, size, limit: MXD_ROW_MAX_BYTES } }
     }
   }
   // The count and the insert in one synchronous transaction (the agent_create lesson, Dani 81221).

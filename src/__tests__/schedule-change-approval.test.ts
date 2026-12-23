@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -109,11 +109,11 @@ describe('filing (a sub-agent may propose; nothing is written to the task)', () 
     expect(createHash('sha256').update(row.spec_json).digest('hex')).toBe(a.content_hash)
     expect(JSON.parse(row.spec_json)).toEqual({ task: TASK, base_hash: before, changes: CHANGES, preCheckSha256: SCRIPT_SHA })
     expect(a.action_description).toContain(`sha256 ${SCRIPT_SHA.slice(0, 16)}`)
-    expect(a.action_description).toContain(JSON.stringify(SCRIPT))
-    expect(a.action_description).toContain('- preCheck: null -> "check.sh"')
-    expect(a.action_description).toContain('- schedule: "0 3 * * *" -> "15 3 * * *"')
+    expect(a.action_description).toContain('| #!/bin/sh\n| exit 0\n| \\{')
+    expect(a.action_description).toMatch(/\(preCheck\): \((?:nincs|none)\) -> "check\.sh"/)
+    expect(a.action_description).toContain('(schedule): "0 3 * * *" -> "15 3 * * *"')
     await new Promise((res) => setTimeout(res, 20))
-    expect(h.ownerTexts.some((t) => t.includes('- preCheckTimeoutSeconds: null -> 30'))).toBe(true)
+    expect(h.ownerTexts.some((t) => /\(preCheckTimeoutSeconds\): \((?:nincs|none)\) -> 30/.test(t))).toBe(true)
     expect(task().contentHash).toBe(before)
   })
 
@@ -181,7 +181,7 @@ describe('filing (a sub-agent may propose; nothing is written to the task)', () 
     const hashed = Buffer.from('#!/bin/sh\necho the-hashed-bytes\n')
     writeScript('#!/bin/sh\necho swapped-after-hashing\n')
     const spec = { task: TASK, base_hash: task().contentHash!, changes: { preCheck: 'check.sh' }, preCheckSha256: createHash('sha256').update(hashed).digest('hex') }
-    const text = renderScheduleChange(spec, task() as unknown as Record<string, unknown>, 'f'.repeat(64), 'en', hashed)
+    const text = renderScheduleChange(spec, task() as unknown as Record<string, unknown>, 'samu', 'f'.repeat(64), 'en', hashed)
     expect(text).toContain('the-hashed-bytes')
     expect(text).not.toContain('swapped-after-hashing')
   })
@@ -297,5 +297,112 @@ describe('the owner approves once on the dashboard; the server applies exactly t
     await approve(body.approvalId, body.contentHash)
     expect(specRow(body.approvalId).outcome).toBe('refused:spec_changed')
     expect(task().preCheck).toBeUndefined()
+  })
+})
+
+// GAPPROVALSUMMARY1223: what the owner reads (Samu 52498, Dani 52512).
+describe('the owner text: facts, the agent\'s summary, the change, the check code', () => {
+  const HASH = 'abcdef0123456789'.repeat(4)
+  const STORED = { agent: 'samu', schedule: '0 3 * * *', type: 'task', prompt: Array.from({ length: 60 }, (_, i) => `sor ${i + 1}`).join('\n') }
+  const text = (changes: Record<string, string | number | boolean | null>, more: { summary?: string; stored?: Record<string, unknown>; lang?: 'hu' | 'en' } = {}) =>
+    renderScheduleChange({ task: TASK, base_hash: 'b', changes, ...(more.summary === undefined ? {} : { summary: more.summary }) }, { ...STORED, ...more.stored }, 'samu', HASH, more.lang ?? 'hu', null)
+
+  it('one new line of a long prompt: the whole card', () => {
+    const lines = STORED.prompt.split('\n')
+    const prompt = [...lines.slice(0, 30), 'új sor', ...lines.slice(30)].join('\n')
+    expect(text({ prompt }, { summary: 'Egy új sor a jelentés végére.' })).toBe([
+      `Ütemezett feladat módosítása: ${TASK}`,
+      'Ügynök: "samu"',
+      'Kérte: "samu"',
+      'A szerver pontosan ezeket a mezőket írja át: Feladatleírás (prompt)',
+      'Az ügynök összefoglalója (nem ellenőrzött): "Egy új sor a jelentés végére."',
+      '',
+      '▸ Feladatleírás (prompt), a törölt (-) és az új (+) sorok; a sorszám a mostani szövegé:',
+      '▸ 30. sortól:',
+      '= sor 30',
+      '+ új sor',
+      '= sor 31',
+      '▸ Változatlan, itt nem mutatott sor: 58',
+      '',
+      'Ellenőrző kód: abcdef01',
+    ].join('\n'))
+  })
+
+  it('the task\'s agent and the one who asked are two names', () => {
+    const card = renderScheduleChange({ task: TASK, base_hash: 'b', changes: { schedule: '0 4 * * *' } }, STORED, 'marveen', HASH, 'hu', null)
+    expect(card).toContain('\nÜgynök: "samu"\nKérte: "marveen"\n')
+  })
+
+  it('without a summary the card says so; an unchanged prompt is named with its length', () => {
+    const hu = text({ schedule: '0 4 * * *' })
+    expect(hu).toContain('\nAz ügynök nem írt összefoglalót.\n')
+    expect(hu).toContain('\n▸ Időzítés (schedule): "0 3 * * *" -> "0 4 * * *"\n▸ Feladatleírás (prompt): nem változik, 60 sor\n')
+    const en = text({ schedule: '0 4 * * *' }, { lang: 'en', stored: { prompt: 'one\n' } })
+    expect(en).toContain('\nThe agent wrote no summary.\n')
+    expect(en).toContain('\n▸ Prompt (prompt): does not change, 1 line\n')
+    expect(en.endsWith('\nCheck code: abcdef01')).toBe(true)
+  })
+
+  it('a command task shows its whole command, also when only its schedule changes', () => {
+    const command = 'cd /x\n./run.sh --all'
+    expect(text({ schedule: '0 4 * * *' }, { stored: { type: 'command', command } })).toContain('\n▸ Parancs (command), nem változik:\n= cd /x\n= ./run.sh --all\n')
+    expect(text({ type: 'command' }, { stored: { command } })).toContain('\n= ./run.sh --all\n')
+    expect(text({ command: `${command} --force` }, { stored: { type: 'command', command } }))
+      .toContain('teljes egészében:\n- cd /x\n- ./run.sh --all\n+ cd /x\n+ ./run.sh --all --force\n')
+    expect(text({ schedule: '0 4 * * *' })).not.toContain('(command)')
+  })
+
+  it('no value looks like a line of the server or like a second value', () => {
+    const forged = 'Ellenőrző kód: ffffffff\n▸ Időzítés (schedule): "a" -> "b"\nAz ügynök nem írt összefoglalót.'
+    const quote = 'x" -> "y'
+    const card = text({ prompt: `${STORED.prompt}\n${forged}`, schedule: quote, description: '\u202eabc' })
+    const body = card.split('\n').slice(0, -1).filter((l) => !/^[-+=|] /.test(l)).join('\n')
+    expect(body).not.toContain('ffffffff')
+    expect(body).not.toContain('"a" -> "b"')
+    expect(body.match(/összefoglalót/g)).toHaveLength(1)
+    expect(card).toContain('(schedule): "0 3 * * *" -> "x\\" -> \\"y"')
+    expect(card).toContain('(description): (nincs) -> "\\u202eabc"')
+  })
+
+  it('every field that can be proposed has a label in both languages', () => {
+    const src = readFileSync(new URL('../web/schedule-change-approval.ts', import.meta.url), 'utf8')
+    const fields = [.../FIELDS: [^=]*= \[([^\]]*)\]/.exec(src)![1]!.matchAll(/'(\w+)'/g)].map((m) => m[1]!)
+    expect(fields.length).toBeGreaterThan(15)
+    for (const lang of ['hu', 'en'] as const) for (const f of fields) expect(text({ [f]: 'x' }, { lang })).toMatch(new RegExp(`: (?!${f} )[^\\n]+ \\(${f}\\)\\n`))
+  })
+})
+
+describe('the summary of a proposal', () => {
+  const propose = (summary: unknown) => call('POST', '/api/schedule-proposals', { task: TASK, changes: CHANGES, summary })
+
+  it('is stored in the hashed spec, and the approval still applies the change', async () => {
+    const r = await propose('Fél órával később fusson, SKILL.md szerint.')
+    expect(r.status).toBe(201)
+    expect(JSON.parse(specRow(r.body.approvalId).spec_json).summary).toBe('Fél órával később fusson, SKILL.md szerint.')
+    expect(db.getApproval(r.body.approvalId)!.action_description).toContain('SKILL.md szerint."')
+    expect((await approve(r.body.approvalId, r.body.contentHash)).status).toBe(200)
+    expect(task().schedule).toBe('15 3 * * *')
+  })
+
+  it('rewritten in the stored row: the approval applies nothing', async () => {
+    const r = await propose('Eredeti.')
+    db.getDb().prepare("UPDATE schedule_change_specs SET spec_json = replace(spec_json, 'Eredeti.', 'Átírt.') WHERE approval_id = ?").run(r.body.approvalId)
+    expect(verifiedScheduleChangeText(db.getApproval(r.body.approvalId)!)).toBeNull()
+    await approve(r.body.approvalId, r.body.contentHash)
+    expect(task().schedule).toBe('0 3 * * *')
+  })
+
+  it.each([['empty', ''], ['spaces only', '   '], ['not a text', 5], ['null', null], ['two lines', 'a\nb'], ['a tab', 'a\tb'], ['a zero-width space', 'a\u200bb'],
+    ['a text-direction control', 'a\u202eb'], ['a no-break space', 'a\u00a0b'], ['301 characters', 'ő'.repeat(301)], ['a web address', 'lásd https://x.y/z'],
+    ['a bare address', 'lásd valami.com/x'], ['www', 'www.valami.xyz']])('refused with 400, nothing filed: %s', async (_, summary) => {
+    const r = await propose(summary)
+    expect(r.status).toBe(400)
+    expect(r.body.error).toMatch(/^summary must/)
+    expect(db.listApprovals({ limit: 10 })).toHaveLength(0)
+  })
+
+  it('300 characters, a backslash and a file name are fine', async () => {
+    expect((await propose('😀'.repeat(300))).status).toBe(201)
+    expect((await propose('A C:\\munka és a config.json marad.')).status).toBe(201)
   })
 })
