@@ -58,7 +58,8 @@
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
 //     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
-//     (`pip {install,x}`, `npm $X x`, `echo install x | xargs npm`) is DENIED. The list holds
+//     (`pip {install,x}`, `npm $X x`, `echo install x | xargs npm`) is DENIED. So is what a workspace word hands
+//     on (`yarn workspace a add x`) and, for npx and the like, the word after an option they do not know. The list holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
 //     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
@@ -414,7 +415,7 @@ const NPM_INSTALL = { npm: new Set(['install', 'i', 'in', 'ins', 'inst', 'insta'
 // (`pnpm add -w x`, `npm install -p x`). npm 11 and pip 26.3 from their own parsers, uv and bun from their help (`-p` is uv pip's --python).
 const words = (s) => new Set(s.split(/\s+/))
 const NPM_VALUE = words(`-C --prefix -w --workspace -c --call -L --location -m --message --access --also --audit-level
-  --auth-type --before --browser --ca --cache --cache-max --cache-min --cafile --cert --cidr --cpu --depth --diff
+  --auth-type --before --ca --cache --cache-max --cache-min --cafile --cert --cidr --cpu --depth --diff
   --diff-dst-prefix --diff-src-prefix --diff-unified --editor --expect-result-count --fetch-retries --fetch-retry-factor
   --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout --git --globalconfig --heading --https-proxy --include
   --init-author-email --init-author-name --init-author-url --init-license --init-module --init-version --install-strategy
@@ -526,6 +527,16 @@ const verbsOf = (cmd) => (isPip(cmd) ? words('install download wheel lock') : VE
 // `pip --timeout 60 install x` was read as the subcommand `60`, which installs nothing.
 const PLAIN_FLAG = /^-[gqsvy]+$|^--(?:no-.*|global|quiet|silent|verbose|yes)$/
 const mayTakeValue = (o) => !!o?.startsWith('-') && o !== '--' && !o.includes('=') && !PLAIN_FLAG.test(o)
+// The options npm's own table reads as plain switches (npm 10.9), so no value follows; and the runners' own.
+const NPM_SWITCH = words(`--all --allow-same-version --audit --bin-links --color --commit-hooks --description --dev --dry-run
+  --engine-strict --expect-results --force --foreground-scripts --format-package-lock --fund --git-tag-version --global-style
+  --if-present --ignore-scripts --include-staged --include-workspace-root --install-links --json --legacy-bundling
+  --legacy-peer-deps --link --long --offline --omit-lockfile-registry-resolved --optional --package-lock --package-lock-only
+  --parseable --prefer-dedupe --prefer-offline --prefer-online --production --progress --provenance --read-only
+  --rebuild-bundle --save --save-bundle --save-dev --save-exact --save-optional --save-peer --save-prod --shrinkwrap
+  --strict-peer-deps --strict-ssl --timing --unicode --update-notifier --usage --version --versions --workspaces
+  --workspaces-update --help --local --porcelain --readonly --iwr -a -d -dd -ddd -f -l -h -S -B -D -E -O -P -ws`)
+const RUNNER_SWITCH = { bun: words('--bun -b'), bunx: words('--bun -b'), pnpm: words('--shell-mode -c'), pnpx: words('--shell-mode -c') }
 // -> the args once per word that may be the subcommand and is one of `verbs`, that word first; none: the args as they are.
 function readings(args, values, verbs) {
   const out = []
@@ -553,6 +564,21 @@ function packageTool(cmd, args) {
   const py = /^python[0-9.]*$/.test(cmd) ? pythonRuns(args) : null
   const name = py && basename(py.word).replace(/\.__main__$/, '')
   return name && /^(?:pip[0-9.]*|pipx|uvx?)$/.test(name) ? [name, py.rest] : [cmd, args]
+}
+// A workspace word hands the rest of the line to the tool itself: `yarn workspace <name> <cmd>`, `yarn workspaces foreach
+// <cmd>`, `pnpm recursive <cmd>`. -> the args as they are, and once per such word without what stands up to <cmd>.
+// One inside another more than `deep` times is denied.
+const HANDS_ON = { yarn: words('workspace workspaces'), pnpm: words('recursive multi m') }
+function toolLines(cmd, args, deep = 2) {
+  const out = [args]
+  if (!HANDS_ON[cmd]) return out
+  for (const [word, ...rest] of readings(args, VALUES[cmd], HANDS_ON[cmd])) {
+    if (!HANDS_ON[cmd].has(word)) continue
+    if (!deep) throw new BudgetExceeded()
+    const at = cmd === 'yarn' ? rest.findIndex((a, k) => !a.startsWith('-') && !VALUES.yarn.has(rest[k - 1])) : -1
+    out.push(...toolLines(cmd, at === -1 ? rest : rest.toSpliced(at, 1), deep - 1))
+  }
+  return out
 }
 // `deno run|compile|x <script>` runs the first positional; `deno install|i|add|cache <specs>` fetches every one;
 // `deno <script>` is `deno run <script>`. An `npm:` name passes only as a listed package; a URL, `jsr:` or `data:`
@@ -585,8 +611,11 @@ function computedSubcommand(word, cmd, args) {
     if (py && (py.module ? COMPUTED.test(py.word) : LIST_WORD.test(py.word) && JUDGED_TOOL.test(py.word))) return py.word
     ;[cmd, args] = packageTool(cmd, args)
   }
+  if (!valuesOf(cmd) || ['npx', 'uvx', 'bunx', 'pnpx'].includes(cmd)) return null
+  return toolLines(cmd, args).map((line) => computedIn(cmd, line)).find((w) => w !== null) ?? null
+}
+function computedIn(cmd, args) {
   const values = valuesOf(cmd)
-  if (!values || ['npx', 'uvx', 'bunx', 'pnpx'].includes(cmd)) return null
   // the word after these is a subcommand too
   const nested = { uv: ['pip', 'tool'], yarn: ['global'] }[cmd] ?? []
   for (const [k, a] of args.entries()) {
@@ -602,7 +631,7 @@ function computedSubcommand(word, cmd, args) {
 // home }; the steering checks run only when a name passes because it is on the owner's list.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   ;[cmd, args] = packageTool(cmd, args)
-  for (const r of verbsOf(cmd) ? readings(args, valuesOf(cmd), verbsOf(cmd)) : [args]) {
+  for (const r of verbsOf(cmd) ? toolLines(cmd, args).flatMap((line) => readings(line, valuesOf(cmd), verbsOf(cmd))) : [args]) {
     const pkg = packageIn(cmd, r, cwds, allowed, env, ctx)
     if (pkg !== null) return pkg
   }
@@ -645,23 +674,29 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
     }
   }
   if (execArgs) {
-    // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
-    const at = execArgs.findIndex((a, k) => !a.startsWith('-') && !values.has(execArgs[k - 1]) && execArgs[k - 1] !== '-p')
-    const own = at === -1 ? execArgs : execArgs.slice(0, at)
-    if (own.includes('--no-install') || own.includes('--no')) return null
-    const pkgs = []
-    for (let k = 0; k < own.length; k++) {
-      if (['-p', '--package'].includes(own[k])) pkgs.push(own[++k] ?? '')
-      else if (own[k].startsWith('--package=')) pkgs.push(own[k].slice(10))
+    // npx takes the word after an option it does not know as that option's value (npx-cli.js), so the package may be
+    // the next one: read once with that word as the package and once without it
+    for (let rest = execArgs; ;) {
+      // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
+      const at = rest.findIndex((a, k) => !a.startsWith('-') && !values.has(rest[k - 1]) && rest[k - 1] !== '-p')
+      const own = at === -1 ? rest : rest.slice(0, at)
+      if (own.includes('--no-install') || own.includes('--no')) return null
+      const pkgs = []
+      for (let k = 0; k < own.length; k++) {
+        if (['-p', '--package'].includes(own[k])) pkgs.push(own[++k] ?? '')
+        else if (own[k].startsWith('--package=')) pkgs.push(own[k].slice(10))
+      }
+      // `npm exec -c "<cmd> ..."` runs <cmd>: a package unless it is a local bin (Samu B6)
+      const call = optValue(own, ['-c', '--call'])
+      const first = at === -1 ? (call ? call.trim().split(/\s+/)[0] : undefined) : rest[at]
+      if (!pkgs.length && first !== undefined
+        && !(cmd !== 'pnpm' && cmd !== 'yarn' && !first.includes('@', 1) && localBin(basename(first), cwds))) pkgs.push(first)
+      const bad = pkgs.find((p) => !npmOk(p))
+      if (bad !== undefined) return bad
+      const before = rest[at - 1]
+      if (!mayTakeValue(before) || NPM_SWITCH.has(before) || RUNNER_SWITCH[cmd]?.has(before)) return null
+      rest = rest.toSpliced(at, 1)
     }
-    // `npm exec -c "<cmd> ..."` runs <cmd>: a package unless it is a local bin (Samu B6)
-    const call = optValue(own, ['-c', '--call'])
-    const first = at === -1 ? (call ? call.trim().split(/\s+/)[0] : undefined) : execArgs[at]
-    if (!pkgs.length && first !== undefined) {
-      if (cmd !== 'pnpm' && cmd !== 'yarn' && !first.includes('@', 1) && localBin(basename(first), cwds)) return null
-      pkgs.push(first)
-    }
-    return pkgs.find((p) => !npmOk(p)) ?? null
   }
   if (NPM_INSTALL[cmd]) {
     const pos = positionals(args, values)
@@ -1550,6 +1585,72 @@ function markGroupBars(text) {
 }
 
 
+// commandIndex finds a command behind `NAME=value`. The shell also runs the one behind an array, glued to its `)` or not
+// and over several lines, behind `NAME+=` and `NAME[i]=`, and in zsh behind `1=`; and a value that only begins with a
+// quoted `(` opens no array (measured with zsh 5.9 and bash 3.2). -> the text with each such assignment written as
+// `NAME=`, blanks in place of the rest (same length), or null when no word follows one. skip: the here-document bodies.
+const ASSIGN_HEAD = /(\w+)(\[[^\n]*?\])?(\+?)=/y
+const WORD_BEHIND = /[ \t]*[^\s;&|)]/y
+function plainAssignments(text, skip = []) {
+  const n = text.length
+  const out = text.split('')
+  let found = false
+  // past the quoted or escaped text at i, or i when there is none
+  const pastQuote = (i) => {
+    const c = text[i]
+    if (c === '\\') return i + 2
+    if (c !== "'" && c !== '"') return i
+    // `$'a\'b'`; but no `\$'a\'`, and no lifted substitution (`$$$`) with a quote behind it
+    const escapes = c === '"' || /(?:^|[^\\$])(?:\\\\)*\$$/.test(text.slice(Math.max(0, i - 9), i))
+    let j = i + 1
+    while (j < n && text[j] !== c) j += escapes && text[j] === '\\' ? 2 : 1
+    return j + 1
+  }
+  const lineEnd = (i) => { const e = text.indexOf('\n', i); return e === -1 ? n : e }
+  const comment = (i) => text[i] === '#' && /[\s;&|(]/.test(text[i - 1] ?? ' ')
+  // past the `)` that closes the `(` at i
+  const pastGroup = (i) => {
+    let depth = 0
+    for (let j = i; j < n;) {
+      if (comment(j)) { j = lineEnd(j); continue }
+      const q = pastQuote(j)
+      if (q !== j) { j = q; continue }
+      if (text[j] === '(') depth++
+      else if (text[j] === ')' && --depth === 0) return j + 1
+      j++
+    }
+    return n
+  }
+  let start = true
+  for (let i = 0; i < n;) {
+    const body = skip.find(([a, z]) => i >= a && i < z)
+    if (body) { i = body[1]; start = true; continue }
+    if (comment(i)) { i = lineEnd(i); continue }
+    ASSIGN_HEAD.lastIndex = i
+    const m = start ? ASSIGN_HEAD.exec(text) : null
+    if (m) {
+      const value = i + m[0].length
+      const array = text[value] === '('
+      let end = array ? pastGroup(value) : value
+      while (!array && end < n && !/[\s;&|<>()]/.test(text[end])) { const q = pastQuote(end); end = q === end ? end + 1 : q }
+      const noValue = array || /^\$?["'\\]+\(/.test(text.slice(value, end))
+      if (noValue || m[2] !== undefined || m[3] !== '' || /^\d/.test(m[1])) {
+        out.fill(' ', i, noValue ? end : value)
+        const at = noValue ? i : value - m[1].length - 1
+        for (const [k, c] of [...`${m[1].replace(/^\d/, '_')}=`].entries()) out[at + k] = c
+        WORD_BEHIND.lastIndex = end
+        found ||= WORD_BEHIND.test(text)
+      }
+      i = end
+      continue
+    }
+    const q = pastQuote(i)
+    start = q === i && /[\s;&|(){}!]/.test(text[i])
+    i = q === i ? i + 1 : q
+  }
+  return found ? out.join('') : null
+}
+
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
 // cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
@@ -1574,6 +1675,8 @@ function textsOf(command, cmdVars = null) {
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
     const hereAt = lift.bodies ?? []
+    const plain = plainAssignments(lift.stripped, hereAt)
+    if (plain !== null) queue.push({ text: plain, depth: depth + 1, zsh })
     const read = caseBranches(zsh ? markGroupBars(lift.stripped) : lift.stripped, hereAt)
     const quoted = shellSegments(read)
     const segs = quoted
@@ -1961,12 +2064,15 @@ export function autoLoadPlace(p, home) {
 
 // A package-manager config written in the command (`npm config set registry x && npm i -g <listed>`): the list
 // precondition (Samu 47828).
+// npm takes `config` by any beginning only it has, and `set` is `config set` (npm 10.9 and pnpm 10.32, their command tables)
+const CONFIG_WORDS = { npm: words('config confi conf con c set'), pnpm: words('config c set') }
 function writesPkgConfig(p) {
   const [cmd, args] = packageTool(p.cmd, p.args)
   const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(cmd) || isPip(cmd)
-  if (pm && readings(args, valuesOf(cmd), words('config')).some((r) => {
+  const verbs = CONFIG_WORDS[cmd] ?? words('config')
+  if (pm && toolLines(cmd, args).flatMap((line) => readings(line, valuesOf(cmd), verbs)).some((r) => {
     const pos = positionals(r, valuesOf(cmd))
-    return pos[0] === 'config' && !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? '')
+    return verbs.has(pos[0]) && (pos[0] === 'set' || !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? ''))
   })) return true
   return [...p.outs, ...(writerDests(p) ?? [])].some((w) => w !== null && CONFIG_WRITE_NAME.test(basename(String(w))))
 }
@@ -2077,6 +2183,7 @@ function decideByValue(command, cwd, opts) {
 
 function decideOnce(command, cwd, opts, readVarCmd, info) {
   try { return judgeOnce(command, cwd, opts, readVarCmd, info) } catch (e) {
+    if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (workspace words in a row). Run the last one in a call of its own.')
     if (!(e instanceof TooManyValues)) throw e
     return deny(`a name or a word of the command stands for more values than the gate reads (${MAX_VALUES}): loops, brace groups or \`+=\` that multiply. Write the paths out, or split the command.`)
   }
