@@ -558,6 +558,21 @@ def _read_json_object(path):
     return data if isinstance(data, dict) else {}
 
 
+def _broken_file(path, usable):
+    """True when `path` is there but cannot be read, or `usable(bytes)` is false or raises. A missing file is not broken."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        return not usable(raw)
+    except Exception:
+        return True
+
+
 def _env_file_value(key):
     """The first non-empty `KEY=` value of the install's .env, unquoted, or ''."""
     try:
@@ -587,9 +602,19 @@ def _main_agent_login():
       'host'  -- surely the host's own login, the one the usage endpoint is asked with
       'fleet' -- the fleet setup-token. channels.sh hands it over in the shared mode too, and Claude Code spends a
                  passed token even next to a login file (measured on 2.1.354, valid and expired file alike)
-      'other' -- its own config dir, an API key, a custom provider, or a plan that may be rotated in
+      'other' -- its own config dir, an API key, a custom provider, or a plan that may be rotated in; also when one of
+                 these files is there but broken: the running main agent may still be on what it said before
     Presence only: no token value leaves this function."""
-    config = _read_json_object(os.path.join(AGENTS_DIR, _main_agent_id(), "agent-config.json"))
+    config_path = os.path.join(AGENTS_DIR, _main_agent_id(), "agent-config.json")
+
+    def is_object(raw):
+        return isinstance(json.loads(raw.decode("utf-8")), dict)
+
+    if (_broken_file(ENV_PATH, lambda raw: True)  # any bytes will do: _env_file_value reads past a stray one
+            or _broken_file(OVERRIDES_PATH, is_object) or _broken_file(config_path, is_object)
+            or _broken_file(SETUP_TOKEN_PATH, lambda raw: not raw or raw.decode("utf-8").strip())):  # empty = none, as in channels.sh
+        return "other"
+    config = _read_json_object(config_path)
     if _setting("MAIN_AGENT_CONFIG_DIR") or config.get("customProvider") or config.get("authMode", "shared") != "shared":
         return "other"
     if _env_file_value("CLAUDE_CODE_OAUTH_TOKEN") or _read_setup_token():
@@ -824,7 +849,15 @@ def _read_claude_mod(max_age_minutes, now_utc=None):
 
     Only the main agent's file: another agent may spend another login. The age is that of the numbers, by the rule of
     sourceDataSec in src/web/quota.ts: the last event while a turn runs, else the end of the last turn. The file itself
-    is rewritten every minute by an idle session too. A window that has reset is dropped."""
+    is rewritten every minute by an idle session too. A window that has reset is dropped. A file of another shape is no
+    reading, so the next source is asked."""
+    try:
+        return _claude_mod_reading(max_age_minutes, now_utc)
+    except Exception:
+        return None, None
+
+
+def _claude_mod_reading(max_age_minutes, now_utc):
     agent = _main_agent_id()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", agent):
         return None, None
@@ -840,7 +873,7 @@ def _read_claude_mod(max_age_minutes, now_utc=None):
     if not isinstance(measured_ms, (int, float)) or isinstance(measured_ms, bool):
         return None, None
     age_minutes = (now_ts - measured_ms / 1000.0) / 60.0
-    if age_minutes < 0 or age_minutes > max_age_minutes:
+    if not 0 <= age_minutes <= max_age_minutes:  # a NaN age fails it too
         return None, None
     windows = {}
     for reading in (data.get("usage") or {}).get("rateLimits") or []:
@@ -848,7 +881,9 @@ def _read_claude_mod(max_age_minutes, now_utc=None):
             continue
         used = reading.get("percentUsed")
         resets_epoch = _parse_iso_to_epoch(reading.get("resetsAt"))
-        if not isinstance(used, (int, float)) or isinstance(used, bool) or resets_epoch is None or resets_epoch <= now_ts:
+        if not isinstance(used, (int, float)) or isinstance(used, bool) or not math.isfinite(used):
+            continue
+        if resets_epoch is None or resets_epoch <= now_ts:
             continue
         windows[reading["kind"]] = {"used_percent": used, "resets_at": resets_epoch}
     return (windows, age_minutes) if windows else (None, None)

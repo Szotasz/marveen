@@ -84,7 +84,11 @@ Where the numbers come from:
   at most 10 minutes old and with its 5-hour window, and last, with the fleet token, one small Messages call for its rate-limit headers: at most
   96 calls a day on the task's default 15-minute schedule. A reading
   with only the weekly window stands when nothing after it answers. These sources carry no Opus or Sonnet weekly window;
-  the snapshot names what it does not see (`windows_not_seen`).
+  the snapshot names what it does not see (`windows_not_seen`). A settings file of the main agent that is there but
+  broken or unreadable counts as "not surely the host login". The statusLine block counts only when it was written from the
+  install root. A terminal session the owner opens in that folder on the host's login writes the same block, so its
+  numbers can pass for the main agent's for up to 10 minutes. For the gate on background work, usable readings of every
+  plan in use (`store/claude-plans-state.json`) come before the observer file and the statusLine block.
 - **Named subscription**: `store/claude-plans-state.json`. The plan rotation writes it (the active plan's reading, and
   the live probe of idle token plans), and so does the per-plan probe below. A plan with no fresh numbers gets no
   percentage notice.

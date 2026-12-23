@@ -1423,8 +1423,9 @@ class TestMainAgentLogin(unittest.TestCase):
             "rate_limits": {k: {"used_percentage": 33, "resets_at": 4070908800} for k in kinds}}))
 
     def _collect(self, env="", entry=None, usage_status=200, **kw):
-        """(result, who was asked with which token)"""
-        self._write(".env", env)
+        """(result, who was asked with which token); with env None the .env is left as it is"""
+        if env is not None:
+            self._write(".env", env)
         calls = []
 
         def urlopen(req, timeout=10):
@@ -1509,6 +1510,39 @@ class TestMainAgentLogin(unittest.TestCase):
                 self.assertIn("not asked", result["auth_error"])
                 for rel in files:
                     os.remove(self._path(rel))
+
+    def _assert_broken_is_not_host(self, rel, *contents):
+        """Each content of the file, and a folder in its place (a file that cannot be read, for root too)."""
+        path = self._path(rel)
+        for content in (*contents, None):
+            with self.subTest(content):
+                if content is None:
+                    os.mkdir(path)
+                else:
+                    with open(path, "wb") as f:
+                        f.write(content)
+                result, calls, _ = self._collect(None)
+                self.assertEqual((calls, result["source"]), ([], "estimate"))
+                self.assertIn("not asked", result["auth_error"])
+                (os.rmdir if content is None else os.remove)(path)
+        self.assertEqual(self._collect(None)[0]["source"], "authoritative")  # a missing file changes nothing
+
+    def test_a_broken_agent_config_is_not_the_host_login(self):
+        self._assert_broken_is_not_host("agents/marveen/agent-config.json", b"{half", b"[]", b"", b"\xff\xfe")
+
+    def test_a_broken_overrides_file_is_not_the_host_login(self):
+        self._assert_broken_is_not_host("store/config-overrides.json", b"{half", b"[]", b"", b"\xff\xfe")
+
+    def test_a_broken_fleet_token_file_is_not_the_host_login(self):
+        self._assert_broken_is_not_host("store/.claude-oauth-token", b" \n", b"\xff\xfe")
+        self._write("store/.claude-oauth-token", "")  # empty: the launch takes it for none
+        self.assertEqual(self._collect(None)[0]["source"], "authoritative")
+
+    def test_an_unreadable_env_file_is_not_the_host_login(self):
+        self._assert_broken_is_not_host(".env")
+        with open(self._path(".env"), "wb") as f:
+            f.write(b"# \xe1\nMAIN_AGENT_ISOLATED_CONFIG=1\n")  # a stray byte in a comment does not make it unreadable
+        self.assertEqual(self._collect(None)[0]["source"], "authoritative")
 
     def test_the_dashboard_setting_wins_over_the_env_line(self):
         self._write("store/config-overrides.json", json.dumps({"MAIN_AGENT_CONFIG_DIR": ""}))
@@ -1623,6 +1657,27 @@ class TestMainAgentLogin(unittest.TestCase):
         self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers")
         self._write("store/mod-state/marveen.json", "{half")
         self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "ratelimit_headers")
+
+    def test_an_observer_file_of_another_shape_is_no_reading(self):
+        self._mod()
+        with open(self._path("store/mod-state/marveen.json"), encoding="utf-8") as f:
+            good = json.load(f)
+        limit = self.FIVE[0]
+        for name, change in {
+            "usage is a list": {"usage": [1]},
+            "rateLimits is a number": {"usage": {"rateLimits": 5}},
+            "history is a number": {"history": 5},
+            "kind is a list": {"usage": {"rateLimits": [{**limit, "kind": ["five_hour"]}]}},
+            "the percent is not a number": {"usage": {"rateLimits": [{**limit, "percentUsed": float("nan")}]}},
+            "the percent is beyond a float": {"usage": {"rateLimits": [{**limit, "percentUsed": 10 ** 400}]}},
+            "the time is not a number": {"history": [{"ts": float("nan"), "reason": "turn.complete:done"}]},
+        }.items():
+            with self.subTest(name):
+                self._write("store/mod-state/marveen.json", json.dumps({**good, **change}))
+                result, calls, _ = self._collect(self.FLEET_ENV)
+                self.assertEqual((calls, result["source"]), ([("headers", "ENV-SENTINEL")], "ratelimit_headers"))
+        self._statusline()
+        self.assertEqual(self._collect(self.FLEET_ENV)[0]["source"], "statusline")
 
     def test_the_plan_rotation_still_gets_the_host_login(self):
         self._mod()

@@ -77,10 +77,14 @@ export function snapshotFromPlansState(state: ClaudePlansState, nowMs: number): 
   return { source: PLANS_STATE_SOURCE, generatedAtMs: oldestMs, windows }
 }
 
+/** Trusted, but the numbers of one session, so of one plan only (QUOTAAUTHHOST1222). */
+const ONE_SESSION_SOURCES = ['mod', 'statusline']
+
 /**
- * The gate's snapshot. A trusted usage-latest.json reading is used as it is; when it is not trusted (rotation:
- * an estimate) the rotation side-car's fresh per-plan readings stand in, and when those are not usable either,
- * the usage-latest.json snapshot goes to the gate unchanged (today's behaviour: FAIL OPEN, the blind notice).
+ * The gate's snapshot. A trusted usage-latest.json reading is used as it is. When it is not trusted (rotation: an
+ * estimate), or comes from one session, the rotation side-car's fresh readings of every plan in use stand in; when
+ * those are not usable, the usage-latest.json snapshot goes to the gate unchanged (an untrusted one: FAIL OPEN, the
+ * blind notice).
  */
 export function readQuotaSnapshot(
   path: string = USAGE_SNAPSHOT_PATH,
@@ -93,7 +97,8 @@ export function readQuotaSnapshot(
   } catch {
     return null
   }
-  if (snapshot && (QUOTA_GATE.trustedSources as readonly string[]).includes((snapshot.source ?? '').toLowerCase())) return snapshot
+  const source = (snapshot?.source ?? '').toLowerCase()
+  if ((QUOTA_GATE.trustedSources as readonly string[]).includes(source) && !ONE_SESSION_SOURCES.includes(source)) return snapshot
   let fromPlans: QuotaSnapshot | null = null
   try {
     fromPlans = snapshotFromPlansState(plansState(), nowMs)

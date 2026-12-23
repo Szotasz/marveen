@@ -61,6 +61,31 @@ describe('readQuotaSnapshot', () => {
     usage({ source: 'authoritative', windows: { five_hour: { used_percent: 12, resets_at: resets } } })
     const snap = readQuotaSnapshot(file, NOW, () => { throw new Error('must not be read') })!
     expect(snap.source).toBe('authoritative')
+    for (const source of ['Authoritative', 'authoritative_cached', 'ratelimit_headers']) {
+      usage({ source, windows: { five_hour: { used_percent: 12, resets_at: resets } } })
+      expect(readQuotaSnapshot(file, NOW, () => state())!.source).toBe(source)   // usable plan readings do not replace it
+    }
+  })
+
+  it('one session\'s reading (mod, statusline) gives way to the readings of every plan in use', () => {
+    const own = { activePlanByAgent: { marveen: 'a', scout: 'b' }, plans: { a: plan(5, 21), b: plan(3, 95) }, fleet: undefined }
+    for (const source of ['mod', 'statusline', 'Mod']) {
+      usage({ source, windows: { five_hour: { used_percent: 21, resets_at: resets } } })
+      const snap = readQuotaSnapshot(file, NOW, () => state(own))!
+      expect(snap.source).toBe(PLANS_STATE_SOURCE)
+      expect(decideQuotaAction({ snapshot: snap, nowMs: NOW, workClass: 'background' })).toMatchObject({ action: 'defer', pressure: 95 })
+      // no plan in use, one plan's reading too old, or no readable side-car: the session's own reading stands, trusted
+      const unusable = [
+        () => state({ ...own, activePlanByAgent: {} }),
+        () => state({ ...own, plans: { a: plan(5, 21), b: plan(25, 95) } }),
+        () => { throw new Error('unreadable') },
+      ]
+      for (const plansState of unusable) {
+        const kept = readQuotaSnapshot(file, NOW, plansState)!
+        expect(kept.source).toBe(source)
+        expect(decideQuotaAction({ snapshot: kept, nowMs: NOW, workClass: 'background' })).toMatchObject({ action: 'run', pressure: 21 })
+      }
+    }
   })
 
   it('rotation: an estimate gives way to the fresh per-plan readings, else it goes through unchanged', () => {
