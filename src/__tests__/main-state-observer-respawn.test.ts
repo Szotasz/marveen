@@ -8,7 +8,7 @@
 //     never throws;
 //   - scripts/main-state-observer-env.sh, run in bash against a stub node writing to fd 3;
 //   - the two shell call sites, cut out of the real scripts and executed, plus source pins; the three in-process call
-//     sites, counted.
+//     sites, counted, each deciding the prefix before its reaps (review on #3761).
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -520,12 +520,49 @@ describe('channel-monitor.ts: all three in-process respawns pass the observer pr
     return out
   }
 
-  it('three call sites, each with stateObserverEnv: mainStateObserverRespawnEnv()', () => {
+  it('three call sites, each passing the stateObserverEnv decided before it', () => {
     const c = calls()
     expect(c).toHaveLength(3)
-    for (const body of c) expect(body).toMatch(/^\s*stateObserverEnv: mainStateObserverRespawnEnv\(\),$/m)
-    expect(src.match(/stateObserverEnv: mainStateObserverRespawnEnv\(\)/g)?.length).toBe(3)
+    for (const body of c) expect(body).toMatch(/^\s*stateObserverEnv,$/m)
+    expect(src.match(/const stateObserverEnv = mainStateObserverRespawnEnv\(\)/g)?.length).toBe(3)
+    expect(src.match(/mainStateObserverRespawnEnv\(\)/g)?.length).toBe(3)
   })
+
+  // Review on #3761: with the flag on and the CLI-version cache expired the decision runs `claude --version`
+  // synchronously (up to 10 s). It is taken next to the config and custom provider decisions, before the reaps that
+  // stop the running main agent, so a slow CLI does not lengthen the outage.
+  /** The body of the named function, up to its closing brace at column 0. */
+  function fnBody(name: string): string {
+    const start = src.search(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\(`))
+    expect(start, `${name} not found`).toBeGreaterThan(-1)
+    const end = src.indexOf('\n}\n', start + 1)
+    expect(end, `${name}: closing brace not found`).toBeGreaterThan(start)
+    return src.slice(start, end)
+  }
+
+  for (const [name, reaps] of [
+    ['respawnMainSessionFresh', true],
+    ['resumeMarveenSession', true],
+    ['respawnMarveenSessionFresh', false],
+  ] as const) {
+    it(`${name}: the observer decision comes right after the custom provider decision, before ${reaps ? 'the reaps and ' : ''}the command`, () => {
+      const body = fnBody(name)
+      const decide = 'const stateObserverEnv = mainStateObserverRespawnEnv()'
+      expect(body.split(decide)).toHaveLength(2)
+      const at = body.indexOf(decide)
+      const provider = body.indexOf('const customProviderEnv = mainCustomProviderLaunchEnv(')
+      expect(provider).toBeGreaterThan(-1)
+      expect(at).toBeGreaterThan(provider)
+      // only comment lines between the two decisions
+      expect(body.slice(provider, at).split('\n').slice(1).filter((l) => l.trim() && !l.trim().startsWith('//'))).toEqual([])
+      for (const reap of ['reapChannelOrphans(', 'reapDetachedChannelClaudes(']) {
+        const r = body.indexOf(reap)
+        if (reaps) expect(r, `${name} calls ${reap}`).toBeGreaterThan(at)
+        else expect(r, `${name} has no ${reap}`).toBe(-1)
+      }
+      expect(body.indexOf('buildMainSessionRespawnCmd({')).toBeGreaterThan(at)
+    })
+  }
 
   it('the builder inserts it right after the MARVEEN_MAIN_SESSION_ID line', () => {
     const id = src.indexOf('`&& export MARVEEN_MAIN_SESSION_ID=${shSingleQuote(')
