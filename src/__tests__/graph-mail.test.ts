@@ -6,16 +6,16 @@ import { parseCredentials } from '../graph-mail.js'
 // band against the live tenant; here we pin the parsing + validation contract.
 describe('parseCredentials', () => {
   const full = [
-    'TENANT_ID=3a682944-ae23-4489-b5ad-d2c7840c9458',
-    'CLIENT_ID=db39e644-2a24-4fc6-9690-5f75f7e6ed02',
+    'TENANT_ID=00000000-0000-4000-8000-000000000001',
+    'CLIENT_ID=00000000-0000-4000-8000-000000000002',
     'CLIENT_SECRET=xy~8Q~secretvalue',
     'MAILBOX=mailbox@example.com',
   ].join('\n')
 
   it('parses a well-formed credentials file', () => {
     const c = parseCredentials(full)
-    expect(c.tenantId).toBe('3a682944-ae23-4489-b5ad-d2c7840c9458')
-    expect(c.clientId).toBe('db39e644-2a24-4fc6-9690-5f75f7e6ed02')
+    expect(c.tenantId).toBe('00000000-0000-4000-8000-000000000001')
+    expect(c.clientId).toBe('00000000-0000-4000-8000-000000000002')
     expect(c.clientSecret).toBe('xy~8Q~secretvalue')
     expect(c.mailbox).toBe('mailbox@example.com')
   })
