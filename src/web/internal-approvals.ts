@@ -50,24 +50,25 @@ export function setAsideDeleted(path: string, label: string): void {
   renameSync(path, join(dir, basename(path)))
 }
 
-/** These two choose who receives a task's output: a message, so they keep the owner's button for everyone. */
-const RECEIVER_FIELDS: readonly string[] = ['telegramChatId', 'channelProvider']
+/** These keep the owner's button for everyone. A command and a preCheck run inside the dashboard process, outside every
+ *  tool hook; the other two choose who receives a task's output: a message. */
+const OWNER_ONLY_FIELDS: readonly string[] = ['command', 'preCheck', 'telegramChatId', 'channelProvider']
 
 /** The changed fields the caller may not change itself in log mode; empty when the change may run.
- *  mainSession (calledFromMainSession, the requester's name alone is not proof): only the receiver of the output waits
- *  for the owner's button; the main agent reviews the commands and prechecks it files, the sub-agents' too.
- *  Anyone else: a command and a preCheck run inside the dashboard process, outside every tool hook
- *  (SCHEDULE_OWNER_FIELDS), so an agent free to set them could also walk around the mail, post and payment gates. A
- *  committed script is no exception: it may only start an agent's own uncommitted helper. targetSession is
- *  another agent's pane. Handing its task over (`agent`, 'all' too), or rewriting the prompt of a task that is typed into
- *  a named pane, would deliver its own words to another agent as the operator's task. Free: timeoutMs; a preCheck that
- *  times out lets the task run, so preCheckTimeoutSeconds set to 1 would switch the preCheck off. */
+ *  mainSession (calledFromMainSession, the requester's name alone is not proof): only OWNER_ONLY_FIELDS wait for the
+ *  owner's button.
+ *  Anyone else: every SCHEDULE_OWNER_FIELDS change but timeoutMs. An agent free to set a command or a preCheck could
+ *  walk around the mail, post and payment gates. A committed script is no exception: it may only start an agent's own
+ *  uncommitted helper. targetSession is another agent's pane. Handing its task over (`agent`, 'all' too), or rewriting
+ *  the prompt of a task that is typed into a named pane, would deliver its own words to another agent as the operator's
+ *  task. Free: timeoutMs; a preCheck that times out lets the task run, so preCheckTimeoutSeconds set to 1 would switch
+ *  the preCheck off. */
 export function scheduleFieldsNeedingOwner(
   spec: { changes: Record<string, unknown> }, current: ScheduledTask | null, mainSession: boolean,
 ): string[] {
   const { changes } = spec
   const fields: string[] = changedScheduleOwnerFields(changes, current).filter((k) => k !== 'timeoutMs')
-  if (mainSession) return fields.filter((k) => RECEIVER_FIELDS.includes(k))
+  if (mainSession) return fields.filter((k) => OWNER_ONLY_FIELDS.includes(k))
   if ('agent' in changes && changes.agent !== current?.agent) fields.push('agent')
   if ('prompt' in changes && current?.targetSession) fields.push('prompt')
   return fields

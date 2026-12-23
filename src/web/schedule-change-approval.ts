@@ -337,10 +337,11 @@ export function consumeScheduleChange(approval: Approval): void {
   }
   try {
     // The registration re-checks the approved preCheck bytes on the very read it registers (the step's check is earlier).
-    // Applied on the INTERNAL_APPROVALS setting: the action-log row names the setting and who asked.
+    // Applied on the INTERNAL_APPROVALS setting: the action-log row names the setting and who asked, and comes first.
     const setting = approvalResolvedBy(BY_SETTING)
-    const by = approval.resolved_by === setting ? { source: `approval:schedule_change:${setting}`, actor: approval.agent_id } : { source: 'approval:schedule_change', actor: null }
-    const r = applyScheduleUpdate(step.spec.task, step.spec.changes as ScheduleUpdate, by.source, { preCheckSha256: step.spec.preCheckSha256, actor: by.actor })
+    const bySetting = approval.resolved_by === setting
+    const by = bySetting ? { source: `approval:schedule_change:${setting}`, actor: approval.agent_id } : { source: 'approval:schedule_change', actor: null }
+    const r = applyScheduleUpdate(step.spec.task, step.spec.changes as ScheduleUpdate, by.source, { preCheckSha256: step.spec.preCheckSha256, actor: by.actor, logFirst: bySetting })
     if (r.status === 200) {
       setOutcome(approval.id, 'applied')
       logger.info({ approvalId: approval.id, task: step.spec.task }, 'schedule_change applied from an approved proposal')

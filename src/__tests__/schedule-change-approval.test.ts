@@ -453,6 +453,7 @@ describe('INTERNALAPPROVALS1222: the owner\'s INTERNAL_APPROVALS=log', () => {
     { targetSession: 'agent-lili' }, { schedule: '15 3 * * *', command: 'echo x' }, { preCheckTimeoutSeconds: 1 },
   ]
   const receivers: Array<Record<string, unknown>> = [{ telegramChatId: '12345' }, { channelProvider: 'slack' }, { command: 'echo x', telegramChatId: '12345' }]
+  const runsOwnCode = (changes: Record<string, unknown>) => 'command' in changes || 'preCheck' in changes
   const approvals = () => (db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get() as { n: number }).n
   // One filing on a fresh DB and task: what came back, and whether the owner was asked.
   const outcomeOf = async (changes: Record<string, unknown>, auth: Record<string, unknown>) => {
@@ -468,8 +469,10 @@ describe('INTERNALAPPROVALS1222: the owner\'s INTERNAL_APPROVALS=log', () => {
     return { r, asked: h.ownerTexts.length > 0, changed: task().contentHash !== before }
   }
 
-  it('what runs outside the hooks: the main agent files it without the button, with an action-log row', async () => {
-    for (const changes of runs) {
+  it('another pane and the preCheck time limit: the main agent files them without the button, with an action-log row', async () => {
+    const free = runs.filter((c) => !runsOwnCode(c))
+    expect(free).toHaveLength(2)
+    for (const changes of free) {
       const { r, asked, changed } = await outcomeOf(changes, MAIN)
       expect([JSON.stringify(changes), r.status, r.body.outcome, asked, changed]).toEqual([JSON.stringify(changes), 201, 'applied', false, true])
       expect(db.listActionLog(5)[0]).toMatchObject({ type: 'schedule', agent_id: MAIN_AGENT_ID, summary: expect.stringContaining('setting_internal_approvals') })
@@ -484,8 +487,8 @@ describe('INTERNALAPPROVALS1222: the owner\'s INTERNAL_APPROVALS=log', () => {
     }
   })
 
-  it("the receiver of a task's output keeps the button for the main agent too", async () => {
-    for (const changes of receivers) {
+  it("a command, a preCheck and the receiver of a task's output keep the button for the main agent too, with other fields as well", async () => {
+    for (const changes of [...runs.filter(runsOwnCode), { schedule: '15 3 * * *', preCheck: 'check.sh' }, ...receivers]) {
       const { r, asked, changed } = await outcomeOf(changes, MAIN)
       expect([JSON.stringify(changes), r.status, r.body.outcome, db.getApproval(r.body.approvalId)?.status, asked, changed])
         .toEqual([JSON.stringify(changes), 201, undefined, 'pending', true, false])
@@ -518,8 +521,19 @@ describe('INTERNALAPPROVALS1222: the owner\'s INTERNAL_APPROVALS=log', () => {
   it('dropping a preCheck counts as setting one', async () => {
     io.writeScheduledTask(TASK, { preCheck: 'check.sh' })
     expect((await file({ preCheck: null })).status).toBe(403)
-    expect(task().preCheck).toBe('check.sh')
-    expect((await file({ preCheck: null }, MAIN)).body.outcome).toBe('applied')
+    const r = await file({ preCheck: null }, MAIN)
+    expect([r.status, r.body.outcome, db.getApproval(r.body.approvalId)?.status, task().preCheck]).toEqual([201, undefined, 'pending', 'check.sh'])
+  })
+
+  it('no action-log row, no change; what the owner approved is written all the same', async () => {
+    db.getDb().exec('DROP TABLE action_log')
+    const before = task().contentHash
+    const r = await file({ schedule: '15 3 * * *' })
+    expect([r.status, r.body.outcome, task().contentHash === before]).toEqual([500, 'failed:500:action_log_not_written', true])
+    h.internal = 'ask'
+    const asked = await file({ schedule: '15 3 * * *' })
+    await approve(asked.body.approvalId, asked.body.contentHash)
+    expect(task().schedule).toBe('15 3 * * *')
   })
 
   it('a sub-agent still cannot change another agent\'s task', async () => {

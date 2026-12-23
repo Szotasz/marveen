@@ -174,7 +174,7 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 
 | Kulcs | Típus | Alapérték | Leírás | Újraindítás |
 |-------|-------|-----------|--------|-------------|
-| `INTERNAL_APPROVALS` | string | `ask` | A szerveren és a gazda saját fiókján belül maradó lépések jóváhagyása. `ask`: minden ilyen lépés a gazda gombjára vár. `log`: gomb nélkül lefut, és egy sort hagy a tett-naplóban; a legtöbbet csak a fő ügynök saját sessionje kérheti így. A levél, poszt, komment, üzenet, fizetés, vendéges meghívó és külső megosztás mindkét értéknél gombot kér. `log`-ra csak a gazda állíthatja (dashboard-belépés), a .env-sor nem érvényesül. Lépésenként: [heartbeat-autonomy](heartbeat-autonomy.md) | nem |
+| `INTERNAL_APPROVALS` | string | `ask` | A szerveren és a gazda saját fiókján belül maradó lépések jóváhagyása. `ask`: minden ilyen lépés a gazda gombjára vár. `log`: gomb nélkül lefut, és egy sort hagy a tett-naplóban; a legtöbbet csak a fő ügynök saját sessionje kérheti így. A levél, poszt, komment, üzenet, fizetés, vendéges meghívó, külső megosztás, egy ütemezés `command` és `preCheck` mezője és egy Slack-app jogkörének bővítése mindkét értéknél gombot kér. `log`-ra csak a gazda állíthatja (dashboard-belépés), a .env-sor nem érvényesül. Lépésenként: [heartbeat-autonomy](heartbeat-autonomy.md) | nem |
 
 **Registry -- Ügynökök modul (részlet):**
 

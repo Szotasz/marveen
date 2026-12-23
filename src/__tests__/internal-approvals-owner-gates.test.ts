@@ -177,11 +177,6 @@ const OPENED: Array<[string, () => Probe]> = [
   ['dismiss onboarding', () => ({ to: 'onboarding', method: 'POST', target: '/api/onboarding/dismiss', ok: 200 })],
   ['language', () => ({ to: 'onboarding', method: 'POST', target: '/api/onboarding/language', body: {}, ok: 400 })],
   ['custom commands', () => ({ to: 'commands', method: 'POST', target: '/api/custom-commands', body: { name: 'og_cmd', kind: 'prompt', body: 'x' }, headers: { 'x-agent-id': MAIN_AGENT_ID }, ok: 201 })],
-  // 502: past the gate, the stubbed Slack refuses the bot token
-  ['Slack scope add', () => {
-    setSecret('og-sub_Slack_xoxb', 'test', 'not-a-token')
-    return { to: 'slack', method: 'POST', target: '/api/slack/app-scopes', body: { agent: 'og-sub', scopes: ['chat:write'] }, ok: 502, refused: [400] }
-  }],
   ['delete another agent\'s memory', () => ({ to: 'memories', method: 'DELETE', target: `/api/memories/${saveAgentMemory('samu', 'Stale note', 'hot').id}`, auth: MAIN, ok: 200, refused: [409] })],
   // 409 gromzo_required: the request takes the owner's path, which this install does not have
   ['quarantined skill live', () => ({ to: 'approvals', method: 'POST', target: `/api/skills/pending/${pending('og-new').id}/request-approval`, body: { requested_by: MAIN_AGENT_ID }, ok: 200, refused: [403, 409] })],
@@ -233,6 +228,16 @@ const STILL_GATED: Array<[string, Req]> = [
 
 it.each(STILL_GATED)('%s stays refused for the main session on log', async (_row, r) => {
   expect(await call(r)).toMatchObject({ status: 403, body: { code: 'owner_session_required' } })
+  expect(rows()).toHaveLength(0)
+})
+
+it('new Slack app scopes still ask for an approval id: nothing is sent, no row', async () => {
+  setSecret('og-sub_Slack_xoxb', 'test', 'not-a-token')
+  let sent = 0
+  _setSlackCallForTest(async () => { sent++; return { ok: false, error: 'invalid_auth' } })
+  const r = await call({ to: 'slack', method: 'POST', target: '/api/slack/app-scopes', body: { agent: 'og-sub', scopes: ['chat:write'] } })
+  expect(r).toMatchObject({ status: 400, body: { error: expect.stringContaining('approval_id') } })
+  expect(sent).toBe(0)
   expect(rows()).toHaveLength(0)
 })
 
@@ -355,16 +360,6 @@ describe('a failed action-log row stops the change', () => {
     expect(await call({ to: 'approvals', method: 'POST', target: `/api/skills/pending/${id}/request-approval`, body: { requested_by: MAIN_AGENT_ID } })).toMatchObject(notWritten)
     expect(existsSync(LIVE('og-new'))).toBe(false)
     expect(getPending(id)).toBeTruthy()
-  })
-
-  it('Slack scopes: nothing is sent', async () => {
-    setSecret('og-sub_Slack_xoxb', 'test', 'not-a-token')
-    let sent = 0
-    _setSlackCallForTest(async () => { sent++; return { ok: false, error: 'invalid_auth' } })
-    noLog()
-    const r = await call({ to: 'slack', method: 'POST', target: '/api/slack/app-scopes', body: { agent: 'og-sub', scopes: ['chat:write'] } })
-    expect(r).toMatchObject({ status: 500, body: { reason: 'action_log_not_written' } })
-    expect(sent).toBe(0)
   })
 
   it('custom commands, without an identity header: import, create, change, delete', async () => {
