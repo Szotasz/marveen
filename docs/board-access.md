@@ -311,7 +311,8 @@ account at another person, and sign in as that colleague.
   deny-by-default, so a route added later is closed without editing a list. A
   path is allowed only when its raw form is already canonical (decoded, lower
   case, single slashes), so a spelling variant cannot pass the fence and then
-  reach some other handler.
+  reach some other handler. Only the card id in `/api/board/cards/<id>` may hold
+  capitals.
 - **The person is the session's.** `/api/board/*` resolves a colleague session
   to its account's person on every request; headers are ignored.
 - **Every request re-checks the account.** A disabled, deleted or
