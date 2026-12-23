@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, chmodSync, openSync, closeSync, statSync } from 'node:fs'
 import { STORE_DIR, DB_FILENAME, ALLOWED_CHAT_ID, OLLAMA_URL, APP_TZ, EMBED_URL, EMBED_API_KEY, EMBED_MODEL, EMBED_DIMS, MAIN_AGENT_ID, KANBAN_LABEL_COLORS } from './config.js'
+import { stampDailyLogHeading } from './daily-log-heading.js'
 import { isSearchStopword } from './memory-search-stopwords.js'
 import { getEffectiveSettingValue } from './settings-store.js'
 import { logger } from './logger.js'
@@ -3487,14 +3488,16 @@ export function dailyLogMirrorText(
 ): { content: string; keywords: string } {
   const keywords = `napi-naplo, ${date}`
   if (opts.backfilled === true) return { content: `[Napló ${date}] ${text}`, keywords }
+  return { content: `[Napló ${date} ${dailyLogClock(createdAt)}] ${text}`, keywords }
+}
+
+/** `HH:MM` of `at` (unix seconds) in the install zone. */
+function dailyLogClock(at: number): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(createdAt * 1000))
+  }).formatToParts(new Date(at * 1000))
   const get = (t: string) => parts.find(p => p.type === t)?.value ?? '00'
-  return {
-    content: `[Napló ${date} ${get('hour')}:${get('minute')}] ${text}`,
-    keywords,
-  }
+  return `${get('hour')}:${get('minute')}`
 }
 
 /**
@@ -3511,10 +3514,14 @@ export function dailyLogMirrorText(
  * so the memory search date filter (a created_at range) finds a backfilled
  * entry under the day it was written; the label and the keyword carry the
  * filed day.
+ *
+ * The heading of an entry for today gets the save time (marveen#3838,
+ * stampDailyLogHeading); a backfilled entry keeps its own text, because the
+ * write time belongs to another day.
  */
 export function appendDailyLog(
   agentId: string,
-  content: string,
+  text: string,
   opts: { mirror?: boolean; date?: string } = {},
 ): { id: number; memoryId: number | null; date: string } {
   const now = Math.floor(Date.now() / 1000)
@@ -3522,6 +3529,7 @@ export function appendDailyLog(
   // midnight cannot be filed under one day and stamped on the next.
   const day = opts.date ?? dailyLogToday(now)
   const backfilled = day !== dailyLogToday(now)
+  const content = backfilled ? text : stampDailyLogHeading(text, dailyLogClock(now))
   const mirror = opts.mirror === true ? dailyLogMirrorText(day, now, content, { backfilled }) : null
   const result = db.transaction((): { id: number; memoryId: number | null } => {
     const info = db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at) VALUES (?, ?, ?, ?)').run(agentId, day, content, now)
