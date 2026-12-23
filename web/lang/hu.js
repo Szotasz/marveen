@@ -757,6 +757,7 @@ window._i18n.hu = {
   'agents.api_key.missing':        'Nincs API kulcs beállítva',
   'agents.error.restart':          'Agent újraindítása sikertelen',
   'agents.error.apply':            'Hiba az alkalmazás során',
+  'agents.error.auth_no_url':      'Nem találom a bejelentkezési linket',
   'agents.error.auth_network':     'Hálózati hiba az auth-flow indításakor',
   'agents.toast.avatar_error':   'Hiba az avatar mentése során',
   'agents.status.online':          'Online',
@@ -2444,6 +2445,7 @@ window._i18n.hu = {
   'tokenUsage.tool_stats_agent_toggle': 'Ágens bontás',
 
   // --- Agents auth flow ---
+  'agents.auth.open_url':        'Nyisd meg a böngésződben:',
   'agents.auth.btn_starting':    'Indítás...',
   'agents.auth.btn_confirming':  'Megerősítés...',
   'agents.auth.btn_confirm':     'Auth kész → Megerősít',
