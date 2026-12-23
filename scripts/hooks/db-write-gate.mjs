@@ -1805,9 +1805,13 @@ const DB_WRAPPERS = {
   doas: ['-a', '-C', '-u'], chronic: [], noglob: [], nocorrect: [], '-': [], coproc: [], repeat: [],
   gnice: RUN_WRAPPERS.nice, gnohup: [], genv: DB_ENV, gstdbuf: RUN_WRAPPERS.stdbuf, gtime: RUN_WRAPPERS.time,
 }
+// GNU xargs: the value of these stands joined to them or not at all, so the next word is never theirs (`xargs -in cp`)
+const WRAPPER_JOINED = { __proto__: null, xargs: ['-e', '-i', '-l'] }
+// every operand of these with a `=` in it is a variable, whatever its name (`env a-b=1 cp`)
+const ENV_WRAPPERS = new Set(['env', 'genv', 'sudo', '-'])
 // the options of a wrapper that hold a command's text, and the ones that name a file the wrapper itself writes
 const WRAPPER_TEXT_RX = { __proto__: null, env: /^(?:-S|--split-string)$/, genv: /^(?:-S|--split-string)$/, script: /^(?:-c|--command)$/ }
-const WRAPPER_OUT_RX = { __proto__: null, time: /^(?:-o|--o.*)$/, gtime: /^(?:-o|--o.*)$/, script: /^(?:-[OBITt]|--log-(?:out|io|in|timing)|--timing)$/ }
+const WRAPPER_OUT_RX = { __proto__: null, time: /^(?:-o|--o.*)$/, gtime: /^(?:-o|--o.*)$/, script: /^(?:-[OBITt]|--log-(?:out|io|in|timing)|--t.*)$/ }
 const WRAPPER_CHDIR = { __proto__: null, env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] }
 const RESERVED_RUN_LEAD = new Set(['do', 'then', 'else', '{', '!'])
 // A variable whose value a program reads code from at start-up (a file, or code naming one).
@@ -1815,7 +1819,7 @@ const STARTUP_VARS = new Set(['BASH_ENV', 'ENV', 'ZDOTDIR', 'PROMPT_COMMAND', 'N
   'PYTHONSTARTUP', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES'])
 const DECLARERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
 const wordName = (w) => commandName([w]) || w.value.slice(w.value.lastIndexOf('/') + 1)
-export function unwrapRun(words, table = RUN_WRAPPERS) {
+export function unwrapRun(words, table = RUN_WRAPPERS, bsd = false) {
   let i = 0
   const assigns = []
   const chdirs = []
@@ -1838,26 +1842,38 @@ export function unwrapRun(words, table = RUN_WRAPPERS) {
     if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(words[i + 1]?.value ?? '')) break
     wrapped = true
     i++
+    // only behindWrapper reads clusters, shortened long options and env's odd variable names
+    const full = table !== RUN_WRAPPERS
     // a value-taking short option may end a cluster (`time -ao f`, `sudo -Hu x`), unless the wrapper has one-dash long options
-    const clusters = table !== RUN_WRAPPERS && opts.every((o) => o.length === 2 || o.startsWith('--'))
+    const clusters = full && opts.every((o) => o.length === 2 || o.startsWith('--'))
+    const joined = WRAPPER_JOINED[name] ?? []
+    const variables = full && ENV_WRAPPERS.has(name)
+    let ended = false
     while (i < words.length) {
       let v = words[i].value
-      if (v === '--') { i++; break }
+      if (variables && v.includes('=') && (ended || !v.startsWith('-'))) { i++; continue }
+      if (ended) break
+      if (v === '--') { i++; ended = true; continue }
       if (!v.startsWith('-') || v === '-') break
+      // the env of macOS takes a dash inside a cluster for -i and knows no long option: `--unset X cp` is `-i -u nset X cp`
+      if (bsd && name === 'env') v = v.replace(/^-[-iv0]*/, (flags) => `-${flags.replaceAll('-', '')}`)
       if (clusters && /^-[^-]./.test(v)) {
-        const at = [...v].findIndex((c, k) => k > 0 && opts.includes(`-${c}`))
+        const at = [...v].findIndex((c, k) => k > 0 && (opts.includes(`-${c}`) || joined.includes(`-${c}`)))
         // only option letters before it: a path there is the value of an option this table does not know
         if (at > 1 && /^-[A-Za-z0-9]+$/.test(v.slice(0, at))) v = `-${v.slice(at)}`
       }
       const eq = v.indexOf('=')
       const long = v.startsWith('--')
-      const flag = long && eq > 0 ? v.slice(0, eq) : !long && v.length > 2 && opts.includes(v.slice(0, 2)) ? v.slice(0, 2) : v
+      let flag = long && eq > 0 ? v.slice(0, eq) : !long && v.length > 2 && opts.includes(v.slice(0, 2)) ? v.slice(0, 2) : v
       let arg = null
       if (long && eq > 0) arg = v.slice(eq + 1)
       else if (flag !== v) arg = v.slice(2)
-      else if (opts.includes(v)) { arg = words[i + 1]?.value ?? ''; i++ }
+      // GNU programs take the start of a long option for the option (`timeout --sig KILL`)
+      if (full && long && !opts.includes(flag)) flag = opts.find((o) => o.startsWith(flag)) ?? flag
+      if (arg === null && opts.includes(flag)) { arg = words[i + 1]?.value ?? ''; i++ }
       if (arg !== null && WRAPPER_CHDIR[name]?.includes(flag)) chdirs.push(arg)
-      if (arg !== null && WRAPPER_TEXT_RX[name]?.test(flag)) splits.push(arg)
+      // env reads the text of -S as its own arguments: options and variables may stand before the command there too
+      if (arg !== null && WRAPPER_TEXT_RX[name]?.test(flag)) splits.push(variables ? `env ${arg}` : arg)
       if (arg !== null && WRAPPER_OUT_RX[name]?.test(flag)) outs.push(arg)
       i++
     }
@@ -1869,12 +1885,14 @@ export function unwrapRun(words, table = RUN_WRAPPERS) {
   return { rest: words.slice(i), assigns, chdirs, splits, outs, wrapped }
 }
 // DLGATEHOLES1223: the words of the command a wrapper or an assignment stands before, the text of `env -S` and `script -c`
-// included (null: none), and the files the wrappers themselves write (`time -o`, script's typescript)
-function behindWrapper(words) {
-  const { rest, splits, outs } = unwrapRun(words, DB_WRAPPERS)
+// included (null: none), and the files the wrappers themselves write (`time -o`, script's typescript). -> both readings of
+// the words: as the GNU env takes them, and as the env of macOS does
+const behindWrapper = (words) => [false, true].map((bsd) => readBehind(words, bsd))
+function readBehind(words, bsd) {
+  const { rest, splits, outs } = unwrapRun(words, DB_WRAPPERS, bsd)
   if (splits.length) {
     const inner = [...wordsOf(splits.join(' ')), ...rest]
-    const deeper = behindWrapper(inner)
+    const deeper = readBehind(inner, bsd)
     return { command: deeper.command ?? inner, outs: [...outs, ...deeper.outs] }
   }
   return { command: rest.length && rest.length < words.length ? rest : null, outs }

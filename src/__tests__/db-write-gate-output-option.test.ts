@@ -290,3 +290,82 @@ describe('more wrappers, and the file a wrapper itself writes', () => {
     expect(unwrapRun(words).rest.map((w: { value: string }) => w.value)).toEqual(['x', 'cp', 'a'])
   })
 })
+
+// GNU programs take the start of a long option for the option, GNU xargs has options whose value stands only joined to
+// them, and env takes every operand with a `=` for a variable: read otherwise, the writer was taken for a value.
+describe('a wrapper whose options are written in a GNU form', () => {
+  it.each([
+    'timeout --sig KILL 5 cp a store/claudeclaw.db',
+    'timeout --k 1 5 cp a store/claudeclaw.db',
+    'gtimeout --kill-a 1 5 cp a store/claudeclaw.db',
+    'gnice --adj 5 cp a store/claudeclaw.db',
+    'env --uns X cp a store/claudeclaw.db',
+    'genv --arg x cp a store/claudeclaw.db',
+    'genv --split-s="cp a store/claudeclaw.db"',
+    'sudo --us x cp a store/claudeclaw.db',
+    'stdbuf --out L cp a store/claudeclaw.db',
+    'ionice --classd 7 cp a store/claudeclaw.db',
+    'xargs --max-a 1 cp a store/claudeclaw.db',
+    'xargs --delim x cp a store/claudeclaw.db',
+    'xargs --process 1 cp a store/claudeclaw.db',
+    'script --comm "cp a store/claudeclaw.db" /tmp/t',
+    'script --log-ou store/claudeclaw.db',
+    'script --tim=store/claudeclaw.db -c ls /dev/null',
+    'xargs -in cp a store/claudeclaw.db',
+    'xargs -iP cp a store/claudeclaw.db',
+    'xargs -tin cp a store/claudeclaw.db',
+    'xargs -en cp a store/claudeclaw.db',
+    'xargs -ln cp a store/claudeclaw.db',
+    'xargs -i cp a store/claudeclaw.db',
+    'xargs -l1 cp a store/claudeclaw.db',
+    'xargs -0n 1 cp a store/claudeclaw.db',
+    'env a-b=1 cp a store/claudeclaw.db',
+    'env 1=1 X=2 cp a store/claudeclaw.db',
+    'env =u cp a store/claudeclaw.db',
+    'env -- a-b=1 cp a store/claudeclaw.db',
+    'env - a-b=1 cp a store/claudeclaw.db',
+    'nice genv a-b=1 cp a store/claudeclaw.db',
+    'sudo a-b=1 cp a store/claudeclaw.db',
+    'sudo X=1 -u x cp a store/claudeclaw.db',
+    'genv -S=u cp a store/claudeclaw.db',
+    'env -S "-u X cp a store/claudeclaw.db"',
+    'env -S "a-b=1 cp a store/claudeclaw.db"',
+    // the env of macOS reads these as -i, -u with a joined name, -S: the GNU reading alone would take cp for a value
+    'env --un cp a store/claudeclaw.db',
+    'env --unset cp a store/claudeclaw.db',
+    'env --u X cp a store/claudeclaw.db',
+    'env -i-u X cp a store/claudeclaw.db',
+    'env --S "cp a store/claudeclaw.db"',
+    'env --iS "--u X cp a store/claudeclaw.db"',
+    'env -S "--unset cp a store/claudeclaw.db"',
+  ])('is denied: %s', (command) => {
+    expect(denied(command)).toBe(true)
+    expect(denied(command, root, true)).toBe(true)
+  })
+
+  it.each([
+    'timeout --sig KILL 5 sqlite3 -readonly store/claudeclaw.db "select 1"',
+    'timeout --sig=KILL 5 ls store/claudeclaw.db',
+    'timeout --fore 5 ls store/claudeclaw.db',
+    'genv --uns tee ls store/claudeclaw.db',
+    'sudo --us tee ls store/claudeclaw.db',
+    'genv --split-s="ls store/claudeclaw.db"',
+    'xargs --max-a 1 grep -c x store/claudeclaw.db',
+    'xargs -in grep -c x store/claudeclaw.db',
+    'xargs -0n 1 grep -c x store/claudeclaw.db',
+    'env a-b=1 ls store/claudeclaw.db',
+    'env -- a-b=1 ls store/claudeclaw.db',
+    'env -S "-u tee ls store/claudeclaw.db"',
+    'nice -- grep a=b store/claudeclaw.db',
+  ])('a reader there stays free: %s', (command) => {
+    expect(denied(command)).toBe(false)
+  })
+
+  it('only this rule reads them: the other callers of unwrapRun see the words as before', () => {
+    const rest = (command: string) => unwrapRun(command.split(' ').map((value) => ({ value }))).rest.map((w: { value: string }) => w.value)
+    expect(rest('timeout --sig KILL 5 cp a')).toEqual(['5', 'cp', 'a'])
+    expect(rest('env a-b=1 cp a')).toEqual(['a-b=1', 'cp', 'a'])
+    expect(rest('env -- X=1 cp a')).toEqual(['cp', 'a'])
+    expect(rest('nice -- -n 5 cp a')).toEqual(['-n', '5', 'cp', 'a'])
+  })
+})

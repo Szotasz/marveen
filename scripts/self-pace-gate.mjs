@@ -4255,10 +4255,12 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
       // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null, and
-      // the files the wrapper itself writes (`time -o`)
-      const { command: behind, outs } = gateOpts.behindWrapper?.(words) ?? { command: null, outs: [] }
-      if (dbSegmentWrites(words, name, view.text, dbRefsIn) || outs.some(dbRefsIn)) return true
-      if (behind && dbSegmentWrites(behind, commandName(behind), view.text, dbRefsIn)) return true
+      // the files the wrapper itself writes (`time -o`), once per way to read the wrapper's options
+      if (dbSegmentWrites(words, name, view.text, dbRefsIn)) return true
+      for (const { command: behind, outs } of gateOpts.behindWrapper?.(words) ?? []) {
+        if (outs.some(dbRefsIn)) return true
+        if (behind && dbSegmentWrites(behind, commandName(behind), view.text, dbRefsIn)) return true
+      }
       continue
     }
     // A reference that sits in a heredoc body, with the command's output going
