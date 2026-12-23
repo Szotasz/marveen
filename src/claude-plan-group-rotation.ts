@@ -19,7 +19,6 @@ import {
   ROTATION_GATE, type RotationCandidate,
 } from './claude-plan-rotation.js'
 import { selectPlansToProbe } from './claude-plan-usage-probe.js'
-import { oneLineField } from './heartbeat-line.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import { patchGroups, type ClaudePlansState } from './web/claude-plans-state.js'
 import { mainRotationTooSoon } from './web/claude-rotation-lock.js'
@@ -128,14 +127,20 @@ export async function runGroupStage(input: {
     const from = plans.find((p) => p.id === move.from)
     const target = plans.find((p) => p.id === move.target)
     if (!from || !target) { line(false, false, 'plan-gone'); continue }
-    const onTarget = await deps.measure(target, out.state)
-    out.state = onTarget.state
-    // An unmeasured target is not a reason to stop, and not one to send more agents to it either.
-    if (!onTarget.reading) { line(false, false); continue }
-    if (switchDue(target.id, onTarget.reading, nowMs)) { line(false, false, 'target-full'); continue }
-    const onFrom = await deps.measure(from, out.state)
-    out.state = onFrom.state
-    line(true, isSpent(onFrom.reading, nowMs))
+    try {
+      const onTarget = await deps.measure(target, out.state)
+      out.state = onTarget.state
+      // An unmeasured target is not a reason to stop, and not one to send more agents to it either.
+      if (!onTarget.reading) { line(false, false); continue }
+      if (switchDue(target.id, onTarget.reading, nowMs)) { line(false, false, 'target-full'); continue }
+      const onFrom = await deps.measure(from, out.state)
+      out.state = onFrom.state
+      line(true, isSpent(onFrom.reading, nowMs))
+    } catch (err) {
+      // Holds this move only: its members stay handled, the other moves and groups go on.
+      line(false, false)
+      deps.warn(`claude-plan-rotate-check: group move ${move.from} -> ${move.target} held: ${err instanceof Error ? err.name : 'error'}`)
+    }
   }
 
   const free = input.managed.filter((m) => !out.handled.has(m.name))
@@ -207,10 +212,9 @@ export async function runGroupStage(input: {
 
     const members = `members=${group.agents.join(',')} main=${yes(group.main)} spent=${yes(spent)}`
     if (target) {
-      const label = plans.find((p) => p.id === target)?.label ?? target
       out.targets.add(target)
       forgetNotices()
-      out.lines.push(`GROUP_ROTATE from=${planId} target=${target} targetLabel=${oneLineField(label)} ${members} ${figures}`)
+      out.lines.push(`GROUP_ROTATE from=${planId} target=${target} ${members} ${figures}`)
       return
     }
     out.lines.push(`GROUP_NO_ALTERNATIVE from=${planId} ${members} failed=${list(failed.map((p) => `${p.id}:${failedUntil(p.id)}`))} unreadable=${list(unreadable.map(lineName))} ${figures}`)

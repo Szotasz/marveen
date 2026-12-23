@@ -476,15 +476,28 @@ describe('SUBPLANTOKEN1110 2nd PR: the sub-agent stage in the tick', () => {
     })
     it('the check never writes the record of a move: what the executor wrote meanwhile stays, the notices are the stage\'s', async () => {
       pressed()
-      const move = { from: 'a', target: 'b', startedAt: 1, expiresAt: 2, phase: 'bulk' as const, deferrals: 0, members: { iris: 'moved' as const } }
+      const move = { from: 'a', target: 'b', startedAt: 1, expiresAt: 2, phase: 'bulk' as const, deferrals: 0, fails: 0, members: { iris: 'moved' as const } }
       const old = { ...move, members: { iris: 'waiting' as const } }
       state = { ...state, groups: { moves: [old], notices: { a: ['x'] } } }
       subStageMore = {
         state: { groups: { moves: [old], failedTargets: { z: 1 } } },
-        during: () => { state = { ...state, groups: { moves: [move], movedAt: { iris: 5 }, notices: { a: ['x'] } } } },
+        during: () => { state = { ...state, groups: { moves: [move], movedAt: { iris: 5 }, failedMembers: { zara: 7 }, notices: { a: ['x'] } } } },
       }
       await runRotateCheck()
-      expect(state.groups).toEqual({ moves: [move], movedAt: { iris: 5 } })
+      expect(state.groups).toEqual({ moves: [move], movedAt: { iris: 5 }, failedMembers: { zara: 7 } })
+    })
+    it.each([
+      ['the main agent is in an open move: no decision about it', ['iris', 'marveen'], 60_000, null],
+      ['an open move without the main agent: it decides, but not for that move\'s target', ['iris', 'zara'], 60_000, 'c'],
+      ['a move past its time holds nobody', ['iris', 'marveen'], -1, 'b'],
+    ] as Array<[string, string[], number, string | null]>)('the stage fails, %s', async (_l, members, left, target) => {
+      pressed()
+      subStageThrows = true
+      const move = { from: 'a', target: 'b', startedAt: 1, expiresAt: Date.now() + left, phase: 'probe' as const, deferrals: 0, fails: 0, members: Object.fromEntries(members.map((m) => [m, 'waiting' as const])) }
+      state = { ...state, groups: { moves: [move] } }
+      const logs = captureLogs()
+      await runRotateCheck()
+      expect(logs.filter((l) => l.startsWith('ROTATE ')).map((l) => / target=(\S+)/.exec(l)?.[1] ?? null)).toEqual(target ? [target] : [])
     })
   })
 

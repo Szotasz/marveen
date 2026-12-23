@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import { rotationActionFromLine } from '../claude-plan-rotate-check-run.js'
 import { runSubAgentRotation, SUBAGENT_MAX_DEFERRALS } from '../claude-plan-subagent-rotation.js'
-import { FAILED_TARGET_MS, moveLifetimeMs, type RotateAnswer, type RotateInput } from '../claude-plan-group-executor.js'
+import { FAILED_MEMBER_MS, FAILED_TARGET_MS, moveLifetimeMs, type RotateAnswer, type RotateInput } from '../claude-plan-group-executor.js'
 import type { ProbeResult } from '../claude-plan-usage-probe.js'
 import type { ClaudePlan } from '../web/claude-plans.js'
 import type { ClaudePlansState } from '../web/claude-plans-state.js'
@@ -35,6 +35,8 @@ class World {
   busy = new Set<string>()
   stopped = new Set<string>()
   unreadable = new Set<string>()
+  /** On an API key of their own: the rotation refuses them, as rotatePlan does. */
+  ownKey = new Set<string>()
   signals: string[] = []
   rotations: string[] = []
   sleeps: number[] = []
@@ -53,6 +55,7 @@ class World {
 
   rotate = async (i: RotateInput): Promise<RotateAnswer> => {
     this.beforeRotate(i)
+    if (this.ownKey.has(i.agentId)) return { status: 409, payload: { error: 'own API key' } }
     const target = this.plans.find((p) => p.id === i.targetPlanId)
     if (!target?.channelsAllowed && !i.restore) return { status: 400, payload: { error: 'no rotation target' } }
     if (i.expectPlanId !== undefined && this.current(i.agentId) !== i.expectPlanId) return { status: 409, payload: { error: 'changed', code: 'plan_changed' } }
@@ -79,7 +82,7 @@ class World {
           plans: this.plans, state: this.state, mainAgentId: MAIN, mainPlanId: mainPlan, nowMs: this.clock,
           deps: {
             listAgents: () => Object.keys(this.fields), planOf: this.planOf, configUnreadable: (n) => this.unreadable.has(n), isRemote: () => false,
-            isRunning: (n) => !this.stopped.has(n), readToken: (x) => x, probe: async (t) => this.answers[t.slice(2)] ?? week(0),
+            isRunning: (n) => !this.stopped.has(n), takesPlanToken: (n) => !this.ownKey.has(n), readToken: (x) => x, probe: async (t) => this.answers[t.slice(2)] ?? week(0),
             paneIdleSamples: async (n) => [!this.busy.has(n)], warn: () => {},
           },
         })
@@ -126,6 +129,16 @@ describe('the whole group goes (QUOTAROTGROUP1223)', () => {
     await w.tick()
     expect(w.rotations).toHaveLength(5)
     expect(w.sleeps).toEqual([5_000, 5_000, 5_000, 5_000])
+  })
+  it('an agent on its own API key: the group goes without it, and it never causes a message', async () => {
+    const w = new World(shared(4))
+    w.ownKey.add('s02')
+    await w.tick()
+    expect(w.fields).toEqual({ s01: 'b', s02: 'a', s03: 'b', s04: 'b' })
+    expect(w.signals).toEqual(['Shared Claude plan switch: Plan A -> Plan B. Agents switched: 4. The main session restarts now.'])
+    w.answers.a = week(100)
+    for (let i = 0; i < 3; i++) await w.tick()
+    expect([w.signals.length, w.rotations.length]).toEqual([1, 4])
   })
   it('two groups in one tick: both go, and one record does not wipe the other', async () => {
     const w = new World({ s1: 'a', s2: 'a', t1: 'd', t2: 'd' }, ['a', 'b', 'c', 'd'].map(plan))
@@ -186,20 +199,67 @@ describe('the whole group goes (QUOTAROTGROUP1223)', () => {
 })
 
 describe('the first member is a probe', () => {
-  it('it does not come up: it goes back, the others never move, the signal says all of it', async () => {
+  it('two of them do not come up: both go back, the others never move, the signal says all of it', async () => {
     const w = new World(shared(14))
     w.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined)
     const failedAt = w.clock
     await w.tick()
-    expect(w.rotations).toEqual(['s01->b', 's01->a'])
+    expect(w.rotations).toEqual(['s01->b', 's01->a', 's02->b', 's02->a'])
+    expect(w.sleeps).toEqual([5_000])
     expect(w.on('a')).toHaveLength(14)
     expect(w.state.activePlanByAgent[MAIN]).toBe('a')
     expect(w.move).toBeUndefined()
     const until = w.state.groups!.failedTargets!.b
     expect(until).toBeGreaterThanOrEqual(failedAt + FAILED_TARGET_MS)
     expect(w.signals).toEqual([
-      `The shared Claude plan switch stopped: s01 did not come up on Plan B (restarted, but not on the plan token (failed)). The group stays on Plan A, and Plan B is left out until ${clockHHMM(until)}. s01 is back on its old plan.`,
+      `The shared Claude plan switch stopped, did not come up on Plan B: s01 (restarted, but not on the plan token (failed)), s02 (restarted, but not on the plan token (failed)). The group stays on Plan A, and Plan B is left out until ${clockHHMM(until)}. s01 is back on its old plan. s02 is back on its old plan.`,
     ])
+  })
+  it.each([95, 100])('one agent that comes up nowhere does not hold the other fourteen, plan at %i%%', async (pct) => {
+    const w = new World(shared(14))
+    w.answers.a = week(pct)
+    w.onRotate = (i) => (i.agentId === 's01' && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's01->a', ...names(14).slice(1).map((n) => `${n}->b`), `${MAIN}->b`])
+    expect(w.state.groups?.failedTargets).toBeUndefined()
+    expect(w.signals).toEqual(['Shared Claude plan switch: Plan A -> Plan B. Agents switched: 14. Left out: s01 (did not come up on it, back on its old plan). The main session restarts now.'])
+  })
+  it('the failed one could not be put back either: named, and the others go', async () => {
+    const w = new World(shared(3))
+    w.onRotate = (i) => (i.agentId !== 's01' ? undefined : i.restore ? { status: 500, payload: { error: 'x' } } : 'no-come-up')
+    await w.tick()
+    expect(w.signals[0]).toContain('Agents switched: 3. Did not come up on the new plan, needs a look: s01. The main')
+  })
+  it('two agents that come up nowhere hold the group once: next time they go last, and the others are over', async () => {
+    const w = new World(shared(5), ['a', 'b'].map(plan))
+    w.onRotate = (i) => (['s01', 's02'].includes(i.agentId) && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    for (let i = 0; i < 6; i++) await w.tick()
+    expect(w.rotations).toHaveLength(4)
+    expect(w.state.groups?.failedMembers).toEqual({ s01: expect.any(Number), s02: expect.any(Number) })
+    for (let i = 0; i < 2; i++) await w.tick()
+    expect(w.rotations.slice(4)).toEqual(['s03->b', 's04->b', 's05->b', 's01->b', 's02->b'])
+    expect(w.signals.at(-1)).toContain(`Stayed: ${MAIN}. Did not come up on the new plan, needs a look: s01, s02.`)
+  })
+  it('a member is known to fail for a day, longer than a target is left out', async () => {
+    expect(FAILED_MEMBER_MS).toBe(24 * 3_600_000)
+    const w = new World(shared(3))
+    w.state = { ...w.state, groups: { failedMembers: { s01: T0, s02: T0 + TICK } } }
+    await w.tick()
+    expect(w.rotations.map((r) => r.split('->')[0])).toEqual(['s01', 's03', 's02', MAIN])
+    expect(w.state.groups?.failedMembers).toBeUndefined()
+  })
+  it('the second probe is busy: it is not cut off, the target is kept, and the failure still counts later', async () => {
+    const w = new World(shared(3))
+    w.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    w.afterRotate = (i) => { if (i.agentId === 's01') w.busy = new Set(['s02', 's03']) }
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's01->a'])
+    expect(w.move).toMatchObject({ phase: 'probe', deferrals: 1, fails: 1 })
+    w.busy.clear()
+    await w.tick()
+    expect(w.rotations.slice(2)).toEqual(['s02->b', 's02->a'])
+    expect([w.move, w.state.activePlanByAgent[MAIN]]).toEqual([undefined, 'a'])
+    expect(w.state.groups?.failedTargets?.b).toBeDefined()
   })
   it('the next tick takes the next target, the way back does not count as a switch', async () => {
     const w = new World(shared(3))
@@ -213,11 +273,11 @@ describe('the first member is a probe', () => {
     const w = new World(shared(3), ['a', 'b'].map(plan))
     w.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined)
     for (let i = 0; i < 6; i++) await w.tick()
-    expect(w.rotations).toEqual(['s01->b', 's01->a'])
+    expect(w.rotations).toEqual(['s01->b', 's01->a', 's02->b', 's02->a'])
     expect(w.signals).toHaveLength(2)
     expect(w.signals[1]).toContain('Plan B is left out until ')
     for (let i = 0; i < 2; i++) await w.tick()
-    expect(w.rotations).toHaveLength(4)
+    expect(w.rotations.slice(4, 6)).toEqual(['s03->b', 's03->a'])
   })
   it('the way back is open even when the old plan is no rotation target', async () => {
     const w = new World(shared(2), [{ ...plan('a'), channelsAllowed: false }, plan('b')])
@@ -239,6 +299,63 @@ describe('the first member is a probe', () => {
     w.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : { status: 500, payload: { error: 'x' } })
     await w.tick()
     expect(w.signals[0]).toContain('Putting s01 back FAILED, it needs a look.')
+    expect(w.signals[0]).not.toContain('Did not come up on the new plan')
+  })
+  it('the way back fails and the second one is busy: the first is not put back again in the next tick', async () => {
+    const w = new World(shared(2))
+    const restores: string[] = []
+    w.onRotate = (i) => {
+      if (i.restore) { restores.push(i.agentId); return { status: 500, payload: { error: 'x' } } }
+      return i.agentId === 's01' ? 'no-come-up' : undefined
+    }
+    w.afterRotate = (i) => { if (i.agentId === 's01') w.busy.add('s02') }
+    await w.tick()
+    w.busy.clear()
+    await w.tick()
+    expect(restores).toEqual(['s01'])
+    expect(w.rotations).toEqual(['s01->b', 's02->b', `${MAIN}->b`])
+  })
+  it('both failed probes are set by hand before they are put back: the target is left out all the same', async () => {
+    const w = new World(shared(3))
+    w.onRotate = () => 'no-come-up'
+    w.beforeRotate = (i) => { if (i.restore) w.fields[i.agentId] = null }
+    await w.tick()
+    expect(w.state.groups?.failedTargets?.b).toBeGreaterThan(w.clock)
+  })
+  it('everybody was set by hand while the probe waited: that is not the target\'s fault', async () => {
+    const w = new World(shared(2))
+    w.state = { activePlanByAgent: {}, plans: {} }
+    w.busy = new Set(names(2))
+    await w.tick()
+    w.busy.clear()
+    w.fields = { s01: 'c', s02: null }
+    await w.tick()
+    expect([w.move, w.rotations, w.state.groups?.failedTargets]).toEqual([undefined, [], undefined])
+  })
+  it('an outsider gets onto the target while the first probe fails: the second one is not sent', async () => {
+    const w = new World({ ...shared(3), solo: null })
+    w.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    w.afterRotate = (i) => { if (i.agentId === 's01') w.fields.solo = 'b' }
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's01->a'])
+    expect(w.state.activePlanByAgent[MAIN]).toBe('a')
+  })
+  it('two new failures: the main agent stays from a spent plan too', async () => {
+    const w = new World(shared(2))
+    w.answers.a = week(100)
+    w.onRotate = (i) => (i.agentId !== MAIN && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's01->a', 's02->b', 's02->a'])
+  })
+  it('a new failure in one tick and a known one in the next: the main agent stays from a spent plan', async () => {
+    const w = new World(shared(2))
+    w.state = { ...w.state, groups: { failedMembers: { s02: T0 + 1e9 } } }
+    w.onRotate = (i) => (i.agentId !== MAIN && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    w.afterRotate = (i) => { if (i.agentId === 's01') w.busy.add('s02') }
+    await w.tick()
+    w.answers.a = week(100)
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's01->a', 's02->b', 's02->a'])
   })
   it('somebody set the probe by hand during its restart: its plan is not written back', async () => {
     const w = new World(shared(2))
@@ -259,8 +376,53 @@ describe('the first member is a probe', () => {
     expect(w.state.groups?.failedTargets).toBeUndefined()
     expect(w.signals[0]).toContain(`Left out: s01 (${text}).`)
   })
+  it.each([95, 100])('the sub-agents are refused before the write: the main agent goes alone, plan at %i%%', async (pct) => {
+    const w = new World(shared(2))
+    w.answers.a = week(pct)
+    w.onRotate = (i) => (i.agentId === MAIN ? undefined : { status: 409, payload: { error: 'own API key' } })
+    await w.tick()
+    expect(w.rotations).toEqual([`${MAIN}->b`])
+    expect(w.signals).toEqual(['Shared Claude plan switch: Plan A -> Plan B. Agents switched: 1. Left out: s01 (own API key), s02 (own API key). The main session restarts now.'])
+    expect(w.state.groups?.failedTargets).toBeUndefined()
+  })
+  it('the main agent alone still keeps its half-hour limit, and goes when it is over', async () => {
+    const w = new World(shared(1))
+    w.onRotate = (i) => { if (i.agentId !== MAIN) { w.state = { ...w.state, backend: { lastRotationAt: T0 } }; return { status: 409, payload: { error: 'no' } } } }
+    for (let i = 0; i < 3; i++) await w.tick()
+    expect(w.rotations).toEqual([])
+    await w.tick()
+    expect(w.rotations).toEqual([`${MAIN}->b`])
+  })
+  it('the only sub-agent does not come up: the main agent goes, one failure does not decide', async () => {
+    const w = new World(shared(1))
+    w.onRotate = (i) => (i.agentId === 's01' && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's01->a', `${MAIN}->b`])
+    expect(w.sleeps).toEqual([5_000])
+  })
+  it('both sub-agents fail on every target: the main agent stays while the plan lasts, and goes alone once it is spent', async () => {
+    const w = new World(shared(2))
+    w.onRotate = (i) => (i.agentId !== MAIN && i.targetPlanId !== 'a' ? 'no-come-up' : undefined)
+    await w.tick()
+    await w.tick()
+    expect(w.rotations.filter((r) => r.endsWith('->a'))).toHaveLength(4)
+    expect(w.state.activePlanByAgent[MAIN]).toBe('a')
+    w.answers.a = week(100)
+    for (let i = 0; i < 6 && w.state.activePlanByAgent[MAIN] === 'a'; i++) await w.tick()
+    expect(w.state.activePlanByAgent[MAIN]).toBe('b')
+  })
+  it('known failures only: two are tried, the rest stays, and from a spent plan the main agent goes', async () => {
+    const w = new World(shared(4))
+    w.answers.a = week(100)
+    w.state = { ...w.state, groups: { failedMembers: Object.fromEntries(names(4).map((n) => [n, T0 + 1e9])) } }
+    w.onRotate = (i) => (i.agentId !== MAIN && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's01->a', 's02->b', 's02->a', `${MAIN}->b`])
+    expect(w.signals[0]).toContain('Agents switched: 1. Stayed: s03, s04. Left out: s01 ')
+  })
   it('everybody is refused: nobody moves, and the target is not tried again in every tick', async () => {
     const w = new World(shared(3), ['a', 'b'].map(plan))
+    w.state = { activePlanByAgent: {}, plans: {} }
     w.onRotate = () => ({ status: 409, payload: { error: 'no' } })
     await w.tick()
     await w.tick()
@@ -342,6 +504,34 @@ describe('over several ticks', () => {
     expect(w.rotations).toEqual(['s01->b', 's02->b', 's04->b', `${MAIN}->b`])
     expect(w.signals[0]).toBe('Shared Claude plan switch: Plan A -> Plan B. Agents switched: 3. Did not come up on the new plan, needs a look: s02. Left out: s03 (Error). The main session restarts now.')
   })
+  it('after the first one came up nobody does: two failures in a row stop it, the rest and the main agent stay', async () => {
+    const w = new World(shared(14))
+    w.onRotate = (i) => (i.targetPlanId === 'b' && i.agentId !== 's01' ? 'no-come-up' : undefined)
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->b', 's02->b', 's03->b'])
+    expect(w.state.activePlanByAgent[MAIN]).toBe('a')
+    expect(w.move).toBeUndefined()
+    expect(w.signals).toEqual([`The shared Claude plan switch was cut short (two agents in a row did not come up on it): Plan A -> Plan B. Switched: s01. Stayed: ${[...names(14).slice(3), MAIN].join(', ')}. Did not come up on the new plan, needs a look: s02, s03.`])
+  })
+  it('the last two fail: the main agent does not follow; with one good between them it does', async () => {
+    for (const [bad, main] of [[['s03', 's04'], 'a'], [['s02', 's04'], 'b']] as Array<[string[], string]>) {
+      const w = new World(shared(4))
+      w.onRotate = (i) => (bad.includes(i.agentId) ? 'no-come-up' : undefined)
+      await w.tick()
+      expect(w.state.activePlanByAgent[MAIN]).toBe(main)
+    }
+  })
+  it('the two failures may fall into two ticks', async () => {
+    const w = new World(shared(3))
+    w.busy = new Set(['s03'])
+    w.onRotate = (i) => (i.agentId === 's01' ? undefined : 'no-come-up')
+    await w.tick()
+    expect(w.move).toMatchObject({ phase: 'bulk', fails: 1 })
+    expect(w.move!.moving).toBeUndefined()
+    w.busy.clear()
+    await w.tick()
+    expect([w.move, w.state.activePlanByAgent[MAIN]]).toEqual([undefined, 'a'])
+  })
   it('the main agent does not come up: the first signal said it was going, a second one says it failed', async () => {
     const w = new World(shared(2))
     w.onRotate = (i) => (i.agentId === MAIN ? 'no-come-up' : undefined)
@@ -349,6 +539,7 @@ describe('over several ticks', () => {
     expect(w.signals).toHaveLength(2)
     expect(w.signals[1]).toContain('(the main agent\'s switch failed: restarted, but not on the plan token (failed))')
     expect(w.signals[1]).toContain(`needs a look: ${MAIN}.`)
+    expect(w.state.groups?.failedMembers).toBeUndefined()
     expect(w.move).toBeUndefined()
   })
   it('the main agent\'s own half-hour limit holds only the main agent back', async () => {
@@ -511,12 +702,23 @@ describe('the dashboard stops in the middle and starts again', () => {
     expect(w.on('a')).toHaveLength(4)
     expect(w.signals[0]).toContain('s01 is back on its old plan.')
   })
-  it('the probe had failed and was not put back yet: that is finished first, nobody else is sent', async () => {
+  it('the probe had failed and was not put back yet: that is finished first, then the second one tries', async () => {
     const w = await cutAt((i) => i.targetPlanId === 'a', 'before the write', (x) => { x.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined) })
     expect(w.fields.s01).toBe('b')
+    w.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined)
     await w.tick()
-    expect(w.rotations).toEqual(['s01->a'])
+    expect(w.rotations).toEqual(['s01->a', 's02->b', 's02->a'])
     expect(w.on('a')).toHaveLength(4)
+    expect(w.signals[0]).toContain('s01 (interrupted), s02 (')
+  })
+  it('a failure that was cut off is a new one: after a known one too, the main agent does not go alone from a spent plan', async () => {
+    const w = await cutAt((i) => i.targetPlanId === 'a', 'before the write', (x) => { x.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined) })
+    w.answers.a = week(100)
+    w.state = { ...w.state, groups: { ...w.state.groups, failedMembers: { ...w.state.groups?.failedMembers, s02: w.clock + TICK, s03: w.clock + TICK, s04: w.clock + TICK } } }
+    w.onRotate = (i) => (i.agentId !== MAIN && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    await w.tick()
+    expect(w.rotations).toEqual(['s01->a', 's02->b', 's02->a'])
+    expect(w.state.activePlanByAgent[MAIN]).toBe('a')
   })
   it('after the main agent came up: it is not restarted a second time', async () => {
     const w = await cutAt((i) => i.agentId === MAIN, 'after the write')
@@ -552,7 +754,15 @@ describe('the owner\'s text', () => {
     const failed = new World(shared(2))
     failed.onRotate = (i) => (i.targetPlanId === 'b' ? 'no-come-up' : undefined)
     await failed.tick('hu')
-    expect(failed.signals[0]).toMatch(/^A közös Claude-plan váltás megállt: s01 nem indult el a\(z\) Plan B csomagon \(.*\)\. A csoport a\(z\) Plan A csomagon maradt, a\(z\) Plan B \d\d:\d\d-ig kimarad\. s01 visszakerült a régi csomagjára\.$/)
+    expect(failed.signals[0]).toMatch(/^A közös Claude-plan váltás megállt, nem indult el a\(z\) Plan B csomagon: s01 \(.*\), s02 \(.*\)\. A csoport a\(z\) Plan A csomagon maradt, a\(z\) Plan B \d\d:\d\d-ig kimarad\. s01 visszakerült a régi csomagjára\. s02 visszakerült a régi csomagjára\.$/)
+    const one = new World(shared(2))
+    one.onRotate = (i) => (i.agentId === 's01' && i.targetPlanId === 'b' ? 'no-come-up' : undefined)
+    await one.tick('hu')
+    expect(one.signals[0]).toContain('Kimaradt: s01 (nem indult el rajta, visszakerült a régi csomagjára).')
+    const wave = new World(shared(4))
+    wave.onRotate = (i) => (i.agentId === 's01' ? undefined : 'no-come-up')
+    await wave.tick('hu')
+    expect(wave.signals[0]).toContain('félbemaradt (két ügynök egymás után nem indult el rajta)')
     const blind = new World({ ...shared(2), solo: 'b' })
     blind.unreadable.add('solo')
     blind.answers.a = week(100)

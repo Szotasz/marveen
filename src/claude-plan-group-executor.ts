@@ -1,9 +1,15 @@
 // QUOTAROTGROUP1223: carries out the group switches that claude-plan-group-rotation.ts decides. Runs inside the backend
 // tick, under the rotation lock.
 //
-// The order: the first member is a probe. When it does not come up on the target, it goes back to its old plan, the
+// The order: the first member is a probe. When it does not come up on the target, it goes back to its old plan and a
+// second one tries the same target, because one agent's own trouble says nothing about the plan. When that fails too, the
 // target is left out for an hour and everybody else stays. Otherwise the rest follows one by one with a gap, a busy
-// member may wait a few ticks, and the main agent goes last.
+// member may wait a few ticks, and the main agent goes last. Two failures in a row end the move at any point, and the
+// main agent does not follow them. When no sub-agent is able to go, the main agent goes alone, as it would without a group.
+//
+// A member that did not come up is remembered for a day and goes last. Otherwise two broken agents would be the two
+// probes every time, and would keep a whole group on a spent plan. When only such members are left, a spent plan is
+// reason enough for the main agent to go alone: nobody else is able to.
 //
 // The move is written down before the first plan field changes (GroupMoveRecord), and updated before and after every
 // member, so a dashboard restart in the middle continues it instead of leaving half of the group behind.
@@ -16,8 +22,12 @@ import { SUBAGENT_MAX_DEFERRALS } from './claude-plan-subagent-rotation.js'
 import { patchGroups, type ClaudePlansState, type GroupMemberState, type GroupMoveRecord } from './web/claude-plans-state.js'
 import { MAIN_ROTATION_MIN_GAP_MS, mainRotationTooSoon } from './web/claude-rotation-lock.js'
 
-/** How long a target is left out for groups after a first member did not come up on it. */
+/** How long a target is left out for groups after the members sent there first did not come up on it. */
 export const FAILED_TARGET_MS = 60 * 60_000
+/** How long a member that did not come up goes last; longer than the above, so that the next try begins with others. */
+export const FAILED_MEMBER_MS = 24 * 60 * 60_000
+/** This many members in a row that do not come up end the move. */
+const MAX_FAILS = 2
 
 /** A move ends by itself after the ticks a busy member may wait, the main agent's 30-minute limit, and two ticks more. */
 export function moveLifetimeMs(tickMs: number): number {
@@ -35,6 +45,8 @@ export interface RotateInput {
 }
 export type RotateAnswer = { status: number; payload: Record<string, unknown> }
 
+export interface FailedProbe { agent: string; error: string; restored: 'yes' | 'no' | 'changed' }
+
 /** What the owner is told about a move, once, when it ends (or right before the main agent restarts). */
 export interface GroupReport {
   outcome: 'done' | 'probe-failed' | 'stopped' | 'expired'
@@ -49,8 +61,9 @@ export interface GroupReport {
   dropped: Array<{ agent: string; why: string }>
   /** The main agent restarts right after this report. */
   mainNext: boolean
-  /** probe-failed: the first member, why it failed, how its way back went, and until when the target is left out. */
-  probe?: { agent: string; error: string; restored: 'yes' | 'no' | 'changed'; leftOutUntil: number }
+  /** probe-failed: who tried, why each failed, how its way back went, and until when the target is left out. */
+  probes?: FailedProbe[]
+  leftOutUntil?: number
   /** stopped: what ended it. */
   why?: string
 }
@@ -76,13 +89,18 @@ export interface GroupExecDeps {
 
 const PLAN_CHANGED = 'its plan was changed by hand'
 const NOT_RUNNING = 'not running'
+const WENT_BACK = 'did not come up on it, back on the old plan'
+
+/** The entries of a "name -> until" list that still hold. */
+const stillHeld = (held: Record<string, number> | undefined, now: number): Record<string, number> =>
+  Object.fromEntries(Object.entries(held ?? {}).filter(([, until]) => until > now))
 
 export async function startGroupMove(input: { from: string; target: string; agents: string[]; main: boolean; spent: boolean }, deps: GroupExecDeps): Promise<string[]> {
   const startedAt = deps.now()
   const names = [...input.agents, ...(input.main ? [deps.mainAgentId] : [])]
   const move: GroupMoveRecord = {
     from: input.from, target: input.target, startedAt, expiresAt: startedAt + moveLifetimeMs(deps.tickMs()),
-    phase: 'probe', deferrals: 0, members: Object.fromEntries(names.map((n) => [n, 'waiting'])),
+    phase: 'probe', deferrals: 0, fails: 0, members: Object.fromEntries(names.map((n) => [n, 'waiting'])),
   }
   const state = deps.readState()
   deps.writeState(patchGroups(state, { moves: [...(state.groups?.moves ?? []), move] }))
@@ -133,6 +151,9 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
   const main = deps.mainAgentId
   const why = new Map<string, string>()
   const switched: string[] = []
+  const probes: FailedProbe[] = []
+  /** Somebody failed who was not known for it: that may be the target's own trouble. */
+  let newFailure = false
 
   const set = (patch: Partial<GroupMoveRecord>): void => {
     move = { ...move, ...patch }
@@ -146,7 +167,8 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
   const planNow = (name: string): string | null => (name === main ? deps.readState().activePlanByAgent[main] ?? null : deps.planOf(name))
   /** Its switch was under way when the dashboard stopped: the field is written, the outcome unknown. */
   const cutOff = (name: string): boolean => move.moving === name && planNow(name) === target
-  const waitingAgents = (): string[] => withState(move, 'waiting').filter((n) => n !== main)
+  const failedBefore = (name: string): boolean => name in stillHeld(deps.readState().groups?.failedMembers, deps.now())
+  const waitingAgents = (): string[] => withState(move, 'waiting').filter((n) => n !== main).sort((a, b) => Number(failedBefore(a)) - Number(failedBefore(b)))
   const mayWait = !spent && move.deferrals < SUBAGENT_MAX_DEFERRALS
 
   /** What stands between the group and its target right now: looked at before every member. */
@@ -163,6 +185,13 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
     return !!(o.stop ?? o.hold)
   }
 
+  /** Who goes last in the next group switch: a failure adds the member, a success takes it out. */
+  const noteMember = (name: string, cameUp: boolean): void => {
+    if (name === main) return
+    const s = deps.readState()
+    const { [name]: _own, ...others } = stillHeld(s.groups?.failedMembers, deps.now())
+    deps.writeState(patchGroups(s, { failedMembers: cameUp ? others : { ...others, [name]: deps.now() + FAILED_MEMBER_MS } }))
+  }
   /** Switches one member and writes down what happened; the error text only when it did not come up on the target. */
   const switchOne = async (name: string): Promise<{ state: GroupMemberState; error: string }> => {
     const expectPlanId = cutOff(name) ? target : from
@@ -181,7 +210,11 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
         const recent = Object.entries(s.groups?.movedAt ?? {}).filter(([, t]) => mainRotationTooSoon(t, at) !== null)
         deps.writeState(patchGroups(s, { movedAt: { ...Object.fromEntries(recent), [name]: at } }))
       }
-      mark(name, state)
+      if (state === 'failed' && !failedBefore(name)) newFailure = true
+      noteMember(name, state === 'moved')
+      // A failed probe stays the one being moved until it is back on its old plan.
+      const goesBack = state === 'failed' && move.phase === 'probe'
+      set({ members: { ...move.members, [name]: state }, fails: state === 'moved' ? 0 : move.fails + 1, moving: goesBack ? name : undefined })
       return { state, error }
     }
     mark(name, 'dropped', now === from ? error : PLAN_CHANGED)
@@ -190,49 +223,50 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
   const leaveOutTarget = (): number => {
     const s = deps.readState()
     const until = deps.now() + FAILED_TARGET_MS
-    const still = Object.entries(s.groups?.failedTargets ?? {}).filter(([, t]) => t > deps.now())
-    deps.writeState(patchGroups(s, { failedTargets: { ...Object.fromEntries(still), [target]: until } }))
+    deps.writeState(patchGroups(s, { failedTargets: { ...stillHeld(s.groups?.failedTargets, deps.now()), [target]: until } }))
     return until
   }
   const dropStopped = (): void => {
     for (const n of waitingAgents()) if (!cutOff(n) && !deps.isRunning(n)) mark(n, 'dropped', NOT_RUNNING)
   }
 
-  const probeFailed = async (name: string, error: string): Promise<string[]> => {
-    const leftOutUntil = leaveOutTarget()
+  const putBack = async (name: string, error: string): Promise<void> => {
     const restored = await restore(name, move, deps)
-    mark(name, 'waiting')
-    save(move, null, deps)
-    await deps.report(makeReport(move, 'probe-failed', why, { probe: { agent: name, error, restored, leftOutUntil } }))
-    return switched
+    mark(name, restored === 'no' ? 'failed' : 'dropped', restored === 'changed' ? PLAN_CHANGED : WENT_BACK)
+    probes.push({ agent: name, error, restored })
   }
 
   dropStopped()
   if (move.phase === 'probe') {
     // The dashboard stopped after the probe had failed and before it was put back.
-    const [failed] = withState(move, 'failed')
-    if (failed) return probeFailed(failed, 'interrupted')
+    if (move.moving && move.members[move.moving] === 'failed') { newFailure = true; await putBack(move.moving, 'interrupted') }
     // The member whose switch was cut off decides first; otherwise an idle one, when there is any.
     const idle = new Map(await Promise.all(waitingAgents().map(async (n) => [n, cutOff(n) || spent || await deps.paneIdle(n)] as const)))
     const queue = waitingAgents().sort((a, b) => Number(cutOff(b)) - Number(cutOff(a)) || Number(idle.get(b)) - Number(idle.get(a)))
-    if (queue.length && mayWait && !idle.get(queue[0])) { set({ deferrals: move.deferrals + 1 }); return switched }
     for (const name of queue) {
+      if (move.fails >= MAX_FAILS) break
+      // The second one is looked at again: the first one's two restarts took minutes.
+      if (mayWait && !(probes.length ? cutOff(name) || await deps.paneIdle(name) : idle.get(name))) { set({ deferrals: move.deferrals + 1 }); return switched }
+      if (probes.length) await deps.sleep(FLEET_RESTART_GAP_MS)
       if (await blocked()) return switched
       const r = await switchOne(name)
       if (r.state === 'moved') { set({ phase: 'bulk' }); break }
-      if (r.state === 'failed') return probeFailed(name, r.error)
+      if (r.state === 'failed') await putBack(name, r.error)
     }
-    if (move.phase === 'probe') {
-      // Nobody could be sent. When the refusals were not made by hand, the same target would be tried again in every tick.
-      if ([...why.values()].some((w) => w !== PLAN_CHANGED && w !== NOT_RUNNING)) leaveOutTarget()
+    // No sub-agent is on the target. The main agent goes alone when none of them can, but not after two failures, unless
+    // both were known to fail and the plan is spent.
+    const mainAlone = move.members[main] === 'waiting' && (move.fails < MAX_FAILS || (spent && probes.length >= MAX_FAILS && !newFailure))
+    if (move.phase === 'probe' && !mainAlone) {
+      // When the refusals were not made by hand, the same target would be tried again in every tick.
+      const leftOutUntil = move.fails || [...why.values()].some((w) => w !== PLAN_CHANGED && w !== NOT_RUNNING) ? leaveOutTarget() : undefined
       save(move, null, deps)
-      await deps.report(makeReport(move, 'stopped', why, { why: 'nobody-could-switch' }))
+      await deps.report(probes.length ? makeReport(move, 'probe-failed', why, { probes, leftOutUntil }) : makeReport(move, 'stopped', why, { why: 'nobody-could-switch' }))
       return switched
     }
   }
 
   let left = false
-  for (const name of waitingAgents()) {
+  for (const name of move.phase === 'bulk' ? waitingAgents() : []) {
     if (switched.length) await deps.sleep(FLEET_RESTART_GAP_MS)
     // Looked at again here, not at the start of the tick: the restarts before this one took minutes.
     if (!cutOff(name)) {
@@ -241,6 +275,7 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
     }
     if (await blocked()) return switched
     await switchOne(name)
+    if (move.fails >= MAX_FAILS) { await end(move, 'stopped', deps, { why: 'two-failures' }, why); return switched }
   }
   if (left) { set({ deferrals: move.deferrals + 1 }); return switched }
 
@@ -250,7 +285,7 @@ async function advance(start: GroupMoveRecord, spent: boolean, deps: GroupExecDe
     else if (planNow(main) !== from && !cutOff(main)) mark(main, 'dropped', PLAN_CHANGED)
     else {
       if (mainRotationTooSoon(lastRotationAt, deps.now()) !== null) return switched
-      if (switched.length) await deps.sleep(FLEET_RESTART_GAP_MS)
+      if (switched.length || probes.length) await deps.sleep(FLEET_RESTART_GAP_MS)
       if (await blocked()) return switched
       // The report goes out first: the main agent's restart may take the channel with it.
       await deps.report(makeReport({ ...move, members: { ...move.members, [main]: 'moved' } }, 'done', why, { mainNext: true }))

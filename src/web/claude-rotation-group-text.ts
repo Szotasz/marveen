@@ -17,6 +17,8 @@ function reasonText(why: string, lang: Lang): string {
   switch (why) {
     case 'target-full': return hu ? 'a célcsomag közben maga is megtelt' : 'the target itself filled up meanwhile'
     case 'plan-gone': return hu ? 'az egyik csomag közben kikerült a listából' : 'one of the plans is no longer registered'
+    case 'two-failures': return hu ? 'két ügynök egymás után nem indult el rajta' : 'two agents in a row did not come up on it'
+    case 'did not come up on it, back on the old plan': return hu ? 'nem indult el rajta, visszakerült a régi csomagjára' : 'did not come up on it, back on its old plan'
     case 'nobody-could-switch': return hu ? 'egyik ügynök sem tudott váltani' : 'none of the agents could switch'
     case 'its plan was changed by hand': return hu ? 'kézzel átállították' : 'set by hand meanwhile'
     case 'not running': return hu ? 'nem fut' : 'not running'
@@ -31,28 +33,36 @@ export function groupReportText(r: GroupReport, lang: Lang, deps: TextDeps & { m
   const target = deps.planLabel(r.target)
   const names = (xs: string[]) => xs.join(', ')
   const parts: string[] = []
-  if (r.outcome === 'probe-failed' && r.probe) {
-    const p = r.probe
-    const until = deps.clock(p.leftOutUntil)
+  const probes = r.outcome === 'probe-failed' ? r.probes ?? [] : []
+  if (r.outcome === 'probe-failed') {
+    const who = probes.map((p) => `${p.agent} (${p.error})`).join(', ')
+    const until = deps.clock(r.leftOutUntil ?? 0)
     parts.push(hu
-      ? `A közös Claude-plan váltás megállt: ${p.agent} nem indult el a(z) ${target} csomagon (${p.error}). A csoport a(z) ${from} csomagon maradt, a(z) ${target} ${until}-ig kimarad.`
-      : `The shared Claude plan switch stopped: ${p.agent} did not come up on ${target} (${p.error}). The group stays on ${from}, and ${target} is left out until ${until}.`)
-    if (p.restored === 'yes') parts.push(hu ? `${p.agent} visszakerült a régi csomagjára.` : `${p.agent} is back on its old plan.`)
-    if (p.restored === 'no') parts.push(hu ? `${p.agent} visszaállítása NEM sikerült, beavatkozás kell.` : `Putting ${p.agent} back FAILED, it needs a look.`)
-    if (p.restored === 'changed') parts.push(hu ? `${p.agent} csomagját közben kézzel átállították, ahhoz nem nyúltam.` : `The plan of ${p.agent} was set by hand meanwhile and was left alone.`)
+      ? `A közös Claude-plan váltás megállt, nem indult el a(z) ${target} csomagon: ${who}. A csoport a(z) ${from} csomagon maradt, a(z) ${target} ${until}-ig kimarad.`
+      : `The shared Claude plan switch stopped, did not come up on ${target}: ${who}. The group stays on ${from}, and ${target} is left out until ${until}.`)
+    for (const p of probes) {
+      if (p.restored === 'yes') parts.push(hu ? `${p.agent} visszakerült a régi csomagjára.` : `${p.agent} is back on its old plan.`)
+      if (p.restored === 'no') parts.push(hu ? `${p.agent} visszaállítása NEM sikerült, beavatkozás kell.` : `Putting ${p.agent} back FAILED, it needs a look.`)
+      if (p.restored === 'changed') parts.push(hu ? `${p.agent} csomagját közben kézzel átállították, ahhoz nem nyúltam.` : `The plan of ${p.agent} was set by hand meanwhile and was left alone.`)
+    }
   } else if (r.outcome === 'done') {
     parts.push(hu
       ? `Közös Claude-plan váltás: ${from} -> ${target}. Átállt: ${r.moved.length} ügynök.`
       : `Shared Claude plan switch: ${from} -> ${target}. Agents switched: ${r.moved.length}.`)
+    if (r.stayed.length) parts.push(hu ? `Maradt: ${names(r.stayed)}.` : `Stayed: ${names(r.stayed)}.`)
   } else {
     const why = r.outcome === 'expired' ? (hu ? 'lejárt az ideje' : 'it ran out of time') : reasonText(r.why ?? '', lang)
     parts.push(hu
       ? `A közös Claude-plan váltás félbemaradt (${why}): ${from} -> ${target}. Átállt: ${names(r.moved) || 'senki'}. Maradt: ${names(r.stayed) || 'senki'}.`
       : `The shared Claude plan switch was cut short (${why}): ${from} -> ${target}. Switched: ${names(r.moved) || 'nobody'}. Stayed: ${names(r.stayed) || 'nobody'}.`)
   }
-  if (r.failed.length) parts.push(hu ? `Nem indult el az új csomagon, beavatkozás kell: ${names(r.failed)}.` : `Did not come up on the new plan, needs a look: ${names(r.failed)}.`)
-  if (r.dropped.length) {
-    const list = r.dropped.map((d) => `${d.agent} (${reasonText(d.why, lang)})`).join(', ')
+  // The failed probes are told above already.
+  const told = (agent: string) => probes.some((p) => p.agent === agent)
+  const failed = r.failed.filter((n) => !told(n))
+  const dropped = r.dropped.filter((d) => !told(d.agent))
+  if (failed.length) parts.push(hu ? `Nem indult el az új csomagon, beavatkozás kell: ${names(failed)}.` : `Did not come up on the new plan, needs a look: ${names(failed)}.`)
+  if (dropped.length) {
+    const list = dropped.map((d) => `${d.agent} (${reasonText(d.why, lang)})`).join(', ')
     parts.push(hu ? `Kimaradt: ${list}.` : `Left out: ${list}.`)
   }
   if (r.mainNext) parts.push(hu ? 'A fő munkamenet most újraindul.' : 'The main session restarts now.')
@@ -74,8 +84,8 @@ export function groupNoAlternativeText(line: string, lang: Lang, deps: TextDeps 
   if (spent) parts.push(hu ? 'A csomag elfogyott, ezek az ügynökök most nem tudnak dolgozni.' : 'The plan is used up, so these agents cannot work now.')
   for (const t of failed) {
     parts.push(hu
-      ? `A(z) ${deps.planLabel(t.id)} ${deps.clock(t.until)}-ig kimarad, mert az előző próbánál nem indult el rajta az első ügynök.`
-      : `${deps.planLabel(t.id)} is left out until ${deps.clock(t.until)}, because the first agent did not come up on it last time.`)
+      ? `A(z) ${deps.planLabel(t.id)} ${deps.clock(t.until)}-ig kimarad, mert az előző próba nem sikerült rajta.`
+      : `${deps.planLabel(t.id)} is left out until ${deps.clock(t.until)}, because the last try on it failed.`)
   }
   if (unreadable.length) {
     parts.push(hu

@@ -32,6 +32,8 @@ interface World {
   agents: Record<string, string | null>
   stopped?: string[]
   unreadable?: string[]
+  /** On an API key of their own: no plan token for them. */
+  ownKey?: string[]
   /** Measuring this plan throws. */
   broken?: string
   answers: Record<string, ProbeResult>
@@ -50,7 +52,7 @@ async function tick(w: World) {
     deps: {
       listAgents: () => Object.keys(w.agents), planOf: (n) => (w.unreadable?.includes(n) ? null : w.agents[n]),
       configUnreadable: (n) => !!w.unreadable?.includes(n), isRemote: () => false, isRunning: (n) => !w.stopped?.includes(n),
-      readToken: (s) => s, paneIdleSamples: async () => [true], warn: (l) => { warns.push(l) },
+      takesPlanToken: (n) => !w.ownKey?.includes(n), readToken: (s) => s, paneIdleSamples: async () => [true], warn: (l) => { warns.push(l) },
       probe: async (t) => { const id = t.slice(2); if (w.broken === id) throw new Error('x'); probes.push(id); return w.answers[id] ?? week(10) },
     },
   })
@@ -58,13 +60,13 @@ async function tick(w: World) {
 }
 const fleet = (n: number, planId = 'a') => Object.fromEntries(Array.from({ length: n }, (_, i) => [`s${String(i + 1).padStart(2, '0')}`, planId]))
 const move = (over: Partial<GroupMoveRecord> = {}): GroupMoveRecord =>
-  ({ from: 'a', target: 'b', startedAt: NOW - 600_000, expiresAt: NOW + 3_600_000, phase: 'bulk', deferrals: 1, members: { s01: 'moved', s02: 'waiting' }, ...over })
+  ({ from: 'a', target: 'b', startedAt: NOW - 600_000, expiresAt: NOW + 3_600_000, phase: 'bulk', deferrals: 1, fails: 0, members: { s01: 'moved', s02: 'waiting' }, ...over })
 
 describe('a group switches as one (QUOTAROTGROUP1223)', () => {
   it.each([['weekly window only', week(95)], ['with a 5h window', both(95, 40)]])('the main agent and 14 sub-agents on one plan: one line, all fifteen, %s', async (_l, pressed) => {
     const r = await tick({ agents: fleet(14), mainPlan: 'a', answers: { a: pressed, b: week(40), c: week(60) } })
     expect(r.lines).toHaveLength(1)
-    expect(r.lines[0]).toMatch(new RegExp(`^GROUP_ROTATE from=a target=b targetLabel=L-b members=${Object.keys(fleet(14)).join(',')} main=yes spent=no currentLabel=L-a currentPct=95 `))
+    expect(r.lines[0]).toMatch(new RegExp(`^GROUP_ROTATE from=a target=b members=${Object.keys(fleet(14)).join(',')} main=yes spent=no currentLabel=L-a currentPct=95 `))
     expect(r.mainHandled).toBe(true)
     expect([...r.groupTargets]).toEqual(['b'])
   })
@@ -256,11 +258,39 @@ describe('an open move in the next tick', () => {
   it('a plan that is no longer registered ends it', async () => {
     expect((await tick({ agents, plans: ['a', 'c'].map((id) => plan(id)), answers: {}, state: open() })).lines[0]).toContain('stop=plan-gone')
   })
+  it('one that throws is held alone: its members stay handled, the other move and the other group go on', async () => {
+    const plans = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => plan(id))
+    const moves = [move({ members: { s01: 'moved', s02: 'waiting', [MAIN]: 'waiting' } }), move({ from: 'c', target: 'd', members: { t1: 'waiting', t2: 'waiting' } })]
+    const r = await tick({
+      plans, agents: { ...agents, t1: 'c', t2: 'c', u1: 'e', u2: 'e' }, broken: 'b', mainPlan: 'a',
+      answers: { a: week(100), c: week(95), d: week(5), e: week(95), f: week(5) }, state: { activePlanByAgent: { [MAIN]: 'a' }, groups: { moves } },
+    })
+    expect(r.lines).toEqual([
+      'GROUP_CONTINUE from=a target=b go=no spent=no stop=-', 'GROUP_CONTINUE from=c target=d go=yes spent=no stop=-',
+      expect.stringMatching(/^GROUP_ROTATE from=e target=f members=u1,u2 /),
+    ])
+    expect(r.mainHandled).toBe(true)
+    expect(r.warns).toContain('claude-plan-rotate-check: group move a -> b held: Error')
+  })
   it('the main agent in the move is not decided about elsewhere; a newcomer on the old plan decides for itself', async () => {
     const r = await tick({ agents: { ...agents, late: 'a' }, mainPlan: 'a', answers: { a: week(95), b: week(40), c: week(5) }, state: { activePlanByAgent: { [MAIN]: 'a' }, ...open({ members: { s01: 'moved', s02: 'waiting', [MAIN]: 'waiting' } }) } })
     expect(r.mainHandled).toBe(true)
     expect(r.lines).toHaveLength(2)
     expect(r.lines[1]).toMatch(/^SUBAGENT_ROTATE agent=late target=c /)
+  })
+})
+
+describe('an agent that takes no plan token', () => {
+  it('is no member and gets no line; with nobody else on the plan the main agent decides for itself', async () => {
+    const state = { activePlanByAgent: { [MAIN]: 'a' } }
+    const group = await tick({ agents: fleet(3), ownKey: ['s02'], mainPlan: 'a', answers: { a: week(95) }, state })
+    expect(group.lines).toEqual([expect.stringContaining(' members=s01,s03 main=yes ')])
+    const alone = await tick({ agents: fleet(1), ownKey: ['s01'], mainPlan: 'a', answers: { a: week(95) }, state })
+    expect([alone.lines, alone.probes, alone.mainHandled]).toEqual([[], [], false])
+  })
+  it('its plan stays reserved', async () => {
+    const r = await tick({ agents: { ...fleet(2), own: 'b' }, ownKey: ['own'], answers: { a: week(95), b: week(1), c: week(50) } })
+    expect(r.lines[0]).toContain(' target=c ')
   })
 })
 

@@ -35,7 +35,7 @@ function probeAt(pct: number, sevenPct?: number): ProbeResult {
 }
 
 interface World {
-  agents: Record<string, { plan: string | null; remote?: boolean; running?: boolean }>
+  agents: Record<string, { plan: string | null; remote?: boolean; running?: boolean; ownKey?: boolean }>
   pct: Record<string, number> // plan id -> 5h % the probe answers
   busy?: Record<string, boolean>
   tokens?: Record<string, string | null>
@@ -47,6 +47,7 @@ function deps(w: World, log: { probes: string[]; samples: string[]; warns: strin
     configUnreadable: () => false,
     isRemote: (n) => !!w.agents[n]?.remote,
     isRunning: (n) => w.agents[n]?.running !== false,
+    takesPlanToken: (n) => !w.agents[n]?.ownKey,
     readToken: (sid) => (w.tokens && sid in w.tokens ? w.tokens[sid] : `tok:${sid}`),
     probe: async (token) => {
       const planId = token.replace('tok:claude-plan-token-', '')
@@ -87,7 +88,7 @@ describe('who is managed', () => {
     const plans = [tokenPlan('a'), tokenPlan('b'), dirPlan('team'), tokenPlan('m')]
     const w: World = { agents: {
       marveen: { plan: 'm' }, zara: { plan: 'b' }, iris: { plan: 'a' }, devy: { plan: 'team' },
-      far: { plan: 'a', remote: true }, off: { plan: 'b', running: false }, none: { plan: null }, ghost: { plan: 'gone' },
+      far: { plan: 'a', remote: true }, off: { plan: 'b', running: false }, none: { plan: null }, ghost: { plan: 'gone' }, key: { plan: 'a', ownKey: true },
     }, pct: {} }
     expect(managedSubAgents(plans, 'marveen', deps(w, emptyLog())).map((x) => x.name)).toEqual(['iris', 'zara'])
   })

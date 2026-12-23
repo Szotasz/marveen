@@ -56,6 +56,8 @@ export interface SubAgentRotationDeps {
   /** True when the agent runs on another host: its token and pane are not here. */
   isRemote(name: string): boolean
   isRunning(name: string): boolean
+  /** False when the agent signs in some other way (own API key, own login, custom provider): every switch would be refused. */
+  takesPlanToken(name: string, secretId: string): boolean
   /** The plan's token from the vault, or null. Used for the probe only, never logged. */
   readToken(secretId: string): string | null
   probe(token: string): Promise<ProbeResult>
@@ -109,7 +111,7 @@ export function paneIdle(samples: ReadonlyArray<boolean | null>): boolean {
  */
 export function managedSubAgents(
   plans: ClaudePlan[], mainAgentId: string,
-  deps: Pick<SubAgentRotationDeps, 'listAgents' | 'planOf' | 'isRemote' | 'isRunning'> & Partial<Pick<SubAgentRotationDeps, 'warn'>>,
+  deps: Pick<SubAgentRotationDeps, 'listAgents' | 'planOf' | 'isRemote' | 'isRunning' | 'takesPlanToken'> & Partial<Pick<SubAgentRotationDeps, 'warn'>>,
 ): Array<{ name: string; plan: ClaudePlan }> {
   const out: Array<{ name: string; plan: ClaudePlan }> = []
   for (const name of [...deps.listAgents()].sort()) {
@@ -126,6 +128,8 @@ export function managedSubAgents(
     try { remote = deps.isRemote(name) } catch { remote = true }
     try { running = deps.isRunning(name) } catch { running = false }
     if (remote || !running) continue
+    // It does not spend this plan and cannot be moved off it, so no stage deals with it. Its plan stays reserved.
+    if (!deps.takesPlanToken(name, plan.tokenSecretId)) continue
     out.push({ name, plan })
   }
   return out

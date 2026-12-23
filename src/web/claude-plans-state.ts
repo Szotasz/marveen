@@ -123,14 +123,18 @@ export interface GroupMoveRecord {
   /** Ticks in which a member was left waiting because its pane was busy. */
   deferrals: number
   members: Record<string, GroupMemberState>
-  /** The member being switched right now: after a crash its field alone does not say whether it came up. */
+  /** Members in a row that did not come up on the target; one that did sets it back to 0. */
+  fails: number
+  /** The member being switched right now, or a failed probe on its way back: after a crash its field alone does not say. */
   moving?: string
 }
 
 export interface GroupRotationState {
   moves?: GroupMoveRecord[]
-  /** Plan id -> Unix epoch ms until which it is no target for a group: a first member did not come up on it. */
+  /** Plan id -> Unix epoch ms until which it is no target for a group: the members sent there first did not come up on it. */
   failedTargets?: Record<string, number>
+  /** Agent -> Unix epoch ms until which it goes last in a group switch: it did not come up on a new plan. */
+  failedMembers?: Record<string, number>
   /** Agent -> Unix epoch ms of its last switch as a group member (the group's minimum gap). */
   movedAt?: Record<string, number>
   /** Plan id -> the reasons already told to the owner while that plan keeps asking for a switch. */
@@ -211,6 +215,7 @@ function readGroupMove(v: unknown): GroupMoveRecord | null {
   return {
     from: v.from, target: v.target, startedAt: v.startedAt, expiresAt: v.expiresAt, phase: v.phase,
     deferrals: isTime(v.deferrals) ? v.deferrals : 0,
+    fails: isTime(v.fails) ? v.fails : 0,
     members: v.members as Record<string, GroupMemberState>,
     ...(typeof v.moving === 'string' ? { moving: v.moving } : {}),
   }
@@ -224,6 +229,7 @@ function readGroups(v: unknown): GroupRotationState | undefined {
   return compactGroups({
     moves: Array.isArray(v.moves) ? v.moves.map(readGroupMove).filter((m): m is GroupMoveRecord => m !== null) : [],
     failedTargets: pick(v.failedTargets, isTime),
+    failedMembers: pick(v.failedMembers, isTime),
     movedAt: pick(v.movedAt, isTime),
     notices: pick(v.notices, isStrings),
   })

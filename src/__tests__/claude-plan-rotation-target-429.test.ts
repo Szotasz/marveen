@@ -68,7 +68,7 @@ async function subTick(answers: Record<string, Answer>): Promise<string[]> {
   const r = await runSubAgentRotation({
     plans: [plan('m'), ...plans], mainAgentId: 'marveen', mainPlanId: null, nowMs: Date.now(), state: { ...state, activePlanByAgent: { marveen: 'm' } },
     deps: {
-      listAgents: () => ['iris'], planOf: () => 'a', configUnreadable: () => false, isRemote: () => false, isRunning: () => true, readToken: (s) => s,
+      listAgents: () => ['iris'], planOf: () => 'a', configUnreadable: () => false, isRemote: () => false, isRunning: () => true, takesPlanToken: () => true, readToken: (s) => s,
       probe: (token) => {
         const id = token.replace('S-', '')
         return probePlanUsage(token, { fetchImpl: async () => response(id === 'a' ? PRESSED : answers[id] ?? CALM) })
@@ -208,7 +208,7 @@ describe('two agents on one plan', () => {
     const r = await runSubAgentRotation({
       plans, mainAgentId: 'marveen', mainPlanId: null, nowMs: T0, state: { activePlanByAgent: { marveen: 'b' }, plans: {} },
       deps: {
-        listAgents: () => ['iris', 'zara'], planOf: () => 'a', configUnreadable: () => false, isRemote: () => false, isRunning: () => true, readToken: (s) => s,
+        listAgents: () => ['iris', 'zara'], planOf: () => 'a', configUnreadable: () => false, isRemote: () => false, isRunning: () => true, takesPlanToken: () => true, readToken: (s) => s,
         probe: (token) => probePlanUsage(token, { fetchImpl: async () => response(SHORT) }), paneIdleSamples: async () => [true], warn: () => {},
       },
     })

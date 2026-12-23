@@ -171,16 +171,21 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
     if (subAgentTokenPlanIds(plans).size > 0) {
       const { runSubAgentStage } = await import('./web/claude-plan-subagent-wiring.js')
       const sub = await runSubAgentStage(plans, readClaudePlansState(), Date.now(), activeTokenPlan(plans)?.id ?? null)
-      // The record of a group move belongs to the executor. This check may run as a separate process beside it, and its
-      // state was read before the probes, so the record goes back as it is on the disk now.
-      const { moves, failedTargets, movedAt } = readClaudePlansState().groups ?? {}
-      writeClaudePlansState(patchGroups(sub.state, { moves, failedTargets, movedAt }))
       mainHandled = sub.mainHandled
       groupTargets = sub.groupTargets
+      // The record of a group move belongs to the executor. This check may run as a separate process beside it, and its
+      // state was read before the probes, so the record goes back as it is on the disk now.
+      const { moves, failedTargets, failedMembers, movedAt } = readClaudePlansState().groups ?? {}
+      writeClaudePlansState(patchGroups(sub.state, { moves, failedTargets, failedMembers, movedAt }))
       for (const line of sub.lines) emit(line)
     }
   } catch (err) {
     console.error('claude-plan-rotate-check: sub-agent stage failed:', err instanceof Error ? err.name : 'error')
+    // The stage could not say what the open moves hold, so their record does: the main agent does not go apart from its
+    // group, nor to a plan a group is moving to. Only while a move lives, so a lasting failure does not hold it for good.
+    const open = (before.groups?.moves ?? []).filter((m) => m.expiresAt > Date.now())
+    mainHandled ||= open.some((m) => MAIN_AGENT_ID in m.members)
+    groupTargets = new Set([...groupTargets, ...open.map((m) => m.target)])
   }
   if (mainHandled) return actions
 

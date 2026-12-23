@@ -167,10 +167,10 @@ describe('fleet record (CLAUDE_ROTATION_FLEET)', () => {
 
 describe('group switches (QUOTAROTGROUP1223)', () => {
   const move = {
-    from: 'a', target: 'b', startedAt: 1, expiresAt: 2, phase: 'bulk' as const, deferrals: 1,
+    from: 'a', target: 'b', startedAt: 1, expiresAt: 2, phase: 'bulk' as const, deferrals: 1, fails: 1,
     members: { iris: 'moved' as const, zara: 'waiting' as const, dani: 'failed' as const, geri: 'dropped' as const }, moving: 'zara',
   }
-  const groups = { moves: [move], failedTargets: { c: 3 }, movedAt: { iris: 4 }, notices: { a: ['full||'] } }
+  const groups = { moves: [move], failedTargets: { c: 3 }, failedMembers: { dani: 5 }, movedAt: { iris: 4 }, notices: { a: ['full||'] } }
   const base = { activePlanByAgent: {}, plans: {} }
 
   it('every part comes back from the disk as it was written', () => {
@@ -186,8 +186,8 @@ describe('group switches (QUOTAROTGROUP1223)', () => {
 
   it('a patch replaces only its own part; an emptied part goes, and the last one takes the key with it', () => {
     let s = patchGroups(patchGroups(base, groups), { moves: [], failedTargets: { d: 9 } })
-    expect(s.groups).toEqual({ failedTargets: { d: 9 }, movedAt: { iris: 4 }, notices: { a: ['full||'] } })
-    s = patchGroups(s, { failedTargets: {}, movedAt: undefined, notices: {} })
+    expect(s.groups).toEqual({ failedTargets: { d: 9 }, failedMembers: { dani: 5 }, movedAt: { iris: 4 }, notices: { a: ['full||'] } })
+    s = patchGroups(s, { failedTargets: {}, failedMembers: {}, movedAt: undefined, notices: {} })
     expect('groups' in s).toBe(false)
   })
 
@@ -202,8 +202,8 @@ describe('group switches (QUOTAROTGROUP1223)', () => {
   })
 
   it('damaged values in the other parts are left out one by one', () => {
-    writeFileSync(CLAUDE_PLANS_STATE_PATH, JSON.stringify({ ...base, groups: { moves: 7, failedTargets: { b: 'x', c: 3 }, movedAt: [], notices: { a: 'x', b: ['y'] } } }))
-    expect(readClaudePlansState().groups).toEqual({ failedTargets: { c: 3 }, notices: { b: ['y'] } })
+    writeFileSync(CLAUDE_PLANS_STATE_PATH, JSON.stringify({ ...base, groups: { moves: 7, failedTargets: { b: 'x', c: 3 }, failedMembers: { x: 'y', z: 6 }, movedAt: [], notices: { a: 'x', b: ['y'] } } }))
+    expect(readClaudePlansState().groups).toEqual({ failedTargets: { c: 3 }, failedMembers: { z: 6 }, notices: { b: ['y'] } })
     writeFileSync(CLAUDE_PLANS_STATE_PATH, JSON.stringify({ ...base, groups: 'nope' }))
     expect(readClaudePlansState()).toEqual(base)
   })

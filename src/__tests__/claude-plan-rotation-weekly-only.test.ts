@@ -72,7 +72,7 @@ async function subTick(opts: { answers: Record<string, Answer>; agents?: Record<
     plans, mainAgentId: 'marveen', mainPlanId: null, nowMs: opts.at ?? Date.now(),
     state: opts.from ?? { activePlanByAgent: { marveen: 'm' }, plans: {} },
     deps: {
-      listAgents: () => Object.keys(agents), planOf: (n) => agents[n] ?? null, configUnreadable: () => false, isRemote: () => false, isRunning: () => true,
+      listAgents: () => Object.keys(agents), planOf: (n) => agents[n] ?? null, configUnreadable: () => false, isRemote: () => false, takesPlanToken: () => true, isRunning: () => true,
       readToken: (s) => s,
       probe: (token) => {
         const id = token.replace('S-', '')
