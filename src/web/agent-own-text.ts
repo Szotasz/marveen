@@ -75,9 +75,10 @@ export function isCopiedSection(title: string): boolean {
 /**
  * `md` without the sections whose folded heading `drop` answers true for. A "# " or "## " section runs up to the next
  * "# " or "## " heading (the two count as one level: a CLAUDE.md is a "# name" line over "## " sections); a "### " part
- * runs up to the next heading of any of the three. A "#" line inside a code fence is no heading.
+ * runs up to the next heading of any of the three. A "#" line inside a code fence is no heading. `drop` also gets the
+ * heading line as written; it is not asked about the headings inside a section already dropped.
  */
-export function dropSections(md: string, drop: (title: string) => boolean): string {
+export function dropSections(md: string, drop: (title: string, line: string) => boolean): string {
   const kept: string[] = []
   let inFence = false
   let droppedLevel = 0
@@ -87,7 +88,7 @@ export function dropSections(md: string, drop: (title: string) => boolean): stri
     if (heading) {
       const level = heading[1].length === 3 ? 3 : 2
       if (droppedLevel && level <= droppedLevel) droppedLevel = 0
-      if (!droppedLevel && drop(foldHeading(heading[2]))) droppedLevel = level
+      if (!droppedLevel && drop(foldHeading(heading[2]), line)) droppedLevel = level
     }
     if (!droppedLevel) kept.push(line)
   }
