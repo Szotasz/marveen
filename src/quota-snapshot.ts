@@ -7,9 +7,9 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { STORE_DIR } from './config.js'
+import { MAIN_AGENT_ID, STORE_DIR } from './config.js'
 import { QUOTA_GATE, type QuotaSnapshot } from './quota-gate.js'
-import { readClaudePlansState, type ClaudePlansState } from './web/claude-plans-state.js'
+import { readClaudePlansState, surelyNoRecordedPlan, type ClaudePlansState } from './web/claude-plans-state.js'
 
 export const USAGE_SNAPSHOT_PATH = join(STORE_DIR, 'usage-latest.json')
 
@@ -85,11 +85,14 @@ const ONE_SESSION_SOURCES = ['mod', 'statusline']
  * estimate), or comes from one session, the rotation side-car's fresh readings of every plan in use stand in; when
  * those are not usable, the usage-latest.json snapshot goes to the gate unchanged (an untrusted one: FAIL OPEN, the
  * blind notice).
+ * The plans in use leave out a main agent that surely has no recorded plan: its own session's reading, while fresh,
+ * then joins them. With a recorded plan it does not: right after a rotation its numbers may still be the old plan's.
  */
 export function readQuotaSnapshot(
   path: string = USAGE_SNAPSHOT_PATH,
   nowMs: number = Date.now(),
   plansState: () => ClaudePlansState = readClaudePlansState,
+  mainHasNoPlan: () => boolean = () => surelyNoRecordedPlan(MAIN_AGENT_ID),
 ): QuotaSnapshot | null {
   let snapshot: QuotaSnapshot | null = null
   try {
@@ -105,5 +108,12 @@ export function readQuotaSnapshot(
   } catch {
     fromPlans = null
   }
-  return fromPlans ?? snapshot   // plans-state-fallback
+  if (!fromPlans) return snapshot   // plans-state-fallback
+  const readAtMs = snapshot?.generatedAtMs
+  if (!ONE_SESSION_SOURCES.includes(source) || typeof readAtMs !== 'number' || nowMs - readAtMs > QUOTA_GATE.staleAfterMs || !mainHasNoPlan()) {
+    return fromPlans
+  }
+  const windows = { ...fromPlans.windows }
+  for (const [key, w] of Object.entries(snapshot?.windows ?? {})) windows[`session:${key}`] = w
+  return { ...fromPlans, generatedAtMs: Math.min(fromPlans.generatedAtMs ?? readAtMs, readAtMs), windows }
 }
