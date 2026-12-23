@@ -45,7 +45,7 @@ with open(TOK, 'w') as f:
     f.write(CALLER_TOKEN + '\n')
 
 
-def run(changes_text, status=201, body='{"approvalId":"ap-1"}', task='some-task'):
+def run(changes_text, status=201, body='{"approvalId":"ap-1"}', task='some-task', summary=None):
     SEEN.clear()
     REPLY['status'], REPLY['body'] = status, body
     changes = os.path.join(TMP, 'changes.json')
@@ -53,7 +53,12 @@ def run(changes_text, status=201, body='{"approvalId":"ap-1"}', task='some-task'
         f.write(changes_text)
     env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'MARVEEN_TOKEN_FILE': TOK,
            'MARVEEN_API_BASE': 'http://127.0.0.1:%d' % SRV.server_address[1]}
-    p = subprocess.run(['bash', HELPER, 'schedule-propose', 'spirit-kreativ', task, changes], env=env,
+    more = []
+    if summary is not None:
+        more = ['--summary-file', os.path.join(TMP, 'summary.txt')]
+        with open(more[1], 'w') as f:
+            f.write(summary)
+    p = subprocess.run(['bash', HELPER, 'schedule-propose', 'spirit-kreativ', task, changes, *more], env=env,
                        capture_output=True, text=True, timeout=60)
     return p, list(SEEN)
 
@@ -64,6 +69,9 @@ ok(len(seen) == 1 and seen[0]['path'] == '/api/schedule-proposals', 'one POST to
 ok(seen and seen[0]['auth'] == 'Bearer ' + CALLER_TOKEN and MAIN_TOKEN not in str(seen), "sent with the caller's token, not the main one", str(seen))
 ok(seen and seen[0]['agent'] == 'spirit-kreativ', 'X-Agent-Id is the caller', str(seen))
 ok(seen and seen[0]['body'] == {'task': 'some-task', 'changes': {'cron': '0 9 * * 1'}}, 'body is {task, changes}', str(seen))
+
+p, seen = run('{"cron": "0 9 * * 1"}', summary='One hour later.\n')
+ok(seen and seen[0]['body'] == {'task': 'some-task', 'changes': {'cron': '0 9 * * 1'}, 'summary': 'One hour later.'}, '--summary-file: the text goes as summary, its last line break off', str(seen))
 
 p, seen = run('{"cron": "0 9 * * 1"}', status=429, body='{"error":"Too many open schedule_change proposals"}')
 ok(p.returncode == 4 and 'HTTP 429' in p.stderr, '429: exit 4 with the server text', f'rc={p.returncode} {p.stderr}')

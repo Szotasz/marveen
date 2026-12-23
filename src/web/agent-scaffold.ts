@@ -6620,7 +6620,7 @@ export function buildStrictApiBody(name: string): string {
     'Ha ennek a fájlnak egy MÁSIK része tokenes `curl`-receptet ad, az nálad nem fut le: helyette ezeket használd.',
     '',
     ...helperBodyRecipeLines(name),
-    `- Új ütemezést nem hozhatsz létre: ha kell, kérd ${BOT_NAME}-t (${MAIN_AGENT_ID}) a \`message\` igével (név, leírás, prompt, cron, ágens, típus). A meglévőket a \`schedules-list\` igével listázod. A saját feladatod módosítására (a ki- és bekapcsolására is) a \`schedule-propose\` igével adhatsz javaslatot: a fájlba a módosítandó mezőket írd JSON-ban, például \`{"schedule": "0 9 * * *"}\` vagy \`{"enabled": false}\`. A feladat csak a gazda jóváhagyása után változik, azt a szerver írja át, neked nincs vele több dolgod.`,
+    `- Új ütemezést nem hozhatsz létre: ha kell, kérd ${BOT_NAME}-t (${MAIN_AGENT_ID}) a \`message\` igével (név, leírás, prompt, cron, ágens, típus). A meglévőket a \`schedules-list\` igével listázod. A saját feladatod módosítására (a ki- és bekapcsolására is) a \`schedule-propose\` igével adhatsz javaslatot: a fájlba a módosítandó mezőket írd JSON-ban, például \`{"schedule": "0 9 * * *"}\` vagy \`{"enabled": false}\`. Írj mellé egymondatos összefoglalót is egy külön fájlba, és add át a végén: \`--summary-file <fájl>\`. A gazda ezt olvassa először. A feladat csak a gazda jóváhagyása után változik, azt a szerver írja át, neked nincs vele több dolgod.`,
     '- Törlő ige nincs: a törlés gazda-döntés (data_delete).',
     ...helperExitCodes,
   ].join('\n')
@@ -6744,7 +6744,7 @@ function strictPromptRecipes(name: string, strict = true): PromptRecipes {
     hotList: `${apiHelper} memory-list AGENT_NAME hot`,
     move: `${apiHelper} memory-move <ID> cold AGENT_NAME`,
     scheduleAsk: '(a lenti message igével, a szöveg fájlban)',
-    scheduleList: `Olvasni (listázni) szabad, a segéddel:\n${apiHelper} schedules-list\nA segéd közvetlenül nem ír ütemezést. A saját feladatod módosítására (a ki- és bekapcsolására is) javaslatot adhatsz vele:\n${apiHelper} schedule-propose AGENT_NAME <feladat> <fájl>\nA fájlban a módosítandó mezők állnak JSON-ban, például {"enabled": false}. A gazda dönt róla, jóváhagyás után a szerver írja át. Ha 24 órán belül nem dönt, a javaslat lejár.`,
+    scheduleList: `Olvasni (listázni) szabad, a segéddel:\n${apiHelper} schedules-list\nA segéd közvetlenül nem ír ütemezést. A saját feladatod módosítására (a ki- és bekapcsolására is) javaslatot adhatsz vele:\n${apiHelper} schedule-propose AGENT_NAME <feladat> <fájl>\nA fájlban a módosítandó mezők állnak JSON-ban, például {"enabled": false}. Írj mellé egymondatos összefoglalót is egy külön fájlba, és add át a végén: --summary-file <fájl>. A gazda ezt olvassa először. A gazda dönt róla, jóváhagyás után a szerver írja át. Ha 24 órán belül nem dönt, a javaslat lejár.`,
     ...huPingRecipe(name),
   }
 }

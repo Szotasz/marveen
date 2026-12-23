@@ -119,7 +119,7 @@ describe('the card', () => {
       expect(m.verbs('decision_post')).toHaveLength(1)
       expect(m.verbs('decision_post')[0]).toMatchObject({ id: r.id, row: 'approval', kind: 'schedule_change' })
       expect(m.card()).toEqual({ title, body: `${a.action_description}\n\n${deadline(a.timeout_at!)}`, spec_hash: a.content_hash })
-      expect(m.card().body).toContain('- schedule: "0 3 * * *" -> "15 3 * * *"')
+      expect(m.card().body).toContain('(schedule): "0 3 * * *" -> "15 3 * * *"')
     })
   }
 
