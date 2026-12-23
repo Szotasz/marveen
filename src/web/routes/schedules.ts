@@ -200,6 +200,7 @@ export type ScheduleUpdate = Parameters<typeof writeScheduledTask>[1]
 /** The PUT's value checks of an update body (the schedule_change proposal runs them too); null when it passes. */
 export function scheduleUpdateProblem(data: ScheduleUpdate): { status: number; error: string } | null {
   if (data.once !== undefined && typeof data.once !== 'boolean') return { status: 400, error: 'once must be true or false' }
+  if (data.essential !== undefined && typeof data.essential !== 'boolean') return { status: 400, error: 'essential must be true or false' }
   // The body goes to writeScheduledTask whole, so a preCheck of any JSON
   // type used to be stored as is. The runner and the registry hash treat a
   // non-string as no script (#2100), so storing one only leaves a config
@@ -478,7 +479,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       throw err
     }
     const data = JSON.parse(body.toString()) as {
-      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string
+      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string; essential?: boolean
     }
     // OWNEREXEC1109: before any validation or write. Only a real change of an owner field needs the owner.
     const current = readScheduledTask(name)
