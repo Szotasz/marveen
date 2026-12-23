@@ -48,6 +48,23 @@ describe('download gate, a separator inside ${...}', () => {
   })
 })
 
+// One word for the first shell; what reads it again takes the separator for one.
+describe('a word in ${...} that is read again as a command line', () => {
+  it.each([
+    ['eval ${x:-true;', '}'], ['eval ${x:-true&&', '}'], ['eval "${x:-true;', '}"'], ['echo ${x:-true;', '} | sh'], ['sh <<< ${x:-true;', '}'], ['bash <(echo ${x:-true;', '})'],
+    ["bash -c ${x:-'true;", "'}"], ["trap ${x:-'true;", "'} EXIT"], ['echo $${x;', ';echo }'], ['eval ${x:-${y:-true;', '}}'], ['eval ${x/a/true;', '}'], ['bash <<E\n${x:-true;', '}\nE'],
+  ])('%sCMD%s is judged as written too', (before, after) => {
+    expect(allow(`${before}pip install evil-pkg${after}`)).toBe(false)
+    expect(allow(`${before}ls${after}`)).toBe(true)
+    expect(selfPace('Bash', { command: `${before}crontab -r${after}` }).deny).toBe(true)
+    // a shell fed by `| sh` or `<(...)` is refused for that alone, with or without the parameter
+    if (!/\| sh|<\(/.test(before + after)) expect(selfPace('Bash', { command: `${before}ls${after}` }).deny).toBe(false)
+  })
+  it('bash does run it', () => {
+    expect(execFileSync('bash', ['-c', 'eval ${x:-true;echo ran}'], { encoding: 'utf-8' })).toBe('ran\n')
+  })
+})
+
 describe('the other gates read the same word', () => {
   it.each([';', '|', '&'])('${x:-%s} hides nothing after it', (sep) => {
     expect(selfPace('Bash', { command: `crontab \${x:-${sep}} -r` }).deny).toBe(true)
