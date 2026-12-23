@@ -327,6 +327,19 @@ describe('a wrapper whose options are written in a GNU form', () => {
     'nice genv a-b=1 cp a store/claudeclaw.db',
     'sudo a-b=1 cp a store/claudeclaw.db',
     'sudo X=1 -u x cp a store/claudeclaw.db',
+    // sudo takes a word that starts with / or =, and any word after --, for the program
+    'sudo /tmp/a=b/cp a store/claudeclaw.db',
+    'sudo -u x /tmp/a=b/cp a store/claudeclaw.db',
+    'sudo --user=x /tmp/a=b/cp a store/claudeclaw.db',
+    'sudo X=1 /tmp/a=b/cp a store/claudeclaw.db',
+    'sudo -- /tmp/a=b/cp a store/claudeclaw.db',
+    'sudo =b/cp a store/claudeclaw.db',
+    'sudo -- a=b/cp a store/claudeclaw.db',
+    'sudo -- nice cp a store/claudeclaw.db',
+    // the lone dash of zsh is not env's: the program stands after it
+    '- /tmp/a=b/cp a store/claudeclaw.db',
+    'nice - /tmp/a=b/cp a store/claudeclaw.db',
+    'env - -u X cp a store/claudeclaw.db',
     'genv -S=u cp a store/claudeclaw.db',
     'env -S "-u X cp a store/claudeclaw.db"',
     'env -S "a-b=1 cp a store/claudeclaw.db"',
@@ -357,6 +370,10 @@ describe('a wrapper whose options are written in a GNU form', () => {
     'env -- a-b=1 ls store/claudeclaw.db',
     'env -S "-u tee ls store/claudeclaw.db"',
     'nice -- grep a=b store/claudeclaw.db',
+    'sudo X=1 ls store/claudeclaw.db',
+    'sudo -- ls store/claudeclaw.db',
+    // env has no such rule: this runs the program `a`
+    'env /tmp/a=b/cp a store/claudeclaw.db',
   ])('a reader there stays free: %s', (command) => {
     expect(denied(command)).toBe(false)
   })
@@ -367,5 +384,8 @@ describe('a wrapper whose options are written in a GNU form', () => {
     expect(rest('env a-b=1 cp a')).toEqual(['a-b=1', 'cp', 'a'])
     expect(rest('env -- X=1 cp a')).toEqual(['cp', 'a'])
     expect(rest('nice -- -n 5 cp a')).toEqual(['-n', '5', 'cp', 'a'])
+    expect(rest('sudo -- X=1 cp a')).toEqual(['cp', 'a'])
+    expect(rest('env - -u X cp a')).toEqual(['-', '-u', 'X', 'cp', 'a'])
+    expect(rest('nice - cp a')).toEqual(['-', 'cp', 'a'])
   })
 })

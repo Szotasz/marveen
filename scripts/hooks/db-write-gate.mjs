@@ -1808,7 +1808,10 @@ const DB_WRAPPERS = {
 // GNU xargs: the value of these stands joined to them or not at all, so the next word is never theirs (`xargs -in cp`)
 const WRAPPER_JOINED = { __proto__: null, xargs: ['-e', '-i', '-l'] }
 // every operand of these with a `=` in it is a variable, whatever its name (`env a-b=1 cp`)
-const ENV_WRAPPERS = new Set(['env', 'genv', 'sudo', '-'])
+const ENV_WRAPPERS = new Set(['env', 'genv'])
+// sudo (parse_args.c, is_envar): not a word that starts with `/` or `=`, and none after `--`; those are the program
+const wrapperVariable = (name, v, ended) => v.includes('=')
+  && (name === 'sudo' ? !ended && !/^[-/=]/.test(v) : ENV_WRAPPERS.has(name) && (ended || !v.startsWith('-')))
 // the options of a wrapper that hold a command's text, and the ones that name a file the wrapper itself writes
 const WRAPPER_TEXT_RX = { __proto__: null, env: /^(?:-S|--split-string)$/, genv: /^(?:-S|--split-string)$/, script: /^(?:-c|--command)$/ }
 const WRAPPER_OUT_RX = { __proto__: null, time: /^(?:-o|--o.*)$/, gtime: /^(?:-o|--o.*)$/, script: /^(?:-[OBITt]|--log-(?:out|io|in|timing)|--t.*)$/ }
@@ -1847,14 +1850,14 @@ export function unwrapRun(words, table = RUN_WRAPPERS, bsd = false) {
     // a value-taking short option may end a cluster (`time -ao f`, `sudo -Hu x`), unless the wrapper has one-dash long options
     const clusters = full && opts.every((o) => o.length === 2 || o.startsWith('--'))
     const joined = WRAPPER_JOINED[name] ?? []
-    const variables = full && ENV_WRAPPERS.has(name)
     let ended = false
     while (i < words.length) {
       let v = words[i].value
-      if (variables && v.includes('=') && (ended || !v.startsWith('-'))) { i++; continue }
+      if (full && wrapperVariable(name, v, ended)) { i++; continue }
       if (ended) break
       if (v === '--') { i++; ended = true; continue }
-      if (!v.startsWith('-') || v === '-') break
+      // env's own `-` is its -i; elsewhere a lone dash is zsh's, a wrapper of its own
+      if (!v.startsWith('-') || (v === '-' && !(full && ENV_WRAPPERS.has(name)))) break
       // the env of macOS takes a dash inside a cluster for -i and knows no long option: `--unset X cp` is `-i -u nset X cp`
       if (bsd && name === 'env') v = v.replace(/^-[-iv0]*/, (flags) => `-${flags.replaceAll('-', '')}`)
       if (clusters && /^-[^-]./.test(v)) {
@@ -1873,10 +1876,12 @@ export function unwrapRun(words, table = RUN_WRAPPERS, bsd = false) {
       if (arg === null && opts.includes(flag)) { arg = words[i + 1]?.value ?? ''; i++ }
       if (arg !== null && WRAPPER_CHDIR[name]?.includes(flag)) chdirs.push(arg)
       // env reads the text of -S as its own arguments: options and variables may stand before the command there too
-      if (arg !== null && WRAPPER_TEXT_RX[name]?.test(flag)) splits.push(variables ? `env ${arg}` : arg)
+      if (arg !== null && WRAPPER_TEXT_RX[name]?.test(flag)) splits.push(full && ENV_WRAPPERS.has(name) ? `env ${arg}` : arg)
       if (arg !== null && WRAPPER_OUT_RX[name]?.test(flag)) outs.push(arg)
       i++
     }
+    // `sudo -- a=b/cp`: the program, not an assignment
+    if (full && name === 'sudo' && ended && ASSIGN_RX.test(words[i]?.value ?? '')) break
     // timeout's DURATION, repeat's count
     if ((name === 'timeout' || name === 'gtimeout' || name === 'repeat') && i < words.length) i++
     // script's first operand is the file it writes, the command stands after it
