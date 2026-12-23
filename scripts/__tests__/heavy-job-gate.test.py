@@ -651,9 +651,9 @@ def main():
         order = os.path.join(td, "order")
         marker = os.path.join(td, "ran")
 
-        def tickets():
+        def tickets():  # without the .place files of stopped waiters (see kept_places)
             try:
-                return sorted(os.listdir(qdir))
+                return sorted(n for n in os.listdir(qdir) if not n.endswith(".place"))
             except OSError:
                 return []
 
@@ -1267,6 +1267,7 @@ def main():
     max_sec_and_fairness()
     local_ok_field()
     short_lane()
+    kept_places()
     file_modes_and_cmd_cut()
     side_lane()
     side_lane_nested()
@@ -2067,6 +2068,50 @@ def mutant_wrapper(td, name, old, new, count=1):
         f.write(src.replace(old, new))
     shutil.copy(WRAPPER, os.path.join(d, "heavy-job-gate.sh"))
     return os.path.join(d, "heavy-job-gate.sh")
+
+
+def place_order(td, W, back="same", age=0):
+    """A waits, then B; A is stopped by SIGTERM (its agent was restarted). back: A returns with its own --agent
+    ("same"), with another one ("other") or not at all (None). age: seconds the kept place is made older."""
+    q = Q(td, W)
+    qd = os.path.join(os.path.dirname(q.E.lock), ".heavy-job-queue")
+
+    def places():
+        return [os.path.join(qd, n) for n in os.listdir(qd) if n.endswith(".place")]
+    q.hold()
+    a = q.start("A", args=["--agent", "ann"])
+    b = q.start("B", args=["--agent", "bob"])
+    a.send_signal(signal.SIGTERM)
+    finish([a])
+    for p in places():
+        os.utime(p, (time.time() - age,) * 2)
+    again = [q.start("A", args=["--agent", "ann" if back == "same" else "eve"])] if back else []
+    q.release()
+    t0 = time.monotonic()
+    finish([b] + again)
+    return (q.order(), a.returncode, again[0].wl.get("kept_place_sec") if again else None, len(places()),
+            time.monotonic() - t0, q.serial())
+
+
+def kept_places():
+    def scenario(*args, **kw):
+        with tempfile.TemporaryDirectory() as td:
+            return place_order(td, *args, **kw)
+
+    o, rc, sec, left, _, serial = scenario(WRAPPER)
+    check("kept place: a stopped and re-queued job runs before the one that came after it (A, B), its place is used up",
+          o == ["A", "B"] and rc == 143 and isinstance(sec, int) and left == 0 and serial, (o, rc, sec, left))
+    o, _, sec, left, _, _ = scenario(WRAPPER, back="other")
+    check("kept place: the same label from another agent queues at the end (B, A)",
+          o == ["B", "A"] and sec is None and left == 1, (o, sec, left))
+    o, _, _, _, dt, _ = scenario(WRAPPER, back=None)
+    check("kept place: nobody waits for a job that does not come back", o == ["B"] and dt < 5, (o, dt))
+    o, _, sec, left, _, _ = scenario(WRAPPER, age=gate.PLACE_KEEP_SEC + 60)
+    check("kept place: an expired one gives no place and is removed (B, A)",
+          o == ["B", "A"] and sec is None and left == 0, (o, sec, left))
+    with tempfile.TemporaryDirectory() as mtd:
+        W = mutant_wrapper(mtd, "no-place", "            keep_place(ticket)\n", "            queue_leave(ticket)\n")
+        check("mutant no-place: the stopped job goes to the end (B, A)", W and scenario(W)[0] == ["B", "A"], W)
 
 
 def short_lane():
