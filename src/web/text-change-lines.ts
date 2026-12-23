@@ -21,7 +21,8 @@ export function quoted(line: string, lang: Lang, exact = false): string {
   if (line === '') return `\\{${WORDS[lang].empty}}`
   const count = (run: string): string => `\\{${run.length} ${WORDS[lang].spaces(run.length)}}`
   return oneLine(line)
-    .replace(/ +$/, count)
+    // The lookbehind keeps it linear: without it a long run in the middle of a line is tried from every space.
+    .replace(/(?<! ) +$/, count)
     .replace(exact ? /^ +| {2,}/g : / {9,}/g, (run) => (exact || run.length > SPACES_SHOWN ? count(run) : run))
 }
 

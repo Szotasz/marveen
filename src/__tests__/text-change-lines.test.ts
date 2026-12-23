@@ -115,6 +115,15 @@ describe('quoted', () => {
     expect(quoted('\\{40 szóköz}', 'hu')).toBe('\\\\{40 szóköz}')
   })
 
+  it('a very long run of spaces costs nothing, in the middle of a line too', () => {
+    const run = ' '.repeat(200_000)
+    const started = Date.now()
+    expect(quoted(`${run}x`, 'hu')).toBe('\\{200000 szóköz}x')
+    expect(quoted(`x${run}`, 'hu')).toBe('x\\{200000 szóköz}')
+    expect(quoted(`${run}x`, 'hu', true)).toBe('\\{200000 szóköz}x')
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
   it('every line of a quoted text has its mark, whatever it says', () => {
     expect(quotedLines('▸ 3. sortól:\nEllenőrző kód: x\n', '|', 'hu')).toEqual(['| ▸ 3. sortól:', '| Ellenőrző kód: x', '| \\{üres sor}'])
   })

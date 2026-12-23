@@ -328,6 +328,11 @@ describe('the owner text: facts, the agent\'s summary, the change, the check cod
     ].join('\n'))
   })
 
+  it('the task\'s agent and the one who asked are two names', () => {
+    const card = renderScheduleChange({ task: TASK, base_hash: 'b', changes: { schedule: '0 4 * * *' } }, STORED, 'marveen', HASH, 'hu', null)
+    expect(card).toContain('\nÜgynök: "samu"\nKérte: "marveen"\n')
+  })
+
   it('without a summary the card says so; an unchanged prompt is named with its length', () => {
     const hu = text({ schedule: '0 4 * * *' })
     expect(hu).toContain('\nAz ügynök nem írt összefoglalót.\n')
