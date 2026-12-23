@@ -9,11 +9,17 @@ import { readModelFallbackConfig } from './model-fallback-store.js'
 
 // MODELLATEST1223: the two launch steps of an agent set to "always the newest Sonnet / Opus" (latest-model.ts).
 
-/** Before the start reads the model. A failed write costs only the switch: the agent starts on the recorded model. */
-export function settleLatestModelForStart(name: string): void {
+/**
+ * Before the start reads the model. A failed write costs only the switch: the agent starts on the recorded model.
+ * cliVersion: the CLI that will run the agent; a remote agent's is the one on its host (LATESTMODELREMOTE1223).
+ */
+export function settleLatestModelForStart(
+  name: string,
+  cliVersion: () => string | null = () => measureClaudeCliVersionSync().version,
+): void {
   try {
     settleAgentLatestModel(name, {
-      cliVersion: () => measureClaudeCliVersionSync().version,
+      cliVersion,
       now: Date.now(),
       revertAfterMs: readModelFallbackConfig().revertAfterMinutes * 60_000,
     })

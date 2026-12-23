@@ -93,7 +93,7 @@ import { parseTelegramToken } from './telegram.js'
 import { getProvider, getProviderType, channelStateDir, providerCapabilities, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, resolvedProjectsRoot, verifyContinueLaunch } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
-import { measureClaudeCliVersion } from './claude-cli-version.js'
+import { measureClaudeCliVersion, remoteClaudeCliVersion } from './claude-cli-version.js'
 import { connectorsHuTokenLaunchEnv } from './connectors-hu-token-env.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
 import { launchableInstallDefault } from './default-model-guard.js'
@@ -2668,7 +2668,7 @@ function startRemoteAgentProcess(
     logger.info({ name, host }, 'remote agent opted out of --continue (agent-config.json "continue": false), launching fresh')
   }
 
-  settleLatestModelForStart(name)
+  settleLatestModelForStart(name, () => remoteClaudeCliVersion(host))
   const model = readAgentModel(name)
   const cmd = buildRemoteLaunchCommand({ workdir, model, continue: hasPriorSession })
 

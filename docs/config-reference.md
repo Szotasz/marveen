@@ -196,7 +196,8 @@ beállítások jelzését nem.
 Az az ügynök, amelyiknek a modellje „Mindig a legújabb Opus” vagy „Mindig a legújabb Sonnet”
 (`latest:opus`, `latest:sonnet` az `agent-config.json`-ban), magától követi a családot:
 minden indulásakor a legújabb olyan modellt kapja, amelyet a dashboard kínál és a telepített Claude
-CLI el tud indítani. Futás közben nem vált. Ha egy induláskor más modellt kapott, erről ugyanez a
+CLI el tud indítani. Távoli gépen futó ügynöknél az ottani Claude CLI verziója számít; ha az nem mérhető,
+az ügynök a legutóbbi modelljén indul. Futás közben nem vált. Ha egy induláskor más modellt kapott, erről ugyanez a
 kapcsoló szerint megy üzenet, ügynökönként és váltásonként egy. Ha a használati limit miatt a
 modell-visszaváltás (fallback) átmenetileg másik modellre teszi, a beállítás megmarad, és utána
 visszatér rá.

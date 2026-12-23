@@ -5,6 +5,7 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { tryResolveFromPath } from '../platform.js'
 import { parseClaudeVersion } from '../claude-cli-support.js'
+import { buildSshExec } from './ssh-tmux.js'
 
 export interface ClaudeCliVersionResult {
   /** Parsed dotted version, or null when not measurable. */
@@ -92,6 +93,24 @@ export function measureClaudeCliVersionSync(): ClaudeCliVersionResult {
     cache = { version: null, measuredAt: Date.now(), error: `claude --version failed: ${(err as Error).message.slice(0, 120)}`, source: 'probe' }
   }
   return cache
+}
+
+/**
+ * The Claude Code version on a remote agent's host (LATESTMODELREMOTE1223), or null when it cannot be measured. Not
+ * cached: it is asked once per remote start. Only Claude Code's own line counts, a login banner may carry a dotted
+ * number too.
+ */
+export function remoteClaudeCliVersion(
+  host: string,
+  run: (file: string, args: string[]) => string = (file, args) =>
+    execFileSync(file, args, { encoding: 'utf-8', timeout: PROBE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] }),
+): string | null {
+  try {
+    const { file, args } = buildSshExec(host, 'claude --version')
+    return parseClaudeVersion(/^\d+\.\d+\.\d+ \(Claude Code\)/m.exec(run(file, args))?.[0])
+  } catch {
+    return null
+  }
 }
 
 /**
