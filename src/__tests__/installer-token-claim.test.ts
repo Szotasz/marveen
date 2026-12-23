@@ -18,6 +18,7 @@ function cut(from: string, to: string): string {
   return LINUX.slice(start, end)
 }
 const TOKEN = cut('    if [ -n "$OAUTH_TOKEN_INPUT" ]; then\n', '\n  else\n    # Record that skipping was a CHOICE')
+const VALUE = `sk-ant-oat01-${'x'.repeat(48)}`
 const PROBE = cut('# Pre-flight headless probe', '# Ensure ~/.claude directory tree')
 
 /** `claude auth status` always reports a login here, as it does for a wrong token; [works]: whether the live probe answers. */
@@ -34,7 +35,7 @@ ${works ? 'echo pong' : 'echo "Invalid bearer token"; exit 1'}
       'set -e', "trap 'echo ERRTRAP; exit 99' ERR", 'DIM=; NC=; INSTALL_DIR=/nowhere',
       'ok() { echo "OK $*"; }; warn() { echo "WARN $*"; }',
       'remove_secret_export_from_rc() { :; }; ensure_secret_reader_in_rc() { :; }',
-      `OAUTH_TOKEN_INPUT="sk-ant-oat01-${'x'.repeat(48)}"`, TOKEN, PROBE, 'echo END',
+      `OAUTH_TOKEN_INPUT="${VALUE}"`, TOKEN, PROBE, 'echo END',
     ].join('\n')
     const r = spawnSync('/bin/bash', ['-c', script], { encoding: 'utf-8', env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir } })
     return { out: r.stdout + r.stderr, calls: existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf-8') : '' }
@@ -51,6 +52,7 @@ describe('install-linux.sh claims nothing about the token before the live probe'
     expect(r.out).toContain('Hogy mukodik-e, azt a kovetkezo teszt mutatja meg.')
     expect(r.out).toContain('WARN Headless Claude Code probe SIKERTELEN')
     expect(r.calls).toBe('--print ping\n')
+    expect(r.out + r.calls).not.toContain(VALUE)
     expect(r.out).toMatch(/END\n$/)
   })
 
