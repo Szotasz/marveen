@@ -2,7 +2,7 @@
 # One-command post-install Claude Code auth for a Marveen install that was set up
 # WITHOUT auth (installer option 3, "skip / set up later"). Prompts for an OAuth
 # setup-token or an API key, writes it into <install>/.env, restarts the Marveen
-# services, and verifies.
+# services, and runs the doctor.
 #
 # SAFE + TARGETED: it ONLY updates the chosen Claude auth line in .env (atomic,
 # no duplicate lines, every other env var preserved) and restarts the services.
@@ -86,16 +86,12 @@ else
 fi
 ok "Szolgaltatasok ujrainditva (${SLUG}-dashboard / ${SLUG}-channels)"
 
-# --- 4. Verify (auth status = no API-spend; doctor for the rest) ---
+# --- 4. What is known ---
+# The value is saved, not checked: `claude auth status` only says whether the machine has some login (it accepts a wrong
+# token too), and a real check would be a paid call.
 echo ""
-echo -e "  Ellenorzes..."
-# macOS ships no `timeout`; without this check a good login was reported as unconfirmed there.
-TMO=""; if command -v timeout >/dev/null 2>&1; then TMO="timeout 25"; fi
-if command -v claude >/dev/null 2>&1 && $TMO claude auth status </dev/null >/dev/null 2>&1; then
-  ok "claude auth status: bejelentkezve"
-else
-  warn "claude auth status nem erositi meg a bejelentkezest -- ellenorizd a tokent/halozatot."
-fi
+warn "Az uj ertek elmentve, de az ervenyesseget ez a szkript nem ellenorzi."
+echo -e "    Kuldj egy uzenetet az ugynoknek. Ha nem valaszol, vagy bejelentkezesi hibat ir, futtasd ujra ezt a szkriptet."
 if [ -x "$INSTALL_DIR/scripts/doctor.sh" ]; then
   echo ""
   bash "$INSTALL_DIR/scripts/doctor.sh" || true
