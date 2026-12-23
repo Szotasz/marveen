@@ -22,12 +22,15 @@ echo "================="
 # references/. They now run the loop cut out of each shipped script, and count files.
 SEED_SKILLS_DIR="$INSTALL_DIR/seed-skills"
 
-# The seed-skills loop of script $1, verbatim (from its `for` line to the `done` at the same indent).
+# The seed-skills loop of script $1, verbatim (from its `for` line to the `done` at the same indent). Nothing at all when
+# another line at that indent or further out comes first: the code after the loop must never run from here.
 skill_loop() {
   awk '
-    !on && /^ *for skill_dir in "\$SEED_SKILLS_DIR"\/\*\/; do$/ { on = 1; ind = $0; sub(/for.*/, "", ind) }
-    on { print }
-    on && $0 == ind "done" { exit }
+    !on && /^ *for skill_dir in "\$SEED_SKILLS_DIR"\/\*\/; do$/ { on = 1; ind = $0; sub(/for.*/, "", ind); buf = $0 "\n"; next }
+    !on || !/[^ ]/ { next }
+    { buf = buf $0 "\n" }
+    $0 == ind "done" { printf "%s", buf; exit }
+    match($0, /[^ ]/) - 1 <= length(ind) { exit }
   ' "$INSTALL_DIR/$1"
 }
 
@@ -36,6 +39,7 @@ run_skill_loop() {
   local probe="$TMPDIR_BASE/probe.sh"
   {
     echo 'set -u'
+    printf 'HOME=%q\n' "$TMPDIR_BASE"
     printf 'INSTALL_DIR=%q; SEED_SKILLS_DIR=%q; SKILLS_DIR=%q; SEED_LANG=%q\n' "$INSTALL_DIR" "$SEED_SKILLS_DIR" "$2" "$3"
     echo 'RESEED_FLEET=0; SEED_NEW=0; SEED_SKIP=0; SEED_FORCED=0'
     echo '. "$INSTALL_DIR/scripts/lib/seed-lang.sh"'
