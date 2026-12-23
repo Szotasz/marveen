@@ -1852,6 +1852,7 @@ window._i18n.en = {
   'agents.engine.codex_limits_relay': "Sandboxed mode: the agent can only write to its own workspace, has no internet access, and cannot see the install's secrets, its settings or the other agents' folders. Known credential folders on the machine are hidden from it too, but that list is not complete: other tools' credential files may stay readable. The commands it runs inside its workspace are not checked by any gate.",
   'agents.engine.codex_model_label': 'Codex model',
   'agents.engine.codex_effort_label': 'Reasoning effort',
+  'agents.model.codex_default': 'Codex (default)',
   'agents.engine.codex_default_ph': "Codex's default",
   'agents.engine.codex_value_hint': "Leave empty for Codex's default. Letters, digits, dot, dash and underscore only, at most 64 characters, starting with a letter or digit.",
   'agents.engine.codex_value_invalid': 'Letters, digits, dot, dash and underscore only, at most 64 characters, starting with a letter or digit.',

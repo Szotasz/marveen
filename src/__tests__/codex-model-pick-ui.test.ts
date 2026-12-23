@@ -14,6 +14,24 @@ const CSS = readFileSync(join(__dirname, '../../web/style.css'), 'utf-8')
 const HU = readFileSync(join(__dirname, '../../web/lang/hu.js'), 'utf-8')
 const EN = readFileSync(join(__dirname, '../../web/lang/en.js'), 'utf-8')
 
+it('shows the engine-specific model and badge class on agent cards', () => {
+  const start = APP.indexOf("const isCodex = agent.engine === 'codex'", APP.indexOf('function renderAgents('))
+  const end = APP.indexOf('const chConnected', start)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  const helper = (name: string) => { const i = APP.indexOf(`function ${name}(`); return APP.slice(i, APP.indexOf('\n}\n', i) + 3) }
+  const helpers = helper('codexModelLabel') + helper('withLatestModelSuffix')
+  const badge = new Function('agent', 't', helpers + APP.slice(start, end) + 'return [modelLabel, modelClass]')
+  const codex = { engine: 'codex', model: 'opus' }
+  expect(badge({ ...codex, codexModel: 'gpt-5' })).toEqual(['gpt-5', 'codex'])
+  expect(badge(codex, String)).toEqual(['agents.model.codex_default', 'codex'])
+  expect(badge({ model: 'opus' })).toEqual(['opus', 'opus'])
+  expect(badge({ model: 'inherit' })).toEqual(['inherit', ''])
+  for (const lang of [HU, EN]) expect(lang).toContain("'agents.model.codex_default':")
+  // the detail view overrides the Claude label the same way
+  expect(APP).toContain("if (currentAgent.engine === 'codex') document.getElementById('agentDetailModel').textContent = codexModelLabel(currentAgent)")
+})
+
 const PREFIXES = ['agent', 'editAgent'] as const
 type Prefix = typeof PREFIXES[number]
 const SUFFIXES = ['CodexModel', 'CodexEffort', 'CodexModelPick', 'CodexEffortPick', 'CodexModelLabel', 'CodexEffortLabel', 'CodexValueHint', 'CodexPickSource', 'CodexPickManual']

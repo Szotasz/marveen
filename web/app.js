@@ -5249,6 +5249,10 @@ function withLatestModelSuffix(text, agent) {
   const lm = agent && agent.latestModel
   return lm ? `${text} (${t(lm.fallback ? 'agents.model.latest_fallback_suffix' : 'agents.model.latest_suffix')})` : text
 }
+// A Codex agent runs agent.codexModel; its `model` is only the unused Claude default, so it must not be shown.
+function codexModelLabel(agent) {
+  return agent.codexModel || t('agents.model.codex_default')
+}
 function agentPickerModel(agent) {
   return (agent.latestModel && agent.latestModel.choice) || agent.activeModel || agent.model || 'claude-opus-4-8[1m]'
 }
@@ -5907,8 +5911,9 @@ function renderAgents() {
       ? `<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}`)} alt="${escapeHtml(label)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
       : initial
 
-    const modelClass = agent.model && agent.model !== 'inherit' ? agent.model : ''
-    const modelLabel = withLatestModelSuffix(agent.latestModel ? agent.latestModel.label : (agent.model || 'inherit'), agent)
+    const isCodex = agent.engine === 'codex'
+    const modelClass = isCodex ? 'codex' : (agent.model && agent.model !== 'inherit' ? agent.model : '')
+    const modelLabel = isCodex ? codexModelLabel(agent) : withLatestModelSuffix(agent.latestModel ? agent.latestModel.label : (agent.model || 'inherit'), agent)
     const chConnected = agentOwnChannelConnected(agent)
     const chDotClass = chConnected ? 'connected' : 'disconnected'
     const chLabel = chConnected ? t('agents.status.online') : t('agents.status.offline')
@@ -6167,6 +6172,7 @@ async function openAgentDetail(agentName) {
   document.getElementById('agentDetailDesc').textContent = currentAgent.description || ''
   resetAgentRename(true)
   document.getElementById('agentDetailModel').textContent = withLatestModelSuffix(currentAgent.activeModel || currentAgent.model || 'inherit', currentAgent)
+  if (currentAgent.engine === 'codex') document.getElementById('agentDetailModel').textContent = codexModelLabel(currentAgent)
   document.getElementById('agentDetailModelRestarting').hidden = true
 
   const chConnected = agentOwnChannelConnected(currentAgent)
