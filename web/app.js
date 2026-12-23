@@ -6555,7 +6555,9 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
     try {
       const res = await fetch(endpoint, { method: 'POST', body: form })
       if (!res.ok) throw new Error()
-      showToast(t('agents.toast.avatar_uploaded'), 'success')
+      const saved = await res.json().catch(() => null)
+      if (saved?.gromzo === 'avatar_format') showToast(t('agents.toast.avatar_not_on_gromzo'), 'warn')
+      else showToast(t('agents.toast.avatar_uploaded'), 'success')
       bumpAvatarEpoch()
       const imgUrl = isMarveen ? `/api/marveen/avatar${avatarBust()}` : `/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`
       document.getElementById('agentDetailAvatar').innerHTML = `<img ${avatarSrcAttr(imgUrl)} alt="">`

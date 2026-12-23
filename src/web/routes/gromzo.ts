@@ -45,7 +45,7 @@ import {
 } from '../gromzo-agents.js'
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { avatarProblem, readAgentAvatar } from '../gromzo-avatar.js'
+import { avatarProblem, checkAvatarBytes, readAgentAvatar, type AvatarProblem } from '../gromzo-avatar.js'
 import { agentDir, listAgentNames, readAgentDisplayName, readAgentGromzo, writeAgentGromzo } from '../agent-config.js'
 import { agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
 import { detectReauthNeeded, detectStartupNotices } from '../reauth-detect.js'
@@ -233,8 +233,9 @@ export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appl
 export const AVATAR_APPLIED_RETRY_MS = 65_000
 const AVATAR_APPLIED_TRIES = 3
 
-/** One send, with a few tries while mxd may still be settling after its reload (transport failure or "unavailable"). */
-async function sendAvatarSettling(slug: string, retryDelayMs: number, saved?: Buffer): Promise<GromzoAgentOutcome> {
+/** One send, with a few tries while mxd may still be settling after its reload (transport failure or "unavailable");
+ *  no further try once `superseded` says so. */
+async function sendAvatarSettling(slug: string, retryDelayMs: number, saved?: Buffer, superseded = () => false): Promise<GromzoAgentOutcome> {
   let o: GromzoAgentOutcome = { ok: false, code: 'io' }
   for (let attempt = 1; attempt <= 3; attempt++) {
     try { o = await sendGromzoAvatar(slug, agentDeps, saved) } catch (e) {
@@ -244,17 +245,32 @@ async function sendAvatarSettling(slug: string, retryDelayMs: number, saved?: Bu
     const retry = o.code === 'unavailable' || o.code === 'not_running' || o.code === 'timeout' || o.code === 'io'
     if (!retry || attempt === 3) return o
     await new Promise((r) => setTimeout(r, retryDelayMs))
+    if (superseded()) return o
   }
   return o
+}
+
+/** How many pictures the owner saved per agent since the dashboard started. A send after an add reads the agent's own
+ *  folder, which the agent can write, so it stops when this moved: only the owner's picture may go then (Dani 52063). */
+const ownerSaves = new Map<string, number>()
+
+/** True, with a log line, once the owner saved a picture since the add's send began. */
+function stoppedBySave(slug: string, superseded: () => boolean): boolean {
+  if (!superseded()) return false
+  logger.info({ slug }, 'gromzo agents: the send after the add stops (the owner saved a picture meanwhile)')
+  return true
 }
 
 /** The picture after an add. Logs the slug and the size only, and every outcome (GAZDA-TESZT build 19, Samu 65189:
  *  an add whose picture never showed). mxd answers applied=false when it stored the picture but could not set it on
  *  the agent (the new agent was not running there yet, right after its reload); it would set it only at the agent's
  *  NEXT start. So that is a WARN, and the picture goes again in the background, a little over a minute apart, until
- *  mxd sets it, the switch goes off, or the tries run out. The agent restart never waits for it. */
+ *  mxd sets it, the switch goes off, the owner saves a picture, or the tries run out. The agent restart never waits for it. */
 export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS): Promise<void> {
-  const o = await sendAvatarSettling(slug, retryDelayMs)
+  const saves = ownerSaves.get(slug)
+  const superseded = () => ownerSaves.get(slug) !== saves
+  const o = await sendAvatarSettling(slug, retryDelayMs, undefined, superseded)
+  if (stoppedBySave(slug, superseded)) return
   if (!o.ok) {
     logger.warn({ slug, code: o.code }, 'gromzo agents: picture NOT sent after the add (the add stands)')
     return
@@ -282,21 +298,23 @@ export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, app
   }
   logger.warn({ slug, bytes: o.bytes, applied: false }, 'gromzo agents: picture stored by mxd but NOT set on the agent yet; sending it again')
   avatarRetrying.add(slug)
-  void retryUntilApplied(slug, retryDelayMs, appliedRetryMs)
+  void retryUntilApplied(slug, retryDelayMs, appliedRetryMs, superseded)
     .catch((e) => logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: picture retry failed'))
     .finally(() => avatarRetrying.delete(slug))
 }
 
 const avatarRetrying = new Set<string>()
 
-async function retryUntilApplied(slug: string, retryDelayMs: number, gapMs: number): Promise<void> {
+async function retryUntilApplied(slug: string, retryDelayMs: number, gapMs: number, superseded: () => boolean): Promise<void> {
   for (let tryNo = 2; tryNo <= AVATAR_APPLIED_TRIES; tryNo++) {
     await new Promise((r) => setTimeout(r, gapMs))
     if (!agentDeps.readFlag(slug)) {
       logger.info({ slug }, 'gromzo agents: picture retry stopped (the switch went off)')
       return
     }
-    const o = await sendAvatarSettling(slug, retryDelayMs)
+    if (stoppedBySave(slug, superseded)) return
+    const o = await sendAvatarSettling(slug, retryDelayMs, undefined, superseded)
+    if (stoppedBySave(slug, superseded)) return
     if (o.ok && o.state === 'avatar_sent' && o.applied) {
       logger.info({ slug, bytes: o.bytes, applied: true, try: tryNo }, 'gromzo agents: picture set on the agent')
       return
@@ -326,24 +344,30 @@ const AVATAR_LIMITED_TRIES = 15
 /** The newest saved picture per agent, while its send runs. An entry means a send runs. */
 const savedAvatars = new Map<string, Buffer>()
 
-/** Called after the save succeeded. Never throws and never waits: the save stands whatever happens here. */
+/** Called after the save succeeded. Never throws and never waits: the save stands whatever happens here. Returns why
+ *  Gromzo cannot take this picture (a WebP), for the save's answer; null otherwise, also when none would go anyway. */
 export function pushSavedAvatar(
   slug: string, auth: RouteContext['auth'], req: http.IncomingMessage, image: () => Buffer,
   retryDelayMs = 2_000, limitedRetryMs = AVATAR_LIMITED_RETRY_MS, appliedRetryMs = AVATAR_APPLIED_RETRY_MS,
-): void {
+): AvatarProblem | null {
   try {
-    if (slug === MAIN_AGENT_ID || !agentDeps.readFlag(slug)) return
+    if (slug === MAIN_AGENT_ID || !agentDeps.readFlag(slug)) return null
     if (!isOwnerSession(auth, req)) {
       logger.warn({ slug }, 'gromzo agents: saved picture NOT sent to Gromzo (only the owner\'s dashboard session sends it)')
-      return
+      return null
     }
     const running = savedAvatars.has(slug)
-    savedAvatars.set(slug, image())
-    if (running) return // the running send takes the newest one
-    void sendSavedAvatar(slug, retryDelayMs, limitedRetryMs, appliedRetryMs)
+    const bytes = image()
+    savedAvatars.set(slug, bytes)
+    ownerSaves.set(slug, (ownerSaves.get(slug) ?? 0) + 1)
+    // A running send takes the newest one.
+    if (!running) void sendSavedAvatar(slug, retryDelayMs, limitedRetryMs, appliedRetryMs)
       .catch((e) => logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture send failed (the save stands)'))
+    const checked = checkAvatarBytes(bytes)
+    return checked.ok ? null : checked.code
   } catch (e) {
     logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture NOT sent to Gromzo (the save stands)')
+    return null
   }
 }
 

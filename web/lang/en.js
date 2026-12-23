@@ -2485,6 +2485,7 @@ window._i18n.en = {
   'agents.toast.avatar_format':  'Only png/jpg/webp format',
   'agents.toast.avatar_size':    'Max 1 MB image size',
   'agents.toast.avatar_uploaded':'Avatar uploaded, image sent on Telegram',
+  'agents.toast.avatar_not_on_gromzo': 'Avatar saved, but the picture on Gromzo did not change: it takes PNG or JPG only.',
   'agents.toast.started':        'Agent started!',
   'agents.toast.stopped':        'Agent stopped',
   'agents.toast.restart_state_error': 'Could not read restart state, check the session',

@@ -29,7 +29,7 @@ vi.mock('../web/telegram.js', async (importOriginal) => ({
 const { initDatabase } = await import('../db.js')
 const { MAIN_AGENT_ID } = await import('../config.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
-const { pushSavedAvatar, setGromzoAgentDepsForTest } = await import('../web/routes/gromzo.js')
+const { pushAvatarAfterAdd, pushSavedAvatar, setGromzoAgentDepsForTest } = await import('../web/routes/gromzo.js')
 const { MxdDashError } = await import('../web/mxd-dash.js')
 
 const png = (mark: string) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(mark)])
@@ -242,5 +242,123 @@ describe("mxd's one picture per minute", () => {
     push('B')
     await until(SENT)
     expect(calls).toHaveLength(1)
+  })
+})
+
+// Dani 52063: mxd stored the picture sent after an add but did not set it, so that send goes again a minute later and
+// reads the agent's folder. Once the owner saved a picture, only that one may go: the agent can write its folder.
+describe('the send after an add stops once the owner saved a picture', () => {
+  const STOPPED = 'the owner saved a picture meanwhile'
+  const settle = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  beforeEach(() => {
+    flags.set('zara', true)
+    flags.set('mira', true)
+    setGromzoAgentDepsForTest({
+      call: async (r) => { calls.push(r as never); return answer(calls.length) },
+      agents: () => ['zara', 'mira'],
+      readFlag: (s) => flags.get(s) ?? false,
+      readAvatar: () => ({ ok: true, bytes: png('FOLDER') }),
+    })
+  })
+
+  it('saved while the next try waits: only the owner\'s picture goes', async () => {
+    answer = (n) => ({ ok: true, applied: n > 1 })
+    await pushAvatarAfterAdd('zara', 0, 60)
+    push('OWNER')
+    await until(STOPPED)
+    await settle(80)
+    expect(sent()).toEqual(['FOLDER', 'OWNER'])
+  })
+
+  it('no save: the send goes again as before', async () => {
+    answer = (n) => ({ ok: true, applied: n > 1 })
+    await pushAvatarAfterAdd('zara', 0, 20)
+    await until('picture set on the agent')
+    expect(sent()).toEqual(['FOLDER', 'FOLDER'])
+    expect(logged.join('\n')).not.toContain(STOPPED)
+  })
+
+  it('saved while the first send waits for mxd to settle: the folder is not read again', async () => {
+    answer = (n) => (n === 1 ? { ok: false, error: 'unavailable' } : { ok: true, applied: true })
+    const add = pushAvatarAfterAdd('zara', 60, 5)
+    await settle(10)
+    push('OWNER')
+    await add
+    expect(sent()).toEqual(['FOLDER', 'OWNER'])
+    expect(logged.join('\n')).toContain(STOPPED)
+    expect(logged.join('\n')).not.toContain('NOT sent after the add')
+  })
+
+  it('saved while the first send is on its way: no try again after it', async () => {
+    let release = () => {}
+    answer = (n) => (n === 1 ? new Promise((r) => { release = () => r({ ok: true, applied: false }) }) : { ok: true, applied: true })
+    const add = pushAvatarAfterAdd('zara', 0, 5)
+    push('OWNER')
+    await until(SENT)
+    release()
+    await add
+    await settle(40)
+    expect(sent()).toEqual(['FOLDER', 'OWNER'])
+  })
+
+  it('saved while a later try waits for mxd to settle: it stops there', async () => {
+    answer = (n) => (n === 1 ? { ok: true, applied: false } : n === 2 ? { ok: false, error: 'unavailable' } : { ok: true, applied: true })
+    await pushAvatarAfterAdd('zara', 60, 5)
+    await vi.waitFor(() => expect(calls).toHaveLength(2), { interval: 2 })
+    push('OWNER')
+    await until(STOPPED)
+    await settle(80)
+    expect(sent()).toEqual(['FOLDER', 'FOLDER', 'OWNER'])
+    expect(logged.join('\n')).not.toContain('NOT sent on the retry')
+  })
+
+  it('a save that is not the owner\'s, and one for another agent, stop nothing', async () => {
+    answer = (n) => ({ ok: true, applied: n > 1 })
+    await pushAvatarAfterAdd('zara', 0, 30)
+    pushSavedAvatar('zara', { kind: 'token', tokenAgent: 'zara', agent: 'zara' } as never, REQ, () => png('AGENT'), 0, 5, 5)
+    pushSavedAvatar('mira', OWNER as never, REQ, () => png('MIRA'), 0, 5, 5)
+    await until('picture set on the agent')
+    expect(sent()).toEqual(['FOLDER', 'MIRA', 'FOLDER'])
+  })
+
+  it('an add after the save sends the folder\'s picture again, as every add does', async () => {
+    push('OWNER')
+    await until(SENT)
+    answer = (n) => ({ ok: true, applied: n > 2 })
+    await pushAvatarAfterAdd('zara', 0, 5)
+    await until('picture set on the agent')
+    expect(sent()).toEqual(['OWNER', 'FOLDER', 'FOLDER'])
+  })
+})
+
+describe('the save\'s answer says when Gromzo cannot take the picture', () => {
+  const webp = Buffer.from('RIFF....WEBP')
+  it('a WebP of a switched-on agent, saved by the owner', async () => {
+    flags.set('zara', true)
+    expect(JSON.parse((await upload('zara', webp, OWNER, 'me.webp')).body)).toEqual({ ok: true, gromzo: 'avatar_format' })
+    expect(readFileSync(join(root, 'agents', 'zara', 'avatar.webp'))).toEqual(webp)
+  })
+
+  it('nothing when no picture would go anyway: the switch is off, or not the owner\'s session', async () => {
+    expect((await upload('zara', webp, OWNER, 'me.webp')).body).toBe('{"ok":true}')
+    flags.set('zara', true)
+    expect((await upload('zara', webp, { kind: 'token' }, 'me.webp')).body).toBe('{"ok":true}')
+  })
+
+  it('the dashboard then says so instead of the plain success; an unreadable answer is a success', async () => {
+    const app = readFileSync(join(process.cwd(), 'web', 'app.js'), 'utf8')
+    const from = app.indexOf('  async function uploadAvatarFile(file) {')
+    const src = app.slice(from, app.indexOf('\n  }\n', from) + 4)
+    const toasts = async (answerJson: () => Promise<unknown>) => {
+      const shown: unknown[][] = []
+      const names = ['currentAgent', 'fetch', 'FormData', 'showToast', 't', 'bumpAvatarEpoch', 'avatarBust', 'avatarSrcAttr', 'document', 'resetAvatarUpload', 'loadAgents']
+      const values = [{ name: 'zara' }, async () => ({ ok: true, json: answerJson }), class { append() {} }, (...a: unknown[]) => { shown.push(a) },
+        (k: string) => k, () => {}, () => '', () => '', { getElementById: () => ({}) }, () => {}, () => {}]
+      await new Function(...names, `${src}\nreturn uploadAvatarFile`)(...values)({ name: 'me.webp' })
+      return shown
+    }
+    expect(await toasts(async () => ({ ok: true, gromzo: 'avatar_format' }))).toEqual([['agents.toast.avatar_not_on_gromzo', 'warn']])
+    expect(await toasts(async () => ({ ok: true }))).toEqual([['agents.toast.avatar_uploaded', 'success']])
+    expect(await toasts(async () => { throw new Error('no json') })).toEqual([['agents.toast.avatar_uploaded', 'success']])
   })
 })
