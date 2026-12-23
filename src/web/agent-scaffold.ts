@@ -276,12 +276,12 @@ function compactLines(id: string, name: string): string[] {
 // (code-owned, not auto-loaded by Claude Code), and CLAUDE.md gets the compact text plus a pointer to it. A details
 // file that cannot be read or written keeps the full block in CLAUDE.md: never a short rule without its full text.
 // A section the shared-rules block stands for (shared-rules-section.ts) puts its full text in the details file too,
-// whatever the switch says; writeGeneratedClaudeMd then leaves the block out of CLAUDE.md.
+// whatever the switch says; writeGeneratedClaudeMd then leaves the block out of CLAUDE.md. Never with `id` null.
 function sectionBlock(claudeMdPath: string, begin: string, end: string, re: RegExp, full: string, id: string | null, name: string): string {
   const fullBlock = `${begin}\n${full}\n${end}`
   const compactId = claudeMdCompactEnabled() ? id : null
   const section = /GENERATED: ([\w-]+)/.exec(begin)?.[1] ?? ''
-  const replaced = sharedRulesReplace(readFileSync(claudeMdPath, 'utf-8'), section)
+  const replaced = id !== null && sharedRulesReplace(readFileSync(claudeMdPath, 'utf-8'), section)
   if (compactId === null && !replaced) return fullBlock
   const details = join(dirname(claudeMdPath), 'CLAUDE-details.md')
   try {

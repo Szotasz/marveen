@@ -884,6 +884,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
     // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
     ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    // Again, now that the section writers have run: the block's last line names what they left out.
+    ensureSharedRulesSection(MAIN_AGENT_ID, 'after-writers')
     // SOULNOLOAD1114: the root SOUL.md's text, copied in with its at-signs neutralized (never an import).
     ensureSoulSection(MAIN_AGENT_ID)
     // TEMPLATEREGENREACH1218: the #3641 owner-alert rule, main agent only (the templates no longer carry it).

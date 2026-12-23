@@ -47,6 +47,7 @@ const SEQUENCE = [
   'ensureApiHelperSection(name)',
   'ensureBackgroundCheckpointSection(name)',
   'ensurePaneAtEscapeSection(name)',
+  "ensureSharedRulesSection(name, 'after-writers')",
   'ensureSoulSection(name)',
 ]
 

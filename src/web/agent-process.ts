@@ -2798,6 +2798,8 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureBackgroundCheckpointSection(name)
   // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
   ensurePaneAtEscapeSection(name)
+  // Again, now that the section writers have run: the block's last line names what they left out.
+  ensureSharedRulesSection(name, 'after-writers')
   // SOULNOLOAD1114: the agent's SOUL.md text, copied in with its at-signs neutralized (never an import).
   ensureSoulSection(name)
 }

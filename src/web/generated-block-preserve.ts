@@ -69,10 +69,19 @@ export function generatedBlockBody(text: string, name: string): string | null {
 
 export const SHARED_RULES_BLOCK = 'shared-rules'
 
-/** True when the shared-rules block of `text` names block `name` on its `<!-- replaces: id, id -->` line. */
+/** Rules no operator text stands for: these sections stay, whatever the replaces line says. */
+export const NEVER_REPLACED: readonly string[] = [
+  'autonomy-wiring', 'system-directive-auth', 'fleet-auth', 'evidence-rule', 'memory-search-label', 'mcp-list-channel',
+]
+
+/** The names on the `<!-- replaces: id, id -->` line of a shared rules text. */
+export function replacesIds(body: string): string[] {
+  return /^<!-- replaces: (.+) -->$/m.exec(body)?.[1].split(/[\s,]+/) ?? []
+}
+
+/** True when the shared-rules block of `text` stands for block `name`: named there, and not one that never is. */
 export function sharedRulesReplace(text: string, name: string): boolean {
-  const ids = /^<!-- replaces: (.+) -->$/m.exec(generatedBlockBody(text, SHARED_RULES_BLOCK) ?? '')?.[1]
-  return ids !== undefined && ids.split(/[\s,]+/).includes(name)
+  return !NEVER_REPLACED.includes(name) && replacesIds(generatedBlockBody(text, SHARED_RULES_BLOCK) ?? '').includes(name)
 }
 
 /** Exactly this text of the block stands in the CLAUDE-details.md beside `path` (an older one is not the rule in force). */
