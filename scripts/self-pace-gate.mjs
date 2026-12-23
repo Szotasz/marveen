@@ -1648,9 +1648,17 @@ export function commentBreakReading(command) {
   return changed ? lines.join('\n') : null
 }
 
+// bash ends the redirection at `>&-` and `<&-` (close it), so a word glued behind is an argument: `rm >&-f` removes f, while
+// the gates read one redirection there. Read once more with the word on its own. null when the command has none.
+export function closedFdReading(command) {
+  const s = String(command ?? '')
+  const read = s.replace(/[<>]&-(?=[^\s;&|<>()])/g, '$& ')
+  return read === s ? null : read
+}
+
 // Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
 export function altReadings(command) {
-  return [blindJoinReading(command), commentBreakReading(command)].filter((r) => r != null)
+  return [blindJoinReading(command), commentBreakReading(command), closedFdReading(command)].filter((r) => r != null)
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
@@ -4628,7 +4636,7 @@ function splitCodeWords(text) {
       let j = i
       while (j < text.length && '<>&|-'.includes(text[j])) j++
       words.push({ value: prefix + text.slice(i, j), ansi: false, redirect: true })
-      expectTarget = true
+      expectTarget = !/[<>]&-$/.test(text.slice(i, j)) // `>&-` closes the descriptor: the next word is no target
       i = j
     } else {
       if (c === '`') tick = !tick
