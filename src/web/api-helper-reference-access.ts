@@ -246,9 +246,11 @@ function hookEntryIsAttested(entry: Record<string, unknown>, allowlist: { comman
   for (const item of entry.hooks as unknown[]) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return false
     const hook = item as Record<string, unknown>
-    if (Object.keys(hook).some(k => !['type', 'command', 'timeout'].includes(k))) return false
+    if (Object.keys(hook).some(k => !['type', 'command', 'timeout', 'onFailure'].includes(k))) return false
     if (hook.type !== 'command' || typeof hook.command !== 'string') return false
     if (hook.timeout !== undefined && typeof hook.timeout !== 'number') return false
+    // Every fail-closed gate carries it (gateHookHandler): it only says what a broken run of the attested script does.
+    if ('onFailure' in hook && hook.onFailure !== 'block') return false
     commands.push(hook.command)
   }
   return commands.every(command => {

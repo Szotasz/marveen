@@ -121,6 +121,32 @@ describe('N2 owner-attested hooks', () => {
       expect(can(attestedEntry([{ type: 'command', command, timeout: 30 }], event))).toBe(true)
     })
   }
+  it('a fail-closed gate says onFailure "block"; nothing else is accepted there', () => {
+    attest()
+    expect(can(attestedEntry([{ type: 'command', command, timeout: 10, onFailure: 'block' }]))).toBe(true)
+    for (const onFailure of ['allow', '', null, true, ['block']]) {
+      expect(can(attestedEntry([{ type: 'command', command, timeout: 10, onFailure }])), JSON.stringify(onFailure)).toBe(false)
+    }
+    // The accepted value opens nothing for a key nobody has judged.
+    expect(can(attestedEntry([{ type: 'command', command, timeout: 10, onFailure: 'block', async: true }]))).toBe(false)
+  })
+  it('the hooks this repository ships can be attested, and each of the Read ones has to be', () => {
+    const repo = process.cwd()
+    const { hooks } = JSON.parse(fs.readFileSync(join(repo, '.claude', 'settings.json'), 'utf8')) as { hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]> }
+    const shipped = { hooks: { PreToolUse: hooks.PreToolUse, ...(hooks.PermissionRequest ? { PermissionRequest: hooks.PermissionRequest } : {}) } }
+    const rows = [hooks.PreToolUse, hooks.PermissionRequest ?? []].flat()
+      .filter(e => e.matcher === undefined || e.matcher === '' || e.matcher === '*' || new RegExp(e.matcher, 'i').test('Read'))
+      .flatMap(e => e.hooks.map(h => h.command))
+      .flatMap(c => [...new Set([...c.matchAll(/\$CLAUDE_PROJECT_DIR\/(scripts\/[\w./-]+\.(?:sh|py|mjs))/g)].map(m => m[1]))]
+        .map(p => ({ command: c, script: join(repo, p), sha256: createHash('sha256').update(fs.readFileSync(join(repo, p))).digest('hex') })))
+    expect(rows.length).toBeGreaterThan(1)
+    writeAllowlist({ version: 1, hooks: rows })
+    expect(can(shipped)).toBe(true)
+    for (const command of new Set(rows.map(r => r.command))) {
+      writeAllowlist({ version: 1, hooks: rows.filter(r => r.command !== command) })
+      expect(can(shipped), command.slice(0, 80)).toBe(false)
+    }
+  })
   it('other hook shapes are not attested', () => {
     attest()
     for (const hooks of [[], [{ type: 'prompt', prompt: 'x' }], [null], 'exit 2', [{ type: 'command', command }, { type: 'command', command: 'exit 2' }]]) {
