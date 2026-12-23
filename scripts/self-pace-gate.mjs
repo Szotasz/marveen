@@ -571,7 +571,8 @@ const QUOTED_RX = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g
  *  a parenthesis outside the quotes of a word with a blank. */
 function wordsAsWritten(text) {
   const own = []
-  for (const w of rawWords(text) ?? ["$''"]) {
+  // the `;` of `-exec ... \;` ends the segment and leaves its backslash behind
+  for (const w of rawWords(text) ?? rawWords(text.replace(/\\$/, '')) ?? ["$''"]) {
     const plain = w.replace(QUOTED_RX, "''")
     const pieces = bareWord(w).split(/\s+/)
     if (plain.includes("$''") || (pieces.length > 1 && /[()`]/.test(plain))) return null
@@ -583,25 +584,29 @@ function wordsAsWritten(text) {
 /** The start of a command whose program is find. */
 const FIND_HEAD_RX = /^ *(?:(?:[{!]|if|then|elif|else|while|until|do|time|env|nice(?: -n ?-?\d+| -\d+)?|timeout(?: -[ks] \w+| -\S+)* \d\S*|\w+=\S*) +)*(?:(?:\/usr)?\/bin\/)?find /
 
-/** Is the word at `i` surely the pattern of a find's own test? Only when find is the program of the command it stands in and
- *  no -exec comes before it: `cat -- -path link/.inb*` and `find . -exec cat -- -path link/.inb* \;` read the file.
- *  `own`: wordsAsWritten. */
-function patternOfFind(own, i) {
-  if (!own?.[i] || !own[i - 1]) return false
+/** The positions of the words that are surely the pattern of a find's own -path test. Only when find is the program of the
+ *  command the word stands in and no -exec comes before it: `cat -- -path link/.inb*` and
+ *  `find . -exec cat -- -path link/.inb* \;` read the file. All of them in one pass: a scan per word took a command with
+ *  1700 -path words past the hook's time limit. `own`: wordsAsWritten. */
+function findPatterns(own) {
+  const found = new Set()
   // the commands still open before the word, the innermost last (`ls $(find . -path`)
   const open = ['']
-  for (const w of own.slice(0, i)) {
+  for (const [i, w] of (own ?? []).entries()) {
+    const here = open.at(-1)
+    if (w && /(?:path|wholename)['"]?$/.test(own[i - 1] ?? '') && FIND_HEAD_RX.test(here)
+      && !/ -(?:exec|ok)(?:dir)? /.test(here)) found.add(i)
     const plain = w?.replace(QUOTED_RX, (q) => bareWord(q).replace(/[\s()`;|&]/g, '_')) ?? '_'
     for (const part of plain.split(/([()`;|]|(?<![<>])&)/)) {
-      if (part === '`') return false
+      if (part === '`') return found
       if (part === '(') open.push('')
       else if (part !== ')') open.push(/^[;|&]$/.test(part) ? (open.pop(), '') : open.pop() + part)
-      else if (open.length < 2) return false
+      else if (open.length < 2) return found
       else open.pop()
     }
     open.push(`${open.pop()} `)
   }
-  return FIND_HEAD_RX.test(open.at(-1)) && !/ -(?:exec|ok)(?:dir)? /.test(open.at(-1))
+  return found
 }
 
 /** The words of one command as written, or null when a quote in it does not close. */
@@ -716,6 +721,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
   // For the exception below: a piece of `"a -path "x` is no word of its own. At an odd blank rawWords splits and the shell
   // does not: no exception at all.
   const own = /[^\S \t\n]/.test(raw) ? null : wordsAsWritten(text)
+  let patterns = null
   const grep = words.some((w) => /(?:^|\/)[a-z]*grep$/.test(w))
   // `node_modules/../store` goes into a folder and out again: find prints both names, so a spelled folder proves
   // nothing. The `..` a word starts with leads into no folder it names. A brace list next to a dot may spell the `..`
@@ -733,7 +739,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite, ownText = false) 
     // match the leading dot with any pattern.
     const afterFindName = /^-(?:i?name|(i?path|i?wholename))$/.exec(words[i - 1] ?? '')
     if (!afterFindName && !last.startsWith('.')) continue
-    if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w) && patternOfFind(own, i)) continue
+    if (afterFindName?.[1] && !backsOut && pathPatternElsewhere(w) && (patterns ??= findPatterns(own)).has(i)) continue
     const rx = globComponentRegex(last)
     if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
   }

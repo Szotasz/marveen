@@ -327,9 +327,19 @@ describe('guards on the source', () => {
     `find "$(git rev-parse --show-toplevel)" -not -path '*/node_modules/*' -name '*.ts'`,
     "ls -t $(find / -name x.csv -not -path '/proc/*' 2>/dev/null)",
     "D=$(find . -type d \\( -name a -o -name b \\) -not -path './output/*' 2>/dev/null)",
+    "find . -type f -not -path './.git/*' -exec ls -la {} \\;",
+    "find . '-path' './node_modules/*' -prune -o -name '*.ts' -exec grep -l foo {} \\; | head",
   ])('a harmless pattern is free: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(false)
   })
+  it('the time for a find with thousands of -path words does not grow with their square', async () => {
+    const find = `find /var/log ${"-path './node_modules/x/*' -o ".repeat(3000)}-print`
+    expect(await denied(find)).toBe(false)
+    const start = Date.now()
+    expect(await denied(`${find}; cat store/.inbound-sig-key`)).toBe(true)
+    // about 1.7 s on a loaded machine, 30 s with a scan of all earlier words per -path word
+    expect(Date.now() - start).toBeLessThan(8000)
+  }, 120_000)
   it.each([
     // find: no folder spelled out in full, or one on the way to the store
     "find . -path '*/target*/*'", "find . -path '*/[t]arget/*'", "find . -path '*/store/*'", "find . -path '*/STORE/*'",
@@ -353,6 +363,7 @@ describe('guards on the source', () => {
     'x=$(cat find -path link/x/.inb*)', 'x=$(find . -type f) cat -- -path link/x/.inb*', 'find . $(cat -- -path link/x/.inb*)',
     "cat '$(find' -path link/x/.inb*", "$(find . -name '(') cat -- -path link/x/.inb*", 'find "a b"$(cat -- -path link/x/.inb*)',
     "find . '-exec' cat -- -path link/x/.inb* \\;", 'find . `cat -- -path link/x/.inb*`',
+    'find . -exec cat -- -path link/x/.inb* +', "find . '-exec' cat -- -path link/x/.inb* ';'",
     // grep: the options that pick files, unquoted, a substitution, not the command itself
     "grep -r --include='.*' x .", "grep -r --include '.*' x .", 'grep -r --include ".*" x .',
     "grep -r --exclude '.*' x .", "grep -r --exclude-dir '.*' x .", "grep -r $'\\x2d-include' '.*' .",
