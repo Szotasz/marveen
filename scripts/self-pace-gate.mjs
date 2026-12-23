@@ -2991,7 +2991,8 @@ const FLAT_SUBST_RX = /\$\(([^()'"`$\\]*)\)/g
 const VAR_SUBST_RX = /\$\(\s*((?:date|basename|dirname)(?=[\s)])[^()'"`\\<>|;&]*)\)/g
 const PLAIN_VAR_RX = /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/g
 function resolveFlatSubst(cmd, opts) {
-  const keep = (inner) => strongRef(scheduleSurfaceRefs(inner, opts)) || opts?.keepSubst?.(inner)
+  // the first `)` ends the substitution only when it is no part of a comment, a heredoc body or a case pattern in it
+  const keep = (inner) => /(?:^|[\s;&|<>])#|<<|(?:^|[\s;&|])case\s/.test(inner) || strongRef(scheduleSurfaceRefs(inner, opts)) || opts?.keepSubst?.(inner)
   return cmd
     .replace(FLAT_SUBST_RX, (full, inner) => {
       // opts.keepSubst: a caller's own reference (db-write-gate: a protected install
@@ -3393,8 +3394,8 @@ const FIND_ACTION_RX = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf
 // substitution printing its result (`s/^WEB_PORT=//p`, the seed skills' port read, ENVRELAXGATE1104) with only the
 // g/p/I/i/number flags -- no `w file`, no `e command`, no second command, no -i.
 const SED_ADDR = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)`
-const SED_PART = String.raw`(?:[^/\\\n]|\\.)*`
-const SED_SCRIPT_RX = new RegExp(String.raw`^(?:(?:${SED_ADDR}(?:,${SED_ADDR})?)?(?:[pd]|s/${SED_PART}/${SED_PART}/[gpIi0-9]*);?)+$`)
+const SED_PART = String.raw`(?:(?!\1)[^\\\n]|\\.)*` // \1: the delimiter, any sign (`s|/a/|/b/|` is how a path is cut)
+const SED_SCRIPT_RX = new RegExp(String.raw`^(?:(?:${SED_ADDR}(?:,${SED_ADDR})?)?(?:[pd]|s([^\w\s\\])${SED_PART}\1${SED_PART}\1[gpIi0-9]*);?)+$`)
 function sedIsPrintOnly(words) {
   let script = 0
   for (const w of words.slice(1)) {

@@ -1032,6 +1032,31 @@ export function reShellText(cmd, root = INSTALL_ROOT) {
   return (callsShell && scripts.some((name) => name && plain.includes(name))) || plain.split(/\W+/).some((w) => STARTUP_VARS.has(w)) ? cmd : kept
 }
 
+// GATENARROW1222: one shell anywhere made the whole command strict: the `.*` of a `sed -i` on a note was a glob because of
+// the `bash scripts/x.sh note.txt` beside it. A quoted glob gets from one pipeline into the shell of another only through
+// something that carries it: a variable, a function, a loop, a file, code on stdin. So a command is read pipeline by
+// pipeline only when EVERY segment is one of these: a plain reader; `sed -i` with substitutions and deletes (no `e`, no
+// `w`) on a .md or .txt; a shell, python or node on a script file, fed by nothing. Returns the last kind's indexes (their
+// own pipeline stays strict, and what follows in it only reads), or null: the whole command is read as before.
+const SED_EDIT_RX = /^(?:\s*(?:(?:\d+|\$|\/(?:[^/\\]|\\.)*\/)\s*)?(?:d|s([^\w\s\\])(?:(?!\1)[^\\]|\\[\s\S])*\1(?:(?!\1)[^\\]|\\[\s\S])*\1[gpIi\d]*)\s*(?:;|$))+$/
+function scriptRunsApart(segs) {
+  const runs = new Set()
+  for (const [i, seg] of segs.entries()) {
+    const words = shellWords(seg.own)
+    if (!words?.length || seg.bodies.length || words.redirects.some((r) => r.value !== '/dev/null')) return null
+    const name = commandName(words)
+    if (READERS.has(name) || isReadOnlyFsCommand(words, name)) continue
+    const [, first, script] = words.map((w) => w.value)
+    if (words.some((w) => w.dollar || w.dqDollar)) return null
+    if (name === 'sed' && first === '-i' && SED_EDIT_RX.test(script ?? '') && words.length > 3
+      && words.slice(3).every((w) => /^[^-*?[\]~$][^*?[\]~$]*\.(?:md|txt)$/.test(w.value))) continue
+    if (!(SHELL_RUNNERS.has(name) || SCRIPT_PY_RX.test(name) || SCRIPT_NODE_RX.test(name)) || !/^[^-*?[\]~$][^*?[\]~$]*\.(?:sh|py|m?js)$/.test(first ?? '')
+      || seg.own.includes('<') || (i > 0 && /^\|&?$/.test(segs[i - 1].sep))) return null
+    runs.add(i)
+  }
+  return runs
+}
+
 // INSTRFILES1104 A: the text a glob reading sees when no program in the command re-runs text as shell code
 // (reShellsText false). The shell never expands a glob inside quotes, nor in a heredoc body (a body is data for the
 // program it feeds), so their glob characters are literal: they are replaced by `_`, and the word is then read as the
@@ -1621,6 +1646,14 @@ function hitsIn(text, ctx) {
     const why = {}
     const c = classifyWord(w, ctx, why)
     if (c) hits.push({ word: w.split(CUT_SUBST).join('$').replace(/\u0000[^\u0000]*\u0000/g, '$(...)'), kind: c, ...(why.expr ? { expr: true } : {}) })
+    // a value written onto its short option, alone or in a cluster (`sort -uo<path>`): the letters are not told apart, so
+    // every split counts, and only a path that is itself protected
+    const glued = /^-[A-Za-z]+/.exec(w)
+    for (let k = 2; glued && k <= glued[0].length && k < w.length; k++) {
+      const v = w.slice(k)
+      const kind = isCandidate(v, ctx) ? classifyWord(v, ctx) : null
+      if (kind === 'exact' || kind === 'under') { hits.push({ word: v, kind }); break }
+    }
   }
   return hits
 }
@@ -3039,7 +3072,7 @@ function gitIsRead(words) {
 // A run-time wrapper in front of the program (WRAPEXEC1117, measured 2026-11-17: `timeout 300 python3
 // <skills>/xlsx/scripts/recalc.py <workbook>` was denied as a write, the same line without `timeout` passed). Only
 // shapes whose every word is known are peeled: `timeout [-k D] [-s SIG] [--preserve-status] [--foreground] [-v] D`
-// and `nice [-n N | -N | --adjustment=N]`. `env` is NOT peeled: an environment variable can change what the run
+// and `nice [-n N | -N | --adjustment=N]`, and `flock [-n|-x|-s|-w N] LOCK`. `env` is NOT peeled: an environment variable can change what the run
 // does, so `env VAR=value <interpreter> <protected script>` is not proven to be a plain run. Anything else returns
 // null and the exemption does not apply (the deny stands).
 const DURATION_RX = /^\d+(?:\.\d+)?[smhd]?$/
@@ -3069,6 +3102,12 @@ function peelWrappers(words) {
       if (words[i]?.value === '-n') { if (!/^-?\d+$/.test(words[i + 1]?.value ?? '')) return null; i += 2 }
       else if (/^(?:-\d+|--adjustment=-?\d+)$/.test(words[i]?.value ?? '')) i++
       else if (words[i]?.value.startsWith('-')) return null
+    } else if (name === 'flock') {
+      // GATENARROW1222: `flock LOCK -c CODE` runs a shell, `flock 9` nothing: neither is peeled
+      i++
+      while (/^(?:-[nxesw]|--(?:nonblock|exclusive|shared|timeout))$/.test(words[i]?.value ?? '')) i += /^(?:-w|--timeout)$/.test(words[i].value) ? 2 : 1
+      if (!words[i] || /^-|[$*?[\u0000]/.test(words[i].value) || words[i + 1]?.value.startsWith('-')) return null
+      i++
     } else return i ? words.slice(i) : words
   }
   return null
@@ -4575,6 +4614,7 @@ export function installFileDeny(command, opts = {}) {
     for (const s of subs) outer = outer.split('$(' + s + ')').join(' ').split('`' + s + '`').join(' ')
     const c = { ...ctx }
     const cwds = [c.cwd]
+    const named = [] // the names that hold such a directory: a substitution may read it, not change it (`D=<dir>; cat "$(rm -rf $D)"`)
     // Every command is measured from EVERY cwd the reading has passed, the caller's included: the rough reading follows
     // each cd unconditionally (one in a subshell, or after || / &&, may not run, Dani 57400), so a cd followed wrongly
     // can only make it stricter.
@@ -4583,13 +4623,26 @@ export function installFileDeny(command, opts = {}) {
       const line = words.map((w) => w.value).join(' ')
       for (const cwd of cwds) {
         const at = { ...ctx, cwd, cwdInsideDir: insideDir(cwd) }
-        if (hitsIn(line, at).some((h) => h.kind !== 'ancestor') || writes(words, at)) return false
+        const hits = hitsIn(line, at)
+        if (hits.some((h) => h.kind !== 'ancestor') || writes(words, at)) return false
+        if (hits.length) for (const n of words[0].value === 'for' ? [words[1]?.value] : words.map((w) => ASSIGN_RX.exec(w.value)?.[1])) if (n) named.push(n)
       }
       if (!['cd', 'pushd', 'popd'].includes(words[0].value)) continue
       cwdAfterSegment(line, c)
       if (!c.cwd) return false
       if (!cwds.includes(c.cwd)) cwds.push(c.cwd)
     }
+    const usesNamed = (t) => named.some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(t))
+    if (subs.some((s) => {
+      let inNamed = false
+      return roughCommands(s).some((all) => {
+        const w = peelWrappers(all) ?? all
+        const n = commandName(w)
+        const uses = usesNamed(w.map((v) => v.value).join(' '))
+        if (uses && (n === 'cd' || n === 'pushd')) inNamed = true
+        return (uses || inNamed) && DIR_CHANGERS.has(n) && (n !== 'find' || w.some((v) => /^-(?:exec|ok|delete|fprint|fls)/.test(v.value)))
+      })
+    })) return false
     return !subs.some((s) => cwds.some((cwd) => {
       const at = { ...ctx, cwd, cwdInsideDir: insideDir(cwd) }
       return hitsIn(s, at).length || roughCommands(s).some((words) => writes(words, at))
@@ -4865,6 +4918,7 @@ export function installFileDeny(command, opts = {}) {
     }
     return cls
   }
+  const runsApart = ctx.reShell ? scriptRunsApart(segs) : null
   for (const seg of segs) {
     for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd] = cwdStack.pop()
     const sub = subshellParts(seg.own)
@@ -4881,7 +4935,8 @@ export function installFileDeny(command, opts = {}) {
     // Not when a later segment of the command runs the file this one writes (Dani 69850: `cat > x.sh <<'EOF' ...
     // EOF; chmod +x x.sh && ./x.sh` runs the body as shell code, its globs expand): then both stay strict.
     const runsWritten = !!words && laterRuns(segs, segs.indexOf(seg), words.redirects.map((t) => t.value).filter((v) => v !== '/dev/null'))
-    const literal = !ctx.reShell && !runsWritten
+    const reShell = ctx.reShell && (!runsApart || runsApart.has(at))
+    const literal = !reShell && !runsWritten
     const bodies = literal ? seg.bodies.map(literalHeredocBody) : seg.bodies
     const ownPlain = (caseArmStart[at] || armAlternative[at]) && !maybeSubshell(segs, at) ? withoutArmPattern(own, armAlternative[at]) : own
     const ownRead = GREP_REPLACED_RX.test(cmd) ? ownPlain : withoutGrepPattern(ownPlain)
@@ -4890,7 +4945,7 @@ export function installFileDeny(command, opts = {}) {
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
     // decide the noBareGlob skip
-    ctx.bareGlobQuoted = ctx.reShell === false && !unquotedBareGlob(own)
+    ctx.bareGlobQuoted = reShell === false && !unquotedBareGlob(own)
     const rawHits = hitsBoth(view.text)
     if (literal && (ownText !== ownRead || patternNames.size)) {
       const given = namesGiven(own, words)
@@ -5074,7 +5129,12 @@ export function installFileDeny(command, opts = {}) {
     let hits
     try { hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' })) } finally { ctx.scriptArgs = false }
     if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
-    if ((READERS.has(name) || isReadOnlyFsCommand(words, name)) && !redefinesName(cmd, name)) {
+    // GATENARROW1222: a reader behind `timeout`, `nice` or `flock` is that reader, unless the wrapper's own words (the lock
+    // file it creates) name something
+    const peeled = peelWrappers(words) ?? words
+    const run = hitsBoth(words.slice(0, words.length - peeled.length).map((w) => w.value).join(' ')).length ? words : peeled
+    const runName = run === words ? name : commandName(run)
+    if ((READERS.has(runName) || isReadOnlyFsCommand(run, runName)) && ![name, runName].some((n) => redefinesName(cmd, n))) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
       // SENDERSTDIN: when every hit is only a directory on the way (a `.` in prose), a sender stage takes the text as
       // its request body, so it counts as a stage that only reads (the stages after it are still judged)
