@@ -2,6 +2,7 @@ import { logger } from '../logger.js'
 import { notifyOwner } from '../notify.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { clearAgentLatestSwitch, readAgentDisplayName, readAgentLatestRecord, settleAgentLatestModel } from './agent-config.js'
+import { agentPlanKey } from './agent-plan-key.js'
 import { approvalTextLang } from './agent-text-lang.js'
 import { humanModelLabel } from './claude-models.js'
 import { measureClaudeCliVersionSync } from './claude-cli-version.js'
@@ -22,6 +23,7 @@ export function settleLatestModelForStart(
       cliVersion,
       now: Date.now(),
       revertAfterMs: readModelFallbackConfig().revertAfterMinutes * 60_000,
+      plan: () => agentPlanKey(name),
     })
   } catch (err) {
     logger.warn({ err, name }, 'latest model: could not settle the model for this start')
