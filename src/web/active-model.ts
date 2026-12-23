@@ -369,6 +369,9 @@ export const AUTO_COMPACT_POINTS_KEPT = 3
  * answer, all at 340k tokens or more; 43 came 3235 to 3307 s after it, most of them far below that.
  */
 export const IDLE_COMPACTION_AFTER_MS = 40 * 60_000
+/** Only above this many tokens. A smaller one after a long pause is a working one: a message came, and the session with
+ *  a smaller window compacted at once (Dani on #3890). The smallest idle one measured: 200,871. */
+export const IDLE_COMPACTION_ABOVE_TOKENS = 200_000
 
 // linesBackward over [from, to), then on over [0, from) for as long as `goOn` says so.
 function* linesFromEnd(fd: number, from: number, to: number, goOn: () => boolean): Generator<{ start: number; text: string }> {
@@ -431,7 +434,7 @@ function lastAutoCompactPoints(file: string): number[] {
       if (answeredAt !== undefined) {
         for (const p of fresh) {
           if (p.at === undefined) continue
-          p.idle = p.at - answeredAt > IDLE_COMPACTION_AFTER_MS
+          p.idle = p.value > IDLE_COMPACTION_ABOVE_TOKENS && p.at - answeredAt > IDLE_COMPACTION_AFTER_MS
           p.at = undefined
         }
         if (fresh.length >= AUTO_COMPACT_POINTS_KEPT) break

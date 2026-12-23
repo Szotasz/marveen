@@ -209,6 +209,11 @@ describe('an idle compaction is not the point (CGUARDDENOMLOW1221)', () => {
     expect(point(answer(0) + compacted(40, 300_000))).toBe(300_000)
     expect(point(answer(0) + compacted(40.001, 300_000))).toBeNull()
   })
+  it('up to 200k it is never an idle one: a session with a smaller window compacts after a long pause, too', () => {
+    expect(point(answer(0) + compacted(120, 167_000))).toBe(167_000)
+    expect(point(answer(0) + compacted(120, 200_000))).toBe(200_000)
+    expect(point(answer(0) + compacted(120, 200_001))).toBeNull()
+  })
   it('only the newest three are looked at: an older one never takes an idle one\'s place', () => {
     const threeIdle = answer(2) + compacted(60, 249_006) + answer(61) + compacted(120, 224_642) + answer(121) + compacted(180, 227_144)
     // The measured case (2026-12-23): one near 1M behind idle ones would have become the point.
