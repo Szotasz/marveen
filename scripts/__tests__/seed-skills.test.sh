@@ -17,77 +17,84 @@ INSTALL_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 echo "seed-skills tests"
 echo "================="
 
-# --- Test 1: seed-skills copies new skills ---
-echo ""
-echo "Test 1: seed-skills copies new skills"
-SKILLS_TARGET="$TMPDIR_BASE/t1-skills"
-mkdir -p "$SKILLS_TARGET"
+# SEEDALKONYV917: tests 1 and 2 used to carry their own copy of the seeding loop, with the bug of the original in it
+# (top-level files only), and counted skills. So they stayed green while every install lost a skill's scripts/ and
+# references/. They now run the loop cut out of each shipped script, and count files.
 SEED_SKILLS_DIR="$INSTALL_DIR/seed-skills"
 
-SEED_NEW=0
-for skill_dir in "$SEED_SKILLS_DIR"/*/; do
-  [ -d "$skill_dir" ] || continue
-  skill_name=$(basename "$skill_dir")
-  target="$SKILLS_TARGET/$skill_name"
-  mkdir -p "$target"
-  for f in "$skill_dir"*; do
-    [ -f "$f" ] || continue
-    cp "$f" "$target/$(basename "$f")"
-  done
-  SEED_NEW=$((SEED_NEW + 1))
-done
+# The seed-skills loop of script $1, verbatim (from its `for` line to the `done` at the same indent).
+skill_loop() {
+  awk '
+    !on && /^ *for skill_dir in "\$SEED_SKILLS_DIR"\/\*\/; do$/ { on = 1; ind = $0; sub(/for.*/, "", ind) }
+    on { print }
+    on && $0 == ind "done" { exit }
+  ' "$INSTALL_DIR/$1"
+}
 
-if [ "$SEED_NEW" -ge 3 ]; then
-  pass "copied $SEED_NEW skills"
-else
-  fail "expected >= 3 skills, got $SEED_NEW"
-fi
+# Run the loop of script $1 against the shipped seed-skills/, into $2, with the seed language $3.
+run_skill_loop() {
+  local probe="$TMPDIR_BASE/probe.sh"
+  {
+    echo 'set -u'
+    printf 'INSTALL_DIR=%q; SEED_SKILLS_DIR=%q; SKILLS_DIR=%q; SEED_LANG=%q\n' "$INSTALL_DIR" "$SEED_SKILLS_DIR" "$2" "$3"
+    echo 'RESEED_FLEET=0; SEED_NEW=0; SEED_SKIP=0; SEED_FORCED=0'
+    echo '. "$INSTALL_DIR/scripts/lib/seed-lang.sh"'
+    skill_loop "$1"
+    echo 'echo "$SEED_NEW $SEED_SKIP"'
+  } > "$probe"
+  bash "$probe"
+}
 
-for name in ai-fleet-project-execution channel-plugin-duplicate-socket github-pr-rebase-merge; do
-  if [ -f "$SKILLS_TARGET/$name/SKILL.md" ]; then
-    pass "$name/SKILL.md exists"
-  else
-    fail "$name/SKILL.md missing"
-  fi
-done
+count_lines() { grep -c . || true; }
 
-# --- Test 2: seed-skills skips existing directories ---
+# --- Test 1: every tracked file of every shipped skill is installed ---
 echo ""
-echo "Test 2: seed-skills skips existing directories"
-SKILLS_TARGET2="$TMPDIR_BASE/t2-skills"
-mkdir -p "$SKILLS_TARGET2/ai-fleet-project-execution"
-echo "custom content" > "$SKILLS_TARGET2/ai-fleet-project-execution/SKILL.md"
+echo "Test 1: each script's own loop installs every file of every shipped skill"
+WANT="$TMPDIR_BASE/want.txt"
+git -C "$SEED_SKILLS_DIR" ls-files | LC_ALL=C sort > "$WANT"
+WANT_N=$(count_lines < "$WANT")
+WANT_SUB=$(grep '/.*/' "$WANT" | count_lines)
 
-SEED_NEW=0
-SEED_SKIP=0
-for skill_dir in "$SEED_SKILLS_DIR"/*/; do
-  [ -d "$skill_dir" ] || continue
-  skill_name=$(basename "$skill_dir")
-  target="$SKILLS_TARGET2/$skill_name"
-  if [ -d "$target" ]; then
-    SEED_SKIP=$((SEED_SKIP + 1))
-    continue
-  fi
-  mkdir -p "$target"
-  for f in "$skill_dir"*; do
-    [ -f "$f" ] || continue
-    cp "$f" "$target/$(basename "$f")"
+# Without a file in a subdir the comparison below could not see the bug at all.
+if [ "$WANT_SUB" -ge 1 ]; then
+  pass "the shipped skills hold $WANT_N files, $WANT_SUB of them in a subdir"
+else
+  fail "no shipped skill has a file in a subdir: this test cannot see a dropped subdir"
+fi
+
+for script in install-linux.sh install-macos.sh update.sh; do
+  for lang in hu en; do
+    out="$TMPDIR_BASE/t1-$script-$lang"
+    mkdir -p "$out"
+    run_skill_loop "$script" "$out" "$lang" > /dev/null
+    (cd "$out" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$out.txt"
+    if diff "$WANT" "$out.txt" > "$out.diff"; then
+      pass "$script ($lang): $WANT_N of $WANT_N files installed"
+    else
+      fail "$script ($lang): $(count_lines < "$out.txt") of $WANT_N files installed; differs: $(grep '^[<>]' "$out.diff" | tr '\n' ' ')"
+    fi
   done
-  SEED_NEW=$((SEED_NEW + 1))
 done
 
-if [ "$SEED_SKIP" -ge 1 ]; then
-  pass "skipped $SEED_SKIP existing skills"
-else
-  fail "expected >= 1 skipped, got $SEED_SKIP"
-fi
-
-EXISTING_CONTENT=$(cat "$SKILLS_TARGET2/ai-fleet-project-execution/SKILL.md")
-if [ "$EXISTING_CONTENT" = "custom content" ]; then
-  pass "existing skill content preserved"
-else
-  fail "existing skill content was overwritten"
-fi
+# --- Test 2: an existing skill directory is left alone ---
+echo ""
+echo "Test 2: each script's own loop leaves an existing skill directory alone"
+for script in install-linux.sh install-macos.sh update.sh; do
+  out="$TMPDIR_BASE/t2-$script"
+  mkdir -p "$out/fleet-helper"
+  echo "custom content" > "$out/fleet-helper/SKILL.md"
+  counts=$(run_skill_loop "$script" "$out" hu)
+  if [ "${counts#* }" = "1" ]; then
+    pass "$script: 1 existing skill skipped"
+  else
+    fail "$script: expected 1 skipped, got '${counts#* }'"
+  fi
+  if [ "$(cat "$out/fleet-helper/SKILL.md")" = "custom content" ] && [ "$(find "$out/fleet-helper" -type f | count_lines)" = "1" ]; then
+    pass "$script: the operator's skill is unchanged, nothing added to it"
+  else
+    fail "$script: the operator's skill directory was changed"
+  fi
+done
 
 # --- Test 3: seed-scheduled-tasks applies template substitution ---
 echo ""
