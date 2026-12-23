@@ -230,7 +230,9 @@ the card details let the person put one on or take it off.
 Inside a column the cards keep the board's own order by default, and a drag
 places a card. The other choice, kept per browser, sorts by priority and then
 due date; a drag then orders only the cards with the same priority and due
-date.
+date. There is one order for everyone: a drag can only make room among the
+cards the person sees, so where other people's cards share the same place
+value, the moved cards can also pass those on the owner's kanban.
 
 Above the board, three filters narrow what is shown, kept per browser: a
 project or offer number, a shared label, and a due-date view ("today" or
