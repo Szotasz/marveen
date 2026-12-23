@@ -78,6 +78,7 @@ import {
   PERIODIC_HANDOFF_REASON_PREFIX,
   TASK_CLOSE_REASON_PREFIX,
   HANDOFF_RESEND_REASON_PREFIX,
+  HANDOFF_RETRY_REASON_PREFIX,
   IDLE_FLUSH_REASON_PREFIX,
   INITIAL_GUARD_STATE,
   READY_TIMEOUT_MS,
@@ -168,6 +169,16 @@ const undelivered = new Map<string, GuardState['phase']>()
 function directiveLanded(name: string): void {
   undelivered.delete(name)
   mirrorOpenRequest(name, guardStates.get(name) ?? null)
+}
+
+/** The request did not reach the session: the next sweep sends it again, until the first attempt's own deadline. */
+function requestFailed(name: string, before: GuardState, asked: GuardState, why: string): void {
+  const now = guardStates.get(name)
+  // Ended or replaced while the send ran: nothing to repeat.
+  if (now?.phase !== 'await-handoff' || now.requestedAtMs !== asked.requestedAtMs) return
+  const deadlineMs = before.requestUnsent ? before.deadlineMs : now.deadlineMs
+  guardStates.set(name, { ...now, requestUnsent: true, deadlineMs })
+  logger.warn({ name, outcome: why, deadlineMs }, 'context-guard: handoff request did not reach the session -- the next sweep sends it again')
 }
 
 function panesOf(session: string): number[] | null {
@@ -1728,7 +1739,8 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
   // does not count as a new slot. decideGuard emits it at most once per
   // parking episode, so this line is once per episode too.
   const resend = decision.reason.startsWith(HANDOFF_RESEND_REASON_PREFIX)
-  const promptReason = resend ? (state.handoffRequestReason ?? '') : decision.reason
+  // The same wording rule for a request that never reached the session.
+  const promptReason = resend || decision.reason.startsWith(HANDOFF_RETRY_REASON_PREFIX) ? (state.handoffRequestReason ?? '') : decision.reason
   if (resend) {
     logger.info(
       { name, session, originalReason: state.handoffRequestReason ?? null, deadlineMs: decision.nextState.deadlineMs },
@@ -1766,8 +1778,13 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
                   : promptReason.startsWith(TASK_CLOSE_REASON_PREFIX)
                     ? taskCloseHandoffPrompt(handoffPathFor(name))
                     : handoffPrompt(pctRound ?? 0, handoffPathFor(name)),
-        )
+        ).catch((err: unknown) => {
+          // Part of the text may have landed, but its queue row is marked failed, so the agent does not act on it.
+          requestFailed(name, state, decision.nextState, 'threw')
+          throw err
+        })
         if (outcome === 'sent') directiveLanded(name)
+        else requestFailed(name, state, decision.nextState, outcome)
         break
       case 'restart': {
         let heavyNote: HeavyJobNote | null = null

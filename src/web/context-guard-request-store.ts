@@ -37,6 +37,7 @@ const FIELDS = {
   staleRefreshCount: 'number',
   handoffParkedByLimit: 'boolean',
   handoffRequestReason: 'string',
+  requestUnsent: 'boolean',
   idleFlushSequence: 'boolean',
   sizeSequence: 'boolean',
   sizeLowStreak: 'number',
