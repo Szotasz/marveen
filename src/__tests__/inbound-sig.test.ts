@@ -431,6 +431,13 @@ describe('guards on the source', () => {
     }
     expect(sp.inboundSigKeyBashSegmentAllowed("grep '$(a .* b)' x", undefined, true)).toBe(true)
   })
+  it('thousands of unclosed substitutions cost no walk to the end each, and hide no word', async () => {
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    const start = Date.now()
+    expect(sp.inboundSigKeyBashSegmentAllowed(`echo ${'$(echo x '.repeat(3000)} cat $(echo store)/.inb*`, undefined)).toBe(false)
+    // some milliseconds; about 30 s with a walk per substitution
+    expect(Date.now() - start).toBeLessThan(5000)
+  }, 120_000)
 
   it('the delivery log is a security table of the db-write-gate', async () => {
     const gate = await import('../../scripts/self-pace-gate.mjs' as string)

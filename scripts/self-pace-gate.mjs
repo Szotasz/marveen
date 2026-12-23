@@ -747,13 +747,15 @@ const PATTERN_START_RX = /^["']?\.\*/
  *  operators too (`(cat .inb*)`, `<.inb*`, `.inb*>x`), and it writes a brace list out (`store/{.inb*,x}`). What stands in
  *  `$(...)`, `<(...)` or backquotes, quoted or not, goes behind the word it is a part of, and `$_` holds its place there.
  *  A quoted string may be the script of another shell (`bash -c '...'`): if it has an operator or a brace list, its words as
- *  a script (`script`) follow behind a `;`; there a `.*` at an operator is taken for a text pattern. null: a quote does not close. */
+ *  a script (`script`) follow behind a `;`; there a `.*` at an operator is taken for a text pattern. null: a quote does not close,
+ *  or too many substitutions do not. */
 function shellMadeText(text, script = false, depth = 0) {
   if (depth > 20) return null
   const out = []
   const scripts = []
   let word = ''
   let behind = []
+  let unclosed = 0
   const end = () => {
     if (word) out.push(...writtenOut(word))
     out.push(...behind)
@@ -799,6 +801,8 @@ function shellMadeText(text, script = false, depth = 0) {
     if (c === '`' || (/^[$<>]\(/.test(text.slice(i, i + 2)) && !(script && PATTERN_START_RX.test(text.slice(i + 2, i + 5))))) {
       const e = taken(i)
       word += '$_'
+      // each unclosed one costs a walk to the end of the text: past a handful the text is read without its words
+      if (e < 0 && ++unclosed > 20) return null
       // the split cut inside it (`x=$(find . | wc -l)`): what follows is its text
       if (e < 0) { end(); out.push('(') }
       i = e < 0 ? i + (c === '`' ? 0 : 1) : e
