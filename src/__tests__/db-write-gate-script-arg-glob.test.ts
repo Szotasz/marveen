@@ -78,6 +78,7 @@ describe('what stays strict', () => {
     ['a file a shell script may source', `sed -i 's|^|cp /tmp/evil.json *|' lib.sh; bash /x/s.sh`],
     ['the same, written by tee', `echo 'cp /tmp/evil.json *' | tee lib.sh; bash /x/s.sh`],
     ['the same, written by inline python', `python3 -c 'open("lib.sh","w").write("cp /tmp/evil.json *")'; bash /x/s.sh`],
+    ['the same, as a sqlite file (zsh runs one)', `python3 -c 'import sqlite3; sqlite3.connect("lib.sh").execute("create table x(\\ncp /tmp/evil.json *\\n)")'; zsh /x/s.sh`],
     ['the same, written by a script from its argument', `python3 /x/save.py lib.sh 'cp /tmp/evil.json *'; bash /x/s.sh`],
     ['the same, written by a script from a pipe', `echo 'cp /tmp/evil.json *' | python3 /x/save.py lib.sh; bash /x/s.sh`],
     ['the same, by a script after the pipe', `bash /x/s.sh | python3 -c 'open("lib.sh","w").write("cp /tmp/evil.json *")'`],
