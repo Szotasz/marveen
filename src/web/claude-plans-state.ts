@@ -53,6 +53,9 @@ export interface ObservedPlanState {
   windows: Record<string, ObservedPlanWindow>
   /** anthropic-ratelimit-unified-status from a live probe, when known. */
   overallStatus?: string
+  /** Unix epoch SECONDS until which a 429 without a 5h window marks the plan exhausted (observationFromProbe). Kept
+   *  apart from `windows`, which hold only what the API sent. */
+  exhaustedUntil?: number
   lastProbe?: PlanProbeOutcome
 }
 

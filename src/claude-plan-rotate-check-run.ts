@@ -95,7 +95,7 @@ async function probeActivePlan(plan: ClaudePlan, previousProbe: ObservedPlanStat
   token = null
   const nowMs = Date.now()
   const state = readClaudePlansState()
-  writeClaudePlansState(recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs)))
+  writeClaudePlansState(recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs, previousProbe ?? null)))
   if (!result.ok) console.error(`claude-plan-rotate-check: active probe plan=${plan.id} error=${result.error} status=${result.httpStatus ?? '-'}`)
   const reading = activeReadingFromResult(result, previousProbe, nowMs)
   if (!result.ok && result.error === 'rate_limited' && !usageFromProbe(result)?.fiveHour) {

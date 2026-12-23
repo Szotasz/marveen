@@ -145,9 +145,10 @@ async function measure(plan: ClaudePlan, state: ClaudePlansState, before: Claude
   }
   let result: ProbeResult
   try { result = await deps.probe(token) } finally { token = null }
-  const next = recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs))
+  const previousProbe = before.plans[plan.id]?.lastProbe
+  const next = recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs, previousProbe ?? null))
   if (!result.ok) deps.warn(`claude-plan-rotate-check: sub-agent probe plan=${plan.id} error=${result.error} status=${result.httpStatus ?? '-'}`)
-  return { reading: activeReadingFromResult(result, before.plans[plan.id]?.lastProbe, nowMs), state: next }
+  return { reading: activeReadingFromResult(result, previousProbe, nowMs), state: next }
 }
 
 /**
