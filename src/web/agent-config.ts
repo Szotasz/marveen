@@ -236,7 +236,7 @@ export function settleAgentLatestModel(name: string, opts: { cliVersion: () => s
 }
 
 /** The usage-limit fallback of such an agent, kept beside its choice (null ends it). False: not on a "latest" choice. */
-export function setAgentLatestFallback(name: string, fallback: { model: string; at: number } | null): boolean {
+export function setAgentLatestFallback(name: string, fallback: LatestModelRecord['fallback'] | null): boolean {
   const latest = agentLatestModel(name)
   if (!latest) return false
   if (fallback && !isValidModelId(fallback.model)) throw new InvalidModelIdError(fallback.model)

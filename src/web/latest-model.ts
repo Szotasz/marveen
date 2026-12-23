@@ -15,8 +15,8 @@ export interface LatestModelRecord {
   model: string
   /** The model before the last switch, until the owner was told about it. */
   switchedFrom?: string
-  /** The usage-limit fallback the agent runs on for now, and since when (epoch ms). */
-  fallback?: { model: string; at: number }
+  /** The usage-limit fallback the agent runs on for now, since when, and for a weekly limit until when (epoch ms). */
+  fallback?: { model: string; at: number; until?: number }
 }
 
 export function isLatestModelChoice(raw: unknown): raw is LatestModelChoice {
@@ -45,22 +45,25 @@ export function readLatestModelRecord(config: { model?: unknown; latestModel?: u
   const out: LatestModelRecord = { choice, model }
   const from = modelOrUndefined(rec.switchedFrom)
   if (from) out.switchedFrom = from
-  const fb = rec.fallback as { model?: unknown; at?: unknown } | null | undefined
+  const fb = rec.fallback as { model?: unknown; at?: unknown; until?: unknown } | null | undefined
   const fbModel = modelOrUndefined(fb?.model)
-  if (fbModel && typeof fb?.at === 'number' && Number.isFinite(fb.at)) out.fallback = { model: fbModel, at: fb.at }
+  if (fbModel && typeof fb?.at === 'number' && Number.isFinite(fb.at)) {
+    out.fallback = { model: fbModel, at: fb.at }
+    if (typeof fb.until === 'number' && Number.isFinite(fb.until)) out.fallback.until = fb.until
+  }
   return out
 }
 
 export interface SettleOpts {
   cliVersion: string | null
   now: number
-  /** The model fallback's revert window: a start past it leaves the fallback. */
+  /** The model fallback's revert window: a start past it (and past the fallback's `until`) leaves the fallback. */
   revertAfterMs: number
 }
 
 /** The record a start runs on. An unmeasured CLI keeps the recorded model, which is known to start. */
 export function settleLatestModel(choice: LatestModelChoice, rec: LatestModelRecord | null, opts: SettleOpts): LatestModelRecord {
-  if (rec?.fallback && opts.now - rec.fallback.at < opts.revertAfterMs) return rec
+  if (rec?.fallback && opts.now < Math.max(rec.fallback.at + opts.revertAfterMs, rec.fallback.until ?? 0)) return rec
   const model = rec && opts.cliVersion === null ? rec.model : newestForChoice(choice, opts.cliVersion)
   const from = rec && rec.model !== model ? rec.switchedFrom ?? rec.model : rec?.switchedFrom
   return from && from !== model ? { choice, model, switchedFrom: from } : { choice, model }

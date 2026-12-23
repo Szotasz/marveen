@@ -169,6 +169,8 @@ export interface ModelFallbackFacts {
   now: number
   /** Revert window in ms. */
   revertAfterMs: number
+  /** No revert before this time either (ms epoch): the reset a weekly limit printed. Null or absent: the window alone. */
+  holdUntil?: number | null
 }
 
 export type ModelAction =
@@ -184,9 +186,11 @@ export type ModelAction =
  *   - limit detected & already at the bottom -> nothing inside the revert
  *     window; past it, revert anyway (a stale --continue banner must not pin it).
  *   - no limit & downgraded long enough ago -> revert to the primary (chain[0]).
+ *     Long enough: the window, and for a weekly limit its printed reset too.
  *   - otherwise -> nothing.
  */
 export function decideModelAction(f: ModelFallbackFacts): ModelAction {
+  const due = f.downgradedAt !== null && f.now >= Math.max(f.downgradedAt + f.revertAfterMs, f.holdUntil ?? 0)
   if (f.limitDetected) {
     const next = nextFallbackModel(f.currentModel, f.chain)
     if (next && next !== f.currentModel) return { kind: 'downgrade', model: next }
@@ -197,9 +201,9 @@ export function decideModelAction(f: ModelFallbackFacts): ModelAction {
     // the primary. Past the revert window, try the primary anyway: if the
     // limit is real, the next sweep sees the banner on the primary and
     // downgrades again -- at most one retry per window, never a pinned fleet.
-    if (f.downgradedAt === null || f.now - f.downgradedAt < f.revertAfterMs) return { kind: 'none' }
+    if (!due) return { kind: 'none' }
   }
-  if (f.downgradedAt !== null && f.now - f.downgradedAt >= f.revertAfterMs) {
+  if (due) {
     const primary = f.chain[0]
     if (primary && f.currentModel !== primary) return { kind: 'revert', model: primary }
   }
