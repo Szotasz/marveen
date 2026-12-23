@@ -208,7 +208,7 @@ describe('the loops', () => {
     ['web/schedule-runner.ts', /setInterval\(whileNotFrozen\('heartbeat-gap-guard', \(\) => \{/],
     ['web/auto-restart-runner.ts', /setInterval\(whileNotFrozen\('auto-restart', sweep\), INTERVAL_MS\)/],
     ['web/reauth-healer.ts', /setInterval\(whileNotFrozen\('reauth-healer', sweep\), PROBE_INTERVAL_MS\)/],
-    ['web/context-guard-runner.ts', /setInterval\(whileNotFrozen\('context-guard', sweep\), INTERVAL_MS\)/],
+    ['web/context-guard-runner.ts', /setInterval\(whileNotFrozen\('context-guard', tick\), HANDOFF_CHECK_MS\)/],
     ['web/context-restart-gate-runner.ts', /if \(frozenSkip\('context-restart-gate'\)\) \{\s*scheduleSweep\(name, DISABLED_RECHECK_MS\)\s*return\s*\}/],
     ['web/model-fallback-runner.ts', /setInterval\(whileNotFrozen\('model-fallback', sweep\), INTERVAL_MS\)/],
     ['web/inbox-nudge-watcher.ts', /setInterval\(whileNotFrozen\('inbox-nudge', \(\) => \{ void runWatcherInterval\(\) \}\), VOICE_NUDGE_INTERVAL_MS\)/],

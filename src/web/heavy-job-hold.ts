@@ -13,6 +13,7 @@
 //       such a decision for, whatever path checkAgent took;
 //     - the restart actually happening (settleRestart with ok);
 //     - the agent's session being replaced (none of its pane pids is left).
+//   Only a RUNNING job holds; a queued one is recorded and reported.
 //   Within one episode a restart is held only while the episode is younger
 //   than the cap, so the total hold is at most the cap (plus the sweep that
 //   notices it), whatever jobs come and go. A new episode starts fresh.
@@ -149,7 +150,7 @@ export interface HoldPlan {
   hold: boolean
   /** The episode after this decision (null: none open). */
   episode: Episode | null
-  /** Live jobs this restart will stop that were not alerted yet (only when !hold). */
+  /** Running jobs this restart will stop that were not alerted yet (only when !hold). */
   toAlert: HoldEntry[]
   /** Jobs seen for the first time in this episode (for the log). */
   firstSeen: HoldEntry[]
@@ -204,15 +205,18 @@ export function planRestart(
   if (ep === null && Object.keys(jobs).length > 0) ep = { startMs: nowMs, panes: panes ?? [], jobs }
   else if (ep !== null) ep = { ...ep, jobs }
   const withinCap = ep !== null && nowMs - ep.startMs < capMinutes * 60_000
-  const hold = capMinutes > 0 && liveOwned.length > 0 && withinCap
+  // BGWAIT1222: a queued job has not started, so the restart costs it only its
+  // place in the queue; the resume prompt names it. Only a running one holds.
+  const holds = capMinutes > 0 && liveOwned.some((e) => e.state === 'running')
+  const hold = holds && withinCap
   // Unmeasured ownership: the recorded live jobs are the ones this restart may stop.
   const atRisk = owned !== null ? liveOwned : Object.values(jobs).filter((e) => !e.outcome && alive(e.pid, e.start))
   return {
     hold,
     episode: ep,
-    toAlert: hold ? [] : atRisk.filter((e) => !e.alerted),
+    toAlert: hold ? [] : atRisk.filter((e) => !e.alerted && e.state === 'running'),
     firstSeen,
-    capReached: capMinutes > 0 && liveOwned.length > 0 && !withinCap,
+    capReached: holds && !withinCap,
   }
 }
 

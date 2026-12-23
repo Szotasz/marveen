@@ -28,6 +28,11 @@ vi.mock('../web/agent-process.js', async (importOriginal) => {
     restartAgentProcess: (...a: unknown[]) => restart(...a),
   }
 })
+const endRequest = vi.fn()
+vi.mock('../web/context-guard-runner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../web/context-guard-runner.js')>()),
+  endHandoffRequestOnFreshRestart: (n: string) => endRequest(n),
+}))
 
 const { tryHandleAgents } = await import('../web/routes/agents.js')
 
@@ -64,6 +69,7 @@ beforeEach(() => {
   removeDesiredAgent(THROWAWAY)
   start.mockClear()
   restart.mockClear()
+  endRequest.mockClear()
 })
 
 afterEach(() => {
@@ -101,5 +107,15 @@ describe('POST /api/agents/:name/restart with a body that did not arrive in full
     const { out } = await post(`/api/agents/${THROWAWAY}/restart`, fullRequest(''))
     expect(out.status).toBe(200)
     expect(restart).toHaveBeenCalledTimes(1)
+  })
+
+  it('only a fresh restart that took ends the guard\'s open handoff request', async () => {
+    const go = (body: string) => post(`/api/agents/${THROWAWAY}/restart`, fullRequest(body))
+    await go('')
+    restart.mockResolvedValueOnce({ ok: false })
+    await go('{"fresh":true}')
+    expect(endRequest).not.toHaveBeenCalled()
+    await go('{"fresh":true}')
+    expect(endRequest.mock.calls).toEqual([[THROWAWAY]])
   })
 })
