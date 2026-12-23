@@ -3339,6 +3339,48 @@ function caseArmInner(text, opener) {
 const XARGS_SAFE_READERS = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'ls', 'stat', 'echo', 'du', 'basename', 'dirname',
   'readlink', 'realpath', 'md5', 'md5sum', 'shasum', 'sha256sum', 'cksum', 'nl', 'ps', 'cut', 'tr', 'rev', 'tac', 'strings', 'od',
   'hexdump', 'column', 'date', 'id', 'kill'])
+
+// ISSUE3841GATE (#3841): `find . -name x -exec ls -l {} +` reads what `find . -name x` reads. The command text without such
+// an -exec clause, or the text unchanged. Closed on both sides: every character of the command must be one the splitter
+// below knows (no expansion, no backslash but in `\;`, no newline), the clause runs one of these readers by its bare or
+// system-dir name with plain or quoted words up to the terminator find itself stops at, and every segment of what is left
+// is a command that only reads, with no output file. So a second action (-delete, -execdir, another -exec, -fprint), a
+// writer, a wrapper, a shell, an assignment or a function anywhere in the command keeps the reading as written.
+const FIND_EXEC_READERS = new Set([...XARGS_SAFE_READERS].filter((n) => n !== 'kill' && n !== 'date'))
+const EXEC_WORD_RX = /([ \t]+)|((?:'[^'\n]*'|"[^"\\$`\n]*"|\\;|[^\s'"\\$`])+)/y
+export function withoutReaderExecs(cmd, root = INSTALL_ROOT) {
+  if (!/\s-exec\s/.test(cmd)) return cmd
+  const words = [] // { raw, value }
+  EXEC_WORD_RX.lastIndex = 0
+  for (let at = 0; at < cmd.length; at = EXEC_WORD_RX.lastIndex) {
+    const m = EXEC_WORD_RX.exec(cmd)
+    if (!m) return cmd
+    if (m[2]) words.push({ raw: m[2], value: m[2].replace(/'([^']*)'|"([^"]*)"|\\;/g, (x, a, b) => (x === '\\;' ? ';' : a ?? b)) })
+  }
+  const kept = []
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].raw !== '-exec') { kept.push(words[i].raw); continue }
+    const program = words[++i]?.raw ?? ''
+    if (!FIND_EXEC_READERS.has(program.replace(/^\/(?:usr\/)?bin\//, ''))) return cmd
+    for (i++; ; i++) {
+      const w = words[i]
+      if (!w) return cmd
+      if (w.raw !== ';' && w.value === ';') break
+      if (w.value === '+' && words[i - 1].value === '{}') break
+      if (w.raw !== '{}' && !/^(?:'[^']*'|"[^"]*"|[\w@%+=:,./-]+)$/.test(w.raw)) return cmd
+    }
+  }
+  const rest = kept.join(' ')
+  const segs = shellSegments(rest, { surface: 'security', projectRoot: root })
+  const reads = segs?.length && segs.every((seg) => {
+    const w = seg.bodies?.length ? null : shellWords(seg.own)
+    if (!w?.length || w.redirects.some((r) => r.value !== '/dev/null')) return false
+    const n = commandName(w)
+    if (n === 'printf' && w[1]?.value.startsWith('-')) return false // printf -v sets a variable (PATH)
+    return READERS.has(n) || isReadOnlyFsCommand(w, n)
+  })
+  return reads ? rest : cmd
+}
 const GIT_SAFE_SUBCOMMANDS = new Set(['rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'show-ref', 'describe', 'merge-base', 'status'])
 function gitSubcommand(c) {
   for (let i = 1; i < c.length; i++) {
@@ -4243,7 +4285,7 @@ const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r[
 
 export function installFileDeny(command, opts = {}) {
   scriptDetail = null
-  const cmd = String(command ?? '')
+  const cmd = withoutReaderExecs(String(command ?? ''), opts.root)
   // The fast path below is judged with the STRICT re-shell reading (reShell true: no literal reading, the wider dotglob
   // test), whose hits include the literal reading's; the real reading (for python a python start, py-inline-data.py)
   // is computed only past it. (Only the segment reading below and the dotglob test read it.)
