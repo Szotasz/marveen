@@ -1850,7 +1850,6 @@ export function decideGuard(
           reason: `${HANDOFF_RETRY_REASON_PREFIX}: the request did not reach the session -- sending it again (${state.handoffRequestReason ?? 'original reason unknown'})`,
           nextState: {
             ...state,
-            requestUnsent: false,
             // The agent gets its whole window from the request it can read. A
             // refresh never moves the deadline, so its re-send does not either.
             deadlineMs: state.staleRefreshCount > 0 ? state.deadlineMs : nowMs + cfg.handoffTimeoutMinutes * 60_000,
@@ -2097,9 +2096,10 @@ function decideIdleFlush(
   )
 }
 
-/** Every request, a repeated one too, is only answered by a compaction after it. */
-function askedNow(inputs: GuardInputs): Pick<GuardState, 'requestedAtMs' | 'requestSession'> {
-  return { requestedAtMs: inputs.nowMs, requestSession: inputs.session ?? undefined }
+/** Every request, a repeated one too, is only answered by a compaction after it, and none starts as unsent: a flag
+ *  carried over from an earlier one would send this one twice (CGUARDREQRESEND1223). */
+function askedNow(inputs: GuardInputs): Pick<GuardState, 'requestedAtMs' | 'requestSession' | 'requestUnsent'> {
+  return { requestedAtMs: inputs.nowMs, requestSession: inputs.session ?? undefined, requestUnsent: false }
 }
 
 /**

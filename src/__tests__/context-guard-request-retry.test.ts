@@ -186,6 +186,19 @@ describe('a handoff request that did not reach the session', () => {
     expect(kept()!.deadlineMs).toBe(deadlineMs)
   })
 
+  it('a refresh that lands after a first request that never did goes out once', async () => {
+    h.send = busy
+    await until(() => h.tries.length >= 2)
+    // The agent wrote one on its own, and worked ten minutes after it.
+    writeFileSync(HANDOFF, '# handoff\n')
+    utimesSync(HANDOFF, Date.now() / 1000 - 600, Date.now() / 1000 - 600)
+    h.lastTurn = Date.now()
+    h.send = async () => 'sent'
+    await until(() => h.sent.length === 1, 15)
+    await until(() => h.restarts.length === 1)
+    expect(h.sent.filter((t) => t.slice(0, 60) === h.sent[0]!.slice(0, 60))).toHaveLength(1)
+  })
+
   it('a handoff the agent wrote on its own ends the repeats', async () => {
     h.send = busy
     await until(() => h.tries.length >= 2)
@@ -217,6 +230,16 @@ describe('the decision for an unsent request', () => {
 
   it('a refresh that failed does not move the deadline', () => {
     expect(decideGuard(state({ staleRefreshCount: 1 }), inputs({}), cfg).nextState.deadlineMs).toBe(T0 + 5 * MIN)
+  })
+
+  it.each([
+    ['the re-send after a usage limit', { handoffParkedByLimit: true }, {}],
+    ['the stale refresh', { handoffMtimeAtRequest: 1 }, { handoffMtime: T0 - 20 * MIN, idleMs: 0 }],
+  ])('%s takes the place of the unsent request: the next sweep does not ask again', (_name, st, inp) => {
+    const d = decideGuard(state(st), inputs(inp), cfg)
+    expect(d.action).toBe('request-handoff')
+    expect(d.reason.startsWith(HANDOFF_RETRY_REASON_PREFIX)).toBe(false)
+    expect(decideGuard(d.nextState, inputs({ ...inp, nowMs: T0 + MIN }), cfg).action).toBe('none')
   })
 
   it('at the deadline, and at the hard threshold: restarted, not asked again', () => {
