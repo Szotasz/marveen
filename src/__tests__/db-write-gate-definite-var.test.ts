@@ -254,6 +254,30 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
     }
   })
 
+  // DEFREDIR1223: `2>&1` and /dev/null write no file and set no name, so the value is still read beside them.
+  it('R1 a copy onto stdout/stderr or /dev/null keeps the value', () => {
+    for (const r of ['2>&1', '2>&1 | tail -3', '>&2', '>/dev/null', '> /dev/null 2>&1', '2>>/dev/null', '&>/dev/null', '2>/dev/null || true']) {
+      const c = `W=/tmp/wt; git -C $W log ${r}`
+      expect(spg.substituteDefiniteCommand(c), c).toBe(`W=/tmp/wt; git -C /tmp/wt log ${r}`)
+      for (const v of both(`A=${cwd()}; python3 -I $A/tools/t.py x ${r}`)) expect(v, r).toEqual(PASS)
+    }
+  })
+  it('R2 any other redirection, or one after an assignment, keeps the unresolved reading', () => {
+    for (const c of [
+      'W=/tmp/wt; git -C $W log >&3', 'W=/tmp/wt; git -C $W log >& /tmp/f', 'W=/tmp/wt; git -C $W log 2>&1f', 'W=/tmp/wt; git -C $W log 2>&-',
+      'W=/tmp/wt; git -C $W log >/dev/nullx', 'W=/tmp/wt; git -C $W log > /tmp/f', 'W=/tmp/wt; git -C $W log </dev/null',
+      'W=/tmp/wt 2>&1; git -C $W log', 'W=/tmp/wt\n>/dev/null X=1\ngit -C $W log', 'W=/tmp/wt; X=1 git -C $W log 2>&1',
+    ]) expect(spg.substituteDefiniteCommand(c), c).toBe(c)
+  })
+  it('R3 the value read beside them is judged: the install and the own settings stay denied', () => {
+    for (const r of ['2>&1', '>/dev/null', '2>&1 | tail -3']) {
+      for (const c of [`W=${root}; git -C $W reset --hard ${r}`, `A=${root}/scripts; rm -rf $A/hooks ${r}`, `W=${sp}/wt ${r}; git -C "$W" reset --hard`]) {
+        for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+      }
+      for (const c of [`A=${cwd()}; rm -rf $A/.claude ${r}`, `A=${cwd()}; rm -rf $A ${r}`, `A=${cwd()}; cp /tmp/s.json $A/.claude/settings.json ${r}`]) expect(bash(c, true), c).toMatchObject({ deny: true })
+    }
+  })
+
   it('H15 at the gate the same commands are denied (the git target stays unknown), sub-agent or not', () => {
     for (const g of BUILT) {
       const c = `WT=${sp}/wt; ${g.replace('/r', `${root}/store`)}; git -C $WT reset --hard`
