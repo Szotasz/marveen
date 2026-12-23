@@ -77,6 +77,7 @@ import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } fro
 import {
   buildTmuxInvocation,
   buildSshExec,
+  buildRemoteClaudeProbe,
   buildRemoteLaunchCommand,
   buildContinueProbeCommand,
   buildRemoteTranscriptMtimeCommand,
@@ -2646,7 +2647,7 @@ function startRemoteAgentProcess(
   // Pre-flight: claude must be on PATH on the laptop, else the session starts
   // and instantly dies with a silent "command not found".
   try {
-    const probe = buildSshExec(host, 'which claude')
+    const probe = buildRemoteClaudeProbe(host, 'which claude')
     execFileSync(probe.file, probe.args, { timeout: 8000, stdio: 'ignore' })
   } catch {
     return { ok: false, error: `claude not found on PATH on '${host}' (or host unreachable)` }

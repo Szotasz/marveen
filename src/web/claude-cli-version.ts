@@ -5,7 +5,7 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { tryResolveFromPath } from '../platform.js'
 import { parseClaudeVersion } from '../claude-cli-support.js'
-import { buildSshExec } from './ssh-tmux.js'
+import { buildRemoteClaudeProbe } from './ssh-tmux.js'
 
 export interface ClaudeCliVersionResult {
   /** Parsed dotted version, or null when not measurable. */
@@ -106,7 +106,7 @@ export function remoteClaudeCliVersion(
     execFileSync(file, args, { encoding: 'utf-8', timeout: PROBE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] }),
 ): string | null {
   try {
-    const { file, args } = buildSshExec(host, 'claude --version')
+    const { file, args } = buildRemoteClaudeProbe(host, 'claude --version')
     return parseClaudeVersion(/^\d+\.\d+\.\d+ \(Claude Code\)/m.exec(run(file, args))?.[0])
   } catch {
     return null
