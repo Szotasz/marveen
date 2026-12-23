@@ -173,6 +173,16 @@ describe('an open handoff request across a dashboard restart', () => {
     expect((await bootDashboard()).getHardGuardPhase('boni')).toBe('await-handoff')
   })
 
+  it('the request stays with the session it went to: a later one there does not inherit it', async () => {
+    await requested()
+    h.panes = [200]
+    h.tokens = 90_000
+    await minutes(5) // the state changes and is written again
+    expect(kept().boni!.state).toMatchObject({ sizeLowStreak: 1 })
+    expect(kept().boni!.panes).toEqual([100])
+    expect((await bootDashboard()).getHardGuardPhase('boni')).toBe('idle')
+  })
+
   it('a resume owed to the same agent is the later state and wins', async () => {
     await requested()
     writeFileSync(PENDING, JSON.stringify({ boni: { restartedAtMs: Date.now(), handoffStaleMinutes: null, reason: 'x' } }))
