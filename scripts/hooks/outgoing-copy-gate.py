@@ -4496,21 +4496,19 @@ def _uv_subst_arg(out) -> bool:
 def _uv_close_paren(s: str, j: int) -> int:
     """the index after the `)` that closes a `(` opened right before index j (quote-aware as the process
     substitution scan above); -1 when it is not closed"""
-    depth, iq, n = 1, None, len(s)
-    while j < n and depth > 0:
-        c = s[j]
-        j += 1
+    depth, iq = 1, None
+    for m in re.compile("['\"()]").finditer(s, j):
+        c = m[0]
         if iq:
             if c == iq:
                 iq = None
-            continue
-        if c in "'\"":
+        elif c in "'\"":
             iq = c
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-    return j if depth == 0 else -1
+        else:
+            depth += 1 if c == "(" else -1
+            if depth == 0:
+                return m.end()
+    return -1
 
 
 def _uv_produced_text(inner):

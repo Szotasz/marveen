@@ -2820,7 +2820,7 @@ function uvMark(cmdIn, texts) {
     last = g.index + g0.length
   }
   cmd += cmdIn.slice(last)
-  let out = ''
+  const out = [] // pieces as in the python twin: slicing the tail off one growing string copies all of it each time
   let q = null
   const parens = [] // 's' for an open `$(`, 'g' for a group `(`: which `)` closes a group
   let scans = 0 // substitution scans after eval / -c, each up to the end of the command: bounded
@@ -2830,9 +2830,9 @@ function uvMark(cmdIn, texts) {
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
       if (ch === q) q = null
-      out += ch
+      out.push(ch)
       continue
     }
     if (ch === '"' && cmd.slice(i + 1, i + 3) === '$(' && uvSubstArg(out)) {
@@ -2840,17 +2840,17 @@ function uvMark(cmdIn, texts) {
       const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 3) : -2
       if (end > 0 && end < cmd.length && cmd[end] === '"') {
         texts.push(['cmdsubst', cmd.slice(i + 3, end - 1)])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
         i = end
         continue
       }
       if (end === -2) { // past the scan bound: cannot be told
         texts.push(['cmdsubst', null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       }
     }
-    if (ch === "'" || ch === '"') { q = ch; out += ch; continue }
-    if (ch === '\\' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+    if (ch === "'" || ch === '"') { q = ch; out.push(ch); continue }
+    if (ch === '\\' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
     if (ch === '`') {
       // EMAILGATEPIPESH1116 R1: an unquoted backquote pair after eval / a -c flag, or in a producer's word
       const kind = uvSubstArg(out) ? 'cmdsubst' : uvProducerContext(out, cmdStart, first) ? 'wordsubst' : null
@@ -2858,25 +2858,25 @@ function uvMark(cmdIn, texts) {
         let j = i + 1
         while (j < cmd.length && cmd[j] !== '`') j += cmd[j] === '\\' ? 2 : 1
         texts.push([kind, j < cmd.length ? cmd.slice(i + 1, j) : null])
-        out += kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`)
         i = j
         continue
       }
-      out += ch
+      out.push(ch)
       cmdStart = out.length
       continue
     }
     if (ch === '&' && ((i > 0 && '<>'.includes(cmd[i - 1])) || cmd[i + 1] === '>')) continue // R1: `2>&1`, `&>f`
-    if (ch === ';' || ch === '&' || ch === '\n') { out += ch; cmdStart = out.length; continue }
+    if (ch === ';' || ch === '&' || ch === '\n') { out.push(ch); cmdStart = out.length; continue }
     if (ch === '#' && (i === 0 || ' \t\n;&|('.includes(cmd[i - 1]))) {
-      while (i < cmd.length && cmd[i] !== '\n') out += cmd[i++] // a comment: an apostrophe in it opens no quote
+      while (i < cmd.length && cmd[i] !== '\n') out.push(cmd[i++]) // a comment: an apostrophe in it opens no quote
       i--
       continue
     }
     if (ch === '|' && !(i > 0 && cmd[i - 1] === '>')) {
-      if (cmd[i + 1] === '|') { out += '||'; i++; cmdStart = out.length; continue }
+      if (cmd[i + 1] === '|') { out.push('||'); i++; cmdStart = out.length; continue }
       // a pipe: the segment before it ends in UV_PIPE_OUT, the one after it starts with UV_PIPE_IN
-      out += ` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `
+      out.push(` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `)
       if (cmd[i + 1] === '&') i++
       cmdStart = out.length
       continue
@@ -2893,7 +2893,7 @@ function uvMark(cmdIn, texts) {
         else if (c === ')') depth--
       }
       texts.push(['procsubst', depth === 0 ? cmd.slice(i + 2, j - 1) : null])
-      out += ` __GATEPROCSUBST${texts.length - 1}__ `
+      out.push(` __GATEPROCSUBST${texts.length - 1}__ `)
       i = j - 1
       continue
     }
@@ -2902,36 +2902,36 @@ function uvMark(cmdIn, texts) {
       if (uvSubstArg(out)) {
         const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 2) : -1 // past the bound: cannot tell
         texts.push(['cmdsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       } else if (uvProducerContext(out, cmdStart, first)) {
         // EMAILGATEPIPESH1116 R1: an unquoted substitution in an echo / printf word (python twin)
         const end = uvCloseParen(cmd, i + 2)
         texts.push(['wordsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(`__GATEWORDSUBST${texts.length - 1}__`)
         i = end > 0 ? end - 1 : cmd.length
         continue
       }
       parens.push('s')
       starts.push(cmdStart)
-      out += '$('
+      out.push('$(')
       i++
       cmdStart = out.length
       continue
     }
-    if (ch === '(') { parens.push('g'); out += `( ${UV_GROUP_OPEN} `; cmdStart = out.length; continue }
+    if (ch === '(') { parens.push('g'); out.push(`( ${UV_GROUP_OPEN} `); cmdStart = out.length; continue }
     if (ch === ')' && parens.length) {
-      if (parens.pop() === 'g') { out += `) ${UV_GROUP_CLOSE} `; cmdStart = out.length; continue }
+      if (parens.pop() === 'g') { out.push(`) ${UV_GROUP_CLOSE} `); cmdStart = out.length; continue }
       cmdStart = starts.length ? starts.pop() : out.length
     }
-    out += ch
+    out.push(ch)
   }
-  return out
+  return out.join('')
 }
 
 // EMAILGATEPIPESH1116 R1: see _uv_producer_context in hooks/outgoing-copy-gate.py
 function uvProducerContext(out, start, cache) {
   if (cache.has(start)) return cache.get(start)
-  const text = out.slice(start)
+  const text = out.slice(start).join('')
   let words = text.split(/\s+/).filter(Boolean)
   while (words.length && (UV_PRODUCER_SKIP.includes(words[0]) || /^[A-Za-z0-9_]+=/.test(words[0]))) words = words.slice(1)
   // the substitution in the command name itself (no complete name before it) makes no producer
@@ -2939,7 +2939,10 @@ function uvProducerContext(out, start, cache) {
   return cache.get(start)
 }
 
-const uvSubstArg = (out) => UV_SUBST_ARG.test((out.length <= 64 ? ' ' : 'x') + out.slice(-64))
+function uvSubstArg(out) {
+  const tail = out.slice(-64).join('')
+  return UV_SUBST_ARG.test((out.length <= 64 && tail.length <= 64 ? ' ' : 'x') + tail.slice(-64))
+}
 
 function uvCloseParen(s, jIn) {
   let depth = 1
