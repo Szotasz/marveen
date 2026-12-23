@@ -142,6 +142,38 @@ describe.each(paths)('%s: a candidate whose own probe answered 429', (_who, tick
   })
 })
 
+describe.each(paths)('%s: a plan with no numbers at all ranks behind every measured one', (_who, tick) => {
+  const b: Answer = { dead: true }
+  it.each([['40%', 40], ['88%, near its own limit', 88]] as Array<[string, number]>)('a measured plan at %s wins', async (_n, pct) => {
+    plans = [plan('a'), plan('b'), plan('c')]
+    expect((await tick({ b, c: { seven: { pct } } }))[0]).toMatch(/ROTATE agent=\S+ target=c /)
+  })
+  it('with nothing measured it is still the target, and the lower id wins as before', async () => {
+    plans = [plan('a'), plan('c'), plan('b')]
+    expect((await tick({ b, c: b }))[0]).toMatch(/ROTATE agent=\S+ target=b /)
+  })
+  it('a measured plan that is spent itself does not hold it back', async () => {
+    plans = [plan('a'), plan('b'), plan('c')]
+    expect((await tick({ b, c: { seven: { pct: 95 } } }))[0]).toMatch(/ROTATE agent=\S+ target=b /)
+  })
+  it('a plan measured earlier keeps its numbers over a failed probe, so it still counts as measured', async () => {
+    plans = [plan('a'), plan('c')]
+    await tick({ c: { seven: { pct: 40 } } })
+    later(40)
+    plans = [plan('a'), plan('b'), plan('c')]
+    expect((await tick({ b, c: b }))[0]).toMatch(/ROTATE agent=\S+ target=c /)
+    expect(state.plans.c.lastProbe).toMatchObject({ ok: false, error: 'network' })
+  })
+})
+
+describe('either window alone is a measurement', () => {
+  it.each(['five_hour', 'seven_day'])('%s', (key) => {
+    const w = { usedPercent: 10, resetsAt: T0 / 1000 + 2 * H }
+    expect(candidateFromObservation('b', { observedAt: T0, windows: { [key]: w } }, T0)).not.toHaveProperty('unmeasured')
+    expect(candidateFromObservation('b', { observedAt: T0, windows: {} }, T0)).toHaveProperty('unmeasured', true)
+  })
+})
+
 describe('the exclusion ends by itself', () => {
   it('to the second it names', () => {
     const until = T0 / 1000 + 2 * H

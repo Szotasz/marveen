@@ -91,6 +91,8 @@ export interface RotationCandidate {
    *  used of the two) resets. Absent when nothing is used (no observation, or
    *  both windows already reset): there is no quota about to be wasted. */
   limitingResetsAt?: number
+  /** No window of this plan was ever seen: the 100% above is an assumption. */
+  unmeasured?: true
 }
 
 /** A candidate's usable headroom: the TIGHTER of its two windows. A plan with
@@ -124,13 +126,18 @@ export function hasSufficientHeadroom(c: RotationCandidate): boolean {
  * original ranking: candidateHeadroom() (min of the 5h and 7d free %), so an
  * insufficient candidate never wins on reset time. Final tie-break on planId
  * ascending (stable, not iteration-order dependent).
+ *
+ * A plan with no numbers at all is picked only when no measured candidate is
+ * left: its assumed 100% would win against every real number (QUOTATARGET429X1223).
  */
 export function pickRotationTarget(
   candidates: RotationCandidate[],
   excludePlanId: string,
 ): string | null {
-  const pool = candidates.filter((c) => c.planId !== excludePlanId)
-  if (pool.length === 0) return null
+  const others = candidates.filter((c) => c.planId !== excludePlanId)
+  if (others.length === 0) return null
+  const measured = others.filter((c) => !c.unmeasured)
+  const pool = measured.length > 0 ? measured : others
   const sufficient = pool.filter(hasSufficientHeadroom)
   const byHeadroom = (a: RotationCandidate, b: RotationCandidate) =>
     candidateHeadroom(b) - candidateHeadroom(a) || (a.planId < b.planId ? -1 : a.planId > b.planId ? 1 : 0)
@@ -199,7 +206,8 @@ export interface CandidateObservation {
  * - its own probe answered a 429 that means exhausted, and `exhaustedUntil`
  *   has not passed: without a 5h window its windows alone may look free.
  *
- * No observation at all -> full-headroom candidate (fail open).
+ * No observation at all -> full-headroom candidate (fail open), marked
+ * `unmeasured` so that it ranks behind every measured one.
  */
 export function candidateFromObservation(
   planId: string,
@@ -223,6 +231,7 @@ export function candidateFromObservation(
     freeFivePct: estimateWindowFree(five, nowMs),
     freeSevenDayPct: estimateWindowFree(seven, nowMs),
     ...(Math.max(usedFive, usedSeven) > 0 && limiting ? { limitingResetsAt: limiting.resetsAt } : {}),
+    ...(five || seven ? {} : { unmeasured: true as const }),
   }
 }
 
