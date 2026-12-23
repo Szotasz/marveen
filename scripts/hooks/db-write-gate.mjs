@@ -1789,6 +1789,25 @@ const RUN_WRAPPERS = {
   ionice: ['-c', '--class', '-n', '--classdata'], caffeinate: ['-t', '-w'],
   env: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'],
 }
+// DLGATEHOLES1223: the wrappers only behindWrapper takes off (unwrapRun's other callers read them as programs of their own),
+// each with the options whose value is a word of its own. BSD and GNU options stand together; doas, chronic, gtime and the
+// GNU options of script and xargs were not on the machine the rest was measured on. The list must be complete: a missing
+// option's joined value may be read as a cluster (`env -Pbinu cp`: -u would take cp).
+const DB_ENV = [...RUN_WRAPPERS.env, '-P', '-a', '--argv0']
+const DB_WRAPPERS = {
+  __proto__: null, ...RUN_WRAPPERS, env: DB_ENV, sudo: [...RUN_WRAPPERS.sudo, '-R', '--chroot'],
+  arch: ['-arch', '-d', '-e'], xcrun: ['--sdk', '-sdk', '--toolchain', '-toolchain'],
+  xargs: ['-E', '-I', '-J', '-L', '-n', '-P', '-R', '-S', '-s', '-a', '-d', '--arg-file', '--delimiter', '--max-args', '--max-procs',
+    '--max-chars', '--process-slot-var'],
+  taskpolicy: ['-d', '-g', '-c', '-t', '-l', '-S', '-m', '-j', '-P', '-p'],
+  script: ['-t', '-T', '-c', '--command', '-O', '--log-out', '-B', '--log-io', '-I', '--log-in', '--log-timing', '-E', '--echo',
+    '-m', '--logging-format', '-o', '--output-limit'],
+  doas: ['-a', '-C', '-u'], chronic: [], noglob: [], nocorrect: [], '-': [], coproc: [], repeat: [],
+  gnice: RUN_WRAPPERS.nice, gnohup: [], genv: DB_ENV, gstdbuf: RUN_WRAPPERS.stdbuf, gtime: RUN_WRAPPERS.time,
+}
+// the options of a wrapper that hold a command's text, and the ones that name a file the wrapper itself writes
+const WRAPPER_TEXT_RX = { __proto__: null, env: /^(?:-S|--split-string)$/, genv: /^(?:-S|--split-string)$/, script: /^(?:-c|--command)$/ }
+const WRAPPER_OUT_RX = { __proto__: null, time: /^(?:-o|--o.*)$/, gtime: /^(?:-o|--o.*)$/, script: /^(?:-[OBITt]|--log-(?:out|io|in|timing)|--timing)$/ }
 const WRAPPER_CHDIR = { __proto__: null, env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] }
 const RESERVED_RUN_LEAD = new Set(['do', 'then', 'else', '{', '!'])
 // A variable whose value a program reads code from at start-up (a file, or code naming one).
@@ -1796,11 +1815,12 @@ const STARTUP_VARS = new Set(['BASH_ENV', 'ENV', 'ZDOTDIR', 'PROMPT_COMMAND', 'N
   'PYTHONSTARTUP', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES'])
 const DECLARERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
 const wordName = (w) => commandName([w]) || w.value.slice(w.value.lastIndexOf('/') + 1)
-export function unwrapRun(words) {
+export function unwrapRun(words, table = RUN_WRAPPERS) {
   let i = 0
   const assigns = []
   const chdirs = []
   const splits = []
+  const outs = []
   let wrapped = false
   for (;;) {
     while (i < words.length && ASSIGN_RX.test(words[i].value)) {
@@ -1812,16 +1832,23 @@ export function unwrapRun(words) {
     // a compound command's leading reserved word (`do sh f`, `then sh f`, `{ sh f`, `! sh f`) starts no program
     if (RESERVED_RUN_LEAD.has(words[i].value)) { wrapped = true; i++; continue }
     const name = wordName(words[i])
-    const opts = RUN_WRAPPERS[name]
+    const opts = table[name]
     if (!opts) break
     // `command -v NAME` / `command -V NAME` looks the name up and runs nothing
     if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(words[i + 1]?.value ?? '')) break
     wrapped = true
     i++
+    // a value-taking short option may end a cluster (`time -ao f`, `sudo -Hu x`), unless the wrapper has one-dash long options
+    const clusters = table !== RUN_WRAPPERS && opts.every((o) => o.length === 2 || o.startsWith('--'))
     while (i < words.length) {
-      const v = words[i].value
+      let v = words[i].value
       if (v === '--') { i++; break }
       if (!v.startsWith('-') || v === '-') break
+      if (clusters && /^-[^-]./.test(v)) {
+        const at = [...v].findIndex((c, k) => k > 0 && opts.includes(`-${c}`))
+        // only option letters before it: a path there is the value of an option this table does not know
+        if (at > 1 && /^-[A-Za-z0-9]+$/.test(v.slice(0, at))) v = `-${v.slice(at)}`
+      }
       const eq = v.indexOf('=')
       const long = v.startsWith('--')
       const flag = long && eq > 0 ? v.slice(0, eq) : !long && v.length > 2 && opts.includes(v.slice(0, 2)) ? v.slice(0, 2) : v
@@ -1830,22 +1857,27 @@ export function unwrapRun(words) {
       else if (flag !== v) arg = v.slice(2)
       else if (opts.includes(v)) { arg = words[i + 1]?.value ?? ''; i++ }
       if (arg !== null && WRAPPER_CHDIR[name]?.includes(flag)) chdirs.push(arg)
-      if (arg !== null && name === 'env' && (flag === '-S' || flag === '--split-string')) splits.push(arg)
+      if (arg !== null && WRAPPER_TEXT_RX[name]?.test(flag)) splits.push(arg)
+      if (arg !== null && WRAPPER_OUT_RX[name]?.test(flag)) outs.push(arg)
       i++
     }
-    // timeout's DURATION
-    if ((name === 'timeout' || name === 'gtimeout') && i < words.length) i++
+    // timeout's DURATION, repeat's count
+    if ((name === 'timeout' || name === 'gtimeout' || name === 'repeat') && i < words.length) i++
+    // script's first operand is the file it writes, the command stands after it
+    if (name === 'script' && i < words.length) outs.push(words[i++].value)
   }
-  return { rest: words.slice(i), assigns, chdirs, splits, wrapped }
+  return { rest: words.slice(i), assigns, chdirs, splits, outs, wrapped }
 }
-// DLGATEHOLES1223: the words of the command a wrapper or an assignment stands before, the text of `env -S` included; null: none
+// DLGATEHOLES1223: the words of the command a wrapper or an assignment stands before, the text of `env -S` and `script -c`
+// included (null: none), and the files the wrappers themselves write (`time -o`, script's typescript)
 function behindWrapper(words) {
-  const { rest, splits } = unwrapRun(words)
+  const { rest, splits, outs } = unwrapRun(words, DB_WRAPPERS)
   if (splits.length) {
     const inner = [...wordsOf(splits.join(' ')), ...rest]
-    return behindWrapper(inner) ?? inner
+    const deeper = behindWrapper(inner)
+    return { command: deeper.command ?? inner, outs: [...outs, ...deeper.outs] }
   }
-  return rest.length && rest.length < words.length ? rest : null
+  return { command: rest.length && rest.length < words.length ? rest : null, outs }
 }
 const segCommand = (rest) => (rest.length ? wordName(rest[0]) : '')
 const namesAny = (text, names) => names.some((t) => text.includes(t))

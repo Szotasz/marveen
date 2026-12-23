@@ -2,7 +2,7 @@
 // file. The database rule knew the programs that write (cp, tee, dd, a redirect), not these options.
 import { afterAll, describe, expect, it } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, unwrapRun } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -59,6 +59,8 @@ describe('an output option that names the database', () => {
     'cd store && curl -O http://localhost/claudeclaw.db?from=a/b',
     'git archive --output=store/claudeclaw.db HEAD',
     'A=archive; git $A -o store/claudeclaw.db HEAD',
+    'A=archive; git $A -o store/claudeclaw.db HEAD grep',
+    'git --shallow-file grep archive -o store/claudeclaw.db HEAD',
     'git $(echo archive) -o store/claudeclaw.db HEAD',
     'git -c alias.x=archive x -o store/claudeclaw.db HEAD',
     'git -C grep archive -o ../store/claudeclaw.db HEAD',
@@ -148,5 +150,143 @@ describe('a writer of the database behind a wrapper or an assignment', () => {
     'timeout 5 echo cp a; ls store/claudeclaw.db',
   ])('a reader there stays free: %s', (command) => {
     expect(denied(command)).toBe(false)
+  })
+})
+
+// The wrappers only this rule takes off, and the ones whose value-taking options may be clustered (`sudo -Hu x`).
+describe('more wrappers, and the file a wrapper itself writes', () => {
+  it.each([
+    'arch cp a store/claudeclaw.db',
+    'arch -arm64 cp a store/claudeclaw.db',
+    'arch -arm64e cp a store/claudeclaw.db',
+    'arch -arch arm64 -e X=1 -d Y cp a store/claudeclaw.db',
+    '/usr/bin/arch -x86_64 rm store/claudeclaw.db',
+    'xargs cp a store/claudeclaw.db',
+    'xargs -n 1 cp a store/claudeclaw.db',
+    'xargs -0I {} cp {} store/claudeclaw.db',
+    'xargs -I{} cp {} store/claudeclaw.db',
+    'xargs -a list cp a store/claudeclaw.db',
+    'xargs -d , cp a store/claudeclaw.db',
+    'xargs --max-args 1 --null tee store/claudeclaw.db',
+    'xargs --max-args=1 tee store/claudeclaw.db',
+    'taskpolicy -b cp a store/claudeclaw.db',
+    'taskpolicy -c utility -P kill cp a store/claudeclaw.db',
+    '/usr/sbin/taskpolicy -d throttle cp a store/claudeclaw.db',
+    'xcrun cp a store/claudeclaw.db',
+    'xcrun --sdk macosx cp a store/claudeclaw.db',
+    'xcrun -sdk macosx cp a store/claudeclaw.db',
+    'xcrun -r cp a store/claudeclaw.db',
+    'doas cp a store/claudeclaw.db',
+    'doas -n -u x cp a store/claudeclaw.db',
+    'doas -nu x cp a store/claudeclaw.db',
+    'chronic cp a store/claudeclaw.db',
+    'chronic -ev cp a store/claudeclaw.db',
+    'noglob cp a store/claudeclaw.db',
+    'nocorrect cp a store/claudeclaw.db',
+    '- cp a store/claudeclaw.db',
+    'repeat 1 cp a store/claudeclaw.db',
+    'repeat 1 do cp a store/claudeclaw.db; done',
+    'coproc cp a store/claudeclaw.db',
+    'gnice -n 5 cp a store/claudeclaw.db',
+    'gnohup cp a store/claudeclaw.db',
+    'genv X=1 cp a store/claudeclaw.db',
+    'genv -S "cp a store/claudeclaw.db"',
+    'gstdbuf -o L cp a store/claudeclaw.db',
+    'script -q /dev/null cp a store/claudeclaw.db',
+    'script -qt 0 /dev/null cp a store/claudeclaw.db',
+    'script -qc "cp a store/claudeclaw.db" /dev/null',
+    'script -qc "timeout 5 cp a store/claudeclaw.db" /dev/null',
+    'script --command "cp a store/claudeclaw.db" /dev/null',
+    'timeout 5 arch -arm64 nice cp a store/claudeclaw.db',
+    'X=1 xargs -0 cp a store/claudeclaw.db',
+    'xargs sqlite3 store/claudeclaw.db ".restore /tmp/x.db"',
+    'sudo -Hu x cp a store/claudeclaw.db',
+    'env -iS "cp a store/claudeclaw.db"',
+    'env -iu X cp a store/claudeclaw.db',
+    'timeout -vk 1 5 cp a store/claudeclaw.db',
+    // the value written on to its option (a path here) is no cluster of further options
+    'env -P/bin:/u cp a store/claudeclaw.db',
+    'env -P/bin:/C cp a store/claudeclaw.db',
+    'env -vP/bin:/u cp a store/claudeclaw.db',
+    'env -Pbinu cp a store/claudeclaw.db',
+    'env -P /bin cp a store/claudeclaw.db',
+    'genv -a/x/u cp a store/claudeclaw.db',
+    'genv -a x cp a store/claudeclaw.db',
+    'genv --argv0 x cp a store/claudeclaw.db',
+    'sudo -R/x/u cp a store/claudeclaw.db',
+    'sudo -nR/x/u cp a store/claudeclaw.db',
+    'sudo -Rjailu cp a store/claudeclaw.db',
+    'sudo -R /x cp a store/claudeclaw.db',
+    'genv -axu cp a store/claudeclaw.db',
+    'sudo --chroot ls cp a store/claudeclaw.db',
+    // an option the table does not know
+    'sudo -Z/x/u cp a store/claudeclaw.db',
+    '/usr/bin/time -o store/claudeclaw.db ls',
+    '/usr/bin/time -ostore/claudeclaw.db ls',
+    '/usr/bin/time -ao store/claudeclaw.db ls',
+    '/usr/bin/time -aostore/claudeclaw.db ls',
+    'env -S "/usr/bin/time -o store/claudeclaw.db ls"',
+    '/usr/bin/time -lpo store/claudeclaw.db ls',
+    'time --output=store/claudeclaw.db ls',
+    'time --output store/claudeclaw.db ls',
+    'time --outp=store/claudeclaw.db ls',
+    '/usr/bin/time -o store/claudeclaw.db timeout 5 ls',
+    'timeout 5 /usr/bin/time -o store/claudeclaw.db ls',
+    'nice env X=1 /usr/bin/time -ao store/claudeclaw.db ls',
+    'gtime -o store/claudeclaw.db ls',
+    'D=store/claudeclaw.db; /usr/bin/time -o $D ls',
+    'cd store && /usr/bin/time -o claudeclaw.db ls',
+    'script store/claudeclaw.db',
+    'script -q store/claudeclaw.db ls',
+    'script -qt 0 store/claudeclaw.db ls',
+    'script -aqF store/claudeclaw.db',
+    'nice script -q store/claudeclaw.db ls',
+    'script -qc ls store/claudeclaw.db',
+    'script -q --log-out store/claudeclaw.db',
+    'script -qB store/claudeclaw.db',
+    'script -B /tmp/t -c "cp a store/claudeclaw.db"',
+    'script --log-out /tmp/t -c "cp a store/claudeclaw.db"',
+    'script -tstore/claudeclaw.db -c ls /dev/null',
+    'script --log-timing=store/claudeclaw.db -c ls /dev/null',
+  ])('is denied: %s', (command) => {
+    expect(denied(command)).toBe(true)
+    expect(denied(command, root, true)).toBe(true)
+  })
+
+  it.each([
+    'arch -arm64 sqlite3 -readonly store/claudeclaw.db "select 1"',
+    'arch -arm64 ls -la store/claudeclaw.db',
+    'arch -arch arm64 grep -c cp store/claudeclaw.db',
+    'xargs grep -c x store/claudeclaw.db',
+    'xargs -n 1 sqlite3 -readonly store/claudeclaw.db "select 1"',
+    'xargs -n 1 echo cp store/claudeclaw.db',
+    'xargs -I tee ls store/claudeclaw.db',
+    'taskpolicy -b sqlite3 store/claudeclaw.db "select id from kanban_cards"',
+    'xcrun --sdk macosx strings store/claudeclaw.db',
+    'doas -u tee ls store/claudeclaw.db',
+    'chronic ls store/claudeclaw.db',
+    'noglob ls store/claudeclaw.db',
+    'repeat 2 ls store/claudeclaw.db',
+    '/usr/bin/time -o /tmp/t ls store/claudeclaw.db',
+    '/usr/bin/time -ao /tmp/t sqlite3 -readonly store/claudeclaw.db "select 1"',
+    '/usr/bin/time -l ls store/claudeclaw.db',
+    '/usr/bin/time -f %e ls store/claudeclaw.db',
+    'time ls -o store/claudeclaw.db',
+    '/usr/bin/time -p ls -o store/claudeclaw.db',
+    'script -q /tmp/t ls store/claudeclaw.db',
+    'script -q /tmp/t sqlite3 -readonly store/claudeclaw.db "select 1"',
+    'script -qc "ls store/claudeclaw.db" /tmp/t',
+    'script -qt 0 /tmp/t ls store/claudeclaw.db',
+    'sudo -Hu tee ls store/claudeclaw.db',
+    'timeout -vk 1 5 ls store/claudeclaw.db',
+    'env -P/bin:/u ls store/claudeclaw.db',
+    'sudo -nR/x/u ls store/claudeclaw.db',
+  ])('a reader there stays free: %s', (command) => {
+    expect(denied(command)).toBe(false)
+  })
+
+  it('only this rule reads clustered options: the other callers of unwrapRun see the words as before', () => {
+    const words = ['sudo', '-Hu', 'x', 'cp', 'a'].map((value) => ({ value }))
+    expect(unwrapRun(words).rest.map((w: { value: string }) => w.value)).toEqual(['x', 'cp', 'a'])
   })
 })

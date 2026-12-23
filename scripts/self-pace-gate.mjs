@@ -4065,7 +4065,7 @@ function outputsToDb(words, name, isDb) {
   }
   // the subcommand is the first word after git's own options; one that is not spelled out may be archive
   let sub = 0
-  while (vals[sub]?.startsWith('-')) sub += /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env|attr-source))$/.test(vals[sub]) ? 2 : 1
+  while (vals[sub]?.startsWith('-')) sub += /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env|attr-source|shallow-file))$/.test(vals[sub]) ? 2 : 1
   const key = name === 'git' && ['grep', 'ls-files'].includes(vals[sub]) ? 'git reader' : name
   const rx = Object.hasOwn(DB_OUTPUT_OPTS, key) ? DB_OUTPUT_OPTS[key] : null
   return !!rx && vals.some((v, i) => {
@@ -4254,9 +4254,11 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
-      // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null
-      const behind = gateOpts.behindWrapper?.(words) ?? null
-      if (dbSegmentWrites(words, name, view.text, dbRefsIn) || (behind && dbSegmentWrites(behind, commandName(behind), view.text, dbRefsIn))) return true
+      // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null, and
+      // the files the wrapper itself writes (`time -o`)
+      const { command: behind, outs } = gateOpts.behindWrapper?.(words) ?? { command: null, outs: [] }
+      if (dbSegmentWrites(words, name, view.text, dbRefsIn) || outs.some(dbRefsIn)) return true
+      if (behind && dbSegmentWrites(behind, commandName(behind), view.text, dbRefsIn)) return true
       continue
     }
     // A reference that sits in a heredoc body, with the command's output going
