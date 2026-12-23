@@ -129,7 +129,11 @@ export function managedSubAgents(
     try { running = deps.isRunning(name) } catch { running = false }
     if (remote || !running) continue
     // It does not spend this plan and cannot be moved off it, so no stage deals with it. Its plan stays reserved.
-    if (!deps.takesPlanToken(name, plan.tokenSecretId)) continue
+    let takesToken = false
+    try { takesToken = deps.takesPlanToken(name, plan.tokenSecretId) } catch {
+      deps.warn?.(`claude-plan-rotate-check: sub-agent ${name} skipped: how it signs in could not be checked`)
+    }
+    if (!takesToken) continue
     out.push({ name, plan })
   }
   return out
@@ -202,7 +206,7 @@ export async function runSubAgentRotation(input: {
   const mainActive = state.activePlanByAgent[mainAgentId]
   const givenOut = new Set<string>(groups.targets)
   // The shared fleet token's plan has users of its own: the agents without a plan field.
-  if (state.fleet) givenOut.add(state.fleet.fleetPlanId)
+  if (state.fleet?.fleetPlanId) givenOut.add(state.fleet.fleetPlanId)
 
   for (const { name, plan } of managed) {
     if (groups.handled.has(name)) {

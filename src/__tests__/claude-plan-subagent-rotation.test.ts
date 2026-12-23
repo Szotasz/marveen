@@ -92,6 +92,13 @@ describe('who is managed', () => {
     }, pct: {} }
     expect(managedSubAgents(plans, 'marveen', deps(w, emptyLog())).map((x) => x.name)).toEqual(['iris', 'zara'])
   })
+  it('an agent whose sign-in cannot be checked is left out, the others are not', () => {
+    const w: World = { agents: { iris: { plan: 'a' }, bad: { plan: 'a' }, zara: { plan: 'b' } }, pct: {} }
+    const log = emptyLog()
+    const d = { ...deps(w, log), takesPlanToken: (n: string) => { if (n === 'bad') throw new Error('secret-looking text'); return true } }
+    expect(managedSubAgents([tokenPlan('a'), tokenPlan('b')], 'marveen', d).map((x) => x.name)).toEqual(['iris', 'zara'])
+    expect(log.warns).toEqual(['claude-plan-rotate-check: sub-agent bad skipped: how it signs in could not be checked'])
+  })
 })
 
 describe('runSubAgentRotation', () => {
