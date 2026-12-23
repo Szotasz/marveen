@@ -3804,6 +3804,7 @@ window._i18n.hu = {
   'agents.voice.installing': 'Telepítés folyamatban, ez eltarthat pár percig...',
   'agents.voice.mode_text': 'Szöveg',
   'agents.voice.mode_voice': 'Hang',
+  'agents.voice.model': 'Hangmodell',
   'agents.voice.sudo_hint_before': 'A rendszercsomagok telepítéséhez futtasd terminálon:',
   'agents.voice.sudo_hint_after': 'Ezután kattints újra a Telepítés gombra.',
   'agents.voice.install_stuck': 'A telepítés tovább tart vagy elakadt. Ellenőrizd a dashboard logjait, majd próbáld újra.',

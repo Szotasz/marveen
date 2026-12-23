@@ -213,3 +213,26 @@ describe('the CLI gate follows a language applied after the models answer', () =
     expect(APP.indexOf('function renderStaticI18n() {')).toBeLessThan(APP.indexOf('var lastAvailableModelsData'))
   })
 })
+
+// RELVOICELABELEN1215: the "Hangmodell" label had no key, so it stayed Hungarian on the English dashboard.
+describe('the voice settings on the agent panel', () => {
+  const start = HTML.indexOf('<div id="voiceInstalledControls"')
+  const section = HTML.slice(start, HTML.indexOf('id="securityProfileGroup"', start))
+
+  it('every text carries a key, except "Auto"', () => {
+    expect(start).toBeGreaterThan(-1)
+    const raw = section
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(\w+)[^>]*\sdata-i18n="[^"]+"[^>]*>[^<]*<\/\1>/g, '')
+      .split(/<[^>]*>/)
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith('<'))
+    expect(raw).toEqual(['Auto'])
+  })
+
+  it('the voice model label reads in both languages', () => {
+    expect(section).toContain('data-i18n="agents.voice.model">Hangmodell</label>')
+    expect(EN['agents.voice.model']).toBe('Voice model')
+    expect(HU['agents.voice.model']).toBe('Hangmodell')
+  })
+})

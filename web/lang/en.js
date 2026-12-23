@@ -3802,6 +3802,7 @@ window._i18n.en = {
   'agents.voice.installing': 'Installing, this can take a few minutes...',
   'agents.voice.mode_text': 'Text',
   'agents.voice.mode_voice': 'Voice',
+  'agents.voice.model': 'Voice model',
   'agents.voice.sudo_hint_before': 'To install the system packages, run this in a terminal:',
   'agents.voice.sudo_hint_after': 'Then click Install again.',
   'agents.voice.install_stuck': 'The installation is taking longer or got stuck. Check the dashboard logs, then try again.',
