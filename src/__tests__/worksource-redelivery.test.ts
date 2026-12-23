@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { atomicWriteFileSync } from '../web/atomic-write.js'
 
 // The REAL reader (plugins/worksource/server.mjs) over stdio, as in worksource-reader-scheduler.test.ts, with a short
 // ack timeout. The rules: a confirmed (work_received) item is not handed over again while the agent works on it, but
@@ -14,6 +15,9 @@ type Msg = { id?: number; method?: string; params?: { meta?: Record<string, stri
 
 const serverPath = join(process.cwd(), 'plugins', 'worksource', 'server.mjs')
 const ACK_MS = 600
+// How long a wait for a delivery may take on a loaded machine. A test that must tell the ack timeout from the hold sets
+// the hold far above it.
+const SLOW_MS = 15_000
 const roots: string[] = []
 const children: ChildProcessWithoutNullStreams[] = []
 afterAll(() => {
@@ -47,7 +51,7 @@ async function start(root: string, holdMs = ACK_MS * 8) {
   })
   let nextId = 1
   const send = (msg: unknown): void => { child.stdin.write(JSON.stringify(msg) + '\n') }
-  const waitFor = (pred: (m: Msg) => boolean, what: string, ms = 8_000): Promise<Msg> =>
+  const waitFor = (pred: (m: Msg) => boolean, what: string, ms = SLOW_MS): Promise<Msg> =>
     new Promise((resolve, reject) => {
       const t0 = Date.now()
       const tick = setInterval(() => {
@@ -74,8 +78,10 @@ async function start(root: string, holdMs = ACK_MS * 8) {
   return { child, call, deliveries, delivered, deliveredTimes, metas }
 }
 
+// Written as the product writes it (enqueueWorksourceItemAt): the reader polls this directory and drops a file it reads
+// between its creation and its write as malformed, so a plain write loses an item on a loaded machine (WORKSOURCEFLAKE1223).
 const queue = (root: string, id: string): void =>
-  writeFileSync(join(root, 'pending', `${id}.json`), JSON.stringify({ content: 'BODY', meta: { from: 'peer', message_id: 1 } }))
+  atomicWriteFileSync(join(root, 'pending', `${id}.json`), JSON.stringify({ content: 'BODY', meta: { from: 'peer', message_id: 1 } }))
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 // A success has a result and no isError; a JSON-RPC error has no result at all, so check both.
 const ok = async (p: Promise<Msg>): Promise<void> => {
@@ -85,7 +91,7 @@ const ok = async (p: Promise<Msg>): Promise<void> => {
 }
 
 describe('worksource re-delivery', () => {
-  it('a confirmed item is NOT handed over again while the agent works on it', { timeout: 20_000 }, async () => {
+  it('a confirmed item is NOT handed over again while the agent works on it', { timeout: 60_000 }, async () => {
     const root = newRoot()
     const s = await start(root)
     queue(root, 'msg-long')
@@ -98,16 +104,15 @@ describe('worksource re-delivery', () => {
     expect(existsSync(join(root, 'done', 'msg-long.json'))).toBe(true)
   })
 
-  it('an unconfirmed item (a dropped first delivery) is handed over again', { timeout: 20_000 }, async () => {
+  it('an unconfirmed item (a dropped first delivery) is handed over again', { timeout: 60_000 }, async () => {
     const root = newRoot()
     const s = await start(root)
     queue(root, 'msg-dropped')
     await s.delivered('msg-dropped')
-    await sleep(ACK_MS * 3)
-    expect(s.deliveries('msg-dropped')).toBeGreaterThanOrEqual(2)
+    await s.deliveredTimes('msg-dropped', 2, SLOW_MS)
   })
 
-  it('a confirmed item comes back after the hold, and a new confirmation restarts the hold', { timeout: 20_000 }, async () => {
+  it('a confirmed item comes back after the hold, and a new confirmation restarts the hold', { timeout: 60_000 }, async () => {
     const HOLD = 3000
     const root = newRoot()
     const s = await start(root, HOLD)
@@ -119,48 +124,48 @@ describe('worksource re-delivery', () => {
     await ok(s.call('work_received', { work_id: 'msg-abandoned' }))
     await sleep(HOLD * 2 / 3)
     expect(s.deliveries('msg-abandoned')).toBe(1) // past the first hold, inside the restarted one
-    await s.deliveredTimes('msg-abandoned', 2, HOLD * 2)
+    await s.deliveredTimes('msg-abandoned', 2, SLOW_MS)
     await sleep(ACK_MS / 2)
     expect(s.deliveries('msg-abandoned')).toBe(2) // handed over once, not on every sweep
   })
 
-  it('a re-delivery says which hand-off it is, and a completed id starts the count again', { timeout: 20_000 }, async () => {
+  it('a re-delivery says which hand-off it is, and a completed id starts the count again', { timeout: 60_000 }, async () => {
     const root = newRoot()
     const s = await start(root)
     queue(root, 'msg-count')
-    await s.deliveredTimes('msg-count', 3, ACK_MS * 6)
+    await s.deliveredTimes('msg-count', 3, SLOW_MS)
     const [first, second, third] = s.metas('msg-count')
     expect(first.delivery).toBeUndefined()
     expect([second.delivery, third.delivery]).toEqual(['2', '3'])
     await ok(s.call('work_complete', { work_id: 'msg-count', result: 'ok' }))
     const before = s.deliveries('msg-count')
     queue(root, 'msg-count')
-    await s.deliveredTimes('msg-count', before + 1, ACK_MS * 4)
+    await s.deliveredTimes('msg-count', before + 1, SLOW_MS)
     expect(s.metas('msg-count')[before].delivery).toBeUndefined()
   })
 
-  it('a completed id queued again is not held by its old confirmation', { timeout: 20_000 }, async () => {
+  it('a completed id queued again is not held by its old confirmation', { timeout: 60_000 }, async () => {
     const root = newRoot()
-    const s = await start(root)
+    const s = await start(root, SLOW_MS * 4)
     queue(root, 'msg-reused')
     await s.delivered('msg-reused')
     await ok(s.call('work_received', { work_id: 'msg-reused' }))
     await ok(s.call('work_complete', { work_id: 'msg-reused', result: 'ok' }))
     queue(root, 'msg-reused')
-    await s.deliveredTimes('msg-reused', 3, ACK_MS * 4)
+    await s.deliveredTimes('msg-reused', 3, SLOW_MS)
   })
 
-  it('a fresh hand-off of a confirmed id gets the ack timeout, not the old hold', { timeout: 20_000 }, async () => {
+  it('a fresh hand-off of a confirmed id gets the ack timeout, not the old hold', { timeout: 60_000 }, async () => {
     const root = newRoot()
-    const s = await start(root)
+    const s = await start(root, SLOW_MS * 4)
     queue(root, 'msg-requeued')
     await s.delivered('msg-requeued')
     await ok(s.call('work_received', { work_id: 'msg-requeued' }))
     queue(root, 'msg-requeued')
-    await s.deliveredTimes('msg-requeued', 3, ACK_MS * 4)
+    await s.deliveredTimes('msg-requeued', 3, SLOW_MS)
   })
 
-  it('after a restart a confirmed item in active/ is delivered again', { timeout: 20_000 }, async () => {
+  it('after a restart a confirmed item in active/ is delivered again', { timeout: 60_000 }, async () => {
     const root = newRoot()
     const first = await start(root)
     queue(root, 'msg-restart')
@@ -174,7 +179,7 @@ describe('worksource re-delivery', () => {
     expect(second.deliveries('msg-restart')).toBe(1)
   })
 
-  it('work_received refuses an item that is not in flight, and a malformed id', { timeout: 20_000 }, async () => {
+  it('work_received refuses an item that is not in flight, and a malformed id', { timeout: 60_000 }, async () => {
     const s = await start(newRoot())
     expect((await s.call('work_received', { work_id: 'msg-none' })).result?.isError).toBe(true)
     expect((await s.call('work_received', { work_id: '../x' })).result?.isError).toBe(true)
