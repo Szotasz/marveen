@@ -275,7 +275,8 @@ export function exhaustedReadingFrom429(input: {
  *   rejected" and the throttle still counts the attempt.
  * - A 429 without a 5h window that the active plan's rule reads as exhausted
  *   sets `exhaustedUntil` (QUOTATARGET429X1223), with CANDIDATE_429_FRESH_MS
- *   for "in a row". Only a successful answer clears it.
+ *   for "in a row". On an idle plan only a successful answer clears it; the
+ *   active plan's entry is rebuilt by decideAndRecord on every tick, without it.
  *
  * `previousProbe`: the plan's last probe from before this tick, where another
  * agent on the same plan may have recorded its own in between; null = none.

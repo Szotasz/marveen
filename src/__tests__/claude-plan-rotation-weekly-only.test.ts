@@ -12,7 +12,7 @@ let isolated = '1'
 // The sub-agent stage of the main agent's tick, off unless a test sets it.
 let subPlanIds = new Set<string>()
 let subStage: (s: ClaudePlansState) => ClaudePlansState = (s) => s
-vi.mock('../web/claude-plan-subagent-wiring.js', () => ({ runSubAgentStage: async (_p: ClaudePlan[], s: ClaudePlansState) => ({ lines: [], state: subStage(s) }) }))
+vi.mock('../web/claude-plan-subagent-wiring.js', () => ({ runSubAgentStage: async (_p: ClaudePlan[], s: ClaudePlansState) => ({ lines: [], mainHandled: false, groupTargets: new Set(), state: subStage(s) }) }))
 vi.mock('../config.js', async (o) => ({ ...(await o<typeof import('../config.js')>()), MAIN_AGENT_ID: 'marveen' }))
 vi.mock('../settings-store.js', () => ({
   getEffectiveSettingValue: (k: string) =>
@@ -69,10 +69,10 @@ async function subTick(opts: { answers: Record<string, Answer>; agents?: Record<
   const probes: string[] = []
   const samples: string[] = []
   const r = await runSubAgentRotation({
-    plans, mainAgentId: 'marveen', nowMs: opts.at ?? Date.now(),
+    plans, mainAgentId: 'marveen', mainPlanId: null, nowMs: opts.at ?? Date.now(),
     state: opts.from ?? { activePlanByAgent: { marveen: 'm' }, plans: {} },
     deps: {
-      listAgents: () => Object.keys(agents), planOf: (n) => agents[n] ?? null, isRemote: () => false, isRunning: () => true,
+      listAgents: () => Object.keys(agents), planOf: (n) => agents[n] ?? null, configUnreadable: () => false, isRemote: () => false, isRunning: () => true,
       readToken: (s) => s,
       probe: (token) => {
         const id = token.replace('S-', '')
@@ -186,9 +186,9 @@ describe('a 429 without a 5h window: one rule for both', () => {
     expect(second.lines[0]).toMatch(/^SUBAGENT_ROTATE /)
     expect((await subTick({ answers: { a: { http: 429, retryAfter: 40 * 60 } } })).lines[0]).toMatch(/^SUBAGENT_ROTATE /)
   })
-  it('two sub-agents on one plan: the first one\'s burst 429 is not the second\'s previous tick', async () => {
+  it('two sub-agents on one plan are measured once, and one burst 429 is not "twice in a row"', async () => {
     const r = await subTick({ answers: { a: { http: 429, retryAfter: 30 } }, agents: { iris: 'a', zara: 'a' } })
-    expect(r.probes).toEqual(['a', 'a'])
+    expect(r.probes).toEqual(['a'])
     expect(r.lines).toEqual([])
   })
 })

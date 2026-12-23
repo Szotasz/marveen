@@ -10,7 +10,7 @@ import {
   type ActiveReading,
 } from './claude-plan-rotate-heartbeat.js'
 import { readClaudePlans, subAgentTokenPlanIds, type ClaudePlan } from './web/claude-plans.js'
-import { readClaudePlansState, writeClaudePlansState, recordPlanObservation, type ObservedPlanState } from './web/claude-plans-state.js'
+import { readClaudePlansState, writeClaudePlansState, recordPlanObservation, patchGroups, type ObservedPlanState } from './web/claude-plans-state.js'
 import { probePlanUsage, observationFromProbe, selectPlansToProbe, usageFromProbe } from './claude-plan-usage-probe.js'
 import { getSecret } from './web/vault.js'
 import { getEffectiveSettingValue } from './settings-store.js'
@@ -163,17 +163,26 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
   // session that processes them. Independent of the main agent's preconditions
   // below (isolation, API key, usage-collect): a sub-agent's plan is its own.
   // The launcher wiring is loaded only when some sub-agent names a token plan.
+  // QUOTAROTGROUP1223: when the main agent shares its plan with sub-agents, that stage decides for it too.
+  let mainHandled = false
+  let groupTargets: ReadonlySet<string> = new Set()
   try {
     const plans = readClaudePlans()
     if (subAgentTokenPlanIds(plans).size > 0) {
       const { runSubAgentStage } = await import('./web/claude-plan-subagent-wiring.js')
-      const sub = await runSubAgentStage(plans, readClaudePlansState(), Date.now())
-      writeClaudePlansState(sub.state)
+      const sub = await runSubAgentStage(plans, readClaudePlansState(), Date.now(), activeTokenPlan(plans)?.id ?? null)
+      // The record of a group move belongs to the executor. This check may run as a separate process beside it, and its
+      // state was read before the probes, so the record goes back as it is on the disk now.
+      const { moves, failedTargets, movedAt } = readClaudePlansState().groups ?? {}
+      writeClaudePlansState(patchGroups(sub.state, { moves, failedTargets, movedAt }))
+      mainHandled = sub.mainHandled
+      groupTargets = sub.groupTargets
       for (const line of sub.lines) emit(line)
     }
   } catch (err) {
     console.error('claude-plan-rotate-check: sub-agent stage failed:', err instanceof Error ? err.name : 'error')
   }
+  if (mainHandled) return actions
 
   // The active plan's usage, from exactly ONE source (see ActiveReading):
   // its own probe when it is a token-mode plan in effect, otherwise
@@ -235,7 +244,7 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
     agentId: MAIN_AGENT_ID,
     plans: plansNow,
     // SUBPLANTOKEN1110: never rotate the main agent onto a sub-agent's token plan.
-    reservedPlanIds: subAgentTokenPlanIds(plansNow),
+    reservedPlanIds: new Set([...subAgentTokenPlanIds(plansNow), ...groupTargets]),
     // Read AFTER the probes, so their fresh observations are what the
     // candidates are ranked on.
     state: readClaudePlansState(),

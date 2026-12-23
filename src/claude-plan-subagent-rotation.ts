@@ -21,6 +21,8 @@
 //     (paneLooksIdle, the auto-restart idle-guard's rule, sampled like the
 //     manual-restart gate), at most SUBAGENT_MAX_DEFERRALS ticks; at a spent
 //     window (100%) it switches at once;
+//   - two or more agents on ONE token plan are a group: they are decided together, instead
+//     of the per-agent rule here (claude-plan-group-rotation.ts, QUOTAROTGROUP1223);
 //   - output: SUBAGENT_ROTATE / SUBAGENT_NO_ALTERNATIVE lines, never ROTATE:
 //     an older, unedited heartbeat prompt executes every ROTATE line against
 //     the MAIN agent, so a sub-agent line must be one it ignores ("Más sort ne
@@ -28,6 +30,7 @@
 //
 // IO-injected (SubAgentRotationDeps): no tmux, vault or network in the tests.
 import { decideAndRecord, activeReadingFromResult, type ActiveReading } from './claude-plan-rotate-heartbeat.js'
+import { runGroupStage } from './claude-plan-group-rotation.js'
 import { AGENT_NAME_RE } from './config-registry.js'
 import { IDLE_PROBE_GATE } from './claude-plan-rotation.js'
 import {
@@ -48,6 +51,8 @@ export interface SubAgentRotationDeps {
   listAgents(): string[]
   /** The agent's claudePlan field (agent-config.json), null when unset. */
   planOf(name: string): string | null
+  /** The agent's config exists but cannot be read, so planOf() may hide the plan it is on. */
+  configUnreadable(name: string): boolean
   /** True when the agent runs on another host: its token and pane are not here. */
   isRemote(name: string): boolean
   isRunning(name: string): boolean
@@ -63,6 +68,10 @@ export interface SubAgentRotationDeps {
 export interface SubAgentRotationResult {
   lines: string[]
   state: ClaudePlansState
+  /** The group stage answered for the main agent: the caller must not decide about it again in this tick. */
+  mainHandled: boolean
+  /** Plans given to a group: no target for the main agent either. */
+  groupTargets: ReadonlySet<string>
 }
 
 function belowIdleGate(obs: ObservedPlanState | undefined, nowMs: number): boolean {
@@ -160,19 +169,42 @@ export async function runSubAgentRotation(input: {
   plans: ClaudePlan[]
   state: ClaudePlansState
   mainAgentId: string
+  /** The token plan the main agent really runs on, null when it runs on none. */
+  mainPlanId: string | null
   nowMs: number
   deps: SubAgentRotationDeps
 }): Promise<SubAgentRotationResult> {
   const { plans, mainAgentId, nowMs, deps } = input
   let state = input.state
   const lines: string[] = []
-  if (plans.length < 2) return { lines, state }
+  if (plans.length < 2) return { lines, state, mainHandled: false, groupTargets: new Set() }
+
+  const managed = managedSubAgents(plans, mainAgentId, deps)
+  const groups = await runGroupStage({
+    plans, state, managed, mainAgentId, mainPlanId: input.mainPlanId, nowMs,
+    deps: {
+      listAgents: deps.listAgents,
+      planOf: (name) => { try { return deps.planOf(name) } catch { return null } },
+      configUnreadable: deps.configUnreadable,
+      measure: (plan, s) => measure(plan, s, input.state, nowMs, deps),
+      calm: (planId, s) => reusesLastReading(s.plans[planId], nowMs),
+      warn: deps.warn,
+    },
+  })
+  state = groups.state
+  lines.push(...groups.lines)
 
   const owners = subAgentPlanIds(plans, mainAgentId, deps)
   const mainActive = state.activePlanByAgent[mainAgentId]
-  const givenOut = new Set<string>()
+  const givenOut = new Set<string>(groups.targets)
+  // The shared fleet token's plan has users of its own: the agents without a plan field.
+  if (state.fleet) givenOut.add(state.fleet.fleetPlanId)
 
-  for (const { name, plan } of managedSubAgents(plans, mainAgentId, deps)) {
+  for (const { name, plan } of managed) {
+    if (groups.handled.has(name)) {
+      state = setSubAgentRecord(state, name, null)
+      continue
+    }
     try {
       // The measurement: reused below the gate while fresh, else a probe with the agent's own token.
       const last = state.plans[plan.id]
@@ -236,5 +268,5 @@ export async function runSubAgentRotation(input: {
       deps.warn(`claude-plan-rotate-check: sub-agent ${name} skipped: ${err instanceof Error ? err.name : 'error'}`)
     }
   }
-  return { lines, state }
+  return { lines, state, mainHandled: groups.handled.has(mainAgentId), groupTargets: groups.targets }
 }

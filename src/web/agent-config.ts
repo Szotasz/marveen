@@ -848,6 +848,12 @@ export function readAgentClaudePlan(name: string): string | null {
   return null
 }
 
+// QUOTAROTGROUP1223: the config file exists but cannot be read as an object, so readAgentClaudePlan() answers "no plan"
+// for an agent that may well run on one.
+export function agentConfigUnreadable(name: string): boolean {
+  try { readJsonObjectForWrite(join(agentDir(name), 'agent-config.json')); return false } catch { return true }
+}
+
 // Set (non-empty string) or clear (empty/whitespace) the per-agent plan id.
 // Clearing removes the key so the agent reverts to the raw-configDir/default
 // resolution path.
