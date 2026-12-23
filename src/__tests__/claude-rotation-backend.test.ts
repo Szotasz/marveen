@@ -20,6 +20,10 @@ const NO_ALT = 'NO_ALTERNATIVE agent=marveen currentLabel=Personal PRO currentPc
 const SUB_ROTATE = 'SUBAGENT_ROTATE agent=iris target=c targetLabel=c currentLabel=b currentPct=95 resetsInMin=10 trigger=5h'
 const FLEET_FAILED = 'FLEET_FAILED fleetPlan=b restarted=dani failed=geri,iris'
 
+const NO_AGENTS: RotationBackendDeps['agents'] = {
+  listAgents: () => [], planOf: () => null, configUnreadable: () => false, isRunning: () => false, paneIdle: async () => true, sleep: async () => {},
+}
+
 function harness(lines: string[][], opts: { notifyOk?: boolean[]; rotateStatus?: number } = {}) {
   const order: string[] = []
   let state: ClaudePlansState = { activePlanByAgent: { marveen: 'a' }, plans: {} }
@@ -45,6 +49,7 @@ function harness(lines: string[][], opts: { notifyOk?: boolean[]; rotateStatus?:
     rotationOn: () => true,
     now: () => NOW,
     lang: () => 'en',
+    agents: NO_AGENTS,
   }
   return { deps, order, state: () => state }
 }
@@ -95,6 +100,16 @@ describe('a backend tick (PLANROTATEDEADLOCK1115 P3)', () => {
     expect(sent[1]).toContain('n=5')
     expect(h.state().backend?.pendingDropped).toBeUndefined()
     expect(h.state().backend?.pendingSignals).toBeUndefined()
+  })
+
+  it('a rotation that throws for one agent does not end the tick: the next ones go, and the check is recorded', async () => {
+    const h = harness([['iris', 'zara', 'dani'].map((n) => SUB_ROTATE.replace('agent=iris', `agent=${n}`))])
+    const inner = h.deps.rotate
+    h.deps.rotate = async (i) => { if (i.agentId === 'zara') throw new TypeError('secret detail'); return inner(i) }
+    const s = await runRotationTick(h.deps)
+    expect(s.rotated).toEqual(['iris', 'dani'])
+    expect(h.order).toContain('signal:Claude plan switch for zara FAILED (HTTP 500): TypeError')
+    expect(h.state().backend?.lastCheckAt).toBe(NOW)
   })
 
   it('a rotation the route refuses is reported to the owner with its status and error', async () => {

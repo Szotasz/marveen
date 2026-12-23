@@ -26,7 +26,7 @@ import { breaksLine } from '../../heartbeat-line.js'
 import { setSecret, deleteSecret, getSecret } from '../vault.js'
 import { readClaudePlansState, writeClaudePlansState, applyRotation, recordPlanObservation } from '../claude-plans-state.js'
 import { probePlanUsage, observationFromProbe, usageFromProbe } from '../../claude-plan-usage-probe.js'
-import { agentDir, writeAgentClaudePlan } from '../agent-config.js'
+import { agentDir, readAgentClaudePlan, writeAgentClaudePlan } from '../agent-config.js'
 import {
   restartAgentProcess, planTokenPreflight, resolveMainAgentConfigDir, resolveMainAgentRotatedConfigDir, resolveMainAgentRotatedTokenSecretId,
   hasFleetOauthToken, mainAgentSharedConfigDir,
@@ -36,6 +36,7 @@ import { hardRestartMarveenChannels, restartMainForRotationContinue } from '../c
 import { rotationReadiness } from '../claude-rotation-heartbeat.js'
 import { mainRotationContinueVerdict, type ContinueRestartResult } from '../main-rotation-continue.js'
 import type { RouteContext } from './types.js'
+import type { RotateInput } from '../../claude-plan-group-executor.js'
 import { withRotationLock, mainRotationTooSoon, MAIN_ROTATION_MIN_GAP_MS } from '../claude-rotation-lock.js'
 
 /** Minimum gap between two manual probes of the same plan (POST .../probe). */
@@ -193,9 +194,14 @@ export function commitNewPlan(rawBody: Record<string, unknown>): { status: numbe
 // status and body the route sends.
 // P5: a main-agent rotation within MAIN_ROTATION_MIN_GAP_MS of the last one is refused (429), whoever asks: the
 // backend tick, the old agent task and the dashboard button alike (see the route below).
-export async function rotatePlan(input: { agentId: string; targetPlanId: string; continue: boolean }): Promise<{ status: number; payload: Record<string, unknown> }> {
+// QUOTAROTGROUP1223: `expectPlanId` and `restore` (RotateInput) are the group executor's; the route never sets them.
+export async function rotatePlan(input: RotateInput): Promise<{ status: number; payload: Record<string, unknown> }> {
   const { agentId, targetPlanId } = input
   const wantContinue = input.continue
+  // Compared right before each write below, with no await in between: a plan set by hand meanwhile is never overwritten.
+  const changedByHand = (current: () => string | null) => (input.expectPlanId === undefined || current() === input.expectPlanId ? null : {
+    status: 409, payload: { error: `The plan of ${agentId} was changed meanwhile`, code: 'plan_changed' },
+  })
 
   if (!isRotationEnabled()) {
     return { status: 409, payload: { error: 'Rotation is disabled (CLAUDE_ROTATION_ENABLED=0)' } }
@@ -208,7 +214,7 @@ export async function rotatePlan(input: { agentId: string; targetPlanId: string;
   }
   // Guardrail from design decision #5: a plan not marked channelsAllowed is
   // not a rotation candidate, whatever the caller asks for.
-  if (!target.channelsAllowed) {
+  if (!target.channelsAllowed && !input.restore) {
     return { status: 400, payload: { error: `Plan ${targetPlanId} does not allow channels use (channelsAllowed=false)` } }
   }
 
@@ -258,7 +264,10 @@ export async function rotatePlan(input: { agentId: string; targetPlanId: string;
     // (main-agent-isolated-config.mjs -> resolveMainAgentRotatedConfigDir),
     // so the state has to be on disk before the process that will read it
     // comes up.
-    writeClaudePlansState(applyRotation(readClaudePlansState(), MAIN_AGENT_ID, targetPlanId))
+    const current = readClaudePlansState()
+    const changed = changedByHand(() => current.activePlanByAgent[MAIN_AGENT_ID] ?? null)
+    if (changed) return changed
+    writeClaudePlansState(applyRotation(current, MAIN_AGENT_ID, targetPlanId))
 
     // The default stays the fresh restart; only "continue": true takes the --continue path, and only
     // that path adds "mode" to the response (continue, or fresh-fallback when the resume failed).
@@ -318,6 +327,8 @@ export async function rotatePlan(input: { agentId: string; targetPlanId: string;
       return { status: 409, payload: { error: `Plan ${targetPlanId} cannot be used by ${agentId}: ${pre.reason}` } }
     }
   }
+  const changed = changedByHand(() => readAgentClaudePlan(agentId))
+  if (changed) return changed
   // Agent config first: if it refuses (corrupt file, JSONCLOBBER926) the
   // rotation side-car must not already claim the switch happened.
   writeAgentClaudePlan(agentId, targetPlanId)

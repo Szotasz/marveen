@@ -10,6 +10,9 @@
 //                               rotation still happens (owner decision D1): the text is queued and retried next tick.
 //   SUBAGENT_ROTATE             rotatePlan FIRST (the main agent does not restart), then the signal with the outcome.
 //   NO_ALTERNATIVE / SUBAGENT_* one signal per window (the key: kind, agent, plan, trigger, the window's end).
+//   GROUP_ROTATE / _CONTINUE    a group switch (claude-plan-group-executor.ts): one signal for the whole group, when it
+//                               ends, or right before the main agent restarts.
+//   GROUP_NO_ALTERNATIVE        one signal per reason while the plan keeps asking for a switch.
 //   FLEET_*                     relayed.
 // P6: every finished tick writes backend.lastCheckAt; a separate watch alerts the owner once per stale episode when
 // rotation is on and the last check is older than 30 minutes.
@@ -22,7 +25,13 @@ import { notifyOwner } from '../notify.js'
 import { rotateCheckOnce, type RotationAction } from '../claude-plan-rotate-check-run.js'
 import { rotatePlan } from './routes/claude-plans.js'
 import { readClaudePlans } from './claude-plans.js'
-import { readClaudePlansState, writeClaudePlansState, type ClaudePlansState, type RotationBackendRecord } from './claude-plans-state.js'
+import { readClaudePlansState, writeClaudePlansState, patchGroups, type ClaudePlansState, type RotationBackendRecord } from './claude-plans-state.js'
+import { startGroupMove, continueGroupMove, type GroupExecDeps, type RotateAnswer, type RotateInput } from '../claude-plan-group-executor.js'
+import { paneIdle } from '../claude-plan-subagent-rotation.js'
+import { groupNoAlternativeText, groupReportText } from './claude-rotation-group-text.js'
+import { paneIdleSamples } from './claude-plan-subagent-wiring.js'
+import { agentConfigUnreadable, listAllAgentNames, readAgentClaudePlan } from './agent-config.js'
+import { isAgentRunning } from './agent-process.js'
 import { approvalTextLang } from './agent-text-lang.js'
 import { withRotationLock, mainRotationTooSoon } from './claude-rotation-lock.js'
 
@@ -38,7 +47,7 @@ type Lang = 'hu' | 'en'
 
 export interface RotationBackendDeps {
   check: () => Promise<RotationAction[]>
-  rotate: (input: { agentId: string; targetPlanId: string; continue: boolean }) => Promise<{ status: number; payload: Record<string, unknown> }>
+  rotate: (input: RotateInput) => Promise<RotateAnswer>
   notify: (text: string) => Promise<boolean>
   readState: () => ClaudePlansState
   writeState: (s: ClaudePlansState) => void
@@ -46,6 +55,8 @@ export interface RotationBackendDeps {
   rotationOn: () => boolean
   now: () => number
   lang: () => Lang
+  /** What a group switch needs to know about the agents (QUOTAROTGROUP1223). */
+  agents: Pick<GroupExecDeps, 'listAgents' | 'planOf' | 'configUnreadable' | 'isRunning' | 'paneIdle' | 'sleep'>
 }
 
 function settingOn(key: string): boolean {
@@ -63,6 +74,14 @@ export function defaultRotationBackendDeps(): RotationBackendDeps {
     rotationOn: () => settingOn('CLAUDE_ROTATION_ENABLED'),
     now: () => Date.now(),
     lang: () => (approvalTextLang() === 'en' ? 'en' : 'hu'),
+    agents: {
+      listAgents: listAllAgentNames,
+      planOf: readAgentClaudePlan,
+      configUnreadable: agentConfigUnreadable,
+      isRunning: isAgentRunning,
+      paneIdle: async (name) => paneIdle(await paneIdleSamples(name)),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    },
   }
 }
 
@@ -156,6 +175,22 @@ async function tickBody(deps: RotationBackendDeps): Promise<RotationTickSummary>
   if (dropped > 0 && await notify(droppedText(lang, dropped))) { summary.signalsSent++; dropped = 0 }
   for (const text of before?.pendingSignals ?? []) await send(text, true)
 
+  // One agent's failure must not end the tick for the others: a throwing rotation is a failed one.
+  const rotate = async (input: RotateInput): Promise<RotateAnswer> => {
+    try { return await deps.rotate(input) } catch (err) { return { status: 500, payload: { error: err instanceof Error ? err.name : 'error' } } }
+  }
+  const groupDeps: GroupExecDeps = {
+    ...deps.agents,
+    mainAgentId: MAIN_AGENT_ID,
+    readState: deps.readState,
+    writeState: deps.writeState,
+    now: deps.now,
+    tickMs: rotationCheckEveryMs,
+    rotate,
+    report: (r) => send(groupReportText(r, lang, { planLabel: deps.planLabel, clock: clockHHMM, mainAgentId: MAIN_AGENT_ID })),
+    warn: (line) => logger.warn(line),
+  }
+
   const noAltSent = new Set(deps.readState().backend?.noAlternativeSent ?? [])
   const noAltAdded: string[] = []
   const actions = await deps.check()
@@ -173,12 +208,12 @@ async function tickBody(deps: RotationBackendDeps): Promise<RotationTickSummary>
         continue
       }
       await send(rotateText(a, lang, deps.planLabel(target), false))
-      const r = await deps.rotate({ agentId, targetPlanId: target, continue: false })
+      const r = await rotate({ agentId, targetPlanId: target, continue: false })
       if (r.status === 200) summary.rotated.push(agentId)
       else await send(failText(lang, agentId, r.status, r.payload))
       logger.info({ agentId, targetPlanId: target, status: r.status }, 'claude rotation backend: main agent rotation')
     } else if (a.kind === 'SUBAGENT_ROTATE') {
-      const r = await deps.rotate({ agentId, targetPlanId: target, continue: false })
+      const r = await rotate({ agentId, targetPlanId: target, continue: false })
       if (r.status === 200) {
         summary.rotated.push(agentId)
         const auth = typeof r.payload.launchAuth === 'string' ? ` (launchAuth=${r.payload.launchAuth})` : ''
@@ -191,6 +226,23 @@ async function tickBody(deps: RotationBackendDeps): Promise<RotationTickSummary>
         await send(noAltText(a, lang, a.kind === 'SUBAGENT_NO_ALTERNATIVE'))
         noAltSent.add(key)
         noAltAdded.push(key)
+      }
+    } else if (a.kind === 'GROUP_ROTATE' || a.kind === 'GROUP_CONTINUE') {
+      const f = (k: string) => lineField(a.line, k)
+      const move = { from: f('from'), target, spent: f('spent') === 'yes' }
+      const rotated = a.kind === 'GROUP_ROTATE'
+        ? await startGroupMove({ ...move, agents: f('members').split(','), main: f('main') === 'yes' }, groupDeps)
+        : await continueGroupMove({ ...move, go: f('go') === 'yes', stop: f('stop') }, groupDeps)
+      summary.rotated.push(...rotated)
+      logger.info({ from: move.from, targetPlanId: target, rotated }, 'claude rotation backend: group rotation')
+    } else if (a.kind === 'GROUP_NO_ALTERNATIVE') {
+      const { text, reason } = groupNoAlternativeText(a.line, lang, { planLabel: deps.planLabel, clock: clockHHMM, field: lineField })
+      const from = lineField(a.line, 'from')
+      const s = deps.readState()
+      const told = s.groups?.notices?.[from] ?? []
+      if (!told.includes(reason)) {
+        await send(text)
+        deps.writeState(patchGroups(s, { notices: { ...s.groups?.notices, [from]: [...told, reason] } }))
       }
     } else if (a.kind.startsWith('FLEET_')) {
       await send(fleetText(a, lang))
