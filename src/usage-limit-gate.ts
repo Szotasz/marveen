@@ -35,6 +35,7 @@
 // reason to stop the scheduler, so it is let through here.
 
 import { usageLimitBannerLine } from './model-fallback.js'
+import { detectQuotaWall } from './pane-state.js'
 
 /** How long one sighting holds injection back before a single probe goes through. */
 export const USAGE_LIMIT_PROBE_INTERVAL_MS = 30 * 60_000
@@ -91,4 +92,21 @@ export function decideUsageLimitGate(input: {
     action: 'skip', reason: 'usage-limit-screen', banner, skipUntilMs: episode.skipUntilMs,
     notify: !episode.notified, episode: { ...episode, notified: true },
   }
+}
+
+/**
+ * What the channel monitor's menu recovery should do with a pane that reads as a blocking menu while the plan's usage
+ * limit is on screen (marveen#3804: the owner got a "stuck menu" alert after every cooldown for days).
+ *
+ *   'hold'  -- the limit banner stands under the input box ("continuing automatically at 6am · esc to cancel"): the
+ *              session is not in a menu and resumes by itself, and Escape would cancel that. Send nothing, alert nobody.
+ *   'quiet' -- a limit banner is in the live region: Escape still goes out, but the owner alert adds nothing (the quota
+ *              watchers and the scheduler's gate above report the limit).
+ *   null    -- no exhausted limit on the pane ("approaching" is only a warning): recover and alert as usual.
+ */
+export function menuRecoveryOnUsageLimit(pane: string | null): 'hold' | 'quiet' | null {
+  if (pane == null) return null
+  if (detectQuotaWall(pane)) return 'hold'
+  const banner = usageLimitBannerLine(pane)
+  return banner !== null && !/approaching/i.test(banner) ? 'quiet' : null
 }

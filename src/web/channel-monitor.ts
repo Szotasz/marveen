@@ -91,6 +91,7 @@ import { getDesiredAgents } from './agent-desired-state.js'
 import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { exactTmuxTarget } from '../tmux-target.js'
+import { menuRecoveryOnUsageLimit } from '../usage-limit-gate.js'
 import { beginMainRespawn } from './main-respawn-hold.js'
 import { mainAgentStateObserverLaunchEnv } from './state-observer.js'
 import { measureClaudeCliVersionSync } from './claude-cli-version.js'
@@ -3316,13 +3317,22 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
             })
             logger.warn({ session: t.session, agent: label, escalation }, 'Blocking "menu" is a tool-permission prompt -- a human decides, NO keystrokes sent')
           } else {
-            logger.warn({ session: t.session, agent: label }, 'Session parked in a blocking interactive menu -- sending Escape to recover')
-            try {
-              execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(t.session), 'Escape'], { timeout: 5000 })
-            } catch (err) {
-              logger.warn({ err, session: t.session }, 'Menu-recovery Escape failed')
+            const onLimit = menuRecoveryOnUsageLimit(paneNow)
+            if (onLimit === 'hold') {
+              logger.info({ session: t.session, agent: label }, 'Blocking "menu" is the usage-limit banner -- the session resumes by itself, NO keystrokes sent')
+            } else {
+              logger.warn({ session: t.session, agent: label }, 'Session parked in a blocking interactive menu -- sending Escape to recover')
+              try {
+                execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(t.session), 'Escape'], { timeout: 5000 })
+              } catch (err) {
+                logger.warn({ err, session: t.session }, 'Menu-recovery Escape failed')
+              }
+              if (onLimit === 'quiet') {
+                logger.info({ session: t.session, agent: label }, 'Menu-escape on a usage-limited session -- owner alert kept log-only')
+              } else {
+                sendRoutineAlert(`menu-escape:${label}`, `⌨️ A(z) ${label} session beragadt egy interaktív menübe (pl. /mcp) és nem dolgozott fel üzeneteket. Kiküldtem egy Escape-et, visszatérítettem a prompthoz. Ha ismétlődik: tmux attach -t ${t.session}`)
+              }
             }
-            sendRoutineAlert(`menu-escape:${label}`, `⌨️ A(z) ${label} session beragadt egy interaktív menübe (pl. /mcp) és nem dolgozott fel üzeneteket. Kiküldtem egy Escape-et, visszatérítettem a prompthoz. Ha ismétlődik: tmux attach -t ${t.session}`)
           }
         }
       }
