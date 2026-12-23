@@ -3348,6 +3348,7 @@ const XARGS_SAFE_READERS = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep'
 // writer, a wrapper, a shell, an assignment or a function anywhere in the command keeps the reading as written.
 const FIND_EXEC_READERS = new Set([...XARGS_SAFE_READERS].filter((n) => n !== 'kill' && n !== 'date'))
 const EXEC_WORD_RX = /([ \t]+)|((?:'[^'\n]*'|"[^"\\$`\n]*"|\\;|[^\s'"\\$`])+)/y
+const EXEC_ARG_RX = /^(?:'[^']*'|"[^"]*"|[\w@%+=:,./-]+)$/
 export function withoutReaderExecs(cmd, root = INSTALL_ROOT) {
   if (!/\s-exec\s/.test(cmd)) return cmd
   const words = [] // { raw, value }
@@ -3360,6 +3361,12 @@ export function withoutReaderExecs(cmd, root = INSTALL_ROOT) {
   const kept = []
   for (let i = 0; i < words.length; i++) {
     if (words[i].raw !== '-exec') { kept.push(words[i].raw); continue }
+    // It is find's own action only in a find, and only where the word before it can neither take it as a value nor turn
+    // into a word that does (Samu, review of 308461ab): a plain or quoted word without a leading dash, or a terminator.
+    const before = words[i - 1]
+    if (!before || before.value.startsWith('-') || (before.raw !== '\\;' && !EXEC_ARG_RX.test(before.raw))) return cmd
+    const own = shellSegments(kept.join(' '), { surface: 'security', projectRoot: root })?.at(-1)
+    if (commandName(shellWords(own?.own ?? '') ?? []) !== 'find') return cmd
     const program = words[++i]?.raw ?? ''
     if (!FIND_EXEC_READERS.has(program.replace(/^\/(?:usr\/)?bin\//, ''))) return cmd
     for (i++; ; i++) {
@@ -3367,7 +3374,7 @@ export function withoutReaderExecs(cmd, root = INSTALL_ROOT) {
       if (!w) return cmd
       if (w.raw !== ';' && w.value === ';') break
       if (w.value === '+' && words[i - 1].value === '{}') break
-      if (w.raw !== '{}' && !/^(?:'[^']*'|"[^"]*"|[\w@%+=:,./-]+)$/.test(w.raw)) return cmd
+      if (w.raw !== '{}' && !EXEC_ARG_RX.test(w.raw)) return cmd
     }
   }
   const rest = kept.join(' ')

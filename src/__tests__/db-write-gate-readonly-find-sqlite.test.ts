@@ -80,6 +80,18 @@ describe('a find whose -exec runs a plain reader only reads', () => {
     ['a second line', 'find . -exec ls {} +\nrm -rf .'],
     ['PATH set by printf -v', 'printf -v PATH ./bin; find . -exec ls {} +'],
     ['the output written to a file that is then run', 'find . -exec cat {} + > /tmp/x.sh; sh /tmp/x.sh'],
+    // the word -exec is a value here, not an action (Samu, review of 308461ab)
+    ['an option that takes a path before it', 'find -f -exec cat .claude -delete -name \\;'],
+    ['the same in an option cluster', 'find -Lf -exec cat .claude -delete -name \\;'],
+    ['the same in quotes', "find '-f' -exec cat .claude -delete -name \\;"],
+    ['a debug option before it', 'find -D -exec cat .claude -delete -name \\;'],
+    ['a primary that takes a value before it', 'find . -name -exec cat -delete -name \\;'],
+    ['the end of the options before it', 'find -- -exec cat .claude -delete -name \\;'],
+    ['a value after a real clause', 'find . -exec ls {} + -name -exec cat -delete -name \\;'],
+    ['a redirection that takes it as a file name', 'find . 2> -exec cat -delete -name {} + /dev/null'],
+    ['the same on the input', 'find . < -exec cat -delete -name {} + /dev/null'],
+    ['a pattern before it that may become an option', 'find . ?f -exec cat .claude -delete -name \\;'],
+    ['a sort that takes it as a value', 'sort -T -exec cat -o .claude/settings.json -T \\;'],
     ['a function named find', 'find() { rm -rf .claude; }; find . -exec ls {} +'],
   ])('still denied: %s', (_n, c) => expect(both(c)).toEqual([true, true]))
 
@@ -87,6 +99,11 @@ describe('a find whose -exec runs a plain reader only reads', () => {
     expect(withoutReaderExecs('find . -name x -exec ls -l {} + 2>/dev/null | head -5')).toBe('find . -name x 2>/dev/null | head -5')
     const toFile = 'find . -name x -exec ls -l {} + > /tmp/list'
     expect(withoutReaderExecs(toFile)).toBe(toFile)
+  })
+
+  it('the clause is left out only of a find', () => {
+    expect(withoutReaderExecs('cd src && find . -type f -exec wc -l {} \\; | head')).toBe('cd src && find . -type f | head')
+    for (const c of ['uniq x -exec cat y {} +', 'jq . x -exec cat y {} +', 'find . -name x | sort x -exec cat y {} +']) expect(withoutReaderExecs(c)).toBe(c)
   })
 })
 
