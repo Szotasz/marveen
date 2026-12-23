@@ -47,7 +47,7 @@ import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 import { avatarProblem, checkAvatarBytes, readAgentAvatar, type AvatarProblem } from '../gromzo-avatar.js'
 import { agentDir, listAgentNames, readAgentDisplayName, readAgentGromzo, writeAgentGromzo } from '../agent-config.js'
-import { agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
+import { agentRunState, agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
 import { detectReauthNeeded, detectStartupNotices } from '../reauth-detect.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, currentBotName } from '../../config.js'
 import { mainGromzoPendingReason } from '../main-gromzo-launch.js'
@@ -205,8 +205,10 @@ function failure(res: http.ServerResponse, code: string, retryAfter?: number): v
 }
 
 /** After mxd's reload (it exits ~0.5 s after an add or a remove): wait until dash.sock answers again, up to ~60 s,
- *  then restart that ONE agent so its Gromzo plugin loads or goes. Nothing else is restarted. */
-async function restartAfterMxdReload(slug: string): Promise<void> {
+ *  then restart that ONE agent so its Gromzo plugin loads or goes. Nothing else is restarted.
+ *  GROMZODISABLESTART1202: a switch-off leaves a stopped agent stopped (asked after the wait: it may have stopped
+ *  meanwhile). */
+export async function restartAfterMxdReload(slug: string): Promise<void> {
   await new Promise((r) => setTimeout(r, 2_000))
   for (let i = 0; i < 30; i++) {
     try {
@@ -216,6 +218,10 @@ async function restartAfterMxdReload(slug: string): Promise<void> {
     await new Promise((r) => setTimeout(r, 2_000))
   }
   await avatarAfterReload(slug)
+  if (!agentDeps.readFlag(slug) && agentRunState(slug) === 'stopped') {
+    logger.info({ slug }, 'gromzo agents: switched off; the agent is not running, so it is not started')
+    return
+  }
   const res = await restartAgentProcess(slug)
   if (res.ok) logger.info({ slug }, 'gromzo agents: the agent restarted for its Gromzo switch')
   else logger.error({ slug, error: res.error }, 'gromzo agents: the agent did NOT restart after its Gromzo switch')
