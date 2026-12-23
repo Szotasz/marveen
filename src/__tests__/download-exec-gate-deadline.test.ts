@@ -2,7 +2,7 @@
 // a deny. A preload, loaded into the worker too, breaks the worker on purpose; nothing in a payload is ever run.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -64,3 +64,22 @@ describe('a decision that comes stands as before', () => {
     expect(existsSync(ledger()) && readFileSync(ledger(), 'utf8')).toContain(`${basename(dir)}/f.txt"`)
   }, 60_000)
 })
+
+// the readings of one command walk the same folders: read each time, a real command with a few globs came near the deadline
+it('a decision reads a folder once, whatever number of its words and readings walk it', () => {
+  for (const d of ['a', 'b']) mkdirSync(join(dir, 'chk', d), { recursive: true })
+  const got = join(dir, 'got.sh'); writeFileSync(got, ''); writeFileSync(ledger(), JSON.stringify({ path: got }) + '\n')
+  const count = join(dir, 'reads.json')
+  const r = run(`S='x[1]'; for i in 0 1; do ls chk/*/$i.png chk/\${S}_*/$i.txt; done; cat chk/*/z`, { fault: `
+    const fs = (await import('node:fs')).default
+    const { syncBuiltinESMExports } = await import('node:module')
+    const read = fs.readdirSync
+    const n = {}
+    fs.readdirSync = (d, o) => { n[d] = (n[d] ?? 0) + 1; fs.writeFileSync(${JSON.stringify(count)}, JSON.stringify(n)); return read(d, o) }
+    syncBuiltinESMExports()` })
+  expect(r.status).toBe(0)
+  const reads: Record<string, number> = JSON.parse(readFileSync(count, 'utf8'))
+  const chk = Object.keys(reads).filter((d) => d.endsWith('/chk'))
+  expect(chk.length).toBeGreaterThan(0)
+  expect(chk.map((d) => reads[d])).toEqual(chk.map(() => 1))
+}, 60_000)
