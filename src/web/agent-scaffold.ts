@@ -3219,7 +3219,12 @@ export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read', 'Bash'] as const
 // documents as the catalog servers, and before this their output reached the agent with no envelope and no label.
 // The two logged-in browser servers seen live (mcp__Claude_Browser__, mcp__claude-in-chrome__) return page text,
 // like playwright (Revizor 98e19bf6 injection finding, gap 1).
-export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'google-workspace'] as const
+export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'google-workspace',
+  // ENVSUFFIX1215: a second account of a catalog server is wired under a suffixed name (gmail-erik, google-drive-erik,
+  // google-calendar-maslenaptar; measured 2026-12-15 on a live install, two agents, six servers). Same mail, invites
+  // and Drive files, and before this their output reached the agent with no envelope and was logged with its payload.
+  // Regex fragments, not names: the list is only ever joined into the matcher.
+  'gmail-[A-Za-z0-9-]+', 'google-calendar-[A-Za-z0-9-]+', 'google-drive-[A-Za-z0-9-]+'] as const
 // GWSENVELOPE1207: the google-workspace MCP server (workspace-mcp) reads the same mail, invites, Drive files and Docs through
 // manage_email, manage_calendar, manage_drive, manage_docs and manage_sheets; measured 2026-12-07 on a live install, 844
 // transcripts used it and none of its results reached the envelope log. The whole server joins: a send or a draft result
@@ -3243,6 +3248,8 @@ const PRE_CONNECTOR_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gm
 const PRE_GWS_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
 // BASHOUTMARKBUILD1221: the managed matcher before Bash joined it. Also ours, migrated in place.
 const PRE_BASH_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+// ENVSUFFIX1215: the managed matcher before the suffixed second-account servers joined it. Also ours, migrated in place.
+const PRE_SUFFIX_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3300,6 +3307,7 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
       g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_STRIPE_ENVELOPE_MATCHER ||
       g.matcher === PRE_READ_ENVELOPE_MATCHER ||
       g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER || g.matcher === PRE_BASH_ENVELOPE_MATCHER ||
+      g.matcher === PRE_SUFFIX_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {
