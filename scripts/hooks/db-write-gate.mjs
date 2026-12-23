@@ -13,7 +13,8 @@
 //      (and the temp aliases): through them a table is renamed, written under
 //      the new name and renamed back without its name ever being spelled.
 //   2. A FILE-level write of the database (store/claudeclaw.db and its -wal,
-//      -shm, -journal): a redirect onto it, cp/mv/tee/dd/rm/ln/... naming it, a
+//      -shm, -journal): a redirect onto it, cp/mv/tee/dd/rm/ln/... naming it, an
+//      output option of git/sort/curl/wget that names it, a
 //      sqlite3 dot-command that replaces or runs files, a native Write/Edit.
 //   3. A write of this gate's own wiring and of the autonomy levels, in THIS
 //      INSTALL: .claude/settings.json, .claude/settings.local.json,
@@ -1005,12 +1006,13 @@ function fileRunScript(words, shellToo) {
   if (assigns.length || splits.length || chdirs.length || !(scriptFileRun(rest) || (shellToo && shellFileRun(rest)))) return null
   return basename(rest.slice(1).find((w) => !w.value.startsWith('-')).value)
 }
-// Can this segment put the command's text into a file? All but a `cd` or a plain reader without a redirect and inline python that opens nothing.
+// Can this segment put the command's text into a file? All but a `cd` or a plain reader without a redirect and inline python that opens nothing
+// (a sqlite connect creates its file).
 function mayWriteFile(seg) {
   const words = shellWords(seg.own)
   if (!words?.length || seg.bodies?.length || words.redirects.some((r) => r.value !== '/dev/null')) return true
   const name = commandName(words)
-  return !(READERS.has(name) || isReadOnlyFsCommand(words, name) || (SCRIPT_PY_RX.test(name) && !scriptFileRun(words) && !/open/i.test(seg.own)))
+  return !(READERS.has(name) || isReadOnlyFsCommand(words, name) || (SCRIPT_PY_RX.test(name) && !scriptFileRun(words) && !/open|connect/i.test(seg.own)))
 }
 // The command text the re-shell reading sees: every segment but the script-file runs above (unsplittable: the whole text). The whole is
 // read when the text a script runs may be this command's own: a python or node script the rest names, when the rest also holds a sign of a

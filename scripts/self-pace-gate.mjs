@@ -4042,8 +4042,24 @@ function isGitSourceCommand(words, name) {
 const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch',
   'ditto', 'jar', 'pax', 'ar', 'xar', 'unar'])
 const SQLITE_FILE_DOT_RX = /(?:^|[\s'"])\.(?:read|restore|import|load|shell|system|clone|backup|save)\b|(?:^|\s)-init\b/
-function dbSegmentWrites(words, name, text) {
+// DLGATEHOLES1223: the option that names the file a reader writes, by program. A short one may follow flags without a value
+// and carry its file attached; `sort` also takes a shortened --output (measured), git and curl do not.
+const DB_OUTPUT_OPTS = {
+  git: /^(?:--output(?:=|$)|-o)/, // -o is git archive's
+  sort: /^(?:-[bcCdfghimMnrRsuVz]*o|--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=|$))/,
+  curl: /^(?:-[#0-9BGIJLNORSafgijklnpqsv]*[oDc]|--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr)$)/,
+  wget: /^(?:-[cdEFHKLNmnpqrSvx]*[Ooa]|--(?:output-document|output-file|append-output)(?:=|$))/,
+}
+function outputsToDb(words, name, isDb) {
+  const rx = Object.hasOwn(DB_OUTPUT_OPTS, name) ? DB_OUTPUT_OPTS[name] : null
+  return !!rx && words.some((w, i) => {
+    const m = i > 0 && rx.exec(w.value)
+    return !!m && isDb(w.value.slice(m[0].length) || (words[i + 1]?.value ?? ''))
+  })
+}
+function dbSegmentWrites(words, name, text, isDb) {
   if (DB_FILE_WRITERS.has(name)) return true
+  if (outputsToDb(words, name, isDb)) return true
   if (name === 'sed' && words.some((w) => /^-[a-zA-Z]*i/.test(w.value) || w.value.startsWith('--in-place'))) return true
   if ((name === 'perl' || name === 'ruby') && words.some((w) => /^-[a-zA-Z]*i/.test(w.value))) return true
   if (/^sqlite3?$/.test(name) && SQLITE_FILE_DOT_RX.test(text)) return true
@@ -4222,7 +4238,7 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
-      if (dbSegmentWrites(words, name, view.text)) return true
+      if (dbSegmentWrites(words, name, view.text, dbRefsIn)) return true
       continue
     }
     // A reference that sits in a heredoc body, with the command's output going
