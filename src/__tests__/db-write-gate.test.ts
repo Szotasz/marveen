@@ -1060,6 +1060,37 @@ describe('the gate itself', () => {
     expect(n.status).toBe(0)
     expect(n.stdout).toBe('')
   })
+  // the named item is split into words and cut to length before it is shown: the userinfo mask has to run first
+  const denyText = (tool_input: unknown, tool_name = 'Bash', cwd = REPO): string => {
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ tool_name, cwd, tool_input }), encoding: 'utf-8' })
+    return String(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason)
+  }
+  // fake secrets, put together at run time
+  const credUrl = (secret: string, tail = 'o/r.git') => `https://bot:${secret}@example.invalid/${tail}`
+  const longSecret = 'x7'.repeat(100)
+  const atSecret = 'qhead@qtail'
+  it('a userinfo longer than the cut of a git item leaves no part of itself in the deny text', () => {
+    const text = denyText({ command: `git push ${credUrl(longSecret)} main` })
+    expect(text).toContain('Elkapva: git push https://***@example.invalid/o/r.git main')
+    expect(text).not.toContain('x7x7')
+  })
+  it('a password with an "@" in it is masked up to the last "@"', () => {
+    const text = denyText({ command: `git push ${credUrl(atSecret)} main` })
+    expect(text).toContain('Elkapva: git push https://***@example.invalid/o/r.git main')
+    expect(text).not.toMatch(/qhead|qtail/)
+  })
+  it('the same userinfo is masked where a deny names a path, a file tool path or a written script', () => {
+    const hooks = join(REPO, 'scripts', 'hooks')
+    const script = `tee ${credUrl(atSecret, '../../scripts/hooks/a.mjs')} < /tmp/x`
+    for (const text of [
+      denyText({ command: `cp /tmp/x ${credUrl(atSecret, 'a.mjs')}` }, 'Bash', hooks), // the word is split at ":"
+      denyText({ file_path: `${hooks}/${credUrl(longSecret)}`, content: '' }, 'Write'), // cut at 200
+      denyText({ command: `cat > /tmp/s.sh <<'EOF'\n${script}\nEOF\nsh /tmp/s.sh` }), // the "written file" suffix
+    ]) {
+      expect(text).toContain('https://***@example.invalid/')
+      expect(text).not.toMatch(/qhead|qtail|x7x7/)
+    }
+  })
   it('the self-pace gate (sub-agents) keeps its own schedule-surface reading', () => {
     expect(selfPaceDecision('Bash', { command: `sqlite3 ${DB} "UPDATE approvals SET status=1"` }, { cwd: root }).deny).toBe(false)
     expect(selfPaceDecision('Bash', { command: `sqlite3 ${DB} "UPDATE scheduled_tasks SET x=1"` }, { cwd: root }).deny).toBe(true)
