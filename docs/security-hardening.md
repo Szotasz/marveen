@@ -630,9 +630,11 @@ label and no log line. The built-in list:
   `pr view|diff|list|status`, `issue view|list|status`, `run view|list`,
   `release view|list`, `search`, `status`, `repo view`, `gist view`. Not `create`,
   `merge`, `edit` or `checks`;
-- `curl`, unless every address in the call is this machine (`localhost`,
-  `127.x.x.x`, `0.0.0.0`, `[::1]`) and no proxy, config file or remapped address
-  is given;
+- `curl`, unless the call names this machine (`localhost`, `127.x.x.x`,
+  `0.0.0.0`, `[::1]`), every address written with a scheme (`https://...`) is
+  this machine too, and no proxy, config file or remapped address is given. A
+  second address without a scheme (`curl http://localhost/a example.com`) is not
+  seen;
 - `wget`, `ssh`, `yt-dlp`, `lynx`, `w3m`, the `gog`, `himalaya`, `mutt` and
   `neomutt` command lines, and httpie's `http` and `https` where a command starts;
 - `cat`, `head`, `tail`, `less`, `sed`, `awk`, `jq`, `grep`, `rg`, `strings` and
@@ -654,7 +656,16 @@ list still applies and the label says so.
 A labelled command's `stdout` and `stderr` are wrapped in the envelope and the
 rest of the result is kept as it was. The label names the list entry
 (`src=bash:gh`), never the command, and the log record holds neither the command
-nor its output. A command that exits non-zero fires `PostToolUseFailure` instead,
+nor its output: for a forged frame it says how many there were and where they
+stood, with no text around them.
+
+Security tags inside a labelled output are replaced
+(`[[SECURITY_TAG_REMOVED_...]]`), so a diff or a source file that contains such
+tags is **not byte-exact** on the agent's screen. Where the exact text matters (a
+review of this repository, for one), save it to a file outside the listed folders
+and read the file.
+
+A command that exits non-zero fires `PostToolUseFailure` instead,
 where a replacement does not reach the model (measured on Claude Code 2.1.354):
 the hook is wired there for `Bash` as well and adds the label alone.
 
@@ -714,7 +725,7 @@ first as sufficient:
 
 The label quotes nothing back. Its own text is trusted framing, so echoing a
 matched line there would reopen the channel the hook exists to close. Pattern
-names and counts only; the payload itself goes to the log (for the private servers above, only excerpts around a forged frame).
+names and counts only; the payload itself goes to the log (for the private servers above, only excerpts around a forged frame; for `Bash`, only its position).
 
 `envelope_attempted` in the log records which shape the hook tried. It says
 "attempted", never "succeeded": the hook cannot observe the harness's decision,
