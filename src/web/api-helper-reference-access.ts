@@ -159,7 +159,8 @@ function readRuleMayMatch(rule: string, target: string, launch: ApiHelperLaunchC
     : pattern.startsWith('~/') ? join(launch.env.HOME ?? '', pattern.slice(2))
     : resolve(launch.cwd, pattern.replace(/^\//, ''))
   const candidates = new Set([resolve(target), realpathSync(target)])
-  const re = new RegExp(`^${globToRegExpBody(absolute)}$`)
+  // Like the settings globber: case does not count, and a rule that names a folder covers what is in it.
+  const re = new RegExp(`^${globToRegExpBody(absolute.replace(/\/+$/, ''))}(?:/.*)?$`, 'i')
   // An unanchored ** rule may match any component, including real symlink paths.
   if (pattern.startsWith('**')) {
     const suffix = new RegExp(`(?:^|/)${globToRegExpBody(pattern)}$`)
