@@ -269,6 +269,8 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
       person: person ? { id: person.id, name: person.name, role: person.role } : null,
       board_available: !!person && cfg.enabled && !cfg.broken,
       statuses: [...KANBAN_STATUSES],
+      // board-access.json requireProjectAndDue: the new-task form asks for both.
+      require_project_due: cfg.requireProjectAndDue,
       // The agent this person may add vault keys for (people.<id>.vaultAgent), or null: no vault section.
       vault_agent: person && cfg.enabled && !cfg.broken ? person.vaultAgent : null,
       // false: the section shows only "not switched on yet" (per-agent tokens off, or the agent has no own token).

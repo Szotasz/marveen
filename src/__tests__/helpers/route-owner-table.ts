@@ -62,6 +62,8 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "board.ts POST /api/board/cards", cls: "own-check", why: "scoped board: only a board-access.json agent reaches it; the assignee must be inside its person's visible set" },
   { key: "board.ts POST <commentMatch>", cls: "own-check", why: "scoped board: only a visible card; the author is the resolved person, bound server-side" },
   { key: "board.ts POST <moveMatch>", cls: "own-check", why: "scoped board: only a visible card; the actor is the resolved person, bound server-side" },
+  { key: "board.ts POST <cardLabelsMatch>", cls: "own-check", why: "scoped board: only a visible card, and only a label board-access.json shares with the resolved person" },
+  { key: "board.ts DELETE <cardLabelMatch>", cls: "own-check", why: "scoped board: only a visible card, and only a label board-access.json shares with the resolved person" },
   { key: "daily-log.ts POST /api/daily-log", cls: "agent", why: "daily log, append-only" },
   { key: "desktop-lock.ts POST ?", cls: "unreviewed", why: "desktop lock; not reviewed route by route" },
   { key: "desktop-lock.ts DELETE ?", cls: "unreviewed", why: "desktop lock; not reviewed route by route" },
