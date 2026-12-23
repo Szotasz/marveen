@@ -524,7 +524,7 @@ const NPM_EXEC = ['exec', 'exe', 'x']
 const NPM_INIT = ['init', 'ini', 'innit', 'inni', 'inn', 'create', 'creat', 'crea', 'cre', 'cr']
 const NPM_VERBS = [...NPM_EXEC, 'dlx', ...NPM_INIT, 'global']
 const VERBS = { npm: new Set([...NPM_INSTALL.npm, ...NPM_VERBS]), pnpm: new Set([...NPM_INSTALL.pnpm, ...NPM_VERBS]),
-  yarn: new Set([...NPM_INSTALL.yarn, ...NPM_VERBS, 'set', 'policies']), bun: new Set([...NPM_INSTALL.bun, ...NPM_VERBS]),
+  yarn: new Set([...NPM_INSTALL.yarn, ...NPM_VERBS, 'set', 'policies', 'plugin']), bun: new Set([...NPM_INSTALL.bun, ...NPM_VERBS]),
   uv: words('pip tool add run'), pipx: words('install run inject upgrade'), deno: words('run compile x serve bench test install i add cache') }
 // download, wheel and lock run a source package's build too
 const verbsOf = (cmd) => (isPip(cmd) ? words('install download wheel lock') : VERBS[cmd])
@@ -694,8 +694,11 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   if (isNpmish && installing && (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
   if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
     const pos = positionals(args, values)
-    // yarn downloads itself from a URL, or builds itself from a repository, and runs that from then on
-    if (cmd === 'yarn' && /^(?:set version|policies set-version)$/.test(pos.slice(0, 2).join(' '))) return args.find((a) => /:\/\/|^(?:--repository=)?git@/.test(a)) ?? null
+    // yarn downloads itself or a plugin from a URL, or builds it from a repository or a pull request (`from sources`), and
+    // runs that from then on
+    if (cmd === 'yarn' && /^(?:set version|policies set-version|plugin import)$/.test(pos.slice(0, 2).join(' '))) {
+      return args.find((a) => /:\/\/|^(?:--repository=)?git@/.test(a)) ?? (pos.includes('sources') ? 'from sources' : null)
+    }
     if (NPM_INIT.includes(pos[0]) && pos[1] !== undefined) {
       const p = createPkg(pos[1])
       return npmOk(p) ? null : p
