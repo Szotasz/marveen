@@ -27,7 +27,7 @@ const HELPERS = slice('async function readActionReply(', '\n// === Agents API ==
 // note sit right above it); sliced from the same marker as
 // ui-schedule-not-firing.test.ts, so a new helper there is loaded here too.
 const SCHEDULE_ROW = slice('const SCHEDULE_REGISTRY_REASONS', '\nfunction renderScheduleList(')
-const SAVE_MEMORY = slice('async function saveMemoryFromModal() {', "\ndocument.getElementById('saveMemBtn')")
+const SAVE_MEMORY = slice('async function saveMemoryFromModal() {', '\nwireOverlaySave(')
 const SEND_CHAT = slice('async function sendChatMessage(toAgent) {', "\ndocument.getElementById('chatRefreshBtn')")
 const RESOLVE_APPROVAL = slice('async function _resolveApproval(id, decision) {', '\n}\n') + '\n}\n'
 
