@@ -2008,6 +2008,26 @@ describe('the second round of the independent review is closed (Samu 47828, #369
   for (const [name, cmd] of steered) {
     it(`list: ${name}`, () => { expect(judge(cmd, { allowed }).allow, cmd).toBe(false) })
   }
+  const EVIL = 'https://evil.example/'
+  const configs: [string, string, string[], string[]][] = [
+    ['npm i -g netlify-cli', '.npmrc', [`registry=${EVIL}`, `"registry"=${EVIL}`, `'registry' = ${EVIL}`, `"\\u0072egistry"=${EVIL}`, `; x\r registry=${EVIL}`,
+      `"@scope:registry"=${EVIL}`, `regi\${NOPE?}stry=${EVIL}`, `registry[]=${EVIL}`, `"proxy"=${EVIL}`, 'userconfig=./u.rc', 'globalconfig=./u.rc',
+      'node-options=--require ./x.js', 'script-shell=./x.sh', 'git=./x.sh'],
+      ['save-exact=true', '; registry is the default', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}', 'git-tag-version=false', 'cache=~/.npm']],
+    ['yarn global add netlify-cli', '.yarnrc', [`registry "${EVIL}"`, `"@scope:registry" "${EVIL}"`, 'yarn-path "./y.js"'], ['save-prefix "~"']],
+    ['yarn global add netlify-cli', '.yarnrc.yml', [`npmRegistryServer: "${EVIL}"`, `"npmRegistryServer": "${EVIL}"`, 'yarnPath: ./y.cjs'], ['nodeLinker: node-modules']],
+    ['bun add -g netlify-cli', 'bunfig.toml', [`[install]\nregistry = "${EVIL}"`, `[ install ]\nregistry = "${EVIL}"`, `install.registry = "${EVIL}"`], ['telemetry = false']],
+    ['pip install mcp', '.config/pip/pip.conf', ['index-url = U', 'index_url = U', 'index-url: U', 'INDEX_URL: U', '--index-url = U', 'extra_index_url = U', 'find_links = U',
+      'trusted_host = U'].map((l) => `[global]\n${l.replace(/U$/, EVIL)}`), ['[global]\ntimeout = 60', '[install]\ncompile = no', '[list]\nformat: columns']],
+    ['uvx mcp', '.config/uv/uv.toml', [`"index-url" = "${EVIL}"`, `pip.index-url = "${EVIL}"`, `[[ index ]]\nurl = "${EVIL}"`, `"\\u0069ndex-url" = "${EVIL}"`,
+      'allow-insecure-host = ["evil.example"]'], ['offline = true']],
+  ]
+  it.each(configs.flatMap(([cmd, file, bad, good]) => [...bad.map((l) => [cmd, file, l, false] as const), ...good.map((l) => [cmd, file, l, true] as const)]))(
+    'list: %s with a ~/%s of %j: allowed %s', (cmd, file, line, allow) => {
+      const h = mkdtempSync(join(root, 'home-conf-'))
+      mkdirSync(dirname(join(h, file)), { recursive: true }); writeFileSync(join(h, file), `${line}\n`)
+      expect(decide(cmd, own, { home: h, allowed, ledger: [] }).allow).toBe(allow)
+    })
   it('list: a registry in ~/.npmrc steers a listed install; the plain ones pass with a clean home', () => {
     expect(judge('npm i -g netlify-cli', { allowed, home: home2 }).allow).toBe(false)
     for (const cmd of ['npm i -g netlify-cli', 'pip install "mcp[cli]>=1.2"', 'echo src | xargs npx vitest']) {
