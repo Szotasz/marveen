@@ -194,7 +194,7 @@ it (this gate reads none). A secret is:
   the service-account key `~/.config/marveen/google-service-account.json` (every login path of `src/google-api.ts` is
   pinned inside the set by a test that reads that file);
 - `~/.docker/config.json`;
-- by name anywhere: `.env`, `.env.*`, `.credentials.json`, `.claude.json` and `.claude.json.*` (the MCP servers'
+- by name anywhere: `.env`, `.env.*`, the approval bot's token and key, `.credentials.json`, `.claude.json` and `.claude.json.*` (the MCP servers'
   env keys live in the home's copy), `.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`,
   `gcp-oauth.keys.json`, `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519`, `*.pem`, `*.p12`, `*.pfx`, and the sub-agent
   Read() names under any `store/` directory;
