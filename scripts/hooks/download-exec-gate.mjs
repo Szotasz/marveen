@@ -165,6 +165,8 @@ function anyBelow(start, rest) {
 }
 
 const lc = (s) => String(s ?? '').toLowerCase()
+// The program a command word names. corepack installs yarn under a second name too, yarnpkg (its package.json, `bin`).
+const programName = (word) => lc(basename(word)).replace(/^yarnpkg$/, 'yarn')
 const isPip = (c) => /^pip[0-9.]*$/.test(c)
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -641,7 +643,7 @@ function computedSubcommand(word, cmd, args) {
 function computedIn(cmd, args) {
   const values = valuesOf(cmd)
   // the word after these is a subcommand too
-  const nested = { uv: ['pip', 'tool'], yarn: ['global'] }[cmd] ?? []
+  const nested = { uv: ['pip', 'tool'], yarn: ['global', 'set', 'policies', 'plugin'] }[cmd] ?? []
   for (const [k, a] of args.entries()) {
     if (values.has(args[k - 1])) continue
     if (COMPUTED.test(a.startsWith('-') ? a.split('=')[0] : a)) return a
@@ -695,9 +697,9 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
     const pos = positionals(args, values)
     // yarn downloads itself or a plugin from a URL, or builds it from a repository or a pull request (`from sources`), and
-    // runs that from then on
+    // runs that from then on. A computed word there may be such an address, or the word `sources`
     if (cmd === 'yarn' && /^(?:set version|policies set-version|plugin import)$/.test(pos.slice(0, 2).join(' '))) {
-      return args.find((a) => /:\/\/|^(?:--repository=)?git@/.test(a)) ?? (pos.includes('sources') ? 'from sources' : null)
+      return args.find((a) => /:\/\/|^(?:--repository=)?git@/.test(a)) ?? (pos.includes('sources') ? 'from sources' : pos.slice(2).find((a) => COMPUTED.test(a)) ?? null)
     }
     if (NPM_INIT.includes(pos[0]) && pos[1] !== undefined) {
       const p = createPkg(pos[1])
@@ -1440,7 +1442,7 @@ function commandIndexEnv(words) {
 }
 
 // The tools this gate judges, by name anywhere in a text (Samu N6: an unreadable command; H8c: a closed env).
-const JUDGED_TOOL = /\b(?:gh|git|curl|wget|npx|npm|pnpm|pnpx|yarn|bunx?|pip[0-9.]*|pipx|uvx?|python[0-9.]*)\b/
+const JUDGED_TOOL = /\b(?:gh|git|curl|wget|npx|npm|pnpm|pnpx|yarn(?:pkg)?|bunx?|pip[0-9.]*|pipx|uvx?|python[0-9.]*)\b/
 // Samu H8c (#3694, 6th round, card comment 48081): env is closed, not read shape by shape. Its plain forms
 // (NAME=value, -i, -, --ignore-environment, -u NAME, --unset=NAME, --) stay on the usual path. Any other option
 // (-S, --split-string, -P, -C, an unknown one) or a backslash among its words: the gate does not find the command,
@@ -1536,7 +1538,7 @@ function segmentParts(seg) {
     plainDyn.push(flags[k])
   }
   const ci = commandIndexEnv(plain)
-  const cmd = lc(basename(plain[ci] ?? ''))
+  const cmd = programName(plain[ci] ?? '')
   const env = plain.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))
   return { words: plain, ci, cmd, args: plain.slice(ci + 1), dyn: plainDyn.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/'),
     bare: plain[ci] === undefined, globOf, arrayEls }
@@ -2196,7 +2198,7 @@ function innerCommands(p) {
   const as = (words) => {
     if (!words.length) return
     const ci = commandIndexEnv(words)
-    if (words[ci] !== undefined) out.push({ cmd: lc(basename(words[ci])), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w)) })
+    if (words[ci] !== undefined) out.push({ cmd: programName(words[ci]), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w)) })
   }
   if (p.cmd === 'xargs' || p.cmd === 'parallel') {
     let k = 0
@@ -2331,7 +2333,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
     const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
     if (!m || typeof vars[m[1]] !== 'string') continue
     info.varCmd = true
-    if (readVarCmd) { p.cmd = lc(basename(vars[m[1]])); p.path ||= vars[m[1]].includes('/') }
+    if (readVarCmd) { p.cmd = programName(vars[m[1]]); p.path ||= vars[m[1]].includes('/') }
   }
   for (const p of segs) {
     // Samu J17 (card GHCOMMENTMALWAREFU1220): `E=env; $E -S'...'`, a command word this command assigned is read as its value
