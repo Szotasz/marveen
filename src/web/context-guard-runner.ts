@@ -596,12 +596,14 @@ export function handoffPrompt(pctRound: number, handoffPath: string): string {
  * the agent to stop working and wait for the restart; when the context has
  * since dropped well below the threshold (a compaction) the guard stands down,
  * and the agent has to hear that, or it keeps waiting for a restart that will
- * not come.
+ * not come. No restart means no resume prompt either, so the shells it stopped
+ * on the request (STOP_WAITING_SHELLS) are named here.
  */
 export function sizeStandDownPrompt(pctRound: number): string {
   return (
     `[CONTEXT-GUARD] Az átadás-kérés visszavonva: a kontextusod közben ~${pctRound}%-ra esett (tömörítés után), újraindítás nem lesz. ` +
-    `Folytasd a munkát onnan, ahol abbahagytad; a megírt HANDOFF.md maradhat.`
+    `Folytasd a munkát onnan, ahol abbahagytad; a megírt HANDOFF.md maradhat. ` +
+    `Amit a kérésre leállítottál (figyelő, várakozó shell), indítsd újra; az átadóban áll, mire vártál.`
   )
 }
 

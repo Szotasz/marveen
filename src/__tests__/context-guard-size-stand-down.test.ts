@@ -431,6 +431,8 @@ describe('through the real runner', () => {
     expect(h.directives).toHaveLength(2)
     expect(h.directives[1]).toContain('Az átadás-kérés visszavonva')
     expect(h.directives[1]).toContain('~10%')
+    // The request asked for the waiting shells to be stopped; without a restart nothing else tells it to start them again.
+    expect(h.directives[1]).toContain('Amit a kérésre leállítottál (figyelő, várakozó shell), indítsd újra')
     expect(runner.contextGuardDeliveryHold('boni', Date.now())).toBeNull()
     // Cooling down: still nothing more.
     await vi.advanceTimersByTimeAsync(5 * MIN)
