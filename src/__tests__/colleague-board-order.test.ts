@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-// The colleague page (docs/board-access.md, "Colleague login") orders the cards inside a column by priority, then
-// due date (or by the colleague's own drag order), shows the project first with a colour per company prefix, and
+// The colleague page (docs/board-access.md, "Colleague login") orders the cards inside a column by the board's own
+// drag order (or by priority, then due date), shows the project first with a colour per company prefix, and
 // marks a due date that is past or close. The helpers are pure; they are lifted out of web/colleague.js and run here.
 
 const web = (f: string) => readFileSync(join(__dirname, '..', '..', 'web', f), 'utf-8')
@@ -27,14 +27,14 @@ type Card = { id: string; priority?: string; due_date?: number | null; sort_orde
 const helpers = new Function(
   [
     constSource('PRIORITY_RANK'), fnSource('priorityDueCompare'), fnSource('manualCompare'),
-    fnSource('dropSortOrder'), fnSource('dropLeavesBucket'), constSource('PROJECT_HUES'), fnSource('projectHue'),
+    fnSource('dropPlan'), fnSource('dropLeavesBucket'), constSource('PROJECT_HUES'), fnSource('projectHue'),
     fnSource('dueState'),
-    'return { priorityDueCompare, manualCompare, dropSortOrder, dropLeavesBucket, projectHue, dueState }',
+    'return { priorityDueCompare, manualCompare, dropPlan, dropLeavesBucket, projectHue, dueState }',
   ].join('\n'),
 )() as {
   priorityDueCompare: (a: Card, b: Card) => number
   manualCompare: (a: Card, b: Card) => number
-  dropSortOrder: (mode: string, dragged: Card, prev: Card | null, next: Card | null) => number
+  dropPlan: (mode: string, dragged: Card, column: Card[], at: number) => { sort_order: number; shifts: Array<{ id: string; sort_order: number }> }
   dropLeavesBucket: (mode: string, dragged: Card, prev: Card | null, next: Card | null) => boolean
   projectHue: (p: unknown) => number
   dueState: (due: unknown, status: string, nowMs: number) => string | null
@@ -63,13 +63,61 @@ describe('colleague board order', () => {
     expect(helpers.priorityDueCompare({ id: 'a', priority: 'bogus' }, { id: 'b', priority: 'normal' })).toBe(0)
   })
 
-  it('manual: a drop lands between its neighbours, at either end next to the one there, else keeps its own', () => {
+  // The place a drop really gives: the plan's values written to the cards, the column sorted again. Equal values
+  // keep the order they came in, as on the page (a stable sort of the server's list).
+  function dropped(mode: string, column: Card[], dragged: Card, at: number): string[] {
+    const rest = column.filter((c) => c.id !== dragged.id)
+    const plan = helpers.dropPlan(mode, dragged, rest, at)
+    const now = new Map(plan.shifts.map((s) => [s.id, s.sort_order]))
+    now.set(dragged.id, plan.sort_order)
+    const all = column.some((c) => c.id === dragged.id) ? column : [...column, dragged]
+    return all.map((c) => ({ ...c, sort_order: now.get(c.id) ?? c.sort_order }))
+      .sort(mode === 'manual' ? helpers.manualCompare : helpers.priorityDueCompare).map((c) => c.id)
+  }
+  function expected(column: Card[], dragged: Card, at: number): string[] {
+    const ids = column.filter((c) => c.id !== dragged.id).map((c) => c.id)
+    ids.splice(at, 0, dragged.id)
+    return ids
+  }
+
+  it('manual: every drop, from every place to every place, leaves the card where it was dropped', () => {
+    const columns: number[][] = [
+      [0, 0, 0, 0], [1, 2, 3, 4], [0, 0, 1, 1], [1, 1, 1, 2], [-1, 0, 0, 0, 5], [0, 0.5, 0.5, 0.5, 0.75], [3, 3], [0, 0, 0, 0, 0, 0, 0],
+      [1, 1 + Number.EPSILON, 2],
+    ]
+    for (const values of columns) {
+      const column = values.map((v, i): Card => ({ id: 'abcdefg'[i]!, sort_order: v }))
+      for (const card of column) {
+        for (let at = 0; at < column.length; at++) {
+          expect(dropped('manual', column, card, at), `${values} ${card.id} to ${at}`).toEqual(expected(column, card, at))
+        }
+      }
+      const incoming: Card = { id: 'new', sort_order: 7 }
+      for (let at = 0; at <= column.length; at++) {
+        expect(dropped('manual', column, incoming, at), `${values} new to ${at}`).toEqual(expected(column, incoming, at))
+      }
+    }
+  })
+
+  it('manual: only equal neighbours move apart, the shorter side of them, and never past another card', () => {
     const me: Card = { id: 'me', sort_order: 10 }
-    expect(helpers.dropSortOrder('manual', me, { id: 'a', sort_order: 1 }, { id: 'b', sort_order: 3 })).toBe(2)
-    expect(helpers.dropSortOrder('manual', me, { id: 'a', sort_order: 4 }, { id: 'b', sort_order: 4 })).toBe(4.5)
-    expect(helpers.dropSortOrder('manual', me, { id: 'a', sort_order: 4 }, null)).toBe(5)
-    expect(helpers.dropSortOrder('manual', me, null, { id: 'b', sort_order: 4 })).toBe(3)
-    expect(helpers.dropSortOrder('manual', me, null, null)).toBe(10)
+    const col = (...v: number[]): Card[] => v.map((s, i) => ({ id: `c${i}`, sort_order: s }))
+    expect(helpers.dropPlan('manual', me, col(1, 3), 1)).toEqual({ sort_order: 2, shifts: [] })
+    expect(helpers.dropPlan('manual', me, col(4), 1)).toEqual({ sort_order: 5, shifts: [] })
+    expect(helpers.dropPlan('manual', me, col(4), 0)).toEqual({ sort_order: 3, shifts: [] })
+    expect(helpers.dropPlan('manual', me, [], 0)).toEqual({ sort_order: 10, shifts: [] })
+    // -1 | 0, me, 0, 0, 0 : one card on the left moves, and stays above -1.
+    const left = helpers.dropPlan('manual', me, col(-1, 0, 0, 0, 0), 2)
+    expect(left.shifts.map((s) => s.id)).toEqual(['c1'])
+    expect(left.shifts[0]!.sort_order).toBeGreaterThan(-1)
+    expect(left.sort_order).toBeGreaterThan(left.shifts[0]!.sort_order)
+    expect(left.sort_order).toBeLessThan(0)
+    // 0, 0, 0, me, 0 | 1 : one card on the right moves, and stays below 1.
+    const right = helpers.dropPlan('manual', me, col(0, 0, 0, 0, 1), 3)
+    expect(right.shifts.map((s) => s.id)).toEqual(['c3'])
+    expect(right.sort_order).toBeGreaterThan(0)
+    expect(right.shifts[0]!.sort_order).toBeGreaterThan(right.sort_order)
+    expect(right.shifts[0]!.sort_order).toBeLessThan(1)
   })
 
   it('priority_due: only a neighbour of the same priority + due group counts', () => {
@@ -77,13 +125,21 @@ describe('colleague board order', () => {
     const me: Card = { id: 'me', priority: 'high', due_date: due, sort_order: 10 }
     const same = (id: string, so: number): Card => ({ id, priority: 'high', due_date: due, sort_order: so })
     const urgent: Card = { id: 'u', priority: 'urgent', due_date: due, sort_order: 100 }
-    expect(helpers.dropSortOrder('priority_due', me, same('a', 1), same('b', 3))).toBe(2)
+    const low: Card = { id: 'l', priority: 'low', sort_order: -5 }
+    expect(helpers.dropPlan('priority_due', me, [same('a', 1), same('b', 3)], 1).sort_order).toBe(2)
     // Between a foreign card and a same-group card: placed next to the same-group one.
-    expect(helpers.dropSortOrder('priority_due', me, urgent, same('b', 3))).toBe(2)
+    expect(helpers.dropPlan('priority_due', me, [urgent, same('b', 3)], 1).sort_order).toBe(2)
     // Between two foreign cards: keeps its own.
-    expect(helpers.dropSortOrder('priority_due', me, urgent, { id: 'l', priority: 'low', sort_order: -5 })).toBe(10)
+    expect(helpers.dropPlan('priority_due', me, [urgent, low], 1)).toEqual({ sort_order: 10, shifts: [] })
     // Under manual the same foreign neighbour counts.
-    expect(helpers.dropSortOrder('manual', me, urgent, same('b', 3))).toBe(51.5)
+    expect(helpers.dropPlan('manual', me, [same('b', 3), urgent], 1).sort_order).toBe(51.5)
+    // Equal values inside the group: the drop holds, and a card of another group never moves.
+    const zero = (id: string, priority: string): Card => ({ id, priority, due_date: due, sort_order: 0 })
+    const column = [zero('u', 'urgent'), zero('a', 'high'), zero('b', 'high'), zero('c', 'high'), zero('n', 'normal')]
+    for (const at of [1, 2, 3, 4]) {
+      expect(dropped('priority_due', column, me, at)).toEqual(expected(column, me, at))
+      for (const s of helpers.dropPlan('priority_due', me, column, at).shifts) expect(['a', 'b', 'c']).toContain(s.id)
+    }
   })
 
   it('priority_due: a drop above a more urgent card or below a less urgent one is reported as a jump back', () => {
@@ -128,13 +184,13 @@ describe('colleague board page wiring', () => {
   it('both views sort each status through sortedIn', () => {
     expect(fnSource('renderList')).toContain('sortedIn(cards, s)')
     expect(fnSource('renderColumns')).toContain('sortedIn(cards, s)')
-    expect(fnSource('sortedIn')).toContain("sortMode === 'manual' ? manualCompare : priorityDueCompare")
+    expect(fnSource('sortedIn')).toContain("sortMode === 'priority_due' ? priorityDueCompare : manualCompare")
   })
 
-  it('the sort choice is stored per browser; anything but manual is the priority + due default', () => {
+  it('the sort choice is stored per browser; anything but priority_due is the own order, the default', () => {
     expect(js).toContain("const SORT_KEY = 'marveen.colleague.sort'")
-    expect(js).toContain("let sortMode = 'priority_due'")
-    expect(js).toContain("if (localStorage.getItem(SORT_KEY) === 'manual') sortMode = 'manual'")
+    expect(js).toContain("let sortMode = 'manual'")
+    expect(js).toContain("if (localStorage.getItem(SORT_KEY) === 'priority_due') sortMode = 'priority_due'")
     expect(html).toContain('id="cb-sort"')
     expect(html).toContain('<option value="priority_due"')
     expect(html).toContain('<option value="manual"')
@@ -151,18 +207,22 @@ describe('colleague board page wiring', () => {
     for (let i = 0; i < 6; i++) expect(html).toContain(`.cb-proj-${i} {`)
   })
 
-  it('the new-task form requires a project and a due date, and sends both', () => {
-    expect(html).toMatch(/id="cb-new-project"[^>]*required/)
-    expect(html).toMatch(/id="cb-new-due"[^>]*required/)
+  it('the new-task form leaves project and due date optional unless the owner asks for both', () => {
+    expect(html).toContain('id="cb-new-project"')
+    expect(html).toContain('id="cb-new-due"')
+    expect(html).not.toMatch(/id="cb-new-project"[^>]*required/)
+    expect(html).not.toMatch(/id="cb-new-due"[^>]*required/)
     expect(html).toContain('<datalist id="cb-new-projects"></datalist>')
-    expect(js).toContain("if (!project || !due) { msg('cb-new-msg', t('colleague.new.required'), 'err'); return }")
-    expect(js).toContain('body.project = project')
-    expect(js).toContain('body.due_date = due')
+    expect(fnSource('enter')).toContain("$('cb-new-project').required = $('cb-new-due').required = data.require_project_due === true")
+    expect(js).toContain("if (me && me.require_project_due && (!project || !due)) { msg('cb-new-msg', t('colleague.new.required'), 'err'); return }")
+    expect(js).toContain('if (project) body.project = project')
+    expect(js).toContain('if (due) body.due_date = due')
   })
 
-  it('move() sends sort_order only when it is a finite number', () => {
+  it('move() sends the place of a drop, and the shifts only when there are any', () => {
     const body = fnSource('move')
-    expect(body).toContain("if (typeof sortOrder === 'number' && Number.isFinite(sortOrder)) body.sort_order = sortOrder")
+    expect(body).toContain('if (place && Number.isFinite(place.sort_order)) {')
+    expect(body).toContain('if (place.shifts.length) body.shifts = place.shifts')
   })
 
   it('every new text key exists in both languages', () => {

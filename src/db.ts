@@ -4482,6 +4482,12 @@ export interface MoveKanbanCardOptions {
   // Stored in done_evidence with the move, in the same statement. Only
   // honoured when the move goes to done; a move elsewhere leaves it alone.
   evidence?: string
+  // New sort_order values for other cards of the TARGET column, written with
+  // the move: a drop between two cards with the same sort_order has no value
+  // to take until they move apart. Only the place changes, so updated_at stays
+  // (the neighbours were not worked on); a card that has left the column since
+  // is skipped.
+  shifts?: readonly { id: string; sort_order: number }[]
 }
 
 export function moveKanbanCard(
@@ -4529,6 +4535,10 @@ export function moveKanbanCard(
       ? db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=?`).run(...setArgs, id)
       : db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=? AND status=?`).run(...setArgs, id, expected)
     ).changes > 0
+    if (changed && opts?.shifts?.length) {
+      const shift = db.prepare('UPDATE kanban_cards SET sort_order=? WHERE id=? AND status=? AND archived_at IS NULL')
+      for (const s of opts.shifts) shift.run(s.sort_order, s.id, status)
+    }
     if (changed && leavesWaiting) clearKanbanWaitReasonOnLeave(id, row?.wait_kind)
     if (changed) touchAncestorChain(row?.parent_id, now, id)
     // With the guard, a successful UPDATE proves the status WAS `expected` at

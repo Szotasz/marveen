@@ -3,7 +3,7 @@
 // colleague cookie the login sets; nothing is kept in browser storage except the
 // dashboard's language choice (marveen.lang), read, never written, and this
 // page's view choice (marveen.colleague.view: 'columns' or 'list') and order
-// (marveen.colleague.sort: 'priority_due' or 'manual'), per-browser
+// (marveen.colleague.sort: 'manual' or 'priority_due'), per-browser
 // conveniences. Every value from the server goes in through textContent.
 (function () {
   'use strict'
@@ -99,19 +99,40 @@
     return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)
   }
 
-  // The sort_order for a card dropped between prev and next (the cards around the drop point, either may be
-  // missing). In 'manual' every card counts. In 'priority_due' only a neighbour of the dragged card's own
-  // priority + due bucket counts: a foreign card's sort_order says nothing about this bucket, and a drop cannot
-  // lift a card over priority or due date. Without a usable neighbour the card keeps its own sort_order.
-  function dropSortOrder(mode, dragged, prev, next) {
+  // Where a drop puts the dragged card. column: the cards of the target column in their shown order (the ones a
+  // filter hides too), without the dragged card; at: the index it is dropped at. Returns { sort_order, shifts }.
+  // In 'manual' every card counts. In 'priority_due' only a neighbour of the dragged card's own priority + due
+  // bucket counts: a foreign card's sort_order says nothing about this bucket, and a drop cannot lift a card over
+  // priority or due date. Without a usable neighbour the card keeps its own sort_order.
+  // Between two cards with the SAME sort_order there is no value to take, so the cards of that run on the shorter
+  // side of the drop point move apart: shifts lists their new values ([] in every other case). They stay strictly
+  // between the run and the next different value, so no card outside the run changes place.
+  function dropPlan(mode, dragged, column, at) {
     const bucket = (c) => ({ priority: c.priority, due_date: c.due_date, sort_order: 0 })
-    const usable = (c) => c && c.id !== dragged.id && (mode === 'manual' || priorityDueCompare(bucket(c), bucket(dragged)) === 0)
-    const so = (c) => (usable(c) && Number.isFinite(Number(c.sort_order)) ? Number(c.sort_order) : null)
+    const usable = (c) => !!c && (mode === 'manual' || priorityDueCompare(bucket(c), bucket(dragged)) === 0)
+    const so = (c) => Number(c.sort_order) || 0
+    const prev = column[at - 1], next = column[at]
+    if (!usable(prev) && !usable(next)) return { sort_order: so(dragged), shifts: [] }
+    if (!usable(next)) return { sort_order: so(prev) + 1, shifts: [] }
+    if (!usable(prev)) return { sort_order: so(next) - 1, shifts: [] }
     const p = so(prev), n = so(next)
-    if (p !== null && n !== null) return p === n ? p + 0.5 : (p + n) / 2
-    if (p !== null) return p + 1
-    if (n !== null) return n - 1
-    return Number.isFinite(Number(dragged.sort_order)) ? Number(dragged.sort_order) : 0
+    const mid = (p + n) / 2
+    if (mid > p && mid < n) return { sort_order: mid, shifts: [] }
+    let from = at, to = at
+    while (usable(column[from - 1]) && so(column[from - 1]) === p) from--
+    while (usable(column[to]) && so(column[to]) === n) to++
+    const left = at - from <= to - at
+    const run = left ? column.slice(from, at) : column.slice(at, to)
+    const beyond = left ? column[from - 1] : column[to]
+    const size = run.length + 1
+    // The free interval next to the run: up to the next different value, or one per card at the end of the column.
+    const lo = left ? (usable(beyond) ? so(beyond) : p - size - 1) : n
+    const hi = left ? p : (usable(beyond) ? so(beyond) : n + size + 1)
+    const value = (i) => lo + ((hi - lo) * (i + 1)) / (size + 1)
+    return {
+      sort_order: value(left ? size - 1 : 0),
+      shifts: run.map((c, i) => ({ id: c.id, sort_order: value(left ? i : i + 1) })),
+    }
   }
 
   // True when, under 'priority_due', the drop point is outside the dragged card's own priority + due group (below
@@ -124,9 +145,6 @@
     return false
   }
 
-  // A project that looks like an offer or project number (letters, then a digit: ELSYS2026/P-281, PAB2026/A-12)
-  // gets a colour picked by its leading letters, so every number of one company shares a colour without the page
-  // knowing any company. A plain category (no digit) stays neutral. Returns 0..5, or -1 for neutral.
   // The pieces of a text as plain strings and links: only http(s) URLs become links, and the punctuation that
   // usually closes a sentence after a URL stays text. Returns [{ text }] and [{ url }] in order.
   function linkParts(text) {
@@ -188,6 +206,9 @@
     return day <= end
   }
 
+  // A project that looks like an offer or project number (letters, then a digit: ELSYS2026/P-281, PAB2026/A-12)
+  // gets a colour picked by its leading letters, so every number of one company shares a colour without the page
+  // knowing any company. A plain category (no digit) stays neutral. Returns 0..5, or -1 for neutral.
   const PROJECT_HUES = 6
   function projectHue(project) {
     if (typeof project !== 'string') return -1
@@ -229,6 +250,7 @@
     me = data
     $('cb-login').hidden = true
     $('cb-app').hidden = false
+    $('cb-new-project').required = $('cb-new-due').required = data.require_project_due === true
     $('cb-who').textContent = t('colleague.who', { name: (data.person && data.person.name) || data.username })
     if (!data.board_available) msg('cb-fatal', t('colleague.login.unavailable'), 'err')
     else { msg('cb-fatal', ''); load() }
@@ -328,14 +350,15 @@
   try { if (localStorage.getItem(VIEW_KEY) === 'list') view = 'list' } catch { /* storage blocked */ }
   let lastCards = []
 
-  // The order inside a column: 'priority_due' (the default: priority, then due date, then the manual order) or
-  // 'manual' (the order the cards were dragged into). An unreadable or unknown stored value is the default.
+  // The order inside a column: 'manual' (the default: the order the cards were dragged into, so an update does not
+  // re-sort a board, as on the owner's kanban) or 'priority_due' (priority, then due date, then the manual order).
+  // An unreadable or unknown stored value is the default.
   const SORT_KEY = 'marveen.colleague.sort'
-  let sortMode = 'priority_due'
-  try { if (localStorage.getItem(SORT_KEY) === 'manual') sortMode = 'manual' } catch { /* storage blocked */ }
+  let sortMode = 'manual'
+  try { if (localStorage.getItem(SORT_KEY) === 'priority_due') sortMode = 'priority_due' } catch { /* storage blocked */ }
 
   function setSort(v) {
-    sortMode = v === 'manual' ? 'manual' : 'priority_due'
+    sortMode = v === 'priority_due' ? 'priority_due' : 'manual'
     try { localStorage.setItem(SORT_KEY, sortMode) } catch { /* storage blocked: the choice lasts for this page only */ }
     render(lastCards)
   }
@@ -381,7 +404,7 @@
   }
 
   function sortedIn(cards, status) {
-    return cards.filter((c) => c.status === status).sort(sortMode === 'manual' ? manualCompare : priorityDueCompare)
+    return cards.filter((c) => c.status === status).sort(sortMode === 'priority_due' ? priorityDueCompare : manualCompare)
   }
 
   // The new-task form offers the projects already on the person's cards, so the same number is typed the same way.
@@ -482,20 +505,24 @@
       const d = dragged
       dragged = null
       if (!d) return
-      const byId = (box) => (box ? lastCards.find((c) => c.id === box.dataset.id) || null : null)
       const nextBox = dropBefore(body, e.clientY)
+      // Dropped back where it was: nothing to send.
+      if (d.card.status === status && d.box.nextElementSibling === nextBox) return
       const boxes = [...body.querySelectorAll('.cb-task:not(.dragging)')]
       const prevBox = nextBox ? boxes[boxes.indexOf(nextBox) - 1] || null : boxes[boxes.length - 1] || null
-      const prev = byId(prevBox), next = byId(nextBox)
-      const so = dropSortOrder(sortMode, d.card, prev, next)
+      // The whole column, with the cards a filter hides: right before the next shown card, or right after the last.
+      const column = sortedIn(lastCards, status).filter((c) => c.id !== d.card.id)
+      const indexOf = (box) => column.findIndex((c) => c.id === box.dataset.id)
+      const at = nextBox ? indexOf(nextBox) : prevBox ? indexOf(prevBox) + 1 : column.length
+      const prev = column[at - 1] || null, next = column[at] || null
+      const { sort_order: so, shifts } = dropPlan(sortMode, d.card, column, at)
       // Under 'priority_due' a card cannot be dropped above a more urgent group or below a less urgent one: it goes
       // back to its own group. Say so, so the jump back does not look like a failed drag.
       const jumpsBack = dropLeavesBucket(sortMode, d.card, prev, next)
       if (jumpsBack) msg('cb-fatal', t('colleague.sort.jump_back'), 'ok')
-      // Dropped back where it was: nothing to send.
-      if (d.card.status === status && so === Number(d.card.sort_order)) return
+      if (d.card.status === status && !shifts.length && so === Number(d.card.sort_order)) return
       d.sel.value = status
-      move(d.card, status, d.sel, so, jumpsBack ? t('colleague.sort.jump_back') : '')
+      move(d.card, status, d.sel, { sort_order: so, shifts }, jumpsBack ? t('colleague.sort.jump_back') : '')
     })
   }
 
@@ -571,7 +598,7 @@
       box.draggable = !(e.target instanceof Element && e.target.closest('select, input, textarea, button, a, .cb-detail'))
     })
     box.addEventListener('dragstart', (e) => {
-      dragged = { card: c, sel }
+      dragged = { card: c, sel, box }
       e.dataTransfer.effectAllowed = 'move'
       try { e.dataTransfer.setData('text/plain', c.id) } catch { /* some browsers refuse; the drag still works */ }
       box.classList.add('dragging')
@@ -655,12 +682,15 @@
     detail.append(form, out)
   }
 
-  // sortOrder: the position of a drop (dropSortOrder); without it (the select) the card keeps its own place.
+  // place: the position of a drop (dropPlan); without it (the select) the card keeps its own place.
   // note: shown after a successful move instead of clearing the message line.
-  async function move(card, status, sel, sortOrder, note) {
+  async function move(card, status, sel, place, note) {
     sel.disabled = true
     const body = { status }
-    if (typeof sortOrder === 'number' && Number.isFinite(sortOrder)) body.sort_order = sortOrder
+    if (place && Number.isFinite(place.sort_order)) {
+      body.sort_order = place.sort_order
+      if (place.shifts.length) body.shifts = place.shifts
+    }
     const r = await api('POST', `/api/board/cards/${encodeURIComponent(card.id)}/move`, body)
     sel.disabled = false
     if (sessionLost(r)) return
@@ -707,14 +737,14 @@
     const body = { title: $('cb-new-title').value.trim(), priority: $('cb-new-priority').value }
     const desc = $('cb-new-desc').value.trim()
     if (desc) body.description = desc
-    // Project and due date are required here (the form's required attributes say so first): a card has to say
-    // what it belongs to and by when, or it cannot be ordered. The API itself keeps both optional for agents.
+    // Project and due date are optional, unless the owner asks for both (requireProjectAndDue in board-access.json;
+    // enter() sets the form's required attributes). The API itself keeps both optional.
     const project = $('cb-new-project').value.trim()
     const due = $('cb-new-due').value
     if (!body.title) return
-    if (!project || !due) { msg('cb-new-msg', t('colleague.new.required'), 'err'); return }
-    body.project = project
-    body.due_date = due
+    if (me && me.require_project_due && (!project || !due)) { msg('cb-new-msg', t('colleague.new.required'), 'err'); return }
+    if (project) body.project = project
+    if (due) body.due_date = due
     const r = await api('POST', '/api/board/cards', body)
     if (sessionLost(r)) return
     if (!r.ok) { msg('cb-new-msg', (r.data && r.data.error) || t('colleague.err.generic', { code: r.status }), 'err'); return }

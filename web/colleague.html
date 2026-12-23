@@ -118,8 +118,8 @@
         <button class="cb-btn" id="cb-view-list" type="button" aria-pressed="false" data-i18n="colleague.view.list">Lista</button>
       </div>
       <select class="cb-input" id="cb-sort" data-i18n-aria="colleague.sort.label" data-i18n-title="colleague.sort.label">
-        <option value="priority_due" data-i18n="colleague.sort.priority_due">Sürgősség és határidő</option>
         <option value="manual" data-i18n="colleague.sort.manual">Saját sorrend</option>
+        <option value="priority_due" data-i18n="colleague.sort.priority_due">Sürgősség és határidő</option>
       </select>
       <button class="cb-btn" id="cb-refresh" type="button" data-i18n="colleague.refresh">Frissítés</button>
       <button class="cb-btn" id="cb-logout" type="button" data-i18n="colleague.logout">Kilépés</button>
@@ -140,11 +140,11 @@
       <h2 data-i18n="colleague.new.title">Új feladat</h2>
       <form id="cb-new-form">
         <div class="cb-row">
-          <input class="cb-input cb-project" id="cb-new-project" list="cb-new-projects" maxlength="200" required data-i18n-placeholder="colleague.new.project" data-i18n-aria="colleague.new.project" data-i18n-title="colleague.new.project_hint">
+          <input class="cb-input cb-project" id="cb-new-project" list="cb-new-projects" maxlength="200" data-i18n-placeholder="colleague.new.project" data-i18n-aria="colleague.new.project" data-i18n-title="colleague.new.project_hint">
           <datalist id="cb-new-projects"></datalist>
           <input class="cb-input cb-title" id="cb-new-title" maxlength="300" required data-i18n-placeholder="colleague.new.title_label" data-i18n-aria="colleague.new.title_label">
           <select class="cb-input" id="cb-new-priority" data-i18n-aria="colleague.new.priority"></select>
-          <input class="cb-input" id="cb-new-due" type="date" required data-i18n-aria="colleague.new.due" data-i18n-title="colleague.new.due">
+          <input class="cb-input" id="cb-new-due" type="date" data-i18n-aria="colleague.new.due" data-i18n-title="colleague.new.due">
           <button class="cb-btn primary" type="submit" data-i18n="colleague.new.submit">Létrehozás</button>
         </div>
         <textarea class="cb-input" id="cb-new-desc" maxlength="10000" style="margin-top:8px" data-i18n-placeholder="colleague.new.description" data-i18n-aria="colleague.new.description"></textarea>

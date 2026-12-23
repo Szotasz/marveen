@@ -339,7 +339,7 @@ describe('colleague login end to end', () => {
     const cookie = cookieFrom(await login('alice'))
     const me = await http_('GET', '/api/colleague/me', { cookie })
     expect(me.status).toBe(200)
-    expect(me.body).toMatchObject({ username: 'alice', person: { id: 'alice', name: 'Alice', role: 'self' }, board_available: true })
+    expect(me.body).toMatchObject({ username: 'alice', person: { id: 'alice', name: 'Alice', role: 'self' }, board_available: true, require_project_due: false })
     const out = await http_('POST', '/api/colleague/logout', { cookie })
     expect(out.status).toBe(200)
     expect(out.headers['Set-Cookie']).toContain('Max-Age=0')

@@ -464,6 +464,50 @@ describe('/api/board routes', () => {
     expect(getKanbanCard('c-alice')!.sort_order).toBe(2.5)
   })
 
+  // A drop between two cards with the same sort_order: the neighbours that make room come with the move.
+  it('move: shifts reorder other visible cards of the column with the move, and only their place', async () => {
+    const mk = (id: string, assignee: string, status: string) => {
+      createKanbanCard({ id, title: id, assignee })
+      getDb().prepare('UPDATE kanban_cards SET status = ?, sort_order = 0, updated_at = 1000 WHERE id = ?').run(status, id)
+    }
+    mk('s-a', 'alice', 'waiting'); mk('s-b', 'alice', 'waiting'); mk('s-other', 'alice', 'planned'); mk('s-dave', 'dave', 'waiting')
+    getDb().prepare("UPDATE kanban_cards SET status = 'waiting', sort_order = 0 WHERE id = 'c-alice'").run()
+    const move = (shifts: unknown) => call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting', sort_order: -1, shifts } })
+
+    const bad: unknown[] = ['x', {}, [null], [{ id: 's-a' }], [{ id: 's-a', sort_order: '1' }], [{ id: 's-a', sort_order: 1e13 }],
+      [{ id: 's-a', sort_order: 1, status: 'done' }], [{ id: 's-a', sort_order: 1 }, { id: 's-a', sort_order: 2 }], [{ id: 'c-alice', sort_order: 1 }],
+      Array.from({ length: 501 }, (_, i) => ({ id: `x${i}`, sort_order: i }))]
+    for (const b of bad) {
+      const r = await move(b)
+      expect(r.status, JSON.stringify(b).slice(0, 80)).toBe(400)
+      expect(r.body.error).toMatch(/shifts/)
+    }
+    // Another person's card and a missing one: the same 404. A card of another column: the caller's list is old.
+    expect((await move([{ id: 's-a', sort_order: -2 }, { id: 's-dave', sort_order: -3 }])).status).toBe(404)
+    expect((await move([{ id: 's-a', sort_order: -2 }, { id: 'nope', sort_order: -3 }])).status).toBe(404)
+    expect((await move([{ id: 's-a', sort_order: -2 }, { id: 's-other', sort_order: -3 }])).status).toBe(409)
+    for (const id of ['s-a', 's-dave', 's-other', 'c-alice']) expect(getKanbanCard(id)!.sort_order, id).toBe(0)
+
+    expect((await move([{ id: 's-a', sort_order: -2 }])).status).toBe(200)
+    expect(getKanbanCard('c-alice')!.sort_order).toBe(-1)
+    expect(getKanbanCard('s-a')!).toMatchObject({ sort_order: -2, status: 'waiting', updated_at: 1000 })
+    expect(getKanbanCard('s-b')!.sort_order).toBe(0)
+  })
+
+  it('move: an agent close held at testing does not reorder the done column', async () => {
+    createKanbanCard({ id: 's-done', title: 'done one', assignee: 'alice' })
+    getDb().prepare("UPDATE kanban_cards SET status = 'done', sort_order = 0 WHERE id = 's-done'").run()
+    const r = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'done', sort_order: -1, shifts: [{ id: 's-done', sort_order: -2 }] } })
+    expect(r.body).toMatchObject({ ok: false, status: 'testing' })
+    expect(getKanbanCard('s-done')!.sort_order).toBe(0)
+  })
+
+  it('requireProjectAndDue is off unless literal true', () => {
+    expect(normaliseBoardAccess(RAW).requireProjectAndDue).toBe(false)
+    expect(normaliseBoardAccess({ ...RAW, requireProjectAndDue: true }).requireProjectAndDue).toBe(true)
+    for (const v of ['true', 1, {}, [], null, false]) expect(normaliseBoardAccess({ ...RAW, requireProjectAndDue: v }).requireProjectAndDue).toBe(false)
+  })
+
   it('a reorder inside the done column is not a closing: an agent is not held at testing for it', async () => {
     getDb().prepare("UPDATE kanban_cards SET status = 'done', sort_order = 1 WHERE id = 'c-alice'").run()
     const r = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'done', sort_order: 4 } })
@@ -550,6 +594,12 @@ describe('shared labels (board-access.json sharedLabels)', () => {
     expect(sharedLabelsFor(c, 'dave', all)).toEqual([])
     expect(sharedLabelsFor(c, 'ghost', all)).toEqual([])
     expect(sharedLabelsFor(cfg(), 'alice', all)).toEqual([]) // no sharedLabels at all: nothing shared
+    // Present but not a list: an empty list, never the default.
+    for (const bad of [null, 'c', 'Offer', 5, true, {}, { 0: 'c' }]) {
+      const m = normaliseBoardAccess({ ...RAW, sharedLabels: ['site', 'a'], people: { ...RAW.people, bob: { ...RAW.people.bob, sharedLabels: bad } } })
+      expect(sharedLabelsFor(m, 'bob', all), JSON.stringify(bad)).toEqual([])
+      expect(sharedLabelsFor(m, 'alice', all).map((l) => l.id)).toEqual(['a', 'b'])
+    }
   })
 
   it('the list and the card show only the shared labels; the response names the shared set', async () => {

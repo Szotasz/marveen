@@ -3483,7 +3483,7 @@ window._i18n.hu = {
   'colleague.card.open': 'Részletek',
   'colleague.card.close': 'Bezárás',
   'colleague.card.labels': 'Címkék',
-  'colleague.card.drive': 'Drive-mappa',
+  'colleague.card.drive': 'Drive-link',
   'colleague.err.conflict': 'Valaki közben módosította ezt a feladatot. Frissítettem a listát.',
   'colleague.err.session': 'A munkamenet lejárt. Lépj be újra.',
   'colleague.err.generic': 'Nem sikerült ({code}).',

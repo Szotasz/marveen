@@ -3481,7 +3481,7 @@ window._i18n.en = {
   'colleague.card.open': 'Details',
   'colleague.card.close': 'Close',
   'colleague.card.labels': 'Labels',
-  'colleague.card.drive': 'Drive folder',
+  'colleague.card.drive': 'Drive link',
   'colleague.err.conflict': 'Someone changed this task in the meantime. The list was refreshed.',
   'colleague.err.session': 'Your session has ended. Please sign in again.',
   'colleague.err.generic': 'That did not work ({code}).',

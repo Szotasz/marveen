@@ -16,12 +16,16 @@
 //     "people": { "<personId>": { "name": "...", "assignees": ["..."], "role": "self|lead|all",
 //                                 "reports": ["<personId>"], "senderIds": ["<chat sender id>"] } },
 //     "agents": { "<agentId>": { "people": ["<personId>"] } },
-//     "sharedLabels": ["<label id or name>"] }
+//     "sharedLabels": ["<label id or name>"],
+//     "requireProjectAndDue": false }
+//
+// requireProjectAndDue: literal true makes the colleague page's new-task form ask for a
+// project and a due date; anything else leaves both optional. The API keeps them optional.
 //
 // Shared labels: the owner keeps ONE label set (the kanban `labels` table) and shares
 // a part of it with the colleague board. `sharedLabels` at the top is the default for
 // everyone; a person's own `sharedLabels` list replaces it for that person (an empty
-// list shares nothing). An entry is a label id or a label name (case-insensitive);
+// list shares nothing, and so does a value that is present but not a list). An entry is a label id or a label name (case-insensitive);
 // an entry that names no label is ignored. A colleague sees only the shared labels
 // of a card and may put on or take off only those; the rest stay on the card,
 // unseen, and the colleague board never creates or recolours a label.
@@ -78,6 +82,8 @@ export interface BoardAccessConfig {
   agents: Map<string, string[]>
   /** The default shared-label list (label ids or names); a person's own list replaces it. */
   sharedLabels: string[]
+  /** The colleague page's new-task form requires a project and a due date. Off unless literal true. */
+  requireProjectAndDue: boolean
 }
 
 const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/
@@ -85,7 +91,7 @@ const TEXT_MAX = 200
 const LIST_MAX = 200
 
 export function defaultBoardAccess(): BoardAccessConfig {
-  return { enabled: false, broken: false, people: new Map(), agents: new Map(), sharedLabels: [] }
+  return { enabled: false, broken: false, people: new Map(), agents: new Map(), sharedLabels: [], requireProjectAndDue: false }
 }
 
 function brokenBoardAccess(): BoardAccessConfig {
@@ -140,7 +146,8 @@ export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
       reports: stringList(p.reports),
       senderIds: stringList(p.senderIds, { allowNumbers: true }),
       vaultAgent: typeof p.vaultAgent === 'string' && VAULT_AGENT_RE.test(p.vaultAgent.trim()) ? p.vaultAgent.trim() : null,
-      sharedLabels: Array.isArray(p.sharedLabels) ? stringList(p.sharedLabels) : null,
+      // Present but not a list: an empty list (shares nothing), not the default.
+      sharedLabels: p.sharedLabels === undefined ? null : stringList(p.sharedLabels),
     })
   }
   // Second pass: references must name a known person (exact id), never itself.
@@ -156,6 +163,7 @@ export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
     out.agents.set(agentId, people)
   }
   out.sharedLabels = stringList(raw.sharedLabels)
+  out.requireProjectAndDue = raw.requireProjectAndDue === true
   return out
 }
 

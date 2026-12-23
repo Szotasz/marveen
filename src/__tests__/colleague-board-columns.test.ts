@@ -29,10 +29,11 @@ describe('colleague board columns', () => {
   it('a drop moves the card through move(), with the card\'s own select and the drop point\'s sort_order', () => {
     const body = fnBody(js, 'function wireDrop(body, status)')
     expect(body).toContain('d.sel.value = status')
-    expect(body).toMatch(/move\(d\.card, status, d\.sel, so, /)
-    expect(body).toContain('dropSortOrder(sortMode, d.card, prev, next)')
+    expect(body).toMatch(/move\(d\.card, status, d\.sel, \{ sort_order: so, shifts \}, /)
+    expect(body).toContain('dropPlan(sortMode, d.card, column, at)')
     // Dropped back where it was (same column, same position): nothing is sent.
-    expect(body).toContain('d.card.status === status && so === Number(d.card.sort_order)')
+    expect(body).toContain('d.card.status === status && d.box.nextElementSibling === nextBox')
+    expect(body).toContain('d.card.status === status && !shifts.length && so === Number(d.card.sort_order)')
   })
 
   it('a card is draggable, but not while the pointer is on one of its controls', () => {

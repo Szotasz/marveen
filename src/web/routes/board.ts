@@ -45,9 +45,29 @@ const PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const
 const NOT_FOUND = 'card not found'
 
 const CREATE_FIELDS = ['title', 'description', 'assignee', 'priority', 'due_date', 'project'] as const
-const MOVE_FIELDS = ['status', 'evidence', 'sort_order'] as const
+const MOVE_FIELDS = ['status', 'evidence', 'sort_order', 'shifts'] as const
 // sort_order is a REAL column; a value this far out is a client bug, not a position.
 const SORT_ORDER_MAX = 1e12
+const SHIFTS_MAX = 500
+
+function isSortOrder(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= SORT_ORDER_MAX
+}
+
+/** The `shifts` of a move: at most SHIFTS_MAX { id, sort_order } entries, each card once, never the moved card. */
+function parseShifts(v: unknown, movedId: string): Array<{ id: string; sort_order: number }> | null {
+  if (!Array.isArray(v) || v.length > SHIFTS_MAX) return null
+  const seen = new Set<string>([movedId])
+  const out: Array<{ id: string; sort_order: number }> = []
+  for (const s of v as unknown[]) {
+    if (s === null || typeof s !== 'object') return null
+    const { id, sort_order, ...rest } = s as Record<string, unknown>
+    if (typeof id !== 'string' || seen.has(id) || !isSortOrder(sort_order) || Object.keys(rest).length) return null
+    seen.add(id)
+    out.push({ id, sort_order })
+  }
+  return out
+}
 const COMMENT_FIELDS = ['content'] as const
 const LABEL_FIELDS = ['label_id'] as const
 // One answer for a label that does not exist and one that is not shared with this person.
@@ -466,11 +486,28 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     // status change from the select used to reset it to 0, which threw away the order the owner set on the kanban.
     let sortOrder = Number.isFinite(card.sort_order) ? card.sort_order : 0
     if (body.sort_order !== undefined && body.sort_order !== null) {
-      if (typeof body.sort_order !== 'number' || !Number.isFinite(body.sort_order) || Math.abs(body.sort_order) > SORT_ORDER_MAX) {
+      if (!isSortOrder(body.sort_order)) {
         json(res, { error: `sort_order must be a finite number between -${SORT_ORDER_MAX} and ${SORT_ORDER_MAX}` }, 400)
         return true
       }
       sortOrder = body.sort_order
+    }
+    // The other cards of the target column that make room for this one (a drop between equal sort_order values).
+    // Each must be visible to the person, with the same 404 as the moved card; one that is no longer in the column
+    // means the caller's picture is old, so nothing is written.
+    let shifts: Array<{ id: string; sort_order: number }> = []
+    if (body.shifts !== undefined && body.shifts !== null) {
+      const parsed = parseShifts(body.shifts, card.id)
+      if (!parsed) {
+        json(res, { error: `shifts must be a list of at most ${SHIFTS_MAX} { id, sort_order } entries, each other card once, sort_order between -${SORT_ORDER_MAX} and ${SORT_ORDER_MAX}` }, 400)
+        return true
+      }
+      for (const s of parsed) {
+        const other = getKanbanCard(s.id)
+        if (!other || other.archived_at != null || !cardVisible(p.visible, other)) { json(res, { error: NOT_FOUND }, 404); return true }
+        if (other.status !== status) { json(res, { error: 'status_conflict', id: other.id, current_status: other.status }, 409); return true }
+      }
+      shifts = parsed
     }
     const evidence = typeof body.evidence === 'string' && body.evidence.trim() ? body.evidence : undefined
     // A colleague session is the human writer: the actor on the status event is colleague:<account> (the form
@@ -483,7 +520,7 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     const needsEvidence = status === 'done' && card.status !== 'done' && !evidence && p.humanAccount === undefined
     const effectiveStatus: KanbanCard['status'] = needsEvidence ? 'testing' : status
     // Compare-and-set on the status this request saw: a concurrent change answers 409, never a blind overwrite.
-    if (!moveKanbanCard(card.id, effectiveStatus, sortOrder, actor, { expectedStatus: card.status, ...(evidence ? { evidence } : {}) })) {
+    if (!moveKanbanCard(card.id, effectiveStatus, sortOrder, actor, { expectedStatus: card.status, ...(evidence ? { evidence } : {}), ...(shifts.length && effectiveStatus === status ? { shifts } : {}) })) {
       const now = getKanbanCard(card.id)
       if (!now || now.archived_at != null || !cardVisible(p.visible, now)) { json(res, { error: NOT_FOUND }, 404); return true }
       json(res, { error: 'status_conflict', current_status: now.status }, 409)

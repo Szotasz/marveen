@@ -62,12 +62,16 @@ scoped, whatever `X-Agent-Id` it carries.
   ONE label set (the kanban `labels` table) that the board shows. An entry is a
   label id or a label name (case-insensitive); one that names no label is
   ignored. The top-level list is the default for everyone; a person's own
-  `sharedLabels` replaces it for that person, and an empty list shares nothing.
+  `sharedLabels` replaces it for that person, and an empty list shares nothing
+  (a value that is present but is not a list counts as an empty list).
   Without either, no label is shared. A colleague sees only the shared labels
   of a card and may put on or take off only those; an unshared label stays on
   the card, unseen and untouched. The board never creates, renames or
   recolours a label: that stays on the owner's dashboard, so the colours stay
   one set.
+- `requireProjectAndDue` (optional, top level, default off): with literal
+  `true` the new-task form of the colleague page asks for a project and a due
+  date. It is a rule of the form; the API keeps both optional.
 
 Normalisation is fail-closed:
 
@@ -125,7 +129,7 @@ Runs in `web.ts` after authentication and before any route handler:
 | `GET /api/board/cards/:id` | | the card plus its shared `labels` and `comments`; 404 when missing, archived OR invisible (one answer for all three) |
 | `POST /api/board/cards` | `{ title, description?, assignee?, priority?, due_date?, project? }` | new `planned` card; `title` at most 300 characters (400 above that); `assignee` defaults to the person's first assignee and must be inside the visible set (403 otherwise) |
 | `POST /api/board/cards/:id/comments` | `{ content }` | comment authored by the person's `name`, set server-side; a `#hex8` card reference becomes `#seq` only for a card the person can see |
-| `POST /api/board/cards/:id/move` | `{ status, evidence?, sort_order? }` | moved with the person's `name` as audit actor (a colleague session: `colleague:<account>`); compare-and-set on the status read (409 on a concurrent change); an agent's `done` without `evidence` is held at `testing`. Without `sort_order` the card keeps its own place; with it, the card takes that place in the column (a reorder inside `done` is not held at `testing`, a reorder inside `in_progress` does not re-dispatch) |
+| `POST /api/board/cards/:id/move` | `{ status, evidence?, sort_order?, shifts? }` | moved with the person's `name` as audit actor (a colleague session: `colleague:<account>`); compare-and-set on the status read (409 on a concurrent change); an agent's `done` without `evidence` is held at `testing`. Without `sort_order` the card keeps its own place; with it, the card takes that place in the column (a reorder inside `done` is not held at `testing`, a reorder inside `in_progress` does not re-dispatch). `shifts` (`[{ id, sort_order }]`, at most 500) moves other cards of the target column in the same transaction, to make room between equal values: each must be visible (404) and in that column (409), and only its place changes, not its `updated_at` |
 | `POST /api/board/cards/:id/labels` | `{ label_id }` | puts a shared label on the card; `{ ok, labels }`. A label that does not exist and one not shared with the person are the same 404 (`label not found`) |
 | `DELETE /api/board/cards/:id/labels/:labelId` | | takes a shared label off; same 404 rule |
 | `GET /api/board/report` | `?date=YYYY-MM-DD` (optional, default today in `APP_TZ`) | `{ person, date, timezone, groups, text }` |
@@ -222,6 +226,11 @@ On the page, the links in a card's description and comments are clickable
 Docs link of the description is a button on the card itself. The shared
 labels (`sharedLabels` above) show on the card in the owner's colours, and
 the card details let the person put one on or take it off.
+
+Inside a column the cards keep the board's own order by default, and a drag
+places a card. The other choice, kept per browser, sorts by priority and then
+due date; a drag then orders only the cards with the same priority and due
+date.
 
 Above the board, three filters narrow what is shown, kept per browser: a
 project or offer number, a shared label, and a due-date view ("today" or
