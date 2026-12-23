@@ -1804,9 +1804,27 @@ const DB_WRAPPERS = {
     '-m', '--logging-format', '-o', '--output-limit'],
   doas: ['-a', '-C', '-u'], chronic: [], noglob: [], nocorrect: [], '-': [], coproc: [], repeat: [],
   gnice: RUN_WRAPPERS.nice, gnohup: [], genv: DB_ENV, gstdbuf: RUN_WRAPPERS.stdbuf, gtime: RUN_WRAPPERS.time,
+  lockf: ['-t'], 'sandbox-exec': ['-f', '-n', '-p', '-D'],
 }
+DB_WRAPPERS.gxargs = DB_WRAPPERS.xargs
+// Wrappers whose options are not listed: the command may start at any word behind them, and any word may be a text for a
+// shell (`flock f -c 'cp a b'`, `watch 'cp a b'`)
+const OPEN_WRAPPERS = new Set(['flock', 'watch', 'chrt', 'taskset', 'chroot', 'setarch', 'linux32', 'linux64', 'runuser', 'su',
+  'unbuffer', 'parallel', 'strace', 'busybox'])
+// such a text without the option it is joined to (`--command='cp a b'`, `-nc'cp a b'`), or null: it holds a blank, an operator,
+// a brace list, or a `$` that only a further shell expands
+function shellText(w) {
+  const v = w.value.replace(/^(?:--[a-z-]+=|-[A-Za-z]*?c)/, '')
+  return /[\s<>|;&]|^\{/.test(v) || (/[$`]/.test(v) && !w.dollar && !w.dqDollar) ? v : null
+}
+// a word whose every expansion is a plain variable
+const PLAIN_VARS_RX = /^(?:[^$\0]|\$\w+|\$\{\w+\})*$/
+// the options that name a file these write, the joined value captured
+const OPEN_OUT_RX = { __proto__: null, strace: /^(?:-[A-Za-z]*?o|--o[a-z]*=?)(.*)$/, parallel: /^--(?:jobl|resul)[a-z]*=?(.*)$/ }
 // GNU xargs: the value of these stands joined to them or not at all, so the next word is never theirs (`xargs -in cp`)
-const WRAPPER_JOINED = { __proto__: null, xargs: ['-e', '-i', '-l'] }
+const WRAPPER_JOINED = { __proto__: null, xargs: ['-e', '-i', '-l'], gxargs: ['-e', '-i', '-l'] }
+// the shell's own prefixes: `X=1` behind them is a variable still; behind any other wrapper it is the program (`nice X=1/cp`)
+const SHELL_PREFIXES = new Set(['time', 'nocorrect', 'coproc', 'repeat'])
 // every operand of these with a `=` in it is a variable, whatever its name (`env a-b=1 cp`)
 const ENV_WRAPPERS = new Set(['env', 'genv'])
 // sudo (parse_args.c, is_envar): not a word that starts with `/` or `=`, and none after `--`; those are the program
@@ -1829,24 +1847,32 @@ export function unwrapRun(words, table = RUN_WRAPPERS, bsd = false) {
   const splits = []
   const outs = []
   let wrapped = false
+  let program = false // only behindWrapper: behind a wrapper that starts its command itself, without the shell
+  // behind two of the shell's prefixes (`time time X=1/cp`, `! time X=1 cp`) bash and zsh differ on what `X=1` is: the words
+  // from it on, for the reading where it is the program
+  let prefixes = 0
+  let either = null
   for (;;) {
-    while (i < words.length && ASSIGN_RX.test(words[i].value)) {
+    while (!program && i < words.length && ASSIGN_RX.test(words[i].value)) {
+      if (prefixes > 1) either ??= words.slice(i)
       const v = words[i].value
       assigns.push({ name: v.slice(0, v.indexOf('=')), value: v.slice(v.indexOf('=') + 1) })
       i++
     }
     if (i >= words.length) break
     // a compound command's leading reserved word (`do sh f`, `then sh f`, `{ sh f`, `! sh f`) starts no program
-    if (RESERVED_RUN_LEAD.has(words[i].value)) { wrapped = true; i++; continue }
+    if (RESERVED_RUN_LEAD.has(words[i].value)) { prefixes++; wrapped = true; i++; continue }
     const name = wordName(words[i])
     const opts = table[name]
     if (!opts) break
     // `command -v NAME` / `command -V NAME` looks the name up and runs nothing
     if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(words[i + 1]?.value ?? '')) break
     wrapped = true
-    i++
+    prefixes++
     // only behindWrapper reads clusters, shortened long options and env's odd variable names
     const full = table !== RUN_WRAPPERS
+    if (full && !SHELL_PREFIXES.has(words[i].value)) program = true
+    i++
     // a value-taking short option may end a cluster (`time -ao f`, `sudo -Hu x`), unless the wrapper has one-dash long options
     const clusters = full && opts.every((o) => o.length === 2 || o.startsWith('--'))
     const joined = WRAPPER_JOINED[name] ?? []
@@ -1880,27 +1906,47 @@ export function unwrapRun(words, table = RUN_WRAPPERS, bsd = false) {
       if (arg !== null && WRAPPER_OUT_RX[name]?.test(flag)) outs.push(arg)
       i++
     }
-    // `sudo -- a=b/cp`: the program, not an assignment
-    if (full && name === 'sudo' && ended && ASSIGN_RX.test(words[i]?.value ?? '')) break
     // timeout's DURATION, repeat's count
     if ((name === 'timeout' || name === 'gtimeout' || name === 'repeat') && i < words.length) i++
-    // script's first operand is the file it writes, the command stands after it
-    if (name === 'script' && i < words.length) outs.push(words[i++].value)
+    // the first operand of script is the file it writes, that of lockf the file it removes; the command stands after it
+    if ((name === 'script' || name === 'lockf') && i < words.length) outs.push(words[i++].value)
   }
-  return { rest: words.slice(i), assigns, chdirs, splits, outs, wrapped }
+  return { rest: words.slice(i), either, assigns, chdirs, splits, outs, wrapped }
 }
-// DLGATEHOLES1223: the words of the command a wrapper or an assignment stands before, the text of `env -S` and `script -c`
-// included (null: none), and the files the wrappers themselves write (`time -o`, script's typescript). -> both readings of
-// the words: as the GNU env takes them, and as the env of macOS does
-const behindWrapper = (words) => [false, true].map((bsd) => readBehind(words, bsd))
-function readBehind(words, bsd) {
-  const { rest, splits, outs } = unwrapRun(words, DB_WRAPPERS, bsd)
+// DLGATEHOLES1223: the words of each command a wrapper or an assignment may stand before, the text of `env -S` and `script -c`
+// included (null: none), the files the wrappers themselves write (`time -o`, script's typescript), and the texts they may
+// hand to a shell. -> both readings of the words: as the GNU env takes them, and as the env of macOS does
+const behindWrapper = (words) => [false, true].flatMap((bsd) => readBehind(words, bsd))
+// more words than this behind an open wrapper are not tried one by one (the time grows with their square): a command without
+// a name stands for them, and that is denied
+const OPEN_WORDS = 200
+const UNREAD = { command: [{ value: '' }], outs: [], texts: [] }
+function readBehind(words, bsd, open = true) {
+  const { rest, either, splits, outs } = unwrapRun(words, DB_WRAPPERS, bsd)
   if (splits.length) {
     const inner = [...wordsOf(splits.join(' ')), ...rest]
-    const deeper = readBehind(inner, bsd)
-    return { command: deeper.command ?? inner, outs: [...outs, ...deeper.outs] }
+    return [{ command: inner, outs, texts: splits }, ...readBehind(inner, bsd, open)]
   }
-  return { command: rest.length && rest.length < words.length ? rest : null, outs }
+  const found = [{ command: rest.length && rest.length < words.length ? rest : null, outs, texts: [] },
+    { command: either, outs: [], texts: [] }]
+  const outRx = rest.length ? OPEN_OUT_RX[wordName(rest[0])] : undefined
+  for (let i = 1; outRx && i < rest.length; i++) {
+    const out = outRx.exec(rest[i].value)
+    if (out) outs.push(out[1] || (rest[i + 1]?.value ?? ''))
+  }
+  if (!open || !rest.length || !OPEN_WRAPPERS.has(wordName(rest[0]))) return found
+  if (rest.length > OPEN_WORDS) return [...found, UNREAD]
+  for (let i = 1; i < rest.length; i++) {
+    const text = shellText(rest[i])
+    const command = text === null ? rest.slice(i) : [...wordsOf(text), ...rest.slice(i + 1)]
+    // a path is most often an operand here (flock's lock file, the database a reader is given), so it is judged by its last
+    // part alone, `$X/db` too. Every word is tried, so a further wrapper of this kind needs no turn of its own.
+    const last = command.length ? wordName(command[0]) : ''
+    if (last) command[0] = { ...command[0], value: last, dollar: command[0].dollar && !PLAIN_VARS_RX.test(command[0].value) }
+    found.push({ command: last ? command : null, outs: [], texts: text === null ? [] : [text] })
+    if (last) found.push(...readBehind(command, bsd, false))
+  }
+  return found
 }
 const segCommand = (rest) => (rest.length ? wordName(rest[0]) : '')
 const namesAny = (text, names) => names.some((t) => text.includes(t))

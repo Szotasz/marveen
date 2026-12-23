@@ -4629,10 +4629,12 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
       // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null, and
-      // the files the wrapper itself writes (`time -o`), once per way to read the wrapper's options
+      // the files the wrapper itself writes (`time -o`), once per way to read the wrapper's options; texts: what it may hand
+      // to a shell (`watch 'ls; cp a b'`), judged as a command of its own
       if (dbSegmentWrites(words, name, view.text, dbRefsIn)) return true
-      for (const { command: behind, outs } of gateOpts.behindWrapper?.(words) ?? []) {
-        if (outs.some(dbRefsIn)) return true
+      const lead = seg.own.slice(0, seg.own.length - own.length) // cut off above; a `!` in it changes how `time` is read
+      for (const { command: behind, outs, texts } of gateOpts.behindWrapper?.(lead.includes('!') ? [{ value: '!' }, ...words] : words) ?? []) {
+        if (outs.some(dbRefsIn) || texts.some((t) => scheduleSurfaceDeny(t, gateOpts))) return true
         if (behind && dbSegmentWrites(behind, commandName(behind), view.text, dbRefsIn)) return true
       }
       continue
