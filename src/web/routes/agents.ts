@@ -1778,8 +1778,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const destPath = join(agentDir(name), `avatar${ext}`)
       copyFileSync(srcPath, destPath)
       sendAvatarChangeMessage(name, destPath).catch(() => {})
-      pushSavedAvatar(name, ctx.auth, req, () => readFileSync(srcPath))
-      json(res, { ok: true })
+      const gromzo = pushSavedAvatar(name, ctx.auth, req, () => readFileSync(srcPath))
+      json(res, gromzo ? { ok: true, gromzo } : { ok: true })
       return true
     } else {
       const { file } = parseMultipart(body, contentType)
@@ -1788,8 +1788,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const destPath = join(agentDir(name), `avatar${ext}`)
       writeFileSync(destPath, file.data)
       sendAvatarChangeMessage(name, destPath).catch(() => {})
-      pushSavedAvatar(name, ctx.auth, req, () => file.data)
-      json(res, { ok: true })
+      const gromzo = pushSavedAvatar(name, ctx.auth, req, () => file.data)
+      json(res, gromzo ? { ok: true, gromzo } : { ok: true })
       return true
     }
   }

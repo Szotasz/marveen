@@ -2488,6 +2488,7 @@ window._i18n.hu = {
   'agents.toast.avatar_format':  'Csak png/jpg/webp formátum',
   'agents.toast.avatar_size':    'Max 1 MB méretű kép',
   'agents.toast.avatar_uploaded':'Avatar feltöltve, kép elküldve Telegramon',
+  'agents.toast.avatar_not_on_gromzo': 'Avatar mentve, de a Gromzóban a kép nem változott: oda csak PNG vagy JPG küldhető.',
   'agents.toast.started':        'Ügynök elindítva!',
   'agents.toast.stopped':        'Ügynök leállítva',
   'agents.toast.restart_state_error': 'Az újraindítás állapotát nem tudtam visszaolvasni, ellenőrizd a sessiont',
