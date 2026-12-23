@@ -26,7 +26,8 @@ vi.mock('../web/claude-plans-state.js', async (o) => ({
 const { rotateCheckOnce } = await import('../claude-plan-rotate-check-run.js')
 const { candidateFromObservation } = await import('../claude-plan-rotation.js')
 const { runSubAgentRotation } = await import('../claude-plan-subagent-rotation.js')
-const { probePlanUsage } = await import('../claude-plan-usage-probe.js')
+const { probePlanUsage, observationFromProbe, CANDIDATE_429_FRESH_MS, PROBE_MIN_INTERVAL_MS } = await import('../claude-plan-usage-probe.js')
+const { activeReadingFromResult } = await import('../claude-plan-rotate-heartbeat.js')
 
 const MIN = 60_000
 const H = 3600
@@ -103,18 +104,10 @@ describe.each(paths)('%s: a candidate whose own probe answered 429', (_who, tick
   it('one short 429 without headers does not exclude it', async () => {
     expect((await tick({ b: SHORT }))[0]).toMatch(/ROTATE agent=\S+ target=b /)
   })
-  // The rotation itself probes an idle plan at least 30 minutes apart, so here the clock stands still during a probe.
-  it('two in a row do, by the active plan\'s rule: at most 30 minutes apart', async () => {
+  it.each([[31, true], [60, true], [61, false]] as Array<[number, boolean]>)('two of them %i minutes apart: excluded=%s', async (gap, excluded) => {
     await tick({ b: SHORT })
-    later(30)
-    expect((await tick({ b: SHORT }))[0]).toMatch(/NO_ALTERNATIVE agent=/)
-    later(61)
-    expect((await tick({ b: SHORT }))[0]).toMatch(/ROTATE agent=\S+ target=b /)
-  })
-  it('31 minutes apart they do not', async () => {
-    await tick({ b: SHORT })
-    later(31)
-    expect((await tick({ b: SHORT }))[0]).toMatch(/ROTATE agent=\S+ target=b /)
+    later(gap)
+    expect((await tick({ b: SHORT }))[0]).toMatch(excluded ? /NO_ALTERNATIVE agent=/ : /ROTATE agent=\S+ target=b /)
   })
   it('a 429 that is not a refusal, or one with a 5h window, is judged by its windows as before', async () => {
     expect((await tick({ b: { seven: { pct: 50 }, overall: 'allowed', http: 429 } }))[0]).toMatch(/ROTATE agent=\S+ target=b /)
@@ -128,6 +121,20 @@ describe.each(paths)('%s: a candidate whose own probe answered 429', (_who, tick
     later(40)
     expect((await tick({ b: CALM }))[0]).toMatch(/ROTATE agent=\S+ target=b /)
     expect(state.plans.b).not.toHaveProperty('exhaustedUntil')
+  })
+  it('a later 429 that says nothing about exhaustion does not free it either', async () => {
+    await tick({ b: LONG })
+    later(40)
+    expect((await tick({ b: { seven: { pct: 50 }, overall: 'allowed', http: 429 } }))[0]).toMatch(/NO_ALTERNATIVE agent=/)
+    expect(state.plans.b.exhaustedUntil).toBe(T0 / 1000 + 2 * H)
+  })
+  it('every candidate excluded: the agent stays, and says so', async () => {
+    plans = [plan('a'), plan('b'), plan('c')]
+    await tick({ b: SHORT, c: SHORT })
+    later(40)
+    const lines = await tick({ b: SHORT, c: SHORT })
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/NO_ALTERNATIVE agent=\S+ .*trigger=7d/)
   })
   it('a shorter 429 later does not shorten a longer one', async () => {
     await tick({ b: { http: 429, retryAfter: 5 * H } })
@@ -180,6 +187,19 @@ describe('the exclusion ends by itself', () => {
     const at = (nowMs: number) => candidateFromObservation('b', { observedAt: T0, windows: {}, exhaustedUntil: until }, nowMs)
     expect(at(until * 1000 - 1)).toBeNull()
     expect(at(until * 1000)).toMatchObject({ planId: 'b', freeFivePct: 100, freeSevenDayPct: 100 })
+  })
+})
+
+describe('the active plan keeps its own 30 minutes', () => {
+  const at = (min: number) => ({ at: T0 - min * MIN, ok: false, error: 'rate_limited', headerless: true })
+  it.each([[30, true], [31, false], [60, false]] as Array<[number, boolean]>)('two header-less 429s %i minutes apart: exhausted=%s, as a candidate always', async (gap, exhausted) => {
+    const result = await probePlanUsage('t', { fetchImpl: async () => response(SHORT) })
+    expect(activeReadingFromResult(result, at(gap), T0) !== null).toBe(exhausted)
+    const marked = observationFromProbe(result, { observedAt: 0, source: 'probe', windows: {}, lastProbe: at(gap) }, T0)
+    expect(marked.exhaustedUntil).toBe(T0 / 1000 + H)
+  })
+  it('the candidate\'s gap follows the probe interval', () => {
+    expect(CANDIDATE_429_FRESH_MS).toBe(2 * PROBE_MIN_INTERVAL_MS)
   })
 })
 

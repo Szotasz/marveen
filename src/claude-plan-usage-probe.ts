@@ -241,6 +241,8 @@ export function exhaustedReadingFrom429(input: {
   previous?: { at?: number; error?: string; headerless?: boolean }
   nowMs: number
   source: string
+  /** How old `previous` may be to count as "in a row". */
+  freshMs?: number
 }): (ActiveReading & { fiveHour: ObservedWindow }) | null {
   const { usage, previous, nowMs, source } = input
   const retryAfterSec = input.retryAfterSec === undefined ? undefined : Math.min(input.retryAfterSec, RETRY_AFTER_CAP_SEC)
@@ -257,7 +259,7 @@ export function exhaustedReadingFrom429(input: {
   }
   const longWait = (retryAfterSec ?? 0) > RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC
   const twice = previous?.error === 'rate_limited' && previous.headerless === true
-    && typeof previous.at === 'number' && nowMs - previous.at <= HEADERLESS_429_FRESH_MS
+    && typeof previous.at === 'number' && nowMs - previous.at <= (input.freshMs ?? HEADERLESS_429_FRESH_MS)
   if (!longWait && !twice) return null
   return { source, fiveHour: { usedPercent: 100, resetsAt: nowSec + (longWait ? retryAfterSec! : 3600), status: 'rejected' } }
 }
@@ -272,8 +274,8 @@ export function exhaustedReadingFrom429(input: {
  *   only `lastProbe` records the failure, so the dashboard can say "token
  *   rejected" and the throttle still counts the attempt.
  * - A 429 without a 5h window that the active plan's rule reads as exhausted
- *   sets `exhaustedUntil` (QUOTATARGET429X1223). An answer without usage never
- *   shortens or clears it, the next one with usage replaces it.
+ *   sets `exhaustedUntil` (QUOTATARGET429X1223), with CANDIDATE_429_FRESH_MS
+ *   for "in a row". Only a successful answer clears it.
  *
  * `previousProbe`: the plan's last probe from before this tick, where another
  * agent on the same plan may have recorded its own in between; null = none.
@@ -286,9 +288,9 @@ export function observationFromProbe(
 ): ObservedPlanState {
   const usage = usageFromProbe(result)
   const spent = !result.ok && result.error === 'rate_limited' && !usage?.fiveHour
-    ? exhaustedReadingFrom429({ usage, retryAfterSec: result.retryAfterSec, previous: previousProbe ?? undefined, nowMs, source: PROBE_SOURCE })
+    ? exhaustedReadingFrom429({ usage, retryAfterSec: result.retryAfterSec, previous: previousProbe ?? undefined, nowMs, source: PROBE_SOURCE, freshMs: CANDIDATE_429_FRESH_MS })
     : null
-  const exhaustedUntil = Math.max(spent?.fiveHour.resetsAt ?? 0, usage ? 0 : previous?.exhaustedUntil ?? 0)
+  const exhaustedUntil = Math.max(spent?.fiveHour.resetsAt ?? 0, result.ok ? 0 : previous?.exhaustedUntil ?? 0)
   const lastProbe = {
     at: nowMs,
     ok: result.ok,
@@ -334,6 +336,10 @@ export function observationFromProbe(
 
 /** Minimum gap between two background probes of the same plan. */
 export const PROBE_MIN_INTERVAL_MS = 30 * 60_000
+
+/** "Twice in a row" for a rotation candidate: an idle plan is probed at most once per PROBE_MIN_INTERVAL_MS, so with the
+ *  active plan's HEADERLESS_429_FRESH_MS its two 429s would never be in a row. */
+export const CANDIDATE_429_FRESH_MS = 2 * PROBE_MIN_INTERVAL_MS
 
 /** Most recent time anything (heartbeat observation or probe attempt) looked
  *  at this plan, epoch ms; 0 when never. */

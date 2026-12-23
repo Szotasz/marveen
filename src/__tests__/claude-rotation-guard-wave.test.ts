@@ -35,8 +35,7 @@ vi.mock('../web/claude-plans-state.js', async (importOriginal) => {
     writeClaudePlansState: (next: ClaudePlansState) => { state = next },
   }
 })
-// A probe takes a second, as a real one does: with none at all an idle plan's two probes are exactly 30 minutes apart
-// and count as "in a row", which excludes it as a target (QUOTATARGET429X1223) and ends the wave measured here.
+// A probe takes a second, as a real one does: an idle plan's two probes are then always more than 30 minutes apart.
 const probeMock = vi.fn(async (_token: string) => {
   vi.setSystemTime(Date.now() + 1000)
   return { ok: false as const, error: 'rate_limited' as const, message: 'm', httpStatus: 429, retryAfterSec: 30 }
@@ -110,11 +109,13 @@ async function wave(ticks: number, unguarded = false) {
 // ticks for the whole wave (Dani N1 as stated); with the idle refresh on (the default) the candidate is already
 // marked, so the switch after a switch comes ONE tick later. 2 plans flip once an hour (the synthesized exhaustion
 // lasts an hour), so the guard does not bite there.
+// Since QUOTATARGET429X1223 (2026-12-23) the idle refresh ends the wave: the second 429 of an idle plan excludes it as
+// a target, so the main agent is switched once and then stays (5 switches before). The guard still bites before that.
 describe.each([
-  ['4 plans, idle refresh off (Dani N1: every two ticks)', 4, '0'],
-  ['4 plans, idle refresh on (the default: one tick apart)', 4, '1'],
-  ['3 plans, idle refresh on', 3, '1'],
-])('N1: an all-plan header-less 429 wave, %s (P5)', (_label, n, refresh) => {
+  ['4 plans, idle refresh off (Dani N1: every two ticks)', 4, '0', 4],
+  ['4 plans, idle refresh on (the default: one tick apart)', 4, '1', 2],
+  ['3 plans, idle refresh on', 3, '1', 2],
+] as Array<[string, number, string, number]>)('N1: an all-plan header-less 429 wave, %s (P5)', (_label, n, refresh, unguardedRestarts) => {
   beforeEach(() => {
     plans = ['a', 'b', 'c', 'd'].slice(0, n).map(tokenPlan)
     settings.set('CLAUDE_PLAN_USAGE_REFRESH', refresh)
@@ -122,13 +123,16 @@ describe.each([
 
   it('control: without the guard the chain restarts the main agent less than MAIN_ROTATION_MIN_GAP_MS apart', async () => {
     const { gaps } = await wave(18, true)
-    expect(restarts.length).toBeGreaterThanOrEqual(4)
+    expect(restarts.length).toBeGreaterThanOrEqual(unguardedRestarts)
     expect(Math.min(...gaps)).toBeLessThan(MAIN_ROTATION_MIN_GAP_MS)
   })
 
   it('with the guard: at most one main switch per MAIN_ROTATION_MIN_GAP_MS, a refused switch is neither signalled nor failed', async () => {
     const { signals, refused, gaps } = await wave(18)
-    expect(restarts.length).toBeGreaterThanOrEqual(2)
+    if (refresh === '1') {
+      expect(restarts.length).toBe(1)
+      expect(signals.length).toBeGreaterThan(1) // it stays, and says that there is nowhere to go
+    } else expect(restarts.length).toBeGreaterThanOrEqual(2)
     for (const g of gaps) expect(g).toBeGreaterThanOrEqual(MAIN_ROTATION_MIN_GAP_MS)
     expect(refused.length).toBeGreaterThan(0)
     expect(signals.filter((t) => t.startsWith('Claude plan switch')).length).toBe(restarts.length)
