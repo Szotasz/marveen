@@ -139,7 +139,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
-  schedule-propose <agent> <task> <changes-json-file>
+  schedule-propose <agent> <task> <changes-json-file> [--summary-file <file>]
                 (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
                  of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
@@ -667,6 +667,7 @@ def build_request(verb, args):
     if verb == 'schedule-propose':
         # SCHEDPROPOSAL1126: the route takes a sub-agent's own token (it files an owner approval, writes nothing). The
         # caller's token and name go as for every verb, so the proposal counts against the CALLER's open slots.
+        summary_file = take_opt(args, '--summary-file')
         agent, task, changes_file = positional(args, 3, verb)
         check(agent, NAME_RE, 'agent name')
         check(task, NAME_RE, 'task name')
@@ -677,7 +678,10 @@ def build_request(verb, args):
         if not isinstance(changes, dict) or not changes:
             fail_usage('schedule-propose: the file must hold a non-empty JSON object of the changes')
         headers['X-Agent-Id'] = agent
-        return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
+        body = {'task': task, 'changes': changes}
+        if summary_file is not None:
+            body['summary'] = read_text(summary_file).strip()
+        return 'POST', '/api/schedule-proposals', body, headers, {'exit4_on': 429}
     if verb == 'setting-propose':
         # GSETTINGGROMZO1220: the server checks the key and the value's shape; the owner approves in the Gromzo app
         add, remove = take_opt(args, '--add'), take_opt(args, '--remove')
