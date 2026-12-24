@@ -95,6 +95,7 @@ import {
   shellWords,
   splitSegments,
   underKey,
+  withoutNameSets,
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
@@ -5110,7 +5111,14 @@ export function installFileDeny(command, opts = {}) {
       const given = namesGiven(own, words)
       if (given.length && ((ownText !== ownRead && hitsBoth(ownRead).length) || usesName(patternNames, own))) for (const n of given) patternNames.add(n)
     }
-    const usesTainted = taintedIn(own)
+    // The names this command itself sets to such a path (`${n:=<path>}`, `printf -v n`, `n=<path>`): the shell expands every
+    // word before it opens the file a redirect names, so a use of one anywhere in the command counts (DLGATEHOLES1223)
+    const namesPath = !!words?.length && (rawHits.length > 0 || taintedIn(own))
+    const set = namesPath ? namesSetInPassing(words, own, seg.bodies) : []
+    if (!set) return true
+    const assigns = namesPath && words.every((w) => ASSIGN_RX.test(w.value)) ? words.map((w) => ASSIGN_RX.exec(w.value)[1]) : []
+    const usesTainted = taintedIn(own) || usesName([...set, ...assigns], withoutNameSets(own))
+    for (const n of set) tainted.add(n)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
     if (!words) {
@@ -5274,9 +5282,6 @@ export function installFileDeny(command, opts = {}) {
       if (both(() => ['exact', 'under', 'unresolved'].includes(classifyWord(r.value, ctx)))) return true
       if (usesTainted && /\$/.test(r.value)) return true
     }
-    const set = namesSetInPassing(words, own, seg.bodies)
-    if (!set) return true
-    for (const n of set) tainted.add(n)
     // an assignment carries the path to a later word (`F=<path>; cp x $F`): the
     // name is tainted, and a later segment that uses it is judged as naming it
     if (words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)) {

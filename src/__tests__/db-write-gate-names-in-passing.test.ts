@@ -60,6 +60,15 @@ describe('the name is judged as the path it holds', () => {
     PATHS().forEach((p, i) => expect(deny(`${set.replaceAll('@', p)}; rm $n`, true), `path ${i}`).toBe(true))
     expect(deny(`${set.replaceAll('@', '/tmp/x')}; rm $n`, true)).toBe(false)
   })
+  // the shell expands every word before it opens the file a redirect names
+  it.each([': ${n:=@} > $n', '> $n : ${n:=@}', 'echo ${n:=@} >> "${n}"', 'cat /tmp/x ${n:=@} 2> $n', ': ${(L)n:=@} > $n', 'n=@ > $n', 'printf -v n %s @ > $n',
+    'rm ${x:+${n:=@}} $n', 'git log ${n:=@}; rm $n', 'if true; then : ${n:=@} > $n; fi'])('a name used in the command that sets it: form %#', (cmd) => {
+    PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(true) })
+    expect(deny(cmd.replaceAll('@', '/tmp/x'), true)).toBe(false)
+  })
+  it.each(['echo ${n:=@} > /tmp/o', 'ls -l ${n:=@}', 'n=/tmp/o; echo ${m:=@} > $n', 'n=@ > /dev/null', 'cat ${n:=@} | head -3'])('a command that only reads the name it sets: form %#', (cmd) => {
+    PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(false) })
+  })
   it('the loop of select', () => {
     PATHS().forEach((p, i) => expect(deny(`select n in ${p}; do rm $n; done`, true), `path ${i}`).toBe(true))
   })
@@ -89,6 +98,10 @@ describe('the schedule rule follows it too', () => {
   it.each(['echo ${n:=@}', 'ls ${n:=@}', 'ls ${(L)n:=@}', 'm=${n:=@}'])('form %#', (set) => {
     expect(scheduleSurfaceDeny(`${set.replaceAll('@', STORE)}; rm -r $n`)).toBe(true)
     expect(scheduleSurfaceDeny(set.replaceAll('@', STORE))).toBe(false)
+  })
+  it.each(['ls ${n:=@} > $n', '> $n ls ${n:=@}', 'n=@ > $n', 'ls ${n:=@} >> "${n}/y"'])('used in the command that sets it: form %#', (cmd) => {
+    expect(scheduleSurfaceDeny(cmd.replaceAll('@', STORE))).toBe(true)
+    expect(scheduleSurfaceDeny(cmd.replaceAll('@', '/tmp/x'))).toBe(false)
   })
 })
 

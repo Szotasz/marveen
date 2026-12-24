@@ -4714,6 +4714,8 @@ export function namesSetInPassing(words, own, bodies = []) {
   const to = /^([A-Za-z_]\w*)(?:\[|$)/.exec(words[opt].value.slice(2) || (words[opt + 1]?.value ?? ''))
   return to ? [...names, to[1]] : null
 }
+// the text with those openings taken off: a name still used in it is used beside the expansion that sets it
+export const withoutNameSets = (text) => text.replace(SET_IN_EXPANSION_RX, '')
 
 // Words that name/shadow a command: a definition (`function`), a builtin that
 // runs or redefines one (`alias`, `enable`, `builtin`, `command`, `exec`). When
@@ -4866,12 +4868,13 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     // a bare `> file` truncates. (Guards words[0] too: a throw here exits 1,
     // which PreToolUse does not block.)
     if (!words.length) return true
-    if (!redirectsOk(words)) return true
+    // before the redirects are judged: the shell expands every word, and may assign, before it opens the file they name
     const set = namesSetInPassing(words, own, seg.bodies)
     if (!set) return true
-    set.forEach((n) => (strong ? tainted : dbTainted).add(n))
     const names = assignedNames(words)
-    if (names) { names.forEach((n) => (strong ? tainted : dbTainted).add(n)); continue } // an assignment writes nothing
+    for (const n of [...set, ...(names ?? [])]) (strong ? tainted : dbTainted).add(n)
+    if (!redirectsOk(words)) return true
+    if (names) continue // an assignment writes nothing
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
