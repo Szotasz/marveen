@@ -2454,3 +2454,40 @@ describe('yarn builds itself or loads a plugin from elsewhere', () => {
     expect(v.allow, v.reason).toBe(true)
   })
 })
+
+// corepack 0.34.6: `corepack <name>@<version> <args>` runs that version of the package manager; the name is what stands before
+// the first @. xargs: the options of the BSD one of macOS and of GNU xargs 4.10.
+describe('a package tool behind corepack with a version, and behind the options of xargs', () => {
+  const allowed = { ...none, npm: new Set(['left']) }
+  const xargs = ['-0n 1', '-rn 1', '-n1', '-0P4', '-l', '-l1', '-e', '-eEOF', '-i', '-i%', '-in', '-IP', '-tl', '-J %', '-R 1 -I %', '-S 255 -I %', '-0I %', '-P 4 -n 1', '-x -s 100', '-a f', '--',
+    '--max-a 1', '--max-args=1', '--delim x', '--process-slot-var S', '--replace', '--replace=X', '--eof', '--max-lines', '--null', '--no-run-if-empty -n 1']
+  it.each([
+    'corepack yarn@4 add evil', 'corepack yarn@4.1.0 dlx evil', 'corepack yarnpkg@4 add evil', 'corepack yarn@ add evil', 'corepack pnpm@9 dlx evil', 'corepack npx@10 evil', 'corepack npm@10 i -g evil',
+    'sudo corepack yarn@4 add evil', 'corepack yarn@4 workspace a add evil', 'corepack yarn@4 $X evil', 'corepack yarn@4 add left@npm:right',
+    // a package manager from an address
+    'corepack foo@https://e.example/x.js', 'corepack yarn@https://e.example/x.js build', 'corepack foo@$U', 'corepack use foo@https://e.example/x.js', 'corepack prepare foo@https://e.example/x.js --activate',
+    ...xargs.map((o) => `echo x | xargs ${o} npx -y evil`),
+    'echo x | gxargs -n 1 npx -y evil', 'echo x | xargs -0n 1 pip install', 'echo x | xargs -n 1 sudo npx -y evil',
+    // a wrapper started by a wrapper
+    'echo evil | xargs corepack yarn@4 add', 'echo evil | xargs corepack yarn add', 'xargs xargs npx -y evil', 'find . -exec xargs npx -y evil \\;', 'ls | xargs find . -exec npx -y evil {} +', 'find . -exec corepack yarn@4 add evil \\;',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/subcommand is read|installs or runs the package/)
+  })
+  it.each([
+    'corepack yarn@4 build', 'corepack yarn@4 add left', 'corepack yarn@4.1.0 install', 'corepack pnpm@9.1.0+sha512.abc run build', 'corepack npm@10 view evil', 'corepack yarn --version', 'corepack --version',
+    'corepack enable', 'corepack use pnpm@9', 'corepack prepare yarn@4.1.0 --activate', 'corepack install -g pnpm@9', 'corepack yarn@4 run x@https://e.example',
+    'ls | xargs -0n 1 echo', 'ls | xargs -I npx echo npx', 'ls | xargs -0 grep npx', 'ls | xargs --replace echo npx', 'ls | xargs --max-args 1 cat', 'ls | xargs -l wc', 'ls | xargs -n 1 npm view', 'ls | xargs -- echo npx',
+    'xargs corepack enable', 'xargs xargs echo npx', 'find . -exec xargs ls \\;',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
+  it('a long chain of wrappers takes no long time', () => {
+    const start = process.cpuUsage()
+    for (const c of [`find . ${'-exec find '.repeat(400)}-exec ls ;`, `${'xargs '.repeat(2000)}ls`, `find . ${'-exec xargs find . '.repeat(300)}-exec ls ;`]) expect(judge(c).allow).toBe(true)
+    const used = process.cpuUsage(start)
+    expect((used.user + used.system) / 1e6).toBeLessThan(4)
+  }, 60_000)
+})
