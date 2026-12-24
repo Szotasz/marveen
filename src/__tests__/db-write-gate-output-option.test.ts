@@ -3,6 +3,8 @@
 import { afterAll, describe, expect, it } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, unwrapRun } from '../../scripts/hooks/db-write-gate.mjs'
+// @ts-expect-error -- plain .mjs script, no types
+import { shellWords } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -539,4 +541,168 @@ describe('the remaining wrappers, and a program whose name holds a `=`', () => {
       `ls ${'a '.repeat(4000)}${db}`, `nice ls ${'a '.repeat(4000)}${db}`]) expect(denied(c), c.slice(0, 30)).toBe(false)
     expect(Date.now() - start).toBeLessThan(20_000)
   }, 60_000)
+})
+
+// A wrapper may hand its text to a shell that hands it to a further one, and `find` changes files without another program.
+describe('a shell inside the text of a wrapper, and find', () => {
+  it.each([
+    `watch "sh -c 'cp a store/claudeclaw.db'"`,
+    `watch "ls; bash -lc 'cp a store/claudeclaw.db'"`,
+    `watch "nice sh -c 'cp a store/claudeclaw.db'"`,
+    `watch "eval 'cp a store/claudeclaw.db'"`,
+    `watch "sh <<< 'cp a store/claudeclaw.db'"`,
+    `flock /tmp/l -c "sh -c 'ls>store/claudeclaw.db'"`,
+    `flock /tmp/l --command="sh -c 'cp a store/claudeclaw.db'"`,
+    `su x -c "sh -c 'nice cp a store/claudeclaw.db'"`,
+    `script -qc "sh -c 'cp a store/claudeclaw.db'" /dev/null`,
+    `nice watch "sh -c 'cp a store/claudeclaw.db'"`,
+    `env -S "sh -c 'cp a store/claudeclaw.db'"`,
+    `watch "sh -c 'sh -c \\"cp a store/claudeclaw.db\\"'"`,
+    'watch "ls; cp a" store/claudeclaw.db',
+    'watch "cp a store/claudeclaw.db; ls" b',
+    'find store/claudeclaw.db -delete',
+    'nice find store/claudeclaw.db -delete',
+    'X=1 find store/claudeclaw.db -delete',
+    'gfind store/claudeclaw.db -delete',
+    `watch "find store -name claudeclaw.db -delete"`,
+    'nice find store -name claudeclaw.db -delete',
+    'find /tmp -fprint store/claudeclaw.db',
+    'nice find /tmp -fprintf store/claudeclaw.db %p',
+    'find /tmp -fprint0 store/claudeclaw.db',
+    'find /tmp -fls store/claudeclaw.db',
+  ])('is denied: %s', (command) => {
+    expect(denied(command)).toBe(true)
+    expect(denied(command, root, true)).toBe(true)
+  })
+
+  it.each([
+    `watch "sh -c 'ls store/claudeclaw.db'"`,
+    `flock /tmp/l -c "sh -c 'ls -la store/claudeclaw.db | tail -1'"`,
+    `script -qc "bash -lc 'grep -c x store/claudeclaw.db'" /dev/null`,
+    `env -S "sh -c 'ls store/claudeclaw.db'"`,
+    'find store/claudeclaw.db -newer /tmp/x',
+    'nice find store -name claudeclaw.db',
+    'find store/claudeclaw.db -fprint /tmp/o',
+    `watch "find store -name claudeclaw.db"`,
+    `watch "grep '<<E' store/claudeclaw.db"`,
+    'watch "rm /tmp/x; ls store/claudeclaw.db"',
+    `watch "eval eval eval ls store/claudeclaw.db"`,
+  ])('a reader there stays free: %s', (command) => {
+    expect(denied(command)).toBe(false)
+  })
+
+  it('a text nested deeper than the gate reads is denied', () => {
+    expect(denied(`watch "${'eval '.repeat(12)}ls store/claudeclaw.db"`)).toBe(true)
+  })
+
+  it('a heredoc operator is one only outside quotes', () => {
+    const words = (text: string) => shellWords(text)?.map((w: { value: string }) => w.value)
+    expect(words(`watch "sh <<< 'a b'" c`)).toEqual(['watch', "sh <<< 'a b'", 'c'])
+    expect(words(`echo 'x <<E' "\\"<<E" c`)).toEqual(['echo', 'x <<E', '"<<E', 'c'])
+    expect(words(`cat <<'E' c`)).toEqual(['cat', 'c'])
+    expect(words('cat <<-E c')).toEqual(['cat', 'c'])
+  })
+})
+
+describe('a program that changes a directory on the way to a protected file, behind a wrapper', () => {
+  it.each([
+    'rm -r store',
+    'nice rm -r store',
+    'X=1 rm -r store',
+    'env X=1 rm -r store',
+    'timeout 5 mv store /tmp/x',
+    'sudo -u x rm -r store',
+    'flock /tmp/l rm -r store',
+    'watch "ls; rm -r store"',
+    `watch "sh -c 'rm -r store'"`,
+    'watch "ls; nice rm -r store"',
+    'watch "ls; nice rm -r store; ls"',
+    'watch "ls; rm -r store; ls"',
+    'nice find store -maxdepth 1 -newer /tmp/a -delete',
+    "nice find store -name '*.log' -delete",
+    'nice cp -r /tmp/store .',
+    `flock /tmp/l x ${'a '.repeat(201)}store`,
+  ])('is denied: %s', (command) => {
+    expect(denied(command)).toBe(true)
+    expect(denied(command, root, true)).toBe(true)
+  })
+
+  it.each([
+    'nice ls store',
+    'X=1 find store -type f',
+    'env X=1 find . -type f',
+    'timeout 5 du -s store',
+    'nice cp -r store /tmp/x',
+    'X=1 cp -r store /tmp/x',
+    'nice rm -r other',
+    'X=1 npm install store',
+    'timeout 5 npm run build -- store',
+    'flock /tmp/l ls store',
+    'watch "find store -type f | wc -l"',
+    'watch "ls; ls store"',
+    'watch "rm -r other; ls store"',
+  ])('stays free: %s', (command) => {
+    expect(denied(command)).toBe(false)
+  })
+})
+
+describe('what stands outside a text may reach any of its commands', () => {
+  const db = 'store/claudeclaw.db'
+  const writers = ['rm', 'cp a', 'tee', 'sed -i s/a/b/']
+  it.each([
+    ...writers.flatMap((w) => [
+      `parallel '${w} {}; ls' ::: ${db}`,
+      `parallel '${w} {1} && ls' ::: ${db}`,
+      `parallel -I% '${w} %; ls' ::: ${db}`,
+      `flock /tmp/l sh -c '${w} "$1"; ls' _ ${db}`,
+      `watch sh -c 'ls; ${w} "$@"; ls' _ ${db}`,
+      `su x -c '${w} "$1"; ls' _ ${db}`,
+      `runuser x -c '${w} $1; ls' _ ${db}`,
+      `strace nice sh -c '${w} "$1"; ls' _ ${db}`,
+    ]),
+    `flock /tmp/l sh -c 'ls; nice rm "$1"; ls' _ ${db}`,
+    `flock /tmp/l sh -c 'rm -r "$1"; ls' _ store`,
+    `watch "ls; rm -f" ${db}`,
+    // a variable set outside the text
+    ...writers.flatMap((w) => [
+      `D=${db}; flock /tmp/l -c "${w} $D; ls"`,
+      `D=${db}; watch 'ls; ${w} $D; ls'`,
+      `for D in ${db}; do su x -c "ls; ${w} $D"; done`,
+    ]),
+    // no hole in the text, yet the gate does not tell the two apart
+    `watch "rm /tmp/x; ls" ${db}`,
+    `watch "rm /tmp/x; ls ${db}" other`,
+    `flock /tmp/l sh -c '${'ls; '.repeat(201)}rm "$1"; ls' _ ${db}`,
+  ])('a writer is denied: %s', (command) => {
+    expect(denied(command)).toBe(true)
+    expect(denied(command, root, true)).toBe(true)
+  })
+
+  it.each([
+    `parallel 'cat {}; ls' ::: ${db}`,
+    `flock /tmp/l sh -c 'cat "$1"; ls' _ ${db}`,
+    `su x -c 'ls "$1"; echo' _ ${db}`,
+    `watch "ls; cat" ${db}`,
+    `D=${db}; watch "ls $D; rm -f /tmp/x"`,
+    `watch "ls; ls ${db}; rm -f /tmp/x"`,
+    `watch "rm /tmp/x; ls ${db}"`,
+    `flock /tmp/l git commit -m "${'a word, another; '.repeat(600)}" ${db}`,
+  ])('a reader is not: %s', (command) => {
+    expect(denied(command)).toBe(false)
+  })
+})
+
+describe('a very long word', () => {
+  const long = (n: number) => 'a'.repeat(n)
+  it('is judged in no long time, behind a dash too', () => {
+    const start = process.cpuUsage()
+    for (const c of [`ls -${long(16_000)} store/claudeclaw.db`, `watch ls -${long(16_000)} store/claudeclaw.db`, `ls ${long(16_000)} store/claudeclaw.db`]) expect(denied(c)).toBe(false)
+    const used = process.cpuUsage(start)
+    expect((used.user + used.system) / 1e6).toBeLessThan(4)
+  }, 60_000)
+
+  it('a protected path written onto its option is still seen, also after many letters', () => {
+    const settings = '.claude/settings.json'
+    for (const n of [1, 255, 300]) expect(denied(`sort -${long(n)}o${root}/${settings} a`), String(n)).toBe(true)
+  })
 })

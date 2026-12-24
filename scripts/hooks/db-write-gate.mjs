@@ -1647,9 +1647,10 @@ function hitsIn(text, ctx) {
     const c = classifyWord(w, ctx, why)
     if (c) hits.push({ word: w.split(CUT_SUBST).join('$').replace(/\u0000[^\u0000]*\u0000/g, '$(...)'), kind: c, ...(why.expr ? { expr: true } : {}) })
     // a value written onto its short option, alone or in a cluster (`sort -uo<path>`): the letters are not told apart, so
-    // every split counts, and only a path that is itself protected
+    // every split counts, and only a path that is itself protected. No file name is longer than 255 bytes, so a value that
+    // starts with more letters names none
     const glued = /^-[A-Za-z]+/.exec(w)
-    for (let k = 2; glued && k <= glued[0].length && k < w.length; k++) {
+    for (let k = Math.max(2, (glued?.[0].length ?? 0) - 255); glued && k <= glued[0].length && k < w.length; k++) {
       const v = w.slice(k)
       const kind = isCandidate(v, ctx) ? classifyWord(v, ctx) : null
       if (kind === 'exact' || kind === 'under') { hits.push({ word: v, kind }); break }
@@ -1921,11 +1922,18 @@ const behindWrapper = (words) => [false, true].flatMap((bsd) => readBehind(words
 // a name stands for them, and that is denied
 const OPEN_WORDS = 200
 const UNREAD = { command: [{ value: '' }], outs: [], texts: [] }
+// a text for a shell, with the code that text hands to a further shell (`watch "sh -c 'cp a b'"`); nested deeper than the
+// gate reads: UNREAD
+function readText(text, depth = 0) {
+  const codes = shellCodeStrings(text, { strictStdin: true })
+  if (codes.length && depth >= SHELL_CODE_DEPTH) return [UNREAD]
+  return [{ command: null, outs: [], texts: [text] }, ...codes.flatMap((c) => readText(c, depth + 1))]
+}
 function readBehind(words, bsd, open = true) {
   const { rest, either, splits, outs } = unwrapRun(words, DB_WRAPPERS, bsd)
   if (splits.length) {
     const inner = [...wordsOf(splits.join(' ')), ...rest]
-    return [{ command: inner, outs, texts: splits }, ...readBehind(inner, bsd, open)]
+    return [{ command: inner, outs, texts: [] }, ...splits.flatMap((t) => readText(t)), ...readBehind(inner, bsd, open)]
   }
   const found = [{ command: rest.length && rest.length < words.length ? rest : null, outs, texts: [] },
     { command: either, outs: [], texts: [] }]
@@ -1938,13 +1946,20 @@ function readBehind(words, bsd, open = true) {
   if (rest.length > OPEN_WORDS) return [...found, UNREAD]
   for (let i = 1; i < rest.length; i++) {
     const text = shellText(rest[i])
-    const command = text === null ? rest.slice(i) : [...wordsOf(text), ...rest.slice(i + 1)]
-    // a path is most often an operand here (flock's lock file, the database a reader is given), so it is judged by its last
-    // part alone, `$X/db` too. Every word is tried, so a further wrapper of this kind needs no turn of its own.
-    const last = command.length ? wordName(command[0]) : ''
-    if (last) command[0] = { ...command[0], value: last, dollar: command[0].dollar && !PLAIN_VARS_RX.test(command[0].value) }
-    found.push({ command: last ? command : null, outs: [], texts: text === null ? [] : [text] })
-    if (last) found.push(...readBehind(command, bsd, false))
+    // readText judges a text by itself. What stands outside it may reach any of its commands: the words after it
+    // (`sh -c 'rm "$1"; ls' _ f`, `parallel 'rm {}; ls' ::: f`), or a variable set before (`D=f; watch "rm $D; ls"`).
+    const after = rest.slice(i + 1)
+    const commands = text === null ? [rest.slice(i)]
+      : (shellSegments(text)?.map((s) => s.own) ?? [text]).filter((own) => after.length || own.includes('$')).map((own) => [...wordsOf(own), ...after])
+    if (text !== null) found.push(...readText(text))
+    for (const command of commands) {
+      // a path is most often an operand here (flock's lock file, the database a reader is given), so it is judged by its last
+      // part alone, `$X/db` too. Every word is tried, so a further wrapper of this kind needs no turn of its own.
+      const last = command.length ? wordName(command[0]) : ''
+      if (!last) continue
+      command[0] = { ...command[0], value: last, dollar: command[0].dollar && !PLAIN_VARS_RX.test(command[0].value) }
+      found.push({ command, outs: [], texts: [] }, ...readBehind(command, bsd, false))
+    }
   }
   return found
 }
@@ -2559,6 +2574,21 @@ const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // contains a protected path, they reach it without naming it.
 const DIR_CHANGERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'rsync', 'ln', 'install', 'tar', 'bsdtar', 'gtar', 'unzip',
   'cpio', 'patch', 'ditto', '7z', '7za', 'chmod', 'chown', 'chflags', 'find', 'jar', 'pax', 'ar', 'xar', 'unar'])
+
+// DLGATEHOLES1223: does a wrapper or an assignment stand before a program that changes a directory on the way to a protected
+// path (`nice rm -r store`, `watch 'ls; rm -r store'`)? Each command is judged by the words it is given itself.
+function changesDirBehind(words, ctx) {
+  const changes = (w) => {
+    const name = commandName(w)
+    return DIR_CHANGERS.has(name) && !isReadOnlyFsCommand(w, name) && !(name === 'cp' && cpOnlyReadsProtected(w, ctx))
+      && hitsIn(w.map((x) => x.value).join(' '), ctx).length > 0
+  }
+  return behindWrapper(words).some(({ command, texts }) => command === UNREAD.command || (!!command && changes(command))
+    || texts.some((t) => (shellSegments(t) ?? [{ own: t }]).some((s) => {
+      const w = wordsOf(s.own)
+      return w.length > 0 && (changes(w) || changesDirBehind(w, ctx))
+    })))
+}
 
 // CPDESTDIR1104: the programs whose landing place is judged always (see landingDenied), and the extracting programs'
 // target-directory flags.
@@ -5261,7 +5291,7 @@ export function installFileDeny(command, opts = {}) {
     if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(ownMove, seg, ctx, cwdReaches); continue }
     const hitWords = new Set(hits.map((h) => h.word))
     if (!usesTainted && isExecOf(words, name, hitWords)) continue
-    if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name)) continue
+    if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name) && !both(() => changesDirBehind(words, ctx))) continue
     return true
   }
   // (A path inside a $(...) is not lost to the parser: keepSubst above keeps
