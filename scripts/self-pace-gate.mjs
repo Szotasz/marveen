@@ -1345,9 +1345,16 @@ function hasGluedPieces(src) {
   }
   return false
 }
+// A whole word `-NAME` is an option flag, not a write of NAME (`head -c 120` beside a variable `c`): a value glued to an
+// option has the option's own letter in front of it (`printf -vc`). `-NAME ++` and `-NAME --` stay writes (arithmetic).
+function isBareFlag(src, m) {
+  return m[1] === '-' && /^[ \t\n]?$/.test(src.charAt(m.index - 1))
+    && /^(?:$|[ \t\n](?!\s*(?:\+\+|--)))/.test(src.slice(m.index + m[0].length))
+}
 function nameSetIndirectly(src, name) {
   let assigns = 0
   for (const m of src.matchAll(new RegExp(`(?<![A-Za-z0-9_])(-[A-Za-z]*)?${name}(?![A-Za-z0-9_])`, 'g'))) {
+    if (isBareFlag(src, m)) continue
     if (m[1]) return true // glued to an option: -vW
     const before = src.slice(0, m.index)
     // a use is exactly `$NAME` or `${NAME}`; any other `${NAME<op>` (zsh `${W::=x}`, `${W:=x}`) may assign
@@ -1586,6 +1593,7 @@ function forLiteralLists(segs) {
 function forNameSetElsewhere(src, name) {
   let headers = 0
   for (const m of src.matchAll(new RegExp(`(?<![A-Za-z0-9_])(-[A-Za-z]*)?${name}(?![A-Za-z0-9_])`, 'g'))) {
+    if (isBareFlag(src, m)) continue
     if (m[1]) return true
     const before = src.slice(0, m.index)
     if (before.endsWith('${')) { if (src[m.index + name.length] === '}') continue; return true }
