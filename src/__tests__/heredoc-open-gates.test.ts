@@ -15,7 +15,7 @@ import { classify } from '../../scripts/hooks/bash-egress-parser.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { decide } from '../../scripts/hooks/download-exec-gate.mjs'
 
-interface Case { name: string; line: string; tag: string }
+interface Case { name: string; line: string; tag: string; only?: 'bash5' | 'dash' }
 const CASES = JSON.parse(readFileSync(new URL('../../scripts/hooks/heredoc-open-cases.json', import.meta.url), 'utf-8')) as { text: Case[]; opens: Case[] }
 const text = ({ line, tag }: Case, command: string) => `${line}\n${command}\n${tag}\n`
 
@@ -55,7 +55,7 @@ describe('the reader and the shells', () => {
   it.each(CASES.text)('$name: the << is text', (c) => {
     const out = heredocReadings(text(c, 'echo RAN')) as string[]
     expect(out.length).toBeGreaterThan(0)
-    expect(out.at(-1)).not.toMatch(/<<(?:E|'E'|"2")/)
+    expect(out.some((r) => !/<<(?:E|'E'|"2")/.test(r))).toBe(true)
   })
   it.each(CASES.opens)('$name: a heredoc opens', (c) => {
     expect(heredocReadings(text(c, 'echo RAN')).every((r: string) => /<<-?'?E/.test(r))).toBe(true)
@@ -64,7 +64,16 @@ describe('the reader and the shells', () => {
   })
   it('every text case runs its next line in one of the shells it was measured in', () => {
     if (!existsSync('/bin/zsh') || process.platform !== 'darwin') return
-    expect(CASES.text.filter((c) => !SHELLS.some((sh) => ran(sh, text(c, 'echo RAN')))).map((c) => c.name)).toEqual([])
+    expect(CASES.text.filter((c) => !c.only && !SHELLS.some((sh) => ran(sh, text(c, 'echo RAN')))).map((c) => c.name)).toEqual([])
+  })
+  // the cases of one shell only, where the machine has it (the CI's Linux has both)
+  it.each([
+    ['bash5', SHELLS.find((sh) => ran(sh, '((${BASH_VERSINFO:-0}>=5)) && echo RAN'))],
+    ['dash', ['/bin/dash', '/usr/bin/dash'].find((sh) => existsSync(sh))],
+  ])('every %s case runs its next line there', (only, sh) => {
+    const cases = CASES.text.filter((c) => c.only === only)
+    expect(cases.length).toBeGreaterThan(0)
+    if (sh) expect(cases.filter((c) => !ran(sh, text(c, 'echo RAN'))).map((c) => c.name)).toEqual([])
   })
 })
 

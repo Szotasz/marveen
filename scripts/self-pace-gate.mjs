@@ -2025,9 +2025,11 @@ const WORD_BREAK = /[\s;&|()<>]/
 const TAG_END = /[\s;&|()<>`]/ // a backtick closes its substitution
 const NO_HEREDOC_IN = new Set(['${', '((', '$[', '[[', '[', '=(', '@(']) // a `<<` directly in one of these opens nothing
 
-// `notes.kept`: the backslashes at the end of a comment. `notes.apostrophe`: one the two shells read differently (in a
-// `${...}` inside double quotes, zsh takes it as itself; behind `$$`); `zshQuote` reads it as zsh does, else as bash 3.2.
-function textRedirects(text, notes = {}, zshQuote = false) {
+// `notes.kept`: the backslashes at the end of a comment. `notes.quoted` and `notes.dollar`: an apostrophe the shells read
+// differently, in a `${...}` inside double quotes and behind a `$`. `as` picks the reading of each: quoted 'plain' (zsh: the
+// character itself), else it opens a quote; dollar 'ansi' (every one opens $'...'), 'plain' (none, as in
+// dash), 'bash5' (never behind `$$`), else as bash 3.2.
+function textRedirects(text, notes = {}, as = {}) {
   const s = String(text ?? '')
   const dead = []
   if (!/<(?:\\\n)*</.test(s)) return dead
@@ -2041,17 +2043,21 @@ function textRedirects(text, notes = {}, zshQuote = false) {
   const behind = (k) => s.slice(Math.max(0, k - 256), k)
   // the nearest context that is no plain group: `((1+(2<<E) ))` is still arithmetic, `$(( $( (cat <<E` is a command
   const inHere = () => { for (let k = stack.length - 1; k >= 0; k--) if (stack[k] !== '(') return NO_HEREDOC_IN.has(stack[k]); return false }
-  // an apostrophe behind `$`: `\$'` is a plain quote; behind `$$` zsh reads $'...', bash 3.2 only inside `${...}` and `$(...)`
+  // an apostrophe behind `$`: `\$'` is a plain quote; behind `$$` bash 3.2 reads $'...' inside `${...}` and `$(...)` only
   const ansi = (k) => {
+    if (s[k - 1] !== '$') return false
+    notes.dollar = true
+    if (as.dollar === 'ansi' || as.dollar === 'plain') return as.dollar === 'ansi'
     let d = k
     while (d > 0 && s[d - 1] === '$') d--
     let b = d
     while (b > 0 && s[b - 1] === '\\') b--
-    const live = k - d - ((d - b) % 2)
+    // bash 5 drops the backslash in an array literal inside `$(...)`
+    const bare = as.dollar === 'bash5' && stack[stack.length - 1] === '=(' && stack.includes('$(')
+    const live = k - d - (bare ? 0 : (d - b) % 2)
     if (live <= 0) return false
     if (live % 2 === 1) return true
-    notes.apostrophe = true
-    return zshQuote || stack.slice(stack.lastIndexOf('`') + 1).some((c) => c === '${' || c === '$(')
+    return as.dollar !== 'bash5' && stack.slice(stack.lastIndexOf('`') + 1).some((c) => c === '${' || c === '$(')
   }
   const inQuoted = () => { for (let k = stack.length - 1; k >= 0; k--) if (stack[k] !== '${') return stack[k] === '"'; return false }
   // a heredoc opened inside a substitution ends where the substitution closes on the same line: what follows the line runs
@@ -2067,6 +2073,11 @@ function textRedirects(text, notes = {}, zshQuote = false) {
   while (i < s.length) {
     const c = s[i]
     const ctx = stack[stack.length - 1]
+    // the shells look for the closing backtick first, a quote inside does not hide it; `\`` is not one
+    if ((ctx === "'" || ctx === "$'") && /[`\\]/.test(c) && stack.includes('`')) {
+      if (c === '`') { stack.length = stack.lastIndexOf('`'); closed(); i++; continue }
+      if (/[`\\]/.test(s[i + 1] ?? '')) { i += 2; continue }
+    }
     if (ctx === "'") { if (c === "'") stack.pop(); i++; continue }
     if (ctx === "$'") { if (c === '\\') { i += 2; continue } if (c === "'") stack.pop(); i++; continue }
     if (c === '\\') {
@@ -2080,6 +2091,8 @@ function textRedirects(text, notes = {}, zshQuote = false) {
       if (k >= 0) { stack.length = k; closed(); i++ } else { push('`', 1); tick = i }
       continue
     }
+    // `$$(`, `$${`, `$$[`: the process id and a plain bracket; bash 3.2 opens an expansion there
+    if (c === '$' && s[i + 1] === '$' && /[({[]/.test(s[i + 2] ?? '')) { notes.dollar = true; if (as.dollar) { i += 2; continue } }
     if (ctx === '"') {
       if (c === '"') { stack.pop(); i++; continue }
       if (s.startsWith('$((', i)) { push('((', 3); continue }
@@ -2098,7 +2111,7 @@ function textRedirects(text, notes = {}, zshQuote = false) {
     if (c === ')') { cases.pattern(stack.length); i++; continue }
     if (c === '}' && ctx === '${') { stack.pop(); i++; continue }
     cases.see(i, stack.length)
-    if (c === "'" && ctx === '${' && inQuoted()) { notes.apostrophe = true; if (zshQuote) { i++; continue } }
+    if (c === "'" && ctx === '${' && inQuoted()) { notes.quoted = true; if (as.quoted) { i++; continue } }
     if (c === "'") { push(ansi(i) ? "$'" : "'", 1); continue }
     if (c === '"') { push('"', 1); continue }
     if (s.startsWith('$((', i)) { push('((', 3); continue }
@@ -2189,8 +2202,9 @@ export function heredocReadings(command) {
   }
   const read = (t) => {
     const notes = {}
-    add(t, textRedirects(t, notes))
-    if (notes.apostrophe) add(t, textRedirects(t, notes, true))
+    // every pair of the two choices the text has; one reading may show an apostrophe another one took for quoted text
+    const left = [undefined, 'plain'].flatMap((quoted) => [undefined, 'bash5', 'ansi', 'plain'].map((dollar) => ({ quoted, dollar })))
+    for (let k; (k = left.findIndex((as) => (!as.quoted || notes.quoted) && (!as.dollar || notes.dollar))) >= 0;) add(t, textRedirects(t, notes, left.splice(k, 1)[0]))
     return notes
   }
   const { kept } = read(s)
