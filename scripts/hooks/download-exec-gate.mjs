@@ -57,8 +57,8 @@
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
-//     and corepack (`corepack yarn@4 add x`; from a URL, or with a variable that says where it fetches from, corepack itself is DENIED), one behind the other too; `deno` with
-//     a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
+//     and corepack (`corepack yarn@4 add x`; from a URL, or steered by a COREPACK_ variable, corepack itself is DENIED), one
+//     behind the other too; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
 //     (`pip {install,x}`, `npm $X x`, `echo install x | xargs npm`) is DENIED. So is what a workspace word hands
 //     on (`yarn workspace a add x`) and, for npx and the like, the word after an option they do not know. The list holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
@@ -670,14 +670,15 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
 }
 const COREPACK_FETCH = new Set(['use', 'up', 'prepare', 'pack', 'install'])
 // where corepack takes a package manager from, and whether it checks its signature. yarn and pnpm are corepack itself after
-// `corepack enable`.
+// `corepack enable`. The variables may stand in the .corepack.env of the project too, or be written there by the command.
 const COREPACK_STEER_ENV = /^COREPACK_(?:NPM_REGISTRY|INTEGRITY_KEYS|ENV_FILE|HOME|ENABLE_UNSAFE_CUSTOM_URLS)=/
+const COREPACK_ENV_LINE = /^\s*(?:export\s+)?COREPACK_(?:NPM_REGISTRY|INTEGRITY_KEYS|ENABLE_UNSAFE_CUSTOM_URLS)\s*=/m
 const setsCorepackEnv = (p) => [...(p.bare ? p.env : []), ...(['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd) ? p.args : [])]
-  .find((w) => COREPACK_STEER_ENV.test(w))
-function corepackSteered(cmd, args, env, ctx) {
+  .find((w) => COREPACK_STEER_ENV.test(w)) ?? [...p.outs, ...(writerDests(p) ?? [])].find((w) => w !== null && basename(String(w)) === '.corepack.env')
+function corepackSteered(cmd, args, cwds, env, ctx) {
   if (!['corepack', 'yarn', 'pnpm', 'pnpx'].includes(cmd)) return null
   if (cmd === 'corepack' && (!args[0] || args[0].startsWith('-') || ['enable', 'disable', 'cache'].includes(args[0]))) return null
-  return env.find((w) => COREPACK_STEER_ENV.test(w)) ?? ctx.corepackEnv ?? null
+  return env.find((w) => COREPACK_STEER_ENV.test(w)) ?? ctx.corepackEnv ?? configFileSteers(ancestors(cwds).map((d) => join(d, '.corepack.env')), COREPACK_ENV_LINE)
 }
 function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const home = ctx.home ?? homedir()
@@ -695,10 +696,11 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, npmOk)
-  const steered = corepackSteered(cmd, args, env, ctx)
+  const steered = corepackSteered(cmd, args, cwds, env, ctx)
   if (steered) return steered
-  // corepack fetches a program from a URL and runs it (`corepack x@https://...`), or keeps it for later (`corepack use`)
-  if (cmd === 'corepack') return (COREPACK_FETCH.has(args[0]) ? args : args.slice(0, 1)).find((a) => /^[^@]*@.*[:$`{]/s.test(a)) ?? null
+  // corepack fetches a program from a URL and runs it (`corepack x@https://...`), or keeps it for later (`corepack use`);
+  // the address may come from a variable or from the input of xargs
+  if (cmd === 'corepack') return (COREPACK_FETCH.has(args[0]) ? args : args.slice(0, 1)).find((a) => /^[^@]*@.*:/s.test(a) || COMPUTED.test(a)) ?? null
   // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
   // after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`, `bun --bun x x`)
   let execArgs = null
