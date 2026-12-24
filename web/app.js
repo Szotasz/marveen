@@ -4744,6 +4744,7 @@ function renderEditCodexSandbox() {
   document.getElementById('editAgentCodexWebSearch').disabled = running
   document.getElementById('editAgentCodexWebSearchRow').hidden = picked !== 'relay'
   const searchChanged = picked === 'relay' && codexWebSearchPicked() !== (a.codexWebSearch === true)
+  document.getElementById('editAgentCodexClosedNote').hidden = !(a.codexSandbox === 'full-access' && picked === 'relay')
   document.getElementById('saveCodexSandboxBtn').disabled = running || !picked || (picked === a.codexSandbox && !searchChanged && !codexSandboxPending(a))
   renderCodexSandboxInfo('editAgent')
 }

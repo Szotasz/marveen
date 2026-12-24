@@ -47,7 +47,7 @@ function load(agent: Agent | null, opts: { confirm?: boolean, status?: number, b
   }
   const els: Record<string, FakeEl> = {
     agentCodexLimits: new FakeEl(), editAgentCodexLimits: new FakeEl(),
-    editAgentCodexSandboxRunning: new FakeEl(), saveCodexSandboxBtn: new FakeEl(),
+    editAgentCodexSandboxRunning: new FakeEl(), saveCodexSandboxBtn: new FakeEl(), editAgentCodexClosedNote: new FakeEl(),
     editAgentCodexWebSearch: new FakeEl(), editAgentCodexWebSearchRow: new FakeEl(),
   }
   const document = {
@@ -155,6 +155,25 @@ describe('the editor', () => {
     expect(calls.confirms).toHaveLength(0)
     expect(JSON.parse(calls.fetches[0].init.body)).toEqual({ codexSandbox: 'relay' })
     expect(agent.codexSandbox).toBe('relay')
+  })
+
+  it('the note about Open mode shows only while a stored Open is being changed to Closed', async () => {
+    const shown = async (stored: string | undefined, picked: string) => {
+      const { els, pick } = load({ name: 'kodi', engine: 'codex', codexSandbox: stored, running: false })
+      await pick('editAgent', picked)
+      return !els.editAgentCodexClosedNote.hidden
+    }
+    expect(await shown('full-access', 'relay')).toBe(true)
+    expect(await shown('full-access', 'full-access')).toBe(false)
+    expect(await shown('relay', 'relay')).toBe(false)
+    expect(await shown('relay', 'full-access')).toBe(false)
+    expect(await shown(undefined, 'relay')).toBe(false)
+
+    const { api, els, pick } = load({ name: 'kodi', engine: 'codex', codexSandbox: 'full-access', running: false })
+    await pick('editAgent', 'relay')
+    await api.saveCodexSandbox()
+    expect(els.editAgentCodexClosedNote.hidden).toBe(true)
+    expect(HTML).toMatch(/<div class="info-box" id="editAgentCodexClosedNote" role="note" hidden data-i18n="agents\.engine\.sandbox_closed_note">/)
   })
 
   it('a stored full access that still waits for approval can be confirmed from here, and the wait mark goes', async () => {
@@ -278,7 +297,7 @@ describe('the web search switch', () => {
 })
 
 describe('the texts', () => {
-  const KEYS = ['sandbox_label', 'sandbox_open', 'sandbox_closed', 'sandbox_running', 'sandbox_open_confirm_title', 'sandbox_open_confirm_ok',
+  const KEYS = ['sandbox_label', 'sandbox_open', 'sandbox_closed', 'sandbox_closed_note', 'sandbox_running', 'sandbox_open_confirm_title', 'sandbox_open_confirm_ok',
     'web_search_label', 'web_search_confirm_title', 'web_search_confirm', 'codex_limits_relay_search',
     'web_search_needs_login', 'web_search_codex_old', 'web_search_codex_unknown']
   it('every new text is in Hungarian and English', () => {
