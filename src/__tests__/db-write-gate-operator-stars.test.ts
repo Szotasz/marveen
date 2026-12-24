@@ -59,32 +59,33 @@ describe('a times sign and the pattern of a case arm are no file patterns', () =
   ])('free: %s', (_n, c) => { expect(decide(c)).toEqual({ deny: false }) })
 })
 
-// beside a program that runs text (awk here), where a quoted star is otherwise read as a pattern
+// beside a program that runs text (awk here), where a quoted star is otherwise read as a pattern. Behind a grep it is
+// `awk --posix`: a plain awk only reads (AWKREADER), and a hit in the grep would no longer show through the pipe
 describe('the quoted pattern of a grep is no file pattern', () => {
   it.each([
     ['at the end of a pipe', "cat a.log | awk '{print}' | grep -oE '[A-Za-z]+ *: .*'"],
     ['in double quotes', 'cat a.log | awk \'{print}\' | grep -vE "a *b" | head -4'],
     ['with a count option', "cat a.log | awk '{print}' | grep -m 5 -E ' * '"],
-    ['with a file after it', "grep -nE 'x *' a.log | awk '{print $1}'"],
-    ['after numbers', "grep -A 2 -B2 -m 5 'x *' a.log | awk 1"],
-    ['after -e', "grep -oe 'x *' a.log | awk 1"],
-    ['after the end of the options', "grep -n -- 'x *' a.log | awk 1"],
-    ['with a dollar that names nothing', 'grep "a$ *" a.log | awk 1'],
-    ['as a condition', "if grep 'x *' a.log | awk 1; then ls; fi; while ! grep 'y *' a.log | awk 1; do ls; done"],
+    ['with a file after it', "grep -nE 'x *' a.log | awk --posix '{print $1}'"],
+    ['after numbers', "grep -A 2 -B2 -m 5 'x *' a.log | awk --posix 1"],
+    ['after -e', "grep -oe 'x *' a.log | awk --posix 1"],
+    ['after the end of the options', "grep -n -- 'x *' a.log | awk --posix 1"],
+    ['with a dollar that names nothing', 'grep "a$ *" a.log | awk --posix 1'],
+    ['as a condition', "if grep 'x *' a.log | awk --posix 1; then ls; fi; while ! grep 'y *' a.log | awk --posix 1; do ls; done"],
   ])('free: %s', (_n, c) => { expect(decide(c)).toEqual({ deny: false }) })
   it.each([
     ['a file name of the grep', "grep x ' * ' 2>&1 | bash"],
     ['a label of the grep', "cat a | grep -H --label=' * ' x | bash"],
     ['a pattern file of the grep', "grep -f ' * ' a 2>&1 | bash"],
     ['a star outside the quotes', "awk 1 a | grep 'x' * > *"],
-    ['a label that stands apart', "grep --label 'x *' -H y | awk 1"],
-    ['a file name after a pattern of digits', "grep 5 'x *' | awk 1"],
-    ['a file name after a pattern glued to -e', "grep -eo 'x *' | awk 1"],
-    ['a file name after a pattern that looks like an option', "grep -e -v 'x *' | awk 1"],
-    ['a wrong option value', "grep -d 'x *' a b | awk 1"],
-    ['a wrong number', "grep -A 'x *' a b | awk 1"],
-    ['a pattern file before awk', "grep -f 'x *' a | awk 1"],
-    ['a variable in the pattern', 'grep "$x *" a | awk 1'],
+    ['a label that stands apart', "grep --label 'x *' -H y | awk --posix 1"],
+    ['a file name after a pattern of digits', "grep 5 'x *' | awk --posix 1"],
+    ['a file name after a pattern glued to -e', "grep -eo 'x *' | awk --posix 1"],
+    ['a file name after a pattern that looks like an option', "grep -e -v 'x *' | awk --posix 1"],
+    ['a wrong option value', "grep -d 'x *' a b | awk --posix 1"],
+    ['a wrong number', "grep -A 'x *' a b | awk --posix 1"],
+    ['a pattern file before awk', "grep -f 'x *' a | awk --posix 1"],
+    ['a variable in the pattern', 'grep "$x *" a | awk --posix 1'],
     ['a substitution in the pattern', 'awk 1 a | grep "$(rm *)"'],
     ['a grep that is a function', "grep() { bash -c \"$1\"; }; grep 'rm *' | awk 1"],
     ['a grep that is an alias', "alias grep='bash -c'; grep 'rm *' | awk 1"],

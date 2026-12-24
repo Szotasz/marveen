@@ -3441,7 +3441,7 @@ function strictCtx(cmd, opts) {
 // Pipe consumers: a reader hands its output (a file list) down the pipe, and a reader in the middle passes it on unchanged, so
 // EVERY later stage of the pipe must read, not only the next one. A sequence separator (`;`, `&&`, `||`) ends the pipe,
 // except inside a group or subshell that a pipe feeds: every command in it reads the same stdin (`ls | { echo; xargs rm; }`).
-function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
+function restOfPipeOnlyReads(segs, idx, sendersRead, cmd) {
   let depth = 0
   for (let j = idx + 1; j < segs.length; j++) {
     const gm = groupMarks(segs[j].own)
@@ -3451,7 +3451,7 @@ function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
     if (w0 && w0.length) {
       const w = unwrapRun(w0).rest
       const n = w.length ? commandName(w) : ''
-      if (!w.length || !(stageReads(w, n) || (sendersRead && senderTakesBody(w, n)))) return false
+      if (!w.length || !(stageReads(w, n) || awkOnlyPrints(segs[j].own, cmd) || (sendersRead && senderTakesBody(w, n)))) return false
     } else if (!(gm.closes > 0 && !gm.body)) return false // an empty stage is only a bare closing `}` / `)`
     depth = Math.max(0, depth - gm.closes)
     if (depth === 0 && !(segs[j].sep === '|' || segs[j].sep === '|&')) break
@@ -3459,6 +3459,22 @@ function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
   return true
 }
 const stageReads = (w, n) => READERS.has(n) || isReadOnlyFsCommand(w, n) || (n === 'xargs' && xargsParse(w).readerCommand)
+// An awk that only prints is a reader, as `cut` is. Judged on the segment AS WRITTEN: `own` stands in the command unchanged
+// (no blanked substitution) and starts with the awk itself (no wrapper); only -F / -v with a literal value, then the program
+// as ONE quoted span or bare word with nothing to expand, with no redirect, pipe, outside call or extension in the program.
+// The program found must be the one awk takes: a quoted option (`'--'`) is still an option, and `-F'' x` is `-F x` to awk.
+// Read from the text, not from shellWords: a redirect can hide a word from it or leave one awk never gets.
+// Nowhere else in the command a function, an alias or the last argument handed on: any stage may then run what it is given.
+const AWK_PRINT_RX = /^\S+(?:\s+-[Fv](?!(?:''|"")+(?!\S))\s*(?:'[^']*'|"[^"\\$`]*"|[\w.,:=+%/-])+)*\s+(?!['"]-)('[^']*'|"[^"\\$`]*"|[\w.=]+)(?!\S)/
+const AWK_NOT_PRINT_RX = /[>|@]|system|getline|extension|close|fflush/
+function awkOnlyPrints(own, cmd) {
+  const w = shellWords(own)
+  const name = w ? commandName(w) : ''
+  const program = AWK_PRINT_RX.exec(own)?.[1]
+  const rest = cmd.replace(own, '')
+  return AWKS.has(name) && !!program && cmd.includes(own) && !AWK_NOT_PRINT_RX.test(program)
+    && !awkRunsNames(w) && !GREP_REPLACED_RX.test(rest) && !/\w['"\\]*\s*\(\s*\)/.test(rest)
+}
 // SENDERSTDIN: a sender (curl, gh, glab) reads its stdin as a request body, except a curl that reads its CONFIG from it
 // (-K - / --config - / /dev/stdin): a config line can name an output file (`output = x`)
 const STDIN_PATH_RX = /^(?:-|\/dev\/stdin|\/dev\/fd\/0)$/
@@ -3633,7 +3649,7 @@ export function withoutReaderExecs(cmd, root = INSTALL_ROOT) {
     if (!w?.length || w.redirects.some((r) => r.value !== '/dev/null')) return false
     const n = commandName(w)
     if (n === 'printf' && w[1]?.value.startsWith('-')) return false // printf -v sets a variable (PATH)
-    return READERS.has(n) || isReadOnlyFsCommand(w, n)
+    return READERS.has(n) || isReadOnlyFsCommand(w, n) || awkOnlyPrints(seg.own, rest)
   })
   return reads ? rest : cmd
 }
@@ -5327,8 +5343,8 @@ export function installFileDeny(command, opts = {}) {
       // SENDERSTDIN: when every hit is only a directory on the way (a `.` in prose), a sender stage takes the text as
       // its request body, so it counts as a stage that only reads (the stages after it are still judged)
       const sendersRead = !usesTainted && hits.every((h) => h.kind === 'ancestor')
-      if (((seg.sep === '|' || seg.sep === '|&') && !restOfPipeOnlyReads(segs, segs.indexOf(seg), sendersRead))
-        || (grpEnd !== undefined && !restOfPipeOnlyReads(segs, grpEnd, sendersRead))) return true
+      if (((seg.sep === '|' || seg.sep === '|&') && !restOfPipeOnlyReads(segs, segs.indexOf(seg), sendersRead, cmd))
+        || (grpEnd !== undefined && !restOfPipeOnlyReads(segs, grpEnd, sendersRead, cmd))) return true
       moveCwd(ownMove, seg, ctx, cwdReaches)
       continue
     }
