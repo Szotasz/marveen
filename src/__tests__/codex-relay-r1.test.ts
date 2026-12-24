@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import {
   CODEX_RELAY_PERMISSION_PROFILE,
   assertCodexSeatConfigCompatible,
+  codexLaunchFilePath,
   preflightCodexHome,
   renderCodexConfig,
   scaffoldCodexHome,
@@ -97,7 +98,7 @@ describe('R1 codexConfigDir outside the workspace', () => {
     expect(() => scaffoldCodexHome(join(ws, '.codex-home'), ws, {}, 'seat', opts)).toThrow(/is inside the agent workspace/)
     expect(existsSync(join(ws, '.codex-home'))).toBe(false)
     expect(() => scaffoldCodexHome(join(ws, '.codex-home'), ws, {}, 'overrides', opts)).toThrow(/is inside the agent workspace/)
-    expect(existsSync(join(ws, '.codex-overrides'))).toBe(false)
+    expect(existsSync(codexLaunchFilePath(opts.agentName))).toBe(false)
   })
 })
 

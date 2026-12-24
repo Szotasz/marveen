@@ -168,6 +168,22 @@ function markedLines(line: string): string[] {
   }
 }
 
+/** An agent's text as it may stand on a card, one entry per character: no control, bidi or invisible ones, "?" for the wide. */
+export function cardAgentChars(text: string): string[] {
+  return Array.from(text.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
+}
+
+/** What cardAgentChars does to a text: whether it drops characters, and how many it shows as "?". */
+export function cardAgentLoss(text: string): { hidden: boolean; replaced: number } {
+  const kept = text.replace(UNSAFE_RX, '')
+  return { hidden: kept !== text, replaced: kept.match(WIDE_RX)?.length ?? 0 }
+}
+
+/** Those characters as lines that each carry AGENT_LINE_MARK, none wider than AGENT_LINE_COLS. */
+export function markedAgentText(chars: string[]): string {
+  return chars.join('').split('\n').flatMap(markedLines).join('\n')
+}
+
 const GATE_MARKER_FLAT =GATE_BLOCK_START.toLowerCase().replace(/[^a-z0-9]/g, '')
 
 /** The agent's own text could read as the gate's block (Dani 3600 reviews: a second, look-alike block with the same
@@ -221,13 +237,13 @@ export function renderPermissionChange(v: VerifiedPermissionChange, lang: Approv
   if (v.category === PERMISSION_CHANGE_CATEGORY && v.public) lines.push(t.publicWarning)
   const deadline = decisionDeadline(v.timeoutAt, lang)
   lines.push(t.requester(v.agent), '', t.verified, v.block, '', ...(deadline ? [deadline] : []), t.once)
-  const text = Array.from(v.agentText.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
+  const text = cardAgentChars(v.agentText)
   if (text.join('').trim()) {
     // Every line of the agent's text carries AGENT_LINE_MARK, which the gate's block never uses (Dani 6400664620, Samu
     // 102788): a look-alike block in it shows the mark on each line, whatever letters it uses. After UNSAFE_RX the only
     // line break left is "\n". A line past AGENT_LINE_COLS is broken here (Dani 102807, Samu 102824), so the app's own
     // wrap does not start an unmarked line. The real block, the labels and our own "more" line stay unmarked.
-    const shown = text.slice(0, PERMISSION_AGENT_TEXT_MAX).join('').split('\n').flatMap(markedLines).join('\n')
+    const shown = markedAgentText(text.slice(0, PERMISSION_AGENT_TEXT_MAX))
     lines.push('', t.agentText, shown + (text.length > PERMISSION_AGENT_TEXT_MAX ? `\n${t.more(text.length - PERMISSION_AGENT_TEXT_MAX)}` : ''))
   }
   return lines.join('\n')

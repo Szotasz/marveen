@@ -4657,7 +4657,7 @@ document.getElementById('agentCodexCliBtn').addEventListener('click', async () =
 // the sandboxed-mode text only under relay, the full-access text (the confirmation's key) under full access.
 function codexLimitsKey(agent) {
   if (!agent || agent.engine !== 'codex') return null
-  if (agent.codexSandbox === 'relay') return 'agents.engine.codex_limits_relay'
+  if (agent.codexSandbox === 'relay') return agent.codexWebSearch === true ? 'agents.engine.codex_limits_relay_search' : 'agents.engine.codex_limits_relay'
   if (agent.codexSandbox === 'full-access') return 'agents.engineBoundary.dialog_full_access'
   return null
 }
@@ -4687,7 +4687,7 @@ function setCodexSandboxPicked(prefix, value) {
 
 // The box under the choice explains the picked access, with the same texts an existing agent's box uses.
 function renderCodexSandboxInfo(prefix) {
-  const key = codexLimitsKey({ engine: 'codex', codexSandbox: codexSandboxPicked(prefix) })
+  const key = codexLimitsKey({ engine: 'codex', codexSandbox: codexSandboxPicked(prefix), codexWebSearch: prefix === 'editAgent' && codexWebSearchPicked() })
   const box = document.getElementById(prefix + 'CodexLimits')
   box.hidden = !key
   if (key) { box.setAttribute('data-i18n', key); box.textContent = t(key) }
@@ -4713,6 +4713,22 @@ function codexOpenRefusal(status, body, value) {
   return Array.isArray(body.fields) && body.fields.includes('codexSandbox') ? t('agents.engine.sandbox_open_needs_login') : null
 }
 
+// CODEXWEBSEARCH1224 (owner decision 12-24): the editor's web search switch of a Closed agent, off by default. Under
+// Open it is hidden and counts as off: Codex searches live there, and the switch does not reach it.
+function codexWebSearchPicked() {
+  return codexSandboxPicked('editAgent') === 'relay' && document.getElementById('editAgentCodexWebSearch').checked
+}
+
+// The server's refusals of the switch, in the page's language: no login, not macOS, or a Codex that is too old or
+// cannot be read. Null for any other answer.
+function codexWebSearchRefusal(status, body) {
+  if (!body) return null
+  if (status === 403 && body.code === 'owner_session_required' && Array.isArray(body.fields) && body.fields.includes('codexWebSearch')) return t('agents.engine.web_search_needs_login')
+  if (body.code === 'web_search_macos_only') return t('agents.engine.web_search_macos_only')
+  if (body.code !== 'codex_too_old') return null
+  return body.version ? t('agents.engine.web_search_codex_old', { needed: body.needed, version: body.version }) : t('agents.engine.web_search_codex_unknown', { needed: body.needed })
+}
+
 function codexSandboxPending(agent) {
   return !!agent && Array.isArray(agent.pending) && agent.pending.includes('codexSandbox')
 }
@@ -4726,7 +4742,14 @@ function renderEditCodexSandbox() {
   for (const r of codexSandboxRadios('editAgent')) r.disabled = running
   document.getElementById('editAgentCodexSandboxRunning').hidden = !running
   const picked = codexSandboxPicked('editAgent')
-  document.getElementById('saveCodexSandboxBtn').disabled = running || !picked || (picked === a.codexSandbox && !codexSandboxPending(a))
+  // Where the server does not take the switch it is locked, with the reason under it; one stored on can be turned off.
+  const searchUnavailable = a.codexWebSearchAvailable !== true
+  document.getElementById('editAgentCodexWebSearch').disabled = running || (searchUnavailable && a.codexWebSearch !== true)
+  document.getElementById('editAgentCodexWebSearchMacOnly').hidden = !searchUnavailable
+  document.getElementById('editAgentCodexWebSearchRow').hidden = picked !== 'relay'
+  const searchChanged = picked === 'relay' && codexWebSearchPicked() !== (a.codexWebSearch === true)
+  document.getElementById('editAgentCodexClosedNote').hidden = !(a.codexSandbox === 'full-access' && picked === 'relay')
+  document.getElementById('saveCodexSandboxBtn').disabled = running || !picked || (picked === a.codexSandbox && !searchChanged && !codexSandboxPending(a))
   renderCodexSandboxInfo('editAgent')
 }
 
@@ -4736,6 +4759,17 @@ async function saveCodexSandbox() {
   const name = a.name
   const value = codexSandboxPicked('editAgent')
   if (!value) return
+  const search = codexWebSearchPicked()
+  const searchChanged = value === 'relay' && search !== (a.codexWebSearch === true)
+  if (searchChanged && search) {
+    const confirmed = await confirmDialog({
+      title: t('agents.engine.web_search_confirm_title'),
+      message: t('agents.engine.web_search_confirm'),
+      okLabel: t('agents.engine.sandbox_open_confirm_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
+  }
   if (value === 'full-access') {
     const confirmed = await confirmDialog({
       title: t('agents.engine.sandbox_open_confirm_title'),
@@ -4747,15 +4781,17 @@ async function saveCodexSandbox() {
   }
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ codexSandbox: value }),
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ codexSandbox: value, ...(searchChanged ? { codexWebSearch: search } : {}) }),
     })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      showToast(codexOpenRefusal(res.status, err, value) || err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      showToast(codexOpenRefusal(res.status, err, value) || codexWebSearchRefusal(res.status, err) || err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
       return
     }
     if (currentAgent && currentAgent.name === name) {
       currentAgent.codexSandbox = value
+      currentAgent.codexWebSearch = search || undefined
+      document.getElementById('editAgentCodexWebSearch').checked = search
       if (Array.isArray(currentAgent.pending)) currentAgent.pending = currentAgent.pending.filter((f) => f !== 'codexSandbox')
       renderEditCodexSandbox()
     }
@@ -4766,6 +4802,7 @@ async function saveCodexSandbox() {
 
 for (const r of codexSandboxRadios('agent')) r.addEventListener('change', () => renderCodexSandboxInfo('agent'))
 for (const r of codexSandboxRadios('editAgent')) r.addEventListener('change', renderEditCodexSandbox)
+document.getElementById('editAgentCodexWebSearch').addEventListener('change', renderEditCodexSandbox)
 document.getElementById('saveCodexSandboxBtn').addEventListener('click', saveCodexSandbox)
 
 // The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
@@ -5116,7 +5153,9 @@ function showToast(msg, duration = 3000) {
   toast.textContent = msg
   for (const k of TOAST_KINDS) toast.classList.toggle('toast-' + k, k === kind)
   toast.classList.add('visible')
-  setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
+  // the timer of the toast before this one would hide this one early (TOASTTIMER1224)
+  clearTimeout(showToast.hideTimer)
+  showToast.hideTimer = setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
 }
 
 // A long message (a refusal with its reason and the steps to fix it) needs more
@@ -6187,6 +6226,7 @@ async function openAgentDetail(agentName) {
   if (limitsKey) { limitsBox.setAttribute('data-i18n', limitsKey); limitsBox.textContent = t(limitsKey) }
   // CODEXOPEN1214: the stored access, Closed when none is stored (the server's relay default for an existing agent)
   setCodexSandboxPicked('editAgent', currentAgent.codexSandbox === 'full-access' ? 'full-access' : 'relay')
+  document.getElementById('editAgentCodexWebSearch').checked = currentAgent.codexWebSearch === true
   renderEditCodexSandbox()
   document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
   document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
@@ -8654,6 +8694,7 @@ async function refreshCodexLogin(name, { announce = false } = {}) {
 function engineStartErrorText(serverText) {
   const text = String(serverText || '')
   if (text.startsWith('The Codex agent has no login yet:')) return t('agents.engineStart.login_missing')
+  if (text.startsWith('The web search of a closed Codex agent works only on macOS')) return t('agents.engineStart.web_search_macos_only')
   if (text === 'Codex agents cannot own channel bindings') return t('agents.engineStart.no_channel')
   if (/^The agent's .+ waits? for the owner's confirmation \(engine boundary not set by the owner\)/.test(text)) return t('agents.engineStart.boundary_pending')
   return text
@@ -12037,7 +12078,8 @@ function renderMemories(memories) {
           loadMemories()
           loadMemStats()
         } else if (body.error === 'approval_required') {
-          showToast(t('memories.toast.delete_pending'))
+          if (body.decide_in === 'gromzo') showToast(t('memories.toast.delete_pending_gromzo'))
+          else showToast(t('memories.toast.delete_pending'))
         } else {
           showToast(`${t('common.error_delete')}: ${body.error || res.status}`, 'error')
         }

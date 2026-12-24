@@ -57,6 +57,14 @@
 // drain then claims), and the two steps never run at the same time. Only the
 // relay's device key may write as the voice id (routes/messages.ts), so no fleet
 // agent can open this lane. Every other row keeps the 20 s path and its guards.
+//
+// Delivery hold (delivery-hold.ts): while the context-guard restarts the main agent,
+// the 20 s body waits, as the router does for every other agent: a nudge would drain
+// the inbox into the old pane, or ahead of the resume prompt. An authenticated STOP or
+// urgent row is not held, and neither is the voice step: someone is on the line. The
+// wait costs no nudge and counts no stale one. The hold ends by itself (its deadline
+// plus one sweep), so it cannot keep the inbox shut. Asked at the tick: a hold that
+// begins during the send's own checks is not seen.
 import { logger } from '../logger.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { getPendingMessages } from '../db.js'
@@ -67,6 +75,8 @@ import { isSessionReadyForPrompt, sendPromptToSession, sessionExistsOnHost, clea
 import { sendAlert } from './channel-monitor.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 import { voiceChannelSenderId, deliveryRank } from '../delivery-order.js'
+import { deliveryHoldFor } from './delivery-hold.js'
+import { isUrgentDelivery } from './message-router-window.js'
 
 export const INBOX_NUDGE_INITIAL_DELAY_MS = 55_000 // free slot (taken: 5/10/20/25/30/35/40/45/50/90s)
 export const INBOX_NUDGE_INTERVAL_MS = 20_000
@@ -330,6 +340,8 @@ async function tick(): Promise<void> {
     const now = Date.now()
     const pending = getPendingMessages(MAIN_AGENT_ID)
     const oldest = pending[0]
+    // Before the state moves on (see header, "Delivery hold").
+    if (oldest && !pending.some((m) => isUrgentDelivery(m, MAIN_AGENT_ID)) && deliveryHoldFor(MAIN_AGENT_ID, now)) return
     // Card ad771121: the list is in delivery order (high first), so its head is the row the drain
     // claims first but not necessarily the oldest; the age is still the oldest waiting row's, so a
     // fresh high row cannot make the inbox look young.

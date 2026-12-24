@@ -620,7 +620,7 @@ window._i18n.hu = {
   'agents.engineBoundary.label_engine': 'Indítás: a jóváhagyásodra vár',
   'agents.engineBoundary.tip_engine': 'Ennél az ügynöknél nem egyértelmű, hogyan induljon, ezért nem indul el, amíg jóvá nem hagyod. Jóváhagyás után Claude-dal indul.',
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
-  'agents.engineBoundary.dialog_full_access': 'Nyitott mód: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra.',
+  'agents.engineBoundary.dialog_full_access': 'Nyitott mód: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. Élőben is kereshet a weben, és ezt ebben a módban innen nem tudod kikapcsolni. El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra.',
   'agents.engineBoundary.dialog_engine': 'Claude-dal indítod ezt az ügynököt? Ha korábban Codexszel futott, az a beállítása nem kerül át.',
   // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
   // the hidden list stays itemized, so the text says it is not complete);
@@ -641,9 +641,19 @@ window._i18n.hu = {
   'agents.engine.sandbox_open': 'Nyitott',
   'agents.engine.sandbox_closed': 'Zárt',
   'agents.engine.sandbox_running': 'A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.',
+  'agents.engine.sandbox_closed_note': 'A Zárt mód a következő indítástól érvényes. Amit az ügynök Nyitott módban elindított vagy a gépen megváltoztatott, az megmaradhat, és arra a Zárt mód nem vonatkozik.',
   'agents.engine.sandbox_open_confirm_title': 'Nyitott mód bekapcsolása',
   'agents.engine.sandbox_open_confirm_ok': 'Bekapcsolom',
   'agents.engine.sandbox_open_needs_login': 'A Nyitott módhoz dashboard-belépés kell. Válaszd a Zártat, vagy előbb lépj be.',
+  // CODEXWEBSEARCH1224: the web search switch of a Closed agent
+  'agents.engine.web_search_label': 'Webkeresés az OpenAI keresőjével',
+  'agents.engine.web_search_confirm_title': 'Webkeresés bekapcsolása',
+  'agents.engine.web_search_confirm': 'Az ügynök az OpenAI keresőjével kereshet a weben. A beszélgetés legutóbbi része ilyenkor kimegy az OpenAI-hoz, és a keresésbe bármi bekerülhet, amit az ügynök ezen a gépen olvasni tud. Ha webcímet ad meg a keresőnek, az a cím egy idegen oldalhoz is eljuthat. A találatok félrevezethetik az ügynököt, és a biztonsági kapuink nem szűrik őket. Ezért a többi ügynök idegenként jelölve kapja az üzeneteit, és lehet, hogy nem teljesíti, amit kér. Bizalmas anyaggal dolgozó ügynöknél hagyd kikapcsolva.',
+  'agents.engine.web_search_needs_login': 'A webkeresés átállításához dashboard-belépés kell. Előbb lépj be.',
+  'agents.engine.web_search_macos_only': 'A webkeresés Zárt módban egyelőre csak macOS-en kapcsolható be.',
+  'agents.engine.web_search_codex_old': 'A webkereséshez legalább {needed} verziójú Codex kell, ezen a gépen {version} van. Frissíteni az új ügynök űrlapján tudod, a Codex kiválasztása után.',
+  'agents.engine.web_search_codex_unknown': 'Nem tudjuk megállapítani, melyik Codex van ezen a gépen. A webkereséshez legalább {needed} verzió kell. Telepíteni vagy frissíteni az új ügynök űrlapján tudod, a Codex kiválasztása után.',
+  'agents.engine.codex_limits_relay_search': 'Zárt mód: az ügynök csak a saját munkamappájába írhat, a parancsainak nincs internete, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. Az OpenAI keresőjével viszont kereshet a weben, és ezzel adat is kimehet a gépről. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait és a keresési találatokat nem ellenőrzi kapu.',
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
   'agents.engine.codex_default_named': 'A Codex alapértelmezése ({value})',
   'agents.engine.codex_not_listed': '{value} (nincs a listában)',
@@ -683,6 +693,7 @@ window._i18n.hu = {
   'agents.codexCli.err_check': 'A Codex CLI ellenőrzése nem sikerült. Próbáld újra.',
   'agents.codexLogin.next_step': 'Következő lépés: lépj be a Codexbe. Amíg nem lépsz be (böngészőben vagy API-kulccsal), az ügynök nem indul el.',
   'agents.engineStart.login_missing': 'A Codex-ügynök még nincs belépve, ezért nem indult el. Lépj be az ügynök Beállítások fülén, a Codex-belépés résznél.',
+  'agents.engineStart.web_search_macos_only': 'Az ügynöknél be van kapcsolva a webkeresés, ez pedig Zárt módban egyelőre csak macOS-en működik, ezért az ügynök nem indult el. Kapcsold ki a webkeresést az ügynök Beállítások fülén, a Hozzáférés résznél, és indítsd el újra.',
   'agents.engineStart.no_channel': 'Codex-ügynökhöz csak Gromzo és a saját Telegram-botja kapcsolható (engedélyezett privát chatek), Slack és Discord nem.',
   'agents.engineStart.boundary_pending': 'Az ügynök motor-beállítását csak a dashboardra belépve lehet megerősíteni, ezért nem indult el. Lépj be, és erősítsd meg a beállítást.',
   'agents.codexLogin.label': 'Codex-belépés',
@@ -2670,6 +2681,7 @@ window._i18n.hu = {
   'memories.confirm.delete_title': 'Emlék törlése',
   'memories.confirm.delete_ok': 'Törlés',
   'memories.toast.delete_pending': 'A törlés jóváhagyásra vár (Jóváhagyások oldal). Jóváhagyás után kattints újra a törlésre.',
+  'memories.toast.delete_pending_gromzo': 'A törlés jóváhagyásra vár a Gromzo-appodban. Jóváhagyás után kattints újra a törlésre.',
   'memories.toast.select_files': 'Válassz legalább egy fájlt',
   'memories.toast.no_content':   'Nincs importálható tartalom a fájlokban',
   'memories.toast.import_error': 'Hiba a költöztetés során',

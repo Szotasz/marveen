@@ -149,7 +149,7 @@ export function summarizeScheduledTasks(tasks: Array<{ enabled?: boolean }>): { 
 // content (a toggle carries no prompt, a PUT rarely carries every config field),
 // so the edit is refused until the operator reviews and re-registers the task
 // (schedule-registry-cli) or deletes and re-creates it.
-function foreignTaskBody(name: string): Record<string, unknown> | null {
+export function foreignTaskBody(name: string): Record<string, unknown> | null {
   const current = readScheduledTask(name)
   if (!current) return null
   const v = verifyScheduledTask(current)

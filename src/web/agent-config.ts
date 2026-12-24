@@ -1,9 +1,9 @@
-import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexWebSearch, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { PROJECT_ROOT, MAIN_AGENT_ID, DEFAULT_AGENT_MODEL } from '../config.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
 import { readEnvFile } from '../env.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { parseExtraChannels, wantsGromzo } from './agent-extra-channels.js'
@@ -107,11 +107,20 @@ export function redactJsonParseMessage(message: string): string {
   return pos ? `SyntaxError ${pos[0]}` : 'SyntaxError (excerpt omitted)'
 }
 
-export function readJsonObjectForWrite(path: string): Record<string, unknown> {
+/** The servers in the text of a .mcp.json. A text that does not parse is refused by the file's name, never quoted. */
+export function parseMcpServers(text: string, path: string): Record<string, unknown> {
+  try {
+    return JSON.parse(text).mcpServers ?? {}
+  } catch {
+    throw new Error(`${path} is not a valid JSON object`)
+  }
+}
+
+export function readJsonObjectForWrite(path: string, perUser = false): Record<string, unknown> {
   if (!existsSync(path)) return {}
   let raw: string
   try {
-    raw = readFileSync(path, 'utf-8')
+    raw = readAgentConfigFile(path, perUser)
   } catch (err) {
     logger.warn({ path, err: (err as Error)?.message }, 'JSON config exists but cannot be read -- refusing to overwrite it')
     throw new Error(`${path} exists but cannot be read; refusing to overwrite it`)
@@ -1415,6 +1424,7 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
     const codexSandbox = resolveCodexSandbox(record.codexSandbox, engine)
     const launch = codexLaunchValues(record as unknown as Record<string, unknown>, engine)
     const codexBinary = resolveCodexBinary(record.codexBinary, engine)
+    const codexWebSearch = resolveCodexWebSearch(record.codexWebSearch, engine, codexSandbox)
     const resolved: AgentEngineConfig = {
       engine,
       codexConfigDir,
@@ -1422,6 +1432,7 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
       codexSandbox,
       ...launch,
       ...(codexBinary !== undefined ? { codexBinary } : {}),
+      ...(codexWebSearch ? { codexWebSearch } : {}),
     }
     if (Array.isArray(record.pending) && record.pending.length) {
       resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')
@@ -1488,5 +1499,17 @@ export function readAgentEngineConfigSafe(name: string): AgentEngineConfig {
       logger.warn({ name, err: message }, 'agent-config.json engine is invalid; supervising the agent as claude')
     }
     return { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+  }
+}
+
+/** Whether the server reads this agent's CLAUDE.md only as a plain file: a codexSandbox=relay agent, and one whose
+ *  engine the owner's store does not tell (unreadable, or waiting for the owner). Never the main agent. */
+export function readsPlainFilesOnly(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  try {
+    const config = readAgentEngineConfig(name)
+    return config.codexSandbox === 'relay' || !!config.pending?.length
+  } catch {
+    return true
   }
 }

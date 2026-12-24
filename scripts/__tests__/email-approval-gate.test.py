@@ -1124,6 +1124,25 @@ with tempfile.TemporaryDirectory() as td:
     check("keres3: ujboli jovahagyas UTAN megint jog (az utolso dontes nyer)",
           code == 0, f"exit={code}")
 
+    # STANDEXPIRE1224: a request that ran out unanswered is no decision of the owner.
+    for i, (rows, live) in enumerate((
+            (("approved", "timeout"), True),
+            (("approved", "pending"), True),
+            (("approved", "rejected"), False),
+            (("approved", "rejected", "timeout"), False),
+            (("rejected", "timeout"), False),
+            (("timeout",), False))):
+        st = make_store(os.path.join(td, f"sl-expire{i}"), level=2)
+        write_standing(st, {"recipients": ["dani@pelda.hu"]})
+        for n, status in enumerate(rows):
+            activate_standing(st, "dani@pelda.hu", status=status, resolved_ago=600 - 100 * n)
+        code, _, err = run_gate(st, mcp_send(to="dani@pelda.hu"))
+        check(f"STANDEXPIRE1224: {' -> '.join(rows)}: {'live' if live else 'not live'}",
+              code == (0 if live else 2) and (live or "NINCS ELESITVE" in err), f"exit={code} err={err[:200]!r}")
+        if rows == ("timeout",):
+            check("STANDEXPIRE1224: only an expired request: the deny does not call it the owner's decision",
+                  "utolso dontese" not in err and "nincs gazdai elesites" in err, f"err={err[:300]!r}")
+
     # Egy MASIK cim elesitese nem elesiti ezt.
     store12 = make_store(os.path.join(td, "sl13"), level=2)
     write_standing(store12, {"recipients": ["dani@pelda.hu", "masik@pelda.hu"]})

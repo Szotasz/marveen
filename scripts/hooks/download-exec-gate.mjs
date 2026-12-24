@@ -63,6 +63,12 @@
 //     on (`yarn workspace a add x`) and, for npx and the like, the word after an option they do not know. The list holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
 //     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
+//     ONE EXCEPTION without the list, pip only (card 588d9847, 2026-12-22): an upgrade of a package ALREADY installed in
+//     a venv, when all of it holds (the exact form: docs/download-exec-gate.md): the venv's pip written as a path, its
+//     site-packages holding each package with no direct_url.json, its own pip 26.2 or newer, `name==X.Y.Z`,
+//     `--only-binary=:all:`, `--no-deps`, `--uploaded-prior-to=P7D` or longer, the source rules above, no pip config
+//     file at all (the venv's own pip.conf too), no other argument, and the whole call has the shape of UPGRADE_CALL:
+//     the install opens it or follows one `cd <dir> &&`.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
 //     scratchpad, /tmp/claude-*): DENIED. A patch made with `git diff` in our own worktree passes.
 // (f) No recorded file may land where it is loaded or run without being named: shell startup files (~/.zshrc and
@@ -110,6 +116,8 @@
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies, and so does a decision that is not made within DECISION_DEADLINE_MS.
+// The upgrade exception of (d) believes the files on disk (a dist-info made by hand in an earlier call passes) and does
+// not ask that the new version be higher.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -514,7 +522,7 @@ export function npmConfigFiles(cwds, home) {
 }
 export function pipConfigFiles(cwds, home) {
   return [join(home, '.config', 'pip', 'pip.conf'), join(home, '.pip', 'pip.conf'), join(home, 'Library', 'Application Support', 'pip', 'pip.conf'),
-    '/etc/pip.conf', '/Library/Application Support/pip/pip.conf', join(home, '.config', 'uv', 'uv.toml'), '/etc/uv/uv.toml',
+    '/etc/pip.conf', '/etc/xdg/pip/pip.conf', '/Library/Application Support/pip/pip.conf', join(home, '.config', 'uv', 'uv.toml'), '/etc/uv/uv.toml',
     ...ancestors(cwds).flatMap((d) => [join(d, 'uv.toml'), join(d, 'pip.conf')])]
 }
 
@@ -656,14 +664,86 @@ function computedIn(cmd, args) {
   return null
 }
 
+// The upgrade exception of (d): a name already installed in that venv, and not from a URL or a file, moves to one exact
+// version without the owner's list. Read from the command text and the files; whatever they do not settle stays denied.
+// Only the arguments pipUpgrade knows pass, so any other option (a target, a later override of the age or wheel option)
+// ends the exception.
+const PIP_EXACT = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)==\d+\.\d+\.\d+$/
+// a word the shell takes as written (no variable, substitution, glob, brace or `~`), and that does not climb
+const literal = (w) => typeof w === 'string' && !/[$`*?[\]{}~]/.test(w) && !w.split('/').includes('..')
+// The whole call has the shape the doc shows: one `cd`, the install, `2>&1`, a pipe into tail or head, `pip check` after it.
+// A list of harmless characters is not enough: `>&-word`, `>a> --no-deps` and `| cp -r x/. .venv` hold only plain ones.
+// No export or config write fits in it, and an assignment would have to stand before the command, where the install must
+// be the first word (p.ci === 0), so the steering checks have nothing to add. m[1]: the cd target.
+const W1 = '[A-Za-z0-9._/:=@+-]+'
+const UPGRADE_CALL = new RegExp(`^(?:cd (?!-)(${W1}) && )?${W1}(?: +${W1})*(?: 2>&1)?(?: \\| (?:tail|head)(?: +${W1})*)?(?: && (?:[A-Za-z0-9._/:=@+-]*/)?pip[0-9.]* check)?$`)
+const distName = (n) => lc(n).replace(/[-_.]+/g, '-')
+
+// -> the venv this pip installs into and what its site-packages holds, or null when the files do not settle it: no
+// pyvenv.cfg, the pip script of another venv (copied or linked), two pythons.
+function venvOf(word, dir) {
+  if (!literal(word) || !word.includes('/')) return null
+  const file = resolve(dir, word)
+  const root = dirname(dirname(file))
+  try {
+    const real = realpathSync(root)
+    if (!existsSync(join(root, 'pyvenv.cfg'))) return null
+    // its first line names the interpreter; pip writes a path too long for one, or one with a blank, behind `/bin/sh` and `exec`
+    const head = readFileSync(file, 'utf8')
+    if (![root, real].some((r) => ['#!', "#!/bin/sh\n'''exec' ", "#!/bin/sh\n'''exec' \""].some((start) => head.startsWith(`${start}${r}/bin/python`)))) return null
+    const sites = readdirSync(join(root, 'lib')).map((n) => join(root, 'lib', n, 'site-packages')).filter((d) => existsSync(d))
+    if (sites.length !== 1) return null
+    const dists = readdirSync(sites[0]).filter((n) => n.endsWith('.dist-info')).map((n) => {
+      const base = n.slice(0, -'.dist-info'.length)
+      const at = base.lastIndexOf('-')
+      return { name: distName(base.slice(0, at)), version: base.slice(at + 1), dir: join(sites[0], n) }
+    })
+    return { root, dists }
+  } catch { return null }
+}
+
+function pipUpgrade(pipArgs, venv, ctx) {
+  if (pipArgs[0] !== 'install') return false
+  let wheels = false; let noDeps = false; let aged = false
+  const names = []
+  for (const a of pipArgs.slice(1)) {
+    if (a === '--only-binary=:all:') wheels = true
+    else if (a === '--no-deps') noDeps = true
+    else if (Number(/^--uploaded-prior-to=P(\d+)D$/.exec(a)?.[1]) >= 7) aged = true
+    else {
+      const name = PIP_EXACT.exec(a)?.[1]
+      if (!name) return false
+      names.push(distName(name))
+    }
+  }
+  if (!wheels || !noDeps || !aged || !names.length) return false
+  const pip = venv.dists.filter((d) => d.name === 'pip')
+  if (pip.length !== 1) return false
+  const [major, minor] = pip[0].version.split('.').map(Number)
+  if (!(major > 26 || (major === 26 && minor >= 2))) {
+    ctx.why = `the venv's pip is ${pip[0].version}, and pip older than 26.2 does not know --uploaded-prior-to`
+    return false
+  }
+  // a direct_url.json marks an install from a URL, a VCS or a local file: the index's name may be another project
+  return names.every((n) => {
+    const found = venv.dists.filter((d) => d.name === n)
+    return found.length > 0 && found.every((d) => !existsSync(join(d.dir, 'direct_url.json')))
+  })
+}
+
 // -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
-// home }; the steering checks run only when a name passes because it is on the owner's list.
+// home, exists: existsSync for the config files (tests replace the machine's own), segment: { word, dir } of a command
+// the upgrade exception may apply to, or null }; it sets ctx.why when the exception fails for a reason the denial has to
+// name. The steering checks run only when a name would pass.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
+  const [first] = args
   ;[cmd, args] = packageTool(cmd, args)
   // the args as they are too: the second reading only adds
   const all = cmd === 'npm' || cmd === 'npx' ? [args, npmArgs(args)].filter((l, k) => !k || l.some((a, i) => a !== args[i])) : [args]
   for (const r of verbsOf(cmd) ? all.flatMap((l) => toolLines(cmd, l)).flatMap((line) => readings(line, valuesOf(cmd), verbsOf(cmd))) : all) {
-    const pkg = packageIn(cmd, r, cwds, allowed, env, ctx)
+    // the upgrade exception takes the call as written. Not `python -m pip`: it imports from the working directory first, so
+    // a file there may run in place of pip or of any module pip loads
+    const pkg = packageIn(cmd, r, cwds, allowed, env, r[0] === first ? ctx : { ...ctx, segment: null })
     if (pkg !== null) return pkg
   }
   return null
@@ -692,7 +772,7 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const values = valuesOf(cmd)
   // the word after these is a subcommand too, with options of its own before it
   if (cmd === 'yarn' && args[0] === 'global') return unlockedPackage('yarn', args.slice(1), cwds, allowed, env, ctx)
-  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
+  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, { ...ctx, segment: null, uv: true })
   if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, npmOk)
@@ -777,6 +857,12 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
       if (pipIndexArg(a) || (!ctx.uv && beginsOne(a, [...PIP_INDEX])) || /^--(?!proxy=)[\w-]+=.*:\/\//.test(a)) return a
     }
     if (env.some((w) => REGISTRY_ENV.test(w))) return env.find((w) => REGISTRY_ENV.test(w))
+    if (ctx.segment) {
+      const venv = venvOf(ctx.segment.word, ctx.segment.dir)
+      // Any config file ends the exception, the venv's own too: pip reads more spellings (`index_url`, `index-url:`,
+      // `requirement =`) than the line patterns above
+      if (venv && pipUpgrade(args, venv, ctx) && !pipConfigFiles([venv.root], home).some(ctx.exists ?? existsSync)) return null
+    }
     return pos.slice(1).find((p) => !pipOk(p)) ?? null
   }
   // `uv add <pkg>` adds a new dependency; `uv run --with <pkg>` installs one for the run (Samu B6)
@@ -2543,6 +2629,9 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
   const envSteered = segs.some(setsSteeringEnv)
   const corepackEnv = segs.map(setsCorepackEnv).find(Boolean)
+  // Where the install of an upgrade call runs. A `..` in the cd target is out: the shell climbs from its logical directory
+  const upgrade = UPGRADE_CALL.exec(command)
+  const upgradeDir = upgrade && literal(upgrade[1] ?? '') ? resolve(here, upgrade[1] ?? '') : null
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
@@ -2551,9 +2640,12 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
       if (sub !== null) {
         return deny(`\`${sub.slice(0, 120)}\` stands where a package tool's command or subcommand is read, and its value is computed (a brace list, a variable, a substitution, a glob or piped input), so the gate cannot tell whether it installs a package. Write the subcommand out: \`npm run $X\`, \`pip show $X\`.`)
       }
-      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered, corepackEnv })
+      // the command is the segment's first word: a wrapper or an assignment before it (`env -C`, `HOME=x`) ends the exception
+      const segment = upgradeDir !== null && q === p && p.ci === 0 ? { word: p.words[0], dir: upgradeDir } : null
+      const ctx = { home, exists: opts.exists, configWrite, envSteered, corepackEnv, segment }
+      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, ctx)
       if (pkg !== null) {
-        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.${ctx.why ? ` The upgrade exception does not apply: ${ctx.why}.` : ''}`)
       }
     }
     // (e) a patch from a received place

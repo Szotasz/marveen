@@ -67,6 +67,8 @@ import {
   caseTracker,
   commandName,
   cwdAfterSegment,
+  namesReadFromPipe,
+  namesSetInPassing,
   substituteDefiniteCommand,
   dataResidue,
   definiteAssignments,
@@ -94,6 +96,8 @@ import {
   shellWords,
   splitSegments,
   underKey,
+  usesName,
+  withoutNameSets,
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
@@ -1295,6 +1299,9 @@ function pathWords(text, ctx = {}) {
   // space, its `*` was a glob of its own. A pattern with a slash, a quote or an expansion keeps the earlier reading.
   const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
     .replace(/(\$\{[A-Za-z_]\w*)(?:%%?|##?)[^\n{}$`'"\\/]*\}/g, '$1}')
+    // DLGATEHOLES1223: a default or an alternative (`${X:-<path>}`, `${X+<path>}`) is read as `${X:=<path>}` is: the sign
+    // would stay on the path as its first letter
+    .replace(/(\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:?)[-+]/g, '$1=')
   // DBGATEEXPR1212: a command substitution (`$(` or a backtick) leaves CUT_SUBST on the word the split below ends
   // there, so that word still shows an expansion (a `$` alone, such as a regex's end anchor, does not). Only an OPENING
   // backtick marks: the word before a closing one is inside the substitution (`tee *` there stays a glob word)
@@ -1453,7 +1460,14 @@ function anyDepthRel(W, n, fits) {
 // path's tail (`$WT/.claude/settings.json`): read as that path (fail closed).
 // why (optional, DBGATEEXPR1212): set to { expr: true } when only exprMayName made the word unresolved (the deny text then
 // leads with the fix: write the path without the expansion).
+// DLGATEHOLES1223: `${n:-A}`, `${n:=A}`, `${n+A}`: the word may be A, with what stands around it
+const OPERAND_RX = /\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:{0,2}[-+=]([^{}]*)\}/g
 export function classifyWord(word, ctx, why) {
+  const given = String(word).replace(OPERAND_RX, '$1')
+  if (given !== String(word)) {
+    const c = classifyWord(given, ctx, why)
+    if (c && c !== 'ancestor') return c
+  }
   const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
@@ -4579,7 +4593,10 @@ export function installFileDeny(command, opts = {}) {
   // classifyWord; a directory source copied recursively, or a content copy (`src/`, `src/.`, ditto), counts as
   // landing ON its target directory, which is judged like a cwd: denied when a protected path is inside or below it.
   // An extracting program's target directory (tar -C, unzip -d, cpio -D, patch -d, 7z -o) is judged the same way.
+  // GATECPANCESTOR1224: a word that is an expansion with a value of its own is read as that value too.
   const landingDenied = (words, name) => {
+    const given = words.map((w) => ({ ...w, value: w.value.replace(OPERAND_RX, '$1') }))
+    if (COPIERS.has(name) && given.some((w, i) => w.value !== words[i].value) && landingDenied(given, name)) return true
     const vals = words.slice(1).map((w) => w.value)
     const absOf = (v) => (v.startsWith('/') || v === '~' || v.startsWith('~/') ? resolve(expandHome(v === '~' ? '~/' : v)) : resolve(ctx.cwd ?? process.cwd(), v))
     if (EXTRACT_DIR_FLAGS[name] || PY_NAME_RX.test(name)) {
@@ -4907,8 +4924,6 @@ export function installFileDeny(command, opts = {}) {
   // GATEKDOC1222: a name whose value is a quoted pattern on a protected path. The quotes keep it from being a pattern where
   // it is assigned; it is one where the name is used outside double quotes (`$~G`, GLOB_SUBST, bash's plain `$G`).
   const patternNames = new Set()
-  // `$G`, `${G`, and zsh's flags before the name: `$~G`, `$=G`, `$^G`, `${~G}`, `${(e)G}`
-  const usesName = (names, text) => [...names].some((n) => new RegExp(`\\$(?:\\{(?:\\([^()]*\\))?)?[~=^]*${n}(?!\\w)`).test(text))
   const taintedIn = (text) => usesName(tainted, text) || (patternNames.size > 0 && usesName(patternNames, unquotedForQualifier(text)))
   // the names a segment gives a value: plain assignments, a declaration, the variable of a loop
   const namesGiven = (own, words) => {
@@ -5112,7 +5127,17 @@ export function installFileDeny(command, opts = {}) {
       const given = namesGiven(own, words)
       if (given.length && ((ownText !== ownRead && hitsBoth(ownRead).length) || usesName(patternNames, own))) for (const n of given) patternNames.add(n)
     }
-    const usesTainted = taintedIn(own)
+    // The names this command itself sets to such a path (`${n:=<path>}`, `printf -v n`, `n=<path>`): the shell expands every
+    // word before it opens the file a redirect names, so a use of one anywhere in the command counts (DLGATEHOLES1223)
+    const namesPath = !!words?.length && (rawHits.length > 0 || taintedIn(own))
+    const set = namesPath ? namesSetInPassing(words, own, seg.bodies) : []
+    if (!set) return true
+    const assigns = namesPath && words.every((w) => ASSIGN_RX.test(w.value)) ? words.map((w) => ASSIGN_RX.exec(w.value)[1]) : []
+    const usesTainted = taintedIn(own) || usesName([...set, ...assigns], withoutNameSets(own))
+    for (const n of set) tainted.add(n)
+    if (words) for (const n of namesReadFromPipe(segs, at, words, (text) => taintedIn(text) || hitsBoth(text).length > 0)) tainted.add(n)
+    // `$_` is the last word of the command before. It is never taken off again: the commands between may not have run.
+    if (namesPath && !namesGiven(own, words).length && (taintedIn(words.at(-1).value) || hitsBoth(words.at(-1).value).length)) tainted.add('_')
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
     if (!words) {
@@ -5279,7 +5304,11 @@ export function installFileDeny(command, opts = {}) {
     // an assignment carries the path to a later word (`F=<path>; cp x $F`): the
     // name is tainted, and a later segment that uses it is judged as naming it
     if (words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)) {
-      for (const w of words) { const m = ASSIGN_RX.exec(w.value); if (m) tainted.add(m[1]) }
+      for (const w of words) {
+        const m = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/.exec(w.value)
+        if (m) tainted.add(m[1])
+        else if (/^[^=]*[$`][^=]*=/.test(w.value)) return true // `export $x=<path>`: a name the shell computes
+      }
       continue
     }
     // DBGATEEXPR1212 A1 (owner decision, Marveen 98247): the words of a python/node script-file run with quoted

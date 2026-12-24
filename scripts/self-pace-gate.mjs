@@ -430,7 +430,33 @@ const SEGMENT_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'time', '!', '{'
 // The mention is measured from EVERY cwd the command has passed, the caller's included (ctx.cwds, Samu 57529/57656):
 // the segments follow each cd unconditionally, also one after || or && that may not run (`false && cd /tmp; cp a $f`
 // passed from the root), so a cd followed wrongly can only make it stricter.
+// `for f in $F` runs nothing: it only names the loop's values, and the body is judged on its own, where $f is any text
+// again. From the project root the header's own `$F` could be local-hooks, and `for` is no reader, so every read loop
+// over a variable was denied. Only a list of plain variables: a literal, a glob or a substitution keeps the rule. So does a
+// command where what the loop prints may reach more than a reader (ctx.loopOutputRead, loopOutputStaysRead).
+const VARIABLE_LOOP_HEADER_RX = /^\s*for\s+[A-Za-z_]\w*\s+in(?:\s+(?:"\$(?:\w+|\{\w+\})"|\$(?:\w+|\{\w+\})))+\s*$/
+// What takes the other end of a pipe as text, never as names or a script: a plain reader without a substitution (that one
+// would read the pipe too), and sort / uniq with nothing but flags (`sort -o f` and `uniq - f` write).
+const TEXT_SINK_RX = new RegExp(`^(?:(?:${[...ALLOWLIST_READERS].join('|')})(?:\\s[^(]*)?|(?:sort|uniq)(?:\\s+-[bcdfghinruVz]+)*)[\\s)]*$`)
+// One blank at most: in the masked text a quoted target is two or more blanks.
+const QUIET_REDIRECT_RX = /^>(?:&\d|>? ?\/dev\/null)(?=[\s;&|)]|$)/
+/** Does everything this command pipes on go to a reader, and nothing into a file? The loop's output can leave through a
+ *  group, a substitution around the loop or an earlier `exec > >(...)` too, so the whole command is looked at, not only
+ *  what stands behind `done`: every pipe, every redirect, and no `for` inside parentheses or backquotes. A lone parenthesis
+ *  (`\)`, `${x%$(y))}`) can make a `for` in a substitution count as outside: the substitution's own text is judged too, and
+ *  there the count is one less, so one of the two keeps the rule. */
+function loopOutputStaysRead({ segs, seps, masked, quoteAware }) {
+  if (!quoteAware || seps.some((sep, i) => /^\|&?$/.test(sep) && !TEXT_SINK_RX.test(segs[i + 1]))) return false
+  let depth = 0
+  for (const { 0: t, index } of masked.matchAll(/[()`>]|\bfor\s+\w+\s+in\b/g)) {
+    if (t === '(') depth++
+    else if (t === ')') depth--
+    else if (t === '>' ? !QUIET_REDIRECT_RX.test(masked.slice(index, index + 14)) : t === '`' || depth !== 0) return false
+  }
+  return true
+}
 export function allowlistBashSegmentAllowed(seg, ctx) {
+  if (ctx?.loopOutputRead && VARIABLE_LOOP_HEADER_RX.test(String(seg ?? ''))) return true
   const cwds = ctx?.cwds?.length ? ctx.cwds : [ctx?.cwd ?? null]
   return readOnlyMentionAllowed(seg, (text) => cwds.some((cwd) => protectedMention(text, ctx ? { ...ctx, cwd } : ctx)), ctx?.rgConfigNamed, ctx?.fragment)
 }
@@ -4771,6 +4797,77 @@ function assignedNames(words) {
   return rest.map((w) => ASSIGN_RX.exec(w.value)[1])
 }
 
+// The names a command gives a value beside what it does: `printf -v n ...`, and `${n:=...}` in any of its words, with
+// zsh's flags too (DLGATEHOLES1223). null: a name the shell computes. All of it is read in a lookahead, so that one
+// expansion never hides the next. The body of a quoted heredoc is text the shell expands nothing in.
+const SET_IN_EXPANSION_RX = /\$\{(?=(!|\([^]{0,80}?\))?[=~^#+]*([A-Za-z_]\w*)(?:\[[^]{0,80}?\])?:{0,2}=)/g
+// flags or an index that go on past what is read there: a name nobody read, so a computed one
+const LONG_EXPANSION_RX = /\$\{(?:\([^)]{81}|(?:\([^)]{0,80}\))?[=~^#+]*[A-Za-z_]\w*\[[^\]]{81})/
+const NAME_WORD_RX = /^([A-Za-z_]\w*)(?:\[|$)/
+// The names the shell fills by itself: read and mapfile with no name given, an option's value, a pattern's match
+const FILLED_BY = new Map([['read', ['REPLY', 'reply']], ['mapfile', ['MAPFILE']], ['readarray', ['MAPFILE']], ['getopts', ['OPTARG']],
+  ['=~', ['BASH_REMATCH', 'MATCH', 'match']]])
+export function namesSetInPassing(words, own, bodies = []) {
+  const text = /<<(?:-|(?!-))\s*[^\s'"\\<]/.test(own) ? [own, ...bodies].join('\n') : own
+  const set = [...text.matchAll(SET_IN_EXPANSION_RX)]
+  if (LONG_EXPANSION_RX.test(text) || set.some((m) => /^!|P/.test(m[1] ?? ''))) return null
+  const names = [...set.map((m) => m[2]), ...words.flatMap((w) => FILLED_BY.get(w.value) ?? [])]
+  const isOption = (w) => !!w && (w.value.startsWith('-v') || w.dollar || w.dqDollar)
+  let k = words.findIndex((w, i) => isOption(w) && /(?:^|\/)printf$/.test(words[i - 1]?.value ?? ''))
+  while (k !== -1 && isOption(words[k])) { // the option may stand more than once: every name counts
+    if (words[k].dollar) return null // it may be the option and the name too
+    const option = words[k].value.startsWith('-v') // else a word in double quotes: the option or a format
+    const glued = option && words[k].value !== '-v'
+    const to = NAME_WORD_RX.exec(glued ? words[k].value.slice(2) : words[k + 1]?.value ?? '')
+    if (to) names.push(to[1])
+    else if (option) return null
+    k += to && !glued ? 2 : 1
+  }
+  return names
+}
+// The names a `read` or `mapfile` at the end of a pipe fills, when a stage before it prints a path that `refs` finds in its
+// text. A stage that passes its lines on (`sort`, `head`) is looked past, and one that closes a group or a loop stands for
+// every command before it. In a fed loop (`| while read n`) only the stage just before it counts: the loop has a rule of
+// its own (loopActsOnRead).
+const PRINTS_WORDS_RX = /^(?:echo|printf|print)$/
+const PRINTS_PATHS_RX = /^g?(?:ls|find|realpath|readlink|dirname)$/
+const PASSES_LINES_RX = /^g?(?:cat|head|tail|sort|uniq|tee|grep|sed|tr)$/
+export function namesReadFromPipe(segs, k, words, refs) {
+  const isPipe = (j) => /^\|&?$/.test(segs[j]?.sep ?? '')
+  const at = words.findIndex((w) => /^(?:read|mapfile|readarray)$/.test(w.value))
+  if (at === -1 || !isPipe(k - 1)) return []
+  const nameOf = (j) => {
+    const opened = segs[j].own.replace(/^[({\s]+/, '')
+    let own = opened.slice((CONTROL_PREFIX_RX.exec(opened)?.[0] ?? '').length)
+    let before = shellWords(own)
+    // The `)` of a group is taken off only while the text cannot be read with it: a quoted one is the command's own word.
+    while (!before && own.trimEnd().endsWith(')')) {
+      own = own.trimEnd().slice(0, -1)
+      before = shellWords(own)
+    }
+    return before?.length ? commandName(before) : ''
+  }
+  const inLoop = /^\s*(?:while|until)\s/.test(segs[k].own)
+  const prints = (j) => (PRINTS_WORDS_RX.test(nameOf(j)) || (!inLoop && PRINTS_PATHS_RX.test(nameOf(j)))) && refs(segs[j].own)
+  let found = false
+  for (let j = k - 1; j >= 0 && !found; j--) {
+    if (!inLoop && /^(?:\}|done|fi|esac)(?!\w)|\)\s*$/.test(segs[j].own)) found = segs.slice(0, j + 1).some((_, i) => prints(i))
+    else found = prints(j)
+    if (inLoop || !PASSES_LINES_RX.test(nameOf(j)) || !isPipe(j - 1)) break
+  }
+  if (!found) return []
+  // `read -an`: the array's name may stand in the option's own word
+  return [...FILLED_BY.get(words[at].value), ...words.slice(at + 1).flatMap((w) => (NAME_WORD_RX.exec(w.value) ?? /^-[Eers]*a([A-Za-z_]\w*)$/.exec(w.value))?.[1] ?? [])]
+}
+// `$n`, `${n`, and zsh's flags before the name: `$~n`, `$=n`, `$^n`, `${~n}`, `${(e)n}`
+export const usesName = (names, text) => [...names].some((n) => new RegExp(`\\$(?:\\{(?:\\([^()]*\\))?)?[~=^]*${n}(?!\\w)`).test(text))
+// The text with the first opening that sets each name taken off: a name still used in it is used beside the expansion that
+// sets it, and a second one that would set it gives the value the first one left
+export const withoutNameSets = (text) => {
+  const seen = new Set()
+  return text.replace(SET_IN_EXPANSION_RX, (open, _flags, name) => (seen.has(name) ? open : (seen.add(name), '')))
+}
+
 // Words that name/shadow a command: a definition (`function`), a builtin that
 // runs or redefines one (`alias`, `enable`, `builtin`, `command`, `exec`). When
 // the command touches the surface, ANY of these in command position denies --
@@ -4877,14 +4974,13 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
 
   const tainted = new Set()
   const dbTainted = new Set()
-  const usesVar = (set, text) => [...set].some((v) => new RegExp(`\\$\\{?${v}(?!\\w)`).test(text))
   // Once a schedule reference is present, a token-file mention other than an
   // accepted `$(cat <token file>)` (already replaced by the nonce) is one too:
   // `echo ... > <root>/store/.dashboard-token; curl -q ... $(cat <it>)` would
   // otherwise rewrite the file between the gate's content check and curl.
   const tokenMention = (text) => wholeStrong && scheduleSurfaceVariants(text).some((v) => /dashboard[-_.]?token/i.test(v))
-  const refsIn = (text) => strongRef(scheduleSurfaceRefs(text, opts)) || usesVar(tainted, text) || tokenMention(text)
-  const dbRefsIn = (text) => scheduleSurfaceRefs(text, opts).db || usesVar(dbTainted, text)
+  const refsIn = (text) => strongRef(scheduleSurfaceRefs(text, opts)) || usesName(tainted, text) || tokenMention(text)
+  const dbRefsIn = (text) => scheduleSurfaceRefs(text, opts).db || usesName(dbTainted, text)
   // A redirect target may not reference the store or the database (a tainted
   // var or the path).
   const redirectsOk = (words) => words.redirects.every((t) => t.value === '/dev/null' || (!refsIn(t.value) && !dbRefsIn(t.value)))
@@ -4914,20 +5010,31 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     const view = { ...seg, own, text: [own, ...seg.bodies].join('\n') }
     const strong = refsIn(view.text)
     const db = !strong && dbRefsIn(view.text)
+    const words = shellWords(own)
+    if (words) for (const [set, refs] of [[tainted, refsIn], [dbTainted, dbRefsIn]]) namesReadFromPipe(segs, k, words, refs).forEach((n) => set.add(n))
     if (!strong && !db) continue // no reference in this segment -> not this segment's problem
     carried = true
-    const words = shellWords(own)
     if (!words) return true
     // Only redirections / a bare heredoc, no command word: not a known form, and
     // a bare `> file` truncates. (Guards words[0] too: a throw here exits 1,
     // which PreToolUse does not block.)
     if (!words.length) return true
-    if (!redirectsOk(words)) return true
+    // before the redirects are judged: the shell expands every word, and may assign, before it opens the file they name
+    const set = namesSetInPassing(words, own, seg.bodies)
+    if (!set) return true
     const names = assignedNames(words)
-    if (names) { names.forEach((n) => (strong ? tainted : dbTainted).add(n)); continue } // an assignment writes nothing
+    for (const n of [...set, ...(names ?? [])]) (strong ? tainted : dbTainted).add(n)
+    if (!redirectsOk(words)) return true
+    if (names) continue // an assignment writes nothing
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
+    if (refsIn(words.at(-1).value) || dbRefsIn(words.at(-1).value)) (strong ? tainted : dbTainted).add('_') // `$_`: the last word of the command before
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
+      // `read n`, `mapfile n`, `set -A n`, `typeset n[1]=...`: any bare word may be a name that gets the path. One the
+      // shell computes cannot be followed.
+      for (const w of words) { const n = /^([A-Za-z_]\w*)(?:\[|\+?=|$)/.exec(w.value)?.[1]; if (n) dbTainted.add(n) }
+      if (DECLARE_WORDS.has(name) && words.some((w) => /^[^=]*[$`][^=]*=/.test(w.value))) return true
+      if (words.some((w) => /^(?:read|mapfile|readarray)$/.test(w.value)) && words.some((w) => /^[$`]/.test(w.value) && !dbRefsIn(w.value))) return true
       // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null, and
       // the files the wrapper itself writes (`time -o`), once per way to read the wrapper's options; texts: what it may hand
       // to a shell (`watch 'ls; cp a b'`), judged as a command of its own
@@ -4958,12 +5065,12 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (isReadOnlyFsCommand(words, name) && pipesOnlyIntoSinks(segs, k, redirectsOk)) continue // (b)
     // the registry tool's read-only subcommands, and git on its source
     const r = scheduleSurfaceRefs(view.text, opts)
-    const cliOnly = r.cli && !r.api && !r.dir && !r.sql && !usesVar(tainted, view.text) && !tokenMention(view.text)
+    const cliOnly = r.cli && !r.api && !r.dir && !r.sql && !usesName(tainted, view.text) && !tokenMention(view.text)
     if (cliOnly && (isRegistryCliRead(words, name) || isGitSourceCommand(words, name)) && pipesOnlyIntoSinks(segs, k, redirectsOk)) continue
     return true
   }
-  // A variable that carries a reference must not reach a program's environment.
-  if (tainted.size && wholeCommandExports(command)) return true
+  // A variable that carries a reference must not reach a program's environment (`_` never does: it is the program's own path there).
+  if ([...tainted].some((n) => n !== '_') && wholeCommandExports(command)) return true
   // The whole command references the surface but no single segment does: the
   // reference only exists across a boundary this parser drew. Fail closed.
   return !carried
@@ -6829,6 +6936,7 @@ function decide(toolName, toolInput, opts = {}) {
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
+    protectedCtx.loopOutputRead = !shadowed && loopOutputStaysRead(protSplit)
     const parts = partsOfCommand(protSplit)
     const dots = globsMatchDots(safeCommand)
     for (const [idx, seg] of protSegs.entries()) {

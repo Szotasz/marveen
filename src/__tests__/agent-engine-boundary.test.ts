@@ -15,7 +15,7 @@ vi.mock('../config.js', async original => ({
 
 const boundary = await import('../web/agent-engine-boundary.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
-const { stageAgentForExport, importAgentBundle, BUNDLE_SCHEMA_VERSION } = await import('../web/agent-bundle.js')
+const { stageAgentForExport, importAgentBundle, exportAllAgentsBundle, importAllAgentsBundle, BUNDLE_SCHEMA_VERSION } = await import('../web/agent-bundle.js')
 const storePath = () => boundary.engineBoundaryPath(join(sandbox, 'store'))
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 beforeEach(() => {
@@ -40,16 +40,20 @@ describe('the one-time move (C3)', () => {
     agent('spool', { engine: 'claude' })
     mkdirSync(join(sandbox, 'store', 'codex-relay', 'spool'), { recursive: true })
     agent('overrides-file', {}, { '.codex-overrides': 'x' })
+    agent('launch-file', {})
+    mkdirSync(join(sandbox, 'store', 'codex-launch'), { recursive: true })
+    writeFileSync(join(sandbox, 'store', 'codex-launch', 'launch-file.overrides'), 'x')
     agent('unknown', { engine: 'gpt' })
     agent('plain', { engine: 'claude', model: 'claude-sonnet-5' })
     agent('broken', '{not json')
-    const names = ['full', 'relay', 'spool', 'overrides-file', 'unknown', 'plain', 'broken']
+    const names = ['full', 'relay', 'spool', 'overrides-file', 'launch-file', 'unknown', 'plain', 'broken']
     const moved = boundary.migrateEngineBoundary(names, readConfig, trace, storePath())
     expect(moved).toEqual({
       full: { engine: 'codex', codexConfigDir: '/h/full', codexIdentity: 'seat', codexSandbox: 'full-access', origin: 'migration', pending: ['codexSandbox'] },
       relay: { engine: 'codex', codexConfigDir: '/h/relay', codexIdentity: 'overrides', codexSandbox: 'relay', origin: 'migration' },
       spool: { engine: 'claude', origin: 'migration', pending: ['engine'] },
       'overrides-file': { engine: 'claude', origin: 'migration', pending: ['engine'] },
+      'launch-file': { engine: 'claude', origin: 'migration', pending: ['engine'] },
       unknown: { engine: 'claude', origin: 'migration', pending: ['engine'] },
     })
     const store = boundary.readEngineBoundaryStore(storePath())
@@ -132,6 +136,47 @@ describe('agent bundle (C5)', () => {
     mkdirSync(join(relayStage, 'agent'))
     writeFileSync(join(relayStage, 'agent', 'agent-config.json'), JSON.stringify({ engine: 'codex', codexSandbox: 'relay', engineBoundaryPending: ['engine'] }))
     expect(importAgentBundle(pack(relayStage, 'carried'), { resolveDest: n => join(dest, n), boundaryPath: storePath() }).boundaryPending).toEqual(['engine'])
+  })
+
+  it('an import over an existing agent takes its Codex launch file away, so a plain claude agent starts as one', () => {
+    agent('over', {})
+    const launchFile = join(sandbox, 'store', 'codex-launch', 'over.overrides')
+    mkdirSync(join(sandbox, 'store', 'codex-launch'), { recursive: true })
+    writeFileSync(launchFile, 'x')
+    expect(readAgentEngineConfig('over').pending).toEqual(['engine'])
+    const stage = mkdtempSync(join(sandbox, 'stage-'))
+    mkdirSync(join(stage, 'agent'))
+    writeFileSync(join(stage, 'agent', 'agent-config.json'), JSON.stringify({ engine: 'claude' }))
+    importAgentBundle(pack(stage, 'over'), { overwrite: true, boundaryPath: storePath() })
+    expect(existsSync(launchFile)).toBe(false)
+    expect(readAgentEngineConfig('over').pending).toBeUndefined()
+
+    writeFileSync(launchFile, 'x')
+    const all = join(stage, 'all.tar.gz')
+    exportAllAgentsBundle(all, ['over'])
+    importAllAgentsBundle(readFileSync(all), { overwrite: true, boundaryPath: storePath() })
+    expect(existsSync(launchFile)).toBe(false)
+  })
+})
+
+// CODEXWEBSEARCH1224: the web search switch stays on the install whose owner turned it on.
+describe('codexWebSearch (never travels)', () => {
+  const config = { engine: 'codex', codexConfigDir: '/tmp/codex-home-x', codexSandbox: 'relay', codexIdentity: 'seat', codexWebSearch: true } as const
+
+  it('is a boundary key the record carries; off is not written', () => {
+    expect(boundary.ENGINE_BOUNDARY_KEYS).toContain('codexWebSearch')
+    const record = boundary.recordFromEngineConfig(config as never, 'api')
+    expect(record.codexWebSearch).toBe(true)
+    expect(boundary.boundaryConfigInput(record).codexWebSearch).toBe(true)
+    expect(boundary.recordFromEngineConfig({ ...config, codexWebSearch: undefined } as never, 'api')).not.toHaveProperty('codexWebSearch')
+  })
+
+  it('an export, an import and a value from the agent-writable file all leave it off', () => {
+    expect(boundary.exportBoundaryConfig({}, { ...config, origin: 'api' })).not.toHaveProperty('codexWebSearch')
+    const { fileConfig, record } = boundary.importBoundary(config)
+    expect(record).not.toHaveProperty('codexWebSearch')
+    expect(fileConfig).not.toHaveProperty('codexWebSearch')
+    expect(boundary.recordFromUnconfirmedConfig(config, { codexTrace: false, origin: 'migration' })).not.toHaveProperty('codexWebSearch')
   })
 })
 

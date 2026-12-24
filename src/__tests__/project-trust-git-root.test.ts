@@ -161,7 +161,7 @@ describe('gitToplevelFor (#1904)', () => {
 
 describe('the launch call site (#1904)', () => {
   it('startAgentProcess passes no override, so the install-root lookup runs on every start', () => {
-    const call = "stampProjectTrustForDir(\n      claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),\n      dir,\n    )"
+    const call = "stampProjectTrustForDir(\n      claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),\n      dir,\n      undefined,\n      perUserConfig,\n    )"
     expect(AGENT_PROCESS).toContain(call)
     expect(AGENT_PROCESS).toContain('toplevel: string | null = installRootTrustKey(),')
     expect(AGENT_PROCESS).toContain('root: string = PROJECT_ROOT,')

@@ -1,4 +1,4 @@
-import { writeFileSync, chmodSync, renameSync, openSync, fstatSync, fchmodSync, closeSync, constants as fsConstants } from 'node:fs'
+import { writeFileSync, readFileSync, chmodSync, renameSync, rmSync, openSync, fstatSync, fchmodSync, closeSync, constants as fsConstants } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 
 // Atomic write: write to a sibling tmp file and rename over the target, so a
@@ -18,11 +18,17 @@ export function atomicWriteFileSync(
   // (VAULTMODE818). The chmod stays as a belt-and-suspenders: writeFileSync's
   // mode is still reduced by the umask, so for modes with bits the umask would
   // strip the explicit chmod enforces the exact value.
-  writeFileSync(tmp, data, opts.mode !== undefined ? { mode: opts.mode } : undefined)
-  if (opts.mode !== undefined) {
-    try { chmodSync(tmp, opts.mode) } catch { /* best-effort */ }
+  try {
+    writeFileSync(tmp, data, opts.mode !== undefined ? { mode: opts.mode } : undefined)
+    if (opts.mode !== undefined) {
+      try { chmodSync(tmp, opts.mode) } catch { /* best-effort */ }
+    }
+    renameSync(tmp, path)
+  } catch (err) {
+    // A failed write (a full disk) leaves no part of the content behind.
+    try { rmSync(tmp, { force: true }) } catch { /* the write's own error counts */ }
+    throw err
   }
-  renameSync(tmp, path)
 }
 
 // MCPJSON0600-1121: a .mcp.json can carry MCP server env (keys, tokens), so it is written owner-only (0600), and
@@ -50,4 +56,15 @@ export function tightenMcpJsonMode(path: string): boolean {
   } finally {
     if (fd !== null) { try { closeSync(fd) } catch { /* already closed */ } }
   }
+}
+
+// AGENTCFGLINK1224: a file of an agent's config dir; a per-user agent's (runAsUser) only when it is that agent's own regular file.
+export function readAgentConfigFile(path: string, perUser: boolean): string {
+  if (!perUser) return readFileSync(path, 'utf-8')
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+  try {
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.nlink !== 1) throw new Error('not the agent\'s own regular file')
+    return readFileSync(fd, 'utf-8')
+  } finally { closeSync(fd) }
 }

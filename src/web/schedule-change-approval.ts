@@ -18,9 +18,9 @@ import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { sanitizeScheduleName } from './sanitize.js'
-import { readScheduledTask, parseChannelProvider, SCHEDULED_TASKS_DIR } from './scheduled-tasks-io.js'
+import { readScheduledTask, parseChannelProvider, SCHEDULED_TASKS_DIR, type ScheduledTask } from './scheduled-tasks-io.js'
 import { preCheckScriptPath } from './precheck-path.js'
-import { scheduleUpdateProblem, applyScheduleUpdate, type ScheduleUpdate } from './routes/schedules.js'
+import { scheduleUpdateProblem, applyScheduleUpdate, foreignTaskBody, type ScheduleUpdate } from './routes/schedules.js'
 import { unregisterScheduledTask } from './schedule-registry.js'
 import { GROMZO_KINDS, MXD_ROW_MAX_BYTES, gromzoRowBytes, postApprovalToGromzo } from './agent-create-gromzo.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody } from './schedule-change-spec.js'
@@ -68,6 +68,18 @@ export function changeTypeProblem(changes: Record<string, unknown>): string | nu
 /** preCheckSha256: the bytes of the proposed preCheck script at filing; the owner approves those, not just a path.
  *  summary: the agent's words on the card, absent when it wrote none; it changes nothing on the task. */
 export interface ScheduleChangeSpec { task: string; base_hash: string; changes: Record<string, string | number | boolean | null>; preCheckSha256?: string; summary?: string }
+
+/** SCHEDBATCH1222: several changes behind ONE approval. The hash binds the whole list; the consumer checks every task
+ *  before it writes the first, so an edit of any one of them since the filing stops them all. A batch of one is stored
+ *  and shown as the single change. */
+export interface ScheduleBatchSpec { batch: ScheduleChangeSpec[] }
+export const SCHEDULE_BATCH_MAX = 40
+/** A longer text would not fit one Telegram message (approval-telegram-bot.ts TELEGRAM_TEXT_LIMIT, less its own title and
+ *  footer), and the approval bot would post it without its buttons. */
+export const SCHEDULE_BATCH_TEXT_MAX = 3600
+const specsOf = (spec: ScheduleChangeSpec | ScheduleBatchSpec): ScheduleChangeSpec[] => 'batch' in spec ? spec.batch : [spec]
+const taskNamesOf = (specs: ScheduleChangeSpec[]): string => specs.map((x) => x.task).join(', ')
+const baseOf = (specs: ScheduleChangeSpec[]): string => specs.length === 1 ? specs[0].base_hash : sha256(specs.map((x) => x.base_hash).join('\n'))
 
 /** The approval text carries the whole preCheck script (the owner approves code they saw); above this, no proposal. */
 export const PRECHECK_TEXT_MAX_BYTES = 16 * 1024
@@ -217,13 +229,29 @@ export function summaryProblem(v: unknown): string | null {
   return WEB_ADDRESS.test(v) ? 'summary must not contain a web address' : null
 }
 
+interface Draft { spec: ScheduleChangeSpec; current: ScheduledTask; bytes: Buffer | null }
+type Answer = { status: number; body: Record<string, unknown> }
+
+/** SCHEDBATCH1222: the owner reads of every task what a single change shows: each task's card comes from
+ *  renderScheduleChange, its title gives way to the task's number and name, its check code to the batch's. No attachment:
+ *  its v1 form is one task's (one summary, one entry per field), and the card is whole without it. */
+function renderScheduleBatch(drafts: Draft[], requestedBy: string, hash: string, lang: ApprovalLang, deadline: number): string {
+  const hu = lang === 'hu'
+  const cards = drafts.map((d) => renderScheduleChange(d.spec, d.current as unknown as Record<string, unknown>, requestedBy, hash, lang, d.bytes, deadline))
+  return [
+    hu ? `Ütemezett feladatok módosítása egyben: ${drafts.length} feladat` : `Scheduled task changes in one batch: ${drafts.length} tasks`,
+    hu ? 'Egy döntés mindre. Ha addig bármelyik feladat megváltozik, egyiket sem írja át a szerver.' : 'One decision for all. If any of the tasks changes before that, the server writes none.',
+    ...cards.flatMap((c, i) => ['', `${i + 1}. ${drafts[i].spec.task}`, ...c.text.split('\n').slice(1, -2)]),
+    '',
+    `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`,
+  ].join('\n')
+}
+
 type GromzoPost = (approval: Approval, lang: ApprovalLang) => Promise<unknown>
 const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approval, lang)
 
-/** gromzoSource: which switch says this install has Gromzo, null for none (a proposal is filed either way). post: the
- *  Gromzo post (a seam for the tests); it never blocks the filing, and its outcome goes back with it. mainSession:
- *  calledFromMainSession, as in applyWithoutOwnerButton. */
-export function fileScheduleChange(body: unknown, requestedBy: string, lang: ApprovalLang, gromzoSource: string | null = null, post: GromzoPost = defaultPost, mainSession = false): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
+/** One proposed change, validated with the PUT's own checks and bound to the task and the script as they are now. */
+function draftChange(body: unknown, requestedBy: string): Draft | Answer {
   if (!isObj(body) || typeof body.task !== 'string' || !isObj(body.changes)) return { status: 400, body: { error: 'body must be {"task": "<name>", "changes": {<field>: <value>, ...}, "summary": "<one line, optional>"}' } }
   const task = body.task
   if (!task || sanitizeScheduleName(task) !== task) return { status: 400, body: { error: 'task must be an existing task name' } }
@@ -258,23 +286,51 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
     if (bytes.length > PRECHECK_TEXT_MAX_BYTES) return { status: 400, body: { error: `preCheck script is over ${PRECHECK_TEXT_MAX_BYTES} bytes; the owner must see all of it, so it is not proposed` } }
     spec.preCheckSha256 = sha256Bytes(bytes)
   }
+  return { spec, current, bytes }
+}
+
+/** body: {"task", "changes", "summary"?}, or {"batch": [{"task", "changes", "summary"?}, ...]} for several tasks under one
+ *  decision. gromzoSource: which switch says this install has Gromzo, null for none (a proposal is filed either way).
+ *  post: the Gromzo post (a seam for the tests); it never blocks the filing, and its outcome goes back with it.
+ *  mainSession: calledFromMainSession, as in applyWithoutOwnerButton. */
+export function fileScheduleChange(body: unknown, requestedBy: string, lang: ApprovalLang, gromzoSource: string | null = null, post: GromzoPost = defaultPost, mainSession = false): Answer & { gromzoPost?: Promise<unknown> } {
+  const batch = isObj(body) && 'batch' in body ? body.batch : null
+  if (batch !== null && (!Array.isArray(batch) || batch.length < 1 || batch.length > SCHEDULE_BATCH_MAX || Object.keys(body as object).length !== 1)) {
+    return { status: 400, body: { error: `batch must be the only key and hold 1 to ${SCHEDULE_BATCH_MAX} {"task", "changes"} items` } }
+  }
+  const drafts: Draft[] = []
+  for (const item of batch ?? [body]) {
+    const d = draftChange(item, requestedBy)
+    if ('status' in d) return batch ? { status: d.status, body: { ...d.body, item: isObj(item) ? item.task : null } } : d
+    // The write refuses files the registry does not know, one task at a time: a batch is told before the owner is asked.
+    const foreign = batch ? foreignTaskBody(d.spec.task) : null
+    if (foreign) return { status: 409, body: { ...foreign, item: d.spec.task } }
+    drafts.push(d)
+  }
+  const specs = drafts.map((d) => d.spec)
+  if (new Set(specs.map((x) => x.task)).size !== specs.length) return { status: 400, body: { error: 'a task may stand in a batch only once' } }
   // INTERNALAPPROVALS1222: on 'log' a sub-agent has no button to ask for: what it may not change itself is the main
   // agent's to review and file.
   if (requestedBy !== MAIN_AGENT_ID && internalApprovalsLogOnly()) {
-    const fields = scheduleFieldsNeedingOwner(spec, current, false)
+    const fields = [...new Set(drafts.flatMap((d) => scheduleFieldsNeedingOwner(d.spec, d.current, false)))]
     if (fields.length) return { status: 403, body: { error: `A sub-agent cannot change ${fields.join(', ')}: send the change to ${MAIN_AGENT_ID}, who reviews it and files it under its own name`, fields } }
   }
-  const json = canonicalJson(spec)
+  const json = canonicalJson(specs.length === 1 ? specs[0] : { batch: specs })
   const hash = sha256(json)
   const id = randomUUID()
   const now = Math.floor(Date.now() / 1000)
   const timeoutAt = now + SCHEDULE_CHANGE_TIMEOUT_S
-  const { text: description, detail } = renderScheduleChange(spec, current as unknown as Record<string, unknown>, requestedBy, hash, lang, bytes, timeoutAt)
-  const attachment = detailBytes(detail)
-  if (!attachment) logger.warn({ approvalId: id, task }, 'schedule_change: the card goes out without its attachment (too large)')
+  const { text: description, detail } = drafts.length === 1
+    ? renderScheduleChange(specs[0], drafts[0].current as unknown as Record<string, unknown>, requestedBy, hash, lang, drafts[0].bytes, timeoutAt)
+    : { text: renderScheduleBatch(drafts, requestedBy, hash, lang, timeoutAt), detail: null }
+  const attachment = detail && detailBytes(detail)
+  if (detail && !attachment) logger.warn({ approvalId: id, task: taskNamesOf(specs) }, 'schedule_change: the card goes out without its attachment (too large)')
   // GSCHEDCHGKIND1223 (Samu 51564): with Gromzo, a proposal whose card mxd would refuse as too large is refused here. It
   // is never cut: the owner approves only what is shown in full. A change that needs nobody has no card to fit.
-  const asked = !internalApprovalsLogOnly() || scheduleFieldsNeedingOwner(spec, current, mainSession).length > 0
+  const asked = !internalApprovalsLogOnly() || drafts.some((d) => scheduleFieldsNeedingOwner(d.spec, d.current, mainSession).length > 0)
+  if (asked && drafts.length > 1 && description.length > SCHEDULE_BATCH_TEXT_MAX) {
+    return { status: 400, body: { error: `The owner must see all of a batch: its text is ${description.length} characters, the limit is ${SCHEDULE_BATCH_TEXT_MAX}. Split it.` } }
+  }
   if (asked && gromzoSource !== null) {
     const size = gromzoRowBytes({ title: GROMZO_KINDS[SCHEDULE_CHANGE_CATEGORY].title[lang], body: scheduleChangeCardBody(description, timeoutAt, lang), spec_hash: hash })
     if (size > MXD_ROW_MAX_BYTES) {
@@ -290,11 +346,11 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
     createApproval({ id, agent_id: requestedBy, category: SCHEDULE_CHANGE_CATEGORY, action_description: description, action_payload: null, timeout_at: timeoutAt, content_hash: hash })
     getDb().prepare(`
       INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at, detail_json, detail_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, task, json, hash, spec.base_hash, requestedBy, now, attachment?.toString('utf8') ?? null, attachment && sha256Bytes(attachment))
+    `).run(id, taskNamesOf(specs), json, hash, baseOf(specs), requestedBy, now, attachment?.toString('utf8') ?? null, attachment && sha256Bytes(attachment))
     return true
   })()
   if (!filed) return { status: 429, body: { error: 'Too many open schedule_change proposals; wait for the owner to decide the open ones.' } }
-  logger.info({ approvalId: id, requestedBy, task, fields: keys }, 'schedule_change proposal filed; waiting for the owner')
+  logger.info({ approvalId: id, requestedBy, task: taskNamesOf(specs), fields: specs.flatMap((x) => Object.keys(x.changes)) }, 'schedule_change proposal filed; waiting for the owner')
   // As voice_action (GCALGROMZOKIND1219): a post that throws or fails is the outcome 'error', never a lost notice.
   // No card for a change INTERNAL_APPROVALS applies at once: nobody is asked.
   let gromzoPost: Promise<unknown> = Promise.resolve('error')
@@ -317,8 +373,7 @@ export function applyWithoutOwnerButton(approval: Approval, mainSession: boolean
   if (!internalApprovalsLogOnly() || !approval.content_hash) return null
   const row = getDb().prepare('SELECT spec_json FROM schedule_change_specs WHERE approval_id = ?').get(approval.id) as { spec_json: string } | undefined
   if (!row) return null
-  const spec = JSON.parse(row.spec_json) as ScheduleChangeSpec
-  const needOwner = scheduleFieldsNeedingOwner(spec, readScheduledTask(spec.task), mainSession)
+  const needOwner = specsOf(JSON.parse(row.spec_json)).flatMap((x) => scheduleFieldsNeedingOwner(x, readScheduledTask(x.task), mainSession))
   if (needOwner.length) {
     logger.info({ approvalId: approval.id, fields: needOwner }, 'schedule_change still needs the owner: fields outside INTERNAL_APPROVALS')
     return null
@@ -342,9 +397,9 @@ function alertMain(text: string): void {
 }
 
 interface SpecRow { spec_json: string; content_hash: string; base_hash: string }
-export type ConsumeStep = { go: true; spec: ScheduleChangeSpec } | { go: false; reason: string }
+export type ConsumeStep = { go: true; specs: ScheduleChangeSpec[] } | { go: false; reason: string }
 
-/** The transaction: consume, stamp, re-check the stored JSON and the task's base. Exported for the tests. */
+/** The transaction: consume, stamp, re-check the stored JSON and every task's base. Exported for the tests. */
 export function consumeScheduleChangeStep(approvalId: string): ConsumeStep {
   const db = getDb()
   return db.transaction((): ConsumeStep => {
@@ -356,15 +411,19 @@ export function consumeScheduleChangeStep(approvalId: string): ConsumeStep {
     if (stamped !== 1) throw new Error('schedule_change spec already consumed while its approval was not')
     const refuse = (reason: string): ConsumeStep => { setOutcome(approvalId, `refused:${reason}`); return { go: false, reason } }
     if (sha256(row.spec_json) !== row.content_hash) return refuse('spec_changed')
-    const spec = JSON.parse(row.spec_json) as ScheduleChangeSpec
-    if (spec.base_hash !== row.base_hash) return refuse('spec_changed')
-    // The owner approved a change of the task as it was; an edit since then would be overwritten unseen.
-    if (readScheduledTask(spec.task)?.contentHash !== spec.base_hash) return refuse('task_changed_since_proposal')
-    if (spec.preCheckSha256) {
-      const bytes = typeof spec.changes.preCheck === 'string' ? preCheckBytes(spec.task, spec.changes.preCheck) : null
-      if (!bytes || sha256Bytes(bytes) !== spec.preCheckSha256) return refuse('precheck_script_changed')
+    const specs = specsOf(JSON.parse(row.spec_json))
+    if (baseOf(specs) !== row.base_hash) return refuse('spec_changed')
+    for (const spec of specs) {
+      const which = specs.length > 1 ? `:${spec.task}` : ''
+      // The owner approved a change of the task as it was; an edit since then would be overwritten unseen.
+      if (readScheduledTask(spec.task)?.contentHash !== spec.base_hash) return refuse(`task_changed_since_proposal${which}`)
+      if (which && foreignTaskBody(spec.task)) return refuse(`task_not_registered${which}`)
+      if (spec.preCheckSha256) {
+        const bytes = typeof spec.changes.preCheck === 'string' ? preCheckBytes(spec.task, spec.changes.preCheck) : null
+        if (!bytes || sha256Bytes(bytes) !== spec.preCheckSha256) return refuse(`precheck_script_changed${which}`)
+      }
     }
-    return { go: true, spec }
+    return { go: true, specs }
   })()
 }
 
@@ -377,30 +436,40 @@ export function consumeScheduleChange(approval: Approval): void {
     }
     return
   }
+  const done: string[] = []
+  for (const spec of step.specs) {
+    if (!applyOne(approval, spec, done)) return
+    done.push(spec.task)
+  }
+  setOutcome(approval.id, 'applied')
+  logger.info({ approvalId: approval.id, task: done.join(', ') }, 'schedule_change applied from an approved proposal')
+}
+
+/** One checked change through the PUT's write path. False: it stopped here, with the outcome and the alert written; done
+ *  names the tasks of the same batch that are changed already (nothing takes them back). */
+function applyOne(approval: Approval, spec: ScheduleChangeSpec, done: string[]): boolean {
+  const stop = (outcome: string, alert: string): false => {
+    setOutcome(approval.id, done.length ? `${outcome} (applied before it: ${done.join(', ')})` : outcome)
+    alertMain(alert + (done.length ? ` A köteg itt megállt; előtte már átíródott: ${done.join(', ')}.` : ''))
+    return false
+  }
   try {
     // The registration re-checks the approved preCheck bytes on the very read it registers (the step's check is earlier).
     // Applied on the INTERNAL_APPROVALS setting: the action-log row names the setting and who asked, and comes first.
     const setting = approvalResolvedBy(BY_SETTING)
     const bySetting = approval.resolved_by === setting
     const by = bySetting ? { source: `approval:schedule_change:${setting}`, actor: approval.agent_id } : { source: 'approval:schedule_change', actor: null }
-    const r = applyScheduleUpdate(step.spec.task, step.spec.changes as ScheduleUpdate, by.source, { preCheckSha256: step.spec.preCheckSha256, actor: by.actor, logFirst: bySetting })
-    if (r.status === 200) {
-      setOutcome(approval.id, 'applied')
-      logger.info({ approvalId: approval.id, task: step.spec.task }, 'schedule_change applied from an approved proposal')
-      return
-    }
-    setOutcome(approval.id, `failed:${r.status}:${String(r.body.error ?? '')}`)
-    alertMain(`Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${step.spec.task}) nem ment át: ${r.status} ${String(r.body.error ?? '')}.`)
+    const r = applyScheduleUpdate(spec.task, spec.changes as ScheduleUpdate, by.source, { preCheckSha256: spec.preCheckSha256, actor: by.actor, logFirst: bySetting })
+    if (r.status === 200) return true
+    return stop(`failed:${r.status}:${String(r.body.error ?? '')}`, `Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${spec.task}) nem ment át: ${r.status} ${String(r.body.error ?? '')}.`)
   } catch (err) {
     if ((err as { code?: unknown }).code === 'precheck_script_changed') {
       // The files are written but must not run: no registry entry, so the runner skips the task.
-      try { unregisterScheduledTask(step.spec.task) } catch (e) { logger.error({ err: e, task: step.spec.task }, 'schedule_change: unregister after a refused registration failed') }
-      setOutcome(approval.id, 'refused:precheck_script_changed')
-      alertMain(`Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${step.spec.task}) nem lett regisztrálva: precheck_script_changed (a preCheck-szkript a jóváhagyás után megváltozott). A feladat fájljai átíródtak, de regisztráció nélkül a futtató kihagyja: nézd meg.`)
-      return
+      try { unregisterScheduledTask(spec.task) } catch (e) { logger.error({ err: e, task: spec.task }, 'schedule_change: unregister after a refused registration failed') }
+      return stop('refused:precheck_script_changed', `Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${spec.task}) nem lett regisztrálva: precheck_script_changed (a preCheck-szkript a jóváhagyás után megváltozott). A feladat fájljai átíródtak, de regisztráció nélkül a futtató kihagyja: nézd meg.`)
     }
-    setOutcome(approval.id, `failed:exception:${err instanceof Error ? err.message : String(err)}`)
-    alertMain(`Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${step.spec.task}) hibával megállt: ${err instanceof Error ? err.message : String(err)}. Nézd meg a feladatot.`)
+    const why = err instanceof Error ? err.message : String(err)
+    return stop(`failed:exception:${why}`, `Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${spec.task}) hibával megállt: ${why}. Nézd meg a feladatot.`)
   }
 }
 

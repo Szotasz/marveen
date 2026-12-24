@@ -2982,10 +2982,14 @@
               <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
               <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="full-access"> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
               <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+              <!-- CODEXWEBSEARCH1224: only under Closed -->
+              <div id="editAgentCodexWebSearchRow" style="margin-top:8px" hidden><label class="codex-sandbox-option"><input type="checkbox" id="editAgentCodexWebSearch"> <span data-i18n="agents.engine.web_search_label">Webkeresés az OpenAI keresőjével</span></label>
+                <small id="editAgentCodexWebSearchMacOnly" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.web_search_macos_only">A webkeresés Zárt módban egyelőre csak macOS-en kapcsolható be.</small></div>
               <small id="editAgentCodexSandboxRunning" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.sandbox_running">A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.</small>
               <button type="button" class="btn-secondary btn-compact agent-save-section" id="saveCodexSandboxBtn" data-i18n="common.btn.save">Mentés</button>
             </fieldset>
             <div class="info-box" id="editAgentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
+            <div class="info-box" id="editAgentCodexClosedNote" role="note" hidden data-i18n="agents.engine.sandbox_closed_note">A Zárt mód a következő indítástól érvényes. Amit az ügynök Nyitott módban elindított vagy a gépen megváltoztatott, az megmaradhat, és arra a Zárt mód nem vonatkozik.</div>
             <label for="editAgentCodexModel" id="editAgentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
             <input type="text" id="editAgentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
             <select id="editAgentCodexModelPick" hidden></select>
