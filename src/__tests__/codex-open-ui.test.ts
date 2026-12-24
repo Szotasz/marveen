@@ -40,7 +40,7 @@ const block = (() => {
 
 type Agent = { name: string, engine: string, codexSandbox?: string, codexWebSearch?: boolean, running?: boolean, pending?: string[] }
 
-function load(agent: Agent | null, opts: { confirm?: boolean, status?: number } = {}) {
+function load(agent: Agent | null, opts: { confirm?: boolean, status?: number, body?: Record<string, unknown> } = {}) {
   const radios: Record<string, FakeEl[]> = {
     agent: [new FakeEl('full-access'), new FakeEl('relay')],
     editAgent: [new FakeEl('full-access'), new FakeEl('relay')],
@@ -59,12 +59,12 @@ function load(agent: Agent | null, opts: { confirm?: boolean, status?: number } 
     },
   }
   const calls = { confirms: [] as Array<Record<string, unknown>>, fetches: [] as Array<{ url: string, init: any }>, toasts: [] as unknown[][], loads: 0 }
-  const t = (k: string) => `T(${k})`
+  const t = (k: string, v?: Record<string, string>) => `T(${k}${v ? ' ' + JSON.stringify(v) : ''})`
   const confirmDialog = async (o: Record<string, unknown>) => { calls.confirms.push(o); return opts.confirm ?? true }
   const fetch = async (url: string, init: any) => {
     calls.fetches.push({ url, init })
     const status = opts.status ?? 200
-    return { ok: status < 400, status, json: async () => (status < 400 ? { ok: true } : { error: 'Stop the agent first' }) }
+    return { ok: status < 400, status, json: async () => (status < 400 ? { ok: true } : opts.body ?? { error: 'Stop the agent first' }) }
   }
   const showToast = (...a: unknown[]) => { calls.toasts.push(a) }
   const loadAgents = () => { calls.loads++ }
@@ -198,7 +198,7 @@ describe('the editor', () => {
 // CODEXWEBSEARCH1224: the web search switch, in the editor of a Closed agent only.
 describe('the web search switch', () => {
   const closed = (extra: Partial<Agent> = {}): Agent => ({ name: 'kodi', engine: 'codex', codexSandbox: 'relay', running: false, ...extra })
-  const open = (agent: Agent, opts?: { confirm?: boolean, status?: number }) => {
+  const open = (agent: Agent, opts?: { confirm?: boolean, status?: number, body?: Record<string, unknown> }) => {
     const ui = load(agent, opts)
     ui.api.setCodexSandboxPicked('editAgent', agent.codexSandbox)
     ui.els.editAgentCodexWebSearch.checked = agent.codexWebSearch === true
@@ -246,6 +246,20 @@ describe('the web search switch', () => {
     expect(agent.codexWebSearch).toBeUndefined()
   })
 
+  it.each([
+    ['no login', 403, { code: 'owner_session_required', fields: ['codexWebSearch'], error: 'x' }, 'T(agents.engine.web_search_needs_login)'],
+    ['an older Codex', 409, { code: 'codex_too_old', needed: '0.177.4', version: '0.170.0', error: 'x' }, 'T(agents.engine.web_search_codex_old {"needed":"0.177.4","version":"0.170.0"})'],
+    ['an unreadable Codex', 409, { code: 'codex_too_old', needed: '0.177.4', version: null, error: 'x' }, 'T(agents.engine.web_search_codex_unknown {"needed":"0.177.4"})'],
+    ['any other refusal', 409, { error: 'Stop the agent first' }, 'Stop the agent first'],
+  ])('a refusal is said in the page language and stores nothing: %s', async (_label, status, body, text) => {
+    const agent = closed()
+    const { api, calls, tick } = open(agent, { status, body })
+    await tick(true)
+    await api.saveCodexSandbox()
+    expect(calls.toasts.map((a) => a[0])).toEqual([text])
+    expect(agent.codexWebSearch).toBeUndefined()
+  })
+
   it('Closed with search to Open sends the access alone, and the switch is off afterwards', async () => {
     const agent = closed({ codexWebSearch: true })
     const { api, calls, els, pick } = open(agent)
@@ -265,7 +279,8 @@ describe('the web search switch', () => {
 
 describe('the texts', () => {
   const KEYS = ['sandbox_label', 'sandbox_open', 'sandbox_closed', 'sandbox_running', 'sandbox_open_confirm_title', 'sandbox_open_confirm_ok',
-    'web_search_label', 'web_search_confirm_title', 'web_search_confirm', 'codex_limits_relay_search']
+    'web_search_label', 'web_search_confirm_title', 'web_search_confirm', 'codex_limits_relay_search',
+    'web_search_needs_login', 'web_search_codex_old', 'web_search_codex_unknown']
   it('every new text is in Hungarian and English', () => {
     for (const k of KEYS) {
       expect(HU, k).toContain(`'agents.engine.${k}':`)
@@ -274,7 +289,7 @@ describe('the texts', () => {
   })
 
   it('the full-access text says what an open agent can read (Dani\'s measurement, Samu 98393), in Marveen\'s copy (98584)', () => {
-    expect(HU).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Nyitott mód: [^\n]*El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt\. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra\. Nyitott módban a Codex élőben keres a weben, és ezt a webkeresés kapcsolója nem tiltja le\.',/)
-    expect(EN).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Open mode: [^\n]*It can also read Marveen\\'s own key and the settings file, with the API keys in it\. If an agent does not need this, set it to Closed\. In open mode Codex searches the web live, and the web search switch does not turn that off\.',/)
+    expect(HU).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Nyitott mód: [^\n]* Élőben is kereshet a weben, és ezt ebben a módban innen nem tudod kikapcsolni\. El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt\. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra\.',/)
+    expect(EN).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Open mode: [^\n]* It can also search the web live, and in this mode you cannot turn that off from here\. It can also read Marveen\\'s own key and the settings file, with the API keys in it\. If an agent does not need this, set it to Closed\.',/)
   })
 })

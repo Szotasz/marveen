@@ -774,29 +774,29 @@ describe('codexWebSearch', () => {
   const put = (body: unknown, auth?: RouteContext['auth']) => request(`/api/agents/${NAME}`, 'PUT', body, auth)
   const toml = () => readFileSync(join(readAgentEngineConfig(NAME).codexConfigDir!, 'config.toml'), 'utf-8')
   // The PUT asks the Codex a start would run for its version: a stand-in here, never the host's.
-  const codexIs = (version: string) => {
+  const codexIs = (version: string | null) => {
     const bin = join(sandbox, 'codex-stand-in')
-    writeFileSync(bin, `#!/bin/sh\necho 'codex-cli ${version}'\n`, { mode: 0o700 })
+    writeFileSync(bin, `#!/bin/sh\n${version === null ? 'exit 1' : `echo 'codex-cli ${version}'`}\n`, { mode: 0o700 })
     vi.stubEnv('MARVEEN_CODEX_BIN', bin)
   }
   beforeEach(() => codexIs('0.177.4'))
   afterEach(() => { vi.unstubAllEnvs() })
 
-  it('an older Codex refuses the switch at once and stores nothing; turning it off never asks', async () => {
+  it('an older or unreadable Codex refuses the switch at once and stores nothing; turning it off never asks', async () => {
     try {
       expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
-      codexIs('0.177.3')
-      const refused = await put({ codexSandbox: 'relay', codexWebSearch: true })
-      expect(refused.status).toBe(409)
-      expect(refused.body).toMatchObject({ code: 'codex_too_old', needed: '0.177.4', version: '0.177.3' })
-      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
-      expect(toml()).toContain('web_search = "disabled"\n')
-      expect((await put({ codexWebSearch: false })).status).toBe(200)
-      codexIs('0.178.0')
-      expect((await put({ codexWebSearch: true })).status).toBe(200)
-      codexIs('0.177.3')
-      expect((await put({ codexWebSearch: false })).status).toBe(200)
-      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      for (const bad of ['0.177.3', '0.178.0-alpha.1', null]) {
+        codexIs(bad)
+        const refused = await put({ codexSandbox: 'relay', codexWebSearch: true })
+        expect(refused.status).toBe(409)
+        expect(refused.body).toMatchObject({ code: 'codex_too_old', needed: '0.177.4', version: bad === '0.177.3' ? bad : null })
+        expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+        codexIs('0.177.4')
+        expect((await put({ codexWebSearch: true })).status).toBe(200)
+        codexIs(bad)
+        expect((await put({ codexWebSearch: false })).status).toBe(200)
+        expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      }
     } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 
@@ -809,6 +809,7 @@ describe('codexWebSearch', () => {
     try {
       expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
       expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      scaffoldAgentDir(NAME) // the start's render
       expect(toml()).toContain('web_search = "disabled"\n')
 
       const on = await put({ codexWebSearch: true })

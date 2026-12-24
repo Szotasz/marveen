@@ -192,12 +192,12 @@ export const defaultCodexCliDeps = (): CodexCliDeps => ({
  *  same limit at the start. Not the pin: the pin moves with every update, this moves only with a new measurement. */
 export const CODEX_WEB_SEARCH_MIN = '0.177.4'
 
-/** The version of `bin` when it is known and too old for the web search switch, else null. A missing binary or an
- *  unknown version is left to the launcher, which refuses it in its own words. */
-export async function codexTooOldForWebSearch(bin: string, deps: Pick<CodexCliDeps, 'version'> = defaultCodexCliDeps()): Promise<string | null> {
+/** Whether `bin` may start with the web search switch on, and the version it gave. An unknown version (no binary, no
+ *  answer, a pre-release) may not. */
+export async function codexWebSearchSupport(bin: string, deps: Pick<CodexCliDeps, 'version'> = defaultCodexCliDeps()): Promise<{ ok: boolean; version: string | null }> {
   let version: string | null = null
   try { version = parseCodexVersion(await deps.version(bin)) } catch { version = null }
-  return version !== null && compareVersions(version, CODEX_WEB_SEARCH_MIN) < 0 ? version : null
+  return { ok: version !== null && compareVersions(version, CODEX_WEB_SEARCH_MIN) >= 0, version }
 }
 
 let inflight: Promise<CodexCliStatus> | null = null

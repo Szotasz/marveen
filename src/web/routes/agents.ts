@@ -39,7 +39,7 @@ import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
-import { CODEX_WEB_SEARCH_MIN, codexBinForLaunch, codexTooOldForWebSearch } from '../codex-cli.js'
+import { CODEX_WEB_SEARCH_MIN, codexBinForLaunch, codexWebSearchSupport } from '../codex-cli.js'
 import { codexModelList, installCodexHome } from '../codex-models.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
@@ -3302,11 +3302,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         ...data,
       })
     } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    // CODEXWEBSEARCH1224: with an older Codex the next start would refuse; say it now and store nothing.
+    // CODEXWEBSEARCH1224: with an older Codex the next start would refuse; say it now and store nothing. Turning the
+    // switch off never asks.
     if (data.codexWebSearch !== undefined && nextEngineConfig.codexWebSearch) {
-      const version = await codexTooOldForWebSearch(nextEngineConfig.codexBinary ?? codexBinForLaunch())
-      if (version) {
-        json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
+      const { ok, version } = await codexWebSearchSupport(nextEngineConfig.codexBinary ?? codexBinForLaunch())
+      if (!ok) {
+        json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version ?? 'an unknown version'}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
         return true
       }
     }

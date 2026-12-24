@@ -4719,6 +4719,15 @@ function codexWebSearchPicked() {
   return codexSandboxPicked('editAgent') === 'relay' && document.getElementById('editAgentCodexWebSearch').checked
 }
 
+// The server's refusals of the switch, in the page's language: no login, or a Codex that is too old or cannot be read.
+// Null for any other answer.
+function codexWebSearchRefusal(status, body) {
+  if (!body) return null
+  if (status === 403 && body.code === 'owner_session_required' && Array.isArray(body.fields) && body.fields.includes('codexWebSearch')) return t('agents.engine.web_search_needs_login')
+  if (body.code !== 'codex_too_old') return null
+  return body.version ? t('agents.engine.web_search_codex_old', { needed: body.needed, version: body.version }) : t('agents.engine.web_search_codex_unknown', { needed: body.needed })
+}
+
 function codexSandboxPending(agent) {
   return !!agent && Array.isArray(agent.pending) && agent.pending.includes('codexSandbox')
 }
@@ -4771,7 +4780,7 @@ async function saveCodexSandbox() {
     })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      showToast(codexOpenRefusal(res.status, err, value) || err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      showToast(codexOpenRefusal(res.status, err, value) || codexWebSearchRefusal(res.status, err) || err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
       return
     }
     if (currentAgent && currentAgent.name === name) {
