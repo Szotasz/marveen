@@ -8,6 +8,7 @@ import {
 import { dirname } from 'node:path'
 import { logger } from '../logger.js'
 import { notifyChannel } from '../notify.js'
+import { groupIsShared, hasRoutersGroup } from './atomic-write.js'
 
 const SHARED_DIR_MODE = 0o2770
 
@@ -33,13 +34,9 @@ function settle(path: string, made: boolean, name: string): LeftReason | null {
   try {
     const dir = fstatSync(fd)
     const parent = lstatSync(dirname(path))
-    const routerGid = process.getgid!()
-    const routers = dir.uid === process.getuid!()
-    const groupFull = (dir.mode & 0o070) === 0o070
-    // The router's own primary group is not a group somebody chose: mkdir put it there.
-    const unsetGroup = routers && dir.gid === routerGid && dir.gid !== parent.gid
-    if (groupFull && !unsetGroup) return null
-    if (!routers) return 'not the router\'s'
+    if (groupIsShared(dir, parent)) return null
+    const unsetGroup = hasRoutersGroup(dir, parent)
+    if (dir.uid !== process.getuid!()) return 'not the router\'s'
     if (dir.gid !== parent.gid && !unsetGroup) return 'another group'
     if (!parent.isDirectory() || (parent.mode & 0o070) !== 0o070 || (parent.mode & 0o1000) !== 0) return 'the parent is not shared'
     if (made) {

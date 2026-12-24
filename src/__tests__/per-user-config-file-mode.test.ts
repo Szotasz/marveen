@@ -44,7 +44,8 @@ const AGENT = 'svc'
 const cfg = () => join(SANDBOX, 'agents', AGENT, '.claude-config')
 const mode = (path: string) => statSync(path).mode & 0o777
 /** A group of this process other than its first one, so an inherited group and a set one can differ (Linux). */
-const GROUP = process.getgroups!().find((g) => g !== process.getgid!()) ?? process.getgid!()
+const OWN_GID = process.getgid!()
+const GROUP = process.getgroups!().find((g) => g !== OWN_GID) ?? OWN_GID
 /** A config dir as a per-user install has it: the agent's group has full rights on it. */
 function groupDir(path: string, rights = 0o770): void {
   mkdirSync(path, { recursive: true })
@@ -102,6 +103,30 @@ describe('writePerUserAgentFile (STAMPMODE1224)', () => {
     expect(mode(path)).toBe(0o660)
     expect(statSync(path).gid).toBe(GROUP)
     expect(readdirSync(cfg())).toEqual(['f.json'])
+  })
+
+  /** The config dir has the router's own group, the agent's folder the shared one. */
+  const inRoutersGroup = (rights: number): string => {
+    groupDir(join(SANDBOX, 'agents', AGENT))
+    chownSync(cfg(), -1, OWN_GID)
+    chmodSync(cfg(), rights)
+    writeFileSync(join(cfg(), 'f.json'), 'old')
+    return join(cfg(), 'f.json')
+  }
+
+  it.skipIf(GROUP === OWN_GID).each([[0o775], [0o777]])('the router\'s own group, everyone may read the dir (%o): it throws, the old file stays', (rights) => {
+    const path = inRoutersGroup(rights)
+    const before = snapshot(cfg())
+    expect(() => writePerUserAgentFile(path, 'new')).toThrow('not shared')
+    expect(snapshot(cfg())).toEqual(before)
+  })
+
+  it.each([[0o770], [0o2770]])('the router\'s own group, closed to everyone else (%o): it writes for that group', (rights) => {
+    const path = inRoutersGroup(rights)
+    writePerUserAgentFile(path, 'new')
+    expect(readFileSync(path, 'utf-8')).toBe('new')
+    expect(mode(path)).toBe(0o660)
+    expect(statSync(path).gid).toBe(OWN_GID)
   })
 
   it('the group is set while the file is still 0600', () => {

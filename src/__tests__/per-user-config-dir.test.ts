@@ -82,7 +82,8 @@ describe('shared with the agent\'s group', () => {
     ['the parent\'s group, without the write right', GROUP, 0o2755],
     ['the parent\'s group, 0750', GROUP, 0o750],
     ['the router\'s own group, readable by everyone', OWN_GID, 0o755],
-    ['the router\'s own group with full rights: the agent has none of them', OWN_GID, 0o775],
+    ['the router\'s own group with full rights, readable by everyone', OWN_GID, 0o775],
+    ['the same, writable by everyone', OWN_GID, 0o777],
   ])('the router\'s dir from an earlier launch, %s; the files in it keep their rights', (_n, gid, mode) => {
     dir(cfg(), gid, mode)
     writeFileSync(join(cfg(), 'f.json'), 'x', { mode: 0o600 })
@@ -108,11 +109,25 @@ describe('usable already: not touched', () => {
     expect(rights(cfg())).toBe(`${GROUP} ${mode.toString(8)}`)
   })
 
-  it('the agent\'s own dir with full rights for its group', () => {
-    dir(cfg(), GROUP, 0o770)
+  it.each([[0o770], [0o2770], [0o771], [0o774]])('the router\'s own group has full rights, and everyone else may not read it (%o)', (mode) => {
+    dir(cfg(), OWN_GID, mode)
+    expect(ready()).toBe(true)
+    expect(rights(cfg())).toBe(`${OWN_GID} ${mode.toString(8)}`)
+    expect(notices).toEqual([])
+  })
+
+  it('the router\'s own group has full rights on the agent\'s folder too', () => {
+    dir(parent(), OWN_GID, 0o775)
+    dir(cfg(), OWN_GID, 0o775)
+    expect(ready()).toBe(true)
+    expect(rights(cfg())).toBe(`${OWN_GID} 775`)
+  })
+
+  it.each([['the parent\'s', GROUP, 0o770], ['the router\'s own', OWN_GID, 0o775]])('the agent\'s own dir with full rights for its group: %s', (_n, gid, mode) => {
+    dir(cfg(), gid, mode)
     hooks.uid = process.getuid!() + 1
     expect(ready()).toBe(true)
-    expect(rights(cfg())).toBe(`${GROUP} 770`)
+    expect(rights(cfg())).toBe(`${gid} ${mode.toString(8)}`)
   })
 })
 
@@ -129,6 +144,12 @@ describe('left as it is, and the owner is told', () => {
   it.each([['the group may not write it', 0o750], ['it has the sticky bit', 0o1770]])('the parent is not shared: %s', (_n, mode) => {
     dir(cfg(), GROUP, 0o2755)
     chmodSync(parent(), mode)
+    left('a felette lévő mappát')
+  })
+
+  it.skipIf(GROUP === OWN_GID)('the parent is not shared, and the router\'s own group has full rights on the dir', () => {
+    dir(cfg(), OWN_GID, 0o775)
+    chmodSync(parent(), 0o750)
     left('a felette lévő mappát')
   })
 

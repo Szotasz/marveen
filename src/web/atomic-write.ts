@@ -1,4 +1,4 @@
-import { writeFileSync, readFileSync, chmodSync, renameSync, openSync, fstatSync, lstatSync, fchownSync, fchmodSync, closeSync, rmSync, constants as fsConstants } from 'node:fs'
+import { writeFileSync, readFileSync, chmodSync, renameSync, openSync, fstatSync, lstatSync, fchownSync, fchmodSync, closeSync, rmSync, constants as fsConstants, type Stats } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { dirname } from 'node:path'
 
@@ -64,14 +64,27 @@ export function readAgentConfigFile(path: string, perUser: boolean): string {
   } finally { closeSync(fd) }
 }
 
+/** The router's dir with the router's own group on it, while the folder above has another one: mkdir put it there. */
+export function hasRoutersGroup(dir: Stats, above: Stats): boolean {
+  return dir.uid === process.getuid!() && dir.gid === process.getgid!() && dir.gid !== above.gid
+}
+
+/** Whether the dir's group has full rights on it, and the agent is in that group as far as the rights show it. In the
+ *  router's own group it is not when everyone else may read the dir: a 002 umask makes such a dir. Closed to everyone
+ *  else, somebody set it by hand, for an agent in the router's group (STAMPMODE1224). */
+export function groupIsShared(dir: Stats, above: Stats): boolean {
+  if ((dir.mode & 0o070) !== 0o070) return false
+  return !(hasRoutersGroup(dir, above) && (dir.mode & 0o005) === 0o005)
+}
+
 // STAMPMODE1224: every write of the router into the own config dir of a per-user agent (runAsUser). The file belongs to
 // the router's user, so the agent reads it through the config dir's group: exactly 0660, whatever the old file had.
-// Throws, and leaves the old file as it was, when the config dir is not a real dir its group has full rights on, or when
+// Throws, and leaves the old file as it was, when the config dir is not a real dir shared with the agent's group, or when
 // the file cannot be given to that group: a file the agent cannot read must not replace the one it reads.
 export function writePerUserAgentFile(path: string, data: string, configDir = dirname(path)): void {
   const dir = lstatSync(configDir)
   if (!dir.isDirectory() || !lstatSync(dirname(path)).isDirectory()) throw new Error('the config dir is not a real directory')
-  if ((dir.mode & 0o070) !== 0o070) throw new Error('the config dir\'s group has no full rights on it')
+  if (!groupIsShared(dir, lstatSync(dirname(configDir)))) throw new Error('the config dir is not shared with the agent\'s group')
   const tmp = `${path}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`
   // On the opened file from here on: the agent can write this dir, so a name may be swapped for a link at any time. The
   // group comes before its rights, so no other group can read the file, not even for a moment.
