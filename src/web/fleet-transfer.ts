@@ -1062,10 +1062,16 @@ export function boardTextWarning(counts: BoardTextPlan['counts']): string | null
 // kanban_card_events abort a write whose card is not there, so both the dry
 // run's promise and the apply's write must see the same card set: a card that
 // is already on this host, or one the import itself will write. The import
-// writes a card only when its required fields are all present, so that rule
-// lives here, once, between the two readers.
+// writes a card only when its required fields are all present and hold a value
+// the table takes, so that rule lives here, once, between the two readers.
+// IMPORTDROPPED1217: INSERT OR IGNORE leaves a row out without an error when a
+// CHECK or a NOT NULL column refuses it. The two lists are the CHECKs of
+// kanban_cards; fleet-import-kanban-real-db.test.ts holds them to the live schema.
+const CARD_STATUSES = new Set<unknown>(['planned', 'in_progress', 'testing', 'waiting', 'done'])
+const CARD_PRIORITIES = new Set<unknown>(['low', 'normal', 'high', 'urgent'])
 function importableKanbanCard(c: any): boolean {
-  return !!(c.id && c.title && c.status && c.priority && c.sort_order != null)
+  return !!(c.id && c.title && c.sort_order != null && c.created_at != null && c.updated_at != null)
+    && CARD_STATUSES.has(c.status) && CARD_PRIORITIES.has(c.priority)
 }
 
 /** The ids of the cards the import itself will write (importableKanbanCard). */
@@ -1122,7 +1128,7 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
 
   let newCards = 0
   for (const card of fleet.kanban?.cards ?? []) {
-    if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get((card as any).id)) newCards++
+    if (importableKanbanCard(card) && !db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get((card as any).id)) newCards++
   }
 
   let newLabels = 0
@@ -1465,7 +1471,7 @@ export function importFleet(
       for (const card of fleet.kanban?.cards ?? []) {
         const c = card as any
         if (!importableKanbanCard(c)) {
-          logger.warn({ id: c.id }, 'Fleet import: skipping kanban card with missing required fields'); continue
+          logger.warn({ id: c.id }, 'Fleet import: skipping kanban card with a missing or unknown required field'); continue
         }
         db.prepare(
           `INSERT OR IGNORE INTO kanban_cards
