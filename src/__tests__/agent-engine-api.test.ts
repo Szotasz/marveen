@@ -42,6 +42,7 @@ const { isAgentRunning } = await import('../web/agent-process.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
 const { CODEX_WEB_SEARCH_MIN } = await import('../web/codex-cli.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const { engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
 const { seedAgentConfig, seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
@@ -774,9 +775,10 @@ describe('codexWebSearch', () => {
   const put = (body: unknown, auth?: RouteContext['auth']) => request(`/api/agents/${NAME}`, 'PUT', body, auth)
   const toml = () => readFileSync(join(readAgentEngineConfig(NAME).codexConfigDir!, 'config.toml'), 'utf-8')
   // The PUT asks the Codex a start would run for its version: a stand-in here, never the host's.
-  const codexIs = (version: string | null) => {
+  // [during]: a shell line it runs before it answers.
+  const codexIs = (version: string | null, during = ':') => {
     const bin = join(sandbox, 'codex-stand-in')
-    writeFileSync(bin, `#!/bin/sh\n${version === null ? 'exit 1' : `echo 'codex-cli ${version}'`}\n`, { mode: 0o700 })
+    writeFileSync(bin, `#!/bin/sh\n${during}\n${version === null ? 'exit 1' : `echo 'codex-cli ${version}'`}\n`, { mode: 0o700 })
     vi.stubEnv('MARVEEN_CODEX_BIN', bin)
   }
   beforeEach(() => codexIs('0.177.4'))
@@ -797,6 +799,26 @@ describe('codexWebSearch', () => {
         expect((await put({ codexWebSearch: false })).status).toBe(200)
         expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
       }
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('what others write while the version is asked is kept; an agent deleted meanwhile is not made again', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      const file = join(agentDir(NAME), 'agent-config.json')
+      const store = engineBoundaryPath(join(sandbox, 'store'))
+      const boundary = JSON.parse(readFileSync(store, 'utf-8'))
+      boundary.agents[NAME].codexEffort = 'low'
+      writeFileSync(join(sandbox, 'config-meanwhile'), JSON.stringify({ ...(existsSync(file) ? JSON.parse(readFileSync(file, 'utf-8')) : {}), displayName: 'Meanwhile' }))
+      writeFileSync(join(sandbox, 'store-meanwhile'), JSON.stringify(boundary))
+      codexIs('0.177.4', `cp '${join(sandbox, 'config-meanwhile')}' '${file}' && cp '${join(sandbox, 'store-meanwhile')}' '${store}'`)
+      expect((await put({ codexWebSearch: true })).status).toBe(200)
+      expect(JSON.parse(readFileSync(file, 'utf-8'))).toMatchObject({ displayName: 'Meanwhile' })
+      expect(readAgentEngineConfig(NAME)).toMatchObject({ codexEffort: 'low', codexWebSearch: true })
+
+      codexIs('0.177.4', `rm -rf '${agentDir(NAME)}'`)
+      expect((await put({ codexWebSearch: true })).status).toBe(404)
+      expect(existsSync(agentDir(NAME))).toBe(false)
     } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 

@@ -3283,6 +3283,21 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }, 409)
       return true
     }
+    // CODEXWEBSEARCH1224: with an older Codex the next start would refuse; say it now and store nothing. Turning the
+    // switch off never asks. The wait stands before the reads below: from them to the write nothing may be awaited, or
+    // the save would put back what others changed meanwhile. The path is run here, so it passes the save's own check first.
+    if (data.codexWebSearch === true) {
+      let bin: string | undefined
+      try {
+        bin = validateAgentEngineConfig(name, { ...boundaryConfigInput(recordFromEngineConfig(readAgentEngineConfig(name), 'api')), ...data }).codexBinary
+      } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+      const { ok, version } = await codexWebSearchSupport(bin ?? codexBinForLaunch())
+      if (!ok) {
+        json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version ?? 'an unknown version'}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
+        return true
+      }
+      if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
+    }
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
     // CODEXCONFHATAR1212: the current boundary is the store's (readAgentEngineConfig), never the file's own value.
@@ -3302,15 +3317,6 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         ...data,
       })
     } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    // CODEXWEBSEARCH1224: with an older Codex the next start would refuse; say it now and store nothing. Turning the
-    // switch off never asks.
-    if (data.codexWebSearch !== undefined && nextEngineConfig.codexWebSearch) {
-      const { ok, version } = await codexWebSearchSupport(nextEngineConfig.codexBinary ?? codexBinForLaunch())
-      if (!ok) {
-        json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version ?? 'an unknown version'}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
-        return true
-      }
-    }
     if (engineUpdate) {
       if (isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true }
       if (nextEngineConfig.engine === 'codex') {
