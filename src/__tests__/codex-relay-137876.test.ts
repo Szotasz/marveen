@@ -217,6 +217,11 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(lines.filter(line => line === 'features.daemon_auto_start=false')).toHaveLength(1)
   })
 
+  it('T5 the owner\'s web search switch renders "cached" once in overrides (CODEXWEBSEARCH1224)', () => {
+    const lines = renderCodexOverrides(ws, servers, { ...opts, codexHome: home, webSearch: true })
+    expect(lines.filter(line => line.startsWith('web_search'))).toEqual(['web_search="cached"'])
+  })
+
   it('T6 scaffolds the hidden paths and accepts subsequent scaffold and preflight', () => {
     const content = validSeat()
     expect(content).toContain(noneLine(resolve(home)))

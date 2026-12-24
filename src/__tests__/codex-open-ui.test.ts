@@ -38,7 +38,7 @@ const block = (() => {
   return limitsKey[0] + '\n' + APP.slice(i, j + END.length)
 })()
 
-type Agent = { name: string, engine: string, codexSandbox?: string, running?: boolean, pending?: string[] }
+type Agent = { name: string, engine: string, codexSandbox?: string, codexWebSearch?: boolean, running?: boolean, pending?: string[] }
 
 function load(agent: Agent | null, opts: { confirm?: boolean, status?: number } = {}) {
   const radios: Record<string, FakeEl[]> = {
@@ -48,6 +48,7 @@ function load(agent: Agent | null, opts: { confirm?: boolean, status?: number } 
   const els: Record<string, FakeEl> = {
     agentCodexLimits: new FakeEl(), editAgentCodexLimits: new FakeEl(),
     editAgentCodexSandboxRunning: new FakeEl(), saveCodexSandboxBtn: new FakeEl(),
+    editAgentCodexWebSearch: new FakeEl(), editAgentCodexWebSearchRow: new FakeEl(),
   }
   const document = {
     getElementById: (id: string) => els[id] ?? null,
@@ -130,7 +131,7 @@ describe('the editor', () => {
     await pick('editAgent', 'full-access')
     await api.saveCodexSandbox()
     expect(calls.confirms).toHaveLength(1)
-    expect(calls.confirms[0]).toMatchObject({ message: 'T(agents.engineBoundary.dialog_full_access)', danger: true })
+    expect(calls.confirms[0]).toMatchObject({ message: 'T(agents.engineBoundary.dialog_full_access) T(agents.engine.sandbox_open_search)', danger: true })
     expect(calls.fetches).toHaveLength(0)
     expect(agent.codexSandbox).toBe('relay')
   })
@@ -194,8 +195,77 @@ describe('the editor', () => {
   })
 })
 
+// CODEXWEBSEARCH1224: the web search switch, in the editor of a Closed agent only.
+describe('the web search switch', () => {
+  const closed = (extra: Partial<Agent> = {}): Agent => ({ name: 'kodi', engine: 'codex', codexSandbox: 'relay', running: false, ...extra })
+  const open = (agent: Agent, opts?: { confirm?: boolean, status?: number }) => {
+    const ui = load(agent, opts)
+    ui.api.setCodexSandboxPicked('editAgent', agent.codexSandbox)
+    ui.els.editAgentCodexWebSearch.checked = agent.codexWebSearch === true
+    ui.api.renderEditCodexSandbox()
+    const tick = async (on: boolean) => { ui.els.editAgentCodexWebSearch.checked = on; await ui.els.editAgentCodexWebSearch.fire('change') }
+    return { ...ui, tick }
+  }
+
+  it('shows under Closed only, locked while the agent runs', async () => {
+    const { els, pick } = open(closed())
+    expect(els.editAgentCodexWebSearchRow.hidden).toBe(false)
+    expect(els.editAgentCodexWebSearch.disabled).toBe(false)
+    await pick('editAgent', 'full-access')
+    expect(els.editAgentCodexWebSearchRow.hidden).toBe(true)
+    expect(open(closed({ running: true })).els.editAgentCodexWebSearch.disabled).toBe(true)
+  })
+
+  it('turning it on asks first; Cancel sends nothing, OK sends one PUT, and the box text follows', async () => {
+    const no = open(closed(), { confirm: false })
+    await no.tick(true)
+    await no.api.saveCodexSandbox()
+    expect(no.calls.confirms).toHaveLength(1)
+    expect(no.calls.fetches).toHaveLength(0)
+
+    const agent = closed()
+    const { api, els, calls, tick } = open(agent)
+    expect(els.saveCodexSandboxBtn.disabled).toBe(true)
+    await tick(true)
+    expect(els.saveCodexSandboxBtn.disabled).toBe(false)
+    expect(els.editAgentCodexLimits.textContent).toBe('T(agents.engine.codex_limits_relay_search)')
+    await api.saveCodexSandbox()
+    expect(calls.confirms).toEqual([expect.objectContaining({ message: 'T(agents.engine.web_search_confirm)', danger: true })])
+    expect(calls.fetches.map((f) => JSON.parse(f.init.body))).toEqual([{ codexSandbox: 'relay', codexWebSearch: true }])
+    expect(agent.codexWebSearch).toBe(true)
+    expect(els.saveCodexSandboxBtn.disabled).toBe(true)
+  })
+
+  it('turning it off does not ask', async () => {
+    const agent = closed({ codexWebSearch: true })
+    const { api, calls, tick } = open(agent)
+    await tick(false)
+    await api.saveCodexSandbox()
+    expect(calls.confirms).toHaveLength(0)
+    expect(JSON.parse(calls.fetches[0].init.body)).toEqual({ codexSandbox: 'relay', codexWebSearch: false })
+    expect(agent.codexWebSearch).toBeUndefined()
+  })
+
+  it('Closed with search to Open sends the access alone, and the switch is off afterwards', async () => {
+    const agent = closed({ codexWebSearch: true })
+    const { api, calls, els, pick } = open(agent)
+    await pick('editAgent', 'full-access')
+    await api.saveCodexSandbox()
+    expect(JSON.parse(calls.fetches[0].init.body)).toEqual({ codexSandbox: 'full-access' })
+    expect(agent.codexWebSearch).toBeUndefined()
+    expect(els.editAgentCodexWebSearch.checked).toBe(false)
+  })
+
+  it('the markup starts hidden and unticked, and the new agent form has no switch', () => {
+    expect(HTML).toMatch(/id="editAgentCodexWebSearchRow"[^>]* hidden>/)
+    expect(HTML).toMatch(/<input type="checkbox" id="editAgentCodexWebSearch">/)
+    expect(HTML).not.toContain('id="agentCodexWebSearch"')
+  })
+})
+
 describe('the texts', () => {
-  const KEYS = ['sandbox_label', 'sandbox_open', 'sandbox_closed', 'sandbox_running', 'sandbox_open_confirm_title', 'sandbox_open_confirm_ok']
+  const KEYS = ['sandbox_label', 'sandbox_open', 'sandbox_closed', 'sandbox_running', 'sandbox_open_confirm_title', 'sandbox_open_confirm_ok',
+    'web_search_label', 'web_search_confirm_title', 'web_search_confirm', 'codex_limits_relay_search', 'sandbox_open_search']
   it('every new text is in Hungarian and English', () => {
     for (const k of KEYS) {
       expect(HU, k).toContain(`'agents.engine.${k}':`)

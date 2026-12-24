@@ -766,6 +766,67 @@ describe('Codex create from the form, model and effort', () => {
   })
 })
 
+// CODEXWEBSEARCH1224: the owner's web search switch of a closed Codex agent.
+describe('codexWebSearch', () => {
+  const NAME = 'codex-search'
+  const TOKEN = { kind: 'token' } as RouteContext['auth']
+  const put = (body: unknown, auth?: RouteContext['auth']) => request(`/api/agents/${NAME}`, 'PUT', body, auth)
+  const toml = () => readFileSync(join(readAgentEngineConfig(NAME).codexConfigDir!, 'config.toml'), 'utf-8')
+
+  it('off by default; the owner turns it on and off, and config.toml follows', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      expect(toml()).toContain('web_search = "disabled"\n')
+
+      const on = await put({ codexWebSearch: true })
+      expect(on.status, JSON.stringify(on.body)).toBe(200)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
+      expect(listAgentSummaries().find(a => a.name === NAME)).toMatchObject({ codexWebSearch: true })
+      scaffoldAgentDir(NAME)
+      expect(toml()).toContain('web_search = "cached"\n')
+
+      // An unrelated engine field keeps the switch; Closed to Open turns it off, and back to Closed leaves it off.
+      expect((await put({ codexEffort: 'low' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
+      expect((await put({ codexSandbox: 'full-access' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      expect((await put({ codexSandbox: 'relay' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      scaffoldAgentDir(NAME)
+      expect(toml()).toContain('web_search = "disabled"\n')
+
+      expect((await put({ codexWebSearch: true })).status).toBe(200)
+      expect((await put({ codexWebSearch: false })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      scaffoldAgentDir(NAME)
+      expect(toml()).toContain('web_search = "disabled"\n')
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('refused: the shared token, a running agent, any value but true or false, an open agent', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: 'codex-search-token', description: 'x', engine: 'codex', codexSandbox: 'relay', codexWebSearch: true }, TOKEN)).body.fields).toEqual(['codexWebSearch'])
+      expect(existsSync(agentDir('codex-search-token'))).toBe(false)
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      const token = await put({ codexWebSearch: true }, TOKEN)
+      expect([token.status, token.body.fields]).toEqual([403, ['codexWebSearch']])
+      vi.mocked(isAgentRunning).mockReturnValue(true)
+      try {
+        expect((await put({ codexWebSearch: true })).status).toBe(409)
+      } finally { vi.mocked(isAgentRunning).mockReturnValue(false) }
+      for (const value of ['live', 'cached', 'indexed', 1, 'true']) {
+        const bad = await put({ codexWebSearch: value })
+        expect([bad.status, bad.body.error]).toEqual([400, 'codexWebSearch must be true or false'])
+      }
+      const open = await put({ codexSandbox: 'full-access', codexWebSearch: true })
+      expect([open.status, open.body.error]).toEqual([400, `codexWebSearch needs engine 'codex' with codexSandbox 'relay'`])
+      expect(readAgentEngineConfig(NAME)).toMatchObject({ codexSandbox: 'relay' })
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+})
+
 // CODEXBINWS1216: its own codex agent, so the engine switch leaves the 'codex-form' fixture alone.
 describe('codexBinary and an engine switch', () => {
   const bin = '/opt/canary/bin/codex'

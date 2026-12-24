@@ -644,6 +644,12 @@ window._i18n.hu = {
   'agents.engine.sandbox_open_confirm_title': 'Nyitott mód bekapcsolása',
   'agents.engine.sandbox_open_confirm_ok': 'Bekapcsolom',
   'agents.engine.sandbox_open_needs_login': 'A Nyitott módhoz dashboard-belépés kell. Válaszd a Zártat, vagy előbb lépj be.',
+  // CODEXWEBSEARCH1224: the web search switch of a Closed agent (drafts for Marveen's copy round)
+  'agents.engine.web_search_label': 'Webkeresés az OpenAI keresőjével',
+  'agents.engine.web_search_confirm_title': 'Webkeresés bekapcsolása',
+  'agents.engine.web_search_confirm': 'Az ügynök az OpenAI keresőjével kereshet, a parancsainak továbbra sincs internete. A kereséssel a legutóbbi üzenetek egy része is kimegy, és bármi bekerülhet, amit az ügynök ezen a gépen olvasni tud. Az ügynök webcímet is megadhat a keresőnek, és nem tudjuk kizárni, hogy az eljut az oldal üzemeltetőjéhez. A találatok idegen szövegek, félrevezethetik az ügynököt, és a biztonsági kapuink ezt nem szűrik. Ezért az ügynök üzenetei a többi ügynökhöz idegen szövegként jelölve érkeznek. Bizalmas anyaggal dolgozó ügynöknél hagyd kikapcsolva.',
+  'agents.engine.codex_limits_relay_search': 'Zárt mód: az ügynök csak a saját munkamappájába írhat, a parancsainak nincs internete (az OpenAI keresőjével viszont kereshet a weben), és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu. A keresési találatokat a kapuink nem szűrik.',
+  'agents.engine.sandbox_open_search': 'Nyitott módban a Codex élőben keres a weben, és ezt a webkeresés kapcsolója nem tiltja le.',
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
   'agents.engine.codex_default_named': 'A Codex alapértelmezése ({value})',
   'agents.engine.codex_not_listed': '{value} (nincs a listában)',

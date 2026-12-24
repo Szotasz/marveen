@@ -135,6 +135,27 @@ describe('agent bundle (C5)', () => {
   })
 })
 
+// CODEXWEBSEARCH1224: the web search switch stays on the install whose owner turned it on.
+describe('codexWebSearch (never travels)', () => {
+  const config = { engine: 'codex', codexConfigDir: '/tmp/codex-home-x', codexSandbox: 'relay', codexIdentity: 'seat', codexWebSearch: true } as const
+
+  it('is a boundary key the record carries; off is not written', () => {
+    expect(boundary.ENGINE_BOUNDARY_KEYS).toContain('codexWebSearch')
+    const record = boundary.recordFromEngineConfig(config as never, 'api')
+    expect(record.codexWebSearch).toBe(true)
+    expect(boundary.boundaryConfigInput(record).codexWebSearch).toBe(true)
+    expect(boundary.recordFromEngineConfig({ ...config, codexWebSearch: undefined } as never, 'api')).not.toHaveProperty('codexWebSearch')
+  })
+
+  it('an export, an import and a value from the agent-writable file all leave it off', () => {
+    expect(boundary.exportBoundaryConfig({}, { ...config, origin: 'api' })).not.toHaveProperty('codexWebSearch')
+    const { fileConfig, record } = boundary.importBoundary(config)
+    expect(record).not.toHaveProperty('codexWebSearch')
+    expect(fileConfig).not.toHaveProperty('codexWebSearch')
+    expect(boundary.recordFromUnconfirmedConfig(config, { codexTrace: false, origin: 'migration' })).not.toHaveProperty('codexWebSearch')
+  })
+})
+
 describe('codexBinary (an executable path never travels)', () => {
   const bin = '/opt/canary/bin/codex'
   const codexConfig = { engine: 'codex', codexConfigDir: '/tmp/codex-home-x', codexSandbox: 'relay', codexIdentity: 'seat', codexBinary: bin }

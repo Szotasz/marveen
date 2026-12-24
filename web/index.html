@@ -2982,6 +2982,8 @@
               <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
               <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="full-access"> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
               <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+              <!-- CODEXWEBSEARCH1224: only under Closed -->
+              <div id="editAgentCodexWebSearchRow" style="margin-top:8px" hidden><label class="codex-sandbox-option"><input type="checkbox" id="editAgentCodexWebSearch"> <span data-i18n="agents.engine.web_search_label">Webkeresés az OpenAI keresőjével</span></label></div>
               <small id="editAgentCodexSandboxRunning" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.sandbox_running">A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.</small>
               <button type="button" class="btn-secondary btn-compact agent-save-section" id="saveCodexSandboxBtn" data-i18n="common.btn.save">Mentés</button>
             </fieldset>

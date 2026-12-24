@@ -262,7 +262,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
       const inherited = inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
       const servers = inherited && typeof inherited === 'object' && !Array.isArray(inherited)
         ? inherited as Record<string, unknown> : {}
-      preflightCodexHome(engineConfig.codexConfigDir!, agentDir(name), servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name })
+      preflightCodexHome(engineConfig.codexConfigDir!, agentDir(name), servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch })
     } catch (err) { return { status: 400, body: { error: (err as Error).message } } }
   }
 

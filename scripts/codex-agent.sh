@@ -168,6 +168,7 @@ if [[ ! "$version" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
 fi
 major=${BASH_REMATCH[1]}
 minor=${BASH_REMATCH[2]}
+patch=${BASH_REMATCH[3]}
 if (( major == 0 && minor < 150 )); then
   echo 'Codex launch error: codex >= 0.150 is required' >&2
   exit 1
@@ -177,6 +178,11 @@ case "${MARVEEN_CODEX_SANDBOX:-}" in
   relay)
     if (( major == 0 && minor < 163 )); then
       echo "Codex launch error: codexSandbox=relay requires codex >= 0.163.0 (found $version)" >&2
+      exit 1
+    fi
+    # CODEXWEBSEARCH1224: that commands keep no network while web_search = "cached" is on was measured on 0.177.4.
+    if [ "${MARVEEN_CODEX_WEB_SEARCH:-}" = 1 ] && (( major == 0 && (minor < 177 || (minor == 177 && patch < 4)) )); then
+      echo "Codex launch error: codexWebSearch requires codex >= 0.177.4 (found $version)" >&2
       exit 1
     fi
     ;;
