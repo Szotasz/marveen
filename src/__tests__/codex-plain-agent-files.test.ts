@@ -27,7 +27,7 @@ vi.mock('../web/requeue-notice.js', () => ({ requeueAbandonedAndNotify: vi.fn() 
 vi.mock('../notify.js', () => ({ notifyChannel: vi.fn(), notifyTelegram: vi.fn() }))
 
 const { engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
-const { preflightCodexHome, syncCodexInstructions } = await import('../web/agent-engine.js')
+const { preflightCodexHome, renderCodexConfig, renderCodexOverrides, scaffoldCodexHome, syncCodexInstructions } = await import('../web/agent-engine.js')
 const { ensureProjectRootInClaudeMd, scaffoldAgentDir } = await import('../web/agent-scaffold.js')
 const { ensureFederationClaudeMdSection, FEDERATION_BLOCK_BEGIN } = await import('../web/federation/onboarding.js')
 const { _setFederationStoreDirForTest } = await import('../web/federation/config.js')
@@ -110,6 +110,23 @@ describe('a closed agent', () => {
     expect(existsSync(join(home, 'config.toml'))).toBe(false)
   })
 
+  // Only where the file system takes two spellings for one name (macOS); elsewhere the other spelling is just another file.
+  const sameName = (() => { writeFileSync(join(sandbox, 'case-probe'), ''); return existsSync(join(sandbox, 'CASE-PROBE')) })()
+  it.each(['Claude.md', 'agents.md', 'agents.override.md', '.MCP.json', '.Agents'])('%s is not taken for the file it resembles', async (other) => {
+    const name = ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json', '.agents'].find(n => n.toLowerCase() === other.toLowerCase())!
+    rmSync(join(dir, name), { force: true })
+    if (name === '.agents') mkdirSync(join(dir, other))
+    else writeFileSync(join(dir, other), PLAIN[name] ?? '')
+    const result = await startAgentProcess(NAME)
+    const refusal = `refuses ${join(dir, name)}: the folder holds it under another spelling`
+    if (sameName) {
+      expect(result.ok).toBe(false)
+      expect(result.error).toContain(refusal)
+      expect(() => preflightCodexHome(home, dir, {}, 'seat', { profile: 'relay', agentName: NAME })).toThrow(refusal)
+      expect(readdirSync(home)).toEqual(['auth.json'])
+    } else expect(result.error ?? '').not.toContain('spelling')
+  })
+
   it('starts from plain files as before', async () => {
     const result = await startAgentProcess(NAME)
     expect(result.error ?? '').not.toContain('plain file')
@@ -122,6 +139,102 @@ describe('a closed agent', () => {
     const result = await startAgentProcess(NAME)
     expect(result.error ?? '').not.toContain('plain file')
     expect(existsSync(join(home, 'config.toml'))).toBe(true)
+  })
+})
+
+// With web search on, the box cannot write what the agent starts from, and the folder of its skills holds no link.
+describe('a closed agent with web search on', () => {
+  const on = { profile: 'relay', agentName: NAME, webSearch: true } as const
+  const off = { profile: 'relay', agentName: NAME } as const
+  const GUARDED = ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json', '.agents'].map(name => `${JSON.stringify(join(dir, name))} = "read"`)
+  const configToml = join(home, 'config.toml')
+  const guardedIn = (text: string) => text.split('\n').filter(line => GUARDED.includes(line))
+  const agents = (...parts: string[]) => join(dir, '.agents', ...parts)
+  const skill = () => {
+    mkdirSync(agents('skills', 'one'), { recursive: true })
+    writeFileSync(agents('skills', 'one', 'SKILL.md'), '# One\n')
+  }
+
+  it('its config makes each of them read-only, present or not, in both ways the settings are passed', () => {
+    for (const file of Object.keys(PLAIN)) rmSync(join(dir, file))
+    const seat = renderCodexConfig(dir, {}, { ...on, codexHome: home })
+    expect(guardedIn(seat)).toEqual(GUARDED)
+    // After the entry that opens the folder, inside the same table.
+    expect(seat.indexOf(GUARDED[0])).toBeGreaterThan(seat.indexOf(`${JSON.stringify(dir)} = "write"`))
+    // The other way takes no path with a dot in the folder's own name, so it is checked on one without.
+    const plainDir = '/srv/marveen-guarded/agents/one'
+    const overrides = renderCodexOverrides(plainDir, {}, { ...on, codexHome: home }).join('\n')
+    for (const name of ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json', '.agents']) expect(overrides).toContain(`${JSON.stringify(`${plainDir}/${name}`)}="read"`)
+  })
+
+  it('with web search off the config has none of these lines', () => {
+    expect(guardedIn(renderCodexConfig(dir, {}, { ...off, codexHome: home }))).toEqual([])
+    expect(renderCodexOverrides('/srv/marveen-guarded/agents/one', {}, { ...off, codexHome: home }).join('\n')).not.toContain('/agents/one/CLAUDE.md')
+  })
+
+  it.each(['preflight', 'start'] as const)('a config written before these lines gets them, once (%s)', (via) => {
+    const run = () => via === 'preflight' ? preflightCodexHome(home, dir, {}, 'seat', on) : scaffoldCodexHome(home, dir, {}, 'seat', on)
+    const fresh = renderCodexConfig(dir, {}, { ...on, codexHome: home })
+    writeFileSync(configToml, fresh.split('\n').filter(line => !GUARDED.includes(line)).join('\n'))
+    run()
+    expect(readFileSync(configToml, 'utf-8')).toBe(fresh)
+    run()
+    expect(readFileSync(configToml, 'utf-8')).toBe(fresh)
+    expect(readdirSync(home).filter(name => name.includes('.bak-'))).toEqual([])
+  })
+
+  it.each(GUARDED)('a config with only %s missing is refused and left as it is', (line) => {
+    const text = renderCodexConfig(dir, {}, { ...on, codexHome: home }).replace(`${line}\n`, '')
+    writeFileSync(configToml, text)
+    expect(() => scaffoldCodexHome(home, dir, {}, 'seat', on)).toThrow('codexSandbox=relay')
+    expect(readFileSync(configToml, 'utf-8')).toBe(text)
+  })
+
+  it.each([true, false])('the switch turned on and off again: the lines come and go (saved before the start: %s)', async (saved) => {
+    for (const [opts, lines] of [[off, []], [on, GUARDED]] as const) {
+      if (saved) preflightCodexHome(home, dir, {}, 'seat', opts)
+      scaffoldCodexHome(home, dir, {}, 'seat', opts)
+      expect(guardedIn(readFileSync(configToml, 'utf-8'))).toEqual(lines)
+    }
+    if (saved) preflightCodexHome(home, dir, {}, 'seat', off)
+    set(relay)
+    const result = await startAgentProcess(NAME)
+    expect(result.error ?? '').not.toContain('codexSandbox=relay')
+    expect(readFileSync(configToml, 'utf-8')).toBe(renderCodexConfig(dir, {}, { ...off, codexHome: home }))
+  })
+
+  const WRONG: [string, () => string][] = [
+    ['the folder is a link', () => { mkdirSync(join(dir, 'free')); symlinkSync(join(dir, 'free'), agents()); return agents() }],
+    ['the folder is a link to nothing', () => { symlinkSync(join(dir, 'later'), agents()); return agents() }],
+    ['the folder is a file', () => { writeFileSync(agents(), 'x'); return agents() }],
+    ['a folder in it is a link', () => { skill(); mkdirSync(join(dir, 'free')); symlinkSync(join(dir, 'free'), agents('skills', 'two')); return agents('skills', 'two') }],
+    ['a file in it is a link', () => { skill(); symlinkSync(outside, agents('skills', 'one', 'more.md')); return agents('skills', 'one', 'more.md') }],
+    ['a file in it has a second name', () => { skill(); linkSync(agents('skills', 'one', 'SKILL.md'), join(dir, 'free.md')); return agents('skills', 'one', 'SKILL.md') }],
+  ]
+  it.each(WRONG)('does not start when %s, and cannot be switched on', async (_what, make) => {
+    const path = make()
+    set({ ...relay, codexWebSearch: true })
+    const result = await startAgentProcess(NAME)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain(`refuses ${path}: `)
+    expect(() => preflightCodexHome(home, dir, {}, 'seat', on)).toThrow(`refuses ${path}: `)
+    expect(readdirSync(home)).toEqual(['auth.json'])
+    // Without the search the folder is not looked at, as before.
+    expect(() => preflightCodexHome(home, dir, {}, 'seat', off)).not.toThrow()
+  })
+
+  it('starts with a real folder of plain files', async () => {
+    skill()
+    set({ ...relay, codexWebSearch: true })
+    const result = await startAgentProcess(NAME)
+    expect(result.error ?? '').not.toContain('refuses')
+    expect(guardedIn(readFileSync(configToml, 'utf-8'))).toEqual(GUARDED)
+  })
+
+  it('a folder too large to look through is refused', () => {
+    mkdirSync(agents('many'), { recursive: true })
+    for (let i = 0; i < 5000; i++) writeFileSync(agents('many', String(i)), '')
+    expect(() => preflightCodexHome(home, dir, {}, 'seat', on)).toThrow('more than 5000 entries')
   })
 })
 

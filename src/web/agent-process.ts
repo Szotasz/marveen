@@ -3097,7 +3097,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
-      assertPlainRelayAgentFiles(dir, { profile: engineConfig.codexSandbox })
+      assertPlainRelayAgentFiles(dir, { profile: engineConfig.codexSandbox, webSearch: engineConfig.codexWebSearch })
       // CODEXUI1213: no start without a login in the agent's Codex home (only the file's presence is checked).
       if (!codexHomeLoggedIn(engineConfig.codexConfigDir!)) {
         logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
