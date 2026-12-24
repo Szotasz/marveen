@@ -845,6 +845,29 @@ the delete what it is and puts the decision where the config says it belongs.
 token, as every approval can today, so an agent could approve its own request.
 "Only a human may delete" needs the per-agent identity decision (#1985) first.
 
+# An agent's own request on the Gromzo app (the plain card)
+
+On an install with Gromzo, a request filed on `POST /api/approvals` in a category
+without a card or a filing path of its own goes to the owner's Gromzo app as a
+plain card (`src/web/plain-approval-spec.ts`).
+
+- The text is the agent's. The server marks every line of it, and says above it
+  that it has not verified it and cannot check what the agent does afterwards.
+- The approval is bound to the server's own hash of the request: its id, the
+  requester, the category, `for_agent`, the text, the payload and the
+  requester's `content_hash`. The decision counts it again from the row, and
+  only a decision given in the Gromzo app takes this path. The requester's
+  `content_hash` stays as it was sent, and using the approval still needs it.
+- The whole text goes out or no card does. There is none for a level 1 category
+  (one the shipped autonomy config has and this machine's lacks is level 1
+  too), when the autonomy config is missing, empty or unreadable, with a
+  payload, with hidden or control characters, with the card's or a gate's own
+  words, for a text over the row limit, or with under 90 seconds left.
+- At most 3 plain cards per requester and 20 in all are on the app at once. A
+  card holds its place until it is answered or its time is up.
+- A request without a card is filed all the same (201), and `gromzo_note` in the
+  answer says why.
+
 # New skills wait for approval (skill quarantine)
 
 A skill is an instruction set, and the global root `~/.claude/skills` is loaded

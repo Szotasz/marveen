@@ -19,11 +19,17 @@ export function atomicWriteFileSync(
   // (VAULTMODE818). The chmod stays as a belt-and-suspenders: writeFileSync's
   // mode is still reduced by the umask, so for modes with bits the umask would
   // strip the explicit chmod enforces the exact value.
-  writeFileSync(tmp, data, opts.mode !== undefined ? { mode: opts.mode } : undefined)
-  if (opts.mode !== undefined) {
-    try { chmodSync(tmp, opts.mode) } catch { /* best-effort */ }
+  try {
+    writeFileSync(tmp, data, opts.mode !== undefined ? { mode: opts.mode } : undefined)
+    if (opts.mode !== undefined) {
+      try { chmodSync(tmp, opts.mode) } catch { /* best-effort */ }
+    }
+    renameSync(tmp, path)
+  } catch (err) {
+    // A failed write (a full disk) leaves no part of the content behind.
+    try { rmSync(tmp, { force: true }) } catch { /* the write's own error counts */ }
+    throw err
   }
-  renameSync(tmp, path)
 }
 
 // MCPJSON0600-1121: a .mcp.json can carry MCP server env (keys, tokens), so it is written owner-only (0600), and
