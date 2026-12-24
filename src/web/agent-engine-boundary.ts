@@ -11,7 +11,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import {
-  codexLaunchValues, codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox,
+  codexLaunchFilePath, codexLaunchValues, codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity,
+  resolveCodexSandbox, workspaceCodexOverridesPath,
   type AgentEngine, type AgentEngineConfig, type CodexIdentity, type CodexSandboxProfile,
 } from './agent-engine.js'
 
@@ -38,7 +39,12 @@ export interface BoundaryRecord {
   origin: BoundaryOrigin
 }
 
-export type BoundaryStore = { ok: true; agents: Record<string, BoundaryRecord> } | { ok: false }
+/** CODEXSEARCHTAINT1224: an agent whose web search was turned off (or that went away with it on). 'open' until its next
+ *  start, then the id of the last message written before that start. It stands beside the records, so a later save or
+ *  the agent's removal never drops it. */
+export type SearchMark = 'open' | number
+
+export type BoundaryStore = { ok: true; agents: Record<string, BoundaryRecord>; searchMarks?: Record<string, SearchMark> } | { ok: false }
 
 export function engineBoundaryPath(storeDir: string = STORE_DIR): string {
   return join(storeDir, ENGINE_BOUNDARY_FILE)
@@ -51,14 +57,19 @@ export function readEngineBoundaryStore(path: string = engineBoundaryPath()): Bo
     if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false }
     const agents = (value as { agents?: unknown }).agents
     if (!agents || typeof agents !== 'object' || Array.isArray(agents)) return { ok: false }
-    return { ok: true, agents: agents as Record<string, BoundaryRecord> }
+    const marks = (value as { searchMarks?: unknown }).searchMarks
+    if (marks === undefined) return { ok: true, agents: agents as Record<string, BoundaryRecord> }
+    // A malformed mark is an unreadable store: the stricter reading, and no write replaces it.
+    if (!marks || typeof marks !== 'object' || Array.isArray(marks)) return { ok: false }
+    if (!Object.values(marks).every(mark => mark === 'open' || (Number.isSafeInteger(mark) && mark >= 0))) return { ok: false }
+    return { ok: true, agents: agents as Record<string, BoundaryRecord>, searchMarks: marks as Record<string, SearchMark> }
   } catch {
     return { ok: false }
   }
 }
 
-function writeStore(agents: Record<string, BoundaryRecord>, path: string): void {
-  const body = JSON.stringify({ version: 1, agents }, null, 2) + '\n'
+function writeStore(agents: Record<string, BoundaryRecord>, searchMarks: Record<string, SearchMark>, path: string): void {
+  const body = JSON.stringify({ version: 1, agents, ...(Object.keys(searchMarks).length ? { searchMarks } : {}) }, null, 2) + '\n'
   const tmp = `${path}.tmp-${process.pid}`
   writeFileSync(tmp, body, { mode: 0o600 })
   renameSync(tmp, path)
@@ -72,9 +83,40 @@ export function writeEngineBoundaryRecord(name: string, record: BoundaryRecord |
   // Removing a record that is not there writes nothing (and never creates the file, which marks the one-time move).
   if (record === null && !Object.hasOwn(store.agents, name)) return
   const agents = { ...store.agents }
+  const searchMarks = { ...store.searchMarks }
+  // CODEXSEARCHTAINT1224: every way out of web search passes here (switch, mode, engine, import, removal).
+  if (Object.hasOwn(agents, name) && searchesWeb(agents[name]) && !searchesWeb(record)) searchMarks[name] = 'open'
   if (record === null) delete agents[name]
   else agents[name] = record
-  writeStore(agents, path)
+  writeStore(agents, searchMarks, path)
+}
+
+/** Close an agent's open mark with the last message id before its new session. Any other state stays as it is. */
+export function closeSearchMark(name: string, lastMessageId: number, path: string = engineBoundaryPath()): void {
+  const store = readEngineBoundaryStore(path)
+  if (!store.ok) throw new Error(`engine boundary store is unreadable, not overwriting it: ${path}`)
+  if (searchMarkOf(store, name) !== 'open') return
+  writeStore(store.agents, { ...store.searchMarks, [name]: lastMessageId }, path)
+}
+
+function searchMarkOf(store: Extract<BoundaryStore, { ok: true }>, name: string): SearchMark | undefined {
+  return store.searchMarks && Object.hasOwn(store.searchMarks, name) ? store.searchMarks[name] : undefined
+}
+
+/** Whether the next start of this agent has a mark to close: it is open, and the agent does not search again. */
+export function searchMarkToClose(name: string, path: string = engineBoundaryPath()): boolean {
+  const store = readEngineBoundaryStore(path)
+  if (!store.ok) return false
+  return searchMarkOf(store, name) === 'open' && !(Object.hasOwn(store.agents, name) && searchesWeb(store.agents[name]))
+}
+
+/** Whether this message of the agent was written while it could still carry search results, though the switch is off
+ *  now. An unreadable store answers as codexWebSearchOn does. */
+export function searchMarkCovers(name: string, messageId: number, path: string = engineBoundaryPath()): boolean {
+  const store = readEngineBoundaryStore(path)
+  if (!store.ok) return hasRelaySpool(name)
+  const mark = searchMarkOf(store, name)
+  return mark !== undefined && (mark === 'open' || messageId <= mark)
 }
 
 /** The boundary keys as validateAgentEngine takes them (absent keys stay absent, so the resolvers apply defaults). */
@@ -123,7 +165,10 @@ export function recordFromEngineConfig(config: AgentEngineConfig, origin: Bounda
 export function codexWebSearchOn(name: string, path: string = engineBoundaryPath()): boolean {
   const store = readEngineBoundaryStore(path)
   if (!store.ok) return hasRelaySpool(name)
-  const record = Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+  return Object.hasOwn(store.agents, name) && searchesWeb(store.agents[name])
+}
+
+function searchesWeb(record: BoundaryRecord | null): boolean {
   return record?.engine === 'codex' && record.codexWebSearch !== undefined
 }
 
@@ -135,9 +180,18 @@ function hasRelaySpool(name: string): boolean {
   }
 }
 
-/** Whether a Codex launch left its marks for this agent: its relay spool, or the overrides file in its folder. */
+function hasCodexLaunchFile(name: string): boolean {
+  try {
+    return existsSync(codexLaunchFilePath(name))
+  } catch {
+    return false // an unusable name has no launch file
+  }
+}
+
+/** Whether a Codex launch left its marks for this agent: its relay spool, or its overrides file (the one under store/,
+ *  or the one an earlier version wrote into the agent's folder). */
 export function hasCodexTrace(name: string, agentFolder: string): boolean {
-  return hasRelaySpool(name) || existsSync(join(agentFolder, '.codex-overrides'))
+  return hasRelaySpool(name) || hasCodexLaunchFile(name) || existsSync(workspaceCodexOverridesPath(agentFolder))
 }
 
 /**
@@ -196,7 +250,7 @@ export function migrateEngineBoundary(names: readonly string[], readAgentConfig:
     if (record.engine === 'claude' && !record.pending) continue
     agents[name] = record
   }
-  writeStore(agents, path)
+  writeStore(agents, {}, path)
   return agents
 }
 

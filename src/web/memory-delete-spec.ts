@@ -22,17 +22,34 @@ export function memoryVersion(content: string | null | undefined): string {
 // and its content version: an edit after the approval makes the anchor differ,
 // and the approval no longer deletes the edited row.
 export function memoryDeleteAnchor(id: number, content: string | null | undefined): string {
-  return createHash('sha256').update(`memory-delete\n${id}\n${memoryVersion(content)}`).digest('hex')
+  return anchorOf(id, memoryVersion(content))
+}
+
+function anchorOf(id: number, version: string): string {
+  return createHash('sha256').update(`memory-delete\n${id}\n${version}`).digest('hex')
+}
+
+export function deletePayload(raw: string | null | undefined): { memory_id?: unknown; version?: unknown; owner_login?: unknown } | null {
+  if (typeof raw !== 'string') return null
+  try { return JSON.parse(raw) as { memory_id?: unknown; version?: unknown; owner_login?: unknown } | null } catch { return null }
 }
 
 /** The memory a data_delete request names, only while its id and content still hash to the request's content hash. */
 export function verifiedMemoryDelete(approval: Approval): MemoryRow | null {
-  if (approval.category !== DATA_DELETE_CATEGORY || !approval.content_hash || typeof approval.action_payload !== 'string') return null
-  let id: unknown
-  try { id = (JSON.parse(approval.action_payload) as { memory_id?: unknown } | null)?.memory_id } catch { return null }
+  if (approval.category !== DATA_DELETE_CATEGORY || !approval.content_hash) return null
+  const id = deletePayload(approval.action_payload)?.memory_id
   if (typeof id !== 'number' || !Number.isSafeInteger(id)) return null
   const row = getMemoryById(id)
   return row && memoryDeleteAnchor(id, row.content) === approval.content_hash ? row : null
+}
+
+/** MEMDELCAP1224: the request is as the server filed it (its id and version hash to its content hash), but the memory
+ *  is gone or was edited since. Approved anywhere, it deletes nothing any more. */
+export function memoryDeleteOutdated(approval: Approval): boolean {
+  if (approval.category !== DATA_DELETE_CATEGORY || !approval.content_hash) return false
+  const p = deletePayload(approval.action_payload)
+  if (typeof p?.memory_id !== 'number' || typeof p.version !== 'string') return false
+  return anchorOf(p.memory_id, p.version) === approval.content_hash && verifiedMemoryDelete(approval) === null
 }
 
 /** The card's body without its deadline. Every line of the memory's text carries the agent-text mark, so none of it

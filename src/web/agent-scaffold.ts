@@ -9,14 +9,14 @@ import { PROJECT_ROOT, OWNER_NAME, MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, BOT_NAME, 
 import { AGENT_BROWSER_MCP_NAME } from './agent-browser.js'
 import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
-import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
 import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo, readsPlainFilesOnly } from './agent-config.js'
 import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
   type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
@@ -4561,7 +4561,7 @@ export function scaffoldAgentDir(name: string) {
   // CODEXCONFHATAR1212: a pending boundary value renders nothing for Codex (no overrides, no seat) until confirmed.
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
-    const servers = JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
+    const servers = JSON.parse(readAgentConfigFile(mcpJson, engineConfig.codexSandbox === 'relay')).mcpServers ?? {}
     scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
   }
 }
@@ -5550,10 +5550,12 @@ export function ensureFleetBaseRulesSection(name: string, driveFolder: string): 
 export function ensureProjectRootInClaudeMd(name: string): boolean {
   const claudeMdPath = join(name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return false
+  const plainOnly = readsPlainFilesOnly(name)
   let existing: string
   try {
-    existing = readFileSync(claudeMdPath, 'utf-8')
-  } catch {
+    existing = readAgentConfigFile(claudeMdPath, plainOnly)
+  } catch (err) {
+    if (plainOnly) logger.warn({ err, agent: name, path: claudeMdPath }, 'ensureProjectRootInClaudeMd: skipped, CLAUDE.md is not a plain readable file')
     return false
   }
   const r = rewriteForeignProjectRoot(existing, PROJECT_ROOT)

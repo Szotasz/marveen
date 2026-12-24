@@ -7,7 +7,7 @@ import { existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { codexRelayDir, codexRelayFilesystemEntries, renderCodexConfig, renderCodexOverrides, scaffoldCodexHome } from '../web/agent-engine.js'
+import { codexLaunchFilePath, codexRelayDir, codexRelayFilesystemEntries, removeCodexLaunchFile, renderCodexConfig, renderCodexOverrides, scaffoldCodexHome } from '../web/agent-engine.js'
 import { readAgentEngineConfig, AGENTS_BASE_DIR } from '../web/agent-config.js'
 import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
 import { engineBoundaryPath, writeEngineBoundaryRecord } from '../web/agent-engine-boundary.js'
@@ -249,12 +249,13 @@ describe('scaffoldCodexHome relay profile', () => {
       const sharedSeat = join(tmp, 'shared-seat')
       scaffoldCodexHome(sharedSeat, workspace, { 'marveen-dashboard': dashboardServerOverrides }, 'overrides', { profile: 'relay', agentName: 'relay-agent' })
       expect(existsSync(join(sharedSeat, 'config.toml'))).toBe(false)
-      const overrides = readFileSync(join(workspace, '.codex-overrides'), 'utf-8')
+      const overrides = readFileSync(codexLaunchFilePath('relay-agent'), 'utf-8')
       expect(overrides).toContain('sandbox_mode="workspace-write"')
       expect(overrides).toContain('sandbox_workspace_write.network_access=false')
       expect(overrides).toContain('mcp_servers.marveen-dashboard.env.MARVEEN_AGENT_NAME="relay-agent"')
       expect(overrides.includes('MARVEEN_DASHBOARD_TOKEN')).toBe(false)
     } finally {
+      removeCodexLaunchFile('relay-agent')
       rmSync(tmp, { recursive: true, force: true })
     }
   })

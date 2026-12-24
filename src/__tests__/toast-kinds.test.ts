@@ -338,7 +338,7 @@ describe('the warnings: something to fix, or a step that is not allowed', () => 
 
   it('what only informs, or follows the owner\'s choice, stays neutral', () => {
     for (const k of ['agents.wizard.already_created', 'agents.toast.restart_not_forced', 'agents.import.fleet_kept',
-      'memories.toast.delete_pending']) {
+      'memories.toast.delete_pending', 'memories.toast.delete_pending_gromzo']) {
       const hits = withKey(k)
       expect(hits.length).toBeGreaterThanOrEqual(1)
       expect(hits.every(c => c.kind === null)).toBe(true)
@@ -354,7 +354,7 @@ describe('the successes: the step is done', () => {
     'kanban.toast.breakdown_rejected', 'agents.wizard.already_created', 'agents.toast.restart_not_forced',
     'agents.toast.model_save_restart', 'agents.toast.model_saved_stopped', 'agents.import.fleet_kept',
     'channel.toast.invite_created', 'channel.toast.invite_pending', 'channel.toast.denied',
-    'memories.toast.delete_pending', 'vault.sync.nothing', 'skills.pending.rejected', 'updates.cli.started',
+    'memories.toast.delete_pending', 'memories.toast.delete_pending_gromzo', 'vault.sync.nothing', 'skills.pending.rejected', 'updates.cli.started',
     'updates.diagnose.already', 'updates.diagnose.started', 'updates.toast.applying', 'ideas.toast.ai_elaborating',
     'agents.auth.toast_started', 'federation.routing.toast_set',
   ]

@@ -4744,6 +4744,7 @@ function renderEditCodexSandbox() {
   document.getElementById('editAgentCodexWebSearch').disabled = running
   document.getElementById('editAgentCodexWebSearchRow').hidden = picked !== 'relay'
   const searchChanged = picked === 'relay' && codexWebSearchPicked() !== (a.codexWebSearch === true)
+  document.getElementById('editAgentCodexClosedNote').hidden = !(a.codexSandbox === 'full-access' && picked === 'relay')
   document.getElementById('saveCodexSandboxBtn').disabled = running || !picked || (picked === a.codexSandbox && !searchChanged && !codexSandboxPending(a))
   renderCodexSandboxInfo('editAgent')
 }
@@ -12070,7 +12071,8 @@ function renderMemories(memories) {
           loadMemories()
           loadMemStats()
         } else if (body.error === 'approval_required') {
-          showToast(t('memories.toast.delete_pending'))
+          if (body.decide_in === 'gromzo') showToast(t('memories.toast.delete_pending_gromzo'))
+          else showToast(t('memories.toast.delete_pending'))
         } else {
           showToast(`${t('common.error_delete')}: ${body.error || res.status}`, 'error')
         }

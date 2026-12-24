@@ -42,6 +42,7 @@ const { isAgentRunning } = await import('../web/agent-process.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
 const { CODEX_WEB_SEARCH_MIN } = await import('../web/codex-cli.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const { codexLaunchFilePath } = await import('../web/agent-engine.js')
 const { engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
 const { seedAgentConfig, seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
@@ -597,9 +598,13 @@ describe('engine boundary store through the owner routes', () => {
   it('DELETE removes the record, so a new agent of the same name starts from nothing', async () => {
     const dir = codexAgent('deleted-codex')
     seedAgentConfig(dir, 'deleted-codex', storeDir, { engine: 'codex', codexConfigDir: join(sandbox, 'deleted-home') })
+    const launchFile = codexLaunchFilePath('deleted-codex')
+    mkdirSync(join(launchFile, '..'), { recursive: true })
+    writeFileSync(launchFile, 'x')
     expect(await record('deleted-codex')).toBeDefined()
     expect((await request('/api/agents/deleted-codex', 'DELETE', {})).status).toBe(200)
     expect(await record('deleted-codex')).toBeUndefined()
+    expect(existsSync(launchFile)).toBe(false)
   })
 })
 
@@ -799,6 +804,25 @@ describe('codexWebSearch', () => {
         expect((await put({ codexWebSearch: false })).status).toBe(200)
         expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
       }
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('a create with the switch on asks the version too: an older or unreadable Codex refuses it and creates nothing', async () => {
+    const create = () => request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay', codexWebSearch: true })
+    const store = engineBoundaryPath(join(sandbox, 'store'))
+    try {
+      for (const bad of ['0.177.3', null]) {
+        codexIs(bad)
+        const before = existsSync(store) ? readFileSync(store, 'utf-8') : null
+        const refused = await create()
+        expect(refused.status).toBe(409)
+        expect(refused.body).toMatchObject({ code: 'codex_too_old', needed: '0.177.4', version: bad })
+        expect(existsSync(agentDir(NAME))).toBe(false)
+        expect(existsSync(store) ? readFileSync(store, 'utf-8') : null).toBe(before)
+      }
+      codexIs('0.177.4')
+      expect((await create()).status).toBe(200)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
     } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 

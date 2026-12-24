@@ -794,8 +794,13 @@ export interface GuardInputs {
   /** When the persisted resume obligation for this agent expires (ms):
    *  restartedAtMs + PENDING_RESUME_TTL_MS, the edge restorableResumeStates
    *  applies after a dashboard restart. null = no obligation on record. Only
-   *  read by the await-ready usage-limit park, which must never outlive it. */
+   *  read by the two await-ready waits (usage limit, working session), which
+   *  must never outlive it. */
   pendingResumeExpiresAtMs: number | null
+  /** ISSUE3930RESUMEBUSY: what shows that the restarted session works, read at
+   *  the ready deadline only. 'turn' = its own transcript has a fresh turn
+   *  line, 'pane' = only its pane reads busy, null = nothing shows it. */
+  resumeWork?: 'turn' | 'pane' | null
 }
 
 /**
@@ -1080,6 +1085,13 @@ export const BACKGROUND_WORK_CAP_REASON_MARKER = 'background-work-cap'
  * runner matches this constant to raise an alert instead of staying silent.
  */
 export const RESUME_GIVE_UP_REASON = 'ready timeout -- giving up on resume injection'
+
+/** The ready deadline passed, but the restarted session works: the wait goes on. */
+export const RESUME_WORKING_REASON = 'ready timeout, but the restarted session is working -- still waiting to inject the resume'
+/** The resume lapsed at its TTL edge while the session was in a turn. It is alive and has work, so nobody is alerted. */
+export const RESUME_LAPSED_TURN_REASON = 'resume lapsed -- the restarted session is still in a turn'
+/** The same edge, but only the pane reads busy: a long command or a hang, which cannot be told from outside. */
+export const RESUME_LAPSED_PANE_REASON = 'resume lapsed -- the pane still reads busy, without a fresh turn in the transcript'
 
 /**
  * Whether the daily tier can actually fire for this config.
@@ -1581,7 +1593,16 @@ export interface GuardDecision {
 // the edge of the persisted obligation. A resume re-armed after a dashboard
 // restart gets that TTL edge as its deadline, so it may wait up to 10 minutes
 // longer than an uninterrupted one, but never past the TTL.
+//
+// A session that is seen working at the deadline is not given up on: the
+// deadline moves on by RESUME_WORKING_STEP_MS, again and again, up to that
+// same TTL edge (ISSUE3930RESUMEBUSY).
 export const READY_TIMEOUT_MS = 20 * 60_000
+
+/** One step of that wait. Shorter than the runner's 5-minute sweep, so every
+ *  sweep looks again: a session that stopped working is given up on at the next
+ *  one, not at the TTL edge. */
+export const RESUME_WORKING_STEP_MS = 4 * 60_000
 
 function cooldown(nowMs: number, cfg: ContextGuardConfig, reason: string): GuardDecision {
   return {
@@ -1967,7 +1988,13 @@ export function decideGuard(
         }
       }
       if (nowMs >= state.deadlineMs) {
-        return cooldown(nowMs, cfg, RESUME_GIVE_UP_REASON)
+        const work = inputs.running && resumeEdge !== null ? inputs.resumeWork ?? null : null
+        if (work === null || resumeEdge === null) return cooldown(nowMs, cfg, RESUME_GIVE_UP_REASON)
+        // Same edge as the usage-limit park above, for the same reason.
+        if (nowMs < resumeEdge) {
+          return none(RESUME_WORKING_REASON, { ...state, deadlineMs: Math.min(resumeEdge, nowMs + RESUME_WORKING_STEP_MS) })
+        }
+        return cooldown(nowMs, cfg, work === 'turn' ? RESUME_LAPSED_TURN_REASON : RESUME_LAPSED_PANE_REASON)
       }
       return none('waiting for restarted session')
     }

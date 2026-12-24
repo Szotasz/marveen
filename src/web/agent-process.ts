@@ -1,6 +1,6 @@
-import { CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
+import { assertPlainRelayAgentFiles, CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLaunchFilePath, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
 import { codexBinForLaunch } from './codex-cli.js'
-import { engineBoundaryPendingError } from './agent-engine-boundary.js'
+import { closeSearchMark, engineBoundaryPendingError, searchMarkToClose } from './agent-engine-boundary.js'
 import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync, openSync, fstatSync, readSync, closeSync, fchmodSync, constants, constants as fsConstants } from 'node:fs'
 import { encodeClaudeProjectDir, latestSession, projectDirHasSession } from '../claude-project-dir.js'
 import { join, dirname, resolve } from 'node:path'
@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto'
 import { AGENT_LOCAL_BASE_URL } from '../config.js'
 import { makeLazyBinResolver } from '../platform.js'
 import { logger } from '../logger.js'
+import { lastAgentMessageId } from '../db.js'
 import {
   paneLooksIdle,
   paneStateConsideringCodexGhost,
@@ -2677,6 +2678,7 @@ function startRemoteAgentProcess(
   host: string,
   workdir: string,
   opts: { fresh?: boolean },
+  endSearchMark: () => void,
 ): { ok: boolean; error?: string } {
   const state = agentRunState(name)
   if (state === 'running') return { ok: false, error: 'Agent is already running' }
@@ -2719,6 +2721,7 @@ function startRemoteAgentProcess(
   const cmd = buildRemoteLaunchCommand({ workdir, model, continue: hasPriorSession })
 
   try {
+    endSearchMark()
     runTmux(host, ['new-session', '-d', '-s', session, cmd], { timeout: 10000 })
     logger.info({ name, session, host, workdir }, 'Remote agent tmux session started')
     void notifyLatestModelSwitch(name)
@@ -2969,6 +2972,42 @@ async function startDashboardRelayDaemon(name: string): Promise<{ ok: true } | {
   return { ok: true }
 }
 
+// CODEXSEARCHTAINT1224: the start that ends an agent's web search mark. Called once the agent is known not to run, before
+// anything of the new session: the relay is stopped, and what the last session left unsent in its spool is dropped, or
+// the new relay would send it as new. The returned step writes the mark's end; each start calls it right before its tmux
+// new-session. Any failure leaves the mark open: the agent starts, and its messages stay untrusted.
+async function settleSearchMark(name: string): Promise<() => void> {
+  const keepOpen = (err: unknown) => logger.warn({ err, name }, 'web search mark not closed: the agent\'s messages stay untrusted')
+  try {
+    if (!searchMarkToClose(name)) return () => {}
+    await stopDashboardRelay(name)
+    dropUnsentRelayRequests(name)
+  } catch (err) {
+    keepOpen(err)
+    return () => {}
+  }
+  return () => {
+    try {
+      // Another start may have made the session while this one waited for its relay: that session may still search.
+      if (agentRunState(name) !== 'stopped') throw new Error('the agent is already running')
+      closeSearchMark(name, lastAgentMessageId())
+    } catch (err) { keepOpen(err) }
+  }
+}
+
+function dropUnsentRelayRequests(name: string): void {
+  const relayDir = codexRelayDir(name)
+  const requests = join(relayDir, 'requests')
+  for (const path of [dirname(relayDir), relayDir, requests]) {
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    if (!st) return // no spool, nothing unsent
+    if (!st.isDirectory()) throw new Error(`relay spool path is not a plain directory: ${path}`)
+  }
+  for (const entry of readdirSync(requests, { withFileTypes: true })) {
+    if (!entry.isDirectory()) unlinkSync(join(requests, entry.name)) // the relay never sends a directory
+  }
+}
+
 // Counterpart of startDashboardRelayDaemon for stopAgentProcess: the daemon was
 // spawned detached, outside the tmux session, so it survives kill-session and
 // must be stopped on its own pid. SIGTERM makes relay.mjs unlink relay.ready
@@ -3097,6 +3136,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+      assertPlainRelayAgentFiles(dir, { profile: engineConfig.codexSandbox })
       // CODEXUI1213: no start without a login in the agent's Codex home (only the file's presence is checked).
       if (!codexHomeLoggedIn(engineConfig.codexConfigDir!)) {
         logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
@@ -3114,7 +3154,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // overrides file, so its identity rides on argv instead of the shared
       // seat's config.toml (see renderCodexOverrides). Default stays two args.
       const launcherArgs = engineConfig.codexIdentity === 'overrides'
-        ? [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir, join(dir, '.codex-overrides')]
+        ? [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir, codexLaunchFilePath(name)]
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
       // Under the fleet-wide AGENT_TOKENS the Codex command stays what it was; AGENT_TOKENS_FOR names the token file here too.
       const codexTokenEnv = codexToken.ownEnv ?? (agentTokenMode(name) === 'fleet' ? '' : helperTokenEnv(name, shSingleQuote))
@@ -3136,12 +3176,14 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // CODEXTGREPLY1216: an agent whose channel is its own Telegram bot answers through the shim, so it gets the daemon too.
       const telegram = codexTelegramChannel(name)
       const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo || telegram
+      const endSearchMark = await settleSearchMark(name)
       if (relayDaemon) {
         const relay = await startDashboardRelayDaemon(name)
         if (!relay.ok) return { ok: false, error: relay.error }
       }
       const session = agentSessionName(name)
       try {
+        endSearchMark()
         runTmux(agentTmuxTarget(name), ['new-session', '-d', '-s', session, command], { timeout: 10000 })
       } catch (err) {
         if (relayDaemon) {
@@ -3223,7 +3265,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       logger.error({ name }, 'agent token: agent NOT started (listed in AGENT_TOKENS_FOR, but it runs on a remote host)')
       return { ok: false, error: 'agent token: a remote agent cannot have its own token; take it off AGENT_TOKENS_FOR' }
     }
-    return startRemoteAgentProcess(name, remote.host, remote.workdir, opts)
+    return startRemoteAgentProcess(name, remote.host, remote.workdir, opts, await settleSearchMark(name))
   }
 
   // AGENTISO1123 (PR-A): an explicitly configured security profile that is missing or unreadable refuses the start
@@ -3256,6 +3298,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
   const tokenStep = agentTokenStep(name)
   if (tokenStep.refusal) return { ok: false, error: tokenStep.refusal }
+  const endSearchMark = await settleSearchMark(name)
 
   const agentProvider = resolveAgentProvider(name)
   const provider = getProvider(agentProvider)
@@ -4182,6 +4225,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // reported ok, no session existed under the agent's user, and the first
     // capture-pane failed against the router's empty tmux server.
     const startTarget = agentTmuxTarget(name)
+    endSearchMark()
     runTmux(startTarget, ['new-session', '-d', '-s', session, buildLaunchCmd(dir)], { timeout: 10000 })
     // CODEMODEFLAG1119 (Q1): recorded only once the session started (runTmux throws otherwise), so a failed start
     // never records a mode no session runs in; a failed write only costs one more fresh start.

@@ -1,9 +1,9 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
 import { logger } from '../logger.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
@@ -17,7 +17,7 @@ export type AgentEngine = 'claude' | 'codex'
 //    CODEX_HOME ("seat") can host exactly ONE engine agent, and any other tool
 //    running `codex exec` on the same seat inherits that agent's MCP identity.
 //  - 'overrides': nothing is written into the seat; the same settings travel as
-//    `codex -c key=value` argv overrides read from <workspace>/.codex-overrides,
+//    `codex -c key=value` argv overrides read from codexLaunchFilePath(),
 //    so many agents (and unrelated `codex exec` runs) can share one seat.
 export type CodexIdentity = 'seat' | 'overrides'
 
@@ -684,6 +684,58 @@ export function codexRelayDir(agentName: string): string {
     throw new Error('relay agent name must be non-empty, not dot or dot-dot, and contain no slash, backslash or NUL')
   }
   return join(PROJECT_ROOT, 'store', 'codex-relay', agentName)
+}
+
+/**
+ * The `-c` overrides file of a codexIdentity=overrides agent. The one place its path is decided: the writer below, the
+ * launcher call (agent-process.ts), the trace check and the removal all ask here.
+ */
+export function codexLaunchFilePath(agentName: string): string {
+  // The same rule for a usable agent name as the relay spool's.
+  return join(PROJECT_ROOT, 'store', 'codex-launch', `${basename(codexRelayDir(agentName))}.overrides`)
+}
+
+/** Where earlier versions wrote the overrides file: the agent's own folder. Never read any more; a start removes it. */
+export function workspaceCodexOverridesPath(workspace: string): string {
+  return join(workspace, '.codex-overrides')
+}
+
+function writeCodexLaunchFile(agentName: string, content: string): void {
+  const path = codexLaunchFilePath(agentName)
+  const dir = dirname(path)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (!lstatSync(dir).isDirectory()) throw new Error(`The Codex launch folder ${dir} is a link, not a plain folder. Move it aside and start the agent again`)
+  chmodSync(dir, 0o700)
+  const current = lstatSync(path, { throwIfNoEntry: false })
+  if (current && !current.isFile()) throw new Error(`The Codex launch file ${path} is a link or not a plain file. Move it aside and start the agent again`)
+  atomicWriteFileSync(path, content, { mode: 0o600 })
+}
+
+/** Remove an agent's launch file, when the agent itself is removed or replaced. */
+export function removeCodexLaunchFile(agentName: string): void {
+  unlinkIfPresent(codexLaunchFilePath(agentName))
+}
+
+// unlink removes a link itself, never the file it points to.
+function unlinkIfPresent(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+}
+
+// The earlier file can hold token values, so it does not stay in the agent's folder. A relay agent does not start
+// while it is there; a full-access agent does, with a warning.
+function removeWorkspaceCodexOverrides(workspace: string, opts: CodexRenderOptions): void {
+  const path = workspaceCodexOverridesPath(workspace)
+  try {
+    unlinkIfPresent(path)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? String(err)
+    if (opts.profile === 'relay') throw new Error(`codexSandbox=relay refuses to start: ${path}, left there by an earlier version, cannot be removed (${code}). Remove it yourself, then start the agent`)
+    logger.warn({ agent: opts.agentName, path, code }, 'the Codex overrides file of an earlier version cannot be removed from the agent folder; it is not read any more')
+  }
 }
 
 // Whether a rendered marveen-dashboard entry is the relay shim: always under relay, and in full-access mode for a
@@ -1483,6 +1535,7 @@ export function moveAsideSeatConfigOnProfileSwitch(home: string, identity: Codex
 export function preflightCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  assertPlainRelayAgentFiles(workspace, renderOpts)
   // The switch the start would make, made here: the owner's profile change is judged against the fresh render.
   moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
@@ -1513,12 +1566,13 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   assertNoProjectCodexConfig(workspace, renderOpts)
   const dropped = relayDroppedMcpServers(servers, renderOpts)
   if (dropped.length) logger.warn({ workspace, dropped }, 'codexSandbox=relay: inherited MCP servers are not rendered; only the dashboard relay shim runs under relay')
+  removeWorkspaceCodexOverrides(workspace, renderOpts)
   if (identity === 'overrides') {
     // Shared seat: never create or touch <home>/config.toml, and never chmod the
-    // home directory. The agent's identity lives in its OWN workspace, mode 0600
+    // home directory. The agent's identity lives in its own launch file, mode 0600
     // (it names the MCP server and can carry literal token values).
-    atomicWriteFileSync(join(workspace, '.codex-overrides'), `${renderCodexOverrides(workspace, servers, renderOpts).join('\n')}\n`, { mode: 0o600 })
-    syncCodexInstructions(workspace)
+    writeCodexLaunchFile(renderOpts.agentName ?? '', `${renderCodexOverrides(workspace, servers, renderOpts).join('\n')}\n`)
+    syncCodexInstructions(workspace, renderOpts)
     return
   }
   const configPath = join(home, 'config.toml')
@@ -1539,7 +1593,7 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   if (renderOpts.profile === 'relay' && existsSync(join(home, 'packages', 'app-server-daemon'))) {
     logger.warn({ home }, RELAY_DAEMON_FOLDER_NOTICE)
   }
-  syncCodexInstructions(workspace)
+  syncCodexInstructions(workspace, renderOpts)
 }
 
 export const RELAY_DAEMON_FOLDER_NOTICE = 'codexSandbox=relay: this Codex seat holds packages/app-server-daemon, a Codex app-server daemon '
@@ -1573,7 +1627,20 @@ function addRelayDaemonAutoStartOff(configPath: string): boolean {
   return true
 }
 
-export function syncCodexInstructions(workspace: string): void {
+export function syncCodexInstructions(workspace: string, opts: CodexRenderOptions = {}): void {
   const source = join(workspace, 'CLAUDE.md')
-  if (existsSync(source)) atomicWriteFileSync(join(workspace, 'AGENTS.md'), readFileSync(source))
+  if (!existsSync(source)) return
+  atomicWriteFileSync(join(workspace, 'AGENTS.md'), opts.profile === 'relay' ? readAgentConfigFile(source, true) : readFileSync(source))
+}
+
+/** codexSandbox=relay starts from plain files only: each of these is a regular file with one name, or absent. */
+export function assertPlainRelayAgentFiles(workspace: string, opts: CodexRenderOptions = {}): void {
+  if (opts.profile !== 'relay') return
+  for (const file of ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json']) {
+    const path = join(workspace, file)
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    if (st && (!st.isFile() || st.nlink !== 1)) {
+      throw new Error(`codexSandbox=relay refuses ${path}: it must be a plain file, not a link. Replace it with a plain file, then start the agent`)
+    }
+  }
 }
