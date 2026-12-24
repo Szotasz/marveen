@@ -169,11 +169,14 @@ const CONFIG_INSTRUCTION_SURFACES = [{ sub: '.claude-config/CLAUDE.md' },
   ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude-config/${d}`, dir: true }))]
 const HOME_INSTRUCTION_SURFACES = [{ sub: '.claude/CLAUDE.md' },
   ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude/${d}`, dir: true }))]
+// The operator's shared rules (#3790, CLAUDEMD_SHARED_RULES): copied into the CLAUDE.md of every agent that has its
+// markers, so an instruction surface too, but only the one file in the install root is ever read.
+const ROOT_INSTRUCTION_SURFACES = [...INSTRUCTION_SURFACES, { sub: 'SHARED_RULES.md' }]
 // A file entry (no leading dot, so a bare `*` matches it) is free for a quoted bare glob (classifyWord)
 const withDir = (s) => (s.dir ? { dir: true } : { quotedGlobFree: true })
 function instructionSurfaceTargets() {
   return [
-    ...INSTRUCTION_SURFACES.map((s) => ({ rel: s.sub, ...withDir(s) })),
+    ...ROOT_INSTRUCTION_SURFACES.map((s) => ({ rel: s.sub, ...withDir(s) })),
     ...HOME_INSTRUCTION_SURFACES.map((s) => ({ home: s.sub, ...withDir(s) })),
     ...[...INSTRUCTION_SURFACES, ...CONFIG_INSTRUCTION_SURFACES].map((s) => ({ rel: `agents/*/${s.sub}`, pattern: true, notCaller: true, ...withDir(s) })),
   ]
