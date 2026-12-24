@@ -68,6 +68,7 @@ import {
   caseTracker,
   commandName,
   cwdAfterSegment,
+  namesReadFromPipe,
   namesSetInPassing,
   substituteDefiniteCommand,
   dataResidue,
@@ -95,6 +96,7 @@ import {
   shellWords,
   splitSegments,
   underKey,
+  usesName,
   withoutNameSets,
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
@@ -1297,6 +1299,9 @@ function pathWords(text, ctx = {}) {
   // space, its `*` was a glob of its own. A pattern with a slash, a quote or an expansion keeps the earlier reading.
   const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
     .replace(/(\$\{[A-Za-z_]\w*)(?:%%?|##?)[^\n{}$`'"\\/]*\}/g, '$1}')
+    // DLGATEHOLES1223: a default or an alternative (`${X:-<path>}`, `${X+<path>}`) is read as `${X:=<path>}` is: the sign
+    // would stay on the path as its first letter
+    .replace(/(\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:?)[-+]/g, '$1=')
   // DBGATEEXPR1212: a command substitution (`$(` or a backtick) leaves CUT_SUBST on the word the split below ends
   // there, so that word still shows an expansion (a `$` alone, such as a regex's end anchor, does not). Only an OPENING
   // backtick marks: the word before a closing one is inside the substitution (`tee *` there stays a glob word)
@@ -1455,7 +1460,14 @@ function anyDepthRel(W, n, fits) {
 // path's tail (`$WT/.claude/settings.json`): read as that path (fail closed).
 // why (optional, DBGATEEXPR1212): set to { expr: true } when only exprMayName made the word unresolved (the deny text then
 // leads with the fix: write the path without the expansion).
+// DLGATEHOLES1223: `${n:-A}`, `${n:=A}`, `${n+A}`: the word may be A, with what stands around it
+const OPERAND_RX = /\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:{0,2}[-+=]([^{}]*)\}/g
 export function classifyWord(word, ctx, why) {
+  const given = String(word).replace(OPERAND_RX, '$1')
+  if (given !== String(word)) {
+    const c = classifyWord(given, ctx, why)
+    if (c && c !== 'ancestor') return c
+  }
   const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
@@ -4909,8 +4921,6 @@ export function installFileDeny(command, opts = {}) {
   // GATEKDOC1222: a name whose value is a quoted pattern on a protected path. The quotes keep it from being a pattern where
   // it is assigned; it is one where the name is used outside double quotes (`$~G`, GLOB_SUBST, bash's plain `$G`).
   const patternNames = new Set()
-  // `$G`, `${G`, and zsh's flags before the name: `$~G`, `$=G`, `$^G`, `${~G}`, `${(e)G}`
-  const usesName = (names, text) => [...names].some((n) => new RegExp(`\\$(?:\\{(?:\\([^()]*\\))?)?[~=^]*${n}(?!\\w)`).test(text))
   const taintedIn = (text) => usesName(tainted, text) || (patternNames.size > 0 && usesName(patternNames, unquotedForQualifier(text)))
   // the names a segment gives a value: plain assignments, a declaration, the variable of a loop
   const namesGiven = (own, words) => {
@@ -5122,6 +5132,10 @@ export function installFileDeny(command, opts = {}) {
     const assigns = namesPath && words.every((w) => ASSIGN_RX.test(w.value)) ? words.map((w) => ASSIGN_RX.exec(w.value)[1]) : []
     const usesTainted = taintedIn(own) || usesName([...set, ...assigns], withoutNameSets(own))
     for (const n of set) tainted.add(n)
+    const piped = words ? namesReadFromPipe(segs, at, words) : []
+    if (piped.length && (taintedIn(segs[at - 1].own) || hitsBoth(segs[at - 1].own).length)) for (const n of piped) tainted.add(n)
+    // `$_` is the last word of the command before. It is never taken off again: the commands between may not have run.
+    if (namesPath && !namesGiven(own, words).length && (taintedIn(words.at(-1).value) || hitsBoth(words.at(-1).value).length)) tainted.add('_')
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
     if (!words) {

@@ -4738,18 +4738,42 @@ function assignedNames(words) {
 // zsh's flags too (DLGATEHOLES1223). null: a name the shell computes. All of it is read in a lookahead, so that one
 // expansion never hides the next. The body of a quoted heredoc is text the shell expands nothing in.
 const SET_IN_EXPANSION_RX = /\$\{(?=(!|\([^]{0,80}?\))?[=~^#+]*([A-Za-z_]\w*)(?:\[[^]{0,80}?\])?:{0,2}=)/g
+// flags or an index that go on past what is read there: a name nobody read, so a computed one
+const LONG_EXPANSION_RX = /\$\{(?:\([^)]{81}|(?:\([^)]{0,80}\))?[=~^#+]*[A-Za-z_]\w*\[[^\]]{81})/
+const NAME_WORD_RX = /^([A-Za-z_]\w*)(?:\[|$)/
+// The names the shell fills by itself: read and mapfile with no name given, an option's value, a pattern's match
+const FILLED_BY = new Map([['read', ['REPLY', 'reply']], ['mapfile', ['MAPFILE']], ['readarray', ['MAPFILE']], ['getopts', ['OPTARG']],
+  ['=~', ['BASH_REMATCH', 'MATCH', 'match']]])
 export function namesSetInPassing(words, own, bodies = []) {
   const text = /<<(?:-|(?!-))\s*[^\s'"\\<]/.test(own) ? [own, ...bodies].join('\n') : own
   const set = [...text.matchAll(SET_IN_EXPANSION_RX)]
-  if (set.some((m) => /^!|P/.test(m[1] ?? ''))) return null
-  const names = set.map((m) => m[2])
-  const opt = words.findIndex((w, k) => w.value.startsWith('-v') && /(?:^|\/)printf$/.test(words[k - 1]?.value ?? ''))
+  if (LONG_EXPANSION_RX.test(text) || set.some((m) => /^!|P/.test(m[1] ?? ''))) return null
+  const names = [...set.map((m) => m[2]), ...words.flatMap((w) => FILLED_BY.get(w.value) ?? [])]
+  const opt = words.findIndex((w, k) => (w.value.startsWith('-v') || w.dollar || w.dqDollar) && /(?:^|\/)printf$/.test(words[k - 1]?.value ?? ''))
   if (opt === -1) return names
-  const to = /^([A-Za-z_]\w*)(?:\[|$)/.exec(words[opt].value.slice(2) || (words[opt + 1]?.value ?? ''))
+  if (words[opt].dollar) return null // it may be the option and the name too
+  const next = NAME_WORD_RX.exec(words[opt + 1]?.value ?? '')
+  if (words[opt].dqDollar) return next ? [...names, next[1]] : names // the option or a format, one word either way
+  const to = words[opt].value === '-v' ? next : NAME_WORD_RX.exec(words[opt].value.slice(2))
   return to ? [...names, to[1]] : null
 }
-// the text with those openings taken off: a name still used in it is used beside the expansion that sets it
-export const withoutNameSets = (text) => text.replace(SET_IN_EXPANSION_RX, '')
+// The names a `read` or `mapfile` at the end of a pipe fills with the words the stage before it prints
+export function namesReadFromPipe(segs, k, words) {
+  if (!(k > 0 && /^\|&?$/.test(segs[k - 1].sep ?? ''))) return []
+  const at = words.findIndex((w) => /^(?:read|mapfile|readarray)$/.test(w.value))
+  const own = segs[k - 1].own
+  const before = at === -1 ? null : shellWords(own.slice((CONTROL_PREFIX_RX.exec(own)?.[0] ?? '').length))
+  if (!/^(?:echo|printf|print)$/.test(before?.length ? commandName(before) : '')) return []
+  return [...FILLED_BY.get(words[at].value), ...words.slice(at + 1).flatMap((w) => NAME_WORD_RX.exec(w.value)?.[1] ?? [])]
+}
+// `$n`, `${n`, and zsh's flags before the name: `$~n`, `$=n`, `$^n`, `${~n}`, `${(e)n}`
+export const usesName = (names, text) => [...names].some((n) => new RegExp(`\\$(?:\\{(?:\\([^()]*\\))?)?[~=^]*${n}(?!\\w)`).test(text))
+// The text with the first opening that sets each name taken off: a name still used in it is used beside the expansion that
+// sets it, and a second one that would set it gives the value the first one left
+export const withoutNameSets = (text) => {
+  const seen = new Set()
+  return text.replace(SET_IN_EXPANSION_RX, (open, _flags, name) => (seen.has(name) ? open : (seen.add(name), '')))
+}
 
 // Words that name/shadow a command: a definition (`function`), a builtin that
 // runs or redefines one (`alias`, `enable`, `builtin`, `command`, `exec`). When
@@ -4857,14 +4881,13 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
 
   const tainted = new Set()
   const dbTainted = new Set()
-  const usesVar = (set, text) => [...set].some((v) => new RegExp(`\\$\\{?${v}(?!\\w)`).test(text))
   // Once a schedule reference is present, a token-file mention other than an
   // accepted `$(cat <token file>)` (already replaced by the nonce) is one too:
   // `echo ... > <root>/store/.dashboard-token; curl -q ... $(cat <it>)` would
   // otherwise rewrite the file between the gate's content check and curl.
   const tokenMention = (text) => wholeStrong && scheduleSurfaceVariants(text).some((v) => /dashboard[-_.]?token/i.test(v))
-  const refsIn = (text) => strongRef(scheduleSurfaceRefs(text, opts)) || usesVar(tainted, text) || tokenMention(text)
-  const dbRefsIn = (text) => scheduleSurfaceRefs(text, opts).db || usesVar(dbTainted, text)
+  const refsIn = (text) => strongRef(scheduleSurfaceRefs(text, opts)) || usesName(tainted, text) || tokenMention(text)
+  const dbRefsIn = (text) => scheduleSurfaceRefs(text, opts).db || usesName(dbTainted, text)
   // A redirect target may not reference the store or the database (a tainted
   // var or the path).
   const redirectsOk = (words) => words.redirects.every((t) => t.value === '/dev/null' || (!refsIn(t.value) && !dbRefsIn(t.value)))
@@ -4894,9 +4917,11 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     const view = { ...seg, own, text: [own, ...seg.bodies].join('\n') }
     const strong = refsIn(view.text)
     const db = !strong && dbRefsIn(view.text)
+    const words = shellWords(own)
+    const piped = words ? namesReadFromPipe(segs, k, words) : []
+    if (piped.length) for (const [set, refs] of [[tainted, refsIn], [dbTainted, dbRefsIn]]) if (refs(segs[k - 1].own)) piped.forEach((n) => set.add(n))
     if (!strong && !db) continue // no reference in this segment -> not this segment's problem
     carried = true
-    const words = shellWords(own)
     if (!words) return true
     // Only redirections / a bare heredoc, no command word: not a known form, and
     // a bare `> file` truncates. (Guards words[0] too: a throw here exits 1,
@@ -4910,6 +4935,7 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (!redirectsOk(words)) return true
     if (names) continue // an assignment writes nothing
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
+    if (refsIn(words.at(-1).value) || dbRefsIn(words.at(-1).value)) (strong ? tainted : dbTainted).add('_') // `$_`: the last word of the command before
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
       // `read n`, `mapfile n`, `set -A n`, `typeset n[1]=...`: any bare word may be a name that gets the path. One the
@@ -4947,7 +4973,7 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (isReadOnlyFsCommand(words, name) && pipesOnlyIntoSinks(segs, k, redirectsOk)) continue // (b)
     // the registry tool's read-only subcommands, and git on its source
     const r = scheduleSurfaceRefs(view.text, opts)
-    const cliOnly = r.cli && !r.api && !r.dir && !r.sql && !usesVar(tainted, view.text) && !tokenMention(view.text)
+    const cliOnly = r.cli && !r.api && !r.dir && !r.sql && !usesName(tainted, view.text) && !tokenMention(view.text)
     if (cliOnly && (isRegistryCliRead(words, name) || isGitSourceCommand(words, name)) && pipesOnlyIntoSinks(segs, k, redirectsOk)) continue
     return true
   }

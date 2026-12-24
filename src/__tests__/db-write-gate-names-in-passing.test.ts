@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { namesSetInPassing, scheduleSurfaceDeny } from '../../scripts/self-pace-gate.mjs'
+import { namesSetInPassing, scheduleSurfaceDeny, withoutNameSets } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -69,6 +69,26 @@ describe('the name is judged as the path it holds', () => {
   it.each(['echo ${n:=@} > /tmp/o', 'ls -l ${n:=@}', 'n=/tmp/o; echo ${m:=@} > $n', 'n=@ > /dev/null', 'cat ${n:=@} | head -3'])('a command that only reads the name it sets: form %#', (cmd) => {
     PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(false) })
   })
+  // an index or flags too long to read, printf's option from a name, and the names the shell fills by itself
+  const LONG = 'a'.repeat(90)
+  it.each([`echo \${n[${LONG}]:=@}; rm $n`, `echo \${(${LONG})n:=@}; rm $n`, "o=-v; printf $o n %s @; rm $n", "o=-v; printf \"$o\" n %s @; rm $n", 'o=-v; printf ${o} n %s @; rm $n',
+    'read <<< @; rm $REPLY', 'read -r <<< @; rm "${REPLY}"', 'mapfile <<< @; rm $MAPFILE', 'readarray -t <<< @; rm "${MAPFILE[0]}"', 'getopts a: x -a @; rm $OPTARG',
+    '[[ @ =~ ^/ ]]; rm $BASH_REMATCH', '[[ @ =~ (^/.+) ]] && rm "${BASH_REMATCH[1]}"', 'echo @; rm $_', 'ls -l @ && rm "$_"', ': @; cp /tmp/x $_', '[[ @ =~ ^/ ]]; rm $MATCH', 'echo @ | read; rm $REPLY'])('form %#: a name the reading above does not see', (cmd) => {
+    PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(true) })
+    expect(deny(cmd.replaceAll('@', '/tmp/x'), true)).toBe(false)
+  })
+  it.each(['ls -l @; echo $_', 'o=-3; head $o @', "printf \"$f\" @", "printf '%s\\n' $x @", '[ -f @ ] && echo $_', 'echo ${a[0]} @'])('form %#: a command that only reads stays free', (cmd) => {
+    PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(false) })
+  })
+  // the redirect's target is the expansion that holds the path, and a second one that would set the name again reads it
+  it.each(['cat /tmp/x > ${n:-@}', 'echo x >> "${n:-@}"', 'echo x > ${n:=@}', '> ${n-@}', ': ${n:=@} > ${n:=/tmp/o}', ': ${n:=@} > "${n:=/tmp/o}"', 'echo @ | read m; rm $m',
+    'rm ${n:-@}', 'cp /tmp/x "${n-@}"', 'tee ${1:-@}', 'rm ${n:+@}', 'rm ${a[0]:-@}'])('form %#: a path or a name inside another expansion', (cmd) => {
+    PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(true) })
+    expect(deny(cmd.replaceAll('@', '/tmp/x'), true)).toBe(false)
+  })
+  it.each(['cat @ > ${o:-/tmp/o}', 'ls ${n:=@} ${n:=/tmp/o}', 'cat ${n:-@}', 'ls -l "${1:-@}" > /tmp/o'])('form %#: reading beside such an expansion stays free', (cmd) => {
+    PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(false) })
+  })
   it('the loop of select', () => {
     PATHS().forEach((p, i) => expect(deny(`select n in ${p}; do rm $n; done`, true), `path ${i}`).toBe(true))
   })
@@ -105,6 +125,20 @@ describe('the schedule rule follows it too', () => {
   })
 })
 
+describe('the schedule rule reads a use as the install-file rule does', () => {
+  const STORE = '~/.claude/scheduled-tasks/x'
+  it.each(['n=@; rm -r $~n', 'n=@; rm -r ${~n}', 'n=@; rm -r ${(e)n}', 'n=@; rm -r $=n', 'ls @; rm -r $_', 'echo @ | read n; rm -r $n', 'ls ${n:=@} > ${n:=/tmp/o}'])('form %#', (cmd) => {
+    expect(scheduleSurfaceDeny(cmd.replaceAll('@', STORE))).toBe(true)
+    expect(scheduleSurfaceDeny(cmd.replaceAll('@', '/tmp/x'))).toBe(false)
+  })
+})
+
+describe('withoutNameSets', () => {
+  it('takes off the first opening of each name only', () => {
+    expect(withoutNameSets('${a:=1} ${b:=2} ${a:=3} $a')).toBe('a:=1} b:=2} ${a:=3} $a')
+  })
+})
+
 describe('namesSetInPassing', () => {
   const w = (...v: string[]) => v.map((value) => ({ value }))
   it('reads the option of printf only', () => {
@@ -113,6 +147,16 @@ describe('namesSetInPassing', () => {
     expect(namesSetInPassing(w('grep', '-v', 'n'), 'grep -v n')).toEqual([])
     expect(namesSetInPassing(w('/usr/bin/printf', '-vn', 'x'), '')).toEqual(['n'])
     expect(namesSetInPassing(w('printf', '-v'), '')).toBeNull()
+    expect(namesSetInPassing([{ value: 'printf' }, { value: '$o', dollar: true }, { value: 'n' }], '')).toBeNull()
+    expect(namesSetInPassing([{ value: 'printf' }, { value: '$o', dqDollar: true }, { value: 'n' }], '')).toEqual(['n'])
+    expect(namesSetInPassing([{ value: 'printf' }, { value: '$o', dqDollar: true }, { value: '/x' }], '')).toEqual([])
+  })
+  it('names what the shell fills by itself, and gives up on what is too long to read', () => {
+    expect(namesSetInPassing(w('read', '-r'), '')).toEqual(['REPLY', 'reply'])
+    expect(namesSetInPassing(w('constructor', 'toString'), '')).toEqual([])
+    expect(namesSetInPassing(w('echo'), `echo \${a[${'1'.repeat(80)}]:=2}`)).toEqual(['a'])
+    expect(namesSetInPassing(w('echo'), `echo \${a[${'1'.repeat(81)}]:=2}`)).toBeNull()
+    expect(namesSetInPassing(w('echo'), `echo \${(${'j'.repeat(81)})a:=2}`)).toBeNull()
   })
   it('reads every expansion that sets a name', () => {
     expect(namesSetInPassing(w('echo'), 'echo ${a:=1} ${b[0]=2} ${c:-3} ${d}')).toEqual(['a', 'b'])
