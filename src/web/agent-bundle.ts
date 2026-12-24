@@ -11,6 +11,7 @@ import {
   statSync,
 } from 'node:fs'
 import { exportBoundaryConfig, importBoundary, readEngineBoundaryStore, writeEngineBoundaryRecord, type BoundaryRecord, type PendingField } from './agent-engine-boundary.js'
+import { removeCodexLaunchFile } from './agent-engine.js'
 import { join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -374,6 +375,7 @@ export function importAgentBundle(
     cpSync(stagedAgentDir, dest, { recursive: true })
     // Null removes an overwritten agent's old record too.
     writeEngineBoundaryRecord(name, boundary, opts.boundaryPath)
+    removeCodexLaunchFile(name) // it was part of the replaced folder before
 
     // ISSUE3056: the file memory, read as untrusted (lstat, plain *.md only, the cap), into the target's own folder,
     // never over an existing file, and never into a folder the main agent or another agent shares.
@@ -596,6 +598,7 @@ export function importAllAgentsBundle(
       mkdirSync(join(dest, '..'), { recursive: true })
       cpSync(stagedAgentDir, dest, { recursive: true })
       writeEngineBoundaryRecord(name, boundary, opts.boundaryPath)
+      removeCodexLaunchFile(name)
       imported.push({ name, overwritten: exists, ...(boundary?.pending?.length ? { boundaryPending: boundary.pending } : {}) })
     }
 
