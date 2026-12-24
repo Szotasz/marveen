@@ -814,6 +814,11 @@ key reads as level 1):
   not by the caller. The answer is `409 approval_required` with the approval id,
   so a script never reads the request as done. A retry gets the same open
   request back instead of a new one.
+- On an install with Gromzo the request is a card in the owner's Gromzo app. The
+  server words it from the memory as it is at that moment, with up to 5000
+  characters of its text; a memory edited or deleted since the request gets no
+  card. The owner's answer deletes nothing by itself: the requester sends the
+  delete again with the approval id.
 - The approval is consumed once, inside the same window as an email approval
   (a fixed 1800 s from the approval). An edit to the memory
   after the approval changes the anchor, and the approval no longer deletes it.

@@ -1,4 +1,4 @@
-import { postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
+import { GROMZO_KINDS, postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, verifyGateFiling, type GateFilingResult, type VerifiedPermissionChange } from '../permission-change-spec.js'
 import { SLACK_APP_SCOPES_OP } from '../slack-app-scopes.js'
 import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
@@ -654,11 +654,19 @@ export function fileServerApproval(params: {
     timeout_at: computeTimeoutAt(params.category, undefined),
     content_hash: params.content_hash,
   })
+  // GROMZOPERMCHG1217 (slice 2): a kind with a Gromzo card also goes to the owner's app, as an agent-filed one does.
+  const gromzoPost = Object.hasOwn(GROMZO_KINDS, approval.category) ? startGromzoPost(permissionChangeGromzoPoster, approval, lang) : undefined
   // serverFiled: the description is the server's own words, so the reaction path may show it (APPROVALSLACK1030 (2)).
-  notifyOwner(approval, null, true, lang)
+  notifyOwner(approval, null, true, lang, gromzoPost)
   notifyMainAgent(approval)
   logger.info({ id: approval.id, agent_id: approval.agent_id, category: approval.category }, 'Approval request filed by the server')
   return approval
+}
+
+/** An open server-filed request handed back to its requester: its Gromzo card is posted again when it never went out. */
+export function repostServerApproval(approval: Approval): void {
+  if (approval.status !== 'pending' || !Object.hasOwn(GROMZO_KINDS, approval.category)) return
+  repostIfNeverPosted(permissionChangeGromzoPoster, approval, (reactionDeps.lang ?? approvalTextLang)())
 }
 
 /** APPROVALSLACK1030 (2) and B: the owner's Slack reactions and typed replies, read by the server (idle while both switches are off). */
