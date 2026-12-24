@@ -9,7 +9,7 @@ import { PROJECT_ROOT, OWNER_NAME, MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, BOT_NAME, 
 import { AGENT_BROWSER_MCP_NAME } from './agent-browser.js'
 import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
-import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
 import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
@@ -4551,7 +4551,7 @@ export function scaffoldAgentDir(name: string) {
   // CODEXCONFHATAR1212: a pending boundary value renders nothing for Codex (no overrides, no seat) until confirmed.
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
-    const servers = JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
+    const servers = JSON.parse(readAgentConfigFile(mcpJson, engineConfig.codexSandbox === 'relay')).mcpServers ?? {}
     scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
   }
 }
