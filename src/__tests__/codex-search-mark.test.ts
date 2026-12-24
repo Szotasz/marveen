@@ -34,6 +34,10 @@ vi.mock('../platform.js', async original => ({
 vi.mock('node:os', async original => ({
   ...await original<typeof import('node:os')>(), homedir: () => resolve('test-tmp', 'isolated-home'),
 }))
+// A searching agent starts only on macOS for now; these starts are about the mark, on any machine.
+vi.mock('../web/codex-cli.js', async original => ({
+  ...await original<typeof import('../web/codex-cli.js')>(), codexWebSearchOnThisSystem: () => true,
+}))
 vi.mock('../web/agent-scaffold.js', async original => ({
   ...await original<typeof import('../web/agent-scaffold.js')>(), scaffoldAgentDir: vi.fn(),
 }))
