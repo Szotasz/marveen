@@ -4759,7 +4759,7 @@ async function saveCodexSandbox() {
   if (value === 'full-access') {
     const confirmed = await confirmDialog({
       title: t('agents.engine.sandbox_open_confirm_title'),
-      message: `${t('agents.engineBoundary.dialog_full_access')} ${t('agents.engine.sandbox_open_search')}`,
+      message: t('agents.engineBoundary.dialog_full_access'),
       okLabel: t('agents.engine.sandbox_open_confirm_ok'),
       danger: true,
     })

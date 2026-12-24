@@ -620,7 +620,7 @@ window._i18n.hu = {
   'agents.engineBoundary.label_engine': 'Indítás: a jóváhagyásodra vár',
   'agents.engineBoundary.tip_engine': 'Ennél az ügynöknél nem egyértelmű, hogyan induljon, ezért nem indul el, amíg jóvá nem hagyod. Jóváhagyás után Claude-dal indul.',
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
-  'agents.engineBoundary.dialog_full_access': 'Nyitott mód: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra.',
+  'agents.engineBoundary.dialog_full_access': 'Nyitott mód: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra. Nyitott módban a Codex élőben keres a weben, és ezt a webkeresés kapcsolója nem tiltja le.',
   'agents.engineBoundary.dialog_engine': 'Claude-dal indítod ezt az ügynököt? Ha korábban Codexszel futott, az a beállítása nem kerül át.',
   // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
   // the hidden list stays itemized, so the text says it is not complete);
@@ -649,7 +649,6 @@ window._i18n.hu = {
   'agents.engine.web_search_confirm_title': 'Webkeresés bekapcsolása',
   'agents.engine.web_search_confirm': 'Az ügynök az OpenAI keresőjével kereshet, a parancsainak továbbra sincs internete. A kereséssel a legutóbbi üzenetek egy része is kimegy, és bármi bekerülhet, amit az ügynök ezen a gépen olvasni tud. Az ügynök webcímet is megadhat a keresőnek, és nem tudjuk kizárni, hogy az eljut az oldal üzemeltetőjéhez. A találatok idegen szövegek, félrevezethetik az ügynököt, és a biztonsági kapuink ezt nem szűrik. Ezért az ügynök üzenetei a többi ügynökhöz idegen szövegként jelölve érkeznek. Bizalmas anyaggal dolgozó ügynöknél hagyd kikapcsolva.',
   'agents.engine.codex_limits_relay_search': 'Zárt mód: az ügynök csak a saját munkamappájába írhat, a parancsainak nincs internete (az OpenAI keresőjével viszont kereshet a weben), és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu. A keresési találatokat a kapuink nem szűrik.',
-  'agents.engine.sandbox_open_search': 'Nyitott módban a Codex élőben keres a weben, és ezt a webkeresés kapcsolója nem tiltja le.',
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
   'agents.engine.codex_default_named': 'A Codex alapértelmezése ({value})',
   'agents.engine.codex_not_listed': '{value} (nincs a listában)',

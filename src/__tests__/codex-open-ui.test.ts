@@ -131,7 +131,7 @@ describe('the editor', () => {
     await pick('editAgent', 'full-access')
     await api.saveCodexSandbox()
     expect(calls.confirms).toHaveLength(1)
-    expect(calls.confirms[0]).toMatchObject({ message: 'T(agents.engineBoundary.dialog_full_access) T(agents.engine.sandbox_open_search)', danger: true })
+    expect(calls.confirms[0]).toMatchObject({ message: 'T(agents.engineBoundary.dialog_full_access)', danger: true })
     expect(calls.fetches).toHaveLength(0)
     expect(agent.codexSandbox).toBe('relay')
   })
@@ -265,7 +265,7 @@ describe('the web search switch', () => {
 
 describe('the texts', () => {
   const KEYS = ['sandbox_label', 'sandbox_open', 'sandbox_closed', 'sandbox_running', 'sandbox_open_confirm_title', 'sandbox_open_confirm_ok',
-    'web_search_label', 'web_search_confirm_title', 'web_search_confirm', 'codex_limits_relay_search', 'sandbox_open_search']
+    'web_search_label', 'web_search_confirm_title', 'web_search_confirm', 'codex_limits_relay_search']
   it('every new text is in Hungarian and English', () => {
     for (const k of KEYS) {
       expect(HU, k).toContain(`'agents.engine.${k}':`)
@@ -274,7 +274,7 @@ describe('the texts', () => {
   })
 
   it('the full-access text says what an open agent can read (Dani\'s measurement, Samu 98393), in Marveen\'s copy (98584)', () => {
-    expect(HU).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Nyitott mód: [^\n]*El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt\. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra\.',/)
-    expect(EN).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Open mode: [^\n]*It can also read Marveen\\'s own key and the settings file, with the API keys in it\. If an agent does not need this, set it to Closed\.',/)
+    expect(HU).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Nyitott mód: [^\n]*El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt\. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra\. Nyitott módban a Codex élőben keres a weben, és ezt a webkeresés kapcsolója nem tiltja le\.',/)
+    expect(EN).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Open mode: [^\n]*It can also read Marveen\\'s own key and the settings file, with the API keys in it\. If an agent does not need this, set it to Closed\. In open mode Codex searches the web live, and the web search switch does not turn that off\.',/)
   })
 })
