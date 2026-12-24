@@ -6951,7 +6951,7 @@ function isInvokedDirectly() {
 // Stated exception: stdin that is not JSON still ALLOWS (unchanged). It comes
 // from the harness, not from the agent, and a gate that blocks every tool on a
 // harness glitch takes the whole fleet down (hook-exit-code-invariant pins it).
-const DECISION_DEADLINE_MS = Math.min(30000, Math.max(100, Number(process.env.SELF_PACE_GATE_DEADLINE_MS) || 5000))
+const DECISION_DEADLINE_MS = Math.min(30000, Math.max(100, Number(process.env.SELF_PACE_GATE_DEADLINE_MS) || 15000))
 
 const FAIL_CLOSED_MSG = (why) => 'Self-pace kapu: belso hiba vagy idotullepes a vizsgalat kozben ' +
   `(${String(why).slice(0, 200)}). Fail-closed: a hivas nem vizsgalhato, ezert TILTVA. ` + GATE_MSG

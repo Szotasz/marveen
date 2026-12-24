@@ -511,6 +511,13 @@ export function gateLauncherRootFor(scriptPath: string): string {
   return scriptPath.startsWith('$CLAUDE_PROJECT_DIR/') ? '$CLAUDE_PROJECT_DIR' : PROJECT_ROOT
 }
 
+/**
+ * The hook timeout of the db-write and the self-pace gate, in seconds. They read the whole command text several times
+ * over; on a loaded host that takes more than five seconds, and a decision that runs out of time is a denial of a
+ * harmless call. Their own decision deadline (15 s) stays inside the launcher's (17 s) and this one.
+ */
+export const SLOW_GATE_TIMEOUT_SEC = 20
+
 /** The launcher's deadline inside a hook whose timeout is `hookTimeoutSec`: three seconds earlier, at least one. */
 export function gateLauncherDeadlineSec(hookTimeoutSec: number): number {
   return Math.max(1, Math.floor(hookTimeoutSec) - 3)
@@ -2744,7 +2751,7 @@ export function injectSelfPaceGate(existing: Record<string, unknown>): void {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
     ? existing.hooks
     : (existing.hooks = {})) as Record<string, unknown>
-  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'self-pace-gate.mjs'))
+  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'self-pace-gate.mjs'), [], SLOW_GATE_TIMEOUT_SEC)
   // Registration guard: a /tmp or missing path must never enter shared settings.
   if (isUnsafeHookCommand(command)) return
   const entry = {
@@ -2752,7 +2759,7 @@ export function injectSelfPaceGate(existing: Record<string, unknown>): void {
     // native-file route to the self-schedule store (gateDecision blocks a Write
     // to scheduled_tasks.json); a Bash-only matcher would leave that route open.
     matcher: SELF_PACE_GATE_MATCHER,
-    hooks: [gateHookHandler(command)],
+    hooks: [gateHookHandler(command, SLOW_GATE_TIMEOUT_SEC)],
   }
   const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
   hooks.PreToolUse = [
@@ -2772,9 +2779,9 @@ export function injectDbWriteGate(existing: Record<string, unknown>): void {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
     ? existing.hooks
     : (existing.hooks = {})) as Record<string, unknown>
-  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'), [], SLOW_GATE_TIMEOUT_SEC)
   if (isUnsafeHookCommand(command)) return
-  const entry = { matcher: DB_WRITE_GATE_MATCHER, hooks: [gateHookHandler(command)] }
+  const entry = { matcher: DB_WRITE_GATE_MATCHER, hooks: [gateHookHandler(command, SLOW_GATE_TIMEOUT_SEC)] }
   const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
   hooks.PreToolUse = [
     ...prev.filter((e) => !JSON.stringify(e).includes('db-write-gate.mjs')),
@@ -4123,7 +4130,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (!existsSync(settingsPath)) return false
   let settings: Record<string, unknown> = {}
   try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
-  const paceCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'self-pace-gate.mjs'))
+  const paceCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'self-pace-gate.mjs'), [], SLOW_GATE_TIMEOUT_SEC)
   const destructiveCmd = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'destructive-gate.py'))
   const hooks = (settings.hooks && typeof settings.hooks === 'object')
     ? settings.hooks as Record<string, unknown>
@@ -4160,7 +4167,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const paceStale = ptu.some((e) => JSON.stringify(e).includes('self-pace-gate.mjs')
     && (e as { matcher?: unknown })?.matcher !== SELF_PACE_GATE_MATCHER)
   const needPace = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, paceCmd) || paceStale)
-  const dbGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const dbGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'), [], SLOW_GATE_TIMEOUT_SEC)
   const dbGateStale = ptu.some((e) => JSON.stringify(e).includes('db-write-gate.mjs')
     && (e as { matcher?: unknown })?.matcher !== DB_WRITE_GATE_MATCHER)
   const needDbGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, dbGateCmd) || dbGateStale)
