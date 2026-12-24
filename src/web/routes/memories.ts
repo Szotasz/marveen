@@ -10,6 +10,8 @@ import {
 import { MAIN_AGENT_ID, OLLAMA_URL, MEMORY_IMPORT_CATEGORIZE_MODEL, APP_TZ, MEMORY_CONTENT_FILTER_STRICT_COMMANDS } from '../../config.js'
 import { createHash } from 'crypto'
 import { readAutonomyLevel } from '../autonomy-level.js'
+import { internalApprovalsLogOnly, mainSessionInLogMode } from '../internal-approvals.js'
+import { recordAction } from '../../action-log.js'
 import { approvalWindowSeconds, fileServerApproval } from './approvals.js'
 import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
@@ -995,7 +997,12 @@ Respond ONLY with JSON, nothing else:
     // the request itself and answers 409, so a script never reads it as done.
     const deleteLevel = readAutonomyLevel('data_delete')
     let approvedDelete = false
-    if (deleteLevel.level < 3) {
+    // INTERNALAPPROVALS1222: an agent's own memory (the caller names itself, so this stops a wrong row, not a liar), or
+    // any memory from the main agent's own session; the content goes to the action log before the delete, because
+    // nothing else can bring it back.
+    const ownRow = ctx.auth?.agent === before.agent_id
+    const loggedDelete = deleteLevel.level < 3 && internalApprovalsLogOnly() && (ownRow || mainSessionInLogMode(ctx.auth, req))
+    if (deleteLevel.level < 3 && !loggedDelete) {
       const anchor = memoryDeleteAnchor(id, before.content)
       const approvalId = url.searchParams.get('approval_id')
       if (!approvalId) {
@@ -1063,6 +1070,12 @@ Respond ONLY with JSON, nothing else:
     // TTL cache: a deleted memory neither resurfaces in the agent-filtered list
     // nor stays readable through /versions (PR #1357 fleet review). The guard
     // above is what stands between an accidental delete and that finality.
+    if (loggedDelete && !recordAction('memory_delete', `memory #${id} deleted without the owner's button (INTERNAL_APPROVALS)`,
+      { memory_id: String(id), category: before.category ?? '', content: before.content, ...(ownRow ? {} : { owner: before.agent_id ?? '' }) },
+      ownRow ? before.agent_id : MAIN_AGENT_ID)) {
+      json(res, { error: 'action_log_not_written' }, 500)
+      return true
+    }
     if (deleteMemoryById(id)) {
       json(res, delMismatch ? { ok: true, owner_mismatch: ownerMismatchPayload(id, delMismatch) } : { ok: true })
       return true

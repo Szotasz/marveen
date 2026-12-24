@@ -1,5 +1,6 @@
 // SCHEDPROPOSAL1126: a change to an existing scheduled task, owner fields (preCheck, command, ...) included, proposed by
-// any agent and applied by the server only after the owner's approval. The agent_create pattern (agent-create-approval.ts):
+// any agent and applied by the server only after the owner's approval, or on his standing INTERNAL_APPROVALS setting for
+// the fields it covers (applyWithoutOwnerButton). The agent_create pattern (agent-create-approval.ts):
 //   1. fileScheduleChange: validates the change with the PUT's own checks, stores the canonical {task, base_hash,
 //      changes} and opens a schedule_change approval bound to its sha256, with the owner's text rendered from it; posts it
 //      to the owner's Gromzo app (GSCHEDCHGKIND1223, agent-create-gromzo.ts) when mxd can take decisions.
@@ -11,7 +12,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { getDb, createApproval, consumeApproval, registerApprovalConsumer, createAgentMessage, type Approval } from '../db.js'
+import { getDb, createApproval, consumeApproval, decideApproval, approvalResolvedBy, registerApprovalConsumer, createAgentMessage, type Approval } from '../db.js'
+import { internalApprovalsLogOnly, scheduleFieldsNeedingOwner } from './internal-approvals.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { canonicalJson } from './agent-create-spec.js'
@@ -219,8 +221,9 @@ type GromzoPost = (approval: Approval, lang: ApprovalLang) => Promise<unknown>
 const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approval, lang)
 
 /** gromzoSource: which switch says this install has Gromzo, null for none (a proposal is filed either way). post: the
- *  Gromzo post (a seam for the tests); it never blocks the filing, and its outcome goes back with it. */
-export function fileScheduleChange(body: unknown, requestedBy: string, lang: ApprovalLang, gromzoSource: string | null = null, post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
+ *  Gromzo post (a seam for the tests); it never blocks the filing, and its outcome goes back with it. mainSession:
+ *  calledFromMainSession, as in applyWithoutOwnerButton. */
+export function fileScheduleChange(body: unknown, requestedBy: string, lang: ApprovalLang, gromzoSource: string | null = null, post: GromzoPost = defaultPost, mainSession = false): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.task !== 'string' || !isObj(body.changes)) return { status: 400, body: { error: 'body must be {"task": "<name>", "changes": {<field>: <value>, ...}, "summary": "<one line, optional>"}' } }
   const task = body.task
   if (!task || sanitizeScheduleName(task) !== task) return { status: 400, body: { error: 'task must be an existing task name' } }
@@ -255,6 +258,12 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
     if (bytes.length > PRECHECK_TEXT_MAX_BYTES) return { status: 400, body: { error: `preCheck script is over ${PRECHECK_TEXT_MAX_BYTES} bytes; the owner must see all of it, so it is not proposed` } }
     spec.preCheckSha256 = sha256Bytes(bytes)
   }
+  // INTERNALAPPROVALS1222: on 'log' a sub-agent has no button to ask for: what it may not change itself is the main
+  // agent's to review and file.
+  if (requestedBy !== MAIN_AGENT_ID && internalApprovalsLogOnly()) {
+    const fields = scheduleFieldsNeedingOwner(spec, current, false)
+    if (fields.length) return { status: 403, body: { error: `A sub-agent cannot change ${fields.join(', ')}: send the change to ${MAIN_AGENT_ID}, who reviews it and files it under its own name`, fields } }
+  }
   const json = canonicalJson(spec)
   const hash = sha256(json)
   const id = randomUUID()
@@ -264,8 +273,9 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
   const attachment = detailBytes(detail)
   if (!attachment) logger.warn({ approvalId: id, task }, 'schedule_change: the card goes out without its attachment (too large)')
   // GSCHEDCHGKIND1223 (Samu 51564): with Gromzo, a proposal whose card mxd would refuse as too large is refused here. It
-  // is never cut: the owner approves only what is shown in full.
-  if (gromzoSource !== null) {
+  // is never cut: the owner approves only what is shown in full. A change that needs nobody has no card to fit.
+  const asked = !internalApprovalsLogOnly() || scheduleFieldsNeedingOwner(spec, current, mainSession).length > 0
+  if (asked && gromzoSource !== null) {
     const size = gromzoRowBytes({ title: GROMZO_KINDS[SCHEDULE_CHANGE_CATEGORY].title[lang], body: scheduleChangeCardBody(description, timeoutAt, lang), spec_hash: hash })
     if (size > MXD_ROW_MAX_BYTES) {
       return { status: 400, body: { error: `The proposal is ${size} bytes on the owner's Gromzo card, over its ${MXD_ROW_MAX_BYTES} byte limit; the owner must see all of it (the changed lines, the command and the preCheck script), so it is not proposed`, size, limit: MXD_ROW_MAX_BYTES } }
@@ -286,14 +296,35 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: App
   if (!filed) return { status: 429, body: { error: 'Too many open schedule_change proposals; wait for the owner to decide the open ones.' } }
   logger.info({ approvalId: id, requestedBy, task, fields: keys }, 'schedule_change proposal filed; waiting for the owner')
   // As voice_action (GCALGROMZOKIND1219): a post that throws or fails is the outcome 'error', never a lost notice.
+  // No card for a change INTERNAL_APPROVALS applies at once: nobody is asked.
   let gromzoPost: Promise<unknown> = Promise.resolve('error')
   try {
-    const approval = getDb().prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Approval | undefined
+    const approval = asked ? getDb().prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Approval | undefined : undefined
     if (approval) gromzoPost = post(approval, lang).catch((err) => { logger.error({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'schedule_change: the Gromzo post failed'); return 'error' })
   } catch (err) {
     logger.error({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'schedule_change: the Gromzo post failed')
   }
   return { status: 201, body: { ok: true, approvalId: id, contentHash: hash }, gromzoPost }
+}
+
+const BY_SETTING = { channel: 'setting', mode: 'internal_approvals' } as const
+
+/** INTERNALAPPROVALS1222: with the owner's INTERNAL_APPROVALS on 'log', a just-filed proposal that needs no button is
+ *  decided here through the same core and consumer as his click (hash, base and script re-checks included); the approval
+ *  row names the setting as the decider. mainSession: calledFromMainSession, the requester's name is no proof of it.
+ *  Null: the owner decides, notify him. Else the stored outcome. */
+export function applyWithoutOwnerButton(approval: Approval, mainSession: boolean): string | null {
+  if (!internalApprovalsLogOnly() || !approval.content_hash) return null
+  const row = getDb().prepare('SELECT spec_json FROM schedule_change_specs WHERE approval_id = ?').get(approval.id) as { spec_json: string } | undefined
+  if (!row) return null
+  const spec = JSON.parse(row.spec_json) as ScheduleChangeSpec
+  const needOwner = scheduleFieldsNeedingOwner(spec, readScheduledTask(spec.task), mainSession)
+  if (needOwner.length) {
+    logger.info({ approvalId: approval.id, fields: needOwner }, 'schedule_change still needs the owner: fields outside INTERNAL_APPROVALS')
+    return null
+  }
+  const d = decideApproval({ approvalId: approval.id, status: 'approved', evidence: BY_SETTING, expectedContentHash: approval.content_hash })
+  return d.outcome === 'decided' ? (scheduleChangeOutcome(approval.id) ?? 'unknown') : null
 }
 
 /** The stored outcome of a proposal (applied, refused:..., failed:...), null while none is recorded. */
@@ -348,7 +379,11 @@ export function consumeScheduleChange(approval: Approval): void {
   }
   try {
     // The registration re-checks the approved preCheck bytes on the very read it registers (the step's check is earlier).
-    const r = applyScheduleUpdate(step.spec.task, step.spec.changes as ScheduleUpdate, 'approval:schedule_change', { preCheckSha256: step.spec.preCheckSha256 })
+    // Applied on the INTERNAL_APPROVALS setting: the action-log row names the setting and who asked, and comes first.
+    const setting = approvalResolvedBy(BY_SETTING)
+    const bySetting = approval.resolved_by === setting
+    const by = bySetting ? { source: `approval:schedule_change:${setting}`, actor: approval.agent_id } : { source: 'approval:schedule_change', actor: null }
+    const r = applyScheduleUpdate(step.spec.task, step.spec.changes as ScheduleUpdate, by.source, { preCheckSha256: step.spec.preCheckSha256, actor: by.actor, logFirst: bySetting })
     if (r.status === 200) {
       setOutcome(approval.id, 'applied')
       logger.info({ approvalId: approval.id, task: step.spec.task }, 'schedule_change applied from an approved proposal')

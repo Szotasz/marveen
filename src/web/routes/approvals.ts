@@ -35,11 +35,16 @@ import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY, openCapRefusal } from '../agent-create-approval.js'
-import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
+import { calledFromMainSession } from '../main-session-caller.js'
+import { applyWithoutOwnerButton, fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
 import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
 import { fileSettingChange, SETTING_CHANGE_CATEGORY } from '../setting-change-approval.js'
 import { fileDriveFolderAllow, DRIVE_FOLDER_ALLOW_CATEGORY } from '../drive-folder-allow-approval.js'
 import { fileSkillApprove, SKILL_APPROVE_CATEGORY } from '../skill-approve-approval.js'
+import { approvePending, getPending, holdReason } from '../skill-quarantine.js'
+import { serializeSkillsDir } from '../skills-dir-queue.js'
+import { internalApprovalsLogOnly, mainSessionInLogMode } from '../internal-approvals.js'
+import { recordAction } from '../../action-log.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -795,7 +800,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
   // POST /api/schedule-proposals -- SCHEDPROPOSAL1126: an agent (a sub-agent's own token too: nothing is written to the
   // task here) proposes a change to an existing scheduled task, owner fields included. The server validates and stores
-  // it and opens a schedule_change approval bound to its hash; only the owner's approval applies it.
+  // it and opens a schedule_change approval bound to its hash; the owner's approval applies it, or his INTERNAL_APPROVALS=log
+  // setting for the fields that covers.
   if (path === '/api/schedule-proposals' && method === 'POST') {
     const raw = await readBodyOrRefuse(req, res, { maxBytes: 256 * 1024 })
     if (!raw) return true
@@ -805,12 +811,31 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     const declared = typeof header === 'string' && /^[a-z0-9_-]{1,64}$/i.test(header) ? header : 'unknown'
     const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? claimedAgentOf(ctx.auth) ?? declared) : declared
     const lang = approvalTextLang()
-    const r = fileScheduleChange(body, requestedBy, lang, gromzoInstallDeps.gromzoSource())
+    // INTERNALAPPROVALS1222: on 'log' the main agent's request may apply without a button, and the name above is
+    // self-declared on the shared token: the process decides.
+    const mainSession = requestedBy === MAIN_AGENT_ID && internalApprovalsLogOnly() && calledFromMainSession(req)
+    const r = fileScheduleChange(body, requestedBy, lang, gromzoInstallDeps.gromzoSource(), undefined, mainSession)
     if (r.status === 201 && typeof r.body.approvalId === 'string') {
       try {
         const approval = getApproval(r.body.approvalId)
-        // GSCHEDCHGKIND1223: the notice waits for the card's outcome, as voice_action's does
-        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
+        // Applied now, on the owner's standing setting, or his button as before
+        let outcome: string | null = null
+        try {
+          if (approval) outcome = applyWithoutOwnerButton(approval, mainSession)
+        } catch (err) {
+          logger.error({ err, approvalId: r.body.approvalId }, 'INTERNAL_APPROVALS could not apply the change: the owner is asked')
+        }
+        if (approval && outcome === null) {
+          // GSCHEDCHGKIND1223: the notice waits for the card's outcome, as voice_action's does
+          if (getApproval(approval.id)?.status === 'pending') notifyOwner(approval, null, true, lang, r.gromzoPost)
+          else outcome = scheduleChangeOutcome(approval.id) ?? 'unknown' // decided, then the path threw
+        }
+        if (outcome === 'applied') r.body.outcome = outcome
+        else if (outcome !== null) {
+          // Nobody is asked any more and nothing changed: no success, the same codes as the owner's PATCH below
+          json(res, { error: `Approved by INTERNAL_APPROVALS, but the change was NOT applied: ${outcome}`, outcome, approvalId: r.body.approvalId }, outcome.startsWith('refused:') ? 409 : 500)
+          return true
+        }
       } catch (err) {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'schedule_change proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
       }
@@ -948,6 +973,23 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     if (typeof requestedBy !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(requestedBy) || !isKnownAgent(requestedBy)) {
       json(res, { error: 'requested_by must be a registered agent name' }, 400)
       return true
+    }
+    // INTERNALAPPROVALS1222: the main agent's own session puts it live itself on 'log'; what holdReason names, and what
+    // cannot be shown in full, still goes to the owner's card below.
+    if (mainSessionInLogMode(ctx.auth, req)) {
+      let p: ReturnType<typeof getPending>
+      try { p = getPending(pendingId) } catch { p = null }
+      if (p?.approvable && !holdReason(p.report)) {
+        const { hash } = p
+        if (!recordAction('skill_approve', `quarantined skill ${pendingId}: approve without the owner's button (INTERNAL_APPROVALS)`, { pending_id: pendingId }, MAIN_AGENT_ID)) {
+          json(res, { error: 'action_log_not_written' }, 500)
+          return true
+        }
+        const live = await serializeSkillsDir(() => approvePending(pendingId, hash, { holdStrong: true }))
+        if (!live.ok) { json(res, { error: live.error }, live.status); return true }
+        json(res, { ok: true, live: true, name: live.name })
+        return true
+      }
     }
     const lang = approvalTextLang()
     const r = fileSkillApprove(pendingId, requestedBy, gromzoInstallDeps.gromzoSource(), lang)

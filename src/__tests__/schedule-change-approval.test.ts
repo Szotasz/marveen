@@ -4,7 +4,7 @@
 // after the proposal and a tampered stored spec are refused. SANDBOX: HOME is a temp dir (SCHEDULED_TASKS_DIR follows
 // it), the DB is in memory, the registry registers for real but the runner-side check passes, the owner's channel is a
 // recorder.
-import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const h = vi.hoisted(() => ({ alerts: [] as string[], ownerTexts: [] as string[], beforeApply: null as null | (() => void), watch: '', reads: 0 }))
+const h = vi.hoisted(() => ({ alerts: [] as string[], ownerTexts: [] as string[], beforeApply: null as null | (() => void), watch: '', reads: 0, internal: '', fromMain: true, cards: 0 }))
 
 // The real registration (into the in-memory DB), so a test can see what was registered; the runner-side checks pass.
 vi.mock('../web/schedule-registry.js', async (orig) => ({
@@ -39,7 +39,11 @@ vi.mock('../notify.js', async (orig) => ({
   sendOwnerSlackDm: async () => ({ attempted: false }),
   sendOwnerMessage: async (text: string) => { h.ownerTexts.push(text); return { sent: true } },
 }))
-vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: () => '' }))
+vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: (k: string) => (k === 'INTERNAL_APPROVALS' ? h.internal : '') }))
+// The process check itself: main-session-caller.test.ts.
+vi.mock('../web/main-session-caller.js', () => ({ calledFromMainSession: () => h.fromMain }))
+// Each call is one card on the owner's Gromzo app.
+vi.mock('../web/agent-create-gromzo.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-create-gromzo.js')>()), postApprovalToGromzo: async () => { h.cards++; return 'posted' } }))
 vi.mock('../db.js', async (orig) => {
   const real = await orig<typeof import('../db.js')>()
   return { ...real, createAgentMessage: (_f: string, _t: string, text: string) => { h.alerts.push(text); return 0 as never } }
@@ -51,7 +55,8 @@ process.env.HOME = tmpHome
 afterAll(() => { process.env.HOME = realHome; rmSync(tmpHome, { recursive: true, force: true }) })
 
 const db = await import('../db.js')
-const { MAIN_AGENT_ID } = await import('../config.js')
+const { MAIN_AGENT_ID, PROJECT_ROOT } = await import('../config.js')
+const { scheduleFieldsNeedingOwner } = await import('../web/internal-approvals.js')
 const io = await import('../web/scheduled-tasks-io.js')
 const { tryHandleApprovals, _setEmailSendTelegramPosterForTest } = await import('../web/routes/approvals.js')
 const { agentScopeDenial } = await import('../web/auth-gate.js')
@@ -61,6 +66,7 @@ registerScheduleChangeConsumer()
 
 const TASK = 'nightly-check'
 const SUB = { kind: 'token', agent: 'samu', tokenAgent: 'samu' }
+const MAIN = { kind: 'token', agent: MAIN_AGENT_ID } // the shared token
 const OWNER = { kind: 'session', user: 'owner' }
 const CHANGES = { preCheck: 'check.sh', preCheckTimeoutSeconds: 30, schedule: '15 3 * * *' }
 const SCRIPT = '#!/bin/sh\nexit 0\n'
@@ -75,7 +81,7 @@ async function call(method: string, path: string, body: unknown, auth: Record<st
   await tryHandleApprovals({ req, res, path, method, url: new URL(`http://127.0.0.1:3420${path}`), auth } as any)
   return out
 }
-const file = (changes: Record<string, unknown> = CHANGES) => call('POST', '/api/schedule-proposals', { task: TASK, changes })
+const file = (changes: Record<string, unknown> = CHANGES, auth?: Record<string, unknown>) => call('POST', '/api/schedule-proposals', { task: TASK, changes }, auth)
 const approve = (id: string, hash: unknown, auth: Record<string, unknown> = OWNER) => call('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'dashboard', content_hash: hash }, auth)
 const specRow = (id: string) => db.getDb().prepare('SELECT * FROM schedule_change_specs WHERE approval_id = ?').get(id) as Record<string, any>
 const task = () => io.readScheduledTask(TASK)!
@@ -502,5 +508,175 @@ describe('the summary of a proposal', () => {
   it('300 characters, a backslash and a file name are fine', async () => {
     expect((await propose('😀'.repeat(300))).status).toBe(201)
     expect((await propose('A C:\\munka és a config.json marad.')).status).toBe(201)
+  })
+})
+
+describe('INTERNALAPPROVALS1222: the owner\'s INTERNAL_APPROVALS=log', () => {
+  beforeEach(() => { h.internal = 'log' })
+  afterEach(() => { h.internal = '' })
+  const settle = () => new Promise((res) => setTimeout(res, 20))
+  const shipped = join(PROJECT_ROOT, 'scripts', 'prechecks', 'idle-agent-precheck.sh')
+
+  it('a change inside the server is applied without the button, through the consumer, and logged with who, what and the setting', async () => {
+    const r = await file({ schedule: '15 3 * * *', enabled: false, timeoutMs: 5000 })
+    expect([r.status, r.body.outcome]).toEqual([201, 'applied'])
+    expect([task().schedule, task().enabled]).toEqual(['15 3 * * *', false])
+    expect(db.getApproval(r.body.approvalId)).toMatchObject({ status: 'approved', resolved_by: 'setting_internal_approvals' })
+    await settle()
+    expect(h.ownerTexts).toEqual([])
+    expect(db.listActionLog(5)[0]).toMatchObject({ type: 'schedule', agent_id: 'samu', summary: `update ${TASK} (approval:schedule_change:setting_internal_approvals): enabled, schedule, timeoutMs` })
+  })
+
+  it('no Gromzo card goes out for a change that needs nobody; one that still needs the owner gets its card', async () => {
+    const cardsFor = async (changes: Record<string, unknown>, auth: Record<string, unknown>, fromMain = true) => {
+      h.fromMain = fromMain
+      h.cards = 0
+      try {
+        const r = await file(changes, auth)
+        await settle()
+        return [r.status, r.body.outcome, h.cards]
+      } finally { h.fromMain = true }
+    }
+    expect(await cardsFor({ schedule: '15 3 * * *' }, SUB)).toEqual([201, 'applied', 0])
+    expect(await cardsFor({ preCheckTimeoutSeconds: 1 }, MAIN)).toEqual([201, 'applied', 0])
+    expect(await cardsFor({ preCheckTimeoutSeconds: 2 }, MAIN, false)).toEqual([201, undefined, 1])
+    expect(await cardsFor({ telegramChatId: '12345' }, MAIN)).toEqual([201, undefined, 1])
+  })
+
+  const outside = join(tmpHome, 'outside-check.sh')
+  const runs: Array<Record<string, unknown>> = [
+    { preCheck: 'check.sh' }, { preCheck: outside }, { type: 'command', command: 'echo x' }, { command: 'echo x' },
+    // a committed script is no exception
+    { preCheck: shipped }, { type: 'command', command: `bash ${shipped} 7` }, { command: shipped },
+    { targetSession: 'agent-lili' }, { schedule: '15 3 * * *', command: 'echo x' }, { preCheckTimeoutSeconds: 1 },
+  ]
+  const receivers: Array<Record<string, unknown>> = [{ telegramChatId: '12345' }, { channelProvider: 'slack' }, { command: 'echo x', telegramChatId: '12345' }]
+  const runsOwnCode = (changes: Record<string, unknown>) => 'command' in changes || 'preCheck' in changes
+  const approvals = () => (db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get() as { n: number }).n
+  // One filing on a fresh DB and task: what came back, and whether the owner was asked.
+  const outcomeOf = async (changes: Record<string, unknown>, auth: Record<string, unknown>) => {
+    writeFileSync(outside, SCRIPT)
+    db.initDatabase(':memory:')
+    rmSync(join(io.SCHEDULED_TASKS_DIR, TASK), { recursive: true, force: true })
+    io.writeScheduledTask(TASK, { description: 'd', prompt: 'check things', schedule: '0 3 * * *', agent: 'samu', enabled: true, type: 'task' })
+    writeScript(SCRIPT)
+    h.ownerTexts.length = 0
+    const before = task().contentHash
+    const r = await file(changes, auth)
+    await settle()
+    return { r, asked: h.ownerTexts.length > 0, changed: task().contentHash !== before }
+  }
+
+  it('another pane and the preCheck time limit: the main agent files them without the button, with an action-log row', async () => {
+    const free = runs.filter((c) => !runsOwnCode(c))
+    expect(free).toHaveLength(2)
+    for (const changes of free) {
+      const { r, asked, changed } = await outcomeOf(changes, MAIN)
+      expect([JSON.stringify(changes), r.status, r.body.outcome, asked, changed]).toEqual([JSON.stringify(changes), 201, 'applied', false, true])
+      expect(db.listActionLog(5)[0]).toMatchObject({ type: 'schedule', agent_id: MAIN_AGENT_ID, summary: expect.stringContaining('setting_internal_approvals') })
+    }
+  })
+
+  it('the same from a sub-agent is refused: nobody is asked, nothing is filed, the answer names the main agent', async () => {
+    for (const changes of [...runs, ...receivers, { agent: 'lili' }, { agent: 'all' }, { agent: MAIN_AGENT_ID, prompt: 'x' }]) {
+      const { r, asked, changed } = await outcomeOf(changes, SUB)
+      expect([JSON.stringify(changes), r.status, approvals(), asked, changed]).toEqual([JSON.stringify(changes), 403, 0, false, false])
+      expect(r.body.error).toContain(`send the change to ${MAIN_AGENT_ID}`)
+    }
+  })
+
+  it("a command, a preCheck and the receiver of a task's output keep the button for the main agent too, with other fields as well", async () => {
+    for (const changes of [...runs.filter(runsOwnCode), { schedule: '15 3 * * *', preCheck: 'check.sh' }, ...receivers]) {
+      const { r, asked, changed } = await outcomeOf(changes, MAIN)
+      expect([JSON.stringify(changes), r.status, r.body.outcome, db.getApproval(r.body.approvalId)?.status, asked, changed])
+        .toEqual([JSON.stringify(changes), 201, undefined, 'pending', true, false])
+    }
+  })
+
+  it("the shared token and the main agent's name are no proof: from another process the owner is asked", async () => {
+    h.fromMain = false
+    try {
+      for (const changes of [...runs, { agent: 'lili' }]) {
+        const { r, asked, changed } = await outcomeOf(changes, MAIN)
+        expect([JSON.stringify(changes), r.status, r.body.outcome, asked, changed]).toEqual([JSON.stringify(changes), 201, undefined, true, false])
+      }
+    } finally { h.fromMain = true }
+  })
+
+  it('a sub-agent keeping its own task as it is, and the main agent handing one over, need no button', async () => {
+    expect((await file({ agent: 'samu', schedule: '15 3 * * *' })).body.outcome).toBe('applied') // unchanged owner
+    expect(scheduleFieldsNeedingOwner({ changes: { agent: 'lili' } }, task() as never, true)).toEqual([])
+    expect(scheduleFieldsNeedingOwner({ changes: { agent: 'lili' } }, task() as never, false)).toEqual(['agent'])
+  })
+
+  it('a sub-agent may not rewrite the prompt of a task typed into a named pane', () => {
+    const cur = { ...task(), targetSession: 'agent-lili' } as never
+    expect(scheduleFieldsNeedingOwner({ changes: { prompt: 'x' } }, cur, false)).toEqual(['prompt'])
+    expect(scheduleFieldsNeedingOwner({ changes: { prompt: 'x' } }, cur, true)).toEqual([])
+    expect(scheduleFieldsNeedingOwner({ changes: { prompt: 'x' } }, task() as never, false)).toEqual([])
+  })
+
+  it('dropping a preCheck counts as setting one', async () => {
+    io.writeScheduledTask(TASK, { preCheck: 'check.sh' })
+    expect((await file({ preCheck: null })).status).toBe(403)
+    const r = await file({ preCheck: null }, MAIN)
+    expect([r.status, r.body.outcome, db.getApproval(r.body.approvalId)?.status, task().preCheck]).toEqual([201, undefined, 'pending', 'check.sh'])
+  })
+
+  it('no action-log row, no change; what the owner approved is written all the same', async () => {
+    db.getDb().exec('DROP TABLE action_log')
+    const before = task().contentHash
+    const r = await file({ schedule: '15 3 * * *' })
+    expect([r.status, r.body.outcome, task().contentHash === before]).toEqual([500, 'failed:500:action_log_not_written', true])
+    h.internal = 'ask'
+    const asked = await file({ schedule: '15 3 * * *' })
+    await approve(asked.body.approvalId, asked.body.contentHash)
+    expect(task().schedule).toBe('15 3 * * *')
+  })
+
+  it('a sub-agent still cannot change another agent\'s task', async () => {
+    io.writeScheduledTask(TASK, { agent: 'lili' })
+    expect((await file({ schedule: '15 3 * * *' })).status).toBe(403)
+  })
+
+  it('an error in the buttonless path asks the owner instead of leaving the request silent', async () => {
+    h.internal = { toString() { throw new Error('settings store down') } } as never
+    const r = await file({ schedule: '15 3 * * *' })
+    await settle()
+    expect([r.status, r.body.outcome, db.getApproval(r.body.approvalId)?.status, h.ownerTexts.length > 0]).toEqual([201, undefined, 'pending', true])
+  })
+
+  it('a change decided without the button but not applied is an error answer, not a 201', async () => {
+    // the setting is read after the filing: here the task is edited in between, so the consumer refuses
+    h.internal = { toString() { io.writeScheduledTask(TASK, { schedule: '0 1 * * *' }); return 'log' } } as never
+    const refused = await file({ schedule: '15 3 * * *' })
+    h.internal = 'log'
+    h.beforeApply = () => { throw new Error('disk full') }
+    const failed = await file({ schedule: '15 4 * * *' })
+    h.beforeApply = null
+    // the request is closed in between and the path throws: the owner is not asked about a request no longer open
+    h.internal = { toString() {
+      const open = db.getDb().prepare("SELECT id FROM approvals WHERE status = 'pending'").get() as { id: string }
+      db.resolveApproval(open.id, 'rejected', 'teszt')
+      throw new Error('settings store down')
+    } } as never
+    const closed = await file({ schedule: '15 5 * * *' })
+    await settle()
+    expect([refused, failed, closed].map((x) => [x.status, x.body.ok, x.body.outcome])).toEqual([
+      [409, undefined, 'refused:task_changed_since_proposal'], [500, undefined, 'failed:exception:disk full'], [500, undefined, 'unknown'],
+    ])
+    expect(h.ownerTexts).toEqual([])
+    expect(task().schedule).toBe('0 1 * * *')
+  })
+
+  it('any other value of the setting is ask, and the row of what the owner approved names neither the setting nor the requester', async () => {
+    for (const v of ['', 'ask', 'on']) {
+      h.internal = v
+      db.initDatabase(':memory:')
+      const r = await file({ timeoutMs: 5000 })
+      expect([v, r.body.outcome, db.getApproval(r.body.approvalId)?.status]).toEqual([v, undefined, 'pending'])
+      await approve(r.body.approvalId, r.body.contentHash)
+      expect(db.listActionLog(5)[0]).toMatchObject({ agent_id: null, summary: `update ${TASK} (approval:schedule_change): timeoutMs` })
+    }
   })
 })

@@ -573,6 +573,29 @@ describe('script parity with the store', () => {
     }
   })
 
+  // INTERNALAPPROVALS1222: the gate lets an internal Drive step through exactly when the store says "log".
+  it('the calendar-invite-gate.py INTERNAL_APPROVALS mirror (internal_approvals_log)', () => {
+    const K = 'INTERNAL_APPROVALS'
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'log' }, { K: ' LOG ' }, { K: 'ask' }, { K: 'on' }, { K: '' }]
+    const py = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("cig", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'print(m.internal_approvals_log())',
+    ].join('\n')
+    for (const ov of states) {
+      for (const env of [{}, { K: 'log' }] as Array<Record<string, string>>) {
+        const o = sub(ov, K)
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
+        const want = storeView(K, o, e).trim().toLowerCase() === 'log'
+        const root = install(o, e)
+        symlinkSync(join(ROOT, 'scripts'), join(root, 'scripts'))
+        const got = execFileSync('python3', ['-c', py, join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')], { encoding: 'utf-8' }).trim()
+        expect(got, JSON.stringify([o, e])).toBe(want ? 'True' : 'False')
+      }
+    }
+  })
+
   it('ledger-capture keeps the .env for ALLOWED_CHAT_ID (no registry key)', () => {
     const hook = join(ROOT, 'scripts', 'hooks', 'ledger-capture.py')
     const py = [
@@ -623,8 +646,9 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // DISCORDVOICE1204: a comment naming DISCORD_VOICE; the switch is read by scripts/patch-discord-plugin.py
     'scripts/install-voice.sh': 1,
     // GSETTINGGROMZO1220: the setting-propose usage names OWNER_DRIVE_FOLDER; the helper files a proposal, it never reads
-    // or writes the setting (the server checks the key). AGENTTOKENS1104: + AGENT_TOKENS_FOR in the same usage
-    'scripts/lib/marveen_api.py': 2,
+    // or writes the setting (the server checks the key). AGENTTOKENS1104: + AGENT_TOKENS_FOR in the same usage.
+    // INTERNALAPPROVALS1222: + the schedule-propose usage names INTERNAL_APPROVALS, the server alone reads it
+    'scripts/lib/marveen_api.py': 3,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

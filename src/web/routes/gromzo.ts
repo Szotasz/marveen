@@ -30,6 +30,7 @@ import type http from 'node:http'
 import { logger } from '../../logger.js'
 import { json, methodNotAllowed, readBody } from '../http-helpers.js'
 import { ownerCookieSession } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 
 /** The 403 body. Same code as auth.ts OWNER_SESSION_REQUIRED (the panel keys its
  *  sentence on it), but its own text: that one says the token works before the
@@ -635,7 +636,8 @@ async function handleAgents(ctx: RouteContext): Promise<boolean> {
       bodyName = n
     }
   }
-  if (!isOwnerSession(auth, req)) {
+  // switching an agent on still asks the owner in the Gromzo app (mxd's own consent)
+  if (!isOwnerSession(auth, req) && !mayActInternally(auth, req, 'gromzo_agents', `Gromzo agents: ${action ? `${action[2]} ${action[1]}` : 'list read'}`)) {
     logger.warn({ kind: auth?.kind, path }, 'gromzo agents: refused (needs the owner session)')
     json(res, OWNER_QR_SESSION_REQUIRED, 403)
     return true

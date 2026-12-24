@@ -213,13 +213,16 @@ export function scheduleUpdateProblem(data: ScheduleUpdate): { status: number; e
 }
 
 /** The PUT's write of an existing task, after its owner gate and value checks: refused on foreign files (409), else
- *  written and registered (500 when the registration failed). The schedule_change consumer applies through it too. */
-export function applyScheduleUpdate(name: string, data: ScheduleUpdate, source: string, opts: { preCheckSha256?: string; actor?: string | null } = {}): { status: number; body: Record<string, unknown> } {
+ *  written and registered (500 when the registration failed). The schedule_change consumer applies through it too.
+ *  logFirst (nobody pressed a button): the action-log row comes before the write, and without it nothing changes. */
+export function applyScheduleUpdate(name: string, data: ScheduleUpdate, source: string, opts: { preCheckSha256?: string; actor?: string | null; logFirst?: boolean } = {}): { status: number; body: Record<string, unknown> } {
   const foreign = foreignTaskBody(name)
   if (foreign) return { status: 409, body: foreign }
+  const record = () => recordAction('schedule', `update ${name} (${source}): ${Object.keys(data).sort().join(', ')}`, { schedule: name, action: 'update' }, opts.actor ?? null)
+  if (opts.logFirst && !record()) return { status: 500, body: { error: 'action_log_not_written' } }
   const written = writeScheduledTask(name, data)
   if (!registerWritten(name, source, written, opts)) return { status: 500, body: NOT_REGISTERED }
-  recordAction('schedule', `update ${name} (${source}): ${Object.keys(data).sort().join(', ')}`, { schedule: name, action: 'update' }, opts.actor ?? null)
+  if (!opts.logFirst) record()
   return { status: 200, body: { ok: true } }
 }
 
