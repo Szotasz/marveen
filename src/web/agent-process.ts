@@ -73,6 +73,7 @@ import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
 import { agentCanUseFile, atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
+import { dropOwnersParts, readClaudeJsonForAgent } from './per-user-claude-json.js'
 import { readyPerUserDir } from './per-user-config-dir.js'
 import { paneTyped } from './pane-text.js'
 import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } from './session-send-lock.js'
@@ -1092,6 +1093,10 @@ function writeStampedClaudeJson(path: string, data: unknown, perUserOwnDir: bool
   else atomicWriteFileSync(path, text, { mode: 0o600 })
 }
 
+function readStampedClaudeJson(path: string, perUser: boolean, perUserOwnDir: boolean): string {
+  return perUserOwnDir ? readClaudeJsonForAgent(path) : readAgentConfigFile(path, perUser)
+}
+
 /** Whether the launch runs a per-user agent on its OWN isolated dir; a configured dir is the operator's (STAMPMODE1224). */
 export function isPerUserOwnConfigDir(name: string, claudeConfigDir: string | null): boolean {
   return claudeConfigDir === agentIsolatedConfigDir(name) && readAgentRunAsUser(name) != null
@@ -1761,6 +1766,7 @@ function provisionIsolatedConfigDir(
           notInheritedOnSeed = dropped
           logNotInherited(name, 'seed', dropped)
         }
+        if (perUser) dropOwnersParts(seed, dotClaude)
         // The seed is a FULL copy of the shared config, so it carries the same
         // scope-collision risk as the gap-fill below: a shared entry whose name
         // the agent owns in its own .mcp.json would arrive at local scope and
@@ -1774,7 +1780,7 @@ function provisionIsolatedConfigDir(
         }
       } else {
         try {
-          const cur = JSON.parse(readAgentConfigFile(dotClaude, perUser)) as Record<string, unknown>
+          const cur = JSON.parse(readStampedClaudeJson(dotClaude, perUser, perUser)) as Record<string, unknown>
           let dirty = cfgShared && !agentCanUseFile(dotClaude)
           if (cur.hasCompletedOnboarding !== true) {
             cur.hasCompletedOnboarding = true
@@ -1918,7 +1924,7 @@ export function stampProjectTrustForDir(
   try {
     let data: Record<string, unknown> = {}
     if (existsSync(dotClaudePath)) {
-      data = JSON.parse(readAgentConfigFile(dotClaudePath, perUser)) as Record<string, unknown>
+      data = JSON.parse(readStampedClaudeJson(dotClaudePath, perUser, perUserOwnDir)) as Record<string, unknown>
     }
     const dirs = new Set<string>([projectDir])
     try { dirs.add(realpathSync(projectDir)) } catch { /* dir may not resolve yet */ }
@@ -1984,7 +1990,7 @@ export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string,
     // flags and its local-scope MCP servers (credentials included), and the
     // old "start fresh" silently destroyed all of them. The refusal lands in
     // the catch below: no stamp, a warn naming the file, and the file intact.
-    const data = readJsonObjectForWrite(dotClaudePath, perUser)
+    const data = readJsonObjectForWrite(dotClaudePath, (path) => readStampedClaudeJson(path, perUser, perUserOwnDir))
     const existing = (data.customApiKeyResponses && typeof data.customApiKeyResponses === 'object' && !Array.isArray(data.customApiKeyResponses))
       ? data.customApiKeyResponses as Record<string, unknown>
       : {}
@@ -2078,7 +2084,7 @@ export function buildCustomProviderLaunchEnv(agentName: string): CustomProviderL
 export function stampFableOverageConsent(dotClaudePath: string, perUser = false, perUserOwnDir = false): boolean {
   try {
     if (!existsSync(dotClaudePath)) return false
-    const data = JSON.parse(readAgentConfigFile(dotClaudePath, perUser)) as Record<string, unknown>
+    const data = JSON.parse(readStampedClaudeJson(dotClaudePath, perUser, perUserOwnDir)) as Record<string, unknown>
     const oauth = (data.oauthAccount && typeof data.oauthAccount === 'object' && !Array.isArray(data.oauthAccount))
       ? data.oauthAccount as Record<string, unknown>
       : null

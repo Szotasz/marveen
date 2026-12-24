@@ -3,13 +3,15 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, statSync, 
 import type * as Fs from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { EventEmitter } from 'node:events'
+import type { RouteContext } from '../web/routes/types.js'
 
 // STAMPMODE1224: what the router writes into a per-user agent's own config dir, the agent can read; and a file it could
 // not read never replaces the one it reads.
 let SANDBOX = ''
 let RUN_AS: string | null = 'svc-user'
 /** What a test does to the two calls on the opened file (null: the real call), and the files that are the agent's own. */
-const hooks: { chown: ((fd: number) => void) | null; gid: number | null; agents: string[] } = { chown: null, gid: null, agents: [] }
+const hooks: { chown: ((fd: number) => void) | null; gid: number | null; uid: number | null; agents: string[] } = { chown: null, gid: null, uid: null, agents: [] }
 vi.mock('node:fs', async (orig) => {
   const actual = await orig<typeof Fs>()
   return {
@@ -18,6 +20,7 @@ vi.mock('node:fs', async (orig) => {
     fstatSync: ((fd: number, opts?: Fs.StatSyncOptions) => {
       const st = actual.fstatSync(fd, opts as undefined)
       if (hooks.gid !== null) st.gid = hooks.gid
+      if (hooks.uid !== null) st.uid = hooks.uid
       return st
     }) as typeof actual.fstatSync,
     lstatSync: ((path: string, opts?: Fs.StatSyncOptions) => {
@@ -34,8 +37,14 @@ vi.mock('node:os', async (orig) => {
 })
 vi.mock('../web/agent-config.js', async (orig) => {
   const actual = await orig<typeof import('../web/agent-config.js')>()
-  return { ...actual, agentDir: (name: string) => join(SANDBOX, 'agents', name), readAgentRunAsUser: () => RUN_AS }
+  const dir = (name: string) => join(SANDBOX, 'agents', name)
+  return { ...actual, agentDir: dir, agentConfigRoot: dir, isKnownAgent: () => true, readAgentRunAsUser: () => RUN_AS, writeAgentCodeMode: () => {} }
 })
+// The marker lives in the install's own store: not written from here.
+vi.mock('../web/code-mode-caveats.js', async (orig) => ({ ...(await orig<typeof import('../web/code-mode-caveats.js')>()), syncCodeModeMarker: () => {} }))
+vi.mock('../web/mcp-inheritance.js', async (orig) => ({
+  ...(await orig<typeof import('../web/mcp-inheritance.js')>()), readInheritableMcpServerNames: () => new Set(['listed']),
+}))
 
 const { fchownSync: chownOpened, fstatSync: statOpened } = await vi.importActual<typeof Fs>('node:fs')
 const { writePerUserAgentFile } = await import('../web/atomic-write.js')
@@ -44,6 +53,7 @@ const {
   stampProjectTrustForDir, stampFableOverageConsent, stampCustomApiKeyApproval,
 } = await import('../web/agent-process.js')
 const { setCodeModeCaveats } = await import('../web/code-mode-caveats.js')
+const { tryHandleAgents } = await import('../web/routes/agents.js')
 
 const AGENT = 'svc'
 const cfg = () => join(SANDBOX, 'agents', AGENT, '.claude-config')
@@ -96,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   hooks.chown = null
   hooks.gid = null
+  hooks.uid = null
   hooks.agents = []
   rmSync(SANDBOX, { recursive: true, force: true })
 })
@@ -240,7 +251,7 @@ describe('the other writes into the config dir (STAMPMODE1224)', () => {
       ensureIsolatedChannelConfigDir(AGENT, null)
       for (const [, step] of STAMPS) step(join(cfg(), '.claude.json'), true, true)
     }
-    const read = () => USED.map((file) => readFileSync(join(cfg(), file), 'utf-8'))
+    const read = () => USED.map((file) => JSON.parse(readFileSync(join(cfg(), file), 'utf-8')))
     const each = (what: (path: string) => void) => { for (const file of USED) what(join(cfg(), file)) }
 
     it.each([['the router\'s own group', OWN_GID, 0o600], ['the router\'s own group, with its rights', OWN_GID, 0o660],
@@ -308,5 +319,138 @@ describe('the other writes into the config dir (STAMPMODE1224)', () => {
     expect(() => setCodeModeCaveats(dot, true, { groupShared: true })).toThrow()
     expect(snapshot(cfg())).toEqual(before)
     expect(existsSync(dot) && lstatSync(dot).isFile()).toBe(true)
+  })
+})
+
+describe('the owner\'s own parts of .claude.json (STAMPMODE1224)', () => {
+  const ROOT = '/srv/install-root', OWN = join('agents', AGENT)
+  const dot = () => join(cfg(), '.claude.json')
+  const OWNERS = {
+    kept: 1,
+    oauthAccount: { organizationUuid: 'o' },
+    primaryApiKey: 'made-up-key',
+    projects: {
+      '/home/owner/other': { mcpServers: { a: { env: { T: 'made-up-other' } } } },
+      [ROOT]: { mcpServers: { b: { env: { T: 'made-up-root' } } }, hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true },
+    },
+    githubRepoPaths: { 'o/r': ['/home/owner/made-up-repo'] },
+    summonSidKey: 'made-up-sid',
+    codeModeCaveatsAcceptedV1: true,
+    mcpServers: { listed: { command: 'inherited' }, unlisted: { command: 'made-up-unlisted' } },
+  }
+  /** Every value that is the owner's own. */
+  const THEIRS = ['made-up-key', 'made-up-other', 'made-up-root', 'made-up-repo', 'made-up-sid', 'made-up-unlisted']
+  const theirsIn = (text: string) => THEIRS.filter((value) => text.includes(value))
+  const content = () => JSON.parse(readFileSync(dot(), 'utf-8'))
+  function place(gid: number, rights: number, path = dot()): void {
+    writeFileSync(path, JSON.stringify(OWNERS, null, 2))
+    chownSync(path, -1, gid)
+    chmodSync(path, rights)
+  }
+
+  const provision = () => { ensureIsolatedChannelConfigDir(AGENT, null) }
+  const own = () => isPerUserOwnConfigDir(AGENT, cfg())
+  const trust = () => { stampProjectTrustForDir(dot(), join(SANDBOX, OWN), ROOT, RUN_AS !== null, own()) }
+  const consent = () => { stampFableOverageConsent(dot(), RUN_AS !== null, own()) }
+  const approve = () => { stampCustomApiKeyApproval(dot(), 'k'.repeat(30), RUN_AS !== null, own()) }
+  /** The owner's Code Mode switch on the dashboard: the status the route answers with. */
+  async function codeMode(on: boolean): Promise<number> {
+    const req = Object.assign(new EventEmitter(), { headers: {} })
+    let status = 0
+    const res = { writeHead(s: number) { status = s; return res }, end() {}, setHeader() {} }
+    const url = new URL(`http://localhost/api/agents/${AGENT}`)
+    process.nextTick(() => { req.emit('data', Buffer.from(JSON.stringify({ codeMode: on }))); req.emit('end') })
+    await tryHandleAgents({ req, res, path: url.pathname, method: 'PUT', url, auth: { kind: 'session' } } as unknown as RouteContext, SANDBOX)
+    return status
+  }
+  const WAYS: Array<[string, () => unknown]> = [
+    ['the update at the launch', provision], ['project trust', trust], ['overage consent', consent], ['API key approval', approve],
+    ['Code Mode on, from the dashboard', () => codeMode(true)], ['Code Mode off, from the dashboard', () => codeMode(false)],
+  ]
+  const CLOSED: Array<[string, number, number]> = [
+    ['0600', GROUP, 0o600], ['the router\'s own group', OWN_GID, 0o660], ['its group may only write it', GROUP, 0o624], ['everyone else may read it', GROUP, 0o604],
+  ]
+
+  it.each(WAYS.flatMap(([way, run]) => CLOSED.filter(([, gid, rights]) => gid === GROUP || rights !== 0o660 || GROUP !== OWN_GID)
+    .map(([was, gid, rights]) => [way, was, run, gid, rights] as const)))('%s, a closed file (%s): opened without them', async (_way, _was, run, gid, rights) => {
+    place(gid, rights)
+    await run()
+    expect(mode(dot())).toBe(0o660)
+    expect(theirsIn(readFileSync(dot(), 'utf-8'))).toEqual([])
+    expect(content()).toMatchObject({ kept: 1, oauthAccount: { organizationUuid: 'o' }, mcpServers: { listed: { command: 'inherited' } } })
+  })
+
+  it.each([['a new agent', false], ['an update', true]])('%s, the whole launch: at no moment is a file with them written, and its folder is trusted', (_n, old) => {
+    writeFileSync(join(SANDBOX, 'home', '.claude.json'), JSON.stringify(OWNERS))
+    if (old) place(GROUP, 0o600)
+    const written: string[] = []
+    hooks.chown = (fd) => {
+      for (const file of readdirSync(cfg())) if (file.startsWith('.claude.json.')) written.push(readFileSync(join(cfg(), file), 'utf-8'))
+      chownOpened(fd, -1, GROUP)
+    }
+    for (const step of [provision, trust, consent, approve]) step()
+    expect(written.length).toBeGreaterThanOrEqual(4)
+    expect(written.flatMap(theirsIn)).toEqual([])
+    const trusted = { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1 }
+    const { projects } = content()
+    expect(projects[join(SANDBOX, OWN)]).toEqual(trusted)
+    expect(projects[ROOT]).toEqual(trusted)
+    expect(content().mcpServers).toEqual({ listed: { command: 'inherited' } })
+  })
+
+  it.each([['its group can use it', () => place(GROUP, 0o660)], ['its group can read it', () => place(GROUP, 0o640)],
+    ['the agent\'s own', () => { place(GROUP, 0o600); hooks.uid = process.getuid!() + 1 }],
+    ...(GROUP === OWN_GID ? [] : [['everyone can read it', () => place(OWN_GID, 0o644)] as [string, () => void]]),
+  ] as Array<[string, () => void]>)('a file the agent reads already (%s) loses nothing', async (_n, make) => {
+    make()
+    for (const [, run] of WAYS.slice(0, 5)) await run()
+    const now = content()
+    expect(now).toMatchObject(OWNERS)
+    expect(now.customApiKeyResponses.approved).toEqual(['k'.repeat(20)])
+  })
+
+  it('a same-user agent\'s closed file loses nothing', async () => {
+    RUN_AS = null
+    place(GROUP, 0o600)
+    for (const [, run] of WAYS.slice(0, 5)) await run()
+    expect(content()).toMatchObject(OWNERS)
+    expect(mode(dot())).toBe(0o600)
+  })
+
+  it('a configured dir that is not the agent\'s own: closed, and nothing is lost', () => {
+    const dir = join(SANDBOX, 'configured'), path = join(dir, '.claude.json')
+    groupDir(dir)
+    place(GROUP, 0o600, path)
+    for (const [, step] of STAMPS) expect(step(path, true, isPerUserOwnConfigDir(AGENT, dir))).toBe(true)
+    expect(JSON.parse(readFileSync(path, 'utf-8'))).toMatchObject(OWNERS)
+    expect(mode(path)).toBe(0o600)
+  })
+
+  it.each(WAYS.flatMap(([way, run]) => REFUSED.map(([why, refuse]) => [way, why, run, refuse] as const)))('%s, %s: the closed file stays as it was', async (_way, _why, run, refuse) => {
+    place(GROUP, 0o600)
+    refuse()
+    const before = readFileSync(dot(), 'utf-8')
+    await run()
+    expect(readFileSync(dot(), 'utf-8')).toBe(before)
+    expect(mode(dot())).toBe(0o600)
+  })
+
+  it('the name says the agent\'s own file, the opened one is the router\'s closed one: it is asked about the opened one', () => {
+    place(GROUP, 0o600)
+    hooks.agents = [dot()]
+    trust()
+    expect(theirsIn(readFileSync(dot(), 'utf-8'))).toEqual([])
+  })
+
+  it.each([['a list', '["made-up-key"]'], ['not JSON', '{"primaryApiKey":"made-up-key"']])('%s in a closed file: it stays closed', async (_n, text) => {
+    writeFileSync(dot(), text, { mode: 0o600 })
+    for (const [, run] of WAYS) await run()
+    expect([readFileSync(dot(), 'utf-8'), mode(dot())]).toEqual([text, 0o600])
+  })
+
+  it('mcpServers that is not an object goes too', () => {
+    writeFileSync(dot(), '{"mcpServers":["made-up-unlisted"]}', { mode: 0o600 })
+    trust()
+    expect(content()).not.toHaveProperty('mcpServers')
   })
 })
