@@ -1,18 +1,33 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, lstatSync, symlinkSync, linkSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, lstatSync, statSync, symlinkSync, linkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { EventEmitter } from 'node:events'
+import type { RouteContext } from '../web/routes/types.js'
 
 // AGENTCFGLINKB1224: the launch steps after provisioning keep to a per-user agent's own regular files too.
 let SANDBOX = ''
 let RUN_AS: string | null = 'svc-user'
+let SAVED: boolean[] = []
 vi.mock('node:os', async (orig) => {
   const actual = await orig<typeof import('node:os')>()
   return { ...actual, homedir: () => join(SANDBOX, 'home') }
 })
 vi.mock('../web/agent-config.js', async (orig) => {
   const actual = await orig<typeof import('../web/agent-config.js')>()
-  return { ...actual, agentDir: (name: string) => join(SANDBOX, 'agents', name), readAgentRunAsUser: () => RUN_AS }
+  return {
+    ...actual,
+    agentDir: (name: string) => join(SANDBOX, 'agents', name),
+    agentConfigRoot: (name: string) => join(SANDBOX, 'agents', name),
+    isKnownAgent: () => true,
+    readAgentRunAsUser: () => RUN_AS,
+    writeAgentCodeMode: (_name: string, on: boolean) => { SAVED.push(on) },
+  }
+})
+// The marker lives in the install's own store: not written from here.
+vi.mock('../web/code-mode-caveats.js', async (orig) => {
+  const actual = await orig<typeof import('../web/code-mode-caveats.js')>()
+  return { ...actual, syncCodeModeMarker: () => {} }
 })
 vi.mock('../web/claude-plans.js', async (orig) => {
   const actual = await orig<typeof import('../web/claude-plans.js')>()
@@ -22,12 +37,23 @@ vi.mock('../web/claude-plans.js', async (orig) => {
 const {
   stripHookKeysFromOwnConfigDir, stampProjectTrustForDir, stampFableOverageConsent, stampCustomApiKeyApproval, sharedEnvAuthKeysCopiedTo,
 } = await import('../web/agent-process.js')
-const { setCodeModeCaveats } = await import('../web/code-mode-caveats.js')
+const { setCodeModeCaveats, CODE_MODE_CAVEAT_KEYS } = await import('../web/code-mode-caveats.js')
+const { tryHandleAgents } = await import('../web/routes/agents.js')
 
 const AGENT = 'svc', MARK = 'only-in-the-other-file'
 const cfg = () => join(SANDBOX, 'agents', AGENT, '.claude-config')
 const dot = () => join(cfg(), '.claude.json')
 const target = () => join(SANDBOX, 'other.json')
+/** The owner's Code Mode switch going off on the dashboard: the status the route answers with. */
+async function switchCodeModeOff(): Promise<number> {
+  const req = Object.assign(new EventEmitter(), { headers: {} })
+  let status = 0
+  const res = { writeHead(s: number) { status = s; return res }, end() {}, setHeader() {} }
+  const url = new URL(`http://localhost/api/agents/${AGENT}`)
+  process.nextTick(() => { req.emit('data', Buffer.from('{"codeMode":false}')); req.emit('end') })
+  await tryHandleAgents({ req, res, path: url.pathname, method: 'PUT', url, auth: { kind: 'session' } } as unknown as RouteContext, SANDBOX)
+  return status
+}
 const quiet = (run: () => unknown) => { try { run() } catch { /* a refusal is fine: the callers catch it */ } }
 
 /** Each step that reads .claude.json and writes it back, as the launch calls it. */
@@ -42,6 +68,7 @@ const CONTENT = JSON.stringify({ [MARK]: 1, oauthAccount: { organizationUuid: 'o
 beforeEach(() => {
   SANDBOX = mkdtempSync(join(tmpdir(), 'cfglinkb-'))
   RUN_AS = 'svc-user'
+  SAVED = []
   mkdirSync(join(SANDBOX, 'home', '.claude'), { recursive: true })
   mkdirSync(cfg(), { recursive: true })
 })
@@ -108,6 +135,23 @@ describe('the launch steps on a per-user agent config dir (AGENTCFGLINKB1224)', 
     symlinkSync(target(), join(cfg(), 'settings.json'))
     expect(stripHookKeysFromOwnConfigDir(AGENT, cfg())).toBe(true)
     expect(JSON.parse(readFileSync(join(cfg(), 'settings.json'), 'utf-8'))).toEqual({ [MARK]: 1 })
+  })
+
+  it.each(['config dir', '.claude.json'])('the dashboard Code Mode switch: a linked %s is dropped, the file behind it stays, the switch is saved', async (which) => {
+    const other = join(SANDBOX, 'other')
+    mkdirSync(other)
+    const behind = join(other, '.claude.json')
+    const content = JSON.stringify({ [MARK]: 1, ...Object.fromEntries(CODE_MODE_CAVEAT_KEYS.map((k) => [k, true])) })
+    writeFileSync(behind, content, { mode: 0o600 })
+    if (which === 'config dir') {
+      rmSync(cfg(), { recursive: true })
+      symlinkSync(other, cfg())
+    } else symlinkSync(behind, dot())
+    expect(await switchCodeModeOff()).toBe(200)
+    expect(SAVED).toEqual([false])
+    expect(readFileSync(behind, 'utf-8')).toBe(content)
+    expect(statSync(behind).mode & 0o777).toBe(0o600)
+    expect(lstatSync(which === 'config dir' ? cfg() : dot(), { throwIfNoEntry: false })).toBeUndefined()
   })
 
   it('the copied-key warning does not look through a link', () => {

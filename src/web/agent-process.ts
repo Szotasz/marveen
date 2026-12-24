@@ -1084,7 +1084,7 @@ function writeJsonAtomic(path: string, value: unknown, opts: { groupShared?: boo
 
 // AGENTCFGLINK1224: in a per-user agent's (runAsUser) config dir the router works on that agent's own regular files only,
 // never through a link. A same-user agent keeps the behaviour it had.
-function dropAgentConfigLinks(cfg: string, name: string): void {
+export function dropAgentConfigLinks(cfg: string, name: string): void {
   const own = ['settings.json', '.claude.json', INHERITED_MCP_FILE, 'plugins', 'plugins/known_marketplaces.json', 'plugins/installed_plugins.json']
   // A parent comes before what is in it.
   for (const path of [cfg, ...own.map((entry) => join(cfg, entry))]) {
