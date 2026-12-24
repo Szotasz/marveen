@@ -1,7 +1,7 @@
 // GAVATARPUSH1223: a new agent picture saved on the dashboard goes to Gromzo by itself. The save route is driven for
 // real (its folder is a temp one); mxd is a script of answers, with its own words: one picture per agent per minute,
 // then rate_limited (marveen-mxd main.rs avatar, agents_store.rs take_avatar). Never the real dash.sock.
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest'
 import type http from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,11 +25,21 @@ vi.mock('../web/telegram.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../web/telegram.js')>()),
   sendAvatarChangeMessage: vi.fn(async () => {}),
 }))
+// The reload after a switch (GAVATARADDWINDOW1223): mxd's status is the test's, and no agent restarts.
+const mxd = vi.hoisted(() => ({ up: true, restarted: [] as string[] }))
+vi.mock('../web/mxd-dash.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../web/mxd-dash.js')>()),
+  mxdDashCall: async () => { if (!mxd.up) throw new Error('reloading'); return { ok: true, running: true } },
+}))
+vi.mock('../web/agent-process.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../web/agent-process.js')>()),
+  restartAgentProcess: async (name: string) => { mxd.restarted.push(name); return { ok: true } },
+}))
 
 const { initDatabase } = await import('../db.js')
 const { MAIN_AGENT_ID } = await import('../config.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
-const { pushAvatarAfterAdd, pushSavedAvatar, setGromzoAgentDepsForTest } = await import('../web/routes/gromzo.js')
+const { pushAvatarAfterAdd, pushSavedAvatar, restartAfterMxdReload, setGromzoAgentDepsForTest } = await import('../web/routes/gromzo.js')
 const { MxdDashError } = await import('../web/mxd-dash.js')
 
 const png = (mark: string) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(mark)])
@@ -321,6 +331,19 @@ describe('the send after an add stops once the owner saved a picture', () => {
     expect(sent()).toEqual(['FOLDER', 'MIRA', 'FOLDER'])
   })
 
+  it('a second save while the first one\'s send still runs stops it too (Dani 52156)', async () => {
+    let release = () => {}
+    answer = (n) => (n === 1 ? new Promise((r) => { release = () => r({ ok: true, applied: true }) }) : { ok: true, applied: n > 2 })
+    push('FIRST')
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { interval: 2 })
+    await pushAvatarAfterAdd('zara', 0, 30)
+    push('SECOND')
+    await until(STOPPED)
+    release()
+    await until(SENT)
+    expect(sent()).toEqual(['FIRST', 'FOLDER', 'SECOND'])
+  })
+
   it('an add after the save sends the folder\'s picture again, as every add does', async () => {
     push('OWNER')
     await until(SENT)
@@ -328,6 +351,158 @@ describe('the send after an add stops once the owner saved a picture', () => {
     await pushAvatarAfterAdd('zara', 0, 5)
     await until('picture set on the agent')
     expect(sent()).toEqual(['OWNER', 'FOLDER', 'FOLDER'])
+  })
+})
+
+// GAVATARADDWINDOW1223 (Dani 52156): between the switch and mxd's answer after its reload the owner may save a picture,
+// and that send may fail there. The real waits run on fake timers.
+describe('a picture the owner saved while mxd reloads after the add', () => {
+  const RELOADING = { ok: false, error: 'not_running' }
+  const SET = { ok: true, applied: true }
+  const saveNow = (mark: string) => pushSavedAvatar('zara', OWNER as never, REQ, () => png(mark))
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+  beforeEach(() => {
+    vi.useFakeTimers()
+    flags.set('zara', true)
+    mxd.up = false
+    mxd.restarted = []
+    answer = () => (mxd.up ? SET : RELOADING)
+    setGromzoAgentDepsForTest({
+      call: async (r) => { calls.push(r as never); return answer(calls.length) },
+      agents: () => ['zara'],
+      readFlag: (s) => flags.get(s) ?? false,
+      readAvatar: () => ({ ok: true, bytes: png('FOLDER') }),
+    })
+  })
+  afterEach(async () => {
+    mxd.up = true
+    await vi.runAllTimersAsync()
+    vi.useRealTimers()
+  })
+  /** What mxd took, in order. */
+  const taken: string[] = []
+  const take = () => {
+    taken.length = 0
+    const said = answer
+    answer = async (n) => { const r = await said(n); if (r.ok === true) taken.push(sent()[n - 1]); return r }
+  }
+
+  it('it goes once mxd answers, and the folder never does', async () => {
+    take()
+    const add = restartAfterMxdReload('zara')
+    await pass(100)
+    saveNow('OWNER')
+    await pass(20_000)
+    expect(taken).toEqual([])
+    mxd.up = true
+    await pass(5_000)
+    await add
+    expect(taken).toEqual(['OWNER'])
+    expect(sent()).not.toContain('FOLDER')
+    expect(mxd.restarted).toEqual(['zara'])
+    await pass(200_000)
+    expect(taken).toEqual(['OWNER'])
+  })
+
+  it('mxd took it before it went down: neither goes again', async () => {
+    answer = (n) => (n === 1 || mxd.up ? SET : RELOADING)
+    const add = restartAfterMxdReload('zara')
+    saveNow('OWNER')
+    await pass(6_000)
+    mxd.up = true
+    await pass(5_000)
+    await add
+    await pass(200_000)
+    expect(sent()).toEqual(['OWNER'])
+  })
+
+  it('two saves meanwhile: the newer one goes', async () => {
+    take()
+    const add = restartAfterMxdReload('zara')
+    saveNow('ONE')
+    await pass(7_000)
+    saveNow('TWO')
+    await pass(7_000)
+    mxd.up = true
+    await pass(5_000)
+    await add
+    expect(taken).toEqual(['TWO'])
+  })
+
+  it('a try that hangs over the end of the reload is no last word', async () => {
+    take()
+    const said = answer
+    answer = (n) => (n < 3 ? RELOADING : n === 3 ? new Promise((r) => setTimeout(() => r({ ok: false, error: 'timeout' }), 10_000)) : said(n))
+    const add = restartAfterMxdReload('zara')
+    saveNow('OWNER')
+    await pass(5_000)
+    mxd.up = true
+    await pass(20_000)
+    await add
+    expect(taken).toEqual(['OWNER'])
+  })
+
+  it('switched off and on again: the end of the first reload does not end the wait for the second', async () => {
+    let takes = false
+    answer = () => (takes ? SET : RELOADING)
+    take()
+    mxd.up = true
+    const first = restartAfterMxdReload('zara')
+    await pass(1_000)
+    const second = restartAfterMxdReload('zara')
+    await pass(1_500) // the first one's look finds mxd still up; the second one's comes at 3 s
+    mxd.up = false
+    saveNow('OWNER')
+    await pass(20_000)
+    expect(taken).toEqual([])
+    takes = mxd.up = true
+    await pass(5_000)
+    await Promise.all([first, second])
+    expect(taken).toEqual(['OWNER'])
+  })
+
+  it('no save: the folder goes, as before', async () => {
+    take()
+    const add = restartAfterMxdReload('zara')
+    await pass(6_000)
+    mxd.up = true
+    await pass(5_000)
+    await add
+    expect(taken).toEqual(['FOLDER'])
+  })
+
+  it('a save that is not the owner\'s leaves the folder\'s picture on', async () => {
+    take()
+    const add = restartAfterMxdReload('zara')
+    pushSavedAvatar('zara', { kind: 'token', tokenAgent: 'zara', agent: 'zara' } as never, REQ, () => png('AGENT'))
+    mxd.up = true
+    await pass(5_000)
+    await add
+    expect(taken).toEqual(['FOLDER'])
+  })
+
+  it('switched off meanwhile: nothing goes', async () => {
+    take()
+    const add = restartAfterMxdReload('zara')
+    saveNow('OWNER')
+    await pass(6_000)
+    flags.set('zara', false)
+    mxd.up = true
+    await pass(5_000)
+    await add
+    await pass(200_000)
+    expect(taken).toEqual([])
+  })
+
+  it('mxd never comes back: the send ends with the usual line', async () => {
+    const add = restartAfterMxdReload('zara')
+    saveNow('OWNER')
+    await pass(100_000)
+    await add
+    expect(logged.filter((l) => l.includes('saved picture NOT sent to Gromzo'))).toHaveLength(1)
+    const before = calls.length
+    await pass(200_000)
+    expect(calls).toHaveLength(before)
   })
 })
 
