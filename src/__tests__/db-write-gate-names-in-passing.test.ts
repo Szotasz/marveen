@@ -133,6 +133,14 @@ describe('the schedule rule reads a use as the install-file rule does', () => {
     expect(scheduleSurfaceDeny(cmd.replaceAll('@', STORE))).toBe(true)
     expect(scheduleSurfaceDeny(cmd.replaceAll('@', '/tmp/x'))).toBe(false)
   })
+  // The shell gives a program its own path as `_` (measured: bash 3.2, zsh 5.9), so a reader beside an export stays free
+  it.each(['export A=1; ls @', 'ls @; export A=1; node w.js', 'set -a; A=1; ls @; node w.js', 'export _; ls @; node w.js'])('a reader beside an export: form %#', (cmd) => {
+    expect(scheduleSurfaceDeny(cmd.replaceAll('@', STORE))).toBe(false)
+  })
+  it.each(['export A=1; ls @; rm -r $_', 'ls @; export X=$_; node w.js', 'set -a; ls @; X=$_; node w.js', 'set -a; n=@; node w.js', 'set -a; ls ${n:=@} /tmp; node w.js'])('a name the program can read, beside an export: form %#', (cmd) => {
+    expect(scheduleSurfaceDeny(cmd.replaceAll('@', STORE))).toBe(true)
+    expect(scheduleSurfaceDeny(cmd.replaceAll('@', '/tmp/x'))).toBe(false)
+  })
 })
 
 describe('withoutNameSets', () => {

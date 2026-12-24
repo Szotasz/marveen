@@ -4982,8 +4982,8 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     if (cliOnly && (isRegistryCliRead(words, name) || isGitSourceCommand(words, name)) && pipesOnlyIntoSinks(segs, k, redirectsOk)) continue
     return true
   }
-  // A variable that carries a reference must not reach a program's environment.
-  if (tainted.size && wholeCommandExports(command)) return true
+  // A variable that carries a reference must not reach a program's environment (`_` never does: it is the program's own path there).
+  if ([...tainted].some((n) => n !== '_') && wholeCommandExports(command)) return true
   // The whole command references the surface but no single segment does: the
   // reference only exists across a boundary this parser drew. Fail closed.
   return !carried
