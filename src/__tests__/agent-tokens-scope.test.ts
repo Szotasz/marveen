@@ -860,6 +860,43 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expect((await call('PUT', `/api/messages/${nextMessageId() + 99}`, MAIN_TOKEN, { status: 'done' })).status).toBe(404)
   })
 
+  it('shared token PUT /api/messages/:id: a named caller that is not the recipient still closes it, and is logged', async () => {
+    const { logger } = await import('../logger.js')
+    const warn = vi.spyOn(logger, 'warn')
+    const mismatches = () => warn.mock.calls.map((c) => c[0] as unknown as Record<string, unknown>).filter((f) => f?.event === 'message-close-mismatch')
+    const close = async (token: string, headers: Record<string, string>, to = OTHER) => {
+      const m = createAgentMessage(MAIN_AGENT_ID, to, 'feladat')
+      const r = await fetch(`${origin}/api/messages/${m.id}`, {
+        method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ status: 'done', result: 'kesz', notify: false }),
+      })
+      expect(r.status).toBe(200)
+      expect(getAgentMessage(m.id)?.status).toBe('done')
+      return m.id
+    }
+    try {
+      await close(MAIN_TOKEN, {})
+      await close(MAIN_TOKEN, { 'X-Agent-Id': OTHER })
+      await close(agentTok, { 'X-Agent-Id': OTHER }, AGENT)
+      expect(mismatches()).toEqual([])
+      const id = await close(MAIN_TOKEN, { 'X-Agent-Id': AGENT })
+      expect(mismatches()).toEqual([{ event: 'message-close-mismatch', id, claimed: AGENT, to_agent: OTHER }])
+    } finally { warn.mockRestore() }
+  })
+
+  it('kanban notify-unblocked: an agent token sends the unblock notice of a closed card, as itself only', async () => {
+    const blocker = String((await call('POST', '/api/kanban', MAIN_TOKEN, { title: 'blokkolo' })).json.id)
+    const waiting = String((await call('POST', '/api/kanban', MAIN_TOKEN, { title: 'varakozo' })).json.id)
+    expect((await call('POST', `/api/kanban/${waiting}/blockers`, MAIN_TOKEN, { blockerId: blocker })).status).toBe(200)
+    // closed in the DB, the way the card script does it: no route has sent the notice yet
+    getDb().prepare("UPDATE kanban_cards SET status = 'done' WHERE id = ?").run(blocker)
+    const path = `/api/kanban/${blocker}/notify-unblocked`
+    expectBinding403(await call('POST', path, agentTok, { actor: MAIN_AGENT_ID }), 'notify as main')
+    const r = await call('POST', path, agentTok, { actor: AGENT })
+    expect(r.status).toBe(200)
+    expect(r.json.freed).toEqual([waiting])
+  })
+
   it('exact identity match: a padded name is refused; tool-log and skill-usage agent_id are bound', async () => {
     expectBinding403(await call('POST', '/api/memories', agentTok, { agent_id: ` ${AGENT} `, content: 'parnazott' }), 'padded agent_id')
     expectBinding403(await call('POST', '/api/tool-log', agentTok, { session_id: 's', tool_name: 'Bash', agent_id: MAIN_AGENT_ID }), 'tool-log as main')
@@ -1004,7 +1041,7 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['GET', '/api/kanban-projects'], ['POST', '/api/kanban'], ['PUT', '/api/kanban/abc123'],
   ['POST', '/api/kanban/abc123/claim'], ['POST', '/api/kanban/abc123/release'], ['POST', '/api/kanban/abc123/move'],
   ['POST', '/api/kanban/abc123/comments'], ['POST', '/api/kanban/abc123/archive'], ['POST', '/api/kanban/abc123/unarchive'],
-  ['POST', '/api/kanban/abc123/labels'], ['POST', '/api/kanban/abc123/blockers'],
+  ['POST', '/api/kanban/abc123/labels'], ['POST', '/api/kanban/abc123/blockers'], ['POST', '/api/kanban/abc123/notify-unblocked'],
   ['GET', '/api/board/cards'], ['POST', '/api/board/cards'], ['GET', '/api/board/cards/abc123'],
   ['POST', '/api/board/cards/abc123/comments'], ['POST', '/api/board/cards/abc123/move'], ['GET', '/api/board/report'],
   ['GET', '/api/memories'], ['GET', '/api/memories/42'], ['POST', '/api/memories'], ['PATCH', '/api/memories/42'], ['PUT', '/api/memories/42'],
@@ -1148,6 +1185,9 @@ describe('allowlist coverage and the measured replay', () => {
       ['POST', '/api/claude-plans'], ['POST', '/api/claude-plans/rotate'], ['GET', '/api/claude-plans/plan-a'],
       ['POST', '/api/agents/marveen/restart'], ['POST', '/api/skills'], ['POST', '/api/skills/propose/x'], ['POST', '/api/updates'],
       ['GET', '/api/updates/status'], ['GET', '/api/claude-plans/state/x'],
+      // AGENTTOKALLOW1224: under /api/messages only the listed routes; the dashboard's own two and any later one stay out
+      ['GET', '/api/messages/threads'], ['GET', '/api/messages/backlog'], ['GET', '/api/messages/later-route'], ['POST', '/api/messages/later-route'],
+      ['POST', '/api/messages/42'], ['PUT', '/api/messages'], ['PUT', '/api/messages/42/later-route'], ['DELETE', '/api/messages/42'],
     ]
     for (const [m, p] of outside) {
       const r = await gateStatus(m, p, agentTok, resolver, undefined, {})

@@ -408,12 +408,14 @@ export function isAgentVaultReadAllowed(agent: string, rawId: string, acl: Vault
 export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET'], pattern: /^\/api\/schedules(?:\/.*)?$/, why: 'read schedules; writes hit the schedule rule' },
   { methods: ['GET'], pattern: /^\/api\/task-runs$/, why: 'read the task run history of a time window (TASKRUNSWINDOW1214)' },
-  { methods: ['GET', 'POST', 'PUT'], pattern: /^\/api\/messages(?:\/.*)?$/, why: 'inter-agent messages: send (agent-msg.sh), read, write-back PUT /api/messages/:id (message-router contract)' },
+  // AGENTTOKALLOW1224: the routes agents use, one by one, so a route added under /api/messages is closed until it is listed.
+  { methods: ['GET', 'POST'], pattern: /^\/api\/messages$/, why: 'inter-agent messages: list, send (agent-msg.sh)' },
+  { methods: ['GET', 'PUT'], pattern: /^\/api\/messages\/\d+$/, why: 'one message: read, write-back (message-router contract)' },
   { methods: ['GET'], pattern: /^\/api\/kanban(?:\/.*)?$/, why: 'board and card reads' },
   { methods: ['GET'], pattern: /^\/api\/kanban-projects$/, why: 'board project list (read)' },
   { methods: ['POST'], pattern: /^\/api\/kanban$/, why: 'create card' },
   { methods: ['PUT'], pattern: /^\/api\/kanban\/[^/]+$/, why: 'update card' },
-  { methods: ['POST'], pattern: /^\/api\/kanban\/[^/]+\/(?:claim|release|move|comments|archive|unarchive|labels|blockers)$/, why: 'claim/release/move/comment/archive' },
+  { methods: ['POST'], pattern: /^\/api\/kanban\/[^/]+\/(?:claim|release|move|comments|archive|unarchive|labels|blockers|notify-unblocked)$/, why: 'claim/release/move/comment/archive, and the unblock notice after a close' },
   // The scoped board (board-access.ts). Only an agent board-access.json lists gets past the board gate in web.ts;
   // for such an agent the board gate closes the /api/kanban* entries above.
   { methods: ['GET', 'POST'], pattern: /^\/api\/board\/cards$/, why: 'scoped board: list / create visible cards' },
@@ -634,7 +636,7 @@ export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/claim$`), bodyFields: ['agent', 'actor'], why: 'a claim is taken by the caller' },
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/move$`), bodyFields: ['actor'], why: 'move actor is the caller' },
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/comments$`), bodyFields: ['author'], why: 'a comment is authored by the caller' },
-  { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/(?:archive|unarchive|labels|blockers)$`), bodyFields: ['actor'], why: 'audit actor is the caller' },
+  { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/(?:archive|unarchive|labels|blockers|notify-unblocked)$`), bodyFields: ['actor'], why: 'audit actor is the caller' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, bodyFields: ['agent_id'], why: 'tool-log rows are written as the caller' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, bodyFields: ['agent_id'], why: 'skill-usage rows are written as the caller' },
   { methods: ['POST'], pattern: /^\/api\/voice\/tts$/, rawCheck: ttsIdentityViolation,
