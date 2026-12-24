@@ -4749,13 +4749,18 @@ export function namesSetInPassing(words, own, bodies = []) {
   const set = [...text.matchAll(SET_IN_EXPANSION_RX)]
   if (LONG_EXPANSION_RX.test(text) || set.some((m) => /^!|P/.test(m[1] ?? ''))) return null
   const names = [...set.map((m) => m[2]), ...words.flatMap((w) => FILLED_BY.get(w.value) ?? [])]
-  const opt = words.findIndex((w, k) => (w.value.startsWith('-v') || w.dollar || w.dqDollar) && /(?:^|\/)printf$/.test(words[k - 1]?.value ?? ''))
-  if (opt === -1) return names
-  if (words[opt].dollar) return null // it may be the option and the name too
-  const next = NAME_WORD_RX.exec(words[opt + 1]?.value ?? '')
-  if (words[opt].dqDollar) return next ? [...names, next[1]] : names // the option or a format, one word either way
-  const to = words[opt].value === '-v' ? next : NAME_WORD_RX.exec(words[opt].value.slice(2))
-  return to ? [...names, to[1]] : null
+  const isOption = (w) => !!w && (w.value.startsWith('-v') || w.dollar || w.dqDollar)
+  let k = words.findIndex((w, i) => isOption(w) && /(?:^|\/)printf$/.test(words[i - 1]?.value ?? ''))
+  while (k !== -1 && isOption(words[k])) { // the option may stand more than once: every name counts
+    if (words[k].dollar) return null // it may be the option and the name too
+    const option = words[k].value.startsWith('-v') // else a word in double quotes: the option or a format
+    const glued = option && words[k].value !== '-v'
+    const to = NAME_WORD_RX.exec(glued ? words[k].value.slice(2) : words[k + 1]?.value ?? '')
+    if (to) names.push(to[1])
+    else if (option) return null
+    k += to && !glued ? 2 : 1
+  }
+  return names
 }
 // The names a `read` or `mapfile` at the end of a pipe fills with the words the stage before it prints
 export function namesReadFromPipe(segs, k, words) {

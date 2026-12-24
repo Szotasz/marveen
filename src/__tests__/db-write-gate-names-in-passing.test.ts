@@ -31,6 +31,8 @@ const SETS = [
   // zsh's flags, a list item, and an expansion that stands before or around another one
   'echo ${(L)n:=@}', 'echo ${=n:=@}', 'echo ${^^n:=@}', 'echo ${#n:=@}', 'echo ${n[1]:=@}',
   'echo ${a[0]} ${n[1]:=@}', 'm=${n:=@}', 'export m=${n:=@}', 'typeset n[1]=@', 'typeset n+=@',
+  // more than one name in one printf
+  'printf -v a -v n %s @', 'printf -va -vn %s @', 'printf -v a -vn %s @', 'printf -va -v n %s @', 'printf -v n -v a %s @', 'printf -v a %s ${n:=@}',
 ]
 describe('the name is judged as the path it holds', () => {
   SETS.forEach((set, k) => {
@@ -50,13 +52,13 @@ describe('the name is judged as the path it holds', () => {
     PATHS().forEach((p, i) => expect(deny(`${set.replaceAll('@', p)}; rm $n`, true), `path ${i}`).toBe(true))
   })
 
-  it.each(['printf -v $x %s @', 'echo ${!x:=@}', 'echo ${(P)x:=@}', 'export $x=@'])('a name the shell computes cannot be followed: form %#', (set) => {
+  it.each(['printf -v $x %s @', 'printf -v a -v $x %s @', 'printf -va -v"$x" %s @', 'printf -v"$x" %s @', 'echo ${!x:=@}', 'echo ${(P)x:=@}', 'export $x=@'])('a name the shell computes cannot be followed: form %#', (set) => {
     PATHS().forEach((p, i) => expect(deny(`x=n; ${set.replaceAll('@', p)}; rm $n`, true), `path ${i}`).toBe(true))
     expect(deny(`x=n; ${set.replaceAll('@', '/tmp/x')}; rm $n`, true)).toBe(false)
   })
 
   it.each(['read n <<< @', 'IFS= read -r n <<< @', 'X=1 read n <<< @', 'mapfile -t n <<< @', 'readarray -t n <<< @', 'set -A n @', 'print -v n @', 'strftime -s n @',
-    'X=1 printf -v n %s @', 'time printf -v n %s @', 'for i in ${n:=@}; do :; done', 'x=n; read $x <<< @'])('a builtin that fills a name: form %#', (set) => {
+    'X=1 printf -v n %s @', 'time printf -v n %s @', 'for i in ${n:=@}; do :; done', 'x=n; read $x <<< @', 'read $x <<E\n@\nE\n:', 'mapfile -t "$x" <<\'E\'\n@\nE\n:'])('a builtin that fills a name: form %#', (set) => {
     PATHS().forEach((p, i) => expect(deny(`${set.replaceAll('@', p)}; rm $n`, true), `path ${i}`).toBe(true))
     expect(deny(`${set.replaceAll('@', '/tmp/x')}; rm $n`, true)).toBe(false)
   })
@@ -147,6 +149,12 @@ describe('namesSetInPassing', () => {
     expect(namesSetInPassing(w('grep', '-v', 'n'), 'grep -v n')).toEqual([])
     expect(namesSetInPassing(w('/usr/bin/printf', '-vn', 'x'), '')).toEqual(['n'])
     expect(namesSetInPassing(w('printf', '-v'), '')).toBeNull()
+    expect(namesSetInPassing(w('gprintf', '-v', 'n'), '')).toEqual([])
+    expect(namesSetInPassing(w('printf', '-v', 'a', '-vb', '-v', 'c', '%s', '-v', 'd'), '')).toEqual(['a', 'b', 'c'])
+    expect(namesSetInPassing(w('printf', '-v', 'a', '-v'), '')).toBeNull()
+    expect(namesSetInPassing(w('printf', '-v', 'a', '%s', 'x'), '${b:=1}')).toEqual(['b', 'a'])
+    expect(namesSetInPassing([{ value: 'printf' }, { value: '$o', dqDollar: true }, { value: 'a' }, { value: '-v' }, { value: 'b' }], '')).toEqual(['a', 'b'])
+    expect(namesSetInPassing([{ value: 'printf' }, { value: '-va' }, { value: '$o', dollar: true }, { value: 'b' }], '')).toBeNull()
     expect(namesSetInPassing([{ value: 'printf' }, { value: '$o', dollar: true }, { value: 'n' }], '')).toBeNull()
     expect(namesSetInPassing([{ value: 'printf' }, { value: '$o', dqDollar: true }, { value: 'n' }], '')).toEqual(['n'])
     expect(namesSetInPassing([{ value: 'printf' }, { value: '$o', dqDollar: true }, { value: '/x' }], '')).toEqual([])
