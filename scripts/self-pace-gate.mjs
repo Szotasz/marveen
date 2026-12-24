@@ -2223,6 +2223,19 @@ export function heredocReadings(command) {
   return [...out]
 }
 
+// Every text the second readings lead to (a reading has second readings of its own), each distinct one once: several
+// readings reach one text in every order of them, and a gate that called itself on each reading judged it each time.
+// A text comes after its own readings, so the first denial is the same one as that recursion met. The `seen` set lives
+// as long as one walk, in which only the text changes: cwd, options and the case readings are the caller's.
+export function* everyReading(command, readings = altReadings, seen = new Set()) {
+  for (const r of readings(command)) {
+    if (seen.has(r)) continue
+    seen.add(r)
+    yield* everyReading(r, readings, seen)
+    yield r
+  }
+}
+
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
 // unresolved case (GATEBSNEWLINE1212).
 export function joinOrSpace(text) {
@@ -5202,11 +5215,12 @@ function scanDequoted(command, inherited) {
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-    for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
-      const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+    const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
+      const alt = judge({ ...toolInput, command: r })
       if (alt.deny) return alt
     }
-    return bothCaseReadings(() => decide(toolName, toolInput, opts), (r) => r.deny)
+    return judge(toolInput)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }

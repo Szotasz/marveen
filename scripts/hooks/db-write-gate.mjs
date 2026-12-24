@@ -63,7 +63,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import {
-  altReadings,
   bothCaseReadings,
   caseTracker,
   commandName,
@@ -71,6 +70,7 @@ import {
   substituteDefiniteCommand,
   dataResidue,
   definiteAssignments,
+  everyReading,
   expandBraces,
   expandHome,
   globMatchesName,
@@ -6261,11 +6261,12 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-    for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
-      const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+    const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
+      const alt = judge({ ...toolInput, command: r })
       if (alt.deny) return alt
     }
-    return bothCaseReadings(() => decide(toolName, toolInput, opts), (r) => r.deny)
+    return judge(toolInput)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
