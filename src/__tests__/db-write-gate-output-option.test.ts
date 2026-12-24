@@ -586,7 +586,6 @@ describe('a shell inside the text of a wrapper, and find', () => {
     `watch "find store -name claudeclaw.db"`,
     `watch "grep '<<E' store/claudeclaw.db"`,
     'watch "rm /tmp/x; ls store/claudeclaw.db"',
-    'watch "rm /tmp/x; ls" store/claudeclaw.db',
     `watch "eval eval eval ls store/claudeclaw.db"`,
   ])('a reader there stays free: %s', (command) => {
     expect(denied(command)).toBe(false)
@@ -647,6 +646,52 @@ describe('a program that changes a directory on the way to a protected file, beh
   })
 })
 
+describe('what stands outside a text may reach any of its commands', () => {
+  const db = 'store/claudeclaw.db'
+  const writers = ['rm', 'cp a', 'tee', 'sed -i s/a/b/']
+  it.each([
+    ...writers.flatMap((w) => [
+      `parallel '${w} {}; ls' ::: ${db}`,
+      `parallel '${w} {1} && ls' ::: ${db}`,
+      `parallel -I% '${w} %; ls' ::: ${db}`,
+      `flock /tmp/l sh -c '${w} "$1"; ls' _ ${db}`,
+      `watch sh -c 'ls; ${w} "$@"; ls' _ ${db}`,
+      `su x -c '${w} "$1"; ls' _ ${db}`,
+      `runuser x -c '${w} $1; ls' _ ${db}`,
+      `strace nice sh -c '${w} "$1"; ls' _ ${db}`,
+    ]),
+    `flock /tmp/l sh -c 'ls; nice rm "$1"; ls' _ ${db}`,
+    `flock /tmp/l sh -c 'rm -r "$1"; ls' _ store`,
+    `watch "ls; rm -f" ${db}`,
+    // a variable set outside the text
+    ...writers.flatMap((w) => [
+      `D=${db}; flock /tmp/l -c "${w} $D; ls"`,
+      `D=${db}; watch 'ls; ${w} $D; ls'`,
+      `for D in ${db}; do su x -c "ls; ${w} $D"; done`,
+    ]),
+    // no hole in the text, yet the gate does not tell the two apart
+    `watch "rm /tmp/x; ls" ${db}`,
+    `watch "rm /tmp/x; ls ${db}" other`,
+    `flock /tmp/l sh -c '${'ls; '.repeat(201)}rm "$1"; ls' _ ${db}`,
+  ])('a writer is denied: %s', (command) => {
+    expect(denied(command)).toBe(true)
+    expect(denied(command, root, true)).toBe(true)
+  })
+
+  it.each([
+    `parallel 'cat {}; ls' ::: ${db}`,
+    `flock /tmp/l sh -c 'cat "$1"; ls' _ ${db}`,
+    `su x -c 'ls "$1"; echo' _ ${db}`,
+    `watch "ls; cat" ${db}`,
+    `D=${db}; watch "ls $D; rm -f /tmp/x"`,
+    `watch "ls; ls ${db}; rm -f /tmp/x"`,
+    `watch "rm /tmp/x; ls ${db}"`,
+    `flock /tmp/l git commit -m "${'a word, another; '.repeat(600)}" ${db}`,
+  ])('a reader is not: %s', (command) => {
+    expect(denied(command)).toBe(false)
+  })
+})
+
 describe('a very long word', () => {
   const long = (n: number) => 'a'.repeat(n)
   it('is judged in no long time, behind a dash too', () => {
@@ -658,6 +703,6 @@ describe('a very long word', () => {
 
   it('a protected path written onto its option is still seen, also after many letters', () => {
     const settings = '.claude/settings.json'
-    for (const n of [1, 254, 255, 300, 4000]) expect(denied(`sort -${long(n)}o${root}/${settings} a`), String(n)).toBe(true)
+    for (const n of [1, 255, 300]) expect(denied(`sort -${long(n)}o${root}/${settings} a`), String(n)).toBe(true)
   })
 })

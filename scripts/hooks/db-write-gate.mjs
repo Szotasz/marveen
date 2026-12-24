@@ -1946,14 +1946,20 @@ function readBehind(words, bsd, open = true) {
   if (rest.length > OPEN_WORDS) return [...found, UNREAD]
   for (let i = 1; i < rest.length; i++) {
     const text = shellText(rest[i])
-    // the words after a text belong to its last command (`watch 'ls; cp a' b`); readText judges the others
-    const command = text === null ? rest.slice(i) : [...wordsOf(shellSegments(text)?.at(-1)?.own ?? text), ...rest.slice(i + 1)]
-    // a path is most often an operand here (flock's lock file, the database a reader is given), so it is judged by its last
-    // part alone, `$X/db` too. Every word is tried, so a further wrapper of this kind needs no turn of its own.
-    const last = command.length ? wordName(command[0]) : ''
-    if (last) command[0] = { ...command[0], value: last, dollar: command[0].dollar && !PLAIN_VARS_RX.test(command[0].value) }
-    found.push({ command: last ? command : null, outs: [], texts: [] }, ...(text === null ? [] : readText(text)))
-    if (last) found.push(...readBehind(command, bsd, false))
+    // readText judges a text by itself. What stands outside it may reach any of its commands: the words after it
+    // (`sh -c 'rm "$1"; ls' _ f`, `parallel 'rm {}; ls' ::: f`), or a variable set before (`D=f; watch "rm $D; ls"`).
+    const after = rest.slice(i + 1)
+    const commands = text === null ? [rest.slice(i)]
+      : (shellSegments(text)?.map((s) => s.own) ?? [text]).filter((own) => after.length || own.includes('$')).map((own) => [...wordsOf(own), ...after])
+    if (text !== null) found.push(...readText(text))
+    for (const command of commands) {
+      // a path is most often an operand here (flock's lock file, the database a reader is given), so it is judged by its last
+      // part alone, `$X/db` too. Every word is tried, so a further wrapper of this kind needs no turn of its own.
+      const last = command.length ? wordName(command[0]) : ''
+      if (!last) continue
+      command[0] = { ...command[0], value: last, dollar: command[0].dollar && !PLAIN_VARS_RX.test(command[0].value) }
+      found.push({ command, outs: [], texts: [] }, ...readBehind(command, bsd, false))
+    }
   }
   return found
 }
