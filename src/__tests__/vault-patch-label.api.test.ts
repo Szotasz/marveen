@@ -29,7 +29,7 @@ vi.mock('../logger.js', () => ({
 const savedEnvDir = process.env.CLAUDECLAW_ENV_DIR
 process.env.CLAUDECLAW_ENV_DIR = STORE
 const { tryHandleConnectors } = await import('../web/routes/connectors.js')
-const { listSecrets } = await import('../web/vault.js')
+const { listSecrets, setSecret } = await import('../web/vault.js')
 
 type Auth = RouteContext['auth']
 const AUTH: Auth = { kind: 'token' }
@@ -182,7 +182,8 @@ describe('PATCH /api/vault/:id refuses what it cannot rename', () => {
 
   it('403 for an ssh-key- id, even when the secret exists', async () => {
     const sshId = 'ssh-key-patch-test'
-    await create(sshId, 'ssh original')
+    // POST /api/vault refuses this id, so the entry is put in through the vault module.
+    setSecret(sshId, 'ssh original', VALUE)
     const res = await patch(sshId, { label: 'renamed' })
     expect(res.statusCode).toBe(403)
     // GET /api/vault hides ssh-key-* entries, so read the vault module's own listing.

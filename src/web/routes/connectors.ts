@@ -18,7 +18,7 @@ import { mayActAsOwner, refuseOwner } from './auth.js'
 import { mayActInternally, setAsideDeleted } from '../internal-approvals.js'
 import { getExternalProjectPaths, addExternalProjectPath, removeExternalProjectPath, getGitHubRepos, installGitHubRepo, removeGitHubRepo, updateGitHubRepo, detectRequiredEnvVars, parseRunScriptsFlag } from '../dashboard-settings.js'
 import { listSecrets, setSecret, getSecret, deleteSecret, updateSecretLabel, normalizeVaultLabel, VAULT_LABEL_MAX_LENGTH } from '../vault.js'
-import { logVaultRead, isSshPrivateKeyId, isWebLoginSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
+import { claimedAgentOf, logVaultRead, isSshPrivateKeyId, isWebLoginSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
 import {
   getBindings, addBinding, removeBinding, removeBindingsForSecret,
   syncSecret, syncAllBindings, scanMcpConfigs, unsyncBinding,
@@ -853,6 +853,14 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   const agentApiKeyWriteRefused = (id: string): boolean => AGENT_API_KEY_ID.test(id) && !mayActAsOwner(ctx.auth, req)
   // VAULTWRITEGATE1204: replacing a secret that already exists needs the owner; a new id stays open to the fleet.
   const overwriteRefused = (id: string): boolean => listSecrets().some((s) => s.id === id) && !mayActAsOwner(ctx.auth, req)
+  // SSHKULCSIRO923: the SSH key pool alone writes ssh-key-* entries (vault-ssh.ts, vault-ssh-keys.ts), so the generic
+  // writers take no such id, new or stored, not from the owner either. The row says who tried and where, never the value.
+  const sshKeyWriteRefused = (id: string): boolean => {
+    if (!isSshPrivateKeyId(id)) return false
+    logger.warn({ event: 'vault-write-refused', id: id.trim(), ...principalOf(ctx.auth), claimed: claimedAgentOf(ctx.auth), path, reason: 'ssh-key' }, 'vault: a generic write to an SSH private key was refused')
+    json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
+    return true
+  }
 
   if (path === '/api/vault' && method === 'GET') {
     // ssh-key-* entries are managed exclusively via the SSH key pool
@@ -866,6 +874,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { id, label, value } = JSON.parse(body.toString()) as { id: string, label: string, value: string }
     if (!id?.trim() || !value) { json(res, { error: 'id and value required' }, 400); return true }
+    if (sshKeyWriteRefused(id)) return true
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
     if (agentApiKeyWriteRefused(id.trim())) {
       refuseOwner(res, 'Storing an agent API key needs the dashboard login (an owner session): it decides which Console account the agent runs on.')
@@ -1143,6 +1152,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         targets: Array<{ mcpFilePath: string, serverName: string }>
       }>
     }
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && sshKeyWriteRefused(imp.vaultId))) return true
     // MAINAUTH1107: an import names its vault id freely, so it is the same write door as POST /api/vault.
     if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && agentApiKeyWriteRefused(imp.vaultId.trim()))) {
       refuseOwner(res, 'Importing into an agent API key needs the dashboard login (an owner session).')
