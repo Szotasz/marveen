@@ -3629,13 +3629,17 @@ export function shellWords(text) {
 // of these (`/usr/bin/curl`). `./curl`, `/tmp/cat`, `$X/curl`, a relative path:
 // not trusted -> commandName returns '' -> neither form matches -> deny.
 const SYSTEM_BIN_DIRS = ['/usr/bin/', '/bin/', '/usr/local/bin/', '/usr/sbin/', '/sbin/', '/opt/homebrew/bin/']
+// The GNU tools Homebrew installs beside the system's own, under a g (`grm`, `gsed`): the ones that write, under their plain name.
+const GNU_NAMES = new Set(['chmod', 'chown', 'cp', 'dd', 'find', 'install', 'ln', 'mv', 'rm', 'rmdir', 'sed', 'shred', 'sort',
+  'tar', 'tee', 'touch', 'truncate', 'uniq', 'unlink'])
+const plainName = (name) => (name.startsWith('g') && GNU_NAMES.has(name.slice(1)) ? name.slice(1) : name)
 export function commandName(words) {
   const w = words[0]
   if (!w || w.dollar || w.value.includes('$')) return ''
   const v = w.value
-  if (!v.includes('/')) return v // bare name
+  if (!v.includes('/')) return plainName(v) // bare name
   const base = v.slice(v.lastIndexOf('/') + 1)
-  return SYSTEM_BIN_DIRS.some((d) => v === d + base) ? base : ''
+  return SYSTEM_BIN_DIRS.some((d) => v === d + base) ? plainName(base) : ''
 }
 
 // curl's option grammar, as far as this gate needs it. An option not listed
