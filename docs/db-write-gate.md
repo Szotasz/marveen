@@ -22,7 +22,9 @@
 2. a file-level write of `store/claudeclaw.db` (and its `-wal`, `-shm`, `-journal`), an output option of `git`, `sort`,
    `curl`, `wget` or `base64` that names it included, a writer behind a wrapper (`timeout`, `nice`, `env`, `xargs`,
    `arch`, `lockf`, ...) or an assignment, the text a wrapper hands to a shell included (`watch`, `flock -c`), with the code
-   that text hands to a further shell (`sh -c`, `eval`, a here-string), the file a wrapper itself writes (`time -o`,
+   that text hands to a further shell (`sh -c`, `eval`, a here-string), the words a shell's text takes by position
+   (`$1`, `"$@"` behind `sh -c`, `bash -s`, `su -c`, `set --`, and GNU parallel's `:::`) put in their places (a word the
+   command does not spell out is not known here), the file a wrapper itself writes (`time -o`,
    `script`), and `find` with `-delete` or an option that writes a file (`-fprint`, `-fls`, ...); more than 200 words behind
    a wrapper whose options the gate does not list (`flock`, `strace`, ...) are not read, the line is denied. The same
    wrappers and texts are looked through for a program that changes a directory holding a protected path (rule 3);
