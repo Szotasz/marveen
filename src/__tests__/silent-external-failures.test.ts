@@ -120,7 +120,7 @@ describe('readJsonObjectForWrite never clobbers an existing config', () => {
       expect(src, f).not.toMatch(/catch \{ \/\* start fresh if file is corrupt \*\/ \}/)
     }
     const proc = read('src/web/agent-process.ts')
-    expect(proc).toContain('const data = readJsonObjectForWrite(dotClaudePath)')
+    expect(proc).toContain('const data = readJsonObjectForWrite(dotClaudePath, perUser)')
     expect(proc).toContain('const existing = readJsonObjectForWrite(mcpJsonPath)')
     expect(read('src/web/fleet-transfer.ts')).toContain('const overrides = readJsonObjectForWrite(overridesPath)')
     expect(read('src/web/routes/schedules.ts')).toContain('config = readJsonObjectForWrite(configPath)')

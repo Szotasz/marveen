@@ -71,7 +71,7 @@ import {
 import { readClaudePlansState } from './claude-plans-state.js'
 import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
-import { atomicWriteFileSync, writeMcpJsonFile, tightenMcpJsonMode } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
 import { paneTyped } from './pane-text.js'
 import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } from './session-send-lock.js'
@@ -1084,7 +1084,7 @@ function writeJsonAtomic(path: string, value: unknown, opts: { groupShared?: boo
 
 // AGENTCFGLINK1224: in a per-user agent's (runAsUser) config dir the router works on that agent's own regular files only,
 // never through a link. A same-user agent keeps the behaviour it had.
-function dropAgentConfigLinks(cfg: string, name: string): void {
+export function dropAgentConfigLinks(cfg: string, name: string): void {
   const own = ['settings.json', '.claude.json', INHERITED_MCP_FILE, 'plugins', 'plugins/known_marketplaces.json', 'plugins/installed_plugins.json']
   // A parent comes before what is in it.
   for (const path of [cfg, ...own.map((entry) => join(cfg, entry))]) {
@@ -1092,16 +1092,6 @@ function dropAgentConfigLinks(cfg: string, name: string): void {
     rmSync(path, { force: true })
     logger.warn({ name, path }, 'isolated-config: dropped an unexpected link in a per-user agent\'s config dir (AGENTCFGLINK1224)')
   }
-}
-
-function readAgentConfigFile(path: string, perUser: boolean): string {
-  if (!perUser) return readFileSync(path, 'utf-8')
-  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
-  try {
-    const st = fstatSync(fd)
-    if (!st.isFile() || st.nlink !== 1) throw new Error('not the agent\'s own regular file')
-    return readFileSync(fd, 'utf-8')
-  } finally { closeSync(fd) }
 }
 
 // MCPWRITEGATE1104 D4: which servers of an isolated .claude.json the dashboard copied from the shared config. Kept in
@@ -1356,7 +1346,7 @@ export function sharedEnvAuthKeysCopiedTo(name: string): string[] {
   if (!shared.length) return []
   let own: unknown
   try {
-    own = (JSON.parse(readFileSync(join(cfg, 'settings.json'), 'utf-8')) as { env?: unknown }).env
+    own = (JSON.parse(readAgentConfigFile(join(cfg, 'settings.json'), readAgentRunAsUser(name) != null)) as { env?: unknown }).env
   } catch {
     return []
   }
@@ -1377,12 +1367,16 @@ const OWN_CONFIG_DIR_STRIPPED_KEYS = ['hooks', 'disableAllHooks'] as const
 // when the file was rewritten.
 export function stripHookKeysFromOwnConfigDir(name: string, configDir: string): boolean {
   const own = agentIsolatedConfigDir(name)
+  const perUser = readAgentRunAsUser(name) != null
+  // A configured dir skips provisioning, so the own dir's links are dropped here, before the real paths are compared
+  // (AGENTCFGLINKB1224).
+  if (perUser) dropAgentConfigLinks(own, name)
   let same = false
   try { same = realpathSync(configDir) === realpathSync(own) } catch { same = false }
   if (!same) return false
   const path = join(own, 'settings.json')
   let parsed: unknown
-  try { parsed = JSON.parse(readFileSync(path, 'utf-8')) } catch { return false }
+  try { parsed = JSON.parse(readAgentConfigFile(path, perUser)) } catch { return false }
   if (!isPlainObject(parsed)) return false
   const dropped = OWN_CONFIG_DIR_STRIPPED_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(parsed, k))
   if (dropped.length === 0) return false
@@ -1888,11 +1882,12 @@ export function stampProjectTrustForDir(
   dotClaudePath: string,
   projectDir: string,
   toplevel: string | null = installRootTrustKey(),
+  perUser = false,
 ): boolean {
   try {
     let data: Record<string, unknown> = {}
     if (existsSync(dotClaudePath)) {
-      data = JSON.parse(readFileSync(dotClaudePath, 'utf-8')) as Record<string, unknown>
+      data = JSON.parse(readAgentConfigFile(dotClaudePath, perUser)) as Record<string, unknown>
     }
     const dirs = new Set<string>([projectDir])
     try { dirs.add(realpathSync(projectDir)) } catch { /* dir may not resolve yet */ }
@@ -1949,7 +1944,7 @@ export function stampProjectTrustForDir(
 // (empirically verified from the 2.1.222 binary: `function Jne(e){return
 //  e.trim().slice(-20)}`). Pre-seeding this entry before spawn makes the CLI
 // treat the key as already approved. Idempotent; atomic 0600 write.
-export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string): boolean {
+export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string, perUser = false): boolean {
   const suffix = apiKey.trim().slice(-20)
   if (!suffix) return false
   try {
@@ -1958,7 +1953,7 @@ export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string)
     // flags and its local-scope MCP servers (credentials included), and the
     // old "start fresh" silently destroyed all of them. The refusal lands in
     // the catch below: no stamp, a warn naming the file, and the file intact.
-    const data = readJsonObjectForWrite(dotClaudePath)
+    const data = readJsonObjectForWrite(dotClaudePath, perUser)
     const existing = (data.customApiKeyResponses && typeof data.customApiKeyResponses === 'object' && !Array.isArray(data.customApiKeyResponses))
       ? data.customApiKeyResponses as Record<string, unknown>
       : {}
@@ -2049,10 +2044,10 @@ export function buildCustomProviderLaunchEnv(agentName: string): CustomProviderL
 // the runtime dialog-answer backstop (dismissModelConsentDialogIfPresent)
 // covers that first session and this stamp catches up on the next launch.
 // Write is atomic and change-only, mirroring ensureSharedClaudeOnboarded.
-export function stampFableOverageConsent(dotClaudePath: string): boolean {
+export function stampFableOverageConsent(dotClaudePath: string, perUser = false): boolean {
   try {
     if (!existsSync(dotClaudePath)) return false
-    const data = JSON.parse(readFileSync(dotClaudePath, 'utf-8')) as Record<string, unknown>
+    const data = JSON.parse(readAgentConfigFile(dotClaudePath, perUser)) as Record<string, unknown>
     const oauth = (data.oauthAccount && typeof data.oauthAccount === 'object' && !Array.isArray(data.oauthAccount))
       ? data.oauthAccount as Record<string, unknown>
       : null
@@ -3944,15 +3939,20 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // otherwise). Without it a fresh install's first launch of each agent
     // parks on the "Do you trust the files in this folder?" dialog -- see
     // stampProjectTrustForDir.
+    // A per-user agent can write its config dir: these steps work on its own regular file only (AGENTCFGLINKB1224).
+    const perUserConfig = claudeConfigDir !== null && readAgentRunAsUser(name) != null
     stampProjectTrustForDir(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
       dir,
+      undefined,
+      perUserConfig,
     )
     // Same target file: pre-acknowledge the Fable usage-credit consent so the
     // model-switch dialog (default: Sonnet) never renders -- see
     // stampFableOverageConsent for the drift root-cause chain.
     stampFableOverageConsent(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
+      perUserConfig,
     )
     // Pre-approve ANTHROPIC_API_KEY for x-api-key custom providers so the
     // "Detected a custom API key" TUI prompt never blocks a --channels agent.
@@ -3960,6 +3960,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       stampCustomApiKeyApproval(
         claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
         customApiKeyForApproval,
+        perUserConfig,
       )
     }
     // APIKEYSCOPE1107: the API key's approval stamp, so the "Detected a custom API key" prompt (default No) never
@@ -3985,7 +3986,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         logger.error({ name, keyMode }, 'API key approval would land in the shared ~/.claude.json on a subscription install -- agent NOT started')
         return { ok: false, error: 'API key approval refused for the shared ~/.claude.json' }
       }
-      stampCustomApiKeyApproval(target, stampKey)
+      stampCustomApiKeyApproval(target, stampKey, perUserConfig)
     }
     const claudeConfigEnv = claudeConfigDir ? `export CLAUDE_CONFIG_DIR="${claudeConfigDir}" && ` : ''
     // VOICETOKENLEAK1101 PR-A0: scripts/marveen-api.sh reads the agent's OWN token when it has one (AGENT_TOKENS).

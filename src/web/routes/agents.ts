@@ -164,6 +164,7 @@ import {
   explicitConfigDirLacksOwnLogin,
   FLEET_OAUTH_TOKEN_PATH,
   readSubAgentAuthAdvice,
+  dropAgentConfigLinks,
 } from '../agent-process.js'
 import { checkMainAuthSwitch, MAIN_AUTH_SWITCH_FIELDS } from '../main-auth-switch.js'
 import {
@@ -3358,7 +3359,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         }
       }
       try {
-        setCodeModeCaveats(join(agentIsolatedConfigDir(name), '.claude.json'), data.codeMode === true, { groupShared: readAgentRunAsUser(name) != null })
+        const ownConfigDir = agentIsolatedConfigDir(name)
+        const perUser = readAgentRunAsUser(name) != null
+        if (perUser) dropAgentConfigLinks(ownConfigDir, name)
+        setCodeModeCaveats(join(ownConfigDir, '.claude.json'), data.codeMode === true, { groupShared: perUser })
       } catch (err) {
         logger.warn({ err, name }, 'codeMode: the isolated .claude.json could not be updated')
         json(res, { error: 'codeMode: the agent\'s isolated .claude.json could not be updated' }, 500)

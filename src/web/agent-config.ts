@@ -3,7 +3,7 @@ import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSyn
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { PROJECT_ROOT, MAIN_AGENT_ID, DEFAULT_AGENT_MODEL } from '../config.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
 import { readEnvFile } from '../env.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { parseExtraChannels, wantsGromzo } from './agent-extra-channels.js'
@@ -107,11 +107,11 @@ export function redactJsonParseMessage(message: string): string {
   return pos ? `SyntaxError ${pos[0]}` : 'SyntaxError (excerpt omitted)'
 }
 
-export function readJsonObjectForWrite(path: string): Record<string, unknown> {
+export function readJsonObjectForWrite(path: string, perUser = false): Record<string, unknown> {
   if (!existsSync(path)) return {}
   let raw: string
   try {
-    raw = readFileSync(path, 'utf-8')
+    raw = readAgentConfigFile(path, perUser)
   } catch (err) {
     logger.warn({ path, err: (err as Error)?.message }, 'JSON config exists but cannot be read -- refusing to overwrite it')
     throw new Error(`${path} exists but cannot be read; refusing to overwrite it`)
