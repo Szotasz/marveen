@@ -7,7 +7,8 @@
 // Source code, build artefacts, OAuth tokens, and machine-specific paths are
 // NOT included -- those come from a normal `npm ci && npm run build` install.
 
-import { engineBoundaryPath, exportBoundaryConfig, importBoundary, readEngineBoundaryStore, withoutBoundaryKeys, writeEngineBoundaryRecord, type BoundaryRecord } from './agent-engine-boundary.js'
+import { engineBoundaryPath, exportBoundaryConfig, hasCodexTrace, importBoundary, readEngineBoundaryStore, withoutBoundaryKeys, writeEngineBoundaryRecord, type BoundaryRecord } from './agent-engine-boundary.js'
+import { codexLaunchFilePath, removeCodexLaunchFile } from './agent-engine.js'
 import {
   existsSync, readFileSync, readdirSync, statSync,
 } from 'node:fs'
@@ -1339,6 +1340,14 @@ function boundaryRecordFor(name: string): BoundaryRecord | undefined {
   return Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
 }
 
+/** Whether a plain Claude agent imported under this name must wait for the owner: a Codex agent ran here under it, or
+ *  the record it replaces waits already (an earlier import removed the launch file that showed it). */
+function importedClaudeWaits(name: string, dir: string): boolean {
+  const store = readEngineBoundaryStore() // an unreadable one stops the import before its first write
+  const waits = store.ok && Object.hasOwn(store.agents, name) && store.agents[name].pending?.includes('engine')
+  return waits || hasCodexTrace(name, dir)
+}
+
 function planAgentFiles(agent: AgentExport, plan: FilePlan, boundary: Map<string, BoundaryRecord | null>): void {
   // B1: names already validated by validateNames() before this is called
   const dir = safeJoin(AGENTS_BASE_DIR, agent.name)
@@ -1347,7 +1356,7 @@ function planAgentFiles(agent: AgentExport, plan: FilePlan, boundary: Map<string
 
   // CODEXCONFHATAR1212: the boundary keys never land in the file; the record goes to the store after the import.
   const split = importBoundary(agent.config && typeof agent.config === 'object' && !Array.isArray(agent.config) ? agent.config : {})
-  boundary.set(agent.name, split.record)
+  boundary.set(agent.name, split.record ?? (importedClaudeWaits(agent.name, dir) ? { engine: 'claude', pending: ['engine'], origin: 'import' } : null))
   planWrite(join(dir, 'agent-config.json'), JSON.stringify(split.fileConfig, null, 2), plan)
   if (agent.claudeMd) planWrite(join(dir, 'CLAUDE.md'), agent.claudeMd, plan)
   if (agent.soulMd) planWrite(join(dir, 'SOUL.md'), agent.soulMd, plan)
@@ -1536,6 +1545,7 @@ export function importFleet(
     for (const step of [...plan, ...lastPlan]) if ('path' in step) undo.remember(step.path)
     if (sourceAgentId) undo.remember(ENV_FILE_PATH)
     if (boundary.size > 0) undo.remember(engineBoundaryPath())
+    for (const name of boundary.keys()) undo.remember(codexLaunchFilePath(name))
 
     runFilePlan(plan, undo)
 
@@ -1753,6 +1763,10 @@ export function importFleet(
       for (const [name, record] of boundary) {
         writeEngineBoundaryRecord(name, record)
         if (record?.pending?.length) boundaryPending.push(name)
+        // After the record: until then the launch file is what makes the agent wait for the owner. An overrides agent's
+        // next start writes a new one.
+        undo.touch(codexLaunchFilePath(name))
+        removeCodexLaunchFile(name)
       }
       if (boundaryPending.length) {
         applyWarnings.push(`Engine boundary waits for the owner's confirmation: ${boundaryPending.join(', ')}`)
