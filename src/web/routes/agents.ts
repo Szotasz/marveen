@@ -3344,6 +3344,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const ownerSet = data.engine !== undefined || data.codexConfigDir !== undefined || data.codexIdentity !== undefined
       writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
+      // Only the overrides identity has a launch file. The switch is saved by now, so a failure here is only logged.
+      if (nextEngineConfig.engine !== 'codex' || nextEngineConfig.codexIdentity !== 'overrides') {
+        try { removeCodexLaunchFile(name) } catch (err) { logger.error({ err, name }, 'Codex launch file not removed after the engine switch') }
+      }
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
     } else if (data.codexModel !== undefined || data.codexEffort !== undefined || data.codexBinary !== undefined) {
       if (data.codexBinary !== undefined && isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its codexBinary' }, 409); return true }
