@@ -836,6 +836,25 @@ describe('codexWebSearch', () => {
     } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 
+  it('a create with the switch on asks the version too: an older or unreadable Codex refuses it and creates nothing', async () => {
+    const create = () => request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay', codexWebSearch: true })
+    const store = engineBoundaryPath(join(sandbox, 'store'))
+    try {
+      for (const bad of ['0.177.3', null]) {
+        codexIs(bad)
+        const before = existsSync(store) ? readFileSync(store, 'utf-8') : null
+        const refused = await create()
+        expect(refused.status).toBe(409)
+        expect(refused.body).toMatchObject({ code: 'codex_too_old', needed: '0.177.4', version: bad })
+        expect(existsSync(agentDir(NAME))).toBe(false)
+        expect(existsSync(store) ? readFileSync(store, 'utf-8') : null).toBe(before)
+      }
+      codexIs('0.177.4')
+      expect((await create()).status).toBe(200)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
   it('what others write while the version is asked is kept; an agent deleted meanwhile is not made again', async () => {
     try {
       expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
