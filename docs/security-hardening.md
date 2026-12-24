@@ -540,8 +540,9 @@ Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai
 two logged-in browser servers `Claude_Browser` and `claude-in-chrome`,
 and since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest),
 and since ENVSUFFIX1215 a second account of the mail, calendar or Drive server wired under a suffixed name
-(`mcp__gmail-erik__...`, `mcp__google-drive-erik__...`, `mcp__google-calendar-erik__...`)
-(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+)__.*`):
+(`mcp__gmail-erik__...`, `mcp__google-drive-erik__...`, `mcp__google-calendar-erik__...`),
+and since DESKTOPLEASE1206 the `marveen-desktop` proxy (a leased desktop's screen and window text)
+(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+|marveen-desktop)__.*`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is
