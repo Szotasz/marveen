@@ -8,11 +8,11 @@ import {
   type Memory, type MemoryRow, type Approval,
 } from '../../db.js'
 import { MAIN_AGENT_ID, OLLAMA_URL, MEMORY_IMPORT_CATEGORIZE_MODEL, APP_TZ, MEMORY_CONTENT_FILTER_STRICT_COMMANDS } from '../../config.js'
-import { createHash } from 'crypto'
 import { readAutonomyLevel } from '../autonomy-level.js'
 import { internalApprovalsLogOnly, mainSessionInLogMode } from '../internal-approvals.js'
 import { recordAction } from '../../action-log.js'
-import { approvalWindowSeconds, fileServerApproval } from './approvals.js'
+import { approvalWindowSeconds, fileServerApproval, gromzoInstallDeps, repostServerApproval } from './approvals.js'
+import { memoryDeleteAnchor, memoryVersion } from '../memory-delete-spec.js'
 import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import { detectHomoglyphs, formatHomoglyphWarning } from '../../homoglyph.js'
@@ -145,12 +145,7 @@ export const STRICT_COMMAND_PATTERNS = [
 // row within seconds used to lose one edit silently -- last writer wins, and
 // nothing told the loser. updated_at alone cannot serve as the version: it has
 // one-second resolution, so two writes in the same second compare equal.
-// MARVEENGAPS1020 (a): what a data_delete approval is bound to. The memory id
-// and its content version: an edit after the approval makes the anchor differ,
-// and the approval no longer deletes the edited row.
-export function memoryDeleteAnchor(id: number, content: string | null | undefined): string {
-  return createHash('sha256').update(`memory-delete\n${id}\n${memoryVersion(content)}`).digest('hex')
-}
+export { memoryVersion }
 
 // An open request for the same anchor (pending, or approved, unused and inside
 // the consume window) is answered again instead of filing a second one, so a
@@ -185,10 +180,6 @@ export function memoryDeleteDescription(row: MemoryRow, caller: string | undefin
     `Kezdete: "${snippet}${row.content.length > 160 ? '...' : ''}"`,
     `Kérte: ${caller || 'ismeretlen hívó'}. A törlés a verziókat is viszi, nem visszaállítható.`,
   ].join(' ')
-}
-
-export function memoryVersion(content: string | null | undefined): string {
-  return createHash('sha256').update(content ?? '').digest('hex').slice(0, 16)
 }
 
 // NFD + strip combining marks: "utasítást" -> "utasitast". Hungarian o-double-
@@ -1006,7 +997,9 @@ Respond ONLY with JSON, nothing else:
       const anchor = memoryDeleteAnchor(id, before.content)
       const approvalId = url.searchParams.get('approval_id')
       if (!approvalId) {
-        const approval = openDeleteApproval(anchor) ?? fileServerApproval({
+        const open = openDeleteApproval(anchor)
+        if (open) repostServerApproval(open)
+        const approval = open ?? fileServerApproval({
           agent_id: ctx.auth?.agent || 'unknown',
           category: 'data_delete',
           action_description: (lang) => memoryDeleteDescription(before, ctx.auth?.agent, lang),
@@ -1020,7 +1013,7 @@ Respond ONLY with JSON, nothing else:
           level: deleteLevel.level,
           how_to_proceed: approval.status === 'approved'
             ? `Jóváhagyva. Ugyanez a kérés ?approval_id=${approval.id} paraméterrel törli; az azonosító egyszer használható.`
-            : `A törlés jóváhagyásra vár (Dashboard -> Jóváhagyások, id: ${approval.id}). Jóváhagyás után ugyanez a kérés ?approval_id=${approval.id} paraméterrel törli; az azonosító egyszer használható, és csak erre az emlékre, ebben a tartalmi állapotban érvényes.`,
+            : `A törlés jóváhagyásra vár (${gromzoInstallDeps.gromzoSource() !== null ? 'a gazda Gromzo-appjában' : 'Dashboard -> Jóváhagyások'}, id: ${approval.id}). Jóváhagyás után ugyanez a kérés ?approval_id=${approval.id} paraméterrel törli; az azonosító egyszer használható, és csak erre az emlékre, ebben a tartalmi állapotban érvényes.`,
         }, 409)
         return true
       }

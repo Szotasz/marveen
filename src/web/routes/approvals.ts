@@ -1,5 +1,6 @@
 import { GROMZO_KINDS, postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, verifyGateFiling, type GateFilingResult, type VerifiedPermissionChange } from '../permission-change-spec.js'
+import { DATA_DELETE_CATEGORY } from '../memory-delete-spec.js'
 import { SLACK_APP_SCOPES_OP } from '../slack-app-scopes.js'
 import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
 import { getSecret } from '../vault.js'
@@ -75,6 +76,8 @@ const OWN_FILING_PATH: ReadonlyMap<string, string> = new Map([
 
 /** GROMZOPERMCHG1217: what the requester reads when its category has no Gromzo card (Hungarian: the agents read it). */
 export const NO_GROMZO_CARD_NOTE = 'A kérés beérkezett, de a gazda Gromzo-appjában NEM jelenik meg: ennek a kategóriának nincs Gromzo-kártyája. Ne várj Gromzo-döntésre; ha sürgős, szólj a fő ügynöknek.'
+/** The same for a data_delete filed here (slice 2): only a memory delete, filed by its own route, has a card. */
+export const DATA_DELETE_NO_CARD_NOTE = 'A kérés beérkezett, de a gazda Gromzo-appjában NEM jelenik meg: az itt beadott törlési kérésnek nincs Gromzo-kártyája. Ne várj Gromzo-döntésre: a fő ügynök kérdezze meg a gazdát. Emlék törlését ne itt kérd, hanem így: DELETE /api/memories/<id>.'
 
 const AUTONOMY_CONFIG_PATH = join(PROJECT_ROOT, 'store', 'autonomy-config.json')
 
@@ -668,11 +671,19 @@ export function fileServerApproval(params: {
     timeout_at: computeTimeoutAt(params.category, undefined),
     content_hash: params.content_hash,
   })
+  // GROMZOPERMCHG1217 (slice 2): a kind with a Gromzo card also goes to the owner's app, as an agent-filed one does.
+  const gromzoPost = Object.hasOwn(GROMZO_KINDS, approval.category) ? startGromzoPost(permissionChangeGromzoPoster, approval, lang) : undefined
   // serverFiled: the description is the server's own words, so the reaction path may show it (APPROVALSLACK1030 (2)).
-  notifyOwner(approval, null, true, lang)
+  notifyOwner(approval, null, true, lang, gromzoPost)
   notifyMainAgent(approval)
   logger.info({ id: approval.id, agent_id: approval.agent_id, category: approval.category }, 'Approval request filed by the server')
   return approval
+}
+
+/** An open server-filed request handed back to its requester: its Gromzo card is posted again when it never went out. */
+export function repostServerApproval(approval: Approval): void {
+  if (approval.status !== 'pending' || !Object.hasOwn(GROMZO_KINDS, approval.category)) return
+  repostIfNeverPosted(permissionChangeGromzoPoster, approval, (reactionDeps.lang ?? approvalTextLang)())
 }
 
 /** APPROVALSLACK1030 (2) and B: the owner's Slack reactions and typed replies, read by the server (idle while both switches are off). */
@@ -1067,6 +1078,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `category ${category.trim()} is reserved for the server; it is filed by ${ownPath}` }, 403)
       return true
     }
+    // Slice 2 (Samu 54965): a data_delete with a hash can delete a memory, so the server files it and words it. One
+    // without a hash deletes nothing by itself (another kind of data, the owner's answer kept as a row): filed as before.
+    if (category.trim() === DATA_DELETE_CATEGORY && typeof content_hash === 'string') {
+      json(res, { error: 'category data_delete with a content_hash is reserved for the server; it is filed by DELETE /api/memories/<id>' }, 403)
+      return true
+    }
     if (typeof action_description !== 'string' || !action_description.trim()) {
       json(res, { error: 'action_description is required' }, 400)
       return true
@@ -1253,8 +1270,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     logger.info({ id, agent_id, category, chatApprovedMessageId, forAgent }, chatApprovedMessageId != null ? 'Approval created as already approved in chat' : 'Approval request created')
     // GROMZOPERMCHG1217: an open request of a category without a Gromzo card says so to its requester, on an install
     // that has Gromzo. Only added fields: the status and the row's own fields stay as they were.
-    const noCard = chatApprovedMessageId == null && !Object.hasOwn(GROMZO_KINDS, approval.category) && gromzoInstallDeps.gromzoSource() !== null
-    json(res, noCard ? { ...approval, gromzo_card: 'not_supported', gromzo_note: NO_GROMZO_CARD_NOTE } : approval, 201)
+    const dataDelete = approval.category === DATA_DELETE_CATEGORY
+    const noCard = chatApprovedMessageId == null && (dataDelete || !Object.hasOwn(GROMZO_KINDS, approval.category)) && gromzoInstallDeps.gromzoSource() !== null
+    json(res, noCard ? { ...approval, gromzo_card: 'not_supported', gromzo_note: dataDelete ? DATA_DELETE_NO_CARD_NOTE : NO_GROMZO_CARD_NOTE } : approval, 201)
     return true
   }
 

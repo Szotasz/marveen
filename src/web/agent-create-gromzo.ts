@@ -35,6 +35,7 @@ import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
 import { SETTING_CHANGE_CATEGORY, renderSettingChange, settingChangeTitle, verifiedSettingChange } from './setting-change-spec.js'
 import { SKILL_APPROVE_CATEGORY, skillApproveCardText } from './skill-approve-spec.js'
 import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText, driveFolderRemoveTitle, verifiedDriveFolderAllow } from './drive-folder-allow-spec.js'
+import { DATA_DELETE_CATEGORY, memoryDeleteCardText } from './memory-delete-spec.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody, verifiedScheduleChangeText } from './schedule-change-spec.js'
 import { storedScheduleChangeDetail } from './schedule-change-detail.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
@@ -60,6 +61,8 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   drive_folder_allow: { kind: DRIVE_FOLDER_ALLOW_CATEGORY, gate: DRIVE_FOLDER_ALLOW_CATEGORY, label: DRIVE_FOLDER_ALLOW_CATEGORY, notDone: 'a lista NEM változott', title: { hu: 'Drive-lista bővítése', en: 'Extend a Drive list' } },
   // GSCHEDCHGKIND1223: also approved elsewhere (the dashboard, the Telegram bot), so not Gromzo-only; the consumer writes the task
   schedule_change: { kind: SCHEDULE_CHANGE_CATEGORY, gate: SCHEDULE_CHANGE_CATEGORY, label: SCHEDULE_CHANGE_CATEGORY, notDone: 'az ütemezett feladat NEM változott', title: { hu: 'Ütemezett feladat módosítása', en: 'Change a scheduled task' } },
+  // GROMZOPERMCHG1217 (slice 2): a memory delete, filed by the server; DELETE /api/memories/:id spends the approval
+  data_delete: { kind: DATA_DELETE_CATEGORY, gate: DATA_DELETE_CATEGORY, label: DATA_DELETE_CATEGORY, notDone: 'az emlék NEM törlődött', title: { hu: 'Emlék végleges törlése', en: 'Delete a memory for good' } },
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -121,6 +124,12 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
   if (approval.category === DRIVE_FOLDER_ALLOW_CATEGORY) {
     // rendered again from the verified stored spec, never from the approval row's description
     const text = driveFolderAllowCardText(approval, lang)
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return text ? text + (deadline ? `\n\n${deadline}` : '') : null
+  }
+  if (approval.category === DATA_DELETE_CATEGORY) {
+    // the memory is read now and must still hash to the request's content hash
+    const text = memoryDeleteCardText(approval, lang)
     const deadline = decisionDeadline(deadlineAt, lang)
     return text ? text + (deadline ? `\n\n${deadline}` : '') : null
   }
