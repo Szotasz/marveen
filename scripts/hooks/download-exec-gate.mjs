@@ -432,7 +432,7 @@ const PNPM_VALUE = words('-C --dir -F --filter --loglevel --registry --package')
 const BUN_VALUE = words('--cwd --registry --omit -F --filter --cache-dir --backend --package')
 const PIP_VALUE = words(`-d --dest --destination-dir --destination-directory -w --wheel-dir -o --output -r --requirement -c --constraint -e --editable -i --index-url --extra-index-url -f --find-links -t
   --target --prefix --root --python -p -C --config-settings --abi --all-releases --build-constraint --cache-dir --cert
-  --client-cert --default-timeout --exists-action --group --implementation --keyring-provider --local-log --log --log-file
+  --client-cert --default-timeout --exclude-newer --exclude-newer-package --exists-action --group --implementation --keyring-provider --local-log --log --log-file
   --no-binary --only-binary --only-final --platform --progress-bar --proxy --pypi-url --python-version --refresh-package
   --report --requirements-from-script --resume-retries --retries --root-user-action --source --source-dir
   --source-directory --src --timeout --trusted-host --upgrade-strategy --uploaded-prior-to --use-deprecated --use-feature`)
