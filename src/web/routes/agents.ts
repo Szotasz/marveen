@@ -3405,7 +3405,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           logger.error({ name }, 'package agent CLAUDE.md saved, but the fleet-roster block could not be written back')
         }
       }
-      if (nextEngineConfig.engine === 'codex') syncCodexInstructions(configRoot)
+      if (nextEngineConfig.engine === 'codex') syncCodexInstructions(configRoot, { profile: nextEngineConfig.codexSandbox })
       // A stale dashboard-editor buffer can carry a pre-federation snapshot
       // (or a block from a since-disabled state): reconcile the managed
       // federation section right after the write, not just at boot -- the

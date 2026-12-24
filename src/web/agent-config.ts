@@ -1492,3 +1492,15 @@ export function readAgentEngineConfigSafe(name: string): AgentEngineConfig {
     return { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
   }
 }
+
+/** Whether the server reads this agent's CLAUDE.md only as a plain file: a codexSandbox=relay agent, and one whose
+ *  engine the owner's store does not tell (unreadable, or waiting for the owner). Never the main agent. */
+export function readsPlainFilesOnly(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  try {
+    const config = readAgentEngineConfig(name)
+    return config.codexSandbox === 'relay' || !!config.pending?.length
+  } catch {
+    return true
+  }
+}
