@@ -28,7 +28,7 @@
 // Gromzo-only, and its consumer applies the change.
 // GROMZOPERMCHG1217 (slice 3): a category without a kind of its own goes out as the plain card (plain-approval-spec.ts),
 // bound to the server's own hash of the request (db.ts plainCardHash), not to the requester's content_hash.
-import { decideApproval, getApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, OWN_CARD_CATEGORIES, isPlainCardCategory, plainCardHash, STANDING_DECISION_CATEGORIES, GROMZO_DECISION_RESOLVER, unwatchedStandingGromzoPosts, standingApprovalSince, type Approval } from '../db.js'
+import { decideApproval, getApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, markApprovalGromzoPostChecked, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, OWN_CARD_CATEGORIES, isPlainCardCategory, plainCardHash, STANDING_DECISION_CATEGORIES, GROMZO_DECISION_RESOLVER, unwatchedStandingGromzoPosts, standingApprovalSince, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
@@ -286,7 +286,10 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     const r = attached && !refused ? attached : await postDecision(deps.call, approval.id, k.kind, fields, expiresIn)
     if (!r.ok) {
       logger.warn({ approvalId: approval.id, code: r.code }, `${label}: mxd refused the Gromzo approval row (the dashboard decides)`)
-      deps.alert(`[${label}] Az mxd visszautasította a Gromzo-jóváhagyás kiküldését (${r.code}), ezért a kérés (${approval.id}) nem jelent meg a Gromzo-appban. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}`)
+      // GROMZOWATCHROT1224: mxd has no room for one more card, so filing a Gromzo-only request again does not help yet
+      const noRoom = r.code === 'full' && GROMZO_ONLY_APPROVAL_CATEGORIES.has(approval.category)
+        ? ' Az mxd-ben betelt a kártyák helye: amíg nem szabadul fel, ez a kérés sehol nem hagyható jóvá, és újra beadni is csak utána érdemes.' : ''
+      deps.alert(`[${label}] Az mxd visszautasította a Gromzo-jóváhagyás kiküldését (${r.code}), ezért a kérés (${approval.id}) nem jelent meg a Gromzo-appban. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}${noRoom}`)
       return 'refused'
     }
     recordApprovalGromzoPost(approval.id, r.hash, specHash)
@@ -329,6 +332,11 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
   }
   for (const row of pendingApprovalGromzoPosts()) {
     const id = row.approval_id
+    // GROMZOWATCHROT1224: first, whatever comes of the row, so none stays at the head of the next round (unknown category,
+    // unreachable mxd). A failed mark costs the row its turn order only, never its reading.
+    try { markApprovalGromzoPostChecked(id) } catch (err) {
+      logger.warn({ approvalId: id, err: err instanceof Error ? err.message : String(err) }, 'the Gromzo watcher could not mark a row as checked; it is read all the same')
+    }
     const k = gromzoKindOf(row.category)
     // a row of a category without a kind map entry is never decided from (nothing posts one)
     if (!k) { out.push({ approvalId: id, outcome: 'unknown_category' }); continue }

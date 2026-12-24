@@ -478,6 +478,10 @@ describe('end to end and the sweep', () => {
     const a = db.getApproval(aid)!
     const ready = (r: any) => (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id' } : r.verb === 'decision_post' ? { ok: true, id: r.id, hash: MXD_HASH } : { ok: false, error: 'x' })
     const calls: any[] = []
+    // GROMZOWATCHROT1224: no room at mxd: this kind cannot be approved anywhere until there is; the card goes out later
+    const full: string[] = []
+    expect(await realGromzo.postApprovalToGromzo(a, 'hu', { call: async (r: any) => (r.verb === 'decision_post' ? { ok: false, error: 'full' } : ready(r)) as any, alert: (t) => { full.push(t) } })).toBe('refused')
+    expect(full).toEqual([expect.stringContaining('amíg nem szabadul fel, ez a kérés sehol nem hagyható jóvá')])
     expect(await realGromzo.postApprovalToGromzo(a, 'hu', { call: async (r: any) => { calls.push(r); return ready(r) as any }, alert: () => {} })).toBe('posted')
     const post = calls.find((c) => c.verb === 'decision_post')
     expect(JSON.stringify(post)).toContain('Skill élesítése')
