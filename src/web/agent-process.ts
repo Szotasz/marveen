@@ -71,7 +71,7 @@ import {
 import { readClaudePlansState } from './claude-plans-state.js'
 import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
-import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, tightenMcpJsonMode } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
 import { paneTyped } from './pane-text.js'
 import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } from './session-send-lock.js'
@@ -1064,7 +1064,8 @@ export function resolveMainAgentRotatedTokenSecretId(): string | null {
 // this reconcile is exactly the path that starts rewriting the file regularly.
 // Fall back to 0600 (not the umask) when the target does not exist yet, since
 // the content class is the same either way.
-function writeJsonAtomic(path: string, value: unknown, opts: { groupShared?: boolean } = {}): void {
+function writeJsonAtomic(path: string, value: unknown, opts: { groupShared?: boolean; configDir?: string } = {}): void {
+  const text = JSON.stringify(value, null, 2) + '\n'
   // A per-user agent's config is written by the ROUTER but read by the AGENT, and
   // they are different OS users. An atomic write hands the new file to whoever ran
   // it, so a plain 0600 silently locks the agent out of its own config -- Claude
@@ -1072,14 +1073,38 @@ function writeJsonAtomic(path: string, value: unknown, opts: { groupShared?: boo
   // consent flags are gone. Measured 2026-08-19 on korall: three restarts, three
   // fresh 8-key profiles, and the login picker every time with a valid token in
   // the environment. Group-shared writes keep both sides able to read and write.
-  let mode = opts.groupShared ? 0o660 : 0o600
+  if (opts.groupShared) return writePerUserAgentFile(path, text, opts.configDir)
+  let mode = 0o600
   try { mode = statSync(path).mode & 0o777 } catch { /* new file -> see above */ }
-  if (opts.groupShared) mode |= 0o060
   const tmp = `${path}.tmp-${process.pid}`
   // Always a file made here and now (AGENTCFGLINK1224).
   rmSync(tmp, { force: true })
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode, flag: 'wx' })
+  writeFileSync(tmp, text, { mode, flag: 'wx' })
   renameSync(tmp, path)
+}
+
+// STAMPMODE1224: the launch stamps' write. 0600 everywhere, except in a per-user agent's OWN isolated config dir
+// (`perUserOwnDir`), where the agent has to read the file: the shared ~/.claude.json and an operator's dir stay closed.
+function writeStampedClaudeJson(path: string, data: unknown, perUserOwnDir: boolean): void {
+  const text = JSON.stringify(data, null, 2) + '\n'
+  if (perUserOwnDir) writePerUserAgentFile(path, text)
+  else atomicWriteFileSync(path, text, { mode: 0o600 })
+}
+
+/** Whether the launch runs a per-user agent on its OWN isolated dir; a configured dir is the operator's (STAMPMODE1224). */
+export function isPerUserOwnConfigDir(name: string, claudeConfigDir: string | null): boolean {
+  return claudeConfigDir === agentIsolatedConfigDir(name) && readAgentRunAsUser(name) != null
+}
+
+// STAMPMODE1224: a refused write into a per-user agent's config dir keeps the file it has now, and the launch goes on; a
+// same-user agent's failed write is handled where it was.
+function keepOnRefusal(perUser: boolean, name: string, path: string, write: () => void): void {
+  try {
+    write()
+  } catch (err) {
+    if (!perUser) throw err
+    logger.warn({ err, name, path }, 'isolated-config: could not write a per-user agent\'s file, the old one stays (STAMPMODE1224)')
+  }
 }
 
 // AGENTCFGLINK1224: in a per-user agent's (runAsUser) config dir the router works on that agent's own regular files only,
@@ -1382,7 +1407,7 @@ export function stripHookKeysFromOwnConfigDir(name: string, configDir: string): 
   if (dropped.length === 0) return false
   for (const k of dropped) delete parsed[k]
   try {
-    writeJsonAtomic(path, parsed)
+    writeJsonAtomic(path, parsed, { groupShared: perUser })
   } catch (err) {
     logger.warn({ err, name, path }, 'configured-config-dir: could not rewrite the own settings.json without its hook keys')
     return false
@@ -1590,7 +1615,7 @@ function provisionIsolatedConfigDir(
     // content back. A torn write would fail the parse on the next start, the
     // code would fall back to the shared file, and that is precisely the
     // key-loss this commit fixes.
-    writeJsonAtomic(ownSettingsPath, settings)
+    keepOnRefusal(perUserAgent, name, ownSettingsPath, () => writeJsonAtomic(ownSettingsPath, settings, { groupShared: perUserAgent }))
 
     // 3. Own plugins/ dir: symlink the heavy shared parts, own the install state.
     const pluginsDir = join(cfg, 'plugins')
@@ -1614,7 +1639,7 @@ function provisionIsolatedConfigDir(
     if (existsSync(sharedKnown)) {
       const known = readFileSync(sharedKnown, 'utf-8')
       const ownKnown = join(pluginsDir, 'known_marketplaces.json')
-      if (perUserAgent) atomicWriteFileSync(ownKnown, known, { mode: 0o660 })
+      if (perUserAgent) keepOnRefusal(true, name, ownKnown, () => writePerUserAgentFile(ownKnown, known, cfg))
       else writeFileSync(ownKnown, known)
     }
     // Seed installed_plugins.json with every project-scoped install re-pointed at
@@ -1675,7 +1700,7 @@ function provisionIsolatedConfigDir(
             e && e.scope === 'project' ? { ...e, projectPath: cwd } : e)
           changed = true
         }
-        if (changed) writeJsonAtomic(ownInstalled, merged, { groupShared: perUserAgent })
+        if (changed) writeJsonAtomic(ownInstalled, merged, { groupShared: perUserAgent, configDir: cfg })
       } catch (err) {
         logger.warn({ err, name }, 'isolated-config: failed to seed installed_plugins.json')
       }
@@ -1751,7 +1776,7 @@ function provisionIsolatedConfigDir(
             dirty = true
           }
           if (reconcileMcpServers(cur, sharedDot, name, cwd, cfg, perUser)) dirty = true
-          if (dirty) writeJsonAtomic(dotClaude, cur, { groupShared: perUser })
+          if (dirty) keepOnRefusal(perUser, name, dotClaude, () => writeJsonAtomic(dotClaude, cur, { groupShared: perUser }))
         } catch { /* unparseable -> leave for Claude Code to recreate */ }
       }
     } catch (err) {
@@ -1883,6 +1908,7 @@ export function stampProjectTrustForDir(
   projectDir: string,
   toplevel: string | null = installRootTrustKey(),
   perUser = false,
+  perUserOwnDir = false,
 ): boolean {
   try {
     let data: Record<string, unknown> = {}
@@ -1916,7 +1942,7 @@ export function stampProjectTrustForDir(
     }
     if (!changed) return false
     data.projects = projects
-    atomicWriteFileSync(dotClaudePath, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
+    writeStampedClaudeJson(dotClaudePath, data, perUserOwnDir)
     logger.info({ dotClaudePath, projectDir, toplevel }, 'project-trust: stamped folder-trust consent for agent dir')
     return true
   } catch (err) {
@@ -1944,7 +1970,7 @@ export function stampProjectTrustForDir(
 // (empirically verified from the 2.1.222 binary: `function Jne(e){return
 //  e.trim().slice(-20)}`). Pre-seeding this entry before spawn makes the CLI
 // treat the key as already approved. Idempotent; atomic 0600 write.
-export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string, perUser = false): boolean {
+export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string, perUser = false, perUserOwnDir = false): boolean {
   const suffix = apiKey.trim().slice(-20)
   if (!suffix) return false
   try {
@@ -1960,7 +1986,7 @@ export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string,
     const approved = Array.isArray(existing.approved) ? existing.approved as string[] : []
     if (approved.includes(suffix)) return false
     data.customApiKeyResponses = { ...existing, approved: [...approved, suffix] }
-    atomicWriteFileSync(dotClaudePath, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
+    writeStampedClaudeJson(dotClaudePath, data, perUserOwnDir)
     logger.info({ dotClaudePath }, 'custom-api-key: pre-stamped customApiKeyResponses.approved (prevents interactive approval prompt in --channels TUI)')
     return true
   } catch (err) {
@@ -2044,7 +2070,7 @@ export function buildCustomProviderLaunchEnv(agentName: string): CustomProviderL
 // the runtime dialog-answer backstop (dismissModelConsentDialogIfPresent)
 // covers that first session and this stamp catches up on the next launch.
 // Write is atomic and change-only, mirroring ensureSharedClaudeOnboarded.
-export function stampFableOverageConsent(dotClaudePath: string, perUser = false): boolean {
+export function stampFableOverageConsent(dotClaudePath: string, perUser = false, perUserOwnDir = false): boolean {
   try {
     if (!existsSync(dotClaudePath)) return false
     const data = JSON.parse(readAgentConfigFile(dotClaudePath, perUser)) as Record<string, unknown>
@@ -2060,7 +2086,7 @@ export function stampFableOverageConsent(dotClaudePath: string, perUser = false)
       : {}
     if (consent[key] === true) return false
     data.fableOverageConsentV2 = { ...consent, [key]: true }
-    atomicWriteFileSync(dotClaudePath, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
+    writeStampedClaudeJson(dotClaudePath, data, perUserOwnDir)
     logger.info({ dotClaudePath }, 'fable-consent: pre-stamped fableOverageConsentV2 (prevents the usage-credit model-switch dialog)')
     return true
   } catch (err) {
@@ -3942,11 +3968,18 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // stampProjectTrustForDir.
     // A per-user agent can write its config dir: these steps work on its own regular file only (AGENTCFGLINKB1224).
     const perUserConfig = claudeConfigDir !== null && readAgentRunAsUser(name) != null
+    const perUserOwnDir = isPerUserOwnConfigDir(name, claudeConfigDir)
+    const ownDirStat = perUserOwnDir ? lstatSync(claudeConfigDir!, { throwIfNoEntry: false }) : undefined
+    if (ownDirStat && (ownDirStat.mode & 0o070) === 0o070) {
+      logger.info({ name, gid: ownDirStat.gid },
+        'per-user agent: every member of its config dir\'s group can read and change its config files (STAMPMODE1224)')
+    }
     stampProjectTrustForDir(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
       dir,
       undefined,
       perUserConfig,
+      perUserOwnDir,
     )
     // Same target file: pre-acknowledge the Fable usage-credit consent so the
     // model-switch dialog (default: Sonnet) never renders -- see
@@ -3954,6 +3987,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     stampFableOverageConsent(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
       perUserConfig,
+      perUserOwnDir,
     )
     // Pre-approve ANTHROPIC_API_KEY for x-api-key custom providers so the
     // "Detected a custom API key" TUI prompt never blocks a --channels agent.
@@ -3962,6 +3996,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
         customApiKeyForApproval,
         perUserConfig,
+        perUserOwnDir,
       )
     }
     // APIKEYSCOPE1107: the API key's approval stamp, so the "Detected a custom API key" prompt (default No) never
@@ -3987,7 +4022,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         logger.error({ name, keyMode }, 'API key approval would land in the shared ~/.claude.json on a subscription install -- agent NOT started')
         return { ok: false, error: 'API key approval refused for the shared ~/.claude.json' }
       }
-      stampCustomApiKeyApproval(target, stampKey, perUserConfig)
+      stampCustomApiKeyApproval(target, stampKey, perUserConfig, perUserOwnDir)
     }
     const claudeConfigEnv = claudeConfigDir ? `export CLAUDE_CONFIG_DIR="${claudeConfigDir}" && ` : ''
     // VOICETOKENLEAK1101 PR-A0: scripts/marveen-api.sh reads the agent's OWN token when it has one (AGENT_TOKENS).
