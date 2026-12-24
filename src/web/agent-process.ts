@@ -71,7 +71,7 @@ import {
 import { readClaudePlansState } from './claude-plans-state.js'
 import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
-import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
+import { agentCanUseFile, atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
 import { readyPerUserDir } from './per-user-config-dir.js'
 import { paneTyped } from './pane-text.js'
@@ -1688,7 +1688,7 @@ function provisionIsolatedConfigDir(
         }
         const merged: Reg = own ?? { ...shared, plugins: {} }
         if (!isPlainObject(merged.plugins)) merged.plugins = {}
-        let changed = own === null
+        let changed = own === null || (cfgShared && !agentCanUseFile(ownInstalled, cfg))
         for (const entries of Object.values(merged.plugins!)) {
           if (!Array.isArray(entries)) continue
           entries.forEach((e, i) => {
@@ -1775,7 +1775,7 @@ function provisionIsolatedConfigDir(
       } else {
         try {
           const cur = JSON.parse(readAgentConfigFile(dotClaude, perUser)) as Record<string, unknown>
-          let dirty = false
+          let dirty = cfgShared && !agentCanUseFile(dotClaude)
           if (cur.hasCompletedOnboarding !== true) {
             cur.hasCompletedOnboarding = true
             dirty = true

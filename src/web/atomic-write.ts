@@ -77,6 +77,14 @@ export function groupIsShared(dir: Stats, above: Stats): boolean {
   return !(hasRoutersGroup(dir, above) && (dir.mode & 0o005) === 0o005)
 }
 
+/** Whether a per-user agent can read and write this file of its config dir: its own one, or one shared with the dir's
+ *  group. An earlier version left the router's files closed to it, and those with nothing to change were never written
+ *  again (STAMPMODE1224). */
+export function agentCanUseFile(path: string, configDir = dirname(path)): boolean {
+  const file = lstatSync(path)
+  return file.uid !== process.getuid!() || (file.gid === lstatSync(configDir).gid && (file.mode & 0o060) === 0o060)
+}
+
 // STAMPMODE1224: every write of the router into the own config dir of a per-user agent (runAsUser). The file belongs to
 // the router's user, so the agent reads it through the config dir's group: exactly 0660, whatever the old file had.
 // Throws, and leaves the old file as it was, when the config dir is not a real dir shared with the agent's group, or when

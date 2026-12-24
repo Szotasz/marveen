@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 // not read never replaces the one it reads.
 let SANDBOX = ''
 let RUN_AS: string | null = 'svc-user'
-/** What a test does to the two calls on the opened file; null: the real call. */
-const hooks: { chown: ((fd: number) => void) | null; gid: number | null } = { chown: null, gid: null }
+/** What a test does to the two calls on the opened file (null: the real call), and the files that are the agent's own. */
+const hooks: { chown: ((fd: number) => void) | null; gid: number | null; agents: string[] } = { chown: null, gid: null, agents: [] }
 vi.mock('node:fs', async (orig) => {
   const actual = await orig<typeof Fs>()
   return {
@@ -20,6 +20,11 @@ vi.mock('node:fs', async (orig) => {
       if (hooks.gid !== null) st.gid = hooks.gid
       return st
     }) as typeof actual.fstatSync,
+    lstatSync: ((path: string, opts?: Fs.StatSyncOptions) => {
+      const st = actual.lstatSync(path, opts as undefined)
+      if (hooks.agents.includes(path)) st.uid += 1
+      return st
+    }) as typeof actual.lstatSync,
   }
 })
 vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifyChannel: async () => true }))
@@ -91,6 +96,7 @@ beforeEach(() => {
 afterEach(() => {
   hooks.chown = null
   hooks.gid = null
+  hooks.agents = []
   rmSync(SANDBOX, { recursive: true, force: true })
 })
 
@@ -225,6 +231,53 @@ describe('the other writes into the config dir (STAMPMODE1224)', () => {
     ensureIsolatedChannelConfigDir(AGENT, null)
     for (const dir of [cfg(), join(cfg(), 'plugins')]) expect([dir, statSync(dir).mode & 0o7777, statSync(dir).gid]).toEqual([dir, 0o2770, GROUP])
     for (const file of FILES) expect([file, mode(join(cfg(), file)), statSync(join(cfg(), file)).gid]).toEqual([file, 0o660, GROUP])
+  })
+
+  describe('after an update, with nothing else to change in the files an earlier launch left', () => {
+    /** Not the inherited-MCP record: only the router reads it. */
+    const USED = FILES.filter((file) => file !== '.marveen-mcp-inherited.json')
+    const launch = () => {
+      ensureIsolatedChannelConfigDir(AGENT, null)
+      for (const [, step] of STAMPS) step(join(cfg(), '.claude.json'), true, true)
+    }
+    const read = () => USED.map((file) => readFileSync(join(cfg(), file), 'utf-8'))
+    const each = (what: (path: string) => void) => { for (const file of USED) what(join(cfg(), file)) }
+
+    it.each([['the router\'s own group', OWN_GID, 0o600], ['the router\'s own group, with its rights', OWN_GID, 0o660],
+      ['the dir\'s group, closed', GROUP, 0o600], ['the dir\'s group, read only', GROUP, 0o640]])('%s: the agent can use them', (_n, gid, rights) => {
+      launch()
+      each((path) => { chownSync(path, -1, gid); chmodSync(path, rights) })
+      const text = read()
+      launch()
+      for (const file of USED) expect([file, mode(join(cfg(), file)), statSync(join(cfg(), file)).gid]).toEqual([file, 0o660, GROUP])
+      expect(read()).toEqual(text)
+    })
+
+    it('files the agent can use already are not written again', () => {
+      launch()
+      const kept = ['.claude.json', 'plugins/installed_plugins.json'].map((file) => join(cfg(), file))
+      const before = kept.map((path) => statSync(path).ino)
+      launch()
+      expect(kept.map((path) => statSync(path).ino)).toEqual(before)
+    })
+
+    it('the agent\'s own files keep their rights', () => {
+      launch()
+      const own = ['.claude.json', 'plugins/installed_plugins.json'].map((file) => join(cfg(), file))
+      for (const path of own) chmodSync(path, 0o640)
+      hooks.agents = own
+      launch()
+      expect(own.map(mode)).toEqual([0o640, 0o640])
+    })
+
+    it('a dir that is not shared: they stay as they were', () => {
+      launch()
+      each((path) => chmodSync(path, 0o600))
+      chmodSync(cfg(), 0o750)
+      const before = snapshot(cfg())
+      launch()
+      expect(snapshot(cfg())).toEqual(before)
+    })
   })
 
   it('provisioning: a same-user agent\'s new files stay 0600, its dirs as they were', () => {
