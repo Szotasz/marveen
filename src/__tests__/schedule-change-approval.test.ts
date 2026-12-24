@@ -12,16 +12,19 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const h = vi.hoisted(() => ({ alerts: [] as string[], ownerTexts: [] as string[], beforeApply: null as null | (() => void), watch: '', reads: 0, internal: '', fromMain: true, cards: 0 }))
+const h = vi.hoisted(() => ({ alerts: [] as string[], ownerTexts: [] as string[], beforeApply: null as null | (() => void), watch: '', reads: 0, internal: '', fromMain: true, cards: 0, realRegistry: false }))
 
-// The real registration (into the in-memory DB), so a test can see what was registered; the runner-side checks pass.
-vi.mock('../web/schedule-registry.js', async (orig) => ({
-  ...(await orig<typeof import('../web/schedule-registry.js')>()),
-  filterRegisteredTasks: <T,>(tasks: T[]) => tasks,
-  backfillScheduledTaskRegistryOnce: () => ({ ran: false, registered: [] }),
-  verifyScheduledTask: () => ({ ok: true }),
-  describeVerdict: () => '',
-}))
+// The real registration (into the in-memory DB), so a test can see what was registered; the runner-side checks pass,
+// unless h.realRegistry asks for the real one.
+vi.mock('../web/schedule-registry.js', async (orig) => {
+  const real = await orig<typeof import('../web/schedule-registry.js')>()
+  return {
+    ...real,
+    filterRegisteredTasks: <T,>(tasks: T[]) => tasks,
+    backfillScheduledTaskRegistryOnce: () => ({ ran: false, registered: [] }),
+    verifyScheduledTask: (t: Parameters<typeof real.verifyScheduledTask>[0]) => (h.realRegistry ? real.verifyScheduledTask(t) : { ok: true }),
+  }
+})
 // beforeApply: runs after the consume step's checks, before the write and the registration (the race window).
 vi.mock('../web/routes/schedules.js', async (orig) => {
   const real = await orig<typeof import('../web/routes/schedules.js')>()
@@ -60,7 +63,7 @@ const { scheduleFieldsNeedingOwner } = await import('../web/internal-approvals.j
 const io = await import('../web/scheduled-tasks-io.js')
 const { tryHandleApprovals, _setEmailSendTelegramPosterForTest } = await import('../web/routes/approvals.js')
 const { agentScopeDenial } = await import('../web/auth-gate.js')
-const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, renderScheduleChange, verifiedScheduleChangeText, PRECHECK_TEXT_MAX_BYTES } = await import('../web/schedule-change-approval.js')
+const { fileScheduleChange, registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, renderScheduleChange, verifiedScheduleChangeText, PRECHECK_TEXT_MAX_BYTES, SCHEDULE_BATCH_MAX, SCHEDULE_BATCH_TEXT_MAX } = await import('../web/schedule-change-approval.js')
 const { detailBytes } = await import('../web/schedule-change-detail.js')
 registerScheduleChangeConsumer()
 
@@ -678,5 +681,156 @@ describe('INTERNALAPPROVALS1222: the owner\'s INTERNAL_APPROVALS=log', () => {
       await approve(r.body.approvalId, r.body.contentHash)
       expect(db.listActionLog(5)[0]).toMatchObject({ agent_id: null, summary: `update ${TASK} (approval:schedule_change): timeoutMs` })
     }
+  })
+})
+
+describe('SCHEDBATCH1222: several tasks under one decision', () => {
+  const B = 'weekly-export'
+  const two = () => ({ batch: [{ task: TASK, changes: CHANGES }, { task: B, changes: { type: 'command', command: 'python3 -I x.py', enabled: true } }] })
+  const fileBatch = (body: unknown = two(), auth: Record<string, unknown> = SUB) => call('POST', '/api/schedule-proposals', body, auth)
+  const b = () => io.readScheduledTask(B)!
+  beforeEach(() => {
+    rmSync(join(io.SCHEDULED_TASKS_DIR, B), { recursive: true, force: true })
+    io.writeScheduledTask(B, { description: 'd', prompt: 'export', schedule: '0 5 * * 1', agent: 'samu', enabled: true, type: 'task' })
+  })
+
+  it('one approval; its text shows every task with its agent, every field old -> new and the script; one approval applies them all', async () => {
+    const r = await fileBatch()
+    expect(r.status).toBe(201)
+    expect(db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 1 })
+    const a = db.getApproval(r.body.approvalId)!
+    for (const line of [`1. ${TASK}\nÜgynök: "samu"`, '(preCheck): (nincs) -> "check.sh"', '| #!/bin/sh\n| exit 0\n| \\{', `2. ${B}\nÜgynök: "samu"`, '(command), a mostani (-) és az új (+), teljes egészében:', '+ python3 -I x.py', '(type): "task" -> "command"']) {
+      expect(a.action_description).toContain(line)
+    }
+    expect(verifiedScheduleChangeText(a)).toBe(a.action_description)
+    expect([task().preCheck, b().command]).toEqual([undefined, undefined])
+    const ok = await approve(a.id, r.body.contentHash)
+    expect([ok.status, specRow(a.id).outcome]).toEqual([200, 'applied'])
+    expect([task().preCheck, task().schedule, b().type, b().command]).toEqual(['check.sh', '15 3 * * *', 'command', 'python3 -I x.py'])
+  })
+
+  it.each([
+    ['the first task edited', () => io.writeScheduledTask(TASK, { prompt: 'edited' }), `refused:task_changed_since_proposal:${TASK}`],
+    ['the last task edited', () => io.writeScheduledTask(B, { prompt: 'edited' }), `refused:task_changed_since_proposal:${B}`],
+    ['the check script swapped', () => writeScript('#!/bin/sh\necho other\n'), `refused:task_changed_since_proposal:${TASK}`], // the task dir is in base_hash
+  ])('%s after the filing: none of them is written', async (_name, change, outcome) => {
+    const { body } = await fileBatch()
+    change()
+    const r = await approve(body.approvalId, body.contentHash)
+    expect([r.status, r.body.outcome]).toEqual([409, outcome])
+    expect([task().preCheck, task().schedule, b().command]).toEqual([undefined, '0 3 * * *', undefined])
+  })
+
+  it('a check script outside the task dir, of the last task, swapped after the filing: none of them is written', async () => {
+    const outside = join(tmpHome, 'outside-batch.sh')
+    writeFileSync(outside, SCRIPT)
+    const { body } = await fileBatch({ batch: [{ task: B, changes: { schedule: '0 6 * * 1' } }, { task: TASK, changes: { preCheck: outside } }] })
+    writeFileSync(outside, '#!/bin/sh\necho other\n')
+    const r = await approve(body.approvalId, body.contentHash)
+    expect([r.status, r.body.outcome]).toEqual([409, `refused:precheck_script_changed:${TASK}`])
+    expect([b().schedule, task().preCheck]).toEqual(['0 5 * * 1', undefined])
+  })
+
+  it('a task whose files the registry does not know: refused at filing, and before the first write when it turns so later', async () => {
+    const register = (name: string) => db.upsertScheduledTaskRegistry(name, io.readScheduledTask(name)!.contentHash!, 'test')
+    const items = { batch: [{ task: TASK, changes: { schedule: '30 3 * * *' } }, { task: B, changes: { schedule: '0 6 * * 1' } }] }
+    h.realRegistry = true
+    try {
+      register(TASK)
+      const early = await fileBatch(items)
+      expect([early.status, early.body.item, early.body.registry]).toEqual([409, B, 'unregistered'])
+      expect(db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 })
+      register(B)
+      const { body } = await fileBatch(items)
+      db.deleteScheduledTaskRegistryEntry(B)
+      const late = await approve(body.approvalId, body.contentHash)
+      expect([late.status, late.body.outcome]).toEqual([409, `refused:task_not_registered:${B}`])
+      expect([task().schedule, b().schedule]).toEqual(['0 3 * * *', '0 5 * * 1'])
+    } finally { h.realRegistry = false }
+  })
+
+  it('a stored agent value cannot forge a heading, and a command that stays is shown', async () => {
+    io.writeScheduledTask(TASK, { agent: 'samu)\n2. harmless (samu' })
+    io.writeScheduledTask(B, { type: 'command', command: 'python3 -I x.py' })
+    const { body } = await fileBatch({ batch: [{ task: TASK, changes: { command: 'x' } }, { task: B, changes: { enabled: false } }] }, { kind: 'token', agent: MAIN_AGENT_ID, tokenAgent: MAIN_AGENT_ID })
+    const lines = db.getApproval(body.approvalId)!.action_description.split('\n')
+    expect(lines.filter((l) => /^\d+\. /.test(l))).toEqual([`1. ${TASK}`, `2. ${B}`])
+    expect(lines).toContain('Ügynök: "samu)\\n2. harmless (samu"')
+    expect(lines).toContain('= python3 -I x.py')
+    expect(lines).toContain('▸ Parancs (command), nem változik:')
+  })
+
+  it('one item for another agent, unknown, wrong or twice: nothing is filed, the answer names the item', async () => {
+    io.writeScheduledTask(B, { agent: 'zara' })
+    const foreign = await fileBatch()
+    expect([foreign.status, foreign.body.item]).toEqual([403, B])
+    const bad = async (batch: unknown) => (await fileBatch({ batch })).status
+    expect(await bad([{ task: TASK, changes: CHANGES }, { task: 'no-such-task', changes: { enabled: false } }])).toBe(404)
+    expect(await bad([{ task: TASK, changes: CHANGES }, { task: TASK, changes: { enabled: false } }])).toBe(400)
+    expect(await bad([])).toBe(400)
+    expect(await bad('x')).toBe(400)
+    const long = await fileBatch({ batch: Array.from({ length: SCHEDULE_BATCH_MAX + 1 }, () => ({ task: TASK, changes: CHANGES })) })
+    expect([long.status, long.body.error]).toEqual([400, expect.stringContaining(`1 to ${SCHEDULE_BATCH_MAX}`)])
+    expect((await fileBatch({ batch: [{ task: TASK, changes: CHANGES }], task: TASK, changes: { enabled: false } })).status).toBe(400)
+    expect(db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 })
+  })
+
+  it('a text longer than one Telegram message is refused at filing', async () => {
+    const r = await fileBatch({ batch: [{ task: TASK, changes: { prompt: 'p'.repeat(SCHEDULE_BATCH_TEXT_MAX) } }, { task: B, changes: { enabled: false } }] })
+    expect(r.status).toBe(400)
+    expect(r.body.error).toContain('Split it')
+  })
+
+  it('a batch of one is stored and shown as the single change', async () => {
+    const one = await fileBatch({ batch: [{ task: TASK, changes: CHANGES }] })
+    const single = await file()
+    expect(specRow(one.body.approvalId).spec_json).toBe(specRow(single.body.approvalId).spec_json)
+    expect(db.getApproval(one.body.approvalId)!.action_description).toBe(db.getApproval(single.body.approvalId)!.action_description)
+    const attached = (id: string) => ({ ...JSON.parse(specRow(id).detail_json), deadline: 0 })
+    expect(attached(one.body.approvalId)).toEqual(attached(single.body.approvalId))
+  })
+
+  it('nothing of a single change is missing from a batch: every card line stands under its task, and no attachment goes with it', async () => {
+    const items = [
+      { task: TASK, changes: { prompt: 'check things\nand more', preCheck: 'check.sh' }, summary: 'First.' },
+      { task: B, changes: { prompt: 'export all', type: 'command', command: 'python3 -I x.py' }, summary: 'Second.' },
+    ]
+    const batch = await fileBatch({ batch: items })
+    const card = db.getApproval(batch.body.approvalId)!.action_description
+    for (const [i, item] of items.entries()) {
+      const one = await call('POST', '/api/schedule-proposals', item)
+      // all of the single card but its title, the blank line and its check code
+      expect(card).toContain([`${i + 1}. ${item.task}`, ...db.getApproval(one.body.approvalId)!.action_description.split('\n').slice(1, -2)].join('\n'))
+    }
+    const { detail_json, detail_sha256 } = specRow(batch.body.approvalId)
+    expect([detail_json, detail_sha256]).toEqual([null, null])
+  })
+
+  it('INTERNAL_APPROVALS=log: applied at once only when no item is held back', async () => {
+    h.internal = 'log'
+    try {
+      const mixed = { batch: [{ task: TASK, changes: { schedule: '30 3 * * *' } }, { task: B, changes: { command: 'x' } }] }
+      const sub = await fileBatch(mixed)
+      expect([sub.status, sub.body.fields, task().schedule]).toEqual([403, ['command'], '0 3 * * *'])
+      const asked = await fileBatch({ batch: [mixed.batch[0], { task: B, changes: { telegramChatId: '12345' } }] }, MAIN)
+      expect([asked.status, asked.body.outcome, db.getApproval(asked.body.approvalId)!.status, task().schedule]).toEqual([201, undefined, 'pending', '0 3 * * *'])
+      // one field that needs the owner holds the whole batch, for the main agent too
+      const held = await fileBatch(mixed, MAIN)
+      expect([held.status, held.body.outcome, db.getApproval(held.body.approvalId)!.status, task().schedule, b().command]).toEqual([201, undefined, 'pending', '0 3 * * *', undefined])
+      // nobody reads it as one message, so the bot's limit does not hold it back
+      const long = await fileBatch({ batch: [{ task: TASK, changes: { prompt: 'p'.repeat(SCHEDULE_BATCH_TEXT_MAX) } }, { task: B, changes: { timeoutMs: 5000 } }] }, MAIN)
+      expect([long.status, long.body.outcome, b().timeoutMs]).toEqual([201, 'applied', 5000])
+      const free = await fileBatch({ batch: [{ task: TASK, changes: { schedule: '30 3 * * *' } }, { task: B, changes: { enabled: false } }] })
+      expect([free.status, free.body.outcome, task().schedule, b().enabled]).toEqual([201, 'applied', '30 3 * * *', false])
+    } finally { h.internal = '' }
+  })
+
+  it('a script swapped between the check and the registration: it stops there, the outcome and the alert name what is written already', async () => {
+    const { body } = await fileBatch({ batch: [{ task: B, changes: { schedule: '0 6 * * 1' } }, { task: TASK, changes: CHANGES }] })
+    h.beforeApply = () => writeScript('#!/bin/sh\necho other\n')
+    const r = await approve(body.approvalId, body.contentHash)
+    expect(r.body.outcome).toBe(`refused:precheck_script_changed (applied before it: ${B})`)
+    expect(b().schedule).toBe('0 6 * * 1')
+    expect(h.alerts.join('\n')).toContain(`előtte már átíródott: ${B}`)
   })
 })

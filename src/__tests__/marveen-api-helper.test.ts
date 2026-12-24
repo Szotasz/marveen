@@ -792,6 +792,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '    f = os.path.join(d, "pin-x.txt"); open(f, "w").write("x")',
     '    j = os.path.join(d, "pin-s.json"); open(j, "w").write("{\\"a\\": 1}")',
     '    t = os.path.join(d, "pin-t.json"); open(t, "w").write("{\\"list\\": \\"target\\", \\"folders\\": []}")',
+    '    c = os.path.join(d, "changes-t.json"); open(c, "w").write("{\\"a\\": 1}")',
     '    s = {',
     '        "message-close": ["7", "--result-file", f], "directive-verify": ["1"], "memory-search": ["dani", "q"],',
     '        "memory-save": ["dani", "warm", "k", f], "memory-retract": ["5", "dani"],',
@@ -809,7 +810,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
     '        "promise-list": ["dani"],',
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
-    '        "schedule-propose": ["dani", "t", j],',
+    '        "schedule-propose": ["dani", "t", j], "schedule-propose-batch": ["dani", c],',
     '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
     '        "drive-folder-allow": ["marveen", t],',
     '        "skill-approval-request": ["marveen", "time-handling--800520bccc8d"],',
@@ -831,6 +832,20 @@ describe('marveen-api.sh: schedules are read only', () => {
       env: { PATH: process.env.PATH!, MARVEEN_API_BASE: `http://127.0.0.1:${port(api)}`, MARVEEN_TOKEN_FILE: tokenFile },
       timeout: 20_000,
     }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, stdout, stderr }))
+  })
+
+  it('schedule-propose-batch: one POST with every file\'s task and changes in order; a bad name or body never leaves (SCHEDBATCH1222)', async () => {
+    const a = file('changes-task-a.json', JSON.stringify({ enabled: false }))
+    const b = file('changes-task-b.json', JSON.stringify({ command: 'x' }))
+    const r = await run(['schedule-propose-batch', 'dani', a, b])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/schedule-proposals', { batch: [{ task: 'task-a', changes: { enabled: false } }, { task: 'task-b', changes: { command: 'x' } }] }, 'dani'],
+    ])
+    for (const bad of [['dani'], ['../x', a], ['dani', a, file('other.json', '{"a":1}')], ['dani', file('changes-Bad_Name.json', '{"a":1}')], ['dani', file('changes-bad.json', '{nem json')], ['dani', file('changes-empty.json', '{}')]]) {
+      expect((await run(['schedule-propose-batch', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
   })
 
   it('drive-folder-allow: a POST of the file\'s request plus requested_by and X-Agent-Id; a bad file or name never leaves (DRIVELISTGZ1221)', async () => {
