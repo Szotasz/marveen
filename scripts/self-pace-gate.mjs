@@ -430,7 +430,12 @@ const SEGMENT_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'time', '!', '{'
 // The mention is measured from EVERY cwd the command has passed, the caller's included (ctx.cwds, Samu 57529/57656):
 // the segments follow each cd unconditionally, also one after || or && that may not run (`false && cd /tmp; cp a $f`
 // passed from the root), so a cd followed wrongly can only make it stricter.
+// `for f in $F` runs nothing: it only names the loop's values, and the body is judged on its own, where $f is any text
+// again. From the project root the header's own `$F` could be local-hooks, and `for` is no reader, so every read loop
+// over a variable was denied. Only a list of plain variables: a literal, a glob or a substitution keeps the rule.
+const VARIABLE_LOOP_HEADER_RX = /^\s*for\s+[A-Za-z_]\w*\s+in(?:\s+(?:"\$(?:\w+|\{\w+\})"|\$(?:\w+|\{\w+\})))+\s*$/
 export function allowlistBashSegmentAllowed(seg, ctx) {
+  if (!ctx?.fragment && VARIABLE_LOOP_HEADER_RX.test(String(seg ?? ''))) return true
   const cwds = ctx?.cwds?.length ? ctx.cwds : [ctx?.cwd ?? null]
   return readOnlyMentionAllowed(seg, (text) => cwds.some((cwd) => protectedMention(text, ctx ? { ...ctx, cwd } : ctx)), ctx?.rgConfigNamed, ctx?.fragment)
 }

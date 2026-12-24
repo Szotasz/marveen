@@ -374,3 +374,29 @@ describe('a reader name the command can turn into another command is no read (GA
     allowed(`grep -n "PATH=/x" ${P}`)
   })
 })
+
+describe('a read loop over a variable: the header only names values, the body is judged (GATEFALSEDENY1224)', () => {
+  const LIST = 'F=$(ls -d agents/*/site/index.html 2>/dev/null | head -3)'
+  it('the reads pass from the root', () => {
+    allowed(`${LIST}; for f in $F; do cat "$f"; done`)
+    allowed(`cd ${root}; ${LIST}; for f in $F; do grep -i x "$f" | sort -u; done`, '/tmp')
+    allowed('F=site/index.html; for f in "$F" ${G}; do echo "$f"; done')
+    allowed('for f in $F\ndo\n  head -5 "$f"\ndone')
+  })
+  it('a write in the body stays denied, whatever else sets the loop variable', () => {
+    deniedAllowlist(`${LIST}; for f in $F; do cp /tmp/x "$f"; done`)
+    deniedAllowlist('for f in $F; do echo x > "$f/a.py"; done')
+    deniedAllowlist('for f in $F; do sed -i s/a/b/ "$f"; done')
+    deniedAllowlist('for f in $F; do . $f; done')
+    deniedAllowlist('f=safe.txt; for f in $F; do cp /tmp/x "$f"; done')
+    deniedAllowlist('for f in a b; do :; done; for f in $F; do cp /tmp/x "$f"; done')
+    deniedAllowlist('for f in $F; do for f in a b; do :; done; cp /tmp/x "$f"; done')
+    deniedAllowlist('for f in $F; do g=$f; cp /tmp/x "$g"; done')
+  })
+  it('a header with anything but plain variables keeps the rule', () => {
+    deniedAllowlist('for f in local-hooks/$F; do :; done')
+    deniedAllowlist('for f in $F local-hooks/a.py; do :; done')
+    deniedAllowlist('for f in $F$G; do :; done')
+    denied('for f in $F $(cp /tmp/a $G); do :; done')
+  })
+})
