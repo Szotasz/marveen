@@ -157,6 +157,10 @@ describe('the card', () => {
     expect(hu).toContain('Kategória: payments\nFIGYELEM: ez a kategória nem szerepel a gép szabályai között.')
     expect(hu).toContain('Az engedélyt ez az ügynök használhatja fel: geri')
     expect(hu).toContain('(3 jel helyén ? áll')
+    // an amount in euros reads "500 ?" on the card: the line names the euro sign
+    const euro = { ...a, action_description: 'Átutalok 500 €' }
+    expect(textOf(euro)).toContain(`${AGENT_LINE_MARK}Átutalok 500 ?\n(1 jel helyén ? áll, mert a kártya nem tudja megmutatni, például hangulatjel, idézőjel vagy euró-jel)`)
+    expect(textOf(euro, 'en')).toContain('a euro sign)')
     const en = textOf({ ...a, for_agent: 'geri' }, 'en')
     for (const s of ['Requested by: samu', "WARNING: this category is not among this machine's rules.", 'may use the approval: geri', '(3 characters are shown as ?', 'Check code: ', 'Decide by: ']) expect(en).toContain(s)
   })
