@@ -90,8 +90,8 @@ A value written onto its short option (`sort -o<path>`) is read as that path. Wh
 directory-changing command in a quoted substitution is judged by the folder its variable holds.
 The same list holds the instruction surfaces a session loads at its start (INSTRSURFACE1118): the CLAUDE.md,
 CLAUDE.local.md and .claude/CLAUDE.md files and the .claude/{rules,skills,commands,agents,output-styles} trees of
-the install root and of each ancestor of it the user may write, ~/.claude/CLAUDE.md and
-~/.claude/{rules,commands,output-styles}, and every OTHER agent's, its .claude-config files included. The caller's
+the install root and of each ancestor of it the user may write, the install root's SHARED_RULES.md, ~/.claude/CLAUDE.md
+and ~/.claude/{rules,commands,output-styles}, and every OTHER agent's, its .claude-config files included. The caller's
 own agent directory stays free: an agent writes its own skills, rules and CLAUDE.md, and proposes a shared skill
 through the skill proposal. The caller is read from CLAUDE_PROJECT_DIR; without it every agent directory counts as
 another's.
