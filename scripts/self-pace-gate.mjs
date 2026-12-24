@@ -3630,8 +3630,8 @@ export function shellWords(text) {
 // not trusted -> commandName returns '' -> neither form matches -> deny.
 const SYSTEM_BIN_DIRS = ['/usr/bin/', '/bin/', '/usr/local/bin/', '/usr/sbin/', '/sbin/', '/opt/homebrew/bin/']
 // The GNU tools Homebrew installs beside the system's own, under a g (`grm`, `gsed`): the ones that write, under their plain name.
-const GNU_NAMES = new Set(['chmod', 'chown', 'cp', 'dd', 'find', 'install', 'ln', 'mv', 'rm', 'rmdir', 'sed', 'shred', 'sort',
-  'tar', 'tee', 'touch', 'truncate', 'uniq', 'unlink'])
+const GNU_NAMES = new Set(['chmod', 'chown', 'cp', 'dd', 'find', 'install', 'ln', 'mv', 'patch', 'rm', 'rmdir', 'sed', 'shred',
+  'sort', 'tar', 'tee', 'touch', 'truncate', 'uniq', 'unlink'])
 const plainName = (name) => (name.startsWith('g') && GNU_NAMES.has(name.slice(1)) ? name.slice(1) : name)
 export function commandName(words) {
   const w = words[0]
@@ -3791,8 +3791,11 @@ function sortIsReadOnly(words) {
 
 export function isReadOnlyFsCommand(words, name) {
   if (!READ_ONLY_FS.has(name)) return false
-  // uniq's SECOND operand is an output file
-  if (name === 'uniq') return words.slice(1).filter((w) => !w.value.startsWith('-')).length <= 1
+  // uniq's SECOND operand is an output file; a lone `-` is an operand (stdin), and so is every word behind `--`
+  if (name === 'uniq') {
+    const ended = words.findIndex((w) => w.value === '--')
+    return words.slice(1).filter((w, i) => !/^-./.test(w.value) || (ended > 0 && i >= ended)).length <= 1
+  }
   if (name === 'find') return !words.some((w) => w.dollar || w.star || FIND_ACTION_RX.test(w.value))
   if (name === 'rg') return !words.some((w) => w.value.startsWith('--pre'))
   if (name === 'sed') return sedIsPrintOnly(words)
@@ -4438,7 +4441,8 @@ const WGET_DOCUMENT_RX = /^(?:-[cdEFHKLNmnpqrSvx]*O|--output-d)/
 function outputsToDb(words, name, isDb) {
   const vals = words.slice(1).map((w) => w.value)
   // uniq [option ...] [input [output]]
-  if (name === 'uniq') return isDb(vals.filter((v, i) => !/^-./.test(v) && !/^(?:-[A-Za-z]*[fsw]|--(?:s|ch)[a-z-]*)$/.test(vals[i - 1] ?? ''))[1] ?? '')
+  const ended = vals.indexOf('--')
+  if (name === 'uniq') return isDb(vals.filter((v, i) => (ended >= 0 && i > ended) || !/^-./.test(v) && !/^(?:-[A-Za-z]*[fsw]|--(?:s|ch)[a-z-]*)$/.test(vals[i - 1] ?? ''))[1] ?? '')
   if (name === 'curl' ? vals.some((v) => CURL_REMOTE_NAME_RX.test(v)) : name === 'wget' && !vals.some((v) => WGET_DOCUMENT_RX.test(v))) {
     if (vals.some((v) => /^[^-\s]\S*$/.test(v) && isDb(v.replace(/[?#].*$/, '').split('/').pop()))) return true
   }
