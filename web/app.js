@@ -15159,7 +15159,10 @@ function renderVaultGrid(secrets) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imports }),
       })
-      const data = await res.json()
+      const reply = await readActionReply(res)
+      // VAULTIMPORTHIBA1224: a refusal says why, and the dialog stays open so the id can be corrected.
+      if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
+      const data = reply.body
       if (data.imported > 0) {
         showToast(t('vault.scan.imported', { imported: data.imported, bound: data.bound }), 'success')
       }
