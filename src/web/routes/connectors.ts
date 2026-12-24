@@ -144,9 +144,20 @@ export function vaultAndBindEnvSecrets(
   mcpFilePath: string,
   envSecrets: Record<string, string>,
 ): void {
+  const vaultIdOf = (key: string): string => `${slugifyMcp(serverName)}-${key.toLowerCase()}`
+  // SSHKULCSIRO923: the names decide the id, so it can fall among the entries the SSH key pool or the web logins own.
+  // Asked for every key before the first one is stored.
+  for (const [key, value] of Object.entries(envSecrets)) {
+    if (value && (isSshPrivateKeyId(vaultIdOf(key)) || isWebLoginSecretId(vaultIdOf(key)))) {
+      throw new Error(
+        `A(z) "${key}" titkot nem taroltuk: a "${vaultIdOf(key)}" azonosito foglalt nev a Vaultban. ` +
+        `A szerver telepitve van, de kulcs NELKUL. Telepitsd ujra mas szervernevvel.`,
+      )
+    }
+  }
   for (const [key, value] of Object.entries(envSecrets)) {
     if (!value) continue
-    const vaultId = `${slugifyMcp(serverName)}-${key.toLowerCase()}`
+    const vaultId = vaultIdOf(key)
     setSecret(vaultId, `${key} (${serverName})`, value)
     addBinding({ vaultSecretId: vaultId, envVar: key, targets: [{ mcpFilePath, serverName }] })
     const result = syncSecret(vaultId)
@@ -1152,7 +1163,16 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         targets: Array<{ mcpFilePath: string, serverName: string }>
       }>
     }
-    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && sshKeyWriteRefused(imp.vaultId))) return true
+    // The same id rules as POST /api/vault, for the whole request before anything is stored.
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId !== 'string' || !imp.vaultId.trim())) {
+      json(res, { error: 'vaultId required for every import' }, 400)
+      return true
+    }
+    if (Array.isArray(importRequests) && importRequests.some((imp) => sshKeyWriteRefused(imp.vaultId))) return true
+    if (Array.isArray(importRequests) && importRequests.some((imp) => isWebLoginSecretId(imp.vaultId))) {
+      json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403)
+      return true
+    }
     // MAINAUTH1107: an import names its vault id freely, so it is the same write door as POST /api/vault.
     if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && agentApiKeyWriteRefused(imp.vaultId.trim()))) {
       refuseOwner(res, 'Importing into an agent API key needs the dashboard login (an owner session).')
