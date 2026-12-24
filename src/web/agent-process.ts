@@ -73,6 +73,7 @@ import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
 import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
+import { readyPerUserDir } from './per-user-config-dir.js'
 import { paneTyped } from './pane-text.js'
 import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } from './session-send-lock.js'
 import {
@@ -1429,7 +1430,9 @@ function provisionIsolatedConfigDir(
     if (!existsSync(realClaude)) return null
     const perUserAgent = readAgentRunAsUser(name) != null
     if (perUserAgent) dropAgentConfigLinks(cfg, name)
-    mkdirSync(cfg, { recursive: true })
+    const ownPerUserDir = isPerUserOwnConfigDir(name, cfg)
+    const cfgShared = ownPerUserDir && readyPerUserDir(name, cfg)
+    if (!ownPerUserDir) mkdirSync(cfg, { recursive: true })
 
     // 1. Symlink every top-level ~/.claude entry except the ones we own or that
     //    must stay out of the isolated dir (.credentials.json -- see header). A
@@ -1619,7 +1622,9 @@ function provisionIsolatedConfigDir(
 
     // 3. Own plugins/ dir: symlink the heavy shared parts, own the install state.
     const pluginsDir = join(cfg, 'plugins')
-    mkdirSync(pluginsDir, { recursive: true })
+    // After the config dir: its new rights are what this one is measured by.
+    if (cfgShared) readyPerUserDir(name, pluginsDir)
+    else mkdirSync(pluginsDir, { recursive: true })
     const sharedPlugins = join(realClaude, 'plugins')
     for (const sub of ['cache', 'marketplaces', 'data']) {
       const link = join(pluginsDir, sub)

@@ -15,13 +15,14 @@ vi.mock('node:fs', async (orig) => {
   return {
     ...actual,
     fchownSync: (fd: number, uid: number, gid: number) => (hooks.chown ? hooks.chown(fd) : actual.fchownSync(fd, uid, gid)),
-    fstatSync: ((fd: number) => {
-      const st = actual.fstatSync(fd)
+    fstatSync: ((fd: number, opts?: Fs.StatSyncOptions) => {
+      const st = actual.fstatSync(fd, opts as undefined)
       if (hooks.gid !== null) st.gid = hooks.gid
       return st
     }) as typeof actual.fstatSync,
   }
 })
+vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifyChannel: async () => true }))
 vi.mock('node:os', async (orig) => {
   const actual = await orig<typeof import('node:os')>()
   return { ...actual, homedir: () => join(SANDBOX, 'home') }
@@ -145,7 +146,9 @@ describe('the launch stamps (STAMPMODE1224)', () => {
 
   it.each(STAMPS)('%s: a configured dir that is not the agent\'s own stays 0600', (_n, step) => {
     const dir = join(SANDBOX, 'configured'), path = place(dir)
+    chmodSync(dir, 0o750)
     expect(stamp(step, dir, path)).toBe(true)
+    expect(mode(dir)).toBe(0o750)
     expect(mode(path)).toBe(0o600)
   })
 
@@ -190,10 +193,21 @@ describe('the other writes into the config dir (STAMPMODE1224)', () => {
     expect(snapshot(cfg())).toEqual(before)
   })
 
-  it('provisioning: a same-user agent\'s new files stay 0600', () => {
+  it.each([['a new agent', false], ['an agent whose dirs an earlier launch made', true]])('provisioning, %s: its group can write the dirs too', (_n, old) => {
+    rmSync(cfg(), { recursive: true })
+    groupDir(join(cfg(), '..'))
+    if (old) for (const dir of [cfg(), join(cfg(), 'plugins')]) groupDir(dir, 0o2755)
+    ensureIsolatedChannelConfigDir(AGENT, null)
+    for (const dir of [cfg(), join(cfg(), 'plugins')]) expect([dir, statSync(dir).mode & 0o7777, statSync(dir).gid]).toEqual([dir, 0o2770, GROUP])
+    for (const file of FILES) expect([file, mode(join(cfg(), file)), statSync(join(cfg(), file)).gid]).toEqual([file, 0o660, GROUP])
+  })
+
+  it('provisioning: a same-user agent\'s new files stay 0600, its dirs as they were', () => {
     RUN_AS = null
+    chmodSync(cfg(), 0o755)
     ensureIsolatedChannelConfigDir(AGENT, null)
     for (const file of ['settings.json', '.claude.json', 'plugins/installed_plugins.json']) expect([file, mode(join(cfg(), file))]).toEqual([file, 0o600])
+    expect(mode(cfg())).toBe(0o755)
   })
 
   it.each([['a per-user agent', 'svc-user', 0o660], ['a same-user agent', null, 0o600]] as const)('hook strip and Code Mode keys, %s', (_n, runAs, want) => {
