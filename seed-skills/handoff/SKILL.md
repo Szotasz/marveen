@@ -38,9 +38,7 @@ Gyűjts adatot ezekből a forrásokból (hagyd ki, amelyik üreset ad):
 # stock Linux install -- measured on two live hosts 2026-08-04, where the CLI
 # call died with exit 127 while python3 was present on both.
 AGENT_ID="$(echo $BOT_NAME | tr '[:upper:]' '[:lower:]')"
-PORT="$(sed -n 's/^WEB_PORT=//p' .env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/kanban" | AGENT_ID="$AGENT_ID" python3 -c "
+bash scripts/marveen-api.sh kanban-list --json | AGENT_ID="$AGENT_ID" python3 -c "
 import json,os,sys
 me=os.environ.get('AGENT_ID','')
 rows=[c for c in json.load(sys.stdin)
@@ -52,17 +50,14 @@ for c in rows[:10]:
 "
 
 # Hot memories from last 24h
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/memories?agent=$AGENT_ID&category=hot&limit=10"
+bash scripts/marveen-api.sh memory-list "$AGENT_ID" hot --limit 10
 
 # Recent warm memories (project context)
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/memories?agent=$AGENT_ID&category=warm&limit=5"
+bash scripts/marveen-api.sh memory-list "$AGENT_ID" warm --limit 5
 
 # Today's daily log
 DATE=$(date +%Y-%m-%d)
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/daily-log?agent=$AGENT_ID&date=$DATE"
+bash scripts/marveen-api.sh daily-log-read "$AGENT_ID" --date "$DATE"
 ```
 
 A jelenlegi beszélgetésed kontextusából is vedd bele:
@@ -119,10 +114,8 @@ Keep each step concrete enough to execute without asking questions.}
 **Inter-agent mód** (ha meg van adva a `target=`): küldd el a HANDOFF.md teljes tartalmát inter-agent üzenetként:
 
 ```bash
-curl -s -X POST http://localhost:$PORT/api/messages \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  -d "{\"from\":\"$AGENT_ID\",\"to\":\"TARGET\",\"content\":\"[HANDOFF] purpose: ... \n\n$(cat HANDOFF.md)\"}"
+# First line of HANDOFF.md in this mode: [HANDOFF] purpose: ... (add it with your file tool)
+bash scripts/marveen-api.sh message "$AGENT_ID" TARGET HANDOFF.md
 ```
 
 ### 4. Visszaigazolás

@@ -103,15 +103,14 @@ describe('shipped recipes only use binaries the installer guarantees', () => {
     expect(audit).toContain('api("kanban-list", "--json")')
     expect(audit).toContain('api("kanban-stuck", ')
     expect(audit).toMatch(/python3/)
-    expect(handoff).toContain('/api/kanban')
+    expect(handoff).toMatch(/^bash scripts\/marveen-api\.sh kanban-list --json \| /m)
     expect(handoff).toMatch(/python3/)
   })
 
   it('the recipes resolve the port instead of hardcoding 3420', () => {
     const handoff = read(join(ROOT, 'seed-skills', 'handoff', 'SKILL.md'))
-    expect(handoff).toMatch(/WEB_PORT=/)
-    expect(handoff).not.toMatch(/localhost:3420/)
-    // SEEDNOTOKEN1218: the audit no longer builds a URL at all, so it has no port to resolve (and no hardcoded one)
+    // Neither the handoff skill nor the audit (SEEDNOTOKEN1218) builds a URL: the helper resolves the port.
+    expect(handoff).not.toMatch(/WEB_PORT=|localhost:\d|localhost:\$PORT/)
     const audit = read(join(ROOT, 'seed-scheduled-tasks', 'kanban-audit', 'SKILL.md'))
     expect(audit).not.toMatch(/WEB_PORT=|localhost:\d|localhost:\$PORT/)
   })

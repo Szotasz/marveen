@@ -82,7 +82,9 @@ done
 SKILL="$ROOT/scheduled-tasks/memoria-heartbeat/SKILL.md"
 ok "memoria-heartbeat: no literal localhost:3420" "$(grep -q 'localhost:3420' "$SKILL" && echo 1 || echo 0)"
 ok "memoria-heartbeat: the memory POST uses {{WEB_PORT}}" "$(grep -q 'http://localhost:{{WEB_PORT}}/api/memories' "$SKILL" && echo 0 || echo 1)"
-for s in retrospective approval-request-handling; do
+F="$ROOT/seed-skills/retrospective/SKILL.md"
+ok "seed-skills/retrospective: builds no dashboard URL, the helper does" "$(grep -qE 'localhost:|WEB_PORT' "$F" && echo 1 || echo 0)"
+for s in approval-request-handling; do
   F="$ROOT/seed-skills/$s/SKILL.md"
   ok "seed-skills/$s: no literal localhost:3420" "$(grep -q 'localhost:3420' "$F" && echo 1 || echo 0)"
   ok "seed-skills/$s: reads WEB_PORT from .env" "$(grep -q "s/^WEB_PORT=//p" "$F" && echo 0 || echo 1)"
