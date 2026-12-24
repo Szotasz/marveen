@@ -59,7 +59,7 @@ describe('evidence-rule scaffold block', () => {
     const fn = SCAFFOLD.slice(SCAFFOLD.indexOf('export function ensureEvidenceSection('))
     expect(fn.slice(0, 1200)).toContain('writeGeneratedClaudeMd(')
     const GUARD = readFileSync(join(__dirname, '..', 'web', 'generated-block-preserve.ts'), 'utf-8')
-    expect(GUARD).toContain('if (updated === existing) {')
+    expect(GUARD).toContain('if (updated === existing && !replaced) {')
   })
 
   it('is applied to the main agent on startup and to every sub-agent on respawn', () => {

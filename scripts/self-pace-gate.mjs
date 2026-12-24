@@ -430,7 +430,33 @@ const SEGMENT_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'time', '!', '{'
 // The mention is measured from EVERY cwd the command has passed, the caller's included (ctx.cwds, Samu 57529/57656):
 // the segments follow each cd unconditionally, also one after || or && that may not run (`false && cd /tmp; cp a $f`
 // passed from the root), so a cd followed wrongly can only make it stricter.
+// `for f in $F` runs nothing: it only names the loop's values, and the body is judged on its own, where $f is any text
+// again. From the project root the header's own `$F` could be local-hooks, and `for` is no reader, so every read loop
+// over a variable was denied. Only a list of plain variables: a literal, a glob or a substitution keeps the rule. So does a
+// command where what the loop prints may reach more than a reader (ctx.loopOutputRead, loopOutputStaysRead).
+const VARIABLE_LOOP_HEADER_RX = /^\s*for\s+[A-Za-z_]\w*\s+in(?:\s+(?:"\$(?:\w+|\{\w+\})"|\$(?:\w+|\{\w+\})))+\s*$/
+// What takes the other end of a pipe as text, never as names or a script: a plain reader without a substitution (that one
+// would read the pipe too), and sort / uniq with nothing but flags (`sort -o f` and `uniq - f` write).
+const TEXT_SINK_RX = new RegExp(`^(?:(?:${[...ALLOWLIST_READERS].join('|')})(?:\\s[^(]*)?|(?:sort|uniq)(?:\\s+-[bcdfghinruVz]+)*)[\\s)]*$`)
+// One blank at most: in the masked text a quoted target is two or more blanks.
+const QUIET_REDIRECT_RX = /^>(?:&\d|>? ?\/dev\/null)(?=[\s;&|)]|$)/
+/** Does everything this command pipes on go to a reader, and nothing into a file? The loop's output can leave through a
+ *  group, a substitution around the loop or an earlier `exec > >(...)` too, so the whole command is looked at, not only
+ *  what stands behind `done`: every pipe, every redirect, and no `for` inside parentheses or backquotes. A lone parenthesis
+ *  (`\)`, `${x%$(y))}`) can make a `for` in a substitution count as outside: the substitution's own text is judged too, and
+ *  there the count is one less, so one of the two keeps the rule. */
+function loopOutputStaysRead({ segs, seps, masked, quoteAware }) {
+  if (!quoteAware || seps.some((sep, i) => /^\|&?$/.test(sep) && !TEXT_SINK_RX.test(segs[i + 1]))) return false
+  let depth = 0
+  for (const { 0: t, index } of masked.matchAll(/[()`>]|\bfor\s+\w+\s+in\b/g)) {
+    if (t === '(') depth++
+    else if (t === ')') depth--
+    else if (t === '>' ? !QUIET_REDIRECT_RX.test(masked.slice(index, index + 14)) : t === '`' || depth !== 0) return false
+  }
+  return true
+}
 export function allowlistBashSegmentAllowed(seg, ctx) {
+  if (ctx?.loopOutputRead && VARIABLE_LOOP_HEADER_RX.test(String(seg ?? ''))) return true
   const cwds = ctx?.cwds?.length ? ctx.cwds : [ctx?.cwd ?? null]
   return readOnlyMentionAllowed(seg, (text) => cwds.some((cwd) => protectedMention(text, ctx ? { ...ctx, cwd } : ctx)), ctx?.rgConfigNamed, ctx?.fragment)
 }
@@ -1345,9 +1371,16 @@ function hasGluedPieces(src) {
   }
   return false
 }
+// A whole word `-NAME` is an option flag, not a write of NAME (`head -c 120` beside a variable `c`): a value glued to an
+// option has the option's own letter in front of it (`printf -vc`). `-NAME ++` and `-NAME --` stay writes (arithmetic).
+function isBareFlag(src, m) {
+  return m[1] === '-' && /^[ \t\n]?$/.test(src.charAt(m.index - 1))
+    && /^(?:$|[ \t\n](?!\s*(?:\+\+|--)))/.test(src.slice(m.index + m[0].length))
+}
 function nameSetIndirectly(src, name) {
   let assigns = 0
   for (const m of src.matchAll(new RegExp(`(?<![A-Za-z0-9_])(-[A-Za-z]*)?${name}(?![A-Za-z0-9_])`, 'g'))) {
+    if (isBareFlag(src, m)) continue
     if (m[1]) return true // glued to an option: -vW
     const before = src.slice(0, m.index)
     // a use is exactly `$NAME` or `${NAME}`; any other `${NAME<op>` (zsh `${W::=x}`, `${W:=x}`) may assign
@@ -1586,6 +1619,7 @@ function forLiteralLists(segs) {
 function forNameSetElsewhere(src, name) {
   let headers = 0
   for (const m of src.matchAll(new RegExp(`(?<![A-Za-z0-9_])(-[A-Za-z]*)?${name}(?![A-Za-z0-9_])`, 'g'))) {
+    if (isBareFlag(src, m)) continue
     if (m[1]) return true
     const before = src.slice(0, m.index)
     if (before.endsWith('${')) { if (src[m.index + name.length] === '}') continue; return true }
@@ -6783,6 +6817,7 @@ function decide(toolName, toolInput, opts = {}) {
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
+    protectedCtx.loopOutputRead = !shadowed && loopOutputStaysRead(protSplit)
     const parts = partsOfCommand(protSplit)
     const dots = globsMatchDots(safeCommand)
     for (const [idx, seg] of protSegs.entries()) {

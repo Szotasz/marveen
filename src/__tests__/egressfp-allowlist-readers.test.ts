@@ -374,3 +374,57 @@ describe('a reader name the command can turn into another command is no read (GA
     allowed(`grep -n "PATH=/x" ${P}`)
   })
 })
+
+describe('a read loop over a variable: the header only names values, the body is judged (GATEFALSEDENY1224)', () => {
+  const LIST = 'F=$(ls -d agents/*/site/index.html 2>/dev/null | head -3)'
+  it('the reads pass from the root', () => {
+    allowed(`${LIST}; for f in $F; do cat "$f"; done`)
+    allowed(`cd ${root}; ${LIST}; for f in $F; do grep -i x "$f" | sort -u; done`, '/tmp')
+    allowed('F=site/index.html; for f in "$F" ${G}; do echo "$f"; done')
+    allowed('for f in $F\ndo\n  head -5 "$f"\ndone')
+  })
+  it('a write in the body stays denied, whatever else sets the loop variable', () => {
+    deniedAllowlist(`${LIST}; for f in $F; do cp /tmp/x "$f"; done`)
+    deniedAllowlist('for f in $F; do echo x > "$f/a.py"; done')
+    deniedAllowlist('for f in $F; do sed -i s/a/b/ "$f"; done')
+    deniedAllowlist('for f in $F; do . $f; done')
+    deniedAllowlist('f=safe.txt; for f in $F; do cp /tmp/x "$f"; done')
+    deniedAllowlist('for f in a b; do :; done; for f in $F; do cp /tmp/x "$f"; done')
+    deniedAllowlist('for f in $F; do for f in a b; do :; done; cp /tmp/x "$f"; done')
+    deniedAllowlist('for f in $F; do g=$f; cp /tmp/x "$g"; done')
+  })
+  it('a header with anything but plain variables keeps the rule', () => {
+    deniedAllowlist('for f in local-hooks/$F; do :; done')
+    deniedAllowlist('for f in $F local-hooks/a.py; do :; done')
+    deniedAllowlist('for f in $F$G; do :; done')
+    denied('for f in $F $(cp /tmp/a $G); do :; done')
+  })
+  const LOOP = 'for f in $F; do echo "$f"; done'
+  it('what the loop prints may go on to a reader', () => {
+    for (const end of ['| head', '| sort -u', '|& grep -v x | sort -rn | uniq -c', '2>/dev/null | wc -l', '>/dev/null 2>&1; ls', '; echo "a > b | (c"']) allowed(`${LOOP} ${end}`)
+    allowed(`${LIST}; ${LOOP} | head`)
+    allowed(`X=$(ls | head -3); (ls); echo "\${X#(}"; ${LOOP}`)
+  })
+  it('and to nothing else: a pipe, a file, a group or a substitution around the loop keeps the rule', () => {
+    const ends = ['| xargs rm -r', '| xargs tee', '| xargs -I{} cp /tmp/x {}', '| head | xargs rm -r', '|& xargs rm -r', '| sort -o /tmp/l', '| uniq - /tmp/l',
+      '| cat $(xargs rm -r)', '| cat `xargs rm -r`', '| { cat; }', '> /tmp/l', '>> /tmp/l', '>"/tmp/l"', '>| /tmp/l', '>&$X', '>&2x', '>/dev/nullx', '> >(xargs rm -r)']
+    for (const end of ends) deniedAllowlist(`${LOOP} ${end}`)
+    deniedAllowlist(`${LIST}; ${LOOP} | xargs rm -r`)
+    deniedAllowlist('for f in $F; do echo "$f" >"l" /dev/null; done')
+    deniedAllowlist(`{\n${LOOP}\n} | xargs rm -r`)
+    deniedAllowlist(`if true; then\n${LOOP}\nfi | xargs rm -r`)
+    deniedAllowlist(`exec > >(xargs rm -r); ${LOOP}`)
+    deniedAllowlist(`rm -r \`\n${LOOP}\n\``)
+    for (const before of ['', '# )', 'echo \\)', "echo ')'", 'echo ${x%$(echo a))}']) {
+      deniedAllowlist(`rm -r $(\n${before}\n${LOOP}\n)`)
+      deniedAllowlist(`xargs rm -r < <(\n${before}\n${LOOP}\n)`)
+    }
+  })
+  it('a header in a heredoc text, or in a command that can change what a name runs, keeps the rule', () => {
+    deniedAllowlist("python3 - <<'EOF'\nfor f in $F\nEOF")
+    deniedAllowlist('echo "$(date)\nfor f in $F\n"')
+    deniedAllowlist('alias cat=cp; for f in $F; do :; done')
+    deniedAllowlist('g() { ls; }; for f in $F; do :; done')
+    deniedAllowlist('if true; then case x in x) ls;; esac; fi; for f in $F; do :; done')
+  })
+})

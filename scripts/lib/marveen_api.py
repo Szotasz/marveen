@@ -17,7 +17,7 @@ Entry point: scripts/marveen-api.sh (the allow-listed command), which runs this 
 
 Exit codes: 0 = HTTP 2xx; 1 = the server answered with a non-2xx status (the body is printed to
 stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer;
-4 = schedule-propose only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
+4 = schedule-propose and schedule-propose-batch only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
 """
 import datetime
 import json
@@ -145,6 +145,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  has `outcome`; a command, a preCheck and a receiver still wait for him, and a sub-agent's command, preCheck,
                  pane, receiver or new agent is a 403 there: the main agent files it). Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
+  schedule-propose-batch <agent> <changes-TASK.json> [<changes-TASK.json> ...]
+                (several tasks behind ONE owner decision, 1..40; each file is named changes-<task>.json and holds that task's
+                 {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
   setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
@@ -685,6 +688,26 @@ def build_request(verb, args):
         if summary_file is not None:
             body['summary'] = read_text(summary_file).strip()
         return 'POST', '/api/schedule-proposals', body, headers, {'exit4_on': 429}
+    if verb == 'schedule-propose-batch':
+        # SCHEDBATCH1222: several tasks under one owner decision; each file is named changes-<task>.json
+        if len(args) < 2:
+            fail_usage('schedule-propose-batch needs <agent> <changes-TASK.json> [<changes-TASK.json> ...]')
+        agent, batch = args[0], []
+        check(agent, NAME_RE, 'agent name')
+        for path in args[1:]:
+            m = re.match(r'^changes-(.+)\.json$', os.path.basename(path))
+            if not m:
+                fail_usage(f'schedule-propose-batch: {path} is not named changes-<task>.json')
+            check(m.group(1), NAME_RE, 'task name')
+            try:
+                changes = json.loads(read_text(path))
+            except ValueError as e:
+                fail_usage(f'schedule-propose-batch: {path} is not valid JSON ({e})')
+            if not isinstance(changes, dict) or not changes:
+                fail_usage(f'schedule-propose-batch: {path} must hold a non-empty JSON object of the changes')
+            batch.append({'task': m.group(1), 'changes': changes})
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/schedule-proposals', {'batch': batch}, headers, {'exit4_on': 429}
     if verb == 'setting-propose':
         # GSETTINGGROMZO1220: the server checks the key and the value's shape; the owner approves in the Gromzo app
         add, remove = take_opt(args, '--add'), take_opt(args, '--remove')

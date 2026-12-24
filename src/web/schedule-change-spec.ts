@@ -20,7 +20,10 @@ export function verifiedScheduleChangeText(approval: Approval): string | null {
   const row = getDb().prepare('SELECT spec_json, content_hash, task_name FROM schedule_change_specs WHERE approval_id = ?').get(approval.id) as { spec_json: string; content_hash: string; task_name: string } | undefined
   if (!row || row.content_hash !== hash || sha256(row.spec_json) !== hash) return null
   let task: unknown
-  try { task = (JSON.parse(row.spec_json) as { task?: unknown }).task } catch { return null }
+  try {
+    const spec = JSON.parse(row.spec_json) as { task?: unknown; batch?: Array<{ task?: unknown }> }
+    task = spec.batch ? spec.batch.map((x) => x.task).join(', ') : spec.task // a batch: the names as the filing joins them
+  } catch { return null }
   if (task !== row.task_name) return null
   const code = hash.slice(0, 8)
   const d = approval.action_description

@@ -94,6 +94,7 @@ import { tryHandleCustomCommands } from './web/routes/custom-commands.js'
 import { startCapabilitySummaryRunner } from './web/federation/capability-runner.js'
 import { ensureFederationClaudeMdSection } from './web/federation/onboarding.js'
 import { ensureOwnerAlertRuleSection } from './web/owner-alert-rule-section.js'
+import { ensureSharedRulesSection } from './web/shared-rules-section.js'
 import { tryHandleAgentTerminal } from './web/routes/agent-terminal.js'
 import { tryHandleAgentConversation } from './web/routes/agent-conversation.js'
 import { tryHandleAgentTaskState } from './web/routes/agent-taskstate.js'
@@ -866,6 +867,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   // dashboard-editor buffer PUT.
   if (!servicesOff) {
     ensureFederationClaudeMdSection()
+    // Before the sections it may stand for: their writers read its list.
+    ensureSharedRulesSection(MAIN_AGENT_ID)
     ensureAutonomySection(MAIN_AGENT_ID)
     ensureSkillsPathTrapSection(MAIN_AGENT_ID)
     ensureSystemDirectiveAuthSection(MAIN_AGENT_ID)
@@ -881,6 +884,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
     // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
     ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    // Again, now that the section writers have run: the block's last line names what they left out.
+    ensureSharedRulesSection(MAIN_AGENT_ID, 'after-writers')
     // SOULNOLOAD1114: the root SOUL.md's text, copied in with its at-signs neutralized (never an import).
     ensureSoulSection(MAIN_AGENT_ID)
     // TEMPLATEREGENREACH1218: the #3641 owner-alert rule, main agent only (the templates no longer carry it).

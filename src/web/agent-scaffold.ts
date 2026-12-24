@@ -12,7 +12,7 @@ import { runAgent } from '../agent.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
-import { writeGeneratedClaudeMd } from './generated-block-preserve.js'
+import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
@@ -276,9 +276,14 @@ function compactLines(id: string, name: string): string[] {
 // the full block, as before. Switch on: the full block is upserted into CLAUDE-details.md beside the CLAUDE.md
 // (code-owned, not auto-loaded by Claude Code), and CLAUDE.md gets the compact text plus a pointer to it. A details
 // file that cannot be read or written keeps the full block in CLAUDE.md: never a short rule without its full text.
+// A section the shared-rules block stands for (shared-rules-section.ts) puts its full text in the details file too,
+// whatever the switch says; writeGeneratedClaudeMd then leaves the block out of CLAUDE.md. Never with `id` null.
 function sectionBlock(claudeMdPath: string, begin: string, end: string, re: RegExp, full: string, id: string | null, name: string): string {
   const fullBlock = `${begin}\n${full}\n${end}`
-  if (id === null || !claudeMdCompactEnabled()) return fullBlock
+  const compactId = claudeMdCompactEnabled() ? id : null
+  const section = /GENERATED: ([\w-]+)/.exec(begin)?.[1] ?? ''
+  const replaced = id !== null && sharedRulesReplace(readFileSync(claudeMdPath, 'utf-8'), section)
+  if (compactId === null && !replaced) return fullBlock
   const details = join(dirname(claudeMdPath), 'CLAUDE-details.md')
   try {
     const existing = existsSync(details) ? readFileSync(details, 'utf-8') : ''
@@ -290,11 +295,12 @@ function sectionBlock(claudeMdPath: string, begin: string, end: string, re: RegE
     logger.warn({ err, details }, 'CLAUDEMD_COMPACT: details file not written; the section keeps its full text')
     return fullBlock
   }
+  if (compactId === null || replaced) return fullBlock
   const heading = full.split('\n')[0].replace(/^#+\s*/, '')
   const pointer = agentTextLang() === 'en'
     ? `Full text: ${details}, section "${heading}".`
     : `Teljes szöveg: ${details}, "${heading}" szakasz.`
-  return `${begin}\n${[...compactLines(id, name), pointer].join('\n')}\n${end}`
+  return `${begin}\n${[...compactLines(compactId, name), pointer].join('\n')}\n${end}`
 }
 
 // The verbs the generated sections run; a deny rule that hits any of them keeps the agent on the old recipes.
@@ -6365,8 +6371,9 @@ export function ensureMemorySearchLabelSection(name: string): void {
   const hasBlock = MEMORY_SEARCH_LABEL_BLOCK_RE.test(existing)
   // Already carries the label from the generating surface (#1380) and has no
   // block of ours: nothing to back-fill, and a second copy would only cost
-  // context on every session start.
-  if (!hasBlock && /x-memory-search/i.test(existing)) return
+  // context on every session start. A mention in the operator's shared rules is
+  // not that documentation.
+  if (!hasBlock && /x-memory-search/i.test(withoutBlock(existing, SHARED_RULES_BLOCK))) return
 
   const helper = agentUsesApiHelper(name)
   const block = sectionBlock(claudeMdPath, MEMORY_SEARCH_LABEL_BEGIN, MEMORY_SEARCH_LABEL_END, MEMORY_SEARCH_LABEL_BLOCK_RE,
@@ -6554,8 +6561,9 @@ export function ensureFleetAuthSection(name: string): void {
   }
 
   const hasBlock = FLEET_AUTH_BLOCK_RE.test(existing)
-  // Hand-written copy already present and no block of ours: leave it alone.
-  if (!hasBlock && /AUTH-szabály/i.test(existing)) return
+  // Hand-written copy already present and no block of ours: leave it alone. The
+  // operator's shared rules are no such copy.
+  if (!hasBlock && /AUTH-szabály/i.test(withoutBlock(existing, SHARED_RULES_BLOCK))) return
 
   const block = sectionBlock(claudeMdPath, FLEET_AUTH_BEGIN, FLEET_AUTH_END, FLEET_AUTH_BLOCK_RE, buildFleetAuthBody(), 'fleet-auth', name)
   const updated = hasBlock

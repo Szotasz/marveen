@@ -1893,6 +1893,18 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
   },
+  // Opt-in, read per start by shared-rules-section.ts. Off == every CLAUDE.md byte-identical. ownerGated: the text goes into
+  // every agent's CLAUDE.md, so it is an instruction source; the .env line keeps working (unlike `loosens`).
+  {
+    key: 'CLAUDEMD_SHARED_RULES',
+    type: 'boolean',
+    default: '0',
+    ownerGated: true,
+    description: 'Saját, közös szabályszöveg több generált szakasz helyett. Bekapcsolva a telepítés mappájában álló SHARED_RULES.md tartalma abba a CLAUDE.md-be kerül, amelyikben ott áll a "BEGIN GENERATED: shared-rules" és az "END GENERATED: shared-rules" jelölő; a {AGENT} helyére az ügynök azonosítója, a {AGENT_DIR} helyére a mappája kerül. A fájl "<!-- replaces: message-close, pane-at-escape -->" sora mondja meg, mely generált szakaszok helyett áll; ezek teljes szövege a CLAUDE-details.md-ben marad, és a blokk utolsó sora megnevezi a fájlt és a kihagyott szakaszokat. Hat szakasz soha nem váltható ki: autonomy-wiring, system-directive-auth, fleet-auth, evidence-rule, memory-search-label, mcp-list-channel; a nevük a soron figyelmen kívül marad (figyelmeztetés a naplóban). Ha a fájlban egy generált szakasz jelölője áll (BEGIN GENERATED vagy END GENERATED), a blokk a korábbi szövegét tartja meg (figyelmeztetés a naplóban). Kikapcsolva (alapértelmezés) minden generált szakasz a helyén áll. Az ügynök következő indításakor, a fő ügynöknél a dashboard újraindításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: false,
+  },
   // Opt-in (#1705 maintainer decision, 2026-10-14): read per spawn by
   // agent-scaffold.ts (ytDlpIngestOnly / bashEgressDeny). Off == the generated
   // settings are byte-identical to an install without the switch.
