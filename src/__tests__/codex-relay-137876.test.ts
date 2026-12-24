@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
 import { logger } from '../logger.js'
 import {
+  codexLaunchFilePath,
   codexPhysicalPath,
   codexRelayDeniedReadRoots,
   codexRelayFilesystemEntries,
@@ -340,7 +341,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(() => preflightCodexHome(home, ws, servers, 'seat', renderOpts)).not.toThrow()
     const sharedHome = join(root, 'shared')
     scaffoldCodexHome(sharedHome, ws, servers, 'overrides', renderOpts)
-    expect(readFileSync(join(ws, '.codex-overrides'), 'utf8')).toContain(`${JSON.stringify(sharedHome)}="none"`)
+    expect(readFileSync(codexLaunchFilePath(opts.agentName), 'utf8')).toContain(`${JSON.stringify(sharedHome)}="none"`)
     expect(() => preflightCodexHome(sharedHome, ws, servers, 'overrides', renderOpts)).not.toThrow()
   })
 
