@@ -399,4 +399,32 @@ describe('a read loop over a variable: the header only names values, the body is
     deniedAllowlist('for f in $F$G; do :; done')
     denied('for f in $F $(cp /tmp/a $G); do :; done')
   })
+  const LOOP = 'for f in $F; do echo "$f"; done'
+  it('what the loop prints may go on to a reader', () => {
+    for (const end of ['| head', '| sort -u', '|& grep -v x | sort -rn | uniq -c', '2>/dev/null | wc -l', '>/dev/null 2>&1; ls', '; echo "a > b | (c"']) allowed(`${LOOP} ${end}`)
+    allowed(`${LIST}; ${LOOP} | head`)
+    allowed(`X=$(ls | head -3); (ls); echo "\${X#(}"; ${LOOP}`)
+  })
+  it('and to nothing else: a pipe, a file, a group or a substitution around the loop keeps the rule', () => {
+    const ends = ['| xargs rm -r', '| xargs tee', '| xargs -I{} cp /tmp/x {}', '| head | xargs rm -r', '|& xargs rm -r', '| sort -o /tmp/l', '| uniq - /tmp/l',
+      '| cat $(xargs rm -r)', '| cat `xargs rm -r`', '| { cat; }', '> /tmp/l', '>> /tmp/l', '>"/tmp/l"', '>| /tmp/l', '>&$X', '>&2x', '>/dev/nullx', '> >(xargs rm -r)']
+    for (const end of ends) deniedAllowlist(`${LOOP} ${end}`)
+    deniedAllowlist(`${LIST}; ${LOOP} | xargs rm -r`)
+    deniedAllowlist('for f in $F; do echo "$f" >"l" /dev/null; done')
+    deniedAllowlist(`{\n${LOOP}\n} | xargs rm -r`)
+    deniedAllowlist(`if true; then\n${LOOP}\nfi | xargs rm -r`)
+    deniedAllowlist(`exec > >(xargs rm -r); ${LOOP}`)
+    deniedAllowlist(`rm -r \`\n${LOOP}\n\``)
+    for (const before of ['', '# )', 'echo \\)', "echo ')'", 'echo ${x%$(echo a))}']) {
+      deniedAllowlist(`rm -r $(\n${before}\n${LOOP}\n)`)
+      deniedAllowlist(`xargs rm -r < <(\n${before}\n${LOOP}\n)`)
+    }
+  })
+  it('a header in a heredoc text, or in a command that can change what a name runs, keeps the rule', () => {
+    deniedAllowlist("python3 - <<'EOF'\nfor f in $F\nEOF")
+    deniedAllowlist('echo "$(date)\nfor f in $F\n"')
+    deniedAllowlist('alias cat=cp; for f in $F; do :; done')
+    deniedAllowlist('g() { ls; }; for f in $F; do :; done')
+    deniedAllowlist('if true; then case x in x) ls;; esac; fi; for f in $F; do :; done')
+  })
 })
