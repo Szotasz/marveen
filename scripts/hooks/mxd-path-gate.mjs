@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  altReadings, bothCaseReadings, expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
+  altReadings, bothCaseReadings, expandBraces, globMatchesName, heredocReadings, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -623,6 +623,7 @@ function bashVerdict(command, table, ctx) {
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded('texts')
     // (a) the substring rule reads EVERY text, data included (Dani 71573: an accepted price)
     if (namesRunDir(text, table)) return { deny: true, reason: 'run-dir' }
+    if (depth > 0) for (const r of heredocReadings(text)) queue.push({ text: r, depth })
     const lift = liftSubstitutions(text)
     for (const inner of lift.inners) queue.push({ text: inner, depth: depth + 1 })
     for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1 })

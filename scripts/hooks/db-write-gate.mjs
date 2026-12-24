@@ -75,6 +75,7 @@ import {
   expandHome,
   globMatchesName,
   heredocEndRx,
+  heredocReadings,
   heredocTagEnds,
   isReadOnlyFsCommand,
   laterRuns,
@@ -6238,11 +6239,12 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
       return false
     })
     if ((codes.length || sshCodes.length) && depth >= SHELL_CODE_DEPTH) return { deny: true, reason: 'install-file' }
-    for (const code of codes) {
+    const read = (code) => [...heredocReadings(code), code]
+    for (const code of codes.flatMap(read)) {
       const inner = decide('Bash', { command: code }, opts, depth + 1)
       if (inner.deny) return inner
     }
-    for (const code of sshCodes) {
+    for (const code of sshCodes.flatMap(read)) {
       for (const o of [opts, { ...opts, cwd: homedir() }]) {
         const inner = decide('Bash', { command: code }, o, depth + 1)
         if (inner.deny) return inner

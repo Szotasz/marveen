@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { altReadings, bothCaseReadings, caseTracker, HEREDOC_OPEN_AT, heredocEndRx, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, bothCaseReadings, caseTracker, HEREDOC_OPEN_AT, heredocEndRx, heredocReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -2159,8 +2159,8 @@ function judgeBody(text, depth, vendorHosts, vendorDomains, tainted) {
 // command names either), so a shell in it that reads stdin denies (see 'shell-stdin').
 export function classify(command, depth = 0, vendorHosts = new Set(), vendorDomains = new Set(), stdinTainted = false) {
   // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-  for (const r of depth === 0 ? altReadings(command) : []) {
-    const alt = classify(r, 0, vendorHosts, vendorDomains, stdinTainted)
+  for (const r of depth === 0 ? altReadings(command) : heredocReadings(command)) {
+    const alt = classify(r, depth, vendorHosts, vendorDomains, stdinTainted)
     if (alt.deny) return alt
   }
   if (depth === 0) return bothCaseReadings(() => classifyText(command, 0, vendorHosts, vendorDomains, stdinTainted), (r) => r.deny)

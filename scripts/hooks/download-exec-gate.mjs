@@ -117,7 +117,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, GROUP_BAR, oddBlankReading, shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -1801,6 +1801,7 @@ function textsOf(command, cmdVars = null) {
     if (seen.has(key)) continue
     seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
+    if (depth > 0 && !arith) for (const r of heredocReadings(text)) queue.push({ text: r, depth, zsh })
     const lift = liftSubstitutions(text)
     lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
@@ -2315,10 +2316,16 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  */
 export function decide(command, cwd, opts = {}) {
   listings.clear()
-  for (const alt of [oddBlankReading(command), closedFdReading(command), coprocReading(command)]) { // a deny in one of these readings denies too
-    if (alt != null) { const r = decide(alt, cwd, opts); if (!r.allow) return r }
+  // a deny in any of these readings denies too, and what one of them records is recorded
+  let seen = null
+  for (const text of [oddBlankReading(command), closedFdReading(command), coprocReading(command), ...heredocReadings(command)]) {
+    if (text == null) continue
+    const r = decide(text, cwd, opts)
+    if (!r.allow) return r
+    seen = seen ? bothRecords(seen, r) : r
   }
-  return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+  const own = bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+  return own.allow && seen ? bothRecords(own, seen) : own
 }
 function decideReadings(command, cwd, opts) {
   const asWritten = decideByValue(command, cwd, opts)

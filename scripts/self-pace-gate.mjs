@@ -1932,7 +1932,7 @@ export function joinContinuations(text) {
 // The heredoc operator at s[i] (`<<` or `<<-`) and its delimiter word as the shell reads it: every quoted and unquoted
 // part up to a blank or a metacharacter; the delimiter is the parts' text without the quoting, and it is quoted if any
 // part is quoted or backslashed. null when no word follows.
-function heredocWord(s, i) {
+function heredocWord(s, i, end = /[\s;&|()<>]/) {
   let j = i + 2
   const strip = s[j] === '-'
   if (strip) j++
@@ -1940,7 +1940,7 @@ function heredocWord(s, i) {
   let delim = ''
   let quoted = false
   const start = j
-  while (j < s.length && !/[\s;&|()<>]/.test(s[j])) {
+  while (j < s.length && !end.test(s[j])) {
     const c = s[j]
     if (c === "'" || c === '"') {
       const e = s.indexOf(c, j + 1)
@@ -2012,7 +2012,172 @@ export function coprocReading(command) {
 
 // Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
 export function altReadings(command) {
-  return [blindJoinReading(command), commentBreakReading(command), oddBlankReading(command), closedFdReading(command), coprocReading(command)].filter((r) => r != null)
+  return [blindJoinReading(command), commentBreakReading(command), oddBlankReading(command), closedFdReading(command), coprocReading(command), ...heredocReadings(command)].filter((r) => r != null)
+}
+
+// GATEPARAMHEREDOC1214: which `<<` opens a heredoc, as bash 3.2 and zsh 5.9 read it. Inside arithmetic, ${...}, an index,
+// an array or a pattern group, in a comment, behind a backslash, or in a substitution that closes on the same line it
+// opens none, and the lines below it are commands. -> the index lists of the `<` that are text there. A context the
+// reader does not know keeps the reading the gates had; joinContinuations keeps its own, looser rule on purpose.
+const ARITH_LEAD = /(?:^|[\s;&|()`])(?:if|while|until|elif|for|then|else|do|time|coproc|!|\{)$/
+const WORD_EDGE = /[\s;&|()`]/
+const WORD_BREAK = /[\s;&|()<>]/
+const TAG_END = /[\s;&|()<>`]/ // a backtick closes its substitution
+const NO_HEREDOC_IN = new Set(['${', '((', '$[', '[[', '[', '=(', '@(']) // a `<<` directly in one of these opens nothing
+
+function textRedirects(text, kept = new Set()) {
+  const s = String(text ?? '')
+  const dead = []
+  if (!/<(?:\\\n)*</.test(s)) return dead
+  const stack = []
+  const pending = []
+  let refused = false
+  const cases = caseTracker(s)
+  let i = 0
+  let tick = -1 // index just behind an opening backtick: a word starts there
+  const wordStart = (k) => k === 0 || k === tick || WORD_BREAK.test(s[k - 1])
+  const behind = (k) => s.slice(Math.max(0, k - 256), k)
+  // the nearest context that is no plain group: `((1+(2<<E) ))` is still arithmetic, `$(( $( (cat <<E` is a command
+  const inHere = () => { for (let k = stack.length - 1; k >= 0; k--) if (stack[k] !== '(') return NO_HEREDOC_IN.has(stack[k]); return false }
+  // a heredoc opened inside a substitution ends where the substitution closes on the same line: what follows the line runs
+  const closed = () => { for (let k = pending.length - 1; k >= 0; k--) if (pending[k].depth > stack.length) dead.push([pending[k].at, pending[k].at + 1]), pending.splice(k, 1) }
+  // name[...]= or +=, the brackets counted (paired once, on first use)
+  let pairs = null
+  const assigned = (k) => {
+    if (!pairs) { pairs = new Map(); const at = []; for (let j = 0; j < s.length; j++) { if (s[j] === '[') at.push(j); else if (s[j] === ']' && at.length) pairs.set(at.pop(), j) } }
+    const e = pairs.get(k)
+    return e !== undefined && (s[e + 1] === '=' || s.startsWith('+=', e + 1))
+  }
+  const push = (c, n) => { stack.push(c); i += n }
+  while (i < s.length) {
+    const c = s[i]
+    const ctx = stack[stack.length - 1]
+    if (ctx === "'") { if (c === "'") stack.pop(); i++; continue }
+    if (ctx === "$'") { if (c === '\\') { i += 2; continue } if (c === "'") stack.pop(); i++; continue }
+    if (c === '\\') {
+      // `\<<f`: an escaped `<` and then a redirection: only the escaped one is text
+      if (ctx !== '"' && s[i + 1] === '<' && s[i + 2] === '<') dead.push([i + 1])
+      i += 2; continue
+    }
+    if (c === '`') {
+      // a backtick closes the innermost open one, whatever is open inside it
+      const k = stack.lastIndexOf('`')
+      if (k >= 0) { stack.length = k; closed(); i++ } else { push('`', 1); tick = i }
+      continue
+    }
+    if (ctx === '"') {
+      if (c === '"') { stack.pop(); i++; continue }
+      if (s.startsWith('$((', i)) { push('((', 3); continue }
+      if (s.startsWith('$(', i)) { push('$(', 2); continue }
+      if (s.startsWith('${', i)) { push('${', 2); continue }
+      if (s.startsWith('$[', i)) { push('$[', 2); continue }
+      i++; continue
+    }
+    if (ctx === '((' && s.startsWith('))', i)) { stack.pop(); i += 2; continue }
+    if (ctx === '[[' && s.startsWith(']]', i)) { stack.pop(); i += 2; continue }
+    if (c === ']' && (ctx === '$[' || ctx === '[')) { stack.pop(); i++; continue }
+    if (c === ')' && ctx && ctx !== '${' && ctx !== '((') {
+      if (!((ctx === '$(' || ctx === '(') && cases.pattern(stack.length)) && /\($/.test(ctx)) { stack.pop(); if (ctx === '$(') closed() }
+      i++; continue
+    }
+    if (c === ')') { cases.pattern(stack.length); i++; continue }
+    if (c === '}' && ctx === '${') { stack.pop(); i++; continue }
+    cases.see(i, stack.length)
+    if (c === "'") { push(s[i - 1] === '$' ? "$'" : "'", 1); continue }
+    if (c === '"') { push('"', 1); continue }
+    if (s.startsWith('$((', i)) { push('((', 3); continue }
+    if (s.startsWith('$(', i)) { push('$(', 2); continue }
+    if (s.startsWith('${', i)) { push('${', 2); continue }
+    if (s.startsWith('$[', i)) { push('$[', 2); continue }
+    if (s.startsWith('((', i) && ctx !== '((' && (wordStart(i) || ARITH_LEAD.test(behind(i)))) { push('((', 2); continue }
+    if (s.startsWith('[[', i) && wordStart(i) && /\s/.test(s[i + 2] ?? '')) { push('[[', 2); continue }
+    if (c === '[') {
+      if (NO_HEREDOC_IN.has(ctx) || (ctx === '(' && inHere())) { push('[', 1); continue }
+      if (nameBehind(s, i) && assigned(i) && !argument(s, i)) { push('[', 1); continue }
+    }
+    // bash drops a line with one of these in an array literal and reads on behind it (zsh takes some as a pattern)
+    if (ctx === '=(' && (/[;|&]/.test(c) || (/[<>]/.test(c) && s[i + 1] !== '(') || (c === '(' && !/[<>=@?*+!]/.test(s[i - 1])))) refused = true
+    if (c === '(') {
+      // `<(`, `>(` and zsh's `=(` run a command, as `$(` does; `name=(` is an array, `@(` a pattern group
+      const at = s[i - 1] === '=' ? (s[i - 2] === '+' ? i - 2 : i - 1) : -1
+      const run = /[<>]/.test(s[i - 1] ?? '') || (at === i - 1 && (at === 0 || WORD_EDGE.test(s[at - 1])))
+      push(run ? '$(' : /[@?*+!]/.test(s[i - 1] ?? '') ? '@(' : at >= 0 && nameBehind(s, at) ? '=(' : '(', 1); continue
+    }
+    if (c === '#' && wordStart(i) && !NO_HEREDOC_IN.has(ctx)) {
+      // to the end of the line, or to the backtick that closes this one
+      let nl = s.indexOf('\n', i)
+      if (nl < 0) nl = s.length
+      if (s[nl - 1] === '\\') kept.add(nl - 1)
+      if (stack.includes('`')) { const t = s.indexOf('`', i); if (t >= 0 && t < nl) nl = t }
+      for (let k = s.indexOf('<<', i); k !== -1 && k < nl; k = s.indexOf('<<', k + 2)) dead.push([k, k + 1])
+      // bash 3.2 closes a `$(` at a `)` inside its comment; zsh does not: the heredocs opened in it are read as closed too
+      const sub = stack.lastIndexOf('$(')
+      if (sub >= 0 && s.slice(i, nl).includes(')')) for (let k = pending.length - 1; k >= 0; k--) if (pending[k].depth > sub) dead.push([pending[k].at, pending[k].at + 1]), pending.splice(k, 1)
+      i = nl
+      continue
+    }
+    if (s.startsWith('<<<', i) && !NO_HEREDOC_IN.has(ctx)) { i += 3; continue }
+    if (s.startsWith('<<', i)) {
+      const h = inHere() ? null : heredocWord(s, i, TAG_END)
+      if (h) { pending.push({ ...h, at: i, depth: stack.length }); i = h.end } else { dead.push([i, i + 1]); i += 2 }
+      continue
+    }
+    i++
+    if (c !== '\n') continue
+    if (refused) for (const h of pending.splice(0)) dead.push([h.at, h.at + 1])
+    refused = false
+    while (pending.length) i = heredocBodyEnd(s, i, pending.shift())
+  }
+  return dead
+}
+// a name ends at i and starts a word
+function nameBehind(s, i) {
+  let k = i
+  while (k > 0 && /\w/.test(s[k - 1])) k--
+  return k < i && !/\d/.test(s[k]) && (k === 0 || WORD_EDGE.test(s[k - 1]))
+}
+// the word that ends at i stands behind a plain word on its line: an argument (`declare a[1<<E ]=5` opens a heredoc)
+function argument(s, i) {
+  let k = i
+  while (k > 0 && /\w/.test(s[k - 1])) k--
+  let e = k
+  while (e > 0 && /[ \t]/.test(s[e - 1])) e--
+  let b = e
+  while (b > 0 && /[\w./-]/.test(s[b - 1])) b--
+  if (e === k || !/[A-Za-z_]/.test(s[b]) || b === e || ARITH_LEAD.test(s.slice(b, e))) return false
+  return b === 0 || (/[\s;&|(]/.test(s[b - 1]) && s[b - 2] !== '\\')
+}
+function heredocBodyEnd(s, i, h) {
+  while (i < s.length) {
+    let nl = s.indexOf('\n', i)
+    if (nl < 0) nl = s.length
+    const line = s.slice(i, nl)
+    i = nl + 1
+    if ((h.strip ? line.replace(/^\t+/, '') : line) === h.delim) break
+  }
+  return Math.min(i, s.length)
+}
+
+// The gates' heredoc reading: those `<` written as `_`, in the command as written and with the backslash-newlines joined
+// (the shell joins `<\` newline `<` into one operator): all of them, and all but those that end a comment, where the
+// shell joins nothing. [] when every `<<` opens a heredoc.
+// Every gate asks it at every depth it reads shell text at; a deny in it denies, the reading as written stays.
+export function heredocReadings(command) {
+  const s = String(command ?? '')
+  const out = new Set()
+  const read = (t, dead) => {
+    if (!dead.length) return
+    const chars = t.split('')
+    for (const k of dead.flat()) chars[k] = '_'
+    out.add(chars.join(''))
+  }
+  const kept = new Set() // the backslashes at the end of a comment
+  read(s, textRedirects(s, kept))
+  if (s.includes('\\\n')) {
+    const joined = new Set([s.replace(/\\\n/g, ''), s.replace(/\\\n/g, (m, at) => (kept.has(at) ? m : ''))])
+    for (const t of joined) read(t, textRedirects(t))
+  }
+  return [...out]
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
@@ -6486,6 +6651,14 @@ function mcpBaseInsideGuarded(base, opts) {
   return nameForms(base).some((f) => SCHEDULE_DIR_PATH_RX.test(f) || f.split('/').some((s) => STORE_PARENTS.includes(s)))
 }
 
+// Shell code inside a command, with its heredoc readings.
+function decideCode(code, opts) {
+  for (const r of heredocReadings(code)) {
+    const alt = decide('Bash', { command: r }, opts)
+    if (alt.deny) return alt
+  }
+  return decide('Bash', { command: code }, opts)
+}
 function decide(toolName, toolInput, opts = {}) {
   const name = String(toolName ?? '')
   if (SELF_PACE_TOOLS.has(name)) return { deny: true }
@@ -6594,14 +6767,14 @@ function decide(toolName, toolInput, opts = {}) {
     // the code of each outermost substitution is a command of its own (scanShellCode does not look inside one)
     for (const body of bodies) {
       if (depth >= 4) return { deny: true, reason: 'shell-code-depth' }
-      const inner = decide('Bash', { command: body }, { ...opts, depth: depth + 1, vars: dequoted.vars })
+      const inner = decideCode(body, { ...opts, depth: depth + 1, vars: dequoted.vars })
       if (inner.deny) return { deny: true, reason: inner.reason ?? 'shell-code' }
     }
     const scan = scanShellCode(rawCommand, false, true)
     for (const code of scan.codes) {
       if (code.ansi) return { deny: true, reason: 'shell-code' }
       if (depth >= 4) return { deny: true, reason: 'shell-code-depth' }
-      const inner = decide('Bash', { command: code.value }, { ...opts, depth: depth + 1, vars: dequoted.vars })
+      const inner = decideCode(code.value, { ...opts, depth: depth + 1, vars: dequoted.vars })
       if (inner.deny) return { deny: true, reason: inner.reason ?? 'shell-code' }
     }
     if (scan.bad) return { deny: true, reason: 'shell-code' }
