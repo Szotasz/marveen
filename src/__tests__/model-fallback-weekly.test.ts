@@ -436,6 +436,74 @@ describe('the plan\'s own measurement (WEEKLYBANNERTRUST1223)', () => {
   })
 })
 
+describe('a spent week measured once, its agents idle since (WEEKLYSPENTAGE1223)', () => {
+  const sec = (ms: number) => Math.floor(ms / 1000)
+  // Older than DEFAULT_MAX_AGE_SEC when the window ends, so what holds from then on is only the new rule.
+  const MEASURED = NOW - HOUR
+  const today = [[NOW, SONNET], [NOW + WINDOW, OPUS]]
+  type Reading = { pct?: number; at?: number; resetsAt?: unknown; source?: string }
+  type Store = { login?: boolean; stored?: string | null }
+  const write = (r: Reading, s: Store) => {
+    plansState({ activePlanByAgent: {}, plans: { p1: { observedAt: r.at ?? MEASURED, source: r.source ?? 'probe',
+      windows: { seven_day: { usedPercent: r.pct ?? 100, ...('resetsAt' in r ? (r.resetsAt === undefined ? {} : { resetsAt: r.resetsAt }) : { resetsAt: sec(RESET) }) } } } } })
+    const plan = { id: 'p1', label: 'P1', planType: 'personal', channelsAllowed: true }
+    writeFileSync(join(ROOT, 'store', 'claude-plans.json'), JSON.stringify([{ ...plan, ...(s.login ? { configDir: join(ROOT, 'login') } : { tokenSecretId: 'claude-plan-token-p1' }) }]))
+    // Never decrypted here: only the time of the last write is read.
+    const updatedAt = s.stored === undefined ? new Date(NOW - DAY).toISOString() : s.stored
+    writeFileSync(join(ROOT, 'store', 'vault.json'), JSON.stringify({ entries: updatedAt === null ? []
+      : [{ id: 'claude-plan-token-p1', label: 'P1', encrypted: '', createdAt: new Date(NOW - 30 * DAY).toISOString(), updatedAt }] }))
+  }
+  const week = async (reading: (t: number) => Reading = () => ({}), store: (t: number) => Store = () => ({})) => {
+    io.reset()
+    seed('a', { model: OPUS, claudePlan: 'p1' })
+    h.spent = (p, t) => {
+      rmSync(join(ROOT, 'store'), { recursive: true, force: true })
+      write(reading(t), store(t))
+      return weeklyMeasuredSpent(p, t)
+    }
+    h.pane = () => pane(model() === OPUS && now < NOW + HOUR ? WEEKLY : '')
+    return run(NOW, RESET + HOUR)
+  }
+
+  it('it holds until its own reset, then the first model comes back', async () => {
+    expect(await week()).toEqual([[NOW, SONNET], [RESET, OPUS]])
+    const sooner = NOW + 2 * DAY
+    expect(await week(() => ({ resetsAt: sec(sooner) }))).toEqual([[NOW, SONNET], [sooner, OPUS]])
+    expect(await week(() => ({ pct: WEEKLY_SPENT_PCT }))).toEqual([[NOW, SONNET], [RESET, OPUS]])
+  })
+
+  it('a newer reading that is not spent ends the wait at once', async () => {
+    const newer = NOW + DAY
+    expect(await week((t) => (t < newer ? {} : { pct: 3, at: t }))).toEqual([[NOW, SONNET], [newer, OPUS]])
+  })
+
+  it('no reset, one already past, or one beyond a week: back after the window', async () => {
+    for (const resetsAt of [undefined, null, 'soon', sec(MEASURED) - 1, sec(MEASURED + 7 * DAY) + 1]) {
+      expect(await week(() => ({ resetsAt })), String(resetsAt)).toEqual(today)
+    }
+    expect(await week(() => ({ pct: WEEKLY_SPENT_PCT - 1 }))).toEqual(today)
+  })
+
+  it('a reset too far when it was measured does not become a near one by waiting', () => {
+    write({ resetsAt: sec(MEASURED + 9 * DAY) }, {})
+    expect(weeklyMeasuredSpent('p1', MEASURED + 3 * DAY)).toBe(false)
+  })
+
+  it('the plan\'s token stored again after the reading: it is about the old account', async () => {
+    const swap = NOW + DAY
+    expect(await week(undefined, (t) => ({ stored: new Date(t < swap ? NOW - DAY : swap).toISOString() }))).toEqual([[NOW, SONNET], [swap, OPUS]])
+    expect(await week(undefined, () => ({ stored: new Date(MEASURED).toISOString() })), 'in the same moment').toEqual(today)
+    expect(await week((t) => ({ at: t < swap ? MEASURED : swap + 5 * MIN }), (t) => ({ stored: new Date(t < swap ? NOW - DAY : swap).toISOString() })),
+      'and measured with the new one').toEqual([[NOW, SONNET], [RESET, OPUS]])
+  })
+
+  it('no readable time of the token, a login plan, or a reading the probe did not make: back after the window', async () => {
+    for (const stored of [null, '', 'yesterday']) expect(await week(undefined, () => ({ stored })), String(stored)).toEqual(today)
+    expect(await week(undefined, () => ({ login: true }))).toEqual(today)
+    for (const source of ['authoritative', 'authoritative_cached', 'statusline']) expect(await week(() => ({ source })), source).toEqual(today)
+  })
+})
+
 describe('agentPlanKey', () => {
   it('the three sources, "" for surely none, null when it cannot be told', () => {
     expect(agentPlanKey('a')).toBe('')
