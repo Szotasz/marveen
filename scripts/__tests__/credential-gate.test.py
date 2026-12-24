@@ -131,7 +131,8 @@ def log_lines(store):
 def approve(store, category, content_hash, status="approved", rid="appr-1"):
     con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
     con.execute(f"INSERT INTO approvals (id, agent_id, category, action_description, status, resolved_at, content_hash)"
-                f" VALUES (?, 'teszt', ?, 'x', ?, {NOW_S}, ?)", (rid, category, status, content_hash))
+                f" VALUES (?, 'teszt', ?, 'x', ?, CASE WHEN ?='pending' THEN NULL ELSE {NOW_S} END, ?)",
+                (rid, category, status, status, content_hash))
     con.commit()
     con.close()
 
