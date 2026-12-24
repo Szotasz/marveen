@@ -1045,8 +1045,9 @@ export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string
   return { labelNames, skippedLabelIds, waitReasons, keepCardLabel, cardText, cleanComment, droppedReasonCardIds, counts }
 }
 
-/** The owner's one line about the cleaning, counts only (never the text itself); null when nothing was touched. */
-export function boardTextWarning(counts: BoardTextPlan['counts']): string | null {
+/** The owner's one line about the cleaning and the cards that go in without their parent (planKanbanCards), counts only
+ *  (never the text itself); null when there is nothing to say. */
+export function boardTextWarning(counts: BoardTextPlan['counts'], withoutParent: number): string | null {
   const parts: string[] = []
   if (counts.labelsCleaned) parts.push(`${counts.labelsCleaned} címkenévből vezérlő- vagy irányváltó karakter került ki`)
   if (counts.labelsSkipped) parts.push(`${counts.labelsSkipped} címke kimaradt, mert a neve csak ilyen karakterekből állt`)
@@ -1055,6 +1056,7 @@ export function boardTextWarning(counts: BoardTextPlan['counts']): string | null
   if (counts.reasonsDropped) parts.push(`${counts.reasonsDropped} kártya várakozási oka kimaradt, mert a tisztítás után nem érvényes`)
   if (counts.cardsCleaned) parts.push(`${counts.cardsCleaned} kártya címéből, leírásából vagy teszt-lépéseiből vezérlő- vagy irányváltó karakter került ki`)
   if (counts.commentsCleaned) parts.push(`${counts.commentsCleaned} kommentből vezérlő- vagy irányváltó karakter került ki`)
+  if (withoutParent) parts.push(`${withoutParent} kártya szülő nélkül kerül be (utólag beállítható), mert a szülője hiányzik, vagy a szülő-kapcsolat körbe ér`)
   return parts.length ? `Kanban: ${parts.join('; ')}.` : null
 }
 
@@ -1072,6 +1074,65 @@ const CARD_PRIORITIES = new Set<unknown>(['low', 'normal', 'high', 'urgent'])
 function importableKanbanCard(c: any): boolean {
   return !!(c.id && c.title && c.sort_order != null && c.created_at != null && c.updated_at != null)
     && CARD_STATUSES.has(c.status) && CARD_PRIORITIES.has(c.priority)
+}
+
+/** The cards the import writes, in the order it writes them, each with the parent it gets. */
+export type KanbanCardPlan = {
+  cards: { card: any; parentId: string | null }[]
+  /** Ids of the cards that go in without the parent the export names, by reason. */
+  parentMissing: string[]
+  parentCycle: string[]
+}
+
+// IMPORTPARENTORDER1224: kanban_cards.parent_id is a foreign key, checked at every INSERT, and the import is one
+// transaction: a child written before its parent rolled the whole restore back. An honest export can hold that order
+// (a card can be moved under a younger one), so a parent goes in before its children, whatever the order of the file.
+// A parent that is neither on this host nor written here is left out, and so is every link of a cycle (a card that is
+// its own parent too): none of them can be told to be the wrong one, and this way the order of the file does not
+// matter. The card itself always goes in. Shared by the dry run and the apply, so both see the same cards.
+export function planKanbanCards(fleet: FleetJson, cardOnHost: (id: unknown) => boolean): KanbanCardPlan {
+  const byId = new Map<string, any>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    const c = card as any
+    // The first of two rows with one id is the one INSERT OR IGNORE keeps; a card already here is not touched.
+    if (importableKanbanCard(c) && !byId.has(String(c.id)) && !cardOnHost(c.id)) byId.set(String(c.id), c)
+  }
+  const parents = new Map<string, string | null>()
+  const parentMissing: string[] = []
+  for (const [id, c] of byId) {
+    const parent = c.parent_id == null || c.parent_id === '' ? null : String(c.parent_id)
+    const lands = parent === null || byId.has(parent) || cardOnHost(parent)
+    if (!lands) parentMissing.push(id)
+    parents.set(id, lands ? parent : null)
+  }
+
+  // Walk up from every card once. Meeting a card of the same walk again closes a cycle: from that card to the end.
+  const parentCycle: string[] = []
+  const walked = new Set<string>()
+  for (const start of byId.keys()) {
+    const path: string[] = []
+    let id: string | null = start
+    while (id !== null && byId.has(id) && !walked.has(id)) {
+      walked.add(id)
+      path.push(id)
+      id = parents.get(id) ?? null
+    }
+    const from = id === null ? -1 : path.indexOf(id)
+    if (from >= 0) parentCycle.push(...path.slice(from))
+  }
+  for (const id of parentCycle) parents.set(id, null)
+
+  const cards: KanbanCardPlan['cards'] = []
+  const placed = new Set<string>()
+  for (const start of byId.keys()) {
+    const chain: string[] = []
+    for (let id: string | null = start; id !== null && byId.has(id) && !placed.has(id); id = parents.get(id) ?? null) {
+      placed.add(id)
+      chain.push(id)
+    }
+    for (const id of chain.reverse()) cards.push({ card: byId.get(id), parentId: parents.get(id) ?? null })
+  }
+  return { cards, parentMissing, parentCycle }
 }
 
 /** The ids of the cards the import itself will write (importableKanbanCard). */
@@ -1126,10 +1187,8 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
     }
   }
 
-  let newCards = 0
-  for (const card of fleet.kanban?.cards ?? []) {
-    if (importableKanbanCard(card) && !db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get((card as any).id)) newCards++
-  }
+  const cardPlan = planKanbanCards(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id))
+  const newCards = cardPlan.cards.length
 
   let newLabels = 0
   for (const label of fleet.kanban?.labels ?? []) {
@@ -1175,7 +1234,7 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   const dryPlan = planIdentityTakeover(fleet)
   warnings.push(...dryPlan.warnings)
   const dryBoardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
-  const boardWarning = boardTextWarning(dryBoardPlan.counts)
+  const boardWarning = boardTextWarning(dryBoardPlan.counts, cardPlan.parentMissing.length + cardPlan.parentCycle.length)
   if (boardWarning) warnings.push(boardWarning)
   const wouldDrop = planDroppedKanbanRows(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id), dryBoardPlan.cleanComment)
   const drySourceId = dryPlan.sourceAgentId
@@ -1448,6 +1507,8 @@ export function importFleet(
     // FLEETIMPORTBIDI1203: read BEFORE any label is written, so the link rule matches the dry run's.
     const boardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
 
+    const cardPlan = planKanbanCards(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id))
+
     // IMPORTDROPPED1217: counted at the two card-exists skips below, the rows really left out
     const dropped: DroppedKanbanRows = { kanbanComments: 0, kanbanCardEvents: 0 }
 
@@ -1469,10 +1530,15 @@ export function importFleet(
       }
 
       for (const card of fleet.kanban?.cards ?? []) {
-        const c = card as any
-        if (!importableKanbanCard(c)) {
-          logger.warn({ id: c.id }, 'Fleet import: skipping kanban card with a missing or unknown required field'); continue
-        }
+        if (!importableKanbanCard(card)) logger.warn({ id: (card as any).id }, 'Fleet import: skipping kanban card with a missing or unknown required field')
+      }
+      if (cardPlan.parentMissing.length > 0) {
+        logger.warn({ cardIds: cardPlan.parentMissing }, 'Fleet import: kanban cards written without their parent, it is not on this host')
+      }
+      if (cardPlan.parentCycle.length > 0) {
+        logger.warn({ cardIds: cardPlan.parentCycle }, 'Fleet import: kanban cards written without their parent, the parents form a cycle')
+      }
+      for (const { card: c, parentId } of cardPlan.cards) {
         db.prepare(
           `INSERT OR IGNORE INTO kanban_cards
            (id, title, description, test_steps, status, assignee, priority, project,
@@ -1486,7 +1552,7 @@ export function importFleet(
           return t ? [t.title, t.description, t.test_steps] : [c.title, c.description ?? null, c.test_steps ?? null]
         })(), c.status, c.assignee ?? null,
           c.priority, c.project ?? null, c.due_date ?? null, c.start_date ?? null, c.sort_order,
-          c.created_at, c.updated_at, c.archived_at ?? null, c.parent_id ?? null, c.dispatched_at ?? null,
+          c.created_at, c.updated_at, c.archived_at ?? null, parentId, c.dispatched_at ?? null,
           // The claim lock rides along: a card someone was working on stays
           // held on the new host until the holder releases it or its TTL ends,
           // so a host move cannot hand the same card to a second agent.
@@ -1642,7 +1708,7 @@ export function importFleet(
     const applyWarnings: string[] = []
     const { identity: takeover, sourceAgentId, warnings: identityWarnings } = planIdentityTakeover(fleet)
     applyWarnings.push(...identityWarnings)
-    const boardWarning = boardTextWarning(boardPlan.counts)
+    const boardWarning = boardTextWarning(boardPlan.counts, cardPlan.parentMissing.length + cardPlan.parentCycle.length)
     if (boardWarning) applyWarnings.push(boardWarning)
     // KANBANTEXTBIDI1203 (Samu, on #3292): which cards lost their wait reason, for the log only; never the text
     if (boardPlan.droppedReasonCardIds.length > 0) {
