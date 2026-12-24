@@ -75,4 +75,18 @@ describe('what is not one of the forms stays as it is', () => {
     // an end that is not found leaves the text alone
     expect(substitutionReading('echo ${ a }')).toBeNull()
   })
+
+  // each text has a `}` too early that would pass for the end
+  it.each([
+    ['a ${x} that ends in a parenthesis', '${ echo ${x:-(a)}; b; }', '$( echo ${x:-(a)}; b; )'],
+    ['a comment', '${ a # ; }\n b; }', '$( a # ; }\n b; )'],
+    ['a single-quoted text', "${ echo '; }'; b; }", "$( echo '; }'; b; )"],
+    ['a double-quoted text', '${ echo "; }"; b; }', '$( echo "; }"; b; )'],
+    ["a $'...' text with an escaped quote", "${ echo $'\\'; }'; b; }", "$( echo $'\\'; }'; b; )"],
+  ])('finds the end behind %s', (_name, command, read) => {
+    expect(substitutionReading(command)).toBe(read)
+  })
+  it('the parenthesis of a subshell may stand right before the end', () => {
+    expect(substitutionReading('${ (a) }')).toBe('$( (a) )')
+  })
 })
