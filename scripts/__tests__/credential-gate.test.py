@@ -131,7 +131,8 @@ def log_lines(store):
 def approve(store, category, content_hash, status="approved", rid="appr-1"):
     con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
     con.execute(f"INSERT INTO approvals (id, agent_id, category, action_description, status, resolved_at, content_hash)"
-                f" VALUES (?, 'teszt', ?, 'x', ?, {NOW_S}, ?)", (rid, category, status, content_hash))
+                f" VALUES (?, 'teszt', ?, 'x', ?, CASE WHEN ?='pending' THEN NULL ELSE {NOW_S} END, ?)",
+                (rid, category, status, status, content_hash))
     con.commit()
     con.close()
 
@@ -284,6 +285,24 @@ def test_cross_recipient_and_alias():
           r.returncode == 2 and "rejected" in r.stderr, r.stderr)
     r = gate(store, "Bash", bash_send(td, "harmadik@example.invalid", LETTER))
     check("the alias covers exactly its recipient set", r.returncode == 2 and "MASIK" in r.stderr)
+
+    # STANDEXPIRE1224: a request that ran out unanswered is no decision of the owner. The rows share a second, so the
+    # insertion order decides, as in the gate. A live alias leaves only the letter's own acknowledgement to ask for.
+    for rows, live in ((("approved", "timeout"), True), (("approved", "pending"), True),
+                       (("approved", "rejected"), False), (("approved", "rejected", "timeout"), False),
+                       (("rejected", "timeout"), False), (("timeout",), False)):
+        con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+        con.execute("DELETE FROM approvals")
+        con.commit()
+        con.close()
+        for n, status in enumerate(rows):
+            approve(store, "credential_alias", alias["anchor"], status=status, rid=f"exp-{n}")
+        r = gate(store, "Bash", bash_send(td, "masodik@example.invalid", LETTER))
+        check(f"STANDEXPIRE1224: {' -> '.join(rows)}: the alias is {'live' if live else 'not live'}",
+              r.returncode == 2 and ("MASIK" in r.stderr) is not live and ("SAJAT" in r.stderr or not live), r.stderr)
+        if rows == ("timeout",):
+            check("STANDEXPIRE1224: only an expired request: the deny does not call it a decision",
+                  "utolso dontese" not in r.stderr and "nincs jovahagyott alias" in r.stderr, r.stderr)
 
     td, store = make_store()
     with open(os.path.join(store, "credential-gate.json"), "w") as fh:
