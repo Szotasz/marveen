@@ -189,6 +189,21 @@ describe('what cannot be verified does not go out', () => {
   })
 })
 
+describe('an approved data_delete without a hash', () => {
+  it('deletes no memory: neither named by its id, nor found by the server', async () => {
+    const id = save('ez marad')
+    db.createApproval({ id: 'bare', agent_id: 'samu', category: 'data_delete', action_description: 'x', action_payload: JSON.stringify({ memory_id: id }), timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: null })
+    db.resolveApproval('bare', 'approved', 'dashboard')
+    const named = await del(id, 'bare')
+    expect([named.status, named.body.reason]).toEqual([409, 'hash_mismatch'])
+    const asked = await del(id)
+    expect([asked.status, asked.body.status]).toEqual([409, 'pending'])
+    expect(asked.body.approval_id).not.toBe('bare')
+    expect(db.getMemoryById(id)!.content).toBe('ez marad')
+    expect(db.getApproval('bare')!.consumed_at).toBeNull()
+  })
+})
+
 describe('the owner\'s answer on the phone', () => {
   const answer = async (choice: string) => {
     const { id, approval } = await filed('Régi jegyzet')

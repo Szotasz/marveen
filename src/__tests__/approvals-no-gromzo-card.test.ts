@@ -76,7 +76,7 @@ describe('a category with its own filing path', () => {
 
 describe('a category without a Gromzo card', () => {
   // the last two are names of Object.prototype: free text, never a Gromzo kind
-  for (const category of ['data_delete', 'external_message', 'deploy_retry', 'update_rebase', 'email_standing_recipient', 'credential_alias', 'constructor', 'toString']) {
+  for (const category of ['external_message', 'deploy_retry', 'update_rebase', 'email_standing_recipient', 'credential_alias', 'constructor', 'toString']) {
     it(`${category}: 201 with every field of the row, and the two added ones`, async () => {
       const r = await file({ category, content_hash: 'b'.repeat(64) })
       expect(r.status).toBe(201)
@@ -106,6 +106,43 @@ describe('a category without a Gromzo card', () => {
     const r = await file({ agent_id: 'marveen', category: 'data_delete', owner_approved_message_id: 42 }, OWNER)
     expect([r.status, r.body.status]).toEqual([201, 'approved'])
     expect(Object.keys(r.body)).not.toContain('gromzo_card')
+  })
+})
+
+describe('data_delete: only the memory delete, filed by its own route, has a card', () => {
+  const HASH = 'c'.repeat(64)
+  it('with a hash: 403 naming the memory route, nothing filed; with spaces, and approved in the chat too', async () => {
+    for (const [body, auth] of [
+      [{ category: 'data_delete' }, SHARED], [{ category: ' data_delete ' }, SHARED], [{ category: 'data_delete' }, OWNER],
+      [{ category: 'data_delete', agent_id: 'marveen', owner_approved_message_id: 42 }, OWNER],
+    ] as const) {
+      const r = await file({ ...body, content_hash: HASH }, auth)
+      expect(r.status).toBe(403)
+      expect(r.body).toEqual({ error: 'category data_delete with a content_hash is reserved for the server; it is filed by DELETE /api/memories/<id>' })
+    }
+    expect(rows()).toEqual([])
+  })
+
+  it('with a hash, without Gromzo: refused the same way', async () => {
+    h.source = null
+    expect((await file({ category: 'data_delete', content_hash: HASH })).status).toBe(403)
+    expect(rows()).toEqual([])
+  })
+
+  it('without a hash: 201 with every field of the row, and its own note', async () => {
+    const r = await file({ category: 'data_delete' })
+    expect(r.status).toBe(201)
+    const { gromzo_card, gromzo_note, ...row } = r.body
+    expect([gromzo_card, gromzo_note]).toEqual(['not_supported', routes.DATA_DELETE_NO_CARD_NOTE])
+    const stored = db.getApproval(r.body.id)!
+    expect(row).toEqual({ ...stored, notified_at: null })
+    expect(stored).toMatchObject({ agent_id: 'samu', category: 'data_delete', status: 'pending', content_hash: null })
+  })
+
+  it('its note says the card does not appear and what to do, and does not send the owner to the dashboard', () => {
+    expect(routes.DATA_DELETE_NO_CARD_NOTE).toContain('NEM jelenik meg')
+    expect(routes.DATA_DELETE_NO_CARD_NOTE).toContain('a fő ügynök kérdezze meg a gazdát')
+    expect(routes.DATA_DELETE_NO_CARD_NOTE).not.toMatch(/dashboard/i)
   })
 })
 

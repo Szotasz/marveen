@@ -819,6 +819,10 @@ key reads as level 1):
   characters of its text; a memory edited or deleted since the request gets no
   card. The owner's answer deletes nothing by itself: the requester sends the
   delete again with the approval id.
+- `POST /api/approvals` refuses a `data_delete` with a `content_hash` (403), so
+  the server always words a request that can delete a memory. One without a hash
+  (another kind of data) is filed as before and deletes nothing by itself; the
+  answer says that it has no Gromzo card.
 - The approval is consumed once, inside the same window as an email approval
   (a fixed 1800 s from the approval). An edit to the memory
   after the approval changes the anchor, and the approval no longer deletes it.
