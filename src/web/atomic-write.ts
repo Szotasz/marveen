@@ -61,12 +61,14 @@ export function tightenMcpJsonMode(path: string, keep = 0): boolean {
 }
 
 // AGENTCFGLINK1224: a file of an agent's config dir; a per-user agent's (runAsUser) only when it is that agent's own regular file.
-export function readAgentConfigFile(path: string, perUser: boolean): string {
+// `opened` gets what really was opened, before anything of it is read: O_NOFOLLOW guards the last name only, not the folders.
+export function readAgentConfigFile(path: string, perUser: boolean, opened?: (st: Stats) => void): string {
   if (!perUser) return readFileSync(path, 'utf-8')
   const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
   try {
     const st = fstatSync(fd)
     if (!st.isFile() || st.nlink !== 1) throw new Error('not the agent\'s own regular file')
+    opened?.(st)
     return readFileSync(fd, 'utf-8')
   } finally { closeSync(fd) }
 }

@@ -3,7 +3,7 @@
 // owned by the dashboard's user. A per-user agent has to read a file the dashboard writes, in a folder that agent (and its
 // group) can write, so nothing in that folder is trusted: no link is followed, and what does not fit is refused.
 import { execFileSync } from 'node:child_process'
-import { lstatSync, realpathSync } from 'node:fs'
+import { lstatSync, realpathSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { AGENTS_BASE_DIR, readAgentRunAsUser, readJsonObjectForWrite } from './agent-config.js'
 import { readAgentConfigFile, tightenMcpJsonMode, writeFileOwnedBy, writeMcpJsonFile, writePerUserAgentFile } from './atomic-write.js'
@@ -59,10 +59,11 @@ function osUserIds(user: string): { uid: number; gid: number } | null {
 }
 
 const isRoot = (): boolean => process.getuid?.() === 0
+const ownerFits = (ids: { uid: number }, st: Stats): boolean => st.uid === ids.uid || st.uid === process.getuid?.()
 
 /** Throws unless every folder from the agent's own down to the file is a real one, and what stands at the path is nothing
- *  or a plain file of the agent or of the dashboard. */
-function checkPlace(file: PerUserFile): { uid: number; gid: number } {
+ *  or a plain file of the agent or of the dashboard (`old`). */
+function checkPlace(file: PerUserFile): { uid: number; gid: number; old: Stats | undefined } {
   const ids = osUserIds(file.user)
   if (ids === null) return refuse(file, `its OS user ${file.user} is not known here`)
   let folder = join(AGENTS_BASE_DIR, file.agent)
@@ -73,9 +74,9 @@ function checkPlace(file: PerUserFile): { uid: number; gid: number } {
   const old = lstatSync(file.path, { throwIfNoEntry: false })
   if (old) {
     if (!old.isFile() || old.nlink !== 1) refuse(file, 'a link or something else than a plain file stands there')
-    if (old.uid !== ids.uid && old.uid !== process.getuid?.()) refuse(file, 'the file there belongs to another user')
+    if (!ownerFits(ids, old)) refuse(file, 'the file there belongs to another user')
   }
-  return ids
+  return { ...ids, old }
 }
 
 /** Whether the folder's group is the way for the agent to read a file in it: the group of the agent's own folder, with
@@ -102,12 +103,22 @@ export function checkAgentMcpWrite(path: string): void {
   if (file !== null) checkWrite(file)
 }
 
+/** The text of the file, and never another one's: a folder on the way may be swapped for a link between the caller's check
+ *  and the open, and back again. So the place is checked after the open, and what was opened has to be what stands there. */
+function readChecked(file: PerUserFile): string {
+  return readAgentConfigFile(file.path, true, (opened) => {
+    const { old, ...ids } = checkPlace(file)
+    if (old?.dev !== opened.dev || old.ino !== opened.ino) refuse(file, 'another file was opened than the one that stands there')
+    if (!ownerFits(ids, opened)) refuse(file, 'the opened file belongs to another user')
+  })
+}
+
 /** The read half of a read-modify-write. Absent -> {}; throws when the file cannot be used, and then nothing is written. */
 export function readAgentMcpFile(path: string): Record<string, unknown> {
   const file = perUserFile(path)
   if (file === null) return readJsonObjectForWrite(path)
   checkPlace(file)
-  return readJsonObjectForWrite(file.path, (plain) => readAgentConfigFile(plain, true))
+  return readJsonObjectForWrite(file.path, () => readChecked(file))
 }
 
 /** Throws, and leaves the old file as it is, when the agent could not read the new one. */
@@ -131,8 +142,9 @@ export function settleAgentMcpFile(path: string): boolean {
   const group = !isRoot() && groupMayRead(file) && old.gid === lstatSync(dirname(file.path)).gid
   if (old.uid !== process.getuid?.()) return tightenMcpJsonMode(file.path, group ? 0o040 : 0)
   if (group && (old.mode & 0o777) === GROUP_READ_MODE) return false
+  const text = readChecked(file)
   try {
-    writeAgentMcpFile(file.path, readAgentConfigFile(file.path, true))
+    writeAgentMcpFile(file.path, text)
     return true
   } catch (err) {
     // Its group and world rights go in any case: keys may stand in it.

@@ -22,7 +22,9 @@ const ROOT = vi.hoisted(() => {
 const h = vi.hoisted(() => ({
   ids: null as { uid: number; gid: number } | null,
   chown: null as ((fd: number, uid: number, gid: number) => void) | null,
-  stat: null as Partial<{ uid: number; gid: number }> | null,
+  stat: null as Partial<{ uid: number; gid: number; dev: number; ino: number }> | null,
+  /** Runs once around the next open of a list, as another process that swaps a folder at that moment. */
+  open: null as { before: () => void; after: () => void } | null,
   chowned: [] as number[][],
   warns: [] as string[],
   logins: [] as string[],
@@ -59,6 +61,15 @@ vi.mock('node:fs', async (orig) => {
       h.chowned.push([uid, gid])
       if (h.chown) h.chown(fd, uid, gid)
       else actual.fchownSync(fd, uid, gid)
+    },
+    openSync: (path: string, flags: number, rights?: number) => {
+      const swap = path.endsWith('.mcp.json') ? h.open : null
+      if (!swap) return actual.openSync(path, flags, rights)
+      h.open = null
+      swap.before()
+      const fd = actual.openSync(path, flags, rights)
+      swap.after()
+      return fd
     },
     fstatSync: ((fd: number) => Object.assign(actual.fstatSync(fd), h.stat ?? {})) as typeof actual.fstatSync,
   }
@@ -114,6 +125,7 @@ beforeEach(() => {
   h.ids = { uid: ME + 1000, gid: 4242 }
   h.chown = null
   h.stat = null
+  h.open = null
   h.logins = []
   agent('svc', 'svc-user')
   agent('plain', null)
@@ -260,6 +272,47 @@ describe('a per-user agent, the dashboard is root', () => {
     expect(() => writeAgentMcpFile(file('svc'), '{}')).toThrow('svc')
     expect(readdirSync(join(ROOT, 'outside', 'target'))).toEqual([])
     expect(readFileSync(join(ROOT, 'outside', 'moved', LIST), 'utf-8')).toBe(CONTENT)
+  })
+})
+
+describe('what is read is the file that was checked', () => {
+  const MARK = 'MARKER7'
+  const kept = join(ROOT, 'outside', 'kept')
+  const other = join(ROOT, 'outside', 'other')
+  const PLACES: Array<[string, string]> = [['a project\'s folder', project], ['the agent\'s folder', own('svc')]]
+  const USES: Array<[string, (path: string) => unknown]> = [
+    ['a read', (path) => readAgentMcpFile(path)],
+    ['a start', (path) => settleAgentMcpFile(path)],
+  ]
+  beforeEach(() => {
+    folder(other)
+    writeFileSync(join(other, LIST), JSON.stringify({ mcpServers: { [SRV]: { command: MARK } } }), { mode: 0o600 })
+  })
+  const CASES = PLACES.flatMap(([place, dir]) => USES.flatMap(([use, act]) => [true, false].map((back) => ({ place, dir, use, act, back }))))
+  it.each(CASES)('$place swapped for a link before the open, put back: $back, on $use: refused, nothing of the other file comes out', ({ dir, act, back }) => {
+    const before = snapshot(ROOT)
+    const putBack = () => { rmSync(dir); renameSync(kept, dir) }
+    h.open = {
+      before: () => { renameSync(dir, kept); symlinkSync(other, dir) },
+      after: () => { if (back) putBack() },
+    }
+    let said = ''
+    try { said = JSON.stringify(act(join(dir, LIST))) } catch (err) { said = `refused: ${(err as Error).message}` }
+    expect(h.open).toBeNull()
+    if (!back) putBack()
+    expect(said).toMatch(/^refused: /)
+    expect(said + h.warns.join()).not.toContain(MARK)
+    expect(snapshot(ROOT)).toEqual(before)
+  })
+  it.each([
+    ['of a third user', { uid: ME + 2000 }],
+    ['on another disk', { dev: -1 }],
+    ['with another number', { ino: -1 }],
+  ])('an opened file %s is refused', (_n, stat) => {
+    h.stat = stat
+    expect(() => readAgentMcpFile(file('svc'))).toThrow(LIST)
+    expect(() => settleAgentMcpFile(file('svc'))).toThrow(LIST)
+    expect([mode(file('svc')), readFileSync(file('svc'), 'utf-8')]).toEqual([0o600, CONTENT])
   })
 })
 
