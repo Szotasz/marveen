@@ -1841,7 +1841,7 @@ window._i18n.en = {
   'agents.engineBoundary.label_engine': 'Start: waiting for your approval',
   'agents.engineBoundary.tip_engine': 'It is not clear how this agent should start, so it stays stopped until you approve. Once approved, it starts with Claude.',
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
-  'agents.engineBoundary.dialog_full_access': 'Open mode: the agent can reach everything the machine\'s user can, has internet access, and our safety gates do not run on it. It can also read Marveen\'s own key and the settings file, with the API keys in it. If an agent does not need this, set it to Closed.',
+  'agents.engineBoundary.dialog_full_access': 'Open mode: the agent can reach everything the machine\'s user can, has internet access, and our safety gates do not run on it. It can also search the web live, and in this mode you cannot turn that off from here. It can also read Marveen\'s own key and the settings file, with the API keys in it. If an agent does not need this, set it to Closed.',
   'agents.engineBoundary.dialog_engine': 'Start this agent with Claude? If it ran with Codex before, that setting is not carried over.',
   // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
   // the hidden list stays itemized, so the text says it is not complete);
@@ -1865,6 +1865,14 @@ window._i18n.en = {
   'agents.engine.sandbox_open_confirm_title': 'Turn on open mode',
   'agents.engine.sandbox_open_confirm_ok': 'Turn it on',
   'agents.engine.sandbox_open_needs_login': 'Open mode needs a dashboard login. Choose Closed, or sign in first.',
+  // CODEXWEBSEARCH1224: the web search switch of a Closed agent
+  'agents.engine.web_search_label': 'Web search through OpenAI',
+  'agents.engine.web_search_confirm_title': 'Turn on web search',
+  'agents.engine.web_search_confirm': "The agent can search the web through OpenAI. The latest part of the conversation then goes out to OpenAI, and anything the agent can read on this machine may end up in the search. If it gives the search a web address, that address may also reach a stranger's site. The results can mislead the agent, and our safety gates do not filter them. For this reason the other agents get its messages marked as untrusted, and may not do what it asks. Leave it off for an agent that works with confidential material.",
+  'agents.engine.web_search_needs_login': 'Changing web search needs a dashboard login. Sign in first.',
+  'agents.engine.web_search_codex_old': 'Web search needs Codex {needed} or newer, and this machine has {version}. You can update it on the new agent form, after choosing Codex.',
+  'agents.engine.web_search_codex_unknown': 'We cannot tell which Codex is on this machine. Web search needs version {needed} or newer. You can install or update it on the new agent form, after choosing Codex.',
+  'agents.engine.codex_limits_relay_search': "Sandboxed mode: the agent can only write to its own workspace, its commands have no internet access, and it cannot see the install's secrets, its settings or the other agents' folders. It can search the web through OpenAI, though, and data can leave the machine that way. Known credential folders on the machine are hidden from it too, but that list is not complete: other tools' credential files may stay readable. The commands it runs inside its workspace and the search results are not checked by any gate.",
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
   'agents.engine.codex_default_named': "Codex's default ({value})",
   'agents.engine.codex_not_listed': '{value} (not in the list)',

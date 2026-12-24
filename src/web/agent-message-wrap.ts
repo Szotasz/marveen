@@ -26,6 +26,7 @@ import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, NOTIFY_S
 import { ownerAlertInstruction, parseOwnerAlertFrame } from '../owner-alert-frame.js'
 import { approvalTextLang } from './agent-text-lang.js'
 import { isKnownAgent, readAgentChannelProvider } from './agent-config.js'
+import { codexWebSearchOn } from './agent-engine-boundary.js'
 import { readAgentTeam } from './agent-team.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../channel-coordinator/ingest.js'
 import { rowSigOk, type SignedRowFields } from '../inbound-sig.js'
@@ -250,6 +251,9 @@ export function classifySenderId(
   // isTrustedPeer, as GROMZO_SENDER_ID.
   if (safeFrom === TELEGRAM_CODEX_SENDER_ID) return { category: 'untrusted', safeFrom }
   if (isTrustedPeer(fromAgent, toAgent, { mainAgentId: MAIN_AGENT_ID, isKnownAgent, readAgentTeam })) {
+    // CODEXWEBSEARCH1224 (owner decision 12-24): a sandboxed Codex agent that searches the web reads foreign text no gate
+    // checks, so its word is data for every other agent, the main one included.
+    if (codexWebSearchOn(fromAgent)) return { category: 'untrusted', safeFrom }
     return { category: 'trusted-peer', safeFrom }
   }
   return { category: 'untrusted', safeFrom }
