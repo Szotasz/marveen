@@ -1,5 +1,5 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
-import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, removeCodexLaunchFile, type AgentEngine } from '../agent-engine.js'
 import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
 import { codexChannelSetupRefusal, codexChannelSkipsPluginEnable } from '../codex-channel-setup.js'
 import { stopTelegramCodexBridge } from '../telegram-codex-bridge.js'
@@ -39,6 +39,7 @@ import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
+import { CODEX_WEB_SEARCH_MIN, codexBinForLaunch, codexWebSearchSupport } from '../codex-cli.js'
 import { codexModelList, installCodexHome } from '../codex-models.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
@@ -1730,6 +1731,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { ...OWNER_SESSION_REQUIRED, error: 'codexBinary needs the dashboard login (an owner session).', fields: ['codexBinary'] }, 403)
       return true
     }
+    if (data?.codexWebSearch !== undefined && !mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'codexWebSearch needs the dashboard login (an owner session).', fields: ['codexWebSearch'] }, 403)
+      return true
+    }
     let engineConfig
     try {
       engineConfig = validateAgentEngine(data)
@@ -3217,7 +3222,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
       engine?: AgentEngine; codexConfigDir?: string; codexSandbox?: unknown; codexIdentity?: unknown
-      codexModel?: unknown; codexEffort?: unknown; codexBinary?: unknown
+      codexModel?: unknown; codexEffort?: unknown; codexBinary?: unknown; codexWebSearch?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3278,18 +3283,37 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }, 409)
       return true
     }
+    // CODEXWEBSEARCH1224: with an older Codex the next start would refuse; say it now and store nothing. Turning the
+    // switch off never asks. The wait stands before the reads below: from them to the write nothing may be awaited, or
+    // the save would put back what others changed meanwhile. The path is run here, so it passes the save's own check first.
+    if (data.codexWebSearch === true) {
+      let bin: string | undefined
+      try {
+        bin = validateAgentEngineConfig(name, { ...boundaryConfigInput(recordFromEngineConfig(readAgentEngineConfig(name), 'api')), ...data }).codexBinary
+      } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+      const { ok, version } = await codexWebSearchSupport(bin ?? codexBinForLaunch())
+      if (!ok) {
+        json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version ?? 'an unknown version'}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
+        return true
+      }
+      if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
+    }
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
     // CODEXCONFHATAR1212: the current boundary is the store's (readAgentEngineConfig), never the file's own value.
     let currentBoundary
     try { currentBoundary = readAgentEngineConfig(name) } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
     const engineUpdate = data.engine !== undefined || data.codexConfigDir !== undefined ||
-      data.codexSandbox !== undefined || data.codexIdentity !== undefined
+      data.codexSandbox !== undefined || data.codexIdentity !== undefined || data.codexWebSearch !== undefined
+    const storedBoundary = boundaryConfigInput(recordFromEngineConfig(currentBoundary, 'api'))
+    // CODEXWEBSEARCH1224: the switch belongs to the closed Codex mode. Leaving that mode turns it off; coming back does
+    // not turn it on again.
+    if ((data.codexSandbox ?? storedBoundary.codexSandbox) !== 'relay' || (data.engine ?? storedBoundary.engine) !== 'codex') delete storedBoundary.codexWebSearch
     let nextEngineConfig
     try {
       nextEngineConfig = validateAgentEngineConfig(name, {
         ...withoutBoundaryKeys(currentEngineConfig),
-        ...boundaryConfigInput(recordFromEngineConfig(currentBoundary, 'api')),
+        ...storedBoundary,
         ...data,
       })
     } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
@@ -3302,7 +3326,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
             : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
           // CODEXTGREPLY1216: the stored engine may still be claude here; the call is inside nextEngineConfig.engine === 'codex'.
-          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name), telegram: agentOwnTelegramBot(name) })
+          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, webSearch: nextEngineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: agentOwnTelegramBot(name) })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
       // The store first: it is what the start reads. A pending field is cleared only by this PUT setting that very
@@ -3525,6 +3549,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     })
     // CODEXCONFHATAR1212: a later agent of the same name must not inherit this one's boundary record.
     try { writeEngineBoundaryRecord(name, null) } catch (err) { logger.error({ err, name }, 'engine boundary record not removed with the agent') }
+    try { removeCodexLaunchFile(name) } catch (err) { logger.error({ err, name }, 'Codex launch file not removed with the agent') }
     cleanupTeamReferences(name)
     json(res, { ok: true })
     return true

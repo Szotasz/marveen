@@ -1,4 +1,4 @@
-import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexWebSearch, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -1415,6 +1415,7 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
     const codexSandbox = resolveCodexSandbox(record.codexSandbox, engine)
     const launch = codexLaunchValues(record as unknown as Record<string, unknown>, engine)
     const codexBinary = resolveCodexBinary(record.codexBinary, engine)
+    const codexWebSearch = resolveCodexWebSearch(record.codexWebSearch, engine, codexSandbox)
     const resolved: AgentEngineConfig = {
       engine,
       codexConfigDir,
@@ -1422,6 +1423,7 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
       codexSandbox,
       ...launch,
       ...(codexBinary !== undefined ? { codexBinary } : {}),
+      ...(codexWebSearch ? { codexWebSearch } : {}),
     }
     if (Array.isArray(record.pending) && record.pending.length) {
       resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')

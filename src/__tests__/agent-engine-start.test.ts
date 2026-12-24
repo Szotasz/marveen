@@ -198,7 +198,7 @@ describe('Codex agent start behaviour', () => {
       oauthTokenFile: 'relative-token',
     }))
     expect(await startAgentProcess(name)).toEqual({ ok: true })
-    expect(launcherCalls()).toEqual([{ file: 'bash', args: [join(sandbox, 'scripts/codex-agent.sh'), codexConfigDir, dir, join(dir, '.codex-overrides')], env: expect.objectContaining({ MARVEEN_CODEX_SANDBOX: 'full-access' }) }])
+    expect(launcherCalls()).toEqual([{ file: 'bash', args: [join(sandbox, 'scripts/codex-agent.sh'), codexConfigDir, dir, join(sandbox, 'store', 'codex-launch', `${name}.overrides`)], env: expect.objectContaining({ MARVEEN_CODEX_SANDBOX: 'full-access' }) }])
     expect(sessionCalls()).toHaveLength(1)
   })
 

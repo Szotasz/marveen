@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
@@ -17,7 +17,7 @@ export type AgentEngine = 'claude' | 'codex'
 //    CODEX_HOME ("seat") can host exactly ONE engine agent, and any other tool
 //    running `codex exec` on the same seat inherits that agent's MCP identity.
 //  - 'overrides': nothing is written into the seat; the same settings travel as
-//    `codex -c key=value` argv overrides read from <workspace>/.codex-overrides,
+//    `codex -c key=value` argv overrides read from codexLaunchFilePath(),
 //    so many agents (and unrelated `codex exec` runs) can share one seat.
 export type CodexIdentity = 'seat' | 'overrides'
 
@@ -45,6 +45,8 @@ export interface AgentEngineConfig {
   codexEffort?: string
   /** The owner's per-agent Codex executable (a canary); absolute path, held only in the boundary record. */
   codexBinary?: string
+  /** CODEXWEBSEARCH1224: the owner's web search switch of a relay agent (web_search = "cached"); absent = disabled. */
+  codexWebSearch?: true
 }
 
 // CODEXUI1213: a Codex model or effort value travels on the launch argv, so it is held to an argv-safe shape: letters,
@@ -204,6 +206,20 @@ export function resolveCodexSandbox(value: unknown, engine: AgentEngine): CodexS
   throw new Error(`codexSandbox must be 'full-access' or 'relay'`)
 }
 
+// CODEXWEBSEARCH1224 (owner decision 12-24): off unless it is exactly true, and only under relay. Codex raises "cached"
+// to "live" at full access, so there the switch would promise a mode Codex does not keep.
+export function resolveCodexWebSearch(value: unknown, engine: AgentEngine, sandbox: CodexSandboxProfile): true | undefined {
+  if (value === undefined || value === null || value === false) return undefined
+  if (value !== true) throw new Error('codexWebSearch must be true or false')
+  if (engine !== 'codex' || sandbox !== 'relay') throw new Error(`codexWebSearch needs engine 'codex' with codexSandbox 'relay'`)
+  return true
+}
+
+/** The one web_search value a relay config carries. It is always written out: an absent line lets Codex pick its own mode. */
+function relayWebSearchMode(opts: CodexRenderOptions): 'cached' | 'disabled' {
+  return opts.webSearch ? 'cached' : 'disabled'
+}
+
 // The persisted form of an agent-config.json: the DEFAULT identity is not
 // written (the resolver would refuse `codexIdentity: "seat"` on a claude agent).
 // codexSandbox is dropped for non-codex engines and when it is 'relay' (the
@@ -218,6 +234,7 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   delete persisted.codexModel
   delete persisted.codexEffort
   delete persisted.codexBinary
+  delete persisted.codexWebSearch
   return persisted
 }
 
@@ -254,7 +271,8 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
   const codexSandbox = resolveCodexSandbox(config.codexSandbox, engine)
   const launch = codexLaunchValues(config, engine)
   const codexBinary = resolveCodexBinary(config.codexBinary, engine)
-  return { engine, codexConfigDir, codexIdentity, codexSandbox, ...launch, ...(codexBinary !== undefined ? { codexBinary } : {}) }
+  const codexWebSearch = resolveCodexWebSearch(config.codexWebSearch, engine, codexSandbox)
+  return { engine, codexConfigDir, codexIdentity, codexSandbox, ...launch, ...(codexBinary !== undefined ? { codexBinary } : {}), ...(codexWebSearch ? { codexWebSearch } : {}) }
 }
 
 // CODEXUI1213: the Codex home the server gives an agent created without a codexConfigDir (the form never sends a path):
@@ -302,6 +320,8 @@ export interface CodexRenderOptions {
   /** The agent's channel is its own Telegram bot (codexTelegramChannel): its replies (marveen_telegram_reply) go out
    *  through the shim, so the shim entry is rendered as for Gromzo, in either profile (CODEXTGREPLY1216). */
   telegram?: boolean
+  /** Profile 'relay' only: the owner turned web search on (web_search = "cached" instead of "disabled", CODEXWEBSEARCH1224). */
+  webSearch?: boolean
 }
 
 // The one MCP entry the relay profile rewrites: the inherited dashboard server
@@ -666,6 +686,58 @@ export function codexRelayDir(agentName: string): string {
   return join(PROJECT_ROOT, 'store', 'codex-relay', agentName)
 }
 
+/**
+ * The `-c` overrides file of a codexIdentity=overrides agent. The one place its path is decided: the writer below, the
+ * launcher call (agent-process.ts), the trace check and the removal all ask here.
+ */
+export function codexLaunchFilePath(agentName: string): string {
+  // The same rule for a usable agent name as the relay spool's.
+  return join(PROJECT_ROOT, 'store', 'codex-launch', `${basename(codexRelayDir(agentName))}.overrides`)
+}
+
+/** Where earlier versions wrote the overrides file: the agent's own folder. Never read any more; a start removes it. */
+export function workspaceCodexOverridesPath(workspace: string): string {
+  return join(workspace, '.codex-overrides')
+}
+
+function writeCodexLaunchFile(agentName: string, content: string): void {
+  const path = codexLaunchFilePath(agentName)
+  const dir = dirname(path)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (!lstatSync(dir).isDirectory()) throw new Error(`The Codex launch folder ${dir} is a link, not a plain folder. Move it aside and start the agent again`)
+  chmodSync(dir, 0o700)
+  const current = lstatSync(path, { throwIfNoEntry: false })
+  if (current && !current.isFile()) throw new Error(`The Codex launch file ${path} is a link or not a plain file. Move it aside and start the agent again`)
+  atomicWriteFileSync(path, content, { mode: 0o600 })
+}
+
+/** Remove an agent's launch file, when the agent itself is removed or replaced. */
+export function removeCodexLaunchFile(agentName: string): void {
+  unlinkIfPresent(codexLaunchFilePath(agentName))
+}
+
+// unlink removes a link itself, never the file it points to.
+function unlinkIfPresent(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+}
+
+// The earlier file can hold token values, so it does not stay in the agent's folder. A relay agent does not start
+// while it is there; a full-access agent does, with a warning.
+function removeWorkspaceCodexOverrides(workspace: string, opts: CodexRenderOptions): void {
+  const path = workspaceCodexOverridesPath(workspace)
+  try {
+    unlinkIfPresent(path)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? String(err)
+    if (opts.profile === 'relay') throw new Error(`codexSandbox=relay refuses to start: ${path}, left there by an earlier version, cannot be removed (${code}). Remove it yourself, then start the agent`)
+    logger.warn({ agent: opts.agentName, path, code }, 'the Codex overrides file of an earlier version cannot be removed from the agent folder; it is not read any more')
+  }
+}
+
 // Whether a rendered marveen-dashboard entry is the relay shim: always under relay, and in full-access mode for a
 // Gromzo agent (CODEXOPEN1214) or an agent whose channel is
 // its own Telegram bot (CODEXTGREPLY1216). Otherwise a full-access agent's inherited servers pass through as they are.
@@ -715,7 +787,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       `project_doc_max_bytes = ${CODEX_PROJECT_DOC_MAX_BYTES}`,
       `project_doc_fallback_filenames = ${JSON.stringify(CODEX_PROJECT_DOC_FALLBACK_FILENAMES)}`,
       `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
-      'web_search = "disabled"',
+      `web_search = "${relayWebSearchMode(opts)}"`,
       'check_for_update_on_startup = false',
       '', '[sandbox_workspace_write]', 'network_access = false',
       'exclude_slash_tmp = true', 'exclude_tmpdir_env_var = true', '',
@@ -809,7 +881,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
       'sandbox_mode="workspace-write"',
       'approval_policy="never"',
       `default_permissions=${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
-      'web_search="disabled"',
+      `web_search="${relayWebSearchMode(opts)}"`,
       'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
@@ -1052,6 +1124,7 @@ function relayWebAppsKey(line: string): boolean {
  * preserve. It hides store/, the Codex home, mxd run dir, install .env, agents/,
  * the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes, and requires
  * web_search = "disabled" and features.apps = false. No-op for full-access.
+ * CODEXWEBSEARCH1224: with the owner's switch on (opts.webSearch) the one accepted line is web_search = "cached".
  */
 export function assertCodexSeatConfigCompatible(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): void {
   if (opts.profile !== 'relay') return
@@ -1168,6 +1241,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   const filesystemSeen = new Set<string>()
   let filesystemHeaders = 0
   let defaultPermissionsSeen = false
+  const webSearchLine = `web_search = "${relayWebSearchMode(opts)}"`
   let webSearchSeen = false
   let featuresHeaders = 0
   let appsSeen = false
@@ -1187,8 +1261,8 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
       continue
     }
     if (identity === 'seat') {
-      const refuseWebApps = (): never => refuseSeatConfig(`Codex web search and ChatGPT apps settings other than the relay's web_search = "disabled" and [features] apps = false / daemon_auto_start = false are not allowed (${line})`)
-      if (line === 'web_search = "disabled"' && !tableSeen && !webSearchSeen) {
+      const refuseWebApps = (): never => refuseSeatConfig(`Codex web search and ChatGPT apps settings other than the relay's ${webSearchLine} and [features] apps = false / daemon_auto_start = false are not allowed (${line})`)
+      if (line === webSearchLine && !tableSeen && !webSearchSeen) {
         webSearchSeen = true
       } else if (line === '[features]' && featuresHeaders === 0) {
         featuresHeaders += 1
@@ -1293,7 +1367,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
     refuseSeatConfig('the relay filesystem table must contain exactly the rendered filesystem entries for this workspace')
   }
   if (identity === 'seat' && (!webSearchSeen || featuresHeaders !== 1 || !appsSeen)) {
-    refuseSeatConfig('the relay config must disable Codex web search (web_search = "disabled", before any table) and ChatGPT apps ([features] apps = false) exactly once')
+    refuseSeatConfig(`the relay config must ${opts.webSearch ? 'set' : 'disable'} Codex web search (${webSearchLine}, before any table) and disable ChatGPT apps ([features] apps = false) exactly once`)
   }
   if (dashboardSeen && (!commandSeen || !argsSeen)) refuseShimEntry('missing command/args')
   // CODEXOPEN1214 (Samu, #3540): a shim entry without the approval line that the upgrade did not recognise as the
@@ -1398,14 +1472,20 @@ export function assertCodexHomeOutsideWorkspace(home: string, workspace: string,
   }
 }
 
-/** The profile a seat config.toml was rendered for, from its own top-level settings; null when it names neither. */
-export function codexSeatConfigProfile(content: string): 'relay' | 'full-access' | null {
+/** The settings of a seat config.toml that stand before its first table, without comments. */
+function seatTopLevelLines(content: string): string[] {
   const top: string[] = []
   for (const raw of content.split('\n')) {
     const line = stripTomlComment(raw).trim()
     if (line.startsWith('[')) break
     if (line) top.push(line)
   }
+  return top
+}
+
+/** The profile a seat config.toml was rendered for, from its own top-level settings; null when it names neither. */
+export function codexSeatConfigProfile(content: string): 'relay' | 'full-access' | null {
+  const top = seatTopLevelLines(content)
   const sandbox = top.filter((line) => /^sandbox_mode\s*=/.test(line))
   if (sandbox.length !== 1) return null
   if (/^sandbox_mode\s*=\s*"danger-full-access"$/.test(sandbox[0])) return 'full-access'
@@ -1422,22 +1502,33 @@ export function codexSeatConfigProfile(content: string): 'relay' | 'full-access'
  * chosen profile fresh. Seat identity only: under overrides the file is a shared seat's own and is never moved. A file
  * that names neither profile is left as it is (the strict check judges it under relay). A link or a non-plain file in
  * place of config.toml is refused, never moved. Returns the backup path, or null when nothing was moved.
+ * CODEXWEBSEARCH1224: a relay file rendered with the other position of the web search switch is moved aside the same
+ * way. Only the two rendered values count: any other web_search setting stays for the strict check to refuse.
  */
 export function moveAsideSeatConfigOnProfileSwitch(home: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): string | null {
   if (identity !== 'seat') return null
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return null
   const wanted = opts.profile === 'relay' ? 'relay' : 'full-access'
-  const current = codexSeatConfigProfile(readFileSync(configPath, 'utf-8'))
-  if (current === null || current === wanted) return null
+  const content = readFileSync(configPath, 'utf-8')
+  const current = codexSeatConfigProfile(content)
+  if (current === null) return null
+  let change = `profile switch ${current} -> ${wanted}`
+  if (current === wanted) {
+    if (wanted !== 'relay') return null
+    const search = seatTopLevelLines(content).filter((line) => /^web_search\s*=/.test(line))
+    const otherMode = relayWebSearchMode({ webSearch: !opts.webSearch })
+    if (search.length !== 1 || search[0] !== `web_search = "${otherMode}"`) return null
+    change = `web search switch ${otherMode} -> ${relayWebSearchMode(opts)}`
+  }
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`The Codex config ${configPath} was rendered for the ${current} profile, and it is not a plain file, so it is not moved aside for the ${wanted} profile. Move it aside yourself and start the agent so it is re-rendered`)
+    throw new Error(`The Codex config ${configPath} was rendered before the ${change}, and it is not a plain file, so it is not moved aside. Move it aside yourself and start the agent so it is re-rendered`)
   }
   const backup = join(home, `config.toml.bak-${current}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
   if (existsSync(backup)) throw new Error(`The Codex config ${configPath} cannot be moved aside: ${backup} already exists. Try again`)
   renameSync(configPath, backup)
   chmodSync(backup, 0o600)
-  logger.warn({ agent: opts.agentName, configPath, backup }, `Codex profile switch ${current} -> ${wanted}: the old config.toml is kept as ${backup}, and the start renders the ${wanted} profile fresh (CODEXOPEN1214)`)
+  logger.warn({ agent: opts.agentName, configPath, backup }, `Codex ${change}: the old config.toml is kept as ${backup}, and the start renders the ${wanted} profile fresh (CODEXOPEN1214)`)
   return backup
 }
 
@@ -1474,11 +1565,12 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   assertNoProjectCodexConfig(workspace, renderOpts)
   const dropped = relayDroppedMcpServers(servers, renderOpts)
   if (dropped.length) logger.warn({ workspace, dropped }, 'codexSandbox=relay: inherited MCP servers are not rendered; only the dashboard relay shim runs under relay')
+  removeWorkspaceCodexOverrides(workspace, renderOpts)
   if (identity === 'overrides') {
     // Shared seat: never create or touch <home>/config.toml, and never chmod the
-    // home directory. The agent's identity lives in its OWN workspace, mode 0600
+    // home directory. The agent's identity lives in its own launch file, mode 0600
     // (it names the MCP server and can carry literal token values).
-    atomicWriteFileSync(join(workspace, '.codex-overrides'), `${renderCodexOverrides(workspace, servers, renderOpts).join('\n')}\n`, { mode: 0o600 })
+    writeCodexLaunchFile(renderOpts.agentName ?? '', `${renderCodexOverrides(workspace, servers, renderOpts).join('\n')}\n`)
     syncCodexInstructions(workspace)
     return
   }

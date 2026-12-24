@@ -115,6 +115,52 @@ describe('Codex profile switch on an existing agent (CODEXOPEN1214)', () => {
     }
   })
 
+  // CODEXWEBSEARCH1224: the owner's web search switch, both directions.
+  it('the web search switch sets the old file aside and renders the other value fresh, on and off', () => {
+    const on = { ...relay, webSearch: true } as const
+    scaffoldCodexHome(home, ws, servers, 'seat', relay)
+    const off = `${configToml()}# a hand edit\n`
+    writeFileSync(configPath(), off)
+    preflightCodexHome(home, ws, servers, 'seat', on)
+    scaffoldCodexHome(home, ws, servers, 'seat', on)
+    expect(configToml()).toBe(renderCodexConfig(ws, servers, { ...on, codexHome: home }))
+    expect(configToml().split('\n').filter(line => line.includes('web_search'))).toEqual(['web_search = "cached"'])
+    const [bak, ...more] = backups('relay')
+    expect(more).toEqual([])
+    expect(readFileSync(join(home, bak), 'utf8')).toBe(off)
+    expect(statSync(join(home, bak)).mode & 0o777).toBe(0o600)
+
+    scaffoldCodexHome(home, ws, servers, 'seat', on)
+    expect(backups('relay')).toHaveLength(1)
+    scaffoldCodexHome(home, ws, servers, 'seat', relay)
+    expect(configToml()).toBe(renderCodexConfig(ws, servers, { ...relay, codexHome: home }))
+    expect(backups('relay')).toHaveLength(2)
+  })
+
+  it.each(['web_search = "live"', 'web_search = "indexed"', 'web_search = true', ''])('any other web search line (%s) is refused in both positions, never set aside', (line) => {
+    for (const webSearch of [false, true]) {
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, servers, 'seat', { ...relay, webSearch })
+      const edited = configToml().replace(/^web_search = .*$/m, line)
+      writeFileSync(configPath(), edited)
+      expect(() => scaffoldCodexHome(home, ws, servers, 'seat', { ...relay, webSearch })).toThrow(/web search/)
+      expect(configToml()).toBe(edited)
+      expect(backups('relay')).toEqual([])
+    }
+  })
+
+  it('both rendered values in one file are refused, not set aside', () => {
+    scaffoldCodexHome(home, ws, servers, 'seat', relay)
+    const both = `web_search = "cached"\n${configToml()}`
+    writeFileSync(configPath(), both)
+    for (const webSearch of [false, true]) expect(() => scaffoldCodexHome(home, ws, servers, 'seat', { ...relay, webSearch })).toThrow(/web search/)
+    expect(configToml()).toBe(both)
+  })
+
+  it('a full-access config never carries a web search line, switch or not', () => {
+    expect(renderCodexConfig(ws, servers, { ...full, codexHome: home, webSearch: true })).not.toContain('web_search')
+  })
+
   it('a file that names neither profile is left as it is', () => {
     mkdirSync(home, { recursive: true })
     const own = 'model = "x"\n\n[mcp_servers]\n'

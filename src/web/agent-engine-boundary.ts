@@ -11,13 +11,14 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import {
-  codexLaunchValues, codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox,
+  codexLaunchFilePath, codexLaunchValues, codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity,
+  resolveCodexSandbox, workspaceCodexOverridesPath,
   type AgentEngine, type AgentEngineConfig, type CodexIdentity, type CodexSandboxProfile,
 } from './agent-engine.js'
 
 export const ENGINE_BOUNDARY_FILE = 'agent-engine-boundary.json'
 /** The boundary keys. A launch-only field added later (e.g. a per-agent binary) joins this list, not agent-config.json. */
-export const ENGINE_BOUNDARY_KEYS = ['engine', 'codexConfigDir', 'codexIdentity', 'codexSandbox', 'codexModel', 'codexEffort', 'codexBinary'] as const
+export const ENGINE_BOUNDARY_KEYS = ['engine', 'codexConfigDir', 'codexIdentity', 'codexSandbox', 'codexModel', 'codexEffort', 'codexBinary', 'codexWebSearch'] as const
 export type PendingField = 'engine' | 'codexSandbox'
 export type BoundaryOrigin = 'api' | 'migration' | 'import'
 
@@ -31,6 +32,8 @@ export interface BoundaryRecord {
   codexEffort?: string
   /** Owner-only per-agent Codex executable; never exported or imported. */
   codexBinary?: string
+  /** CODEXWEBSEARCH1224: the owner's web search switch, relay only; never exported or imported. */
+  codexWebSearch?: true
   /** Values the owner still has to confirm; the agent does not start while this is non-empty. */
   pending?: PendingField[]
   origin: BoundaryOrigin
@@ -84,6 +87,7 @@ export function boundaryConfigInput(record: BoundaryRecord): Record<string, unkn
   if (record.codexModel !== undefined) out.codexModel = record.codexModel
   if (record.codexEffort !== undefined) out.codexEffort = record.codexEffort
   if (record.codexBinary !== undefined) out.codexBinary = record.codexBinary
+  if (record.codexWebSearch !== undefined) out.codexWebSearch = record.codexWebSearch
   return out
 }
 
@@ -104,6 +108,7 @@ export function recordFromEngineConfig(config: AgentEngineConfig, origin: Bounda
     if (config.codexModel !== undefined) record.codexModel = config.codexModel
     if (config.codexEffort !== undefined) record.codexEffort = config.codexEffort
     if (config.codexBinary !== undefined) record.codexBinary = config.codexBinary
+    if (config.codexWebSearch) record.codexWebSearch = true
   }
   // A waiting sandbox belongs to a Codex start only: on any other engine there is nothing left to confirm (Samu 96096).
   const waiting = config.engine === 'codex' ? pending : pending.filter(field => field !== 'codexSandbox')
@@ -111,12 +116,38 @@ export function recordFromEngineConfig(config: AgentEngineConfig, origin: Bounda
   return record
 }
 
-/** Whether a Codex launch left its marks for this agent: its relay spool, or the overrides file in its folder. */
-export function hasCodexTrace(name: string, agentFolder: string): boolean {
+/**
+ * CODEXWEBSEARCH1224 (owner decision 12-24): whether this agent reads web search results. Its messages then reach the
+ * other agents as untrusted text (agent-message-wrap.ts), because a result can steer it. When the store cannot be read,
+ * an agent with a relay spool counts as searching.
+ */
+export function codexWebSearchOn(name: string, path: string = engineBoundaryPath()): boolean {
+  const store = readEngineBoundaryStore(path)
+  if (!store.ok) return hasRelaySpool(name)
+  const record = Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+  return record?.engine === 'codex' && record.codexWebSearch !== undefined
+}
+
+function hasRelaySpool(name: string): boolean {
   try {
-    if (existsSync(codexRelayDir(name))) return true
-  } catch { /* an unusable name has no spool */ }
-  return existsSync(join(agentFolder, '.codex-overrides'))
+    return existsSync(codexRelayDir(name))
+  } catch {
+    return false // an unusable name has no spool
+  }
+}
+
+function hasCodexLaunchFile(name: string): boolean {
+  try {
+    return existsSync(codexLaunchFilePath(name))
+  } catch {
+    return false // an unusable name has no launch file
+  }
+}
+
+/** Whether a Codex launch left its marks for this agent: its relay spool, or its overrides file (the one under store/,
+ *  or the one an earlier version wrote into the agent's folder). */
+export function hasCodexTrace(name: string, agentFolder: string): boolean {
+  return hasRelaySpool(name) || hasCodexLaunchFile(name) || existsSync(workspaceCodexOverridesPath(agentFolder))
 }
 
 /**
@@ -189,6 +220,7 @@ export function exportBoundaryConfig(fileConfig: Record<string, unknown>, record
   if (record) {
     Object.assign(out, boundaryConfigInput(record))
     delete out.codexBinary // an executable path never travels in a bundle
+    delete out.codexWebSearch // the owner of the other install turns it on there
     if (record.pending?.length) out[EXPORT_PENDING_KEY] = [...record.pending]
   }
   return out

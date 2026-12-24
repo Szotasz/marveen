@@ -814,6 +814,20 @@ key reads as level 1):
   not by the caller. The answer is `409 approval_required` with the approval id,
   so a script never reads the request as done. A retry gets the same open
   request back instead of a new one.
+- On an install with Gromzo the request is a card in the owner's Gromzo app. The
+  server words it from the memory as it is at that moment, with up to 5000
+  characters of its text; a memory edited or deleted since the request gets no
+  card. The owner's answer deletes nothing by itself: the requester sends the
+  delete again with the approval id.
+- `POST /api/approvals` refuses a `data_delete` with a `content_hash` (403), so
+  the server always words a request that can delete a memory. One without a hash
+  (another kind of data) is filed as before and deletes nothing by itself; the
+  answer says that it has no Gromzo card.
+- At most 3 delete requests per requester and 20 in all may be open; the next one
+  is refused with 429 until the owner decides one. The same delete asked for again
+  still gets its open request back. The owner signed in with a user name is under
+  the 20 only. A caller's name is its own word on the shared token, so the 20 is
+  the real limit; the 3 stops an accidental flood.
 - The approval is consumed once, inside the same window as an email approval
   (a fixed 1800 s from the approval). An edit to the memory
   after the approval changes the anchor, and the approval no longer deletes it.

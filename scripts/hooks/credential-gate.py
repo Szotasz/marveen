@@ -109,9 +109,11 @@ def alias_authorized(anchor: str):
     con = sqlite3.connect(db, timeout=5)
     try:
         con.execute("PRAGMA busy_timeout=5000")
+        # A request that ran out unanswered ('timeout') is no decision: it
+        # neither grants nor revokes.
         row = con.execute(
             "SELECT id, status FROM approvals WHERE category=? AND content_hash=?"
-            " AND resolved_at IS NOT NULL ORDER BY resolved_at DESC, rowid DESC LIMIT 1",
+            " AND resolved_at IS NOT NULL AND status IN ('approved','rejected') ORDER BY resolved_at DESC, rowid DESC LIMIT 1",
             (ALIAS_CATEGORY, anchor)).fetchone()
         if row and row[1] == "approved":
             return True, row[0]

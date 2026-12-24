@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -40,7 +40,10 @@ vi.mock('../web/claude-cli-version.js', async original => ({
 const { tryHandleAgents, listAgentSummaries } = await import('../web/routes/agents.js')
 const { isAgentRunning } = await import('../web/agent-process.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
+const { CODEX_WEB_SEARCH_MIN } = await import('../web/codex-cli.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const { codexLaunchFilePath } = await import('../web/agent-engine.js')
+const { engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
 const { seedAgentConfig, seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
@@ -595,9 +598,13 @@ describe('engine boundary store through the owner routes', () => {
   it('DELETE removes the record, so a new agent of the same name starts from nothing', async () => {
     const dir = codexAgent('deleted-codex')
     seedAgentConfig(dir, 'deleted-codex', storeDir, { engine: 'codex', codexConfigDir: join(sandbox, 'deleted-home') })
+    const launchFile = codexLaunchFilePath('deleted-codex')
+    mkdirSync(join(launchFile, '..'), { recursive: true })
+    writeFileSync(launchFile, 'x')
     expect(await record('deleted-codex')).toBeDefined()
     expect((await request('/api/agents/deleted-codex', 'DELETE', {})).status).toBe(200)
     expect(await record('deleted-codex')).toBeUndefined()
+    expect(existsSync(launchFile)).toBe(false)
   })
 })
 
@@ -763,6 +770,120 @@ describe('Codex create from the form, model and effort', () => {
       expect(String(response.body.error)).toMatch(/must not be inside the agent's workspace or its codexConfigDir/)
       expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
     })
+  })
+})
+
+// CODEXWEBSEARCH1224: the owner's web search switch of a closed Codex agent.
+describe('codexWebSearch', () => {
+  const NAME = 'codex-search'
+  const TOKEN = { kind: 'token' } as RouteContext['auth']
+  const put = (body: unknown, auth?: RouteContext['auth']) => request(`/api/agents/${NAME}`, 'PUT', body, auth)
+  const toml = () => readFileSync(join(readAgentEngineConfig(NAME).codexConfigDir!, 'config.toml'), 'utf-8')
+  // The PUT asks the Codex a start would run for its version: a stand-in here, never the host's.
+  // [during]: a shell line it runs before it answers.
+  const codexIs = (version: string | null, during = ':') => {
+    const bin = join(sandbox, 'codex-stand-in')
+    writeFileSync(bin, `#!/bin/sh\n${during}\n${version === null ? 'exit 1' : `echo 'codex-cli ${version}'`}\n`, { mode: 0o700 })
+    vi.stubEnv('MARVEEN_CODEX_BIN', bin)
+  }
+  beforeEach(() => codexIs('0.177.4'))
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('an older or unreadable Codex refuses the switch at once and stores nothing; turning it off never asks', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      for (const bad of ['0.177.3', '0.178.0-alpha.1', null]) {
+        codexIs(bad)
+        const refused = await put({ codexSandbox: 'relay', codexWebSearch: true })
+        expect(refused.status).toBe(409)
+        expect(refused.body).toMatchObject({ code: 'codex_too_old', needed: '0.177.4', version: bad === '0.177.3' ? bad : null })
+        expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+        codexIs('0.177.4')
+        expect((await put({ codexWebSearch: true })).status).toBe(200)
+        codexIs(bad)
+        expect((await put({ codexWebSearch: false })).status).toBe(200)
+        expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      }
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('what others write while the version is asked is kept; an agent deleted meanwhile is not made again', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      const file = join(agentDir(NAME), 'agent-config.json')
+      const store = engineBoundaryPath(join(sandbox, 'store'))
+      const boundary = JSON.parse(readFileSync(store, 'utf-8'))
+      boundary.agents[NAME].codexEffort = 'low'
+      writeFileSync(join(sandbox, 'config-meanwhile'), JSON.stringify({ ...(existsSync(file) ? JSON.parse(readFileSync(file, 'utf-8')) : {}), displayName: 'Meanwhile' }))
+      writeFileSync(join(sandbox, 'store-meanwhile'), JSON.stringify(boundary))
+      codexIs('0.177.4', `cp '${join(sandbox, 'config-meanwhile')}' '${file}' && cp '${join(sandbox, 'store-meanwhile')}' '${store}'`)
+      expect((await put({ codexWebSearch: true })).status).toBe(200)
+      expect(JSON.parse(readFileSync(file, 'utf-8'))).toMatchObject({ displayName: 'Meanwhile' })
+      expect(readAgentEngineConfig(NAME)).toMatchObject({ codexEffort: 'low', codexWebSearch: true })
+
+      codexIs('0.177.4', `rm -rf '${agentDir(NAME)}'`)
+      expect((await put({ codexWebSearch: true })).status).toBe(404)
+      expect(existsSync(agentDir(NAME))).toBe(false)
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('the launcher holds the same limit', () => {
+    const [, minor, patch] = CODEX_WEB_SEARCH_MIN.split('.')
+    expect(readFileSync(join(resolve('.'), 'scripts/codex-agent.sh'), 'utf-8')).toContain(`(minor < ${minor} || (minor == ${minor} && patch < ${patch}))`)
+  })
+
+  it('off by default; the owner turns it on and off, and config.toml follows', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      scaffoldAgentDir(NAME) // the start's render
+      expect(toml()).toContain('web_search = "disabled"\n')
+
+      const on = await put({ codexWebSearch: true })
+      expect(on.status, JSON.stringify(on.body)).toBe(200)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
+      expect(listAgentSummaries().find(a => a.name === NAME)).toMatchObject({ codexWebSearch: true })
+      scaffoldAgentDir(NAME)
+      expect(toml()).toContain('web_search = "cached"\n')
+
+      // An unrelated engine field keeps the switch; Closed to Open turns it off, and back to Closed leaves it off.
+      expect((await put({ codexEffort: 'low' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
+      expect((await put({ codexSandbox: 'full-access' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      expect((await put({ codexSandbox: 'relay' })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      scaffoldAgentDir(NAME)
+      expect(toml()).toContain('web_search = "disabled"\n')
+
+      expect((await put({ codexWebSearch: true })).status).toBe(200)
+      expect((await put({ codexWebSearch: false })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      scaffoldAgentDir(NAME)
+      expect(toml()).toContain('web_search = "disabled"\n')
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('refused: the shared token, a running agent, any value but true or false, an open agent', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: 'codex-search-token', description: 'x', engine: 'codex', codexSandbox: 'relay', codexWebSearch: true }, TOKEN)).body.fields).toEqual(['codexWebSearch'])
+      expect(existsSync(agentDir('codex-search-token'))).toBe(false)
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      const token = await put({ codexWebSearch: true }, TOKEN)
+      expect([token.status, token.body.fields]).toEqual([403, ['codexWebSearch']])
+      vi.mocked(isAgentRunning).mockReturnValue(true)
+      try {
+        expect((await put({ codexWebSearch: true })).status).toBe(409)
+      } finally { vi.mocked(isAgentRunning).mockReturnValue(false) }
+      for (const value of ['live', 'cached', 'indexed', 1, 'true']) {
+        const bad = await put({ codexWebSearch: value })
+        expect([bad.status, bad.body.error]).toEqual([400, 'codexWebSearch must be true or false'])
+      }
+      const open = await put({ codexSandbox: 'full-access', codexWebSearch: true })
+      expect([open.status, open.body.error]).toEqual([400, `codexWebSearch needs engine 'codex' with codexSandbox 'relay'`])
+      expect(readAgentEngineConfig(NAME)).toMatchObject({ codexSandbox: 'relay' })
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 })
 
