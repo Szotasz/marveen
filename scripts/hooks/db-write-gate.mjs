@@ -2772,6 +2772,47 @@ function gitWords(words) {
   return commandName(rest) === 'git' ? rest : null
 }
 
+// A wrapper's directory change (env -C/--chdir, sudo -D) from `cur`: null where it cannot be followed (an expansion, a
+// brace, ~user, or a relative one from an unknown directory).
+function chdirTarget(cur, d) {
+  if (!d || /[$`*?[{]/.test(d) || /^~[^/]/.test(d)) return null
+  if (d.startsWith('/') || d === '~' || d.startsWith('~/')) return resolve(expandHome(d === '~' ? '~/' : d))
+  return cur ? resolve(cur, d) : null
+}
+
+// GITFORMS1224: the git rule's deny for one command's words, the git a wrapper runs included (`env -C <dir> git`,
+// `timeout 60 git`, `nohup git`, the text of `env -S`), judged in the directory the wrapper moves to. The wrapped
+// reading only denies: its 'allow' or pass decides nothing, so it opens nothing the plain words do not.
+function gitDenies(words, ctx, depth = 0) {
+  const git = gitWords(words)
+  if (git && gitDecision(git, ctx) === 'deny') return true
+  return depth < 3 && [false, true].some((bsd) => {
+    const { rest, chdirs, splits } = unwrapRun(words, DB_WRAPPERS, bsd)
+    if (rest.length === words.length) return false
+    const inner = splits.length ? [...wordsOf(splits.join(' ')), ...rest] : rest
+    return gitDenies(inner, { ...ctx, cwd: chdirs.reduce(chdirTarget, ctx.cwd ?? null) }, depth + 1)
+  })
+}
+
+// GITFORMS1224: shellWords reads the `<< word` inside `<<< word` as a heredoc mark, and the `<` left over takes the
+// NEXT word for an input file: `git tag <<< q evil` read as `git tag`. As a plain `<`, the here-string's own word is
+// the one dropped. null where there is no here-string.
+function hereStringWords(own) {
+  if (!own.includes('<<<')) return null
+  return shellWords(own.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|<<<(?!<)/g, (m) => (m === '<<<' ? ' < ' : m)))
+}
+
+// `git config` reads no option past its first other word: `config user.name --list` WRITES "--list" (measured, git
+// 2.43). So only an option in front of the key makes the call a read.
+const GIT_CONFIG_VALUE_OPTS = new Set(['-f', '--file', '--blob', '-t', '--type', '--default', '--comment', '--value'])
+function gitConfigReadOption(args) {
+  for (let j = 0; j < args.length && args[j].startsWith('-') && args[j] !== '--'; j++) {
+    if (/^(?:--(?:get|get-all|get-regexp|get-urlmatch|list)|-l)$/.test(args[j])) return true
+    if (GIT_CONFIG_VALUE_OPTS.has(args[j])) j++
+  }
+  return false
+}
+
 // The directory after a segment (cwdAfterSegment), and one thing it cannot see: a cd joined to the next command by ";" or a
 // newline, not "&&", that may FAIL. bash then runs the next command in the old directory, so "cd <dir>; git ..." would
 // write the install when <dir> is missing (found while measuring Dani 60251's case 4). A target that does not exist now is
@@ -3131,12 +3172,13 @@ export function gitDecision(words, ctx) {
     // <file> core.worktree <x>` is read like `--file=<file>` (Geri's #3156 review, F4b; a gap on develop too).
     const plain = []
     for (let j = 0; j < args.length; j++) {
-      if (['-f', '--file', '--blob', '--type', '--default', '--comment', '--value'].includes(args[j])) { j++; continue }
+      if (GIT_CONFIG_VALUE_OPTS.has(args[j])) { j++; continue }
       if (!args[j].startsWith('-')) plain.push(args[j])
     }
     const verb = ['set', 'unset', 'get', 'list', 'edit', 'rename-section', 'remove-section'].includes(plain[0]) ? plain.shift() : null
-    const reading = verb === 'get' || verb === 'list' || args.some((a) => /^--(?:get|get-all|get-regexp|get-urlmatch|list)$|^-l$/.test(a))
-      || (!verb && plain.length === 1 && !args.some((a) => /^--(?:unset|unset-all|add|replace-all|rename-section|remove-section|edit)$|^-e$/.test(a)))
+    // a bare key reads only as the LAST word: whatever follows it is the value
+    const reading = verb === 'get' || verb === 'list' || gitConfigReadOption(args)
+      || (!verb && plain.length === 1 && args.at(-1) === plain[0] && !args.some((a) => /^--(?:unset|unset-all|add|replace-all|rename-section|remove-section|edit)$|^-e$/.test(a)))
     if (!reading && (verb === 'edit' || args.some((a) => a === '--edit' || a === '-e') || GIT_PROTECTED_KEY_RX.test(plain[0] ?? '')
       || ['rename-section', 'remove-section'].includes(verb ?? '') || args.some((a) => /^--(?:rename|remove)-section$/.test(a)))) return 'deny'
   }
@@ -3178,7 +3220,7 @@ export function gitDecision(words, ctx) {
   if (sub === 'branch') return listing(/^(?:-a|-r|-v|-vv|-l|--list|--all|--remotes|--show-current|--verbose|--no-color|--color|--contains|--no-contains|--merged|--no-merged|--format=.*|--sort=.*)$/, LIST_ARG) ? null : 'deny'
   if (sub === 'tag') return listing(/^(?:-l|--list|-n\d*|--contains|--no-contains|--points-at|--merged|--no-merged|--sort=.*|--format=.*)$/, LIST_ARG) ? null : 'deny'
   if (sub === 'remote') return args.length === 0 || ['-v', '--verbose', 'show', 'get-url'].includes(args[0]) ? null : 'deny'
-  if (sub === 'config') return args.some((a) => /^--(?:get|get-all|get-regexp|get-urlmatch|list)$|^-l$/.test(a)) || ['get', 'list'].includes(args[0]) ? null : 'deny'
+  if (sub === 'config') return gitConfigReadOption(args) || ['get', 'list'].includes(args[0]) ? null : 'deny'
   if (sub === 'stash') return ['list', 'show'].includes(args[0]) ? null : 'deny'
   // `git reflog` reads unless a writing verb is named anywhere in it (expire, delete, drop, write)
   if (sub === 'reflog') return (!args.length || args[0].startsWith('-') || ['show', 'list', 'exists'].includes(args[0])) && !args.some((a) => ['expire', 'delete', 'drop', 'write'].includes(a)) ? null : 'deny'
@@ -4668,12 +4710,7 @@ export function installFileDeny(command, opts = {}) {
     // intermediate ones are only the base of a relative later one. An expansion, a brace, ~user or a relative one from an unknown cwd: unknown
     const at = () => {
       if (!chdirs.length) return here()
-      let cur = ctx.cwdLost ? null : ctx.cwd ?? null
-      for (const d of chdirs) {
-        if (!d || /[$`*?[{]/.test(d) || /^~[^/]/.test(d)) cur = null
-        else if (d.startsWith('/') || d === '~' || d.startsWith('~/')) cur = resolve(expandHome(d === '~' ? '~/' : d))
-        else cur = cur ? resolve(cur, d) : null
-      }
+      const cur = chdirs.reduce(chdirTarget, ctx.cwdLost ? null : ctx.cwd ?? null)
       return extractAt(cur, !cur, here)
     }
     return !!(at() || (ctx.altCwd && extractAt(ctx.altCwd, false, at)))
@@ -4732,8 +4769,7 @@ export function installFileDeny(command, opts = {}) {
   // in its place.
   for (const inner of liveSubstitutions(cmd)) {
     for (const words of roughCommands(inner)) {
-      const git = gitWords(words)
-      if (git && gitDecision(git, ctx) === 'deny') return 'git'
+      if (gitDenies(words, ctx)) return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
     }
     if (roughExtracts(inner)) return true // UNKCWDEXTRACT1121 (review N3): its cd followed
@@ -4744,10 +4780,7 @@ export function installFileDeny(command, opts = {}) {
   // text names one (ancestor too) from any of those cwds. A cd that cannot be followed outside a substitution: no.
   // The git rule and the implicit writer rule run from the followed cwd too, every command of a substitution from each
   // of those cwds (Dani 57368: measured from the caller's cwd, `cd <root>; tar -xf ...; echo "$(date $y)"` passed).
-  const writes = (words, cw) => {
-    const git = gitWords(words)
-    return (git && gitDecision(git, cw) === 'deny') || (writesIntoCwd(words, commandName(words)) && cwdReaches(cw.cwd))
-  }
+  const writes = (words, cw) => gitDenies(words, cw) || (writesIntoCwd(words, commandName(words)) && cwdReaches(cw.cwd))
   const ancestorOnlyHolds = (text) => {
     const subs = liveSubstitutions(text)
     let outer = text
@@ -4874,8 +4907,7 @@ export function installFileDeny(command, opts = {}) {
     if (/[|<]/.test(cmd) && (ctx.cwdLost || DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))
       && consumerCommandWords(cmd).some((words) => { const lead = unwrapRun(words).rest; return lead.length && stdinConsumer(lead, commandName(lead), false, !!words.rough) })) return true
     for (const words of roughCommands(cmd)) {
-      const git = gitWords(words)
-      if (git && gitDecision(git, ctx) === 'deny') return 'git'
+      if (gitDenies(words, ctx)) return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
       if (landingDenied(words, commandName(words))) return true
     }
@@ -5095,24 +5127,19 @@ export function installFileDeny(command, opts = {}) {
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
     if (!words) {
-      for (const rough of roughCommands(own)) {
-        const g = gitWords(rough)
-        if (g && gitDecision(g, ctx) === 'deny') return 'git'
-      }
+      if (roughCommands(own).some((rough) => gitDenies(rough, ctx))) return 'git'
       if (roughExtracts(own)) return true // UNKCWDEXTRACT1121 (review N3)
     }
     const name = words ? commandName(words) : ''
     if (words && words.length && DIR_CHANGERS.has(name) && both(() => claudeDirCopyIn(words, ctx))) return true
+    // DBGATESUBST1125 (Dani 57400 for git): a cd that is itself run on a condition (after `false &&`, `true ||`) may
+    // not run at all, so the directory before it stays possible (ctx.gitAltCwd); the git rule reads that one too.
+    // Before, only an unreadable tail in the same command (`"$(date +%s $y)"`) made such a git write a deny, by
+    // making the whole command unreadable. An unconditional `cd /existing; git ...` is not affected (#2384).
+    const gitCtxs = ctx.gitAltCwd ? [ctx, { ...ctx, cwd: ctx.gitAltCwd }] : [ctx]
+    if ([words, hereStringWords(own)].some((w) => w && gitCtxs.some((c) => gitDenies(w, c)))) return 'git'
     const git = words && gitWords(words)
-    if (git) {
-      const g = gitDecision(git, ctx)
-      // DBGATESUBST1125 (Dani 57400 for git): a cd that is itself run on a condition (after `false &&`, `true ||`) may
-      // not run at all, so the directory before it stays possible (ctx.gitAltCwd); the git rule reads that one too.
-      // Before, only an unreadable tail in the same command (`"$(date +%s $y)"`) made such a git write a deny, by
-      // making the whole command unreadable. An unconditional `cd /existing; git ...` is not affected (#2384).
-      if (g === 'deny' || (ctx.gitAltCwd && gitDecision(git, { ...ctx, cwd: ctx.gitAltCwd }) === 'deny')) return 'git'
-      if (g === 'allow') continue
-    }
+    if (git && gitDecision(git, ctx) === 'allow') continue
     if (words && words.length && !usesTainted && both(() => landingDenied(words, name))) return true
     // INSTRWRITEEXEC1105: a file this segment writes and a later segment of the same command runs or feeds (a script)
     // holds shell code, whatever wrote it: a heredoc body, the text of printf/echo, the code of a program that prints
