@@ -1075,8 +1075,32 @@ function writeJsonAtomic(path: string, value: unknown, opts: { groupShared?: boo
   try { mode = statSync(path).mode & 0o777 } catch { /* new file -> see above */ }
   if (opts.groupShared) mode |= 0o060
   const tmp = `${path}.tmp-${process.pid}`
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode })
+  // Always a file made here and now (AGENTCFGLINK1224).
+  rmSync(tmp, { force: true })
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode, flag: 'wx' })
   renameSync(tmp, path)
+}
+
+// AGENTCFGLINK1224: in a per-user agent's (runAsUser) config dir the router works on that agent's own regular files only,
+// never through a link. A same-user agent keeps the behaviour it had.
+function dropAgentConfigLinks(cfg: string, name: string): void {
+  const own = ['settings.json', '.claude.json', INHERITED_MCP_FILE, 'plugins', 'plugins/known_marketplaces.json', 'plugins/installed_plugins.json']
+  // A parent comes before what is in it.
+  for (const path of [cfg, ...own.map((entry) => join(cfg, entry))]) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue
+    rmSync(path, { force: true })
+    logger.warn({ name, path }, 'isolated-config: dropped an unexpected link in a per-user agent\'s config dir (AGENTCFGLINK1224)')
+  }
+}
+
+function readAgentConfigFile(path: string, perUser: boolean): string {
+  if (!perUser) return readFileSync(path, 'utf-8')
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+  try {
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.nlink !== 1) throw new Error('not the agent\'s own regular file')
+    return readFileSync(fd, 'utf-8')
+  } finally { closeSync(fd) }
 }
 
 // MCPWRITEGATE1104 D4: which servers of an isolated .claude.json the dashboard copied from the shared config. Kept in
@@ -1086,9 +1110,9 @@ export const INHERITED_MCP_FILE = '.marveen-mcp-inherited.json'
 // Seeded into every agent before the provenance file existed, with a "/" root: removable without a record.
 const LEGACY_INHERITED_MCP_NAMES = new Set(['Filesystem'])
 
-function readInheritedMcpNames(cfgDir: string): Set<string> {
+function readInheritedMcpNames(cfgDir: string, perUser: boolean): Set<string> {
   try {
-    const parsed = JSON.parse(readFileSync(join(cfgDir, INHERITED_MCP_FILE), 'utf-8')) as { servers?: unknown }
+    const parsed = JSON.parse(readAgentConfigFile(join(cfgDir, INHERITED_MCP_FILE), perUser)) as { servers?: unknown }
     return new Set(Array.isArray(parsed.servers) ? parsed.servers.filter((x): x is string => typeof x === 'string') : [])
   } catch {
     return new Set()
@@ -1195,7 +1219,7 @@ function reconcileMcpServers(
   // filesystem server, which the pre-provenance seeds copied into every agent with a "/" root.
   const removed: string[] = []
   if (name !== MAIN_AGENT_ID && cfgDir) {
-    const inherited = readInheritedMcpNames(cfgDir)
+    const inherited = readInheritedMcpNames(cfgDir, perUser)
     const before = inherited.size
     for (const key of Object.keys(own)) {
       const provable = inherited.has(key) || LEGACY_INHERITED_MCP_NAMES.has(key)
@@ -1383,6 +1407,8 @@ function provisionIsolatedConfigDir(
   try {
     const realClaude = join(homedir(), '.claude')
     if (!existsSync(realClaude)) return null
+    const perUserAgent = readAgentRunAsUser(name) != null
+    if (perUserAgent) dropAgentConfigLinks(cfg, name)
     mkdirSync(cfg, { recursive: true })
 
     // 1. Symlink every top-level ~/.claude entry except the ones we own or that
@@ -1395,7 +1421,6 @@ function provisionIsolatedConfigDir(
     // consent flag the provisioner just stamped is gone -- which is exactly how
     // an otherwise correctly authenticated agent lands on the login picker
     // (measured on korall, 2026-08-19). It needs a REAL file of its own here.
-    const perUserAgent = readAgentRunAsUser(name) != null
     // Defensively drop the Anthropic credential from a .credentials.json that
     // an older build may have symlinked/copied here, so the env-var token is
     // the only auth source. Claude Code also keeps remote MCP servers' OAuth
@@ -1515,7 +1540,7 @@ function provisionIsolatedConfigDir(
     const ownSettingsPath = join(cfg, 'settings.json')
     if (existsSync(ownSettingsPath)) {
       try {
-        const own = JSON.parse(readFileSync(ownSettingsPath, 'utf-8')) as unknown
+        const own = JSON.parse(readAgentConfigFile(ownSettingsPath, perUserAgent)) as unknown
         // A JSON array or `null` parses fine but is not a settings object;
         // spreading one would invent numeric keys instead of failing.
         if (isPlainObject(own)) {
@@ -1592,7 +1617,10 @@ function provisionIsolatedConfigDir(
     }
     const sharedKnown = join(sharedPlugins, 'known_marketplaces.json')
     if (existsSync(sharedKnown)) {
-      writeFileSync(join(pluginsDir, 'known_marketplaces.json'), readFileSync(sharedKnown, 'utf-8'))
+      const known = readFileSync(sharedKnown, 'utf-8')
+      const ownKnown = join(pluginsDir, 'known_marketplaces.json')
+      if (perUserAgent) atomicWriteFileSync(ownKnown, known, { mode: 0o660 })
+      else writeFileSync(ownKnown, known)
     }
     // Seed installed_plugins.json with every project-scoped install re-pointed at
     // THIS agent's cwd, so the channel plugin is registered for this project from
@@ -1629,7 +1657,7 @@ function provisionIsolatedConfigDir(
         let own: Reg | null = null
         if (existsSync(ownInstalled)) {
           try {
-            const parsed = JSON.parse(readFileSync(ownInstalled, 'utf-8')) as Reg
+            const parsed = JSON.parse(readAgentConfigFile(ownInstalled, perUserAgent)) as Reg
             if (isPlainObject(parsed)) own = parsed
           } catch { own = null /* torn/garbage: reseed from shared */ }
         }
@@ -1720,7 +1748,7 @@ function provisionIsolatedConfigDir(
         }
       } else {
         try {
-          const cur = JSON.parse(readFileSync(dotClaude, 'utf-8')) as Record<string, unknown>
+          const cur = JSON.parse(readAgentConfigFile(dotClaude, perUser)) as Record<string, unknown>
           let dirty = false
           if (cur.hasCompletedOnboarding !== true) {
             cur.hasCompletedOnboarding = true
