@@ -588,6 +588,23 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     expect(other.stderr).toContain(`FAIL: HTTP 422: ${'x'.repeat(500)}\n`)
   })
 
+  // GROMZOPERMCHG1217: the dashboard says when a request's category has no Gromzo card; the requester reads it apart
+  // from the row, and the call is still a success with the server's JSON on stdout.
+  it('approval-request: a category without a Gromzo card is said on stderr; exit 0, stdout is the answer as it came', async () => {
+    const answer = JSON.stringify({ id: 'a1', status: 'pending', gromzo_card: 'not_supported', gromzo_note: 'A Gromzo-appban NEM jelenik meg.' })
+    reply = { status: 201, body: answer }
+    const r = await run(['approval-request', 'dani', 'data_delete', '3600', file('nc.txt', 'Törlés')])
+    expect([r.code, r.stdout, r.stderr]).toEqual([0, `${answer}\n`, 'NOTE: A Gromzo-appban NEM jelenik meg.\n'])
+  })
+
+  it('approval-request: no note without the two fields, or on an answer of another shape', async () => {
+    for (const body of ['{"id":"a1","status":"pending"}', '{"id":"a1","gromzo_card":"not_supported"}', '{"id":"a1","gromzo_note":"x"}', '[]', 'nem json']) {
+      reply = { status: 201, body }
+      const r = await run(['approval-request', 'dani', 'data_delete', '3600', file('nn.txt', 'Törlés')])
+      expect([r.code, r.stdout, r.stderr], body).toEqual([0, `${body}\n`, ''])
+    }
+  })
+
   it('every payload verb of the recipes empties it: message-close --result-file, approval-request, memory-update', async () => {
     const r = file('api-eredmeny.txt', 'kész')
     expect((await run(['message-close', '7', '--result-file', r])).code).toBe(0)
