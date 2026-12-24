@@ -268,7 +268,7 @@ describe('a failed fleet import leaves the files as they were', () => {
     seed()
     failInTransaction()
     const before = tree()
-    expect(failure({ skills: [{ name: 'kozos', skillMd: 'first' }, { name: 'kozos', skillMd: 'second' }] })).toContain(UNCHANGED)
+    expect(failure({ skills: [{ name: 'kozos', skillMd: 'first' }, { name: 'kozos', skillMd: 'second' }] })).toBe(`forced -- ${UNCHANGED}`)
     expect(differences(before)).toEqual(NONE)
   })
 
@@ -281,7 +281,8 @@ describe('a failed fleet import leaves the files as they were', () => {
     failInTransaction()
     const before = tree()
     expect(before['project/CLAUDE.md']).toBe(`link ${behind}`)
-    expect(failure()).toContain(UNCHANGED)
+    // The forced error, not a refusal of the link.
+    expect(failure()).toBe(`forced -- ${UNCHANGED}`)
     expect(differences(before)).toEqual(NONE)
   })
 })
