@@ -50,7 +50,6 @@ vi.mock('../web/agent-process.js', () => ({
   agentSessionName: (n: string) => `agent-${n}`,
   restartAgentProcess: async () => { h.restartAt = Date.now(); return { ok: true } },
   capturePane: (s: string) => (s.startsWith('agent-') ? h.pane : null),
-  tmuxInvocationFor: (args: string[]) => ({ file: 'tmux', args }),
   isSessionReadyForPrompt: async () => h.ready,
   noteSaturationBannerUntrusted: () => {},
   clearSaturationBannerOverride: () => {},
@@ -122,14 +121,14 @@ function dashboardDies(): void {
 
 const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * MIN)
 
-/** Idle-flush request, handoff, restart. Time stands at the restart, on a sweep. */
+/** Idle-flush request, handoff, restart. Time stands at the restart, which a sweep made: the next ones come 5, 10, ... minutes after it. */
 async function restarted(runner: Runner): Promise<void> {
   await minutes(4.5)
   expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
   writeFileSync(join(ROOT, 'agents', 'boni', 'HANDOFF.md'), '# handoff\n')
-  await minutes(5)
+  await minutes(0.5)
   expect(runner.getHardGuardPhase('boni')).toBe('await-ready')
-  expect(h.restartAt).toBeGreaterThan(0)
+  expect(h.restartAt).toBe(Date.now())
 }
 
 /** A turn line, written now, in the transcript of this session. */
@@ -312,7 +311,7 @@ describe('a dashboard restarted meanwhile', () => {
     expect(runner.getHardGuardPhase('boni')).toBe('await-ready')
     await minutes(4.5) // its first sweep, 26.5 minutes after the restart
     expect(runner.getHardGuardPhase('boni')).toBe('await-ready')
-    await minutes(5) // 31.5 minutes
+    await minutes(5.5) // the first one past the edge, 32 minutes after the restart
     expect(runner.getHardGuardPhase('boni')).toBe('cooldown')
     expect(h.notices).toHaveLength(1)
     expect(h.notices[0]).toContain('foglaltnak látszik')
