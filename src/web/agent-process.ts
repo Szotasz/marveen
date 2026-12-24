@@ -1243,6 +1243,8 @@ function reconcileMcpServers(
   if (name !== MAIN_AGENT_ID && cfgDir) {
     const inherited = readInheritedMcpNames(cfgDir, perUser)
     const before = inherited.size
+    // A server taken out of a per-user agent's file (per-user-claude-json.ts) and then given to it by hand is its own.
+    if (perUser) for (const key of inherited) if (!(key in own)) inherited.delete(key)
     for (const key of Object.keys(own)) {
       const provable = inherited.has(key) || LEGACY_INHERITED_MCP_NAMES.has(key)
       // gone from the shared config only: a narrowed inheritable list leaves existing agents alone (MCPOROKLES923)

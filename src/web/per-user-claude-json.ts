@@ -6,7 +6,7 @@ import { dirname } from 'node:path'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames } from './mcp-inheritance.js'
 
-const OWNERS_KEYS = ['primaryApiKey', 'projects', 'githubRepoPaths', 'summonSidKey']
+const OWNERS_KEYS = ['primaryApiKey', 'customApiKeyResponses', 'projects', 'githubRepoPaths', 'summonSidKey']
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** Takes the owner's own parts out of `data`. `path` is for the log, which gets names only, never a value. */

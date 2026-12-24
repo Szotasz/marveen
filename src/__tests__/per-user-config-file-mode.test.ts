@@ -329,6 +329,7 @@ describe('the owner\'s own parts of .claude.json (STAMPMODE1224)', () => {
     kept: 1,
     oauthAccount: { organizationUuid: 'o' },
     primaryApiKey: 'made-up-key',
+    customApiKeyResponses: { approved: ['made-up-approved'] },
     projects: {
       '/home/owner/other': { mcpServers: { a: { env: { T: 'made-up-other' } } } },
       [ROOT]: { mcpServers: { b: { env: { T: 'made-up-root' } } }, hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true },
@@ -339,7 +340,7 @@ describe('the owner\'s own parts of .claude.json (STAMPMODE1224)', () => {
     mcpServers: { listed: { command: 'inherited' }, unlisted: { command: 'made-up-unlisted' } },
   }
   /** Every value that is the owner's own. */
-  const THEIRS = ['made-up-key', 'made-up-other', 'made-up-root', 'made-up-repo', 'made-up-sid', 'made-up-unlisted']
+  const THEIRS = ['made-up-key', 'made-up-approved', 'made-up-other', 'made-up-root', 'made-up-repo', 'made-up-sid', 'made-up-unlisted']
   const theirsIn = (text: string) => THEIRS.filter((value) => text.includes(value))
   const content = () => JSON.parse(readFileSync(dot(), 'utf-8'))
   function place(gid: number, rights: number, path = dot()): void {
@@ -405,15 +406,16 @@ describe('the owner\'s own parts of .claude.json (STAMPMODE1224)', () => {
     make()
     for (const [, run] of WAYS.slice(0, 5)) await run()
     const now = content()
-    expect(now).toMatchObject(OWNERS)
-    expect(now.customApiKeyResponses.approved).toEqual(['k'.repeat(20)])
+    expect(now).toMatchObject({ ...OWNERS, customApiKeyResponses: { approved: ['made-up-approved', 'k'.repeat(20)] } })
   })
 
   it('a same-user agent\'s closed file loses nothing', async () => {
     RUN_AS = null
     place(GROUP, 0o600)
-    for (const [, run] of WAYS.slice(0, 5)) await run()
+    for (const [, run] of WAYS.slice(0, 3)) await run()
     expect(content()).toMatchObject(OWNERS)
+    approve()
+    expect(content().customApiKeyResponses.approved).toEqual(['made-up-approved', 'k'.repeat(20)])
     expect(mode(dot())).toBe(0o600)
   })
 
@@ -422,7 +424,7 @@ describe('the owner\'s own parts of .claude.json (STAMPMODE1224)', () => {
     groupDir(dir)
     place(GROUP, 0o600, path)
     for (const [, step] of STAMPS) expect(step(path, true, isPerUserOwnConfigDir(AGENT, dir))).toBe(true)
-    expect(JSON.parse(readFileSync(path, 'utf-8'))).toMatchObject(OWNERS)
+    expect(JSON.parse(readFileSync(path, 'utf-8'))).toMatchObject({ ...OWNERS, customApiKeyResponses: { approved: ['made-up-approved', 'k'.repeat(20)] } })
     expect(mode(path)).toBe(0o600)
   })
 
@@ -446,6 +448,20 @@ describe('the owner\'s own parts of .claude.json (STAMPMODE1224)', () => {
     writeFileSync(dot(), text, { mode: 0o600 })
     for (const [, run] of WAYS) await run()
     expect([readFileSync(dot(), 'utf-8'), mode(dot())]).toEqual([text, 0o600])
+  })
+
+  it('a server that was taken out and then given to the agent by hand is not taken back when it leaves the shared config', () => {
+    const shared = (servers: string[]) => writeFileSync(join(SANDBOX, 'home', '.claude.json'), JSON.stringify({ mcpServers: Object.fromEntries(servers.map((s) => [s, { command: 'c' }])) }))
+    const record = join(cfg(), '.marveen-mcp-inherited.json')
+    writeFileSync(record, '{"servers":["listed","unlisted"]}', { mode: 0o660 })
+    place(GROUP, 0o600)
+    shared(['listed', 'unlisted'])
+    provision()
+    expect(JSON.parse(readFileSync(record, 'utf-8'))).toEqual({ servers: ['listed'] })
+    writeFileSync(dot(), JSON.stringify({ ...content(), mcpServers: { listed: { command: 'inherited' }, unlisted: { command: 'by-hand' } } }))
+    shared([])
+    provision()
+    expect(content().mcpServers).toEqual({ unlisted: { command: 'by-hand' } })
   })
 
   it('mcpServers that is not an object goes too', () => {
