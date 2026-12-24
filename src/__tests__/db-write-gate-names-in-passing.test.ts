@@ -1,0 +1,120 @@
+// DLGATEHOLES1223: a name that a command gives a protected path beside what it does (printf, a default value, read) is
+// followed like an assigned one, by the install-file rule, the database rule and the schedule rule. Decisions on a temp
+// install root, nothing is run.
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { namesSetInPassing, scheduleSurfaceDeny } from '../../scripts/self-pace-gate.mjs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+let base: string
+let root: string
+beforeAll(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'in-passing-')))
+  root = join(base, 'Install')
+  for (const d of ['agents/samu/.claude', 'scripts/hooks', 'store', '.git']) mkdirSync(join(root, d), { recursive: true })
+})
+afterAll(() => { rmSync(base, { recursive: true, force: true }) })
+
+const deny = (c: string, subAgent: boolean) => {
+  const own = join(root, 'agents', 'samu')
+  return gateDecision('Bash', { command: c }, { root, cwd: own, subAgent, projectDir: subAgent ? own : root, configDir: null }).deny
+}
+const PATHS = () => [`${root}/.claude/settings.json`, `${root}/store/claudeclaw.db`]
+
+const SETS = [
+  'printf -v n %s @', 'printf -vn %s @', "printf '-v' 'n' %s @", 'printf -v n @', "printf -v 'n[0]' %s @", 'if true; then printf -v n %s @; fi',
+  '{ printf -v n %s @; }', 'A=@; printf -v n %s $A', 'printf -v m %s @; n=$m', 'echo ${n:=@}', 'echo "${n:=@}"', 'echo ${n=@}', 'echo ${n::=@}', 'cat ${n:=@}',
+  // zsh's flags, a list item, and an expansion that stands before or around another one
+  'echo ${(L)n:=@}', 'echo ${=n:=@}', 'echo ${^^n:=@}', 'echo ${#n:=@}', 'echo ${n[1]:=@}',
+  'echo ${a[0]} ${n[1]:=@}', 'm=${n:=@}', 'export m=${n:=@}', 'typeset n[1]=@', 'typeset n+=@',
+]
+describe('the name is judged as the path it holds', () => {
+  for (const set of SETS) {
+    it.each(['rm $n', 'rm "${n}"', 'cp /tmp/x $n', 'echo x > $n'])(`${set}; %s`, (use) => {
+      for (const p of PATHS()) for (const sub of [true, false]) expect(deny(`${set.replaceAll('@', p)}; ${use}`, sub), p).toBe(true)
+    })
+    it(`${set}: a name that is only read passes`, () => {
+      for (const p of PATHS()) for (const use of ['echo done', 'ls -l $n', 'rm /tmp/x']) expect(deny(`${set.replaceAll('@', p)}; ${use}`, true), `${p} ${use}`).toBe(false)
+    })
+    it(`${set}: an ordinary path passes`, () => {
+      expect(deny(`${set.replaceAll('@', '/tmp/x')}; rm $n`, true)).toBe(false)
+    })
+  }
+
+  // nested ones, denied even when the name is never used
+  it.each(['echo ${(s.).)n:=@}', 'echo ${n[${a[0]}]:=@}', 'echo ${x:-${n:=@}}'])('%s', (set) => {
+    for (const p of PATHS()) expect(deny(`${set.replaceAll('@', p)}; rm $n`, true), p).toBe(true)
+  })
+
+  it.each(['printf -v $x %s @', 'echo ${!x:=@}', 'echo ${(P)x:=@}', 'export $x=@'])('a name the shell computes cannot be followed: %s', (set) => {
+    for (const p of PATHS()) expect(deny(`x=n; ${set.replaceAll('@', p)}; rm $n`, true), p).toBe(true)
+    expect(deny(`x=n; ${set.replaceAll('@', '/tmp/x')}; rm $n`, true)).toBe(false)
+  })
+
+  it.each(['read n <<< @', 'IFS= read -r n <<< @', 'X=1 read n <<< @', 'mapfile -t n <<< @', 'readarray -t n <<< @', 'set -A n @', 'print -v n @', 'strftime -s n @',
+    'X=1 printf -v n %s @', 'time printf -v n %s @', 'for i in ${n:=@}; do :; done', 'x=n; read $x <<< @'])('a builtin that fills a name: %s', (set) => {
+    for (const p of PATHS()) expect(deny(`${set.replaceAll('@', p)}; rm $n`, true), p).toBe(true)
+    expect(deny(`${set.replaceAll('@', '/tmp/x')}; rm $n`, true)).toBe(false)
+  })
+  it('the loop of select', () => {
+    for (const p of PATHS()) expect(deny(`select n in ${p}; do rm $n; done`, true), p).toBe(true)
+  })
+
+  it('a heredoc body is read as the shell reads it', () => {
+    for (const p of PATHS()) {
+      const text = `echo \${n:=${p}} \${!x:=1} \${(P)x:=1}`
+      expect(deny(`cat > /tmp/o <<'E'\n${text}\nE\nrm $n`, true), p).toBe(false)
+      expect(deny(`cat <<E\n\${n:=${p}}\nE\nrm $n`, true), p).toBe(true)
+      expect(deny(`cat <<-E\n\${n:=${p}}\nE\nrm $n`, true), p).toBe(true)
+    }
+  })
+
+  it('a query, its answer and a search in the file stay free', () => {
+    const db = `${root}/store/claudeclaw.db`
+    for (const c of [
+      `sqlite3 -readonly ${db} 'SELECT n FROM t' > /tmp/o; cat /tmp/o`,
+      `n=/tmp/o; sqlite3 -readonly ${db} 'SELECT 1' > $n; cat $n`,
+      `D=${db}; grep -c read $D`,
+      `printf '%s %s' x -v.1 ${db}`,
+    ]) expect(deny(c, true), c).toBe(false)
+  })
+})
+
+describe('the schedule rule follows it too', () => {
+  const STORE = '~/.claude/scheduled-tasks/x'
+  it.each(['echo ${n:=@}', 'ls ${n:=@}', 'ls ${(L)n:=@}', 'm=${n:=@}'])('%s', (set) => {
+    expect(scheduleSurfaceDeny(`${set.replaceAll('@', STORE)}; rm -r $n`)).toBe(true)
+    expect(scheduleSurfaceDeny(set.replaceAll('@', STORE))).toBe(false)
+  })
+})
+
+describe('namesSetInPassing', () => {
+  const w = (...v: string[]) => v.map((value) => ({ value }))
+  it('reads the option of printf only', () => {
+    expect(namesSetInPassing(w('printf', '%s', 'x'), '')).toEqual([])
+    expect(namesSetInPassing(w('printf', '%s', '-v', 'n'), '')).toEqual([])
+    expect(namesSetInPassing(w('grep', '-v', 'n'), 'grep -v n')).toEqual([])
+    expect(namesSetInPassing(w('/usr/bin/printf', '-vn', 'x'), '')).toEqual(['n'])
+    expect(namesSetInPassing(w('printf', '-v'), '')).toBeNull()
+  })
+  it('reads every expansion that sets a name', () => {
+    expect(namesSetInPassing(w('echo'), 'echo ${a:=1} ${b[0]=2} ${c:-3} ${d}')).toEqual(['a', 'b'])
+    expect(namesSetInPassing(w('echo'), 'echo ${(U)a::=1} ${(P)b:-2}')).toEqual(['a'])
+    expect(namesSetInPassing(w('echo'), '${(P)a:=1}')).toBeNull()
+  })
+  it('reads the body of an unquoted heredoc only', () => {
+    expect(namesSetInPassing(w('cat'), 'cat <<E', ['${a:=1}'])).toEqual(['a'])
+    expect(namesSetInPassing(w('cat'), 'cat <<- E', ['${a:=1}'])).toEqual(['a'])
+    for (const op of ["<<'E'", '<<-"E"', '<< \\E']) expect(namesSetInPassing(w('cat'), `cat ${op}`, ['${a:=1}']), op).toEqual([])
+    expect(namesSetInPassing(w('cat'), "cat <<'E' <<F", ['', '${a:=1}'])).toEqual(['a'])
+  })
+  it('a long text of openings is read in time', () => {
+    const t = performance.now()
+    namesSetInPassing([], '${(a)a['.repeat(15000))
+    expect(performance.now() - t).toBeLessThan(2000)
+  })
+})

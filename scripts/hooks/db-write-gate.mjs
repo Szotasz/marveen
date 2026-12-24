@@ -68,6 +68,7 @@ import {
   caseTracker,
   commandName,
   cwdAfterSegment,
+  namesSetInPassing,
   substituteDefiniteCommand,
   dataResidue,
   definiteAssignments,
@@ -5272,10 +5273,17 @@ export function installFileDeny(command, opts = {}) {
       if (both(() => ['exact', 'under', 'unresolved'].includes(classifyWord(r.value, ctx)))) return true
       if (usesTainted && /\$/.test(r.value)) return true
     }
+    const set = namesSetInPassing(words, own, seg.bodies)
+    if (!set) return true
+    for (const n of set) tainted.add(n)
     // an assignment carries the path to a later word (`F=<path>; cp x $F`): the
     // name is tainted, and a later segment that uses it is judged as naming it
     if (words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)) {
-      for (const w of words) { const m = ASSIGN_RX.exec(w.value); if (m) tainted.add(m[1]) }
+      for (const w of words) {
+        const m = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/.exec(w.value)
+        if (m) tainted.add(m[1])
+        else if (/^[^=]*[$`][^=]*=/.test(w.value)) return true // `export $x=<path>`: a name the shell computes
+      }
       continue
     }
     // DBGATEEXPR1212 A1 (owner decision, Marveen 98247): the words of a python/node script-file run with quoted
