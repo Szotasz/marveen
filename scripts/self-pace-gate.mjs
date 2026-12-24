@@ -1271,8 +1271,12 @@ export function definiteAssignments(split) {
     // Past a ; the use runs whether or not the assignment did, with F empty: `false && F=x; cp a ${F}local-hooks/b`
     // writes into the protected dir (Samu 71530). An unconditional one (first in its list) holds for the rest.
     const conditional = before === '&&'
+    // BGASSIGN1224: a `&` sends only its own list to the background, so past a ; the assignment holds after it too
+    // (`K=/x; a $K/1 & b $K/2 & wait`); in the assignment's own list (`K=/x && a & b $K`) it was made in that subshell
+    let ownList = true
     for (let u = d.at + 1; u < split.segs.length; u++) {
-      if (!['&&', ';'].includes(split.seps[u - 1])) break
+      if (split.seps[u - 1] === ';') ownList = false
+      if (!['&&', ';'].includes(split.seps[u - 1]) && (ownList || split.seps[u - 1] !== '&')) break
       if (conditional && split.seps[u - 1] === ';') break
       out[u].set(d.name, d.value)
     }

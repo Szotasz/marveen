@@ -301,6 +301,25 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
       expect(spg.substituteDefiniteCommand(c), c).toBe(c)
     }
   })
+  // BGASSIGN1224: a `&` after the assignment's own ;-list leaves the assignment in this shell
+  it('Q4 the value is read after a background command', () => {
+    for (const c of ['W=/tmp/wt; git -C $W log & git -C $W status & wait', 'W=/tmp/wt\nls & git -C $W log',
+      'W=/tmp/wt; ls | tail -1 & git -C $W log', 'cd /tmp; W=/tmp/wt; ls && ls & cd /x && git -C "$W" log']) {
+      expect(spg.substituteDefiniteCommand(c), c).toBe(c.replace(/^([^]*?W=\/tmp\/wt)([^]*)$/, (_, h, t) => h + t.replaceAll('$W', '/tmp/wt')))
+    }
+  })
+  it('Q5 the value stays unresolved when the assignment itself ran in the background, or may not have run', () => {
+    for (const c of ['W=/tmp/wt & git -C $W log', 'W=/tmp/wt & ls; git -C $W log', 'W=/tmp/wt && ls & git -C $W log',
+      'cd /x; W=/tmp/wt && ls & git -C $W log', 'cd /x && W=/tmp/wt && ls; ls & git -C $W log', 'ls & W=/tmp/wt; git -C $W log',
+      'W=/tmp/wt; ls || git -C $W log']) {
+      expect(spg.substituteDefiniteCommand(c), c).toBe(c)
+    }
+  })
+  it('Q6 at the gate: two background readers of an own directory pass, the install stays denied, sub-agent or not', () => {
+    for (const v of both(`W=${sp}/wt; git -C $W log & git -C $W fetch -q origin develop & wait`)) expect(v).toEqual(PASS)
+    for (const c of [`W=${root}; ls & git -C $W reset --hard`, `W=${root}; ls & rm -rf $W/scripts`,
+      `W=${sp}/wt & git -C $W reset --hard`]) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+  })
   it('Q3 at the gate: a place outside the install passes, the install stays denied, sub-agent or not', () => {
     for (const v of both(`W=${sp}/wt; git -C $W log | tail -3; git -C $W fetch -q origin develop`)) expect(v).toEqual(PASS)
     for (const c of [`W=${root}; ls | tail -3; git -C $W reset --hard`, `W=${root}; ls | tail -3; rm -rf $W/scripts`,
