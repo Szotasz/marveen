@@ -107,6 +107,15 @@ export function redactJsonParseMessage(message: string): string {
   return pos ? `SyntaxError ${pos[0]}` : 'SyntaxError (excerpt omitted)'
 }
 
+/** The servers in the text of a .mcp.json. A text that does not parse is refused by the file's name, never quoted. */
+export function parseMcpServers(text: string, path: string): Record<string, unknown> {
+  try {
+    return JSON.parse(text).mcpServers ?? {}
+  } catch {
+    throw new Error(`${path} is not a valid JSON object`)
+  }
+}
+
 export function readJsonObjectForWrite(path: string, read = (file: string) => readFileSync(file, 'utf-8')): Record<string, unknown> {
   if (!existsSync(path)) return {}
   let raw: string

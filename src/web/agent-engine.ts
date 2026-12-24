@@ -457,9 +457,9 @@ export function codexRelayMxdRunDir(): string {
   return dirname(MXD_AGENT_SOCK_DEFAULT)
 }
 
-type RelayTableEntry = { path: string; access: 'read' | 'write' | 'none'; since: 0 | 1 | 2 }
+type RelayTableEntry = { path: string; access: 'read' | 'write' | 'none'; since: 0 | 1 | 2 | 3 }
 
-function codexRelayFilesystemTable(workspace: string, codexHome: string): RelayTableEntry[] {
+function codexRelayFilesystemTable(workspace: string, codexHome: string, webSearch = false): RelayTableEntry[] {
   if (typeof codexHome !== 'string' || !codexHome || !isAbsolute(codexHome)) {
     throw new Error('relay sandbox profile needs the absolute Codex home (codexConfigDir) to hide it from the sandbox')
   }
@@ -493,6 +493,9 @@ function codexRelayFilesystemTable(workspace: string, codexHome: string): RelayT
     ...relayOwnWordsPaths(workspace).map((path): RelayTableEntry => ({ path, access: 'read', since: 1 })),
     // CODEXRELAYCHANNELS1216: after everything else, so the agent's own channel state is 'none' even inside the writable workspace.
     ...codexRelayChannelStatePaths(workspace).map((path): RelayTableEntry => ({ path, access: 'none', since: 2 })),
+    // With web search on, the files the agent starts from are read-only in the box, absent ones included.
+    ...(webSearch ? [...RELAY_PLAIN_FILES, RELAY_AGENTS_FOLDER] : [])
+      .map((name): RelayTableEntry => ({ path: join(workspace, name), access: 'read', since: 3 })),
   ]
   const seen = new Set<string>()
   return entries.filter(({ path }) => {
@@ -502,9 +505,14 @@ function codexRelayFilesystemTable(workspace: string, codexHome: string): RelayT
   })
 }
 
-export function codexRelayFilesystemEntries(workspace: string, codexHome: string): Array<[string, 'read' | 'write' | 'none']> {
-  return codexRelayFilesystemTable(workspace, codexHome).map(({ path, access }): [string, 'read' | 'write' | 'none'] => [path, access])
+export function codexRelayFilesystemEntries(workspace: string, codexHome: string, webSearch = false): Array<[string, 'read' | 'write' | 'none']> {
+  return codexRelayFilesystemTable(workspace, codexHome, webSearch).map(({ path, access }): [string, 'read' | 'write' | 'none'] => [path, access])
 }
+
+// What a relay agent starts from, in its folder.
+const RELAY_PLAIN_FILES = ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json']
+const RELAY_AGENTS_FOLDER = '.agents'
+const RELAY_AGENTS_FOLDER_MAX_ENTRIES = 5000
 
 function relayOwnWordsPaths(workspace: string): string[] {
   return [join(workspace, 'agent-config.json'), join(workspace, '.claude-config')]
@@ -531,10 +539,13 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   if (opts.profile !== 'relay' || identity !== 'seat') return false
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
-  const table = codexRelayFilesystemTable(workspace, opts.codexHome ?? home)
+  const table = codexRelayFilesystemTable(workspace, opts.codexHome ?? home, opts.webSearch)
   const line = (e: RelayTableEntry) => `${JSON.stringify(e.path)} = ${JSON.stringify(e.access)}`
   const rendered = table.map(line)
-  const lines = readFileSync(configPath, 'utf-8').split('\n')
+  const content = readFileSync(configPath, 'utf-8')
+  // A file whose web search line is not the one wanted here is left to the strict check, unwritten.
+  if (opts.webSearch && seatTopLevelLines(content).filter((l) => /^web_search\s*=/.test(l)).join('\n') !== `web_search = "${relayWebSearchMode(opts)}"`) return false
+  const lines = content.split('\n')
   const header = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
   const start = lines.findIndex((l) => stripTomlComment(l).trim() === header)
   if (start === -1 || lines.findIndex((l, i) => i > start && stripTomlComment(l).trim() === header) !== -1) return false
@@ -543,7 +554,7 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   const body = lines.slice(start + 1, end).map((l) => stripTomlComment(l).trim()).filter((l) => l !== '')
   let added: string[] | undefined
   let addedSince: number[] = []
-  for (const gen of [1, 2]) {
+  for (const gen of [1, 2, 3]) {
     const old = table.filter((e) => e.since < gen).map(line)
     if (old.length === rendered.length) continue
     if (body.length === old.length && body.every((l, i) => l === old[i])) {
@@ -563,6 +574,7 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   const parts: string[] = []
   if (addedSince.includes(1)) parts.push("the read entries for the agent's own settings (CODEXRELAYOWNWORDS1214)")
   if (addedSince.includes(2)) parts.push("the none entry for the agent's channel state (CODEXRELAYCHANNELS1216)")
+  if (addedSince.includes(3)) parts.push('the read entries for the files the agent starts from')
   logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: added ${parts.join(' and ')}`)
   return true
 }
@@ -793,7 +805,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       'exclude_slash_tmp = true', 'exclude_tmpdir_env_var = true', '',
       '[shell_environment_policy]', 'inherit = "core"', '',
       `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`,
-      ...codexRelayFilesystemEntries(workspace, opts.codexHome!).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
+      ...codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
       '[features]', 'apps = false', 'daemon_auto_start = false', '',
       `[projects.${JSON.stringify(workspace)}]`, 'trust_level = "trusted"', '', '[mcp_servers]']
     : ['sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
@@ -870,7 +882,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
     throw new Error(`codexIdentity=overrides needs an absolute workspace path of letters, digits, '_', '-' and '/' only (no '.', quotes, '=' or whitespace): ${JSON.stringify(workspace)}`)
   }
   const rendered = relayServers(servers, opts)
-  const entries = opts.profile === 'relay' ? codexRelayFilesystemEntries(workspace, opts.codexHome!) : []
+  const entries = opts.profile === 'relay' ? codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch) : []
   if (entries.some(([path]) => path.includes('\n') || path.includes('\0'))) {
     throw new Error('relay filesystem entry path must not contain a newline or NUL')
   }
@@ -1236,7 +1248,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let sandboxHeaders = 0
   const filesystemHeader = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
   const filesystemLines = new Set(identity === 'seat'
-    ? codexRelayFilesystemEntries(workspace, home).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
+    ? codexRelayFilesystemEntries(workspace, home, opts.webSearch).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
     : [])
   const filesystemSeen = new Set<string>()
   let filesystemHeaders = 0
@@ -1633,14 +1645,41 @@ export function syncCodexInstructions(workspace: string, opts: CodexRenderOption
   atomicWriteFileSync(join(workspace, 'AGENTS.md'), opts.profile === 'relay' ? readAgentConfigFile(source, true) : readFileSync(source))
 }
 
-/** codexSandbox=relay starts from plain files only: each of these is a regular file with one name, or absent. */
+/**
+ * codexSandbox=relay starts from plain files only: each of these is a regular file with one name, or absent. With web
+ * search on, the .agents folder is a real folder or absent too, and holds nothing but folders and such files.
+ */
 export function assertPlainRelayAgentFiles(workspace: string, opts: CodexRenderOptions = {}): void {
   if (opts.profile !== 'relay') return
-  for (const file of ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json']) {
-    const path = join(workspace, file)
+  const isPlain = (path: string): boolean => {
     const st = lstatSync(path, { throwIfNoEntry: false })
-    if (st && (!st.isFile() || st.nlink !== 1)) {
+    return !st || (st.isFile() && st.nlink === 1)
+  }
+  for (const file of RELAY_PLAIN_FILES) {
+    const path = join(workspace, file)
+    if (!isPlain(path)) {
       throw new Error(`codexSandbox=relay refuses ${path}: it must be a plain file, not a link. Replace it with a plain file, then start the agent`)
+    }
+  }
+  // Where letter case does not matter to the file system, another spelling opens as the same file.
+  for (const name of [...RELAY_PLAIN_FILES, RELAY_AGENTS_FOLDER]) {
+    const path = join(workspace, name)
+    if (lstatSync(path, { throwIfNoEntry: false }) && !readdirSync(workspace).includes(name)) {
+      throw new Error(`codexSandbox=relay refuses ${path}: the folder holds it under another spelling of the name. Check what is in it, then rename it to ${name} or remove it, and start the agent`)
+    }
+  }
+  if (!opts.webSearch) return
+  const folder = join(workspace, RELAY_AGENTS_FOLDER)
+  if (!lstatSync(folder, { throwIfNoEntry: false })) return
+  // Not readdir's own recursive mode: that one walks through links.
+  const paths = [folder]
+  for (let i = 0; i < paths.length; i++) {
+    if (paths.length > RELAY_AGENTS_FOLDER_MAX_ENTRIES) {
+      throw new Error(`codexSandbox=relay with web search on refuses ${folder}: it holds more than ${RELAY_AGENTS_FOLDER_MAX_ENTRIES} entries. Remove what the agent does not need, then start the agent`)
+    }
+    if (lstatSync(paths[i]).isDirectory()) for (const name of readdirSync(paths[i])) paths.push(join(paths[i], name))
+    else if (i === 0 || !isPlain(paths[i])) {
+      throw new Error(`codexSandbox=relay with web search on refuses ${paths[i]}: ${folder} must be a real folder with plain files, without links. Replace the link with what it points to, then start the agent`)
     }
   }
 }
