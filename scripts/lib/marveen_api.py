@@ -145,10 +145,11 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  has `outcome`; a command, a preCheck and a receiver still wait for him, and a sub-agent's command, preCheck,
                  pane, receiver or new agent is a 403 there: the main agent files it). Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
-                 next start; NOTIFY_GROMZO takes off or fallback. Nothing is written here: only the owner's Gromzo approval writes it)
+                 next start; NOTIFY_GROMZO takes off or fallback; SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
+                 scheduled results go to the owner's Gromzo DM) or restore (back to where they went before). Nothing is written here: only the owner's Gromzo approval writes it)
   drive-folder-allow <agent> <request-json-file>
                 (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
                  id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
@@ -698,6 +699,14 @@ def build_request(verb, args):
             check(name, NAME_RE, 'agent name (--add / --remove)')
             headers['X-Agent-Id'] = agent
             return 'POST', '/api/setting-proposals', {'key': key, 'op': 'add' if add is not None else 'remove', 'agent': name, 'requested_by': agent}, headers, {}
+        if len(args) == 3 and args[1] == 'SCHEDULED_DELIVERY_CHANNEL':
+            # SCHEDGROMZO1224: the requester names the step, the server the value
+            agent, key, op = positional(args, 3, verb)
+            check(agent, NAME_RE, 'agent name')
+            if op not in ('gromzo', 'restore'):
+                fail_usage('setting-propose: this key takes gromzo or restore')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', {'key': key, 'op': op, 'requested_by': agent}, headers, {}
         if take_flag(args, '--clear'):
             agent, key = positional(args, 2, verb)
             value = ''

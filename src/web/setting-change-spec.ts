@@ -1,7 +1,7 @@
 // GSETTINGGROMZO1220: the stored spec behind a setting_change approval, which the owner approves on the Gromzo app only
 // and the server then writes: OWNER_DRIVE_FOLDER (the owner's work folder) set to a new value or cleared, or ONE agent
 // put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO turned from off to fallback or back
-// (NOTIFYGROMZOPROPOSE1224). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
+// (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo DM and back (SCHEDGROMZO1224). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
 // owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are in
 // setting-change-approval.ts.
 import { createHash } from 'node:crypto'
@@ -9,12 +9,14 @@ import { getDb, type Approval } from '../db.js'
 import { DRIVE_FOLDER_ID_RX } from '../config-registry.js'
 import { isRequesterName } from './permission-change-spec.js'
 import type { AgentTokenOp } from './agent-tokens-for.js'
+import { GROMZO_OWNER_DELIVERY } from './scheduled-delivery-gromzo.js'
 
 export const SETTING_CHANGE_CATEGORY = 'setting_change'
-/** The three keys a setting_change may change. Another key comes with its own spec and texts, not before. */
+/** The four keys a setting_change may change. Another key comes with its own spec and texts, not before. */
 export const SETTING_CHANGE_KEY = 'OWNER_DRIVE_FOLDER'
 export const AGENT_TOKENS_KEY = 'AGENT_TOKENS_FOR'
 export const NOTIFY_GROMZO_KEY = 'NOTIFY_GROMZO'
+export const SCHEDULED_DELIVERY_KEY = 'SCHEDULED_DELIVERY_CHANNEL'
 
 /** from: the effective value at filing ('' when unset); to: the new value, '' to clear the setting. */
 export interface WorkFolderChangeSpec { key: typeof SETTING_CHANGE_KEY; from: string; to: string; requested_by: string }
@@ -23,18 +25,27 @@ export interface AgentTokensChangeSpec { key: typeof AGENT_TOKENS_KEY; op: Agent
 /** The Gromzo route of the owner's alerts, between these two values only: 'on' (Gromzo first) stays the owner session's. */
 export type NotifyGromzoValue = 'off' | 'fallback'
 export interface NotifyGromzoChangeSpec { key: typeof NOTIFY_GROMZO_KEY; from: NotifyGromzoValue; to: NotifyGromzoValue; requested_by: string }
-export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec
+/** gromzo: to the owner's Gromzo DM; restore: back to the value before the last applied gromzo. */
+export type ScheduledDeliveryOp = 'gromzo' | 'restore'
+/** Where the main agent's scheduled results go. The requester names the op, never a value. The three numbers are the tasks
+ *  as counted at the filing (countGromzoDelivery), shown to the owner; the consumer does not compare them. */
+export interface ScheduledDeliveryChangeSpec { key: typeof SCHEDULED_DELIVERY_KEY; op: ScheduledDeliveryOp; from: string; to: string; moves: number; stays: number; lost: number; requested_by: string }
+export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec | ScheduledDeliveryChangeSpec
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const SPEC_FIELDS = ['from', 'key', 'requested_by', 'to']
 const AGENT_SPEC_FIELDS = ['agent', 'key', 'op', 'requested_by']
+const DELIVERY_SPEC_FIELDS = ['from', 'key', 'lost', 'moves', 'op', 'requested_by', 'stays', 'to']
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100_000
+/** A value the move may start from and the restore may go back to: unset, or a channel other than Gromzo with a printable chat. */
+const isOtherDelivery = (v: unknown): v is string => typeof v === 'string' && (v === '' || /^(telegram|slack|discord|googlechat|teams):[\x21-\x7e]{1,200}$/.test(v))
 const isNotifyGromzoValue = (v: unknown): v is NotifyGromzoValue => v === 'off' || v === 'fallback'
 const AGENT_NAME_RX = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const driveFolderUrl = (id: string): string => `https://drive.google.com/drive/folders/${id}`
 
 /** The first problem of a spec's CONTENT as an error text; null when it may be filed or applied (Samu F1: the consumer
- *  checks this after the hash too, so a stored row with a valid hash still changes only one of the three keys, each in
+ *  checks this after the hash too, so a stored row with a valid hash still changes only one of the four keys, each in
  *  its own way). */
 export function settingChangeSpecProblem(spec: unknown): string | null {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return 'spec must be an object'
@@ -43,6 +54,15 @@ export function settingChangeSpecProblem(spec: unknown): string | null {
     if (Object.keys(s).sort().join(',') !== AGENT_SPEC_FIELDS.join(',')) return 'spec must have exactly key, op, agent and requested_by'
     if (s.op !== 'add' && s.op !== 'remove') return 'op must be add or remove'
     if (typeof s.agent !== 'string' || !AGENT_NAME_RX.test(s.agent)) return 'agent must be one agent name'
+    if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
+    return null
+  }
+  if (s.key === SCHEDULED_DELIVERY_KEY) {
+    if (Object.keys(s).sort().join(',') !== DELIVERY_SPEC_FIELDS.join(',')) return 'spec must have exactly key, op, from, to, moves, stays, lost and requested_by'
+    if (s.op !== 'gromzo' && s.op !== 'restore') return 'op must be gromzo or restore'
+    const [other, gromzo] = s.op === 'gromzo' ? [s.from, s.to] : [s.to, s.from]
+    if (gromzo !== GROMZO_OWNER_DELIVERY || !isOtherDelivery(other)) return `${s.op} must go ${s.op === 'gromzo' ? 'to' : 'from'} ${GROMZO_OWNER_DELIVERY}, and the other value must be empty or another channel`
+    if (!isCount(s.moves) || !isCount(s.stays) || !isCount(s.lost)) return 'moves, stays and lost must be counts'
     if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
     return null
   }
@@ -73,6 +93,7 @@ function folderLines(label: string, id: string, hu: boolean): string[] {
 export function settingChangeTitle(spec: SettingChangeSpec, lang: 'hu' | 'en'): string {
   if (spec.key === AGENT_TOKENS_KEY) return lang === 'hu' ? 'Ügynök saját kulcsa' : "An agent's own key"
   if (spec.key === NOTIFY_GROMZO_KEY) return lang === 'hu' ? 'Riasztások tartalék útja' : 'The fallback route of your alerts'
+  if (spec.key === SCHEDULED_DELIVERY_KEY) return lang === 'hu' ? 'Ütemezett feladatok eredménye' : 'The results of scheduled tasks'
   return lang === 'hu' ? 'Munkamappa módosítása' : 'Change the work folder'
 }
 
@@ -139,6 +160,7 @@ function renderNotifyGromzoChange(spec: NotifyGromzoChangeSpec, hash: string, hu
           : [
               'Ha jóváhagyod: ha a Slack nem viszi ki a riasztásodat, a Gromzóban sem kapod meg, és a riasztás elveszhet. Azonnal él.',
               'Csak akkor nem vész el, ha a Telegram-tartalék be van kapcsolva, és kiviszi.',
+              'Ami éppen a Gromzóra vár, az sem megy ki, amíg vissza nem kapcsolod.',
             ]),
         'Visszavonás: bármikor, egy ugyanilyen Gromzo-kéréssel vagy a dashboard Beállítások oldalán.',
       ]
@@ -154,6 +176,7 @@ function renderNotifyGromzoChange(spec: NotifyGromzoChangeSpec, hash: string, hu
           : [
               'If you approve: when Slack does not deliver an alert of yours, you do not get it in Gromzo either, and the alert may be lost. In effect at once.',
               'It is not lost only if the Telegram fallback is on and delivers it.',
+              'What is waiting for Gromzo right now does not go out either, until you turn this on again.',
             ]),
         'To undo: any time, with another request like this in Gromzo or on the Settings page of the dashboard.',
       ]
@@ -164,11 +187,65 @@ function renderNotifyGromzoChange(spec: NotifyGromzoChangeSpec, hash: string, hu
   ].join('\n')
 }
 
+const DELIVERY_NAMES: Record<string, string> = { telegram: 'Telegram', slack: 'Slack', discord: 'Discord', googlechat: 'Google Chat', teams: 'Teams' }
+/** A SCHEDULED_DELIVERY_CHANNEL value in the owner's words. */
+function deliveryPlace(value: string, hu: boolean): string {
+  if (value === '') return hu ? 'a fő ügynök saját csatornája' : "the main agent's own channel"
+  if (value === GROMZO_OWNER_DELIVERY) return hu ? 'Gromzo, a fő ügynökkel közös beszélgetésed' : 'Gromzo, your chat with the main agent'
+  const i = value.indexOf(':')
+  return `${DELIVERY_NAMES[value.slice(0, i)] ?? value.slice(0, i)} (${value.slice(i + 1)})`
+}
+
+/** The owner's text for the main agent's scheduled results moved to Gromzo or back. What moves is scheduledTaskPrompt, what
+ *  happens when Gromzo fails is deliveryFallbackClause (both schedule-runner.ts). */
+function renderScheduledDeliveryChange(spec: ScheduledDeliveryChangeSpec, hash: string, hu: boolean): string {
+  const there = spec.op === 'gromzo'
+  const lines = hu
+    ? [
+        there ? 'Az ütemezett feladatok eredménye költözzön a Gromzóba' : 'Az ütemezett feladatok eredménye költözzön vissza a Gromzóból',
+        `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`,
+        `Most ide megy: ${deliveryPlace(spec.from, hu)}`,
+        `Ha jóváhagyod, ide megy: ${deliveryPlace(spec.to, hu)}`,
+        'Csak a fő ügynök feladataira hat, mindegyikre a következő futásától.',
+        ...(there
+          ? [
+              `A kérés beadásakor ${spec.moves} feladat költözik, ${spec.stays} marad a régi helyén, mert a szövege vagy a saját beállítása mást ad meg.`,
+              ...(spec.lost > 0 ? [`Figyelem: ${spec.lost} feladatnak nem lesz címe, az eredménye nem jut el hozzád, amíg a beállítását nem javítjuk.`] : []),
+              'Mit kockáztatsz: ha a fő ügynök Gromzo-csatornája éppen nem él, az eredmény a tartalék úton megy, későn érkezhet, vagy csak a naplóba kerül.',
+            ]
+          : [
+              `A kérés beadásakor ${spec.moves} feladat költözik vissza.`,
+              'Mit kockáztatsz: ha a régi hely már nem működik, az eredmény csak a tartalék úton jut el hozzád, vagy csak a naplóba kerül.',
+            ]),
+        'Visszavonás: bármikor, egy ugyanilyen Gromzo-kéréssel vagy a dashboard Beállítások oldalán.',
+      ]
+    : [
+        there ? 'Move the results of the scheduled tasks to Gromzo' : 'Move the results of the scheduled tasks back from Gromzo',
+        `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
+        `Now they go to: ${deliveryPlace(spec.from, hu)}`,
+        `If you approve, they go to: ${deliveryPlace(spec.to, hu)}`,
+        "Only the main agent's tasks are affected, each from its next run.",
+        ...(there
+          ? [
+              `Counted when this was filed: ${spec.moves} tasks move, ${spec.stays} stay where they are, because their text or their own setting names another place.`,
+              ...(spec.lost > 0 ? [`Note: ${spec.lost} tasks will have no address, and their results do not reach you until we fix their setting.`] : []),
+              "What you risk: while the main agent's Gromzo channel is down, a result takes the fallback route, may arrive late, or ends up only in the log.",
+            ]
+          : [
+              `Counted when this was filed: ${spec.moves} tasks move back.`,
+              'What you risk: if the old place no longer works, a result reaches you only by the fallback route, or ends up only in the log.',
+            ]),
+        'To undo: any time, with another request like this in Gromzo or on the Settings page of the dashboard.',
+      ]
+  return [...lines, `${hu ? 'Beállítás' : 'Setting'}: ${spec.key}`, `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`].join('\n')
+}
+
 /** The owner's text. The requester is self-declared on the shared token, and the card says so. */
 export function renderSettingChange(spec: SettingChangeSpec, hash: string, lang: 'hu' | 'en'): string {
   const hu = lang === 'hu'
   if (spec.key === AGENT_TOKENS_KEY) return renderAgentTokensChange(spec, hash, hu)
   if (spec.key === NOTIFY_GROMZO_KEY) return renderNotifyGromzoChange(spec, hash, hu)
+  if (spec.key === SCHEDULED_DELIVERY_KEY) return renderScheduledDeliveryChange(spec, hash, hu)
   const clear = spec.to === ''
   return [
     clear

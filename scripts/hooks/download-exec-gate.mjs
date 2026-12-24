@@ -117,7 +117,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, GROUP_BAR, oddBlankReading, shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -432,7 +432,7 @@ const PNPM_VALUE = words('-C --dir -F --filter --loglevel --registry --package')
 const BUN_VALUE = words('--cwd --registry --omit -F --filter --cache-dir --backend --package')
 const PIP_VALUE = words(`-d --dest --destination-dir --destination-directory -w --wheel-dir -o --output -r --requirement -c --constraint -e --editable -i --index-url --extra-index-url -f --find-links -t
   --target --prefix --root --python -p -C --config-settings --abi --all-releases --build-constraint --cache-dir --cert
-  --client-cert --default-timeout --exists-action --group --implementation --keyring-provider --local-log --log --log-file
+  --client-cert --default-timeout --exclude-newer --exclude-newer-package --exists-action --group --implementation --keyring-provider --local-log --log --log-file
   --no-binary --only-binary --only-final --platform --progress-bar --proxy --pypi-url --python-version --refresh-package
   --report --requirements-from-script --resume-retries --retries --root-user-action --source --source-dir
   --source-directory --src --timeout --trusted-host --upgrade-strategy --uploaded-prior-to --use-deprecated --use-feature`)
@@ -1801,6 +1801,7 @@ function textsOf(command, cmdVars = null) {
     if (seen.has(key)) continue
     seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
+    if (depth > 0 && !arith) for (const r of heredocReadings(text)) queue.push({ text: r, depth, zsh })
     const lift = liftSubstitutions(text)
     lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
@@ -2315,10 +2316,16 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  */
 export function decide(command, cwd, opts = {}) {
   listings.clear()
-  for (const alt of [oddBlankReading(command), closedFdReading(command), coprocReading(command)]) { // a deny in one of these readings denies too
-    if (alt != null) { const r = decide(alt, cwd, opts); if (!r.allow) return r }
+  // a deny in any of these readings denies too, and what one of them records is recorded
+  let seen = null
+  for (const text of [oddBlankReading(command), closedFdReading(command), coprocReading(command), ...heredocReadings(command)]) {
+    if (text == null) continue
+    const r = decide(text, cwd, opts)
+    if (!r.allow) return r
+    seen = seen ? bothRecords(seen, r) : r
   }
-  return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+  const own = bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+  return own.allow && seen ? bothRecords(own, seen) : own
 }
 function decideReadings(command, cwd, opts) {
   const asWritten = decideByValue(command, cwd, opts)

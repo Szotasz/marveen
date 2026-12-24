@@ -897,6 +897,22 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('setting-propose SCHEDULED_DELIVERY_CHANNEL: the step only, gromzo or restore; a value of any kind never leaves (SCHEDGROMZO1224)', async () => {
+    for (const op of ['gromzo', 'restore']) {
+      const r = await run(['setting-propose', 'marveen', 'SCHEDULED_DELIVERY_CHANNEL', op])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'SCHEDULED_DELIVERY_CHANNEL', op: 'gromzo', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'SCHEDULED_DELIVERY_CHANNEL', op: 'restore', requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [['gromzo:owner'], ['slack:DMAS12345'], ['1AaaaFolder_-00001'], ['Gromzo'], [''], [], ['gromzo', 'x']]) {
+      expect((await run(['setting-propose', 'marveen', 'SCHEDULED_DELIVERY_CHANNEL', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect((await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', 'restore'])).code).toBe(2)
+    expect(seen).toHaveLength(2)
+  })
+
   it('skill-approval-request: a POST to the pending skill\'s request-approval route naming the requester; a malformed id or name never leaves (SKILLAPPROVEGZ1221)', async () => {
     const r = await run(['skill-approval-request', 'marveen', 'time-handling--800520bccc8d'])
     expect(r.code, r.stderr).toBe(0)

@@ -20,6 +20,7 @@ SCRIPT = os.path.join(ROOT, 'scripts', 'kartya-es-ertesites.py')
 SANDBOX_ROOT = tempfile.mkdtemp(prefix='kartya-msgfile-sandbox-')
 DB_PATH = None
 POSTED = []
+AUTHS = []
 FAILS = []
 DB_SZAM = 0
 
@@ -28,6 +29,7 @@ class Stub(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         POSTED.append(body)
+        AUTHS.append(self.headers.get('Authorization'))
         db = sqlite3.connect(DB_PATH)
         cur = db.execute('INSERT INTO agent_messages (from_agent,to_agent,content,status,created_at)'
                          ' VALUES (?,?,?,?,?)',
@@ -77,7 +79,7 @@ def fresh_db(path):
     db.commit(); db.close()
 
 
-def run(card_id, author, port, with_msg=True, extra=()):
+def run(card_id, author, port, with_msg=True, extra=(), token_file=None):
     d = tempfile.mkdtemp(prefix='kartya-m-')
     cf = os.path.join(d, 'komment.txt')
     with open(cf, 'w', encoding='utf-8') as f:
@@ -91,6 +93,8 @@ def run(card_id, author, port, with_msg=True, extra=()):
     env = dict(os.environ)
     env['KARTYA_DB'] = DB_PATH; env['CLAUDECLAW_ROOT'] = SANDBOX_ROOT
     env['KARTYA_TOKEN'] = 'teszt-token'; env['KARTYA_API'] = f'http://127.0.0.1:{port}/api/messages'
+    if token_file:
+        del env['KARTYA_TOKEN']; env['MARVEEN_TOKEN_FILE'] = token_file
     return subprocess.run(args + list(extra), capture_output=True, text=True, env=env, timeout=30)
 
 
@@ -283,6 +287,25 @@ def main():
     db.close()
     check('8 a kartyan nyom marad az ertesitesrol, a cimzett nevevel',
           bool(nyom) and 'samu' in nyom[0] and 'msg ' in nyom[0], str(nyom))
+
+    # 9. KARTYASAJATTOKEN1224: the message goes out with the agent's own token when its launch names one; when that file
+    # cannot be read, neither the comment nor the message is written.
+    own_dir = tempfile.mkdtemp(prefix='kartya-own-')
+    own = os.path.join(own_dir, '.dashboard-token')
+    with open(own, 'w') as f:
+        f.write('tok-own\n')
+    torol_uzenetek(); AUTHS.clear()
+    p = run('MASE922', 'Geri', port, token_file=own)
+    check('9 own token: the message goes with it', p.returncode == 0 and AUTHS == ['Bearer tok-own'],
+          str(AUTHS) + p.stdout + p.stderr)
+    os.remove(own)
+    count = "SELECT count(*) FROM kanban_comments WHERE card_id='MASE922'"
+    db = sqlite3.connect(DB_PATH); before = db.execute(count).fetchone()[0]; db.close()
+    torol_uzenetek(); AUTHS.clear()
+    p = run('MASE922', 'Geri', port, token_file=own)
+    db = sqlite3.connect(DB_PATH); after = db.execute(count).fetchone()[0]; db.close()
+    check('9 own token missing: refused, no comment, no message',
+          p.returncode != 0 and after == before and AUTHS == [], str(AUTHS) + p.stdout + p.stderr)
 
     print('')
     print(f'kartya-komment-msgfile: {DB_SZAM - len(FAILS)}/{DB_SZAM} allitas zold')

@@ -3097,7 +3097,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   position: fixed;
   bottom: 24px;
   left: 50%;
-  transform: translateX(-50%) translateY(100px);
+  /* a long message wraps inside the screen, so the way out is as long as the toast is high */
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+  transform: translateX(-50%) translateY(calc(100% + 60px));
   padding: 12px 24px;
   background: var(--text);
   color: var(--bg);
@@ -3107,7 +3111,6 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   box-shadow: var(--shadow-lg);
   transition: transform 0.3s ease;
   z-index: 1100;
-  white-space: nowrap;
 }
 .toast.visible { transform: translateX(-50%) translateY(0); }
 /* The kind showToast() was given: an error red, a success green, a warning amber, the same in both themes. White

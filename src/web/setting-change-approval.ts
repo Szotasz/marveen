@@ -1,6 +1,6 @@
 // GSETTINGGROMZO1220: the owner's work folder (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on
 // AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO between off and fallback
-// (NOTIFYGROMZOPROPOSE1224), on a Gromzo approval card, and written by the server. The
+// (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL to the owner's Gromzo DM and back (SCHEDGROMZO1224), on a Gromzo approval card, and written by the server. The
 // schedule_change pattern (schedule-change-approval.ts), with the voice_action Gromzo post:
 //   1. fileSettingChange: only on an install with Gromzo; validates the key and the change, stores the canonical
 //      {key, from, to, requested_by} (AGENT_TOKENS_FOR: {key, op, agent, requested_by}) and opens a
@@ -11,7 +11,8 @@
 //      stored hash, once, within 24 hours of the approval), stamps the spec row, re-hashes the stored JSON, re-checks
 //      its content, refuses an unreadable overrides file and a value changed since the filing. Then it writes.
 //      An AGENT_TOKENS_FOR change is worked out here from the list as it is now, with the filing's checks run again:
-//      a name added or taken off in the meantime is kept.
+//      a name added or taken off in the meantime is kept. A SCHEDULED_DELIVERY_CHANNEL change is worked out again too
+//      (planScheduledDelivery), and written only when it is still the one the owner was shown.
 //   3. sweepSettingChangeOnStart: an approval decided while the consumer could not run goes through the same step now;
 //      one consumed without an outcome is alerted (saying whether the write happened), never re-run.
 // The write deliberately skips the Settings route's loosens/owner-credential check (routes/settings.ts): a hash-bound
@@ -24,12 +25,15 @@ import { getEffectiveSettingValue, getOverridesFileState, setOverride, clearOver
 import { setStoreWriteActor } from '../store-watcher.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
-import { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type SettingChangeSpec } from './setting-change-spec.js'
+import { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SCHEDULED_DELIVERY_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type ScheduledDeliveryOp, type SettingChangeSpec } from './setting-change-spec.js'
+import { GROMZO_OWNER_DELIVERY } from './scheduled-delivery-gromzo.js'
+import { countGromzoDelivery, parseDeliveryDefault } from './schedule-runner.js'
+import { mainGromzoPrimaryReady } from './main-gromzo-launch.js'
 import { isOnAgentTokensFor, planAgentTokensChange } from './agent-tokens-for.js'
 import { isRequesterName } from './permission-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
 
-export { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
+export { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SCHEDULED_DELIVERY_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
 /** The owner decides at his own pace, as voice_action. */
 export const SETTING_CHANGE_TIMEOUT_S = 24 * 3600
 /** Samu F4: an approval is applied within 24 hours of the APPROVAL (consumeApproval counts from resolved_at). */
@@ -43,13 +47,43 @@ const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approva
 
 /** The effective value as the filing and the consumer compare it: '' when unset (Samu F6; an overrides-only key's
  *  .env line never counts, settings-store.ts envLayer). NOTIFY_GROMZO: trimmed, and an empty one is off, as notify.ts
- *  and the registry read it. */
+ *  and the registry read it. SCHEDULED_DELIVERY_CHANNEL: trimmed, as its parser reads it. */
 export function currentSettingValue(key: string): string {
   const value = String(getEffectiveSettingValue(key))
+  if (key === SCHEDULED_DELIVERY_KEY) return value.trim()
   return key === NOTIFY_GROMZO_KEY ? value.trim() || 'off' : value
 }
 
-/** The proposal a body with one of the three keys asks for, checked against the settings now; else the answer to refuse it with. */
+/** The value SCHEDULED_DELIVERY_CHANNEL had before the last applied move to Gromzo; null when that move is not the
+ *  setting's last logged change (or its log row is gone), so a later decision of the owner is never undone. */
+function deliveryBeforeGromzo(): string | null {
+  const last = getDb().prepare('SELECT new_value, actor FROM config_change_log WHERE key = ? ORDER BY created_at DESC, id DESC LIMIT 1').get(SCHEDULED_DELIVERY_KEY) as { new_value: string | null; actor: string } | undefined
+  const id = /^approval:([0-9a-f-]{36}):/.exec(last?.actor ?? '')?.[1]
+  if (!id || last?.new_value !== GROMZO_OWNER_DELIVERY) return null
+  const row = getDb().prepare("SELECT spec_json, content_hash FROM setting_change_specs WHERE approval_id = ? AND outcome = 'applied'").get(id) as SpecRow | undefined
+  if (!row || sha256(row.spec_json) !== row.content_hash) return null
+  const spec = JSON.parse(row.spec_json) as SettingChangeSpec
+  return settingChangeSpecProblem(spec) === null && spec.key === SCHEDULED_DELIVERY_KEY && spec.op === 'gromzo' ? spec.from : null
+}
+
+/** Where a gromzo or a restore goes from and to, from the settings as they are now; run at the filing and again at the
+ *  approval. The values come from here alone, never from the requester. */
+function planScheduledDelivery(op: ScheduledDeliveryOp): { ok: true; from: string; to: string } | { ok: false; code: string; message: string } {
+  if ((process.env[SCHEDULED_DELIVERY_KEY] ?? '').trim() !== '') return { ok: false, code: 'env_overrides', message: `${SCHEDULED_DELIVERY_KEY} is set in the dashboard's own environment, which wins over the setting: a change here would have no effect.` }
+  const from = currentSettingValue(SCHEDULED_DELIVERY_KEY)
+  if (op === 'gromzo') {
+    if (from === GROMZO_OWNER_DELIVERY) return { ok: false, code: 'no_change', message: 'The scheduled results go to the Gromzo owner DM already.' }
+    if (from !== '' && parseDeliveryDefault(from) === null) return { ok: false, code: 'owner_session_only', message: `${SCHEDULED_DELIVERY_KEY} holds a value the scheduler does not know; only the owner changes that, on the Settings page.` }
+    if (!mainGromzoPrimaryReady(MAIN_AGENT_ID)) return { ok: false, code: 'main_gromzo_not_ready', message: 'The main agent has no working Gromzo channel, so the results would not arrive there.' }
+    return { ok: true, from, to: GROMZO_OWNER_DELIVERY }
+  }
+  if (from !== GROMZO_OWNER_DELIVERY) return { ok: false, code: 'no_change', message: 'The scheduled results do not go to the Gromzo owner DM now.' }
+  const to = deliveryBeforeGromzo()
+  if (to === null) return { ok: false, code: 'no_restore_point', message: 'The setting was changed by something else since the last approved move to Gromzo (or its log row is gone); only the owner changes it, on the Settings page.' }
+  return { ok: true, from, to }
+}
+
+/** The proposal a body with one of the four keys asks for, checked against the settings now; else the answer to refuse it with. */
 function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spec: SettingChangeSpec } | { status: number; error: string; message?: string } {
   if (body.key === AGENT_TOKENS_KEY) {
     const spec = { key: AGENT_TOKENS_KEY, op: body.op, agent: typeof body.agent === 'string' ? body.agent.trim().toLowerCase() : body.agent, requested_by: requestedBy } as AgentTokensChangeSpec
@@ -69,6 +103,15 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
     const problem = settingChangeSpecProblem(spec)
     return problem ? { status: 400, error: problem } : { spec }
   }
+  if (body.key === SCHEDULED_DELIVERY_KEY) {
+    if ((body.op !== 'gromzo' && body.op !== 'restore') || body.value !== undefined) return { status: 400, error: `${SCHEDULED_DELIVERY_KEY} takes op gromzo or restore, and no value` }
+    const plan = planScheduledDelivery(body.op)
+    if (!plan.ok) return { status: 409, error: plan.code, message: plan.message }
+    const count = countGromzoDelivery(parseDeliveryDefault(body.op === 'gromzo' ? plan.from : plan.to))
+    const spec: SettingChangeSpec = { key: SCHEDULED_DELIVERY_KEY, op: body.op, from: plan.from, to: plan.to, ...count, requested_by: requestedBy }
+    const problem = settingChangeSpecProblem(spec)
+    return problem ? { status: 400, error: problem } : { spec }
+  }
   if (typeof body.value !== 'string') return { status: 400, error: 'value must be a folder id, or empty to clear' }
   const to = body.value.trim()
   const from = currentSettingValue(SETTING_CHANGE_KEY)
@@ -85,9 +128,9 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
  */
 export function fileSettingChange(requestedBy: string, body: unknown, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.key !== 'string') {
-    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off" or "fallback", "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
+    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off" or "fallback", "requested_by": "<agent>"}, {"key": "SCHEDULED_DELIVERY_CHANNEL", "op": "gromzo" or "restore", "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
   }
-  if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY && body.key !== NOTIFY_GROMZO_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY}, ${AGENT_TOKENS_KEY} and ${NOTIFY_GROMZO_KEY} can be proposed` } }
+  if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY && body.key !== NOTIFY_GROMZO_KEY && body.key !== SCHEDULED_DELIVERY_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY}, ${AGENT_TOKENS_KEY}, ${NOTIFY_GROMZO_KEY} and ${SCHEDULED_DELIVERY_KEY} can be proposed` } }
   if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
   if (gromzoSource === null) return { status: 409, body: { error: 'gromzo_required', message: 'A setting_change is approved only in the Gromzo app, and this install has no Gromzo.' } }
   const file = getOverridesFileState()
@@ -165,6 +208,14 @@ export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec
         : 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a riasztások Gromzo-tartalékának kikapcsolását, és a szerver kikapcsolta. Azonnal él: amit a Slack nem visz ki, az a Gromzón sem megy ki.',
     ].join('\n')
   }
+  if (spec.key === SCHEDULED_DELIVERY_KEY) {
+    return [
+      `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
+      spec.op === 'gromzo'
+        ? 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy az ütemezett feladataid eredménye a Gromzo gazda-DM-be menjen, és a szerver beállította. Minden feladatra a következő futásától él.'
+        : 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy az ütemezett feladataid eredménye visszaköltözzön a Gromzóból a korábbi helyére, és a szerver beállította. Minden feladatra a következő futásától él.',
+    ].join('\n')
+  }
   return [
     `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
     spec.to === ''
@@ -198,7 +249,7 @@ export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep
     if (sha256(row.spec_json) !== row.content_hash) return refuse('spec_changed')
     let spec: unknown
     try { spec = JSON.parse(row.spec_json) } catch { return refuse('spec_changed') }
-    // Samu F1: a row with a valid hash still changes only one of the three keys, each in its own way
+    // Samu F1: a row with a valid hash still changes only one of the four keys, each in its own way
     if (settingChangeSpecProblem(spec) !== null) return refuse('spec_invalid')
     const s = spec as SettingChangeSpec
     if (getOverridesFileState().state === 'unreadable') return refuse('overrides_unreadable')
@@ -206,6 +257,12 @@ export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep
       // AGENTTOKENS1104: the owner approved one agent, not a list: from the list now, with the filing's checks again
       const plan = planAgentTokensChange(s.op, s.agent)
       return plan.ok ? { go: true, spec: s, from: plan.from, to: plan.to } : refuse(plan.code)
+    }
+    if (s.key === SCHEDULED_DELIVERY_KEY) {
+      // SCHEDGROMZO1224: worked out again; another start, another way back or a Gromzo channel gone since is refused
+      const plan = planScheduledDelivery(s.op)
+      if (!plan.ok) return refuse(plan.code)
+      return plan.from === s.from && plan.to === s.to ? { go: true, spec: s, from: s.from, to: s.to } : refuse('changed_since_filing')
     }
     // The owner approved a change from the value shown; one changed since then would be overwritten unseen.
     if (currentSettingValue(s.key) !== s.from) return refuse('changed_since_filing')
