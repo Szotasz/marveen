@@ -58,6 +58,12 @@ drive-google server's known readers pass by name; its other tools are denied.
 Tools that edit an existing file in place pass (a stated limit: the file's
 sharing was decided when it was shared).
 
+Every connectors.hu Google and iCloud calendar tool is judged by CONN_TOOLS
+(GCALCONNGATE1224): its readers pass, a writer asks at level 2 and 3 alike with none
+of the exemptions above (the call does not prove whose account or calendar it
+writes), but for a rename and a new folder in a listed folder, which pass as on
+google-drive. An unknown name or key is denied.
+
 The approval binds the exact call: anchor = sha256 of the canonical JSON
 {"op": <op>, "input": tool_input}. The owner's channel shows the approval's
 DESCRIPTION, not its payload (src/web/routes/approvals.ts buildOwnerApprovalText),
@@ -67,6 +73,7 @@ the column exists) is the same canonical call. Consumption is atomic
 (UPDATE ... WHERE consumed_at IS NULL, rowcount), like email-approval-gate.py.
 Any input or DB problem is a deny (exit 2), never a pass.
 """
+import base64
 import hashlib
 import json
 import os
@@ -323,7 +330,52 @@ DRIVE_GOOGLE_READ = frozenset({
 # "gdrive.<name>", permission_change). GDRIVE_ASK_OPS: those google-drive ops, op -> tool name; their block takes the
 # notes gdrive_verdict gives, exactly as the hook's.
 GDRIVE_ASK_OPS = {f"gdrive.{name}": name for name, (cls, _) in GDRIVE_TOOLS.items() if cls != G_WRITE}
-GATE_OPS = {**{op: cat for op, cat in WRITE_TOOLS.values()}, **{op: PERM for op in GDRIVE_ASK_OPS}}
+# GCALCONNGATE1224: the connectors.hu tools, <connector>_<tool> on the shared endpoint whatever the server is called:
+# connector -> tool -> (class, its input keys). C_READ reads; C_MAIL is judged by the mail gates; C_CAL asks as
+# calendar_invite; the rest changes Drive and asks as permission_change, but for C_RENAME (as renameItem) and a C_FOLDER
+# put into a listed folder (as createFolder). A name or, on a writer, a key outside the table is denied: the connector
+# drops an unknown key without a word, so the owner would approve something that does not happen. On the endpoint of one
+# connector the tools carry no connector name: the writers are known there by their own names (CONN_BARE).
+C_READ, C_MAIL, C_CAL, C_SHARE, C_UPLOAD, C_CONTENT, C_FOLDER, C_MOVE, C_RENAME, C_TRASH = (
+    "read", "mail", "calendar", "share", "upload", "content", "folder", "move", "rename", "trash")
+CONN_TOOLS = {
+    "google_workspace": {
+        **{name: (C_READ, None) for name in (
+            "list_accounts", "list_drive_files", "search_drive_files", "get_drive_file", "get_drive_file_content",
+            "get_drive_file_export", "list_calendars", "list_calendar_events", "get_calendar_event", "get_calendar_freebusy",
+            "list_gmail_messages", "search_gmail_messages", "get_gmail_message", "list_gmail_labels",
+            "list_gmail_attachments", "get_gmail_attachment")},
+        "send_gmail_message": (C_MAIL, None),
+        "create_calendar_event": (C_CAL, "account summary description location start end attendees calendarId"),
+        "update_calendar_event": (C_CAL, "account eventId summary description location start end calendarId"),
+        "delete_calendar_event": (C_CAL, "account eventId calendarId"),
+        "share_drive_file": (C_SHARE, "account fileId email role type domain"),
+        "create_drive_folder": (C_FOLDER, "account name parentId"),
+        "upload_drive_file": (C_UPLOAD, "account name mimeType content contentEncoding parentId convertTo"),
+        "update_drive_file_content": (C_CONTENT, "account fileId mimeType content contentEncoding newName"),
+        "move_drive_file": (C_MOVE, "account fileId newParentId"),
+        "rename_drive_file": (C_RENAME, "account fileId newName"),
+        "delete_drive_file": (C_TRASH, "account fileId permanent"),
+    },
+    "icloud_calendar": {
+        **{name: (C_READ, None) for name in ("list_calendars", "list_events", "get_event", "get_free_slots")},
+        "create_event": (C_CAL, "calendar_href summary start end description location all_day uid"),
+    },
+}
+CONN_RX = re.compile(r"mcp__.+?__(" + "|".join(CONN_TOOLS) + r")_(.+)")
+CONN_BARE = frozenset(n for n, (cls, _) in CONN_TOOLS["google_workspace"].items() if cls not in (C_READ, C_MAIL))
+# op -> (connector, tool), for --render-block
+CONN_ASK_OPS = {f"connectors.{c}_{n}": (c, n) for c, tools in CONN_TOOLS.items()
+                for n, (cls, _) in tools.items() if cls not in (C_READ, C_MAIL, C_RENAME)}
+# Exactly one identifier, so the call is the one the owner reads; anything else is denied.
+CONN_ID_KEYS = {"fileId": FOLDER_ID_RX, "newParentId": FOLDER_ID_RX, "eventId": re.compile(r"[A-Za-z0-9_-]{1,1024}")}
+CONN_ROLES = frozenset({"reader", "commenter", "writer", "owner"})
+# The connector never asks for a notification, so Google's default holds (googleapis 191.0.0, the calendar_v3 and
+# drive_v3 parameter notes: sendUpdates, sendNotificationEmail).
+CONN_CAL_NOTIFY = "a connector nem ker ertesitest; a Google alapertelme: nem kuld, de nehany level igy is kimehet"
+CONN_SHARE_NOTIFY = "a Google ertesito levelet kuld a cimzettnek, a connector ezt nem tudja kikapcsolni"
+GATE_OPS = {**{op: cat for op, cat in WRITE_TOOLS.values()}, **{op: PERM for op in GDRIVE_ASK_OPS},
+            **{op: CAL if CONN_TOOLS[c][n][0] == C_CAL else PERM for op, (c, n) in CONN_ASK_OPS.items()}}
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
 READ_ONLY = frozenset({
     "list_events", "get_event", "list_calendars", "suggest_time", "search_events",
@@ -404,8 +456,8 @@ def _digest(v):
     return f"{len(text)} karakter, sha256 {hashlib.sha256(text.encode('utf-8')).hexdigest()}"
 
 
-def summary_block(op, ti, anchor, notes=(), gdrive=False):
-    lines = [BLOCK_START, f"muvelet: {op}", *notes]
+def summary_block(op, ti, anchor, notes=(), gdrive=False, notify_line=None):
+    lines = [BLOCK_START,f"muvelet: {op}", *notes]
     for key, label in (("calendarId", "naptar"), ("eventId", "esemeny"), ("fileId", "fajl"),
                        ("permissionId", "jogosultsag"), ("summary", "cim")):
         if key in ti:
@@ -420,7 +472,9 @@ def summary_block(op, ti, anchor, notes=(), gdrive=False):
         if key in ti:  # an empty list on an update removes every guest and notifies them
             lines.append(f"{label}: {_addresses(ti[key])}")
     notify = [k for k in ("sendUpdates", "notificationLevel", "sendNotificationEmail") if k in ti]
-    if notify:
+    if notify_line is not None:  # a connectors.hu call: conn_verdict says who is notified
+        lines.append(f"ertesites: {notify_line}")
+    elif notify:
         lines.append("ertesites: " + ", ".join(f"{k}={_show(ti[k])}" for k in notify))
     elif NOTIFY_DEFAULT.get(op) is not None:
         lines.append(f"ertesites: (nincs megadva, alapertek: {NOTIFY_DEFAULT[op]})")
@@ -453,12 +507,12 @@ def summary_block(op, ti, anchor, notes=(), gdrive=False):
     return "\n".join(lines)
 
 
-def recipe(op, ti, notes=(), gdrive=False):
+def recipe(op, ti, notes=(), gdrive=False, notify_line=None):
     """(canonical JSON, anchor, owner summary block) of one call. The hook's deny recipe and --render-block both take
     it from here, so the dashboard checks a filed request against the very block this gate will look for."""
     canon = canonical(op, ti)
     anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-    return canon, anchor, summary_block(op, ti, anchor, notes, gdrive)
+    return canon, anchor, summary_block(op, ti, anchor, notes, gdrive, notify_line)
 
 
 def is_public(block):
@@ -504,7 +558,14 @@ def render_block(raw):
     bad_keys = [k for k in ti if not KEY_RE.fullmatch(k)]
     if bad_keys:
         return no("bad_key", f"an input key is not [A-Za-z0-9_]: {_show(bad_keys[:3])}")
-    category, notes, gdrive = GATE_OPS[op], (), False
+    category, notes, gdrive, notify_line = GATE_OPS[op], (), False, None
+    if op in CONN_ASK_OPS:
+        verdict = conn_verdict(*CONN_ASK_OPS[op], ti)
+        if verdict[0] == "deny":
+            return no("unknown_op", f"the gate denies this call even with an approval: {verdict[1]}")
+        if verdict[0] != "ask":
+            return no("not_gated", "the gate lets this call through without an approval (an allowed folder)")
+        notes, gdrive, notify_line = verdict[1], True, verdict[2]
     if op in GDRIVE_ASK_OPS:  # the hook's own verdict on the call: "ask" with its notes, else no approval is needed
         verdict = gdrive_verdict(GDRIVE_ASK_OPS[op], ti)
         if verdict[0] != "ask":
@@ -512,7 +573,7 @@ def render_block(raw):
                       "folder, or a reading call)")
         notes, gdrive = verdict[1], True
     try:
-        canon, anchor, block = recipe(op, ti, notes, gdrive)
+        canon, anchor, block = recipe(op, ti, notes, gdrive, notify_line)
     except UnicodeEncodeError as exc:  # a lone surrogate: the hook could never hash this call either
         return no("bad_payload", f"not encodable as UTF-8: {exc.reason}")
     return {"ok": True, "category": category, "anchor": anchor, "block": block, "canon": canon,
@@ -757,6 +818,100 @@ def gdrive_verdict(name, ti):
                            " es nem a gazda munkamappaja (OWNER_DRIVE_FOLDER)"])
 
 
+def _sent_bytes(ti):
+    """The bytes the connector uploads for content and contentEncoding, or None when the gate cannot tell them (its
+    atob() skips ASCII whitespace and takes a missing padding)."""
+    text, enc = ti.get("content"), ti.get("contentEncoding")
+    if not isinstance(text, str) or enc not in (None, "utf8", "base64"):
+        return None
+    try:
+        if enc != "base64":
+            return text.encode("utf-8")
+        text = re.sub(r"[\t\n\f\r ]", "", text)
+        return base64.b64decode(text + "=" * (-len(text) % 4 if not text.endswith("=") else 0), validate=True)
+    except ValueError:  # UnicodeEncodeError and binascii.Error too
+        return None
+
+
+def conn_verdict(connector, name, ti):
+    """A connectors.hu tool by its CONN_TOOLS class: ("pass",), ("deny", why: also with an approval), or ("ask", notes,
+    who is notified) for the owner's approval in the op's GATE_OPS category."""
+    entry = CONN_TOOLS[connector].get(name)
+    if entry is None:
+        return ("deny", "ismeretlen connectors.hu eszkoz, nincs a kapu tablajaban (CONN_TOOLS)")
+    cls, keys = entry
+    if cls in (C_READ, C_MAIL):
+        return ("pass",)
+    extra = sorted(k for k in ti if k not in keys.split())
+    if extra:
+        return ("deny", f"a hivasban a kapu tablajan kivuli kulcs all ({_show(extra[:5])}), amit a connector eldobna")
+    for key, rx in CONN_ID_KEYS.items():
+        if key in keys.split() and not (isinstance(ti.get(key), str) and rx.fullmatch(ti[key])):
+            return ("deny", f"a(z) {key} hianyzik vagy nem azonosito alaku ({_show(ti.get(key))[:200]})")
+    if cls == C_RENAME:
+        return ("pass",)
+    notes = []
+    if "account" in keys.split() and _empty(ti.get("account")):
+        notes.append("fiok-valasztas: (nincs megadva: az egyetlen csatlakoztatott fiok; tobb fioknal a szerver hibat ad)")
+    if cls == C_CAL:
+        if connector == "icloud_calendar":
+            notes.append(f"naptar: {_show(ti.get('calendar_href'))}")
+        elif ti.get("calendarId") is None:
+            notes.append("naptar: (nincs megadva, alapertek: primary)")
+        if name == "create_calendar_event" and _empty(ti.get("attendees")):
+            notes.append("resztvevok: (nincs)")
+        if connector == "icloud_calendar":
+            return ("ask", notes, "(a hivasnak nincs resztvevo- es ertesites-mezoje)")
+        return ("ask", notes, CONN_CAL_NOTIFY)
+    if cls == C_SHARE:
+        email, domain, role = ti.get("email"), ti.get("domain"), ti.get("role")
+        if any(v is not None and not isinstance(v, str) for v in (email, domain)):
+            return ("deny", "az email vagy a domain nem szoveg")
+        # the connector's own rule: role ?? 'reader', type ?? (email ? 'user' : 'anyone')
+        role = "reader" if role is None else role
+        kind = ti.get("type")
+        kind = ("user" if email else "anyone") if kind is None else kind
+        if not isinstance(role, str) or role not in CONN_ROLES:
+            return ("deny", f"ismeretlen szerepkor ({_show(role)})")
+        if kind not in ("user", "domain", "anyone"):
+            return ("deny", f"ismeretlen megosztas-tipus ({_show(kind)})")
+        if (kind == "user" and not email) or (kind == "domain" and not domain):
+            return ("deny", f"a {kind} tipusu megosztasnak nincs cimzettje")
+        notes.append(f"megosztas: tipus {kind}, szerep {role}, cimzett "
+                     + (_show(email) if kind == "user" else _show(domain) if kind == "domain" else "(barki)"))
+        if role == "owner":
+            notes.append("TULAJDONJOG: a hivas a fajl tulajdonjogat adna at")
+        if kind != "user":
+            notes.append("NYILVANOS: " + ("barki megnyithatja, akinel a link van" if kind == "anyone" else "az egesz domain megnyithatja"))
+        return ("ask", notes, CONN_SHARE_NOTIFY if kind == "user" else "(ennel a tipusnal a Google nem kuld levelet)")
+    if cls == C_TRASH:
+        if "permanent" in ti and ti["permanent"] is not False:
+            return ("deny", "a vegleges torles jovahagyassal sem mehet: hagyd el a permanent kulcsot, igy a fajl a lomtarba kerul")
+        return ("ask", notes + ["ok: torles: az elem (fajl vagy mappa) a Drive lomtarba kerul, onnan visszaallithato"], "(nincs)")
+    if cls in (C_UPLOAD, C_CONTENT):
+        data = _sent_bytes(ti)
+        if data is None:
+            return ("deny", "a content nem szoveg, a contentEncoding nem utf8 vagy base64, vagy a tartalom nem bonthato ki")
+        notes.append(f"feltoltott tartalom: {len(data)} bajt, sha256 {hashlib.sha256(data).hexdigest()}")
+        notes.append("ok: a tartalmat a kapu NEM VIZSGALTA")
+        if cls == C_CONTENT:
+            notes.append("FELULIRAS: a fajl regi tartalma elvesz; a kapu nem tudja, kivel van megosztva a fajl")
+            return ("ask", notes, "(nincs)")
+    if cls == C_MOVE:
+        return ("ask", notes + [f"cel (newParentId): {_show(ti['newParentId'])}", "ok: meglevo tartalom kerul a celmappaba"], "(nincs)")
+    target = ti.get("parentId")  # C_UPLOAD and C_FOLDER
+    if _empty(target):
+        return ("ask", notes + ["cel (parentId): (nincs megadva, a Drive gyokere)"], "(nincs)")
+    if not isinstance(target, str) or not FOLDER_ID_RX.fullmatch(target):
+        return ("deny", f"a parentId nem mappa-ID ({_show(target)[:200]})")
+    listed = target in read_allowed_folders() or target == read_owner_work_folder()
+    if listed and cls == C_FOLDER:
+        return ("pass",)
+    return ("ask", notes + [f"cel (parentId): {_show(target)}", "ok: a celmappa " + (
+        "az engedett listan van, de a feltoltes mindig kerdez" if listed else
+        "nincs az engedett listan (store/drive-allowed-folders.json), es nem a gazda munkamappaja (OWNER_DRIVE_FOLDER)")], "(nincs)")
+
+
 def read_calendar_level():
     """(level, note), like email-approval-gate.py read_email_level. Missing category or an
     unreadable config: level 2 (today's approval, fail-closed but recoverable). maxLevel caps
@@ -933,8 +1088,19 @@ def main():
     if not isinstance(tool_input, dict):
         deny(f"{tool}: a tool_input nem objektum -- fail-closed.")
     suffix = tool.rsplit("__", 1)[-1]
-    notes, gdrive = (), False
-    if GDRIVE_RX.fullmatch(tool):  # the google-drive server: its own table, never the shared suffix tables
+    notes, gdrive, notify_line = (), False, None
+    conn = CONN_RX.fullmatch(tool)
+    server_known = GDRIVE_RX.fullmatch(tool) or DRIVE_GOOGLE_RX.fullmatch(tool)
+    conn = conn.groups() if conn else ("google_workspace", suffix) if suffix in CONN_BARE and not server_known else None
+    if conn:  # a connectors.hu tool: its own table, and none of the approval-free branches below
+        verdict = conn_verdict(*conn, tool_input)
+        if verdict[0] == "deny":
+            deny(f"{tool}: {verdict[1]}. Ez a hivas jovahagyassal sem mehet.")
+        if verdict[0] == "pass":
+            sys.exit(0)
+        op, notes, gdrive, notify_line = "connectors.%s_%s" % conn, verdict[1], True, verdict[2]
+        category = GATE_OPS[op]
+    elif GDRIVE_RX.fullmatch(tool):  # the google-drive server: its own table, never the shared suffix tables
         verdict = gdrive_verdict(suffix, tool_input)
         if verdict is None:
             deny(f"{tool}: ismeretlen eszkoz, nincs a google-drive MCP kapu-tablajaban (GDRIVE_TOOLS). Fail-closed: "
@@ -969,7 +1135,7 @@ def main():
     if bad_keys:
         deny(f"{tool}: a tool_input kulcsa nem [A-Za-z0-9_] ({_show(bad_keys[:3])}) -- "
              "egy ilyen kulcs hamis sort irhatna a gazda-osszefoglaloba, fail-closed.")
-    if (suffix in CREATE_TOOLS and set(tool_input) <= EXEMPT_KEYS  # no account, visibility, eventType...
+    if (not conn and suffix in CREATE_TOOLS and set(tool_input) <= EXEMPT_KEYS  # no account, visibility, eventType...
             and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
             and main_session_refusal(payload) is None
             and (tool_input.get("calendarId", "primary") == "primary"
@@ -992,7 +1158,8 @@ def main():
         if level == 3:
             # Only a new event: a change, a deletion or a reply also notifies the event's existing guests,
             # whom the call does not name, so neither the limit nor the log row would count them.
-            level_note = (level3_refusal(payload, tool_input) if suffix in CREATE_TOOLS
+            level_note = ("connectors.hu eszkoz: a fiokot es a naptarat a hivas nem bizonyitja" if conn
+                          else level3_refusal(payload, tool_input) if suffix in CREATE_TOOLS
                           else "nem uj esemeny (modositas, torles vagy valasz a meglevo vendegeket is ertesiti)")
             if level_note is None:
                 if record_invite(op, tool_input, configured_main_id()):
@@ -1003,7 +1170,7 @@ def main():
                     sys.exit(0)
                 level_note = "a naplosor nem irodott ki"
             level_note = "3-as szint, de " + level_note + " -> 2-es szint (jovahagyas)"
-    canon, anchor, block = recipe(op, tool_input, notes, gdrive)
+    canon, anchor, block = recipe(op, tool_input, notes, gdrive, notify_line)
     try:
         verdict, detail = find_and_consume(category, anchor, block, canon)
     except Exception as exc:  # noqa: BLE001 -- DB unreachable is fail-closed

@@ -85,6 +85,18 @@ describe('the matcher', () => {
       'mcp__google-drive__moveItem', 'mcp__google-drive__someFutureTool', 'mcp__drive-google__search_files',
       'mcp__drive-google__create_file']) expect(fires(t)).toBe(true)
   })
+  // GCALCONNGATE1224
+  it('fires on every connectors.hu Google and iCloud calendar tool whatever the server is called, and on the writers by their own names', () => {
+    for (const server of ['iroda', 'connectors-hu', 'claude_ai_Connectors', 'x__y']) {
+      for (const t of ['google_workspace_share_drive_file', 'google_workspace_list_calendars', 'google_workspace_some_future_tool',
+        'icloud_calendar_create_event', 'icloud_calendar_get_event']) expect(fires(`mcp__${server}__${t}`)).toBe(true)
+    }
+    for (const t of ['create_calendar_event', 'update_calendar_event', 'delete_calendar_event', 'share_drive_file', 'create_drive_folder',
+      'upload_drive_file', 'update_drive_file_content', 'move_drive_file', 'rename_drive_file', 'delete_drive_file']) {
+      expect(fires(`mcp__sajat__${t}`)).toBe(true)
+    }
+    for (const t of ['mcp__iroda__other_connector_get_item', 'mcp__sajat__list_drive_files', 'mcp__google_workspace_x']) expect(fires(t)).toBe(false)
+  })
 })
 
 describe('a sub-agent\'s generated settings', () => {
@@ -122,6 +134,27 @@ describe('the main agent', () => {
     const src = readFileSync(join(PROJECT_ROOT, 'src', 'web', 'agent-scaffold.ts'), 'utf-8')
     expect(src).toContain('  if (agentGetsGovernanceGates(name)) injectCalendarInviteGate(existing)\n')
   })
+  it('the tracked entry, run as the main session runs it, judges the connectors.hu tools (GCALCONNGATE1224)', () => {
+    const entry = trackedEntry()
+    const run = (tool_name: string, tool_input: Record<string, unknown>) => {
+      expect(new RegExp(entry.matcher).test(tool_name)).toBe(true)
+      return spawnSync('/bin/sh', ['-c', entry.hooks[0].command], {
+        input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: PROJECT_ROOT, session_id: 'probe' }),
+        encoding: 'utf8', timeout: 20_000, cwd: PROJECT_ROOT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT_ROOT, MARVEEN_MAIN_SESSION_ID: MAIN_AGENT_ID },
+      })
+    }
+    // both denied before the approvals are read: nothing here depends on the install's store
+    for (const [tool, input] of [
+      ['mcp__iroda__google_workspace_delete_drive_file', { fileId: 'probe', permanent: true }],
+      ['mcp__iroda__icloud_calendar_some_future_tool', {}],
+    ] as const) {
+      const r = run(tool, input)
+      expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
+      expect(r.stderr).toContain('Ez a hivas jovahagyassal sem mehet')
+      expect(r.status).toBe(2)
+    }
+    expect(run('mcp__iroda__google_workspace_list_calendars', {}).status).toBe(0)
+  })
 })
 
 describe('the dashboard-restart pass (ensureGovernanceGateCommands)', () => {
@@ -146,6 +179,12 @@ describe('the dashboard-restart pass (ensureGovernanceGateCommands)', () => {
   })
   it('replaces a narrowed matcher', () => {
     expectRepaired(rewrite((s) => { for (const e of gateEntries(s)) e.matcher = '^mcp__.+__(create-event|delete-event)$' }))
+  })
+  it('replaces the matcher of before the connectors.hu tools (GCALCONNGATE1224)', () => {
+    const before = CALENDAR_INVITE_GATE_MATCHER.replace('|^mcp__.+__(google_workspace|icloud_calendar)_.*$', '')
+      .replace(/\|create_calendar_event.*delete_drive_file\)/, ')')
+    expect(before.endsWith('|manage-accounts|create-events)$')).toBe(true)
+    expectRepaired(rewrite((s) => { for (const e of gateEntries(s)) e.matcher = before }))
   })
   it('replaces a hand-written $CLAUDE_PROJECT_DIR entry that has the right matcher', () => {
     expectRepaired(rewrite((s) => {
@@ -196,6 +235,18 @@ describe('the generated command, run from a sub-agent project dir (no live call:
   })
   it('a permission removal is denied by the gate itself', () => {
     expectGateDenied(run('mcp__google-drive__removePermission', { fileId: 'gcalgatesub1219-probe-x', permissionId: 'gcalgatesub1219-probe-x' }))
+  })
+  it('a connectors.hu share, event and deletion are denied by the gate itself (GCALCONNGATE1224)', () => {
+    expectGateDenied(run('mcp__iroda__google_workspace_share_drive_file', { fileId: 'probe', email: 'probe@example.invalid' }))
+    expectGateDenied(run('mcp__sajat__share_drive_file', { fileId: 'probe' }))
+    expectGateDenied(run('mcp__iroda__google_workspace_create_calendar_event', { summary: 'probe', start: {}, end: {} }))
+    expectGateDenied(run('mcp__iroda__icloud_calendar_create_event', { calendar_href: 'x', summary: 'probe', start: 'a', end: 'b' }))
+    expectGateDenied(run('mcp__iroda__google_workspace_delete_drive_file', { fileId: 'probe', permanent: true }))
+  })
+  it('a connectors.hu read passes', () => {
+    const r = run('mcp__iroda__google_workspace_list_calendar_events', { calendarId: 'primary' })
+    expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
+    expect(r.status).toBe(0)
   })
   it('a read passes', () => {
     const r = run('mcp__server-google-calendar-mcp__list-events', { calendarId: 'primary' })
