@@ -123,6 +123,7 @@ import { loadProfileTemplate, decideStartProfile, profileWantsThinChiefHandoff, 
 import { resolveAgentSecurityProfile } from './agent-team.js'
 import { agentTokenMode, dashboardTokenPathFor, helperTokenEnv, prepareAgentToken, syncAgentTokenOnStart } from './agent-tokens.js'
 import { agentVendorHostsEnv } from './agent-egress-env.js'
+import { ensureSharedRulesSection } from './shared-rules-section.js'
 import { scaffoldAgentDir, enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureTimeHandlingSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, agentEffortLevel, setEffortEnv } from './agent-scaffold.js'
 import { packageStartRefusal, reportPackageLayersAtStart, prepareFallbackClaudeMd } from './agent-package/install.js'
 import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
@@ -2783,6 +2784,8 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   // manifest; a hand-made agent's CLAUDE.md is not touched. The Drive folder is read here, as at creation.
   const driveFolder = ownerDriveFolderSetting()
   ensureFleetBaseRulesSection(name, driveFolder)
+  // Before the sections it may stand for: their writers read its list.
+  ensureSharedRulesSection(name)
   ensureFleetRosterSection(name)
   ensureProjectRootInClaudeMd(name)
   ensureAutonomySection(name)
@@ -2815,6 +2818,8 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureBackgroundCheckpointSection(name)
   // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
   ensurePaneAtEscapeSection(name)
+  // Again, now that the section writers have run: the block's last line names what they left out.
+  ensureSharedRulesSection(name, 'after-writers')
   // SOULNOLOAD1114: the agent's SOUL.md text, copied in with its at-signs neutralized (never an import).
   ensureSoulSection(name)
 }

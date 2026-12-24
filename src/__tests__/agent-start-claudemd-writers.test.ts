@@ -27,6 +27,7 @@ const calls = [...PROCESS.matchAll(CALL_RX)].map((m) => `${m[1]}(${m[2]})`)
 const SEQUENCE = [
   'syncAgentTokenOnStart(name)',
   'ensureFleetBaseRulesSection(name, driveFolder)',
+  'ensureSharedRulesSection(name)',
   'ensureFleetRosterSection(name)',
   'ensureProjectRootInClaudeMd(name)',
   'ensureAutonomySection(name)',
@@ -46,6 +47,7 @@ const SEQUENCE = [
   'ensureApiHelperSection(name)',
   'ensureBackgroundCheckpointSection(name)',
   'ensurePaneAtEscapeSection(name)',
+  "ensureSharedRulesSection(name, 'after-writers')",
   'ensureSoulSection(name)',
 ]
 
