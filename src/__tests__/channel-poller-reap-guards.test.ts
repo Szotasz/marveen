@@ -20,6 +20,7 @@
 // guards they fail because the process was stopped, not on a missing export.
 // A real tmux server is never touched: a fake tmux answers every query.
 import { describe, it, expect, afterAll, vi } from 'vitest'
+import { processAlive as alive } from './helpers/process-alive.js'
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync, chmodSync, mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -96,7 +97,6 @@ function fakeTmuxPrints(body: string): void {
   writeFileSync(fakeTmux, `#!/bin/sh\n${body}\n`)
   chmodSync(fakeTmux, 0o755)
 }
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const clearBotPid = () => { rmSync(join(chanDir, 'bot.pid'), { force: true }) }
 
@@ -244,6 +244,19 @@ describe('cf075d41 seams: the reapers read a handed snapshot, not the host', () 
     const r = reapChannelOrphans('telegram', sAgent, handed(k.kill))
     expect(r.reaped).toEqual([POLLER])
     expect([...r.skippedNotPlugin].sort()).toEqual([STRANGER, JOB].sort())
+    expect(k.signalled).toEqual([POLLER])
+    rmSync(join(sChan, 'bot.pid'), { force: true })
+  })
+
+  it('(s1b) the dashboard\'s own pid is never signalled, even with every poller marker and in bot.pid (TELEGRAMCODEX)', () => {
+    // A Codex agent's Telegram bridge polls inside the dashboard process itself.
+    const own = process.pid
+    writeFileSync(join(sChan, 'bot.pid'), String(own))
+    const withOwn = () => `${psEww()}\n${own} ?  S  0:00 node dist/index.js TELEGRAM_STATE_DIR=${sChan} CLAUDE_PLUGIN_ROOT=${root}`
+    const withOwnProcs = (): ProcRow[] => [...procs(), { pid: own, ppid: 1, command: 'node dist/index.js' }]
+    const k = fakeKill([POLLER, own])
+    const r = reapChannelOrphans('telegram', sAgent, { ...handed(k.kill), psEww: withOwn, procs: withOwnProcs })
+    expect(r.reaped).toEqual([POLLER])
     expect(k.signalled).toEqual([POLLER])
     rmSync(join(sChan, 'bot.pid'), { force: true })
   })

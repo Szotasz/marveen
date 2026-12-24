@@ -1,6 +1,6 @@
 # Egyéni model-providerek
 
-> Lehetővé teszi, hogy nem-főágens ágensek bármilyen Anthropic Messages API-kompatibilis végponton fussanak, minden provider-specifikus kód nélkül, a dashboardból konfigurálva.
+> Lehetővé teszi, hogy nem-főágens ágensek bármilyen Anthropic Messages API-kompatibilis végponton fussanak, minden provider-specifikus kód nélkül, a dashboardból konfigurálva. A fő ágens is futhat ilyenen, de a modellválasztóból nem állítható be: Hostinger-telepítésen a beállító varázslóban köthető be neki a Hostinger AI Router.
 
 ---
 

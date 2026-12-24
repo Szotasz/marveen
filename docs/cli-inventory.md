@@ -41,7 +41,7 @@ A generátort (a `?refresh=1`, illetve a hiányzó vagy egy óránál régebbi f
 - elavult fájlnál a mentett leltárt, `cache.regen_skipped: "owner_session_required"` jelöléssel (az oldal kiírja, hogy csak a gazda frissítheti);
 - fájl nélkül `{ "enabled": true, "pending": true }` választ (az oldalon: még nincs leltár), nem 500-at.
 
-Így egy token birtokában sem lehet a dashboarddal binárist futtatni, csak a gazda látogatása vagy kattintása indít futást.
+Így egy token birtokában sem lehet a dashboarddal binárist futtatni, csak a gazda látogatása vagy kattintása indít futást. Egy kivétel van: `INTERNAL_APPROVALS=log` mellett a fő ügynök saját sessionje is frissíthet, naplósorral, a gazda által megadott mappákból.
 
 Ugyanezért a `CLI_INVENTORY_DIRS`-t **csak a gazda állíthatja**: a Beállítások oldalon a változtatáshoz és a visszaállításhoz dashboard-belépés kell, a közös ügynök-token 403-at kap. A kulcs csak felülírásból él: a `.env`-ben álló, az alapértéktől eltérő sor nem érvényesül (a Beállítások oldal jelzi). Ha egy ügynök a saját mappájára állíthatná, oda tett binárist a dashboard a saját jogával, az ügynök-hookok kapuján kívül futtatna.
 

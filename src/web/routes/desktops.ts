@@ -26,7 +26,7 @@ import { recordAction } from '../../action-log.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { claimedAgentOf } from '../vault-acl.js'
-import { agentTokensEnabled } from '../agent-tokens.js'
+import { agentTokenMode } from '../agent-tokens.js'
 import { MAIN_AGENT_ID } from '../../config.js'
 import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps } from '../desktop-forward.js'
 import { listAgentNames } from '../agent-config.js'
@@ -103,17 +103,21 @@ function fullLease(l: LeaseRow) {
 }
 
 /** The agent a caller speaks for: a sub-agent's own token, or the name the shared token claims (self-asserted).
- *  With per-agent tokens on (AGENT_TOKENS) a claim is not an identity: every agent can present the shared token and
- *  name any other agent, so only the own token speaks for an agent. Off (the default) the claim stays the only name. */
+ *  For an agent that has a token of its own (AGENT_TOKENS, or its name in AGENT_TOKENS_FOR) a claim is not an identity:
+ *  every agent can present the shared token and name any other agent, so only the own token speaks for it. For an agent
+ *  without one (the default) the claim stays the only name. */
 function callerAgent(ctx: RouteContext): string | null {
   if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) return ctx.auth.tokenAgent
-  return agentTokensEnabled() ? null : claimedAgentOf(ctx.auth)
+  const claimed = claimedAgentOf(ctx.auth)
+  return claimed !== null && agentTokenMode(claimed) !== 'off' ? null : claimed
 }
 
-/** A shared-token caller that claims an agent while per-agent tokens are on: refused with its own code, so the
+/** A shared-token caller that claims an agent which has a token of its own: refused with its own code, so the
  *  agent learns to use its own token rather than that it named no agent. */
 function claimWithoutOwnToken(ctx: RouteContext): boolean {
-  return agentTokensEnabled() && !(ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) && claimedAgentOf(ctx.auth) !== null
+  if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) return false
+  const claimed = claimedAgentOf(ctx.auth)
+  return claimed !== null && agentTokenMode(claimed) !== 'off'
 }
 
 async function readJson(ctx: RouteContext, maxBytes = BODY_MAX_BYTES): Promise<Record<string, unknown> | null> {

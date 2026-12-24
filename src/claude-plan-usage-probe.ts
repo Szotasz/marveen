@@ -31,6 +31,8 @@
 // plain header maps) and a thin IO function with an injectable fetch.
 import type { ClaudePlan } from './web/claude-plans.js'
 import type { ClaudePlansState, ObservedPlanState } from './web/claude-plans-state.js'
+import type { ObservedWindow } from './claude-plan-rotation.js'
+import type { ActiveReading } from './claude-plan-rotate-heartbeat.js'
 
 export interface UsageWindow {
   /** 0..100 (the header's 0..1 fraction x 100), same unit as ObservedPlanWindow. */
@@ -214,6 +216,54 @@ export function usageFromProbe(result: ProbeResult): PlanUsage | null {
 
 export const PROBE_SOURCE = 'probe'
 
+/** PLANROTATEDEADLOCK1115 P4: a header-less 429 whose retry-after is longer than this is a spent quota, not a burst. */
+export const RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC = 300
+
+/** P4: the previous header-less 429 counts toward "twice in a row" only when it is at most this old (Samu, #2821). */
+export const HEADERLESS_429_FRESH_MS = 30 * 60_000
+
+/** P4: a retry-after longer than the weekly window parks a plan no further than the weekly window (Dani N2, #2821). */
+export const RETRY_AFTER_CAP_SEC = 7 * 24 * 3600
+
+/**
+ * PLANROTATEDEADLOCK1115 P4 (Samu 79317): the reading for an active-plan probe that answered 429 without a
+ * 5h window. Measured on the chain: such a 429 used to read as "no data"
+ * and the decision stayed silent on exactly the exhausted plan.
+ * - unified headers present and any window or the overall status "rejected": exhausted;
+ * - no unified headers: exhausted when retry-after > 300 s, or when the previous probe of this plan, at most
+ *   HEADERLESS_429_FRESH_MS ago, was a header-less 429 too (a burst limit clears within a tick); otherwise null.
+ * Exhausted = a 5h window at 100% "rejected" until the weekly reset (when known) or retry-after (else an hour).
+ * retry-after is capped at RETRY_AFTER_CAP_SEC.
+ */
+export function exhaustedReadingFrom429(input: {
+  usage: { fiveHour: unknown; sevenDay: { usedPercent: number; resetsAt: number; status: string | null } | null; overallStatus: string | null } | null
+  retryAfterSec?: number
+  previous?: { at?: number; error?: string; headerless?: boolean }
+  nowMs: number
+  source: string
+  /** How old `previous` may be to count as "in a row". */
+  freshMs?: number
+}): (ActiveReading & { fiveHour: ObservedWindow }) | null {
+  const { usage, previous, nowMs, source } = input
+  const retryAfterSec = input.retryAfterSec === undefined ? undefined : Math.min(input.retryAfterSec, RETRY_AFTER_CAP_SEC)
+  const nowSec = Math.floor(nowMs / 1000)
+  if (usage) {
+    const rejected = usage.overallStatus === 'rejected' || usage.sevenDay?.status === 'rejected'
+    if (!rejected) return null
+    const resetsAt = usage.sevenDay?.status === 'rejected' ? usage.sevenDay.resetsAt : nowSec + (retryAfterSec ?? 3600)
+    return {
+      source,
+      fiveHour: { usedPercent: 100, resetsAt, status: 'rejected' },
+      ...(usage.sevenDay ? { sevenDay: { usedPercent: usage.sevenDay.usedPercent, resetsAt: usage.sevenDay.resetsAt, ...(usage.sevenDay.status ? { status: usage.sevenDay.status } : {}) } } : {}),
+    }
+  }
+  const longWait = (retryAfterSec ?? 0) > RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC
+  const twice = previous?.error === 'rate_limited' && previous.headerless === true
+    && typeof previous.at === 'number' && nowMs - previous.at <= (input.freshMs ?? HEADERLESS_429_FRESH_MS)
+  if (!longWait && !twice) return null
+  return { source, fiveHour: { usedPercent: 100, resetsAt: nowSec + (longWait ? retryAfterSec! : 3600), status: 'rejected' } }
+}
+
 /**
  * Pure: turn a probe result into the ObservedPlanState to store for that plan.
  *
@@ -223,13 +273,25 @@ export const PROBE_SOURCE = 'probe'
  *   kept untouched -- a failed check is not evidence the quota changed -- and
  *   only `lastProbe` records the failure, so the dashboard can say "token
  *   rejected" and the throttle still counts the attempt.
+ * - A 429 without a 5h window that the active plan's rule reads as exhausted
+ *   sets `exhaustedUntil` (QUOTATARGET429X1223), with CANDIDATE_429_FRESH_MS
+ *   for "in a row". On an idle plan only a successful answer clears it; the
+ *   active plan's entry is rebuilt by decideAndRecord on every tick, without it.
+ *
+ * `previousProbe`: the plan's last probe from before this tick, where another
+ * agent on the same plan may have recorded its own in between; null = none.
  */
 export function observationFromProbe(
   result: ProbeResult,
   previous: ObservedPlanState | undefined,
   nowMs: number,
+  previousProbe: ObservedPlanState['lastProbe'] | null = previous?.lastProbe,
 ): ObservedPlanState {
   const usage = usageFromProbe(result)
+  const spent = !result.ok && result.error === 'rate_limited' && !usage?.fiveHour
+    ? exhaustedReadingFrom429({ usage, retryAfterSec: result.retryAfterSec, previous: previousProbe ?? undefined, nowMs, source: PROBE_SOURCE, freshMs: CANDIDATE_429_FRESH_MS })
+    : null
+  const exhaustedUntil = Math.max(spent?.fiveHour.resetsAt ?? 0, result.ok ? 0 : previous?.exhaustedUntil ?? 0)
   const lastProbe = {
     at: nowMs,
     ok: result.ok,
@@ -244,6 +306,7 @@ export function observationFromProbe(
       source: previous?.source ?? PROBE_SOURCE,
       windows: previous?.windows ?? {},
       ...(previous?.overallStatus ? { overallStatus: previous.overallStatus } : {}),
+      ...(exhaustedUntil ? { exhaustedUntil } : {}),
       lastProbe,
     }
   }
@@ -267,12 +330,17 @@ export function observationFromProbe(
     source: PROBE_SOURCE,
     windows,
     ...(usage.overallStatus ? { overallStatus: usage.overallStatus } : {}),
+    ...(exhaustedUntil ? { exhaustedUntil } : {}),
     lastProbe,
   }
 }
 
 /** Minimum gap between two background probes of the same plan. */
 export const PROBE_MIN_INTERVAL_MS = 30 * 60_000
+
+/** "Twice in a row" for a rotation candidate: an idle plan is probed at most once per PROBE_MIN_INTERVAL_MS, so with the
+ *  active plan's HEADERLESS_429_FRESH_MS its two 429s would never be in a row. */
+export const CANDIDATE_429_FRESH_MS = 2 * PROBE_MIN_INTERVAL_MS
 
 /** Most recent time anything (heartbeat observation or probe attempt) looked
  *  at this plan, epoch ms; 0 when never. */

@@ -24,8 +24,8 @@ vi.mock('../web/agent-config.js', async original => ({
 }))
 import {
   injectEmailSendGate, injectEmailApprovalGate, ensureGovernanceGateCommands,
-  readAgentSendExceptions, writeAgentSettingsFromProfile, agentSettingsPath, hookCommand, EMAIL_AGENT_FLAG, EMAIL_THREAD_REPLY_FLAG,
-  removeEmailApprovalGate, failClosedGateRun, EMAIL_APPROVAL_COMMAND,
+  readAgentSendExceptions, readAgentMcpSendGrant, writeAgentSettingsFromProfile, agentSettingsPath, hookCommand, EMAIL_AGENT_FLAG, EMAIL_THREAD_REPLY_FLAG,
+  removeEmailApprovalGate, EMAIL_APPROVAL_COMMAND, LEGACY_EMAIL_APPROVAL_COMMANDS,
 } from '../web/agent-scaffold.js'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { EMAIL_APPROVAL_GATE_COMMAND } from '../../scripts/email-send-gate.mjs'
@@ -71,12 +71,18 @@ describe('send exception hook wiring', () => {
     injectEmailSendGate(settings)
     expect(JSON.stringify(settings)).not.toContain('--agent')
   })
-  it('mirrors every tracked approval entry exactly and deduplicates', () => {
+  it('mirrors every tracked approval entry (matcher, timeout) and deduplicates', () => {
     const settings = { hooks: { PreToolUse: [unrelated] } }
     injectEmailApprovalGate(settings)
     injectEmailApprovalGate(settings)
     const tracked = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude/settings.json'), 'utf8'))
-    expect(approvalEntries(settings)).toEqual(tracked.hooks.PreToolUse.filter((e: unknown) => JSON.stringify(e).includes('email-approval-gate.py')))
+    const trackedApproval = tracked.hooks.PreToolUse.filter((e: unknown) => JSON.stringify(e).includes('email-approval-gate.py'))
+    // ISSUE3426: the sub-agent command names the gate by absolute path; the tracked main-agent entries keep the
+    // $CLAUDE_PROJECT_DIR form, which is one of the legacy forms an upgrade replaces in a sub-agent's settings.
+    expect(approvalEntries(settings)).toEqual(trackedApproval.map((e: { hooks: { command: string }[] }) => {
+      for (const h of e.hooks) expect(LEGACY_EMAIL_APPROVAL_COMMANDS).toContain(h.command)
+      return { ...e, hooks: e.hooks.map(h => ({ ...h, command: EMAIL_APPROVAL_COMMAND })) }
+    }))
     expect(entries(settings)).toContainEqual(unrelated)
   })
   it('rewrites the old command, repairs approval hooks, then removes them on revocation', () => {
@@ -108,6 +114,26 @@ describe('send exception hook wiring', () => {
     writeAgentSettingsFromProfile(agentName, profile, join(agentRoot, 'absent-extra-hooks.json'))
     expect(approvalEntries(readSettings())).toHaveLength(0)
     expect(entries(readSettings())).toContainEqual(unrelated)
+  })
+  // MCPSENDGRANT3581: an "mcpSend" grant binds the approval gate too (the send gate passes a granted MCP send only when
+  // it is bound); an invalid grant binds nothing, and taking the grant away unbinds it.
+  it('binds the approval gate for a valid mcpSend grant, on respawn and on repair', () => {
+    const grant = [{ server: 'posta-info', tool: 'send_email', pin: { type: 'http', url: 'https://mcp.example.test/p', headersSha256: null } }]
+    configFile.content = JSON.stringify({ mcpSend: { [agentName]: grant } })
+    expect(readAgentMcpSendGrant(agentName)).toBe(true)
+    writeAgentSettingsFromProfile(agentName, profile, join(agentRoot, 'absent-extra-hooks.json'))
+    expect(approvalEntries(readSettings())).toHaveLength(7)
+    configFile.content = JSON.stringify({ mcpSend: { [agentName]: [{ ...grant[0], tool: 'send_email_bulk' }] } })
+    expect(readAgentMcpSendGrant(agentName)).toBe(false)
+    writeAgentSettingsFromProfile(agentName, profile, join(agentRoot, 'absent-extra-hooks.json'))
+    expect(approvalEntries(readSettings())).toHaveLength(0)
+    expect(ensureGovernanceGateCommands(agentName, profile, () => null, () => true)).toBe(true)
+    expect(approvalEntries(readSettings())).toHaveLength(7)
+    expect(ensureGovernanceGateCommands(agentName, profile, () => null, () => true)).toBe(false)
+    expect(ensureGovernanceGateCommands(agentName, profile, () => null, () => false)).toBe(true)
+    expect(approvalEntries(readSettings())).toHaveLength(0)
+    configFile.content = JSON.stringify({ mcpSend: { other: grant } })
+    expect(readAgentMcpSendGrant(agentName)).toBe(false)
   })
   it('reads only valid local entries, failing closed for invalid siblings and JSON', () => {
     configFile.content = '{invalid json'
@@ -189,12 +215,10 @@ describe('send exception hook wiring', () => {
 // whose command is EXACTLY EMAIL_APPROVAL_COMMAND may go; a matcher whose hooks
 // array becomes empty drops out, and everything else survives.
 describe('approval-gate removal is exact-command', () => {
-  // EMAIL_APPROVAL_COMMAND is module-private; rebuild it with the same exported
-  // builder the scaffold itself composes it from.
-  const approvalCommand = failClosedGateRun(
-    'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
-  )
-  const approvalHook = { type: 'command', command: approvalCommand, timeout: 10 }
+  // The exact command the scaffold writes into a sub-agent's settings.
+  const approvalCommand = EMAIL_APPROVAL_COMMAND
+  // HOOKONFAILURE1203: the injector writes the gate with onFailure "block"
+  const approvalHook = { type: 'command', command: approvalCommand, timeout: 10, onFailure: 'block' }
   const siblingHook = { type: 'command', command: 'echo sibling', timeout: 5 }
   const exactApprovalHooks = (settings: Record<string, unknown>) =>
     entries(settings)

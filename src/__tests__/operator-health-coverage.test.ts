@@ -346,6 +346,7 @@ const NOT_MEASURABLE_SITES: Array<[string, Place]> = [
   ["'a bot neve még nincs lekérdezve'", { notOperator: 'Párosítás' }],
   ["'nincs ALLOWED_CHAT_ID'", { notOperator: 'Párosítás' }],
   ["'nincs párosított gazda'", { notOperator: 'Chat-parancsok' }],
+  ["'ebben a folyamatban nem fut a várakozó kör'", { notOperator: 'Chat-parancsok' }],
 ]
 
 function notMeasurableCalls(): string[] {

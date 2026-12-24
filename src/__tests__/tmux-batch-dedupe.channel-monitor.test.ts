@@ -155,9 +155,10 @@ function containsForbiddenCall(root: ts.Node): boolean {
 // Both loops exactly as they were before the wrap (only re-indented); pinning
 // them byte-for-byte inside the callbacks proves no statement was added,
 // removed or reordered -- the wraps are the whole change.
+// TELEGRAMCODEX: the one changed condition skips a Codex agent's own Telegram bot (a sync file read, no tmux call).
 const ORIGINAL_TARGETS_LOOP = `
 for (const a of listAgentNames()) {
-if (isAgentRunning(a) && agentHasChannel(a)) {
+if (isAgentRunning(a) && agentHasChannel(a) && !codexTelegramChannel(a)) { // a Codex agent's bot is polled by the dashboard, not a Claude plugin
 targets.push({
 session: agentSessionName(a),
 isMarveen: false,

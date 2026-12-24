@@ -211,6 +211,12 @@ describe('no sentence and no exception text reaches the operator', () => {
       projectSystemStatus(status())
       projectSystemStatus(status('flap-sentinel-1'))
       expect(calls().filter(c => (c[0] as { error?: string }).error === 'flap-sentinel-1')).toHaveLength(1)
+      // The projection itself marks the recovery (Dani, #3420 review 6249386099): past the interval, a measured read
+      // and then the same failure text is a new episode and is logged again. Without the call site it never would be.
+      vi.setSystemTime(Date.now() + ROW_LOG_INTERVAL_MS + 1)
+      projectSystemStatus(status())
+      projectSystemStatus(status('flap-sentinel-1'))
+      expect(calls().filter(c => (c[0] as { error?: string }).error === 'flap-sentinel-1')).toHaveLength(2)
     } finally {
       vi.useRealTimers()
     }

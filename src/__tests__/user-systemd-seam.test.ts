@@ -12,13 +12,13 @@
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const DEAD_SESSION_BUS = 'unix:path=/nonexistent-marveen-test'
 function userSystemdSeamDir(): string {
   const slot = (process.env.VITEST_POOL_ID || String(process.pid)).replace(/[^A-Za-z0-9_-]/g, '_')
-  return join(tmpdir(), 'marveen-run-seam', `w${slot}`)
+  // This run's own directory: a second run at the same time has the same slot numbers (tmpdir-seam.test.ts).
+  return join(process.env.MARVEEN_SEAM_RUN_DIR!, `w${slot}`)
 }
 
 // Computed at module level: systemctl may simply not exist (macOS, a slim CI

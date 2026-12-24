@@ -44,7 +44,7 @@ Az ügynökök programatikusan kiolvashatják a titkot (pl. egy press-CLI auth b
 
 ### Secret routes
 
-- `GET/POST /api/vault` -- list secrets / create or replace one (`id`, `label`, `value`; re-syncs bound MCP configs).
+- `GET/POST /api/vault` -- list secrets / create or replace one (`id`, `label`, `value`; re-syncs bound MCP configs). 403 for an `ssh-key-*` or `web-login-*` id, new or stored; the same on `POST /api/vault/import`.
 - `GET /api/vault/:id` -- read a value (audited).
 - `PATCH /api/vault/:id` with `{ "label": "..." }` -- change only the description. The value is never decrypted or re-sent and nothing is synced. An empty label falls back to the id; at most 200 characters; 404 for an unknown id; 403 for `ssh-key-*` entries.
 - `DELETE /api/vault/:id` -- delete a secret and its bindings.
@@ -75,3 +75,19 @@ A generikus secret-vault mellett a dashboard egy dedikált **SSH Vault** modult 
 ### UI
 
 A dashboard Vault oldalán külön szekció (SSH-kulcstároló) mutatja a kulcs-készletet (lista/másolás/törlés), és a SSH Szerverek szekció (kártya- és táblázat-nézet) a szerverekhez rendelt kulcsot egy legördülőben lehet váltani. Új szerver felvételekor egy önálló, csak-kulcsválasztós info-modal mutatja a telepítési parancsokat -- szerver-kiválasztás nélkül, mivel az új szerver még nincs felvéve.
+
+---
+
+## 🌐 Webes belépések: kezdő oldal (`startUrl`)
+
+Egy webes belépés (`/api/vault/web-logins`) egy pontos origóhoz tartozik: a felhasználónevet és a jelszót a kitöltő CSAK ezen az origón írja be (a felső oldalt, a mező kereteit és a kitöltés előtti és utáni állapotot is ehhez méri).
+
+Van olyan oldal, amelynek a belépő űrlapja csak az alkalmazás saját átirányításán át érhető el. Példa: a KRÉTA e-napló OIDC-vel léptet be. Az iskola címe (`https://<intézmény>.e-kreta.hu`) átirányít a `https://idp.e-kreta.hu/Account/Login?ReturnUrl=...` oldalra, a `ReturnUrl` egyszer használható `state`/`nonce` értéket hordoz, az `idp.e-kreta.hu` közvetlen megnyitása pedig űrlap nélküli oldalra visz. Ilyenkor nincs stabil, azonos origójú belépő oldal.
+
+Erre való az opcionális **kezdő oldal** (`startUrl`, oszlop: `start_url`):
+- Más origón is lehet. https, kivéve a loopback címet (helyi tesztoldal), azon http is lehet; felhasználónév vagy jelszó nem lehet benne; legfeljebb 2048 karakter.
+- Csak azt mondja meg, hol indul a böngésző. Sorrend: `startUrl`, ha meg van adva, különben a belépő oldal (`loginUrl`), különben az origó gyökere.
+- Ha a kezdő oldal más origón van, a kitöltő legfeljebb 10 másodpercig vár, hogy az átirányítások az entry origójára érjenek. Ha nem oda érnek, az eredmény `origin-mismatch`, és semmi nem kerül beírásra (a kezdő oldal origóján sem).
+- Csak a gazda állíthatja (dashboard), ugyanúgy, mint a `loginUrl`-t. Az ügynöki lista nem mutatja.
+
+A KRÉTA-példa beállítása: origó `https://idp.e-kreta.hu`, kezdő oldal `https://<intézmény>.e-kreta.hu`.

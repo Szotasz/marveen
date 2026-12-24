@@ -486,6 +486,57 @@ def main():
     check("arrival: past ts cut at the processing lag", lib._arrival_epoch(iso(now - 30 * 86400), now), now - lag)
     check("arrival: unparseable ts falls back to the write time", lib._arrival_epoch("not a time", now), now)
 
+    # 10b. LEDGERSLACKTS1218: the Slack plugin's ts ("epoch.fraction", Slack's own message timestamp) is read as the
+    #      arrival too, with the same clamp; anything that is not exactly that shape falls back, never raises.
+    slack = lambda t: "%d.332289" % t
+    check("arrival slack: normal lag kept", lib._arrival_epoch(slack(now - 59), now), now - 59)
+    check("arrival slack: future ts cut at the write time", lib._arrival_epoch(slack(now + 3600), now), now)
+    check("arrival slack: past ts cut at the processing lag", lib._arrival_epoch(slack(now - 30 * 86400), now), now - lag)
+    check("arrival slack: whole seconds without a fraction", lib._arrival_epoch(str(now - 59), now), now - 59)
+    check("epoch_ts: the Slack form", lib.epoch_ts("1797407594.332289"), 1797407594)
+    for bad in ["", " %s" % slack(now - 59), "%s " % slack(now - 59), slack(now - 59) + "\n", "%d." % (now - 59),
+                ".332289", slack(now - 59) + "x", "%d.3.4" % (now - 59), "+%d" % (now - 59), "-%d" % (now - 59),
+                "1e9", "\u0661\u0667\u0669\u0667\u0664\u0660\u0667\u0665\u0669\u0664", "%d.1234567890" % (now - 59),
+                "99999999999", "123456789.5", "9" * 5000, None, float(now - 59), now - 59, slack(now - 59).encode()]:
+        check("epoch_ts: %r is not the Slack form" % (bad if not isinstance(bad, str) or len(bad) < 40 else bad[:12] + "..."),
+              lib.epoch_ts(bad), None)
+        check("arrival slack: %r falls back to the write time" % (bad if not isinstance(bad, str) or len(bad) < 40 else bad[:12] + "..."),
+              lib._arrival_epoch(bad, now), now)
+    check("display_ts: the Slack form in the outbound rows' ISO form", lib.display_ts("1797407594.332289"),
+          time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1797407594)))
+    check("display_ts: an ISO ts unchanged", lib.display_ts("2026-09-11T08:40:21.000Z"), "2026-09-11T08:40:21.000Z")
+    check("display_ts: anything else unchanged", lib.display_ts(" 1797407594.3"), " 1797407594.3")
+    check("display_ts: None unchanged", lib.display_ts(None), None)
+
+    # 10c. The 2026-09-11 case on a Slack row: a reply SENT after the Slack message arrived but before its ledger write
+    #      answers it -> ALLOW; a Slack question that arrived after the last reply is still open -> BLOCK. The stored
+    #      ts is not rewritten.
+    db = fresh_db()
+    lib = load_lib(db)
+    lib.log_outbound(AGENT, "D0SLACKDM01", "itt vagyok")
+    lib.log_inbound(AGENT, "D0SLACKDM01", slack(now - 60), "hahó slacken", slack(now - 60),
+                    source="plugin:slack-channel:slack")
+    con = lib.connect()
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out'", (now - 2,))
+    con.commit(); con.close()
+    d, _r, _ = run_hook(db)
+    check("slack: reply sent before the inbound was logged allows", d, None)
+    con = lib.connect()
+    stored = con.execute("SELECT ts FROM conversation_log WHERE direction='in'").fetchone()[0]
+    con.close()
+    check("slack: the stored ts is not rewritten", stored, slack(now - 60))
+
+    db = fresh_db()
+    lib = load_lib(db)
+    lib.log_outbound(AGENT, "D0SLACKDM01", "korabbi valasz")
+    con = lib.connect()
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out'", (now - 120,))
+    con.commit(); con.close()
+    lib.log_inbound(AGENT, "D0SLACKDM01", slack(now - 60), "uj kerdes slacken?", slack(now - 60),
+                    source="plugin:slack-channel:slack")
+    d, _r, _ = run_hook(db)
+    check("slack: a question arriving after the last reply blocks", d, "block")
+
     # 11. LEDGERROLELABEL1104 (b): the block reason quotes the open question as
     #     the owner's words ONLY for an 'owner' row. A 'paired' row (and an older
     #     row with no role) is named, escaped and marked as data.
@@ -515,6 +566,53 @@ def main():
     d, r, _ = run_hook(db)
     check("role NULL: blocks", d, "block")
     check("role NULL: neutral label, never the owner's", "korábbi sor, a feladó ismeretlen" in r, True)
+
+    # FORCEDREPLY1209: a Telegram group message (negative chat_id) owes no reply, so the stop is not blocked. An
+    # agent that only records in a group must be able to stay silent there.
+    for gid in ("-1001654782309", "-4123"):
+        db = fresh_db()
+        lib = load_lib(db)
+        lib.log_inbound(AGENT, gid, "1301", "mikor lesz kész a betonozás?", iso(now - 30),
+                        source="plugin:telegram:telegram", sender_id="2", sender_name="Kolléga", sender_role="paired")
+        d, _r, _ = run_hook(db)
+        check(f"group {gid}: an unanswered question does not block", d, None)
+        # Liveness control on the same DB: the same question in a private chat after it blocks, so the allow
+        # above is the group rule, not a hook that saw nothing.
+        lib.log_inbound(AGENT, "8695313113", "1302", "mikor lesz kész a betonozás?", iso(now - 20),
+                        source="plugin:telegram:telegram", sender_role="owner")
+        d, _r, _ = run_hook(db)
+        check(f"group {gid} control: the same question in a private chat blocks", d, "block")
+    # FORCEDREPLY1209 (Dani, review 6267891804): a group message after a private question must not hide it. The
+    # open question is the latest NON-group inbound; on the base it was the group row, and skipping that row
+    # allowed the stop while the private question stood unanswered.
+    db = fresh_db()
+    lib = load_lib(db)
+    lib.log_inbound(AGENT, "8695313113", "1311", "privát kérdés a gazdától", iso(now - 40),
+                    source="plugin:telegram:telegram", sender_role="owner")
+    lib.log_inbound(AGENT, "-1001654782309", "1312", "csoport-üzenet utána", iso(now - 20),
+                    source="plugin:telegram:telegram", sender_id="2", sender_name="Kolléga", sender_role="paired")
+    d, r, _ = run_hook(db)
+    check("private then group: the private question still blocks", d, "block")
+    check("private then group: the block names the private chat, not the group", "chat_id=8695313113" in r and "-1001654782309" not in r, True)
+    # Two group messages in a row: the selection walks past every group row, not just the latest one.
+    lib.log_inbound(AGENT, "-4123", "1313", "még egy csoport-üzenet", iso(now - 10),
+                    source="plugin:telegram:telegram", sender_id="3", sender_name="Másik", sender_role="paired")
+    d, r, _ = run_hook(db)
+    check("private then two groups: still blocks on the private question", d == "block" and "chat_id=8695313113" in r, True)
+    # A reply sent after both answers it (the same later-outbound rule as without groups).
+    lib.log_outbound(AGENT, "8695313113", "itt a válasz")
+    d, _r, _ = run_hook(db)
+    check("private then group, answered: allows", d, None)
+
+    g = load_lib(fresh_db())
+    import sqlite3
+    mem = sqlite3.connect(":memory:")
+    for cid, want in (("-1001654782309", True), ("-4123", True), (" -12 ", False), ("42", False),
+                      ("8695313113", False), ("", False), ("-", False), ("-12a", False),
+                      ("-1-2", False), ("--12", False), ("C0123ABC", False), ("D0123ABC", False), ("gz1", False)):
+        # GROUP_CHAT_SQL (also in src/db.ts): only a negative integer is a group chat.
+        sql = mem.execute(f"SELECT {g.GROUP_CHAT_SQL} FROM (SELECT ? AS chat_id)", (cid,)).fetchone()[0]
+        check(f"GROUP_CHAT_SQL({cid!r})", bool(sql), want)
 
     if FAILS:
         print(f"\n{len(FAILS)} FAILED: {FAILS}", file=sys.stderr)

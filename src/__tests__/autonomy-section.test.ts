@@ -68,6 +68,8 @@ describe('ensureAutonomySection -- main agent (PROJECT_ROOT/CLAUDE.md)', () => {
     expect(result).toContain('## Autonómia és jóváhagyás')
     // VOICETOKENLEAK1101 PR-A1: the main agent gets the helper recipes too, its payloads in the project root
     expect(result).toContain('marveen-api.sh approval-request agent-a CATEGORY_KEY 3600')
+    // GDECSTALECORE1218: the number is the request's life, and a permission_change request ignores it
+    expect(result).toContain('A szám a kérés élete másodpercben (ennyi ideje van a gazdának dönteni); a permission_change kérésnél nem számít, az ilyen kérés 24 óráig él.')
     expect(result).not.toContain('$(cat')
     // Persona content must be preserved
     expect(result).toContain('# Main Agent')

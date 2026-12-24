@@ -32,7 +32,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-TOKEN_FILE="${ROOT}/store/.dashboard-token"
+# The agent's own token when its launch names one (AGENTTOKENS1104), else the shared one. A named file that is missing
+# stops the script: it never falls back to the shared token.
+TOKEN_FILE="${MARVEEN_TOKEN_FILE:-${ROOT}/store/.dashboard-token}"
+[ "${TOKEN_FILE##*/}" = .dashboard-token ] || { echo "FAIL: MARVEEN_TOKEN_FILE must name a .dashboard-token file; nothing was sent." >&2; exit 3; }
 [[ -r "$TOKEN_FILE" ]] || { echo "FAIL: no dashboard token at ${TOKEN_FILE}" >&2; exit 3; }
 
 # --all (71263d15 K6.12, K6.13): the API lists BOTH directions in one page and caps the page at 200

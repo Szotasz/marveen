@@ -7,7 +7,7 @@ const SRC = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-
 
 describe('the launch command tells marveen-api.sh which token to read', () => {
   it('the piece is built from helperTokenEnv for this agent and sits in the launch command, before the claude call', () => {
-    expect(SRC).toContain('const helperTokenEnvPiece = helperTokenEnv(name, shSingleQuote)')
+    expect(SRC).toContain('const helperTokenEnvPiece = tokenStep.ownEnv ?? helperTokenEnv(name, shSingleQuote)')
     const cmd = SRC.slice(SRC.indexOf('const buildLaunchCmd = '))
     const line = cmd.slice(0, cmd.indexOf('\n'))
     expect(line).toContain('${claudeConfigEnv}${helperTokenEnvPiece}')

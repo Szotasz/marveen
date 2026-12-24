@@ -491,7 +491,9 @@ describe('the `claude plugin` CLI (allowlist)', () => {
     'free: %s', (c) => {
       expect(bash(c).deny).toBe(false)
     })
-  it('stated limit: a `claude` run on a customer machine over ssh is not at a segment start, not seen', () => {
-    expect(bash('ssh host "claude plugin marketplace add x && claude plugin install y"').deny).toBe(false)
+  // DBGATEEXTRACT1209: ssh's remote command is read as shell code now (the host may be this one: `ssh localhost`), so a
+  // plugin write in it is the sub-agent deny too; before, it was the stated limit "not at a segment start, not seen"
+  it('a `claude plugin` write in an ssh remote command is denied for a sub-agent (the host may be this one)', () => {
+    expect(bash('ssh host "claude plugin marketplace add x && claude plugin install y"')).toEqual(SUB)
   })
 })

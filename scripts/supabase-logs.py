@@ -77,7 +77,10 @@ def _api_base() -> str:
 
 
 def _pat(vault_key: str) -> str:
-    token_file = ROOT / "store" / ".dashboard-token"
+    # The agent's own token when its launch names one (AGENTTOKENS1104), else the shared one; never a fallback.
+    token_file = Path(os.environ.get("MARVEEN_TOKEN_FILE") or ROOT / "store" / ".dashboard-token")
+    if token_file.name != ".dashboard-token":
+        raise RuntimeError("FAIL-CLOSED, a MARVEEN_TOKEN_FILE csak .dashboard-token nevu fajl lehet. Semmit nem kuldtem.")
     if not token_file.is_file():
         raise RuntimeError(f"FAIL-CLOSED, a dashboard-token nem olvashato: {token_file}")
     tok = token_file.read_text().strip()

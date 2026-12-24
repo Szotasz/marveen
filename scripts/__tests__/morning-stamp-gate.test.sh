@@ -88,9 +88,13 @@ export TELEGRAM_API_BASE="http://127.0.0.1:$(cat "$PORTFILE")"
 #   $4: 1 to also seed telegram/access.json with an allowFrom entry (5555)
 #   $5: bot token in the install .env ("tok-ok"; one containing "fail" makes
 #       the Bot API stub refuse; "-" leaves it out of the .env)
+# TESTRANDOMDIRS1218: each case dir comes from mktemp -d, so two cases never share one. A random name could
+# repeat, and the later case read the earlier one's files (a stale stamp or claude-env).
+# The runners are called in $( ), so a counter in them would not advance; mktemp -d does not need one.
 run_case() {
   local mode="$1" stub_rc="$2" chat_id="${3:-1234}" with_access="${4:-0}" tok="${5:-tok-ok}"
-  local dir="$TMP/inst.$RANDOM"
+  local dir
+  dir="$(mktemp -d "$TMP/inst.XXXXXX")" || { echo "FATAL: mktemp -d failed under $TMP" >&2; exit 1; }
   mkdir -p "$dir/scripts/lib" "$dir/store" "$dir/bin"
   cp "$REPO/scripts/morning-briefing.sh" "$dir/scripts/"
   cp "$REPO/scripts/lib/owner-chat.sh" "$REPO/scripts/lib/send-telegram.sh" "$REPO/scripts/lib/load-env.sh" "$dir/scripts/lib/"
@@ -179,7 +183,8 @@ if [ "${MAXLEN:-99999}" -le 4096 ]; then pass "every chunk <= 4096 chars ($MAXLE
 # resolved id, not the placeholder.
 run_case_argv() {
   local mode="$1" stub_rc="$2" chat_id="$3" with_access="$4"
-  local dir="$TMP/inst.$RANDOM"
+  local dir
+  dir="$(mktemp -d "$TMP/inst.XXXXXX")" || { echo "FATAL: mktemp -d failed under $TMP" >&2; exit 1; }
   mkdir -p "$dir/scripts/lib" "$dir/store" "$dir/bin"
   cp "$REPO/scripts/morning-briefing.sh" "$dir/scripts/"
   cp "$REPO/scripts/lib/owner-chat.sh" "$REPO/scripts/lib/send-telegram.sh" "$REPO/scripts/lib/load-env.sh" "$dir/scripts/lib/"

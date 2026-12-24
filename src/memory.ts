@@ -222,10 +222,13 @@ ${memoryLines}`
   try {
     const digestCwd = ensureDigestCwd()
     const digestConfigDir = ensureDigestConfigDir()
-    const { text } = await runAgent(prompt, undefined, undefined, false, digestCwd, {
+    const { text, error } = await runAgent(prompt, undefined, undefined, false, digestCwd, {
       CLAUDE_CONFIG_DIR: digestConfigDir,
     })
-    if (!text) return null
+    if (!text) {
+      logger.error({ error }, 'Napi naplo nem keszult el')
+      return null
+    }
 
     const digest = text.trim()
     const today = new Date().toLocaleDateString('hu-HU')

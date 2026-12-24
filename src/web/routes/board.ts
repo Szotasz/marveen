@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import {
   listKanbanCards, getKanbanCard, createKanbanCard, moveKanbanCard, addKanbanComment, getKanbanComments,
   getKanbanSeqByIdPrefix, normaliseCardDate, KANBAN_STATUSES, type KanbanCard,
+  listLabels, getLabelsForCard, getLabelsForAllCards, addLabelToCard, removeLabelFromCard, type Label,
 } from '../../db.js'
 import { APP_TZ } from '../../config.js'
 import { logger } from '../../logger.js'
@@ -28,7 +29,7 @@ import { firstDisallowedBoardTextChar } from '../../board-text.js'
 import { json, readBodyOrRefuse } from '../http-helpers.js'
 import {
   readBoardAccess, resolveBoardPerson, visibleAssignees, cardVisible, assigneeAllowed, isScopedBoardAgent,
-  BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
+  sharedLabelsFor, BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
 } from '../board-access.js'
 import { fireKanbanDispatch, notifyUnblockedCards, statusChangeExtras, KANBAN_EVIDENCE_MAX_CHARS } from './kanban.js'
 import type { RouteContext } from './types.js'
@@ -44,8 +45,33 @@ const PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const
 const NOT_FOUND = 'card not found'
 
 const CREATE_FIELDS = ['title', 'description', 'assignee', 'priority', 'due_date', 'project'] as const
-const MOVE_FIELDS = ['status', 'evidence'] as const
+const MOVE_FIELDS = ['status', 'evidence', 'sort_order', 'shifts'] as const
+// sort_order is a REAL column; a value this far out is a client bug, not a position.
+const SORT_ORDER_MAX = 1e12
+const SHIFTS_MAX = 500
+
+function isSortOrder(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= SORT_ORDER_MAX
+}
+
+/** The `shifts` of a move: at most SHIFTS_MAX { id, sort_order } entries, each card once, never the moved card. */
+function parseShifts(v: unknown, movedId: string): Array<{ id: string; sort_order: number }> | null {
+  if (!Array.isArray(v) || v.length > SHIFTS_MAX) return null
+  const seen = new Set<string>([movedId])
+  const out: Array<{ id: string; sort_order: number }> = []
+  for (const s of v as unknown[]) {
+    if (s === null || typeof s !== 'object') return null
+    const { id, sort_order, ...rest } = s as Record<string, unknown>
+    if (typeof id !== 'string' || seen.has(id) || !isSortOrder(sort_order) || Object.keys(rest).length) return null
+    seen.add(id)
+    out.push({ id, sort_order })
+  }
+  return out
+}
 const COMMENT_FIELDS = ['content'] as const
+const LABEL_FIELDS = ['label_id'] as const
+// One answer for a label that does not exist and one that is not shared with this person.
+const LABEL_NOT_FOUND = 'label not found'
 
 function header(ctx: RouteContext, name: string): string | undefined {
   const v = ctx.req.headers[name]
@@ -61,6 +87,15 @@ interface Principal {
    * the move from the done-gate and is the actor on the status event. Every token path leaves it undefined.
    */
   humanAccount?: string
+  /** The labels board-access.json shares with this person (sharedLabelsFor), registry order. */
+  shared: Label[]
+}
+
+/** Only the shared labels of a card: an unshared label stays on the card, unseen here. */
+function sharedOf(p: Principal, labels: readonly Label[] | undefined): Array<Pick<Label, 'id' | 'name' | 'color'>> {
+  if (!labels?.length || !p.shared.length) return []
+  const ids = new Set(p.shared.map((l) => l.id))
+  return labels.filter((l) => ids.has(l.id)).map((l) => ({ id: l.id, name: l.name, color: l.color }))
 }
 
 /**
@@ -80,7 +115,7 @@ function principal(ctx: RouteContext): Principal | null {
       json(ctx.res, { error: 'the board is not available for this account', rule: 'board-scope' }, 403)
       return null
     }
-    return { agent: `colleague:${ctx.auth.colleague}`, person, visible: visibleAssignees(cfg, person.id), humanAccount: ctx.auth.colleague }
+    return { agent: `colleague:${ctx.auth.colleague}`, person, visible: visibleAssignees(cfg, person.id), humanAccount: ctx.auth.colleague, shared: sharedLabelsFor(cfg, person.id, listLabels()) }
   }
   const agent = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
   const cfg = readBoardAccess()
@@ -93,7 +128,7 @@ function principal(ctx: RouteContext): Principal | null {
     json(ctx.res, { error: r.error, rule: 'board-person' }, r.status)
     return null
   }
-  return { agent, person: r.person, visible: visibleAssignees(cfg, r.person.id) }
+  return { agent, person: r.person, visible: visibleAssignees(cfg, r.person.id), shared: sharedLabelsFor(cfg, r.person.id, listLabels()) }
 }
 
 /** The card when it exists, is not archived and is visible; else undefined (one answer for all three). */
@@ -275,8 +310,12 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     }
     const p = principal(ctx)
     if (!p) return true
-    const cards = listKanbanCards({ includeArchived: false, ...(statuses ? { statuses } : {}) }).filter((c) => cardVisible(p.visible, c))
-    json(res, { person: { id: p.person.id, name: p.person.name }, cards })
+    const byCard = p.shared.length ? getLabelsForAllCards() : new Map<string, Label[]>()
+    const cards = listKanbanCards({ includeArchived: false, ...(statuses ? { statuses } : {}) })
+      .filter((c) => cardVisible(p.visible, c))
+      .map((c) => ({ ...c, labels: sharedOf(p, byCard.get(c.id)) }))
+    const labels = p.shared.map((l) => ({ id: l.id, name: l.name, color: l.color }))
+    json(res, { person: { id: p.person.id, name: p.person.name }, cards, labels })
     return true
   }
 
@@ -364,7 +403,41 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     if (!p) return true
     const card = visibleCard(p, cardMatch[1]!)
     if (!card) { json(res, { error: NOT_FOUND }, 404); return true }
-    json(res, { ...card, comments: getKanbanComments(card.id) })
+    json(res, { ...card, labels: sharedOf(p, getLabelsForCard(card.id)), comments: getKanbanComments(card.id) })
+    return true
+  }
+
+  // A shared label on or off a visible card. Only a label board-access.json shares with this person; any other
+  // label id (absent or not shared) gets the same 404, so the answer never says which labels exist.
+  const cardLabelsMatch = path.match(/^\/api\/board\/cards\/([^/]+)\/labels$/)
+  if (cardLabelsMatch && method === 'POST') {
+    const p = principal(ctx)
+    if (!p) return true
+    const card = visibleCard(p, cardLabelsMatch[1]!)
+    if (!card) { json(res, { error: NOT_FOUND }, 404); return true }
+    const body = await strictBody(ctx, LABEL_FIELDS)
+    if (!body) return true
+    const label = typeof body.label_id === 'string' ? p.shared.find((l) => l.id === body.label_id) : undefined
+    if (!label) { json(res, { error: LABEL_NOT_FOUND }, 404); return true }
+    addLabelToCard(card.id, label.id)
+    logger.info({ id: card.id, label: label.id, agent: p.agent, person: p.person.id }, 'board: label added')
+    json(res, { ok: true, labels: sharedOf(p, getLabelsForCard(card.id)) })
+    return true
+  }
+  const cardLabelMatch = path.match(/^\/api\/board\/cards\/([^/]+)\/labels\/([^/]+)$/)
+  if (cardLabelMatch && method === 'DELETE') {
+    if (unknownParams(ctx, [])) return true
+    const p = principal(ctx)
+    if (!p) return true
+    const card = visibleCard(p, cardLabelMatch[1]!)
+    if (!card) { json(res, { error: NOT_FOUND }, 404); return true }
+    let labelId: string
+    try { labelId = decodeURIComponent(cardLabelMatch[2]!) } catch { labelId = '' }
+    const label = p.shared.find((l) => l.id === labelId)
+    if (!label) { json(res, { error: LABEL_NOT_FOUND }, 404); return true }
+    removeLabelFromCard(card.id, label.id)
+    logger.info({ id: card.id, label: label.id, agent: p.agent, person: p.person.id }, 'board: label removed')
+    json(res, { ok: true, labels: sharedOf(p, getLabelsForCard(card.id)) })
     return true
   }
 
@@ -409,6 +482,33 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `evidence must be a string of at most ${KANBAN_EVIDENCE_MAX_CHARS} characters` }, 400)
       return true
     }
+    // The position inside the column (a drag on the colleague board). Without it the card keeps its own place: a
+    // status change from the select used to reset it to 0, which threw away the order the owner set on the kanban.
+    let sortOrder = Number.isFinite(card.sort_order) ? card.sort_order : 0
+    if (body.sort_order !== undefined && body.sort_order !== null) {
+      if (!isSortOrder(body.sort_order)) {
+        json(res, { error: `sort_order must be a finite number between -${SORT_ORDER_MAX} and ${SORT_ORDER_MAX}` }, 400)
+        return true
+      }
+      sortOrder = body.sort_order
+    }
+    // The other cards of the target column that make room for this one (a drop between equal sort_order values).
+    // Each must be visible to the person, with the same 404 as the moved card; one that is no longer in the column
+    // means the caller's picture is old, so nothing is written.
+    let shifts: Array<{ id: string; sort_order: number }> = []
+    if (body.shifts !== undefined && body.shifts !== null) {
+      const parsed = parseShifts(body.shifts, card.id)
+      if (!parsed) {
+        json(res, { error: `shifts must be a list of at most ${SHIFTS_MAX} { id, sort_order } entries, each other card once, sort_order between -${SORT_ORDER_MAX} and ${SORT_ORDER_MAX}` }, 400)
+        return true
+      }
+      for (const s of parsed) {
+        const other = getKanbanCard(s.id)
+        if (!other || other.archived_at != null || !cardVisible(p.visible, other)) { json(res, { error: NOT_FOUND }, 404); return true }
+        if (other.status !== status) { json(res, { error: 'status_conflict', id: other.id, current_status: other.status }, 409); return true }
+      }
+      shifts = parsed
+    }
     const evidence = typeof body.evidence === 'string' && body.evidence.trim() ? body.evidence : undefined
     // A colleague session is the human writer: the actor on the status event is colleague:<account> (the form
     // principal() builds), so the card's history shows which colleague moved it, and a colleague account can never
@@ -416,17 +516,19 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     const actor = p.humanAccount !== undefined ? `colleague:${p.humanAccount}` : p.person.name
     // The done-gate of /api/kanban/:id/move, for agents only: an agent's close without evidence is held at testing.
     // A colleague session is a human, and a human on /api/kanban is not held (isAgentActor); neither is it here.
-    const needsEvidence = status === 'done' && !evidence && p.humanAccount === undefined
+    // A reorder inside the done column is not a closing, so it is not held either.
+    const needsEvidence = status === 'done' && card.status !== 'done' && !evidence && p.humanAccount === undefined
     const effectiveStatus: KanbanCard['status'] = needsEvidence ? 'testing' : status
     // Compare-and-set on the status this request saw: a concurrent change answers 409, never a blind overwrite.
-    if (!moveKanbanCard(card.id, effectiveStatus, 0, actor, { expectedStatus: card.status, ...(evidence ? { evidence } : {}) })) {
+    if (!moveKanbanCard(card.id, effectiveStatus, sortOrder, actor, { expectedStatus: card.status, ...(evidence ? { evidence } : {}), ...(shifts.length && effectiveStatus === status ? { shifts } : {}) })) {
       const now = getKanbanCard(card.id)
       if (!now || now.archived_at != null || !cardVisible(p.visible, now)) { json(res, { error: NOT_FOUND }, 404); return true }
       json(res, { error: 'status_conflict', current_status: now.status }, 409)
       return true
     }
     logger.info({ id: card.id, agent: p.agent, person: p.person.id, status: effectiveStatus }, 'board: card moved')
-    if (effectiveStatus === 'in_progress') fireKanbanDispatch(card.id, actor)
+    // Only a real move into in_progress wakes the assignee: a reorder inside the column is not a new start.
+    if (effectiveStatus === 'in_progress' && card.status !== 'in_progress') fireKanbanDispatch(card.id, actor)
     const moved = getKanbanCard(card.id)
     if (card.status !== 'done' && moved?.status === 'done') notifyUnblockedCards(card.id, actor)
     json(res, {

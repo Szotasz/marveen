@@ -143,7 +143,7 @@ describe('ensure* migrations are idempotent (true, then false)', () => {
       if (cmd.includes('.py"')) {
         expect(cmd).toContain('command -v python3 >/dev/null 2>&1 ||')
         expect(cmd).toContain('exit 2')
-        expect(cmd).toMatch(/python3 "\//)
+        expect(cmd).toMatch(/python3 -I -S "\//) // the isolated form every python gate runs (SITEPKGPLANT1104)
       } else {
         expect(cmd.includes(`"${HOOK_NODE_BIN}" "`)).toBe(true)
       }

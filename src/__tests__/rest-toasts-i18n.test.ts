@@ -48,7 +48,7 @@ const fn = (name: string) => block(`\nasync function ${name}(`, 'async function'
 
 const ERROR_SITES = {
   importSkill: arrow("document.getElementById('importSkillBtn').addEventListener('click', "),
-  saveSchedule: arrow("saveScheduleBtn.addEventListener('click', "),
+  saveSchedule: fn('saveScheduleFromModal'),
   catalogInstall: arrow("document.getElementById('catalogInstallBtn').addEventListener('click', "),
   catalogUninstall: fn('catalogUninstall'),
   saveConnector: arrow("document.getElementById('saveConnectorBtn').addEventListener('click', "),

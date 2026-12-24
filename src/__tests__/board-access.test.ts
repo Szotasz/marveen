@@ -18,10 +18,10 @@ vi.mock('../web/board-access.js', async (orig) => {
   return { ...real, readBoardAccess: (p?: string) => real.readBoardAccess(p ?? CFG_FILE) }
 })
 
-import { initDatabase, createKanbanCard, getKanbanCard, getKanbanComments, archiveKanbanCard, getDb } from '../db.js'
+import { initDatabase, createKanbanCard, getKanbanCard, getKanbanComments, archiveKanbanCard, getDb, createLabel, addLabelToCard, getLabelsForCard } from '../db.js'
 import {
   normaliseBoardAccess, readBoardAccess, visibleAssignees, cardVisible, resolveBoardPerson, boardGateDecision,
-  isKanbanFamilyPath, ALL_CARDS, type BoardAccessConfig,
+  isKanbanFamilyPath, sharedLabelsFor, ALL_CARDS, type BoardAccessConfig,
 } from '../web/board-access.js'
 import { gateRequest, isAgentAllowed } from '../web/auth-gate.js'
 import { tryHandleBoard, buildBoardReport, cardDueDay } from '../web/routes/board.js'
@@ -368,7 +368,7 @@ describe('/api/board routes', () => {
   })
 
   it('moves a visible card (audited with the person as actor); strict body', async () => {
-    expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'in_progress', sort_order: 1 } })).status).toBe(400)
+    expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'in_progress', priority: 'high' } })).status).toBe(400)
     expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'bogus' } })).status).toBe(400)
     const r = await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'in_progress' } })
     expect(r.status).toBe(200)
@@ -447,6 +447,81 @@ describe('/api/board routes', () => {
     expect(getKanbanCard('c-alice')!.status).toBe('done')
   })
 
+  // The colleague board drags a card inside its column: the move carries the drop point's sort_order.
+  it('move: sort_order sets the position; without it the card keeps its own; a bad value is refused', async () => {
+    getDb().prepare("UPDATE kanban_cards SET sort_order = 7 WHERE id = 'c-alice'").run()
+    const kept = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting' } })
+    expect(kept.status).toBe(200)
+    expect(getKanbanCard('c-alice')!).toMatchObject({ status: 'waiting', sort_order: 7 })
+    const placed = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting', sort_order: 2.5 } })
+    expect(placed.status).toBe(200)
+    expect(getKanbanCard('c-alice')!).toMatchObject({ status: 'waiting', sort_order: 2.5 })
+    for (const bad of ['3', 1e13, -1e13, true, {}]) {
+      const r = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting', sort_order: bad } })
+      expect(r.status, String(bad)).toBe(400)
+      expect(r.body.error).toMatch(/sort_order/)
+    }
+    expect(getKanbanCard('c-alice')!.sort_order).toBe(2.5)
+  })
+
+  // A drop between two cards with the same sort_order: the neighbours that make room come with the move.
+  it('move: shifts reorder other visible cards of the column with the move, and only their place', async () => {
+    const mk = (id: string, assignee: string, status: string) => {
+      createKanbanCard({ id, title: id, assignee })
+      getDb().prepare('UPDATE kanban_cards SET status = ?, sort_order = 0, updated_at = 1000 WHERE id = ?').run(status, id)
+    }
+    mk('s-a', 'alice', 'waiting'); mk('s-b', 'alice', 'waiting'); mk('s-other', 'alice', 'planned'); mk('s-dave', 'dave', 'waiting')
+    getDb().prepare("UPDATE kanban_cards SET status = 'waiting', sort_order = 0 WHERE id = 'c-alice'").run()
+    const move = (shifts: unknown) => call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'waiting', sort_order: -1, shifts } })
+
+    const bad: unknown[] = ['x', {}, [null], [{ id: 's-a' }], [{ id: 's-a', sort_order: '1' }], [{ id: 's-a', sort_order: 1e13 }],
+      [{ id: 's-a', sort_order: 1, status: 'done' }], [{ id: 's-a', sort_order: 1 }, { id: 's-a', sort_order: 2 }], [{ id: 'c-alice', sort_order: 1 }],
+      Array.from({ length: 501 }, (_, i) => ({ id: `x${i}`, sort_order: i }))]
+    for (const b of bad) {
+      const r = await move(b)
+      expect(r.status, JSON.stringify(b).slice(0, 80)).toBe(400)
+      expect(r.body.error).toMatch(/shifts/)
+    }
+    // Another person's card and a missing one: the same 404. A card of another column: the caller's list is old.
+    expect((await move([{ id: 's-a', sort_order: -2 }, { id: 's-dave', sort_order: -3 }])).status).toBe(404)
+    expect((await move([{ id: 's-a', sort_order: -2 }, { id: 'nope', sort_order: -3 }])).status).toBe(404)
+    expect((await move([{ id: 's-a', sort_order: -2 }, { id: 's-other', sort_order: -3 }])).status).toBe(409)
+    for (const id of ['s-a', 's-dave', 's-other', 'c-alice']) expect(getKanbanCard(id)!.sort_order, id).toBe(0)
+
+    expect((await move([{ id: 's-a', sort_order: -2 }])).status).toBe(200)
+    expect(getKanbanCard('c-alice')!.sort_order).toBe(-1)
+    expect(getKanbanCard('s-a')!).toMatchObject({ sort_order: -2, status: 'waiting', updated_at: 1000 })
+    expect(getKanbanCard('s-b')!.sort_order).toBe(0)
+  })
+
+  it('move: an agent close held at testing does not reorder the done column', async () => {
+    createKanbanCard({ id: 's-done', title: 'done one', assignee: 'alice' })
+    getDb().prepare("UPDATE kanban_cards SET status = 'done', sort_order = 0 WHERE id = 's-done'").run()
+    const r = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'done', sort_order: -1, shifts: [{ id: 's-done', sort_order: -2 }] } })
+    expect(r.body).toMatchObject({ ok: false, status: 'testing' })
+    expect(getKanbanCard('s-done')!.sort_order).toBe(0)
+  })
+
+  it('requireProjectAndDue is off unless literal true', () => {
+    expect(normaliseBoardAccess(RAW).requireProjectAndDue).toBe(false)
+    expect(normaliseBoardAccess({ ...RAW, requireProjectAndDue: true }).requireProjectAndDue).toBe(true)
+    for (const v of ['true', 1, {}, [], null, false]) expect(normaliseBoardAccess({ ...RAW, requireProjectAndDue: v }).requireProjectAndDue).toBe(false)
+  })
+
+  it('a reorder inside the done column is not a closing: an agent is not held at testing for it', async () => {
+    getDb().prepare("UPDATE kanban_cards SET status = 'done', sort_order = 1 WHERE id = 'c-alice'").run()
+    const r = await call('POST', '/api/board/cards/c-alice/move', { agent: 'alice-bot', body: { status: 'done', sort_order: 4 } })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ ok: true, status: 'done' })
+    expect(r.body.evidence_required).toBeUndefined()
+    expect(getKanbanCard('c-alice')!).toMatchObject({ status: 'done', sort_order: 4 })
+  })
+
+  it('a reorder inside in_progress does not wake the assignee again; a move into in_progress does', () => {
+    const src = readFileSync(join(__dirname, '..', 'web', 'routes', 'board.ts'), 'utf-8')
+    expect(src).toContain("if (effectiveStatus === 'in_progress' && card.status !== 'in_progress') fireKanbanDispatch(card.id, actor)")
+  })
+
   it('move 409 path: a card that became invisible between the read and the compare-and-set answers 404, not 409', async () => {
     // The body is read after the visibility check; while it streams in, the card is reassigned
     // away from Alice and its status changes, so the compare-and-set fails on an invisible card.
@@ -491,6 +566,78 @@ describe('/api/board routes', () => {
   it('a broken config closes the routes too', async () => {
     writeCfg('{oops')
     expect((await call('GET', '/api/board/cards', { agent: 'alice-bot' })).status).toBe(403)
+  })
+})
+
+describe('shared labels (board-access.json sharedLabels)', () => {
+  beforeAll(() => { initDatabase(':memory:') })
+  beforeEach(() => {
+    getDb().prepare('DELETE FROM kanban_card_labels').run()
+    getDb().prepare('DELETE FROM labels').run()
+    getDb().prepare('DELETE FROM kanban_cards').run()
+    createLabel({ id: 'lab-offer', name: 'Offer', color: '#3b82f6' })
+    createLabel({ id: 'lab-site', name: 'Site work', color: '#10b981' })
+    createLabel({ id: 'lab-private', name: 'Private', color: '#64748b' })
+    createKanbanCard({ id: 'c-alice', title: 'Alice task', assignee: 'alice' })
+    createKanbanCard({ id: 'c-bob', title: 'Bob task', assignee: 'bob' })
+    addLabelToCard('c-alice', 'lab-offer')
+    addLabelToCard('c-alice', 'lab-private')
+    // Default share by name (case-insensitive) and id; bob has his own list, which replaces the default.
+    writeCfg({ ...RAW, sharedLabels: ['offer', 'lab-site', 'no such label'], people: { ...RAW.people, bob: { ...RAW.people.bob, sharedLabels: ['Private'] } } })
+  })
+
+  it('sharedLabelsFor: default list by id or name, a person list replaces it, an empty person list shares nothing', () => {
+    const all = [{ id: 'a', name: 'Offer' }, { id: 'b', name: 'Site' }, { id: 'c', name: 'Private' }]
+    const c = normaliseBoardAccess({ ...RAW, sharedLabels: ['site', 'a'], people: { ...RAW.people, dave: { ...RAW.people.dave, sharedLabels: [] }, bob: { ...RAW.people.bob, sharedLabels: ['c'] } } })
+    expect(sharedLabelsFor(c, 'alice', all).map((l) => l.id)).toEqual(['a', 'b'])
+    expect(sharedLabelsFor(c, 'bob', all).map((l) => l.id)).toEqual(['c'])
+    expect(sharedLabelsFor(c, 'dave', all)).toEqual([])
+    expect(sharedLabelsFor(c, 'ghost', all)).toEqual([])
+    expect(sharedLabelsFor(cfg(), 'alice', all)).toEqual([]) // no sharedLabels at all: nothing shared
+    // Present but not a list: an empty list, never the default.
+    for (const bad of [null, 'c', 'Offer', 5, true, {}, { 0: 'c' }]) {
+      const m = normaliseBoardAccess({ ...RAW, sharedLabels: ['site', 'a'], people: { ...RAW.people, bob: { ...RAW.people.bob, sharedLabels: bad } } })
+      expect(sharedLabelsFor(m, 'bob', all), JSON.stringify(bad)).toEqual([])
+      expect(sharedLabelsFor(m, 'alice', all).map((l) => l.id)).toEqual(['a', 'b'])
+    }
+  })
+
+  it('the list and the card show only the shared labels; the response names the shared set', async () => {
+    const r = await call('GET', '/api/board/cards', { agent: 'alice-bot' })
+    expect(r.status).toBe(200)
+    expect((r.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-offer', 'lab-site'])
+    const card = (r.body.cards as Array<{ id: string; labels: Array<{ id: string }> }>).find((c) => c.id === 'c-alice')!
+    expect(card.labels.map((l) => l.id)).toEqual(['lab-offer'])
+    const one = await call('GET', '/api/board/cards/c-alice', { agent: 'alice-bot' })
+    expect((one.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-offer'])
+  })
+
+  it('puts on and takes off a shared label; an unshared or unknown label is the same 404 and changes nothing', async () => {
+    const on = await call('POST', '/api/board/cards/c-alice/labels', { agent: 'alice-bot', body: { label_id: 'lab-site' } })
+    expect(on.status).toBe(200)
+    expect((on.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-offer', 'lab-site'])
+    const off = await call('DELETE', '/api/board/cards/c-alice/labels/lab-offer', { agent: 'alice-bot' })
+    expect(off.status).toBe(200)
+    for (const label_id of ['lab-private', 'nope']) {
+      const add = await call('POST', '/api/board/cards/c-alice/labels', { agent: 'alice-bot', body: { label_id } })
+      expect(add.status, label_id).toBe(404)
+      expect(add.body).toEqual({ error: 'label not found' })
+      expect((await call('DELETE', `/api/board/cards/c-alice/labels/${label_id}`, { agent: 'alice-bot' })).status).toBe(404)
+    }
+    // The unshared label stays on the card, untouched by the colleague.
+    expect(getLabelsForCard('c-alice').map((l) => l.id).sort()).toEqual(['lab-private', 'lab-site'])
+  })
+
+  it('an invisible card is a 404 for labels too; the body is strict', async () => {
+    expect((await call('POST', '/api/board/cards/c-bob/labels', { agent: 'alice-bot', body: { label_id: 'lab-site' } })).status).toBe(404)
+    expect((await call('DELETE', '/api/board/cards/c-bob/labels/lab-site', { agent: 'alice-bot' })).status).toBe(404)
+    expect((await call('POST', '/api/board/cards/c-alice/labels', { agent: 'alice-bot', body: { label_id: 'lab-site', color: '#000' } })).status).toBe(400)
+    expect(getLabelsForCard('c-bob')).toEqual([])
+  })
+
+  it('a person with their own list sees that list, not the default', async () => {
+    const r = await call('GET', '/api/board/cards', { agent: 'team-bot', headers: { 'x-board-person': 'bob' } })
+    expect((r.body.labels as Array<{ id: string }>).map((l) => l.id)).toEqual(['lab-private'])
   })
 })
 

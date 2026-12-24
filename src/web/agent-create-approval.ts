@@ -21,8 +21,8 @@ import { canonicalAgentSpec, canonicalJson, specHash, renderAgentSpec, recheckSt
 import { createAgentFromSpec } from './agent-create.js'
 
 export const AGENT_CREATE_CATEGORY = 'agent_create'
-/** How long the owner has to decide (the approvals timeout). */
-export const AGENT_CREATE_TIMEOUT_S = 3600
+/** How long the owner has to decide (the approvals timeout). GDECSTALECORE1218: 24 hours, the owner's decision. */
+export const AGENT_CREATE_TIMEOUT_S = 24 * 3600
 /** An approved request is consumed within this window of its decision (the start-up sweep's reach included). */
 export const AGENT_CREATE_CONSUME_WINDOW_S = 7 * 86400
 
@@ -35,6 +35,20 @@ export interface FileResult { status: number; body: Record<string, unknown> }
 /** Dani #2922 n1: a request opens an owner approval, so the open ones are capped, per requester and in all. */
 export const AGENT_CREATE_MAX_OPEN_PER_REQUESTER = 3
 export const AGENT_CREATE_MAX_OPEN = 20
+
+/** GDECSTALECORE1218 (Samu 46567 7): the open-request cap's 429 says when a place frees up at the latest: the earliest
+ *  expiry among the open requests that fill the cap (the requester's own when its cap is full, else all of them; the
+ *  requester's own are among all, so one of them expiring frees both). The owner deciding one frees a place sooner. */
+export function openCapRefusal(category: string, open: ReadonlyArray<{ agent_id: string; timeout_at: number | null }>, requester: string, perRequesterMax: number): { error: string; frees_at: number | null } {
+  const own = open.filter((o) => o.agent_id === requester)
+  // Iris 47463: when the requester's own cap is full, only one of its own frees a place, and the text says so
+  const mine = own.length >= perRequesterMax
+  const times = (mine ? own : open).map((o) => o.timeout_at).filter((t): t is number => typeof t === 'number' && t > 0)
+  const freesAt = times.length ? Math.min(...times) : null
+  const whose = mine ? 'yours' : 'them'
+  const when = freesAt ? `, or at ${new Date(freesAt * 1000).toISOString()} at the latest, when the oldest of ${whose} expires` : ''
+  return { error: `Too many ${mine ? 'of your ' : ''}open ${category} requests; a place frees up when the owner decides one of ${whose}${when}.`, frees_at: freesAt }
+}
 
 export async function fileAgentSpecRequest(body: unknown, requestedBy: string, deps: { setting: (k: string) => string; lang: 'hu' | 'en'; vaultReadable: VaultReadable }): Promise<FileResult> {
   if (!agentCreateViaApprovalOn(deps.setting)) {
@@ -49,18 +63,28 @@ export async function fileAgentSpecRequest(body: unknown, requestedBy: string, d
   const now = Math.floor(Date.now() / 1000)
   // The count and the insert in ONE synchronous transaction, nothing awaited in between (Dani 81221: counted before the
   // spec's await, 30 parallel requests all passed): better-sqlite3 runs it to the end, so in this process it is atomic.
-  const filed = getDb().transaction((): boolean => {
+  // GDECSTALECORE1218 (Samu 45733 4): the same requester asking for the same spec while it is open gets the open request
+  // back (200, no second card, no second notice): a request lives 24 hours, and a retrying agent must not fill the tab.
+  const filed = getDb().transaction((): string | { capped: ReturnType<typeof openCapRefusal> } => {
     const open = getDb().prepare(`
-      SELECT agent_id FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
-    `).all(AGENT_CREATE_CATEGORY, now) as Array<{ agent_id: string }>
-    if (open.length >= AGENT_CREATE_MAX_OPEN || open.filter((o) => o.agent_id === requestedBy).length >= AGENT_CREATE_MAX_OPEN_PER_REQUESTER) return false
+      SELECT id, agent_id, content_hash, timeout_at FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+    `).all(AGENT_CREATE_CATEGORY, now) as Array<{ id: string; agent_id: string; content_hash: string | null; timeout_at: number | null }>
+    const same = open.find((o) => o.agent_id === requestedBy && o.content_hash === hash)
+    if (same) return same.id
+    if (open.length >= AGENT_CREATE_MAX_OPEN || open.filter((o) => o.agent_id === requestedBy).length >= AGENT_CREATE_MAX_OPEN_PER_REQUESTER) {
+      return { capped: openCapRefusal(AGENT_CREATE_CATEGORY, open, requestedBy, AGENT_CREATE_MAX_OPEN_PER_REQUESTER) }
+    }
     createApproval({ id, agent_id: requestedBy, category: AGENT_CREATE_CATEGORY, action_description: text, action_payload: null, timeout_at: now + AGENT_CREATE_TIMEOUT_S, content_hash: hash })
     getDb().prepare(`
       INSERT INTO agent_create_specs (approval_id, spec_json, content_hash, requested_by, requested_at) VALUES (?, ?, ?, ?, ?)
     `).run(id, json, hash, requestedBy, now)
-    return true
+    return id
   })()
-  if (!filed) return { status: 429, body: { error: 'Too many open agent_create requests; wait for the owner to decide the open ones.' } }
+  if (typeof filed !== 'string') return { status: 429, body: filed.capped }
+  if (filed !== id) {
+    logger.info({ approvalId: filed, requestedBy }, 'agent_create request already open for this spec; the open one is returned')
+    return { status: 200, body: { ok: true, approvalId: filed, contentHash: hash } }
+  }
   logger.info({ approvalId: id, requestedBy, name: r.spec.name }, 'agent_create request filed; waiting for the owner')
   // Dani #2940 B1: the owner's text is not returned to the requester (it is the owner's view; the approval holds it)
   return { status: 201, body: { ok: true, approvalId: id, contentHash: hash } }

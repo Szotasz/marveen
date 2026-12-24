@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
 import { logger } from '../logger.js'
 import {
+  codexLaunchFilePath,
   codexPhysicalPath,
   codexRelayDeniedReadRoots,
   codexRelayFilesystemEntries,
@@ -75,7 +76,11 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
       [resolve(home), 'none'], [codexPhysicalPath(home), 'none'],
       [runDir, 'none'], [codexPhysicalPath(runDir), 'none'],
       ...[join(projectRoot, '.env'), join(projectRoot, 'agents'),
-        join(USER_HOME, '.claude', 'channels'), join(USER_HOME, '.gmail-mcp')]
+        join(projectRoot, '.channels-config'), join(projectRoot, '.claude', 'channels'),
+        join(USER_HOME, '.claude'), join(USER_HOME, '.claude.json'), join(USER_HOME, '.codex'),
+        join(USER_HOME, '.config', 'gh'), join(USER_HOME, '.ssh'), join(USER_HOME, '.gmail-mcp'),
+        ...['.git-credentials', '.docker/config.json', '.supabase', '.config/rclone', '.config/stripe',
+          '.marveen-bridge-signing', 'Library/Keychains', '.marveen', '.local/share/marveen-voice'].map(p => join(USER_HOME, p))]
         .flatMap(p => [[resolve(p), 'none'], [codexPhysicalPath(p), 'none']]),
     ].filter(([path]) => {
       if (seen.has(path)) return false
@@ -92,6 +97,58 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(() => codexRelayFilesystemEntries(ws, ws)).toThrow(/relay sandbox profile refuses workspace/)
     expect(codexRelayFilesystemEntries(ws, codexRelayMxdRunDir()).filter(([path]) => path === codexRelayMxdRunDir()))
       .toEqual([[codexRelayMxdRunDir(), 'none']])
+  })
+
+  const accessOf = (entries: Array<[string, string]>, p: string): string | undefined => {
+    let best: [string, string] | undefined
+    for (const e of entries) {
+      if (e[0] !== p && !p.startsWith(e[0] === '/' ? '/' : e[0] + '/')) continue
+      if (e[0] === '/' && p === '/') { best = e; continue }
+      if (best === undefined || e[0].length >= best[0].length) best = e
+    }
+    return best?.[1]
+  }
+
+  it('CODEXRELAYCHANNELS1216: an agent folder under agents/ renders its whole .claude folder none; its own settings stay read', () => {
+    const agentWs = join(projectRoot!, 'agents', 'tg-agent')
+    const tg = join(agentWs, '.claude', 'channels', 'telegram')
+    mkdirSync(tg, { recursive: true })
+    writeFileSync(join(tg, '.env'), 'X=1\n')
+    writeFileSync(join(tg, 'access.json'), '{}')
+    writeFileSync(join(agentWs, '.claude', 'settings.json'), '{}')
+    writeFileSync(join(agentWs, 'agent-config.json'), '{}')
+    const entries = codexRelayFilesystemEntries(agentWs, home)
+    const dotClaude = join(agentWs, '.claude')
+    expect(entries).toContainEqual([dotClaude, 'none'])
+    expect(entries.some(([p]) => p === join(dotClaude, 'channels'))).toBe(false)
+    expect(accessOf(entries, dotClaude)).toBe('none')
+    expect(accessOf(entries, join(tg, '.env'))).toBe('none')
+    expect(accessOf(entries, join(tg, 'access.json'))).toBe('none')
+    expect(accessOf(entries, join(dotClaude, 'settings.json'))).toBe('none')
+    expect(accessOf(entries, join(agentWs, 'agent-config.json'))).toBe('read')
+    // A different name: a prefix match on .claude must not hide it.
+    expect(accessOf(entries, join(agentWs, '.claude-config'))).toBe('read')
+    expect(accessOf(entries, join(agentWs, 'notes.md'))).toBe('write')
+    const idx = entries.findIndex(([p]) => p === dotClaude)
+    expect(idx).toBeGreaterThan(entries.findIndex(([p]) => p === agentWs))
+    for (const n of ['agent-config.json', '.claude-config']) {
+      expect(idx).toBeGreaterThan(entries.findIndex(([p]) => p === join(agentWs, n)))
+    }
+    expect(renderCodexConfig(agentWs, servers, { ...opts, codexHome: home })).toContain(noneLine(dotClaude))
+  })
+
+  it('CODEXRELAYCHANNELS1216: a .claude that links out of the agent folder: the lexical and the physical .claude path are none', () => {
+    const agentWs = join(projectRoot!, 'agents', 'tg-agent')
+    mkdirSync(agentWs, { recursive: true })
+    const elsewhere = join(root, 'claude-elsewhere')
+    mkdirSync(join(elsewhere, 'channels', 'telegram'), { recursive: true })
+    writeFileSync(join(elsewhere, 'channels', 'telegram', '.env'), 'X=1\n')
+    symlinkSync(elsewhere, join(agentWs, '.claude'))
+    const entries = codexRelayFilesystemEntries(agentWs, home)
+    const physical = realpathSync(elsewhere)
+    expect(entries).toContainEqual([join(agentWs, '.claude'), 'none'])
+    expect(entries).toContainEqual([physical, 'none'])
+    expect(accessOf(entries, join(physical, 'channels', 'telegram', '.env'))).toBe('none')
   })
 
   it('T2 keeps entries stable when a missing home below a symlinked parent is created', () => {
@@ -159,6 +216,11 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(lines.filter(line => line === 'web_search="disabled"')).toHaveLength(1)
     expect(lines.filter(line => line === 'features.apps=false')).toHaveLength(1)
     expect(lines.filter(line => line === 'features.daemon_auto_start=false')).toHaveLength(1)
+  })
+
+  it('T5 the owner\'s web search switch renders "cached" once in overrides (CODEXWEBSEARCH1224)', () => {
+    const lines = renderCodexOverrides(ws, servers, { ...opts, codexHome: home, webSearch: true })
+    expect(lines.filter(line => line.startsWith('web_search'))).toEqual(['web_search="cached"'])
   })
 
   it('T6 scaffolds the hidden paths and accepts subsequent scaffold and preflight', () => {
@@ -279,7 +341,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(() => preflightCodexHome(home, ws, servers, 'seat', renderOpts)).not.toThrow()
     const sharedHome = join(root, 'shared')
     scaffoldCodexHome(sharedHome, ws, servers, 'overrides', renderOpts)
-    expect(readFileSync(join(ws, '.codex-overrides'), 'utf8')).toContain(`${JSON.stringify(sharedHome)}="none"`)
+    expect(readFileSync(codexLaunchFilePath(opts.agentName), 'utf8')).toContain(`${JSON.stringify(sharedHome)}="none"`)
     expect(() => preflightCodexHome(sharedHome, ws, servers, 'overrides', renderOpts)).not.toThrow()
   })
 
@@ -475,7 +537,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('D0480 names the install dotenv file in the inside-refusal message', () => {
     writeFileSync(join(projectRoot!, '.env'), '')
     expect(() => codexRelayFilesystemEntries(join(projectRoot!, '.env', 'sub'), home))
-      .toThrow('(store/, the Codex home, the mxd run dir, the install dotenv file, ~/.claude/channels or ~/.gmail-mcp)')
+      .toThrow("(store/, the Codex home, the mxd run dir, the install dotenv file, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp or another credential home)")
   })
 
   it('R1 refuses a workspace that is a hidden path, lexically or physically', () => {

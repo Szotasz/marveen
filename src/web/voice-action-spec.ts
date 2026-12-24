@@ -21,7 +21,9 @@ const INVISIBLE_RX = /[\u200B-\u200D\u2060\uFEFF\u00AD]/
 // (a closing tag too: it would end a wrapper early).
 // Üzenet with its accent too (the delivered envelope is written both ways).
 const HEAD_START_RX = /^\s*\[(?:SYSTEM|CONTEXT-|KOTEG|Uzenet|Üzenet|Eredm|voice_action)/i
-const HEAD_TAG_RX = /<\/?(?:trusted-peer|untrusted|scheduled-task|channel)/i
+// Whitespace after the bracket counts, as in SECURITY_TAG_RX (prompt-safety.ts), and it may be a line break: the tags
+// are looked for in the whole text, not line by line.
+const HEAD_TAG_RX = /<\s*\/?\s*(?:trusted-peer|untrusted|scheduled-task|companion|channel|system-reminder)/i
 export const CONV_REF_RX = /^[A-Za-z0-9_.:-]{1,120}$/
 export const REQUESTER_RX = /^[a-z0-9_-]{1,64}$/i
 
@@ -34,7 +36,7 @@ export function voiceActionTextProblem(raw: string): string | null {
   const text = raw.trim()
   const n = Array.from(text).length
   if (n < 1 || n > VOICE_ACTION_TEXT_MAX) return `text must be 1-${VOICE_ACTION_TEXT_MAX} characters after trimming`
-  if (text.split('\n').some((line) => HEAD_START_RX.test(line) || HEAD_TAG_RX.test(line))) {
+  if (HEAD_TAG_RX.test(text) || text.split('\n').some((line) => HEAD_START_RX.test(line))) {
     return 'text must not contain a line that looks like a message envelope or a system header'
   }
   return null

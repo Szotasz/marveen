@@ -116,6 +116,14 @@ describe('POST /api/agents: positive control', () => {
   })
 })
 
+describe('POST /api/agents: "always the newest" (MODELLATEST1223)', () => {
+  it('stores the choice itself, not the model it stands for today', async () => {
+    const r = await post({ name: 'char-latest', description: 'x', model: 'latest:sonnet' })
+    expect(r.pastBaseWrites).toBe(true)
+    expect(r.writes.find((c) => c[0] === 'writeAgentModel')?.[2]).toBe('latest:sonnet')
+  })
+})
+
 describe('POST /api/agents: the eight refusals, each alone (status and body), and nothing is written', () => {
   const refused = (r: Out, status: number, body: unknown) => {
     expect([r.status, r.body]).toEqual([status, body])

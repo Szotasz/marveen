@@ -217,4 +217,42 @@ describe('the binding in channel-monitor (source)', () => {
     expect(fn).toContain('respawnGraceMs: MARVEEN_POST_RESPAWN_GRACE_MS')
     expect(fn).toContain('lastRespawnAt: lastMainRespawnAt()')
   })
+  // SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary tells the owner relay whether it lives, from this probe.
+  it('hands the gromzo verdict, and only that one, to the owner relay', () => {
+    const fn = src.slice(src.indexOf('async function checkMainColistenChannels'), src.indexOf('function handleMarveenUp'))
+    // NOTIFYGROMZOFOLLOW1218 (1): a failure of the route is logged, never swallowed in silence.
+    expect(fn).toContain("onLiveness: (p, l) => { if (p === 'gromzo') void noteGromzoColistenLiveness(l).catch((err) => { logger.warn({ err }, 'gromzo co-listen liveness could not be applied (NOTIFY_GROMZO route)') }) },")
+  })
+  it('a main session with no claude marks the Gromzo relay not live, whatever the primary', () => {
+    expect(src).toMatch(/no claude, so no live Gromzo plugin either[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*setGromzoMainLive\(false\)\n/)
+  })
+})
+
+describe('runColistenCheck reports each probe verdict (SLACKNOTIFYGROMZO1218)', () => {
+  it('onLiveness gets every provider with the verdict its probe gave, alive, down and unknown alike', async () => {
+    const seen: Array<[ChannelProviderType, string]> = []
+    const verdict: Record<string, 'alive' | 'down' | 'unknown'> = { slack: 'down', gromzo: 'alive', discord: 'unknown' }
+    await runColistenCheck({
+      primary: 'telegram', extras: ['slack', 'gromzo', 'discord'] as ChannelProviderType[],
+      probe: (p) => verdict[p],
+      now: 0, lastRespawnAt: 0, respawnGraceMs: GRACE, state: new Map(),
+      alert: () => {}, log: () => {}, restart: async () => true, botName: 'Marveen',
+      onLiveness: (p, l) => { seen.push([p, l]) },
+    })
+    expect(seen).toEqual([['slack', 'down'], ['gromzo', 'alive'], ['discord', 'unknown']])
+  })
+  it('the probe runs once per provider: the callback sees the verdict the decision used', async () => {
+    let calls = 0
+    const seen: string[] = []
+    const actions = await runColistenCheck({
+      primary: 'telegram', extras: ['gromzo'] as ChannelProviderType[],
+      probe: () => (calls++ === 0 ? 'down' : 'alive'),
+      now: 0, lastRespawnAt: 0, respawnGraceMs: GRACE, state: new Map(),
+      alert: () => {}, log: () => {}, restart: async () => true, botName: 'Marveen',
+      onLiveness: (_p, l) => { seen.push(l) },
+    })
+    expect(calls).toBe(1)
+    expect(seen).toEqual(['down'])
+    expect(actions).toEqual(['wait'])
+  })
 })

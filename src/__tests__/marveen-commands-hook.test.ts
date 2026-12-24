@@ -294,6 +294,14 @@ describe('marveen-commands.py', () => {
     expect(text).toMatch(/adat: 2026-10-14 \d\d:\d\d, \d+ (órája|napja)/)
   })
 
+  it('/usage: a window the source does not carry is named, not left out (QUOTAAUTHHOST1222)', async () => {
+    const text = await usageWith({
+      claude: { ...CLAUDE_OK, source: 'mod', windows_not_seen: ['seven_day_opus', 'seven_day_sonnet'] },
+      codex: { ok: false, source: 'authoritative', error: 'x' },
+    })
+    expect(text).toMatch(/megújul: [^\n]+\n- Ebből a forrásból nem látszik: Fable\/Opus heti, Sonnet heti\n\nCodex:/)
+  })
+
   it('/usage: Codex ok:false is one short reason line, the Claude block is unchanged', async () => {
     const text = await usageWith({
       claude: CLAUDE_OK,

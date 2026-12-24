@@ -74,7 +74,80 @@ import unicodedata
 # resze es MEGMARAD -- csak a torzs esik ki. Enelkul (a) forditott
 # sorrendnel a torzs parancsnak latszott (FP), (b) a bevezeto sor
 # eldobasa a heredoc-taplalt VALODI kuldot vesztette volna el (FN).
-_HEREDOC = re.compile(r"(<<-?\s*'?(\w+)'?[^\n]*)\n.*?\n\2(?=\s|$)", re.S)
+# HEREDOCTAG1221: the line that ends a heredoc, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the
+# tag alone on its line, after <<- the tag after leading tabs only; a space before it or a blank after it is no end.
+# A looser end let a body continue as live commands the gate read as text. Twin of heredocEndRx in
+# email-send-gate.mjs and self-pace-gate.mjs; hooks/heredoc-end-cases.json binds them.
+def _heredoc_end_rx(tag: str, tabs: bool):
+    return re.compile(("^\t*" if tabs else "^") + re.escape(tag) + "$", re.M)
+
+
+# The heredoc openers: group 1 the intro (the operator to the end of its line), group 2 the dash of <<-, the tag in
+# group 3 (group 4 in _UV_HEREDOC_OPEN, whose quotes must pair).
+# The tag is the shell's whole word (Samu 49373): it ends only at a blank, a newline or a metacharacter.
+_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*'?(\w[^ \t\n;&|()<>'\"\\]*)'?[^\n]*)\n")
+_HEREDOC_TABS_OPEN = re.compile(r"(<<(-?)\s*['\"]?(\w[^ \t\n;&|()<>'\"\\]*)['\"]?[^\n]*)\n")   # Revizor 5939 P2 b
+_UV_HEREDOC_OPEN = re.compile(r"(<<(-?)\s*(['\"]?)(\w[^ \t\n;&|()<>'\"\\]*)\3[^\n]*)\n")
+
+
+class _Heredoc:
+    """One heredoc as _heredoc_matches finds it, read like a match: group(0) the operator to the end of its closing
+    tag, group(1) the intro, group(tag_as) the tag; start(), end(), end(1), string."""
+    __slots__ = ("string", "_start", "_end", "_groups")
+
+    def __init__(self, string, start, end, intro, tag, tag_as):
+        self.string, self._start, self._end = string, start, end
+        self._groups = {0: string[start:end], 1: intro, tag_as: tag}
+
+    def group(self, i=0):
+        return self._groups[i]
+
+    def start(self, i=0):
+        return self._start
+
+    def end(self, i=0):
+        return self._end if i == 0 else self._start + len(self._groups[1])
+
+
+def _heredoc_matches(cmd: str, opener=_HEREDOC_OPEN, tag_group: int = 3, tag_as: int = 2):
+    """The heredocs of a command, the body ending where the shell ends it (_heredoc_end_rx). An opener whose body never
+    ends is skipped, and the search goes on from the next character (as a regex scan would). Twin: heredocMatches."""
+    out, at = [], cmd.find("<<")
+    while at != -1:
+        if cmd.startswith("<<<", at):   # a here-string opens no heredoc
+            at = cmd.find("<<", at + 3)
+            continue
+        # Samu 49497: every << is read as a whole opener, or nothing is taken out from here on: an opener this reading
+        # does not know, a quote not closed after the tag, a tag word that goes on past what the opener read
+        m = opener.match(cmd, at)
+        if not m:
+            return out
+        lead = re.match(r"<<-?\s*(['\"]?)", m.group(1))
+        tag_end = at + lead.end() + len(m.group(tag_group))
+        if lead.group(1):
+            if cmd[tag_end:tag_end + 1] != lead.group(1):
+                return out
+            tag_end += 1
+        if tag_end < len(cmd) and cmd[tag_end] not in " \t\n;&|()<>":
+            return out
+        e = _heredoc_end_rx(m.group(tag_group), m.group(2) == "-").search(cmd, m.end())
+        if not e:
+            at = cmd.find("<<", at + 2)
+            continue
+        out.append(_Heredoc(cmd, at, e.end(), m.group(1), m.group(tag_group), tag_as))
+        at = cmd.find("<<", e.end())
+    return out
+
+
+def _heredoc_intros(cmd: str, opener=_HEREDOC_OPEN) -> str:
+    """The command with each heredoc's body and closing line taken out, its intro kept. Twin: heredocIntros."""
+    out, last = [], 0
+    for m in _heredoc_matches(cmd, opener):
+        out.append(cmd[last:m.start()] + m.group(1))
+        last = m.end()
+    return "".join(out) + cmd[last:]
+
+
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # KWSPLIT924: shell reserved words that put the NEXT word in command position.
 # The segmenter splits on operators only, so `if true; then sendmail x; fi`
@@ -168,6 +241,15 @@ def _mail_prog_sends(rest) -> bool:
 _SENDPY = re.compile(r"^send\.py$", re.I)
 # SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13t) is the same python.
 _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
+# REPOMAILSEND930: the Bash-side recognition only looked at the names above, so an
+# install's own mail script run as `python3 scripts/gmail.py send --to ...` passed
+# BOTH gates (measured 2026-09-30 on an install, before such a command existed).
+# A script whose name says mail/smtp is a sender when its FIRST positional
+# argument is the `send` subcommand. The strict anchor is on purpose: `gmail.py
+# search ...` reads and `gmail-draft.py new ...` makes a draft, and those must not
+# be blocked -- the draft path exists so the right to send stays with the owner.
+# Twin: REPO_MAILPY in scripts/email-send-gate.mjs (same cases in send-invocation-cases.json).
+_REPO_MAILPY = re.compile(r"^[a-z0-9_-]*(mail|smtp)[a-z0-9_-]*\.(py|mjs|js|ts)$", re.I)
 # A ket kapu (ez + scripts/email-send-gate.mjs) SZANDEKOSAN azonos
 # felismeres-szemantikat visel, es ezt kozos eset-lista orzi
 # (send-invocation-cases.json + konformancia-teszt): a divergencia
@@ -588,7 +670,7 @@ def _mask_subshell_markers(cmd: str) -> str:
 def _segments_tokens(cmd: str):
     """[[token, ...], ...] szegmensenkent -- quote-tudatosan, poziciot orizve."""
     import shlex
-    lex = shlex.shlex(_mask_subshell_markers(_HEREDOC.sub(r"\1", cmd)),
+    lex = shlex.shlex(_mask_subshell_markers(_heredoc_intros(cmd)),
                       posix=True, punctuation_chars="();|&")
     lex.whitespace_split = True
     lex.commenters = ""  # MAINGATENLCOMMENT1104: the mask drops comments as bash does; shlex's would not
@@ -1487,6 +1569,14 @@ def _head_is_send(toks, depth: int) -> bool:
     if _UNDECIDABLE_PATH.search(toks[0]) and (_undecidable_recipient_sends(rest) or (
             script is not None and _SENDPY.match(_basename(script)) and any(_recipient_flag(t) for t in rest))):
         return True
+    # an install's own mail script with the `send` subcommand (REPOMAILSEND930)
+    if any(_REPO_MAILPY.match(c) for c in candidates):
+        positional = [t for t in rest if not t.startswith("-")]
+        # After a runner the first positional is the script itself, not the subcommand.
+        if positional and _REPO_MAILPY.match(_basename(positional[0])):
+            positional = positional[1:]
+        if positional and positional[0].lower() == "send":
+            return True
     # graph-mail kimeno alparanccsal (tsx/node runner utan is)
     if any(_GRAPHMAIL.match(_basename(t)) for t in toks) and "send" in rest:
         return True
@@ -2036,7 +2126,7 @@ def _written_then_run(cmd: str, written: dict, depth: int) -> bool:
 
 def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
     written = {}
-    for m in _HEREDOC.finditer(cmd):
+    for m in _heredoc_matches(cmd):
         opener = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
         w = _HEREDOC_REDIRECT.search(opener)
         if w:
@@ -2350,36 +2440,37 @@ def _bash_pre(cmd: str) -> str:
     """Revizor 5927 L1-L3: the command with its heredoc bodies taken out (_HEREDOC, as the tokenizer does) and its
     comments dropped by bash's rule (_strip_comments_bash), BEFORE any other added scanner runs: an apostrophe in
     `# it's` or in a heredoc line then cannot open a quote for them. Twin: bashPre."""
-    pre = _HEREDOC_TABS.sub(r"\1", cmd) if "<<" in cmd else cmd
+    pre = _heredoc_intros(cmd, _HEREDOC_TABS_OPEN) if "<<" in cmd else cmd
     return _strip_comments_bash(pre) if "#" in pre else pre
 
 
 # Revizor 5939 P2 b: a `<<-` heredoc ends at its delimiter after leading tabs; taking a body out a line early only adds
 # command text, so the tabs are allowed for `<<` too in this reading
-_HEREDOC_TABS = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*)\n.*?\n\t*\2(?=\s|$)", re.S)
 
 
 def _subst_bodies(plain) -> list:
     """KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text: inside double quotes (M1),
     of every plain reading and of its _bash_pre, and inside an unquoted heredoc body (J14)."""
     out = []
-    for p in plain:
-        for src in dict.fromkeys((p, _bash_pre(p))):
-            out += _dq_subst_bodies(src)
-        out += _heredoc_subst_bodies(p)
+    # F21 (Samu 49796): with the case patterns read, and with every `)` counted; a send in either reading is a send
+    for read_cases in (True, False):
+        for p in plain:
+            for src in dict.fromkeys((p, _bash_pre(p))):
+                out += _dq_subst_bodies(src, read_cases)
+            out += _heredoc_subst_bodies(p, read_cases)
     return list(dict.fromkeys(out))
 
 
 _HEREDOC_QUOTED = re.compile(r"<<-?\s*['\"\\]")
 
 
-def _heredoc_subst_bodies(cmd: str) -> list:
+def _heredoc_subst_bodies(cmd: str, read_cases: bool) -> list:
     """Revizor 5927 M2 (J14): in an UNQUOTED heredoc body bash expands $( ) and `...`, so their bodies run; quotes in
     the body are plain text there. Twin: heredocSubstBodies."""
     if "<<" not in cmd:
         return []
     out = []
-    for m in _HEREDOC.finditer(cmd):
+    for m in _heredoc_matches(cmd):
         if _HEREDOC_QUOTED.search(m.group(1)):
             continue
         body = m.group(0)[len(m.group(1)) + 1:]
@@ -2389,7 +2480,7 @@ def _heredoc_subst_bodies(cmd: str) -> list:
                 i += 2
                 continue
             if body.startswith("$(", i):
-                j = _dq_close_paren(body, i + 2)
+                j = _dq_close_paren(body, i + 2, read_cases)
                 out.append(body[i + 2:j])
                 i = j + 1
                 continue
@@ -2404,8 +2495,46 @@ def _heredoc_subst_bodies(cmd: str) -> list:
     return out
 
 
-def _dq_close_paren(cmd: str, i: int) -> int:
+# F21: twins of DQ_CASE_WORD, DQ_CMD_POS, DQ_ESAC_AFTER and dqCaseWord
+_DQ_CASE_WORD = re.compile(r"(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))")
+_DQ_CMD_POS = re.compile(r"(?:^|[;&|({!\n)]|(?:^|[\s;&|(){}])(?:if|then|else|elif|do|while|until|time|coproc|always|\{)"
+                         r"|(?:^|[\s;&|(){}])[A-Za-z_][A-Za-z0-9_]*\+?=\S*)[ \t]*\Z")
+_DQ_ESAC_AFTER = re.compile(r"(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*\Z")
+
+
+def _dq_case_word(cmd: str, i: int, depth: int, cases: list) -> None:
+    m = _DQ_CASE_WORD.match(cmd, i)
+    if not m:
+        return
+    w = m.group(0)
+    top = cases[-1] if cases and cases[-1]["depth"] == depth else None
+    before = cmd[max(0, i - 4096):i]
+    if w == "case":
+        if _DQ_CMD_POS.search(before):
+            cases.append({"depth": depth, "end": None, "groups": 0})
+    elif top is None:
+        return
+    elif top["end"] is None:
+        if w == "in":
+            top["end"] = "esac"
+        elif w == "{":
+            top["end"] = "}"
+    elif w == "esac":
+        if top["end"] == w and (_DQ_CMD_POS.search(before) or _DQ_ESAC_AFTER.search(before)):
+            cases.pop()
+    elif top["end"] == "}" and w == "{":
+        if _DQ_CMD_POS.search(before):
+            top["groups"] += 1
+    elif top["end"] == "}" and w == "}":
+        top["groups"] -= 1
+        if top["groups"] < 0:
+            cases.pop()
+
+
+def _dq_close_paren(cmd: str, i: int, read_cases: bool) -> int:
+    # F21: a `)` that ends a case pattern does not end the substitution (twin: dqCloseParen)
     depth, q, n = 1, None, len(cmd)
+    cases = []
     while i < n:
         ch = cmd[i]
         if q:
@@ -2424,14 +2553,19 @@ def _dq_close_paren(cmd: str, i: int) -> int:
         elif ch == "(":
             depth += 1
         elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i
+            while cases and cases[-1]["depth"] > depth:
+                cases.pop()
+            if not cases or not cases[-1]["end"] or cases[-1]["depth"] != depth:
+                depth -= 1
+                if depth == 0:
+                    return i
+        elif read_cases:
+            _dq_case_word(cmd, i, depth, cases)
         i += 1
     return n
 
 
-def _dq_subst_bodies(cmd: str) -> list:
+def _dq_subst_bodies(cmd: str, read_cases: bool) -> list:
     """KNOWNLIMITS1127 (M1): the bodies of the $( ) and `...` substitutions that stand inside double quotes (bash runs
     them; the tokenizers kept them as quoted text). Twin: dqSubstBodies."""
     if '"' not in cmd or ("$(" not in cmd and "`" not in cmd):
@@ -2457,7 +2591,7 @@ def _dq_subst_bodies(cmd: str) -> list:
             i += 1
             continue
         if cmd.startswith("$(", i):   # `$((` too: when it is no arithmetic, bash runs it as a substitution
-            j = _dq_close_paren(cmd, i + 2)
+            j = _dq_close_paren(cmd, i + 2, read_cases)
             out.append(cmd[i + 2:j])
             i = j + 1
             continue
@@ -2879,6 +3013,8 @@ _BUN_QUIET_SUBS = {"install", "i", "add", "a", "remove", "rm", "update", "pm", "
                    "link", "unlink", "outdated", "publish", "patch", "patch-commit", "info", "why", "audit",
                    "completions", "repl"}
 _NPX_RUNNERS = {"tsx", "ts-node", "node"}
+# -i / --interactive makes these run the first script word instead of the -e / -p code (node 22.22.2, ts-node 10.9.2)
+_INTERACTIVE_RUNNERS = {"node", "nodejs", "tsx", "ts-node"}
 _REDIR_OP = re.compile(r"^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)$")
 _REDIR_ATTACHED = re.compile(r"^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)\S")
 
@@ -2908,6 +3044,27 @@ def _npx_bin(word) -> str:
 
 def _runtime_args(prog_in, rest_in, nested=0):
     """What a JS runtime command line loads and runs (the JS twin's runtimeArgs, key for key)."""
+    # node and nodejs drop the value of --print=<value> and read the option as a bare --print (measured on node
+    # 22.22.2): the next word is then its code unless it is an option, and the options after that word are read too.
+    # The older reading (the value is the code, the next word ends the options) is judged as well, so no verdict gets
+    # laxer: the result is the union of both, and a disagreement on test mode (it changes how scripts are judged) is
+    # undecidable.
+    a = _runtime_args_reading(prog_in, rest_in, nested, True)
+    if _basename(prog_in) not in ("node", "nodejs") or not any(w.startswith("--print=") for w in rest_in):
+        return a
+    b = _runtime_args_reading(prog_in, rest_in, nested, False)
+    for k in ("scripts", "code", "shell", "preloads", "env_files", "run_names", "configs"):
+        a[k] += b[k]
+    if b["undecidable"] and not a["undecidable"]:
+        a["undecidable"] = True
+        a["why"] = b["why"]
+    if a["multi"] != b["multi"] and not a["undecidable"]:
+        a["undecidable"] = True
+        a["why"] = "the readings of --print=<value> disagree on --test"
+    return a
+
+
+def _runtime_args_reading(prog_in, rest_in, nested, value_as_code):
     prog = _basename(prog_in)
     rest = _without_redirections(rest_in)
     out = {"scripts": [], "multi": False, "code": [], "shell": [], "preloads": [], "env_files": [], "run_names": [],
@@ -2922,7 +3079,7 @@ def _runtime_args(prog_in, rest_in, nested=0):
         return out
 
     sub = None
-    eval_given = print_mode = check_only = False
+    eval_given = print_mode = check_only = interactive = print_code = False
     i = 0
     positionals = []
     while i < len(rest):
@@ -2968,6 +3125,8 @@ def _runtime_args(prog_in, rest_in, nested=0):
             kind = "b"
         if kind is None:
             return stop("unknown option " + name)
+        if name in ("-i", "--interactive") and prog in _INTERACTIVE_RUNNERS:
+            interactive = True
         # a V8 flag reads its value only after `=`; without one node stops before anything runs, so nothing is lost
         if kind == "eq":
             if eq < 0:
@@ -2990,9 +3149,18 @@ def _runtime_args(prog_in, rest_in, nested=0):
                 check_only = True
             if kind == "print":
                 print_mode = True
+                # measured (tsx 4.21.0): tsx takes the value of --print=<value> as its code (the only reading
+                # _runtime_args asks of it); node and nodejs drop it and read a bare --print (see _runtime_args). The
+                # value is judged as code in both readings.
                 if eq > 0:
                     out["code"].append(t[eq + 1:])
+                if eq > 0 and value_as_code:
                     eval_given = True
+                # measured (node 22.22.2): -p / --print takes the next word as its code unless that word is an option
+                elif i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+                    out["code"].append(rest[i + 1])
+                    print_code = True
+                    i += 1
             if kind == "denyb":
                 return stop(name + " loads a file this gate does not read")
             i += 1
@@ -3050,13 +3218,17 @@ def _runtime_args(prog_in, rest_in, nested=0):
         if b in _NPX_RUNNERS and nested < 2:
             out["inner"] = (b, positionals[1:])
         return out
-    # -e / --eval: the words after it are the code's arguments, nothing more runs; -p alone runs its first word as code
-    if eval_given or check_only:
+    # -e / --eval and -p <code>: the words after them are the code's arguments, nothing more runs
+    # with -i / --interactive the first script word runs instead of the code (measured on node 22.22.2, ts-node 10.9.2)
+    if check_only or (eval_given and not interactive):
         return out
-    if print_mode and prog != "ts-node":
-        if positionals:
-            out["code"].append(positionals[0])
+    # a bare -p / --print (an option or `--` follows it) has no code: node, nodejs and tsx run the first script word
+    # as a script, as without it (measured on node 22.22.2), so only -p <code> stops here; the word is still judged as
+    # code too, as before, so no verdict gets laxer
+    if print_mode and print_code and not interactive:
         return out
+    if print_mode and not interactive and positionals:
+        out["code"].append(positionals[0])
     if out["multi"] or (prog == "deno" and sub in _DENO_FILES_SUBS) or (prog == "bun" and sub == "test"):
         out["multi"] = True
         out["scripts"] += [w for w in positionals if w != "-" and not w.startswith("-")]
@@ -3773,9 +3945,9 @@ def _python_module(rest):
 
 # JSCDSEND1104 (Samu 69538 / 69623): a run is ADDRESSED when the command names a recipient: --to / --cc / --bcc (any
 # value) or an e-mail address anywhere in it. The two gates differ HERE, and only here:
-#   - the sub-agent gate (email-send-gate.mjs, a hard deny) calls the fail-closed branches (an undecidable cd or -m, a
-#     missing or unreadable script) a send only on an addressed run, or a developer's `cd $WT && python3 -m pytest`
-#     would be refused; an undecidable SCRIPT PATH is a send there on every run too (ISSUE2582, Samu 72403);
+#   - the sub-agent gate (email-send-gate.mjs, a hard deny) calls the fail-closed branches (a missing or unreadable
+#     script) a send only on an addressed run; an undecidable SCRIPT PATH (ISSUE2582, Samu 72403) and an undecidable
+#     cd before a relative script or -m (MAILGATEBASHC1209) are a send there on every run too;
 #   - this gate (the main agent's approval gate) keeps them fail-closed on every run: it guards the owner's real mail,
 #     a script can carry the address inside, and the cost of a false positive is an approval request, not a denial.
 # A READABLE sender is a send on both. script-run-cases.json holds both expected verdicts per row (main / sub).
@@ -4151,7 +4323,6 @@ def draft_isolation_hint(cmd: str, cwd, read_script=None) -> bool:
 #     inside their command (the tokenizer would cut the command at the `&`).
 # Not producers (so a pipe from them stays out of the class): any other program and a cat with a file operand.
 _UNVERIFIABLE_HINT = re.compile(r"<<|<\(|=\(|xargs|parallel|\||\$\(|`")
-_UV_HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*)\n(?:.*?\n)?\3(?=\s|$)", re.S)
 _UV_MARK = re.compile(r"^__GATE(HEREDOC|PROCSUBST)(\d+)__$")
 _UV_PIPE_OUT, _UV_PIPE_IN = "__GATEPIPEOUT__", "__GATEPIPEIN__"
 _UV_GROUP_OPEN, _UV_GROUP_CLOSE = "__GATEGROUPOPEN__", "__GATEGROUPCLOSE__"
@@ -4187,7 +4358,11 @@ def _uv_mark(cmd: str, texts: list) -> str:
         head = re.match(r"<<-?\s*(['\"]?)\w+\1", m.group(1))
         sep = "" if re.search(r"(?:^|[\s;&|(])\d+$", m.string[:m.start()]) else " "   # `0<<TAG` keeps its fd
         return f"{sep}<< __GATEHEREDOC{len(texts) - 1}__" + m.group(1)[head.end():]
-    cmd = _UV_HEREDOC.sub(heredoc, cmd)
+    parts, last = [], 0
+    for m in _heredoc_matches(cmd, _UV_HEREDOC_OPEN, 4, 3):
+        parts.append(cmd[last:m.start()] + heredoc(m))
+        last = m.end()
+    cmd = "".join(parts) + cmd[last:]
     out, q, i, n = [], None, 0, len(cmd)
     parens = []   # "s" for an open `$(`, "g" for a group `(`: which `)` closes a group
     scans = 0     # substitution scans after eval / -c, each up to the end of the command: bounded
@@ -4321,21 +4496,19 @@ def _uv_subst_arg(out) -> bool:
 def _uv_close_paren(s: str, j: int) -> int:
     """the index after the `)` that closes a `(` opened right before index j (quote-aware as the process
     substitution scan above); -1 when it is not closed"""
-    depth, iq, n = 1, None, len(s)
-    while j < n and depth > 0:
-        c = s[j]
-        j += 1
+    depth, iq = 1, None
+    for m in re.compile("['\"()]").finditer(s, j):
+        c = m[0]
         if iq:
             if c == iq:
                 iq = None
-            continue
-        if c in "'\"":
+        elif c in "'\"":
             iq = c
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-    return j if depth == 0 else -1
+        else:
+            depth += 1 if c == "(" else -1
+            if depth == 0:
+                return m.end()
+    return -1
 
 
 def _uv_produced_text(inner):
@@ -4784,7 +4957,7 @@ def unverifiable_send_construction(cmd: str, cwd=None, _depth: int = 0) -> bool:
 #   - the use comes AFTER the assignment and is a plain `$D` / `${D}`, unquoted or double-quoted, and is not followed
 #     by `:`, `[` or `(` (zsh reads `$D:h` as a modifier and `$D[1]` as a subscript); `'$D'` and `\$D` are the
 #     literal text, `${D%x}` and the like are not filled in;
-#   - a `cd $D` / `pushd $D` word is left alone (_assigned_cd_dirs has its own, older rule for it).
+#   - a `cd $D` / `pushd $D` word is bound only when the value is absolute and the use starts the word (CDABSBIND).
 # Heredoc bodies are not touched (B below judges a body only when the shell does not expand it). The JS twin
 # (email-send-gate.mjs :: bindLiteralVars) does the same; script-run-cases.json binds the two.
 # Samu 72415 (measured on 7 days of the fleet's sub-agent calls): a `for` anywhere switched the binding off, and
@@ -4802,7 +4975,7 @@ _BIND_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z_0-9]*)(\[[^\]]*\])?(\+?)=")
 
 def _heredoc_body_spans(cmd: str):
     """The (start, end) of every heredoc body in `cmd` (the text between the opener line and the closing tag)."""
-    return [(m.end(1) + 1, m.end() - len(m.group(2))) for m in _HEREDOC.finditer(cmd)]
+    return [(m.end(1) + 1, m.end() - len(m.group(2))) for m in _heredoc_matches(cmd)]
 
 
 def _bind_scan(cmd: str):
@@ -5074,11 +5247,13 @@ def _bind_literal_vars(cmd: str) -> str:
         for k, w in enumerate(words):
             prev = words[k - 1]["text"] if k else None
             prev2 = words[k - 2]["text"] if k > 1 else None
-            if prev in ("cd", "pushd") or (prev == "--" and prev2 in ("cd", "pushd")):
-                continue
+            at_cd = prev in ("cd", "pushd") or (prev == "--" and prev2 in ("cd", "pushd"))
             for name, start, end in w["refs"]:
                 b = binds.get(name)
                 if b is None or idx <= b[0]:
+                    continue
+                # CDABSBIND: a cd target only when the value is absolute (no CDPATH) and the use starts the word
+                if at_cd and not (b[1].startswith("/") and re.match(r'^"?\$\{?' + re.escape(name) + r'(?![A-Za-z0-9_])', w["text"])):
                     continue
                 if b[2] and any(segs[j]["sep_after"] != "&&" for j in range(b[0], idx)):
                     continue
@@ -5218,7 +5393,7 @@ def _written_scripts(cmd: str, cwd):
     """ISSUE2582 (B): {absolute path: heredoc body} for the scripts this command writes and then runs (see above)."""
     out = {}
     has_cd = bool(re.search(r"(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)|(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)", cmd))
-    for m in _HEREDOC.finditer(cmd):
+    for m in _heredoc_matches(cmd):
         line_start = cmd.rfind("\n", 0, m.start()) + 1
         opener = cmd[line_start:m.end(1)]
         w = _WRITTEN_OPENER.match(opener)
@@ -5536,7 +5711,7 @@ def _flat_addressed_run_sends(cmd: str, cwd, read_script, depth, cmd_words) -> b
     judged once more with every substitution as one undecidable word -- on the same base the segmenter reads, without
     heredoc bodies and comments (Revizor 4111 L1: an apostrophe in a comment or a heredoc body flipped the flattener
     into quote mode) -- but ONLY the runs that carry an address: an unaddressed `python3 $(...)/x.py` keeps its verdict."""
-    base = _strip_shell_comments(_HEREDOC.sub(r"\1", cmd))
+    base = _strip_shell_comments(_heredoc_intros(cmd))
     flat = flatten_substitutions(base)
     if flat == base:
         return False
@@ -6271,9 +6446,17 @@ def strip_for_name(text: str) -> str:
     return NAME_MASK.sub(" ", text)
 
 
+# HUMARKWORD1215: a marker counts only at the START of a word. Plain substring matching read German as Hungarian:
+# "meinem"/"einem" contain "nem", "damit" contains "ami" and "amit", so a German customer mail reached 3 markers, the
+# accent audit started, and the German "es" was blocked as an accentless "és" (live case 2026-12-15, a German reply
+# draft). Hungarian inflects with suffixes, so a word-start match keeps "vannak", "kellene", "amitol", "nemcsak";
+# it only drops hits buried inside a foreign word. It never adds a hit the substring rule did not already give.
+_HU_MARKER_RES = [re.compile(r"(?<![^\W\d_])" + re.escape(m)) for m in HU_MARKERS]
+
+
 def is_hungarian(text: str) -> bool:
     low = text.lower()
-    return sum(1 for m in HU_MARKERS if m in low) >= 3
+    return sum(1 for r in _HU_MARKER_RES if r.search(low)) >= 3
 
 
 # GATETG816 (2026-08-16, Marveen merese): az is_hungarian() funkcionalis szavakra
@@ -6285,8 +6468,8 @@ def is_hungarian(text: str) -> bool:
 # vizsgalatra. Az alabbi kizaras CSAK a triggerre vonatkozik: ha a szoveg mas
 # uton magyarnak bizonyult, ezek a talalatok is jelentesre kerulnek -- de egyedul
 # nem ranthatnak be egy angol szoveget az auditba ("the all-new level editor").
-# KNOWN LIMIT (KAPUES1018, 2026-10-18): so a Hungarian text with fewer than 3 DISTINCT HU_MARKERS words (substring
-# matches count), and without any ACCENTLESS word that is NOT listed here, can pass with an accentless "es", whatever
+# KNOWN LIMIT (KAPUES1018, 2026-10-18): so a Hungarian text with fewer than 3 DISTINCT HU_MARKERS words (a marker
+# counts at word start, HUMARKWORD1215), and without any ACCENTLESS word that is NOT listed here, can pass with an accentless "es", whatever
 # its length (the >200-letter ratio branch also runs only once the audit has started). Measured size: of 267
 # Hungarian sentences with one "és" -> "es" mutation, the gate lets 206 through. Measured and pinned case:
 # "Örülünk, hogy jöttök, es nem sietünk." -> exit 0 (2 markers: hogy, nem); with "már" (a 3rd marker) the same text
@@ -6506,15 +6689,141 @@ def http_channel_gate(cmd: str) -> None:
     sys.exit(0)
 
 
-def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
+# TEAMSCOPYGATE2-1218: the Adaptive Card keys whose string value the recipient reads (TextBlock and TextRun text,
+# FactSet title/value, Action title, Input label/placeholder/value, ChoiceSet choice title, fallback/alt/error text).
+# TEAMSCOPYGATE3-1218: plus an action's tooltip (schema 1.5: "displayed to the end user as they hover"). Measured on
+# the official schemas (microsoft/AdaptiveCards schemas/1.5.0 and 1.6.0): no other string key is shown text.
+# The subtrees under TEAMS_CARD_HIDDEN never reach the screen: submit data, the msteams mention entities (their text
+# repeats the body's <at> mention) and the automatic refresh action. Only object-valued keys are listed: a string
+# value (url, id, type, style) is skipped anyway, because it is not in TEAMS_CARD_SHOWN. `authentication` is read on
+# purpose: its text and button titles are shown on the sign-in prompt.
+# Keys are compared lowercased (TEAMSCOPYGATE3-1218): the JS renderer reads them case-exact, a Teams client was not
+# measured, so "Text" is read too (the loud side).
+TEAMS_CARD_SHOWN = frozenset({"text", "title", "value", "label", "placeholder", "fallbacktext", "alttext",
+                              "errormessage", "tooltip"})
+TEAMS_CARD_HIDDEN = frozenset({"data", "msteams", "refresh"})
+# TEAMSCOPYGATE3-1218: where `value` is a raw value, not shown (schema: Input.Choice "The raw value for the choice",
+# ChoiceSet/Toggle the selected choice or valueOn/valueOff, Date/Time a YYYY-MM-DD / HH:MM): an accentless multi-word
+# choice value would otherwise block the send. A FactSet fact's and an Input.Text's value are shown and still read.
+TEAMS_CARD_RAW_VALUE_TYPES = frozenset({"input.choice", "input.choiceset", "input.toggle", "input.date", "input.time"})
+
+
+def _teams_card_texts(node, out: list, depth: int = 0, raw_value: bool = False, fact: bool = False) -> None:
+    """The shown strings of an Adaptive Card. A RichTextBlock's inlines may be bare strings: read as text. Past a
+    depth of 64 the rest is read as it is (the loud side), so a deep card cannot hide text from the gate.
+    raw_value: the node is an element of a ChoiceSet's `choices`, whose `value` is not shown.
+    fact: the node is an element of a FactSet's `facts`, whose `value` is shown whatever its own `type` says
+    (Samu's #3632 review: a fact marked "type": "Input.Time" must not hide its value)."""
+    if depth > 64:
+        out.append(str(node))
+        return
+    if isinstance(node, dict):
+        typ = node.get("type")
+        if not fact and isinstance(typ, str) and typ.lower() in TEAMS_CARD_RAW_VALUE_TYPES:
+            raw_value = True
+        for k, v in node.items():
+            kl = k.lower() if isinstance(k, str) else k
+            if kl in TEAMS_CARD_HIDDEN:
+                # Iris's #3631 review: a button's data.dialog (the plugin's task/fetch dialog) opens its card under its
+                # title for the person who clicks: only that documented shape of the data subtree is read.
+                if kl == "data" and isinstance(v, dict):
+                    for dk, dialog in v.items():
+                        if isinstance(dk, str) and dk.lower() == "dialog" and isinstance(dialog, dict):
+                            for ck, cv in dialog.items():
+                                ckl = ck.lower() if isinstance(ck, str) else ck
+                                if ckl == "title" and isinstance(cv, str) and cv.strip():
+                                    out.append(cv)
+                                elif ckl == "card":
+                                    _teams_card_texts(cv, out, depth + 1)
+                continue
+            if kl == "value" and raw_value:
+                continue
+            if kl in TEAMS_CARD_SHOWN and isinstance(v, str):
+                if v.strip():
+                    out.append(v)
+            elif kl == "inlines" and isinstance(v, (list, tuple)):
+                for i in v:
+                    if isinstance(i, str):
+                        if i.strip():
+                            out.append(i)
+                    else:
+                        _teams_card_texts(i, out, depth + 1)
+            elif kl == "facts" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, fact=True)
+            elif kl == "choices" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, raw_value=True)
+            elif isinstance(v, (dict, list, tuple)):
+                _teams_card_texts(v, out, depth + 1)
+    elif isinstance(node, (list, tuple)):
+        for i in node:
+            _teams_card_texts(i, out, depth + 1)
+
+
+def teams_extra_texts(tool_input: dict) -> list:
+    """TEAMSCOPYGATE2-1218: what a Teams send shows the recipient beyond text/caption/question/options (measured on
+    claude-channel-teams 0d8f64ca): the reply card and the per-person user_cards, and the citations (name, abstract,
+    keywords). A value of an unexpected shape is read as it is (the loud side), never skipped. The send_file name is
+    shown on its card too, but it is NOT read: a file name is an identifier, and an accentless one (szamla-2026.pdf)
+    is the usual, deliberate form, which the accent rule would block (measured)."""
+    got = []
+    # TEAMSCOPYGATE3-1218: create_planner_task's title, description and checklist titles and create_channel's
+    # description are prose people read in Planner and on the channel (no reply tool carries these keys). A channel's
+    # name is not read: at most 50 characters, an identifier like a file name.
+    got += [str(tool_input[f]) for f in ("title", "description") if tool_input.get(f)]
+    checklist = tool_input.get("checklist")
+    if isinstance(checklist, (list, tuple)):
+        got += [s for s in (str(c) for c in checklist) if s.strip()]
+    elif checklist:
+        got.append(str(checklist))
+    card = tool_input.get("card")
+    if isinstance(card, (dict, list, tuple)):
+        _teams_card_texts(card, got)
+    elif card:
+        got.append(str(card))
+    user_cards = tool_input.get("user_cards")
+    if isinstance(user_cards, (list, tuple)):
+        for uc in user_cards:
+            if isinstance(uc, dict) and isinstance(uc.get("card"), (dict, list, tuple)):
+                _teams_card_texts(uc["card"], got)
+            elif uc:
+                got.append(str(uc))
+    elif user_cards:
+        got.append(str(user_cards))
+    citations = tool_input.get("citations")
+    if isinstance(citations, (list, tuple)):
+        for c in citations:
+            if isinstance(c, dict):
+                got += [str(c[f]) for f in ("name", "abstract") if c.get(f)]
+                kw = c.get("keywords")
+                if isinstance(kw, (list, tuple)):
+                    got += [str(k) for k in kw if str(k).strip()]
+                elif kw:
+                    got.append(str(kw))
+            elif c:
+                got.append(str(c))
+    elif citations:
+        got.append(str(citations))
+    return got
+
+
+def collect_channel_body(tool_input: dict, unescape_mdv2: bool, label: str = "") -> str:
     """Text of a channel reply. GATEDISCORD905: both the Telegram and the
     Discord reply tool put the prose in `text` (schema-checked, not guessed);
     `caption`/`message` stay in the list because they cost nothing and a
     missed field here is a SILENT ZERO -- empty text exits 0, i.e. fail-open.
     Only Telegram's MarkdownV2 escapes get undone: on Discord a backslash is
     a literal the author wrote, not gate noise."""
-    fields = ("text", "caption", "message")
+    # `question` is the Teams create_poll prompt (REVFOLLOW3564T65 (3)).
+    fields = ("text", "caption", "message", "question")
     got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
+    # The Teams create_poll answers are shown on the card as button titles: read like the buttons below.
+    options = tool_input.get("options")
+    if isinstance(options, (list, tuple)):
+        got += [s for s in (str(o) for o in options) if s.strip()]
+    elif options:
+        got.append(str(options))
     # c67f5f34: the Telegram reply tool's one-tap answer buttons (a Marveen patch
     # of the plugin, scripts/patch-telegram-plugin.py) are outgoing text too: the
     # tapped label is what the recipient sees and sends back. A label this gate
@@ -6530,6 +6839,12 @@ def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
                             for b in buttons) if s.strip()]
     elif buttons:
         got.append(str(buttons))
+    if label == "Teams":
+        got += teams_extra_texts(tool_input)
+    # GROMZODECISIONCOPYGATE1218: the gromzo-channel decision_post card shows its title and body (its options are read
+    # above); class, reply_to, listed and to are not prose and are not read. A reply carries neither key.
+    if label == "Gromzo":
+        got += [str(tool_input[f]) for f in ("title", "body") if tool_input.get(f)]
     joined = "\n".join(got)
     return MDV2_ESCAPE.sub(r"\1", joined) if unescape_mdv2 else joined
 
@@ -6541,7 +6856,7 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
     than a slipped accent. A FOUND problem still blocks (exit 2): that is the
     gate's whole point."""
     try:
-        text = collect_channel_body(tool_input, unescape_mdv2)
+        text = collect_channel_body(tool_input, unescape_mdv2, label)
         if not text.strip():
             sys.exit(0)  # files-only reply or empty text: nothing to audit
         # GATECOPY827: a masolhato kodblokk CSAK markdownv2 modban lesz
@@ -7005,6 +7320,23 @@ def main():
         # Discord: a backslash is a literal the author typed, so no MarkdownV2
         # unescaping.
         channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
+    if re.search(r"teams.*__(reply|edit_message|create_poll|dm_member|post_to_channel|send_file|send_activity_notification|status_update|create_planner_task|create_channel)$", tool, re.I):
+        # REVFOLLOW3564T65 (3): the Teams send tools had no matcher and no branch here, so no Teams text was
+        # audited. create_poll carries its text in question and options (read by collect_channel_body). Teams
+        # markdown is like Slack's: no MarkdownV2 unescaping.
+        # TEAMSCOPYGATE2-1218: dm_member and post_to_channel send `text`, send_file its `caption` (the file name is
+        # not read); the reply card, user_cards and citations are read too (teams_extra_texts).
+        # TEAMSCOPYGATE3-1218: send_activity_notification (the activity feed) and status_update (the 1:1 progress
+        # line) send `text`; create_planner_task and create_channel their prose fields (teams_extra_texts).
+        channel_gate(tool_input, "Teams", unescape_mdv2=False)  # exits; never falls through
+    if re.search(r"gromzo.*__(reply|decision_post)$", tool, re.I):
+        # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before
+        # mxd sends (routes/gromzo-relay.ts), with the text as a channel reply's. Gromzo text is plain: no
+        # MarkdownV2 unescaping.
+        # GROMZOCOPYGATE1218: a Claude agent's gromzo-channel reply (mcp__plugin_gromzo-channel_gromzo__reply) comes here
+        # through its PreToolUse matcher; its reply_to is an opaque room handle and placement a fixed word: not read.
+        # GROMZODECISIONCOPYGATE1218: and its decision_post card (title, body, options), on the same matcher.
+        channel_gate(tool_input, "Gromzo", unescape_mdv2=False)  # exits; never falls through
     # COPYGATEMATCHER904: the hook is REGISTERED for manage_email, create_draft,
     # update_draft and the Gmail connector's reply/send_message/forward tools,
     # but this dispatch only ever recognised a tool NAME containing

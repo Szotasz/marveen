@@ -106,6 +106,14 @@ export function buildSshExec(host: string, remoteCmd: string): TmuxInvocation {
   return { file: 'ssh', args: [...SSH_OPTS, host, remoteCmd] }
 }
 
+/**
+ * The same for a question about the host's claude (its version, whether it is there), on the PATH the launch command
+ * uses: with two installs, the bare ssh PATH may find another claude than the one that starts (LATESTMODELREMOTE1223).
+ */
+export function buildRemoteClaudeProbe(host: string, remoteCmd: string): TmuxInvocation {
+  return buildSshExec(host, `${REMOTE_PATH_EXPORT} && ${remoteCmd}`)
+}
+
 /** True when `session` appears as an exact line in `tmux list-sessions` output. */
 export function sessionInList(listOutput: string, session: string): boolean {
   return listOutput.split('\n').some(line => line.trim() === session)
@@ -148,6 +156,9 @@ export function classifyRunStateFromExit(
   return 'unreachable'
 }
 
+/** The PATH a remote agent's claude is started with. */
+const REMOTE_PATH_EXPORT = 'export PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"'
+
 /**
  * Build the channel-less remote launch command run inside `tmux new-session -d`.
  * Uses the laptop's own `~/.claude` login (no token/vault/CLAUDE_CONFIG_DIR env,
@@ -159,11 +170,10 @@ export function buildRemoteLaunchCommand(opts: {
   model: string
   continue: boolean
 }): string {
-  const path = 'export PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"'
   const cont = opts.continue ? '--continue ' : ''
   // CHANSPARE925: no Agent view on remote agents either (parity with every local launch).
   // ROOTRESPAWN1001: evaluated on the REMOTE host, where claude runs.
-  return `${path} && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && ${ROOT_SANDBOX_ENV} && cd ${shQuote(opts.workdir)} && claude ${cont}--dangerously-skip-permissions --model ${shQuote(opts.model)}`
+  return `${REMOTE_PATH_EXPORT} && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && ${ROOT_SANDBOX_ENV} && cd ${shQuote(opts.workdir)} && claude ${cont}--dangerously-skip-permissions --model ${shQuote(opts.model)}`
 }
 
 /**

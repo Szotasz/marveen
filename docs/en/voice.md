@@ -58,6 +58,13 @@ For `text`-mode agents this is **off by default** (the agent receives the raw vo
 
 Each transcription is a local faster-whisper run, so enabling it for many agents costs CPU time per voice note.
 
+Transcription runs on the CPU with the `int8` compute type by default. On a host with an NVIDIA GPU this can be changed in `.env` (read at dashboard start):
+
+- `MARVEEN_WHISPER_DEVICE`: `cpu` (default), `cuda` or `auto`;
+- `MARVEEN_WHISPER_COMPUTE_TYPE`: `int8` (default), or another CTranslate2 name (`default`, `auto`, `int8_float32`, `int8_float16`, `int8_bfloat16`, `int16`, `float16`, `float32`, `bfloat16`). On a GPU, typically `int8_float16` or `float16`.
+
+An unknown value keeps the default (the transcriber writes this to its stderr, which the dashboard logs only for a failed transcription). `cuda` needs the CUDA libraries (cuBLAS, cuDNN) to be found by the transcription process; without them the transcript is missing. The Discord voice-channel daemon stays on the CPU either way.
+
 ### Voice models
 
 TTS uses Piper ONNX models. Models are stored in `~/.local/share/marveen-voice/voices/`.

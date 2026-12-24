@@ -13,7 +13,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { detectPaneState, overfullParkedInputTail } from '../pane-state.js'
+import { detectPaneState, overfullParkedInputTail, parkedInputRowCount } from '../pane-state.js'
 import { isOwnPromptParkedOverfull, isScheduledPromptStuck } from '../web/schedule-runner.js'
 import { waitForPaneSettle } from '../web/agent-process.js'
 
@@ -49,6 +49,9 @@ const IDLE = ['  ● OK', '', SEP, '❯ ', SEP, FOOTER, ''].join('\n')
 const PARKED_FITS = ['  ● OK', '', SEP, '❯ ' + 'short parked text that fits the box', SEP, FOOTER, ''].join('\n')
 const BUSY_OVERFULL = [...wrap(PROMPT).slice(-5), SEP, FOOTER + ' · esc to interrupt', ''].join('\n')
 
+// SCROLLEDBOX1223: Claude Code 2.1.354 scrolls the box instead and says so in its top rule; the transcript stays above it.
+const SCROLLED = ['  ● an earlier reply', '', '─── ↑ 36 more '.padEnd(80, '─'), ...wrap(PROMPT).slice(-5), SEP, FOOTER, ''].join('\n')
+
 const record = (text: string) => ({ text, at: Date.now() })
 
 describe('overfullParkedInputTail', () => {
@@ -61,6 +64,16 @@ describe('overfullParkedInputTail', () => {
     const tail = overfullParkedInputTail(OVERFULL)
     expect(tail).not.toBeNull()
     expect(tail!.endsWith('</scheduled-task>')).toBe(true)
+  })
+
+  it('returns only the box rows of a scrolled box, not the transcript above its rule', () => {
+    expect(overfullParkedInputTail(SCROLLED)).toBe(overfullParkedInputTail(OVERFULL))
+    expect(isOwnPromptParkedOverfull(SCROLLED, record(PROMPT))).toBe(true)
+  })
+
+  it('the rows a scrolled box hides count as parked rows (the clear is sized from them)', () => {
+    expect(parkedInputRowCount(SCROLLED)).toBe(36 + 5)
+    expect(parkedInputRowCount(PARKED_FITS)).toBe(1)
   })
 
   it('is null for an empty idle box and for a parked box that fits', () => {

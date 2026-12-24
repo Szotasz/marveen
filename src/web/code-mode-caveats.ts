@@ -8,13 +8,13 @@
 // missing key right after the top-level "{", "off" removes exactly such a line. Every textual edit is checked by
 // parsing the result; when it does not parse to the expected object (an empty object, a key with another value,
 // a file Claude Code reformatted with the keys elsewhere), the file is rewritten as JSON instead.
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { STORE_DIR } from '../config.js'
 import { agentDir } from './agent-config.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
 
 export const CODE_MODE_CAVEAT_KEYS = ['codeModeCaveatsAcceptedV1', 'codeModeAutoModeCaveatAcceptedV1'] as const
 
@@ -58,7 +58,7 @@ export type CaveatsResult = 'written' | 'unchanged' | 'missing' | 'refused'
 export function setCodeModeCaveats(dotClaudePath: string, on: boolean, opts: { groupShared?: boolean } = {}): CaveatsResult {
   if (dotClaudePath === join(homedir(), '.claude.json')) return 'refused'
   if (!existsSync(dotClaudePath)) return 'missing'
-  const next = codeModeCaveatsText(readFileSync(dotClaudePath, 'utf-8'), on)
+  const next = codeModeCaveatsText(readAgentConfigFile(dotClaudePath, opts.groupShared === true), on)
   if (next === null) return 'unchanged'
   let mode = statSync(dotClaudePath).mode & 0o777
   if (opts.groupShared) mode |= 0o060

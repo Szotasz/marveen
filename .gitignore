@@ -30,6 +30,12 @@ reports/
 */**/.claude/
 .config/
 
+# Python venv for the Google Docs helper. docs/google-docs.md tells the
+# operator to create it at exactly this path in the repo root, so without
+# this line a `git add -A` after following our own docs commits a venv.
+.venv-gdocs/
+.venv*/
+
 # Database
 *.db
 *.db-shm
@@ -51,6 +57,8 @@ tmp.*
 CLAUDE.md
 # Full text of the compacted generated sections (CLAUDEMD_COMPACT)
 CLAUDE-details.md
+# The operator's shared rules text (CLAUDEMD_SHARED_RULES)
+SHARED_RULES.md
 
 # Agent persona / soul (per-operator personality; never ship upstream)
 SOUL.md
@@ -171,3 +179,11 @@ local-hooks/
 
 # VOICETOKENLEAK1101 PR-A1 (Dani 64941/2): the main agent's dashboard-API payload files (written in the project root)
 /api-*.txt
+
+# CODEXINSTALL1214: the Codex CLI the dashboard installs (npm ci from scripts/codex-cli), and its swap folders
+/.codex-cli/
+/.codex-cli.tmp-*/
+/.codex-cli.old-*/
+
+# Install-local extra cases for the send-invocation conformance test (never shipped, never committed)
+/scripts/hooks/send-invocation-cases.local.json

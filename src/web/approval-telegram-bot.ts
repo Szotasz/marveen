@@ -37,6 +37,7 @@ import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { getApproval } from '../db.js'
+import { SCHEDULE_CHANGE_CATEGORY, verifiedScheduleChangeText, scheduleChangeOutcome } from './schedule-change-approval.js'
 import type { ApprovalLang } from './approval-texts.js'
 
 export const APPROVAL_TELEGRAM_BOT_VAULT_KEY = 'approval-telegram-bot-token'
@@ -144,6 +145,7 @@ const T = {
       rejected: 'Elutasítva. Ügynök nem jön létre.',
       not_pending: 'Erről a kérésről már döntöttek (dashboard vagy másik csatorna), vagy lejárt. Ez a kattintás nem változtatott semmin.',
       content_changed: 'A kérés tartalma a kiküldés óta megváltozott, ezért ez a kattintás nem döntött. Nézd meg a dashboardon.',
+      channel_refused: 'Ezt a kérést csak a Gromzóban lehet jóváhagyni, ezért ez a kattintás nem döntött.',
       expired: 'A kérés lejárt, ezért ez a kattintás nem hagyta jóvá. Kérd újra.',
       used: 'Erről az üzenetről már döntöttél.',
       refused: 'Ez a kattintás nem döntött (az üzenet nem a kiküldött kérés, vagy megváltozott). Nézd meg a dashboardon.',
@@ -153,6 +155,13 @@ const T = {
     emailResult: {
       approved: 'Jóváhagyva. Pontosan ez a levél mehet ki, egyszer, 30 percen belül.',
       rejected: 'Elutasítva. A levél nem megy ki.',
+    },
+    scheduleTitle: (id: string, agent: string) => `Jóváhagyás kell: ütemezés-módosítás (${id})\nKérő ügynök: ${agent}`,
+    scheduleTooLong: (id: string) => `Jóváhagyás kell: ütemezés-módosítás (${id}). A leírás túl hosszú egy Telegram-üzenethez, ezért ez a kérés csak a dashboardon dönthető el.`,
+    scheduleResult: {
+      approved: 'Jóváhagyva. A módosítás a jóváhagyott szöveg szerint kerül az ütemezésre.',
+      rejected: 'Elutasítva. Az ütemezés nem változik.',
+      notApplied: (outcome: string | null) => `Jóváhagyva, de a módosítás NEM lett alkalmazva (${outcome ?? 'nincs eredmény'}). A főágens értesítést kapott: nézd meg a feladatot.`,
     },
   },
   en: {
@@ -164,6 +173,7 @@ const T = {
       rejected: 'Rejected. No agent is created.',
       not_pending: 'This request was already decided (dashboard or another channel) or has expired. This click changed nothing.',
       content_changed: 'The request changed since it was posted, so this click decided nothing. Check the dashboard.',
+      channel_refused: 'This request can only be approved in Gromzo, so this click decided nothing.',
       expired: 'The request has expired, so this click did not approve it. Ask again.',
       used: 'You already decided on this message.',
       refused: 'This click decided nothing (the message is not the posted request, or it changed). Check the dashboard.',
@@ -173,6 +183,13 @@ const T = {
     emailResult: {
       approved: 'Approved. Exactly this email may go out, once, within 30 minutes.',
       rejected: 'Rejected. The email does not go out.',
+    },
+    scheduleTitle: (id: string, agent: string) => `Approval needed: scheduled task change (${id})\nRequesting agent: ${agent}`,
+    scheduleTooLong: (id: string) => `Approval needed: scheduled task change (${id}). The description is too long for one Telegram message, so this request can be decided on the dashboard only.`,
+    scheduleResult: {
+      approved: 'Approved. The change is applied to the schedule as the approved text says.',
+      rejected: 'Rejected. The schedule does not change.',
+      notApplied: (outcome: string | null) => `Approved, but the change was NOT applied (${outcome ?? 'no outcome'}). The main agent was told: check the task.`,
     },
   },
 } as const
@@ -204,14 +221,25 @@ function verifiedPostText(approval: Approval, lang: ApprovalLang): { text: strin
       tooLong: t.emailTooLong(approval.id),
     } : null
   }
+  if (approval.category === SCHEDULE_CHANGE_CATEGORY) {
+    const body = verifiedScheduleChangeText(approval)
+    return body ? { text: `${t.scheduleTitle(approval.id, approval.agent_id)}\n\n${body}\n\n${t.footer}`, tooLong: t.scheduleTooLong(approval.id) } : null
+  }
   return null
+}
+
+const CONNECT_PHASE_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+function isConnectPhaseError(err: unknown): boolean {
+  if (!(err instanceof TypeError)) return false
+  const cause = (err as { cause?: { code?: unknown; syscall?: unknown } }).cause
+  return CONNECT_PHASE_CODES.has(String(cause?.code)) || cause?.syscall === 'connect'
 }
 
 /** Posts an agent_create or (EMAILTGBOT1201) an email_send request with the approval bot. Never throws; the outcome
  *  says why it did not go out. */
 export async function postApprovalToTelegramBot(approval: Approval, lang: ApprovalLang, deps: TelegramApprovalDeps): Promise<TelegramPostOutcome> {
   try {
-    if (approval.category !== 'agent_create' && approval.category !== 'email_send') return 'not_supported'
+    if (approval.category !== 'agent_create' && approval.category !== 'email_send' && approval.category !== SCHEDULE_CHANGE_CATEGORY) return 'not_supported'
     const route = telegramApprovalRoute(deps)
     if (!route.ok) {
       reportSetupError(route, deps)
@@ -232,11 +260,21 @@ export async function postApprovalToTelegramBot(approval: Approval, lang: Approv
     const approveNonce = randomBytes(16).toString('hex')
     const rejectNonce = randomBytes(16).toString('hex')
     let sent: SentMessage
+    const send = () => deps.api(route.token, 'sendMessage', {
+      chat_id: route.owner, text,
+      reply_markup: { inline_keyboard: [[{ text: t.approve, callback_data: `a:${approveNonce}` }, { text: t.reject, callback_data: `r:${rejectNonce}` }]] },
+    }) as Promise<SentMessage>
     try {
-      sent = await deps.api(route.token, 'sendMessage', {
-        chat_id: route.owner, text,
-        reply_markup: { inline_keyboard: [[{ text: t.approve, callback_data: `a:${approveNonce}` }, { text: t.reject, callback_data: `r:${rejectNonce}` }]] },
-      }) as SentMessage
+      try {
+        sent = await send()
+      } catch (err) {
+        // undici wraps every transport failure in a TypeError, also a socket that drops after the request was written
+        // (UND_ERR_SOCKET, ECONNRESET), when Telegram may already hold the first post. Retry only when the cause proves the
+        // request never left: a connect-phase error. An API error or a timeout is not retried either.
+        if (!isConnectPhaseError(err)) throw err
+        await new Promise((r) => setTimeout(r, 1000))
+        sent = await send()
+      }
     } catch (err) {
       logger.warn({ approvalId: approval.id, category: approval.category, err: errText(err) }, 'approval bot: the Telegram approval post failed (the dashboard decides)')
       return 'send_failed'
@@ -314,9 +352,15 @@ export async function handleTelegramUpdate(u: Update, ctx: { token: string; owne
   if (given.length !== want.length || !timingSafeEqual(given, want)) { answer(t.result.refused); return 'nonce_mismatch' }
   const status = match[1] === 'a' ? 'approved' as const : 'rejected' as const
   const d = decideApprovalFromTelegram({ approvalId: post.approval_id, status, updateId: u.update_id, ownerUserId: ctx.owner })
-  // EMAILTGBOT1201: the outcome in the words of the request's category
-  const isEmail = (d.approval ?? getApproval(post.approval_id))?.category === 'email_send'
-  const word = d.outcome === 'decided' ? (isEmail ? t.emailResult[status] : t.result[status])
+  // EMAILTGBOT1201, SCHEDBOT1220: the outcome in the words of the request's category
+  const category = (d.approval ?? getApproval(post.approval_id))?.category
+  // the consumer ran inside the decision: an approved change it did not apply is no success (as on the dashboard)
+  const scheduleWord = (): string => {
+    if (status === 'rejected') return t.scheduleResult.rejected
+    const outcome = scheduleChangeOutcome(post.approval_id)
+    return outcome === 'applied' ? t.scheduleResult.approved : t.scheduleResult.notApplied(outcome)
+  }
+  const word = d.outcome === 'decided' ? (category === 'email_send' ? t.emailResult[status] : category === SCHEDULE_CHANGE_CATEGORY ? scheduleWord() : t.result[status])
     : d.outcome === 'post_already_used' || d.outcome === 'update_already_used' ? t.result.used
     : t.result[d.outcome]
   answer(word)

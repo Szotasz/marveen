@@ -243,8 +243,14 @@ def multipart(fields: list, file_name: str, file_bytes: bytes):
     parts.append(f"--{boundary}--\r\n".encode())
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
+# The install root is the parent of this script's folder (scripts/), as in approval-consume.py.
+# It used to be a fixed path under the home folder (an old install name), which exists on no
+# install with another folder name, so the script stopped before the POST on every such machine.
+DASHBOARD_TOKEN_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                    "store", ".dashboard-token")
+
 def vault(key: str) -> str:
-    tok = open(os.path.expanduser("~/ClaudeClaw/store/.dashboard-token")).read().strip()
+    tok = open(DASHBOARD_TOKEN_FILE).read().strip()
     req = urllib.request.Request(f"http://localhost:3420/api/vault/{key}",
                                  headers={"Authorization": f"Bearer {tok}"})
     with urllib.request.urlopen(req, timeout=10) as r:

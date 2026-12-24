@@ -13,6 +13,7 @@ Enelkul a kapu "mukodne", de kozben a mindennapi hasznalatot is megtagadna.
 
 Futtatas:  python3 scripts/__tests__/kartya-komment-ertesites.test.py
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import os, sqlite3, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))

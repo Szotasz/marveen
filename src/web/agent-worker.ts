@@ -29,7 +29,8 @@ import { notifyChannel } from '../notify.js'
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY } from './hook-registration-guard.js'
 import { exactTmuxTarget } from '../tmux-target.js'
-import { injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER, failClosedGateRun } from './agent-scaffold.js'
+import { workerEffortLevel, injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER, failClosedGateRun, gateHookHandler } from './agent-scaffold.js'
+import { markFailClosedHandlers } from './hook-fail-closed.js'
 
 // =============================================================================
 // Interactive-tmux agent worker (jun.15 subscription migration).
@@ -579,7 +580,7 @@ export function withFleetFreezeGate(settings: WorkerSettings): WorkerSettings {
   const hooks = (settings.hooks && typeof settings.hooks === 'object' && !Array.isArray(settings.hooks) ? settings.hooks : {}) as Record<string, unknown>
   const pre = (Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []) as unknown[]
   const preToolUse = [
-    { matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 15 }] },
+    { matcher: '*', hooks: [gateHookHandler(WORKER_FREEZE_GATE_CMD, 15)] },
     ...pre.filter((e) => !JSON.stringify(e).includes('fleet-freeze-gate.sh')),
   ]
   return { ...settings, hooks: { ...hooks, PreToolUse: preToolUse } }
@@ -608,7 +609,7 @@ function injectWorkerMailGate(existing: Record<string, unknown>, script: string)
   hooks.PreToolUse = [
     // same dedupe discipline as injectTelegramCopyGate: only this script under this matcher is replaced
     ...prev.filter((e) => !(JSON.stringify(e).includes(script) && (e as { matcher?: unknown })?.matcher === WORKER_MAIL_GATE_MATCHER)),
-    { matcher: WORKER_MAIL_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] },
+    { matcher: WORKER_MAIL_GATE_MATCHER, hooks: [gateHookHandler(command)] },
   ]
 }
 
@@ -633,6 +634,9 @@ export function withWorkerGates(settings: WorkerSettings): WorkerSettings {
   injectDbWriteGate(out)
   injectEmailSendGate(out)
   injectWorkerCopyGate(out)
+  // HOOKONFAILURE1203: every fail-closed gate in the worker's settings says onFailure "block", an entry an older
+  // version wrote included (the injectors above write it themselves).
+  markFailClosedHandlers(out)
   return out
 }
 
@@ -1109,15 +1113,21 @@ export function startWorkerSessionFor(ctx: WorkerCtx): void {
   const oauthExport = ownToken.kind === 'own'
     ? workerOauthTokenExport(ownToken.path)
     : hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : ''
+  // GCALAUTONOMY1219: the unset below: a worker is never the main session, also when the tmux server inherited
+  // the main marker.
+  const workerEffort = workerEffortLevel()
   const launch =
     oauthExport +
     `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
     autoUpdaterEnv +
+    `unset MARVEEN_MAIN_SESSION_ID; ` +
     `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
     // CHANSPARE925: no Agent view (Left would background the worker into the daemon).
     `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
     // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
     `${ROOT_SANDBOX_ENV}; ` +
+    // AGENT_EFFORT_LEVEL for the worker: only an explicit worker=<level> pair.
+    (workerEffort ? `export CLAUDE_CODE_EFFORT_LEVEL=${shArg(workerEffort)}; ` : '') +
     customEnvPrefix +
     `cd ${shArg(ctx.home)} && ` +
     `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)} ` +
@@ -1438,7 +1448,10 @@ async function runWorkerAttempt(ctx: WorkerCtx, message: string, timeoutMs: numb
         return { kind: 'auth' }
       }
       if (decision === 'timeout') {
-        logger.warn({ reqId, timeoutMs, session: ctx.session }, 'agent-worker: request timed out')
+        // The session still holds the request, running or never submitted: the next one's /clear would be typed
+        // behind it and send it late.
+        logger.warn({ reqId, timeoutMs, session: ctx.session }, 'agent-worker: request timed out, restarting the session')
+        restartWorkerSession(ctx)
         return { kind: 'fail', error: `worker timeout after ${Math.round(timeoutMs / 1000)}s` }
       }
       if (decision === 'dead') {

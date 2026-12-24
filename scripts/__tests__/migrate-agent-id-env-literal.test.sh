@@ -44,7 +44,10 @@ echo "migrate-main-agent-id.sh -- .env is read as data, never sourced"
 MARK="$TMP/pwned"
 run_case cmdsub "BOT_NAME=\$(touch $MARK)"
 [ ! -e "$MARK" ] && pass "BOT_NAME=\$(...) is not executed" || fail "BOT_NAME=\$(...) was executed"
-case "$(slug_of)" in touch-*pwned*) pass "the slug comes from the literal text" ;; *) fail "unexpected slug: '$(slug_of)' rc=$RC" ;; esac
+# GMAINSLUGFIXDASH1217: the id is cut at 32 characters, so the long temp path's "pwned" end falls off; the literal
+# text still shows in the slug's start, and the id stays within the cut.
+S="$(slug_of)"
+case "$S" in touch-*) [ "${#S}" -le 32 ] && pass "the slug comes from the literal text, cut at 32" || fail "slug over 32: '$S'" ;; *) fail "unexpected slug: '$S' rc=$RC" ;; esac
 
 rm -f "$MARK"
 run_case backtick "BOT_NAME=\`touch $MARK\`"
@@ -160,6 +163,20 @@ mkdir -p "$TMP/voice-subagent/agents/voice-relay"
 run_case voice-subagent "$(printf 'VOICE_CHANNEL_ID=voice-relay\nBOT_NAME=Hanna')"
 refused voice-subagent && printf '%s\n' "$OUT" | grep -q 'reserved by the system' \
   && pass "a VOICE_CHANNEL_ID that is a sub-agent falls back to 'hanna'" || fail "voice-subagent: rc=$RC $OUT"
+
+# --- GMAINSLUGFIXDASH1217: a new id is cut at 32, an existing uncut id of the same bot name stays ---------------------
+LONGBOT='Arviztur Tukorfurogep Ugynok Asszisztens Hosszu'
+LONGID='arviztur-tukorfurogep-ugynok-asszisztens-hosszu'
+CUTID='arviztur-tukorfurogep-ugynok-ass'
+run_case keep-uncut "$(printf 'BOT_NAME="%s"\nMAIN_AGENT_ID=%s' "$LONGBOT" "$LONGID")"
+[ "$(slug_of)" = "$LONGID" ] && printf '%s\n' "$OUT" | grep -q 'The existing main agent id stays' \
+  && pass 'a re-run keeps the uncut id the same bot name derived before the cut' || fail "keep-uncut: '$(slug_of)' rc=$RC"
+run_case keep-uncut-quoted "$(printf 'BOT_NAME="%s"\nMAIN_AGENT_ID="%s"' "$LONGBOT" "$LONGID")"
+[ "$(slug_of)" = "$LONGID" ] && pass 'a quoted MAIN_AGENT_ID is kept the same way' || fail "keep-uncut-quoted: '$(slug_of)' rc=$RC"
+run_case new-long "$(printf 'BOT_NAME="%s"' "$LONGBOT")"
+[ "$(slug_of)" = "$CUTID" ] && pass 'no MAIN_AGENT_ID yet: the id is cut at 32' || fail "new-long: '$(slug_of)' rc=$RC"
+run_case renamed-long "$(printf 'BOT_NAME="%s"\nMAIN_AGENT_ID=%s' "$LONGBOT" 'another-uncut-id-from-an-older-bot-name-x')"
+[ "$(slug_of)" = "$CUTID" ] && pass 'a MAIN_AGENT_ID of another bot name does not stay: the cut id' || fail "renamed-long: '$(slug_of)' rc=$RC"
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

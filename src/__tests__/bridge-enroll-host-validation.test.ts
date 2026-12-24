@@ -17,7 +17,7 @@ import { isIP } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import { checkEnrollHost } from '../remote-enroll-core.js'
 
-const REPORTED = 'jaequas2605@gmail.com'
+const REPORTED = 'a@example.com'
 
 describe('checkEnrollHost', () => {
   it('accepts what a real target address looks like', () => {

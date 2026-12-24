@@ -166,6 +166,24 @@ describe('relay enforcement', () => {
     })
   }, T)
 
+  it('N4 a message to the agent itself is refused, in every spelling the server would accept', async () => {
+    await withRelay(async ({ send, seen }) => {
+      for (const to of [AGENT, AGENT.toUpperCase(), 'Relay-Agent', ` ${AGENT} `, `${AGENT}.`]) {
+        for (const body of [{ from: AGENT, to, content: 'wake me' }, { to, content: 'wake me' }]) {
+          const r = await send('POST', '/api/messages', body)
+          expect([to, r.status, r.error]).toEqual([to, 403, 'message to self'])
+        }
+      }
+      expect(seen).toEqual([])
+      // Names that only contain the agent's name are other recipients and still go out.
+      for (const to of [`${AGENT}2`, `peer/${AGENT}`]) {
+        const r = await send('POST', '/api/messages', { from: AGENT, to, content: 'hi' })
+        expect([to, r.status]).toEqual([to, 200])
+      }
+      expect(seen.length).toBe(2)
+    })
+  }, T)
+
   it('P1 each allowed row reaches the dashboard as built by the relay', async () => {
     await withRelay(async ({ send, seen, cards, token }) => {
       cards.set('c1', 'Relay-Agent')
@@ -346,7 +364,8 @@ describe('mcp-shim.mjs enforcement-side changes', () => {
       expect(listed.result.tools.map((t: { name: string }) => t.name)).toEqual([
         'marveen_kanban_query', 'marveen_kanban_comment_post', 'marveen_kanban_move', 'marveen_memory_save',
         'marveen_memory_search', 'marveen_memory_retract', 'marveen_daily_log_append', 'marveen_inter_agent_message',
-        'marveen_promise_add', 'marveen_promise_close', 'marveen_promise_list',
+        'marveen_promise_add', 'marveen_promise_close', 'marveen_promise_list', 'marveen_gromzo_reply', 'marveen_gromzo_typing',
+        'marveen_telegram_reply', 'marveen_telegram_typing',
       ])
       const search = await call('marveen_memory_search', { q: 'x', agent: 'other' })
       expect(new URLSearchParams(search.path.split('?')[1]).get('agent')).toBe('shim-agent')
@@ -702,6 +721,50 @@ describe('relay request-file hardening', () => {
       child.kill('SIGTERM')
       expect(await stopped).toBe(0)
       expect(existsSync(claimedDir)).toBe(false)
+    })
+  }, T)
+})
+
+// CODEXGROMZOCH1213: the agent's Gromzo reply and typing notice go to the dashboard as itself only, in their exact shape.
+describe('relay.mjs Gromzo rows', () => {
+  it('G1 forwards a reply and a typing notice named as the agent, refuses another name and a bad shape', async () => {
+    await withRelay(async ({ send, seen }) => {
+      expect((await send('POST', '/api/gromzo-relay/reply', { agent: AGENT, text: 'Kész.' })).status).toBe(200)
+      expect((await send('POST', '/api/gromzo-relay/typing', { agent: AGENT, on: true })).status).toBe(200)
+      expect(seen.map(s => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+        ['POST', '/api/gromzo-relay/reply', { agent: AGENT, text: 'Kész.' }],
+        ['POST', '/api/gromzo-relay/typing', { agent: AGENT, on: true }],
+      ])
+      const other = await send('POST', '/api/gromzo-relay/reply', { agent: 'other', text: 'x' })
+      expect([other.status, other.error]).toEqual([403, 'identity mismatch'])
+      for (const body of [{ agent: AGENT, on: 'yes' }, { agent: AGENT, on: true, to: 'owner' }, { agent: AGENT }]) {
+        expect((await send('POST', '/api/gromzo-relay/typing', body)).status, JSON.stringify(body)).toBe(400)
+      }
+      expect((await send('POST', '/api/gromzo-relay/reply', { agent: AGENT, text: '' })).status).toBe(400)
+      expect((await send('GET', '/api/gromzo-relay/reply')).status).toBe(403)
+      expect(seen).toHaveLength(2)
+    })
+  }, T)
+})
+
+// TELEGRAMCODEX: the agent's Telegram reply and typing notice go to the dashboard as itself only, in their exact shape.
+describe('relay.mjs Telegram rows', () => {
+  it('T1 forwards a reply and a typing notice named as the agent, refuses another name and a bad shape', async () => {
+    await withRelay(async ({ send, seen }) => {
+      expect((await send('POST', '/api/telegram-relay/reply', { agent: AGENT, chat_id: '123', text: 'Kész.' })).status).toBe(200)
+      expect((await send('POST', '/api/telegram-relay/typing', { agent: AGENT, chat_id: 123 })).status).toBe(200)
+      expect(seen.map(s => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+        ['POST', '/api/telegram-relay/reply', { agent: AGENT, chat_id: '123', text: 'Kész.' }],
+        ['POST', '/api/telegram-relay/typing', { agent: AGENT, chat_id: 123 }],
+      ])
+      const other = await send('POST', '/api/telegram-relay/reply', { agent: 'other', chat_id: '1', text: 'x' })
+      expect([other.status, other.error]).toEqual([403, 'identity mismatch'])
+      for (const body of [{ agent: AGENT }, { agent: AGENT, chat_id: 'abc' }, { agent: AGENT, chat_id: 1.5 }, { agent: AGENT, chat_id: '1', text: 'x' }]) {
+        expect((await send('POST', '/api/telegram-relay/typing', body)).status, JSON.stringify(body)).toBe(400)
+      }
+      expect((await send('POST', '/api/telegram-relay/reply', { agent: AGENT, chat_id: '1', text: '' })).status).toBe(400)
+      expect((await send('GET', '/api/telegram-relay/reply')).status).toBe(403)
+      expect(seen).toHaveLength(2)
     })
   }, T)
 })

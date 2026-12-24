@@ -1473,15 +1473,14 @@ main {
    AFTER that block: both selectors have the same specificity. */
 .kanban-card[data-aging] { border-left-color: var(--card-aging-color); }
 
-/* Aging badge: hourglass + day/hour counter, top-right (left of the ⚡ action) */
+/* Aging badge: hourglass + day/hour counter, top-right. It floats, so the title
+   wraps beside it; the right margin leaves room for the ⚡ action. */
 .kanban-card-aging-badge {
-  position: absolute;
-  top: 6px;
-  right: 28px;
+  float: right;
+  margin: 2px 24px 0 8px;
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
-  pointer-events: none;
   white-space: nowrap;
 }
 
@@ -2018,6 +2017,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .agent-model-badge.haiku { background: var(--success-soft); color: var(--success); }
 /* The agent's custom provider was deleted: it will not start until it gets another model. */
 .agent-model-badge.provider-missing { background: var(--danger-soft); color: var(--danger); }
+/* MODELUPGRADEHINT1216: a newer Claude model of the same family is available (the tooltip says which). */
+.agent-model-badge.newer { background: transparent; border: 1px solid var(--accent); color: var(--accent); cursor: help; }
+/* The same hint under the model picker in the agent settings, with its "Switch" button. */
+.model-newer-row:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; font-size: 12px; color: var(--accent); }
+.model-newer-row .btn-secondary { width: auto; padding: 2px 10px; font-size: 12px; }
 
 /* Context-window-used badge (Agents grid card). Tiers mirror context-guard's
    own default actPct/hardPct (90%/97%) -- see contextPctBadgeHtml in app.js. */
@@ -2397,6 +2401,14 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-color: rgba(200, 140, 40, 0.3);
 }
 .tg-notice-warn svg { color: #c88c28; }
+/* A new agent's Overview: no channel yet (text, button to the Channel tab, close). */
+.agent-no-channel-notice { align-items: center; margin: 0 0 16px; padding: 10px 14px; }
+.agent-no-channel-notice span { flex: 1 1 180px; min-width: 0; }
+.agent-no-channel-notice button { flex-shrink: 0; width: auto; }
+@media (max-width: 600px) {
+  .agent-no-channel-notice { flex-wrap: wrap; }
+  .agent-no-channel-notice .btn-secondary { order: 1; }
+}
 
 .tg-pairing-section {
   margin-top: 20px;
@@ -2491,6 +2503,16 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   font-family: 'JetBrains Mono', 'SF Mono', monospace;
   font-size: 12px;
   color: var(--text);
+}
+/* INVITELINKLIST1201: an invite link is one long unbroken word; on a phone it pushed the row wider than the screen. */
+.tg-invite-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tg-invite-link {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  min-width: 0;
 }
 .btn-icon-danger {
   background: transparent;
@@ -2867,6 +2889,18 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .input:focus { border-color: var(--accent); }
 
+/* CODEXMODELPICK1214: the Codex model and effort drop-downs' notes. Their inline display:block beats the UA [hidden]
+   rule and any class rule, so hidden is spelled out with !important; the "type a value instead" switch is a text button. */
+.codex-pick-note[hidden], .codex-pick-manual[hidden] { display: none !important; }
+.codex-pick-manual { display: block; background: none; border: 0; padding: 0; margin-top: 4px; font: inherit; font-size: 12px; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.codex-pick-manual:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+/* CODEXOPEN1214: the Open / Closed access choice of a Codex agent: two radios on one row, under a legend like a label. */
+.codex-sandbox-pick { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
+.codex-sandbox-pick legend { font-size: 13px; font-weight: 600; margin-bottom: 6px; padding: 0; }
+.form-group .codex-sandbox-option { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; font-size: 14px; margin: 0 18px 0 0; cursor: pointer; }
+.codex-sandbox-option input[disabled] + span { color: var(--text-muted); }
+.codex-sandbox-pick .agent-save-section { display: block; margin-top: 8px; }
+
 .form-group input,
 .form-group textarea,
 .form-group select {
@@ -3063,7 +3097,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   position: fixed;
   bottom: 24px;
   left: 50%;
-  transform: translateX(-50%) translateY(100px);
+  /* a long message wraps inside the screen, so the way out is as long as the toast is high */
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+  transform: translateX(-50%) translateY(calc(100% + 60px));
   padding: 12px 24px;
   background: var(--text);
   color: var(--bg);
@@ -3073,7 +3111,6 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   box-shadow: var(--shadow-lg);
   transition: transform 0.3s ease;
   z-index: 1100;
-  white-space: nowrap;
 }
 .toast.visible { transform: translateX(-50%) translateY(0); }
 /* The kind showToast() was given: an error red, a success green, a warning amber, the same in both themes. White
@@ -5171,6 +5208,16 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .web-login-last { color: var(--text-muted); font-size: 12px; }
 .web-login-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .web-login-locked { flex-shrink: 0; }
+.web-login-locked-reason { font-size: 12px; line-height: 1.45; color: var(--text); }
+.web-login-secret { position: relative; display: block; }
+.web-login-secret .input { width: 100%; padding-right: 44px; }
+.web-login-eye {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: 0; color: var(--text-muted); cursor: pointer;
+}
+.web-login-eye[hidden] { display: none; }
+.web-login-eye[aria-pressed="true"] { color: var(--accent); }
 .web-login-advanced { margin: 0 0 16px; }
 .web-login-advanced > summary { cursor: pointer; font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
 .web-login-agents-group { margin-bottom: 16px; }
@@ -6811,6 +6858,21 @@ a.oss-inv-name:hover { text-decoration: underline; }
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.confirm-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 18px;
+  padding: 8px 10px;
+  font-size: 14px;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.confirm-dialog p.confirm-dialog-hint {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
 .settings-reset-confirm-keys {
   list-style: none;
   margin: 0 0 20px;
@@ -6868,6 +6930,17 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 0;
   padding: 10px 20px;
   font-size: 14px;
+}
+/* Three buttons of that width do not fit a phone: Cancel hung out of the dialog. */
+@media (max-width: 480px) {
+  .confirm-dialog-actions-three { flex-wrap: wrap; }
+  .confirm-dialog-actions-three .btn-primary,
+  .confirm-dialog-actions-three .btn-danger,
+  .confirm-dialog-actions-three .btn-secondary {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 10px 12px;
+  }
 }
 .settings-group-actions {
   display: flex;
@@ -7630,6 +7703,10 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 8px 0 0;
 }
 .agent-reauth-reason { font-size: 11px; color: #ef4444; font-weight: 600; flex: 1; }
+/* CODEXCONFHATAR1212: the engine boundary banner wraps inside its card instead of running over the next one. */
+.agent-boundary-banner { flex-wrap: wrap; }
+.agent-boundary-banner .agent-reauth-reason { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.agent-boundary-banner .agent-boundary-confirm-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .agent-sharedenv-banner {
   background: color-mix(in srgb, var(--warning, #d4a52c) 12%, transparent);
   border: 1px solid var(--warning, #d4a52c);
@@ -8401,6 +8478,8 @@ body {
 .auth-device-name { color: var(--text); font-weight: 600; }
 .auth-device-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auth-device-row .auth-device-revoke { margin-left: auto; flex-shrink: 0; }
+.auth-operator-switch { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; font-size: 13px; cursor: pointer; }
+.auth-operator-switch input { flex-shrink: 0; margin: 2px 0 0; }
 .auth-device-mint { margin-top: 10px; }
 .auth-device-minted-row { flex-direction: row; max-width: none; }
 .auth-device-minted-row input { flex: 1; font-family: var(--mono, monospace); font-size: 12px; }
@@ -8794,6 +8873,10 @@ body {
 .ac-panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; max-width: 560px; }
 .ac-panel h3 { margin: 0 0 6px; }
 .ac-panel .input { display: block; width: 100%; max-width: 320px; margin: 4px 0 10px; box-sizing: border-box; }
+.ac-connect-actions { display: flex; align-items: stretch; gap: 8px; }
+.ac-connect-actions .btn-primary { flex: 1; width: auto; }
+.ac-connect-actions .btn-secondary { margin-top: 8px; }
+.ac-get-code { display: inline-block; margin: 2px 0 4px; color: var(--accent); font-weight: 600; }
 .ac-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
 .ac-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .ac-card-top { display: flex; gap: 12px; align-items: center; min-width: 0; }
@@ -8820,6 +8903,31 @@ body {
 .ac-step.ac-failed { color: var(--danger); font-weight: 600; }
 .ac-step.ac-failed::after { content: " \2717"; }
 .ac-panel-slot:empty { display: none; }
+.ac-lock-why { flex-basis: 100%; margin: 0; }
+/* MIOPKGUPDBTN1217: the package update dialog (V9: full width on a phone). */
+.ac-upd { max-width: 760px; }
+.ac-upd-body, .ac-upd-decide, .ac-upd-steps { display: flex; flex-direction: column; gap: 12px; }
+.ac-upd-body p { margin: 0; font-size: 14px; }
+.ac-note { color: var(--text-secondary); background: var(--accent-soft); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; }
+.ac-upd-all summary, .ac-upd-text summary { cursor: pointer; font-size: 13px; padding: 4px 0; }
+.ac-upd-del { font-weight: 600; }
+.ac-upd-head { margin: 4px 0 0; font-size: 15px; font-weight: 600; }
+.ac-upd-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ac-upd-item[hidden] { display: none; }
+.ac-upd-path { font-family: var(--font-mono, monospace); font-size: 13px; overflow-wrap: anywhere; }
+.ac-upd-changed { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-sm); padding: 2px 8px; }
+.ac-choices { display: flex; gap: 8px; }
+.ac-choice { flex: 1; text-align: left; padding: 10px 12px; min-height: 44px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.ac-choice-on { border: 2px solid var(--accent); background: var(--accent-soft); }
+.ac-choice-sub { font-size: 12px; color: var(--text-muted); }
+.ac-upd-text pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; background: var(--bg-code); border-radius: var(--radius-sm); padding: 10px 12px; margin: 6px 0 0; max-height: 320px; overflow: auto; }
+.ac-upd-foot { align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 12px; }
+.ac-upd-hint { margin-right: auto; }
+.ac-upd .ac-actions .btn-primary { width: auto; }
+@media (max-width: 640px) {
+  .ac-upd-overlay .modal.ac-upd { width: 100%; max-width: 100%; max-height: 100vh; border-radius: 0; }
+  .ac-choices { flex-direction: column; }
+}
 @media (max-width: 640px) {
   .ac-list { grid-template-columns: 1fr; }
   .ac-panel { max-width: none; }

@@ -118,7 +118,8 @@ describe('memory-lookup-nudge: speaks on a human message', () => {
   it('stays short: one fixed block, well under the token ceiling', () => {
     const { out } = hook(channel())
     expect(out.trim().split('\n').length).toBe(3)
-    expect(out.length).toBeLessThan(600)
+    // the hook prints its own path once: measure with a fixed-length stand-in, so a long checkout or worktree name cannot fail it
+    expect(out.split(ROOT).join('/home/user/marveen').length).toBeLessThan(600)
   })
 
   it('names the agent from the cwd, and the main agent at the install root', () => {

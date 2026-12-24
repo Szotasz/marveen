@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   generate: null as null | ((kind: 'claude' | 'soul', name: string) => Promise<string>),
   messages: [] as Array<[string, string, string]>,
   messageThrows: false,
+  rulesThrow: false,
   agents: [] as string[],
   running: new Set<string>(),
 }))
@@ -31,6 +32,10 @@ vi.mock('../web/agent-scaffold.js', async (orig) => ({
   writeAgentSettingsFromProfile: () => {},
   generateClaudeMd: (name: string) => h.generate!('claude', name),
   generateSoulMd: (name: string) => h.generate!('soul', name),
+  withFixedSections: async (...a: Parameters<typeof import('../web/agent-scaffold.js')['withFixedSections']>) => {
+    if (h.rulesThrow) throw new Error('roster unreadable')
+    return (await orig<typeof import('../web/agent-scaffold.js')>()).withFixedSections(...a)
+  },
 }))
 vi.mock('../web/agent-config.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-config.js')>()),
@@ -91,6 +96,7 @@ beforeEach(() => {
   h.generate = async (kind, name) => `GENERATED ${kind} ${name}`
   h.messages.length = 0
   h.messageThrows = false
+  h.rulesThrow = false
   h.agents = []
   h.running = new Set()
 })
@@ -117,8 +123,38 @@ describe('POST /api/agents after the base writes: the personality', () => {
     })
     expect(read(name, 'CLAUDE.md')).toContain('leírás X')
     expect(read(name, 'CLAUDE.md')).toContain(`# ${name}`)
+    // The shared rules come with the template: nothing adds them later.
+    const sc = await vi.importActual<typeof import('../web/agent-scaffold.js')>('../web/agent-scaffold.js')
+    expect(read(name, 'CLAUDE.md')).toContain(`\n\n${await sc.claudeMdFixedSections(name)}\n\n<!-- BEGIN GENERATED: fleet-roster `)
     expect(existsSync(file(name, 'SOUL.md'))).toBe(true)
     expect(read(name, PERSONALITY_PENDING_SENTINEL)).toMatch(/\nllm timeout\n$/)
+  })
+
+  it('generation fails and the shared rules cannot be added either: the bare template lands, the response and the main agent say so', async () => {
+    const name = fresh()
+    h.generate = async () => { throw new Error('llm timeout') }
+    h.rulesThrow = true
+    const r = await post({ name, description: 'leírás Y', model: 'claude-sonnet-5' })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ ok: true, name, personalityPending: true, rulesMissing: true })
+    expect(read(name, 'CLAUDE.md')).toContain('leírás Y')
+    expect(read(name, 'CLAUDE.md')).not.toContain('<!-- BEGIN GENERATED: fleet-roster ')
+    const notice = h.messages.filter(([from, to]) => from === 'system' && to === MAIN_AGENT_ID).map(([, , text]) => text)
+    expect(notice.some(text => text.includes(`(${name})`) && text.includes('flotta-szabályok'))).toBe(true)
+  })
+
+  it('a CLAUDE.md changed while a failed generation ran keeps its text, so no rules are missing to report', async () => {
+    const name = fresh()
+    h.generate = async (kind, nm) => {
+      if (kind === 'claude') writeFileSync(file(nm, 'CLAUDE.md'), 'KÉZI TARTALOM')
+      throw new Error('llm timeout')
+    }
+    h.rulesThrow = true
+    const r = await post({ name, description: 'd', model: 'claude-sonnet-5' })
+    expect(r.body.personalityPending).toBe(true)
+    expect(r.body.rulesMissing).toBeUndefined()
+    expect(read(name, 'CLAUDE.md')).toBe('KÉZI TARTALOM')
+    expect(h.messages.some(([, , text]) => text.includes('flotta-szabályok'))).toBe(false)
   })
 
   it('a file changed while generation ran is left alone: the generated text goes to a sidecar, the main agent hears it, 200 with personalitySkipped', async () => {

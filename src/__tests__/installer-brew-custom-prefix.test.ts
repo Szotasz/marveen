@@ -8,7 +8,7 @@
 // that log their argv (the curl stub hands `/bin/bash -c` a harmless echo: no network, nothing installed).
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -27,7 +27,7 @@ type Brews = { custom?: boolean; arm?: boolean; intel?: boolean }
 
 function run(
   brews: Brews,
-  pathFor: (d: { stub: string; custom: string; keg: string }) => string,
+  pathFor: (d: { stub: string; custom: string; keg: string; sys: string }) => string,
   envFor: (d: { custom: string }) => Record<string, string> = () => ({}),
 ): { out: string; code: number | null; calls: string; custom: string } {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'brewpfx-')))
@@ -38,6 +38,19 @@ function run(
     const keg = join(custom, 'opt', 'node@22', 'bin')
     const stub = join(dir, 'stub')
     const log = join(dir, 'calls.log')
+    const sys = join(dir, 'sys')
+    mkdirSync(sys)
+    // Names are tracked in a set, not with existsSync on the new link: existsSync follows the link, so a dangling
+    // system entry (seen on the GitHub runner: /usr/bin/grub-ntldr-img) looked absent and its /bin twin hit EEXIST.
+    const linked = new Set<string>()
+    for (const sysDir of SYS_DIRS) {
+      if (!existsSync(sysDir)) continue
+      for (const name of readdirSync(sysDir)) {
+        if (HIDDEN.has(name) || linked.has(name)) continue
+        symlinkSync(join(sysDir, name), join(sys, name))
+        linked.add(name)
+      }
+    }
     mkdirSync(stub)
     mkdirSync(join(dir, 'home'))
     mkdirSync(keg, { recursive: true })
@@ -74,7 +87,7 @@ function run(
     writeFileSync(f, script)
     const r = spawnSync('/bin/bash', [f], {
       encoding: 'utf-8',
-      env: { PATH: pathFor({ stub, custom, keg }), HOME: join(dir, 'home'), MARVEEN_LANG: 'en', ...envFor({ custom }) },
+      env: { PATH: pathFor({ stub, custom, keg, sys }), HOME: join(dir, 'home'), MARVEEN_LANG: 'en', ...envFor({ custom }) },
     })
     return { out: (r.stdout ?? '') + (r.stderr ?? ''), code: r.status, calls: readFileSync(log, 'utf-8'), custom }
   } finally {
@@ -82,15 +95,19 @@ function run(
   }
 }
 
-const SYS = '/usr/bin:/bin'
+// The system dirs reach the block through a copy of links (d.sys) with the tools the block probes for left out. A
+// Linux host that has node, npm or tmux in /usr/bin (a distro package) otherwise passes check_cmd without any brew,
+// and the "Homebrew not found" cases fail there while CI, whose node is not in /usr/bin, stays green.
+const SYS_DIRS = ['/usr/bin', '/bin']
+const HIDDEN = new Set(['brew', 'node', 'npm', 'npx', 'tmux', 'curl'])
 
 describe('install-macos.sh brew probe (real block, stubbed brew and curl)', () => {
   it('custom prefix, brew off PATH, explicit MARVEEN_BREW_PREFIX: that brew, no Homebrew install', () => {
     // without the hint: the measured behaviour (MEASURE-C S1), which this fix does not reach
-    const r = run({ custom: true }, (d) => `${d.stub}:${SYS}`)
+    const r = run({ custom: true }, (d) => `${d.stub}:${d.sys}`)
     expect(r.out).toContain('Homebrew not found')
     expect(r.calls).toContain('curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh')
-    const r2 = run({ custom: true }, (d) => `${d.stub}:${SYS}`, (d) => ({ MARVEEN_BREW_PREFIX: d.custom }))
+    const r2 = run({ custom: true }, (d) => `${d.stub}:${d.sys}`, (d) => ({ MARVEEN_BREW_PREFIX: d.custom }))
     expect(r2.code).toBe(0)
     expect(r2.out).not.toContain('ERRTRAP')
     expect(r2.out).not.toContain('Homebrew not found')
@@ -100,7 +117,7 @@ describe('install-macos.sh brew probe (real block, stubbed brew and curl)', () =
   })
 
   it('custom prefix, brew off PATH, node@22 keg on PATH (#2578 rule): that brew, no Homebrew install', () => {
-    const r = run({ custom: true }, (d) => `${d.stub}:${d.keg}:${SYS}`)
+    const r = run({ custom: true }, (d) => `${d.stub}:${d.keg}:${d.sys}`)
     expect(r.code).toBe(0)
     expect(r.out).not.toContain('ERRTRAP')
     expect(r.out).not.toContain('Homebrew not found')
@@ -110,7 +127,7 @@ describe('install-macos.sh brew probe (real block, stubbed brew and curl)', () =
   })
 
   it('a keg entry whose prefix has no brew is ignored: the install step as before', () => {
-    const r = run({}, (d) => `${d.stub}:${d.keg}:${SYS}`)
+    const r = run({}, (d) => `${d.stub}:${d.keg}:${d.sys}`)
     expect(r.out).toContain('Homebrew not found')
     expect(r.calls).toContain('curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh')
     expect(r.out).not.toContain('ERRTRAP')
@@ -118,14 +135,14 @@ describe('install-macos.sh brew probe (real block, stubbed brew and curl)', () =
   })
 
   it('the first keg entry WITH a brew wins: a brew-less keg before it is skipped', () => {
-    const r = run({ custom: true }, (d) => `${d.stub}:/nonexistent-prefix/opt/node@20/bin:${d.keg}:${SYS}`)
+    const r = run({ custom: true }, (d) => `${d.stub}:/nonexistent-prefix/opt/node@20/bin:${d.keg}:${d.sys}`)
     expect(r.code).toBe(0)
     expect(r.out).not.toContain('Homebrew not found')
     expect(r.calls).toContain(`${r.custom}/bin/brew shellenv`)
   })
 
   it('default /opt/homebrew: found as before; the keg rule does not override it', () => {
-    const r = run({ custom: true, arm: true }, (d) => `${d.stub}:${d.keg}:${SYS}`)
+    const r = run({ custom: true, arm: true }, (d) => `${d.stub}:${d.keg}:${d.sys}`)
     expect(r.code).toBe(0)
     expect(r.calls).toMatch(/def-arm\/bin\/brew shellenv/)
     expect(r.calls).not.toContain(`${r.custom}/bin/brew`)
@@ -133,28 +150,28 @@ describe('install-macos.sh brew probe (real block, stubbed brew and curl)', () =
   })
 
   it('default /usr/local: found as before', () => {
-    const r = run({ intel: true }, (d) => `${d.stub}:${SYS}`)
+    const r = run({ intel: true }, (d) => `${d.stub}:${d.sys}`)
     expect(r.code).toBe(0)
     expect(r.calls).toMatch(/def-intel\/bin\/brew shellenv/)
     expect(r.calls).not.toContain('curl')
   })
 
   it('MARVEEN_BREW_PREFIX without a brew falls back to the defaults', () => {
-    const r = run({ arm: true }, (d) => `${d.stub}:${SYS}`, () => ({ MARVEEN_BREW_PREFIX: '/nonexistent-prefix' }))
+    const r = run({ arm: true }, (d) => `${d.stub}:${d.sys}`, () => ({ MARVEEN_BREW_PREFIX: '/nonexistent-prefix' }))
     expect(r.code).toBe(0)
     expect(r.calls).toMatch(/def-arm\/bin\/brew shellenv/)
     expect(r.calls).not.toContain('curl')
   })
 
   it('MARVEEN_BREW_PREFIX is honoured before a default /opt/homebrew', () => {
-    const r = run({ custom: true, arm: true }, (d) => `${d.stub}:${SYS}`, (d) => ({ MARVEEN_BREW_PREFIX: d.custom }))
+    const r = run({ custom: true, arm: true }, (d) => `${d.stub}:${d.sys}`, (d) => ({ MARVEEN_BREW_PREFIX: d.custom }))
     expect(r.code).toBe(0)
     expect(r.calls).toContain(`${r.custom}/bin/brew shellenv`)
     expect(r.calls).not.toMatch(/def-arm\/bin\/brew/)
   })
 
   it('brew already on PATH: no probe at all', () => {
-    const r = run({ custom: true, arm: true }, (d) => `${d.stub}:${d.custom}/bin:${SYS}`)
+    const r = run({ custom: true, arm: true }, (d) => `${d.stub}:${d.custom}/bin:${d.sys}`)
     expect(r.code).toBe(0)
     expect(r.calls).toBe('')
   })

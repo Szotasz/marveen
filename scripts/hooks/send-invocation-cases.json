@@ -4968,6 +4968,156 @@
       "name": "EMAILGATEOPT1207: control: node -p with harmless code",
       "cmd": "node -p \"1+1\"",
       "expected": false
+    },
+    {
+      "name": "repo mail script with a send subcommand",
+      "cmd": "python3 scripts/gmail.py send --to a@b.hu --subject X --body-file /tmp/b.txt",
+      "expected": true
+    },
+    {
+      "name": "repo mail script, send subcommand, absolute path",
+      "cmd": "python3 /root/marveen/scripts/gmail.py send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "repo mail script, send subcommand, no interpreter",
+      "cmd": "scripts/gmail.py send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "repo mail script reading the mailbox",
+      "cmd": "python3 scripts/gmail.py search 'is:unread'",
+      "expected": false
+    },
+    {
+      "name": "repo mail script reading one message",
+      "cmd": "python3 scripts/gmail.py read 1a0f12bb873664fa",
+      "expected": false
+    },
+    {
+      "name": "draft-only path: new draft with --to",
+      "cmd": "python3 scripts/gmail-draft.py new --to a@b.hu --subject X --body-file /tmp/b.txt",
+      "expected": false
+    },
+    {
+      "name": "draft-only path: threaded reply draft",
+      "cmd": "python3 scripts/gmail-draft.py reply 1a0f --body-file /tmp/b.txt",
+      "expected": false
+    },
+    {
+      "name": "draft-only path: listing drafts",
+      "cmd": "python3 scripts/gmail-draft.py list",
+      "expected": false
+    },
+    {
+      "name": "the word send inside a search query, not a subcommand",
+      "cmd": "python3 scripts/gmail.py search 'subject:send'",
+      "expected": false
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a <<- heredoc closed by a tab-indented tag, a later exact tag does not hide it",
+      "cmd": "cat <<-'EOF'\n\tEOF\nsendmail a@example.com < m.txt\ncat <<'EOF'\nEOF",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an indented tag, which ends no body: the exact tag ends it",
+      "cmd": "cat <<'EOF'\n  EOF\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag with a trailing blank, which ends no body",
+      "cmd": "cat <<'EOF'\nEOF \n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221 control: send text in a <<- body closed by a tab-indented tag is data",
+      "cmd": "cat <<-'EOF'\n\tsendmail a@example.com < m.txt\n\tEOF",
+      "expected": false
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag followed by a carriage return, which ends no body (Samu 49373)",
+      "cmd": "cat <<'EOF' >/dev/null\nEOF\r\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag followed by U+2028, which ends no body",
+      "cmd": "cat <<'EOF'\nEOF \n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a dashed tag word, which ends at the whole word only (Samu 49373)",
+      "cmd": "cat <<EOF-X >/dev/null\nEOF\n: <<'Z'\nEOF-X\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a quoted dashed tag word",
+      "cmd": "cat <<'EOF-X'\nEOF\n: <<'Z'\nEOF-X\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after a tag word that goes on past its quote: nothing is taken out",
+      "cmd": "cat <<'E'X\nE\n: <<'Z'\nEX\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<\\EOF the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<\\EOF >/dev/null\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<.E the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<.E >/dev/null\n: <<'Z'\n.E\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<@E the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<@E >/dev/null\n: <<'Z'\n@E\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<1 the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<1 >/dev/null\n: <<'Z'\n1\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<$'EOF' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<$'EOF' >/dev/null\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<é the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<é >/dev/null\n: <<'Z'\né\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<'.E' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<'.E' >/dev/null\n: <<'Z'\n.E\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<'' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<'' >/dev/null\n: <<'Z'\n\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<\"E'F\" the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<\"E'F\" >/dev/null\n: <<'Z'\nE'F\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<'E F' the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<'E F' >/dev/null\n: <<'Z'\nE F\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221: a send after an opener <<\"EOF\" the reading may not know, before a second opener (Samu 49497)",
+      "cmd": "cat <<\"EOF\" >/dev/null\n: <<'Z'\nEOF\nsendmail a@example.com < m.txt\nZ",
+      "expected": true
+    },
+    {
+      "name": "HEREDOCTAG1221 control: a heredoc after a here-string is still taken out, the send text in it is data",
+      "cmd": "cat <<<x; cat <<'A' >/dev/null\nsendmail a@example.com < m.txt\nA",
+      "expected": false
     }
   ]
 }
