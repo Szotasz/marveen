@@ -1479,8 +1479,7 @@ function substituteDefinite(text, definite) {
 // button data is signed with (#2160). Reading them is no more an agent's business than writing them --
 // the dashboard server reads them, nobody else -- so a Bash segment that names one is denied even when
 // it is a plain read (review on #2153). The native Read tool is stopped by the fleet deny floor
-// (Read(**/.approval-bot-token), FLEET_BASELINE_DENY in agent-scaffold.ts), measured in a
-// --dangerously-skip-permissions session; this gate does not see Read calls.
+// (Read(//**/store/.approval-bot-token), FLEET_BASELINE_DENY in agent-scaffold.ts); this gate does not see Read calls.
 export const SECRET_STORE_FILES = new Set(['.approval-bot-token', '.approval-bot-key'])
 const SECRET_MENTION_RX = /\.approval[-_]?bot[-_]?(?:token|key)\b|\.approval[-_]?bot[\w.-]*[*?[]/i
 

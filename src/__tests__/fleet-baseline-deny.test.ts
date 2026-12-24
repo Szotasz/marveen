@@ -179,13 +179,18 @@ describe('(A) the baseline reaches EVERY profile, including ones added later', (
     expect(comment).toContain('has NOT been measured')
   })
 
+  it("denies the approval bot's token and key in the form that reaches a sub-agent (#2160)", () => {
+    // `**/` matches only below the session's cwd, and a sub-agent runs in agents/<name>, below the install root
+    const tracked = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf-8')).permissions.deny as string[]
+    for (const list of [FLEET_BASELINE_DENY, tracked]) {
+      expect(list.filter((r) => r.includes('.approval-bot-'))).toEqual(['Read(//**/store/.approval-bot-token)', 'Read(//**/store/.approval-bot-key)'])
+    }
+  })
+
   it('does NOT carry Bash(*/git *): it blocks read-only git calls (upstream review of #1562)', () => {
     // `Bash(*/git *)` matches the whole command text, so it also refuses
     // `ls /usr/bin/git`, `/usr/bin/git -C <worktree> status --short`. The
     // force-push rules stay as friction; closing them is a hook's job.
-    // #2160: the approval bot's secrets, read by the dashboard server only (measured in a bypass session)
-    expect(FLEET_BASELINE_DENY).toContain('Read(**/.approval-bot-token)')
-    expect(FLEET_BASELINE_DENY).toContain('Read(**/.approval-bot-key)')
     expect(FLEET_BASELINE_DENY).toContain('Bash(git push --force:*)')
     expect(FLEET_BASELINE_DENY).toContain('Bash(git push -f:*)')
     expect(FLEET_BASELINE_DENY).not.toContain('Bash(*/git *)')
