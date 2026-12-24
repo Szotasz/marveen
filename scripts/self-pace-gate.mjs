@@ -4762,14 +4762,39 @@ export function namesSetInPassing(words, own, bodies = []) {
   }
   return names
 }
-// The names a `read` or `mapfile` at the end of a pipe fills with the words the stage before it prints
-export function namesReadFromPipe(segs, k, words) {
-  if (!(k > 0 && /^\|&?$/.test(segs[k - 1].sep ?? ''))) return []
+// The names a `read` or `mapfile` at the end of a pipe fills, when a stage before it prints a path that `refs` finds in its
+// text. A stage that passes its lines on (`sort`, `head`) is looked past, and one that closes a group or a loop stands for
+// every command before it. In a fed loop (`| while read n`) only the stage just before it counts: the loop has a rule of
+// its own (loopActsOnRead).
+const PRINTS_WORDS_RX = /^(?:echo|printf|print)$/
+const PRINTS_PATHS_RX = /^g?(?:ls|find|realpath|readlink|dirname)$/
+const PASSES_LINES_RX = /^g?(?:cat|head|tail|sort|uniq|tee|grep|sed|tr)$/
+export function namesReadFromPipe(segs, k, words, refs) {
+  const isPipe = (j) => /^\|&?$/.test(segs[j]?.sep ?? '')
   const at = words.findIndex((w) => /^(?:read|mapfile|readarray)$/.test(w.value))
-  const own = segs[k - 1].own
-  const before = at === -1 ? null : shellWords(own.slice((CONTROL_PREFIX_RX.exec(own)?.[0] ?? '').length))
-  if (!/^(?:echo|printf|print)$/.test(before?.length ? commandName(before) : '')) return []
-  return [...FILLED_BY.get(words[at].value), ...words.slice(at + 1).flatMap((w) => NAME_WORD_RX.exec(w.value)?.[1] ?? [])]
+  if (at === -1 || !isPipe(k - 1)) return []
+  const nameOf = (j) => {
+    const opened = segs[j].own.replace(/^[({\s]+/, '')
+    let own = opened.slice((CONTROL_PREFIX_RX.exec(opened)?.[0] ?? '').length)
+    let before = shellWords(own)
+    // The `)` of a group is taken off only while the text cannot be read with it: a quoted one is the command's own word.
+    while (!before && own.trimEnd().endsWith(')')) {
+      own = own.trimEnd().slice(0, -1)
+      before = shellWords(own)
+    }
+    return before?.length ? commandName(before) : ''
+  }
+  const inLoop = /^\s*(?:while|until)\s/.test(segs[k].own)
+  const prints = (j) => (PRINTS_WORDS_RX.test(nameOf(j)) || (!inLoop && PRINTS_PATHS_RX.test(nameOf(j)))) && refs(segs[j].own)
+  let found = false
+  for (let j = k - 1; j >= 0 && !found; j--) {
+    if (!inLoop && /^(?:\}|done|fi|esac)(?!\w)|\)\s*$/.test(segs[j].own)) found = segs.slice(0, j + 1).some((_, i) => prints(i))
+    else found = prints(j)
+    if (inLoop || !PASSES_LINES_RX.test(nameOf(j)) || !isPipe(j - 1)) break
+  }
+  if (!found) return []
+  // `read -an`: the array's name may stand in the option's own word
+  return [...FILLED_BY.get(words[at].value), ...words.slice(at + 1).flatMap((w) => (NAME_WORD_RX.exec(w.value) ?? /^-[Eers]*a([A-Za-z_]\w*)$/.exec(w.value))?.[1] ?? [])]
 }
 // `$n`, `${n`, and zsh's flags before the name: `$~n`, `$=n`, `$^n`, `${~n}`, `${(e)n}`
 export const usesName = (names, text) => [...names].some((n) => new RegExp(`\\$(?:\\{(?:\\([^()]*\\))?)?[~=^]*${n}(?!\\w)`).test(text))
@@ -4923,8 +4948,7 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     const strong = refsIn(view.text)
     const db = !strong && dbRefsIn(view.text)
     const words = shellWords(own)
-    const piped = words ? namesReadFromPipe(segs, k, words) : []
-    if (piped.length) for (const [set, refs] of [[tainted, refsIn], [dbTainted, dbRefsIn]]) if (refs(segs[k - 1].own)) piped.forEach((n) => set.add(n))
+    if (words) for (const [set, refs] of [[tainted, refsIn], [dbTainted, dbRefsIn]]) namesReadFromPipe(segs, k, words, refs).forEach((n) => set.add(n))
     if (!strong && !db) continue // no reference in this segment -> not this segment's problem
     carried = true
     if (!words) return true

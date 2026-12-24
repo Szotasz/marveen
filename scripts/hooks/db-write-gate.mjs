@@ -4593,7 +4593,10 @@ export function installFileDeny(command, opts = {}) {
   // classifyWord; a directory source copied recursively, or a content copy (`src/`, `src/.`, ditto), counts as
   // landing ON its target directory, which is judged like a cwd: denied when a protected path is inside or below it.
   // An extracting program's target directory (tar -C, unzip -d, cpio -D, patch -d, 7z -o) is judged the same way.
+  // GATECPANCESTOR1224: a word that is an expansion with a value of its own is read as that value too.
   const landingDenied = (words, name) => {
+    const given = words.map((w) => ({ ...w, value: w.value.replace(OPERAND_RX, '$1') }))
+    if (COPIERS.has(name) && given.some((w, i) => w.value !== words[i].value) && landingDenied(given, name)) return true
     const vals = words.slice(1).map((w) => w.value)
     const absOf = (v) => (v.startsWith('/') || v === '~' || v.startsWith('~/') ? resolve(expandHome(v === '~' ? '~/' : v)) : resolve(ctx.cwd ?? process.cwd(), v))
     if (EXTRACT_DIR_FLAGS[name] || PY_NAME_RX.test(name)) {
@@ -5132,8 +5135,7 @@ export function installFileDeny(command, opts = {}) {
     const assigns = namesPath && words.every((w) => ASSIGN_RX.test(w.value)) ? words.map((w) => ASSIGN_RX.exec(w.value)[1]) : []
     const usesTainted = taintedIn(own) || usesName([...set, ...assigns], withoutNameSets(own))
     for (const n of set) tainted.add(n)
-    const piped = words ? namesReadFromPipe(segs, at, words) : []
-    if (piped.length && (taintedIn(segs[at - 1].own) || hitsBoth(segs[at - 1].own).length)) for (const n of piped) tainted.add(n)
+    if (words) for (const n of namesReadFromPipe(segs, at, words, (text) => taintedIn(text) || hitsBoth(text).length > 0)) tainted.add(n)
     // `$_` is the last word of the command before. It is never taken off again: the commands between may not have run.
     if (namesPath && !namesGiven(own, words).length && (taintedIn(words.at(-1).value) || hitsBoth(words.at(-1).value).length)) tainted.add('_')
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
