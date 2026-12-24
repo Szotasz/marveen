@@ -224,6 +224,8 @@ alert_owner() {
   [ -z "$chat" ] && chat="$(grep -E '^TELEGRAM_CHAT_ID=' "$tg_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r ')"
   # CHATID0: "0" is the installer placeholder, not a chat.
   [ "$chat" = "0" ] && chat=""
+  # the lookup of the other alert senders: a paired install has the placeholder in .env and its owner in access.json
+  [ -z "$chat" ] && chat="$(resolve_owner_chat_id "$INSTALL_DIR/.env" telegram 2>/dev/null)"
   if [ -z "$token" ] || [ -z "$chat" ]; then
     log "ALERT (no bot token or owner chat id configured, could not Telegram): $msg"; return 1
   fi
