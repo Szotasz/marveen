@@ -2678,6 +2678,7 @@ window._i18n.hu = {
   'memories.confirm.delete_title': 'Emlék törlése',
   'memories.confirm.delete_ok': 'Törlés',
   'memories.toast.delete_pending': 'A törlés jóváhagyásra vár (Jóváhagyások oldal). Jóváhagyás után kattints újra a törlésre.',
+  'memories.toast.delete_pending_gromzo': 'A törlés jóváhagyásra vár a Gromzo-appodban. Jóváhagyás után kattints újra a törlésre.',
   'memories.toast.select_files': 'Válassz legalább egy fájlt',
   'memories.toast.no_content':   'Nincs importálható tartalom a fájlokban',
   'memories.toast.import_error': 'Hiba a költöztetés során',
