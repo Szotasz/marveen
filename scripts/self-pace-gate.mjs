@@ -2025,7 +2025,9 @@ const WORD_BREAK = /[\s;&|()<>]/
 const TAG_END = /[\s;&|()<>`]/ // a backtick closes its substitution
 const NO_HEREDOC_IN = new Set(['${', '((', '$[', '[[', '[', '=(', '@(']) // a `<<` directly in one of these opens nothing
 
-function textRedirects(text, kept = new Set()) {
+// `notes.kept`: the backslashes at the end of a comment. `notes.apostrophe`: one the two shells read differently (in a
+// `${...}` inside double quotes, zsh takes it as itself; behind `$$`); `zshQuote` reads it as zsh does, else as bash 3.2.
+function textRedirects(text, notes = {}, zshQuote = false) {
   const s = String(text ?? '')
   const dead = []
   if (!/<(?:\\\n)*</.test(s)) return dead
@@ -2039,6 +2041,19 @@ function textRedirects(text, kept = new Set()) {
   const behind = (k) => s.slice(Math.max(0, k - 256), k)
   // the nearest context that is no plain group: `((1+(2<<E) ))` is still arithmetic, `$(( $( (cat <<E` is a command
   const inHere = () => { for (let k = stack.length - 1; k >= 0; k--) if (stack[k] !== '(') return NO_HEREDOC_IN.has(stack[k]); return false }
+  // an apostrophe behind `$`: `\$'` is a plain quote; behind `$$` zsh reads $'...', bash 3.2 only inside `${...}` and `$(...)`
+  const ansi = (k) => {
+    let d = k
+    while (d > 0 && s[d - 1] === '$') d--
+    let b = d
+    while (b > 0 && s[b - 1] === '\\') b--
+    const live = k - d - ((d - b) % 2)
+    if (live <= 0) return false
+    if (live % 2 === 1) return true
+    notes.apostrophe = true
+    return zshQuote || stack.slice(stack.lastIndexOf('`') + 1).some((c) => c === '${' || c === '$(')
+  }
+  const inQuoted = () => { for (let k = stack.length - 1; k >= 0; k--) if (stack[k] !== '${') return stack[k] === '"'; return false }
   // a heredoc opened inside a substitution ends where the substitution closes on the same line: what follows the line runs
   const closed = () => { for (let k = pending.length - 1; k >= 0; k--) if (pending[k].depth > stack.length) dead.push([pending[k].at, pending[k].at + 1]), pending.splice(k, 1) }
   // name[...]= or +=, the brackets counted (paired once, on first use)
@@ -2083,7 +2098,8 @@ function textRedirects(text, kept = new Set()) {
     if (c === ')') { cases.pattern(stack.length); i++; continue }
     if (c === '}' && ctx === '${') { stack.pop(); i++; continue }
     cases.see(i, stack.length)
-    if (c === "'") { push(s[i - 1] === '$' ? "$'" : "'", 1); continue }
+    if (c === "'" && ctx === '${' && inQuoted()) { notes.apostrophe = true; if (zshQuote) { i++; continue } }
+    if (c === "'") { push(ansi(i) ? "$'" : "'", 1); continue }
     if (c === '"') { push('"', 1); continue }
     if (s.startsWith('$((', i)) { push('((', 3); continue }
     if (s.startsWith('$(', i)) { push('$(', 2); continue }
@@ -2107,7 +2123,7 @@ function textRedirects(text, kept = new Set()) {
       // to the end of the line, or to the backtick that closes this one
       let nl = s.indexOf('\n', i)
       if (nl < 0) nl = s.length
-      if (s[nl - 1] === '\\') kept.add(nl - 1)
+      if (s[nl - 1] === '\\') (notes.kept ??= new Set()).add(nl - 1)
       if (stack.includes('`')) { const t = s.indexOf('`', i); if (t >= 0 && t < nl) nl = t }
       for (let k = s.indexOf('<<', i); k !== -1 && k < nl; k = s.indexOf('<<', k + 2)) dead.push([k, k + 1])
       // bash 3.2 closes a `$(` at a `)` inside its comment; zsh does not: the heredocs opened in it are read as closed too
@@ -2165,17 +2181,22 @@ function heredocBodyEnd(s, i, h) {
 export function heredocReadings(command) {
   const s = String(command ?? '')
   const out = new Set()
-  const read = (t, dead) => {
+  const add = (t, dead) => {
     if (!dead.length) return
     const chars = t.split('')
     for (const k of dead.flat()) chars[k] = '_'
     out.add(chars.join(''))
   }
-  const kept = new Set() // the backslashes at the end of a comment
-  read(s, textRedirects(s, kept))
+  const read = (t) => {
+    const notes = {}
+    add(t, textRedirects(t, notes))
+    if (notes.apostrophe) add(t, textRedirects(t, notes, true))
+    return notes
+  }
+  const { kept } = read(s)
   if (s.includes('\\\n')) {
-    const joined = new Set([s.replace(/\\\n/g, ''), s.replace(/\\\n/g, (m, at) => (kept.has(at) ? m : ''))])
-    for (const t of joined) read(t, textRedirects(t))
+    const joined = new Set([s.replace(/\\\n/g, ''), s.replace(/\\\n/g, (m, at) => (kept?.has(at) ? m : ''))])
+    for (const t of joined) read(t)
   }
   return [...out]
 }

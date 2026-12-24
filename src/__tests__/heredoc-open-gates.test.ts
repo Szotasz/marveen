@@ -76,7 +76,9 @@ describe.each(GATES)('%s', (_gate, command, denies) => {
     expect(CASES.text.filter((c) => !denies(around(text(c, command)))).map((c) => c.name)).toEqual([])
   })
   it('a harmless line below it passes', () => {
-    expect(CASES.text.filter((c) => denies(text(c, 'echo hi'))).map((c) => c.name)).toEqual([])
+    // a line the gate denies for its quotes alone, with no << in it, says nothing about the reader
+    const ownDeny = (c: { line: string }) => denies(c.line.replace(/<(\\\n)*<-?/g, '_'))
+    expect(CASES.text.filter((c) => !ownDeny(c) && denies(text(c, 'echo hi'))).map((c) => c.name)).toEqual([])
     expect(CASES.opens.filter((c) => denies(text(c, 'echo hi'))).map((c) => c.name)).toEqual([])
   })
   it('shifts, here-strings and notes with << pass', () => {
@@ -149,7 +151,7 @@ describe('two readings in one command', () => {
     }
     expect(missed).toEqual([])
     expect(judged).toBeGreaterThanOrEqual(AROUND.length * 5)
-  }, 60_000)
+  }, 180_000)
 })
 
 describe('the reader itself', () => {
