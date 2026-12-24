@@ -540,12 +540,16 @@ Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai
 two logged-in browser servers `Claude_Browser` and `claude-in-chrome`,
 and since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest),
 and since ENVSUFFIX1215 a second account of the mail, calendar or Drive server wired under a suffixed name
-(`mcp__gmail-erik__...`, `mcp__google-drive-erik__...`, `mcp__google-calendar-erik__...`)
-(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+)__.*`):
+(`mcp__gmail-erik__...`, `mcp__google-drive-erik__...`, `mcp__google-calendar-erik__...`),
+and since CONNENVELOPE1224 connectors.hu: every tool of a server whose name starts with `connectors` (also as a hosted
+claude.ai connector), and on a server of any other name the tools that carry one of its connectors in their own name
+(`mcp__<any>__google_workspace_get_gmail_message`, `mcp__<any>__billingo_get_document`, and the `nav_` tools by their whole name)
+(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*|claude_ai_[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*)__.*|mcp__.+__(google_workspace|icloud_mail|icloud_calendar|microsoft|minicrm|pipedrive|billingo|szamlazz_hu|unas|wise)_|mcp__.+__nav_(query_taxpayer|query_invoice_data|query_invoice_digest|query_invoice_check|query_invoice_chain_digest|query_transaction_status|query_transaction_list|manage_invoice|manage_annulment)$`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is
-**not wired by default**. Three cases an operator should recognise: the same
+**not wired by default**; nor is the connectors.hu endpoint of a single connector, whose tools carry no connector name, when
+its server name does not start with `connectors`. Three more cases an operator should recognise: the same
 service from another MCP package (another Gmail or Calendar server), a
 plugin-provided server (named `mcp__plugin_<plugin>_<server>__...`), and any other hosted
 claude.ai connector (`mcp__claude_ai_<Server>__...`). Operators who run one add its matcher themselves, in
@@ -844,6 +848,29 @@ the delete what it is and puts the decision where the config says it belongs.
 **Limit:** the approval can be resolved by any holder of the shared dashboard
 token, as every approval can today, so an agent could approve its own request.
 "Only a human may delete" needs the per-agent identity decision (#1985) first.
+
+# An agent's own request on the Gromzo app (the plain card)
+
+On an install with Gromzo, a request filed on `POST /api/approvals` in a category
+without a card or a filing path of its own goes to the owner's Gromzo app as a
+plain card (`src/web/plain-approval-spec.ts`).
+
+- The text is the agent's. The server marks every line of it, and says above it
+  that it has not verified it and cannot check what the agent does afterwards.
+- The approval is bound to the server's own hash of the request: its id, the
+  requester, the category, `for_agent`, the text, the payload and the
+  requester's `content_hash`. The decision counts it again from the row, and
+  only a decision given in the Gromzo app takes this path. The requester's
+  `content_hash` stays as it was sent, and using the approval still needs it.
+- The whole text goes out or no card does. There is none for a level 1 category
+  (one the shipped autonomy config has and this machine's lacks is level 1
+  too), when the autonomy config is missing, empty or unreadable, with a
+  payload, with hidden or control characters, with the card's or a gate's own
+  words, for a text over the row limit, or with under 90 seconds left.
+- At most 3 plain cards per requester and 20 in all are on the app at once. A
+  card holds its place until it is answered or its time is up.
+- A request without a card is filed all the same (201), and `gromzo_note` in the
+  answer says why.
 
 # New skills wait for approval (skill quarantine)
 

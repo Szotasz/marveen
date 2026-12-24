@@ -147,7 +147,7 @@
         "hook": "browser-content-notice",
         "gate": false,
         "purpose": "PostToolUse hook: envelope browser / search payloads as untrusted content.",
-        "fingerprint": "67489ea26293e36d093c6932527d26c7507314212fae1f5fed4f7590548503ca"
+        "fingerprint": "9e772f5889ba6b5b9f3f7ccac30591d77b70981b3e85ec5fb28318eda00ebf59"
       },
       {
         "index": 5,
@@ -367,7 +367,7 @@
         "hook": "calendar-invite-gate",
         "gate": true,
         "purpose": "Calendar-invite and Drive-sharing approval gate (PreToolUse, fail-closed).",
-        "fingerprint": "bc28948965aaa6a77bc46568a69e5ede6b902cc2067eb1d43304e8c6274c44cd"
+        "fingerprint": "cf7dabf8e6630f309056b3e159db202ea658d1aba074bdf2aee4ff71b2d5d60f"
       },
       {
         "index": 21,

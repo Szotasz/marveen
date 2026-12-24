@@ -26,7 +26,9 @@
 // GSHAREDFOLDERGATE1219: both are verified by the gate's own render (verifyGateRow), once per post (Samu 105586 S1).
 // GSCHEDCHGKIND1223: schedule_change joins, with the text its filing stored (verifiedScheduleChangeText); it is not
 // Gromzo-only, and its consumer applies the change.
-import { decideApproval, getApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, type Approval } from '../db.js'
+// GROMZOPERMCHG1217 (slice 3): a category without a kind of its own goes out as the plain card (plain-approval-spec.ts),
+// bound to the server's own hash of the request (db.ts plainCardHash), not to the requester's content_hash.
+import { decideApproval, getApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, OWN_CARD_CATEGORIES, isPlainCardCategory, plainCardHash, STANDING_DECISION_CATEGORIES, GROMZO_DECISION_RESOLVER, unwatchedStandingGromzoPosts, standingApprovalSince, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
@@ -38,7 +40,8 @@ import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText, driveFolderRemov
 import { DATA_DELETE_CATEGORY, memoryDeleteCardText, memoryDeleteOutdated } from './memory-delete-spec.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody, verifiedScheduleChangeText } from './schedule-change-spec.js'
 import { storedScheduleChangeDetail } from './schedule-change-detail.js'
-import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
+import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, cardAgentChars, type VerifiedPermissionChange } from './permission-change-spec.js'
+import { PLAIN_REQUEST_KIND, plainCard, plainCardTitle, type PlainCardRefusal } from './plain-approval-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { probeDecisions, probeDecisionsAccepts, postDecision, getDecision, consumeDecision, mxdDashCall, DECISION_EXPIRES_IN_MIN_S, DECISION_EXPIRES_IN_MAX_S, type MxdDashCall } from './mxd-dash.js'
 import { decisionDeadline, type ApprovalLang } from './approval-texts.js'
@@ -63,6 +66,12 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   schedule_change: { kind: SCHEDULE_CHANGE_CATEGORY, gate: SCHEDULE_CHANGE_CATEGORY, label: SCHEDULE_CHANGE_CATEGORY, notDone: 'az ütemezett feladat NEM változott', title: { hu: 'Ütemezett feladat módosítása', en: 'Change a scheduled task' } },
   // GROMZOPERMCHG1217 (slice 2): a memory delete, filed by the server; DELETE /api/memories/:id spends the approval
   data_delete: { kind: DATA_DELETE_CATEGORY, gate: DATA_DELETE_CATEGORY, label: DATA_DELETE_CATEGORY, notDone: 'az emlék NEM törlődött', title: { hu: 'Emlék végleges törlése', en: 'Delete a memory for good' } },
+} satisfies Record<(typeof OWN_CARD_CATEGORIES)[number], GromzoKind>
+const PLAIN_KIND: GromzoKind = { kind: PLAIN_REQUEST_KIND, gate: PLAIN_REQUEST_KIND, label: PLAIN_REQUEST_KIND, notDone: 'a kérés NEM kapott jóváhagyást', title: { hu: plainCardTitle('hu'), en: plainCardTitle('en') } }
+/** A category's kind: its own, else the plain card's when it may have one. */
+export function gromzoKindOf(category: string | null | undefined): GromzoKind | undefined {
+  const c = category ?? ''
+  return Object.hasOwn(GROMZO_KINDS, c) ? GROMZO_KINDS[c] : isPlainCardCategory(c) ? PLAIN_KIND : undefined
 }
 export const GROMZO_DECISION_KIND = GROMZO_KINDS.agent_create.kind
 export const GROMZO_DECISION_GATE = GROMZO_KINDS.agent_create.gate
@@ -78,6 +87,13 @@ export function gromzoRowBytes(fields: Record<string, string>): number {
 /** The consume answers that mean "mxd could not be asked now" (a socket error or timeout is reported as unreachable;
  *  unavailable is mxd's own "decisions not available"): retried. Every other code fails the row. */
 export const GROMZO_TRANSIENT_CONSUME_CODES: ReadonlySet<string> = new Set(['unreachable', 'timeout', 'unavailable'])
+
+/** Why a request gets no plain card, null when it does: plainCard's reasons, and a card over mxd's row limit. */
+export function plainCardRefusal(approval: Approval, lang: ApprovalLang): PlainCardRefusal | 'too_long' | null {
+  const card = plainCard(approval, lang)
+  if ('refusal' in card) return card.refusal
+  return gromzoRowBytes({ title: plainCardTitle(lang), body: card.text, spec_hash: plainCardHash(approval) }) > MXD_ROW_MAX_BYTES ? 'too_long' : null
+}
 
 export interface GromzoDecisionDeps {
   call: MxdDashCall
@@ -95,6 +111,10 @@ export type GromzoPostOutcome = 'posted' | 'old_mxd' | 'unavailable' | 'not_veri
  *  deadline says that moment (GEMAILDEADLINE1220, Dani 47572 (1)). [gate]: a permission_change or calendar_invite
  *  request's call as the gate verified it (verifyGateRow, run once by the post), null when it did not verify. */
 function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: number, gate?: VerifiedPermissionChange | null): string | null {
+  if (isPlainCardCategory(approval.category)) {
+    const card = plainCard(approval, lang, rowClosesAt)
+    return 'text' in card ? card.text : null
+  }
   if (!approval.content_hash) return null
   const deadlineAt = approval.timeout_at != null && rowClosesAt != null ? Math.min(approval.timeout_at, rowClosesAt) : approval.timeout_at
   if (approval.category === 'agent_create') {
@@ -173,7 +193,7 @@ function decideElsewhere(category: string | null | undefined, cardWentOut: boole
  *  text: the id (the server's), the category and the requester when each is a plain name. */
 async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps, transient = false): Promise<'not_verifiable'> {
   const category = /^[a-z0-9_]{1,64}$/.test(approval.category) ? approval.category : '(ismeretlen)'
-  const label = GROMZO_KINDS[approval.category]?.label ?? category
+  const label = gromzoKindOf(approval.category)?.label ?? category
   const noPayload = (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send') && approval.action_payload == null
   const requester = isRequesterName(approval.agent_id) ? approval.agent_id : '(nem azonosítható)'
   logger.warn({ approvalId: approval.id, category, noPayload, transient }, `${label}: the request cannot be verified; not posted to the Gromzo app (the dashboard decides)`)
@@ -196,7 +216,9 @@ async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps, trans
  *  permission_change / calendar_invite request's call as POST /api/approvals verified it a moment ago (GGATEPOSTRETRY1220,
  *  Samu 105620): the post builds on it without a second render, when it is this row's (requester, category, block). */
 export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLang, deps: GromzoDecisionDeps = defaultDeps, filed?: VerifiedPermissionChange): Promise<GromzoPostOutcome> {
-  const k = GROMZO_KINDS[approval.category]
+  const k = gromzoKindOf(approval.category)
+  // what the posted row, and the decision on it, is bound to
+  const specHash = isPlainCardCategory(approval.category) ? plainCardHash(approval) : approval.content_hash
   const label = k?.label ?? approval.category
   try {
     if (!k) return await notVerifiable(approval, deps)
@@ -213,7 +235,7 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
       : fromFiling ? { verified: { ...filed, timeoutAt: approval.timeout_at ?? null }, transient: false } : await checkGateRow(approval)
     const gate = check.verified
     const text = gromzoRowText(approval, lang, undefined, gate)
-    if (!text || !approval.content_hash) return await notVerifiable(approval, deps, check.transient)
+    if (!text || !specHash) return await notVerifiable(approval, deps, check.transient)
     const { cap, expiresIn: takesExpiry, detail: takesDetail } = await probeDecisionsAccepts(deps.call)
     if (cap === 'old_mxd') {
       logger.error({ approvalId: approval.id }, `${label}: this mxd has no decisions verbs (older than 84ef8fe): the Gromzo approval is OFF, decide on the dashboard`)
@@ -249,7 +271,7 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     const fields = {
       title: setting ? settingChangeTitle(setting, lang) : driveFolderRemoveTitle(verifiedDriveFolderAllow(approval), lang) ?? k.title[lang],
       body,
-      spec_hash: approval.content_hash,
+      spec_hash: specHash,
     }
     // GAPPRDETSRV1223: only to an mxd that takes it, and only while its hash fits on the row: the card is whole without it
     const detail = takesDetail && approval.category === SCHEDULE_CHANGE_CATEGORY ? storedScheduleChangeDetail(approval.id) : null
@@ -267,7 +289,7 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
       deps.alert(`[${label}] Az mxd visszautasította a Gromzo-jóváhagyás kiküldését (${r.code}), ezért a kérés (${approval.id}) nem jelent meg a Gromzo-appban. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}`)
       return 'refused'
     }
-    recordApprovalGromzoPost(approval.id, r.hash, approval.content_hash)
+    recordApprovalGromzoPost(approval.id, r.hash, specHash)
     logger.info({ approvalId: approval.id }, `${label} approval posted to the owner's Gromzo app`)
     return 'posted'
   } catch (err) {
@@ -280,12 +302,34 @@ export const postAgentCreateToGromzo = postApprovalToGromzo
 
 export type GromzoTickResult = { approvalId: string; outcome: string }
 
+/** LATEREJECT1224: what a standing permission's request is about, for an alert: the agent's own words, marked so, on one
+ *  line, cut, without control or invisible characters, brackets and quotes (none of it may read as the server's text). */
+const AGENT_WORDS_MAX = 200
+function agentWords(a: Approval): string {
+  const chars = cardAgentChars(a.action_description.replace(/\s+/g, ' ').replace(/[[\]<>"]/g, "'").trim())
+  return `Mire szólt, az ügynök szavaival (nem ellenőrzött): "${chars.slice(0, AGENT_WORDS_MAX).join('')}${chars.length > AGENT_WORDS_MAX ? '...' : ''}"`
+}
+
+/** LATEREJECT1224: the owner's no to a standing permission, recorded after its request had closed ([late]), or by a round
+ *  that stopped before it said so (whether the request was still open then is not known, so not claimed). It says what the two
+ *  gates read now: an approval of a later second than the no (given after an interrupted round) is in force. */
+function lateRejectionAlert(label: string, a: Approval, late: boolean): string {
+  const newer = standingApprovalSince(a)
+  const now = !newer ? 'erre az állandó engedély nem él.'
+    : newer.resolved_at > a.resolved_at! ? `utána viszont ugyanerre jóváhagyás született (${newer.id}), ezért az állandó engedély él.`
+      : `erre az állandó engedély nem él. Ugyanerre a kérés beadása óta jóváhagyás is született (${newer.id}), azt ez az elutasítás visszavonta: kérdezd meg a gazdát, melyik döntést akarja, és ha az engedély kell, új kérést kell beadni.`
+  return `[${label}] A gazda a Gromzóban elutasított egy állandó engedélyre szóló kérést (${a.id})${late ? ', amely a válasz beolvasásakor már nem volt nyitva' : '; a rögzítése után a kör félbeszakadt, ezért csak most szólok'}. Az elutasítást rögzítettem: ${now} ${agentWords(a)}`
+}
+
 /** One watcher round over the pending rows: reads each answer from mxd and decides (see the order above). */
 export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps): Promise<GromzoTickResult[]> {
   const out: GromzoTickResult[] = []
+  for (const row of unwatchedStandingGromzoPosts()) {
+    if (moveApprovalGromzoPost(row.approval_id, 'pending', 'expired', 'watch_ended')) logger.warn({ approvalId: row.approval_id, category: row.category }, "a standing permission's Gromzo card is no longer watched and no answer was read; an earlier permission stays as it was")
+  }
   for (const row of pendingApprovalGromzoPosts()) {
     const id = row.approval_id
-    const k = GROMZO_KINDS[row.category ?? '']
+    const k = gromzoKindOf(row.category)
     // a row of a category without a kind map entry is never decided from (nothing posts one)
     if (!k) { out.push({ approvalId: id, outcome: 'unknown_category' }); continue }
     let got
@@ -296,7 +340,14 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
     const expired = row.approval_status !== 'pending' || (row.timeout_at != null && row.timeout_at <= Math.floor(Date.now() / 1000))
     if (!got.ok) {
       // mxd dropped the row (its own expiry and prune): nothing more can come for an expired request
-      if (expired && got.code === 'unknown_id') { moveApprovalGromzoPost(id, 'pending', 'expired', 'gone'); out.push({ approvalId: id, outcome: 'expired_gone' }); continue }
+      if (expired && got.code === 'unknown_id') {
+        // LATEREJECT1224: an answer mxd dropped before it was read could have been the owner's no to a standing permission
+        const undecided = getApproval(id)
+        if (moveApprovalGromzoPost(id, 'pending', 'expired', 'gone') && undecided && STANDING_DECISION_CATEGORIES.includes(undecided.category) && (undecided.status === 'pending' || undecided.status === 'timeout')) {
+          deps.alert(`[${k.label}] Egy állandó engedélyre szóló, lejárt kérés (${id}) Gromzo-kártyája eltűnt az mxd-ből, mielőtt a választ beolvastam volna, ezért nem tudom, válaszolt-e rá a gazda. Ha elutasította, az nincs rögzítve, és a korábbi engedély, ha volt, tovább él: kérdezd meg a gazdát. ${agentWords(undecided)}`)
+        }
+        out.push({ approvalId: id, outcome: 'expired_gone' }); continue
+      }
       out.push({ approvalId: id, outcome: `get_${got.code}` }); continue
     }
     if (got.state === 'open') { out.push({ approvalId: id, outcome: expired ? 'expired_open' : 'open' }); continue }
@@ -318,11 +369,19 @@ export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps)
       continue
     }
     if (got.choice === 'reject') {
+      const before = getApproval(id)
       const d = decideApproval({ approvalId: id, status: 'rejected', evidence: { channel: 'gromzo', mode: 'decision' } })
+      // LATEREJECT1224: a no recorded on a request that had closed unanswered, or recorded by a round that stopped before
+      // it closed the card (then the request is already rejected by this watcher): the alert goes out with the card's close.
+      const late = before?.status === 'timeout' && d.outcome === 'decided'
+      const interrupted = before?.status === 'rejected' && before.resolved_by === GROMZO_DECISION_RESOLVER
+      if (late) logger.warn({ approvalId: id, closedBy: before.resolved_by, closedAt: before.resolved_at }, `${k.label}: the owner's rejection is recorded on a request that had already closed`)
+      const closed = moveApprovalGromzoPost(id, 'pending', 'done', `rejected:${d.outcome}`)
+      if (closed && d.approval && STANDING_DECISION_CATEGORIES.includes(d.approval.category) && (late || interrupted)) deps.alert(lateRejectionAlert(k.label, d.approval, late))
       // GROMZOREJECTSILENT1220 (Samu 105655 1, Dani 105664): the request was approved outside Gromzo first, so the approval
       // stands and may already have run; the owner's no on the card is said once. Read after the decision, not from the
       // row: the other channel may have decided while mxd was asked.
-      if (moveApprovalGromzoPost(id, 'pending', 'done', `rejected:${d.outcome}`) && d.outcome === 'not_pending' && getApproval(id)?.status === 'approved') {
+      if (closed && d.outcome === 'not_pending' && getApproval(id)?.status === 'approved') {
         deps.alert(`[${k.label}] A gazda a Gromzóban elutasított egy kérést (${id}), amelyet a Gromzón kívül (például a dashboardon) már jóváhagytak. A jóváhagyás marad, az elutasítás nem vonta vissza: nézd meg, lefutott-e már, és kérdezd meg a gazdát, melyik döntés él.`)
       }
       out.push({ approvalId: id, outcome: `rejected:${d.outcome}` })
@@ -393,7 +452,7 @@ export function sweepGromzoConsumingOnStart(deps: GromzoDecisionDeps = defaultDe
   for (const row of consumingApprovalGromzoPosts()) {
     if (!moveApprovalGromzoPost(row.approval_id, 'consuming', 'failed', 'interrupted')) continue
     swept.push(row.approval_id)
-    const k = GROMZO_KINDS[row.category ?? ''] ?? { label: row.category ?? 'gromzo', notDone: 'semmi nem lett jóváhagyva' }
+    const k = gromzoKindOf(row.category) ?? { label: row.category ?? 'gromzo', notDone: 'semmi nem lett jóváhagyva' }
     deps.alert(`[${k.label}] A Gromzo-jóváhagyás feldolgozása (${row.approval_id}) megszakadt (újraindulás az mxd-költés és a jóváhagyás között): ${k.notDone}. ${decideElsewhere(row.category, true, 'Nézd meg a dashboardon, és ha kell, kérd újra.')}`)
   }
   return swept

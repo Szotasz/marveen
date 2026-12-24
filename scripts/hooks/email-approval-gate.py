@@ -1158,13 +1158,14 @@ def standing_authorized(addr: str):
     try:
         con.execute("PRAGMA busy_timeout=5000")
         # The LAST resolved decision wins, so a later rejection revokes an
-        # earlier approval. rowid breaks same-second ties deterministically.
+        # earlier approval. Within one second a rejection wins, then rowid; the
+        # same order as credential-gate.py alias_authorized.
         # A request that ran out unanswered ('timeout') also has a resolved_at,
         # but the owner decided nothing there: it neither grants nor revokes.
         row = con.execute(
             f"SELECT id, status FROM approvals WHERE category='{STANDING_CATEGORY}'"
             " AND content_hash=? AND resolved_at IS NOT NULL AND status IN ('approved','rejected')"
-            " ORDER BY resolved_at DESC, rowid DESC LIMIT 1", (anchor,)).fetchone()
+            " ORDER BY resolved_at DESC, (status = 'rejected') DESC, rowid DESC LIMIT 1", (anchor,)).fetchone()
         if row and row[1] == "approved":
             return True, row[0]
         if row:

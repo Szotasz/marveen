@@ -1,6 +1,6 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
 import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, removeCodexLaunchFile, type AgentEngine } from '../agent-engine.js'
-import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
+import { parseMcpServers, readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
 import { codexChannelSetupRefusal, codexChannelSkipsPluginEnable } from '../codex-channel-setup.js'
 import { stopTelegramCodexBridge } from '../telegram-codex-bridge.js'
 import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
@@ -39,7 +39,7 @@ import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
-import { CODEX_WEB_SEARCH_MIN, codexBinForLaunch, codexWebSearchSupport } from '../codex-cli.js'
+import { CODEX_WEB_SEARCH_MACOS_ONLY, CODEX_WEB_SEARCH_MIN, codexBinForLaunch, codexWebSearchOnThisSystem, codexWebSearchSupport } from '../codex-cli.js'
 import { codexModelList, installCodexHome } from '../codex-models.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
@@ -247,6 +247,13 @@ const execFileAsync = promisify(execFile)
 export const CODEX_FULL_ACCESS_OWNER_ONLY = "codexSandbox 'full-access' needs the dashboard login (an owner session). " +
   'It removes the Codex sandbox (the agent can write anywhere the dashboard user can, and has the network), never asks for approval, ' +
   "and passes every inherited MCP server through. Leave codexSandbox out to get the default 'relay' profile."
+
+/** CODEXWEBSEARCH1224: answers 409 when the Codex this agent would start is too old for web search (create and PUT). */
+async function refuseOldCodexForWebSearch(res: ServerResponse, codexBinary: string | undefined): Promise<boolean> {
+  const { ok, version } = await codexWebSearchSupport(codexBinary ?? codexBinForLaunch())
+  if (!ok) json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version ?? 'an unknown version'}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
+  return !ok
+}
 
 // The Slack smoke test runs for up to 60 s: run it off the event loop, and as an
 // argv, so the agent name is a plain argument, never part of a shell command
@@ -562,6 +569,8 @@ export interface AgentSummary {
    *  agent uses the raw claudeConfigDir / default resolution. */
   engine: AgentEngine
   codexConfigDir: string | null
+  /** Whether this server takes the web search switch of a closed Codex agent (codexWebSearchOnThisSystem). */
+  codexWebSearchAvailable: boolean
   claudePlan: string | null
   /** SUBPLANTOKEN1110: the last launch outcome of a token-mode plan (store/plan-token-launch/<name>.json:
    *  plan-token | failed | refused | pending | fleet-fallback, with the vault reference id and a reason --
@@ -750,6 +759,7 @@ function getAgentSummary(name: string): AgentSummary {
     authMode: readAgentAuthMode(name),
     securityProfile: readAgentSecurityProfile(name),
     ...readAgentEngineConfigSafe(name),
+    codexWebSearchAvailable: codexWebSearchOnThisSystem(),
     claudePlan: readAgentClaudePlan(name),
     planTokenLaunch: name === MAIN_AGENT_ID ? null : readPlanTokenStatus(name),
     team: readAgentTeam(name),
@@ -1746,12 +1756,18 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
     }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    if (engineConfig.codexWebSearch && !codexWebSearchOnThisSystem()) {
+      json(res, { error: CODEX_WEB_SEARCH_MACOS_ONLY, code: 'web_search_macos_only' }, 409)
+      return true
+    }
     // 'full-access' is the owner's alone: the first-run token that may create an agent above may not create one
     // without a sandbox, whether it asks for it or not.
     if (engineConfig.engine === 'codex' && engineConfig.codexSandbox === 'full-access' && !mayActAsOwner(ctx.auth, req)) {
       json(res, { ...OWNER_SESSION_REQUIRED, error: CODEX_FULL_ACCESS_OWNER_ONLY, fields: ['codexSandbox'] }, 403)
       return true
     }
+    // CODEXSEARCHTAINT1224: the PUT's version check, before anything of the new agent is read or written.
+    if (engineConfig.codexWebSearch && await refuseOldCodexForWebSearch(res, engineConfig.codexBinary)) return true
     // The engine travels as its own argument, so only this owner route can create a codex agent: the approved
     // agent_create path (agent-create-approval.ts) passes none and always creates a claude agent.
     const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined })
@@ -3291,11 +3307,11 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       try {
         bin = validateAgentEngineConfig(name, { ...boundaryConfigInput(recordFromEngineConfig(readAgentEngineConfig(name), 'api')), ...data }).codexBinary
       } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-      const { ok, version } = await codexWebSearchSupport(bin ?? codexBinForLaunch())
-      if (!ok) {
-        json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version ?? 'an unknown version'}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
+      if (!codexWebSearchOnThisSystem()) {
+        json(res, { error: CODEX_WEB_SEARCH_MACOS_ONLY, code: 'web_search_macos_only' }, 409)
         return true
       }
+      if (await refuseOldCodexForWebSearch(res, bin)) return true
       if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
     }
     const enginePath = join(configRoot, 'agent-config.json')
@@ -3323,7 +3339,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         try {
           const mcpJson = join(agentDir(name), '.mcp.json')
           const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
-          const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
+          const servers = existsSync(mcpJson) ? parseMcpServers(readFileSync(mcpJson, 'utf-8'), mcpJson)
             : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
           // CODEXTGREPLY1216: the stored engine may still be claude here; the call is inside nextEngineConfig.engine === 'codex'.
           preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, webSearch: nextEngineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: agentOwnTelegramBot(name) })
@@ -3339,6 +3355,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const ownerSet = data.engine !== undefined || data.codexConfigDir !== undefined || data.codexIdentity !== undefined
       writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
+      // Only the overrides identity has a launch file. The switch is saved by now, so a failure here is only logged.
+      if (nextEngineConfig.engine !== 'codex' || nextEngineConfig.codexIdentity !== 'overrides') {
+        try { removeCodexLaunchFile(name) } catch (err) { logger.error({ err, name }, 'Codex launch file not removed after the engine switch') }
+      }
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
     } else if (data.codexModel !== undefined || data.codexEffort !== undefined || data.codexBinary !== undefined) {
       if (data.codexBinary !== undefined && isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its codexBinary' }, 409); return true }
@@ -3405,7 +3425,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           logger.error({ name }, 'package agent CLAUDE.md saved, but the fleet-roster block could not be written back')
         }
       }
-      if (nextEngineConfig.engine === 'codex') syncCodexInstructions(configRoot)
+      if (nextEngineConfig.engine === 'codex') syncCodexInstructions(configRoot, { profile: nextEngineConfig.codexSandbox })
       // A stale dashboard-editor buffer can carry a pre-federation snapshot
       // (or a block from a since-disabled state): reconcile the managed
       // federation section right after the write, not just at boot -- the

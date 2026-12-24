@@ -9,14 +9,14 @@ import { PROJECT_ROOT, OWNER_NAME, MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, BOT_NAME, 
 import { AGENT_BROWSER_MCP_NAME } from './agent-browser.js'
 import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
-import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
 import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, parseMcpServers, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo, readsPlainFilesOnly } from './agent-config.js'
 import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
   type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
@@ -2812,7 +2812,9 @@ export function injectMxdPathGate(existing: Record<string, unknown>): void {
 // tracked entry's, verbatim (a test compares the two); the command is absolute, because a sub-agent's
 // $CLAUDE_PROJECT_DIR is agents/<name>, which has no scripts/ (ISSUE3426). Level 3 cannot apply here: the gate checks
 // the main session's id and the install-root cwd (calendar-invite-gate.py level3_refusal).
-export const CALENDAR_INVITE_GATE_MATCHER = '^mcp__(.*[-_])?(google-drive__.*|calendar-google__.*|google-calendar__.*|drive-google__.*)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events)$'
+// GCALCONNGATE1224: every connectors.hu Google and iCloud calendar tool, whatever the server is called (the gate's
+// CONN_TOOLS table lets the readers pass), and the writers by their own names, for the endpoint of one connector.
+export const CALENDAR_INVITE_GATE_MATCHER = '^mcp__(.*[-_])?(google-drive__.*|calendar-google__.*|google-calendar__.*|drive-google__.*)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events|create_calendar_event|update_calendar_event|delete_calendar_event|share_drive_file|create_drive_folder|upload_drive_file|update_drive_file_content|move_drive_file|rename_drive_file|delete_drive_file)$|^mcp__.+__(google_workspace|icloud_calendar)_.*$'
 export function injectCalendarInviteGate(existing: Record<string, unknown>): void {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
     ? existing.hooks
@@ -3269,7 +3271,15 @@ export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'go
   // google-calendar-maslenaptar; measured 2026-12-15 on a live install, two agents, six servers). Same mail, invites
   // and Drive files, and before this their output reached the agent with no envelope and was logged with its payload.
   // Regex fragments, not names: the list is only ever joined into the matcher.
-  'gmail-[A-Za-z0-9-]+', 'google-calendar-[A-Za-z0-9-]+', 'google-drive-[A-Za-z0-9-]+'] as const
+  'gmail-[A-Za-z0-9-]+', 'google-calendar-[A-Za-z0-9-]+', 'google-drive-[A-Za-z0-9-]+',
+  // CONNENVELOPE1224: a server named after connectors.hu, in any case, also as a hosted claude.ai connector
+  '[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*', 'claude_ai_[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*'] as const
+// CONNENVELOPE1224: connectors.hu serves many connectors behind one server, whose name the user picks; its tools are named
+// <connector>_<tool> whatever that name is. These connectors bring text others can author (mail, CRM notes, invoices,
+// orders, payment notes). nav_ is an ordinary word (navigation), so there the whole tool names count, not the prefix.
+export const CONNECTORS_HU_TOOL_PREFIXES = ['google_workspace', 'icloud_mail', 'icloud_calendar', 'microsoft', 'minicrm', 'pipedrive', 'billingo', 'szamlazz_hu', 'unas', 'wise'] as const
+export const CONNECTORS_HU_NAV_TOOLS = ['query_taxpayer', 'query_invoice_data', 'query_invoice_digest', 'query_invoice_check', 'query_invoice_chain_digest',
+  'query_transaction_status', 'query_transaction_list', 'manage_invoice', 'manage_annulment'] as const
 // GWSENVELOPE1207: the google-workspace MCP server (workspace-mcp) reads the same mail, invites, Drive files and Docs through
 // manage_email, manage_calendar, manage_drive, manage_docs and manage_sheets; measured 2026-12-07 on a live install, 844
 // transcripts used it and none of its results reached the envelope log. The whole server joins: a send or a draft result
@@ -3277,7 +3287,7 @@ export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'go
 // Read and Bash are anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
-export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|^Bash$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
+export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|^Bash$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*|mcp__.+__(${CONNECTORS_HU_TOOL_PREFIXES.join('|')})_|mcp__.+__nav_(${CONNECTORS_HU_NAV_TOOLS.join('|')})$`
 // The managed matcher before MCPUNTRUSTED1114: still ours, so it is migrated, not kept as an operator group.
 const LEGACY_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
 // GWSENVELOPEFLEET1208: the managed matcher before stripe joined it (#2809). Also ours, migrated in place. Measured
@@ -3295,6 +3305,8 @@ const PRE_GWS_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2
 const PRE_BASH_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
 // ENVSUFFIX1215: the managed matcher before the suffixed second-account servers joined it. Also ours, migrated in place.
 const PRE_SUFFIX_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+// CONNENVELOPE1224: the managed matcher before the connectors.hu tools joined it. Also ours, migrated in place.
+const PRE_CONNECTORS_HU_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3352,7 +3364,7 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
       g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_STRIPE_ENVELOPE_MATCHER ||
       g.matcher === PRE_READ_ENVELOPE_MATCHER ||
       g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER || g.matcher === PRE_BASH_ENVELOPE_MATCHER ||
-      g.matcher === PRE_SUFFIX_ENVELOPE_MATCHER ||
+      g.matcher === PRE_SUFFIX_ENVELOPE_MATCHER || g.matcher === PRE_CONNECTORS_HU_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {
@@ -4554,7 +4566,7 @@ export function scaffoldAgentDir(name: string) {
   // CODEXCONFHATAR1212: a pending boundary value renders nothing for Codex (no overrides, no seat) until confirmed.
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
-    const servers = JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
+    const servers = parseMcpServers(readAgentConfigFile(mcpJson, engineConfig.codexSandbox === 'relay'), mcpJson)
     scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
   }
 }
@@ -5543,10 +5555,12 @@ export function ensureFleetBaseRulesSection(name: string, driveFolder: string): 
 export function ensureProjectRootInClaudeMd(name: string): boolean {
   const claudeMdPath = join(name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return false
+  const plainOnly = readsPlainFilesOnly(name)
   let existing: string
   try {
-    existing = readFileSync(claudeMdPath, 'utf-8')
-  } catch {
+    existing = readAgentConfigFile(claudeMdPath, plainOnly)
+  } catch (err) {
+    if (plainOnly) logger.warn({ err, agent: name, path: claudeMdPath }, 'ensureProjectRootInClaudeMd: skipped, CLAUDE.md is not a plain readable file')
     return false
   }
   const r = rewriteForeignProjectRoot(existing, PROJECT_ROOT)

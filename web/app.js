@@ -4719,11 +4719,12 @@ function codexWebSearchPicked() {
   return codexSandboxPicked('editAgent') === 'relay' && document.getElementById('editAgentCodexWebSearch').checked
 }
 
-// The server's refusals of the switch, in the page's language: no login, or a Codex that is too old or cannot be read.
-// Null for any other answer.
+// The server's refusals of the switch, in the page's language: no login, not macOS, or a Codex that is too old or
+// cannot be read. Null for any other answer.
 function codexWebSearchRefusal(status, body) {
   if (!body) return null
   if (status === 403 && body.code === 'owner_session_required' && Array.isArray(body.fields) && body.fields.includes('codexWebSearch')) return t('agents.engine.web_search_needs_login')
+  if (body.code === 'web_search_macos_only') return t('agents.engine.web_search_macos_only')
   if (body.code !== 'codex_too_old') return null
   return body.version ? t('agents.engine.web_search_codex_old', { needed: body.needed, version: body.version }) : t('agents.engine.web_search_codex_unknown', { needed: body.needed })
 }
@@ -4741,7 +4742,10 @@ function renderEditCodexSandbox() {
   for (const r of codexSandboxRadios('editAgent')) r.disabled = running
   document.getElementById('editAgentCodexSandboxRunning').hidden = !running
   const picked = codexSandboxPicked('editAgent')
-  document.getElementById('editAgentCodexWebSearch').disabled = running
+  // Where the server does not take the switch it is locked, with the reason under it; one stored on can be turned off.
+  const searchUnavailable = a.codexWebSearchAvailable !== true
+  document.getElementById('editAgentCodexWebSearch').disabled = running || (searchUnavailable && a.codexWebSearch !== true)
+  document.getElementById('editAgentCodexWebSearchMacOnly').hidden = !searchUnavailable
   document.getElementById('editAgentCodexWebSearchRow').hidden = picked !== 'relay'
   const searchChanged = picked === 'relay' && codexWebSearchPicked() !== (a.codexWebSearch === true)
   document.getElementById('editAgentCodexClosedNote').hidden = !(a.codexSandbox === 'full-access' && picked === 'relay')
@@ -5149,7 +5153,9 @@ function showToast(msg, duration = 3000) {
   toast.textContent = msg
   for (const k of TOAST_KINDS) toast.classList.toggle('toast-' + k, k === kind)
   toast.classList.add('visible')
-  setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
+  // the timer of the toast before this one would hide this one early (TOASTTIMER1224)
+  clearTimeout(showToast.hideTimer)
+  showToast.hideTimer = setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
 }
 
 // A long message (a refusal with its reason and the steps to fix it) needs more
@@ -8688,6 +8694,7 @@ async function refreshCodexLogin(name, { announce = false } = {}) {
 function engineStartErrorText(serverText) {
   const text = String(serverText || '')
   if (text.startsWith('The Codex agent has no login yet:')) return t('agents.engineStart.login_missing')
+  if (text.startsWith('The web search of a closed Codex agent works only on macOS')) return t('agents.engineStart.web_search_macos_only')
   if (text === 'Codex agents cannot own channel bindings') return t('agents.engineStart.no_channel')
   if (/^The agent's .+ waits? for the owner's confirmation \(engine boundary not set by the owner\)/.test(text)) return t('agents.engineStart.boundary_pending')
   return text
