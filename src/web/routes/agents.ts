@@ -1,5 +1,5 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
-import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, removeCodexLaunchFile, type AgentEngine } from '../agent-engine.js'
 import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
 import { codexChannelSetupRefusal, codexChannelSkipsPluginEnable } from '../codex-channel-setup.js'
 import { stopTelegramCodexBridge } from '../telegram-codex-bridge.js'
@@ -3549,6 +3549,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     })
     // CODEXCONFHATAR1212: a later agent of the same name must not inherit this one's boundary record.
     try { writeEngineBoundaryRecord(name, null) } catch (err) { logger.error({ err, name }, 'engine boundary record not removed with the agent') }
+    try { removeCodexLaunchFile(name) } catch (err) { logger.error({ err, name }, 'Codex launch file not removed with the agent') }
     cleanupTeamReferences(name)
     json(res, { ok: true })
     return true

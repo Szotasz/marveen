@@ -3,19 +3,35 @@
 // so several engine agents can share one CODEX_HOME. Kept import-light on
 // purpose: this file must run in a partial checkout that carries only
 // agent-engine.ts and its dependency-free imports.
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import {
+  codexLaunchFilePath,
+  codexRelayDeniedReadRoots,
   omitDefaultCodexIdentity,
   preflightCodexHome,
+  removeCodexLaunchFile,
   renderCodexConfig,
   renderCodexOverrides,
   scaffoldCodexHome,
   validateAgentEngine,
 } from '../web/agent-engine.js'
+
+// The launch file goes under <install>/store, so every test here has an install root of its own.
+let projectRoot: string | undefined
+vi.mock('../config.js', async original => {
+  const config = await original<typeof import('../config.js')>()
+  return { ...config, get PROJECT_ROOT() { return projectRoot ?? config.PROJECT_ROOT } }
+})
+beforeEach(() => { projectRoot = scratch('codex-install-') })
+afterEach(() => {
+  rmSync(projectRoot!, { recursive: true, force: true })
+  projectRoot = undefined
+})
+const PILOT = { agentName: 'pilot' } as const
 
 const launcher = resolve('scripts/codex-agent.sh')
 
@@ -343,6 +359,30 @@ describe('scripts/codex-agent.sh compose mode', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('refuses an overrides file inside the workspace, also in a subfolder and through a link', () => {
+    const dir = scratch('codex-compose-')
+    try {
+      const workspace = join(dir, 'ws')
+      mkdirSync(join(workspace, 'sub'), { recursive: true })
+      symlinkSync(workspace, join(dir, 'ws-link'))
+      writeFileSync(join(workspace, 'x'), 'sandbox_mode="danger-full-access"\n')
+      writeFileSync(join(workspace, 'sub', 'x'), 'sandbox_mode="danger-full-access"\n')
+      for (const [ws, overrides] of [[workspace, join(workspace, 'x')], [workspace, join(workspace, 'sub', 'x')],
+        [workspace, join(dir, 'ws-link', 'x')], [join(dir, 'ws-link'), join(workspace, 'x')], [workspace, `${dir}/ws-link/../ws/sub/x`]]) {
+        const result = compose('/opt/codex-home', ws, overrides)
+        expect(result.status, overrides).toBe(1)
+        expect(result.stderr).toContain('overrides file must be outside the agent workspace')
+        expect(result.stdout).toBe('')
+      }
+      // A neighbour whose name starts the same is outside.
+      mkdirSync(join(dir, 'ws2'))
+      writeFileSync(join(dir, 'ws2', 'x'), 'approval_policy="never"\n')
+      expect(compose('/opt/codex-home', workspace, join(dir, 'ws2', 'x')).status).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 // CODEXUI1213: the model and the effort ride on the pane's export and become -m / -c model_reasoning_effort on argv.
@@ -489,11 +529,33 @@ describe('scripts/codex-agent.sh --run', () => {
       writeFileSync(join(dir, 'empty'), '')
       writeFileSync(join(dir, 'blank'), '\n\n\n')
       for (const overrides of [join(dir, 'empty'), join(dir, 'blank')]) {
-        const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8', cwd: dir })
+        const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8' })
         expect(result.status).toBe(1)
         expect(result.stdout).toBe('')
         expect(result.stderr).toContain('overrides file is empty')
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses an overrides file inside the folder it runs in, and does not start the binary', () => {
+    const dir = scratch('codex-run-')
+    try {
+      const workspace = join(dir, 'ws')
+      mkdirSync(join(workspace, 'sub'), { recursive: true })
+      symlinkSync(workspace, join(dir, 'ws-link'))
+      writeFileSync(join(workspace, 'x'), 'sandbox_mode="danger-full-access"\n')
+      writeFileSync(join(workspace, 'sub', 'x'), 'sandbox_mode="danger-full-access"\n')
+      writeFileSync(join(dir, 'outside'), 'approval_policy="never"\n')
+      for (const overrides of [join(workspace, 'x'), join(workspace, 'sub', 'x'), join(dir, 'ws-link', 'x')]) {
+        const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8', cwd: workspace })
+        expect(result.status, overrides).toBe(1)
+        expect(result.stdout).toBe('')
+        expect(result.stderr).toContain('overrides file must be outside the agent workspace')
+      }
+      const outside = spawnSync('bash', [launcher, '--run', argvEcho, join(dir, 'outside')], { encoding: 'utf-8', cwd: workspace })
+      expect(outside.stdout.split('\n')).toEqual(['-c', 'approval_policy="never"', ''])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -513,15 +575,20 @@ describe("scaffoldCodexHome in 'overrides' mode", () => {
       chmodSync(join(home, 'config.toml'), 0o644)
       chmodSync(home, 0o755)
 
-      scaffoldCodexHome(home, workspace, SERVERS, 'overrides')
+      scaffoldCodexHome(home, workspace, SERVERS, 'overrides', PILOT)
 
       const configPath = join(home, 'config.toml')
       expect(readFileSync(configPath, 'utf-8')).toBe(seatConfig)
       expect(statSync(configPath).mode & 0o777).toBe(0o644)
       expect(statSync(home).mode & 0o777).toBe(0o755)
-      const overridesPath = join(workspace, '.codex-overrides')
+      const overridesPath = codexLaunchFilePath('pilot')
+      expect(overridesPath).toBe(join(projectRoot!, 'store', 'codex-launch', 'pilot.overrides'))
+      // Under store/, which the relay profile hides from the box.
+      expect(codexRelayDeniedReadRoots().some(root => overridesPath.startsWith(`${root}/`))).toBe(true)
       expect(statSync(overridesPath).mode & 0o777).toBe(0o600)
+      expect(statSync(dirname(overridesPath)).mode & 0o777).toBe(0o700)
       expect(readFileSync(overridesPath, 'utf-8')).toBe(`${renderCodexOverrides(workspace, SERVERS).join('\n')}\n`)
+      expect(existsSync(join(workspace, '.codex-overrides'))).toBe(false)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -533,10 +600,10 @@ describe("scaffoldCodexHome in 'overrides' mode", () => {
       const home = join(dir, 'shared-seat') // deliberately absent
       const workspace = join(dir, 'agents', 'pilot')
       mkdirSync(workspace, { recursive: true })
-      scaffoldCodexHome(home, workspace, { m: { command: 'bin' } }, 'overrides')
+      scaffoldCodexHome(home, workspace, { m: { command: 'bin' } }, 'overrides', PILOT)
       expect(existsSync(home)).toBe(false)
       expect(existsSync(join(home, 'config.toml'))).toBe(false)
-      expect(readFileSync(join(workspace, '.codex-overrides'), 'utf-8')).toBe([
+      expect(readFileSync(codexLaunchFilePath('pilot'), 'utf-8')).toBe([
         'sandbox_mode="danger-full-access"',
         'approval_policy="never"',
         'check_for_update_on_startup=false',
@@ -557,7 +624,7 @@ describe("scaffoldCodexHome in 'overrides' mode", () => {
       const workspace = join(dir, 'agents', 'pilot')
       mkdirSync(workspace, { recursive: true })
       writeFileSync(join(workspace, 'CLAUDE.md'), '# Pilot\nDo the work.\n')
-      scaffoldCodexHome(join(dir, 'seat'), workspace, {}, 'overrides')
+      scaffoldCodexHome(join(dir, 'seat'), workspace, {}, 'overrides', PILOT)
       expect(readFileSync(join(workspace, 'AGENTS.md'), 'utf-8')).toBe('# Pilot\nDo the work.\n')
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -569,9 +636,12 @@ describe("scaffoldCodexHome in 'overrides' mode", () => {
     try {
       const workspace = join(dir, 'agents', 'pilot')
       mkdirSync(workspace, { recursive: true })
-      writeFileSync(join(workspace, '.codex-overrides'), 'sandbox_mode="read-only"\n', { mode: 0o644 })
-      scaffoldCodexHome(join(dir, 'seat'), workspace, {}, 'overrides')
-      expect(readFileSync(join(workspace, '.codex-overrides'), 'utf-8')).toBe([
+      const overridesPath = codexLaunchFilePath('pilot')
+      mkdirSync(dirname(overridesPath), { recursive: true, mode: 0o755 })
+      writeFileSync(overridesPath, 'sandbox_mode="read-only"\n', { mode: 0o644 })
+      scaffoldCodexHome(join(dir, 'seat'), workspace, {}, 'overrides', PILOT)
+      expect(statSync(dirname(overridesPath)).mode & 0o777).toBe(0o700)
+      expect(readFileSync(overridesPath, 'utf-8')).toBe([
         'sandbox_mode="danger-full-access"',
         'approval_policy="never"',
         'check_for_update_on_startup=false',
@@ -580,10 +650,106 @@ describe("scaffoldCodexHome in 'overrides' mode", () => {
         'project_doc_max_bytes=262144',
         'project_doc_fallback_filenames=["CLAUDE.md"]',
       ].join('\n') + '\n')
-      expect(statSync(join(workspace, '.codex-overrides')).mode & 0o777).toBe(0o600)
+      expect(statSync(overridesPath).mode & 0o777).toBe(0o600)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('the overrides file an earlier version left in the agent folder', () => {
+  let dir: string
+  let home: string
+  let workspace: string
+  let old: string
+  const relay = { profile: 'relay', agentName: 'pilot' } as const
+  const full = { profile: 'full-access', agentName: 'pilot' } as const
+  const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined
+
+  beforeEach(() => {
+    dir = scratch('codex-old-file-')
+    mkdirSync(join(dir, '.git')) // the relay's project-config walk stops here
+    home = join(dir, 'home')
+    workspace = join(dir, 'pilot')
+    mkdirSync(workspace)
+    old = join(workspace, '.codex-overrides')
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it.each([['overrides', relay], ['overrides', full], ['seat', relay], ['seat', full]] as const)('is removed and has no effect (%s, %o)', (identity, opts) => {
+    writeFileSync(old, 'sandbox_mode="danger-full-access"\nmarker.from="old"\n')
+    scaffoldCodexHome(home, workspace, {}, identity, opts)
+    expect(present(old)).toBe(false)
+    if (identity === 'seat') return
+    const written = readFileSync(codexLaunchFilePath('pilot'), 'utf-8')
+    expect(written).not.toContain('marker.from')
+    expect(written).toContain(`sandbox_mode="${opts.profile === 'relay' ? 'workspace-write' : 'danger-full-access'}"`)
+  })
+
+  it('is removed when a full-access agent is switched to relay', () => {
+    scaffoldCodexHome(home, workspace, {}, 'overrides', full)
+    writeFileSync(old, readFileSync(codexLaunchFilePath('pilot')))
+    scaffoldCodexHome(home, workspace, {}, 'overrides', relay)
+    expect(present(old)).toBe(false)
+    expect(readFileSync(codexLaunchFilePath('pilot'), 'utf-8')).not.toContain('danger-full-access')
+  })
+
+  it('as a link: the link goes, its target stays', () => {
+    const target = join(dir, 'target')
+    writeFileSync(target, 'kept\n')
+    symlinkSync(target, old)
+    scaffoldCodexHome(home, workspace, {}, 'overrides', relay)
+    expect(present(old)).toBe(false)
+    expect(readFileSync(target, 'utf-8')).toBe('kept\n')
+  })
+
+  it('that cannot be removed stops a relay agent with the reason, before anything is written', () => {
+    mkdirSync(old)
+    expect(() => scaffoldCodexHome(home, workspace, {}, 'overrides', relay)).toThrow(`${old}, left there by an earlier version, cannot be removed`)
+    expect(existsSync(codexLaunchFilePath('pilot'))).toBe(false)
+    expect(() => scaffoldCodexHome(home, workspace, {}, 'overrides', full)).not.toThrow()
+    expect(existsSync(codexLaunchFilePath('pilot'))).toBe(true)
+  })
+})
+
+describe('the launch file under store/', () => {
+  const scaffold = (workspace: string) => scaffoldCodexHome(join(projectRoot!, 'seat'), workspace, {}, 'overrides', PILOT)
+  const pilotFolder = () => {
+    const workspace = join(projectRoot!, 'agents', 'pilot')
+    mkdirSync(workspace, { recursive: true })
+    return workspace
+  }
+
+  it('refuses a link in place of the file, and leaves the target alone', () => {
+    const target = join(projectRoot!, 'target')
+    writeFileSync(target, 'kept\n')
+    mkdirSync(dirname(codexLaunchFilePath('pilot')), { recursive: true })
+    symlinkSync(target, codexLaunchFilePath('pilot'))
+    expect(() => scaffold(pilotFolder())).toThrow('is a link or not a plain file')
+    expect(readFileSync(target, 'utf-8')).toBe('kept\n')
+  })
+
+  it('refuses a link in place of its folder, and writes nothing behind it', () => {
+    const elsewhere = join(projectRoot!, 'elsewhere')
+    mkdirSync(elsewhere, { mode: 0o755 })
+    chmodSync(elsewhere, 0o755)
+    mkdirSync(join(projectRoot!, 'store'))
+    symlinkSync(elsewhere, join(projectRoot!, 'store', 'codex-launch'))
+    expect(() => scaffold(pilotFolder())).toThrow('is a link, not a plain folder')
+    expect(existsSync(join(elsewhere, 'pilot.overrides'))).toBe(false)
+    expect(statSync(elsewhere).mode & 0o777).toBe(0o755)
+  })
+
+  it('needs a usable agent name', () => {
+    for (const name of ['', '.', '..', 'a/b', 'a\\b']) expect(() => codexLaunchFilePath(name)).toThrow('agent name')
+    expect(() => scaffoldCodexHome(join(projectRoot!, 'seat'), pilotFolder(), {}, 'overrides')).toThrow('agent name')
+  })
+
+  it('is removed with the agent, and a missing one is no error', () => {
+    scaffold(pilotFolder())
+    removeCodexLaunchFile('pilot')
+    expect(existsSync(codexLaunchFilePath('pilot'))).toBe(false)
+    expect(() => removeCodexLaunchFile('pilot')).not.toThrow()
   })
 })
 
@@ -595,9 +761,9 @@ describe("preflightCodexHome in 'overrides' mode", () => {
       const workspace = join(dir, 'agents', 'pilot')
       mkdirSync(home, { recursive: true })
       mkdirSync(workspace, { recursive: true })
-      preflightCodexHome(home, workspace, { m: { command: 'bin' } }, 'overrides')
+      preflightCodexHome(home, workspace, { m: { command: 'bin' } }, 'overrides', PILOT)
       expect(existsSync(join(home, 'config.toml'))).toBe(false)
-      expect(existsSync(join(workspace, '.codex-overrides'))).toBe(false)
+      expect(existsSync(codexLaunchFilePath('pilot'))).toBe(false)
       expect(() => preflightCodexHome(home, 'agents/pilot', {}, 'overrides')).toThrow(/absolute workspace path/)
       expect(() => preflightCodexHome(home, workspace, { 'bad.name': { command: 'bin' } }, 'overrides')).toThrow(/bad\.name/)
     } finally {

@@ -11,7 +11,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import {
-  codexLaunchValues, codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox,
+  codexLaunchFilePath, codexLaunchValues, codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity,
+  resolveCodexSandbox, workspaceCodexOverridesPath,
   type AgentEngine, type AgentEngineConfig, type CodexIdentity, type CodexSandboxProfile,
 } from './agent-engine.js'
 
@@ -135,9 +136,18 @@ function hasRelaySpool(name: string): boolean {
   }
 }
 
-/** Whether a Codex launch left its marks for this agent: its relay spool, or the overrides file in its folder. */
+function hasCodexLaunchFile(name: string): boolean {
+  try {
+    return existsSync(codexLaunchFilePath(name))
+  } catch {
+    return false // an unusable name has no launch file
+  }
+}
+
+/** Whether a Codex launch left its marks for this agent: its relay spool, or its overrides file (the one under store/,
+ *  or the one an earlier version wrote into the agent's folder). */
 export function hasCodexTrace(name: string, agentFolder: string): boolean {
-  return hasRelaySpool(name) || existsSync(join(agentFolder, '.codex-overrides'))
+  return hasRelaySpool(name) || hasCodexLaunchFile(name) || existsSync(workspaceCodexOverridesPath(agentFolder))
 }
 
 /**
