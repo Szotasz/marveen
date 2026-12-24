@@ -9254,6 +9254,8 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * The core's one write, run INSIDE the caller's transaction. In this order: the request must be pending; when the
  * adapter showed the owner a content hash, the request must still carry exactly that hash; an approval must come before
  * the timeout (a rejection may land after it). Only then is the request resolved, and the UPDATE repeats every condition.
+ * One exception to "pending" (LATEREJECT1224): the owner's no from Gromzo to a standing permission whose request closed
+ * unanswered.
  */
 /**
  * AGENTCREATEPR2-1119: categories whose approval is bound to content the server stored (agent_create: the spec). Such a
@@ -9307,6 +9309,13 @@ function decideApprovalInTx(p: {
 }): ApprovalDecideOutcome {
   const before = db.prepare('SELECT status, category, content_hash, timeout_at FROM approvals WHERE id = ?').get(p.approvalId) as
     Pick<Approval, 'status' | 'category' | 'content_hash' | 'timeout_at'> | undefined
+  // LATEREJECT1224: the owner's no on the Gromzo card of a standing permission also counts when the request closed
+  // unanswered (its time, or its requester) before the watcher read it: else the earlier permission would live on. Never
+  // an approval, and once: a row already rejected keeps its resolved_at.
+  if (p.status === 'rejected' && p.resolvedBy === GROMZO_DECISION_RESOLVER && before?.status === 'timeout' && STANDING_DECISION_CATEGORIES.includes(before.category)) {
+    return db.prepare("UPDATE approvals SET status = 'rejected', resolved_at = ?, resolved_by = ? WHERE id = ? AND status = 'timeout'")
+      .run(p.now, p.resolvedBy, p.approvalId).changes > 0 ? 'decided' : 'not_pending'
+  }
   if (!before || before.status !== 'pending') return 'not_pending'
   if (p.status === 'approved' && p.resolvedBy === GROMZO_DECISION_RESOLVER && isPlainCardCategory(before.category)) return approvePlainCardInTx(p)
   const checksHash = p.expectedContentHash !== undefined
@@ -9521,6 +9530,22 @@ export function pendingApprovalGromzoPosts(limit = 50): ApprovalGromzoPost[] {
     WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status IN ('timeout', 'approved', 'rejected') AND COALESCE(a.timeout_at, a.resolved_at) > ?))
     ORDER BY (a.status = 'pending') DESC, g.posted_at ASC LIMIT ?
   `).all(now - GROMZO_EXPIRED_WATCH_S, limit) as ApprovalGromzoPost[]
+}
+/** LATEREJECT1224: the cards of standing permissions that pendingApprovalGromzoPosts no longer reads: their request
+ *  closed unanswered GROMZO_EXPIRED_WATCH_S ago, and no answer was read since. */
+export function unwatchedStandingGromzoPosts(): ApprovalGromzoPost[] {
+  return db.prepare(`
+    SELECT g.*, a.category AS category FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
+    WHERE g.state = 'pending' AND a.status = 'timeout' AND a.category IN (${STANDING_DECISION_CATEGORIES.map(() => '?').join(', ')})
+      AND COALESCE(a.timeout_at, a.resolved_at) <= ?
+  `).all(...STANDING_DECISION_CATEGORIES, Math.floor(Date.now() / 1000) - GROMZO_EXPIRED_WATCH_S) as ApprovalGromzoPost[]
+}
+/** LATEREJECT1224: the newest approval on the same category and anchor given since [a] was filed, if any. */
+export function standingApprovalSince(a: Approval): { id: string; resolved_at: number } | undefined {
+  return db.prepare(`
+    SELECT id, resolved_at FROM approvals WHERE category = ? AND content_hash = ? AND status = 'approved' AND resolved_at >= ?
+    ORDER BY resolved_at DESC, rowid DESC LIMIT 1
+  `).get(a.category, a.content_hash, a.requested_at) as { id: string; resolved_at: number } | undefined
 }
 /** Rows a stopped server left between mxd's consume and the commit (swept at the watcher's start). */
 export function consumingApprovalGromzoPosts(): ApprovalGromzoPost[] {
