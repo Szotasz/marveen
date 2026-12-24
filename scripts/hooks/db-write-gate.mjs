@@ -1810,7 +1810,7 @@ const DB_WRAPPERS = {
 DB_WRAPPERS.gxargs = DB_WRAPPERS.xargs
 // Wrappers whose options are not listed: the command may start at any word behind them, and any word may be a text for a
 // shell (`flock f -c 'cp a b'`, `watch 'cp a b'`)
-const OPEN_WRAPPERS = new Set(['flock', 'watch', 'chrt', 'taskset', 'chroot', 'setarch', 'linux32', 'linux64', 'runuser', 'su',
+const OPEN_WRAPPERS = new Set(['flock', 'watch', 'chrt', 'taskset', 'chroot', 'gchroot', 'setarch', 'linux32', 'linux64', 'runuser', 'su',
   'unbuffer', 'parallel', 'strace', 'busybox'])
 // such a text without the option it is joined to (`--command='cp a b'`, `-nc'cp a b'`), or null: it holds a blank, an operator,
 // a brace list, or a `$` that only a further shell expands
