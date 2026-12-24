@@ -7290,6 +7290,11 @@ export function countTaskRunsBetween(fromTs: number, toTs?: number): number {
   return row.c
 }
 
+/** The id of the newest message row (0: none). Ids are AUTOINCREMENT, so every later row gets a larger one. */
+export function lastAgentMessageId(): number {
+  return (db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM agent_messages').get() as { id: number }).id
+}
+
 export function getAgentMessage(id: number): AgentMessage | undefined {
   return db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id) as AgentMessage | undefined
 }
@@ -9271,12 +9276,39 @@ export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['age
 export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change', 'skill_approve', 'drive_folder_allow'])
 export const GROMZO_DECISION_RESOLVER = 'gromzo_decision'
 
+/** GROMZOPERMCHG1217 (slice 3): the server's own hash of a plain card's request, everything the approval is bound to. A
+ *  versioned JSON array in a fixed order, so a null and an empty text differ. The requester's content_hash is only an
+ *  input: it is never rewritten, consumeCategoryApproval compares exactly that. */
+export function plainCardHash(a: Approval): string {
+  return createHash('sha256').update(JSON.stringify(['plain-approval-v1', a.id, a.agent_id, a.category, a.for_agent ?? null,
+    a.action_description, a.action_payload ?? null, a.content_hash ?? null])).digest('hex')
+}
+
+/** The approval of a request with the plain card, on a Gromzo decision only (the caller checked both): the posted row is
+ *  being spent, it carries the hash the decision is bound to, and the request still hashes to it. The UPDATE repeats
+ *  every hashed field as read here. */
+function approvePlainCardInTx(p: { approvalId: string; resolvedBy: string; expectedContentHash?: string; now: number }): ApprovalDecideOutcome {
+  const post = db.prepare('SELECT state, spec_hash FROM approval_gromzo_posts WHERE approval_id = ?').get(p.approvalId) as
+    { state: string; spec_hash: string } | undefined
+  if (!post || post.state !== 'consuming' || post.spec_hash !== p.expectedContentHash) return 'channel_refused'
+  const a = db.prepare('SELECT * FROM approvals WHERE id = ?').get(p.approvalId) as Approval
+  if (plainCardHash(a) !== p.expectedContentHash) return 'content_changed'
+  if (a.timeout_at != null && a.timeout_at <= p.now) return 'expired'
+  const changed = db.prepare(`
+    UPDATE approvals SET status = 'approved', resolved_at = ?, resolved_by = ?
+    WHERE id = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+      AND agent_id IS ? AND category IS ? AND for_agent IS ? AND action_description IS ? AND action_payload IS ? AND content_hash IS ?
+  `).run(p.now, p.resolvedBy, p.approvalId, p.now, a.agent_id, a.category, a.for_agent ?? null, a.action_description, a.action_payload, a.content_hash).changes > 0
+  return changed ? 'decided' : 'not_pending'
+}
+
 function decideApprovalInTx(p: {
   approvalId: string; status: 'approved' | 'rejected'; resolvedBy: string; expectedContentHash?: string; now: number
 }): ApprovalDecideOutcome {
   const before = db.prepare('SELECT status, category, content_hash, timeout_at FROM approvals WHERE id = ?').get(p.approvalId) as
     Pick<Approval, 'status' | 'category' | 'content_hash' | 'timeout_at'> | undefined
   if (!before || before.status !== 'pending') return 'not_pending'
+  if (p.status === 'approved' && p.resolvedBy === GROMZO_DECISION_RESOLVER && isPlainCardCategory(before.category)) return approvePlainCardInTx(p)
   const checksHash = p.expectedContentHash !== undefined
   // A null is never a hash the owner was shown (a JS caller can still pass one): it matches nothing.
   if (checksHash && (p.expectedContentHash === null || before.content_hash !== p.expectedContentHash)) return 'content_changed'
@@ -9819,6 +9851,24 @@ export const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_
 
 // Every category the generic consume below refuses.
 const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES]
+
+/** GROMZOPERMCHG1217: the categories with a card of their own on the owner's Gromzo app. The compiler holds
+ *  agent-create-gromzo.ts GROMZO_KINDS to exactly these keys, so a new kind cannot be left out here. */
+export const OWN_CARD_CATEGORIES = ['agent_create', 'voice_action', 'email_send', 'permission_change', 'calendar_invite', 'setting_change',
+  'skill_approve', 'drive_folder_allow', 'schedule_change', 'data_delete'] as const
+
+// The plain card (the agent's own, unverified words) is never a fallback: a category with its own card, its own path or
+// one still to come does not get it (slice 3, Dani). The last line: a path of their own, or a card not built yet.
+const NO_PLAIN_CARD: ReadonlySet<string> = new Set([
+  ...OWN_CARD_CATEGORIES, ...HASH_BOUND_APPROVAL_CATEGORIES, ...GROMZO_ONLY_APPROVAL_CATEGORIES, ...NOT_GENERICALLY_CONSUMED,
+  'data_delete', 'email_standing_recipient', 'credential_alias', 'external_message', 'second_review', 'update_rebase',
+])
+
+/** A category whose requests may go to the owner's Gromzo app as the plain card: a category key (the shape of
+ *  routes/approvals.ts isCategoryKey, copied: db.ts cannot import a route) that is not in NO_PLAIN_CARD. */
+export function isPlainCardCategory(category: string): boolean {
+  return /^[a-z][a-z0-9_]{0,63}$/.test(category) && !NO_PLAIN_CARD.has(category)
+}
 
 // One-shot consumption for every category other than SERVER_CONSUMED_CATEGORIES
 // and STANDING_DECISION_CATEGORIES.

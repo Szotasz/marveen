@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
 import { logger } from '../logger.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
@@ -1535,6 +1535,7 @@ export function moveAsideSeatConfigOnProfileSwitch(home: string, identity: Codex
 export function preflightCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  assertPlainRelayAgentFiles(workspace, renderOpts)
   // The switch the start would make, made here: the owner's profile change is judged against the fresh render.
   moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
@@ -1571,7 +1572,7 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
     // home directory. The agent's identity lives in its own launch file, mode 0600
     // (it names the MCP server and can carry literal token values).
     writeCodexLaunchFile(renderOpts.agentName ?? '', `${renderCodexOverrides(workspace, servers, renderOpts).join('\n')}\n`)
-    syncCodexInstructions(workspace)
+    syncCodexInstructions(workspace, renderOpts)
     return
   }
   const configPath = join(home, 'config.toml')
@@ -1592,7 +1593,7 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   if (renderOpts.profile === 'relay' && existsSync(join(home, 'packages', 'app-server-daemon'))) {
     logger.warn({ home }, RELAY_DAEMON_FOLDER_NOTICE)
   }
-  syncCodexInstructions(workspace)
+  syncCodexInstructions(workspace, renderOpts)
 }
 
 export const RELAY_DAEMON_FOLDER_NOTICE = 'codexSandbox=relay: this Codex seat holds packages/app-server-daemon, a Codex app-server daemon '
@@ -1626,7 +1627,20 @@ function addRelayDaemonAutoStartOff(configPath: string): boolean {
   return true
 }
 
-export function syncCodexInstructions(workspace: string): void {
+export function syncCodexInstructions(workspace: string, opts: CodexRenderOptions = {}): void {
   const source = join(workspace, 'CLAUDE.md')
-  if (existsSync(source)) atomicWriteFileSync(join(workspace, 'AGENTS.md'), readFileSync(source))
+  if (!existsSync(source)) return
+  atomicWriteFileSync(join(workspace, 'AGENTS.md'), opts.profile === 'relay' ? readAgentConfigFile(source, true) : readFileSync(source))
+}
+
+/** codexSandbox=relay starts from plain files only: each of these is a regular file with one name, or absent. */
+export function assertPlainRelayAgentFiles(workspace: string, opts: CodexRenderOptions = {}): void {
+  if (opts.profile !== 'relay') return
+  for (const file of ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json']) {
+    const path = join(workspace, file)
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    if (st && (!st.isFile() || st.nlink !== 1)) {
+      throw new Error(`codexSandbox=relay refuses ${path}: it must be a plain file, not a link. Replace it with a plain file, then start the agent`)
+    }
+  }
 }
