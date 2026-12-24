@@ -1,5 +1,5 @@
 // A closed (codexSandbox=relay) Codex agent starts from plain instruction files only.
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
@@ -33,6 +33,7 @@ const { ensureFederationClaudeMdSection, FEDERATION_BLOCK_BEGIN } = await import
 const { _setFederationStoreDirForTest } = await import('../web/federation/config.js')
 const { agentDir } = await import('../web/agent-config.js')
 const { startAgentProcess } = await import('../web/agent-process.js')
+const { CODEX_WEB_SEARCH_MACOS_ONLY } = await import('../web/codex-cli.js')
 const { initDatabase } = await import('../db.js')
 const { logger } = await import('../logger.js')
 const { seedAgentConfig } = await import('./helpers/engine-boundary-seed.js')
@@ -154,6 +155,22 @@ describe('a closed agent with web search on', () => {
     mkdirSync(agents('skills', 'one'), { recursive: true })
     writeFileSync(agents('skills', 'one', 'SKILL.md'), '# One\n')
   }
+  // The search starts on macOS only, so the cases run as macOS on any machine, unless one says otherwise.
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const systemIs = (value: string) => Object.defineProperty(process, 'platform', { ...realPlatform, value })
+  beforeEach(() => { systemIs('darwin') })
+  afterEach(() => { Object.defineProperty(process, 'platform', realPlatform) })
+
+  it.each(['linux', 'win32'])('on %s it does not start, and says what to turn off; without the search it does', async (system) => {
+    systemIs(system)
+    set({ ...relay, codexWebSearch: true })
+    const result = await startAgentProcess(NAME)
+    expect(result).toEqual({ ok: false, error: `${CODEX_WEB_SEARCH_MACOS_ONLY} Turn web search off in this agent's settings, then start it again.` })
+    expect(readdirSync(home)).toEqual(['auth.json'])
+    set(relay)
+    expect((await startAgentProcess(NAME)).error ?? '').not.toContain('macOS')
+    expect(existsSync(configToml)).toBe(true)
+  })
 
   it('its config makes each of them read-only, present or not, in both ways the settings are passed', () => {
     for (const file of Object.keys(PLAIN)) rmSync(join(dir, file))

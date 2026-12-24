@@ -39,7 +39,7 @@ import { agentNewerModel } from '../agent-newer-model.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
-import { CODEX_WEB_SEARCH_MIN, codexBinForLaunch, codexWebSearchSupport } from '../codex-cli.js'
+import { CODEX_WEB_SEARCH_MACOS_ONLY, CODEX_WEB_SEARCH_MIN, codexBinForLaunch, codexWebSearchOnThisSystem, codexWebSearchSupport } from '../codex-cli.js'
 import { codexModelList, installCodexHome } from '../codex-models.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
@@ -562,6 +562,8 @@ export interface AgentSummary {
    *  agent uses the raw claudeConfigDir / default resolution. */
   engine: AgentEngine
   codexConfigDir: string | null
+  /** Whether this server takes the web search switch of a closed Codex agent (codexWebSearchOnThisSystem). */
+  codexWebSearchAvailable: boolean
   claudePlan: string | null
   /** SUBPLANTOKEN1110: the last launch outcome of a token-mode plan (store/plan-token-launch/<name>.json:
    *  plan-token | failed | refused | pending | fleet-fallback, with the vault reference id and a reason --
@@ -750,6 +752,7 @@ function getAgentSummary(name: string): AgentSummary {
     authMode: readAgentAuthMode(name),
     securityProfile: readAgentSecurityProfile(name),
     ...readAgentEngineConfigSafe(name),
+    codexWebSearchAvailable: codexWebSearchOnThisSystem(),
     claudePlan: readAgentClaudePlan(name),
     planTokenLaunch: name === MAIN_AGENT_ID ? null : readPlanTokenStatus(name),
     team: readAgentTeam(name),
@@ -1746,6 +1749,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
     }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    if (engineConfig.codexWebSearch && !codexWebSearchOnThisSystem()) {
+      json(res, { error: CODEX_WEB_SEARCH_MACOS_ONLY, code: 'web_search_macos_only' }, 409)
+      return true
+    }
     // 'full-access' is the owner's alone: the first-run token that may create an agent above may not create one
     // without a sandbox, whether it asks for it or not.
     if (engineConfig.engine === 'codex' && engineConfig.codexSandbox === 'full-access' && !mayActAsOwner(ctx.auth, req)) {
@@ -3291,6 +3298,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       try {
         bin = validateAgentEngineConfig(name, { ...boundaryConfigInput(recordFromEngineConfig(readAgentEngineConfig(name), 'api')), ...data }).codexBinary
       } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+      if (!codexWebSearchOnThisSystem()) {
+        json(res, { error: CODEX_WEB_SEARCH_MACOS_ONLY, code: 'web_search_macos_only' }, 409)
+        return true
+      }
       const { ok, version } = await codexWebSearchSupport(bin ?? codexBinForLaunch())
       if (!ok) {
         json(res, { error: `Web search needs Codex ${CODEX_WEB_SEARCH_MIN} or newer; this agent would start ${version ?? 'an unknown version'}`, code: 'codex_too_old', needed: CODEX_WEB_SEARCH_MIN, version }, 409)
