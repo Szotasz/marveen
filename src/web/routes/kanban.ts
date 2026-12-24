@@ -210,16 +210,22 @@ export function kanbanMoveInstructions(id: string, target: string): string {
     `Az --actor ${target} kapcsolót MINDEN mozgatásnál küldd el (ez mondja meg a táblának, hogy te mozgattad). Ha te magad veszed fel a kártyát in_progress-re, ott is:`,
     `  ${api} kanban-move ${card} in_progress --actor ${target}`,
     '',
-    `Ha elakadtál / ${escalateTo} döntésére/lépésére vársz: NE csak status="waiting"-et állíts be. HÁROM lépés kell EGYÜTT:`,
+    `Ha elakadtál / ${escalateTo} döntésére/lépésére vársz: NE csak status="waiting"-et állíts be. ${isMainAgent ? 'KÉT' : 'HÁROM'} lépés kell EGYÜTT:`,
     `  a) Írj egy kommentet ami KÖZVETLENÜL ${escalateTo}-hez szól, egyértelműen megfogalmazva mit kell eldöntenie/megtennie (NE a saját belső elemzésedet írd oda). A szöveget a fájl-eszközöddel írd ide: ${escalateFile}, majd:`,
     `     ${api} kanban-comment ${card} ${target} ${escalateFile}`,
-    `  b) Told át a kártyát ${escalateTo}-re, hogy egyértelmű legyen a felelősség (a te neved NE maradjon rajta, ha nem te vagy a blokkoló):`,
-    `     ${api} kanban-assign ${card} ${shellWord(escalateTo)} --actor ${target}`,
-    `  c) Csak EZUTÁN állítsd a kártyát waiting-re:`,
-    `     ${api} kanban-move ${card} waiting --actor ${target} --expected-status in_progress`,
-    `     ("FAIL: HTTP 409"-nél ugyanaz a teendő, mint fent).`,
+    ...(isMainAgent ? [
+      `  b) Csak EZUTÁN állítsd a kártyát waiting-re. A kártyát NE told át ${OWNER_NAME}-ra (még kérdés/döntés esetén sem) -- a te neved MARAD rajta, mert ő nem fogja a dashboardon kibogozni, hogy egy rá kiosztott, homályos kártya tőled vár választ; a kérdést fent (a) a Telegramon is tedd fel neki:`,
+      `     ${api} kanban-move ${card} waiting --actor ${target} --expected-status in_progress`,
+      `     ("FAIL: HTTP 409"-nél ugyanaz a teendő, mint fent).`,
+    ] : [
+      `  b) Told át a kártyát ${escalateTo}-re, hogy egyértelmű legyen a felelősség (a te neved NE maradjon rajta, ha nem te vagy a blokkoló):`,
+      `     ${api} kanban-assign ${card} ${shellWord(escalateTo)} --actor ${target}`,
+      `  c) Csak EZUTÁN állítsd a kártyát waiting-re:`,
+      `     ${api} kanban-move ${card} waiting --actor ${target} --expected-status in_progress`,
+      `     ("FAIL: HTTP 409"-nél ugyanaz a teendő, mint fent).`,
+    ]),
     isMainAgent
-      ? `Ez azért kritikus, mert ${OWNER_NAME} nem tudja kitalálni a dashboardon hogy egy nála maradt/rossz-assignee-jű, homályos kártya rá vár -- explicit átadás + explicit kérdés nélkül a felelősség-váltás elvész.`
+      ? `Ez azért kritikus, mert ${OWNER_NAME} döntést igénylő kártyát csak az ő kifejezett kérésére szabad rá kiosztani -- egyébként a kártya nálad marad, te dolgozod ki a javasolt válaszokat és azokat terjeszted elé Telegramon, ő onnan válaszol.`
       : `FONTOS: ${OWNER_NAME}-hez (az operátorhoz) EGYENESEN NE told át a kártyát, még ha a blokk végül tőle igényel is döntést -- ${MAIN_AGENT_ID} a delegálód, ő triázsol és ő dönti el, hogy tovább kell-e ${OWNER_NAME}-hez eszkalálnia. Ez azért kritikus, mert ${MAIN_AGENT_ID} nem tudja kitalálni a dashboardon hogy egy nála maradt/rossz-assignee-jű kártya rá vár -- explicit átadás + explicit kérdés nélkül a felelősség-váltás elvész.`,
     'A "done"-t mindenképp te jelezd — a dashboard csak az in_progress/waiting állapotot követi automatikusan a session aktivitásából. Az eredmény-kommentet (1) ne hagyd ki: az a kártyán a látható eredmény.',
   ].join('\n')

@@ -42,12 +42,16 @@ describe('kanbanMoveInstructions', () => {
     expect((await runRecipeLine(recipeLine(out, 'kanban-move', 'abc123', 'waiting'))).body).toMatchObject({ expected_status: 'in_progress' })
   })
 
-  // The hand-back: a sub-agent's card goes to the main agent, the main agent's to the owner (a name like "Szabolcs").
+  // The hand-back: a sub-agent's card goes to the main agent (a PUT of the assignee). The main agent's own
+  // escalation to the owner (operator feedback, 2026-12-24 07:45: a card needing the owner's decision stays with
+  // the main agent, never gets assigned to the owner directly) does NOT reassign -- it only moves to waiting.
   it('hands the card back with kanban-assign: a PUT of the assignee, the agent as the actor', async () => {
     const sub = await runRecipeLine(recipeLine(kanbanMoveInstructions('abc123', 'cody'), 'kanban-assign', 'abc123', MAIN_AGENT_ID))
     expect([sub.method, sub.url, sub.body]).toEqual(['PUT', '/api/kanban/abc123', { assignee: MAIN_AGENT_ID, actor: 'cody' }])
-    const main = await runRecipeLine(recipeLine(kanbanMoveInstructions('abc123', MAIN_AGENT_ID), 'kanban-assign', 'abc123', OWNER_NAME))
-    expect(main.body).toEqual({ assignee: OWNER_NAME, actor: MAIN_AGENT_ID })
+    const mainOut = kanbanMoveInstructions('abc123', MAIN_AGENT_ID)
+    expect(mainOut).not.toContain('kanban-assign')
+    const main = await runRecipeLine(recipeLine(mainOut, 'kanban-move', 'abc123', 'waiting'))
+    expect(main.body).toEqual({ status: 'waiting', expected_status: 'in_progress', actor: MAIN_AGENT_ID })
   })
 
   // VOICETOKENLEAK1101 round 2 (#2080 review 5727304277): no command in the message carries the token, not even
