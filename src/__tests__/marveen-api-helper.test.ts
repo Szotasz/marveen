@@ -858,11 +858,15 @@ describe('marveen-api.sh: schedules are read only', () => {
     const s = file('dfa-secret.json', JSON.stringify({ list: 'secret', folders: [{ path: '/x/keys', name: 'k' }] }))
     expect((await run(['drive-folder-allow', 'marveen', s])).code).toBe(0)
     expect(JSON.parse(seen[1].body)).toEqual({ list: 'secret', folders: [{ path: '/x/keys', name: 'k' }], requested_by: 'marveen' })
+    // DRIVELISTLEVETEL1224: a removal goes out as the file holds it
+    const off = file('dfa-remove.json', JSON.stringify({ op: 'remove', list: 'source', path: '/x/munka' }))
+    expect((await run(['drive-folder-allow', 'marveen', off])).code).toBe(0)
+    expect(JSON.parse(seen[2].body)).toEqual({ op: 'remove', list: 'source', path: '/x/munka', requested_by: 'marveen' })
     const forged = file('dfa-forged.json', JSON.stringify({ list: 'source', path: '/x', requested_by: 'samu' }))
     for (const bad of [['marveen', file('dfa-bad.json', '{nem json')], ['marveen', file('dfa-other.json', JSON.stringify({ list: 'both' }))], ['marveen', forged], ['../x', t], ['marveen']]) {
       expect((await run(['drive-folder-allow', ...bad])).code, bad.join(' ')).toBe(2)
     }
-    expect(seen).toHaveLength(2)
+    expect(seen).toHaveLength(3)
   })
 
   it('setting-propose: a POST of {key, value, requested_by}; --clear sends an empty value; a value that is not a folder ID never leaves (GSETTINGGROMZO1220)', async () => {

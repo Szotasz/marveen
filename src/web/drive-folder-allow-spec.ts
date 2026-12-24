@@ -7,12 +7,15 @@
 //   - secret: 1..12 local folders for store/upload-secret-folders.json, from which no upload or attachment may go.
 // One request is one list, never two (Samu 48842). The names come from the agent: nothing checks them,
 // nor whether a folder is shared (the gate has no Drive client, Dani 48747), and the card says so.
+// A request with "op": "remove" takes rows off the target or the source list (DRIVELISTLEVETEL1224), never off the
+// secret one: there a removal would loosen (Samu 115040).
 // This file holds what the Gromzo post, the filing and the consumer all need; the filing, the consumer and the sweep
 // are in drive-folder-allow-approval.ts.
 import { createHash } from 'node:crypto'
 import { getDb, type Approval } from '../db.js'
 import { DRIVE_FOLDER_ID_RX } from '../config-registry.js'
 import { isRequesterName } from './permission-change-spec.js'
+import { driveFolderUrl } from './setting-change-spec.js'
 import { safeFileName } from './skill-quarantine.js'
 
 export const DRIVE_FOLDER_ALLOW_CATEGORY = 'drive_folder_allow'
@@ -27,6 +30,10 @@ export type DriveFolderAllowSpec =
   | { list: 'target'; folders: TargetFolder[]; requested_by: string }
   | { list: 'source'; path: string; name: string; requested_by: string }
   | { list: 'secret'; folders: SecretFolder[]; requested_by: string }
+/** Rows taken off one list. key: the folder ID (target) or the path (source), as the list holds it; name: the one on the
+ *  list, not the requester's. list_sha256: the list file's bytes at the filing; another file at approval is refused. */
+export interface DriveFolderRemoveSpec { op: 'remove'; list: 'target' | 'source'; rows: Array<{ key: string; name: string }>; list_sha256: string; requested_by: string }
+export type DriveFolderSpec = DriveFolderAllowSpec | DriveFolderRemoveSpec
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -34,11 +41,29 @@ const keysAre = (o: Record<string, unknown>, keys: string[]): boolean => Object.
 const nameOk = (v: unknown): v is string => typeof v === 'string' && [...v].length <= NAME_MAX
 const pathOk = (v: unknown): v is string => typeof v === 'string' && v.startsWith('/') && v.length <= 1024 && !/[\0\n\r]/.test(v)
 
+function removeSpecProblem(spec: Record<string, unknown>): string | null {
+  if (!keysAre(spec, ['op', 'list', 'rows', 'list_sha256', 'requested_by'])) return 'a removal has exactly op, list, rows, list_sha256 and requested_by'
+  if (spec.op !== 'remove') return 'op must be remove'
+  if (spec.list !== 'target' && spec.list !== 'source') return 'only the target and the source list have a removal'
+  if (typeof spec.list_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(spec.list_sha256)) return 'list_sha256 must be a sha256'
+  const r = spec.rows
+  if (!Array.isArray(r) || r.length < 1 || r.length > TARGET_IDS_MAX) return `rows must hold 1 to ${TARGET_IDS_MAX} rows`
+  for (let i = 0; i < r.length; i++) {
+    const e = r[i]
+    if (!isObj(e) || !keysAre(e, ['key', 'name'])) return 'each row has exactly key and name'
+    if (spec.list === 'target' ? typeof e.key !== 'string' || !DRIVE_FOLDER_ID_RX.test(e.key) : !pathOk(e.key)) return 'each key must be a folder ID (target) or an absolute path (source)'
+    if (!nameOk(e.name)) return `each name must be a string of at most ${NAME_MAX} characters`
+    if (i > 0 && !((r[i - 1] as { key: string }).key < (e.key as string))) return 'rows must be sorted by key, each key once'
+  }
+  return null
+}
+
 /** The first problem of a spec's CONTENT, or null. The consumer checks this after the hash too. A target spec keeps its
  *  folders sorted by id, each id once, so the hash binds the sorted, repeat-free list (Samu 48842 1). */
 export function driveFolderAllowSpecProblem(spec: unknown): string | null {
   if (!isObj(spec)) return 'spec must be an object'
   if (!isRequesterName(spec.requested_by)) return 'requested_by must be an agent name'
+  if ('op' in spec) return removeSpecProblem(spec)
   if (spec.list === 'target') {
     if (!keysAre(spec, ['list', 'folders', 'requested_by'])) return 'a target spec has exactly list, folders and requested_by'
     const f = spec.folders
@@ -85,11 +110,54 @@ function quoted(v: string): string {
   return `"${safeFileName(v.replace(QUOTE_LIKE_RE, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`))}"`
 }
 
+/** The title of a removal's Gromzo card; an addition keeps the category's own title. */
+export function driveFolderRemoveTitle(spec: DriveFolderSpec | null, lang: 'hu' | 'en'): string | null {
+  return spec && 'op' in spec ? (lang === 'hu' ? 'Mappa levétele a Drive-listáról' : 'Take a folder off a Drive list') : null
+}
+
+/** A removal's lines. The exceptions are the gate's own (calendar-invite-gate.py): the work folder counts as a listed
+ *  target, a listed subfolder is a source of its own, and INTERNAL_APPROVALS=log lets a local file into an allowed folder. */
+function removeLines(spec: DriveFolderRemoveSpec, hu: boolean): string[] {
+  const target = spec.list === 'target'
+  const n = spec.rows.length
+  return [
+    target
+      ? (hu ? `Drive-mappák levétele az engedett listáról (${n} mappa)` : `Take Drive folders off the allowed list (${n} folders)`)
+      : (hu ? `Helyi forrásmappa levétele a listáról (${n} mappa)` : `Take a local source folder off the list (${n} folders)`),
+    hu
+      ? `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`
+      : `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
+    ...spec.rows.map((r, i) => `${i + 1}. ${target ? driveFolderUrl(r.key) : quoted(r.key)}${r.name ? ` ${hu ? 'a listán így szerepel:' : 'on the list as'} ${quoted(r.name)}` : ''}`),
+    ...(target
+      ? [
+          hu
+            ? 'A név a listáról való, a felvételkor sem ellenőrizte senki. Ha nem vagy biztos benne, nyisd meg a mappát a címén.'
+            : 'The name is the one on the list; nobody checked it when it was added either. If you are not sure, open the folder at its address.',
+          hu
+            ? 'Ha jóváhagyod: az ügynökök ezután ide csak a te jóváhagyásoddal tehetnek új fájlt. A mappában lévő fájlok és a megosztásuk nem változnak.'
+            : 'If you approve: from then on agents may put a new file here only with your approval. The files already in the folder and their sharing do not change.',
+          hu
+            ? 'Kivétel a beállított munkamappád (OWNER_DRIVE_FOLDER): oda a lista nélkül is kérdés nélkül mehet új fájl.'
+            : 'The exception is your work folder (OWNER_DRIVE_FOLDER): a new file goes there without asking even off the list.',
+        ]
+      : [
+          hu
+            ? 'Ha jóváhagyod: ebből a mappából ezután a PDF is csak a te jóváhagyásoddal tölthető fel a Drive-ra. A mappában lévő fájlok nem változnak.'
+            : 'If you approve: from then on a PDF from this folder goes up to Drive only with your approval too. The files in the folder do not change.',
+          hu
+            ? 'Kivétel: a külön is listán álló almappája, és ha a belső lépéseket gomb nélkülire állítottad (INTERNAL_APPROVALS: log), mert akkor az engedett Drive-mappákba innen is mehet fájl kérdés nélkül.'
+            : 'The exceptions: a subfolder that is on the list by itself, and INTERNAL_APPROVALS set to log, because then a file from here too may go into the allowed Drive folders without asking.',
+        ]),
+  ]
+}
+
 /** The owner's text. */
-export function renderDriveFolderAllow(spec: DriveFolderAllowSpec, hash: string, lang: 'hu' | 'en'): string {
+export function renderDriveFolderAllow(spec: DriveFolderSpec, hash: string, lang: 'hu' | 'en'): string {
   const hu = lang === 'hu'
   const lines: string[] = []
-  if (spec.list === 'target') {
+  if ('op' in spec) {
+    lines.push(...removeLines(spec, hu))
+  } else if (spec.list === 'target') {
     lines.push(hu
       ? `Drive-mappák felvétele az engedett listára (${spec.folders.length} mappa)`
       : `Add Drive folders to the allowed list (${spec.folders.length} folders)`)
@@ -137,13 +205,13 @@ export function renderDriveFolderAllow(spec: DriveFolderAllowSpec, hash: string,
 
 /** The stored spec of a drive_folder_allow approval, only while it still hashes to the approval's content hash and its
  *  content passes driveFolderAllowSpecProblem. */
-export function verifiedDriveFolderAllow(approval: Approval): DriveFolderAllowSpec | null {
+export function verifiedDriveFolderAllow(approval: Approval): DriveFolderSpec | null {
   if (approval.category !== DRIVE_FOLDER_ALLOW_CATEGORY || !approval.content_hash) return null
   const row = getDb().prepare('SELECT spec_json FROM drive_folder_allow_specs WHERE approval_id = ?').get(approval.id) as { spec_json: string } | undefined
   if (!row || sha256(row.spec_json) !== approval.content_hash) return null
   let spec: unknown
   try { spec = JSON.parse(row.spec_json) } catch { return null }
-  return driveFolderAllowSpecProblem(spec) === null ? spec as DriveFolderAllowSpec : null
+  return driveFolderAllowSpecProblem(spec) === null ? spec as DriveFolderSpec : null
 }
 
 /** The Gromzo card's text: rendered again from the verified stored spec, never from the approval row's description. */

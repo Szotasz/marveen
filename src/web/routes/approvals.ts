@@ -915,7 +915,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
   // POST /api/drive-folder-allow -- DRIVELISTGZ1221: the main agent asks the owner to add Drive folders (target, 1..12
   // IDs) or one local source folder to the Drive gate's lists, or secret folders (1..12) to the upload gate's
-  // (GSECRETLOCALLIST1220). The server validates and stores it and opens a drive_folder_allow approval bound to its
+  // (GSECRETLOCALLIST1220), or to take target or source rows off ("op": "remove", DRIVELISTLEVETEL1224). The server validates and stores it and opens a drive_folder_allow approval bound to its
   // hash, approved only on the owner's Gromzo app; only that approval writes the list
   // (drive-folder-allow-approval.ts). As setting_change: a sub-agent's own token is refused (that token exists
   // only with AGENT_TOKENS); on the shared token requested_by is self-declared (a registered agent's name) and the card
