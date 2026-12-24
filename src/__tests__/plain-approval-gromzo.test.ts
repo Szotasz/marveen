@@ -264,10 +264,17 @@ describe('the cap', () => {
     expect((await card({ agent_id: 'b' })).gromzo_note).toContain('már 20 ilyen kártya vár ott (a korlát összesen 20)')
   })
   it('requests filed at once cannot pass it: a card still being posted counts', async () => {
+    // as the real post: the card's row is written only when mxd has answered, after every filing here was counted
+    let answer!: () => void
+    const mxdAnswers = new Promise<void>((r) => { answer = r })
+    routes._setPermissionChangeGromzoPosterForTest(async (a) => { h.posts.push(a.id); await mxdAnswers; db.recordApprovalGromzoPost(a.id, MXD_HASH, db.plainCardHash(a)); return 'posted' })
     const all = await Promise.all(Array.from({ length: 6 }, () => file()))
     expect(all.filter((r) => r.body.gromzo_card === undefined)).toHaveLength(3)
+    expect(spec.openPlainCards('samu')).toEqual({ own: 3, all: 3 })
+    answer()
     await settle()
     expect(h.posts).toHaveLength(3)
+    expect(spec.openPlainCards('samu')).toEqual({ own: 3, all: 3 })
   })
   it('a request its requester timed out keeps its place, the card is still there; an answered card or one past its time frees it', async () => {
     const ids = [(await card()).id, (await card()).id, (await card()).id]
