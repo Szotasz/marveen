@@ -9,6 +9,7 @@ import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
+import { renderDriveFolderAllow, type DriveFolderSpec } from '../web/drive-folder-allow-spec.js'
 import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END, SUPERSEDED_GATE_BLOCK } from '../web/permission-change-spec.js'
 import { _setGateRendererForTest, type GateRenderResult } from '../web/gate-block-render.js'
 import { getDecision, postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
@@ -360,6 +361,27 @@ describe('voice_action on the owner\'s Gromzo app', () => {
     const f = fake(() => ({ ok: false, error: 'x' }))
     expect(sweepGromzoConsumingOnStart(f.deps)).toEqual([v.id])
     expect(f.alerts[0].startsWith('[voice_action]')).toBe(true)
+  })
+})
+
+// DRIVELISTLEVETEL1224: a removal goes out under its own title; an addition keeps the category's.
+describe('drive_folder_allow on the owner\'s Gromzo app', () => {
+  const ID = '1Month01Folder_-x'
+  it.each([
+    ['Mappa levétele a Drive-listáról', 'Take a folder off a Drive list', { op: 'remove', list: 'target', rows: [{ key: ID, name: 'november' }], list_sha256: 'a'.repeat(64), requested_by: 'marveen' }],
+    ['Drive-lista bővítése', 'Extend a Drive list', { list: 'target', folders: [{ id: ID, name: 'november' }], requested_by: 'marveen' }],
+  ] as Array<[string, string, DriveFolderSpec]>)('posted as "%s"', async (hu, en, spec) => {
+    const id = `dfa-gromzo-${String(n++).padStart(4, '0')}`
+    const json = canonicalJson(spec)
+    const a = createApproval({ id, agent_id: 'marveen', category: 'drive_folder_allow', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(json) })
+    getDb().prepare('INSERT INTO drive_folder_allow_specs (approval_id, list_kind, spec_json, content_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, spec.list, json, sha(json), 'marveen', Math.floor(Date.now() / 1000))
+    for (const [lang, title] of [['hu', hu], ['en', en]] as const) {
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, lang, f.deps)).toBe('posted')
+      const fields = f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>
+      expect(fields.title).toBe(title)
+      expect(fields.body.startsWith(renderDriveFolderAllow(spec, sha(json), lang))).toBe(true)
+    }
   })
 })
 

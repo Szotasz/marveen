@@ -10,7 +10,10 @@
 //      already there; a list file of another shape is never overwritten (refused, alerted).
 //   3. sweepDriveFolderAllowOnStart: as the setting_change sweep.
 // The gates' reading of the three files does not change shape: they read them as they read them today, and no hook or
-// agent may write them (db-write-gate PROTECTED_INSTALL_PATHS). Removing a row is not in this round (Samu 48726 6).
+// agent may write them (db-write-gate PROTECTED_INSTALL_PATHS).
+// DRIVELISTLEVETEL1224: a body with "op": "remove" takes 1..12 target rows, or one source row, off the list the same way
+// (the same category, card and consumer). A row is found by its exact list value, all of them or none; the request holds
+// the list file's sha256, and any other bytes at approval refuse it. The secret list has no removal: that would loosen.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -24,8 +27,8 @@ import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
 import { isRequesterName } from './permission-change-spec.js'
 import {
-  DRIVE_FOLDER_ALLOW_CATEGORY, TARGET_IDS_MAX, driveFolderAllowSpecProblem, renderDriveFolderAllow,
-  type DriveFolderAllowSpec, type SecretFolder, type TargetFolder,
+  DRIVE_FOLDER_ALLOW_CATEGORY, NAME_MAX, TARGET_IDS_MAX, driveFolderAllowSpecProblem, renderDriveFolderAllow,
+  type DriveFolderAllowSpec, type DriveFolderRemoveSpec, type DriveFolderSpec, type SecretFolder, type TargetFolder,
 } from './drive-folder-allow-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
 
@@ -54,7 +57,8 @@ const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approva
 
 // ---- the two list files, read in the gate's shape ----
 
-type ListRead<T> = { ok: true; rows: T[]; exists: boolean } | { ok: false; why: string }
+/** sha256: of the text these rows were read from ('' for a missing file). */
+type ListRead<T> = { ok: true; rows: T[]; exists: boolean; sha256: string } | { ok: false; why: string }
 interface FolderRow { id: string; note?: string }
 interface SourceRow { path: string; note?: string }
 
@@ -80,9 +84,10 @@ const pathRowOk = (e: Record<string, unknown>): boolean => typeof e.path === 'st
   && Object.keys(e).every((k) => k === 'path' || k === 'note')
 
 function readList<T>(path: string, key: string, rowOk: (e: Record<string, unknown>) => boolean, keyOf: (e: Record<string, unknown>) => string): ListRead<T> {
-  if (!existsSync(path)) return { ok: true, rows: [], exists: false }
+  if (!existsSync(path)) return { ok: true, rows: [], exists: false, sha256: sha256('') }
+  let text: string
   let data: unknown
-  try { data = JSON.parse(readFileSync(path, 'utf8')) } catch (err) { return { ok: false, why: `unreadable (${err instanceof Error ? err.message : String(err)})` } }
+  try { text = readFileSync(path, 'utf8'); data = JSON.parse(text) } catch (err) { return { ok: false, why: `unreadable (${err instanceof Error ? err.message : String(err)})` } }
   if (!isObj(data) || Object.keys(data).join(',') !== key || !Array.isArray(data[key])) return { ok: false, why: `not {"${key}": [...]}` }
   const seen = new Set<string>()
   for (const e of data[key] as unknown[]) {
@@ -91,7 +96,7 @@ function readList<T>(path: string, key: string, rowOk: (e: Record<string, unknow
     if (seen.has(k)) return { ok: false, why: 'a repeated row' }
     seen.add(k)
   }
-  return { ok: true, rows: data[key] as T[], exists: true }
+  return { ok: true, rows: data[key] as T[], exists: true, sha256: sha256(text) }
 }
 
 /** Writes the whole list through a temporary file and a rename in the same folder (atomic on one volume). */
@@ -167,10 +172,69 @@ export function secretFolderProblem(given: string): FolderCheck {
   return checked
 }
 
+// ---- a removal (DRIVELISTLEVETEL1224) ----
+
+/** The list a removal is about, its rows as key + note. */
+function removalList(list: 'target' | 'source'): { file: string; read: ListRead<{ key: string; note?: string; row: FolderRow | SourceRow }> } {
+  if (list === 'target') {
+    const read = readFolderList()
+    return { file: allowedFoldersPath(), read: read.ok ? { ...read, rows: read.rows.map((row) => ({ key: row.id, note: row.note, row })) } : read }
+  }
+  const read = readSourceList()
+  return { file: uploadSourcesPath(), read: read.ok ? { ...read, rows: read.rows.map((row) => ({ key: row.path, note: row.note, row })) } : read }
+}
+
+/** The name on a list row: out of a note noteFor wrote, or a hand-written note as it is; cut to NAME_MAX. */
+function nameOfNote(note: string | undefined): string {
+  const m = /^(?:"([^]*)" )?\(Gromzo-jóváhagyás [0-9a-f-]{36}, \d{4}-\d{2}-\d{2}\)$/.exec(note ?? '')
+  return [...(m ? m[1] ?? '' : note ?? '')].slice(0, NAME_MAX).join('')
+}
+
+type Refusal = { status: number; body: Record<string, unknown> }
+
+/** The spec of a removal request, or why it is refused. A key must equal the list's own value: nothing is trimmed or
+ *  resolved, so a source folder that no longer exists can go too. */
+function removalSpec(body: Record<string, unknown>, requestedBy: string): DriveFolderRemoveSpec | Refusal {
+  if (body.op !== 'remove') return { status: 400, body: { error: 'op may only be "remove"' } }
+  if (body.list === 'secret') return { status: 400, body: { error: 'secret_list_no_removal', message: 'A folder cannot be taken off the secret list by a request: that would loosen the upload ban.' } }
+  const list = body.list === 'target' ? 'target' : 'source'
+  const shape = list === 'target' ? '{"op": "remove", "list": "target", "folders": [{"id": "<folder id>"}]}' : '{"op": "remove", "list": "source", "path": "<absolute folder>"}'
+  const field = list === 'target' ? 'folders' : 'path'
+  const raw = list === 'target' ? body.folders : [{ id: body.path }]
+  if (!Object.keys(body).every((k) => ['op', 'list', field, 'requested_by'].includes(k)) || !Array.isArray(raw) || raw.length < 1 || raw.length > TARGET_IDS_MAX
+    || !raw.every((e) => isObj(e) && Object.keys(e).join(',') === 'id' && typeof e.id === 'string')) {
+    return { status: 400, body: { error: `a removal must be ${shape}, with 1 to ${TARGET_IDS_MAX} folders` } }
+  }
+  const keys = (raw as Array<{ id: string }>).map((e) => e.id).sort()
+  const { file, read } = removalList(list)
+  if (!read.ok) return { status: 409, body: { error: 'list_unreadable', message: `${file} is ${read.why}; nothing can be taken off until it is fixed.` } }
+  const missing = keys.filter((k) => !read.rows.some((r) => r.key === k))
+  if (missing.length) return { status: 409, body: { error: 'not_listed', folders: missing, message: `Not on the list: ${missing.join(', ')}.` } }
+  // a source row under another listed one changes nothing by going: the owner would decide on nothing
+  const over = list === 'source' ? read.rows.find((r) => r.key !== keys[0] && within(keys[0], r.key)) : undefined
+  if (over) return { status: 409, body: { error: 'still_covered', path: over.key, message: `The folder above it is on the list too, so its files would go on without asking: ${over.key}.` } }
+  const rows = keys.map((key) => ({ key, name: nameOfNote(read.rows.find((r) => r.key === key)?.note) }))
+  return { op: 'remove', list, rows, list_sha256: read.sha256, requested_by: requestedBy }
+}
+
+/** Takes the spec's rows off, all or none. Returns null when written, else the reason nothing was written. */
+function applyRemoval(spec: DriveFolderRemoveSpec): string | null {
+  const { file, read } = removalList(spec.list)
+  if (!read.ok) return `list_unreadable:${read.why}`
+  if (read.sha256 !== spec.list_sha256) return 'list_changed'
+  const gone = new Set(spec.rows.map((r) => r.key))
+  const kept = read.rows.filter((r) => !gone.has(r.key))
+  if (kept.length !== read.rows.length - gone.size) return 'not_listed'
+  writeList(file, spec.list === 'target' ? 'folders' : 'sources', kept.map((r) => r.row))
+  return null
+}
+
+const rowCount = (spec: DriveFolderSpec): number => 'op' in spec ? spec.rows.length : spec.list === 'source' ? 1 : spec.folders.length
+
 // ---- filing ----
 
 /** Files a request. body: {"list": "target", "folders": [{"id", "name"?}...]}, {"list": "source", "path", "name"?} or
- *  {"list": "secret", "folders": [{"path", "name"?}...]}. requestedBy: as the route resolved it (self-declared on the shared token; the card says it is not verified). */
+ *  {"list": "secret", "folders": [{"path", "name"?}...]}; a removal is removalSpec's. requestedBy: as the route resolved it (self-declared on the shared token; the card says it is not verified). */
 export function fileDriveFolderAllow(requestedBy: string, body: unknown, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
   if (!isObj(body) || (body.list !== 'target' && body.list !== 'source' && body.list !== 'secret')) {
@@ -178,8 +242,12 @@ export function fileDriveFolderAllow(requestedBy: string, body: unknown, gromzoS
   }
   if (gromzoSource === null) return { status: 409, body: { error: 'gromzo_required', message: 'A drive_folder_allow request is approved only in the Gromzo app, and this install has no Gromzo.' } }
   const nameOf = (v: unknown): string | null => v === undefined ? '' : typeof v === 'string' ? v.trim() : null
-  let spec: DriveFolderAllowSpec
-  if (body.list === 'target') {
+  let spec: DriveFolderSpec
+  if ('op' in body) {
+    const removal = removalSpec(body, requestedBy)
+    if ('status' in removal) return removal
+    spec = removal
+  } else if (body.list === 'target') {
     if (!Object.keys(body).every((k) => ['list', 'folders', 'requested_by'].includes(k))) return { status: 400, body: { error: 'a target request has list, folders and requested_by only' } }
     const raw = body.folders
     if (!Array.isArray(raw) || raw.length < 1 || raw.length > TARGET_IDS_MAX) return { status: 400, body: { error: `folders must hold 1 to ${TARGET_IDS_MAX} folders` } }
@@ -253,7 +321,7 @@ export function fileDriveFolderAllow(requestedBy: string, body: unknown, gromzoS
     return null
   })()
   if (open) return { status: 409, body: { error: 'open_request_exists', approvalId: open, message: 'The same request is open; wait for the owner to decide it.' } }
-  logger.info({ approvalId: id, requestedBy, list: spec.list, count: spec.list === 'source' ? 1 : spec.folders.length }, 'drive_folder_allow request filed; waiting for the owner')
+  logger.info({ approvalId: id, requestedBy, list: spec.list, remove: 'op' in spec, count: rowCount(spec) }, 'drive_folder_allow request filed; waiting for the owner')
   let gromzoPost: Promise<unknown> = Promise.resolve('error')
   try {
     const approval = getDb().prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Approval | undefined
@@ -279,7 +347,7 @@ function alertMain(text: string): void {
   try { createAgentMessage('system', MAIN_AGENT_ID, text) } catch (err) { logger.error({ err }, 'drive_folder_allow alert to the main agent failed') }
 }
 
-export type DriveAllowConsumeStep = { go: true; spec: DriveFolderAllowSpec } | { go: false; reason: string }
+export type DriveAllowConsumeStep = { go: true; spec: DriveFolderSpec } | { go: false; reason: string }
 
 /** The transaction: consume, stamp, re-check the stored JSON and its content. Exported for the tests. */
 export function consumeDriveFolderAllowStep(approvalId: string): DriveAllowConsumeStep {
@@ -301,7 +369,7 @@ export function consumeDriveFolderAllowStep(approvalId: string): DriveAllowConsu
     let spec: unknown
     try { spec = JSON.parse(row.spec_json) } catch { return refuse('spec_changed') }
     if (driveFolderAllowSpecProblem(spec) !== null) return refuse('spec_invalid')
-    return { go: true, spec: spec as DriveFolderAllowSpec }
+    return { go: true, spec: spec as DriveFolderSpec }
   })()
 }
 
@@ -356,7 +424,7 @@ export function consumeDriveFolderAllow(approval: Approval): void {
   const spec = step.spec
   try {
     setStoreWriteActor(`approval:${approval.id}:${approval.resolved_by ?? ''}`)
-    const why = applySpec(spec, approval.id)
+    const why = 'op' in spec ? applyRemoval(spec) : applySpec(spec, approval.id)
     if (why) {
       setOutcome(approval.id, `refused:${why}`)
       alertMain(`A drive_folder_allow jóváhagyott kérése (${approval.id}) nem íródott be: ${why}. A lista nem változott.`)
@@ -370,7 +438,11 @@ export function consumeDriveFolderAllow(approval: Approval): void {
     clearStoreWriteActor()
   }
   setOutcome(approval.id, 'applied')
-  logger.info({ approvalId: approval.id, list: spec.list, count: spec.list === 'source' ? 1 : spec.folders.length }, 'drive_folder_allow applied from an approved request')
+  logger.info({ approvalId: approval.id, list: spec.list, remove: 'op' in spec, count: rowCount(spec) }, 'drive_folder_allow applied from an approved request')
+  if ('op' in spec) {
+    alertMain(`[drive_folder_allow alkalmazva] id:${approval.id} A gazda Gromzóban jóváhagyta, a szerver ${spec.rows.length} mappát levett a store/${spec.list === 'target' ? 'drive-allowed-folders.json' : 'drive-upload-sources.json'} listáról.`)
+    return
+  }
   alertMain(spec.list === 'target'
     ? `[drive_folder_allow alkalmazva] id:${approval.id} A gazda Gromzóban jóváhagyta, a szerver ${spec.folders.length} mappát vett fel a store/drive-allowed-folders.json listára.`
     : spec.list === 'secret' ? `[drive_folder_allow alkalmazva] id:${approval.id} A gazda Gromzóban jóváhagyta, a szerver ${spec.folders.length} titok-mappát vett fel a store/upload-secret-folders.json listára.`

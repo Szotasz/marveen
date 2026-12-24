@@ -34,7 +34,7 @@ import { verifiedAgentSpec } from './approval-teams-card.js'
 import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
 import { SETTING_CHANGE_CATEGORY, renderSettingChange, settingChangeTitle, verifiedSettingChange } from './setting-change-spec.js'
 import { SKILL_APPROVE_CATEGORY, skillApproveCardText } from './skill-approve-spec.js'
-import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText } from './drive-folder-allow-spec.js'
+import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText, driveFolderRemoveTitle, verifiedDriveFolderAllow } from './drive-folder-allow-spec.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody, verifiedScheduleChangeText } from './schedule-change-spec.js'
 import { storedScheduleChangeDetail } from './schedule-change-detail.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
@@ -235,7 +235,7 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
     // a setting_change has one title per key (AGENTTOKENS1104)
     const setting = verifiedSettingChange(approval)
     const fields = {
-      title: setting ? settingChangeTitle(setting, lang) : k.title[lang],
+      title: setting ? settingChangeTitle(setting, lang) : driveFolderRemoveTitle(verifiedDriveFolderAllow(approval), lang) ?? k.title[lang],
       body,
       spec_hash: approval.content_hash,
     }

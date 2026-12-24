@@ -7,6 +7,7 @@
 // SANDBOX: the store is a tmp dir (STORE_DIR is mocked), the DB is in memory, messages to the main agent are recorded.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
+import { execFileSync } from 'node:child_process'
 import { Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -502,6 +503,217 @@ describe('a secret request (GSECRETLOCALLIST1220)', () => {
     gromzoApprove(await secretFiled(VAULT))
     expect((await source(join(HOME, 'BANK-KEYS'))).status).toBe(400)
     if (existsSync(join(homedir(), '.ssh'))) expect((await source(join(homedir(), '.SSH'))).status).toBe(400)
+  })
+})
+
+// DRIVELISTLEVETEL1224 (Samu 115040): rows taken off the target or the source list, on the same Gromzo approval.
+describe('a removal request ("op": "remove")', () => {
+  const [A, B, C] = ids(3)
+  const NOTE = '"november" (Gromzo-jóváhagyás 0f0e0d0c-1111-4222-8333-444455556666, 2026-12-01)'
+  const remove = (body: Record<string, unknown>, auth: Record<string, unknown> = MAIN) => call('POST', '/api/drive-folder-allow', { op: 'remove', requested_by: 'marveen', ...body }, auth)
+  const targetOff = (...off: string[]) => remove({ list: 'target', folders: off.map((id) => ({ id })) })
+  const removalFiled = async (r: Promise<{ status: number; body: any }>): Promise<string> => {
+    const got = await r
+    expect(got.status, JSON.stringify(got.body)).toBe(201)
+    return got.body.approvalId as string
+  }
+  const put = (path: string, data: unknown) => writeFileSync(path, JSON.stringify(data))
+  const filedCount = () => (db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get() as { n: number }).n
+  /** The real gate's answer, on the lists the server wrote. */
+  const gateLists = () => JSON.parse(execFileSync('python3', ['-c', [
+    'import importlib.util, json, sys',
+    's = importlib.util.spec_from_file_location("g", sys.argv[1]); g = importlib.util.module_from_spec(s); s.loader.exec_module(g)',
+    'g.ALLOWED_FOLDERS_PATH, g.UPLOAD_SOURCES_PATH, g.OVERRIDES_PATH = sys.argv[2:5]',
+    'print(json.dumps({f: g.gdrive_verdict("createTextFile", {"name": "a.txt", "content": "x", "parentFolderId": f})[0] for f in sys.argv[5:]}))',
+  ].join('\n'), join(__dirname, '../../scripts/hooks/calendar-invite-gate.py'), LIST, SOURCES, join(STORE, 'config-overrides.json'), A, B, C], { encoding: 'utf-8' }))
+
+  it('filed: the card names each folder with its address and its name on the list, and what changes; nothing written before the approval', async () => {
+    put(LIST, { folders: [{ id: A, note: NOTE }, { id: B, note: 'kézzel' }, { id: C }] })
+    const before = readFileSync(LIST)
+    const ap = db.getApproval(await removalFiled(targetOff(C, A, B)))!
+    const spec = { op: 'remove', list: 'target', rows: [{ key: A, name: 'november' }, { key: B, name: 'kézzel' }, { key: C, name: '' }], list_sha256: sha(before.toString()), requested_by: 'marveen' }
+    expect([ap.status, ap.category, ap.content_hash]).toEqual(['pending', 'drive_folder_allow', sha(canonicalJson(spec))])
+    const lines = ap.action_description.split('\n')
+    expect(lines[0]).toBe('Drive-mappák levétele az engedett listáról (3 mappa)')
+    expect(lines).toContain(`1. https://drive.google.com/drive/folders/${A} a listán így szerepel: "november"`)
+    expect(lines).toContain(`2. https://drive.google.com/drive/folders/${B} a listán így szerepel: "kézzel"`)
+    expect(lines).toContain(`3. https://drive.google.com/drive/folders/${C}`)
+    expect(ap.action_description).toContain('csak a te jóváhagyásoddal tehetnek új fájlt')
+    expect(ap.action_description).toContain('Kivétel a beállított munkamappád')
+    expect(readFileSync(LIST).equals(before)).toBe(true)
+    const { driveFolderAllowCardText, driveFolderRemoveTitle, verifiedDriveFolderAllow } = await import('../web/drive-folder-allow-spec.js')
+    expect(driveFolderAllowCardText(ap, 'hu')).toBe(ap.action_description)
+    expect(driveFolderRemoveTitle(verifiedDriveFolderAllow(ap), 'hu')).toBe('Mappa levétele a Drive-listáról')
+    expect(driveFolderRemoveTitle({ list: 'target', folders: [{ id: A, name: '' }], requested_by: 'marveen' }, 'hu')).toBeNull()
+  })
+
+  it('a folder added on an approval comes off on another one, and the gate asks for it again; the other rows stay as they were', async () => {
+    put(LIST, { folders: [{ id: B, note: 'kézzel' }] })
+    gromzoApprove(await filed([{ id: A, name: 'próba' }]))
+    expect(gateLists()).toEqual({ [A]: 'pass', [B]: 'pass', [C]: 'ask' })
+    const id = await removalFiled(targetOff(A))
+    expect(db.getApproval(id)!.action_description).toContain('a listán így szerepel: "próba"')
+    h.messages.length = 0
+    gromzoApprove(id)
+    expect(dfa.driveFolderAllowOutcome(id)).toBe('applied')
+    expect(read(LIST)).toEqual({ folders: [{ id: B, note: 'kézzel' }] })
+    expect(gateLists()).toEqual({ [A]: 'ask', [B]: 'pass', [C]: 'ask' })
+    expect(toMain()).toEqual([expect.stringContaining('1 mappát levett a store/drive-allowed-folders.json listáról')])
+  })
+
+  it('the last row off leaves an empty list the server reads and the gate asks on', async () => {
+    put(LIST, { folders: [{ id: A }] })
+    gromzoApprove(await removalFiled(targetOff(A)))
+    expect(read(LIST)).toEqual({ folders: [] })
+    expect(gateLists()[A]).toBe('ask')
+    expect((await target([{ id: A }])).status).toBe(201)
+  })
+
+  it('the secret list has no removal: refused at filing, and a stored one with a good hash is refused at approval', async () => {
+    const VAULT = `${SANDBOX}-home/bank-keys`
+    put(SECRETS, { folders: [{ path: VAULT }] })
+    put(SOURCES, { sources: [{ path: '/x/munka' }] })
+    const before = readFileSync(SECRETS)
+    for (const body of [{ list: 'secret', folders: [{ path: VAULT }] }, { list: 'secret', folders: [{ id: VAULT }] }, { list: 'secret', path: VAULT }]) {
+      const r = await remove(body)
+      expect([r.status, r.body.error]).toEqual([400, 'secret_list_no_removal'])
+    }
+    expect(filedCount()).toBe(0)
+    const id = await removalFiled(remove({ list: 'source', path: '/x/munka' }))
+    const text = canonicalJson({ op: 'remove', list: 'secret', rows: [{ key: VAULT, name: '' }], list_sha256: sha(before.toString()), requested_by: 'marveen' })
+    db.getDb().prepare('UPDATE drive_folder_allow_specs SET spec_json = ?, content_hash = ? WHERE approval_id = ?').run(text, sha(text), id)
+    db.getDb().prepare('UPDATE approvals SET content_hash = ? WHERE id = ?').run(sha(text), id)
+    gromzoApprove(id)
+    expect(dfa.driveFolderAllowOutcome(id)).toBe('refused:spec_invalid')
+    expect(readFileSync(SECRETS).equals(before)).toBe(true)
+    expect(read(SOURCES)).toEqual({ sources: [{ path: '/x/munka' }] })
+  })
+
+  it('a row that is not on the list, or not exactly so: refused by name, nothing filed', async () => {
+    put(LIST, { folders: [{ id: A }] })
+    put(SOURCES, { sources: [{ path: '/x/munka' }] })
+    const r = await targetOff(A, B)
+    expect([r.status, r.body.error, r.body.folders]).toEqual([409, 'not_listed', [B]])
+    for (const id of [` ${A}`, A.toLowerCase(), A.slice(0, -1)]) expect((await targetOff(id)).body.error, id).toBe('not_listed')
+    for (const path of ['/x/munka/', '/x/Munka', '/x/munka/al', '/x']) expect((await remove({ list: 'source', path })).body.error, path).toBe('not_listed')
+    rmSync(LIST)
+    expect((await targetOff(A)).body.error).toBe('not_listed')
+    expect(filedCount()).toBe(0)
+  })
+
+  it('a request of another shape, a sub-agent token or no Gromzo: refused, nothing filed', async () => {
+    put(LIST, { folders: ids(13).map((id) => ({ id })) })
+    put(SOURCES, { sources: [{ path: '/x/munka' }] })
+    for (const body of [{ op: 'add', list: 'target', folders: [{ id: A }] }, { op: null, list: 'target', folders: [{ id: A }] }, { list: 'target', folders: [] }, { list: 'target', folders: [{ id: A }, { id: A }] },
+      { list: 'target', folders: ids(13).map((id) => ({ id })) }, { list: 'target', folders: [{ id: A, name: 'x' }] }, { list: 'target', folders: [{ id: 7 }] }, { list: 'target', folders: [null] },
+      { list: 'target', path: A }, { list: 'target', folders: [{ id: A }], path: '/x/munka' }, { list: 'source' }, { list: 'source', path: '/x/munka', name: 'x' }, { list: 'source', folders: [{ id: '/x/munka' }] }, { list: 'both', path: '/x' }]) {
+      expect((await remove(body)).status, JSON.stringify(body)).toBe(400)
+    }
+    expect((await remove({ list: 'target', folders: [{ id: A }] }, SUB)).status).toBe(403)
+    routes.gromzoInstallDeps.gromzoSource = () => null
+    expect((await targetOff(A)).body.error).toBe('gromzo_required')
+    expect(filedCount()).toBe(0)
+  })
+
+  it('a list file of another shape is never written: no request on it, and one approved meanwhile is refused', async () => {
+    for (const text of ['{nem json', JSON.stringify({ folders: [{ id: A }], x: 1 }), JSON.stringify({ folders: [{ id: A }, { id: A }] })]) {
+      db.initDatabase(':memory:')
+      put(LIST, { folders: [{ id: A }] })
+      const id = await removalFiled(targetOff(A))
+      writeFileSync(LIST, text)
+      expect((await targetOff(A)).body.error, text).toBe('list_unreadable')
+      gromzoApprove(id)
+      expect(dfa.driveFolderAllowOutcome(id), text).toMatch(/^refused:list_unreadable/)
+      expect(readFileSync(LIST, 'utf-8')).toBe(text)
+    }
+  })
+
+  it('the list changed since the filing in any way, or is gone: refused at approval, nothing written, the main agent told', async () => {
+    const start = { folders: [{ id: A, note: 'egy' }, { id: B }] }
+    const later: Array<[string, string | null]> = [
+      ['the row is gone', JSON.stringify({ folders: [{ id: B }] })], ['another row joined', JSON.stringify({ folders: [...start.folders, { id: C }] })],
+      ['its note changed', JSON.stringify({ folders: [{ id: A, note: 'más' }, { id: B }] })], ['only the layout changed', JSON.stringify(start, null, 2)], ['no file', null]]
+    for (const [what, text] of later) {
+      db.initDatabase(':memory:')
+      h.messages.length = 0
+      put(LIST, start)
+      const id = await removalFiled(targetOff(A))
+      if (text === null) rmSync(LIST)
+      else writeFileSync(LIST, text)
+      gromzoApprove(id)
+      expect(dfa.driveFolderAllowOutcome(id), what).toBe('refused:list_changed')
+      expect(existsSync(LIST) ? readFileSync(LIST, 'utf-8') : null, what).toBe(text)
+      expect(toMain().some((t) => t.includes('list_changed') && t.includes('A lista nem változott')), what).toBe(true)
+    }
+  })
+
+  it('a stored spec that names a row the unchanged list does not hold writes nothing (all or none)', async () => {
+    put(LIST, { folders: [{ id: A }, { id: B }] })
+    const before = readFileSync(LIST)
+    const id = await removalFiled(targetOff(A))
+    const text = canonicalJson({ op: 'remove', list: 'target', rows: [{ key: A, name: '' }, { key: C, name: '' }], list_sha256: sha(before.toString()), requested_by: 'marveen' })
+    db.getDb().prepare('UPDATE drive_folder_allow_specs SET spec_json = ?, content_hash = ? WHERE approval_id = ?').run(text, sha(text), id)
+    db.getDb().prepare('UPDATE approvals SET content_hash = ? WHERE id = ?').run(sha(text), id)
+    gromzoApprove(id)
+    expect(dfa.driveFolderAllowOutcome(id)).toBe('refused:not_listed')
+    expect(readFileSync(LIST).equals(before)).toBe(true)
+  })
+
+  it('the same path on two lists: only the row of the asked list goes', async () => {
+    const P = '/x/munka'
+    put(SOURCES, { sources: [{ path: P, note: NOTE }, { path: '/x/masik' }] })
+    put(SECRETS, { folders: [{ path: P }] })
+    put(LIST, { folders: [{ id: A }] })
+    const kept = [readFileSync(SECRETS), readFileSync(LIST)]
+    const id = await removalFiled(remove({ list: 'source', path: P }))
+    const text = db.getApproval(id)!.action_description
+    expect(text).toContain('Helyi forrásmappa levétele a listáról (1 mappa)')
+    expect(text).toContain(`1. "${P}" a listán így szerepel: "november"`)
+    expect(text).toContain('ezután a PDF is csak a te jóváhagyásoddal')
+    gromzoApprove(id)
+    expect(dfa.driveFolderAllowOutcome(id)).toBe('applied')
+    expect(read(SOURCES)).toEqual({ sources: [{ path: '/x/masik' }] })
+    expect([readFileSync(SECRETS).equals(kept[0]), readFileSync(LIST).equals(kept[1])]).toEqual([true, true])
+  })
+
+  it('a source folder that no longer exists can go; one under another listed folder is refused, naming that one', async () => {
+    put(SOURCES, { sources: [{ path: '/x/munka' }, { path: '/x/munka/al' }, { path: '/x/munka2' }] })
+    const r = await remove({ list: 'source', path: '/x/munka/al' })
+    expect([r.status, r.body.error, r.body.path]).toEqual([409, 'still_covered', '/x/munka'])
+    gromzoApprove(await removalFiled(remove({ list: 'source', path: '/x/munka' })))
+    expect(read(SOURCES).sources.map((s: any) => s.path)).toEqual(['/x/munka/al', '/x/munka2'])
+    await removalFiled(remove({ list: 'source', path: '/x/munka2' }))
+  })
+
+  it('a rejection writes nothing; the same request again hands back the open one; a second run is refused', async () => {
+    put(LIST, { folders: [{ id: A }, { id: B }] })
+    const before = readFileSync(LIST)
+    const id = await removalFiled(targetOff(A))
+    expect((await targetOff(A)).body).toMatchObject({ error: 'open_request_exists', approvalId: id })
+    expect((await call('PATCH', `/api/approvals/${id}`, { status: 'rejected', resolved_by: 'dashboard' }, OWNER)).status).toBe(200)
+    expect(readFileSync(LIST).equals(before)).toBe(true)
+    const again = await removalFiled(targetOff(A))
+    gromzoApprove(again)
+    expect(dfa.consumeDriveFolderAllowStep(again)).toEqual({ go: false, reason: 'consume_refused:already_consumed' })
+    expect(read(LIST)).toEqual({ folders: [{ id: B }] })
+  })
+
+  it('a note on the list cannot write its own card line, and a long one is cut', async () => {
+    put(LIST, { folders: [{ id: A, note: `x"\n2. hamis sor\u202e${'á'.repeat(200)}` }] })
+    const text = db.getApproval(await removalFiled(targetOff(A)))!.action_description
+    expect(text.split('\n').filter((l) => /^\d+\. /.test(l))).toHaveLength(1)
+    expect(text).toContain('"x<U+0022><U+A>2. hamis sor<U+202E>')
+    expect(text).not.toContain('á'.repeat(100))
+  })
+
+  it('the spec check: sorted rows, each once, a key of its own list, a whole sha256, no other key', () => {
+    const spec = (over: Record<string, unknown> = {}) => driveFolderAllowSpecProblem({ op: 'remove', list: 'target', rows: [{ key: A, name: '' }, { key: B, name: '' }], list_sha256: 'a'.repeat(64), requested_by: 'marveen', ...over })
+    expect(spec()).toBeNull()
+    expect(spec({ list: 'source', rows: [{ key: '/a', name: '' }] })).toBeNull()
+    for (const over of [{ op: 'add' }, { list: 'secret' }, { list: 'source' }, { rows: [] }, { rows: [{ key: B, name: '' }, { key: A, name: '' }] }, { rows: [{ key: A, name: '' }, { key: A, name: '' }] },
+      { rows: [{ key: '/a', name: '' }] }, { rows: [{ key: A }] }, { rows: [{ key: A, name: 'n'.repeat(101) }] }, { list_sha256: 'a' }, { list_sha256: undefined }, { folders: [] }, { requested_by: '../x' }]) {
+      expect(spec(over), JSON.stringify(over)).not.toBeNull()
+    }
   })
 })
 
