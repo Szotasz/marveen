@@ -95,7 +95,7 @@ export function boundTokenFile(root) {
 }
 
 // Why a bound token file cannot be used, or ''. A link is not an own token (it could lead to the shared one).
-function boundTokenProblem(file) {
+export function boundTokenProblem(file) {
   if (basename(file) !== '.dashboard-token') return 'MARVEEN_TOKEN_FILE must name a .dashboard-token file'
   try {
     return lstatSync(file).isFile() ? '' : "the agent's own dashboard token is not a regular file"

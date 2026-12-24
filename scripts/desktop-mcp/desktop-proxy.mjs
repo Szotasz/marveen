@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { claimedAgentName, dashboardTokenFile, installSetting, isLoopbackUrl } from '../vault-dashboard-client.mjs'
+import { boundTokenFile, boundTokenProblem, claimedAgentName, dashboardTokenFile, installSetting, isLoopbackUrl } from '../vault-dashboard-client.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const DESKTOP_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -22,6 +22,10 @@ const BASE = (process.env.DESKTOP_PROXY_URL || `http://127.0.0.1:${installSettin
 const keys = new Map()
 
 async function request(method, path, { body, key } = {}) {
+  // AGENTTOKENS1104: an agent bound to its own token file uses that file or nothing, like the vault resolvers.
+  const bound = boundTokenFile(ROOT)
+  const problem = bound ? boundTokenProblem(bound) : ''
+  if (problem) return { ok: false, status: 0, code: 'no_dashboard_token', error: problem }
   let token = ''
   try { token = readFileSync(dashboardTokenFile(ROOT), 'utf-8').trim() } catch { token = '' }
   if (!token) return { ok: false, status: 0, code: 'no_dashboard_token', error: 'No dashboard token on this machine' }

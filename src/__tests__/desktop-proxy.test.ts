@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -54,11 +54,11 @@ function fakeDashboard(): http.Server {
   })
 }
 
-async function startProxy(url: string) {
+async function startProxy(url: string, extraEnv: Record<string, string> = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [PROXY],
-    env: { PATH: process.env.PATH ?? '', HOME: tmpdir(), DESKTOP_PROXY_URL: url, VAULT_RESOLVE_TOKEN_FILE: tokenFile, MARVEEN_AGENT_NAME: 'geri' },
+    env: { PATH: process.env.PATH ?? '', HOME: tmpdir(), DESKTOP_PROXY_URL: url, VAULT_RESOLVE_TOKEN_FILE: tokenFile, MARVEEN_AGENT_NAME: 'geri', ...extraEnv },
     stderr: 'pipe',
   })
   let stderr = ''
@@ -226,6 +226,33 @@ describe('the marveen-desktop proxy', () => {
     } finally {
       await client.close()
     }
+  })
+
+  it('an agent bound to its own token file (MARVEEN_TOKEN_FILE) uses that file or nothing: a link or a missing file sends no request', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dp-bound-'))
+    const own = join(dir, '.dashboard-token')
+    const list = async () => {
+      seen.length = 0
+      const { client } = await startProxy(base, { MARVEEN_TOKEN_FILE: own })
+      try { return await client.callTool({ name: 'desktop_list', arguments: {} }) } finally { await client.close() }
+    }
+    try {
+      const missing = await list()
+      expect(missing.isError).toBe(true)
+      expect(text(missing)).toContain('no_dashboard_token')
+      expect(seen).toHaveLength(0)
+
+      symlinkSync(tokenFile, own)
+      const link = await list()
+      expect(link.isError).toBe(true)
+      expect(text(link)).toContain('not a regular file')
+      expect(seen).toHaveLength(0)
+
+      rmSync(own)
+      writeFileSync(own, 'own-token\n')
+      expect((await list()).isError).toBeFalsy()
+      expect(seen.map((s) => s.auth)).toEqual(['Bearer own-token'])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
   it('a dashboard address off this machine is refused before any request', async () => {

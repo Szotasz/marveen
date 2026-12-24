@@ -145,10 +145,10 @@ export function vaultAndBindEnvSecrets(
   envSecrets: Record<string, string>,
 ): void {
   const vaultIdOf = (key: string): string => `${slugifyMcp(serverName)}-${key.toLowerCase()}`
-  // SSHKULCSIRO923: the names decide the id, so it can fall among the entries the SSH key pool or the web logins own.
+  // SSHKULCSIRO923: the names decide the id, so it can fall among the entries the SSH key pool, the web logins or the desktops own.
   // Asked for every key before the first one is stored.
   for (const [key, value] of Object.entries(envSecrets)) {
-    if (value && (isSshPrivateKeyId(vaultIdOf(key)) || isWebLoginSecretId(vaultIdOf(key)))) {
+    if (value && (isSshPrivateKeyId(vaultIdOf(key)) || isWebLoginSecretId(vaultIdOf(key)) || isDesktopSecretId(vaultIdOf(key)))) {
       throw new Error(
         `A(z) "${key}" titkot nem taroltuk: a "${vaultIdOf(key)}" azonosito foglalt nev a Vaultban. ` +
         `A szerver telepitve van, de kulcs NELKUL. Telepitsd ujra mas szervernevvel.`,
