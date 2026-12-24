@@ -135,6 +135,15 @@ describe('a closed agent', () => {
     expect(existsSync(join(home, 'config.toml'))).toBe(true)
   })
 
+  it.each([['a broken text', `{"k":${MARKER}`], ['no object', 'null']])('a .mcp.json with %s stops the start by the file\'s name, without its text', async (_what, text) => {
+    writeFileSync(join(dir, '.mcp.json'), text)
+    const result = await startAgentProcess(NAME)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain(`${join(dir, '.mcp.json')} is not a valid JSON object`)
+    // V8 quotes only the first characters around the fault.
+    expect(result.error + logged.join('\n')).not.toContain(MARKER.slice(0, 6))
+  })
+
   it('starts without any of the files as before', async () => {
     for (const file of Object.keys(PLAIN)) rmSync(join(dir, file))
     const result = await startAgentProcess(NAME)

@@ -16,7 +16,7 @@ import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedCla
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo, readsPlainFilesOnly } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, parseMcpServers, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo, readsPlainFilesOnly } from './agent-config.js'
 import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
   type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
@@ -4551,7 +4551,7 @@ export function scaffoldAgentDir(name: string) {
   // CODEXCONFHATAR1212: a pending boundary value renders nothing for Codex (no overrides, no seat) until confirmed.
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
-    const servers = JSON.parse(readAgentConfigFile(mcpJson, engineConfig.codexSandbox === 'relay')).mcpServers ?? {}
+    const servers = parseMcpServers(readAgentConfigFile(mcpJson, engineConfig.codexSandbox === 'relay'), mcpJson)
     scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
   }
 }

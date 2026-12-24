@@ -1,6 +1,6 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
 import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, removeCodexLaunchFile, type AgentEngine } from '../agent-engine.js'
-import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
+import { parseMcpServers, readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
 import { codexChannelSetupRefusal, codexChannelSkipsPluginEnable } from '../codex-channel-setup.js'
 import { stopTelegramCodexBridge } from '../telegram-codex-bridge.js'
 import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
@@ -3334,7 +3334,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         try {
           const mcpJson = join(agentDir(name), '.mcp.json')
           const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
-          const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
+          const servers = existsSync(mcpJson) ? parseMcpServers(readFileSync(mcpJson, 'utf-8'), mcpJson)
             : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
           // CODEXTGREPLY1216: the stored engine may still be claude here; the call is inside nextEngineConfig.engine === 'codex'.
           preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, webSearch: nextEngineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: agentOwnTelegramBot(name) })

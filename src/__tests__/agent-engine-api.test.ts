@@ -856,6 +856,15 @@ describe('codexWebSearch', () => {
     } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 
+  it('a .mcp.json that does not parse is refused by its name, without its text', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      const mcpJson = join(agentDir(NAME), '.mcp.json')
+      writeFileSync(mcpJson, '{"k":quoted-text')
+      expect(await put({ codexEffort: 'low', codexSandbox: 'relay' })).toEqual({ status: 400, body: { error: `${mcpJson} is not a valid JSON object` } })
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
   it('the launcher holds the same limit', () => {
     const [, minor, patch] = CODEX_WEB_SEARCH_MIN.split('.')
     expect(readFileSync(join(resolve('.'), 'scripts/codex-agent.sh'), 'utf-8')).toContain(`(minor < ${minor} || (minor == ${minor} && patch < ${patch}))`)
