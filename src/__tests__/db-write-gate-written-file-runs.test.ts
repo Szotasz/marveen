@@ -181,3 +181,34 @@ describe('the readers', () => {
     expect(copiedNames(segs, 0, ['/tmp/f'])).toEqual(['/tmp/f', '/tmp/g', '/tmp/g/f', '/tmp/h'])
   })
 })
+
+// GATEFALSEDENY1224: each written file was checked against every later segment, and each of those read every earlier one again, so a
+// harmless text of 100 lines ran into the gate's deadline and was denied. A segment is read once now.
+describe('a long text that writes many files', () => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `echo 'line ${i} of a text' | sed 's/a/b/' > /tmp/o${i}`).join('\n')
+
+  it('is judged in no long time, also at 200 lines', () => {
+    const start = process.cpuUsage()
+    expect(bash(lines(200))).toEqual(ALLOW)
+    const used = process.cpuUsage(start)
+    expect((used.user + used.system) / 1e6).toBeLessThan(8)
+  }, 120_000)
+
+  it('is still denied for a file it writes and runs, at its start and at its end', () => {
+    expect(bash(`${H('/tmp/f')}sh /tmp/f\n${lines(40)}`)).toEqual(DENY)
+    expect(bash(`${H('/tmp/f')}${lines(40)}\nsh /tmp/f`)).toEqual(DENY)
+    expect(bash(`${H('/tmp/f')}${lines(40)}\ncp /tmp/f /tmp/g\nsh /tmp/g`)).toEqual(DENY)
+  })
+
+  it('a function and a wrapper are read from the command they stand in, not from the one before', () => {
+    const run = (body: string) => `${H('/tmp/f')}w() {\n${body}\n}\nw /tmp/f`
+    const wrapper = (body: string) => `${H('/tmp/f')}printf '${body}' > /tmp/w\n/tmp/w /tmp/f`
+    for (const make of [run, wrapper]) {
+      const [runs, reads] = [bash(make('sh "$1"')), bash(make('cat "$1"'))]
+      expect(runs).toEqual(DENY)
+      expect(bash(make('sh "$1"'))).toEqual(runs)
+      expect(bash(make('cat "$1"'))).toEqual(reads)
+    }
+    expect(bash(run('cat "$1"'))).toEqual(ALLOW)
+  })
+})

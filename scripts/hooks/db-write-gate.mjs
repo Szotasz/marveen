@@ -2218,8 +2218,13 @@ const WRAPPER_SHELL_RX = /^(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|\.)$/
 const RUNS_ALL_ARGS_RX = new RegExp(String.raw`(?:^|[;&|\n(]|\bthen\b|\bdo\b|\belse\b)\s*(?:(?:exec|command|nohup|builtin)\s+)*["']?\$(?:\{[@*]\}|[@*])["']?(?=\s|$|[;&|)])`, 'm')
 /** F4: the shell functions the command defines (f() { ...; } and function f { ...; }), name -> body. The segmenter
  *  splits a definition at its separators, so the bodies are read over the segments joined by line breaks. */
+let fnBodiesRead = {} // the last text and its bodies: the rules ask for the same command's many times
 function fnBodiesOf(segs) {
   const text = segs.map((x) => x.own).join('\n')
+  if (fnBodiesRead.text !== text) fnBodiesRead = { text, bodies: readFnBodies(text) }
+  return fnBodiesRead.bodies
+}
+function readFnBodies(text) {
   const out = new Map()
   // the body runs to the closing brace the segmenter leaves on a line of its own (a ${1:-x} inside holds a brace too)
   for (const m of text.matchAll(/(?:^|[;&|{(\s])(?:function\s+([A-Za-z_][\w-]*)\s*(?:\(\s*\))?|([A-Za-z_][\w-]*)\s*\(\s*\))\s*\{([\s\S]*?)\n\s*\}(?=\s*(?:\n|$))/g)) out.set(m[1] ?? m[2], m[3])
@@ -2245,6 +2250,18 @@ function fnBodiesOf(segs) {
   }
   return expanded
 }
+// GATEFALSEDENY1224: the two rules below look at every earlier segment for each later one of each written file. A segment's words, the
+// names it redirects into and the names it makes are therefore read once; nothing changes them.
+const segReads = new WeakMap()
+function segRead(seg) {
+  let r = segReads.get(seg)
+  if (r?.own !== seg.own) {
+    const ws = shellWords(seg.own)
+    r = { own: seg.own, ws, into: (ws?.redirects ?? []).map((w) => lastPart(w.value)), made: ws ? madeBySegment(seg, ws) : [] }
+    segReads.set(seg, r)
+  }
+  return r
+}
 /** The wrapper a segment's words run and the arguments it gets, with the text this command wrote into it (a file an
  *  earlier segment wrote, or F4: a shell function the command defines); null when there is none. */
 function hereWrittenWrapper(segs, j, vals) {
@@ -2266,8 +2283,8 @@ function hereWrittenWrapper(segs, j, vals) {
     const prog = lastPart(vals[at] ?? '')
     if (!prog) continue
     for (let i = j - 1; i >= 0; i--) {
-      const ws = shellWords(segs[i].own)
-      if (!ws || !(ws.redirects ?? []).some((r) => lastPart(r.value) === prog)) continue
+      const { ws, into } = segRead(segs[i])
+      if (!into.includes(prog)) continue
       const writer = lastPart(unwrapRun(ws).rest[0]?.value ?? '')
       return { args: vals.slice(at + 1), text: flatPositionals(scriptTextOf(segs[i].own, segs[i].bodies ?? [], writer)), viaShell: at > 0 }
     }
@@ -2295,24 +2312,24 @@ function wrapperShellRunsTarget(segs, j, vals, targets) {
 }
 
 export function madeFileParts(segs, upto) {
-  const made = new Set()
-  for (let i = 0; i < upto && i < segs.length; i++) {
-    const ws = shellWords(segs[i].own)
-    if (!ws) continue
-    const { rest } = unwrapRun(ws)
-    const prog = lastPart(rest[0]?.value ?? '')
-    const ownText = segs[i].own.includes('<<') || PRINTERS.has(prog)
-    if (!ownText) for (const r of ws.redirects ?? []) if (r.value && r.value !== '/dev/null') made.add(lastPart(r.value))
-    const vals = rest.slice(1).map((w) => w.value)
-    const ops = vals.filter((v, x) => !v.startsWith('-') && !['-t', '--target-directory'].includes(vals[x - 1] ?? ''))
-    if (COPY_PROGRAMS.has(prog)) {
-      const t = vals.findIndex((v) => v === '-t' || v === '--target-directory')
-      const tEq = vals.find((v) => v.startsWith('--target-directory='))
-      if (t >= 0 || tEq) for (const src of ops) made.add(lastPart(src))
-      else if (ops.length >= 2) made.add(lastPart(ops[ops.length - 1]))
-    } else if (prog === 'tee') for (const v of ops) made.add(lastPart(v))
-  }
+  const made = new Set(segs.slice(0, Math.max(0, upto)).flatMap((seg) => segRead(seg).made))
   made.delete('')
+  return made
+}
+function madeBySegment(seg, ws) {
+  const made = []
+  const { rest } = unwrapRun(ws)
+  const prog = lastPart(rest[0]?.value ?? '')
+  const ownText = seg.own.includes('<<') || PRINTERS.has(prog)
+  if (!ownText) for (const r of ws.redirects ?? []) if (r.value && r.value !== '/dev/null') made.push(lastPart(r.value))
+  const vals = rest.slice(1).map((w) => w.value)
+  const ops = vals.filter((v, x) => !v.startsWith('-') && !['-t', '--target-directory'].includes(vals[x - 1] ?? ''))
+  if (COPY_PROGRAMS.has(prog)) {
+    const t = vals.findIndex((v) => v === '-t' || v === '--target-directory')
+    const tEq = vals.find((v) => v.startsWith('--target-directory='))
+    if (t >= 0 || tEq) for (const src of ops) made.push(lastPart(src))
+    else if (ops.length >= 2) made.push(lastPart(ops[ops.length - 1]))
+  } else if (prog === 'tee') for (const v of ops) made.push(lastPart(v))
   return made
 }
 
