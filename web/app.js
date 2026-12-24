@@ -5153,7 +5153,9 @@ function showToast(msg, duration = 3000) {
   toast.textContent = msg
   for (const k of TOAST_KINDS) toast.classList.toggle('toast-' + k, k === kind)
   toast.classList.add('visible')
-  setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
+  // the timer of the toast before this one would hide this one early (TOASTTIMER1224)
+  clearTimeout(showToast.hideTimer)
+  showToast.hideTimer = setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
 }
 
 // A long message (a refusal with its reason and the steps to fix it) needs more
