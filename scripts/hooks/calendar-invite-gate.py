@@ -374,6 +374,7 @@ CONN_ROLES = frozenset({"reader", "commenter", "writer", "owner"})
 # drive_v3 parameter notes: sendUpdates, sendNotificationEmail).
 CONN_CAL_NOTIFY = "a connector nem ker ertesitest; a Google alapertelme: nem kuld, de nehany level igy is kimehet"
 CONN_SHARE_NOTIFY = "a Google ertesito levelet kuld a cimzettnek, a connector ezt nem tudja kikapcsolni"
+CONN_PAYLOAD_MAX = 32 * 1024  # the dashboard files no larger call (src/web/gate-block-render.ts GATE_PAYLOAD_MAX_BYTES)
 GATE_OPS = {**{op: cat for op, cat in WRITE_TOOLS.values()}, **{op: PERM for op in GDRIVE_ASK_OPS},
             **{op: CAL if CONN_TOOLS[c][n][0] == C_CAL else PERM for op, (c, n) in CONN_ASK_OPS.items()}}
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
@@ -457,7 +458,7 @@ def _digest(v):
 
 
 def summary_block(op, ti, anchor, notes=(), gdrive=False, notify_line=None):
-    lines = [BLOCK_START,f"muvelet: {op}", *notes]
+    lines = [BLOCK_START, f"muvelet: {op}", *notes]
     for key, label in (("calendarId", "naptar"), ("eventId", "esemeny"), ("fileId", "fajl"),
                        ("permissionId", "jogosultsag"), ("summary", "cim")):
         if key in ti:
@@ -1170,6 +1171,11 @@ def main():
                     sys.exit(0)
                 level_note = "a naplosor nem irodott ki"
             level_note = "3-as szint, de " + level_note + " -> 2-es szint (jovahagyas)"
+    if conn:  # the content travels in the call: measured as marveen-api.sh files it, so nobody asks for a refused approval
+        size = len(json.dumps({"op": op, "input": tool_input}, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+        if size > CONN_PAYLOAD_MAX:
+            deny(f"{tool}: ez a hivas a merete miatt nem hagyhato jova: {size} bajt, egy jovahagyas-keres legfeljebb "
+                 f"{CONN_PAYLOAD_MAX} bajt lehet. Kisebb tartalommal kuldd, vagy kerd meg a gazdat, hogy o toltse fel.")
     canon, anchor, block = recipe(op, tool_input, notes, gdrive, notify_line)
     try:
         verdict, detail = find_and_consume(category, anchor, block, canon)

@@ -188,6 +188,19 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err = hook(l1, GW + "create_calendar_event", plain)
     check("level 1 denies, no approval offered", code == 2 and "szintje 1" in err and "Horgony" not in err, err[:200])
 
+    # an approval request holds at most the dashboard's cap: a larger call is told so, instead of a recipe it would refuse
+    with open(os.path.join(SCRIPTS, "..", "src", "web", "gate-block-render.ts"), encoding="utf-8") as fh:
+        cap = int(re.search(r"GATE_PAYLOAD_MAX_BYTES = (\d+) \* 1024$", fh.read(), re.M).group(1)) * 1024
+    for tool, ti, field in ((GW + "upload_drive_file", {"name": "á.txt", "mimeType": "text/plain"}, "content"),
+                            (GW + "update_drive_file_content", {"fileId": FILE, "mimeType": "text/plain"}, "content"),
+                            (GW + "create_calendar_event", plain, "description")):
+        # the bytes marveen-api.sh files (scripts/lib/marveen_api.py, approval-request)
+        used = len(json.dumps({"op": "connectors." + tool[len(SHARED):], "input": {**ti, field: ""}}, ensure_ascii=False).encode())
+        code, _, err = hook(root, tool, {**ti, field: "x" * (cap - used)})
+        check(f"{tool}: at the cap it asks", code == 2 and "Horgony" in err, err[:200])
+        code, _, err = hook(root, tool, {**ti, field: "x" * (cap - used + 1)})
+        check(f"{tool}: a byte over the cap is told so", code == 2 and "a merete miatt nem hagyhato jova" in err and str(cap + 1) in err and "Horgony" not in err, err[:200])
+
     # the servers judged before keep their verdicts
     for tool in ("mcp__google-drive__share_drive_file", "mcp__drive-google__upload_drive_file"):
         code, _, err = hook(root, tool, {"fileId": FILE})
