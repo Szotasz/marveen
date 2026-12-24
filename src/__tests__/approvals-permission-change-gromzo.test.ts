@@ -149,14 +149,15 @@ describe('POST /api/approvals and the Gromzo app', () => {
       } finally { routes.reactionDeps.lang = saved }
     }
   })
-  it('another category filed here (agent_create, a generic one, a look-alike): not posted', async () => {
-    for (const category of ['agent_create', 'deploy_retry', 'Permission_change', 'Email_send', 'Calendar_invite']) {
+  it('another category filed here (a generic one, a look-alike): not posted; agent_create is refused, and the owner hears nothing of it', async () => {
+    for (const category of ['deploy_retry', 'Permission_change', 'Email_send', 'Calendar_invite']) {
       const r = await file({ category })
       expect(r.status, category).toBe(201)
     }
+    expect((await file({ category: 'agent_create' })).status).toBe(403)
     await settle()
     expect(h.posts).toEqual([])
-    expect(h.ownerTexts).toHaveLength(5)
+    expect(h.ownerTexts).toHaveLength(4)
   })
   // GCALGROMZOKIND1219: a calendar_invite request goes to the Gromzo app too, on permission_change's filter; on this
   // Telegram install the owner's channel notice still goes (a Telegram notice is not Slack: unchanged)
