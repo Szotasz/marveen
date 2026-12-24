@@ -1368,8 +1368,9 @@ const OWN_CONFIG_DIR_STRIPPED_KEYS = ['hooks', 'disableAllHooks'] as const
 export function stripHookKeysFromOwnConfigDir(name: string, configDir: string): boolean {
   const own = agentIsolatedConfigDir(name)
   const perUser = readAgentRunAsUser(name) != null
-  // This dir skips provisioning, so its links are dropped here (AGENTCFGLINKB1224).
-  if (perUser && resolve(configDir) === resolve(own)) dropAgentConfigLinks(own, name)
+  // A configured dir skips provisioning, so the own dir's links are dropped here, before the real paths are compared
+  // (AGENTCFGLINKB1224).
+  if (perUser) dropAgentConfigLinks(own, name)
   let same = false
   try { same = realpathSync(configDir) === realpathSync(own) } catch { same = false }
   if (!same) return false

@@ -129,6 +129,20 @@ describe('the launch steps on a per-user agent config dir (AGENTCFGLINKB1224)', 
     expect(readFileSync(join(other, 'settings.json'), 'utf-8')).toContain('hooks')
   })
 
+  it.each([['a per-user agent: the link goes, the configured dir stays as it was', 'svc-user'], ['a same-user agent: as before', null]] as const)(
+    'hook strip: the own dir is a link to another configured dir, %s', (_n, runAs) => {
+      RUN_AS = runAs
+      const configured = join(SANDBOX, 'configured')
+      const text = JSON.stringify({ [MARK]: 1, hooks: {}, disableAllHooks: true })
+      mkdirSync(configured)
+      writeFileSync(join(configured, 'settings.json'), text)
+      rmSync(cfg(), { recursive: true })
+      symlinkSync(configured, cfg())
+      expect(stripHookKeysFromOwnConfigDir(AGENT, configured)).toBe(runAs === null)
+      expect(readFileSync(join(configured, 'settings.json'), 'utf-8') === text).toBe(runAs !== null)
+      expect(lstatSync(cfg(), { throwIfNoEntry: false })?.isSymbolicLink() ?? false).toBe(runAs === null)
+    })
+
   it('hook strip: a same-user agent\'s linked settings.json is still handled', () => {
     RUN_AS = null
     writeFileSync(target(), JSON.stringify({ [MARK]: 1, hooks: {} }))
