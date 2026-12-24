@@ -594,6 +594,60 @@ function markWiredGates(): string[] {
   return [...names].sort()
 }
 
+// The calendar gate knows the main session by MARVEEN_MAIN_SESSION_ID (main_session_refusal), which only the main
+// launchers export. Without it on the launcher's list the gate, switched on, would not know the main agent either
+// and would ask the owner about every plain event of its own.
+describe('the calendar gate through the launcher, switched on, knows the main session', () => {
+  let root: string
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'gate-main-marker-'))
+    mkdirSync(join(root, 'scripts', 'hooks'), { recursive: true })
+    mkdirSync(join(root, 'store'))
+    mkdirSync(join(root, 'agents', 'samu'), { recursive: true })
+    for (const f of ['gate-run.sh', 'calendar-invite-gate.py', 'gate_verdict.py']) {
+      copyFileSync(join(REPO, 'scripts', 'hooks', f), join(root, 'scripts', 'hooks', f))
+    }
+    writeFileSync(join(root, 'store', '.gate-run-v2'), '')
+  })
+  afterAll(() => { rmSync(root, { recursive: true, force: true }) })
+
+  // An event with no attendee on the primary calendar: exempt for the main session only. Any other caller needs an
+  // approval, and this scratch install has no database to look one up in, so the gate denies at that lookup.
+  const NEEDS_APPROVAL = 'A jovahagyasok nem elerheto'
+  const plainEvent = (cwd: string, marker: string | null) => {
+    const gatePath = join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: cwd, TMPDIR: tmpd }
+    delete env.MARVEEN_MAIN_SESSION_ID
+    if (marker !== null) env.MARVEEN_MAIN_SESSION_ID = marker
+    const input = JSON.stringify({
+      hook_event_name: 'PreToolUse', tool_name: 'mcp__google-calendar__create-event', cwd,
+      tool_input: { summary: 'x', start: '2026-01-01T10:00:00', end: '2026-01-01T11:00:00' },
+    })
+    const cmd = failClosedGateRun(`python3 -I -S "${gatePath}"`, 'calendar-invite-gate.py', 10, root)
+    const r = spawnSync('/bin/sh', ['-c', cmd], { input, encoding: 'utf-8', env })
+    return { rc: r.status, stderr: r.stderr }
+  }
+
+  it('the main session\'s plain event passes', () => {
+    const r = plainEvent(root, 'marveen')
+    expect(r.rc, r.stderr.slice(0, 300)).toBe(0)
+  }, 30_000)
+
+  it('a sub-agent\'s plain event still needs the approval', () => {
+    const r = plainEvent(join(root, 'agents', 'samu'), null)
+    expect(r.rc).toBe(2)
+    expect(r.stderr).toContain(NEEDS_APPROVAL)
+  }, 30_000)
+
+  it('an empty marker, or one that names another agent, is not the main session', () => {
+    for (const marker of ['', 'samu']) {
+      const r = plainEvent(root, marker)
+      expect(r.rc, `marker "${marker}"`).toBe(2)
+      expect(r.stderr, `marker "${marker}"`).toContain(NEEDS_APPROVAL)
+    }
+  }, 30_000)
+})
+
 describe('the verdict mark is bound to this run and to the main branch', () => {
   beforeAll(() => { setMarker(V2(), true); setMarker(FAILOPEN(), false) })
   afterAll(() => { setMarker(V2(), false) })
