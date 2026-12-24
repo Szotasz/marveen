@@ -648,7 +648,8 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // GSETTINGGROMZO1220: the setting-propose usage names OWNER_DRIVE_FOLDER; the helper files a proposal, it never reads
     // or writes the setting (the server checks the key). AGENTTOKENS1104: + AGENT_TOKENS_FOR in the same usage.
     // INTERNALAPPROVALS1222: + the schedule-propose usage names INTERNAL_APPROVALS, the server alone reads it
-    'scripts/lib/marveen_api.py': 3,
+    // NOTIFYGROMZOPROPOSE1224: + NOTIFY_GROMZO in the setting-propose usage, its argument check and that check's message
+    'scripts/lib/marveen_api.py': 6,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

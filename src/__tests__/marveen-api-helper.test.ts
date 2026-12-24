@@ -880,6 +880,23 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('setting-propose NOTIFY_GROMZO: off or fallback only; on and everything else never leaves (NOTIFYGROMZOPROPOSE1224)', async () => {
+    for (const value of ['fallback', 'off']) {
+      const r = await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', value])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'fallback', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'off', requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [['on'], ['1AaaaFolder_-00001'], ['OFF'], [''], []]) {
+      expect((await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    // the folder key keeps its own shape: these words are no folder ID
+    expect((await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', 'off'])).code).toBe(2)
+    expect(seen).toHaveLength(2)
+  })
+
   it('skill-approval-request: a POST to the pending skill\'s request-approval route naming the requester; a malformed id or name never leaves (SKILLAPPROVEGZ1221)', async () => {
     const r = await run(['skill-approval-request', 'marveen', 'time-handling--800520bccc8d'])
     expect(r.code, r.stderr).toBe(0)

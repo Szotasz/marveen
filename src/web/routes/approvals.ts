@@ -874,7 +874,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   }
 
   // POST /api/setting-proposals -- GSETTINGGROMZO1220: the main agent proposes the owner's work folder
-  // (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104). The server validates and stores it and opens a setting_change approval bound
+  // (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO
+  // turned from off to fallback or back (NOTIFYGROMZOPROPOSE1224). The server validates and stores it and opens a setting_change approval bound
   // to its hash, approved only on the owner's Gromzo app; only that approval writes the setting.
   // D4: a sub-agent's own token is refused; on the shared token requested_by is self-declared (a registered agent's
   // name), and the card says it is not verified. This is not a security boundary: the owner's decision is.

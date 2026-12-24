@@ -1,6 +1,7 @@
 // GSETTINGGROMZO1220: the stored spec behind a setting_change approval, which the owner approves on the Gromzo app only
 // and the server then writes: OWNER_DRIVE_FOLDER (the owner's work folder) set to a new value or cleared, or ONE agent
-// put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
+// put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO turned from off to fallback or back
+// (NOTIFYGROMZOPROPOSE1224). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
 // owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are in
 // setting-change-approval.ts.
 import { createHash } from 'node:crypto'
@@ -10,25 +11,30 @@ import { isRequesterName } from './permission-change-spec.js'
 import type { AgentTokenOp } from './agent-tokens-for.js'
 
 export const SETTING_CHANGE_CATEGORY = 'setting_change'
-/** The two keys a setting_change may change. Another key comes with its own spec and texts, not before. */
+/** The three keys a setting_change may change. Another key comes with its own spec and texts, not before. */
 export const SETTING_CHANGE_KEY = 'OWNER_DRIVE_FOLDER'
 export const AGENT_TOKENS_KEY = 'AGENT_TOKENS_FOR'
+export const NOTIFY_GROMZO_KEY = 'NOTIFY_GROMZO'
 
 /** from: the effective value at filing ('' when unset); to: the new value, '' to clear the setting. */
 export interface WorkFolderChangeSpec { key: typeof SETTING_CHANGE_KEY; from: string; to: string; requested_by: string }
 /** One agent (lower case) put on the list or taken off it. No list in it: the change starts from the list at approval. */
 export interface AgentTokensChangeSpec { key: typeof AGENT_TOKENS_KEY; op: AgentTokenOp; agent: string; requested_by: string }
-export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec
+/** The Gromzo route of the owner's alerts, between these two values only: 'on' (Gromzo first) stays the owner session's. */
+export type NotifyGromzoValue = 'off' | 'fallback'
+export interface NotifyGromzoChangeSpec { key: typeof NOTIFY_GROMZO_KEY; from: NotifyGromzoValue; to: NotifyGromzoValue; requested_by: string }
+export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const SPEC_FIELDS = ['from', 'key', 'requested_by', 'to']
 const AGENT_SPEC_FIELDS = ['agent', 'key', 'op', 'requested_by']
+const isNotifyGromzoValue = (v: unknown): v is NotifyGromzoValue => v === 'off' || v === 'fallback'
 const AGENT_NAME_RX = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const driveFolderUrl = (id: string): string => `https://drive.google.com/drive/folders/${id}`
 
 /** The first problem of a spec's CONTENT as an error text; null when it may be filed or applied (Samu F1: the consumer
- *  checks this after the hash too, so a stored row with a valid hash still changes only one of the two keys, each in
+ *  checks this after the hash too, so a stored row with a valid hash still changes only one of the three keys, each in
  *  its own way). */
 export function settingChangeSpecProblem(spec: unknown): string | null {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return 'spec must be an object'
@@ -41,6 +47,12 @@ export function settingChangeSpecProblem(spec: unknown): string | null {
     return null
   }
   if (Object.keys(s).sort().join(',') !== SPEC_FIELDS.join(',')) return 'spec must have exactly key, from, to and requested_by'
+  if (s.key === NOTIFY_GROMZO_KEY) {
+    if (!isNotifyGromzoValue(s.from) || !isNotifyGromzoValue(s.to)) return 'from and to must be off or fallback'
+    if (s.from === s.to) return 'to must differ from from'
+    if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
+    return null
+  }
   if (s.key !== SETTING_CHANGE_KEY) return `key must be ${SETTING_CHANGE_KEY}`
   if (typeof s.to !== 'string' || (s.to !== '' && !DRIVE_FOLDER_ID_RX.test(s.to))) return 'to must be empty (clear) or a Google Drive folder ID'
   if (typeof s.from !== 'string') return 'from must be a string'
@@ -60,6 +72,7 @@ function folderLines(label: string, id: string, hu: boolean): string[] {
 /** The title of the owner's Gromzo card. */
 export function settingChangeTitle(spec: SettingChangeSpec, lang: 'hu' | 'en'): string {
   if (spec.key === AGENT_TOKENS_KEY) return lang === 'hu' ? 'Ügynök saját kulcsa' : "An agent's own key"
+  if (spec.key === NOTIFY_GROMZO_KEY) return lang === 'hu' ? 'Riasztások tartalék útja' : 'The fallback route of your alerts'
   return lang === 'hu' ? 'Munkamappa módosítása' : 'Change the work folder'
 }
 
@@ -108,10 +121,54 @@ function renderAgentTokensChange(spec: AgentTokensChangeSpec, hash: string, hu: 
   return [...lines, `${hu ? 'Beállítás' : 'Setting'}: ${spec.key}`, `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`].join('\n')
 }
 
+/** The owner's text for the Gromzo fallback of the owner alerts. What it promises is deliverWithSlack (notify.ts): Slack, then
+ *  Telegram when its fallback is on, then the main agent's Gromzo channel; an alert waits while that channel is down,
+ *  and the dashboard's own waiting alerts live in its memory only. */
+function renderNotifyGromzoChange(spec: NotifyGromzoChangeSpec, hash: string, hu: boolean): string {
+  const on = spec.to === 'fallback'
+  const lines = hu
+    ? [
+        on ? 'A riasztásaid Gromzo-tartalékának bekapcsolása' : 'A riasztásaid Gromzo-tartalékának kikapcsolása',
+        `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`,
+        ...(on
+          ? [
+              'Ha jóváhagyod: ha a Slack nem viszi ki a riasztásodat, a Gromzóban kapod meg. Azonnal él.',
+              'A Slack marad az első. Ha a Telegram-tartalék be van kapcsolva, a Gromzo csak utána jön.',
+              'Mit kockáztatsz: a Gromzóba a fő ügynök továbbítja a riasztást. Ha az ő Gromzo-csatornája éppen nem él, a riasztás megvárja, és későn érkezik. Ha közben a rendszerünk is újraindul, a várakozó riasztás elveszhet.',
+            ]
+          : [
+              'Ha jóváhagyod: ha a Slack nem viszi ki a riasztásodat, a Gromzóban sem kapod meg, és a riasztás elveszhet. Azonnal él.',
+              'Csak akkor nem vész el, ha a Telegram-tartalék be van kapcsolva, és kiviszi.',
+            ]),
+        'Visszavonás: bármikor, egy ugyanilyen Gromzo-kéréssel vagy a dashboard Beállítások oldalán.',
+      ]
+    : [
+        on ? 'Turn on the Gromzo fallback of your alerts' : 'Turn off the Gromzo fallback of your alerts',
+        `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
+        ...(on
+          ? [
+              'If you approve: when Slack does not deliver an alert of yours, you get it in Gromzo. In effect at once.',
+              'Slack stays first. If the Telegram fallback is on, Gromzo comes only after it.',
+              "What you risk: the main agent passes the alert on to Gromzo. While its Gromzo channel is down, the alert waits and arrives late. If our system restarts in the meantime, a waiting alert may be lost.",
+            ]
+          : [
+              'If you approve: when Slack does not deliver an alert of yours, you do not get it in Gromzo either, and the alert may be lost. In effect at once.',
+              'It is not lost only if the Telegram fallback is on and delivers it.',
+            ]),
+        'To undo: any time, with another request like this in Gromzo or on the Settings page of the dashboard.',
+      ]
+  return [
+    ...lines,
+    `${hu ? 'Beállítás' : 'Setting'}: ${spec.key} (${spec.from} -> ${spec.to})`,
+    `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`,
+  ].join('\n')
+}
+
 /** The owner's text. The requester is self-declared on the shared token, and the card says so. */
 export function renderSettingChange(spec: SettingChangeSpec, hash: string, lang: 'hu' | 'en'): string {
   const hu = lang === 'hu'
   if (spec.key === AGENT_TOKENS_KEY) return renderAgentTokensChange(spec, hash, hu)
+  if (spec.key === NOTIFY_GROMZO_KEY) return renderNotifyGromzoChange(spec, hash, hu)
   const clear = spec.to === ''
   return [
     clear

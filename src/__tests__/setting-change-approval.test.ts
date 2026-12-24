@@ -58,7 +58,7 @@ const { DELEGABLE_APPROVAL_CATEGORIES } = await import('../web/approver-access.j
 const realGromzo = await vi.importActual<typeof import('../web/agent-create-gromzo.js')>('../web/agent-create-gromzo.js')
 const { decisionDeadline } = await import('../web/approval-texts.js')
 const sc = await import('../web/setting-change-approval.js')
-const { renderSettingChange, verifiedSettingChange, settingChangeSpecProblem, driveFolderUrl } = await import('../web/setting-change-spec.js')
+const { renderSettingChange, settingChangeTitle, verifiedSettingChange, settingChangeSpecProblem, driveFolderUrl } = await import('../web/setting-change-spec.js')
 sc.registerSettingChangeConsumer()
 
 afterAll(() => { try { chmodSync(STORE, 0o755) } catch { /* gone */ } rmSync(SANDBOX, { recursive: true, force: true }) })
@@ -778,6 +778,189 @@ describe('AGENTTOKENS1104: one agent put on AGENT_TOKENS_FOR or taken off it', (
     const denied = (path: string, method: string) => agentScopeDenial(own, path, method, 'marveen', () => ({}) as any) !== null
     expect([denied('/api/messages', 'POST'), denied('/api/kanban', 'POST'), denied('/api/memories', 'POST')]).toEqual([false, false, false])
     expect([denied('/api/schedules', 'POST'), denied('/api/settings', 'POST'), denied('/api/memories/1', 'DELETE'), denied('/api/vault/x', 'GET'), denied('/api/notes', 'POST'), denied('/api/pdf/render', 'POST')]).toEqual([true, true, true, true, true, true])
+  })
+})
+
+describe('NOTIFYGROMZOPROPOSE1224: the Gromzo fallback of the owner\'s alerts, off <-> fallback only', () => {
+  const NG = 'NOTIFY_GROMZO'
+  const ask = (value: unknown, extra: Record<string, unknown> = {}, auth: Record<string, unknown> = MAIN) =>
+    call('POST', '/api/setting-proposals', { key: NG, value, requested_by: 'marveen', ...extra }, auth)
+  const askFile = (value: string) => sc.fileSettingChange('marveen', { key: NG, value }, 'main_env', 'hu', async () => 'posted')
+  const askId = (value: string): string => {
+    const r = askFile(value)
+    expect(r.status, JSON.stringify(r.body)).toBe(201)
+    return r.body.approvalId as string
+  }
+  const count = () => (db.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get() as { n: number }).n
+  const logRows = () => db.getDb().prepare('SELECT key, old_value, new_value, actor FROM config_change_log ORDER BY rowid').all()
+
+  it('filed: the spec names both values, hash-bound, posted to Gromzo, nothing written; a sub-agent\'s own token is refused', async () => {
+    expect((await ask('fallback', {}, SUB)).status).toBe(403)
+    const r = await ask(' fallback ')
+    expect(r.status, JSON.stringify(r.body)).toBe(201)
+    const spec = { key: NG, from: 'off', to: 'fallback', requested_by: 'marveen' } as const
+    const a = db.getApproval(r.body.approvalId)!
+    const row = specRow(a.id)
+    expect([a.status, a.category, a.content_hash]).toEqual(['pending', 'setting_change', sha(canonicalJson(spec))])
+    expect([row.setting_key, row.spec_json]).toEqual([NG, canonicalJson(spec)])
+    expect(a.action_description).toBe(renderSettingChange(spec, a.content_hash!, 'hu'))
+    expect(h.posts).toEqual([a.id])
+    expect(overrides()).toEqual({})
+  })
+
+  it('off -> fallback -> off: written after the Gromzo approval only, once, with the audit row and one message each', async () => {
+    const on = askId('fallback')
+    const hash = db.getApproval(on)!.content_hash
+    expect((await call('PATCH', `/api/approvals/${on}`, { status: 'approved', resolved_by: 'dashboard', content_hash: hash }, OWNER)).status).toBe(409)
+    expect(overrides()).toEqual({})
+    expect(gromzoApprove(on).outcome).toBe('decided')
+    expect([overrides(), sc.settingChangeOutcome(on)]).toEqual([{ [NG]: 'fallback' }, 'applied'])
+    expect(store.getEffectiveSettingValue(NG)).toBe('fallback')
+    expect(toMain()).toHaveLength(1)
+    expect(toMain()[0]).toContain('a szerver bekapcsolta')
+    expect(sc.consumeSettingChangeStep(on)).toEqual({ go: false, reason: 'consume_refused:already_consumed' })
+    const off = askId('off')
+    expect(JSON.parse(specRow(off).spec_json)).toMatchObject({ from: 'fallback', to: 'off' })
+    expect(gromzoApprove(off).outcome).toBe('decided')
+    expect([overrides(), sc.settingChangeOutcome(off)]).toEqual([{ [NG]: 'off' }, 'applied'])
+    expect(toMain()).toHaveLength(2)
+    expect(toMain()[1]).toContain('a szerver kikapcsolta')
+    expect(logRows()).toEqual([
+      { key: NG, old_value: 'off', new_value: 'fallback', actor: `approval:${on}:gromzo_decision` },
+      { key: NG, old_value: 'fallback', new_value: 'off', actor: `approval:${off}:gromzo_decision` },
+    ])
+  })
+
+  it('any other value: 400, nothing filed; on, the empty value and the other keys\' shapes too', async () => {
+    for (const v of ['on', ' on ', '', ' ', 'OFF', 'Fallback', 'fallback on', '1', A, 5, true, null, undefined, ['fallback']]) {
+      expect((await ask(v)).status, JSON.stringify(v)).toBe(400)
+    }
+    expect((await call('POST', '/api/setting-proposals', { key: NG, op: 'add', agent: 'qwen', requested_by: 'marveen' })).status).toBe(400)
+    // another key does not take these values, and a key beside it cannot be proposed at all
+    expect((await propose('fallback')).status).toBe(400)
+    for (const key of ['NOTIFY_SLACK_TARGET', 'NOTIFY_TELEGRAM_FALLBACK', 'NOTIFY_TELEGRAM', 'notify_gromzo', ' NOTIFY_GROMZO']) {
+      expect((await ask('fallback', { key })).status, key).toBe(400)
+    }
+    expect(count()).toBe(0)
+  })
+
+  it('now "on" (or a value the registry does not know): 409 owner_session_only in both directions, nothing filed', async () => {
+    for (const now of ['on', ' on ', 'Fallback']) {
+      writeFileSync(OVERRIDES, JSON.stringify({ [NG]: now }))
+      store.reloadOverridesForTest()
+      for (const v of ['off', 'fallback']) {
+        const r = await ask(v)
+        expect([r.status, r.body.error], `${now} -> ${v}`).toEqual([409, 'owner_session_only'])
+      }
+      expect(overrides()).toEqual({ [NG]: now })
+    }
+    expect(count()).toBe(0)
+  })
+
+  it('missing and empty count as off; an .env line does not count; the current value again: 409 no_change', () => {
+    h.env[NG] = 'fallback'
+    expect(askFile('off').body.error).toBe('no_change')
+    writeFileSync(OVERRIDES, JSON.stringify({ [NG]: '' }))
+    store.reloadOverridesForTest()
+    expect(askFile('off').body.error).toBe('no_change')
+    expect(JSON.parse(specRow(askId('fallback')).spec_json).from).toBe('off')
+    expect(store.setOverride(NG, 'fallback').ok).toBe(true)
+    expect([askFile('fallback').status, askFile('fallback').body.error]).toEqual([409, 'no_change'])
+  })
+
+  it('an empty value saved between the filing and the approval is still off: applied', () => {
+    const id = askId('fallback')
+    expect(store.setOverride(NG, '').ok).toBe(true)
+    gromzoApprove(id)
+    expect([sc.settingChangeOutcome(id), overrides()[NG]]).toEqual(['applied', 'fallback'])
+  })
+
+  it('changed since the filing, to "on" or to what was asked: refused, the newer value kept', () => {
+    for (const [asked, before, later] of [['fallback', 'off', 'on'], ['fallback', 'off', 'fallback'], ['off', 'fallback', 'on'], ['off', 'fallback', 'off']]) {
+      expect(store.setOverride(NG, before).ok).toBe(true)
+      const id = askId(asked)
+      expect(store.setOverride(NG, later).ok).toBe(true)
+      gromzoApprove(id)
+      expect([sc.settingChangeOutcome(id), overrides()[NG]], `${asked} ${later}`).toEqual(['refused:changed_since_filing', later])
+      expect(toMain().at(-1)).toContain('changed_since_filing')
+    }
+  })
+
+  it('an unreadable overrides file: nothing filed, and at the approval nothing written', () => {
+    const id = askId('fallback')
+    writeFileSync(OVERRIDES, '{broken')
+    store.reloadOverridesForTest()
+    expect(askFile('fallback').body.error).toBe('overrides_unreadable')
+    gromzoApprove(id)
+    expect([sc.settingChangeOutcome(id), readFileSync(OVERRIDES, 'utf-8')]).toEqual(['refused:overrides_unreadable', '{broken'])
+  })
+
+  it('one open proposal on this key; one on another key does not hold it up', () => {
+    filed(A)
+    const id = askId('fallback')
+    expect(askFile('fallback').body).toMatchObject({ error: 'open_proposal_exists', approvalId: id })
+  })
+
+  it('a stored row with a right hash and a wrong content is refused after the hash', () => {
+    const bad = [
+      { key: NG, from: 'off', to: 'on', requested_by: 'marveen' },
+      { key: NG, from: 'on', to: 'off', requested_by: 'marveen' },
+      { key: NG, from: 'off', to: 'off', requested_by: 'marveen' },
+      { key: NG, from: '', to: 'fallback', requested_by: 'marveen' },
+      { key: NG, from: 'off', to: 'fallback', requested_by: 'a b' },
+      { key: NG, from: 'off', to: 'fallback', requested_by: 'marveen', extra: 1 },
+      { key: NG, from: '', to: A, requested_by: 'marveen' },
+      { key: KEY, from: 'off', to: 'fallback', requested_by: 'marveen' },
+      { key: 'NOTIFY_TELEGRAM', from: 'off', to: 'fallback', requested_by: 'marveen' },
+    ]
+    for (const [i, spec] of bad.entries()) {
+      const json = canonicalJson(spec)
+      const id = `ng-bad-${i}`
+      db.createApproval({ id, agent_id: 'marveen', category: 'setting_change', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(json) })
+      db.getDb().prepare('INSERT INTO setting_change_specs (approval_id, setting_key, spec_json, content_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, NG, json, sha(json), 'marveen', 1)
+      expect(gromzoApprove(id).outcome).toBe('decided')
+      expect(sc.settingChangeOutcome(id), json).toBe('refused:spec_invalid')
+    }
+    expect(overrides()).toEqual({})
+  })
+
+  it('the sweep says whether an interrupted change was written; an empty value is the off that was asked', () => {
+    const run = (asked: string, before: string, now: string) => {
+      expect(store.setOverride(NG, before).ok).toBe(true)
+      const id = askId(asked)
+      db.getDb().prepare('UPDATE setting_change_specs SET consumed_at = 1 WHERE approval_id = ?').run(id)
+      expect(store.setOverride(NG, now).ok).toBe(true)
+      sc.sweepSettingChangeOnStart()
+      expect(sc.settingChangeOutcome(id)).toBe('interrupted')
+      db.getDb().prepare("UPDATE approvals SET status = 'rejected' WHERE id = ?").run(id)
+      return toMain().at(-1)!
+    }
+    expect(run('fallback', 'off', 'fallback')).toContain('az írás megtörtént')
+    expect(run('fallback', 'off', 'off')).toContain('nem történt meg')
+    expect(run('off', 'fallback', '')).toContain('az írás megtörtént')
+  })
+
+  it('the card: its own title, what is gained and risked, the way back; both directions, both languages', async () => {
+    const a = db.getApproval(askId('fallback'))!
+    const calls: any[] = []
+    const post = async (r: any) => { calls.push(r); return (r.verb === 'decision_get' ? { ok: false, error: 'unknown_id' } : r.verb === 'decision_post' ? { ok: true, id: r.id, hash: MXD_HASH } : { ok: false, error: 'x' }) as any }
+    expect(await realGromzo.postApprovalToGromzo(a, 'hu', { call: post, alert: () => {} })).toBe('posted')
+    const { fields } = calls.find((c) => c.verb === 'decision_post')
+    expect(fields.title).toBe('Riasztások tartalék útja')
+    expect(fields.body).toBe(`${renderSettingChange(verifiedSettingChange(a)!, a.content_hash!, 'hu')}\n\n${decisionDeadline(a.timeout_at, 'hu')}`)
+    const text = (to: 'off' | 'fallback', lang: 'hu' | 'en') => renderSettingChange({ key: NG, from: to === 'off' ? 'fallback' : 'off', to, requested_by: 'marveen' }, 'a'.repeat(64), lang)
+    for (const s of ['ha a Slack nem viszi ki a riasztásodat, a Gromzóban kapod meg', 'Kérte: marveen (nem ellenőrzött', 'Mit kockáztatsz:', 'Visszavonás: bármikor', `Beállítás: ${NG} (off -> fallback)`, 'Ellenőrző kód: aaaaaaaa']) expect(text('fallback', 'hu'), s).toContain(s)
+    for (const s of ['kikapcsolása', 'a riasztás elveszhet', `Beállítás: ${NG} (fallback -> off)`]) expect(text('off', 'hu'), s).toContain(s)
+    expect(text('off', 'hu')).not.toContain('a Gromzóban kapod meg')
+    for (const s of ['you get it in Gromzo', 'What you risk:', 'To undo:', `Setting: ${NG} (off -> fallback)`]) expect(text('fallback', 'en'), s).toContain(s)
+    expect(text('off', 'en')).toContain('the alert may be lost')
+    expect(settingChangeTitle({ key: NG, from: 'off', to: 'fallback', requested_by: 'marveen' }, 'en')).toBe('The fallback route of your alerts')
+    expect(settingChangeTitle({ key: KEY, from: '', to: A, requested_by: 'marveen' }, 'hu')).toBe('Munkamappa módosítása')
+  })
+
+  it('the two values are ones the registry takes, so an approved change is one the switch reads', () => {
+    const def = SETTINGS_REGISTRY.find((d) => d.key === NG)!
+    for (const v of ['off', 'fallback']) expect(validateSettingValue(def, v).ok, v).toBe(true)
   })
 })
 

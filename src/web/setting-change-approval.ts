@@ -1,5 +1,6 @@
 // GSETTINGGROMZO1220: the owner's work folder (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on
-// AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), on a Gromzo approval card, and written by the server. The
+// AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO between off and fallback
+// (NOTIFYGROMZOPROPOSE1224), on a Gromzo approval card, and written by the server. The
 // schedule_change pattern (schedule-change-approval.ts), with the voice_action Gromzo post:
 //   1. fileSettingChange: only on an install with Gromzo; validates the key and the change, stores the canonical
 //      {key, from, to, requested_by} (AGENT_TOKENS_FOR: {key, op, agent, requested_by}) and opens a
@@ -23,12 +24,12 @@ import { getEffectiveSettingValue, getOverridesFileState, setOverride, clearOver
 import { setStoreWriteActor } from '../store-watcher.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
-import { AGENT_TOKENS_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type SettingChangeSpec } from './setting-change-spec.js'
+import { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type SettingChangeSpec } from './setting-change-spec.js'
 import { isOnAgentTokensFor, planAgentTokensChange } from './agent-tokens-for.js'
 import { isRequesterName } from './permission-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
 
-export { AGENT_TOKENS_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
+export { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
 /** The owner decides at his own pace, as voice_action. */
 export const SETTING_CHANGE_TIMEOUT_S = 24 * 3600
 /** Samu F4: an approval is applied within 24 hours of the APPROVAL (consumeApproval counts from resolved_at). */
@@ -41,12 +42,14 @@ type GromzoPost = (approval: Approval, lang: ApprovalLang) => Promise<unknown>
 const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approval, lang)
 
 /** The effective value as the filing and the consumer compare it: '' when unset (Samu F6; an overrides-only key's
- *  .env line never counts, settings-store.ts envLayer). */
+ *  .env line never counts, settings-store.ts envLayer). NOTIFY_GROMZO: trimmed, and an empty one is off, as notify.ts
+ *  and the registry read it. */
 export function currentSettingValue(key: string): string {
-  return String(getEffectiveSettingValue(key))
+  const value = String(getEffectiveSettingValue(key))
+  return key === NOTIFY_GROMZO_KEY ? value.trim() || 'off' : value
 }
 
-/** The proposal a body with one of the two keys asks for, checked against the settings now; else the answer to refuse it with. */
+/** The proposal a body with one of the three keys asks for, checked against the settings now; else the answer to refuse it with. */
 function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spec: SettingChangeSpec } | { status: number; error: string; message?: string } {
   if (body.key === AGENT_TOKENS_KEY) {
     const spec = { key: AGENT_TOKENS_KEY, op: body.op, agent: typeof body.agent === 'string' ? body.agent.trim().toLowerCase() : body.agent, requested_by: requestedBy } as AgentTokensChangeSpec
@@ -54,6 +57,17 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
     if (problem) return { status: 400, error: problem }
     const plan = planAgentTokensChange(spec.op, spec.agent)
     return plan.ok ? { spec } : { status: plan.code === 'agent_refused' || plan.code === 'unknown_agent' ? 400 : 409, error: plan.code, message: plan.message }
+  }
+  if (body.key === NOTIFY_GROMZO_KEY) {
+    const to = typeof body.value === 'string' ? body.value.trim() : ''
+    if (to !== 'off' && to !== 'fallback') return { status: 400, error: `${NOTIFY_GROMZO_KEY} can be proposed as off or fallback only` }
+    const from = currentSettingValue(NOTIFY_GROMZO_KEY)
+    // 'on' is the owner session's in both directions (Samu 53489); a value the registry does not know is not overwritten either
+    if (from !== 'off' && from !== 'fallback') return { status: 409, error: 'owner_session_only', message: `${NOTIFY_GROMZO_KEY} is neither off nor fallback now; only the owner changes that, on the Settings page.` }
+    if (to === from) return { status: 409, error: 'no_change', message: 'The proposed value is the current one.' }
+    const spec: SettingChangeSpec = { key: NOTIFY_GROMZO_KEY, from, to, requested_by: requestedBy }
+    const problem = settingChangeSpecProblem(spec)
+    return problem ? { status: 400, error: problem } : { spec }
   }
   if (typeof body.value !== 'string') return { status: 400, error: 'value must be a folder id, or empty to clear' }
   const to = body.value.trim()
@@ -71,9 +85,9 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
  */
 export function fileSettingChange(requestedBy: string, body: unknown, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.key !== 'string') {
-    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
+    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off" or "fallback", "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
   }
-  if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY} and ${AGENT_TOKENS_KEY} can be proposed` } }
+  if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY && body.key !== NOTIFY_GROMZO_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY}, ${AGENT_TOKENS_KEY} and ${NOTIFY_GROMZO_KEY} can be proposed` } }
   if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
   if (gromzoSource === null) return { status: 409, body: { error: 'gromzo_required', message: 'A setting_change is approved only in the Gromzo app, and this install has no Gromzo.' } }
   const file = getOverridesFileState()
@@ -143,6 +157,14 @@ export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec
         : `A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy ${spec.agent} visszakapja a közös tokent, és a szerver levette a listáról. A következő indulásáig a saját tokenjével megy tovább.`,
     ].join('\n')
   }
+  if (spec.key === NOTIFY_GROMZO_KEY) {
+    return [
+      `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
+      spec.to === 'fallback'
+        ? 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a riasztások Gromzo-tartalékát, és a szerver bekapcsolta. Azonnal él: ha a Slack nem viszi ki a riasztást, a Gromzón megy ki.'
+        : 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a riasztások Gromzo-tartalékának kikapcsolását, és a szerver kikapcsolta. Azonnal él: amit a Slack nem visz ki, az a Gromzón sem megy ki.',
+    ].join('\n')
+  }
   return [
     `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
     spec.to === ''
@@ -176,7 +198,7 @@ export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep
     if (sha256(row.spec_json) !== row.content_hash) return refuse('spec_changed')
     let spec: unknown
     try { spec = JSON.parse(row.spec_json) } catch { return refuse('spec_changed') }
-    // Samu F1: a row with a valid hash still changes only one of the two keys, each in its own way
+    // Samu F1: a row with a valid hash still changes only one of the three keys, each in its own way
     if (settingChangeSpecProblem(spec) !== null) return refuse('spec_invalid')
     const s = spec as SettingChangeSpec
     if (getOverridesFileState().state === 'unreadable') return refuse('overrides_unreadable')
