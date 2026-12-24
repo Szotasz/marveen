@@ -641,6 +641,7 @@ window._i18n.hu = {
   'agents.engine.sandbox_open': 'Nyitott',
   'agents.engine.sandbox_closed': 'Zárt',
   'agents.engine.sandbox_running': 'A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.',
+  'agents.engine.sandbox_closed_note': 'A Zárt mód a következő indítástól érvényes. Amit az ügynök Nyitott módban elindított vagy a gépen megváltoztatott, az megmaradhat, és arra a Zárt mód nem vonatkozik.',
   'agents.engine.sandbox_open_confirm_title': 'Nyitott mód bekapcsolása',
   'agents.engine.sandbox_open_confirm_ok': 'Bekapcsolom',
   'agents.engine.sandbox_open_needs_login': 'A Nyitott módhoz dashboard-belépés kell. Válaszd a Zártat, vagy előbb lépj be.',
