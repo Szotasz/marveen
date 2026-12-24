@@ -51,7 +51,7 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(out)
 
 
-def run(card_id, status, api, extra=(), token='tok-test'):
+def run(card_id, status, api, extra=(), token='tok-test', token_file=None):
     d = tempfile.mkdtemp(prefix='kartya-fel-')
     cf = os.path.join(d, 'c.txt')
     with open(cf, 'w', encoding='utf-8') as f:
@@ -65,6 +65,9 @@ def run(card_id, status, api, extra=(), token='tok-test'):
         env.pop('KARTYA_TOKEN', None)
     else:
         env['KARTYA_TOKEN'] = token
+    env.pop('MARVEEN_TOKEN_FILE', None)
+    if token_file is not None:
+        env['MARVEEN_TOKEN_FILE'] = token_file
     return subprocess.run([sys.executable, M.SCRIPT, '--id', card_id, '--comment-file', cf, '--author', 'Boni',
                            '--nincs-ertesites-szandekos', '--status', status, *extra],
                           capture_output=True, text=True, env=env, timeout=30)
@@ -154,6 +157,50 @@ def main():
     check('H kimondja a hivast', 'done utan: feloldas-ertesites' in p.stdout, p.stdout)
     check('H nincs hivas', CALLS == [], str(CALLS))
     check('H nem mozgatott', M.card('FELH1')[0] == 'in_progress')
+
+    # I) KARTYASAJATTOKEN1224: the shared token file is there in all of these; which one is sent?
+    shared = os.path.join(M.SANDBOX_ROOT, 'store', '.dashboard-token')
+    os.makedirs(os.path.dirname(shared), exist_ok=True)
+    with open(shared, 'w') as f:
+        f.write('tok-shared\n')
+    own_dir = tempfile.mkdtemp(prefix='kartya-fel-own-')
+    own = os.path.join(own_dir, '.dashboard-token')
+    with open(own, 'w') as f:
+        f.write('tok-own\n')
+    empty = os.path.join(tempfile.mkdtemp(prefix='kartya-fel-own-'), '.dashboard-token')
+    open(empty, 'w').close()
+    other = os.path.join(own_dir, 'other.txt')
+    with open(other, 'w') as f:
+        f.write('not a token\n')
+
+    def token_case(name, token_file):
+        M.seed('FEL' + name, 'in_progress'); M.seed('VAR' + name, 'planned'); block('VAR' + name, 'FEL' + name)
+        ANSWER.update(status=200, freed=['VAR' + name], already=[], comment=True); CALLS.clear()
+        return run('FEL' + name, 'done', api, token=None, token_file=token_file)
+
+    p = token_case('I1', own)
+    check('I1 own token: lefutott', p.returncode == 0, p.stdout + p.stderr)
+    check('I1 own token: that one is sent', [c['auth'] for c in CALLS] == ['Bearer tok-own'], str(CALLS))
+    p = token_case('I2', None)
+    check('I2 no own token: lefutott', p.returncode == 0, p.stdout + p.stderr)
+    check('I2 no own token: the shared one is sent', [c['auth'] for c in CALLS] == ['Bearer tok-shared'], str(CALLS))
+    # an empty variable names no file: the shared token, as in the other helpers
+    p = token_case('I7', '')
+    check('I7 empty variable: lefutott', p.returncode == 0, p.stdout + p.stderr)
+    check('I7 empty variable: the shared one is sent', [c['auth'] for c in CALLS] == ['Bearer tok-shared'], str(CALLS))
+    for name, bad, why in (('I3', os.path.join(own_dir, 'missing', '.dashboard-token'), 'nem olvashato'),
+                           ('I4', empty, 'ures'), ('I5', other, 'csak .dashboard-token')):
+        p = token_case(name, bad)
+        check(name + ' unusable own token: not 0', p.returncode != 0, p.stdout + p.stderr)
+        check(name + ' says why, and that nothing was written', why in p.stderr and 'Semmi nem irodott' in p.stderr, p.stderr)
+        check(name + ' no call, so no shared token either', CALLS == [], str(CALLS))
+        check(name + ' the card did not move', M.card('FEL' + name)[0] == 'in_progress')
+        check(name + ' the token text is not printed', 'not a token' not in p.stdout + p.stderr)
+    # the call that failed is given back with the token file it would have used
+    M.seed('FELI6', 'in_progress'); M.seed('VARI6', 'planned'); block('VARI6', 'FELI6')
+    p = run('FELI6', 'done', 'http://127.0.0.1:1', token=None, token_file=own)
+    check('I6 the recipe names the own token file', '$(cat ' + own + ')' in p.stderr, p.stderr)
+    os.remove(shared)
 
     srv.shutdown()
     if M.FAILS:
