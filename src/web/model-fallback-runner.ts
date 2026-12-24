@@ -31,6 +31,7 @@ import { resetsAtFrom } from '../model-limit-banner.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 import { agentPlanKey } from './agent-plan-key.js'
 import { fallbackHoldUntil } from './latest-model.js'
+import { weeklyMeasuredSpent } from './weekly-spent.js'
 
 // Drives the model-fallback-on-limit feature (see src/model-fallback.ts for the
 // why and the pure decision logic). Mirrors the auto-restart runner: a 60s
@@ -55,6 +56,7 @@ const downgradedAt = new Map<string, number>()
 // and stepped down again, two restarts each time. A downgrade for one therefore keeps the reset it printed, and the
 // revert waits for it (the window alone when it cannot be read). The limit is the plan's, so it holds only while the
 // agent stays on that plan: a rotation is there to go on. In memory beside downgradedAt, with the same limit.
+// WEEKLYBANNERTRUST1223: and only while the plan's measured week is spent (weeklyMeasuredSpent).
 interface WeeklyHold { until: number; plan: string }
 const weeklyHold = new Map<string, WeeklyHold>()
 /** The plan on which the agent was last seen idle without a banner, since its last downgrade. A banner seen after that on
@@ -77,8 +79,9 @@ function holdForDowngrade(name: string, pane: string, nowMs: number, onFirst: bo
   if (plan === null) return null
   const reset = seenClearOn.get(name) === plan ? weeklyResetAt(pane, nowMs, Intl.DateTimeFormat().resolvedOptions().timeZone) : null
   // One more step down keeps what the step before it waits for: the revert goes to the first model. An agent already on
-  // that one (set back by hand) waits for nothing.
-  const kept = onFirst ? 0 : holdUntilOf(name) ?? 0
+  // that one (set back by hand) waits for nothing. What is measured now does not count here: it may still be from before
+  // the limit, and only the way back asks it.
+  const kept = onFirst ? 0 : fallbackHoldUntil(holdOf(name), () => plan, () => true) ?? 0
   const until = Math.max(reset ?? 0, kept)
   return until ? { until, plan } : null
 }
@@ -181,9 +184,12 @@ function downgradedAtOf(name: string): number | null {
   return downgradedAt.get(name) ?? null
 }
 
-function holdUntilOf(name: string): number | null {
-  if (name !== MAIN_AGENT_ID && agentLatestModel(name)) return fallbackHoldUntil(readAgentLatestRecord(name)?.fallback, () => agentPlanKey(name))
-  return fallbackHoldUntil(weeklyHold.get(name), () => agentPlanKey(name))
+function holdOf(name: string): { until?: number; plan?: string } | undefined {
+  return name !== MAIN_AGENT_ID && agentLatestModel(name) ? readAgentLatestRecord(name)?.fallback : weeklyHold.get(name)
+}
+
+function holdUntilOf(name: string, nowMs: number): number | null {
+  return fallbackHoldUntil(holdOf(name), () => agentPlanKey(name), (plan) => weeklyMeasuredSpent(plan, nowMs))
 }
 
 function applyModelAction(name: string, action: Exclude<ModelAction, { kind: 'none' }>, nowMs: number, hold: WeeklyHold | null = null): { inRecord: boolean } {
@@ -242,7 +248,7 @@ async function checkAgent(name: string, nowMs: number, revertAfterMs: number, ch
     downgradedAt: downgradedAtOf(name),
     now: nowMs,
     revertAfterMs,
-    holdUntil: holdUntilOf(name),
+    holdUntil: holdUntilOf(name, nowMs),
   })
   if (action.kind === 'none') return
 
