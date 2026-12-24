@@ -670,17 +670,29 @@ const PREFIX_OPT_VALUE = {
 const PREFIX_COMMANDS = new Set(['env', 'sudo', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'stdbuf', 'setsid', 'builtin'])
 const PREFIX_POSITIONALS = { timeout: 1 }
 const REDIR_WORD = /^\d*(?:<>|<<<|<<-?|<|>\||>>?|&>>?)&?/
+// The assignments bash takes before a command word: `a=1`, `a+=1`, `a[0]=1`, `a[i]+=1`. A subscript with blanks
+// (`a[1 + 1]=1`) is several words here; commandIndex runs on to the one that closes it.
+const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[.*\])?\+?=/s
+// `coproc NAME` takes a name only before a compound command; before a simple one the next word is the command.
+const COMPOUND_START = /^(?:\(|(?:\{|\[\[|if|while|until|for|case|select)$)/
 // Index of the real command word in `mw` (a sub-command's words): assignments, prefix words and
 // the prefix commands' own options and arguments are skipped.
 export function commandIndex(mw) {
   let i = 0
   while (i < mw.length) {
     // `a=( x y )`: a compound array assignment runs nothing, up to the word that closes it.
-    if (/^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(mw[i]) && !/\)$/.test(mw[i])) {
+    if (/^[A-Za-z_]\w*(?:\[.*\])?\+?=\(/s.test(mw[i]) && !/\)$/.test(mw[i])) {
       while (i < mw.length && !/\)$/.test(mw[i])) i++
       i++; continue
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(mw[i])) { i++; continue }
+    if (ASSIGNMENT.test(mw[i])) { i++; continue }
+    // `X[1 + 2]=1`: the subscript is open at the end of the word; `cur[l]` is a glob, and the shell runs what it names
+    if (/^[A-Za-z_]\w*\[[^\]]*$/.test(mw[i])) {
+      let j = i + 1
+      while (j < mw.length && !/\]\+?=/.test(mw[j])) j++
+      if (j < mw.length) { i = j + 1; continue }
+    }
+    if (mw[i] === 'coproc') { i += COMPOUND_START.test(mw[i + 2] ?? '') ? 2 : 1; continue }
     // A redirection may stand before the command word: `<&3 bash`, `2>/dev/null curl ...` (#1931 review 8).
     const redir = REDIR_WORD.exec(mw[i])
     if (redir) { i += redir[0] === mw[i] ? 2 : 1; continue }
