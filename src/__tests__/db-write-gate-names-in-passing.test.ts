@@ -126,6 +126,13 @@ describe('the name is judged as the path it holds', () => {
     PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(cmd.replaceAll('@', p), sub), `path ${i}, sub-agent ${sub}`).toBe(true) })
     expect(deny(cmd.replaceAll('@', '/tmp/x'), true)).toBe(false)
   })
+  it.each(['% | read n m; rm $n', '{ %; } | read n m; rm $n', '(%) | read n m; rm $n', '( % ) | read n m; rm $n', '{ date; (%); } | read n m; rm $n'])('form %#: the printed line ends in a quoted closing parenthesis', (cmd) => {
+    for (const print of ['echo @ \\)', "printf '%s ' @ \\)", 'echo @ ")"', "echo @ ')'"]) {
+      const line = cmd.replace('%', () => print)
+      PATHS().forEach((p, i) => { for (const sub of [true, false]) expect(deny(line.replaceAll('@', p), sub), `${print}, path ${i}, sub-agent ${sub}`).toBe(true) })
+      expect(deny(line.replaceAll('@', '/tmp/x'), true), print).toBe(false)
+    }
+  })
   it('the loop of select', () => {
     PATHS().forEach((p, i) => expect(deny(`select n in ${p}; do rm $n; done`, true), `path ${i}`).toBe(true))
   })
@@ -164,7 +171,7 @@ describe('the schedule rule follows it too', () => {
 
 describe('the schedule rule reads a use as the install-file rule does', () => {
   const STORE = '~/.claude/scheduled-tasks/x'
-  it.each(['n=@; rm -r $~n', 'n=@; rm -r ${~n}', 'n=@; rm -r ${(e)n}', 'n=@; rm -r $=n', 'ls @; rm -r $_', 'echo @ | read n; rm -r $n', 'ls ${n:=@} > ${n:=/tmp/o}'])('form %#', (cmd) => {
+  it.each(['n=@; rm -r $~n', 'n=@; rm -r ${~n}', 'n=@; rm -r ${(e)n}', 'n=@; rm -r $=n', 'ls @; rm -r $_', 'echo @ | read n; rm -r $n', 'echo @ \\) | read n m; rm -r $n', "(printf '%s ' @ \\)) | read n m; rm -r $n", 'ls ${n:=@} > ${n:=/tmp/o}'])('form %#', (cmd) => {
     expect(scheduleSurfaceDeny(cmd.replaceAll('@', STORE))).toBe(true)
     expect(scheduleSurfaceDeny(cmd.replaceAll('@', '/tmp/x'))).toBe(false)
   })
@@ -185,6 +192,7 @@ describe('namesReadFromPipe', () => {
     for (const own of ['echo @', 'printf %s @', 'print @', 'do echo @', '{ echo @', '(echo @)', 'ls @', 'gfind @', '/bin/ls @']) for (const sep of ['|', '|&']) expect(read([[own, sep]], 'read', 'n'), own).toEqual(['n'])
     for (const by of ['cat', 'head -1', 'gsort -u']) expect(read([['ls @', '|'], [by, '|']], 'read', 'n'), by).toEqual(['n'])
     for (const end of ['}', 'done', 'fi', 'date)']) expect(read([['echo @', ';'], [end, '|']], 'read', 'n'), end).toEqual(['n'])
+    for (const own of ['echo @ \\)', '(echo @ \\))', '((echo @ \\) ) )', '{ echo @ ")"']) expect(read([[own, '|']], 'read', 'n'), own).toEqual(['n'])
     for (const by of ['mapfile', 'readarray']) expect(read([['echo @', '|']], by, 'n')).toEqual(['n'])
     for (const option of ['-an', '-ran']) expect(read([['echo @', '|']], 'read', option)).toEqual(['n'])
   })
@@ -194,7 +202,7 @@ describe('namesReadFromPipe', () => {
     expect(read([['echo @', '|'], ['wc -l', '|']], 'read', 'n')).toEqual([])
     expect(read([['echo @', ';'], ['cat x', '|']], 'read', 'n')).toEqual([])
     expect(read([['ls @', '|']], 'while', 'read', 'n')).toEqual([])
-    expect(read([['echo @', '|']], 'while', 'read', 'n')).toEqual(['n'])
+    for (const own of ['echo @', 'echo @ \\)']) expect(read([[own, '|']], 'while', 'read', 'n'), own).toEqual(['n'])
     expect(read([['echo @', '|']], 'date', 'n')).toEqual([])
   })
 })

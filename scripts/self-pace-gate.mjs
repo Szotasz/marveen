@@ -4774,8 +4774,14 @@ export function namesReadFromPipe(segs, k, words, refs) {
   const at = words.findIndex((w) => /^(?:read|mapfile|readarray)$/.test(w.value))
   if (at === -1 || !isPipe(k - 1)) return []
   const nameOf = (j) => {
-    const own = segs[j].own.replace(/^[({\s]+/, '')
-    const before = shellWords(own.slice((CONTROL_PREFIX_RX.exec(own)?.[0] ?? '').length).replace(/[)\s]+$/, ''))
+    const opened = segs[j].own.replace(/^[({\s]+/, '')
+    let own = opened.slice((CONTROL_PREFIX_RX.exec(opened)?.[0] ?? '').length)
+    let before = shellWords(own)
+    // The `)` of a group is taken off only while the text cannot be read with it: a quoted one is the command's own word.
+    while (!before && own.trimEnd().endsWith(')')) {
+      own = own.trimEnd().slice(0, -1)
+      before = shellWords(own)
+    }
     return before?.length ? commandName(before) : ''
   }
   const inLoop = /^\s*(?:while|until)\s/.test(segs[k].own)
