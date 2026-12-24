@@ -650,7 +650,7 @@ def build_request(verb, args):
                 fail_usage('approval-request: the payload file must hold a non-empty JSON object')
             body['action_payload'] = json.dumps(payload, ensure_ascii=False)
         # GSHAREDFOLDERGATE1219: a gate-shaped request the dashboard refuses (422/503) is printed in full, recipe included
-        return 'POST', '/api/approvals', body, headers, {'gate_refusal': True}
+        return 'POST', '/api/approvals', body, headers, {'gate_refusal': True, 'gromzo_note': True}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')
@@ -1445,6 +1445,15 @@ def main(argv):
             except (ValueError, AttributeError):
                 pass  # not the JSON object we expected: print it as it came
         print(out)
+        if flags.get('gromzo_note'):
+            # GROMZOPERMCHG1217: the request was filed, but its category has no Gromzo card: said on stderr too, so it is
+            # not lost in the row. The exit code stays 0 and stdout stays the server's JSON.
+            try:
+                answer = json.loads(text)
+            except ValueError:
+                answer = None
+            if isinstance(answer, dict) and answer.get('gromzo_card') == 'not_supported' and isinstance(answer.get('gromzo_note'), str):
+                print(f'NOTE: {answer["gromzo_note"]}', file=sys.stderr)
         if flags.get('require_sig_ok'):
             # HMACINBOUND1125 (Dani 85038, 3): from_agent='system' alone can be written by a raw INSERT; only a row the
             # server signed is a directive. An older dashboard sends no sig_ok: that is a refusal too, not a pass.

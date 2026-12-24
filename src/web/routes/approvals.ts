@@ -62,6 +62,20 @@ const OWNER_ONLY = {
   error: 'Approving needs the dashboard login (an owner session); the shared dashboard token can file, reject or time out a request, not approve one.',
 }
 
+/** The categories POST /api/approvals refuses, each with the path that files it. */
+const OWN_FILING_PATH: ReadonlyMap<string, string> = new Map([
+  ['second_review', 'POST /api/review-action'],
+  [AGENT_CREATE_CATEGORY, 'POST /api/agent-specs'],
+  [SCHEDULE_CHANGE_CATEGORY, 'POST /api/schedule-proposals'],
+  [VOICE_ACTION_CATEGORY, 'POST /api/voice-actions'],
+  [SETTING_CHANGE_CATEGORY, 'POST /api/setting-proposals'],
+  [SKILL_APPROVE_CATEGORY, 'POST /api/skills/pending/<id>/request-approval'],
+  [DRIVE_FOLDER_ALLOW_CATEGORY, 'POST /api/drive-folder-allow'],
+])
+
+/** GROMZOPERMCHG1217: what the requester reads when its category has no Gromzo card (Hungarian: the agents read it). */
+export const NO_GROMZO_CARD_NOTE = 'A kérés beérkezett, de a gazda Gromzo-appjában NEM jelenik meg: ennek a kategóriának nincs Gromzo-kártyája. Ne várj Gromzo-döntésre; ha sürgős, szólj a fő ügynöknek.'
+
 const AUTONOMY_CONFIG_PATH = join(PROJECT_ROOT, 'store', 'autonomy-config.json')
 
 // APPROVALVAK821: a pending approval with timeout_at NULL can never reach the
@@ -1054,9 +1068,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // GSETTINGGROMZO1220: likewise setting_change (filed by POST /api/setting-proposals with its stored spec).
     // SKILLAPPROVEGZ1221: likewise skill_approve (filed by POST /api/skills/pending/<id>/request-approval).
     // DRIVELISTGZ1221: likewise drive_folder_allow (filed by POST /api/drive-folder-allow).
-    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY
-      || category.trim() === SETTING_CHANGE_CATEGORY || category.trim() === SKILL_APPROVE_CATEGORY || category.trim() === DRIVE_FOLDER_ALLOW_CATEGORY) {
-      json(res, { error: `category ${category.trim()} is reserved for the server` }, 403)
+    // GROMZOPERMCHG1217 (marveen#3575): likewise agent_create: a row filed here has no stored spec, so it never got a
+    // Gromzo card and approving it created nothing. The refusal names the category's own path.
+    const ownPath = OWN_FILING_PATH.get(category.trim())
+    if (ownPath) {
+      json(res, { error: `category ${category.trim()} is reserved for the server; it is filed by ${ownPath}` }, 403)
       return true
     }
     if (typeof action_description !== 'string' || !action_description.trim()) {
@@ -1243,7 +1259,10 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
     notifyMainAgent(approval)
     logger.info({ id, agent_id, category, chatApprovedMessageId, forAgent }, chatApprovedMessageId != null ? 'Approval created as already approved in chat' : 'Approval request created')
-    json(res, approval, 201)
+    // GROMZOPERMCHG1217: an open request of a category without a Gromzo card says so to its requester, on an install
+    // that has Gromzo. Only added fields: the status and the row's own fields stay as they were.
+    const noCard = chatApprovedMessageId == null && !Object.hasOwn(GROMZO_KINDS, approval.category) && gromzoInstallDeps.gromzoSource() !== null
+    json(res, noCard ? { ...approval, gromzo_card: 'not_supported', gromzo_note: NO_GROMZO_CARD_NOTE } : approval, 201)
     return true
   }
 
