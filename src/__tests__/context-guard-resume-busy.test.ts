@@ -300,6 +300,28 @@ describe('the 30-minute edge', () => {
   })
 })
 
+describe('the deadline\'s step', () => {
+  // The hold on the agent's messages ends one sweep after this deadline, so a step past the edge would hold them longer.
+  it.each([
+    ['far from the edge: one step', 20, 24],
+    ['close to the edge: the edge itself', 28, 30],
+  ])('%s', async (_what, atMin, deadlineMin) => {
+    const { decideGuard, DEFAULT_CONTEXT_GUARD, INITIAL_GUARD_STATE, RESUME_WORKING_REASON } = await import('../context-guard.js')
+    const nowMs = T0 + atMin * MIN
+    const d = decideGuard(
+      { ...INITIAL_GUARD_STATE, phase: 'await-ready', deadlineMs: nowMs },
+      {
+        nowMs, pct: null, running: true, paneIdle: false, paneBusy: true, paneBackgroundWork: false, sessionReady: false,
+        handoffMtime: null, paneSaturated: false, dailyHandoffDue: false, periodicHandoffDue: false, taskCloseHandoffDue: false,
+        contextTokens: null, idleMs: null, usageLimited: false, pendingResumeExpiresAtMs: T0 + 30 * MIN, resumeWork: 'pane',
+      },
+      DEFAULT_CONTEXT_GUARD,
+    )
+    expect(d.reason).toBe(RESUME_WORKING_REASON)
+    expect(d.nextState.deadlineMs).toBe(T0 + deadlineMin * MIN)
+  })
+})
+
 describe('a dashboard restarted meanwhile', () => {
   it('waits for the working session up to the same edge, not from the start again', async () => {
     const first = await boot()
