@@ -1,4 +1,4 @@
-// CLAUDEMD_SHARED_RULES_FILE (opt-in, default empty): one operator-written text in place of the generated sections it
+// CLAUDEMD_SHARED_RULES (opt-in, default off): the operator's SHARED_RULES.md in place of the generated sections it
 // names. The section writers run for real; only the paths, the settings and the write are the test's.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
@@ -39,7 +39,7 @@ const S = await import('../web/agent-scaffold.js')
 const { ensureSharedRulesSection } = await import('../web/shared-rules-section.js')
 const { logger } = await import('../logger.js')
 
-const FILE = join(tmpRoot, 'shared.md')
+const FILE = join(tmpRoot, 'SHARED_RULES.md')
 const MARKERS = '<!-- BEGIN GENERATED: shared-rules -->\n<!-- END GENERATED: shared-rules -->'
 const mdPath = (n: string) => join(n === 'agent-a' ? tmpRoot : join(tmpRoot, 'agents', n), 'CLAUDE.md')
 const read = (n: string) => readFileSync(mdPath(n), 'utf-8')
@@ -73,14 +73,14 @@ beforeEach(() => {
     writeFileSync(mdPath(n), `# ${n}\n\nown text\n\n${MARKERS}\n\nown tail\n`)
   }
   writeFileSync(FILE, `<!-- replaces: ${REPLACED.join(', ')} -->\n## Shared\n\nI am {AGENT}, {AGENT}, in {AGENT_DIR}.\n`)
-  settings.CLAUDEMD_SHARED_RULES_FILE = 'shared.md'
+  settings.CLAUDEMD_SHARED_RULES = '1'
   settings.CLAUDEMD_COMPACT = '0'
   failOn = ''
   writes.length = 0
 })
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
 
-describe('CLAUDEMD_SHARED_RULES_FILE', () => {
+describe('CLAUDEMD_SHARED_RULES', () => {
   it.each(['agent-a', 'agent-b'])('%s: the text stands in the block, the named sections only in the details file', (n) => {
     for (const compact of ['0', '1']) {
       settings.CLAUDEMD_COMPACT = compact
@@ -98,10 +98,10 @@ describe('CLAUDEMD_SHARED_RULES_FILE', () => {
   })
 
   it('a section already in the file leaves it, and a line written into it by hand stays', () => {
-    settings.CLAUDEMD_SHARED_RULES_FILE = ''
+    settings.CLAUDEMD_SHARED_RULES = '0'
     const before = start('agent-b')
     writeFileSync(mdPath('agent-b'), before.replace('<!-- END GENERATED: message-close -->', 'HAND LINE\n$&'))
-    settings.CLAUDEMD_SHARED_RULES_FILE = FILE
+    settings.CLAUDEMD_SHARED_RULES = '1'
     const text = start('agent-b')
     expect(text).not.toContain(begin('message-close'))
     expect(text).toContain('\nHAND LINE\n')
@@ -113,14 +113,14 @@ describe('CLAUDEMD_SHARED_RULES_FILE', () => {
     writeFileSync(mdPath('agent-b'), '# agent-b\n')
     const withFile = start('agent-b')
     writeFileSync(mdPath('agent-b'), '# agent-b\n')
-    settings.CLAUDEMD_SHARED_RULES_FILE = ''
+    settings.CLAUDEMD_SHARED_RULES = '0'
     expect(start('agent-b')).toBe(withFile)
     expect(withFile).toContain(begin('message-close'))
   })
 
-  it('the setting cleared: the block is empty and the sections are back', () => {
+  it('switched off: the block is empty and the sections are back', () => {
     start('agent-b')
-    settings.CLAUDEMD_SHARED_RULES_FILE = ''
+    settings.CLAUDEMD_SHARED_RULES = '0'
     const text = start('agent-b')
     expect(text).not.toContain('## Shared')
     expect(text).not.toContain('CLAUDE-details.md, szakaszok')
@@ -181,11 +181,11 @@ describe('CLAUDEMD_SHARED_RULES_FILE', () => {
   it.each(NEVER.flatMap((id) => [[id, 'agent-a'], [id, 'agent-b']]))('%s is never replaced (%s): it stays as without the file, with a warning', (id, n) => {
     for (const compact of ['0', '1']) {
       settings.CLAUDEMD_COMPACT = compact
-      settings.CLAUDEMD_SHARED_RULES_FILE = ''
+      settings.CLAUDEMD_SHARED_RULES = '0'
       const today = block(start(n), id)
       expect(today).toContain(begin(id))
       writeFileSync(FILE, `<!-- replaces: ${id} -->\n## Shared\n`)
-      settings.CLAUDEMD_SHARED_RULES_FILE = 'shared.md'
+      settings.CLAUDEMD_SHARED_RULES = '1'
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never)
       const text = start(n)
       const said = warn.mock.calls.filter((c) => String(c[1]).includes('never replaced')).map((c) => c[0])
@@ -193,7 +193,7 @@ describe('CLAUDEMD_SHARED_RULES_FILE', () => {
       expect(text).toContain('## Shared')
       expect(block(text, id)).toBe(today)
       expect(text).not.toContain('CLAUDE-details.md, szakaszok')
-      expect(said).toEqual([{ file: 'shared.md', name: n, ignored: [id] }])
+      expect(said).toEqual([{ name: n, ignored: [id] }])
     }
   })
 
