@@ -4734,6 +4734,23 @@ function assignedNames(words) {
   return rest.map((w) => ASSIGN_RX.exec(w.value)[1])
 }
 
+// The names a command gives a value beside what it does: `printf -v n ...`, and `${n:=...}` in any of its words, with
+// zsh's flags too (DLGATEHOLES1223). null: a name the shell computes. All of it is read in a lookahead, so that one
+// expansion never hides the next. The body of a quoted heredoc is text the shell expands nothing in.
+const SET_IN_EXPANSION_RX = /\$\{(?=(!|\([^]{0,80}?\))?[=~^#+]*([A-Za-z_]\w*)(?:\[[^]{0,80}?\])?:{0,2}=)/g
+export function namesSetInPassing(words, own, bodies = []) {
+  const text = /<<(?:-|(?!-))\s*[^\s'"\\<]/.test(own) ? [own, ...bodies].join('\n') : own
+  const set = [...text.matchAll(SET_IN_EXPANSION_RX)]
+  if (set.some((m) => /^!|P/.test(m[1] ?? ''))) return null
+  const names = set.map((m) => m[2])
+  const opt = words.findIndex((w, k) => w.value.startsWith('-v') && /(?:^|\/)printf$/.test(words[k - 1]?.value ?? ''))
+  if (opt === -1) return names
+  const to = /^([A-Za-z_]\w*)(?:\[|$)/.exec(words[opt].value.slice(2) || (words[opt + 1]?.value ?? ''))
+  return to ? [...names, to[1]] : null
+}
+// the text with those openings taken off: a name still used in it is used beside the expansion that sets it
+export const withoutNameSets = (text) => text.replace(SET_IN_EXPANSION_RX, '')
+
 // Words that name/shadow a command: a definition (`function`), a builtin that
 // runs or redefines one (`alias`, `enable`, `builtin`, `command`, `exec`). When
 // the command touches the surface, ANY of these in command position denies --
@@ -4885,12 +4902,21 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
     // a bare `> file` truncates. (Guards words[0] too: a throw here exits 1,
     // which PreToolUse does not block.)
     if (!words.length) return true
-    if (!redirectsOk(words)) return true
+    // before the redirects are judged: the shell expands every word, and may assign, before it opens the file they name
+    const set = namesSetInPassing(words, own, seg.bodies)
+    if (!set) return true
     const names = assignedNames(words)
-    if (names) { names.forEach((n) => (strong ? tainted : dbTainted).add(n)); continue } // an assignment writes nothing
+    for (const n of [...set, ...(names ?? [])]) (strong ? tainted : dbTainted).add(n)
+    if (!redirectsOk(words)) return true
+    if (names) continue // an assignment writes nothing
     if (words[0].value === 'for' && /^[A-Za-z_]\w*$/.test(words[1]?.value ?? '')) { (strong ? tainted : dbTainted).add(words[1].value); continue }
     const name = commandName(words) // '' for an untrusted path -> matches no form -> deny
     if (db) {
+      // `read n`, `mapfile n`, `set -A n`, `typeset n[1]=...`: any bare word may be a name that gets the path. One the
+      // shell computes cannot be followed.
+      for (const w of words) { const n = /^([A-Za-z_]\w*)(?:\[|\+?=|$)/.exec(w.value)?.[1]; if (n) dbTainted.add(n) }
+      if (DECLARE_WORDS.has(name) && words.some((w) => /^[^=]*[$`][^=]*=/.test(w.value))) return true
+      if (words.some((w) => /^(?:read|mapfile|readarray)$/.test(w.value)) && words.some((w) => /^[$`]/.test(w.value) && !dbRefsIn(w.value))) return true
       // behindWrapper: the words of the command a wrapper or an assignment stands before (`timeout 5 cp ...`), or null, and
       // the files the wrapper itself writes (`time -o`), once per way to read the wrapper's options; texts: what it may hand
       // to a shell (`watch 'ls; cp a b'`), judged as a command of its own
