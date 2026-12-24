@@ -355,7 +355,7 @@ describe('fleet import: the dry run counts the comments and events the apply lea
   const event = (cardId: unknown, at = 1, to: unknown = 'in_progress') => ({ card_id: cardId, from_status: 'planned', to_status: to, actor: 'Geri', created_at: at })
   const count = (table: string) => (getDb().prepare(`SELECT COUNT(1) AS n FROM ${table}`).get() as { n: number }).n
 
-  type Dry = { wouldDrop: { kanbanComments: number; kanbanCardEvents: number }; wouldCreate: { kanbanComments: number } }
+  type Dry = { wouldDrop: { kanbanComments: number; kanbanCardEvents: number }; wouldCreate: { kanbanCards: number; kanbanComments: number } }
   type Applied = { errors?: string[]; dropped: { kanbanComments: number; kanbanCardEvents: number } }
 
   it('the dry run number equals the apply counter and the rows really missing afterwards', () => {
@@ -403,5 +403,48 @@ describe('fleet import: the dry run counts the comments and events the apply lea
     const clean = fleetOf({ cards: [card('c2')], comments: [comment('c2')], cardEvents: [event('c2')] })
     expect((importFleet(clean, { apply: false }) as unknown as Dry).wouldDrop).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
     expect((importFleet(clean, { apply: true }) as unknown as Applied).dropped).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
+  })
+
+  // INSERT OR IGNORE leaves a card out without an error when the table refuses a value, so the dry run has to refuse
+  // the same cards: its three numbers equal what the apply writes and leaves out.
+  it.each([
+    ['no title', { title: undefined }],
+    ['a status the table does not take', { status: 'blocked' }],
+    ['a status in another case', { status: 'Done' }],
+    ['a priority the table does not take', { priority: 'critical' }],
+    ['no created_at', { created_at: undefined }],
+    ['no updated_at', { updated_at: null }],
+  ] as [string, Record<string, unknown>][])('a card the table refuses is not promised, and its rows are counted: %s', (_name, broken) => {
+    initDatabase(':memory:')
+    const body = fleetOf({
+      cards: [card('c-ok'), { ...card('c-refused'), ...broken }],
+      comments: [comment('c-ok'), comment('c-refused'), comment('c-refused', 'second')],
+      cardEvents: [event('c-ok'), event('c-refused')],
+    })
+    const dry = importFleet(body, { apply: false }) as unknown as Dry
+    const applied = importFleet(body, { apply: true }) as unknown as Applied
+    expect(applied.errors ?? []).toEqual([])
+    // what the apply really did
+    expect([count('kanban_cards'), count('kanban_comments'), count('kanban_card_events')]).toEqual([1, 1, 1])
+    // what the dry run said before it
+    expect(dry.wouldCreate).toMatchObject({ kanbanCards: 1, kanbanComments: 1 })
+    expect(dry.wouldDrop).toEqual({ kanbanComments: 2, kanbanCardEvents: 1 })
+    expect(applied.dropped).toEqual(dry.wouldDrop)
+  })
+
+  it('every status and priority the live table takes is promised and written', () => {
+    initDatabase(':memory:')
+    const schema = (getDb().prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'kanban_cards'").get() as { sql: string }).sql
+    const taken = (column: string) => [...schema.match(new RegExp(`CHECK\\(${column} IN \\(([^)]*)\\)`))![1].matchAll(/'([^']+)'/g)].map((m) => m[1])
+    const [statuses, priorities] = [taken('status'), taken('priority')]
+    expect(statuses).toContain('testing')
+    expect(priorities).toContain('urgent')
+    const cards = statuses.flatMap((status) => priorities.map((priority) => ({ ...card(`${status}-${priority}`), status, priority })))
+    const body = fleetOf({ cards, comments: cards.map((c) => comment(c.id)) })
+    const dry = importFleet(body, { apply: false }) as unknown as Dry
+    expect(dry.wouldCreate).toMatchObject({ kanbanCards: cards.length, kanbanComments: cards.length })
+    expect(dry.wouldDrop).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
+    importFleet(body, { apply: true })
+    expect(count('kanban_cards')).toBe(cards.length)
   })
 })
