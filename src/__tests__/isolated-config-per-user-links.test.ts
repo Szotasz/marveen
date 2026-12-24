@@ -15,6 +15,7 @@ vi.mock('../web/agent-config.js', async (orig) => {
   return { ...actual, agentDir: (name: string) => join(SANDBOX, 'agents', name), readAgentRunAsUser: () => RUN_AS }
 })
 
+const { logger } = await import('../logger.js')
 const { ensureIsolatedChannelConfigDir, INHERITED_MCP_FILE } = await import('../web/agent-process.js')
 
 const AGENT = 'svc'
@@ -41,21 +42,37 @@ beforeEach(() => {
   writeFileSync(join(shared, 'plugins', 'installed_plugins.json'), '{"plugins":{}}')
   writeFileSync(join(SANDBOX, 'home', '.claude.json'), '{"hasCompletedOnboarding":true}')
 })
-afterEach(() => { rmSync(SANDBOX, { recursive: true, force: true }) })
+afterEach(() => { vi.restoreAllMocks(); rmSync(SANDBOX, { recursive: true, force: true }) })
 
 describe('a per-user agent config dir is never read or written through a link (AGENTCFGLINK1224)', () => {
-  it.each([
+  const READ: Array<[string, unknown]> = [
     ['.claude.json', { [MARK]: 1 }],
     ['settings.json', { [MARK]: 1 }],
     ['plugins/installed_plugins.json', { plugins: { [MARK]: [{ scope: 'user' }] } }],
     [INHERITED_MCP_FILE, { servers: [MARK] }],
-  ])('%s: the linked file is not read, and it is left as it was', (entry, content) => {
+  ]
+  it.each(READ)('%s: the linked file is not read, and it is left as it was', (entry, content) => {
     const target = other('read.json')
     writeFileSync(target, JSON.stringify(content))
     mkdirSync(join(cfg(), 'plugins'), { recursive: true })
     symlinkSync(target, join(cfg(), entry))
     provision()
     expect(existsSync(join(cfg(), entry)) && isLink(join(cfg(), entry))).toBe(false)
+    expect(ownFiles(cfg()).filter((f) => readFileSync(f, 'utf-8').includes(MARK))).toEqual([])
+    expect(readFileSync(target, 'utf-8')).toBe(JSON.stringify(content))
+  })
+
+  it.each(READ)('%s: a link that is back right after it was dropped is not read either', (entry, content) => {
+    const target = other('read.json'), own = join(cfg(), entry)
+    writeFileSync(target, JSON.stringify(content))
+    mkdirSync(join(cfg(), 'plugins'), { recursive: true })
+    symlinkSync(target, own)
+    let back = 0
+    vi.spyOn(logger, 'warn').mockImplementation(((o: { path?: string }) => {
+      if (o?.path === own && !existsSync(own)) { symlinkSync(target, own); back++ }
+    }) as never)
+    provision()
+    expect(back).toBe(1)
     expect(ownFiles(cfg()).filter((f) => readFileSync(f, 'utf-8').includes(MARK))).toEqual([])
     expect(readFileSync(target, 'utf-8')).toBe(JSON.stringify(content))
   })

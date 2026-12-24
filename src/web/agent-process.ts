@@ -1710,10 +1710,11 @@ function provisionIsolatedConfigDir(
       // ISOLATED_CONFIG_SKIP still holds the old symlink to ~/.claude/.claude.json,
       // and every Claude Code write would keep landing in that shared file. Turn it
       // into a real file with the content it points at now (nothing is lost), so
-      // the branch below works on the agent's own copy from here on.
+      // the branch below works on the agent's own copy from here on. A per-user
+      // agent starts with a fresh file instead (AGENTCFGLINK1224).
       if (lstatSync(dotClaude, { throwIfNoEntry: false })?.isSymbolicLink()) {
         let linked: unknown = null
-        try { linked = JSON.parse(readFileSync(dotClaude, 'utf-8')) } catch { /* dangling or unparseable */ }
+        if (!perUser) try { linked = JSON.parse(readFileSync(dotClaude, 'utf-8')) } catch { /* dangling or unparseable */ }
         rmSync(dotClaude, { force: true })
         if (isPlainObject(linked)) writeJsonAtomic(dotClaude, linked, { groupShared: perUser })
         logger.info({ name, kept: isPlainObject(linked) }, 'isolated-config: .claude.json symlink replaced by a real file')
