@@ -1280,7 +1280,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'NOTIFY_GROMZO',
     type: 'string',
     default: 'off',
-    description: 'A tulajdonosnak szóló értesítések (heartbeat-összefoglaló, biztonsági és egyéb gazda-értesítések, üzemeltetési riasztások, notify.sh) Gromzo-útja, a fő ügynök Gromzo-csatornáján át, akkor is, ha a Gromzo nem az elsődleges csatorna. "off" (alapértelmezés): nincs Gromzo-út, minden a mai módon megy. "fallback": a Slack és a Telegram az első, és ha egyik sem viszi ki (vagy a Telegram-tartalék ki van kapcsolva), az értesítés a Gromzón megy ki, elöl jelölve, hogy a Slack nem ment ki. "on": a Gromzo az első, és ha a fő ügynöknek nincs Gromzo-csatornája, jön a Slack és a Telegram. A jelszó-visszaállító kód soha nem megy ezen az úton.',
+    description: 'A tulajdonosnak szóló értesítések (heartbeat-összefoglaló, biztonsági és egyéb gazda-értesítések, üzemeltetési riasztások, notify.sh) Gromzo-útja, a fő ügynök Gromzo-csatornáján át, akkor is, ha a Gromzo nem az elsődleges csatorna. "off" (alapértelmezés): nincs Gromzo-út, minden a mai módon megy. "fallback": a Slack és a Telegram az első, és ha egyik sem viszi ki (vagy a Telegram-tartalék ki van kapcsolva), az értesítés a Gromzón megy ki, elöl jelölve, hogy a Slack nem ment ki. "on": a Gromzo az első, és ha a fő ügynöknek nincs Gromzo-csatornája, jön a Slack és a Telegram. A jelszó-visszaállító kód soha nem megy ezen az úton. Itt módosítani csak dashboard-belépéssel lehet; az "off" és a "fallback" közti váltást a gazda a Gromzo-appban is jóváhagyhatja.',
     module: 'channels',
     secret: false,
     requiresRestart: false,

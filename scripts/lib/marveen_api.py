@@ -145,10 +145,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  has `outcome`; a command, a preCheck and a receiver still wait for him, and a sub-agent's command, preCheck,
                  pane, receiver or new agent is a 403 there: the main agent files it). Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name>)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
-                 next start. Nothing is written here: only the owner's Gromzo approval writes it)
+                 next start; NOTIFY_GROMZO takes off or fallback. Nothing is written here: only the owner's Gromzo approval writes it)
   drive-folder-allow <agent> <request-json-file>
                 (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
                  id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
@@ -703,7 +703,12 @@ def build_request(verb, args):
             value = ''
         else:
             agent, key, value = positional(args, 3, verb)
-            check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
+            if key == 'NOTIFY_GROMZO':
+                # NOTIFYGROMZOPROPOSE1224: 'on' is the owner's own, on the Settings page
+                if value not in ('off', 'fallback'):
+                    fail_usage('setting-propose: NOTIFY_GROMZO takes off or fallback')
+            else:
+                check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
         check(agent, NAME_RE, 'agent name')
         check(key, SETTING_KEY_RE, 'setting key')
         headers['X-Agent-Id'] = agent
