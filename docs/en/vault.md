@@ -44,7 +44,7 @@ Agents can read a secret programmatically (for example to set up a press CLI's a
 
 ### Secret routes
 
-- `GET/POST /api/vault`: list secrets / create or replace one (`id`, `label`, `value`; re-syncs bound MCP configs). 403 for an `ssh-key-*` id, new or stored; the same on `POST /api/vault/import`.
+- `GET/POST /api/vault`: list secrets / create or replace one (`id`, `label`, `value`; re-syncs bound MCP configs). 403 for an `ssh-key-*` or `web-login-*` id, new or stored; the same on `POST /api/vault/import`.
 - `GET /api/vault/:id`: read a value (audited).
 - `PATCH /api/vault/:id` with `{ "label": "..." }`: change only the description. The value is never decrypted or re-sent and nothing is synced. An empty label falls back to the id; at most 200 characters; 404 for an unknown id; 403 for `ssh-key-*` entries.
 - `DELETE /api/vault/:id`: delete a secret and its bindings.

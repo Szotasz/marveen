@@ -25,12 +25,13 @@ vi.mock('../web/vault.js', () => ({
 }))
 vi.mock('../web/vault-bindings.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../web/vault-bindings.js')>()),
+  addBinding: () => undefined,
   syncSecret: () => ({ updated: 0, errors: [] }),
 }))
 
 const savedEnvDir = process.env.CLAUDECLAW_ENV_DIR
 process.env.CLAUDECLAW_ENV_DIR = STORE
-const { tryHandleConnectors } = await import('../web/routes/connectors.js')
+const { tryHandleConnectors, vaultAndBindEnvSecrets } = await import('../web/routes/connectors.js')
 const { isSshPrivateKeyId } = await import('../web/vault-acl.js')
 const { logger } = await import('../logger.js')
 
@@ -88,6 +89,41 @@ describe('any other id is written as before', () => {
     expect((await load([id], TOKEN)).statusCode).toBe(200)
     expect(setSecret.mock.calls).toEqual([[id, 'x', VALUE], [id, 'x', VALUE]])
     expect(refusedRows()).toEqual([])
+  })
+})
+
+describe('an import follows the id rules of POST /api/vault', () => {
+  it.each(['web-login-shop', '  Web-Login-shop  '])('a web login id (%j) beside an ordinary one, from the owner too: 403, neither is stored', async (id) => {
+    for (const auth of [TOKEN, SESSION]) {
+      const r = await load(['ORDINARY', id], auth)
+      expect(r.statusCode).toBe(403)
+      expect(JSON.parse(r.body).error).toContain('/api/vault/web-logins')
+    }
+    expect(setSecret).not.toHaveBeenCalled()
+  })
+
+  it.each([[['ssh-key-new']], [{ id: 'x' }], [7], [null], [''], ['   ']])('%j is no id: 400, the ordinary one beside it is not stored', async (id) => {
+    const r = await load(['ORDINARY', id as string], SESSION)
+    expect(r.statusCode).toBe(400)
+    expect(setSecret).not.toHaveBeenCalled()
+  })
+})
+
+// The id is made of the server's name and the variable's.
+describe('the secrets of an installed MCP server', () => {
+  it.each([['ssh', 'KEY-A', 'ssh-key-a'], ['SSH Key', 'TOKEN', 'ssh-key-token'], ['web-login', 'PASS', 'web-login-pass']])('server %j with %s would write %s: refused', (server, key, id) => {
+    expect(() => vaultAndBindEnvSecrets(server, MCP, { [key]: VALUE })).toThrow(id)
+    expect(setSecret).not.toHaveBeenCalled()
+  })
+
+  it('one such key refuses the ones before it too', () => {
+    expect(() => vaultAndBindEnvSecrets('ssh', MCP, { HOST_TOKEN: 'v', 'KEY-A': VALUE })).toThrow('ssh-key-a')
+    expect(setSecret).not.toHaveBeenCalled()
+  })
+
+  it('any other name is stored as before, and an empty value is passed over', () => {
+    vaultAndBindEnvSecrets('ssh', MCP, { HOST_TOKEN: VALUE, 'KEY-A': '' })
+    expect(setSecret.mock.calls).toEqual([['ssh-host_token', 'HOST_TOKEN (ssh)', VALUE]])
   })
 })
 
