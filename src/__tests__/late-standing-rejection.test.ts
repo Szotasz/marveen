@@ -20,9 +20,9 @@ const at = (s: number) => vi.setSystemTime((T0 + s) * 1000)
 
 let n = 0
 /** A request with its card out, living an hour. */
-function request(category: string, description = 'Állandó engedély: cimzett@example.invalid') {
+function request(category: string, description = 'Állandó engedély: cimzett@example.invalid', anchor = ANCHOR) {
   const id = `late-${String(n++).padStart(4, '0')}`
-  createApproval({ id, agent_id: 'samu', category, action_description: description, action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: ANCHOR })
+  createApproval({ id, agent_id: 'samu', category, action_description: description, action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: anchor })
   recordApprovalGromzoPost(id, MXD_HASH, 'c'.repeat(64))
   return id
 }
@@ -138,6 +138,7 @@ describe.each([...STANDING_DECISION_CATEGORIES])('%s', (category) => {
     resolveApproval(id, 'timeout', 'samu')
     const other = STANDING_DECISION_CATEGORIES.find((c) => c !== category)!
     resolveApproval(request(other), 'approved', 'dashboard')
+    resolveApproval(request(category, 'másik cím', 'b'.repeat(64)), 'approved', 'dashboard')
     const m = mxd((asked) => (asked === id ? answered('reject') : { ok: true, state: 'open', hash: MXD_HASH }))
     at(20)
     await gromzoDecisionTick(m.deps)
@@ -146,7 +147,7 @@ describe.each([...STANDING_DECISION_CATEGORIES])('%s', (category) => {
 
     const late = request(category)
     resolveApproval(late, 'timeout', 'samu')
-    at(30)
+    // the same second as the filing
     const newer = request(category)
     resolveApproval(newer, 'approved', 'dashboard')
     at(40)
@@ -198,17 +199,20 @@ describe.each([...STANDING_DECISION_CATEGORIES])('%s', (category) => {
 
   it('closed for the whole watch window without an answer: logged once, no longer read; a second earlier it still is', async () => {
     const id = request(category)
+    const decided = request(category)
+    resolveApproval(decided, 'approved', 'dashboard')
     at(3600)
     expireTimedOutApprovals()
     const m = mxd({ ok: true, state: 'open', hash: MXD_HASH })
     at(3600 + GROMZO_EXPIRED_WATCH_S - 1)
-    expect(await gromzoDecisionTick(m.deps)).toEqual([{ approvalId: id, outcome: 'expired_open' }])
+    expect((await gromzoDecisionTick(m.deps)).map((r) => r.approvalId).sort()).toEqual([id, decided])
     expect(warn).not.toHaveBeenCalled()
     at(3600 + GROMZO_EXPIRED_WATCH_S)
     expect(await gromzoDecisionTick(m.deps)).toEqual([])
     expect(await gromzoDecisionTick(m.deps)).toEqual([])
     expect(warn.mock.calls.map((c) => c[0])).toEqual([{ approvalId: id, category }])
     expect(getApprovalGromzoPost(id)).toMatchObject({ state: 'expired', note: 'watch_ended' })
+    expect(getApprovalGromzoPost(decided)!.state).toBe('pending')
     expect(getApproval(id)!.status).toBe('timeout')
   })
 
@@ -225,11 +229,12 @@ describe.each([...STANDING_DECISION_CATEGORIES])('%s', (category) => {
 
 it('every other category stays as it was: a no after the request closed changes nothing, a dropped or unwatched card is not said', async () => {
   for (const category of Object.keys(GROMZO_KINDS).filter((c) => !STANDING_DECISION_CATEGORIES.includes(c)).concat('deploy_retry')) {
-    const [late, gone] = [request(category), request(category)]
+    const [late, gone, interrupted] = [request(category), request(category), request(category)]
     for (const id of [late, gone]) resolveApproval(id, 'timeout', 'samu')
+    expect(decideApproval({ approvalId: interrupted, status: 'rejected', evidence: GROMZO }).outcome).toBe('decided')
     const was = getApproval(late)
-    const m = mxd((asked) => (asked === late ? answered('reject') : GONE))
-    expect([category, (await gromzoDecisionTick(m.deps)).map((r) => r.outcome).sort()]).toEqual([category, ['expired_gone', 'rejected:not_pending']])
+    const m = mxd((asked) => (asked === gone ? GONE : answered('reject')))
+    expect([category, (await gromzoDecisionTick(m.deps)).map((r) => r.outcome).sort()]).toEqual([category, ['expired_gone', 'rejected:not_pending', 'rejected:not_pending']])
     expect(getApproval(late)).toEqual(was)
     expect([category, m.alerts]).toEqual([category, []])
   }
