@@ -823,6 +823,11 @@ key reads as level 1):
   the server always words a request that can delete a memory. One without a hash
   (another kind of data) is filed as before and deletes nothing by itself; the
   answer says that it has no Gromzo card.
+- At most 3 delete requests per requester and 20 in all may be open; the next one
+  is refused with 429 until the owner decides one. The same delete asked for again
+  still gets its open request back. The owner signed in with a user name is under
+  the 20 only. A caller's name is its own word on the shared token, so the 20 is
+  the real limit; the 3 stops an accidental flood.
 - The approval is consumed once, inside the same window as an email approval
   (a fixed 1800 s from the approval). An edit to the memory
   after the approval changes the anchor, and the approval no longer deletes it.

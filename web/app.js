@@ -12070,7 +12070,8 @@ function renderMemories(memories) {
           loadMemories()
           loadMemStats()
         } else if (body.error === 'approval_required') {
-          showToast(t('memories.toast.delete_pending'))
+          if (body.decide_in === 'gromzo') showToast(t('memories.toast.delete_pending_gromzo'))
+          else showToast(t('memories.toast.delete_pending'))
         } else {
           showToast(`${t('common.error_delete')}: ${body.error || res.status}`, 'error')
         }

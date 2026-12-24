@@ -12,7 +12,8 @@ import { readAutonomyLevel } from '../autonomy-level.js'
 import { internalApprovalsLogOnly, mainSessionInLogMode } from '../internal-approvals.js'
 import { recordAction } from '../../action-log.js'
 import { approvalWindowSeconds, fileServerApproval, gromzoInstallDeps, repostServerApproval } from './approvals.js'
-import { memoryDeleteAnchor, memoryVersion } from '../memory-delete-spec.js'
+import { DATA_DELETE_CATEGORY, deletePayload, memoryDeleteAnchor, memoryVersion } from '../memory-delete-spec.js'
+import { openCapRefusal } from '../agent-create-approval.js'
 import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import { detectHomoglyphs, formatHomoglyphWarning } from '../../homoglyph.js'
@@ -161,6 +162,29 @@ function openDeleteApproval(anchor: string): Approval | undefined {
        AND (status = 'pending' OR (status = 'approved' AND resolved_at >= ?))
      ORDER BY requested_at DESC LIMIT 1
   `).get(anchor, freshAfter) as Approval | undefined
+}
+
+// MEMDELCAP1224 (Dani on #3940): each open delete request is a card, so the open ones are capped, as the other
+// server-filed kinds are. A caller's name is its own word on the shared token: the cap in all is the real limit, the
+// one per requester stops an accidental flood.
+export const MEMORY_DELETE_MAX_OPEN_PER_REQUESTER = 3
+export const MEMORY_DELETE_MAX_OPEN = 20
+// The owner signed in with a user name: not under the per-requester cap, and counted apart from the callers without a
+// name, whose rows say "unknown" too.
+const OWNER_LOGIN = '(owner login)'
+
+// The refusal of one more delete request while too many are open; null while there is room. Only a request with a
+// content hash counts: one without it has no card and deletes no memory.
+function deleteCapRefusal(requester: string, ownerLogin: boolean): ReturnType<typeof openCapRefusal> | null {
+  const rows = getDb().prepare(`
+    SELECT agent_id, action_payload, timeout_at FROM approvals
+     WHERE category = ? AND content_hash IS NOT NULL AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+  `).all(DATA_DELETE_CATEGORY, Math.floor(Date.now() / 1000)) as Array<Pick<Approval, 'agent_id' | 'action_payload' | 'timeout_at'>>
+  const open = rows.map((r) => ({ agent_id: deletePayload(r.action_payload)?.owner_login === true ? OWNER_LOGIN : r.agent_id, timeout_at: r.timeout_at }))
+  const who = ownerLogin ? OWNER_LOGIN : requester
+  const max = ownerLogin ? Infinity : MEMORY_DELETE_MAX_OPEN_PER_REQUESTER
+  if (open.length < MEMORY_DELETE_MAX_OPEN && open.filter((o) => o.agent_id === who).length < max) return null
+  return openCapRefusal(DATA_DELETE_CATEGORY, open, who, max)
 }
 
 // The owner reads this, so the server words it from the row, not the caller.
@@ -997,23 +1021,45 @@ Respond ONLY with JSON, nothing else:
       const anchor = memoryDeleteAnchor(id, before.content)
       const approvalId = url.searchParams.get('approval_id')
       if (!approvalId) {
-        const open = openDeleteApproval(anchor)
-        if (open) repostServerApproval(open)
-        const approval = open ?? fileServerApproval({
-          agent_id: ctx.auth?.agent || 'unknown',
-          category: 'data_delete',
-          action_description: (lang) => memoryDeleteDescription(before, ctx.auth?.agent, lang),
-          action_payload: JSON.stringify({ memory_id: id, version: memoryVersion(before.content) }),
-          content_hash: anchor,
-        })
+        const ownerLogin = ctx.auth?.kind === 'session'
+        const requester = ctx.auth?.agent || 'unknown'
+        const inGromzo = gromzoInstallDeps.gromzoSource() !== null
+        // The look-up, the count and the insert in one synchronous transaction: nothing is awaited in between.
+        const filed = getDb().transaction((): { approval: Approval; reused: boolean } | { capped: ReturnType<typeof openCapRefusal> } => {
+          const open = openDeleteApproval(anchor)
+          if (open) return { approval: open, reused: true }
+          const capped = deleteCapRefusal(requester, ownerLogin)
+          if (capped) return { capped }
+          return {
+            reused: false,
+            approval: fileServerApproval({
+              agent_id: requester,
+              category: 'data_delete',
+              action_description: (lang) => memoryDeleteDescription(before, ctx.auth?.agent, lang),
+              action_payload: JSON.stringify({ memory_id: id, version: memoryVersion(before.content), ...(ownerLogin ? { owner_login: true } : {}) }),
+              content_hash: anchor,
+            }),
+          }
+        })()
+        if ('capped' in filed) {
+          logger.warn({ memoryId: id, requester, ownerLogin }, 'Memory delete request refused: too many are open')
+          json(res, {
+            ...filed.capped,
+            how_to_proceed: `Túl sok törlési kérés vár döntésre, ez a kérés nem jött létre. Hely akkor szabadul, ha a gazda egy nyitott kérést jóváhagy vagy elutasít (${inGromzo ? 'a Gromzo-appjában' : 'Dashboard -> Jóváhagyások'}). Utána ugyanez a kérés újra beadható.`,
+          }, 429)
+          return true
+        }
+        const approval = filed.approval
+        if (filed.reused) repostServerApproval(approval)
         json(res, {
           error: 'approval_required',
           approval_id: approval.id,
           status: approval.status,
           level: deleteLevel.level,
+          decide_in: inGromzo ? 'gromzo' : 'dashboard',
           how_to_proceed: approval.status === 'approved'
             ? `Jóváhagyva. Ugyanez a kérés ?approval_id=${approval.id} paraméterrel törli; az azonosító egyszer használható.`
-            : `A törlés jóváhagyásra vár (${gromzoInstallDeps.gromzoSource() !== null ? 'a gazda Gromzo-appjában' : 'Dashboard -> Jóváhagyások'}, id: ${approval.id}). Jóváhagyás után ugyanez a kérés ?approval_id=${approval.id} paraméterrel törli; az azonosító egyszer használható, és csak erre az emlékre, ebben a tartalmi állapotban érvényes.`,
+            : `A törlés jóváhagyásra vár (${inGromzo ? 'a gazda Gromzo-appjában' : 'Dashboard -> Jóváhagyások'}, id: ${approval.id}). Jóváhagyás után ugyanez a kérés ?approval_id=${approval.id} paraméterrel törli; az azonosító egyszer használható, és csak erre az emlékre, ebben a tartalmi állapotban érvényes.`,
         }, 409)
         return true
       }
