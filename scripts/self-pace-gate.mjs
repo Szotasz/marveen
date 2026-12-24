@@ -5918,6 +5918,53 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
   return found
 }
 
+// DLGATEHOLES1223: a shell text with the words it is given put where it names them by position (`sh -c 'rm "$1"' _ f` runs
+// `rm f`), so the write gate reads the command that runs. words[0] is $0; [any]: a number may stand for any of the words, as
+// it may behind a `shift`. Quotes around the whole word go too, unless the value holds a blank: it was a pattern where it was
+// given. A character that could end a word or a quote becomes `_`, and so does the `$` of a further position: a value names
+// something here, it adds no code.
+const plainValue = (v) => v.replace(/[^\w@%+=:,.\/~*?[\]{}$ -]|\$(?=\{?(?:[\d@*!]|argv\b))/g, '_')
+const POSITION = String.raw`\$(?:\{(\d+|[@*])(?:[^\w{}](?:[^{}]|\{[^{}]*\})*)?\}|(\d|[@*])|\{![^{}]*\}|\{?argv\b(?:\[[^\]]*\])?\}?)`
+// a redirect or an option before the word takes one value, so it is repeated for each
+const VALUE_LEAD = String.raw`(\d*>[>|]?\s*|(?<=\s)-[\w-]+(?:=|\s+))?`
+const POSITION_RX = new RegExp(`${VALUE_LEAD}(?:(")${POSITION}"|${POSITION})`, 'g')
+const fillIn = (lead, vals) => vals.map((v) => (lead ?? '') + v).join(' ')
+function withPositionals(text, words, any = /\bshift\b/.test(text)) {
+  const vals = words.map((w) => plainValue(w.value))
+  const all = vals.slice(1)
+  return text
+    .replace(/\bfor\s+([A-Za-z_]\w*)\s*;?\s*do\b/g, (_, name) => `for ${name} in ${all.join(' ')}; do`)
+    .replace(POSITION_RX, (_, lead, quote, ...groups) => {
+      const n = groups.slice(0, 4).find((g) => g !== undefined) ?? '@'
+      const given = /\d/.test(n) && !(any && n !== '0') ? [vals[Number(n)] ?? ''] : all
+      return fillIn(lead, quote ? given.map((v) => (v.includes(' ') ? `"${v}"` : v)) : given)
+    })
+}
+// ... and the same for the words `set` hands to the commands after it. More than one `set`: any of their words may stand anywhere.
+function withSetWords(command, segs) {
+  const sets = segs.map((seg) => argWords(splitCodeWords(seg.own) ?? [])).flatMap((args) => {
+    let i = commandWordIndex(args)
+    if (i < 0 || args[i].value !== 'set') return []
+    for (i++; /^[-+]./.test(args[i]?.value ?? ''); i++) {
+      if (args[i].value === '--') { i++; break }
+      i += optionValueCount(args[i].value)
+    }
+    return i < args.length ? [args.slice(i)] : []
+  })
+  return sets.length ? withPositionals(command, [{ value: '' }, ...sets.flat()], sets.length > 1 || undefined) : command
+}
+// ... and the words of GNU parallel behind `:::`, in the places its command names (`{}`, `{1}`, `{.}`, the -I token) or after it
+const PARALLEL_PLACE_RX = new RegExp(String.raw`${VALUE_LEAD}\{[\d.\/#%]*\}`, 'g')
+function withParallelWords(args, i) {
+  const at = args.findIndex((w, n) => n > i && /^:::\+?$/.test(w.value))
+  const run = argumentRunnerCommand(args, i)
+  if (at < 0 || !run.words.length) return null
+  const vals = args.slice(at + 1).map((w) => plainValue(w.value))
+  const text = run.words.join(' ')
+  const places = run.replace ? text.replaceAll(run.replace, () => '{}') : text
+  return places.search(PARALLEL_PLACE_RX) < 0 ? `${text} ${vals.join(' ')}` : places.replace(PARALLEL_PLACE_RX, (_, lead) => fillIn(lead, vals))
+}
+
 // ssh (SELFPACEQUOTE1127): also return what ssh runs (its remote command and command-valued -o options). Only the
 // self-pace decision asks for it; shellCodeStrings (the db-write-gate's reader) keeps its earlier reading, so an
 // ssh-run install on a customer machine stays outside the plugin-tree rule (its stated limit).
@@ -6009,6 +6056,18 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
           }
         }
       }
+      if (strictStdin && base === 'parallel' && i <= cmdIndex) {
+        const filled = withParallelWords(args, i)
+        if (filled) push({ value: filled, ansi: false })
+      }
+      if (strictStdin && (base === 'su' || base === 'runuser') && i === cmdIndex) {
+        const at = args.findIndex((w, n) => n > i && /^(?:-[A-Za-z]*?c|--c[a-z]*(?:=|$))/.test(w.value))
+        if (at > 0) {
+          const joined = args[at].value.replace(/^(?:-[A-Za-z]*?c|--c[a-z]*=?)/, '')
+          const rest = args.slice(joined ? at : at + 1)
+          if (rest.length) push({ value: withPositionals(joined || rest[0].value, rest.slice(1)), ansi: rest[0].ansi })
+        }
+      }
       if (base === 'tmux') for (const c of tmuxGlobalOptions(args, i + 1).codes) push(c)
       // SELFPACEQUOTE1127: ssh hands the words after the host to the remote shell, which parses them again
       if (ssh && base === 'ssh' && !(cmdWord && EVAL_QUOTING_COMMANDS.has(cmdWord.value))) {
@@ -6019,11 +6078,23 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
       }
       if (!SHELL_NAMES.has(base)) continue
       const runs = shellWordRuns(args, i, strictStdin)
-      for (const c of runs.codes) push(c)
+      for (const c of runs.codes) {
+        push(c)
+        if (strictStdin) push({ value: withPositionals(c.value, args.slice(args.indexOf(c, i) + 1)), ansi: c.ansi })
+      }
       if (!runs.stdin) continue
       for (const c of stdinCodes()) push(c)
+      if (strictStdin) {
+        // `bash -s f`: the operands are the positions of the text on stdin
+        const given = args.slice(i + 1).filter((w, n, l) => !/^[-+]/.test(w.value) && !(n && optionValueCount(l[n - 1].value)))
+        for (const c of stdinCodes()) push({ value: withPositionals(c.value, [{ value: '' }, ...given]), ansi: c.ansi })
+      }
       if (inCommandPosition(args, i) && programFromStdin(args, i) && transformsUpstream(segs, k)) bad = true
     }
+  }
+  if (strictStdin) {
+    const filled = withSetWords(command, segs)
+    if (filled !== command) push({ value: filled, ansi: false })
   }
   // A loop that reads lines and runs them (`while read l; do eval "$l"; done <<'EOF'`, `sh -c "$l"`, `$l` as the
   // command): when the command both reads and runs an expansion, every body it reads is code (the heredocs, the
