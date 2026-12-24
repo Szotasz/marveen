@@ -1,0 +1,18 @@
+{
+  "comment": "The connectors of connectors.hu, whose tools are named <connector>_<tool>. get_item is a made-up tool: only the connector in front of it counts. The nav tools count by their whole names, so those are the real ones.",
+  "connectors": {
+    "billingo": ["get_item"],
+    "echo": ["get_item"],
+    "falai": ["get_item"],
+    "google_workspace": ["get_item"],
+    "icloud_calendar": ["get_item"],
+    "icloud_mail": ["get_item"],
+    "microsoft": ["get_item"],
+    "minicrm": ["get_item"],
+    "nav": ["query_taxpayer", "query_invoice_data", "query_invoice_digest", "query_invoice_check", "query_invoice_chain_digest", "query_transaction_status", "query_transaction_list", "manage_invoice", "manage_annulment"],
+    "pipedrive": ["get_item"],
+    "szamlazz_hu": ["get_item"],
+    "unas": ["get_item"],
+    "wise": ["get_item"]
+  }
+}
