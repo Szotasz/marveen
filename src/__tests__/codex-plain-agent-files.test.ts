@@ -28,7 +28,9 @@ vi.mock('../notify.js', () => ({ notifyChannel: vi.fn(), notifyTelegram: vi.fn()
 
 const { engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
 const { preflightCodexHome, syncCodexInstructions } = await import('../web/agent-engine.js')
-const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const { ensureProjectRootInClaudeMd, scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const { ensureFederationClaudeMdSection, FEDERATION_BLOCK_BEGIN } = await import('../web/federation/onboarding.js')
+const { _setFederationStoreDirForTest } = await import('../web/federation/config.js')
 const { agentDir } = await import('../web/agent-config.js')
 const { startAgentProcess } = await import('../web/agent-process.js')
 const { initDatabase } = await import('../db.js')
@@ -120,6 +122,66 @@ describe('a closed agent', () => {
     const result = await startAgentProcess(NAME)
     expect(result.error ?? '').not.toContain('plain file')
     expect(existsSync(join(home, 'config.toml'))).toBe(true)
+  })
+})
+
+// The two writers that run without a start: at the dashboard's boot and when the federation settings change.
+describe('the CLAUDE.md writers outside a start', () => {
+  const FOREIGN = 'node /Users/old-user/install/scripts/skill-lint.mjs'
+  const TEXT = `# ${MARKER}\n${FOREIGN}\n`
+  const other = agentDir('zz-other')
+  const md = join(dir, 'CLAUDE.md')
+  const WRITERS: [string, () => void, string][] = [
+    ['the federation block', () => { ensureFederationClaudeMdSection() }, FEDERATION_BLOCK_BEGIN],
+    ['the install path', () => { for (const name of [NAME, 'zz-other']) ensureProjectRootInClaudeMd(name) }, `node ${sandbox}/scripts/skill-lint.mjs`],
+  ]
+  const EACH = WRITERS.flatMap(([writer, run, written]) => LINKS.map(([what, make]) => [writer, what, run, written, make] as const))
+  const refused = (run: () => void, written: string, make: (path: string) => void) => {
+    place('CLAUDE.md', make)
+    run()
+    expect(readFileSync(outside, 'utf-8')).toBe(TEXT)
+    // CLAUDE.md still is the link, or the other name, it was.
+    expect(statSync(md).ino).toBe(statSync(outside).ino)
+    expect(readdirSync(dir).filter(f => f !== 'CLAUDE.md' && statSync(join(dir, f)).isFile() && readFileSync(join(dir, f), 'utf-8').includes(MARKER))).toEqual([])
+    const log = logged.join('\n')
+    expect(log).toContain(md)
+    expect(log).not.toContain(MARKER)
+    expect(log).not.toContain(outside)
+    // The agent beside it got its change.
+    expect(readFileSync(join(other, 'CLAUDE.md'), 'utf-8')).toContain(written)
+  }
+  beforeEach(() => {
+    writeFileSync(outside, TEXT)
+    seedAgentConfig(other, 'zz-other', store, { engine: 'claude' })
+    writeFileSync(join(other, 'CLAUDE.md'), `# Other\n${FOREIGN}\n`)
+    writeFileSync(join(store, 'federation.json'), '{"enabled":true,"peers":[]}')
+    _setFederationStoreDirForTest(store)
+  })
+
+  it.each(EACH)('%s leaves a closed agent alone when CLAUDE.md is %s', (_writer, _what, run, written, make) => refused(run, written, make))
+
+  it.each(EACH)('%s does the same while the engine waits for the owner and CLAUDE.md is %s', (_writer, _what, run, written, make) => {
+    rmSync(engineBoundaryPath(store))
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify(relay))
+    refused(run, written, make)
+  })
+
+  it.each(EACH)('%s does the same while the engine store is unreadable and CLAUDE.md is %s', (_writer, _what, run, written, make) => {
+    writeFileSync(engineBoundaryPath(store), '{')
+    refused(run, written, make)
+  })
+
+  it.each(WRITERS)('%s is written into the plain file of a closed agent, and through the link of an open one, as before', (_writer, run, written) => {
+    writeFileSync(md, TEXT)
+    run()
+    expect(readFileSync(md, 'utf-8')).toContain(written)
+    for (const config of [{ ...relay, codexSandbox: 'full-access' }, { engine: 'claude' }]) {
+      set(config)
+      place('CLAUDE.md', LINKS[0][1])
+      run()
+      expect(readFileSync(md, 'utf-8')).toContain(written)
+      expect(readFileSync(md, 'utf-8')).toContain(MARKER)
+    }
   })
 })
 
