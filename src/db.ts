@@ -7290,6 +7290,11 @@ export function countTaskRunsBetween(fromTs: number, toTs?: number): number {
   return row.c
 }
 
+/** The id of the newest message row (0: none). Ids are AUTOINCREMENT, so every later row gets a larger one. */
+export function lastAgentMessageId(): number {
+  return (db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM agent_messages').get() as { id: number }).id
+}
+
 export function getAgentMessage(id: number): AgentMessage | undefined {
   return db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id) as AgentMessage | undefined
 }
