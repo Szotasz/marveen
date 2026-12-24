@@ -3266,11 +3266,14 @@ export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'go
   // google-calendar-maslenaptar; measured 2026-12-15 on a live install, two agents, six servers). Same mail, invites
   // and Drive files, and before this their output reached the agent with no envelope and was logged with its payload.
   // Regex fragments, not names: the list is only ever joined into the matcher.
-  'gmail-[A-Za-z0-9-]+', 'google-calendar-[A-Za-z0-9-]+', 'google-drive-[A-Za-z0-9-]+'] as const
+  'gmail-[A-Za-z0-9-]+', 'google-calendar-[A-Za-z0-9-]+', 'google-drive-[A-Za-z0-9-]+',
+  'marveen-desktop'] as const
 // GWSENVELOPE1207: the google-workspace MCP server (workspace-mcp) reads the same mail, invites, Drive files and Docs through
 // manage_email, manage_calendar, manage_drive, manage_docs and manage_sheets; measured 2026-12-07 on a live install, 844
 // transcripts used it and none of its results reached the envelope log. The whole server joins: a send or a draft result
 // wrapped in an envelope costs nothing, a read left bare is the injection path.
+// DESKTOPLEASE1206 G1: the marveen-desktop proxy (mcp__marveen-desktop__desktop_call) brings a leased desktop's
+// screen and window text in, text anyone who can put it on that screen authors: enveloped like a browser page.
 // Read and Bash are anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
@@ -3292,6 +3295,13 @@ const PRE_GWS_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2
 const PRE_BASH_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
 // ENVSUFFIX1215: the managed matcher before the suffixed second-account servers joined it. Also ours, migrated in place.
 const PRE_SUFFIX_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+// DESKTOPLEASE1206 G1: the managed matcher before marveen-desktop joined it, i.e. develop's matcher once the
+// suffixed second-account servers were in. Also ours: without it on this list a fleet already on that matcher keeps it as an
+// operator group, and since that group already covers every ENVELOPE_TOOLS name no managed group is added beside it,
+// so marveen-desktop would silently get no envelope.
+const PRE_DESKTOP_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+)__.*'
+// The marveen-desktop matcher as #3357 shipped it before google-workspace was merged in. Also ours.
+const PRE_GWS_DESKTOP_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|marveen-desktop)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3314,22 +3324,22 @@ export const LEGACY_ENVELOPE_COMMAND = /^python3 ("(?:\/[^"]*|\$CLAUDE_PROJECT_D
 // group -- unless an operator already wired the envelope under a matcher that
 // covers the tool (e.g. the earlier docs' "...|WebSearch" browser pattern), where a
 // second copy would run the hook twice. Returns whether anything changed.
-function envelopeToolsCovered(matcher: unknown): Set<string> {
-  // Claude Code's PostToolUse matching, as the shipped CLI does it: a missing, '' or '*' matcher matches every
-  // tool; a plain name list (letters, digits, _ | , space -) matches the exact names split on | or ,; anything
-  // else is an UNANCHORED regex, and an invalid one matches nothing. A non-string matcher (null included) fails
-  // the CLI's settings schema, so that group never runs: it covers nothing and the managed group is added.
-  if (matcher === undefined || matcher === '' || matcher === '*') return new Set(ENVELOPE_TOOLS)
-  if (typeof matcher !== 'string') return new Set()
+// Claude Code's PostToolUse matching, as the shipped CLI does it: a missing, '' or '*' matcher matches every
+// tool; a plain name list (letters, digits, _ | , space -) matches the exact names split on | or ,; anything
+// else is an UNANCHORED regex, and an invalid one matches nothing. A non-string matcher (null included) fails
+// the CLI's settings schema, so that group never runs: it covers nothing. Shared with the desktop MCP sync
+// (desktop-mcp.ts), which gives an agent the desktop server only behind a group covering all its tools.
+export function matcherCoversTool(matcher: unknown, tool: string): boolean {
+  if (matcher === undefined || matcher === '' || matcher === '*') return true
+  if (typeof matcher !== 'string') return false
   if (/^[a-zA-Z0-9_|, -]+$/.test(matcher)) {
-    const names = matcher.split(/[|,]/).map((n) => n.trim()).filter(Boolean)
-    return new Set(ENVELOPE_TOOLS.filter((t) => names.includes(t)))
+    return matcher.split(/[|,]/).map((n) => n.trim()).filter(Boolean).includes(tool)
   }
-  const covered = new Set<string>()
-  for (const tool of ENVELOPE_TOOLS) {
-    try { if (new RegExp(matcher).test(tool)) covered.add(tool) } catch { /* invalid regex covers nothing */ }
-  }
-  return covered
+  try { return new RegExp(matcher).test(tool) } catch { return false }
+}
+
+function envelopeToolsCovered(matcher: unknown): Set<string> {
+  return new Set(ENVELOPE_TOOLS.filter((t) => matcherCoversTool(matcher, t)))
 }
 
 export function injectWebSearchEnvelope(existing: Record<string, unknown>): boolean {
@@ -3350,6 +3360,7 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
       g.matcher === PRE_READ_ENVELOPE_MATCHER ||
       g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER || g.matcher === PRE_BASH_ENVELOPE_MATCHER ||
       g.matcher === PRE_SUFFIX_ENVELOPE_MATCHER ||
+      g.matcher === PRE_DESKTOP_ENVELOPE_MATCHER || g.matcher === PRE_GWS_DESKTOP_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {

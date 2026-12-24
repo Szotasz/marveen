@@ -111,7 +111,7 @@ describe('an import follows the id rules of POST /api/vault', () => {
 
 // The id is made of the server's name and the variable's.
 describe('the secrets of an installed MCP server', () => {
-  it.each([['ssh', 'KEY-A', 'ssh-key-a'], ['SSH Key', 'TOKEN', 'ssh-key-token'], ['web-login', 'PASS', 'web-login-pass']])('server %j with %s would write %s: refused', (server, key, id) => {
+  it.each([['ssh', 'KEY-A', 'ssh-key-a'], ['SSH Key', 'TOKEN', 'ssh-key-token'], ['web-login', 'PASS', 'web-login-pass'], ['Desktop Endpoint', 'LAB', 'desktop-endpoint-lab']])('server %j with %s would write %s: refused', (server, key, id) => {
     expect(() => vaultAndBindEnvSecrets(server, MCP, { [key]: VALUE })).toThrow(id)
     expect(setSecret).not.toHaveBeenCalled()
   })
