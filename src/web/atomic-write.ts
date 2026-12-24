@@ -40,8 +40,9 @@ export function writeMcpJsonFile(path: string, data: string): void {
 }
 
 /** An existing .mcp.json written before MCPJSON0600-1121 is 0644: narrow a regular file (never a symlink) to 0600.
- *  Returns whether it changed the mode; any error leaves the file as it is. */
-export function tightenMcpJsonMode(path: string): boolean {
+ *  `keep`: group rights that may stay (PERUSERMCPREAD1224, a per-user agent's file). Returns whether it changed the mode;
+ *  any error leaves the file as it is. */
+export function tightenMcpJsonMode(path: string, keep = 0): boolean {
   // O_NOFOLLOW + fchmod on the opened descriptor: a path swapped for a symlink between a check and a chmod cannot
   // redirect the chmod to another file (the open itself refuses a symlink). O_NONBLOCK: opening a FIFO with no
   // writer for reading would block this synchronous call on Linux; the isFile check then rejects it.
@@ -49,8 +50,8 @@ export function tightenMcpJsonMode(path: string): boolean {
   try {
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
     const st = fstatSync(fd)
-    if (!st.isFile() || (st.mode & 0o077) === 0) return false
-    fchmodSync(fd, MCP_JSON_MODE)
+    if (!st.isFile() || (st.mode & 0o077 & ~keep) === 0) return false
+    fchmodSync(fd, MCP_JSON_MODE | (st.mode & keep))
     return true
   } catch {
     return false
@@ -92,23 +93,41 @@ export function agentCanUseFile(path: string, configDir = dirname(path)): boolea
 }
 
 // STAMPMODE1224: every write of the router into the own config dir of a per-user agent (runAsUser). The file belongs to
-// the router's user, so the agent reads it through the config dir's group: exactly 0660, whatever the old file had.
+// the router's user, so the agent reads it through the config dir's group: exactly `mode`, whatever the old file had.
 // Throws, and leaves the old file as it was, when the config dir is not a real dir shared with the agent's group, or when
 // the file cannot be given to that group: a file the agent cannot read must not replace the one it reads.
-export function writePerUserAgentFile(path: string, data: string, configDir = dirname(path)): void {
+export function writePerUserAgentFile(path: string, data: string, configDir = dirname(path), mode = 0o660): void {
   const dir = lstatSync(configDir)
   if (!dir.isDirectory() || !lstatSync(dirname(path)).isDirectory()) throw new Error('the config dir is not a real directory')
   if (!groupIsShared(dir, lstatSync(dirname(configDir)))) throw new Error('the config dir is not shared with the agent\'s group')
+  // The group comes before its rights, so no other group can read the file, not even for a moment.
+  replaceWithOpened(path, data, (fd) => {
+    fchownSync(fd, -1, dir.gid)
+    if (fstatSync(fd).gid !== dir.gid) throw new Error('the file did not get the config dir\'s group')
+    fchmodSync(fd, mode)
+  })
+}
+
+// PERUSERMCPREAD1224: a dashboard that runs as root gives the file to the agent's own user, and to nobody else (0600).
+// `recheck` runs right before the rename: as root, a folder swapped for a link would take the file somewhere else.
+export function writeFileOwnedBy(path: string, data: string, owner: { uid: number; gid: number }, recheck: () => void): void {
+  replaceWithOpened(path, data, (fd) => {
+    fchownSync(fd, owner.uid, owner.gid)
+    const st = fstatSync(fd)
+    if (st.uid !== owner.uid || st.gid !== owner.gid) throw new Error('the file did not get its owner')
+    recheck()
+  })
+}
+
+/** A new 0600 file, made ready on its opened descriptor and then renamed over the path: an agent can write the folder, so
+ *  a name may be swapped for a link at any time. On any error the old file stays and nothing is left behind. */
+function replaceWithOpened(path: string, data: string, ready: (fd: number) => void): void {
   const tmp = `${path}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`
-  // On the opened file from here on: the agent can write this dir, so a name may be swapped for a link at any time. The
-  // group comes before its rights, so no other group can read the file, not even for a moment.
   const fd = openSync(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600)
   try {
     try {
       writeFileSync(fd, data)
-      fchownSync(fd, -1, dir.gid)
-      if (fstatSync(fd).gid !== dir.gid) throw new Error('the file did not get the config dir\'s group')
-      fchmodSync(fd, 0o660)
+      ready(fd)
     } finally { closeSync(fd) }
     renameSync(tmp, path)
   } catch (err) {

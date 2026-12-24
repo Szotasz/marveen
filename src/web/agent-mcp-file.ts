@@ -1,0 +1,142 @@
+// PERUSERMCPREAD1224: the one reader and writer of an agent's .mcp.json. The path tells whose file it is, so no caller has
+// to know whether the agent runs as its own OS user (runAsUser). For every other file it does what it did before: 0600,
+// owned by the dashboard's user. A per-user agent has to read a file the dashboard writes, in a folder that agent (and its
+// group) can write, so nothing in that folder is trusted: no link is followed, and what does not fit is refused.
+import { execFileSync } from 'node:child_process'
+import { lstatSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { AGENTS_BASE_DIR, readAgentRunAsUser, readJsonObjectForWrite } from './agent-config.js'
+import { readAgentConfigFile, tightenMcpJsonMode, writeFileOwnedBy, writeMcpJsonFile, writePerUserAgentFile } from './atomic-write.js'
+
+/** The group may read, never write: the dashboard writes the file, the agent only reads it. */
+const GROUP_READ_MODE = 0o640
+const ID_PROGRAM = '/usr/bin/id'
+
+/** `path` is the normalized one: every check and every write uses it, never the path as it was given. */
+interface PerUserFile { agent: string; user: string; path: string }
+
+function fileOfPerUserAgent(base: string, full: string): PerUserFile | null {
+  const inside = relative(base, full)
+  if (!inside || isAbsolute(inside) || inside === '..' || inside.startsWith(`..${sep}`)) return null
+  const [agent, ...rest] = inside.split(sep)
+  if (rest.length === 0) return null
+  const user = readAgentRunAsUser(agent)
+  return user === null ? null : { agent, user, path: join(AGENTS_BASE_DIR, inside) }
+}
+
+/** Whose per-user agent's folder the file is in; null for every other file (another agent's, the project's, the owner's).
+ *  A path that leads there through a link from outside (an external project's) counts too. */
+function perUserFile(path: string): PerUserFile | null {
+  const full = resolve(path)
+  const named = fileOfPerUserAgent(AGENTS_BASE_DIR, full)
+  if (named) return named
+  let real: string, base: string
+  try {
+    real = join(realpathSync.native(dirname(path)), basename(full))
+    base = realpathSync.native(AGENTS_BASE_DIR)
+  } catch { return null }
+  return fileOfPerUserAgent(base, real)
+}
+
+export function isPerUserAgentFile(path: string): boolean {
+  return perUserFile(path) !== null
+}
+
+function refuse(file: PerUserFile, why: string): never {
+  throw new Error(`${file.path} of agent ${file.agent} was left as it is: ${why}`)
+}
+
+/** The numeric ids of an OS user; null when the name does not resolve, and for uid 0. */
+function osUserIds(user: string): { uid: number; gid: number } | null {
+  const ask = (flag: string): number | null => {
+    try {
+      const said = execFileSync(ID_PROGRAM, [flag, '--', user], { encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+      return /^\d+$/.test(said) ? Number(said) : null
+    } catch { return null }
+  }
+  const uid = ask('-u'), gid = ask('-g')
+  return uid === null || uid === 0 || gid === null ? null : { uid, gid }
+}
+
+const isRoot = (): boolean => process.getuid?.() === 0
+
+/** Throws unless every folder from the agent's own down to the file is a real one, and what stands at the path is nothing
+ *  or a plain file of the agent or of the dashboard. */
+function checkPlace(file: PerUserFile): { uid: number; gid: number } {
+  const ids = osUserIds(file.user)
+  if (ids === null) return refuse(file, `its OS user ${file.user} is not known here`)
+  let folder = join(AGENTS_BASE_DIR, file.agent)
+  for (const part of ['', ...relative(folder, dirname(file.path)).split(sep).filter(Boolean)]) {
+    folder = join(folder, part)
+    if (!lstatSync(folder).isDirectory()) refuse(file, `${folder} is not a real folder`)
+  }
+  const old = lstatSync(file.path, { throwIfNoEntry: false })
+  if (old) {
+    if (!old.isFile() || old.nlink !== 1) refuse(file, 'a link or something else than a plain file stands there')
+    if (old.uid !== ids.uid && old.uid !== process.getuid?.()) refuse(file, 'the file there belongs to another user')
+  }
+  return ids
+}
+
+/** Whether the folder's group is the way for the agent to read a file in it: the group of the agent's own folder, with
+ *  full rights. Whoever has these can replace the file anyway, so reading gives them nothing new; in a sticky folder they
+ *  cannot, so there the group gets nothing. */
+function groupMayRead(file: PerUserFile): boolean {
+  const dir = lstatSync(dirname(file.path))
+  const own = lstatSync(join(AGENTS_BASE_DIR, file.agent))
+  return dir.isDirectory() && dir.gid === own.gid && (dir.mode & 0o070) === 0o070 && (dir.mode & 0o1000) === 0
+}
+
+/** Everything a write needs, asked before it: throws when the file would have to stay as it is. */
+function checkWrite(file: PerUserFile): { uid: number; gid: number } {
+  const ids = checkPlace(file)
+  if (!isRoot() && !groupMayRead(file)) {
+    refuse(file, 'its folder is sticky, or the group of the agent\'s folder has no full rights there')
+  }
+  return ids
+}
+
+/** For a caller that saves other things in the same request: throws when writeAgentMcpFile would refuse. */
+export function checkAgentMcpWrite(path: string): void {
+  const file = perUserFile(path)
+  if (file !== null) checkWrite(file)
+}
+
+/** The read half of a read-modify-write. Absent -> {}; throws when the file cannot be used, and then nothing is written. */
+export function readAgentMcpFile(path: string): Record<string, unknown> {
+  const file = perUserFile(path)
+  if (file === null) return readJsonObjectForWrite(path)
+  checkPlace(file)
+  return readJsonObjectForWrite(file.path, (plain) => readAgentConfigFile(plain, true))
+}
+
+/** Throws, and leaves the old file as it is, when the agent could not read the new one. */
+export function writeAgentMcpFile(path: string, data: string): void {
+  const file = perUserFile(path)
+  if (file === null) return writeMcpJsonFile(path, data)
+  const ids = checkWrite(file)
+  if (isRoot()) return writeFileOwnedBy(file.path, data, ids, () => { checkPlace(file) })
+  writePerUserAgentFile(file.path, data, dirname(file.path), GROUP_READ_MODE)
+}
+
+/** At a start: takes the rights nobody needs off the file. A per-user agent's file that the dashboard owns is written
+ *  again instead, because until now it stayed closed to the agent. Returns whether the file changed; throws only for a
+ *  per-user agent's file that has to stay as it is. */
+export function settleAgentMcpFile(path: string): boolean {
+  const file = perUserFile(path)
+  if (file === null) return tightenMcpJsonMode(path)
+  if (!lstatSync(file.path, { throwIfNoEntry: false })) return false
+  checkPlace(file)
+  const old = lstatSync(file.path)
+  const group = !isRoot() && groupMayRead(file) && old.gid === lstatSync(dirname(file.path)).gid
+  if (old.uid !== process.getuid?.()) return tightenMcpJsonMode(file.path, group ? 0o040 : 0)
+  if (group && (old.mode & 0o777) === GROUP_READ_MODE) return false
+  try {
+    writeAgentMcpFile(file.path, readAgentConfigFile(file.path, true))
+    return true
+  } catch (err) {
+    // Its group and world rights go in any case: keys may stand in it.
+    tightenMcpJsonMode(file.path)
+    throw err
+  }
+}

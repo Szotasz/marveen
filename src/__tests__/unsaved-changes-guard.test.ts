@@ -139,7 +139,8 @@ describe('the modal close guard asks about unsaved changes only', () => {
       const i = APP.indexOf(anchor)
       expect(i, anchor).toBeGreaterThan(-1)
       const body = APP.slice(i, APP.indexOf('\n})\n', i))
-      const okAt = body.indexOf('if (!res.ok) throw new Error()')
+      // The MCP list's refusal is told with its reason (PERUSERMCPREAD1224), the others with the plain save error.
+      const okAt = body.search(/if \(!res\.ok\) throw new Error\(\)|if \(!reply\.ok\) \{ showToast\([^\n]*; return \}/)
       expect(okAt, anchor).toBeGreaterThan(-1)
       // Only after the server accepted it.
       expect(body.indexOf(field), anchor).toBeGreaterThan(okAt)

@@ -72,7 +72,8 @@ import {
 import { readClaudePlansState } from './claude-plans-state.js'
 import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
-import { agentCanUseFile, atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
+import { agentCanUseFile, atomicWriteFileSync, readAgentConfigFile, writePerUserAgentFile } from './atomic-write.js'
+import { readAgentMcpFile, settleAgentMcpFile, writeAgentMcpFile } from './agent-mcp-file.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
 import { dropOwnersParts, readClaudeJsonForAgent } from './per-user-claude-json.js'
 import { readyPerUserDir } from './per-user-config-dir.js'
@@ -1101,6 +1102,16 @@ function readStampedClaudeJson(path: string, perUser: boolean, perUserOwnDir: bo
 /** Whether the launch runs a per-user agent on its OWN isolated dir; a configured dir is the operator's (STAMPMODE1224). */
 export function isPerUserOwnConfigDir(name: string, claudeConfigDir: string | null): boolean {
   return claudeConfigDir === agentIsolatedConfigDir(name) && readAgentRunAsUser(name) != null
+}
+
+// MCPJSON0600-1121: a .mcp.json from before that fix (0644) loses its extra rights at the next start. PERUSERMCPREAD1224:
+// a per-user agent's file becomes one the agent can read; when it cannot, the start goes on and the log says so.
+function settleMcpFileAtStart(name: string): void {
+  try {
+    if (settleAgentMcpFile(join(agentDir(name), '.mcp.json'))) logger.info({ name }, '.mcp.json rights corrected')
+  } catch (err) {
+    logger.warn({ name, err: (err as Error).message }, 'the agent may not be able to read its .mcp.json')
+  }
 }
 
 // STAMPMODE1224: a refused write into a per-user agent's config dir keeps the file it has now, and the launch goes on; a
@@ -3189,9 +3200,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       if (codexToken.refusal) return { ok: false, error: codexToken.refusal }
       // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
       // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
-      if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
-        logger.info({ name }, '.mcp.json narrowed to 0600')
-      }
+      settleMcpFileAtStart(name)
       scaffoldAgentDir(name)
       // codexIdentity=overrides: the third launcher argument is the agent's own
       // overrides file, so its identity rides on argv instead of the shared
@@ -3617,10 +3626,10 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         // same as the worksource block, so the agent starts without the tee wiring
         // rather than silently destroying an unreadable file.
         let mcpConfig: { mcpServers: Record<string, unknown> } = { mcpServers: {} }
-        const existingMcpConfig = readJsonObjectForWrite(mcpJsonPath)
+        const existingMcpConfig = readAgentMcpFile(mcpJsonPath)
         if (isPlainObject(existingMcpConfig.mcpServers)) mcpConfig = { mcpServers: existingMcpConfig.mcpServers }
         mcpConfig.mcpServers['plugin:telegram:telegram'] = buildTelegramMcpServerConfig(bunBin, pluginDir, agentChannelDir)
-        writeMcpJsonFile(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
+        writeAgentMcpFile(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
         useMcpJsonForChannel = true
         logger.info({ name, pluginVersion, pluginDir }, 'Wrote per-agent mcp.json for telegram plugin')
       } catch (err) {
@@ -3692,7 +3701,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         // .mcp.json is refused (it may hold the agent's other MCP servers), and
         // the refusal lands in this block's catch: the agent starts without the
         // worksource channel, as for any other wiring failure, and the file stays.
-        const existing = readJsonObjectForWrite(mcpJsonPath)
+        const existing = readAgentMcpFile(mcpJsonPath)
         if (isPlainObject(existing.mcpServers)) mcpConfig = { mcpServers: existing.mcpServers }
         mcpConfig.mcpServers.worksource = {
           command: process.execPath,
@@ -3702,7 +3711,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
           // string entirely, so there is nothing to quote and nothing to escape.
           env: { WORKSOURCE_AGENT_ID: name, WORKSOURCE_DIR: worksourceRootFor(name) },
         }
-        writeMcpJsonFile(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
+        writeAgentMcpFile(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
         // The dev-channels flag takes a TAGGED LIST (`server:<name>` for a manually
         // configured MCP server, `plugin:<name>@<marketplace>` for a plugin one).
         // Measured by the reviewer on the PR head: without the value the CLI exits
@@ -3739,18 +3748,18 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // under test. Half-states should not survive a toggle.
       const mcpJsonPath = join(agentDir(name), '.mcp.json')
       try {
-        const existing = JSON.parse(readFileSync(mcpJsonPath, 'utf-8')) as { mcpServers?: Record<string, unknown> }
-        if (existing?.mcpServers?.worksource) {
+        const existing = readAgentMcpFile(mcpJsonPath) as { mcpServers?: Record<string, unknown> }
+        if (existing.mcpServers?.worksource) {
           delete existing.mcpServers.worksource
-          writeMcpJsonFile(mcpJsonPath, JSON.stringify(existing, null, 2))
+          writeAgentMcpFile(mcpJsonPath, JSON.stringify(existing, null, 2))
           logger.info({ name }, 'worksource channel unwired for agent (opted out)')
         }
-      } catch { /* absent or unreadable -> nothing to unwire */ }
+      } catch (err) {
+        // The error names the file and the reason, never the content.
+        logger.warn({ name, err: (err as Error).message }, 'worksource entry not removed: .mcp.json cannot be used')
+      }
     }
-    // MCPJSON0600-1121: a .mcp.json from before this fix (0644) is narrowed to 0600 at the next spawn.
-    if (name !== MAIN_AGENT_ID && tightenMcpJsonMode(join(agentDir(name), '.mcp.json'))) {
-      logger.info({ name }, '.mcp.json narrowed to 0600')
-    }
+    if (name !== MAIN_AGENT_ID) settleMcpFileAtStart(name)
 
     if (name !== MAIN_AGENT_ID) {
       const settingsPath = join(agentDir(name), '.claude', 'settings.json')

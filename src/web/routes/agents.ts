@@ -24,7 +24,8 @@ import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
 import type { AgentStatusSignals, AgentStatusRow } from '../agent-status.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from '../agent-message-wrap.js'
 import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
-import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
+import { atomicWriteFileSync } from '../atomic-write.js'
+import { checkAgentMcpWrite, writeAgentMcpFile } from '../agent-mcp-file.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from '../code-mode-caveats.js'
 
 import { cachedClaudeCliVersion, measureClaudeCliVersion } from '../claude-cli-version.js'
@@ -3314,6 +3315,14 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       if (await refuseOldCodexForWebSearch(res, bin)) return true
       if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
     }
+    // PERUSERMCPREAD1224: before the first write too, so a refused MCP list leaves no half-saved request.
+    if (data.mcpJson !== undefined) {
+      try { checkAgentMcpWrite(join(agentDir(name), '.mcp.json')) } catch (err) {
+        logger.warn({ name, err: (err as Error).message }, 'agent update refused: .mcp.json cannot be saved')
+        json(res, { error: `Nothing was saved. The MCP list cannot be written: ${(err as Error).message}` }, 409)
+        return true
+      }
+    }
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
     // CODEXCONFHATAR1212: the current boundary is the store's (readAgentEngineConfig), never the file's own value.
@@ -3433,7 +3442,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       if (name === MAIN_AGENT_ID) ensureFederationClaudeMdSection()
     }
     if (data.soulMd !== undefined) atomicWriteFileSync(join(agentDir(name), 'SOUL.md'), data.soulMd)
-    if (data.mcpJson !== undefined) writeMcpJsonFile(join(agentDir(name), '.mcp.json'), data.mcpJson)
+    if (data.mcpJson !== undefined) {
+      try { writeAgentMcpFile(join(agentDir(name), '.mcp.json'), data.mcpJson) } catch (err) {
+        logger.warn({ name, err: (err as Error).message }, 'agent update: .mcp.json not saved')
+        json(res, { error: `The MCP list was not saved: ${(err as Error).message}` }, 409)
+        return true
+      }
+    }
     if (data.model !== undefined) {
       // PICKERCLIKAPU923: same gate as the picker and the POST, fresh probe.
       const cliGate = await refuseIfCliCannotLaunch(String(data.model))

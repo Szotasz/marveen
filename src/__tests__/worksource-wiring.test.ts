@@ -201,7 +201,7 @@ describe('wiring contracts (source-level)', () => {
       processSrc.indexOf("if (SUBAGENT_INBOX_TEE && hasChannel && agentProvider === 'telegram'"),
       processSrc.indexOf('Wrote per-agent mcp.json for telegram plugin'),
     )
-    expect(block).toContain('readJsonObjectForWrite(mcpJsonPath)')
+    expect(block).toContain('readAgentMcpFile(mcpJsonPath)')
     expect(block).toContain("mcpConfig.mcpServers['plugin:telegram:telegram'] =")
     // And it must read the EXISTING servers into the config it is about to
     // write, not just call the reader and discard the result.

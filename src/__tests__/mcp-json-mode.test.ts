@@ -75,7 +75,7 @@ describe('tightenMcpJsonMode', () => {
 describe('wiring: no .mcp.json writer bypasses the helper', () => {
   const ROOT = join(__dirname, '..')
   const files = ['web/agent-process.ts', 'web/agent-worker.ts', 'heartbeat.ts', 'web/routes/agents.ts', 'web/agent-scaffold.ts', 'web/routes/connectors.ts']
-  it.each(files)('%s writes .mcp.json only through writeMcpJsonFile', (f) => {
+  it.each(files)('%s writes .mcp.json only through a helper', (f) => {
     // A direct write whose first argument names an .mcp.json path. The one exception is connectors.ts's removal
     // loop over ~/.claude.json and external project files, which keeps each file's own mode on purpose.
     const lines = readFileSync(join(ROOT, f), 'utf-8').split('\n')
@@ -92,6 +92,6 @@ describe('wiring: no .mcp.json writer bypasses the helper', () => {
   })
   it('agent-process narrows a pre-existing .mcp.json at spawn', () => {
     const src = readFileSync(join(ROOT, 'web/agent-process.ts'), 'utf-8')
-    expect(src).toContain("tightenMcpJsonMode(join(agentDir(name), '.mcp.json'))")
+    expect(src).toContain("settleAgentMcpFile(join(agentDir(name), '.mcp.json'))")
   })
 })

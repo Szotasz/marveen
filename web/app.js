@@ -5214,6 +5214,13 @@ function refusalReason(res, body) {
   return ownerSessionText(body) || (body && typeof body.error === 'string' && body.error) || ('HTTP ' + res.status)
 }
 
+// PERUSERMCPREAD1224: the key itself is saved or deleted, but some MCP list could not follow: said, never left out.
+function toastNotSynced(body) {
+  if (!body.errors?.length) return false
+  showToast(t('vault.toast.errors', { list: body.errors.join(', ') }), 'error')
+  return true
+}
+
 // === Agents API ===
 async function loadAgents() {
   try {
@@ -9589,7 +9596,8 @@ document.getElementById('saveMcpJsonBtn').addEventListener('click', async () => 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mcpJson: document.getElementById('editMcpJson').value }),
     })
-    if (!res.ok) throw new Error()
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(reply, reply.body) }), 'error'); return }
     markFieldSaved(document.getElementById('editMcpJson'))
     showToast(t('agents.mcp_json_saved'), 'success')
   } catch { showToast(t('common.error_save'), 'error') }
@@ -13824,8 +13832,9 @@ async function loadVault() {
           danger: true,
         })
         if (!confirmed) return
-        const res = await fetch(`/api/vault/${encodeURIComponent(s.id)}`, { method: 'DELETE' })
-        if (!res.ok) { showToast(t('vault.toast.delete_error'), 'error'); return }
+        const reply = await readActionReply(await fetch(`/api/vault/${encodeURIComponent(s.id)}`, { method: 'DELETE' }))
+        if (!reply.ok) { showToast(t('vault.toast.delete_error'), 'error'); return }
+        toastNotSynced(reply.body)
         loadVault()
       })
       list.appendChild(item)
@@ -13859,6 +13868,7 @@ async function loadVault() {
       showToast(t('vault.toast.save_failed', { msg: e.error || res.status }), 'error')
       return
     }
+    toastNotSynced((await readActionReply(res)).body)
     idInput.value = ''
     valInput.value = ''
     loadVault()
@@ -14853,16 +14863,16 @@ function renderVaultGrid(secrets) {
           ? ['/api/vault', 'POST', { id, label: newLabel, value: newVal }]
           : [`/api/vault/${encodeURIComponent(id)}`, 'PATCH', { label: newLabel }]
         let failure = null
+        let saved = {}
         try {
           const res = await fetch(request[0], {
             method: request[1],
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(request[2]),
           })
-          if (!res.ok) {
-            const e = await res.json().catch(() => ({}))
-            failure = e.error || res.status
-          }
+          const reply = await readActionReply(res)
+          if (reply.ok) saved = reply.body
+          else failure = reply.body.error || res.status
         } catch (err) {
           failure = err && err.message ? err.message : String(err)
         }
@@ -14873,7 +14883,7 @@ function renderVaultGrid(secrets) {
           return
         }
         form.remove()
-        showToast(t(newVal ? 'vault.toast.updated_synced' : 'vault.toast.label_updated'), 'success')
+        if (!toastNotSynced(saved)) showToast(t(newVal ? 'vault.toast.updated_synced' : 'vault.toast.label_updated'), 'success')
         loadVaultPage()
         loadVault()
       })
@@ -14895,8 +14905,9 @@ function renderVaultGrid(secrets) {
         danger: true,
       })
       if (!confirmed) return
-      const res = await fetch(`/api/vault/${encodeURIComponent(id)}`, { method: 'DELETE' })
-      if (!res.ok) { showToast(t('vault.toast.delete_error'), 'error'); return }
+      const reply = await readActionReply(await fetch(`/api/vault/${encodeURIComponent(id)}`, { method: 'DELETE' }))
+      if (!reply.ok) { showToast(t('vault.toast.delete_error'), 'error'); return }
+      toastNotSynced(reply.body)
       loadVaultPage()
       loadVault()
     })
@@ -14929,10 +14940,9 @@ function renderVaultGrid(secrets) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, label, value }),
       })
-      if (!res.ok) {
-        const e = await res.json().catch(() => ({}))
-        failure = e.error || res.status
-      }
+      const reply = await readActionReply(res)
+      if (reply.ok) toastNotSynced(reply.body)
+      else failure = reply.body.error || res.status
     } catch (err) {
       failure = err && err.message ? err.message : String(err)
     }
@@ -15042,7 +15052,13 @@ function renderVaultGrid(secrets) {
         body: JSON.stringify({ vaultSecretId, envVar, serverName }),
       })
       const data = await res.json()
-      if (data.ok) {
+      if (data.ok && data.errors?.length) {
+        statusEl.textContent = t('vault.toast.errors', { list: data.errors.join(', ') })
+        statusEl.className = 'vault-bind-status error'
+        statusEl.hidden = false
+        loadVaultPage()
+        loadVault()
+      } else if (data.ok) {
         statusEl.textContent = t('vault.bind.done', { n: data.synced || 0 })
         statusEl.className = 'vault-bind-status success'
         statusEl.hidden = false
@@ -15545,7 +15561,9 @@ async function openConnectorDetail(connector) {
     })
     if (!confirmed) return
     try {
-      await fetch(`/api/connectors/${encodeURIComponent(connector.name)}`, { method: 'DELETE' })
+      const res = await fetch(`/api/connectors/${encodeURIComponent(connector.name)}`, { method: 'DELETE' })
+      const reply = await readActionReply(res)
+      if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(reply, reply.body) }), 'error'); return }
       closeModal(connectorDetailOverlay)
       showToast(t('connectors.toast.deleted'), 'success')
       loadConnectors()
@@ -15559,11 +15577,13 @@ async function openConnectorDetail(connector) {
     const checked = [...document.querySelectorAll('#connectorAgentList input:checked:not(:disabled)')].map(i => i.value)
     const allVisible = [...document.querySelectorAll('#connectorAgentList input:not(:disabled)')].map(i => i.value)
     try {
-      await fetch(`/api/connectors/${encodeURIComponent(connector.name)}/assign`, {
+      const res = await fetch(`/api/connectors/${encodeURIComponent(connector.name)}/assign`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agents: checked, allAgents: allVisible }),
       })
+      const reply = await readActionReply(res)
+      if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(reply, reply.body) }), 'error'); return }
       showToast(t('connectors.toast.assignment_updated'), 'success')
       closeModal(connectorDetailOverlay)
       loadConnectors()
@@ -15656,12 +15676,16 @@ document.getElementById('saveConnectorBtn').addEventListener('click', async () =
 
     const checkedAgents = Array.from(document.querySelectorAll('#connectorNewAssignList input[type=checkbox]:checked')).map(cb => cb.value)
     const allAgents = Array.from(document.querySelectorAll('#connectorNewAssignList input[type=checkbox]')).map(cb => cb.value)
+    let notAssigned = ''
     if (checkedAgents.length > 0) {
-      await fetch(`/api/connectors/${encodeURIComponent(savedName)}/assign`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agents: checkedAgents, allAgents }),
-      }).catch(() => {})
+      try {
+        const reply = await readActionReply(await fetch(`/api/connectors/${encodeURIComponent(savedName)}/assign`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agents: checkedAgents, allAgents }),
+        }))
+        if (!reply.ok) notAssigned = refusalReason(reply, reply.body)
+      } catch (err) { notAssigned = err.message }
     }
 
     closeModal(connectorModalOverlay)
@@ -15670,6 +15694,8 @@ document.getElementById('saveConnectorBtn').addEventListener('click', async () =
     } else {
       showToast(t('connectors.toast.created'), 'success')
     }
+    // The connector is there, but not every chosen agent got it.
+    if (notAssigned) showToast(`${t('connectors.toast.assignment_error')}: ${notAssigned}`, 'error')
     loadConnectors()
   } catch (err) {
     showToast(`${t('common.error')}: ${err.message}`, 'error')

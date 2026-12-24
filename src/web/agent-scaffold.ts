@@ -9,7 +9,8 @@ import { PROJECT_ROOT, OWNER_NAME, MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, BOT_NAME, 
 import { AGENT_BROWSER_MCP_NAME } from './agent-browser.js'
 import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
-import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
+import { isPerUserAgentFile, writeAgentMcpFile } from './agent-mcp-file.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
 import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
@@ -4535,7 +4536,13 @@ export function scaffoldAgentDir(name: string) {
   const mcpJson = join(dir, '.mcp.json')
   if (!existsSync(mcpJson)) {
     // Valid empty shape when nothing is inherited -- `claude /doctor` rejects plain "{}"
-    writeMcpJsonFile(mcpJson, JSON.stringify(inheritedMcpConfigForNewAgent(name), null, 2))
+    try {
+      writeAgentMcpFile(mcpJson, JSON.stringify(inheritedMcpConfigForNewAgent(name), null, 2))
+    } catch (err) {
+      // A per-user agent's folder that does not fit (PERUSERMCPREAD1224): the start goes on, as it does without the file.
+      if (!isPerUserAgentFile(mcpJson)) throw err
+      logger.warn({ err, name }, 'the first MCP list of the agent was not written')
+    }
   }
   // Seed settings.json from template so the agent gets the PreCompact
   // hook (memory save + skill reflection) out of the box. Only if the

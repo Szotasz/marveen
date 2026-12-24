@@ -28,7 +28,7 @@ vi.mock('../web/vault.js', () => ({
 vi.mock('../web/vault-bindings.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../web/vault-bindings.js')>()),
   syncSecret: () => ({ updated: 0, errors: [] }),
-  removeBindingsForSecret: () => undefined,
+  removeBindingsForSecret: () => [],
 }))
 // The real gate (mayActAsOwner); only the refusal's body is simplified (no dashboard-user lookup in a unit test).
 vi.mock('../web/routes/auth.js', async (importOriginal) => ({
