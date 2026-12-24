@@ -254,11 +254,57 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
     }
   })
 
+  // DEFREDIR1223: `2>&1` and /dev/null write no file and set no name, so the value is still read beside them.
+  it('R1 a copy onto stdout/stderr or /dev/null keeps the value', () => {
+    for (const r of ['2>&1', '2>&1 | tail -3', '>&2', '>/dev/null', '> /dev/null 2>&1', '2>>/dev/null', '&>/dev/null', '2>/dev/null || true']) {
+      const c = `W=/tmp/wt; git -C $W log ${r}`
+      expect(spg.substituteDefiniteCommand(c), c).toBe(`W=/tmp/wt; git -C /tmp/wt log ${r}`)
+      for (const v of both(`A=${cwd()}; python3 -I $A/tools/t.py x ${r}`)) expect(v, r).toEqual(PASS)
+    }
+  })
+  it('R2 any other redirection, or one after an assignment, keeps the unresolved reading', () => {
+    for (const c of [
+      'W=/tmp/wt; git -C $W log >&3', 'W=/tmp/wt; git -C $W log >& /tmp/f', 'W=/tmp/wt; git -C $W log 2>&1f', 'W=/tmp/wt; git -C $W log 2>&-',
+      'W=/tmp/wt; git -C $W log >/dev/nullx', 'W=/tmp/wt; git -C $W log > /tmp/f', 'W=/tmp/wt; git -C $W log </dev/null',
+      'W=/tmp/wt 2>&1; git -C $W log', 'W=/tmp/wt\n>/dev/null X=1\ngit -C $W log', 'W=/tmp/wt; X=1 git -C $W log 2>&1',
+    ]) expect(spg.substituteDefiniteCommand(c), c).toBe(c)
+  })
+  it('R3 the value read beside them is judged: the install and the own settings stay denied', () => {
+    for (const r of ['2>&1', '>/dev/null', '2>&1 | tail -3']) {
+      for (const c of [`W=${root}; git -C $W reset --hard ${r}`, `A=${root}/scripts; rm -rf $A/hooks ${r}`, `W=${sp}/wt ${r}; git -C "$W" reset --hard`]) {
+        for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+      }
+      for (const c of [`A=${cwd()}; rm -rf $A/.claude ${r}`, `A=${cwd()}; rm -rf $A ${r}`, `A=${cwd()}; cp /tmp/s.json $A/.claude/settings.json ${r}`]) expect(bash(c, true), c).toMatchObject({ deny: true })
+    }
+  })
+
   it('H15 at the gate the same commands are denied (the git target stays unknown), sub-agent or not', () => {
     for (const g of BUILT) {
       const c = `WT=${sp}/wt; ${g.replace('/r', `${root}/store`)}; git -C $WT reset --hard`
       for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
     }
+  })
+
+  // DEFPIPE1223: a pipe after the assignment does not touch it (`A=/x; p $A/a | tail -3; p $A/b`)
+  it('Q1 the value is read inside a pipeline and after it', () => {
+    for (const c of ['W=/tmp/wt; git -C $W log | tail -3; git -C $W status', 'W=/tmp/wt && git -C $W log |& tail -3; git -C $W status',
+      'W=/tmp/wt; cat x | git -C $W apply', 'cd /tmp; W=/tmp/wt; ls | sort | tail -1 && git -C "$W" log',
+      'cd /x && W=/tmp/wt && git -C $W log | tail -3 && git -C $W status']) {
+      expect(spg.substituteDefiniteCommand(c), c).toBe(c.replace(/^(.*?W=\/tmp\/wt)(.*)$/, (_, h, t) => h + t.replaceAll('$W', '/tmp/wt')))
+    }
+  })
+  // an assignment in a pipeline or in a background list runs in a subshell; one behind an `&&` may not have run at all
+  it('Q2 the value stays unresolved where the shell may not have it', () => {
+    for (const c of ['W=/tmp/wt | cat; git -C $W log', 'ls | W=/tmp/wt; git -C $W log', 'ls | W=/tmp/wt && git -C $W log',
+      'W=/tmp/wt |& cat; git -C $W log', 'cd /x && W=/tmp/wt && ls | tail -1; git -C $W log', 'W=/tmp/wt && ls | tail -1 & git -C $W log',
+      'cd /x && W=/tmp/wt && ls | tail -1 || git -C $W log']) {
+      expect(spg.substituteDefiniteCommand(c), c).toBe(c)
+    }
+  })
+  it('Q3 at the gate: a place outside the install passes, the install stays denied, sub-agent or not', () => {
+    for (const v of both(`W=${sp}/wt; git -C $W log | tail -3; git -C $W fetch -q origin develop`)) expect(v).toEqual(PASS)
+    for (const c of [`W=${root}; ls | tail -3; git -C $W reset --hard`, `W=${root}; ls | tail -3; rm -rf $W/scripts`,
+      `W=${sp}/wt | cat; git -C $W reset --hard`]) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
   })
 
   // A long `a=a=a=...` prefix must not backtrack exponentially (the worker kills a slow decision).

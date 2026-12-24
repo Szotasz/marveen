@@ -89,7 +89,10 @@ DASH="${CLAW_DASHBOARD_ORIGIN:-http://localhost:3420}"
 # FIXED, deliberately not overridable: the PAT goes in this request, and an
 # environment override would let any command line send it to any host.
 API="https://api.supabase.com"
-TOKEN_FILE="$ROOT/store/.dashboard-token"
+# The agent's own token when its launch names one (AGENTTOKENS1104), else the shared one. A named file that is missing
+# stops the script: it never falls back to the shared token.
+TOKEN_FILE="${MARVEEN_TOKEN_FILE:-$ROOT/store/.dashboard-token}"
+[ "${TOKEN_FILE##*/}" = .dashboard-token ] || { echo "supabase-q: FAIL-CLOSED, a MARVEEN_TOKEN_FILE csak .dashboard-token nevu fajl lehet. Semmit nem kuldtem." >&2; exit 3; }
 
 [ -r "$TOKEN_FILE" ] || { echo "supabase-q: FAIL-CLOSED, a dashboard-token nem olvashato: $TOKEN_FILE" >&2; exit 3; }
 

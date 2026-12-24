@@ -214,7 +214,7 @@ describe('worker custom-provider inheritance (subscription-less fleet support)',
     expect(src).toContain('customEnvPrefix')
     // Both the CLAUDE_CONFIG_DIR export and the cd must appear alongside it in
     // the same launch-building block.
-    const launchBlock = src.slice(src.indexOf('const launch ='), src.indexOf('const launch =') + 600)
+    const launchBlock = src.slice(src.indexOf('const launch ='), src.indexOf('const launch =') + 900)
     expect(launchBlock).toContain('CLAUDE_CONFIG_DIR')
     expect(launchBlock).toContain('customEnvPrefix')
     expect(launchBlock).toContain('ctx.home')

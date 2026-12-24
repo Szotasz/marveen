@@ -145,6 +145,17 @@ describe('colleagueGateDecision: default deny by prefix', () => {
     }
   })
 
+  it('the card id may hold capitals; every other part of the path may not (COLLEAGUEIDCASE1223)', () => {
+    for (const p of ['/api/board/cards/ABC-12', '/api/board/cards/ABC/move', '/api/board/cards/ABC/comments', '/api/board/cards/ABC/labels/1a2b']) {
+      expect(colleagueGateDecision(colleague, p, 'POST'), p).toBeNull()
+    }
+    for (const p of ['/API/board/cards/ABC', '/api/Board/cards/ABC', '/api/board/Cards/ABC', '/api/board/cards/ABC/MOVE', '/api/board/cards//ABC', '/api/board//cards/ABC',
+      '/api/board/cards/ABC//move', '/api/board/cards/%41BC', '/api/board/cards/ABC%2Fmove', '/api/board/cards/ABC/%6dove', '/api/board/REPORT', '/api/kanban/ABC', '/api/kanban/ABC/move',
+      '/api/colleague/ME', '/x/api/board/cards/ABC']) {
+      expect(colleagueGateDecision(colleague, p, 'POST')?.status, p).toBe(403)
+    }
+  })
+
   it('pages are redirected to the colleague page; static files are a closed set; a non-api write is 403', () => {
     for (const p of ['/', '/index.html', '/operator', '/video-review.html', '/app.js', '/.well-known/fleetq', '/avatars/x.png', '/Colleague']) {
       expect(colleagueGateDecision(colleague, p, 'GET'), p).toEqual({ status: 302, location: '/colleague' })
@@ -302,6 +313,21 @@ describe('colleague login end to end', () => {
     expect(getKanbanCard('c-alice')!.status).toBe('waiting')
   })
 
+  it('a card id with capitals opens, moves and takes a comment; someone else\'s stays 404 (COLLEAGUEIDCASE1223)', async () => {
+    createKanbanCard({ id: 'UPPER1', title: 'Mine', assignee: 'alice' })
+    createKanbanCard({ id: 'UPPER2', title: 'Not mine', assignee: 'bob' })
+    const cookie = cookieFrom(await login('alice'))
+    expect((await http_('GET', '/api/board/cards/UPPER1', { cookie })).body.id).toBe('UPPER1')
+    expect((await http_('POST', '/api/board/cards/UPPER1/comments', { cookie, body: { content: 'on it' } })).status).toBe(200)
+    expect((await http_('POST', '/api/board/cards/UPPER1/move', { cookie, body: { status: 'waiting' } })).status).toBe(200)
+    expect(getKanbanCard('UPPER1')!.status).toBe('waiting')
+    expect((await http_('GET', '/api/board/cards/UPPER2', { cookie })).status).toBe(404)
+    expect((await http_('POST', '/api/board/cards/UPPER2/move', { cookie, body: { status: 'done' } })).status).toBe(404)
+    expect(getKanbanCard('UPPER2')!.status).toBe('planned')
+    // the id is not folded: another spelling is another card
+    expect((await http_('GET', '/api/board/cards/upper1', { cookie })).status).toBe(404)
+  })
+
   it('a colleague session closes its own card to done without evidence; the status event names the account', async () => {
     // Maintainer decision on #2929 (option a): a colleague session is a human writer, so the board's done-gate,
     // which holds an AGENT's close at testing (board-access.test.ts pins that side), does not hold it.
@@ -339,7 +365,7 @@ describe('colleague login end to end', () => {
     const cookie = cookieFrom(await login('alice'))
     const me = await http_('GET', '/api/colleague/me', { cookie })
     expect(me.status).toBe(200)
-    expect(me.body).toMatchObject({ username: 'alice', person: { id: 'alice', name: 'Alice', role: 'self' }, board_available: true })
+    expect(me.body).toMatchObject({ username: 'alice', person: { id: 'alice', name: 'Alice', role: 'self' }, board_available: true, require_project_due: false })
     const out = await http_('POST', '/api/colleague/logout', { cookie })
     expect(out.status).toBe(200)
     expect(out.headers['Set-Cookie']).toContain('Max-Age=0')

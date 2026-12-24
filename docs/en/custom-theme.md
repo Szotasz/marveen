@@ -10,8 +10,11 @@ without editing `web/style.css` (which an update would overwrite): one CSS file 
    `.env` and restart the dashboard. While it is off, the file below is never read. Turn it on only
    on an install where no other local process can write to the `store/` folder.
 1. Create `store/custom-theme.css` in the install (next to `store/claudeclaw.db`).
-2. Put one `[data-theme="custom"] { ... }` block in it that overrides the color tokens (list below).
-3. Reload the dashboard. The theme toggle at the bottom of the sidebar now cycles
+2. Make `/* marveen-custom-theme */` its first line, exactly as written here. It has to start at the
+   very first byte of the file: no space or empty line before it, and no BOM (save the file as UTF-8
+   without BOM). A file that starts with anything else is ignored, and the dashboard log says so once.
+3. Put one `[data-theme="custom"] { ... }` block under it that overrides the color tokens (list below).
+4. Reload the dashboard. The theme toggle at the bottom of the sidebar now cycles
    light -> dark -> custom (the custom state shows a palette icon). The choice is remembered in the
    browser like the light/dark one.
 
@@ -22,6 +25,7 @@ preference and returns to the custom theme if the file comes back.
 ## A minimal example
 
 ```css
+/* marveen-custom-theme */
 [data-theme="custom"] {
   color-scheme: dark;      /* native form controls and scrollbars */
   --theme-base: dark;      /* dark | light: see below */
@@ -83,6 +87,8 @@ selector.
   file. A symlink, a hard link (a file with a second name anywhere on the disk), a directory, an
   empty or a larger file is ignored exactly as if it were missing. The server opens the file once,
   checks it on the open descriptor and reads it from that same descriptor.
+- What it read is served only if it starts with the `/* marveen-custom-theme */` line, so another
+  file that ends up at this path is not served.
 - It is served at `/custom-theme.css` as `text/css`, public like `/style.css` (the login screen is
   themed too). Do not put anything secret in it.
 - Its content is not filtered. It is the owner's own file in the install's private `store/`, with

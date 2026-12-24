@@ -13,10 +13,12 @@ const m = vi.hoisted(() => ({
   sendGate: null as Promise<void> | null,
   voiceId: 'hangvonal' as string | null,
   frozen: false,
+  batchMinutes: 0,
 }))
 
 vi.mock('../db.js', () => ({ getPendingMessages: () => m.pending }))
-vi.mock('../delivery-order.js', () => ({ voiceChannelSenderId: () => m.voiceId }))
+// deliveryRank is the real one: the batch window's "any row above normal nudges at once" runs through it.
+vi.mock('../delivery-order.js', async (importActual) => ({ ...(await importActual<typeof import('../delivery-order.js')>()), voiceChannelSenderId: () => m.voiceId }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'fougynok-channels' }))
 vi.mock('../web/agent-process.js', () => ({
   sessionExistsOnHost: () => true,
@@ -33,7 +35,7 @@ vi.mock('../web/channel-monitor.js', () => ({ sendAlert: () => undefined }))
 vi.mock('../web/fleet-freeze.js', () => ({
   whileNotFrozen: (_label: string, fn: (...a: unknown[]) => unknown) => (...a: unknown[]) => (m.frozen ? undefined : fn(...a)),
 }))
-vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: () => 'hu' }))
+vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (k: string) => (k === 'INBOX_NUDGE_BATCH_MINUTES' ? m.batchMinutes : 'hu') }))
 vi.mock('../web/agent-text-lang.js', () => ({ agentFacingLang: () => 'hu' as const }))
 
 import * as W from '../web/inbox-nudge-watcher.js'
@@ -56,6 +58,7 @@ beforeEach(() => {
   m.sendGate = null
   m.voiceId = VOICE
   m.frozen = false
+  m.batchMinutes = 0
 })
 afterEach(() => {
   vi.clearAllTimers()
@@ -188,6 +191,33 @@ describe('no nudge storm', () => {
     await settle()
     expect(m.sends.length).toBe(1) // the body ran on its 20 s period, not an hour later
     clearInterval(iv)
+  })
+})
+
+describe('INBOX_NUDGE_BATCH_MINUTES at the tick: the setting reaches the 20 s body', () => {
+  const MIN = 60
+  it('B1 with 15 minutes, a normal row 10 minutes old is not typed, one 15 minutes old is', async () => {
+    m.batchMinutes = 15
+    m.pending = [row(5, 'tarsugynok', 10 * MIN)]
+    await W.runInboxNudgeTick()
+    expect(m.sends.length).toBe(0)
+    m.pending = [row(5, 'tarsugynok', 15 * MIN)]
+    await W.runInboxNudgeTick()
+    expect(m.sends.length).toBe(1)
+  })
+
+  it('B2 a row above normal (urgent, system) beside a young normal row nudges at once', async () => {
+    m.batchMinutes = 15
+    m.pending = [Object.assign(row(6, 'tarsugynok', 30), { urgent: 1 }),row(5, 'tarsugynok', 10 * MIN)]
+    await W.runInboxNudgeTick()
+    expect(m.sends.length).toBe(1)
+  })
+
+  it('B3 with the setting off (0) the same 10 minute old row is typed at once', async () => {
+    m.batchMinutes = 0
+    m.pending = [row(5, 'tarsugynok', 10 * MIN)]
+    await W.runInboxNudgeTick()
+    expect(m.sends.length).toBe(1)
   })
 })
 

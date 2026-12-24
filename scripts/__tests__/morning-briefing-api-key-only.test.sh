@@ -29,11 +29,13 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# TESTRANDOMDIRS1218: each case dir comes from mktemp -d, so two cases never share one. A random name could
+# repeat, and the later case read the earlier one's files (a stale stamp or claude-env).
 # run_case <dotenv extra lines> [caller key]
 # Sets RC, DIR; the stub writes $DIR/store/claude-env when it runs.
 run_case() {
   local extra="$1" caller_key="${2:-}"
-  DIR="$TMP/inst.$RANDOM"
+  DIR="$(mktemp -d "$TMP/inst.XXXXXX")" || { echo "FATAL: mktemp -d failed under $TMP" >&2; exit 1; }
   mkdir -p "$DIR/scripts/lib" "$DIR/store" "$DIR/bin"
   cp "$REPO/scripts/morning-briefing.sh" "$DIR/scripts/"
   cp "$REPO/scripts/lib/owner-chat.sh" "$REPO/scripts/lib/send-telegram.sh" "$REPO/scripts/lib/load-env.sh" "$DIR/scripts/lib/"
@@ -62,6 +64,7 @@ echo "morning-briefing: API key only (MORNTIMER2197)"
 # 1. Subscription token only: refused before the model call.
 run_case 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-subscription
 '
+DIR1="$DIR"
 if [ -f "$DIR/store/claude-env" ]; then fail "no key -> claude is never started"; else pass "no key -> claude is never started"; fi
 if [ "$RC" -ne 0 ]; then pass "no key -> non-zero exit ($RC)"; else fail "no key -> non-zero exit (got 0)"; fi
 assert_eq "no key -> the day is not stamped" "<none>" "$(cat "$DIR/store/.morning-last-sent" 2>/dev/null || echo '<none>')"
@@ -76,6 +79,7 @@ run_case 'ANTHROPIC_API_KEY=sk-ant-api-test
 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-subscription
 ANTHROPIC_AUTH_TOKEN=bearer-test
 '
+DIR2="$DIR"
 if [ -f "$DIR/store/claude-env" ]; then pass "key in .env -> the run starts"; else fail "key in .env -> the run starts"; fi
 assert_eq "key in .env -> claude gets the key" "ANTHROPIC_API_KEY=sk-ant-api-test" "$(grep '^ANTHROPIC_API_KEY=' "$DIR/store/claude-env" 2>/dev/null)"
 assert_eq "key in .env -> no CLAUDE_CODE_OAUTH_TOKEN reaches claude" "CLAUDE_CODE_OAUTH_TOKEN=<unset>" "$(grep '^CLAUDE_CODE_OAUTH_TOKEN=' "$DIR/store/claude-env" 2>/dev/null)"
@@ -84,6 +88,13 @@ assert_eq "key in .env -> no ANTHROPIC_AUTH_TOKEN reaches claude" "ANTHROPIC_AUT
 # 3. Key only in the caller's environment (a unit Environment= line, a shell).
 run_case '' 'sk-ant-api-caller'
 if [ -f "$DIR/store/claude-env" ]; then pass "key from the caller -> the run starts"; else fail "key from the caller -> the run starts"; fi
+
+# TESTRANDOMDIRS1218: a shared case dir would let a case pass on an earlier case's claude-env, so the three differ.
+if [ "$DIR1" != "$DIR2" ] && [ "$DIR2" != "$DIR" ] && [ "$DIR1" != "$DIR" ]; then
+  pass "every case ran in its own dir"
+else
+  fail "every case ran in its own dir ($DIR1 $DIR2 $DIR)"
+fi
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

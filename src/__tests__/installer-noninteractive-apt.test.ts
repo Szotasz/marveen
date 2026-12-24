@@ -182,11 +182,11 @@ describe('APTPROMPT802: the Linux installer can never stop on a dialog', () => {
     expect(executed).toEqual([])
   })
 
-  it('the nodesource setup script inherits the same signals', () => {
-    // It runs its own apt-get update/install inside, so it can hit the very same
-    // needrestart hook. `sudo -E` alone would depend on sudoers policy.
-    const line = LINUX.split('\n').find((l) => l.includes('sudo -E') && l.includes('bash -'))
-    expect(line).toBeDefined()
-    expect(line).toContain('$NONINTERACTIVE_ENV')
+  it('no NodeSource setup script is fetched or piped into a shell (ADMINPREREQNODEIMPL1218)', () => {
+    // The repository is added by the installer's own steps (nodesource_repo_add), whose apt calls go through
+    // apt_run like every other one. Before, setup_22.x ran as root through `sudo -E ... bash -`.
+    const code = LINUX.split('\n').filter((l) => !/^\s*#/.test(l))
+    expect(code.filter((l) => /setup_\d+\.x|deb\.nodesource\.com\/setup/.test(l))).toEqual([])
+    expect(code.filter((l) => /\|\s*(sudo\s+(-E\s+)?)?(\$NONINTERACTIVE_ENV\s+)?bash\s+-/.test(l))).toEqual([])
   })
 })

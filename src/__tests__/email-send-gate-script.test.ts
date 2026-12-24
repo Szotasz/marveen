@@ -1,10 +1,20 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, isSendInvocation, scriptRunSends } from '../../scripts/email-send-gate.mjs'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 // SCRIPTSENDGATE1020: the sub-agent hard gate recognised a Python sender only
 // by the file name send.py, so a self-written SMTP script under any other name
@@ -27,7 +37,7 @@ const TELETHON_SCRIPT = [
 ].join('\n')
 
 function workdir(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'script-send-gate-'))
+  const dir = trackTmp(mkdtempSync(join(tmpdir(), 'script-send-gate-')))
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
     writeFileSync(join(dir, name), body)
@@ -452,9 +462,12 @@ describe('a cd before the run, and a missing script (JSCDSEND1104, Bence 69475)'
     // controls: the cwd's own harmless script, a cd into a dir without a sender, a non-script run; and (Samu 69538)
     // the fail-closed forms without an address
     for (const cmd of ['python3 send.py', `cd ${cwd} && python3 send.py`, 'cd evil && ls', 'bun test', 'node --version',
-      'cd $DEST && python3 send.py', 'cd $DEST && python3 -m pkg.main', 'python3 missing.py',
-      'node missing.mjs']) {
+      'python3 missing.py', 'node missing.mjs']) {
       expect(scriptRunSends(cmd, cwd), cmd).toBe(false)
+    }
+    // MAILGATEBASHC1209: an undecidable cd is a send without an address too (a relative script or -m after it)
+    for (const cmd of ['cd $DEST && python3 send.py', 'cd $DEST && python3 -m pkg.main']) {
+      expect(scriptRunSends(cmd, cwd), cmd).toBe(true)
     }
     // ISSUE2582 TIGHTENING (Samu 72403): an undecidable script path is a send without an address too
     for (const cmd of ['python3 $S', 'node $X', 'D=$(pwd)/x; python3 $D/send.py']) {

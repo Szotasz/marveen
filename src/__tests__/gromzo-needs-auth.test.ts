@@ -7,8 +7,8 @@
 //   4. the respawns (GROMZONEEDSAUTHGUARDS1109): the step IN the pane command, right before claude, in the dashboard's
 //      built command (gromzoNeedsAuthPaneStep) and in channel-watchdog.sh / stuck-modal-guard.sh
 //      (scripts/gromzo-needs-auth-pane.sh); the two builders give the same group.
-import { describe, it, expect } from 'vitest'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, afterAll } from 'vitest'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -17,13 +17,23 @@ import {
 } from '../web/gromzo-needs-auth.js'
 import { buildMainSessionRespawnCmd, gromzoNeedsAuthPaneStep } from '../web/channel-monitor.js'
 
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 const REPO = join(__dirname, '..', '..')
 // The entry exactly as Claude Code 2.1.319 wrote it on the VPS (V31), next to another server's entry.
 const GZ = `"${GROMZO_NEEDS_AUTH_KEY}":{"timestamp":1794220943542,"id":"65ecf56c3f03424e"}`
 const OTHER = '"claude.ai Gmail":{"timestamp":1794000000000,"id":"0123456789abcdef"}'
 
 function dir(): string {
-  return mkdtempSync(join(tmpdir(), 'gz-needsauth-'))
+  return trackTmp(mkdtempSync(join(tmpdir(), 'gz-needsauth-')))
 }
 function put(d: string, body: string, mode = 0o600): string {
   const f = join(d, NEEDS_AUTH_CACHE_FILE)

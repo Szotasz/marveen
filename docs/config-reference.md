@@ -157,17 +157,60 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `OLLAMA_URL` | string | `http://localhost:11434` | Ollama API alap-URL | igen |
 | `MEMORY_IMPORT_CATEGORIZE_MODEL` | string | (üres) | Memória-import besoroló Ollama modellje (felülbírálás); üres = telepített `gemma4` felismerése, olyan híján minden warm | igen |
 | `MEMORY_CONTENT_FILTER_STRICT_COMMANDS` | boolean | `0` (ki) | A memória-tartalomszűrő szigorú parancs-szintaxis csoportja (curl http(s), bash -c, eval(, exec(, import subprocess, rm -rf) a memória POST/PUT/PATCH-en; ára: a parancsot csak idéző szöveg is 400-at kap | igen |
-| `CLI_INVENTORY_DIRS` | string | (üres) | Vesszővel elválasztott abszolút vagy `~/` kezdetű mappák, amelyek almappáiból a CLI-nyilvántartás (Kapcsolatok > CLI oldal, `GET /api/cli-inventory`) az eszközöket olvassa (almappánként egy `manifest.json`), legfeljebb 16, szóköz és `..` nélkül, pl. `~/printing-press/library`. Üresen (alapállapot) a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az ott talált `*-pp-cli` fájlokat a dashboard jogával elindítja (`agent-context` vagy `--help`, időkorláttal, tisztított környezettel): csak megbízható mappát adj meg. A futást csak a gazda dashboard-munkamenete indítja, más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépés), a közös ügynök-token nem, és a .env-sor nem érvényesül, mert aki átírja, az dönti el, mit futtat a dashboard. Lásd [cli-inventory](cli-inventory.md) | nem |
+| `CLI_INVENTORY_DIRS` | string | (üres) | Vesszővel elválasztott abszolút vagy `~/` kezdetű mappák, amelyek almappáiból a CLI-nyilvántartás (Kapcsolatok > CLI oldal, `GET /api/cli-inventory`) az eszközöket olvassa (almappánként egy `manifest.json`), legfeljebb 16, szóköz és `..` nélkül, pl. `~/printing-press/library`. Üresen (alapállapot) a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az ott talált `*-pp-cli` fájlokat a dashboard jogával elindítja (`agent-context` vagy `--help`, időkorláttal, tisztított környezettel): csak megbízható mappát adj meg. A futást a gazda dashboard-munkamenete indítja (`INTERNAL_APPROVALS=log` mellett a fő ügynök saját sessionje is), más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépés), a közös ügynök-token nem, és a .env-sor nem érvényesül, mert aki átírja, az dönti el, mit futtat a dashboard. Lásd [cli-inventory](cli-inventory.md) | nem |
 | `OSS_INVENTORY_NOTES_DIRS` | string | `research` | Vesszővel elválasztott mappanevek az ügynök mappáján belül, amelyek `*.md` kutatási jegyzeteiből az átvett nyílt forrású projektek leltára (Kapcsolatok oldal, `GET /api/opensource-inventory`) a csillagszámot és a mért előtte/utána hatást olvassa, pl. `research,kutatas`; csak sima mappanév (nincs `/`, nincs `..`) | nem |
 | `OSS_INVENTORY_OWN_OWNERS` | string | (üres) | Vesszővel elválasztott repó-tulajdonosnevek az átvett nyílt forrású projektek leltárához, pl. a saját GitHub-fiók(ok). A bejárás által elért, olvasható http(s)- vagy ssh-originű klónok a listán vannak, hacsak az origin-tulajdonosnevük nem szerepel az OSS_INVENTORY_OWN_OWNERS beállításban. A bejárás nem néz bele másik klónba, node_modules-ba, gyorsítótárakba, virtuális környezetekbe, kicsomagolt vendor-csomagokba és szimbolikus linkkel bekötött mappákba. A név a klón saját origin-címének első útvonal-tagja, bármelyik hoszton (a hosztot nem nézi); az egyező klónt, egy ilyen tulajdonosnál tartott, harmadik féltől származó forkot is, megszámolja (`summary.unlisted_clones`), nem listázza. A tulajdonjogot nem a telepítés remote-jaiból következteti ki. Az olvasható http(s)- vagy ssh-origin nélküli klónt megszámolja, nem listázza | nem |
-| `AGENT_EFFORT_LEVEL` | string | (üres) | Az ügynökök munkamenetének effort-szintje (`low`, `medium`, `high`, `max`). Üresen a dashboard nem nyúl hozzá. Egy szint minden ügynökre, vagy `név=szint` párok vesszővel, a `*` minden ügynök, a név szerinti pár erősebb (pl. `*=medium,uzemelteto=high`). Al-ügynöknél a projekt `settings.json` `effortLevel`-je és a config-gyökér `settings.json` `env.CLAUDE_CODE_EFFORT_LEVEL`-je kapja; a fő ágensnél csak a saját config-gyökér (`MAIN_AGENT_ISOLATED_CONFIG` / `MAIN_AGENT_CONFIG_DIR`), a közös `~/.claude` soha. A törlés nem veszi ki a beírt értéket: visszaállni a régi szint megadásával lehet | igen (az ügynök következő indításakor) |
+| `AGENT_EFFORT_LEVEL` | string | (üres) | Az ügynökök munkamenetének effort-szintje (`low`, `medium`, `high`, `xhigh`, `max`). Üresen a dashboard nem nyúl hozzá. Egy szint minden ügynökre, vagy `név=szint` párok vesszővel, a `*` minden ügynök, a név szerinti pár erősebb (pl. `*=medium,uzemelteto=high`). Al-ügynöknél a projekt `settings.json` `effortLevel`-je és a config-gyökér `settings.json` `env.CLAUDE_CODE_EFFORT_LEVEL`-je kapja; a fő ágensnél csak a saját config-gyökér (`MAIN_AGENT_ISOLATED_CONFIG` / `MAIN_AGENT_CONFIG_DIR`), a közös `~/.claude` soha. A háttér-munkásokra (heartbeat, memória-kivonat, ügynök-létrehozás, feladatbontás) csak a kifejezett `worker=szint` pár hat, az egy szint és a `*` nem (pl. `*=high,worker=low`). A törlés nem veszi ki a beírt értéket: visszaállni a régi szint megadásával lehet | igen (az ügynök következő indításakor) |
 
 **Registry -- Audit modul (részlet):**
 
 | Kulcs | Típus | Alapérték | Leírás | Újraindítás |
 |-------|-------|-----------|--------|-------------|
 | `AGENT_TOKENS` | boolean | `0` (ki) | Saját dashboard-token minden al-ügynöknek (`agents/<név>/.dashboard-token`), szerveroldali hatókörrel és azonosság-kötéssel; lásd `agens-azonositas-api.md` 8. fejezet | nem (az al-ügynök következő indításakor lép életbe) |
+| `AGENT_TOKENS_FOR` | szöveg | üres | Saját dashboard-token csak a felsorolt al-ügynököknek (név, vesszővel vagy szóközzel elválasztva). A listás ügynök érvényes saját token nélkül nem indul el. Módosítható a Beállítások oldalon gazda-belépéssel, vagy ügynökönként a gazda Gromzo-jóváhagyásával; a `.env` sora nem érvényesül; lásd `agens-azonositas-api.md` 8. fejezet | nem (az al-ügynök következő indításakor lép életbe) |
 | `SKILL_QUARANTINE` | boolean | `0` (ki) | Skill-karantén. Be: minden új vagy javított skill (javaslat, generálás, import) a gazda jóváhagyásáig vár. Ki (alapértelmezés): azonnal élesedik, a scan, a hash-kötés és egy auditsor (`store/skills-audit.jsonl`) mellett; ami a scan számára nem mutatható teljesen (például mert a találati lista elérte a felső korlátját), vagy amiben a scan erős mintát talál (hamisított címke vagy fejléc, utasítás-felülírás, láthatatlan Unicode, letöltött kód futtatása, hosszú kódolt blob), az jóváhagyásra vár. Kikapcsolni az API-n csak a dashboard-belépéssel lehet | nem |
+
+**Registry -- Biztonság modul (részlet):**
+
+| Kulcs | Típus | Alapérték | Leírás | Újraindítás |
+|-------|-------|-----------|--------|-------------|
+| `INTERNAL_APPROVALS` | string | `ask` | A szerveren és a gazda saját fiókján belül maradó lépések jóváhagyása. `ask`: minden ilyen lépés a gazda gombjára vár. `log`: gomb nélkül lefut, és egy sort hagy a tett-naplóban; a legtöbbet csak a fő ügynök saját sessionje kérheti így. A levél, poszt, komment, üzenet, fizetés, vendéges meghívó, külső megosztás, egy ütemezés `command` és `preCheck` mezője és egy Slack-app jogkörének bővítése mindkét értéknél gombot kér. `log`-ra csak a gazda állíthatja (dashboard-belépés), a .env-sor nem érvényesül. Lépésenként: [heartbeat-autonomy](heartbeat-autonomy.md) | nem |
+
+**Registry -- Ügynökök modul (részlet):**
+
+| Kulcs | Típus | Alapérték | Leírás | Újraindítás |
+|-------|-------|-----------|--------|-------------|
+| `MODEL_UPGRADE_NOTIFY` | boolean | `1` (be) | Egyszeri üzenet a gazdának a dashboard indulása után, ha egy al-ügynök régebbi Claude-modellen fut, mint amit a családjából a dashboard kínál | igen (a dashboard következő indításakor) |
+
+#### `MODEL_UPGRADE_NOTIFY`: jelzés újabb Claude-modellről
+
+Ha egy al-ügynöknél konkrét Claude-modell van rögzítve (például `claude-sonnet-4-6`), és a
+dashboard modellválasztójában ugyanabból a családból (Opus, Sonnet, Haiku, Fable) újabb is van,
+az ügynök kártyáján egy „↑ Sonnet 5.5” jelvény jelenik meg, a beállításaiban pedig a modellválasztó
+alatt egy sor „Átváltás” gombbal. A gomb csak kiválasztja az újabb modellt, a mentés a meglévő
+Mentés gombbal megy. Ha a telepített Claude CLI az újabb modellt még nem tudja elindítani, a jelzés
+ezt mondja, és gombot nem kínál; Telegram-üzenet ilyenkor nem megy, csak a CLI frissítése utáni
+első induláskor. Ha az újabb modell elveszítené a mostani 1M-es kontextust, a sor ezt is kimondja.
+
+Bekapcsolva (alapértelmezés) a dashboard indulása után két perccel egyetlen összesítő üzenet is
+megy a gazdának (`notifyOwner`, a tulajdonosi üzenetek nyelvén). Minden ügynök és új modell
+párosról csak egyszer szól: a már jelzett párokat a `store/model-upgrade-notified.json` tartja
+nyilván. Ha a küldés nem sikerül, nem jegyzi fel, és a következő induláskor újra próbálja. Ha később
+még újabb modell jelenik meg, arról ismét szól. A kapcsoló csak az üzenetet érinti, a kártya és a
+beállítások jelzését nem.
+
+Az az ügynök, amelyiknek a modellje „Mindig a legújabb Opus” vagy „Mindig a legújabb Sonnet”
+(`latest:opus`, `latest:sonnet` az `agent-config.json`-ban), magától követi a családot:
+minden indulásakor a legújabb olyan modellt kapja, amelyet a dashboard kínál és a telepített Claude
+CLI el tud indítani. Távoli gépen futó ügynöknél az ottani Claude CLI verziója számít; ha az nem mérhető,
+az ügynök a legutóbbi modelljén indul. Futás közben nem vált. Ha egy induláskor más modellt kapott, erről ugyanez a
+kapcsoló szerint megy üzenet, ügynökönként és váltásonként egy. Ha a használati limit miatt a
+modell-visszaváltás (fallback) átmenetileg másik modellre teszi, a beállítás megmarad, és utána
+visszatér rá.
+
+Nem kap jelzést a fő ügynök (a modellje a telepítés alapbeállítását követi), az öröklött (`inherit`)
+modellű, a modellprofilt használó, a Codex-motoros és az egyéni szolgáltatón futó ügynök. A „Mindig a legújabb” értéken álló
+ügynökökön kívül semmi nem vált át magától. Kikapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=0`, vagy a Beállítások oldalon.
 
 **Registry -- Heartbeat modul:**
 
@@ -206,6 +249,8 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `DISCORD_VOICE_END_SILENCE_MS` | int (min 500, max 5000) | `800` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_CONVERSATION_IDLE_S` | int (min 15, max 1800) | `120` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_MERGE_MS` | int (min 0, max 10000) | `2200` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_IN` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_DUCK_PCT` | int (min 0, max 100) | `25` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_JOIN_NOTICE` | egy sor, max 300 karakter, `{name}` | üres (beépített szöveg) | mind | igen (csatorna-indítás) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
@@ -444,8 +489,9 @@ felolvasó hang és a hangcsatorna-könyvtárak a `MARVEEN_VOICE_DIR` alá, alap
   felismerőig; másé nem is fogadódik.
 - Névkapu: csak az a mondat jut el az ágensig, amelyben elhangzik a neve (`DISCORD_VOICE_WAKE_WORD`, alapból a
   `BOT_NAME` első szava). A név beszélgetést nyit az illetővel: amíg nyitva van, a mondatai név nélkül is
-  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás szünetel: rövid hang (pl. „aha”) vagy szöveg nélküli
-  zaj után folytatódik, valódi közbeszólásnál leáll. A beszélgetést az ágens zárja, ha a
+  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás elhalkul (`DISCORD_VOICE_BARGE_DUCK_PCT`, alapból
+  25%), és csak akkor áll le, ha a leirat szót talál a beszédében; rövid hang (pl. „aha”) vagy szöveg nélküli zaj
+  (forgalom, ventilátor) után visszahangosodik. `DISCORD_VOICE_BARGE_IN=0`: a felolvasás alatti beszéd nem hat rá. A beszélgetést az ágens zárja, ha a
   beszélő a nevével elköszön (a megfogalmazást az ágens ítéli meg, nincs szólista), vagy magától zárul
   `DISCORD_VOICE_CONVERSATION_IDLE_S` másodperc csend után. Egy mondat `DISCORD_VOICE_END_SILENCE_MS` csendnél
   zárul, de ha a beszélő `DISCORD_VOICE_MERGE_MS` ezredmásodpercen belül folytatja, a darabok egy üzenetként mennek
@@ -674,7 +720,7 @@ Minden sub-ágens mappája gitignore-olt (`agents/` mappa), így a titkos kulcso
 | `agents/<name>/CLAUDE.md` | kézzel | Az ágens instrukciói és személyisége |
 | `agents/<name>/SOUL.md` | kézzel | Opcionális mélyebb személyiség-leíró |
 | `agents/<name>/avatar.png` | kézzel | Az ágens Telegram bot profilképe |
-| `agents/<name>/.dashboard-token` | automatikus (`AGENT_TOKENS=1`) | Az al-ügynök saját dashboard-tokenje (0600); a szerver ezzel csak az ügynök-API-t engedi |
+| `agents/<name>/.dashboard-token` | automatikus (`AGENT_TOKENS=1` vagy `AGENT_TOKENS_FOR`) | Az al-ügynök saját dashboard-tokenje (0600); a szerver ezzel csak az ügynök-API-t engedi |
 
 ### agent-config.json struktúra
 
@@ -701,6 +747,15 @@ A `memoryIsolation` mező (opcionális, alapértelmezés: kikapcsolva) az ágens
 Mikor kapcsold be: több-felhasználós (több megbízós) telepítésen, ágensenként, hogy az egyes megbízók memóriái ne szivárogjanak át egymáshoz. Egy-felhasználós telepítésen hagyd kikapcsolva: ott a közös MEMORY.md a flotta-szabályok szándékolt terítő-csatornája. Életbe lépés: az ágens következő (újra)indítása. Visszavonás: a mező törlése és az `agents/<név>/.git` stub eltávolítása. A fő ágensre nem alkalmazható (a dashboard el is rejti ott a kapcsolót).
 
 A `skillOverrides` mező (opcionális) az ágens saját Claude Code skill-listázása: skill-név -> `"name-only"` (név leírás nélkül, a skill hívható marad), `"user-invocable-only"` vagy `"off"`. Indításkor skill-név szerint fésülődik a közös `~/.claude/settings.json` `skillOverrides`-ára, ütközésnél az ágensé nyer. Írása: `PUT /api/agents/<név>` `{"skillOverrides": {...}}` (null törli); csak `"name-only"` értékkel a közös tokennel is, `"off"` vagy `"user-invocable-only"` értékkel tulajdonosi bejelentkezéssel. A fő ágensre nem vonatkozik. Új indításkor lép életbe.
+
+Az `extraPlugins` mező (opcionális) az ágens saját, nem-csatorna Claude Code pluginjei: `"<plugin>@<marketplace>"` azonosítók tömbje, pl. `"extraPlugins": ["shopify-ai-toolkit@claude-plugins-official"]`.
+- Indításkor ezek `true`-ra kerülnek az ágens izolált `settings.json`-jának `enabledPlugins`-ében, a közös `~/.claude/settings.json`-ból örökölt lista fölé. Mindez a csatorna-szűkítés után történik.
+- Erre azért van szükség, mert a saját `settings.json` `enabledPlugins`-e indításkor nem öröklődik. Ezért egy csak ennek az ágensnek futtatott `claude plugin install` bekapcsolása a következő indításkor elveszne.
+- Csatorna-plugin nem adható meg (telegram, slack-channel, discord, googlechat, teams, gromzo-channel), azt a csatorna-beállítás, illetve a Gromzo-beállítás dönti el. A tiltás a plugin nevére szól, bármelyik marketplace-ről jön: egy másik marketplace-ről telepített `telegram@...` ugyanaz a kód, és bekapcsolva a saját pollerét indítaná. Ha a mező hibás (nem tömb, rossz azonosító vagy csatorna-plugin), az egész mező figyelmen kívül marad, és a napló figyelmeztet.
+- A mező csak bekapcsol, telepíteni nem telepít. A plugint egyszer telepíteni kell az ágens config-mappájába: `CLAUDE_CONFIG_DIR=<agents/<név>/.claude-config> claude plugin install <id>`. Az ágens saját `installed_plugins.json`-ja ezt megőrzi.
+- Kikapcsolás: töröld az azonosítót a listából, és a következő indításkor kikapcsol.
+- Csak az izolált config-mappájú ágensekre hat: a saját `claudeConfigDir`-rel futó ágensre és a fő ágensre nem. Az írása az `agent-config.json` fájlban történik, a `PUT /api/agents/<név>` nem kezeli.
+- A pluginon belüli egyetlen skill nem kapcsolható ki ezzel. A `skillOverrides` a marketplace-ről telepített pluginek skilljeire nem hat: a Claude Code dokumentációja szerint ezeket csak a plugin egészével lehet ki- és bekapcsolni.
 
 ---
 
@@ -781,7 +836,7 @@ Nincs hozzá beállítás: mindkettő mindig be van kapcsolva. Részletek: [memo
 
 | Mi | Viselkedés |
 |----|------------|
-| Napló-tükör | Minden `POST /api/daily-log` bejegyzés egy `cold` tier-ű, `episodic` szektorú `memories` sort is létrehoz (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP] <szöveg>`, kulcsszó `napi-naplo, ÉÉÉÉ-HH-NN`), a kapcsolatot a `daily_log_memory` tábla tartja. A memória-tartalomszűrőn elbukó szöveg a naplóba ettől még bekerül, tükör nélkül (`memory_mirror: "skipped:content-filter"`). |
+| Napló-tükör | Minden `POST /api/daily-log` bejegyzés egy `cold` tier-ű, `episodic` szektorú `memories` sort is létrehoz (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP] <szöveg>`, kulcsszó `napi-naplo, ÉÉÉÉ-HH-NN`), a kapcsolatot a `daily_log_memory` tábla tartja. A memória-tartalomszűrőn elbukó szöveg a naplóba ettől még bekerül, tükör nélkül (`memory_mirror: "skipped:content-filter"`). Az opcionális `date` (`ÉÉÉÉ-HH-NN`, a mai vagy korábbi nap) egy pótolt bejegyzést és a tükrét arra a napra teszi; hibás, nem létező vagy jövőbeli dátum 400, soha nem csendes visszaesés a mai napra. Egy korábbi napra pótolt bejegyzés tükrének címkéje óraidő nélküli (`[Napló ÉÉÉÉ-HH-NN] <szöveg>`), mert az írás ideje egy másik napé. A címke és a kulcsszó a pótolt napot viszi, a tükör `created_at`-je viszont az írás ideje, ezért a memória-keresés dátumszűrője (`date=`, `since`/`until`) a pótolt bejegyzést az írás napján találja meg; a pótolt napra a `napi-naplo, ÉÉÉÉ-HH-NN` kulcsszó vagy a `GET /api/daily-log?date=` keres. A válasz `date` mezője a ténylegesen tárolt nap. |
 | Backfill | `npx tsx scripts/daily-log-backfill-memories.ts [--db <út>] [--apply]`. Alapból szárazon fut és nem ír semmit (csak olvasásra nyitja az adatbázist, migráció nélkül); `--apply` ír, idempotens. |
 | Dátumszűrő | `GET /api/memories?...&date=<kifejezés>` vagy `&since=ÉÉÉÉ-HH-NN&until=ÉÉÉÉ-HH-NN`, telepítési időzóna (`APP_TZ`) szerinti naptári napokra. SQL-ben, a LIMIT előtt, minden keresési ágban. Érvénytelen érték 400. A `X-Memory-Search` fejléc `date=<tól>..<ig>` mezője mutatja a használt tartományt. |
 | Relevancia | A hasonlósági küszöb (`MEMORY_VECTOR_MIN_MARGIN`, `MEMORY_VECTOR_BASELINE_MIN_ROWS`, `MEMORY_VECTOR_SMALL_CORPUS_MIN_SIMILARITY`) a dátumablakba eső jelöltekből számolódik; egy szűk ablak a kis-korpusz padlóra eshet. |
@@ -852,12 +907,15 @@ A főbb konfigurációs változók a launchd plist-ben (`~/Library/LaunchAgents/
 | `OWNER_NAME` | A tulajdonos neve (pl. "Jónás Gergő") |
 | `BOT_NAME` | A főágens neve (pl. "Jarvis") |
 | `VOICE_TRANSCRIBE_INBOUND` | `1` = a text módú ügynököknél is átirat készül a bejövő hangüzenetről (alapból ki; az ügynökönkénti `voice.transcribeInbound` felülírja). Lásd `voice.md` |
+| `MARVEEN_WHISPER_DEVICE` | A hangüzenet-átirat (faster-whisper) eszköze: `cpu` (alapból), `cuda` vagy `auto`. Ismeretlen értékre `cpu`. Lásd `voice.md` |
+| `MARVEEN_WHISPER_COMPUTE_TYPE` | A hangüzenet-átirat számítási típusa: `int8` (alapból) vagy a CTranslate2 egy másik neve (pl. GPU-n `int8_float16`). Ismeretlen értékre `int8`. Lásd `voice.md` |
 | `USAGE_LIMIT_NOTICE_ROUTE` | Hová menjen az ütemező usage-limit jelzése: `both` (alapból) = a gazda privát chatje (a képernyő-sorral) ÉS a fő ágens üzenetsora (képernyő-szöveg nélkül), `owner` = csak a gazda chatje, `main` = csak a fő ágens (ha az üzenet nem írható be, a gazda chatje). Ha maga a fő ágens fogyott ki, a gazda chatjébe megy. Azonnal hat. A `main` értéket csak a gazda állíthatja be (felülírás-kulcs); a `.env`-ben álló `main` nem hat, az `owner` igen. |
 | `PERMISSION_ALERT_MARKS` | Mikor szóljon a figyelő egy megválaszolatlan engedélykérő dialógusról: vesszővel elválasztott időpontok a dialógus megjelenésétől (alapból `15m,30m,1h,2h,8h,24h`; egy al-ügynök kérdéséről a fő ügynök azonnal üzenetet kap, a gazda az első időponttól; `s`/`m`/`h`/`d`, a puszta szám perc). Az utolsó érték egyben az ismétlési idő; a `0` első értékként azonnali jelzés. Értelmezhetetlen értéknél az alapértelmezés marad, naplózva |
 | `WEB_ONLY` | `true` = minden háttér-szolgáltatás ki (ütemező, router, monitorok, worker-előindítás). **Csak a folyamat környezetéből hat** (`WEB_ONLY=true node dist/index.js`); a `.env`-be írva hatástalan, mert nincs dotenv |
 | `MARVEEN_ALLOW_SECOND_INSTANCE_SERVICES` | Egy második példány (git worktree, ideiglenes mappában álló klón) WEB_ONLY nélkül sem futtat háttér-szolgáltatást, mert az ütemezője a globális ütemezett feladatokat az élő sessionökbe lőné. `1` = mégis fusson (szándékos teszt-példány), és ezt indításkor figyelmeztetésként naplózza. **Csak a folyamat környezetéből hat**, mint a `WEB_ONLY`. Második példánynak a git worktree és az ideiglenes mappában (`/tmp`, `/private/tmp`, `/var/folders`, az OS tmpdir) álló klón számít: egy ezeken KÍVÜLI sima `git clone` telepítésnek számít, ott a szolgáltatások futnak, tehát ott a `WEB_ONLY=true` a védelem |
-| `MARVEEN_CODEX_SANDBOX` | A dashboard a Codex-motoros ágens indításakor adja át az indítónak (`scripts/codex-agent.sh`), amely ebből állítja össze a codex CLI sandbox-profilját. Értéke az ágens `agent-config.json`-jének `engine` beállításához tartozó `codexSandbox` mező: `full-access` (alapértelmezés) vagy `relay` (a dashboard-hívások ilyenkor a sandboxon kívüli relay-démonon át mennek). **Nem kézzel állítandó**: a start mindig a beállított profilt írja bele (a folyamatörökölt értéket felülírja), ismeretlen értéknél az indítás hibával megáll |
-| `MARVEEN_RELAY_DIR` | A `relay` sandbox-profilú Codex-ágens dashboard-shimje (`scripts/codex-relay/mcp-shim.mjs`) ebből a könyvtárból dolgozik: minden dashboard-hívás kérése fájlba íródik ide (`store/codex-relay/<ágensnév>/requests/`), és a sandboxon kívül futó relay-démon válaszol rájuk, így a sandboxban nem landol dashboard-token. A dashboard a generált codex-konfig `mcp_servers.marveen-dashboard.env` blokkjában állítja be, kézzel nem kell |
+| `MARVEEN_CODEX_SANDBOX` | A dashboard a Codex-motoros ágens indításakor adja át az indítónak (`scripts/codex-agent.sh`), amely ebből állítja össze a codex CLI sandbox-profilját. Értéke az ágens `codexSandbox` beállítása a `store/agent-engine-boundary.json`-ból (ezt csak a dashboard írja; az ágens saját `agent-config.json`-ja nem dönti el): `full-access` vagy `relay` (a dashboard-hívások ilyenkor a sandboxon kívüli relay-démonon át mennek). Egy új Codex-ügynök a gazda-belépéssel létrehozva `full-access`, hacsak nem `relay`-t kér; gazda-belépés nélkül (az első futás tokenjével) létrehozva `relay`. A meglévő ügynök a tárolt profilját tartja (CODEXOPEN1214). **Nem kézzel állítandó**: a start mindig a beállított profilt írja bele (a folyamatörökölt értéket felülírja), ismeretlen értéknél az indítás hibával megáll |
+| `MARVEEN_CODEX_BIN` | A Codex-motoros ágens indítója (`scripts/codex-agent.sh`) és a Codex-belépés ezt a codex binárist használja. Ha nincs beállítva, a dashboard a saját telepítését adja át (`.codex-cli/` a telepítés gyökerében), ha az megvan, különben a PATH-on talált `codex`-et (CODEXINSTALL1214). A saját telepítést az ágens-űrlap Codex-motor választásakor teszi fel vagy frissíti: `npm ci --ignore-scripts` a `scripts/codex-cli/` rögzített package.json-jából és package-lock.json-jából (verzió és integrity-hash), rendszergazdai jog nélkül, csak dashboard-belépéssel. Ha a gazda beállítja, az ő értéke érvényes, és a dashboard nem telepít |
+| `MARVEEN_RELAY_DIR` | A `relay` sandbox-profilú Codex-ágens dashboard-shimje (`scripts/codex-relay/mcp-shim.mjs`) ebből a könyvtárból dolgozik: minden dashboard-hívás kérése fájlba íródik ide (`store/codex-relay/<ágensnév>/requests/`), és a sandboxon kívül futó relay-démon válaszol rájuk, így a sandboxban nem landol dashboard-token. A dashboard a generált codex-konfig `mcp_servers.marveen-dashboard.env` blokkjában állítja be, kézzel nem kell. A shim-bejegyzés akkor kerül a konfigba, ha az ágens `.mcp.json`-ja megnevezi a `marveen-dashboard` szervert, vagy ha az ágensnek `gromzo: true` van: a Gromzo-válasz (`marveen_gromzo_reply`) csak a shimen át megy ki. Egy korábban shim nélkül generált seat-konfigba a következő induláskor kerül be (CODEXGROMZOREPLY1214). A shim-bejegyzésben a `default_tools_approval_mode = "approve"` sor is ott áll: nélküle a Codex (0.177.4-en mérve) az `approval_policy = "never"` miatt minden shim-hívást megtagad. Egy e sor nélkül generált régebbi shim-bejegyzés a következő induláskor kapja meg, ha a fájlban pontosan a régebbi generált alak áll. Egy `full-access` ágens `gromzo: true` mellett ugyanezt a shim-bejegyzést kapja `marveen-dashboard` szerverként, a többi örökölt szervere mellé (az azonos nevű örökölt bejegyzés helyére), és neki is elindul a relay-démon és a Gromzo-bridge (CODEXOPEN1214). Az az ágens, amelynek csatornája a saját Telegram-botja, mindkét profilban ugyanezt a shim-bejegyzést és a relay-démont kapja, mert a válaszai (`marveen_telegram_reply`) csak a shimen át mennek ki; egy a csatorna előtt generált seat-konfig a következő induláskor kapja meg (CODEXTGREPLY1216). Full-access módban a shim nem véd tokent: az ágens a dashboard felhasználójaként maga is olvashatja. Ott a shim csak a válasz útja, ugyanazokkal a válasz-ellenőrzésekkel |
 | `MARVEEN_SPAWN_BROKER` | A dashboard a négy központi tmux-segédhívását egy kis spawn broker folyamaton keresztül végzi, így nem a dashboard főfolyamata indítja el az egyes tmux-gyerekfolyamatokat. `off` = a broker nem indul el, minden ilyen hívás közvetlenül a dashboard folyamatából fut, ahogy a broker bevezetése előtt (hibaelhárításhoz vagy visszalépéshez hasznos). Bármely más értéknél vagy beállítás nélkül a brokert használja. **Csak a folyamat környezetéből hat**, mint a `WEB_ONLY`; a `.env`-be írva hatástalan, mert nincs dotenv. A broker indulásakor olvasódik be, ezért a módosításához újra kell indítani a dashboardot |
 | `MXD_DASH_SOCK` | A marveen-mxd dash.sock útja. **Fordítva: csak a `.env` fájlból olvasódik** (hívásonként), a folyamat környezetéből nem; nélküle a platform-alapértelmezett, éles socket. Teszt-példánynál a saját `.env`-jébe írd |
 

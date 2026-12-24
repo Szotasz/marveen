@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   vault: new Map<string, string>(),
   agents: ['geri', 'dani'],
   agentTokens: false,
+  listed: [] as string[],
 }))
 
 vi.mock('../web/vault.js', async (orig) => ({
@@ -19,7 +20,7 @@ vi.mock('../web/vault.js', async (orig) => ({
   listSecrets: () => [...h.vault.keys()].map((id) => ({ id, label: id, createdAt: '', updatedAt: '' })),
 }))
 vi.mock('../web/agent-config.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-config.js')>()), listAgentNames: () => [...h.agents] }))
-vi.mock('../web/agent-tokens.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-tokens.js')>()), agentTokensEnabled: () => h.agentTokens }))
+vi.mock('../web/agent-tokens.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-tokens.js')>()), agentTokenMode: (name: string) => (h.listed.includes(name) ? 'listed' : h.agentTokens ? 'fleet' : 'off') }))
 
 const { initDatabase, getDb } = await import('../db.js')
 const { tryHandleDesktops } = await import('../web/routes/desktops.js')
@@ -61,6 +62,7 @@ beforeEach(() => {
   getDb().exec('DELETE FROM desktops; DELETE FROM desktop_leases; DELETE FROM action_log')
   h.vault.clear()
   h.agentTokens = false
+  h.listed = []
   desktopDeps.now = () => Date.UTC(2026, 11, 9, 8, 0, 0)
   desktopMcpDeps.sync = () => []
   // Nothing leaves the test: a call that gets this far is answered here.
@@ -92,6 +94,17 @@ describe('F: with per-agent tokens on, a claimed name is not an identity', () =>
     expect((await call('GET', '/api/desktops', claims('geri'))).json().desktops).toEqual([])
     const own = await call('GET', '/api/desktops', ownToken('geri'))
     expect(own.json().desktops.map((d: { id: string }) => d.id)).toEqual(['desk-1'])
+  })
+
+  it('AGENT_TOKENS_FOR: a claimed name does not speak for an agent on the list; its own token does, and another agent is as before', async () => {
+    await create()
+    h.listed = ['geri']
+    const claimed = await call('POST', '/api/desktops/desk-1/lease', claims('geri'), {})
+    expect([claimed.status, claimed.json().code]).toEqual([403, 'agent_token_required'])
+    expect((await call('GET', '/api/desktops', claims('geri'))).json().desktops).toEqual([])
+    expect((await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), {})).status).toBe(201)
+    h.listed = ['someone-else']
+    expect((await call('GET', '/api/desktops', claims('geri'))).json().desktops.map((d: { id: string }) => d.id)).toEqual(['desk-1'])
   })
 
   it('AGENT_TOKENS off (the default): the claim still works, as before', async () => {

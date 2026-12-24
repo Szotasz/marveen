@@ -1,6 +1,8 @@
-import { CHANNEL_TOKEN_UNSET, codexRelayDir } from './agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLaunchFilePath, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
+import { codexBinForLaunch } from './codex-cli.js'
+import { engineBoundaryPendingError } from './agent-engine-boundary.js'
 import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync, openSync, fstatSync, readSync, closeSync, fchmodSync, constants, constants as fsConstants } from 'node:fs'
-import { encodeClaudeProjectDir, projectDirHasSession } from '../claude-project-dir.js'
+import { encodeClaudeProjectDir, latestSession, projectDirHasSession } from '../claude-project-dir.js'
 import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { execFile, execFileSync, spawn } from 'node:child_process'
@@ -11,6 +13,7 @@ import { makeLazyBinResolver } from '../platform.js'
 import { logger } from '../logger.js'
 import {
   paneLooksIdle,
+  paneStateConsideringCodexGhost,
   decideSubmitFollowup,
   shouldClearTruncatedPreamble,
   detectsPastePlaceholder,
@@ -37,6 +40,7 @@ import {
   devChannelsAcceptKeys,
   detectsBlockingMenu,
   typedTailEchoed,
+  TYPED_ECHO_TAIL_CHARS,
   detectsHeldPeerMessage,
   type FirstRunGateKind,
 } from '../pane-state.js'
@@ -44,7 +48,10 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
+import { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
+import { startTelegramCodexBridge, stopTelegramCodexBridge } from './telegram-codex-bridge.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentExtraPlugins, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -64,13 +71,14 @@ import {
 import { readClaudePlansState } from './claude-plans-state.js'
 import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
-import { atomicWriteFileSync, writeMcpJsonFile, tightenMcpJsonMode } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
 import { paneTyped } from './pane-text.js'
 import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } from './session-send-lock.js'
 import {
   buildTmuxInvocation,
   buildSshExec,
+  buildRemoteClaudeProbe,
   buildRemoteLaunchCommand,
   buildContinueProbeCommand,
   buildRemoteTranscriptMtimeCommand,
@@ -85,11 +93,13 @@ import {
 } from './ssh-tmux.js'
 import { parseTelegramToken } from './telegram.js'
 import { getProvider, getProviderType, channelStateDir, providerCapabilities, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
-import { CODE_MODE_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, decideContinueFlag, readContinueOptOut, verifyContinueLaunch } from './channel-continue-policy.js'
+import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, resolvedProjectsRoot, verifyContinueLaunch } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
-import { measureClaudeCliVersion } from './claude-cli-version.js'
+import { measureClaudeCliVersion, remoteClaudeCliVersion } from './claude-cli-version.js'
+import { connectorsHuTokenLaunchEnv } from './connectors-hu-token-env.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
 import { launchableInstallDefault } from './default-model-guard.js'
+import { notifyLatestModelSwitch, settleLatestModelForStart } from './latest-model-notify.js'
 import { getClaudePidForSession, probeChannelPluginLiveness } from '../channel-coordinator/liveness.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, STORE_DIR, PROJECT_ROOT, SUBAGENT_INBOX_TEE, FLEET_PYTHON_VENV } from '../config.js'
 import { fleetVenvBin } from '../fleet-venv.js'
@@ -111,8 +121,9 @@ import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInher
 import { isSingleLineEnvValue, readEnvFile } from '../env.js'
 import { loadProfileTemplate, decideStartProfile, profileWantsThinChiefHandoff, type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile } from './agent-team.js'
-import { dashboardTokenPathFor, helperTokenEnv, syncAgentTokenOnStart } from './agent-tokens.js'
+import { agentTokenMode, dashboardTokenPathFor, helperTokenEnv, prepareAgentToken, syncAgentTokenOnStart } from './agent-tokens.js'
 import { agentVendorHostsEnv } from './agent-egress-env.js'
+import { ensureSharedRulesSection } from './shared-rules-section.js'
 import { scaffoldAgentDir, enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureTimeHandlingSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, agentEffortLevel, setEffortEnv } from './agent-scaffold.js'
 import { packageStartRefusal, reportPackageLayersAtStart, prepareFallbackClaudeMd } from './agent-package/install.js'
 import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
@@ -151,6 +162,7 @@ import { exactTmuxTarget, sessionOfTmuxTarget } from '../tmux-target.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { isOpenRouterOneMillionModel } from '../context-guard.js'
 import { disallowedToolList } from '../config-registry.js'
+export { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 export { CHANNEL_PLUGIN_IDS }
 
 // Pure: compute the enabledPlugins map for a sub-agent so that exactly its own
@@ -465,7 +477,7 @@ export function countSameProviderChannelContenders(startingName: string): number
       .map((n) => ({
         provider: resolveAgentProvider(n),
         running: n === startingName || agentRunState(n) === 'running',
-        hasChannel: agentHasChannel(n),
+        hasChannel: agentHasChannel(n) && !codexTelegramChannel(n),
       })),
   )
 }
@@ -588,7 +600,14 @@ function maybeAlertSharedConfigCollision(name: string): void {
 //
 // Consequence for a fresh agent: no `projects` entry is provisioned, and Claude Code
 // creates its own inside the isolated config dir. That is the intended end state.
-const ISOLATED_CONFIG_SKIP = new Set(['settings.json', 'plugins', '.credentials.json', 'projects'])
+//
+// `.claude.json` is skipped for the same reason (ISOCLAUDEJSONKEEP1223): it is the
+// agent's OWN state file (oauthAccount of an own-credential login, numStartups,
+// projects trust flags), seeded below from a COPY of ~/.claude.json when absent. Left
+// out of this set, every spawn deleted the real file and symlinked the 8-key
+// ~/.claude/.claude.json in its place; measured 2026-12-23 on a main agent logged in
+// with its own account: 68 keys -> 19, oauthAccount gone, at a dashboard restart.
+const ISOLATED_CONFIG_SKIP = new Set(['settings.json', 'plugins', '.credentials.json', 'projects', '.claude.json'])
 
 // The isolated dir must carry no Anthropic credential, but on Linux Claude Code
 // also keeps remote MCP servers' OAuth tokens in that same .credentials.json.
@@ -676,11 +695,12 @@ export function ensureIsolatedChannelConfigDir(
 // ROTATING macOS Keychain OAuth session, or (Linux) the shared
 // ~/.claude/.credentials.json, which self-refreshes on its own ~8h cycle --
 // either way, a periodic-401 risk: the refresh can hit a transient error and
-// never retry, and Claude Code prefers an on-disk .credentials.json over an
-// otherwise-valid CLAUDE_CODE_OAUTH_TOKEN env var (claude-credentials-guard.ts),
-// so a stale file wins even with a live token sitting right next to it
-// (confirmed root cause of the 2026-07-23 marveen-channels silent outage,
-// PLAN.md GAP 1). The isolated sub-agents, which authenticate from the
+// never retry. At the 2026-07-23 marveen-channels silent outage (PLAN.md GAP 1)
+// a stale file was seen to win over a live CLAUDE_CODE_OAUTH_TOKEN env var
+// (claude-credentials-guard.ts). Measured since, the env token wins next to an
+// expired file (2.1.294, 2.1.354; AUTHRULEREASON1223) and next to a login
+// answered by a fake Keychain command (2.1.356, `claude -p`;
+// AUTHEXPIREDSTART1223). The isolated sub-agents, which authenticate from the
 // long-lived fleet setup-token via an isolated CLAUDE_CONFIG_DIR carrying no
 // .credentials.json at all, never hit this. This gives the main agent the SAME
 // isolated CLAUDE_CONFIG_DIR as the sub-agents so it too authenticates from
@@ -1056,8 +1076,22 @@ function writeJsonAtomic(path: string, value: unknown, opts: { groupShared?: boo
   try { mode = statSync(path).mode & 0o777 } catch { /* new file -> see above */ }
   if (opts.groupShared) mode |= 0o060
   const tmp = `${path}.tmp-${process.pid}`
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode })
+  // Always a file made here and now (AGENTCFGLINK1224).
+  rmSync(tmp, { force: true })
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode, flag: 'wx' })
   renameSync(tmp, path)
+}
+
+// AGENTCFGLINK1224: in a per-user agent's (runAsUser) config dir the router works on that agent's own regular files only,
+// never through a link. A same-user agent keeps the behaviour it had.
+export function dropAgentConfigLinks(cfg: string, name: string): void {
+  const own = ['settings.json', '.claude.json', INHERITED_MCP_FILE, 'plugins', 'plugins/known_marketplaces.json', 'plugins/installed_plugins.json']
+  // A parent comes before what is in it.
+  for (const path of [cfg, ...own.map((entry) => join(cfg, entry))]) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue
+    rmSync(path, { force: true })
+    logger.warn({ name, path }, 'isolated-config: dropped an unexpected link in a per-user agent\'s config dir (AGENTCFGLINK1224)')
+  }
 }
 
 // MCPWRITEGATE1104 D4: which servers of an isolated .claude.json the dashboard copied from the shared config. Kept in
@@ -1067,9 +1101,9 @@ export const INHERITED_MCP_FILE = '.marveen-mcp-inherited.json'
 // Seeded into every agent before the provenance file existed, with a "/" root: removable without a record.
 const LEGACY_INHERITED_MCP_NAMES = new Set(['Filesystem'])
 
-function readInheritedMcpNames(cfgDir: string): Set<string> {
+function readInheritedMcpNames(cfgDir: string, perUser: boolean): Set<string> {
   try {
-    const parsed = JSON.parse(readFileSync(join(cfgDir, INHERITED_MCP_FILE), 'utf-8')) as { servers?: unknown }
+    const parsed = JSON.parse(readAgentConfigFile(join(cfgDir, INHERITED_MCP_FILE), perUser)) as { servers?: unknown }
     return new Set(Array.isArray(parsed.servers) ? parsed.servers.filter((x): x is string => typeof x === 'string') : [])
   } catch {
     return new Set()
@@ -1176,7 +1210,7 @@ function reconcileMcpServers(
   // filesystem server, which the pre-provenance seeds copied into every agent with a "/" root.
   const removed: string[] = []
   if (name !== MAIN_AGENT_ID && cfgDir) {
-    const inherited = readInheritedMcpNames(cfgDir)
+    const inherited = readInheritedMcpNames(cfgDir, perUser)
     const before = inherited.size
     for (const key of Object.keys(own)) {
       const provable = inherited.has(key) || LEGACY_INHERITED_MCP_NAMES.has(key)
@@ -1312,7 +1346,7 @@ export function sharedEnvAuthKeysCopiedTo(name: string): string[] {
   if (!shared.length) return []
   let own: unknown
   try {
-    own = (JSON.parse(readFileSync(join(cfg, 'settings.json'), 'utf-8')) as { env?: unknown }).env
+    own = (JSON.parse(readAgentConfigFile(join(cfg, 'settings.json'), readAgentRunAsUser(name) != null)) as { env?: unknown }).env
   } catch {
     return []
   }
@@ -1333,12 +1367,16 @@ const OWN_CONFIG_DIR_STRIPPED_KEYS = ['hooks', 'disableAllHooks'] as const
 // when the file was rewritten.
 export function stripHookKeysFromOwnConfigDir(name: string, configDir: string): boolean {
   const own = agentIsolatedConfigDir(name)
+  const perUser = readAgentRunAsUser(name) != null
+  // A configured dir skips provisioning, so the own dir's links are dropped here, before the real paths are compared
+  // (AGENTCFGLINKB1224).
+  if (perUser) dropAgentConfigLinks(own, name)
   let same = false
   try { same = realpathSync(configDir) === realpathSync(own) } catch { same = false }
   if (!same) return false
   const path = join(own, 'settings.json')
   let parsed: unknown
-  try { parsed = JSON.parse(readFileSync(path, 'utf-8')) } catch { return false }
+  try { parsed = JSON.parse(readAgentConfigFile(path, perUser)) } catch { return false }
   if (!isPlainObject(parsed)) return false
   const dropped = OWN_CONFIG_DIR_STRIPPED_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(parsed, k))
   if (dropped.length === 0) return false
@@ -1364,6 +1402,8 @@ function provisionIsolatedConfigDir(
   try {
     const realClaude = join(homedir(), '.claude')
     if (!existsSync(realClaude)) return null
+    const perUserAgent = readAgentRunAsUser(name) != null
+    if (perUserAgent) dropAgentConfigLinks(cfg, name)
     mkdirSync(cfg, { recursive: true })
 
     // 1. Symlink every top-level ~/.claude entry except the ones we own or that
@@ -1376,7 +1416,6 @@ function provisionIsolatedConfigDir(
     // consent flag the provisioner just stamped is gone -- which is exactly how
     // an otherwise correctly authenticated agent lands on the login picker
     // (measured on korall, 2026-08-19). It needs a REAL file of its own here.
-    const perUserAgent = readAgentRunAsUser(name) != null
     // Defensively drop the Anthropic credential from a .credentials.json that
     // an older build may have symlinked/copied here, so the env-var token is
     // the only auth source. Claude Code also keeps remote MCP servers' OAuth
@@ -1456,6 +1495,14 @@ function provisionIsolatedConfigDir(
     // case -- they are its channels, and forcing them false is what silently
     // kills the second bot on every restart.
     for (const pid of extraPluginIds) scopedPlugins[pid] = true
+    // AGENTEXTRAPLUGINS1218: the agent's own non-channel plugins (agent-config.json extraPlugins). The own
+    // enabledPlugins below is never inherited, so this list is the only way an agent-only plugin stays on across
+    // restarts. Channel ids are refused by the reader, so this cannot undo the channel scope above.
+    const ownExtraPlugins = readAgentExtraPlugins(name)
+    if (ownExtraPlugins) {
+      for (const pid of ownExtraPlugins) scopedPlugins[pid] = true
+      logger.info({ name, plugins: ownExtraPlugins }, 'isolated-config: enabled the agent\'s extraPlugins')
+    }
     settings.enabledPlugins = scopedPlugins
     // Keys the isolated file already carries that the shared file never
     // mentions must SURVIVE this rewrite. The rewrite runs on every main-agent
@@ -1488,7 +1535,7 @@ function provisionIsolatedConfigDir(
     const ownSettingsPath = join(cfg, 'settings.json')
     if (existsSync(ownSettingsPath)) {
       try {
-        const own = JSON.parse(readFileSync(ownSettingsPath, 'utf-8')) as unknown
+        const own = JSON.parse(readAgentConfigFile(ownSettingsPath, perUserAgent)) as unknown
         // A JSON array or `null` parses fine but is not a settings object;
         // spreading one would invent numeric keys instead of failing.
         if (isPlainObject(own)) {
@@ -1565,7 +1612,10 @@ function provisionIsolatedConfigDir(
     }
     const sharedKnown = join(sharedPlugins, 'known_marketplaces.json')
     if (existsSync(sharedKnown)) {
-      writeFileSync(join(pluginsDir, 'known_marketplaces.json'), readFileSync(sharedKnown, 'utf-8'))
+      const known = readFileSync(sharedKnown, 'utf-8')
+      const ownKnown = join(pluginsDir, 'known_marketplaces.json')
+      if (perUserAgent) atomicWriteFileSync(ownKnown, known, { mode: 0o660 })
+      else writeFileSync(ownKnown, known)
     }
     // Seed installed_plugins.json with every project-scoped install re-pointed at
     // THIS agent's cwd, so the channel plugin is registered for this project from
@@ -1602,7 +1652,7 @@ function provisionIsolatedConfigDir(
         let own: Reg | null = null
         if (existsSync(ownInstalled)) {
           try {
-            const parsed = JSON.parse(readFileSync(ownInstalled, 'utf-8')) as Reg
+            const parsed = JSON.parse(readAgentConfigFile(ownInstalled, perUserAgent)) as Reg
             if (isPlainObject(parsed)) own = parsed
           } catch { own = null /* torn/garbage: reseed from shared */ }
         }
@@ -1651,6 +1701,19 @@ function provisionIsolatedConfigDir(
       const perUser = readAgentRunAsUser(name) != null
       const dotClaude = join(cfg, '.claude.json')
       const sharedDot = join(homedir(), '.claude.json')
+      // ISOCLAUDEJSONKEEP1223: an install provisioned before .claude.json joined
+      // ISOLATED_CONFIG_SKIP still holds the old symlink to ~/.claude/.claude.json,
+      // and every Claude Code write would keep landing in that shared file. Turn it
+      // into a real file with the content it points at now (nothing is lost), so
+      // the branch below works on the agent's own copy from here on. A per-user
+      // agent starts with a fresh file instead (AGENTCFGLINK1224).
+      if (lstatSync(dotClaude, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        let linked: unknown = null
+        if (!perUser) try { linked = JSON.parse(readFileSync(dotClaude, 'utf-8')) } catch { /* dangling or unparseable */ }
+        rmSync(dotClaude, { force: true })
+        if (isPlainObject(linked)) writeJsonAtomic(dotClaude, linked, { groupShared: perUser })
+        logger.info({ name, kept: isPlainObject(linked) }, 'isolated-config: .claude.json symlink replaced by a real file')
+      }
       if (!existsSync(dotClaude)) {
         let seed: Record<string, unknown> = { hasCompletedOnboarding: true }
         let notInheritedOnSeed: string[] = []
@@ -1681,7 +1744,7 @@ function provisionIsolatedConfigDir(
         }
       } else {
         try {
-          const cur = JSON.parse(readFileSync(dotClaude, 'utf-8')) as Record<string, unknown>
+          const cur = JSON.parse(readAgentConfigFile(dotClaude, perUser)) as Record<string, unknown>
           let dirty = false
           if (cur.hasCompletedOnboarding !== true) {
             cur.hasCompletedOnboarding = true
@@ -1819,11 +1882,12 @@ export function stampProjectTrustForDir(
   dotClaudePath: string,
   projectDir: string,
   toplevel: string | null = installRootTrustKey(),
+  perUser = false,
 ): boolean {
   try {
     let data: Record<string, unknown> = {}
     if (existsSync(dotClaudePath)) {
-      data = JSON.parse(readFileSync(dotClaudePath, 'utf-8')) as Record<string, unknown>
+      data = JSON.parse(readAgentConfigFile(dotClaudePath, perUser)) as Record<string, unknown>
     }
     const dirs = new Set<string>([projectDir])
     try { dirs.add(realpathSync(projectDir)) } catch { /* dir may not resolve yet */ }
@@ -1880,7 +1944,7 @@ export function stampProjectTrustForDir(
 // (empirically verified from the 2.1.222 binary: `function Jne(e){return
 //  e.trim().slice(-20)}`). Pre-seeding this entry before spawn makes the CLI
 // treat the key as already approved. Idempotent; atomic 0600 write.
-export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string): boolean {
+export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string, perUser = false): boolean {
   const suffix = apiKey.trim().slice(-20)
   if (!suffix) return false
   try {
@@ -1889,7 +1953,7 @@ export function stampCustomApiKeyApproval(dotClaudePath: string, apiKey: string)
     // flags and its local-scope MCP servers (credentials included), and the
     // old "start fresh" silently destroyed all of them. The refusal lands in
     // the catch below: no stamp, a warn naming the file, and the file intact.
-    const data = readJsonObjectForWrite(dotClaudePath)
+    const data = readJsonObjectForWrite(dotClaudePath, perUser)
     const existing = (data.customApiKeyResponses && typeof data.customApiKeyResponses === 'object' && !Array.isArray(data.customApiKeyResponses))
       ? data.customApiKeyResponses as Record<string, unknown>
       : {}
@@ -1980,10 +2044,10 @@ export function buildCustomProviderLaunchEnv(agentName: string): CustomProviderL
 // the runtime dialog-answer backstop (dismissModelConsentDialogIfPresent)
 // covers that first session and this stamp catches up on the next launch.
 // Write is atomic and change-only, mirroring ensureSharedClaudeOnboarded.
-export function stampFableOverageConsent(dotClaudePath: string): boolean {
+export function stampFableOverageConsent(dotClaudePath: string, perUser = false): boolean {
   try {
     if (!existsSync(dotClaudePath)) return false
-    const data = JSON.parse(readFileSync(dotClaudePath, 'utf-8')) as Record<string, unknown>
+    const data = JSON.parse(readAgentConfigFile(dotClaudePath, perUser)) as Record<string, unknown>
     const oauth = (data.oauthAccount && typeof data.oauthAccount === 'object' && !Array.isArray(data.oauthAccount))
       ? data.oauthAccount as Record<string, unknown>
       : null
@@ -2025,13 +2089,6 @@ export function stampFableOverageConsentSharedRoots(): void {
   for (const p of candidates) {
     if (p && existsSync(p)) stampFableOverageConsent(p)
   }
-}
-
-/** The provider a sub-agent's own agent-config value resolves to: one of the five sub-agent providers, else the
- *  install's provider (an unknown or unaccepted value, 'gromzo' included, falls back). Pure, so it is unit-tested. */
-export function pickAgentProvider(perAgent: string | null, installProvider: ChannelProviderType): ChannelProviderType {
-  if (perAgent === 'slack' || perAgent === 'telegram' || perAgent === 'discord' || perAgent === 'googlechat' || perAgent === 'teams') return perAgent
-  return installProvider
 }
 
 export function resolveAgentProvider(name: string): ChannelProviderType {
@@ -2504,6 +2561,33 @@ export function agentRunState(name: string): AgentRunState {
   }
 }
 
+// CODEXGROMZOCH1213: the bridge lives in the dashboard process, so a dashboard restart drops it while the Codex agent
+// keeps running. At boot every running Codex agent with Gromzo on (either profile, CODEXOPEN1214) gets its bridge
+// back; mxd kept the messages that came meanwhile in its queue.
+export function resumeGromzoCodexBridges(): void {
+  for (const name of listAgentNames()) {
+    try {
+      const engine = readAgentEngineConfig(name)
+      if (engine.engine === 'codex' && readAgentGromzo(name) && isAgentRunning(name)) {
+        startGromzoCodexBridge(name)
+      }
+    } catch (err) {
+      logger.warn({ err, name }, 'gromzo codex bridge: resume skipped for this agent')
+    }
+  }
+}
+
+// The twin of resumeGromzoCodexBridges: a dashboard restart drops the Telegram bridge of a running Codex agent.
+export function resumeTelegramCodexBridges(): void {
+  for (const name of listAgentNames()) {
+    try {
+      if (codexTelegramChannel(name) && isAgentRunning(name)) startTelegramCodexBridge(name)
+    } catch (err) {
+      logger.warn({ err, name }, 'telegram codex bridge: resume skipped for this agent')
+    }
+  }
+}
+
 export function isAgentRunning(name: string): boolean {
   return agentRunState(name) === 'running'
 }
@@ -2608,7 +2692,7 @@ function startRemoteAgentProcess(
   // Pre-flight: claude must be on PATH on the laptop, else the session starts
   // and instantly dies with a silent "command not found".
   try {
-    const probe = buildSshExec(host, 'which claude')
+    const probe = buildRemoteClaudeProbe(host, 'which claude')
     execFileSync(probe.file, probe.args, { timeout: 8000, stdio: 'ignore' })
   } catch {
     return { ok: false, error: `claude not found on PATH on '${host}' (or host unreachable)` }
@@ -2630,12 +2714,14 @@ function startRemoteAgentProcess(
     logger.info({ name, host }, 'remote agent opted out of --continue (agent-config.json "continue": false), launching fresh')
   }
 
+  settleLatestModelForStart(name, () => remoteClaudeCliVersion(host))
   const model = readAgentModel(name)
   const cmd = buildRemoteLaunchCommand({ workdir, model, continue: hasPriorSession })
 
   try {
     runTmux(host, ['new-session', '-d', '-s', session, cmd], { timeout: 10000 })
     logger.info({ name, session, host, workdir }, 'Remote agent tmux session started')
+    void notifyLatestModelSwitch(name)
     // Fire-and-forget: scheduleIdentitySetup only schedules delayed timers and
     // resolves immediately; startRemoteAgentProcess stays synchronous (out of scope).
     void scheduleIdentitySetup(session, readAgentDisplayName(name), host)
@@ -2722,6 +2808,8 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   // manifest; a hand-made agent's CLAUDE.md is not touched. The Drive folder is read here, as at creation.
   const driveFolder = ownerDriveFolderSetting()
   ensureFleetBaseRulesSection(name, driveFolder)
+  // Before the sections it may stand for: their writers read its list.
+  ensureSharedRulesSection(name)
   ensureFleetRosterSection(name)
   ensureProjectRootInClaudeMd(name)
   ensureAutonomySection(name)
@@ -2754,8 +2842,20 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureBackgroundCheckpointSection(name)
   // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
   ensurePaneAtEscapeSection(name)
+  // Again, now that the section writers have run: the block's last line names what they left out.
+  ensureSharedRulesSection(name, 'after-writers')
   // SOULNOLOAD1114: the agent's SOUL.md text, copied in with its at-signs neutralized (never an import).
   ensureSoulSection(name)
+}
+
+// PREFIXCACHE1213: opt-in per agent (a marker file in its dir) for the CLI's --exclude-dynamic-system-prompt-sections, which moves
+// cwd/env/memory paths/git status out of the system prompt so a fresh session can read the prompt prefix from cache. A trial
+// switch: remove the file to go back. shortcut: the dashboard start path and the sub-agent respawn in scripts/watchdog.sh carry
+// it; these do not (add the flag there if the trial is kept): the remote launch (ssh-tmux.ts), the worker launch
+// (agent-worker.ts) and every main-session respawn (channel-monitor.ts, stuck-modal-guard.sh, channels.sh (two places) and
+// channel-watchdog.sh).
+export function excludeDynamicPromptFlag(name: string): string {
+  return existsSync(join(agentDir(name), '.exclude-dynamic-prompt')) ? '--exclude-dynamic-system-prompt-sections ' : ''
 }
 
 // CODEMODEFLAG1119: the launch piece for the per-agent Code Mode switch. Empty when off: the variable is then only
@@ -2959,6 +3059,16 @@ export async function stopDashboardRelay(name: string, opts: { readCmdline?: (pi
   }
 }
 
+// AGENTTOKENS1104: the token step of a start (agent-tokens.ts prepareAgentToken): an error text when the agent must not
+// start, else the launch piece of a listed agent, on the path the step has checked (null: not listed). Called only once
+// the agent is known not to be running: it may remove the token file of a delisted agent.
+function agentTokenStep(name: string): { refusal: string | null; ownEnv: string | null } {
+  const t = prepareAgentToken(name)
+  if (t.kind !== 'refused') return { refusal: null, ownEnv: t.kind === 'own' ? `export MARVEEN_TOKEN_FILE=${shSingleQuote(t.path)} && ` : null }
+  logger.error({ name, reason: t.reason }, 'agent token: agent NOT started (AGENT_TOKENS_FOR, no fallback to the shared token)')
+  return { refusal: `agent token: ${t.reason}`, ownEnv: null }
+}
+
 export async function startAgentProcess(name: string, opts: StartOpts = {}): Promise<{ ok: boolean; pid?: number; error?: string }> {
   const dir = agentDir(name)
   if (!existsSync(dir)) return { ok: false, error: 'Agent not found' }
@@ -2975,12 +3085,25 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   // Dispatch before Claude authentication, plans, rotation or model resolution.
   try {
     const engineConfig = readAgentEngineConfig(name)
+    // CODEXCONFHATAR1212: a boundary value the owner has not confirmed stops the start, on both engines.
+    if (engineConfig.pending?.length) {
+      logger.warn({ name, pending: engineConfig.pending }, 'agent start refused: engine boundary waits for the owner')
+      return { ok: false, error: engineBoundaryPendingError(engineConfig.pending) }
+    }
     if (engineConfig.engine === 'codex') {
-      validateAgentEngineConfig(name, readJsonObjectForWrite(join(dir, 'agent-config.json')))
-      if (name === MAIN_AGENT_ID || agentHasChannel(name) || readAgentExtraChannels(name).length) {
+      validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
+      // A Codex agent may own exactly one channel: its own Telegram bot (bridge in the dashboard).
+      if (name === MAIN_AGENT_ID || readAgentExtraChannels(name).length || (agentHasChannel(name) && !codexTelegramChannel(name))) {
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+      // CODEXUI1213: no start without a login in the agent's Codex home (only the file's presence is checked).
+      if (!codexHomeLoggedIn(engineConfig.codexConfigDir!)) {
+        logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
+        return { ok: false, error: codexLoginMissingError(engineConfig.codexConfigDir!) }
+      }
+      const codexToken = agentTokenStep(name)
+      if (codexToken.refusal) return { ok: false, error: codexToken.refusal }
       // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
       // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
       if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
@@ -2991,16 +3114,29 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // overrides file, so its identity rides on argv instead of the shared
       // seat's config.toml (see renderCodexOverrides). Default stays two args.
       const launcherArgs = engineConfig.codexIdentity === 'overrides'
-        ? [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir, join(dir, '.codex-overrides')]
+        ? [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir, codexLaunchFilePath(name)]
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
-      const command = `${CHANNEL_TOKEN_UNSET} && ${execFileSync('bash', launcherArgs, {
+      // Under the fleet-wide AGENT_TOKENS the Codex command stays what it was; AGENT_TOKENS_FOR names the token file here too.
+      const codexTokenEnv = codexToken.ownEnv ?? (agentTokenMode(name) === 'fleet' ? '' : helperTokenEnv(name, shSingleQuote))
+      const command = `${CHANNEL_TOKEN_UNSET} && ${codexTokenEnv}${execFileSync('bash', launcherArgs, {
         encoding: 'utf-8', timeout: 10000,
-        env: { ...process.env, MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox },
+        // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
+        // CODEXINSTALL1214: the binary the launcher checks and passes on: the owner's MARVEEN_CODEX_BIN, else the
+        // dashboard's own install (.codex-cli), else codex on PATH.
+        env: { ...process.env, MARVEEN_CODEX_BIN: engineConfig.codexBinary ?? codexBinForLaunch(), MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
+          MARVEEN_CODEX_MODEL: engineConfig.codexModel ?? '', MARVEEN_CODEX_EFFORT: engineConfig.codexEffort ?? '',
+          MARVEEN_CODEX_WEB_SEARCH: engineConfig.codexWebSearch ? '1' : '' },
       }).trim()}`
       // Compose first: the launcher only prints and validates the binary/profile.
       // Then start the relay daemon and spool before tmux; readiness failure
       // refuses the start without leaving an agent session behind.
-      if (engineConfig.codexSandbox === 'relay') {
+      // CODEXOPEN1214: a full-access agent with Gromzo runs the relay shim too (its Gromzo reply path), so it gets the
+      // daemon as well.
+      const gromzo = readAgentGromzo(name)
+      // CODEXTGREPLY1216: an agent whose channel is its own Telegram bot answers through the shim, so it gets the daemon too.
+      const telegram = codexTelegramChannel(name)
+      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo || telegram
+      if (relayDaemon) {
         const relay = await startDashboardRelayDaemon(name)
         if (!relay.ok) return { ok: false, error: relay.error }
       }
@@ -3008,7 +3144,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       try {
         runTmux(agentTmuxTarget(name), ['new-session', '-d', '-s', session, command], { timeout: 10000 })
       } catch (err) {
-        if (engineConfig.codexSandbox === 'relay') {
+        if (relayDaemon) {
           try {
             await stopDashboardRelay(name)
           } catch (stopErr) {
@@ -3017,6 +3153,10 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         }
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
+      // CODEXGROMZOCH1213: Gromzo for a Codex agent is the dashboard's own mxd connection (gromzo-codex-bridge.ts),
+      // in either profile (CODEXOPEN1214).
+      if (gromzo) startGromzoCodexBridge(name)
+      if (codexTelegramChannel(name)) startTelegramCodexBridge(name)
       requeueAbandonedAndNotify(name)
       return { ok: true }
     }
@@ -3078,6 +3218,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   }
 
   if (remote.host && remote.workdir) {
+    // The token file is on this machine, so a listed agent on another host could only run on the shared token.
+    if (agentTokenMode(name) === 'listed') {
+      logger.error({ name }, 'agent token: agent NOT started (listed in AGENT_TOKENS_FOR, but it runs on a remote host)')
+      return { ok: false, error: 'agent token: a remote agent cannot have its own token; take it off AGENT_TOKENS_FOR' }
+    }
     return startRemoteAgentProcess(name, remote.host, remote.workdir, opts)
   }
 
@@ -3109,6 +3254,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
 
 
   if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+  const tokenStep = agentTokenStep(name)
+  if (tokenStep.refusal) return { ok: false, error: tokenStep.refusal }
 
   const agentProvider = resolveAgentProvider(name)
   const provider = getProvider(agentProvider)
@@ -3219,6 +3366,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // custom Anthropic-compatible endpoint.
     // DEFAULTCLIGUARD927: an agent that resolved no model of its own launches
     // the install default, guarded against a CLI that cannot run it.
+    settleLatestModelForStart(name)
     const resolvedModel = resolveAgentModelDetailed(name)
     const rawModel = resolvedModel.source === 'default' ? await launchableInstallDefault(`agent:${name}`) : resolvedModel.model
     const customProviderId = readAgentCustomProvider(name)
@@ -3437,6 +3585,16 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       logger.info({ name, load: observer.load, reason: observer.reason }, 'agent-state-observer launch decision')
     }
 
+    // Opt-in connectors.hu token (default OFF): exported from a launch-secret FILE, never as a literal.
+    const connectorsHuEnv = connectorsHuTokenLaunchEnv(
+      readAgentConnectorsHuToken(name),
+      name === MAIN_AGENT_ID,
+      getSecret,
+      (value) => launchSecretRef(`${name}.CONNECTORS_HU_TOKEN`, value),
+      (msg) => logger.warn({ name }, msg),
+      !!agentTmuxTarget(name).runAsUser, // a remote agent took startRemoteAgentProcess above
+    )
+
     let worksourceFlags = ''
     if (readAgentWorksourceChannel(name) && name !== MAIN_AGENT_ID) {
       try {
@@ -3641,12 +3799,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     // Isolation must also cover CHANNEL-LESS Claude-OAuth agents, not just
     // channel ones. A shared-root agent authenticates from the ROTATING shared
-    // credential (macOS Keychain entry / .credentials.json), which Claude Code
-    // prefers over an otherwise-valid CLAUDE_CODE_OAUTH_TOKEN env var (see the
-    // ensureMainAgentIsolatedConfigDir header) -- so when that credential
-    // rotates or expires, the agent parks on a 401 even though the fleet token
-    // exported right next to it is fine (dani/geri recurring outage,
-    // 2026-07-25). Only agents that never touch Anthropic OAuth stay on the
+    // credential (macOS Keychain entry / .credentials.json) -- so when that
+    // credential rotated or expired, the agent was seen to park on a 401 even
+    // though the fleet token exported right next to it was fine (dani/geri
+    // recurring outage, 2026-07-25; what later measurements say: the
+    // ensureMainAgentIsolatedConfigDir header). Only agents that never touch Anthropic OAuth stay on the
     // shared root: local/BYO-endpoint models (Ollama/DeepSeek/OpenRouter) and
     // per-agent API-key (authMode 'api') agents.
     if (!claudeConfigDir && (hasAnyChannel || needsFleetOauth || isOwnTeam) && name !== MAIN_AGENT_ID) {
@@ -3711,9 +3868,12 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         if (hasAnyChannel) maybeAlertSharedConfigCollision(name)
       }
     }
-    // 2fb86ef2: a Claude agent with its own token must run isolated. On the
-    // shared ~/.claude the rotating host credential wins over the env token, so
-    // the agent would silently authenticate as the host, not with its own token.
+    // 2fb86ef2: a Claude agent with its own token must run isolated. The shared
+    // ~/.claude holds the host's login, settings and plugins too. An exported
+    // token won over the host's login there (measured on 2.1.356 with `claude -p`
+    // and a fake Keychain command, AUTHEXPIREDSTART1223). The real Keychain and
+    // the interactive mode next to a Keychain login were not measured, so the
+    // launch still refuses.
     // APIKEYSCOPE1107: an authMode=api agent that would run on the shared ~/.claude of a subscription install gets its
     // own config dir: its key's approval stamp must never land in the shared ~/.claude.json (the main agent and the
     // operator's own CLI read it and would switch to billing the key). Its project dir (memory, transcripts) is
@@ -3733,7 +3893,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     if (ownTokenFile && isClaude && !claudeConfigDir) {
       logger.error(
         { name, path: ownTokenFile },
-        'oauthTokenFile: isolated config dir could not be provisioned -- agent NOT started (the shared ~/.claude would authenticate it with the host credential)',
+        'oauthTokenFile: isolated config dir could not be provisioned -- agent NOT started (an agent with its own token does not run in the shared ~/.claude)',
       )
       return { ok: false, error: 'oauthTokenFile: isolated config dir could not be provisioned' }
     }
@@ -3780,15 +3940,20 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // otherwise). Without it a fresh install's first launch of each agent
     // parks on the "Do you trust the files in this folder?" dialog -- see
     // stampProjectTrustForDir.
+    // A per-user agent can write its config dir: these steps work on its own regular file only (AGENTCFGLINKB1224).
+    const perUserConfig = claudeConfigDir !== null && readAgentRunAsUser(name) != null
     stampProjectTrustForDir(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
       dir,
+      undefined,
+      perUserConfig,
     )
     // Same target file: pre-acknowledge the Fable usage-credit consent so the
     // model-switch dialog (default: Sonnet) never renders -- see
     // stampFableOverageConsent for the drift root-cause chain.
     stampFableOverageConsent(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
+      perUserConfig,
     )
     // Pre-approve ANTHROPIC_API_KEY for x-api-key custom providers so the
     // "Detected a custom API key" TUI prompt never blocks a --channels agent.
@@ -3796,6 +3961,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       stampCustomApiKeyApproval(
         claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
         customApiKeyForApproval,
+        perUserConfig,
       )
     }
     // APIKEYSCOPE1107: the API key's approval stamp, so the "Detected a custom API key" prompt (default No) never
@@ -3821,11 +3987,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         logger.error({ name, keyMode }, 'API key approval would land in the shared ~/.claude.json on a subscription install -- agent NOT started')
         return { ok: false, error: 'API key approval refused for the shared ~/.claude.json' }
       }
-      stampCustomApiKeyApproval(target, stampKey)
+      stampCustomApiKeyApproval(target, stampKey, perUserConfig)
     }
     const claudeConfigEnv = claudeConfigDir ? `export CLAUDE_CONFIG_DIR="${claudeConfigDir}" && ` : ''
     // VOICETOKENLEAK1101 PR-A0: scripts/marveen-api.sh reads the agent's OWN token when it has one (AGENT_TOKENS).
-    const helperTokenEnvPiece = helperTokenEnv(name, shSingleQuote)
+    const helperTokenEnvPiece = tokenStep.ownEnv ?? helperTokenEnv(name, shSingleQuote)
     const agentEgressEnv = agentVendorHostsEnv(name, shSingleQuote)
     // `--continue` requires an existing session; on a brand-new agent the
     // Claude Code projects directory does not yet exist and `claude` exits
@@ -3843,6 +4009,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     const encodedProject = encodeClaudeProjectDir(dir)
     // #3086 M1: a session file, not just the folder (an imported file memory creates the folder before any run).
     const hasPriorSession = projectDirHasSession(join(projectsRoot, encodedProject))
+    // A config dir other than the last launch's holds another, possibly much older conversation: start fresh.
+    // No record yet (first launch with this code) keeps today's decision.
+    const launchedProjectsRoot = readAgentProjectsRootLaunched(name)
+    const configDirSwitched = configDirSwitchedSince(launchedProjectsRoot, projectsRoot)
+    const resumeCandidate = hasPriorSession ? latestSession(join(projectsRoot, encodedProject)) : null
     // opts.fresh forces a brand-new conversation (auto-restart 'fresh' mode):
     // omit --continue so the heavy accumulated context is dropped. Without it
     // we resume the prior session (the 'continue' mode / normal restart).
@@ -3869,13 +4040,17 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       useMcpJsonForChannel, installedCli, extraProviders: extraLaunch.providers,
       continueOptOut: readContinueOptOut(readFileOr(join(dir, 'agent-config.json'), '{}')),
       codeModeSwitched,
+      configDirSwitched,
     })
+    const transcriptLog = resumeCandidate
+      ? { id: resumeCandidate.id, lastWriteAt: new Date(resumeCandidate.mtimeMs).toISOString(), ageMinutes: Math.round((Date.now() - resumeCandidate.mtimeMs) / 60000) }
+      : null
     if (hasAnyChannel && hasPriorSession && !opts.fresh) {
-      logger.info({ name, useContinue: continueDecision.useContinue, reason: continueDecision.reason, installedCli }, 'channel agent resume decision')
+      logger.info({ name, useContinue: continueDecision.useContinue, reason: continueDecision.reason, installedCli, configDirSwitched, transcript: transcriptLog }, 'channel agent resume decision')
     }
     // The channel log above covers channel agents; a channel-less agent that opted out says so here.
-    if (!hasAnyChannel && (continueDecision.reason === CONTINUE_OPT_OUT_REASON || continueDecision.reason === CODE_MODE_SWITCH_REASON)) {
-      logger.info({ name, reason: continueDecision.reason }, 'agent resume decision')
+    if (!hasAnyChannel && (continueDecision.reason === CONTINUE_OPT_OUT_REASON || continueDecision.reason === CODE_MODE_SWITCH_REASON || continueDecision.reason === CONFIG_DIR_SWITCH_REASON)) {
+      logger.info({ name, reason: continueDecision.reason, configDirSwitched, transcript: transcriptLog }, 'agent resume decision')
     }
     const continueFlag = continueDecision.useContinue ? '--continue ' : ''
     const stateEnvVar = agentProvider === 'slack' ? 'SLACK_STATE_DIR' : agentProvider === 'discord' ? 'DISCORD_STATE_DIR' : agentProvider === 'googlechat' ? 'GOOGLECHAT_STATE_DIR' : agentProvider === 'teams' ? 'TEAMS_STATE_DIR' : 'TELEGRAM_STATE_DIR'
@@ -4000,7 +4175,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
@@ -4015,6 +4190,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     }
     // CODEMODEFOLLOW1119: the same mode for scripts/watchdog.sh's relaunch, on every start (see code-mode-caveats.ts).
     try { syncCodeModeMarker(name, codeModeOn) } catch (err) { logger.error({ err, name }, 'Code Mode: could not update the watchdog marker') }
+    // The projects root this session resumes from, recorded only once the session started; a failed write only
+    // costs one more fresh start.
+    if (configDirSwitched || launchedProjectsRoot === null) {
+      try { writeAgentProjectsRootLaunched(name, resolvedProjectsRoot(projectsRoot)) } catch (err) { logger.warn({ err, name }, 'could not record the launched projects root') }
+    }
 
     logger.info({ name, session, channelDir: agentChannelDir, runAsUser: startTarget.runAsUser ?? null }, 'Agent tmux session started')
     // APRO920 (c)(2): the --model value actually passed, with the config-chain
@@ -4024,6 +4204,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // fallback-model pattern rather than a configured source; this line lets a
     // later audit tell the two apart without re-deriving the resolution by hand.
     logger.info({ name, model, source: resolveAgentModelDetailed(name).source }, 'Agent launch model resolved')
+    void notifyLatestModelSwitch(name)
 
     // Condition 3 of the resume narrowing: a resumed channel agent must bring
     // its plugin up (bun poller under the claude pid + bot.pid) within the
@@ -4196,6 +4377,14 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
   const target = agentTmuxTarget(name)
   const host = target.host
 
+  // TELEGRAMCODEX: the bridge stops first, so no Telegram message is polled for a pane that is going away (an update
+  // not polled stays at Telegram for the next start), and a failing tmux kill below cannot leave it running.
+  try {
+    await stopTelegramCodexBridge(name)
+  } catch (err) {
+    logger.warn({ err, name }, 'telegram codex bridge stop failed')
+  }
+
   try {
     runTmux(target, ['kill-session', '-t', exactTmuxTarget(session)], { timeout: 5000 })
     // A LAUNCH-TITKOK NEM ELIK TUL A LEALLITAST. Enelkul egy rotalt kulcs REGI erteke a lemezen
@@ -4232,6 +4421,7 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
     } catch (err) {
       logger.warn({ err, name }, 'relay daemon stop failed')
     }
+    stopGromzoCodexBridge(name)
     logger.info({ name, session, host }, 'Agent tmux session stopped')
     return { ok: true }
   } catch (err) {
@@ -4945,7 +5135,9 @@ export async function waitForPaneIdle(
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const pane = capturePane(session, host)
-    if (pane != null && paneLooksIdle(pane)) return true
+    // #3490: a Codex 0.172 empty composer shows a dim placeholder the plain read
+    // takes for typed text; the helper re-reads that one case dim-stripped.
+    if (pane != null && paneStateConsideringCodexGhost(pane, () => captureParkedInputView(session, host)) === 'idle') return true
     if (Date.now() >= deadline) return false
     await delay(PANE_IDLE_POLL_MS)
   }
@@ -5444,7 +5636,8 @@ export async function sendPromptToSession(
   //     ('clear-and-resend'). The same Ctrl-C path also clears an expanded
   //     multi-row verbatim buffer that a plain Enter cannot submit, so a
   //     resend that itself parks is re-cleared and retried until it lands.
-  const payloadHint = oneLine.slice(0, Math.min(oneLine.length, 96))
+  const payloadHead = oneLine.slice(0, 96)
+  const payloadTail = oneLine.slice(-TYPED_ECHO_TAIL_CHARS)
   for (let attempt = 0; ; attempt++) {
     await delay(SUBMIT_RETRY_POLL_MS)
     const pane = capturePane(session, host)
@@ -5458,6 +5651,8 @@ export async function sendPromptToSession(
     // #2144: once the wait budget is spent, the attempts count as used up, so a still-parked
     // prompt ends exactly as at the retry limit: decideSubmitFollowup's 'give-up' below.
     const budgetSpent = waitBudgetLeftMs <= 0
+    // SCROLLEDBOX1223: a scrolled box shows only the end of a long prompt.
+    const payloadHint = typedTailEchoed(pane, oneLine) ? payloadTail : payloadHead
     const action = decideSubmitFollowup(pane, payloadHint, attempt, budgetSpent ? attempt : SUBMIT_RETRY_MAX_ATTEMPTS)
     if (action === 'done') break
     if (action === 'give-up') {

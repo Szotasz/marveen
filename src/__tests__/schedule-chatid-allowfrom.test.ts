@@ -173,6 +173,11 @@ describe('PUT: everything else keeps the owner gate (403, nothing written)', () 
   it('a group id (groups are not allowFrom)', async () => { await refused({ telegramChatId: '-100999' }, ['telegramChatId']) })
   it('a numeric value (non-string)', async () => { await refused({ telegramChatId: Number(PAIRED) }, ['telegramChatId']) })
   it('a prefix / substring of a paired id', async () => { await refused({ telegramChatId: PAIRED.slice(0, 3) }) })
+  // The reverse direction: a longer id that CONTAINS a paired id (a supergroup-style -100 prefix, a suffix, both)
+  // is a different chat. Pins the exact match: a substring/includes comparison would let these through.
+  it.each([`-100${PAIRED}`, `${PAIRED}0`, `9${PAIRED}9`])('a longer id containing a paired id (%s)', async (id) => {
+    await refused({ telegramChatId: id }, ['telegramChatId'])
+  })
 
   it('missing access.json', async () => {
     rmSync(join(agentTgDir(AGENT), 'access.json'))
@@ -243,6 +248,13 @@ describe('POST: a paired chat id is written on create; any other keeps the 400',
     expect(r.json().fields).toEqual(['telegramChatId'])
     expect(String(r.json().error)).toMatch(/^Creating a task does not set telegramChatId/)
     expect(existsSync(join(io.SCHEDULED_TASKS_DIR, 'new-unpaired'))).toBe(false)
+  })
+
+  it('create with a longer id containing a paired id (-100 prefix): 400, no task directory', async () => {
+    const r = await create(TOKEN, { name: 'new-superstring', agent: AGENT, telegramChatId: `-100${PAIRED}` })
+    expect(r.status).toBe(400)
+    expect(r.json().fields).toEqual(['telegramChatId'])
+    expect(existsSync(join(io.SCHEDULED_TASKS_DIR, 'new-superstring'))).toBe(false)
   })
 
   it('create with a missing access.json: 400', async () => {

@@ -3,7 +3,7 @@
 // allowlist (VAULT_ACL_MODE=enforce). This is a trail and an access rule, not isolation: every agent runs
 // as the same OS user and can read the master-key file. The token is read here and never printed.
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 // The .env grammar of src/env-parse.ts parseEnvContent, ported line for line (a test holds the two
 // together): the server reads .env this way, so the scripts must too.
@@ -84,7 +84,27 @@ function samePath(a, b) {
   try { return realpathSync(a) === realpathSync(b) } catch { return false }
 }
 
+// AGENTTOKENS1104: the token file the agent's launch names (MARVEEN_TOKEN_FILE), or '' when it names none or the shared one.
+// Such an agent is bound to its own token: that file or nothing. No other token is tried, and the resolver scripts never
+// read the vault locally for it (in audit mode the local read has no allowlist, so it is wider than the shared token).
+export function boundTokenFile(root) {
+  const named = process.env.MARVEEN_TOKEN_FILE || ''
+  // The folders are compared, not the files: a link that leads to the shared token must stay bound (and be refused).
+  const shared = basename(named) === '.dashboard-token' && samePath(dirname(named), join(root, 'store'))
+  return !named || shared ? '' : named
+}
+
+// Why a bound token file cannot be used, or ''. A link is not an own token (it could lead to the shared one).
+export function boundTokenProblem(file) {
+  if (basename(file) !== '.dashboard-token') return 'MARVEEN_TOKEN_FILE must name a .dashboard-token file'
+  try {
+    return lstatSync(file).isFile() ? '' : "the agent's own dashboard token is not a regular file"
+  } catch { return "the agent's own dashboard token is missing" }
+}
+
 export function dashboardTokenFile(root) {
+  const bound = boundTokenFile(root)
+  if (bound) return bound
   if (process.env.VAULT_RESOLVE_TOKEN_FILE) return process.env.VAULT_RESOLVE_TOKEN_FILE
   const agent = claimedAgentName()
   const session = process.env.CLAUDE_CONFIG_DIR || ''
@@ -128,6 +148,8 @@ export function isLoopbackUrl(raw) {
 // configured === false means there is no dashboard token at all (not an install).
 export async function resolveViaDashboard(root, ids, { timeoutMs = resolveTimeoutMs() } = {}) {
   const tokenFile = dashboardTokenFile(root)
+  const problem = boundTokenFile(root) ? boundTokenProblem(tokenFile) : ''
+  if (problem) return { ok: false, configured: true, error: problem }
   if (!existsSync(tokenFile)) return { ok: false, configured: false, error: 'no dashboard token' }
   let token = ''
   try { token = readFileSync(tokenFile, 'utf-8').trim() } catch { return { ok: false, configured: true, error: 'unreadable dashboard token' } }

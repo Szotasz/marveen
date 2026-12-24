@@ -63,7 +63,15 @@ describe('VOICEWHISPER910: every whisper call site pins condition_on_previous_te
     },
   )
 
-  it('still transcribes Hungarian (the flag was added next to language="hu", not instead of it)', () => {
-    for (const args of calls) expect(args).toContain('language="hu"')
+  it('still pins a language at every call site (the flag was added next to it, not instead of it)', () => {
+    // The live path takes the agent's chosen language (voice.sttLanguages, see
+    // _pick_language); the canary stays on Hungarian. Either way a call never
+    // falls back to Whisper's free detection, which guessed Swedish for a 3 s
+    // Hungarian clip (measured 2026-11-19).
+    for (const args of calls) expect(args).toMatch(/language=(?:"hu"|language\b)/)
+  })
+
+  it('defaults to Hungarian when no language is configured', () => {
+    expect(body).toMatch(/return langs or \["hu"\]/)
   })
 })

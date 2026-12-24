@@ -152,7 +152,39 @@ const FOOTER_START_RX = /^\s*(?:[⏵⏸]{1,2} |\? for shortcuts)/
 // IDLE_FOOTER_RX finds the shortcuts words, but the arrow lead is not a
 // FOOTER_START_RX shape. The COMPLETE row only, blanks allowed at its edges: a
 // sentence that carries the row's words, or a partial hint, is not a footer.
-const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts\s*$/
+// Codex 0.172.0 (captured, #3490) right-aligns more on the same row after a
+// wide gap: `⚠ 1 warning · f2 to view` when it falls back to its bundled
+// bubblewrap; the source also puts the context indicator there. A right-hand
+// part after two or more blanks is allowed; one blank and more words is not.
+const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts(?: {2,}\S.*)?\s*$/
+
+// Issue #3490: Codex CLI 0.172 draws its composer WITHOUT the rules 0.174
+// frames it with: the `›` row, then the status row, then the idle hint
+// (shape from the bug report, not a capture of ours). Text after `›` is
+// either a draft or the placeholder, and a plain capture cannot tell them
+// apart; the placeholder is drawn DIM (read from the 0.172.0 source,
+// chat_composer.rs) while the status row and the hint are not, so any text
+// reads as a draft here and the readiness check's dim-stripped re-read
+// (idleConsideringDimGhost) is what turns a placeholder-only composer idle.
+// No placeholder sentence is matched. Walking up from the footer over at most
+// CODEX_UNFRAMED_MAX_ROWS non-blank rows: a rule before the `›` row means the
+// framed layout (left to the box logic below); no `›` row means the composer
+// was not found. More than one non-blank row between `›` and the footer is
+// read as a multi-line draft: the dangerous reading is a false empty one.
+const CODEX_UNFRAMED_MAX_ROWS = 4
+
+function codexUnframedComposerDraft(lines: string[], footerIdx: number): 'framed' | 'missing' | 'draft' | 'empty' {
+  let between = 0
+  for (let i = footerIdx - 1; i >= 0; i--) {
+    const row = stripAllAnsi(lines[i])
+    if (row.trim() === '') continue
+    if (BOX_SEP_RX.test(row)) return 'framed'
+    const prompt = /^[ \t]*›(.*)$/.exec(row)
+    if (prompt) return prompt[1].trim() !== '' || between > 1 ? 'draft' : 'empty'
+    if (++between >= CODEX_UNFRAMED_MAX_ROWS) return 'missing'
+  }
+  return 'missing'
+}
 
 function isLiveFooterLine(line: string): boolean {
   const stripped = stripAllAnsi(line)
@@ -618,7 +650,10 @@ export function detectsPastePlaceholder(pane: string): boolean {
 
 // Input-box separator lines are made of U+2500 BOX DRAWINGS LIGHT
 // HORIZONTAL. At least 10 in a run to ignore stray `-` glyphs.
-const BOX_SEP_RX = /^─{10,}/
+// SCROLLEDBOX1223: an input box too tall for the pane scrolls, and its top rule then reads `─── ↑ 36 more ───...` (Claude
+// Code 2.1.354, 80x24). The rows between that rule and the bottom one are the END of the parked text.
+const SCROLLED_BOX_TOP_RX = /^─+ ↑ (\d+) more ─/
+const BOX_SEP_RX = /^─{10,}|^─+ ↑ \d+ more ─/
 
 // Prompt line inside the input box. `❯` followed by at least one
 // horizontal whitespace and then a non-whitespace character means the
@@ -1899,6 +1934,11 @@ export function detectPaneState(
   // don't pick up historical ❯ lines from scrollback.
   const lines = pane.split('\n')
   const footerIdx = idleFooterIndex(lines)
+  if (footerIdx >= 0 && CODEX_IDLE_FOOTER_RX.test(stripAllAnsi(lines[footerIdx]))) {
+    const draft = codexUnframedComposerDraft(lines, footerIdx)
+    if (draft === 'missing') return 'unknown'
+    if (draft === 'draft') return opts.mergeTypingAsBusy ? 'busy' : 'typing'
+  }
   if (footerIdx >= 0) {
     let bottomSep = -1
     for (let i = footerIdx - 1; i >= 0; i--) {
@@ -1966,6 +2006,30 @@ export function idleConsideringDimGhost(plain: string, dimStripped: string | nul
   if (paneLooksIdle(plain)) return true
   if (detectPaneState(plain) !== 'typing') return false
   return dimStripped != null && paneLooksIdle(dimStripped)
+}
+
+/**
+ * #3490: Codex 0.172 draws its empty composer without rules and paints the
+ * placeholder dim, so the plain capture reads it as typed text ('typing'). For
+ * the callers that classify a plain capture, this re-reads the pane through the
+ * dim-stripped view, but only when the plain read is 'typing' AND the Codex
+ * hint row is on screen: a Claude pane costs no extra capture. The re-read
+ * (`readDimStripped`, a tmux capture) that fails, throws or does not read idle
+ * keeps 'typing'; it never yields idle.
+ */
+export function paneStateConsideringCodexGhost(plain: string, readDimStripped: () => string | null): PaneState {
+  const state = detectPaneState(plain)
+  if (state !== 'typing') return state
+  const lines = plain.split('\n')
+  const footerIdx = idleFooterIndex(lines)
+  if (footerIdx < 0 || !CODEX_IDLE_FOOTER_RX.test(stripAllAnsi(lines[footerIdx]))) return state
+  let dimStripped: string | null
+  try {
+    dimStripped = readDimStripped()
+  } catch {
+    return state
+  }
+  return dimStripped != null && paneLooksIdle(dimStripped) ? 'idle' : state
 }
 
 // Locate the live Claude Code input box and return its inner content as
@@ -2140,7 +2204,8 @@ export function shouldRetrySubmit(
   const safeMin = typeof rawMin === 'number' && Number.isFinite(rawMin) ? rawMin : 16
   const minHint = Math.max(safeMin, 1)
   if (payloadHint.length < minHint) return false
-  return inputBox.includes(payloadHint)
+  // Whitespace removed on both sides: the box wraps the text at the pane width and indents the rows.
+  return inputBox.replace(/\s+/g, '').includes(payloadHint.replace(/\s+/g, ''))
 }
 
 /**
@@ -2602,14 +2667,16 @@ export function parkedClearSequence(rowCount: number): string[] {
 // multi-line buffer inserts a newline instead of submitting (see
 // agent-process.ts:833) -- a single-row buffer submits on Enter.
 //
-// Counts the non-empty rows of liveInputBox() after stripping the leading `❯`
-// prompt marker; an empty box (`❯ ` only) or no box at all -> 0. Pure: no
+// Counts the non-empty rows of the live input box after stripping the leading `❯`
+// prompt marker, plus the rows a scrolled box says it hides; an empty box (`❯ ` only) or no box at all -> 0. Pure: no
 // tmux, only the captured text.
 export function parkedInputRowCount(pane: string): number {
-  const box = liveInputBox(pane)
+  const lines = pane.split('\n')
+  const box = liveInputBoxBounds(lines)
   if (box == null) return 0
-  return box
-    .split('\n')
+  const hidden = Number(SCROLLED_BOX_TOP_RX.exec(lines[box.topSep])?.[1] ?? 0)
+  return hidden + lines
+    .slice(box.topSep + 1, box.bottomSep)
     .map((row) => row.replace(/^\s*❯/, '').trim())
     .filter((row) => row.length > 0).length
 }
@@ -2650,14 +2717,16 @@ export function overfullParkedInputTail(pane: string): string | null {
     if (BOX_SEP_RX.test(lines[i])) { bottomSep = i; break }
   }
   if (bottomSep <= 0) return null
-  // A second separator above means the box fits: that is liveInputBox's case.
+  // A plain second separator above means the box fits: that is liveInputBox's case. The rule of a scrolled box is
+  // where its visible tail starts.
+  let start = 0
   for (let i = bottomSep - 1; i >= 0; i--) {
+    if (SCROLLED_BOX_TOP_RX.test(lines[i])) { start = i + 1; break }
     if (BOX_SEP_RX.test(lines[i])) return null
   }
   // If the ❯ row is still on screen, the box starts there; rows above it are
   // scrollback, not input.
-  let start = 0
-  for (let i = bottomSep - 1; i >= 0; i--) {
+  for (let i = bottomSep - 1; i >= start; i--) {
     if (/^\s*❯/.test(lines[i])) { start = i; break }
   }
   const tail = lines.slice(start, bottomSep).join('\n').replace(/^\s*❯/, '').replace(/\s+/g, ' ').trim()

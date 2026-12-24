@@ -8,7 +8,7 @@ import {
   liveVoiceProviders, pickVoiceProvider,
   type GeminiSessionSettings, type VoiceCallContext, type VoiceFetch,
 } from '../web/voice-token.js'
-import { TEAM_ANSWER_PREFIX, voiceCallInstructions, voiceCallTools } from '../web/voice-call-script.js'
+import { TEAM_ANSWER_PREFIX, VOICE_CALL_TEMPO_LINE, voiceCallInstructions, voiceCallTools } from '../web/voice-call-script.js'
 import { envValueTightens, getSettingDefinition, isOverridesOnly, validateSettingValue } from '../config-registry.js'
 
 const KEY = 'fixture-vault-value-gemini-0123' // not a key shape on purpose (the commit gate scans fixtures too)
@@ -113,6 +113,16 @@ describe('the Gemini Live adapter', () => {
     expect(JSON.stringify(geminiTokenRequest(true, CALL, CHOSEN))).not.toMatch(/proactiv/i)
     // The shared text, the team's-answer frame in it: the same words the OpenAI session gets.
     expect(voiceCallInstructions(CALL)).toContain(`A message that starts with ${TEAM_ANSWER_PREFIX.trim()} is the team's answer`)
+  })
+
+  it('GROMZOVOICETEMPO1209: the pace is asked for in the instructions the token locks, beside "keep answers short"', () => {
+    // Gemini Live has no speaking-rate field: the speech config stays the voice and the language only.
+    const setup = geminiTokenRequest(true, CALL, CHOSEN).bidiGenerateContentSetup as Record<string, any>
+    for (const key of Object.keys(setup.generationConfig.speechConfig)) expect(['voiceConfig', 'languageCode']).toContain(key)
+    const text: string = setup.systemInstruction.parts[0].text
+    expect(VOICE_CALL_TEMPO_LINE).toBe('Speak at a brisk, natural conversational pace, never slow or drawn out.')
+    expect(text).toContain(`Keep answers short, as in a spoken conversation.\n- ${VOICE_CALL_TEMPO_LINE}\n`)
+    expect(text.split(VOICE_CALL_TEMPO_LINE).length).toBe(2)
   })
 
   it('the tools are the shared list, the decision tool only for the main agent\'s voice mode', async () => {

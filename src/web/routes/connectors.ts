@@ -15,9 +15,10 @@ import { readFileOr, AGENTS_BASE_DIR, listAgentNames , readJsonObjectForWrite } 
 import { getMcpListCache, refreshMcpListCache, purgeFromMcpListCache } from '../mcp-list.js'
 import { readBody, json } from '../http-helpers.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { mayActInternally, setAsideDeleted } from '../internal-approvals.js'
 import { getExternalProjectPaths, addExternalProjectPath, removeExternalProjectPath, getGitHubRepos, installGitHubRepo, removeGitHubRepo, updateGitHubRepo, detectRequiredEnvVars, parseRunScriptsFlag } from '../dashboard-settings.js'
 import { listSecrets, setSecret, getSecret, deleteSecret, updateSecretLabel, normalizeVaultLabel, VAULT_LABEL_MAX_LENGTH } from '../vault.js'
-import { logVaultRead, isDesktopSecretId, isSshPrivateKeyId, isWebLoginSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
+import { claimedAgentOf, logVaultRead, isDesktopSecretId, isSshPrivateKeyId, isWebLoginSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
 import {
   getBindings, addBinding, removeBinding, removeBindingsForSecret,
   syncSecret, syncAllBindings, scanMcpConfigs, unsyncBinding,
@@ -143,9 +144,20 @@ export function vaultAndBindEnvSecrets(
   mcpFilePath: string,
   envSecrets: Record<string, string>,
 ): void {
+  const vaultIdOf = (key: string): string => `${slugifyMcp(serverName)}-${key.toLowerCase()}`
+  // SSHKULCSIRO923: the names decide the id, so it can fall among the entries the SSH key pool, the web logins or the desktops own.
+  // Asked for every key before the first one is stored.
+  for (const [key, value] of Object.entries(envSecrets)) {
+    if (value && (isSshPrivateKeyId(vaultIdOf(key)) || isWebLoginSecretId(vaultIdOf(key)) || isDesktopSecretId(vaultIdOf(key)))) {
+      throw new Error(
+        `A(z) "${key}" titkot nem taroltuk: a "${vaultIdOf(key)}" azonosito foglalt nev a Vaultban. ` +
+        `A szerver telepitve van, de kulcs NELKUL. Telepitsd ujra mas szervernevvel.`,
+      )
+    }
+  }
   for (const [key, value] of Object.entries(envSecrets)) {
     if (!value) continue
-    const vaultId = `${slugifyMcp(serverName)}-${key.toLowerCase()}`
+    const vaultId = vaultIdOf(key)
     setSecret(vaultId, `${key} (${serverName})`, value)
     addBinding({ vaultSecretId: vaultId, envVar: key, targets: [{ mcpFilePath, serverName }] })
     const result = syncSecret(vaultId)
@@ -351,21 +363,21 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
 
   if (path === '/api/connectors/external-paths' && method === 'POST') {
     // OWNERGATE2-1104: adds a project directory whose .mcp.json servers the dashboard then lists and offers to assign to agents; owner-only.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'external_path_add', 'external project path added')) {
       refuseOwner(res, 'Adding an external project path needs the dashboard login (an owner session).')
       return true
     }
     const body = await readBody(req)
     const { path: p } = JSON.parse(body.toString()) as { path: string }
     const result = addExternalProjectPath(p)
-    if (result.error) { json(res, { error: result.error }, 400); return true }
+    if (result.error) { json(res, { error: result.error, code: result.code }, 400); return true }
     json(res, { ok: true, paths: result.paths })
     return true
   }
 
   if (path === '/api/connectors/external-paths' && method === 'DELETE') {
     // OWNERGATE2-1104: removes an external project path (symmetric with the POST); owner-only.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'external_path_remove', 'external project path removed')) {
       refuseOwner(res, 'Removing an external project path needs the dashboard login (an owner session).')
       return true
     }
@@ -416,11 +428,15 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   const githubRepoMatch = path.match(/^\/api\/connectors\/github-repos\/([^/]+)$/)
   if (githubRepoMatch && method === 'DELETE') {
     // OWNERGATE2-1104: deletes an installed GitHub repo's directory and entry; owner-only.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    const byOwner = mayActAsOwner(ctx.auth, req)
+    if (!byOwner && !mayActInternally(ctx.auth, req, 'github_repo_remove', `GitHub repo ${githubRepoMatch[1]} removed`)) {
       refuseOwner(res, 'Removing a GitHub repo needs the dashboard login (an owner session).')
       return true
     }
     const name = decodeURIComponent(githubRepoMatch[1])
+    // the button-free path keeps the clone: removeGitHubRepo then only drops the entry
+    const clone = byOwner ? undefined : getGitHubRepos().find(r => r.name === name)?.path
+    if (clone && existsSync(clone)) setAsideDeleted(clone, `repo-${name}`)
     const result = removeGitHubRepo(name)
     if (result.error) { json(res, { error: result.error }, 404); return true }
     json(res, { ok: true })
@@ -805,7 +821,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   if (catalogUninstallMatch && method === 'DELETE') {
     // OWNERGATE3-1104 (review): runs `claude mcp remove` on the user and project scope, i.e. takes an MCP server away
     // from every agent on the machine; the install twin is owner-only, so is this. Before the catalog read and any spawn.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    if (!mayActInternally(ctx.auth, req, 'mcp_catalog_uninstall', `MCP server ${catalogUninstallMatch[1]} uninstalled`)) {
       refuseOwner(res, 'Removing an MCP server installed from the catalog needs the dashboard login (an owner session).')
       return true
     }
@@ -848,6 +864,14 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   const agentApiKeyWriteRefused = (id: string): boolean => AGENT_API_KEY_ID.test(id) && !mayActAsOwner(ctx.auth, req)
   // VAULTWRITEGATE1204: replacing a secret that already exists needs the owner; a new id stays open to the fleet.
   const overwriteRefused = (id: string): boolean => listSecrets().some((s) => s.id === id) && !mayActAsOwner(ctx.auth, req)
+  // SSHKULCSIRO923: the SSH key pool alone writes ssh-key-* entries (vault-ssh.ts, vault-ssh-keys.ts), so the generic
+  // writers take no such id, new or stored, not from the owner either. The row says who tried and where, never the value.
+  const sshKeyWriteRefused = (id: string): boolean => {
+    if (!isSshPrivateKeyId(id)) return false
+    logger.warn({ event: 'vault-write-refused', id: id.trim(), ...principalOf(ctx.auth), claimed: claimedAgentOf(ctx.auth), path, reason: 'ssh-key' }, 'vault: a generic write to an SSH private key was refused')
+    json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
+    return true
+  }
 
   if (path === '/api/vault' && method === 'GET') {
     // ssh-key-* entries are managed exclusively via the SSH key pool
@@ -861,6 +885,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { id, label, value } = JSON.parse(body.toString()) as { id: string, label: string, value: string }
     if (!id?.trim() || !value) { json(res, { error: 'id and value required' }, 400); return true }
+    if (sshKeyWriteRefused(id)) return true
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
     // DESKTOPLEASE1206: a desktop endpoint is managed by /api/desktops (case-insensitive, isDesktopSecretId lowercases).
     if (isDesktopSecretId(id)) { json(res, { error: 'A desktop endpoint is managed by /api/desktops' }, 403); return true }
@@ -1163,6 +1188,16 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         createBinding: boolean
         targets: Array<{ mcpFilePath: string, serverName: string }>
       }>
+    }
+    // The same id rules as POST /api/vault, for the whole request before anything is stored.
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId !== 'string' || !imp.vaultId.trim())) {
+      json(res, { error: 'vaultId required for every import' }, 400)
+      return true
+    }
+    if (Array.isArray(importRequests) && importRequests.some((imp) => sshKeyWriteRefused(imp.vaultId))) return true
+    if (Array.isArray(importRequests) && importRequests.some((imp) => isWebLoginSecretId(imp.vaultId))) {
+      json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403)
+      return true
     }
     // DESKTOPLEASE1206: the same door, so a desktop endpoint is refused here too, before anything is read or written.
     if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && isDesktopSecretId(imp.vaultId))) {

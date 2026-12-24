@@ -219,26 +219,25 @@ const TOASTS: Toast[] = (() => {
 })()
 
 describe('the catch toasts', () => {
-  // The one catch toast that is not an error: the invite was created, only copying its link to the clipboard failed,
-  // and the toast says the invite is there.
-  const NOT_ERRORS = ['channel.toast.invite_created']
   const inCatch = TOASTS.filter(c => c.caught)
 
   it('the catch toasts were found', () => {
     expect(inCatch.length).toBeGreaterThanOrEqual(120)
   })
 
+  // No exception any more: the one neutral catch toast (an invite created, only copying its link failed) moved out of
+  // the catch when copying went through copyTextToClipboard (INVITELINKLIST1201); it is pinned just below.
   it('every toast in a catch clause is an error toast', () => {
-    const missed = inCatch.filter(c => c.kind !== 'error' && !NOT_ERRORS.some(k => c.text.includes(`'${k}'`)))
+    const missed = inCatch.filter(c => c.kind !== 'error')
     expect(missed.map(c => `${c.line}: ${c.text}`)).toEqual([])
   })
 
-  it('the exception is still a catch toast, and still neutral', () => {
-    for (const k of NOT_ERRORS) {
-      const hits = inCatch.filter(c => c.text.includes(`'${k}'`))
-      expect(hits.length).toBe(1)
-      expect(hits[0].kind).toBeNull()
-    }
+  // The invite was created, only the copy of its link failed, and the toast says the invite is there: neutral, not a
+  // failure. It is the else of the copy, outside any catch, so the check above can stay without exceptions.
+  it('an invite created whose link could not be copied stays neutral, and is the else of the copy', () => {
+    const hits = TOASTS.filter(c => c.msg.includes("'channel.toast.invite_created'"))
+    expect(hits.map(c => [c.kind, c.caught])).toEqual([[null, false]])
+    expect(APP).toMatch(/if \(await copyTextToClipboard\(data\.deepLink\)\) showToast\(t\('channel\.toast\.invite_copied'\), 'success'\)\s*else showToast\(t\('channel\.toast\.invite_created'\)\)/)
   })
 
   it('a duration the catch toast had is kept next to the kind', () => {
@@ -303,7 +302,7 @@ describe('the warnings: something to fix, or a step that is not allowed', () => 
     'kanban.toast.blocker_not_on_board', 'kanban.toast.stale_version_form', 'kanban.toast.stale_version',
     'kanban.toast.comment_no_author', 'kanban.breakdown.select_one', 'common.owner_session_required',
     'agents.model.custom_model_required', 'agents.settings.ctx_guard_pct_hint', 'agents.toast.avatar_format',
-    'agents.toast.avatar_size', 'agents.main_auth.unverified', 'skills.toast.name_required', 'skills.toast.desc_required',
+    'agents.toast.avatar_size', 'agents.toast.avatar_not_on_gromzo', 'agents.main_auth.unverified', 'skills.toast.name_required', 'skills.toast.desc_required',
     'skills.toast.select_file', 'tasks.expand.need_answer', 'tasks.toast.select_schedule', 'connectors.toast.required_field',
     'vault.ssh.toast.label_user_required', 'vault.scan.none_selected', 'memories.toast.select_files',
     'memories.toast.no_content', 'fleet.import.no_file', 'team.drop.cycle', 'bgTasks.select_agent', 'bgTasks.enter_task',
@@ -339,7 +338,7 @@ describe('the warnings: something to fix, or a step that is not allowed', () => 
 
   it('what only informs, or follows the owner\'s choice, stays neutral', () => {
     for (const k of ['agents.wizard.already_created', 'agents.toast.restart_not_forced', 'agents.import.fleet_kept',
-      'memories.toast.delete_pending']) {
+      'memories.toast.delete_pending', 'memories.toast.delete_pending_gromzo']) {
       const hits = withKey(k)
       expect(hits.length).toBeGreaterThanOrEqual(1)
       expect(hits.every(c => c.kind === null)).toBe(true)
@@ -355,7 +354,7 @@ describe('the successes: the step is done', () => {
     'kanban.toast.breakdown_rejected', 'agents.wizard.already_created', 'agents.toast.restart_not_forced',
     'agents.toast.model_save_restart', 'agents.toast.model_saved_stopped', 'agents.import.fleet_kept',
     'channel.toast.invite_created', 'channel.toast.invite_pending', 'channel.toast.denied',
-    'memories.toast.delete_pending', 'vault.sync.nothing', 'skills.pending.rejected', 'updates.cli.started',
+    'memories.toast.delete_pending', 'memories.toast.delete_pending_gromzo', 'vault.sync.nothing', 'skills.pending.rejected', 'updates.cli.started',
     'updates.diagnose.already', 'updates.diagnose.started', 'updates.toast.applying', 'ideas.toast.ai_elaborating',
     'agents.auth.toast_started', 'federation.routing.toast_set',
   ]

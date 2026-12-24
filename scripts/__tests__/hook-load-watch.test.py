@@ -42,6 +42,11 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 WATCH = os.path.join(os.path.dirname(HERE), "hook-load-watch.py")
 NODE = shutil.which("node")
+# HOOKFLAKY1217: the fixture hooks' own timeout. 10 s timed out two node probes on a slow CI runner (run 50155188333,
+# attempt 1: the first test took 27.6 s; the green retry 0.68 s). 60 s is Claude Code's default for a hook without its
+# own timeout. The watcher probes the commands one after the other, and a run() here probes up to 10 of them,
+# so run() allows 10 x 60 s plus a margin.
+HOOK_TIMEOUT = 60
 
 GOOD_PY = "import json, sys\njson.load(sys.stdin)\nsys.exit(0)\n"
 DEP_GATE_PY = ("import json, os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
@@ -81,10 +86,10 @@ def make_root(base, node=True):
     write(os.path.join(hooks, "webfetch-gate.py"), WEBFETCH_PY)
     write(os.path.join(hooks, "helper.py"), GOOD_PY)
     main = [
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/good-gate.py"', "timeout": 10}]},
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/dep-gate.py"', "timeout": 10}]},
-        {"matcher": "WebFetch", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/webfetch-gate.py"', "timeout": 10}]},
-        {"matcher": "Write|Edit", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/helper.py"', "timeout": 10}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/good-gate.py"', "timeout": HOOK_TIMEOUT}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/dep-gate.py"', "timeout": HOOK_TIMEOUT}]},
+        {"matcher": "WebFetch", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/webfetch-gate.py"', "timeout": HOOK_TIMEOUT}]},
+        {"matcher": "Write|Edit", "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/hooks/helper.py"', "timeout": HOOK_TIMEOUT}]},
     ]
     agent = [
         {"matcher": "Write|Edit", "hooks": [{"type": "command", "command":
@@ -95,9 +100,9 @@ def make_root(base, node=True):
         write(os.path.join(root, "scripts", "static-dep.mjs"), "export const ok = true\n", 0o644)
         write(os.path.join(hooks, "lazy-bash-gate.mjs"), LAZY_GATE_MJS)
         write(os.path.join(hooks, "lazy-dep.mjs"), "export const loaded = true\n", 0o644)
-        main.append({"matcher": "Bash", "hooks": [{"type": "command", "command": 'node "$CLAUDE_PROJECT_DIR/scripts/static-gate.mjs"', "timeout": 10}]})
+        main.append({"matcher": "Bash", "hooks": [{"type": "command", "command": 'node "$CLAUDE_PROJECT_DIR/scripts/static-gate.mjs"', "timeout": HOOK_TIMEOUT}]})
         agent.append({"matcher": "Bash|.*send_email.*", "hooks": [{"type": "command", "command":
-            'command -v node >/dev/null 2>&1 || { echo "node missing, BLOCKING" >&2; exit 2; }; node "%s/scripts/hooks/lazy-bash-gate.mjs"' % root, "timeout": 10}]})
+            'command -v node >/dev/null 2>&1 || { echo "node missing, BLOCKING" >&2; exit 2; }; node "%s/scripts/hooks/lazy-bash-gate.mjs"' % root, "timeout": HOOK_TIMEOUT}]})
     write(os.path.join(root, ".claude", "settings.json"), json.dumps({"hooks": {"PreToolUse": main}}), 0o644)
     for a in ("a1", "a2"):
         write(os.path.join(root, "agents", a, ".claude", "settings.json"), json.dumps({"hooks": {"PreToolUse": agent}}), 0o644)
@@ -110,7 +115,7 @@ def run(root, *args, **env):
     full = {k: v for k, v in os.environ.items() if not k.startswith("HOOK_LOAD_WATCH_") and k != "PYTHONDONTWRITEBYTECODE"}
     full.update(HOOK_LOAD_WATCH_ROOT=root)
     full.update({k: str(v) for k, v in env.items()})
-    r = subprocess.run([sys.executable, WATCH, *args], capture_output=True, text=True, env=full, timeout=120)
+    r = subprocess.run([sys.executable, WATCH, *args], capture_output=True, text=True, env=full, timeout=660)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -409,8 +414,8 @@ class DependencyRoot(Base):
         write(os.path.join(hooks, "signal_helper.py"), "LIMIT = 9\n", 0o644)
         write(os.path.join(hooks, "sig-node-gate.mjs"), SIG_NODE_GATE_MJS)
         write(os.path.join(hooks, "sig-node-dep.mjs"), SIG_NODE_DEP_MJS, 0o644)
-        extra = [{"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "%s/scripts/hooks/signal-gate.py"' % self.root, "timeout": 10}]},
-                 {"matcher": "Bash", "hooks": [{"type": "command", "command": 'node "%s/scripts/hooks/sig-node-gate.mjs"' % self.root, "timeout": 10}]}]
+        extra = [{"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "%s/scripts/hooks/signal-gate.py"' % self.root, "timeout": HOOK_TIMEOUT}]},
+                 {"matcher": "Bash", "hooks": [{"type": "command", "command": 'node "%s/scripts/hooks/sig-node-gate.mjs"' % self.root, "timeout": HOOK_TIMEOUT}]}]
         for a in ("a1", "a2"):
             path = self.p("agents/%s/.claude/settings.json" % a)
             d = json.loads(read(path))
@@ -422,7 +427,7 @@ class DependencyRoot(Base):
         for a in agents:
             path = self.p("agents/%s/.claude/settings.json" % a)
             d = json.loads(read(path))
-            d["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command", "command": '%s "%s/%s"' % (runner, self.root, rel), "timeout": 10}]})
+            d["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command", "command": '%s "%s/%s"' % (runner, self.root, rel), "timeout": HOOK_TIMEOUT}]})
             write(path, json.dumps(d), 0o644)
 
     @staticmethod

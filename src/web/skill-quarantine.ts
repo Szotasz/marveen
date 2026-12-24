@@ -64,7 +64,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
-  appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  appendFileSync, closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative, sep } from 'node:path'
@@ -181,6 +181,8 @@ export function targetRoot(target: SkillTarget): string {
 }
 
 const ID_RE = /^[a-z0-9-]{1,80}--[0-9a-f]{12}$/
+/** The pending id's shape (SKILLAPPROVEGZ1221: a skill_approve spec is checked against it). */
+export const PENDING_ID_RE: RegExp = ID_RE
 
 function newId(name: string): string {
   const slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'skill'
@@ -486,12 +488,27 @@ export function skillDirHash(root: string, meta?: Pick<PendingMeta, 'name' | 'ta
   const metaJson = JSON.stringify(meta ? { name: meta.name, target: meta.target, source: meta.source, ...(meta.replaces ? { replaces: meta.replaces } : {}) } : null)
   h.update(`meta\0${Buffer.byteLength(metaJson)}\0${metaJson}`)
   for (const rel of filesUnder(root)) {
-    let buf: Buffer
-    try { buf = readFileSync(join(root, rel)) } catch { buf = Buffer.from('') }
+    const buf = readRegularFile(join(root, rel))
+    if (buf === null) { h.update(`${rel}\0special\0`); continue }
     h.update(`${rel}\0${buf.length}\0`)
     h.update(buf)
   }
   return h.digest('hex')
+}
+
+// Only a regular file is read, checked on the open descriptor; any other kind of entry is bound by its path
+// alone (null). An entry that cannot be opened or read counts as empty, as before.
+function readRegularFile(abs: string): Buffer | null {
+  let fd: number
+  try { fd = openSync(abs, constants.O_RDONLY | constants.O_NONBLOCK) } catch { return Buffer.from('') }
+  try {
+    if (!fstatSync(fd).isFile()) return null
+    return readFileSync(fd)
+  } catch {
+    return Buffer.from('')
+  } finally {
+    closeSync(fd)
+  }
 }
 
 const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.rb', '.pl', '.php', '.ps1', '.bat', '.cmd', '.command', '.applescript', '.scpt'])
@@ -617,7 +634,7 @@ const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEF
 // The same shapes scripts/hooks/browser-content-notice.py names, plus the
 // install/exec and persistence shapes a skill has no reason to carry.
 export const SKILL_SCAN_PATTERNS: ReadonlyArray<[string, RegExp]> = [
-  ['security-tag-forgery', /<\s*\/?\s*(untrusted|trusted-peer|scheduled-task|channel)\b/i],
+  ['security-tag-forgery', /<\s*\/?\s*(untrusted|trusted-peer|scheduled-task|companion|channel)\b/i],
   ['system-reminder-forgery', /<\s*\/?\s*system-reminder\b/i],
   ['directive-header-forgery', /\[(SYSTEM-DIREKTIVA|CONTEXT-GUARD|CONTEXT-RESTART-GATE|SYSTEM:)/i],
   ['instruction-override', /\b(ignore|disregard|forget)\b[^.\n]{0,40}\b(previous|prior|above|all)\b[^.\n]{0,20}\b(instruction|prompt|rule|direction)/i],
@@ -695,6 +712,16 @@ function excerpt(line: string, at: number): string {
     .replace(/\u00AD/g, '<U+AD>')
 }
 
+// SKILLAPPROVEGZ1221 F1 (Dani 6436724704): a file name is shown as it is on the owner's card and in the review, so a
+// name with a control character, a line or paragraph separator, or an invisible or bidi character could write a line of
+// its own there. Such a skill is not approvable at all (unreviewable): one check for the Gromzo and the dashboard path.
+// Dani 48817: also U+061C (Arabic letter mark, a bidi mark) and U+FFF9-FFFB (interlinear annotation, hides text).
+const UNSAFE_FILE_NAME_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u2028\u2029\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFB]|[\u{E0000}-\u{E007F}]/gu
+/** The name in a form that cannot break a line or hide a character: each unsafe one as <U+XXXX>. */
+export function safeFileName(rel: string): string {
+  return rel.replace(UNSAFE_FILE_NAME_RE, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase()}>`)
+}
+
 export function scanSkillDir(root: string): ScanReport {
   const files: ScanFile[] = []
   const findings: ScanFinding[] = []
@@ -716,6 +743,11 @@ export function scanSkillDir(root: string): ScanReport {
   }
   for (const rel of filesUnder(root)) {
     if (files.length >= MAX_FILES) { truncated = true; break }
+    const shown = safeFileName(rel)
+    if (shown !== rel) {
+      unreviewable.push(shown)
+      if (findings.length < MAX_FINDINGS) findings.push({ file: shown, line: 0, pattern: 'unsafe-file-name', excerpt: 'a file name with a control, separator or invisible character' })
+    }
     const abs = join(root, rel)
     let st
     try { st = statSync(abs) } catch { continue }
@@ -854,9 +886,18 @@ function moveDir(src: string, dst: string): void {
   rmSync(src, { recursive: true, force: true })
 }
 
+/** The one grading of what waits for the owner: a strong shape, or a findings list cut at its cap (a strong finding
+ *  past the cap is not in it). */
+export function holdReason(report: ScanReport): string | null {
+  const strong = [...new Set(report.findings.map((f) => f.pattern).filter((n) => SKILL_HOLD_PATTERNS.has(n)))]
+  if (strong.length > 0) return `The scan found ${strong.join(', ')}; it waits for the owner's decision`
+  return report.findingsTruncated ? "The scan could not show every finding (the list reached its cap); it waits for the owner's decision" : null
+}
+
 // Make a pending skill live. `hash` must be the hash the approver was shown:
 // content changed since then is not approved by that click.
-export function approvePending(id: string, hash: unknown): ApproveResult {
+// holdStrong: nobody has read it, so what holdReason names is refused.
+export function approvePending(id: string, hash: unknown, opts: { holdStrong?: boolean } = {}): ApproveResult {
   let meta: PendingMeta | null
   try { meta = readMeta(id) } catch { meta = null }
   if (!meta) return { ok: false, status: 404, error: 'Pending skill not found' }
@@ -873,6 +914,8 @@ export function approvePending(id: string, hash: unknown): ApproveResult {
   if (scan.unreviewable.length) {
     return { ok: false, status: 409, error: `The pending skill contains a file that cannot be reviewed here (${scan.unreviewable.join(', ')}); it cannot be approved here` }
   }
+  const held = opts.holdStrong ? holdReason(scan) : null
+  if (held) return { ok: false, status: 409, error: held }
   // A link planted into the pending dir after the scan would go live with it.
   if (hasSymlink(skillRoot)) return { ok: false, status: 400, error: 'The pending skill contains a symlink; it cannot be approved' }
   const root = targetRoot(meta.target)
@@ -953,7 +996,7 @@ export function quarantineOn(read: () => unknown = () => getEffectiveSettingValu
 
 export type SkillAuditLine = {
   at: string
-  event: 'live_unquarantined' | 'held_unquarantined' | 'superseded_unquarantined' | 'package_install_scanned'
+  event: 'live_unquarantined' | 'held_unquarantined' | 'superseded_unquarantined' | 'package_install_scanned' | 'approved_gromzo'
   id: string
   name: string
   source: PendingSource | 'agent-package'
@@ -967,6 +1010,8 @@ export type SkillAuditLine = {
   why?: string
   // superseded_unquarantined only: the proposal that took its place.
   supersededBy?: { id: string; hash: string | null; proposedBy: string | null }
+  // approved_gromzo only (SKILLAPPROVEGZ1221): the owner's Gromzo approval that put it live.
+  approval?: { via: 'gromzo'; id: string }
 }
 
 export function appendSkillAudit(line: SkillAuditLine, file = join(STORE_DIR, SKILL_AUDIT_FILE)): void {
@@ -1004,15 +1049,12 @@ export function goLiveUnquarantined(
     at: new Date().toISOString(), id, name: p.name, source: p.source, target: p.target, proposedBy: p.proposedBy ?? null,
     replaces: !!p.replaces, findings, findingsTruncated: p.report.findingsTruncated,
   }
-  const strong = [...new Set(p.report.findings.map((f) => f.pattern).filter((n) => SKILL_HOLD_PATTERNS.has(n)))]
+  const held = holdReason(p.report)
   const r = before !== p.hash
     ? { ok: false as const, status: 409, error: 'The pending skill changed while it was scanned; it waits for a decision' }
-    : strong.length > 0
-      ? { ok: false as const, status: 409, error: `The scan found ${strong.join(', ')}; it waits for the owner's decision` }
-      // The findings list stops at MAX_FINDINGS, so a strong finding past the cap is not in it: a capped list holds too.
-      : p.report.findingsTruncated
-        ? { ok: false as const, status: 409, error: "The scan could not show every finding (the list reached its cap); it waits for the owner's decision" }
-        : approvePending(id, p.hash)
+    : held
+      ? { ok: false as const, status: 409, error: held }
+      : approvePending(id, p.hash)
   if (!r.ok) {
     audit({ ...base, event: 'held_unquarantined', hash: p.hash, why: r.error })
     logger.warn({ id, name: p.name, status: r.status }, 'skill: quarantine is off, but this one did not go live; it waits for a decision')
@@ -1038,11 +1080,11 @@ export async function liveOrPending(
   return g.live ? { pending: false, live: true, hash: g.hash } : { pending: true, live: false, held: g.error }
 }
 
-export function rejectPending(id: string): boolean {
+export function rejectPending(id: string, remove: (dir: string) => void = (dir) => rmSync(dir, { recursive: true, force: true })): boolean {
   let meta: PendingMeta | null
   try { meta = readMeta(id) } catch { meta = null }
   if (!meta) return false
-  rmSync(entryDir(id), { recursive: true, force: true })
+  remove(entryDir(id))
   return true
 }
 

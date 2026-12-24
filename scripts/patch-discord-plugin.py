@@ -206,13 +206,17 @@ def voice_settings(install_dir, tg):
     end_ms = voice_number(install_dir, "DISCORD_VOICE_END_SILENCE_MS", 500, 5000, 800, tg)
     idle_s = voice_number(install_dir, "DISCORD_VOICE_CONVERSATION_IDLE_S", 15, 1800, 120, tg)
     merge_ms = voice_number(install_dir, "DISCORD_VOICE_MERGE_MS", 0, 10000, 2200, tg)
+    barge_raw = (override_value(install_dir, "DISCORD_VOICE_BARGE_IN") or "").strip(tg.JS_TRIM)
+    barge_in = tg.is_on(barge_raw) if barge_raw else True
+    barge_duck = voice_number(install_dir, "DISCORD_VOICE_BARGE_DUCK_PCT", 0, 100, 25, tg)
     notice = (override_value(install_dir, "DISCORD_VOICE_JOIN_NOTICE") or "").strip(tg.JS_TRIM)
     if len(notice) > 300 or any(ord(c) < 32 or ord(c) == 127 for c in notice):
         log("LOUD: DISCORD_VOICE_JOIN_NOTICE is longer than 300 characters or not one line -- using the built-in notice")
         notice = ""
     return {"enabled": True, "channels": channels, "wakeWord": wake, "ttsVoice": tts, "voiceDir": voice_dir,
             "daemonScript": os.path.join(install_dir, "scripts", "voice", "voice-daemon.py"),
-            "endSilenceMs": end_ms, "conversationIdleMs": idle_s * 1000, "mergeMs": merge_ms, "joinNotice": notice}
+            "endSilenceMs": end_ms, "conversationIdleMs": idle_s * 1000, "mergeMs": merge_ms, "joinNotice": notice,
+            "bargeIn": barge_in, "bargeDuckPct": barge_duck}
 
 
 def voice_number(install_dir, key, lo, hi, default, tg):

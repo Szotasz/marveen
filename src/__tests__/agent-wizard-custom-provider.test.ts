@@ -45,13 +45,21 @@ describe('the wizard sends a custom provider apart from the model id', () => {
   it('the picker value is split into the provider and the typed model id', () => {
     expect(NEXT).toContain("const customProvider = modelVal.startsWith('custom:') ? modelVal.slice('custom:'.length) : null")
     expect(NEXT).toContain("const customModelId = customProvider ? customModelInput.value.trim() : ''")
-    expect(CREATE_BODY).toContain('model: customProvider ? customModelId : modelVal,')
-    expect(CREATE_BODY).toContain('customProvider,')
+    // CODEXUI1213: the Claude fields travel in engineFields, which the body spreads.
+    expect(NEXT).toContain(': { model: customProvider ? customModelId : modelVal, customProvider }')
+    expect(CREATE_BODY).toContain('...engineFields,')
     expect(CREATE_BODY).not.toContain('model: agentModel.value')
   })
 
+  it('a Codex agent sends its engine and launch values, and no Claude model or provider', () => {
+    // CODEXOPEN1214: the picked access (Open by default) goes with it
+    expect(NEXT).toContain("? { engine: 'codex', codexSandbox: codexSandboxPicked('agent') || 'full-access', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }")
+    expect(NEXT).toContain("if (codexLaunch && codexLaunch.invalid) { codexLaunch.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }")
+  })
+
   it('with a custom provider and no model id, the field gets the focus and a toast, before any request', () => {
-    expect(NEXT).toContain("if (customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }")
+    // CODEXUI1213: only for Claude: a Codex create hides the model picker, so a stale custom pick there does not block it.
+    expect(NEXT).toContain("if (!codex && customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }")
     expect(NEXT).not.toMatch(/\bfetch\(/)
     for (const lang of [HU, EN]) expect(lang).toContain("'agents.model.custom_model_required':")
   })

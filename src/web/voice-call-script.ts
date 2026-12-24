@@ -17,6 +17,10 @@ export interface VoiceCallContext {
   /** GROMZOVOICELANG1208: the call's language: the one the owner picked in the app (sent with the request), else the
    *  install's (DASHBOARD_LANG). Absent, the instructions name none (a test's context). */
   language?: VoiceLanguage
+  /** The language the app sent with the request, as sent; absent for an app that sends none. Only this one goes to a
+   *  provider's transcription (gazda-döntés 2026-12-09, GROMZOVOICEIOSADAPT1208: the language always comes from the
+   *  app's setting; without one, the call is as before). */
+  appLanguage?: string
 }
 
 /** The languages a call may be set to: the app's own (AppLanguage resolved: hu or en). */
@@ -58,12 +62,17 @@ export const VOICE_MAX_CALL_S = 7200
 export const TEAM_ANSWER_PREFIX = '[TEAM ANSWER] '
 const TEAM_ANSWER = TEAM_ANSWER_PREFIX.trim()
 
+/** GROMZOVOICETEMPO1209: the owner found the Gemini voice too slow. Gemini Live has no speaking-rate field (its speech
+ *  config takes a voice and a language only), so the pace is asked for in the instructions, for every provider. */
+export const VOICE_CALL_TEMPO_LINE = 'Speak at a brisk, natural conversational pace, never slow or drawn out.'
+
 /** The general part of the instructions. The two [TEAM ANSWER] lines are Marveen's wording for every voice agent
  *  (workspace/voiceidleclose-1207/team-answer-line.txt), word for word. */
 export const VOICE_CALL_BASE_INSTRUCTIONS = `You are the voice of the owner's assistant in the Gromzo app. You talk with one person: the owner.
 
 How you speak:
 - Answer in the language the owner speaks. Keep answers short, as in a spoken conversation.
+- ${VOICE_CALL_TEMPO_LINE}
 - Say plainly when you do not know something. Do not invent facts, numbers, names or results.
 
 What you can do:

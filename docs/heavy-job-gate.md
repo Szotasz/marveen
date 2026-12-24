@@ -14,7 +14,7 @@ Angol változat: [en/heavy-job-gate.md](en/heavy-job-gate.md).
 
 - **Egyszerre egy nehéz feladat**, az egész gépen, érkezési sorrendben (FIFO-sor egy
   globális zár előtt). Aki később jött, nem előzhet. (Az alapból bekapcsolt mellék-sáv
-  egy kis feladatot engedhet mellé: lásd lent, "Mellék-sáv".)
+  legfeljebb három kis feladatot engedhet mellé: lásd lent, "Mellék-sáv".)
 - **Memória-padló:** a feladat csak akkor indul, ha a `MemAvailable` legalább
   `max(--min-mb, keret + tartalék)`, így a legrosszabb esete (a teljes kerete) mellett
   is megmarad a tartalék a gép többi részének. Erre legfeljebb `--wait-sec`-ig vár.
@@ -62,6 +62,13 @@ A várakozás és a feladat együtt hosszabb lehet, mint egy Bash-eszközhívás
 adj az eszközhívásnak hosszú időkorlátot, vagy futtasd háttérben, különben az eszköz
 félúton leöli a feladatot.
 
+A leválasztva indított feladat (`(nohup scripts/heavy-job-gate.sh ... &)`) a végén nem
+ébreszt fel egyetlen munkamenetet sem. A `--notify-done` kapcsolóval (és `--agent NAME`
+vagy `HEAVY_JOB_AGENT` mellett) a burok egy ügynökközi üzenetet küld az ügynöknek
+önmagának a címkével, a kilépési kóddal és a másodpercekkel, bármi is volt a kód (a
+sor-elutasítás is). A kapcsolót a `heavy-job-gate.sh` kezeli, nem a kapu; vele a feladat
+stdin-je `/dev/null`. A harness háttér-feladataként futó munkának nem kell.
+
 ### Kilépési kódok és teendők
 
 A kapu a parancs saját kilépési kódját adja tovább. A saját kódjai:
@@ -74,7 +81,7 @@ A kapu a parancs saját kilépési kódját adja tovább. A saját kódjai:
 | 75 | a `MemAvailable` a teljes `--wait-sec` alatt a padló alatt maradt, vagy nem volt olvasható | próbáld később, vagy szabadíts fel memóriát; ne kerüld meg a kaput |
 | 76 | a feladat elindult, de túllépte a `--max-sec`-et, ezért a kapu leállította | a feladat hosszabb a bejelentettnél: emeld a `--max-sec`-et, vagy bontsd fel |
 | 77 | nincs ellenőrzött memóriakeretes scope: nincs `systemd-run`, nincs user manager, vagy a systemd elfogadja a `MemoryMax`-ot, de nem érvényesíti (a memory controller nincs delegálva, a naplóban `cap_probe=cap_not_in_effect`) | rendszerhiba: jelezd (a `cap_not_in_effect` esetén lásd a Követelményeket); a `--allow-uncapped` keret nélkül futtat, naplózva, csak tudatos döntésként |
-| 128+n | a hívás a sorban vagy a memóriára várva n-es jelzést kapott (SIGTERM 143, SIGINT 130, SIGHUP 129); a feladat el sem indult | a naplósorban `reason=signal` áll (a memóriavárásnál `phase=memory`) |
+| 128+n | a hívás a sorban vagy a memóriára várva n-es jelzést kapott (SIGTERM 143, SIGINT 130, SIGHUP 129); a feladat el sem indult | a naplósorban `reason=signal` áll (a memóriavárásnál `phase=memory`). A `--label`-lel sorban álló hívás helye 30 percig megmarad: indítsd újra ugyanazzal a `--label`-lel és `--agent`-tel |
 
 Ha egy keretes feladat 137-tel (vagy 143-mal) hal meg, és a jelzés nem a kapun át
 ment, akkor a memóriakerete vagy valaki a kapun kívülről ölte meg;
@@ -134,6 +141,8 @@ működés, a kapcsolók és a konfiguráció részletes leírása az
   mellék-sávot, amely alapból be van kapcsolva, lásd lent), `HEAVY_JOB_OLLAMA_UNLOAD=1` (memóriahiánynál
   egyszer kiüríti a betöltött ollama-modelleket; alapból ki van kapcsolva, és maradjon
   is, ha egy ügynök helyi ollama-modellen fut).
+- **`--local-ok TEXT`** (opcionális, 1-200 karakter): miért fut a feladat ezen a gépen; a
+  futás minden naplósorába bekerül `local_ok` mezőként. A kapu nem értelmezi.
 - **Sorrend a FIFO felett:** `--agent` (méltányosság: ugyanaz az ügynök nem veheti el
   kétszer egymás után a zárat, amíg más vár) és `--max-sec N`, N <= 300 (rövid sáv: a
   rövid feladat előzhet, de legfeljebb három egymás után egy várakozó hosszút).
@@ -141,14 +150,14 @@ működés, a kapcsolók és a konfiguráció részletes leírása az
   `HEAVY_JOB_SIDE_LANE=0` (vagy bármely `1`-től eltérő érték) kikapcsolja, és akkor a
   kapu úgy működik, mintha nem is létezne. A mellék-sávos feladat **nem kizárólagos** a fő
   feladattal: egyszerre futnak, és a kapu csak a memóriát méri (a CPU-t, portot,
-  profil- vagy build-könyvtárat nem). Egy kis, keretes feladat futhat a fő feladat
-  mellett, egy második záron (`store/.heavy-job.lock.side`), az ilyen hívások
-  érkezési sorrendjében, és csak ha `MemAvailable >= max(--min-mb, a saját keret + a
-  fő feladat tartaléka + 1000)`. Ami nem olvasható, az nem enged be senkit; amíg fut,
-  a fő sáv padlója a tartalékával nő. A nagyobb keretű (alapértelmezett 2G) hívások
+  profil- vagy build-könyvtárat nem). Legfeljebb három kis, keretes feladat futhat a fő feladat
+  mellett, egyenként saját hely-záron (`store/.heavy-job.lock.side`, `.side2`, `.side3`), az ilyen
+  hívások érkezési sorrendjében, és csak ha `MemAvailable >= max(--min-mb, a saját keret + a
+  fő feladat tartaléka + a már futó mellék-feladatok tartaléka + 1000)`. Ami nem olvasható, az nem
+  enged be senkit; amíg futnak, a fő sáv padlója a tartalékukkal nő. A nagyobb keretű (alapértelmezett 2G) hívások
   nem használják. Ha kikapcsolod, a gép minden kapu-hívójánál kapcsold ki, vagy
   egyiknél se: a kikapcsolt sávú (vagy egy frissítésen át még sorban álló, régebbi)
-  kapu a padlójába nem számolja bele a mellék-sávos feladat tartalékát.
+  kapu a padlójába nem számolja bele a mellék-sávos feladat tartalékát, az egy mellék-helyes verzió pedig csak a `<lock>.side`-ot számolja, a `.side2`-t és `.side3`-at nem.
 - **Beágyazott hívás:** egy kapu alatt futó feladat, amely maga is a kaput hívja,
   második zár nélkül fut, de csak ha ez ellenőrizhető (a zár tényleg foglalt, a rekord
   a feladat tokenjét hordozza, és a hívó cgroupja a rögzített scope-on belül van).
@@ -158,10 +167,12 @@ működés, a kapcsolók és a konfiguráció részletes leírása az
 A context-guard restart megöli az ügynök tmux-paneljét és minden folyamatot, amit az
 ügynök indított, így az ügynök kapus feladata (futó vagy még sorban álló) 143-mal
 leállna vagy el sem indulna, a kimenete pedig a haldokló sessionhöz menne. Ezért a
-guard a már eldöntött restartot visszatartja, amíg az ügynöknek él kapus feladata:
+guard a már eldöntött restartot visszatartja, amíg az ügynöknek **fut** kapus
+feladata. A még csak sorban álló nem tartja vissza: abból semmi nem indult el, és a
+resume-prompt megnevezi. A szabályok:
 
 - **Melyik feladat az ügynöké:** a zár-rekordok kapu-pidjei (a futó feladat, és a
-  mellette futó mellék-sávos a `<lock>.side`-ból) és a sor
+  mellette futó mellék-sávosak a `<lock>.side`, `.side2`, `.side3`-ból) és a sor
   jegyeinek pidjei (a várakozók), élve és ugyanazzal a folyamat-indulási idővel, ha a
   kapu-folyamat az ügynök valamelyik tmux-paneljéből származik. A label sosem dönt a
   tulajdonról. A dashboard az utakat úgy oldja fel, mint a kapu (`HEAVY_JOB_STORE`,

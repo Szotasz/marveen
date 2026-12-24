@@ -7,6 +7,7 @@
 // Source code, build artefacts, OAuth tokens, and machine-specific paths are
 // NOT included -- those come from a normal `npm ci && npm run build` install.
 
+import { exportBoundaryConfig, importBoundary, readEngineBoundaryStore, withoutBoundaryKeys, writeEngineBoundaryRecord, type BoundaryRecord } from './agent-engine-boundary.js'
 import {
   existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
 } from 'node:fs'
@@ -285,6 +286,8 @@ export interface DiffReport {
     agents: string[]  // existing sub-agent names that would be overwritten
     mainAgent: boolean
   }
+  // IMPORTDROPPED1217: the comments and events the apply will leave out (planDroppedKanbanRows)
+  wouldDrop: DroppedKanbanRows
   warnings: string[]
   errors: string[]
 }
@@ -303,6 +306,8 @@ export interface ImportResult {
     ideaBox: number
     teamNotes: number
   }
+  // IMPORTDROPPED1217: the comments and events this apply left out, counted where it skipped them
+  dropped: DroppedKanbanRows
   warnings?: string[]
 }
 
@@ -640,7 +645,7 @@ function exportMainAgent(
     },
     claudeMd: safeReadText(join(PROJECT_ROOT, 'CLAUDE.md')),
     soulMd: safeReadText(join(PROJECT_ROOT, 'SOUL.md')),
-    config: safeReadJson(join(PROJECT_ROOT, 'agent-config.json')),
+    config: withoutBoundaryKeys(safeReadJson(join(PROJECT_ROOT, 'agent-config.json'))),
     mcp,
     settings,
     channelsAccess,
@@ -694,7 +699,8 @@ function exportAgent(
 
   return {
     name,
-    config: safeReadJson(join(dir, 'agent-config.json')),
+    // CODEXCONFHATAR1212 (C5): the boundary comes from the store record, never from the agent's own file.
+    config: exportBoundaryConfig(safeReadJson(join(dir, 'agent-config.json')), boundaryRecordFor(name)),
     claudeMd: safeReadText(join(dir, 'CLAUDE.md')),
     soulMd: safeReadText(join(dir, 'SOUL.md')),
     mcp,
@@ -1039,8 +1045,9 @@ export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string
   return { labelNames, skippedLabelIds, waitReasons, keepCardLabel, cardText, cleanComment, droppedReasonCardIds, counts }
 }
 
-/** The owner's one line about the cleaning, counts only (never the text itself); null when nothing was touched. */
-export function boardTextWarning(counts: BoardTextPlan['counts']): string | null {
+/** The owner's one line about the cleaning and the cards that go in without their parent (planKanbanCards), counts only
+ *  (never the text itself); null when there is nothing to say. */
+export function boardTextWarning(counts: BoardTextPlan['counts'], withoutParent: number): string | null {
   const parts: string[] = []
   if (counts.labelsCleaned) parts.push(`${counts.labelsCleaned} címkenévből vezérlő- vagy irányváltó karakter került ki`)
   if (counts.labelsSkipped) parts.push(`${counts.labelsSkipped} címke kimaradt, mert a neve csak ilyen karakterekből állt`)
@@ -1049,7 +1056,121 @@ export function boardTextWarning(counts: BoardTextPlan['counts']): string | null
   if (counts.reasonsDropped) parts.push(`${counts.reasonsDropped} kártya várakozási oka kimaradt, mert a tisztítás után nem érvényes`)
   if (counts.cardsCleaned) parts.push(`${counts.cardsCleaned} kártya címéből, leírásából vagy teszt-lépéseiből vezérlő- vagy irányváltó karakter került ki`)
   if (counts.commentsCleaned) parts.push(`${counts.commentsCleaned} kommentből vezérlő- vagy irányváltó karakter került ki`)
+  if (withoutParent) parts.push(`${withoutParent} kártya szülő nélkül kerül be (utólag beállítható), mert a szülője hiányzik, vagy a szülő-kapcsolat körbe ér`)
   return parts.length ? `Kanban: ${parts.join('; ')}.` : null
+}
+
+// KANBANCARDEXISTS3211 (#3211): the card-exists gates on kanban_comments and
+// kanban_card_events abort a write whose card is not there, so both the dry
+// run's promise and the apply's write must see the same card set: a card that
+// is already on this host, or one the import itself will write. The import
+// writes a card only when its required fields are all present and hold a value
+// the table takes, so that rule lives here, once, between the two readers.
+// IMPORTDROPPED1217: INSERT OR IGNORE leaves a row out without an error when a
+// CHECK or a NOT NULL column refuses it. The two lists are the CHECKs of
+// kanban_cards; fleet-import-kanban-real-db.test.ts holds them to the live schema.
+const CARD_STATUSES = new Set<unknown>(['planned', 'in_progress', 'testing', 'waiting', 'done'])
+const CARD_PRIORITIES = new Set<unknown>(['low', 'normal', 'high', 'urgent'])
+function importableKanbanCard(c: any): boolean {
+  return !!(c.id && c.title && c.sort_order != null && c.created_at != null && c.updated_at != null)
+    && CARD_STATUSES.has(c.status) && CARD_PRIORITIES.has(c.priority)
+}
+
+/** The cards the import writes, in the order it writes them, each with the parent it gets. */
+export type KanbanCardPlan = {
+  cards: { card: any; parentId: string | null }[]
+  /** Ids of the cards that go in without the parent the export names, by reason. */
+  parentMissing: string[]
+  parentCycle: string[]
+}
+
+// IMPORTPARENTORDER1224: kanban_cards.parent_id is a foreign key, checked at every INSERT, and the import is one
+// transaction: a child written before its parent rolled the whole restore back. An honest export can hold that order
+// (a card can be moved under a younger one), so a parent goes in before its children, whatever the order of the file.
+// A parent that is neither on this host nor written here is left out, and so is every link of a cycle (a card that is
+// its own parent too): none of them can be told to be the wrong one, and this way the order of the file does not
+// matter. The card itself always goes in. Shared by the dry run and the apply, so both see the same cards.
+export function planKanbanCards(fleet: FleetJson, cardOnHost: (id: unknown) => boolean): KanbanCardPlan {
+  const byId = new Map<string, any>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    const c = card as any
+    // The first of two rows with one id is the one INSERT OR IGNORE keeps; a card already here is not touched.
+    if (importableKanbanCard(c) && !byId.has(String(c.id)) && !cardOnHost(c.id)) byId.set(String(c.id), c)
+  }
+  const parents = new Map<string, string | null>()
+  const parentMissing: string[] = []
+  for (const [id, c] of byId) {
+    const parent = c.parent_id == null || c.parent_id === '' ? null : String(c.parent_id)
+    const lands = parent === null || byId.has(parent) || cardOnHost(parent)
+    if (!lands) parentMissing.push(id)
+    parents.set(id, lands ? parent : null)
+  }
+
+  // Walk up from every card once. Meeting a card of the same walk again closes a cycle: from that card to the end.
+  const parentCycle: string[] = []
+  const walked = new Set<string>()
+  for (const start of byId.keys()) {
+    const path: string[] = []
+    let id: string | null = start
+    while (id !== null && byId.has(id) && !walked.has(id)) {
+      walked.add(id)
+      path.push(id)
+      id = parents.get(id) ?? null
+    }
+    const from = id === null ? -1 : path.indexOf(id)
+    if (from >= 0) parentCycle.push(...path.slice(from))
+  }
+  for (const id of parentCycle) parents.set(id, null)
+
+  const cards: KanbanCardPlan['cards'] = []
+  const placed = new Set<string>()
+  for (const start of byId.keys()) {
+    const chain: string[] = []
+    for (let id: string | null = start; id !== null && byId.has(id) && !placed.has(id); id = parents.get(id) ?? null) {
+      placed.add(id)
+      chain.push(id)
+    }
+    for (const id of chain.reverse()) cards.push({ card: byId.get(id), parentId: parents.get(id) ?? null })
+  }
+  return { cards, parentMissing, parentCycle }
+}
+
+/** The ids of the cards the import itself will write (importableKanbanCard). */
+function importedKanbanCardIds(fleet: FleetJson): Set<string> {
+  const ids = new Set<string>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    if (importableKanbanCard(card as any)) ids.add(String((card as any).id))
+  }
+  return ids
+}
+
+// IMPORTDROPPED1217 (follow-up to #3354): a comment or a card event whose card is neither on this host nor
+// written by the import is left out by the apply (the card-exists gates would abort it). deleteKanbanCard keeps a
+// deleted card's events, so an honest export can carry such rows. The dry run counts them here, BEFORE the apply,
+// through the same importableKanbanCard rule and the same per-row filters as the apply's loops, so the number the
+// owner sees first is the number the apply then leaves out.
+export type DroppedKanbanRows = { kanbanComments: number; kanbanCardEvents: number }
+
+export function planDroppedKanbanRows(
+  fleet: FleetJson,
+  cardOnHost: (id: unknown) => boolean,
+  cleanComment: (content: unknown) => unknown,
+): DroppedKanbanRows {
+  const imported = importedKanbanCardIds(fleet)
+  const cardLands = (id: unknown) => imported.has(String(id)) || cardOnHost(id)
+  let kanbanComments = 0
+  for (const comment of fleet.kanban?.comments ?? []) {
+    const c = comment as any
+    if (!c.card_id || !cleanComment(c.content)) continue
+    if (!cardLands(c.card_id)) kanbanComments++
+  }
+  let kanbanCardEvents = 0
+  for (const ev of fleet.kanban?.cardEvents ?? []) {
+    const e = ev as any
+    if (!e.card_id || !e.to_status) continue
+    if (!cardLands(e.card_id)) kanbanCardEvents++
+  }
+  return { kanbanComments, kanbanCardEvents }
 }
 
 function buildDiffReport(fleet: FleetJson): DiffReport {
@@ -1066,10 +1187,8 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
     }
   }
 
-  let newCards = 0
-  for (const card of fleet.kanban?.cards ?? []) {
-    if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get((card as any).id)) newCards++
-  }
+  const cardPlan = planKanbanCards(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id))
+  const newCards = cardPlan.cards.length
 
   let newLabels = 0
   for (const label of fleet.kanban?.labels ?? []) {
@@ -1084,9 +1203,16 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   }
 
   let newComments = 0
+  // KANBANCARDEXISTS3211: the cards the apply will be able to write rows for:
+  // what is already here plus what the import itself will write. A comment
+  // whose card is in neither set cannot land (the gate aborts it), so the dry
+  // run must not promise it either.
+  const wouldLandCards = importedKanbanCardIds(fleet)
   for (const c of fleet.kanban?.comments ?? []) {
+    const cardId = (c as any).card_id
+    if (!wouldLandCards.has(String(cardId)) && !db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(cardId)) continue
     if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?')
-      .get((c as any).card_id, (c as any).content)) newComments++
+      .get(cardId, (c as any).content)) newComments++
   }
 
   if (!fleet.vault) {
@@ -1107,8 +1233,10 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   // Identity takeover preview
   const dryPlan = planIdentityTakeover(fleet)
   warnings.push(...dryPlan.warnings)
-  const boardWarning = boardTextWarning(planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id)).counts)
+  const dryBoardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
+  const boardWarning = boardTextWarning(dryBoardPlan.counts, cardPlan.parentMissing.length + cardPlan.parentCycle.length)
   if (boardWarning) warnings.push(boardWarning)
+  const wouldDrop = planDroppedKanbanRows(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id), dryBoardPlan.cleanComment)
   const drySourceId = dryPlan.sourceAgentId
   if (drySourceId) {
     warnings.push(
@@ -1135,6 +1263,7 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
       agents: existingAgentsToOverwrite,
       mainAgent: mainAgentOverwrite,
     },
+    wouldDrop,
     warnings,
     errors: [],
   }
@@ -1188,7 +1317,7 @@ function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
   if (ma.claudeMd) trackedWrite(join(PROJECT_ROOT, 'CLAUDE.md'), ma.claudeMd, tracker)
   if (ma.soulMd) trackedWrite(join(PROJECT_ROOT, 'SOUL.md'), ma.soulMd, tracker)
   if (ma.config && Object.keys(ma.config).length)
-    trackedWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(ma.config, null, 2), tracker)
+    trackedWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(withoutBoundaryKeys(ma.config ?? {}), null, 2), tracker)
   trackedWrite(join(PROJECT_ROOT, '.mcp.json'), JSON.stringify(deplaceholderMcp(ma.mcp), null, 2), tracker, { mode: MCP_JSON_MODE })
   trackedWrite(join(claudeDir, 'settings.json'), JSON.stringify(ma.settings, null, 2), tracker)
 
@@ -1206,13 +1335,22 @@ function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
   }
 }
 
-function writeAgentFiles(agent: AgentExport, tracker: WriteTracker): void {
+function boundaryRecordFor(name: string): BoundaryRecord | undefined {
+  const store = readEngineBoundaryStore()
+  if (!store.ok) throw new Error('engine boundary store is unreadable; not exporting agent boundaries from the agents\' own files')
+  return Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+}
+
+function writeAgentFiles(agent: AgentExport, tracker: WriteTracker, boundary: Map<string, BoundaryRecord | null>): void {
   // B1: names already validated by validateNames() before this is called
   const dir = safeJoin(AGENTS_BASE_DIR, agent.name)
   const claudeDir = safeJoin(dir, '.claude')
   trackedMkdir(claudeDir, tracker)
 
-  trackedWrite(join(dir, 'agent-config.json'), JSON.stringify(agent.config, null, 2), tracker)
+  // CODEXCONFHATAR1212: the boundary keys never land in the file; the record goes to the store after the import.
+  const split = importBoundary(agent.config && typeof agent.config === 'object' && !Array.isArray(agent.config) ? agent.config : {})
+  boundary.set(agent.name, split.record)
+  trackedWrite(join(dir, 'agent-config.json'), JSON.stringify(split.fileConfig, null, 2), tracker)
   if (agent.claudeMd) trackedWrite(join(dir, 'CLAUDE.md'), agent.claudeMd, tracker)
   if (agent.soulMd) trackedWrite(join(dir, 'SOUL.md'), agent.soulMd, tracker)
 
@@ -1252,6 +1390,7 @@ const EMPTY_DIFF: DiffReport = {
   dryRun: true,
   wouldCreate: { mainAgent: false, agents: [], globalSkills: 0, scheduledTasks: 0, memories: 0, kanbanCards: 0, kanbanComments: 0, labels: 0, dailyLogs: 0, ideaBox: 0, teamNotes: 0 },
   wouldOverwrite: { agents: [], mainAgent: false },
+  wouldDrop: { kanbanComments: 0, kanbanCardEvents: 0 },
   warnings: [],
   errors: [],
 }
@@ -1327,8 +1466,9 @@ export function importFleet(
     }
 
     // 1. Sub-agent files
+    const boundary = new Map<string, BoundaryRecord | null>()
     for (const agent of fleet.agents ?? []) {
-      writeAgentFiles(agent, tracker)
+      writeAgentFiles(agent, tracker, boundary)
     }
 
     // 2. Global skills
@@ -1367,6 +1507,11 @@ export function importFleet(
     // FLEETIMPORTBIDI1203: read BEFORE any label is written, so the link rule matches the dry run's.
     const boardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
 
+    const cardPlan = planKanbanCards(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id))
+
+    // IMPORTDROPPED1217: counted at the two card-exists skips below, the rows really left out
+    const dropped: DroppedKanbanRows = { kanbanComments: 0, kanbanCardEvents: 0 }
+
     // 5. DB -- single transaction (H3: before vault so vault is last and cleanup is cleaner)
     const importTx = db.transaction(() => {
       // labels first (FK dep for kanban_card_labels)
@@ -1385,10 +1530,15 @@ export function importFleet(
       }
 
       for (const card of fleet.kanban?.cards ?? []) {
-        const c = card as any
-        if (!c.id || !c.title || !c.status || !c.priority || c.sort_order == null) {
-          logger.warn({ id: c.id }, 'Fleet import: skipping kanban card with missing required fields'); continue
-        }
+        if (!importableKanbanCard(card)) logger.warn({ id: (card as any).id }, 'Fleet import: skipping kanban card with a missing or unknown required field')
+      }
+      if (cardPlan.parentMissing.length > 0) {
+        logger.warn({ cardIds: cardPlan.parentMissing }, 'Fleet import: kanban cards written without their parent, it is not on this host')
+      }
+      if (cardPlan.parentCycle.length > 0) {
+        logger.warn({ cardIds: cardPlan.parentCycle }, 'Fleet import: kanban cards written without their parent, the parents form a cycle')
+      }
+      for (const { card: c, parentId } of cardPlan.cards) {
         db.prepare(
           `INSERT OR IGNORE INTO kanban_cards
            (id, title, description, test_steps, status, assignee, priority, project,
@@ -1402,7 +1552,7 @@ export function importFleet(
           return t ? [t.title, t.description, t.test_steps] : [c.title, c.description ?? null, c.test_steps ?? null]
         })(), c.status, c.assignee ?? null,
           c.priority, c.project ?? null, c.due_date ?? null, c.start_date ?? null, c.sort_order,
-          c.created_at, c.updated_at, c.archived_at ?? null, c.parent_id ?? null, c.dispatched_at ?? null,
+          c.created_at, c.updated_at, c.archived_at ?? null, parentId, c.dispatched_at ?? null,
           // The claim lock rides along: a card someone was working on stays
           // held on the new host until the holder releases it or its TTL ends,
           // so a host move cannot hand the same card to a second agent.
@@ -1423,6 +1573,17 @@ export function importFleet(
         // KANBANTEXTBIDI1203: cleaned the multi-line way; one left empty is skipped like an empty one
         const content = boardPlan.cleanComment(c.content)
         if (!c.card_id || !content) continue
+        // KANBANCARDEXISTS3211: the card-exists trigger on kanban_comments aborts
+        // an INSERT whose card is not here, and the whole import is one
+        // transaction -- one such row would roll the entire restore back. A
+        // card skipped above (missing required fields) leaves exactly that
+        // shape behind, so its comments are skipped visibly, like the card
+        // itself, not fatally.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(c.card_id)) {
+          logger.warn({ id: c.card_id }, 'Fleet import: skipping kanban comment whose card is not on this host')
+          dropped.kanbanComments++
+          continue
+        }
         if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, content)) {
           db.prepare('INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, ?)')
             .run(c.card_id, c.author, content, c.created_at)
@@ -1433,6 +1594,14 @@ export function importFleet(
       for (const ev of fleet.kanban?.cardEvents ?? []) {
         const e = ev as any
         if (!e.card_id || !e.to_status) continue
+        // KANBANCARDEXISTS3211: same skip as the comments above. deleteKanbanCard
+        // keeps a deleted card's event rows (the audit trail outlives its card),
+        // so an honest export can carry events for cards this host never had.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(e.card_id)) {
+          logger.warn({ id: e.card_id }, 'Fleet import: skipping kanban card event whose card is not on this host')
+          dropped.kanbanCardEvents++
+          continue
+        }
         if (!db.prepare('SELECT 1 FROM kanban_card_events WHERE card_id = ? AND created_at = ? AND to_status = ?')
           .get(e.card_id, e.created_at, e.to_status)) {
           db.prepare('INSERT INTO kanban_card_events (card_id, from_status, to_status, actor, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -1539,7 +1708,7 @@ export function importFleet(
     const applyWarnings: string[] = []
     const { identity: takeover, sourceAgentId, warnings: identityWarnings } = planIdentityTakeover(fleet)
     applyWarnings.push(...identityWarnings)
-    const boardWarning = boardTextWarning(boardPlan.counts)
+    const boardWarning = boardTextWarning(boardPlan.counts, cardPlan.parentMissing.length + cardPlan.parentCycle.length)
     if (boardWarning) applyWarnings.push(boardWarning)
     // KANBANTEXTBIDI1203 (Samu, on #3292): which cards lost their wait reason, for the log only; never the text
     if (boardPlan.droppedReasonCardIds.length > 0) {
@@ -1589,6 +1758,18 @@ export function importFleet(
       }
     }
 
+    // CODEXCONFHATAR1212: the imported agents' boundary records, once every file is written. A record that waits for
+    // the owner is named in the answer: such an agent does not start until the owner confirms it.
+    const boundaryPending: string[] = []
+    for (const [name, record] of boundary) {
+      writeEngineBoundaryRecord(name, record)
+      if (record?.pending?.length) boundaryPending.push(name)
+    }
+    if (boundaryPending.length) {
+      applyWarnings.push(`Engine boundary waits for the owner's confirmation: ${boundaryPending.join(', ')}`)
+      logger.warn({ agents: boundaryPending }, 'Fleet import: engine boundary waits for the owner')
+    }
+
     logger.info({ agents: (fleet.agents ?? []).map(a => a.name) }, 'Fleet import completed')
 
     return {
@@ -1605,6 +1786,7 @@ export function importFleet(
         ideaBox: (fleet.ideaBox?.ideas ?? []).length,
         teamNotes: (fleet.teamNotes ?? []).length,
       },
+      dropped,
       ...(applyWarnings.length > 0 ? { warnings: applyWarnings } : {}),
     }
   } catch (err: any) {

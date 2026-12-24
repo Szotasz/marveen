@@ -98,11 +98,10 @@ describe('contextLimitForModel / calibrateLimit', () => {
     // 985k-999k, opus-5 979k live) -- the blanket-200k guess restarted
     // working agents at ~21% real usage.
     expect(contextLimitForModel('claude-fable-5')).toBe(1_000_000)
-    // Fable 5.2 (FABLE52SELECTOR1109): Claude Code 2.1.319 does not know the id and reports a
-    // 200000 window for it (5.1 on the same CLI: 1000000), so the guard reads it at 200k;
-    // the explicit [1m] opt-in still wins, and 5.1 / a 5-20 lookalike keep the 1M family rule.
-    expect(contextLimitForModel('claude-fable-5-2')).toBe(200_000)
-    expect(contextLimitForModel('anthropic.claude-fable-5-2')).toBe(200_000)
+    // Fable 5.2: Claude Code 2.1.341 reports a 1000000 window for the bare id (measured 2026-12-12), so it takes the
+    // 1M family rule like 5.1; the 200k line measured on 2.1.319 (FABLE52SELECTOR1109) is gone.
+    expect(contextLimitForModel('claude-fable-5-2')).toBe(1_000_000)
+    expect(contextLimitForModel('anthropic.claude-fable-5-2')).toBe(1_000_000)
     expect(contextLimitForModel('claude-fable-5-2[1m]')).toBe(1_000_000)
     expect(contextLimitForModel('claude-fable-5-1')).toBe(1_000_000)
     expect(contextLimitForModel('claude-fable-5-20')).toBe(1_000_000)
@@ -112,9 +111,13 @@ describe('contextLimitForModel / calibrateLimit', () => {
     expect(contextLimitForModel('claude-opus-4-6')).toBe(1_000_000)
     expect(contextLimitForModel('claude-opus-5')).toBe(1_000_000)
     expect(contextLimitForModel('claude-opus-5[1m]')).toBe(1_000_000)
-    // Sonnet stays 200k: never observed above 198k on this host. Haiku 200k
-    // by spec; unknown models stay conservative (calibration steps them up).
-    expect(contextLimitForModel('claude-sonnet-5')).toBe(200_000)
+    // Sonnet 5 is 1M (the client's own model catalog says window:1e6). Haiku
+    // 200k by spec; unknown models stay conservative (calibration steps them up).
+    expect(contextLimitForModel('claude-sonnet-5')).toBe(1_000_000)
+    expect(contextLimitForModel('anthropic.claude-sonnet-5')).toBe(1_000_000)
+    // The widened pattern must not reach the 200k Sonnet 4 line.
+    expect(contextLimitForModel('claude-sonnet-4-5')).toBe(200_000)
+    expect(contextLimitForModel('claude-sonnet-4-0')).toBe(200_000)
     // Sonnet 5.5 runs a 1M window (status bar 216k/1M, 2026-10-12): the 200k
     // guess restarted it at ~20% real usage.
     expect(contextLimitForModel('claude-sonnet-5-5')).toBe(1_000_000)

@@ -68,6 +68,8 @@ const EXEMPT: Record<string, string> = {
     'shared library imported by the ledger hooks; not itself a hook',
   'command_prompt.py':
     'shared library: the one "is this prompt an owner slash command" check, imported by marveen-commands.py, inbox-drain.py and channel-inbox-drain.py; not itself a hook',
+  'usage_text.py':
+    'shared text (GSLASHCMD1222): the quota lines of /usage, imported by marveen-commands.py and run by the dashboard (gromzo-commands-live.ts) for a command from Gromzo; not itself a hook',
   'hook_errlog.py':
     'shared library imported by hooks to record a swallowed failure in store/hook-errors.log (SILENTOLLAMA926); not itself a hook',
   'clearstate_lib.py':
@@ -156,6 +158,9 @@ const CHECKOUT_ONLY: Record<string, string> = {
     'fleet-wide BY CONSTRUCTION, so one wiring already covers every agent: it resolves the repo root from its own file location, and watched() enumerates agents/*/CLAUDE.md and SOUL.md alongside the main pair. Seeding it per-agent would point every seeded session at the SAME store/.persona-hashes.json, and because the hook stamps the new digest BEFORE it sends, whichever session reaches it first silences the others -- the race can only LOSE an alert, so seeding would weaken the guard rather than extend it',
   'telegram-reply-guard.py':
     'the Stop-hook half of the Telegram reply enforcement (#856) decides from ledger_lib.open_question_with_age, i.e. the conversation_log the main-only ledger trio writes; seeded alone it would read an empty ledger and allow every stop, a silent no-op -- seeding it means seeding the ledger trio with it, a separate design decision',
+  // calendar-invite-gate.py REMOVED (GCALGATESUB1219): the owner decision (card e810b0da) seeded it only if a
+  // per-agent measurement showed a sub-agent session does not run it; Samu measured that on 2026-12-19, so the
+  // scaffold now wires it into every sub-agent's settings (injectCalendarInviteGate).
 }
 
 // The direction that was blind: a hook the checkout's own settings wire, which

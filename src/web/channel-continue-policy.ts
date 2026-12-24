@@ -23,6 +23,7 @@
 //   3. after a `--continue` launch the system verifies gates (b) bun poller and
 //      (c) bot.pid within a window, and falls back to a fresh launch when they
 //      do not appear -- a silently deaf channel agent costs more than a lost context.
+import { realpathSync } from 'node:fs'
 import { compareVersions } from '../claude-cli-support.js'
 
 /** The measured floor: the regression was observed on 2.1.193 and absent on 2.1.280. */
@@ -58,6 +59,8 @@ export interface ContinueDecisionInput {
   continueOptOut?: boolean
   /** CODEMODEFLAG1119: this launch runs in a different Code Mode than the last one (agent-config.json codeModeLaunched). */
   codeModeSwitched?: boolean
+  /** This launch uses another Claude config dir (projects root) than the last one (agent-config.json projectsRootLaunched). */
+  configDirSwitched?: boolean
 }
 
 export interface ContinueDecision { useContinue: boolean; reason: string }
@@ -68,6 +71,23 @@ export const CONTINUE_OPT_OUT_REASON = 'per-agent opt-out (agent-config.json "co
 /** CODEMODEFLAG1119: a Code Mode session resumed without Code Mode refuses to start, and a session started without it
  *  resumes without it even with the variable set; so a switch since the last launch means a fresh start. */
 export const CODE_MODE_SWITCH_REASON = 'Code Mode switched since the last launch (a resume would refuse to start or keep the old mode)'
+
+/** A switch of the Claude config dir since the last launch: that dir's newest conversation can be much older than the
+ *  agent's real last run (in the other dir), so the start is fresh. */
+export const CONFIG_DIR_SWITCH_REASON = 'Claude config dir switched since the last launch (a resume would pick up an older conversation of that dir)'
+
+/** The folder a projects root names: its realpath, or the string itself when it does not resolve (not created yet).
+ *  In the legacy layout <agent>/.claude-config/projects links to ~/.claude/projects, and a launch can land on either
+ *  path for the same agent (the isolated dir, or the shared ~/.claude in a fallback branch): one folder, two strings. */
+export function resolvedProjectsRoot(root: string): string {
+  try { return realpathSync(root) } catch { return root }
+}
+
+/** Whether this launch's projects root is another folder than the recorded one (compared resolved, not as strings).
+ *  No record yet (null) is not a switch, so the first launch with this code keeps today's decision. */
+export function configDirSwitchedSince(recorded: string | null, current: string): boolean {
+  return recorded !== null && resolvedProjectsRoot(recorded) !== resolvedProjectsRoot(current)
+}
 
 /** Per-agent opt-out from `--continue`. Only a literal JSON
  *  false counts: absent, true, a string, a broken or non-object config keep
@@ -82,6 +102,7 @@ export function decideContinueFlag(i: ContinueDecisionInput): ContinueDecision {
   if (i.fresh) return { useContinue: false, reason: 'fresh launch requested' }
   if (i.continueOptOut) return { useContinue: false, reason: CONTINUE_OPT_OUT_REASON }
   if (i.codeModeSwitched) return { useContinue: false, reason: CODE_MODE_SWITCH_REASON }
+  if (i.configDirSwitched) return { useContinue: false, reason: CONFIG_DIR_SWITCH_REASON }
   const extras = i.extraProviders ?? []
   if (!i.hasChannel && extras.length === 0) return { useContinue: true, reason: 'channel-less agent keeps its context' }
   if (i.isMainAgent) return { useContinue: false, reason: 'main agent lifecycle is service-managed; not in scope' }

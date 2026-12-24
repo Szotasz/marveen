@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { CHANNEL_TOKEN_UNSET, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, CODEX_LAUNCH_VALUE_RE, codexHomeFor, codexHomeLoggedIn, codexLaunchValues, codexRelayChannelStatePaths, omitDefaultCodexIdentity, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, resolveCodexLaunchValue, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
 import { autoRestartSupportsEngine } from '../auto-restart.js'
 import { contextGuardSupportsEngine } from '../context-guard.js'
 import { detectPaneState, idleConsideringDimGhost } from '../pane-state.js'
@@ -28,6 +28,9 @@ vi.mock('../config.js', async original => ({
   ...await original<typeof import('../config.js')>(),
   get PROJECT_ROOT() { return sandbox }, get STORE_DIR() { return join(sandbox, 'store') },
 }))
+// agent-engine.ts imports settings-store.ts (MAIN_AGENT_CONFIG_DIR, CODEXRELAYMAINCFG1213), which reads STORE_DIR
+// at import time, before `sandbox` above exists: keep the real store out, with the setting unset.
+vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: () => '' }))
 
 
 function binary(version: string): string {
@@ -55,6 +58,16 @@ describe('per-agent engine pilot', () => {
     expect(compose(bin, { MARVEEN_CODEX_SANDBOX: profile })).toContain(bin)
   })
 
+  // CODEXWEBSEARCH1224: the switch was measured on 0.177.4; an older Codex starts only with it off.
+  it('refuses web search before 0.177.4, and only then', () => {
+    const on = { MARVEEN_CODEX_SANDBOX: 'relay', MARVEEN_CODEX_WEB_SEARCH: '1' }
+    for (const old of ['0.176.9', '0.177.3']) {
+      expect(() => compose(binary(old), on)).toThrow(`codexWebSearch requires codex >= 0.177.4 (found codex-cli ${old})`)
+      expect(compose(binary(old), { ...on, MARVEEN_CODEX_WEB_SEARCH: '' })).toContain('--run-relay')
+    }
+    for (const ok of ['0.177.4', '0.178.0', '1.0.0']) expect(compose(binary(ok), on)).toContain('--run-relay')
+  })
+
   it('B4-version refuses an unknown sandbox value', () => {
     expect(() => compose(binary('0.163.0'), { MARVEEN_CODEX_SANDBOX: 'bogus' }))
       .toThrow('Codex launch error: unknown MARVEEN_CODEX_SANDBOX value: bogus')
@@ -65,8 +78,8 @@ describe('per-agent engine pilot', () => {
     expect(resolveAgentEngine('')).toBe('claude')
     expect(validateAgentEngine({})).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
     const source = readFileSync(join(root, 'src/web/agent-process.ts'), 'utf-8')
-    // Upstream develop adds ${disallowedToolsFlag()} after --model (#2987); it has its own pin (agent-disallowed-tools.test.ts), so the golden compares the line without it.
-    const expression = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1].replace('${disallowedToolsFlag()}', '')
+    // Upstream develop adds ${disallowedToolsFlag()} after --model (#2987); it has its own pin (agent-disallowed-tools.test.ts), so the golden compares the line without it. Same for ${connectorsHuEnv} (connectors-hu-token-env.test.ts) and ${excludeDynamicPromptFlag(name)} (exclude-dynamic-prompt-flag.test.ts).
+    const expression = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1].replace('${disallowedToolsFlag()}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '')
     const golden = JSON.parse(readFileSync(join(root, 'src/__tests__/fixtures/agent-engine/claude-command.json'), 'utf-8')).expression
     // The captured pre-change expression includes every env component and flag.
     const names = ['umaskPrefix', 'venvPathPrefix', 'unsetTokens', 'stateFence', 'autoUpdaterEnv', 'byoUnsetEnv', 'promptSuggestionEnv', 'mcpEnv', 'channelSetup', 'apiKeyEnv', 'claudeConfigEnv', 'helperTokenEnvPiece', 'agentEgressEnv', 'oauthTokenEnv', 'providerEnv', 'stateObserverEnv', 'codeModeEnv', 'launchCwd', 'claudeBin', 'continueFlag', 'skipFlag', 'model', 'shSingleQuote', 'channelFlag', 'worksourceFlags', 'bashSandboxFlag']
@@ -231,7 +244,7 @@ describe('Codex review regressions', () => {
   })
 
   it('T6 preserves the exact channel scrub command', () => {
-    expect(CHANNEL_TOKEN_UNSET).toBe('unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR')
+    expect(CHANNEL_TOKEN_UNSET).toBe('unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR MARVEEN_MAIN_SESSION_ID')
   })
 
   it('T8 never writes a sensitive value: no expansion, withheld names refused even forwarded, plain forwarding kept', () => {
@@ -272,9 +285,19 @@ describe('Codex review regressions', () => {
       writeFileSync(path, content)
       expect(readAgentEngineConfig('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
     }
+    // CODEXCONFHATAR1212: an engine only the agent's own file names (no store record) is no owner decision: the agent
+    // reads as claude and waits for the owner; the same unknown engine in the owner-written record stays a strict fault.
     writeFileSync(path, '{"engine":"gpt"}')
-    expect(() => readAgentEngineConfig('agent-a')).toThrow('engine must be claude or codex')
-    expect(readAgentEngineConfigSafe('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
+    expect(readAgentEngineConfig('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access', pending: ['engine'] })
+    const { seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
+    const { writeEngineBoundaryRecord, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+    seedEngineBoundary(join(sandbox, 'store'), 'agent-a', { engine: 'gpt' })
+    try {
+      expect(() => readAgentEngineConfig('agent-a')).toThrow('agent agent-a: engine must be claude or codex')
+      expect(readAgentEngineConfigSafe('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
+    } finally {
+      writeEngineBoundaryRecord('agent-a', null, engineBoundaryPath(join(sandbox, 'store')))
+    }
   })
 
   it('T11 keeps context guard status available with an invalid agent engine', async () => {
@@ -315,14 +338,17 @@ describe('relay profile refuses an incompatible existing seat config', () => {
     return home
   }
 
-  it('throws on a stale danger-full-access config for the seat identity, and only for the relay profile', () => {
-    const stale = seatHomeWith('relay-stale-home', 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n')
+  it('throws on a danger-full-access config for the seat identity that is not a full-access render, and only for the relay profile', () => {
+    // CODEXOPEN1214: a seat whose own sandbox_mode is danger-full-access is a profile switch: it is moved aside and
+    // re-rendered (codex-profile-switch.test.ts), so the refusal is pinned on a file that only mentions it.
+    const stale = seatHomeWith('relay-stale-home', 'sandbox_mode = "workspace-write"\n# danger-full-access\napproval_policy = "never"\n')
     expect(() => preflightCodexHome(stale, relayWorkspace, {}, 'seat', relayOpts)).toThrow('codexSandbox=relay')
     expect(() => scaffoldCodexHome(stale, relayWorkspace, {}, 'seat', relayOpts)).toThrow('codexSandbox=relay')
     // The same file is none of the default profile's business: omitted or
     // explicit 'full-access' must behave exactly as before.
     expect(() => preflightCodexHome(stale, relayWorkspace, {}, 'seat')).not.toThrow()
     expect(() => preflightCodexHome(stale, relayWorkspace, {}, 'seat', { profile: 'full-access' })).not.toThrow()
+    expect(readFileSync(join(stale, 'config.toml'), 'utf-8')).toContain('# danger-full-access')
   })
 
   it('throws on a non-shim marveen-dashboard entry for BOTH identities, and passes the shim form', () => {
@@ -512,5 +538,215 @@ describe('relay profile refuses an incompatible existing seat config', () => {
       expect(() => preflightCodexHome(seatHomeWith(`relay-mixed-${identity}-`, mixedHeader, identity), relayWorkspace, {}, identity, relayOpts))
         .toThrow('codexSandbox=relay')
     }
+  })
+
+  // CODEXRELAYOWNWORDS1214: a seat rendered before the read entries for the agent's own settings is brought up to date
+  // in place, only when its filesystem table is exactly the earlier render; anything else stays with the strict check.
+  const ownLines = ['agent-config.json', '.claude-config'].map(n => `${JSON.stringify(join(relayWorkspace, n))} = "read"\n`)
+  const chanLines = [...new Set(codexRelayChannelStatePaths(relayWorkspace))].map(p => `${JSON.stringify(p)} = "none"\n`)
+  const freshFor = (home: string) => renderCodexConfig(relayWorkspace, {}, { ...relayOpts, codexHome: home })
+  const without = (home: string, lines: string[]) => {
+    const fresh = freshFor(home)
+    for (const line of lines) expect(fresh.split(line).length).toBe(2)
+    return lines.reduce((text, line) => text.replace(line, ''), fresh)
+  }
+  const oldFor = (home: string) => without(home, [...ownLines, ...chanLines])
+  const homeWith = (name: string, text: (home: string) => string): string => {
+    const home = mkdtempSync(join(sandbox, name))
+    writeFileSync(join(home, 'config.toml'), text(home))
+    return home
+  }
+
+  describe('existing seat without the own-settings read entries', () => {
+    it('an exact earlier render gets the two lines, logs once, starts, and then matches a fresh render byte for byte', async () => {
+      const { logger } = await import('../logger.js')
+      for (const run of ['scaffold', 'preflight'] as const) {
+        const home = homeWith(`relay-ownw-old-${run}-`, oldFor)
+        const info = vi.spyOn(logger, 'info')
+        const go = () => run === 'scaffold'
+          ? scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+          : preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+        expect(go).not.toThrow()
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+        const own = info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYOWNWORDS1214'))
+        expect(own).toHaveLength(1)
+        expect(own[0][0]).toEqual({ agent: 'relay-agent', configPath: join(home, 'config.toml') })
+        expect(String(own[0][1])).toContain('CODEXRELAYCHANNELS1216')
+        expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+        info.mockClear()
+        expect(go).not.toThrow()
+        expect(info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYOWNWORDS1214'))).toHaveLength(0)
+        info.mockRestore()
+      }
+    })
+
+    it('an earlier render with one foreign filesystem line is refused and left as it was', () => {
+      const home = homeWith('relay-ownw-foreign-', h => oldFor(h).replace('[features]', '').replace(
+        '\n\n\napps = false', '\n"/marveen-ownw-extra" = "read"\n\n[features]\napps = false'))
+      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+      expect(before).toContain('"/marveen-ownw-extra" = "read"\n\n[features]')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts))
+        .toThrow('unexpected or duplicate relay filesystem setting ("/marveen-ownw-extra" = "read")')
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    })
+
+    // Ábel's review 6324102333: the length check, pinned for a MISSING line too.
+    it('an earlier render missing its last filesystem line is refused and left as it was', () => {
+      const home = homeWith('relay-ownw-short-', h => {
+        const lines = oldFor(h).split('\n')
+        const start = lines.findIndex(l => l.trim().startsWith('[permissions.') && l.trim().endsWith('.filesystem]'))
+        let end = start + 1
+        while (end < lines.length && !lines[end].trim().startsWith('[')) end++
+        let last = end - 1
+        while (last > start && lines[last].trim() === '') last--
+        lines.splice(last, 1)
+        return lines.join('\n')
+      })
+      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    })
+
+    it('a seat that already has the lines is left byte for byte', () => {
+      const home = homeWith('relay-ownw-new-', freshFor)
+      const before = readFileSync(join(home, 'config.toml'))
+      const ino = lstatSync(join(home, 'config.toml')).ino
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
+      expect(readFileSync(join(home, 'config.toml')).equals(before)).toBe(true)
+      expect(lstatSync(join(home, 'config.toml')).ino).toBe(ino)
+    })
+
+    it('a shared seat under the overrides identity is never written, even when it is an earlier render', () => {
+      const home = homeWith('relay-ownw-overrides-', oldFor)
+      const before = readFileSync(join(home, 'config.toml'))
+      for (const go of [
+        () => preflightCodexHome(home, relayWorkspace, {}, 'overrides', relayOpts),
+        () => scaffoldCodexHome(home, relayWorkspace, {}, 'overrides', relayOpts),
+      ]) expect(go).toThrow('codexSandbox=relay')
+      expect(readFileSync(join(home, 'config.toml')).equals(before)).toBe(true)
+    })
+
+    it('a link in place of an earlier render is refused, not written through', () => {
+      const home = mkdtempSync(join(sandbox, 'relay-ownw-link-'))
+      const target = join(mkdtempSync(join(sandbox, 'relay-ownw-target-')), 'real.toml')
+      writeFileSync(target, oldFor(home))
+      fs.symlinkSync(target, join(home, 'config.toml'))
+      const before = readFileSync(target, 'utf-8')
+      for (const go of [
+        () => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts),
+        () => preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts),
+      ]) expect(go).toThrow('it is not a plain file')
+      expect(lstatSync(join(home, 'config.toml')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(target, 'utf-8')).toBe(before)
+    })
+  })
+
+  describe('existing seat without the channel-state entry (CODEXRELAYCHANNELS1216)', () => {
+    const noChan = (home: string) => without(home, chanLines)
+
+    it('the hidden channel-state path is the agent\'s whole .claude folder, not its channels subfolder', () => {
+      expect(chanLines[0]).toBe(`${JSON.stringify(join(relayWorkspace, '.claude'))} = "none"\n`)
+      expect(chanLines.some(l => l.includes(join('.claude', 'channels')))).toBe(false)
+    })
+
+    it('a seat with the own-settings lines but without the channel-state line is brought up to date, logs once, and then matches a fresh render byte for byte', async () => {
+      const { logger } = await import('../logger.js')
+      for (const run of ['scaffold', 'preflight'] as const) {
+        const home = homeWith(`relay-chan-old-${run}-`, noChan)
+        const info = vi.spyOn(logger, 'info')
+        const go = () => run === 'scaffold'
+          ? scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+          : preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+        expect(go).not.toThrow()
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+        const chan = info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYCHANNELS1216'))
+        expect(chan).toHaveLength(1)
+        expect(String(chan[0][1])).not.toContain('CODEXRELAYOWNWORDS1214')
+        expect(chan[0][0]).toEqual({ agent: 'relay-agent', configPath: join(home, 'config.toml') })
+        expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+        info.mockClear()
+        expect(go).not.toThrow()
+        expect(info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYCHANNELS1216'))).toHaveLength(0)
+        info.mockRestore()
+      }
+    })
+
+    it('a seat without the channel-state line and with one foreign filesystem line is refused and left as it was', () => {
+      const home = homeWith('relay-chan-foreign-', h => noChan(h).replace('[features]', '').replace(
+        '\n\n\napps = false', '\n"/marveen-chan-extra" = "read"\n\n[features]\napps = false'))
+      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+      expect(before).toContain('"/marveen-chan-extra" = "read"\n\n[features]')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    })
+
+    it('a config.toml that is a link to such a seat is refused and not written through', () => {
+      const home = mkdtempSync(join(sandbox, 'relay-chan-link-'))
+      const target = join(mkdtempSync(join(sandbox, 'relay-chan-target-')), 'real.toml')
+      writeFileSync(target, noChan(home))
+      fs.symlinkSync(target, join(home, 'config.toml'))
+      const before = readFileSync(target, 'utf-8')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow(/not a plain file/)
+      expect(readFileSync(target, 'utf-8')).toBe(before)
+    })
+  })
+})
+
+// CODEXUI1213: the server-given Codex home, the login sign, and the model and effort values.
+describe('Codex home, login sign and launch values', () => {
+  it('codexHomeFor gives store/codex-homes/<name>, which the relay hides as part of store/', () => {
+    expect(codexHomeFor('pilot')).toBe(join(sandbox, 'store', 'codex-homes', 'pilot'))
+    for (const bad of ['', '.', '..', 'a/b', 'a\\b', 'a\0b']) expect(() => codexHomeFor(bad)).toThrow(/Codex home agent name/)
+  })
+
+  it('the server-given home passes the codexConfigDir check and the relay workspace check', () => {
+    const cfg = validateAgentEngine({ engine: 'codex', codexConfigDir: codexHomeFor('pilot') })
+    expect(cfg.codexConfigDir).toBe(codexHomeFor('pilot'))
+    expect(() => preflightCodexHome(cfg.codexConfigDir!, workspace, {}, 'seat', { profile: 'relay', agentName: 'pilot' })).not.toThrow()
+  })
+
+  it('codexHomeLoggedIn: only a regular auth.json counts, its content never matters', () => {
+    const h = join(sandbox, 'login-home')
+    mkdirSync(h, { recursive: true })
+    expect(codexHomeLoggedIn(h)).toBe(false)
+    expect(codexHomeLoggedIn(join(sandbox, 'no-such-home'))).toBe(false)
+    writeFileSync(join(h, 'auth.json'), '')
+    expect(codexHomeLoggedIn(h)).toBe(true)
+    rmSync(join(h, 'auth.json'))
+    fs.symlinkSync(join(sandbox, 'workspace'), join(h, 'auth.json'))
+    expect(codexHomeLoggedIn(h)).toBe(false)
+    rmSync(join(h, 'auth.json'))
+    mkdirSync(join(h, 'auth.json'))
+    expect(codexHomeLoggedIn(h)).toBe(false)
+  })
+
+  it('a launch value is argv-safe and only valid on codex; null and absent mean not set', () => {
+    expect(resolveCodexLaunchValue('codexModel', 'gpt-5.1-codex', 'codex')).toBe('gpt-5.1-codex')
+    expect(resolveCodexLaunchValue('codexEffort', 'x_HIGH.2', 'codex')).toBe('x_HIGH.2')
+    expect(resolveCodexLaunchValue('codexModel', 'a'.repeat(64), 'codex')).toBe('a'.repeat(64))
+    expect(resolveCodexLaunchValue('codexModel', undefined, 'codex')).toBeUndefined()
+    expect(resolveCodexLaunchValue('codexModel', null, 'claude')).toBeUndefined()
+    for (const bad of ['', ' ', 'a b', 'a"b', "a'b", 'a=b', 'a;b', '$(x)', 'a\nb', 'a'.repeat(65), 5, true, ['x'],
+      // CODEXLAUNCHDASH1213: the first character is a letter or digit.
+      '-', '-m', '--version', '--dangerously-bypass-approvals-and-sandbox', '.hidden', '_x']) {
+      expect(() => resolveCodexLaunchValue('codexModel', bad, 'codex')).toThrow(/codexModel must be 1 to 64/)
+    }
+    expect(() => resolveCodexLaunchValue('codexEffort', 'high', 'claude')).toThrow(/codexEffort is only valid for engine=codex/)
+    expect(CODEX_LAUNCH_VALUE_RE.test('a-b.c_D9')).toBe(true)
+    expect(resolveCodexLaunchValue('codexModel', '9-x', 'codex')).toBe('9-x')
+    expect(resolveCodexLaunchValue('codexEffort', 'a-', 'codex')).toBe('a-')
+  })
+
+  it('validateAgentEngine carries them only when set, so an old config keeps its shape', () => {
+    const base = { engine: 'codex', codexConfigDir: '/opt/codex-home' }
+    expect(validateAgentEngine(base)).toEqual({ engine: 'codex', codexConfigDir: '/opt/codex-home', codexIdentity: 'seat', codexSandbox: 'relay' })
+    expect(validateAgentEngine({ ...base, codexModel: 'm', codexEffort: 'e' })).toEqual({ engine: 'codex', codexConfigDir: '/opt/codex-home', codexIdentity: 'seat', codexSandbox: 'relay', codexModel: 'm', codexEffort: 'e' })
+    expect(codexLaunchValues({ codexModel: 'm', codexEffort: null }, 'codex')).toEqual({ codexModel: 'm' })
+    expect(() => validateAgentEngine({ engine: 'claude', codexModel: 'm' })).toThrow(/only valid for engine=codex/)
+  })
+
+  it('the persisted agent-config.json never carries them: they live in the boundary store only', () => {
+    expect(omitDefaultCodexIdentity({ engine: 'codex', codexConfigDir: '/x', codexModel: 'm', codexEffort: 'e', keep: 1 }))
+      .toEqual({ engine: 'codex', codexConfigDir: '/x', keep: 1 })
   })
 })

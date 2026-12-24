@@ -25,7 +25,8 @@ function load(content: string, keys: string[]): { env: Record<string, string>; s
   writeFileSync(file, content)
   const print = keys.map(k => `printf '%s\\0%s\\0' ${k} "\${${k}-<unset>}"`).join('; ')
   const r = spawnSync('bash', ['-c', `set -euo pipefail; . "$1"; load_env_file "$2"; ${print}`, 'x', LIB, file], {
-    cwd: dir, encoding: 'utf-8', env: { PATH: process.env.PATH ?? '' },
+    // SHLVL: without it, and with a socket on stdin, bash takes itself for a remote shell and reads the developer's ~/.bashrc.
+    cwd: dir, encoding: 'utf-8', env: { PATH: process.env.PATH ?? '', SHLVL: '1' },
   })
   const parts = (r.stdout ?? '').split('\0')
   const env: Record<string, string> = {}

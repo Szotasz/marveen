@@ -99,6 +99,7 @@ import {
   startAgentProcess,
   sessionExistsOnHost,
   capturePane,
+  captureParkedInputView,
   readRemoteTranscriptMtime,
   sendEnterToSession,
   clearStaleParkedInput,
@@ -115,12 +116,13 @@ import { trackDetachedGroup } from './detached-groups.js'
 import { decideQuotaAction, quotaBlindness, type QuotaSnapshot, type QuotaWorkClass } from '../quota-gate.js'
 import { isAgentBudgetHeld } from './agent-budget-alerts.js'
 import { readQuotaSnapshot } from '../quota-snapshot.js'
-import { detectsFeedbackDraftModal, detectsFirstRunGate, detectPaneState, overfullParkedInputTail, type PaneState } from '../pane-state.js'
+import { detectsFeedbackDraftModal, detectsFirstRunGate, detectPaneState, overfullParkedInputTail, paneStateConsideringCodexGhost, type PaneState } from '../pane-state.js'
 import { getInjectedPrompt, matchesInjectedPrompt, type InjectedPromptRecord } from './injected-prompt-registry.js'
 import { withSessionSendLock } from './session-send-lock.js'
 import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
 import { decideUsageLimitGate, USAGE_LIMIT_PROBE_INTERVAL_MS, type UsageLimitEpisode } from '../usage-limit-gate.js'
 import { whileNotFrozen } from './fleet-freeze.js'
+import { GROMZO_OWNER_CHAT, GROMZO_OWNER_DELIVERY, GROMZO_OWNER_REPLY, LEGACY_DELIVERY_LINES, swapLegacyDeliveryLine } from './scheduled-delivery-gromzo.js'
 
 // How many bare-Enter attempts the post-send resubmit tries before escalating
 // to a clear + re-inject, and the hard cap after which it gives up.
@@ -242,6 +244,8 @@ export interface TaskInflightEntry {
   // re-send (SCHEDLOST915: kanban-audit 2026-09-15, delivered twice, the second
   // copy with spliced sentences).
   deliveryPending: boolean
+  // The pre-check finding this prompt carries: a lost injection is queued again with it.
+  finding?: string
   // True when this injection went through the agent's worksource queue, not the
   // keyboard. The queue's reader owns the delivery from there (it re-offers
   // anything the agent does not acknowledge), so the sweep can never call it
@@ -1041,11 +1045,11 @@ export function decideCatchUp(
 // a day loses half a day or more per miss, while every short-cadence heartbeat
 // the catch-up report was muted for (15 minutes, hourly, every 4 hours) stays
 // muted exactly as before. Eleven hours rather than twelve is a defensive
-// margin: a twice-a-day gap is 11 h on the spring-forward night, but the current
-// cron-parser (5.5.0) skips that night's occurrence when iterating forward, so
-// cronMinGapMs never yields the 11 h gap and the margin is not exercised today.
-// It is kept so that a parser fix or a different zone cannot flip a twice-a-day
-// schedule back under the line. No test pins the margin; the constant check does.
+// margin: a twice-a-day gap is 11 h on the spring-forward night. cron-parser
+// 5.5.0 skipped that night's occurrence when iterating forward, so cronMinGapMs
+// never yielded the 11 h gap; 5.11.0 does, and the margin keeps a twice-a-day
+// schedule from flipping back under the line that night. No test pins the
+// margin; the constant check does.
 export const HEARTBEAT_MISS_REPORT_MIN_CADENCE_MS = 11 * 60 * 60_000
 
 /**
@@ -1224,10 +1228,12 @@ export type DeliveryDefault = { provider: ChannelProviderType; chatId: string }
  * SCHEDULED_DELIVERY_CHANNEL parsed: "<provider>:<chat id>", e.g.
  * "slack:D0C74N9SAF6". Anything else -- no colon, an unknown provider, an
  * empty chat, the "0" placeholder -- is null: no override, never a guess.
+ * Gromzo has one target, the owner DM: "gromzo:owner" (SCHEDGROMZO1224).
  */
 export function parseDeliveryDefault(raw: string | undefined | null): DeliveryDefault | null {
   const v = (raw ?? '').trim()
   if (!v) return null
+  if (v === GROMZO_OWNER_DELIVERY) return { provider: 'gromzo', chatId: GROMZO_OWNER_CHAT }
   const i = v.indexOf(':')
   if (i <= 0) return null
   const provider = parseChannelProvider(v.slice(0, i))
@@ -1281,6 +1287,11 @@ export function readTelegramFallbackOff(): boolean {
   try { return String(getEffectiveSettingValue('NOTIFY_TELEGRAM_FALLBACK') ?? '').trim() === '0' } catch { return false }
 }
 
+/** NOTIFY_GROMZO as notify.ts reads it: may notify.sh hand the message to the Gromzo route? */
+function readNotifyGromzoOn(): boolean {
+  try { return ['on', 'fallback'].includes(String(getEffectiveSettingValue('NOTIFY_GROMZO') ?? '').trim()) } catch { return false }
+}
+
 /** The provider's name in the nominative, for "a <name> hibat". */
 export function channelDisplayName(provider: ChannelProviderType): string {
   switch (provider) {
@@ -1310,12 +1321,19 @@ export function deliveryFallbackClause(
   isMain: boolean,
   ownerTelegramChat: string | null = normalizeChatId(configuredOwnerChatFor('telegram')),
   telegramFallbackOff: boolean = readTelegramFallbackOff(),
+  notifyGromzoOn: boolean = readNotifyGromzoOn(),
 ): string {
   if (provider === 'telegram' || !isMain) return ''
   // NOTIFY_TELEGRAM_FALLBACK=0 (SLACKATALLAS1006, owner 2026-10-10: "Telegram
   // SOHA"): the owner left Telegram, so the fallback is notify.sh, which posts
   // with the dashboard's own Slack token and is not subject to the plugin's
   // outbound gate that refuses a cold DM.
+  if (telegramFallbackOff && (notifyGromzoOn || provider === 'gromzo')) {
+    // SCHEDGROMZO1224: with NOTIFY_GROMZO notify.sh may hand the message to the Gromzo route, and that is no error.
+    // One try: what it hands over comes back to the main agent, so a second one could go round for ever.
+    const sent = notifyGromzoOn ? '"(Slack)" vagy "Ertesites atadva (Gromzo"' : '"(Slack)"'
+    return `Ha ${channelDeliveryName(provider)} nem tudod elkuldeni (a reply tool hianyzik VAGY hibat ad), EGYSZER kuldd a ${join(PROJECT_ROOT, 'scripts', 'notify.sh')} "<szoveg>" paranccsal; Telegramra NE kuldd. Akkor ment ki, ha a kimeneteben ${sent} all. Ha nem, a hibat ird a napi naploba, ujra es mas csatornan ne probald. `
+  }
   if (telegramFallbackOff) {
     return `Ha ${channelDeliveryName(provider)} nem tudod elkuldeni (a reply tool hianyzik VAGY hibat ad, pl. "Outbound gate"), kuldd a ${join(PROJECT_ROOT, 'scripts', 'notify.sh')} "<szoveg>" paranccsal (a gazda Slack-celjara megy); Telegramra NE kuldd. Ha a notify.sh sem "(Slack)"-ot ir, a hibat ird a napi naploba, mas csatornat ne probalj. `
   }
@@ -1336,9 +1354,70 @@ export function silentTaskTag(task: Pick<ScheduledTask, 'type' | 'name'>): strin
   return null
 }
 
+/** " (<id>)" when NOTIFY_SLACK_TARGET is a raw Slack id, else ''. */
+function ownerSlackIdNote(): string {
+  let id = ''
+  try { id = String(getEffectiveSettingValue('NOTIFY_SLACK_TARGET') ?? '').trim() } catch { /* named without the id */ }
+  return /^[CDG][A-Z0-9]{6,20}$/.test(id) ? ` (${id})` : ''
+}
+
+/**
+ * SCHEDGROMZO1224: the text a task goes out with, and whether its result goes to the owner's Gromzo DM. Unchanged
+ * unless the target resolves to that DM, so a task with its own chat, its own channelProvider or "none" keeps its text.
+ * A heartbeat gets no delivery instruction from the runner (silentTaskTag), only its own known line replaced;
+ * dream-engine sends nothing and keeps its text, a command has no prompt. The approval card counts the tasks with this
+ * same function.
+ */
+export function scheduledTaskPrompt(
+  task: Pick<ScheduledTask, 'name' | 'type' | 'agent' | 'prompt' | 'telegramChatId' | 'channelProvider'>,
+  deliveryDefault: DeliveryDefault | null = readScheduledDeliveryDefault(),
+  lines: ReadonlyMap<string, string> = LEGACY_DELIVERY_LINES,
+): { prompt: string; toGromzo: boolean; unknownLine: boolean } {
+  const same = { prompt: task.prompt, toGromzo: false, unknownLine: false }
+  if (deliveryDefault?.provider !== 'gromzo' || task.type === 'command' || (task.type as string) === 'dream-engine') return same
+  const target = resolveTaskChannelTarget(task, deliveryDefault)
+  if (target.provider !== 'gromzo' || target.chatId !== GROMZO_OWNER_CHAT) return same
+  const swap = swapLegacyDeliveryLine(task.prompt, lines)
+  return { prompt: swap.prompt, toGromzo: swap.swapped || silentTaskTag(task) === null, unknownLine: swap.unknown }
+}
+
+export interface GromzoDeliveryCount {
+  /** results that go to the Gromzo DM */
+  moves: number
+  /** those that stay: a chat of their own, or a text that goes on naming the old one */
+  stays: number
+  /** those with a target now and none after (a channelProvider without a chat, whose own binding is no single chat) */
+  lost: number
+}
+
+/** What moving from `from` to the owner's Gromzo DM does to the main agent's enabled tasks. */
+export function countGromzoDelivery(
+  from: DeliveryDefault | null,
+  all: ScheduledTask[] = listScheduledTasks(),
+  lines: ReadonlyMap<string, string> = LEGACY_DELIVERY_LINES,
+): GromzoDeliveryCount {
+  const gromzo: DeliveryDefault = { provider: 'gromzo', chatId: GROMZO_OWNER_CHAT }
+  const n: GromzoDeliveryCount = { moves: 0, stays: 0, lost: 0 }
+  for (const task of all) {
+    if (!task.enabled || (task.agent || MAIN_AGENT_ID) !== MAIN_AGENT_ID || task.type === 'command' || (task.type as string) === 'dream-engine') continue
+    if (scheduledTaskPrompt(task, gromzo, lines).toGromzo) { n.moves++; continue }
+    const told = silentTaskTag(task) === null
+    const after = told ? resolveTaskChannelTarget(task, gromzo).chatId : null
+    if (told && !after && resolveTaskChannelTarget(task, from).chatId) n.lost++
+    else if (after || (from && task.prompt.includes(from.chatId))) n.stays++
+  }
+  return n
+}
+
+const unknownDeliveryLineLogged = new Set<string>()
+
 /** The prompt prefix of a non-heartbeat scheduled task whose delivery target resolved.
  *  `threadId`: a Telegram topic (resolveTaskTopicThreadId); without one the text is unchanged. */
 export function taskDeliveryPrefix(taskName: string, provider: ChannelProviderType, chatId: string, isMain: boolean, threadId: number | null = null): string {
+  if (provider === 'gromzo' && chatId === GROMZO_OWNER_CHAT) {
+    // the Gromzo reply takes no chat_id; the task's text may still name the owner's old Slack DM
+    return `[Utemezett feladat: ${taskName}] Az eredmenyt kuldd el Gromzón a gazdanak (Gromzo reply tool, ${GROMZO_OWNER_REPLY}, reply_to nelkul). Ahol a feladat szovege a gazda Slack DM-jet${ownerSlackIdNote()} nevezi meg celkent, ott is ez a cel; a nevvel megnevezett mas csatorna ervenyes. ${deliveryFallbackClause(provider, isMain)}`
+  }
   const topic = threadId === null ? '' : `, message_thread_id: ${threadId}`
   return `[Utemezett feladat: ${taskName}] Az eredmenyt kuldd el ${channelDeliveryName(provider)} (chat_id: ${chatId}${topic}, reply tool). ${deliveryFallbackClause(provider, isMain)}`
 }
@@ -1897,10 +1976,32 @@ export function runPreCheckAsync(
   })
 }
 
-// A pending retry re-runs its task's preCheck at most once per this interval;
-// the ticks in between (every SCHEDULE_TICK_MS) reuse the last answer
-// (df2e0d97 2a). The answer is the task's, not the target agent's (the cron
-// loop runs it once per task too), so the rows of one task share it, and the
+// PRECHECKONCE1223: what the fire that queued a retry row was carrying ('' for nothing); the row fires with it instead
+// of running the preCheck again. A second run is not neutral: a preCheck that marks its finding as reported answers
+// "nothing" then, and the finding is lost with the row (log of 2026-12-23: target busy at 07:20:53, the retry's own
+// preCheck said nothing at 07:21:24 and the row was dropped). The price is a wake for work done by someone meanwhile.
+// shortcut: kept in memory, a dashboard restart runs the preCheck again; store it on the retry row if that loses one.
+const rowFindings = new Map<string, string>()
+
+// Every retry row is queued here, with the finding of the fire that failed. A row that already waits takes it over too:
+// a run-now may have queued that row while the round with the finding was on its way.
+function queueRetry(taskName: string, agentName: string, now: number, reason: string, finding = ''): void {
+  const added = insertPendingTaskRetryIfNew(taskName, agentName, now, reason)
+  if (!added && !finding) return
+  const key = `${taskName}@${agentName}`
+  const waits = added ? '' : rowFindings.get(key) ?? ''
+  const known = `\n${waits}\n`.includes(`\n${finding}\n`)
+  rowFindings.set(key, known ? waits : [waits, finding].filter(Boolean).join('\n'))
+}
+
+function dropRetry(taskName: string, agentName: string): void {
+  deletePendingTaskRetry(taskName, agentName)
+  rowFindings.delete(`${taskName}@${agentName}`)
+}
+
+// A row without a finding of its own (queued before a dashboard restart) runs its task's preCheck, at most once per
+// this interval; the ticks in between (every SCHEDULE_TICK_MS) reuse the last answer (df2e0d97 2a). The answer is the
+// task's, not the target agent's (the cron loop runs it once per task too), so the rows of one task share it, and the
 // cron loop's fresh run of the same task refreshes it.
 export const RETRY_PRECHECK_MIN_INTERVAL_MS = 60_000
 const preCheckAnswers = new Map<string, { atMs: number; result: PreCheckResult }>()
@@ -1915,20 +2016,26 @@ export function rememberPreCheckAnswer(task: ScheduledTask, nowMs: number, resul
 
 export async function retryPreCheck(
   task: ScheduledTask,
+  agentName: string,
   nowMs: number,
   run: (task: ScheduledTask) => Promise<PreCheckResult> = runPreCheckAsync,
 ): Promise<PreCheckResult> {
+  const key = `${task.name}@${agentName}`
+  const finding = rowFindings.get(key)
+  if (finding !== undefined) return finding ? { skip: false, prefix: finding } : { skip: false }
   if (!task.preCheck) return { skip: false }
   const last = preCheckAnswers.get(preCheckAnswerKey(task))
-  if (last && nowMs >= last.atMs && nowMs - last.atMs < RETRY_PRECHECK_MIN_INTERVAL_MS) return last.result
-  const result = await run(task)
-  rememberPreCheckAnswer(task, nowMs, result)
+  const recent = last && nowMs >= last.atMs && nowMs - last.atMs < RETRY_PRECHECK_MIN_INTERVAL_MS
+  const result = recent ? last.result : await run(task)
+  if (!recent) rememberPreCheckAnswer(task, nowMs, result)
+  if (!result.skip) rowFindings.set(key, result.prefix ?? '')
   return result
 }
 
 // Test hook: forget every remembered answer.
 export function resetPreCheckAnswersForTests(): void {
   preCheckAnswers.clear()
+  rowFindings.clear()
 }
 
 // SCHEDRECHECK1007: the task as it is on disk now, or null when it was deleted
@@ -2541,9 +2648,15 @@ async function attemptFireTask(
     if (task.type === 'heartbeat' && task.injectMetrics) {
       metricsBlock = await collectHeartbeatMetricsBlock()
     }
+    // SCHEDGROMZO1224: only the task's own text, before the metrics and the pre-check output (foreign text) join it.
+    const own = scheduledTaskPrompt(task)
+    if (own.unknownLine && !unknownDeliveryLineLogged.has(task.name)) {
+      unknownDeliveryLineLogged.add(task.name)
+      logger.info({ task: task.name }, 'scheduled task: its delivery line is not a known one (or it has more than one) -- left as written, though results go to the owner\'s Gromzo DM')
+    }
     const promptWithMetrics = metricsBlock
-      ? `${task.prompt}\n\n${metricsBlock}`
-      : task.prompt
+      ? `${own.prompt}\n\n${metricsBlock}`
+      : own.prompt
     const taskBody = preCheckPrefix
       ? `[Pre-check eredmeny]\n${preCheckPrefix}\n\n[Feladat]\n${promptWithMetrics}`
       : promptWithMetrics
@@ -2638,6 +2751,7 @@ async function attemptFireTask(
     // previous entry (task re-fired before the prior one completed -- e.g. a
     // manual "run now" overlapping a cron tick; track the latest injection
     // because the agent is processing that one).
+    const replaced = taskInflightMap.get(`${task.name}@${agentName}`)
     const inflightEntry: TaskInflightEntry = {
       taskName: task.name,
       agentName,
@@ -2700,6 +2814,8 @@ async function attemptFireTask(
       // Local agents only: a remote agent's transcript is on its own host.
       ...(host == null ? { sentText: paneTyped(fullPrompt), typedAt } : {}),
       ...(host != null ? { remoteWorkdir: readAgentRemoteConfig(agentName).workdir ?? undefined } : {}),
+      // A run-now may replace the entry of a round that has shown no turn yet: that finding stays with the new entry.
+      finding: preCheckPrefix ?? (replaced?.sawTurn ? undefined : replaced?.finding),
       deliveryPending: true,
     }
     taskInflightMap.set(`${task.name}@${agentName}`, inflightEntry)
@@ -2738,7 +2854,7 @@ async function attemptFireTask(
           if (pane == null && !sessionExistsOnHost(host, session)) {
             logger.warn({ task: task.name, session, attempt }, 'Scheduled prompt: the session is gone after the send -- run marked error, retried once the session is back')
             if (firedRunId != null) markTaskRunFireError(firedRunId)
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'session-gone')
+            queueRetry(task.name, agentName, now, 'session-gone', inflightEntry.finding)
             return 'done'
           }
           const stuck = isScheduledPromptStuck(pane, marker)
@@ -2757,7 +2873,7 @@ async function attemptFireTask(
             // top of the still-parked prompt), and the age-threshold alert
             // names a long-stuck one. Without this a swallowed-Enter giveup
             // is a run-log row that says 'fired' for a task that never ran.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'giveup')
+            queueRetry(task.name, agentName, now, 'giveup', inflightEntry.finding)
             return 'done'
           }
           if (action === 'reinject') {
@@ -2793,7 +2909,7 @@ async function attemptFireTask(
             // be parked and this chain will never look again. Same shape as
             // the 'giveup' action above, so it gets the same compensation --
             // otherwise the skip budget is a second silent-lost-task exit.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'lane-busy')
+            queueRetry(task.name, agentName, now, 'lane-busy', inflightEntry.finding)
             endDelivery()
             return
           }
@@ -3053,7 +3169,7 @@ export async function runScheduledTaskNow(
     // soon as the banner is gone.
     if (result === 'starting' || result === 'busy' || result === 'mcp-missing' || result === 'first-run' || result === 'respawning' || result === 'usage-limited') {
       const reason = result === 'mcp-missing' ? mcpMissingReason(task.name, agentName) : result
-      insertPendingTaskRetryIfNew(task.name, agentName, now, reason)
+      queueRetry(task.name, agentName, now, reason)
     }
     summary.push(`${agentName}: ${result}`)
   }
@@ -3699,7 +3815,8 @@ export function startScheduleRunner(): NodeJS.Timeout {
     // or the maximum tracking age is reached.
     for (const [key, entry] of taskInflightMap) {
       const pane = capturePane(entry.session, entry.host)
-      const state = pane != null ? detectPaneState(pane) : null
+      // #3490: a Codex 0.172 placeholder is not a parked prompt; the helper re-reads that case dim-stripped.
+      const state = pane != null ? paneStateConsideringCodexGhost(pane, () => captureParkedInputView(entry.session, entry.host)) : null
       // Record evidence that the injection actually started a turn. 'busy' is
       // the direct observation; the transcript mtime covers the task that ran
       // and finished entirely between two sweeps, which no pane sample would
@@ -3950,7 +4067,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
           sendLostRedeliveryGiveUpNotice(entry, attempts)
           lostRedeliveryCounts.delete(lostKey)
         } else {
-          insertPendingTaskRetryIfNew(entry.taskName, entry.agentName, now, 'lost-injection')
+          queueRetry(entry.taskName, entry.agentName, now, 'lost-injection', entry.finding)
         }
         taskInflightMap.delete(key)
       }
@@ -3978,14 +4095,14 @@ export function startScheduleRunner(): NodeJS.Timeout {
         // fire the stale retry at once. Matched on `name`, the key the retry
         // rows are written under (insertPendingTaskRetryIfNew(task.name, ...)).
         if (onDisk.some(t => t.name === row.task_name && t.enabled !== false)) continue
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
       // Honor the operator's disable action: if the task was toggled off
       // while the retry sat in the queue, drop the retry so a long-stuck
       // task doesn't surprise-fire the moment the session frees up.
       if (!taskDef.enabled) {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
 
@@ -3994,11 +4111,9 @@ export function startScheduleRunner(): NodeJS.Timeout {
       const key = `${row.task_name}@${row.agent_name}`
       pendingKeys.add(key)
 
-      // Re-run pre-check on retry: state may have changed since the task
-      // was first scheduled (e.g. kanban cards already processed). Off the
-      // event loop and at most once a minute per task (df2e0d97 2a): the
-      // ticks in between reuse the last answer.
-      const retryPc = await retryPreCheck(taskDef, now)
+      // The finding this row was queued with (PRECHECKONCE1223, queueRetry). The
+      // pre-check runs here only when there is none: a dashboard restart since.
+      const retryPc = await retryPreCheck(taskDef, row.agent_name, now)
       // TESTFOLLOWUP1007G: a pre-check runs off the event loop for up to its
       // time limit, and the operator may disable or delete the task, or cancel
       // this retry, meanwhile. The checks above saw the state from before the
@@ -4011,7 +4126,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
       if (!current) continue
       if (taskDef.preCheck && !getPendingTaskRetry(row.task_name, row.agent_name)) continue
       if (retryPc.skip) {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         appendTaskRun(row.task_name, row.agent_name, 'skipped')
         continue
       }
@@ -4028,7 +4143,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
       // minute.
       const result = await attemptFireTask(current, row.agent_name, now, retryPc.prefix, undefined, { kind: 'occurrence', at: row.first_attempt })
       if (result === 'fired') {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
       // 'missing' used to DELETE the retry row here -- a silent abandonment
@@ -4217,6 +4332,9 @@ export function startScheduleRunner(): NodeJS.Timeout {
       // CRONPRECHECKSYNC1007: off the event loop, like the retry loop's, so a
       // pre-check that calls the dashboard's own API gets its answer. The
       // tickRunning guard holds the next tick while this one awaits.
+      // PRECHECKONCE1223: a target that waits fires with the finding it waits with; when all of them do, a new one is for nobody.
+      const notWaiting = targetAgents.filter((a) => !pendingKeys.has(`${task.name}@${a}`))
+      if (task.preCheck && notWaiting.length === 0) continue
       const cronPc = await runPreCheckAsync(task)
       rememberPreCheckAnswer(task, now, cronPc)
       // The await is new here, so a task disabled or deleted while its
@@ -4308,13 +4426,16 @@ export function startScheduleRunner(): NodeJS.Timeout {
           continue
         }
         const result = await attemptFireTask(current, agentName, now, cronPc.prefix, lateCatchUpMs, { kind: 'occurrence', at: occurrenceMs })
+        // Some of the branches below queue nothing (skipIfBusy, a failed send). A row that a run-now queued during this round
+        // takes the finding then too (PRECHECKONCE1223).
+        if (result !== 'fired' && getPendingTaskRetry(task.name, agentName)) queueRetry(task.name, agentName, now, result, cronPc.prefix)
         if (result === 'starting') {
           // Agent was auto-started this tick. ALWAYS enqueue the retry that
           // delivers the prompt once the session is ready -- skipIfBusy must
           // NOT drop it (that flag is for genuinely-busy short-cadence tasks;
           // here we deliberately woke the agent for its scheduled run). The
           // pending-retry loop then sends as soon as Claude has booted.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'starting')
+          queueRetry(task.name, agentName, now, 'starting', cronPc.prefix)
         } else if (result === 'busy') {
           // A forceSend task only ever reports 'busy' from the context-
           // saturation deferral inside attemptFireTask -- every other busy
@@ -4336,18 +4457,18 @@ export function startScheduleRunner(): NodeJS.Timeout {
           // First encounter -- insert a new pending row. If somehow a
           // row already exists (race with a just-cancelled retry), do
           // nothing so the cancel wins the tiebreak.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'busy')
+          queueRetry(task.name, agentName, now, 'busy', cronPc.prefix)
         } else if (result === 'mcp-missing') {
           // Deliberately NOT honoring skipIfBusy here: dropping a tick because
           // a required MCP is dead would be exactly the silent starvation this
           // pre-check exists to eliminate. The retry row keeps the task alive
           // until the server returns, and the alert names the dead server.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, mcpMissingReason(task.name, agentName))
+          queueRetry(task.name, agentName, now, mcpMissingReason(task.name, agentName), cronPc.prefix)
         } else if (result === 'respawning') {
           // #1954: exempt from skipIfBusy like 'first-run'. The hold lasts
           // under two minutes, so the retry lands within a tick or two; a
           // dropped tick would make the respawn itself cost a scheduled run.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'respawning')
+          queueRetry(task.name, agentName, now, 'respawning', cronPc.prefix)
         } else if (result === 'usage-limited') {
           if (current.skipIfBusy && !current.forceSend) {
             // Short-cadence task (same rule as 'busy' above): recorded, not
@@ -4363,7 +4484,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
             // loop goes through the same gate, so the occurrence is delivered
             // by the gate's next probe (or as soon as the banner is gone)
             // instead of being lost for the day.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'usage-limited')
+            queueRetry(task.name, agentName, now, 'usage-limited', cronPc.prefix)
           }
         } else if (result === 'first-run') {
           // Also exempt from skipIfBusy: a session parked on a first-run
@@ -4371,7 +4492,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
           // busy one does, so dropping ticks would starve the task with no
           // trace. The retry row keeps it alive and the aged alert names the
           // actual blocker instead of a generic "busy".
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'first-run')
+          queueRetry(task.name, agentName, now, 'first-run', cronPc.prefix)
         }
       }
     }

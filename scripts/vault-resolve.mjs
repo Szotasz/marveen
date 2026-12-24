@@ -36,7 +36,7 @@
 import { createRequire } from 'node:module'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { resolveInBatches, vaultAclMode, dashboardConfigured } from './vault-dashboard-client.mjs'
+import { resolveInBatches, vaultAclMode, dashboardConfigured, boundTokenFile } from './vault-dashboard-client.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const projectRoot = join(__dirname, '..')
@@ -141,13 +141,16 @@ let fromDashboard = null
 if (ids.length > 0) {
   const r = await resolveInBatches(projectRoot, ids)
   if (r.ok) fromDashboard = r
-  else if (vaultAclMode(projectRoot) === 'enforce') {
+  else if (boundTokenFile(projectRoot)) {
+    process.stderr.write(`vault-resolve: the dashboard did not answer this agent's own token (${r.error}); nothing is resolved locally\n`)
+    process.exit(malformed > 0 ? 2 : 5)
+  } else if (vaultAclMode(projectRoot) === 'enforce') {
     process.stderr.write(`vault-resolve: the dashboard could not be reached (${r.error}); VAULT_ACL_MODE=enforce, nothing is resolved locally\n`)
     process.exit(malformed > 0 ? 2 : 5)
   } else if (r.configured) {
     process.stderr.write(`vault-resolve: WARNING: the dashboard could not be reached (${r.error}); resolving locally, and this read is not in the dashboard's vault log\n`)
   }
-} else if (valid.length > 0 && (vaultAclMode(projectRoot) === 'enforce' || dashboardConfigured(projectRoot))) {
+} else if (valid.length > 0 && (boundTokenFile(projectRoot) || vaultAclMode(projectRoot) === 'enforce' || dashboardConfigured(projectRoot))) {
   // Only ids that cannot be sent: there is nothing to ask the dashboard. They count as missing, as in its answer; the
   // local vault is asked only in audit mode without a dashboard token file (the path before the dashboard existed).
   fromDashboard = { values: Object.create(null), missing: [], refused: [] }

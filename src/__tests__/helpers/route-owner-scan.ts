@@ -21,6 +21,9 @@ import ts from 'typescript'
 // Predicates only: refuseOwner just writes the 403, so a block that calls it without asking a predicate (a guard
 // whose condition was switched off) is not a gate.
 export const OWNER_GATES = ['mayActAsOwner', 'mayActAsOwnerOrFirstRun', 'isOwnerSession'] as const
+// Helpers that ask a gate only for a side effect of their own: the route that calls them does its work for every caller.
+// pushSavedAvatar (GAVATARPUSH1223): anyone who may save an agent picture still saves it; only the owner's goes to Gromzo.
+const SIDE_EFFECT_GATES = new Set(['pushSavedAvatar'])
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH'])
 
 export interface ScannedRoute {
@@ -122,7 +125,7 @@ function gateSet(sources: ts.SourceFile[]): Set<string> {
     changed = false
     for (const [name, body] of bodies) {
       // A route dispatcher calls gates somewhere inside; it is not itself a gate.
-      if (gates.has(name) || /^(tryHandle|handle)[A-Z]/.test(name)) continue
+      if (gates.has(name) || SIDE_EFFECT_GATES.has(name) || /^(tryHandle|handle)[A-Z]/.test(name)) continue
       // VAULTWRITEGATE1204: a helper that asks the gate only under a further condition (`isAgentKey(id) &&
       // !mayActAsOwner(...)`) refuses some callers and lets the rest through; it is not a gate of its callers.
       if (conditionalGateHelper(body, gates)) continue

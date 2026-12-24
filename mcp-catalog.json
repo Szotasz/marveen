@@ -9,14 +9,14 @@
     "command": "npx",
     "args": [
       "-y",
-      "@piotr-agier/google-drive-mcp"
+      "@piotr-agier/google-drive-mcp@2.16.0"
     ],
     "env": {},
     "authType": "oauth",
     "authNote": "Első használatkor a böngészőben kell bejelentkezni a Google fiókba",
     "infoUrl": "https://github.com/piotr-agier/google-drive-mcp",
-    "verifiedAt": "2026-09-19",
-    "verifiedNote": "AZONOSSAG ellenorizve (nem csak letezes): npm view @piotr-agier/google-drive-mcp -> repository.url = github.com/piotr-agier/google-drive-mcp, EGYEZIK az infoUrl-lel; homepage ugyanaz; maintainer piotr-agier <piotr.agier@gmail.com>; v2.10.0; telepiteskor futo script NINCS."
+    "verifiedAt": "2026-12-20",
+    "verifiedNote": "AZONOSSAG ellenorizve (nem csak letezes), 2026-09-19: npm view @piotr-agier/google-drive-mcp -> repository.url = github.com/piotr-agier/google-drive-mcp, EGYEZIK az infoUrl-lel; homepage ugyanaz; maintainer piotr-agier <piotr.agier@gmail.com>; v2.10.0; telepiteskor futo script NINCS. GDRIVEMCPPIN1219, 2026-12-20: a verzio 2.16.0-ra rogzitve (a naptar- es megosztas-kapu tablaja erre keszult; verzio nelkul az npx csendben emelt, 2.10.0 -> 2.16.0). A telepitett 2.16.0 package.json-ja szerint repository es homepage ugyanaz, preinstall/install/postinstall script nincs (a prepare csak git-telepitesnel fut); az npm view-t (maintainer) most nem ismeteltuk. Emeles: kis PR, a fixture ujrageneralasa, a kapu-tabla kovetese, biztonsagi review."
   },
   {
     "id": "gmail",

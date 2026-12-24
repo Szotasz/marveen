@@ -106,6 +106,14 @@ export interface ContextGuardConfig {
    *  sweep and a single card closing while others stay open does not fire.
    *  Independent of `enabled` and default FALSE, like the other tiers. */
   taskCloseHandoffEnabled: boolean
+  /** BGWORKDEFER1219: how long (minutes) one restart sequence may be held
+   *  while the idle-looking pane still runs background work (a background
+   *  shell, a Monitor or a sub-agent on the live footer). A restart kills the
+   *  session's process tree and that work with it (measured 2026-12-18/19:
+   *  eleven restarts killed long background test runs). Measured from the
+   *  first sweep of the sequence that held for background work; past it the
+   *  restart goes ahead and says it killed the work. 0 = never hold. */
+  backgroundWorkDeferMaxMinutes: number
 }
 
 export const DEFAULT_CONTEXT_GUARD: ContextGuardConfig = {
@@ -173,6 +181,12 @@ export const DEFAULT_CONTEXT_GUARD: ContextGuardConfig = {
   // nothing at all", not the much larger expensive-session threshold.
   periodicHandoffMinTokens: 50_000,
   taskCloseHandoffEnabled: false,
+  // 90 minutes: twice heavyJobDeferMaxMinutes, because a background run is not
+  // queued behind the heavy-job gate and the measured killed runs were full
+  // test suites (tens of minutes each, often two in a row). Bounded so a
+  // wedged agent whose footer keeps a stuck shell count cannot hold its
+  // restart for good; the saturation net is never held at all.
+  backgroundWorkDeferMaxMinutes: 90,
 }
 
 /**
@@ -247,6 +261,12 @@ export function normalizeContextGuardConfig(raw: unknown): ContextGuardConfig {
         ? Math.floor(o.periodicHandoffMinTokens)
         : DEFAULT_CONTEXT_GUARD.periodicHandoffMinTokens,
     taskCloseHandoffEnabled: o.taskCloseHandoffEnabled === true, // default-off (opt-in), like the other tiers
+    // Same shape as heavyJobDeferMaxMinutes: 0 is a real value (never hold),
+    // capped at a day so a typo cannot park a restart indefinitely.
+    backgroundWorkDeferMaxMinutes:
+      (typeof o.backgroundWorkDeferMaxMinutes === 'number' && Number.isFinite(o.backgroundWorkDeferMaxMinutes) && o.backgroundWorkDeferMaxMinutes >= 0)
+        ? Math.min(o.backgroundWorkDeferMaxMinutes, 24 * 60)
+        : DEFAULT_CONTEXT_GUARD.backgroundWorkDeferMaxMinutes,
   }
 }
 
@@ -269,19 +289,23 @@ export const CONTEXT_LIMIT_TIERS = [200_000, 500_000, 1_000_000] as const
  * on 2026-07-27, two of them killing samu mid-task and losing dispatched
  * instructions).
  *
- * Sonnet stays at 200k deliberately: this host has never observed a sonnet
- * session above 198k (sonnet-5 max 197,885 across 14 days), so 200k is the
- * evidenced effective window there. Sonnet 5.5 is the exception, measured
- * 2026-10-12: its Claude Code status bar reports a 1M window (trinity
- * 216k/1M, arnold 201k/1M) while the 200k guess read those sessions as
- * 110% and ~100% and force-restarted both at ~20% real usage. Haiku 4.5 is
- * 200k by spec. Unknown models stay conservative at 200k -- calibrateLimit
+ * Sonnet 5 and later run 1M too. Sonnet 5.5 was measured first (2026-10-12):
+ * its Claude Code status bar reports a 1M window (trinity 216k/1M, arnold
+ * 201k/1M) while the 200k guess read those sessions as 110% and ~100% and
+ * force-restarted both at ~20% real usage. Plain sonnet-5 had stayed at 200k
+ * on a "never observed above 198k" reading, which is absence of evidence: the
+ * model catalog inside the client states `"claude-sonnet-5",context:{window:1e6`
+ * (bin/claude.exe, read on 2.1.332), and a claude-sonnet-5 transcript on
+ * another install reaches 765k. Under-sizing it reads a session at 20% real
+ * usage as full, which is exactly when the runner restarts a healthy agent.
+ * The catalog is the primary source; re-read it after a client upgrade rather
+ * than trusting this list. Haiku 4.5 is 200k by spec. Unknown models stay conservative at 200k -- calibrateLimit
  * and the runner's persisted high-water mark step the denominator up from
  * live evidence, and over-estimating would blind the proactive tiers (the
  * 2026-07-26 failure mode), while under-estimating is loud and
  * self-correcting.
  */
-const ONE_MILLION_FAMILIES = [/fable-\d/, /mythos-\d/, /opus-4-[6-9]/, /opus-[5-9]\b/, /sonnet-5-[5-9]/]
+const ONE_MILLION_FAMILIES = [/fable-\d/, /mythos-\d/, /opus-4-[6-9]/, /opus-[5-9]\b/, /sonnet-[5-9]\b/]
 
 export function contextLimitForModel(model: string | null | undefined): number {
   return contextWindowForModel(model).limit
@@ -313,17 +337,11 @@ export function contextWindowForModel(model: string | null | undefined): { limit
   if (typeof model !== 'string') return { limit: 200_000, known: false }
   const m = model.toLowerCase()
   if (m.includes('[1m]')) return known(1_000_000)
-  // Fable 5.2 (FABLE52SELECTOR1109, measured 2026-11-09): the model has a 1M
-  // window (official models overview), but Claude Code 2.1.319, the fleet's
-  // CLI, does not know the id yet: `claude -p --model claude-fable-5-2` warns
-  // [claude-code:unrecognized_model] and reports contextWindow 200000 /
-  // maxOutputTokens 32000 in modelUsage, where claude-fable-5-1 on the same CLI
-  // reports 1000000 / 64000. The CLI therefore reports a 200k window for the
-  // session (inferred from that metadata; a 200k+ session was not run to watch
-  // a cap), and reading it against 1M would blind the proactive tiers (the
-  // 2026-07-26 failure mode above) if the CLI acts on what it reports. Drop
-  // this line once the CLI reports 1M for the id.
-  if (/fable-5-2\b/.test(m)) return known(200_000)
+  // Fable 5.2 has no line of its own: Claude Code 2.1.341 reports contextWindow 1000000 for the bare id
+  // claude-fable-5-2 (claude -p, modelUsage, measured 2026-12-12), so the 1M family rule below applies. The 200k
+  // line it replaces (FABLE52SELECTOR1109) was measured on 2.1.319, which did not know the id yet. On an older CLI that
+  // still reports 200k for the bare id, the session's own measured compaction point (compactionPoint) corrects the
+  // reading, but only after that session's first automatic compaction: until then its proactive tiers come late.
   if (ONE_MILLION_FAMILIES.some(rx => rx.test(m))) return known(1_000_000)
   // minimax-m3 is a special case, NOT a general "trust the vendor" precedent
   // (see deepseek-v4-pro below, which stays 200_000 on live measurement).
@@ -405,6 +423,72 @@ export function calibrateLimit(observedTokens: number, baseLimit: number): numbe
   return limit
 }
 
+/**
+ * CGCOMPACT1212: Claude Code auto-compacts a session well before a 1M window fills (measured on this host 2026-12-12:
+ * 73 of 84 automatic compactions at 340k-400k, none above 400k, on "[1m]" sessions), so measured against 1M the act
+ * (90%) and hard (97%) tiers were never reached and the guard had not stepped in for nine days. The window the guard
+ * measures against is therefore the smaller of the model's window and the compaction point. Windows of 200k and less
+ * are left as they were.
+ */
+export function capAtCompaction(window: number, compactAt: number | null): number {
+  if (compactAt === null || window <= CONTEXT_LIMIT_TIERS[0]) return window
+  return Math.min(window, compactAt)
+}
+
+/**
+ * Where Claude Code compacts a native-1M Anthropic model on its default "auto" window, used until the session has
+ * compacted once and nothing is set. Source, the official docs (code.claude.com/docs/en/model-config, read
+ * 2026-12-12): "On `auto` at 400K, compaction runs at about 367K tokens", for "Current models with a native 1M window
+ * ... the Fable models, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later". Measured on this host the same day:
+ * fleet median 367k. Some sessions run past it (resumed conversations above 400k, scheduled tasks); there the handoff
+ * comes early, which is the loud and self-correcting direction. The figure is tied to the CLI version (measured
+ * with Claude Code 2.1.341): a CLI that moves its default window or its margin moves this point.
+ */
+export const DEFAULT_1M_COMPACT_POINT = 367_000
+
+/** The default "auto" window DEFAULT_1M_COMPACT_POINT belongs to (the same docs line: "On `auto` at 400K"). */
+export const DEFAULT_AUTO_COMPACT_WINDOW = 400_000
+
+/**
+ * Where the CLI compacts under a CONFIGURED auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW, autoCompactWindow):
+ * not at the window itself. Only one pair is measured, the default 400k window and its 367k point; for any other window
+ * the point is an estimate from that one pair, taken in the loud direction (a too-small point hands off early, a
+ * too-large one leaves the guard blind): the smaller of the window less the same margin and the window times the same
+ * ratio. Never above the window, and above zero for every window the CLI accepts (AUTO_COMPACT_WINDOW_MIN).
+ */
+export function compactPointForWindow(window: number): number {
+  const margin = DEFAULT_AUTO_COMPACT_WINDOW - DEFAULT_1M_COMPACT_POINT
+  return Math.min(window - margin, Math.floor((window * DEFAULT_1M_COMPACT_POINT) / DEFAULT_AUTO_COMPACT_WINDOW))
+}
+
+/** DEFAULT_1M_COMPACT_POINT for an Anthropic model id the guard sizes at 1M; null for any other id, so a custom
+ *  provider's or another vendor's 1M window is capped only by what is set or measured. */
+export function defaultCompactPoint(model: string | null | undefined): number | null {
+  if (typeof model !== 'string') return null
+  const m = model.toLowerCase()
+  if (!/(claude|fable|mythos|opus|sonnet|haiku)/.test(m) || /^(minimax-|deepseek)/.test(m)) return null
+  return contextWindowForModel(model).limit >= 1_000_000 ? DEFAULT_1M_COMPACT_POINT : null
+}
+
+/** The smallest auto-compact window Claude Code accepts (its own setting text: "in tokens (at least 100000)"). */
+export const AUTO_COMPACT_WINDOW_MIN = 100_000
+
+/**
+ * An `autoCompactWindow` setting or CLAUDE_CODE_AUTO_COMPACT_WINDOW value as tokens: a number, or a string such as
+ * "400000", "400k" or "1M" (the forms the docs give for the variable). Null for "auto", a missing or malformed value, or one under the CLI's minimum (which the CLI
+ * itself ignores).
+ */
+export function parseAutoCompactWindow(raw: unknown): number | null {
+  let v: number
+  if (typeof raw === 'number') v = raw
+  else if (typeof raw === 'string') {
+    const m = /^\s*(\d+(?:\.\d+)?)\s*([km])?\s*$/i.exec(raw)
+    if (!m) return null
+    v = Number(m[1]) * (m[2] ? (m[2].toLowerCase() === 'k' ? 1_000 : 1_000_000) : 1)
+  } else return null
+  return Number.isFinite(v) && v >= AUTO_COMPACT_WINDOW_MIN ? Math.floor(v) : null
+}
+
 export type GuardPhase = 'idle' | 'await-handoff' | 'await-ready' | 'cooldown'
 
 export interface GuardState {
@@ -439,6 +523,11 @@ export interface GuardState {
    *  sent. A re-send carries a reason of its own, and the runner needs the
    *  original one to word the prompt the same way (act / idle / daily / stale). */
   handoffRequestReason?: string
+  /** await-handoff only (CGUARDREQRESEND1223): the last handoff request did not
+   *  reach the session. Every sweep sends it again until deadlineMs, which
+   *  stays the first attempt's own: a session that can not be reached is still
+   *  restarted then. */
+  requestUnsent?: boolean
   /** await-handoff only: this sequence was started by the idle-flush tier. Set
    *  when the sequence starts and carried by `...state` through stale-refresh
    *  and re-send requests, which overwrite handoffRequestReason. The restart
@@ -446,12 +535,38 @@ export interface GuardState {
    *  decision reason is "handoff written" and the idle-flush origin is only
    *  here. */
   idleFlushSequence?: boolean
+  /** await-handoff only (CGUARDSTANDDOWN1221): this sequence was started by a
+   *  size threshold (the act tier, or the hard tier asking a busy or
+   *  background-working pane for a handoff). Set when the sequence starts and
+   *  carried by `...state` through stale-refresh and re-send requests, which
+   *  overwrite handoffRequestReason. Absent = not a size sequence, so a
+   *  sequence that started from an older state runs the way it always did. */
+  sizeSequence?: boolean
+  /** await-handoff only (CGUARDSTANDDOWN1221): consecutive sweeps of a size
+   *  sequence that measured the context below the stand-down band. Reset by a
+   *  measurement at or above the band and by an unmeasurable one. */
+  sizeLowStreak?: number
+  /** await-handoff only (CGUARDDENOMLOW1221): when the request the agent is
+   *  answering was decided, and the session (transcript id) it went to. A
+   *  compaction counts as its answer only in that session and only when newer.
+   *  Absent = unknown, and the stand-down keeps its confirmation sweeps. */
+  requestedAtMs?: number
+  requestSession?: string
 
   /** await-handoff only: the busy-pane deferral already reported, once, that
    *  the pane stayed busy a whole handoffTimeoutMinutes past the deadline.
    *  Optional, and absent from every state literal that starts a sequence, so
    *  each new handoff sequence may report once again. */
   busyOverdueWarned?: boolean
+  /** await-handoff only (BGWORKDEFER1219): when this sequence first held a
+   *  restart because the idle pane still ran background work. The cap
+   *  (backgroundWorkDeferMaxMinutes) counts from here, however often the work
+   *  comes and goes within the sequence. Absent from every state literal that
+   *  starts or ends a sequence, so each sequence gets a fresh budget. */
+  backgroundDeferSinceMs?: number
+  /** await-handoff only (BGWAIT1222): consecutive checks that found every
+   *  background shell only waiting (GuardInputs.backgroundWaitOnly). */
+  backgroundWaitStreak?: number
 }
 
 export const INITIAL_GUARD_STATE: GuardState = {
@@ -470,6 +585,70 @@ export const INITIAL_GUARD_STATE: GuardState = {
  *  a scrollback quote scrolling through the footer region, a mid-render
  *  frame -- clears by the next sweep. */
 export const SATURATION_CONFIRM_SWEEPS = 2
+
+/** Reason prefixes of the two size-threshold handoff requests (decideWedgeTiers).
+ *  handoffRequest() marks a sequence started by either as a size sequence. */
+export const ACT_THRESHOLD_REASON_PREFIX = 'act threshold ('
+export const HARD_THRESHOLD_REASON_PREFIX = 'hard threshold ('
+
+/**
+ * CGUARDSTANDDOWN1221: how far below actPct a MEASURED context must sit before
+ * a size sequence stands down without a restart. The handoff was asked for
+ * because the context crossed a size threshold; if it has since dropped back
+ * well below it (the session compacted itself while the guard waited), the
+ * reason for the restart is gone, and the restart would only throw away a
+ * working session and whatever background work it still runs.
+ *
+ * Measured 2026-12-21 (dani): handoff requested at 96%, an automatic
+ * compaction took the session from 356k to 34k tokens (10%), and 37 minutes
+ * later the background-work cap restarted it anyway on the old request.
+ * A compaction moves the reading by about 80 points; a 20-point margin is a
+ * quarter of that, so every real compaction is caught, while a reading that
+ * merely hovers near the threshold (70% to 90% with the shipped actPct) keeps
+ * the restart. Tied to actPct, not a fixed number, so a configured threshold
+ * keeps the same distance.
+ */
+export const STAND_DOWN_MARGIN = 0.20
+
+/** Consecutive sweeps that must measure the context below the stand-down band
+ *  before a size sequence stands down. The first low reading holds every
+ *  restart branch for one sweep; a single wrong low reading (a half-written
+ *  transcript line) must not withdraw a real request. */
+export const STAND_DOWN_CONFIRM_SWEEPS = 2
+
+/**
+ * CGUARDDENOMLOW1221: a compaction the session recorded, with its size
+ * afterwards as a fraction of the same limit GuardInputs.pct uses.
+ */
+export interface RecordedCompaction {
+  session: string
+  atMs: number
+  /** null = the record carries no readable size. */
+  pct: number | null
+}
+
+/**
+ * Did the session compact itself below the stand-down band after this sequence
+ * asked for the handoff? For an open size request only (the callers check).
+ * Such a record is a finished fact, not a reading that may be half-written, so
+ * it needs no confirmation sweep (measured 2026-12-21..23: 124 requests
+ * withdrawn, a compaction behind every one, 1212 minutes between the
+ * compactions and the withdrawals). Anything unknown -- the request's time or
+ * session, the size -- is a no.
+ */
+export function compactedSinceRequest(state: GuardState, compaction: RecordedCompaction | null | undefined, cfg: ContextGuardConfig): boolean {
+  if (!compaction || state.requestedAtMs === undefined || state.requestSession === undefined) return false
+  return compaction.session === state.requestSession
+    && compaction.atMs > state.requestedAtMs
+    && compaction.pct !== null && compaction.pct < cfg.actPct - STAND_DOWN_MARGIN
+}
+
+/** Reason prefix of the decision that stands a size sequence down. The runner
+ *  tells the agent, once, with a system directive. */
+export const SIZE_STAND_DOWN_REASON_PREFIX = 'size stand-down:'
+/** Reason prefix of the first low reading, which holds the restart one sweep
+ *  for the confirmation. */
+export const SIZE_STAND_DOWN_PENDING_REASON_PREFIX = 'size stand-down pending:'
 
 /**
  * Below this MEASURED context fraction a PERCENTAGE-shaped saturation banner is
@@ -537,6 +716,18 @@ export function saturationBannerCredible(
   return pct >= SATURATION_CREDIBLE_MIN_PCT
 }
 
+/** BGWAIT1222: this many consecutive checks must find only waiting background
+ *  shells before a restart stops them: one check can fall between two steps. */
+export const BACKGROUND_WAIT_CONFIRM_CHECKS = 2
+/** In the reason of a restart that stopped waiting background shells; the
+ *  resume prompt matches it to tell the fresh session. */
+export const BACKGROUND_WAIT_REASON_MARKER = 'only waiting background shells'
+
+/** The handoff was written after this sequence asked for it. */
+export function handoffWrittenSinceRequest(state: GuardState, handoffMtime: number | null): handoffMtime is number {
+  return handoffMtime !== null && (state.handoffMtimeAtRequest === null || handoffMtime > state.handoffMtimeAtRequest)
+}
+
 export interface GuardInputs {
   nowMs: number
   /** Live context fraction (0..1+), or null when unmeasurable (no transcript / not running). */
@@ -555,6 +746,16 @@ export interface GuardInputs {
    *  shell, a Monitor or a sub-agent (pane-state hasBackgroundWork). Vetoes the
    *  idle-flush tier, whose restart would kill that work (IDLEFLUSHVETO812). */
   paneBackgroundWork: boolean
+  /** BGWAIT1222: all of that background work was positively seen to only wait
+   *  (heavy-job-owner backgroundShellsOnlyWait). Absent or false = not known. */
+  backgroundWaitOnly?: boolean
+  /** BGWAIT1222: a check between two sweeps (a written handoff is looked at every minute). It does not count as a
+   *  measurement of the size stand-down, which confirms over whole sweeps. */
+  betweenSweeps?: boolean
+  /** CGUARDDENOMLOW1221: the live session's transcript id, read where a request may go out. */
+  session?: string | null
+  /** CGUARDDENOMLOW1221: the live session's newest compaction, read only while a size request is open. */
+  compaction?: RecordedCompaction | null
   /** Session is ready to receive a prompt (post-restart readiness). */
   sessionReady: boolean
   /** Current HANDOFF.md mtime (ms), or null when the file does not exist. */
@@ -657,6 +858,9 @@ export const USAGE_LIMIT_MAX_PARK_MS = 12 * 60 * 60_000
  * daily slot, which is why it has a prefix of its own.
  */
 export const HANDOFF_RESEND_REASON_PREFIX = 'handoff-resend-after-usage-limit'
+
+/** The same re-send for a request that never reached the session (GuardState.requestUnsent). */
+export const HANDOFF_RETRY_REASON_PREFIX = 'handoff-retry-after-failed-send'
 
 /** What the transcript says about the session's current usage-limit episode. */
 export interface UsageLimitEvidence {
@@ -861,6 +1065,14 @@ export const TASK_CLOSE_REASON_PREFIX = 'task-close'
  * prefix to log a warning, once per handoff sequence.
  */
 export const BUSY_OVERDUE_REASON_PREFIX = 'busy-overdue'
+
+/**
+ * BGWORKDEFER1219: marker in the reason of a restart that went ahead although
+ * the pane still ran background work, because the sequence had already held it
+ * for backgroundWorkDeferMaxMinutes. The runner matches it to tell the
+ * supervisor, in the restart notice, that the background work was killed.
+ */
+export const BACKGROUND_WORK_CAP_REASON_MARKER = 'background-work-cap'
 
 /**
  * Reason for giving up on the resume injection: the restarted session did not
@@ -1421,12 +1633,38 @@ export function decideGuard(
   // A busy pane is never restarted (both await-handoff deferrals wait for the
   // turn to end). Once per handoff sequence, a whole handoffTimeoutMinutes past
   // the deadline, the deferral says so: same action, same state otherwise.
-  const deferBusy = (reason: string): GuardDecision => {
-    if (!state.busyOverdueWarned && nowMs >= state.deadlineMs + cfg.handoffTimeoutMinutes * 60_000) {
-      const minutes = Math.floor((nowMs - state.deadlineMs) / 60_000)
-      return none(`${BUSY_OVERDUE_REASON_PREFIX}: ${reason} (${minutes}m past the handoff deadline)`, { ...state, busyOverdueWarned: true })
+  const deferBusy = (reason: string, next: GuardState = state): GuardDecision => {
+    if (!next.busyOverdueWarned && nowMs >= next.deadlineMs + cfg.handoffTimeoutMinutes * 60_000) {
+      const minutes = Math.floor((nowMs - next.deadlineMs) / 60_000)
+      return none(`${BUSY_OVERDUE_REASON_PREFIX}: ${reason} (${minutes}m past the handoff deadline)`, { ...next, busyOverdueWarned: true })
     }
-    return none(reason)
+    return none(reason, next)
+  }
+
+  // BGWORKDEFER1219: background work holds an await-handoff restart the way a
+  // busy pane does, but only while it is POSITIVELY observed on an idle pane
+  // (the runner also sets paneBackgroundWork when it could not capture the
+  // pane; that unknown must not shield a wedged pane from its only way out),
+  // and only up to backgroundWorkDeferMaxMinutes per sequence. Past the cap
+  // the restart goes ahead and its reason says it kills the work.
+  const bgSinceMs = state.backgroundDeferSinceMs ?? nowMs
+  const bgObserved = inputs.paneIdle && inputs.paneBackgroundWork && cfg.backgroundWorkDeferMaxMinutes > 0
+  // BGWAIT1222: a shell that only waits (a file watcher, a job still queued at
+  // the heavy-job gate) has no result to lose, so it does not hold the restart.
+  const waitStreak = bgObserved && inputs.backgroundWaitOnly ? (state.backgroundWaitStreak ?? 0) + 1 : 0
+  const bgWaitOnly = waitStreak >= BACKGROUND_WAIT_CONFIRM_CHECKS
+  const bgHolds = bgObserved && !bgWaitOnly && nowMs - bgSinceMs < cfg.backgroundWorkDeferMaxMinutes * 60_000
+  const deferBackground = (reason: string): GuardDecision =>
+    deferBusy(
+      `${reason} but background work (shell/monitor/sub-agent) still running -- deferring restart`,
+      { ...state, backgroundDeferSinceMs: bgSinceMs, backgroundWaitStreak: waitStreak },
+    )
+  const bgCapped = (reason: string): string => {
+    if (bgWaitOnly) return `${reason} -- ${BACKGROUND_WAIT_REASON_MARKER} (watcher or queued gate job), the restart stops them`
+    return bgObserved
+      ? `${reason} -- ${BACKGROUND_WORK_CAP_REASON_MARKER}: held ${Math.floor((nowMs - bgSinceMs) / 60_000)}m for running ` +
+        `background work (cap ${cfg.backgroundWorkDeferMaxMinutes}m), the restart KILLS it`
+      : reason
   }
 
   if (!cfg.enabled && !cfg.saturationRestart && !cfg.idleFlushEnabled && !cfg.dailyHandoffEnabled && !cfg.periodicHandoffEnabled && !cfg.taskCloseHandoffEnabled) {
@@ -1521,6 +1759,7 @@ export function decideGuard(
     }
 
     case 'await-handoff': {
+      if (state.backgroundWaitStreak && waitStreak === 0) return decideGuard({ ...state, backgroundWaitStreak: 0 }, inputs, cfg)
       if (!cfg.enabled && !cfg.idleFlushEnabled && !cfg.dailyHandoffEnabled && !cfg.periodicHandoffEnabled && !cfg.taskCloseHandoffEnabled) {
         // Operator disabled the proactive guard mid-sequence; stand down.
         // Every tier that can ENTER this phase has to appear here: omitting
@@ -1556,9 +1795,37 @@ export function decideGuard(
           },
         )
       }
-      const handoffWritten =
-        inputs.handoffMtime !== null &&
-        (state.handoffMtimeAtRequest === null || inputs.handoffMtime > state.handoffMtimeAtRequest)
+      // CGUARDSTANDDOWN1221: a size sequence whose context has since been
+      // measured well below the threshold stands down instead of restarting.
+      // Ahead of every restart branch below (the post-limit re-send, the
+      // stale refresh, the background-work cap, the hard threshold and the
+      // timeout). Not for the other tiers (their reason is not the size), not
+      // for the saturation net above, and not on a null reading: an
+      // unmeasurable context keeps today's restart.
+      if (state.sizeSequence) {
+        const band = cfg.actPct - STAND_DOWN_MARGIN
+        if (inputs.pct !== null && inputs.pct < band) {
+          const streak = (state.sizeLowStreak ?? 0) + (inputs.betweenSweeps ? 0 : 1)
+          const measured = `${Math.round(inputs.pct * 100)}% < ${Math.round(band * 100)}%`
+          const compacted = compactedSinceRequest(state, inputs.compaction, cfg)
+          if (compacted || streak >= STAND_DOWN_CONFIRM_SWEEPS) {
+            return cooldown(
+              nowMs, cfg,
+              `${SIZE_STAND_DOWN_REASON_PREFIX} ` +
+                (compacted
+                  ? `the session compacted itself after the request (${measured}) -- `
+                  : `context measured below the band for ${streak} sweeps (${measured}) -- `) +
+                `the size handoff request is withdrawn, no restart (${state.handoffRequestReason ?? 'original reason unknown'})`,
+            )
+          }
+          return none(
+            `${SIZE_STAND_DOWN_PENDING_REASON_PREFIX} context measured below the band (${measured}) -- holding the restart for the confirmation sweep`,
+            { ...state, sizeLowStreak: streak },
+          )
+        }
+        if (state.sizeLowStreak) return decideGuard({ ...state, sizeLowStreak: 0 }, inputs, cfg)
+      }
+      const handoffWritten = handoffWrittenSinceRequest(state, inputs.handoffMtime)
       if (state.handoffParkedByLimit) {
         // First sweep after a limit episode. The flag is consumed here either
         // way, so the re-send happens at most once per episode.
@@ -1572,10 +1839,23 @@ export function decideGuard(
           return {
             action: 'request-handoff',
             reason: `${HANDOFF_RESEND_REASON_PREFIX}: limit lifted with no handoff written -- re-sending (${state.handoffRequestReason ?? 'original reason unknown'})`,
-            nextState: { ...unparked, deadlineMs: nowMs + cfg.handoffTimeoutMinutes * 60_000 },
+            nextState: { ...unparked, deadlineMs: nowMs + cfg.handoffTimeoutMinutes * 60_000, ...askedNow(inputs) },
           }
         }
         return decideGuard(unparked, inputs, cfg)
+      }
+      if (state.requestUnsent && !handoffWritten && nowMs < state.deadlineMs && !(inputs.pct !== null && inputs.pct >= cfg.hardPct)) {
+        return {
+          action: 'request-handoff',
+          reason: `${HANDOFF_RETRY_REASON_PREFIX}: the request did not reach the session -- sending it again (${state.handoffRequestReason ?? 'original reason unknown'})`,
+          nextState: {
+            ...state,
+            // The agent gets its whole window from the request it can read. A
+            // refresh never moves the deadline, so its re-send does not either.
+            deadlineMs: state.staleRefreshCount > 0 ? state.deadlineMs : nowMs + cfg.handoffTimeoutMinutes * 60_000,
+            ...askedNow(inputs),
+          },
+        }
       }
       if (handoffWritten && inputs.paneIdle) {
         // mtime-advanced is necessary but NOT sufficient: the agent may have
@@ -1605,19 +1885,26 @@ export function decideGuard(
               handoffMtimeAtRequest: inputs.handoffMtime,
               staleRefreshCount: state.staleRefreshCount + 1,
               handoffRequestReason: reason,
+              ...askedNow(inputs),
             },
           }
         }
+        // The handoff is ready, but the idle pane still runs background work
+        // (a test run in a background shell, a Monitor, a sub-agent): the
+        // restart would kill it. Wait for it, up to the cap.
+        if (bgHolds) return deferBackground('handoff written')
         // Refresh budget spent (or never applicable): ship what we have. Saying
         // the budget is spent out loud matters -- the previous behaviour looked
         // identical in the log to "the agent never answered", which is the
         // opposite diagnosis.
         return restartDecision(
           nowMs,
-          typeof staleMin === 'number'
-            ? `handoff written but STALE (~${staleMin}m of work after it)` +
-              (refreshBudgetLeft ? '' : ` -- ${state.staleRefreshCount} refresh(es) already requested, accepting as-is`)
-            : 'handoff written',
+          bgCapped(
+            typeof staleMin === 'number'
+              ? `handoff written but STALE (~${staleMin}m of work after it)` +
+                (refreshBudgetLeft ? '' : ` -- ${state.staleRefreshCount} refresh(es) already requested, accepting as-is`)
+              : 'handoff written',
+          ),
           staleMin,
         )
       }
@@ -1628,15 +1915,17 @@ export function decideGuard(
       // mid-flight is caught by the paneSaturated branch above.
       if (inputs.pct !== null && inputs.pct >= cfg.hardPct) {
         if (inputs.paneBusy) return deferBusy('hard threshold during await-handoff but agent mid-turn -- deferring restart')
-        return restartDecision(nowMs, 'hard threshold during await-handoff', handoffStaleMinutes(inputs))
+        if (bgHolds) return deferBackground('hard threshold during await-handoff')
+        return restartDecision(nowMs, bgCapped('hard threshold during await-handoff'), handoffStaleMinutes(inputs))
       }
       if (nowMs >= state.deadlineMs) {
         if (inputs.paneBusy) return deferBusy('handoff timeout but agent mid-turn -- deferring restart')
+        if (bgHolds) return deferBackground('handoff timeout')
         // No handoff in time (agent wedged or ignored the prompt). Restart
         // anyway: taskstate + kanban + hot memories are the fallback context.
         // An OLD HANDOFF.md may still exist; measure how far behind it is so
         // the resume prompt does not present it as current.
-        return restartDecision(nowMs, 'handoff timeout -- force restart', handoffStaleMinutes(inputs))
+        return restartDecision(nowMs, bgCapped(state.requestUnsent ? 'handoff timeout -- force restart (the last request did not reach the session)' : 'handoff timeout -- force restart'), handoffStaleMinutes(inputs))
       }
       return none(handoffWritten ? 'handoff written, waiting for idle pane' : 'waiting for handoff')
     }
@@ -1717,17 +2006,30 @@ function decideWedgeTiers(
     if (inputs.paneBusy) {
       return handoffRequest(
         nowMs, inputs, cfg,
-        `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but agent mid-turn -- requesting handoff, the restart waits for the turn`,
+        `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but agent mid-turn -- requesting handoff, the restart waits for the turn`,
       )
+    }
+    // BGWORKDEFER1219: an idle pane that still runs background work (a test
+    // run in a background shell, a Monitor, a sub-agent) is not wedged either,
+    // and the restart would kill that work. Same answer as for a busy pane:
+    // ask for the handoff and let await-handoff hold the restart, bounded by
+    // backgroundWorkDeferMaxMinutes from now. Positive observation only (an
+    // idle pane): an uncaptured pane must not shield a wedged one.
+    if (inputs.paneIdle && inputs.paneBackgroundWork && cfg.backgroundWorkDeferMaxMinutes > 0) {
+      const req = handoffRequest(
+        nowMs, inputs, cfg,
+        `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but background work (shell/monitor/sub-agent) still running -- requesting handoff, the restart waits for it`,
+      )
+      return { ...req, nextState: { ...req.nextState, backgroundDeferSinceMs: nowMs } }
     }
     return restartDecision(
       nowMs,
-      `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%)`,
+      `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%)`,
       handoffStaleMinutes(inputs),
     )
   }
   if (pct >= cfg.actPct) {
-    return handoffRequest(nowMs, inputs, cfg, `act threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.actPct * 100)}%)`)
+    return handoffRequest(nowMs, inputs, cfg, `${ACT_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.actPct * 100)}%)`)
   }
   return null
 }
@@ -1794,6 +2096,12 @@ function decideIdleFlush(
   )
 }
 
+/** Every request, a repeated one too, is only answered by a compaction after it, and none starts as unsent: a flag
+ *  carried over from an earlier one would send this one twice (CGUARDREQRESEND1223). */
+function askedNow(inputs: GuardInputs): Pick<GuardState, 'requestedAtMs' | 'requestSession' | 'requestUnsent'> {
+  return { requestedAtMs: inputs.nowMs, requestSession: inputs.session ?? undefined, requestUnsent: false }
+}
+
 /**
  * Ask the agent to write HANDOFF.md and enter await-handoff.
  *
@@ -1824,6 +2132,8 @@ function handoffRequest(
       handoffStaleMinutes: null,
       handoffRequestReason: reason,
       idleFlushSequence: reason.startsWith(IDLE_FLUSH_REASON_PREFIX),
+      sizeSequence: reason.startsWith(ACT_THRESHOLD_REASON_PREFIX) || reason.startsWith(HARD_THRESHOLD_REASON_PREFIX),
+      ...askedNow(inputs),
     },
   }
 }
@@ -1835,7 +2145,7 @@ function handoffRequest(
  *   - a switch going from on to off: enabled, saturationRestart, idleFlushEnabled, dailyHandoffEnabled,
  *     periodicHandoffEnabled, taskCloseHandoffEnabled;
  *   - a number going up (the guard acts later, waits longer or holds longer): actPct, hardPct, cooldownMinutes,
- *     handoffTimeoutMinutes, idleFlushTokens, idleMinutes, heavyJobDeferMaxMinutes, periodicHandoffMinutes,
+ *     handoffTimeoutMinutes, idleFlushTokens, idleMinutes, heavyJobDeferMaxMinutes, backgroundWorkDeferMaxMinutes, periodicHandoffMinutes,
  *     periodicHandoffMinTokens (a higher floor means the periodic tier skips more slots);
  *   - limitTokens changing in any way except to a smaller explicit number (null means "infer from the model", which
  *     may be a larger window, so clearing it is treated as weakening);
@@ -1846,7 +2156,7 @@ export function contextGuardWeakenings(before: ContextGuardConfig, after: Contex
   for (const k of ['enabled', 'saturationRestart', 'idleFlushEnabled', 'dailyHandoffEnabled', 'periodicHandoffEnabled', 'taskCloseHandoffEnabled'] as const) {
     if (before[k] === true && after[k] !== true) out.push(k)
   }
-  for (const k of ['actPct', 'hardPct', 'cooldownMinutes', 'handoffTimeoutMinutes', 'idleFlushTokens', 'idleMinutes', 'heavyJobDeferMaxMinutes', 'periodicHandoffMinutes', 'periodicHandoffMinTokens'] as const) {
+  for (const k of ['actPct', 'hardPct', 'cooldownMinutes', 'handoffTimeoutMinutes', 'idleFlushTokens', 'idleMinutes', 'heavyJobDeferMaxMinutes', 'backgroundWorkDeferMaxMinutes', 'periodicHandoffMinutes', 'periodicHandoffMinTokens'] as const) {
     if (after[k] > before[k]) out.push(k)
   }
   if (after.limitTokens !== before.limitTokens) {
@@ -1873,6 +2183,7 @@ export const CONTEXT_GUARD_FIELD_KIND: Record<keyof ContextGuardConfig, 'switch'
   idleMinutes: 'value',
   dailyHandoffTime: 'value',
   heavyJobDeferMaxMinutes: 'value',
+  backgroundWorkDeferMaxMinutes: 'value',
   periodicHandoffEnabled: 'switch',
   periodicHandoffMinutes: 'value',
   periodicHandoffMinTokens: 'value',

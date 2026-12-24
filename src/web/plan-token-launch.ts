@@ -42,6 +42,8 @@ export type PlanTokenLaunchDecision =
   | { kind: 'refuse'; reason: string }
   | { kind: 'plan-token'; secretId: string }
 
+const MISSING_FROM_VAULT = 'plan-token-missing-from-vault'
+
 /**
  * Pure: may this start run on the plan's token? `tokenSecretId` is
  * resolveAgentConfigDir(name).tokenSecretId (null = not a token plan -> 'none',
@@ -67,8 +69,13 @@ export function planTokenLaunchDecision(i: {
   if (i.authMode === 'api' || i.authMode === 'own_team') return { kind: 'refuse', reason: `plan-token-conflicts-with-authMode-${i.authMode}` }
   // Two token sources for one agent: fail closed, never pick one.
   if (i.hasOwnTokenFile) return { kind: 'refuse', reason: 'plan-token-conflicts-with-oauthTokenFile' }
-  if (!i.secretPresent) return { kind: 'refuse', reason: 'plan-token-missing-from-vault' }
+  if (!i.secretPresent) return { kind: 'refuse', reason: MISSING_FROM_VAULT }
   return { kind: 'plan-token', secretId: i.tokenSecretId }
+}
+
+/** Pure: is the agent itself unable to run on a token plan? A secret missing from the vault is the plan's trouble, not the agent's. */
+export function refusesEveryPlanToken(d: PlanTokenLaunchDecision): boolean {
+  return d.kind === 'refuse' && d.reason !== MISSING_FROM_VAULT
 }
 
 /** Single-quote a value as one inert shell word (same rule as agent-process.ts shSingleQuote). */

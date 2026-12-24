@@ -15,7 +15,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ID="${1:-}"
 [[ "$ID" =~ ^[0-9]+$ ]] || { echo "usage: bash scripts/agent-msg-get.sh <message-id>" >&2; exit 2; }
 
-TOKEN_FILE="${ROOT}/store/.dashboard-token"
+# The agent's own token when its launch names one (AGENTTOKENS1104), else the shared one. A named file that is missing
+# stops the script: it never falls back to the shared token.
+TOKEN_FILE="${MARVEEN_TOKEN_FILE:-${ROOT}/store/.dashboard-token}"
+[ "${TOKEN_FILE##*/}" = .dashboard-token ] || { echo "FAIL: MARVEEN_TOKEN_FILE must name a .dashboard-token file; nothing was sent." >&2; exit 3; }
 # Dashboard port: the same chain as agent-msg.sh (MARVEEN_WEB_PORT, WEB_PORT,
 # this install's .env, 3420). It was a literal 3420 (#1869). The trailing `true` keeps
 # a missing .env from ending the script under set -e/pipefail.

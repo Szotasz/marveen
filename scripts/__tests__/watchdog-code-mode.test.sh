@@ -47,6 +47,7 @@ make_agent cm-noiso
 rm -rf "$FX/agents/cm-noiso/.claude-config"
 : > "$FX/store/code-mode/cm-on.on"
 : > "$FX/store/code-mode/cm-noiso.on"
+: > "$FX/agents/cm-on/.exclude-dynamic-prompt"
 
 echo "watchdog Code Mode contract:"
 
@@ -84,8 +85,8 @@ printf '#!/bin/bash\necho "501 4242 1 0 0:00 ?? 0:00.00 node dist/index.js"\n' >
 printf '#!/bin/bash\nexit 0\n' > "$STUBS/claude"
 printf '#!/bin/bash\nexit 0\n' > "$STUBS/sleep"
 # node: the Bash sandbox helper's answer for an agent the owner's list does not name (WDSANDBOXMARKER1119); without
-# it the watchdog refuses every start, since it cannot read the list.
-printf '#!/bin/bash\necho settings=\n' > "$STUBS/node"
+# it the watchdog refuses every start, since it cannot read the list. The token step answers for a list with nobody on it.
+printf '#!/bin/bash\ncase "$1" in *agent-token-prepare.mjs) echo none ;; *) echo settings= ;; esac\n' > "$STUBS/node"
 chmod +x "$STUBS"/*
 
 # Guard: the stubs must be what the script resolves, or the run would reach a real tmux.
@@ -111,6 +112,15 @@ else
   case "$(cmd_of cm-off)" in
     *"export $VAR=0 && cd "*) pass "relaunch command without a marker carries =0" ;;
     *) fail "relaunch command without a marker carries =0" "$(cmd_of cm-off)" ;;
+  esac
+  # PREFIXCACHE1213: the opt-in marker adds the exclude-dynamic flag, and only for the agent that has it.
+  case "$C_ON" in
+    *"--dangerously-skip-permissions --exclude-dynamic-system-prompt-sections --model "*) pass "relaunch with the .exclude-dynamic-prompt marker carries the flag" ;;
+    *) fail "relaunch with the .exclude-dynamic-prompt marker carries the flag" "$C_ON" ;;
+  esac
+  case "$(cmd_of cm-off)" in
+    *exclude-dynamic*) fail "relaunch without the marker has no exclude-dynamic flag" "$(cmd_of cm-off)" ;;
+    *) pass "relaunch without the marker has no exclude-dynamic flag" ;;
   esac
   case "$C_ON" in
     *--continue*) fail "the relaunch is fresh (no --continue), so a mode change never resumes" "$C_ON" ;;

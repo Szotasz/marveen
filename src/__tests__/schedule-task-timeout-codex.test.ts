@@ -113,7 +113,7 @@ describe('done-run wiring in the watchdog sweep: no second injection after prove
   // quotes ("lost-injection") evaded a single-quote count regex. The pattern
   // accepts either quote style and one level of nested parentheses in the
   // argument list, so equivalent spellings cannot slip past the count.
-  const enqueueRe = /insertPendingTaskRetryIfNew\((?:[^()]|\([^()]*\))*["']lost-injection["']/
+  const enqueueRe = /queueRetry\((?:[^()]|\([^()]*\))*["']lost-injection["']/
   const giveupIdx = SRC.indexOf("decideLostRedeliveryAction(priorAttempts) === 'giveup'", lostBranchIdx)
 
   it('branch anchors line up: done -> alert -> lost, the lost branch bounded by its terminal delete', () => {
@@ -125,7 +125,7 @@ describe('done-run wiring in the watchdog sweep: no second injection after prove
 
   it('the done/abandoned branch enqueues NO pending retry', () => {
     const doneBranch = SRC.slice(doneBranchIdx, alertBranchIdx)
-    expect(doneBranch).not.toMatch(/insertPendingTaskRetryIfNew/)
+    expect(doneBranch).not.toMatch(/queueRetry/)
   })
 
   it("the done/abandoned branch records NO 'lost' task run", () => {

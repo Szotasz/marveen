@@ -51,6 +51,59 @@ const KNOWN = new Map([
   ['meshy_download_model', { file: ['save_to'], dirOf: ['save_to'], required: true }],
 ])
 
+// GDRIVELOCALPATHSECRET1219 (Marveen 105392, Dani 47488): an uploader READS a local file and sends it off the machine
+// (a Drive upload, an image placed in a Doc or a slide, a mail attachment). Its source paths are reported apart, as
+// `uploads`, so a gate can judge them as an outbound read for every caller; the class above and its targets stay as
+// they were. Known uploaders by tool name (lower case), with the keys whose value (a string or a list of strings) is a
+// local source: the Drive server (@piotr-agier/google-drive-mcp 2.16.0) and the Gmail server
+// (@gongrzhe/server-gmail-autoauth-mcp 1.1.11, SendEmailSchema: "List of file paths to attach to the email").
+// 'list[].key' names that key of every object in the list.
+const UPLOAD_KEYS = new Map([
+  ['uploadfile', ['localPath']],
+  ['uploadpdfwithsplit', ['localPath']],
+  ['insertlocalimage', ['localImagePath']],
+  ['insertslideslocalimage', ['localImagePath']],
+  ['replaceslideimage', ['localImagePath']],
+  ['send_email', ['attachments', 'inlineImages[].path']],
+  ['draft_email', ['attachments', 'inlineImages[].path']],
+  // GUPLOADINVENTORY1220, read from the installed servers' sources and schemas on 2026-12-22. The Gmail fork
+  // (vendor/gmail-mcp-fork src/tools.ts: ReplyAllSchema, UpdateDraftSchema, and InlineImageSchema above too):
+  ['reply_all', ['attachments', 'inlineImages[].path']],
+  ['update_draft', ['attachments', 'inlineImages[].path']],
+  // the browser servers (@playwright/mcp 0.0.85): a file handed to a web page
+  ['browser_file_upload', ['paths']],
+  ['browser_drop', ['paths']],
+  // Meshy (@meshy-ai/meshy-mcp-server 0.7.0): a local image sent for generation
+  ['meshy_image_to_3d', ['file_path']],
+  ['meshy_multi_image_to_3d', ['file_paths']],
+  ['meshy_image_to_image', ['reference_file_paths']],
+  ['meshy_relief', ['file_path']],
+  ['meshy_creative_lab', ['file_path']],
+  // the blog server (mcp-servers/aiam-blog)
+  ['blog_upload_image', ['file_path']],
+])
+// ...and by name, as the writer words do: a tool named for an upload or an attachment, on any server
+const UPLOADER_WORDS = new Set(['upload', 'uploads', 'attach', 'attachment', 'attachments'])
+export function isUploader(tool) {
+  return UPLOAD_KEYS.has(String(tool ?? '').toLowerCase()) || toolWords(tool).some((w) => UPLOADER_WORDS.has(w))
+}
+// ...and a generic name on one known server only (Dani 47499): a channel plugin's reply sends its `files` (absolute
+// paths) as attachments, and the telegram 0.0.6 and discord 0.0.4 plugins guard only their own state dir
+// (server.ts assertSendable); slack-channel 0.1.0 has its own root allowlist, judged here too. "reply" alone is on
+// many servers, so the pair names it, as INBOX_DOWNLOADERS does below.
+const UPLOAD_PAIRS = new Map([
+  ['plugin_telegram_telegram__reply', ['files']],
+  ['plugin_discord_discord__reply', ['files']],
+  ['plugin_slack-channel_slack__reply', ['files']],
+  // GUPLOADINVENTORY1220. Teams 0.3.0 (src/server.ts) has its own root allowlist, judged here too (Dani 47533)
+  ['plugin_teams_teams__send_file', ['path']],
+  // the artifacts server puts local files on the web. Its other keys are no local paths: `as` is the served path,
+  // `name` gives an asset's type, a document's `path` is collection/id. `uri` is what the client fills in.
+  ['claude-artifacts__publish_files', ['files[].path', 'files[].uri']],
+  ['claude-artifacts__upload_asset', ['files[].path', 'files[].uri']],
+  ['claude-artifacts__db_write_files', ['files[].file_path', 'files[].uri']],
+])
+
 // A channel plugin's download_attachment (MCPWRITEGATE1104 regression, Iris 70079) shares the Gmail tool's name but
 // takes no path at all: it writes into the plugin's own inbox under a name the plugin builds (Slack:
 // <ts>_<sanitised name>, Telegram: <time>-<unique id>.<ext>, Discord the same shape, Gromzo: a file per
@@ -144,6 +197,17 @@ function pick(input, keys) {
   return Object.entries(input).filter(([k, v]) => want.has(keyNorm(k)) && typeof v === 'string' && v.trim()).map(([, v]) => v)
 }
 
+// The values under an uploader's source keys: a string or a list of strings; for a 'list[].key' entry, that key of
+// every object in the list (or of a single object).
+function sourceValues(input, keys) {
+  const at = (o, key) => (o && typeof o === 'object' && !Array.isArray(o)
+    ? Object.entries(o).filter(([k]) => keyNorm(k) === keyNorm(key)).flatMap(([, v]) => (Array.isArray(v) ? v : [v])) : [])
+  return keys.flatMap((key) => {
+    const [list, sub] = key.split('[].')
+    return sub ? at(input, list).flatMap((o) => at(o, sub)) : at(input, list)
+  }).filter((v) => typeof v === 'string' && v.trim())
+}
+
 const posixDirname = (p) => {
   const s = p.replace(/\/+$/, '')
   const i = s.lastIndexOf('/')
@@ -192,5 +256,21 @@ export function mcpFileTargets(toolName, toolInput) {
     && !/^[-+]?\d+(?:[.,]\d+)?$/.test(v) && !looksLikePath(v, cls)))]
   // every leaf naming the dashboard DB by name, whatever the class (Dani 68192 (1)): judged for every caller
   const dbNamed = values.some((v) => /(?:^|\/)claudeclaw\.db(?:-wal|-shm|-journal)?$/i.test(fileUriPath(v.trim())))
-  return { server: parsed.server, tool: parsed.tool, cls, known: !!known, targets, missingPath, truncated, dbNamed, bare }
+  // an uploader's sources: its known keys' values (a bare name too: '.env' is relative to the server's cwd), and every
+  // leaf that would be a writer's path candidate, whatever its key. A missing source is no deny (no local file read).
+  const pair = `${parsed.server}__${parsed.tool}`.toLowerCase()
+  const uploader = isUploader(parsed.tool) || UPLOAD_PAIRS.has(pair)
+  const uploads = []
+  if (uploader) {
+    const own = sourceValues(toolInput, UPLOAD_KEYS.get(parsed.tool.toLowerCase()) ?? UPLOAD_PAIRS.get(pair) ?? [])
+    // a leaf outside the known keys counts only with no whitespace: a message or a letter body that MENTIONS a path
+    // ("store/... ne masold") is text, not a source; a known key's value counts whatever it holds. A pair's schema is
+    // known (UPLOAD_PAIRS): only its key counts, so a reply whose whole text is one path attaches nothing (Samu 105451)
+    const leafPaths = UPLOAD_PAIRS.has(pair) ? [] : values.filter((x) => !/\s/.test(x) && looksLikePath(x, 'writer'))
+    for (const v of [...own, ...leafPaths]) {
+      const p = fileUriPath(String(v).trim())
+      if (p && !uploads.includes(p)) uploads.push(p)
+    }
+  }
+  return { server: parsed.server, tool: parsed.tool, cls, known: !!known, targets, missingPath, truncated, dbNamed, bare, uploader, uploads }
 }
