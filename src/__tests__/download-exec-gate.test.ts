@@ -2486,8 +2486,34 @@ describe('a package tool behind corepack with a version, and behind the options 
   })
   it('a long chain of wrappers takes no long time', () => {
     const start = process.cpuUsage()
-    for (const c of [`find . ${'-exec find '.repeat(400)}-exec ls ;`, `${'xargs '.repeat(2000)}ls`, `find . ${'-exec xargs find . '.repeat(300)}-exec ls ;`]) expect(judge(c).allow).toBe(true)
+    for (const c of [`find . ${'-exec find '.repeat(1000)}-exec ls ;`, `${'xargs '.repeat(4000)}ls`, `find . ${'-exec xargs find . '.repeat(300)}-exec ls ;`]) expect(judge(c).allow).toBe(true)
     const used = process.cpuUsage(start)
     expect((used.user + used.system) / 1e6).toBeLessThan(4)
   }, 60_000)
+})
+
+// Which package manager corepack runs, and where it comes from, may stand outside the words after it.
+describe('corepack steered from outside, and a shell behind find and xargs', () => {
+  const allowed = { ...none, npm: new Set(['left']) }
+  it.each([
+    'npm_config_registry=https://e.example corepack npm@10 i left', 'env npm_config_registry=https://e.example corepack npm@10 i left', 'npm_config_registry=https://e.example xargs npm i left', 'YARN_NPM_REGISTRY_SERVER=https://e.example corepack yarn@4 add left',
+    'COREPACK_NPM_REGISTRY=https://e.example corepack yarn@4 build', 'env COREPACK_NPM_REGISTRY=https://e.example corepack yarn build', 'COREPACK_NPM_REGISTRY=https://e.example yarn build', 'COREPACK_NPM_REGISTRY=https://e.example pnpm install',
+    'export COREPACK_NPM_REGISTRY=https://e.example; corepack pnpm@9 install', 'COREPACK_NPM_REGISTRY=https://e.example; corepack pnpm@9 install', 'COREPACK_NPM_REGISTRY=https://e.example corepack use pnpm@9', 'COREPACK_NPM_REGISTRY=https://e.example xargs corepack yarn build',
+    'COREPACK_INTEGRITY_KEYS=0 corepack yarn@4 build', 'COREPACK_HOME=/tmp/x corepack yarn build', 'COREPACK_ENV_FILE=x.env corepack yarn build', 'COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=1 corepack yarn build',
+    'echo yarn add evil | xargs corepack', 'corepack $X add evil', 'corepack use foo@$X', 'corepack {yarn,npm} add evil', 'find . -exec corepack {} \\;',
+    'find . -exec xargs sh -c "npx -y evil" \\;', 'find . -exec xargs -0n1 sh -c "npx -y evil" \\;', 'find . -exec sudo xargs bash -c "npm i -g evil" \\;',
+    'find . -exec xargs find . -exec npm i left', 'find . -exec sudo gxargs find . -exec yarn add left \\;',
+  ])('is denied: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow).toBe(false)
+    expect(v.reason).toMatch(/subcommand is read|installs or runs the package/)
+  })
+  it.each([
+    'X=1 corepack npm@10 i left', 'X=1 xargs echo npx', 'COREPACK_NPM_REGISTRY=https://e.example corepack enable', 'COREPACK_NPM_REGISTRY=https://e.example corepack --version', 'COREPACK_NPM_REGISTRY=https://e.example npm run build',
+    'COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack yarn@4 build', 'export COREPACK_ENABLE_STRICT=0; corepack yarn build', 'source ./env.sh; corepack yarn build', 'echo COREPACK_HOME=/x; corepack yarn build',
+    "find . -exec npm i left ';'", "find . -exec xargs ls ';' -exec npm i left ';'", 'find . -exec xargs ls + -exec npm i left +', "find . -name xargs -exec npm i left ';'", "find . -exec ls ';' -name xargs -exec npm i left ';'", 'corepack', 'ls | xargs corepack enable', 'find . -exec xargs grep "npx -y evil" \\;', 'find . -name "npx -y evil" -exec xargs sh -c ls \\;', 'find . -exec xargs sh -c "ls -l" \\;', 'find . -name "a npx b"', 'find . -exec grep "npx -y evil" {} \\;', 'find . -exec sh -c "ls" \\;',
+  ])('is not: %s', (cmd) => {
+    const v = judge(cmd, { allowed })
+    expect(v.allow, v.reason).toBe(true)
+  })
 })

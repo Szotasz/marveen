@@ -57,7 +57,7 @@
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
-//     and corepack (`corepack yarn@4 add x`; from a URL corepack itself is DENIED), one behind the other too; `deno` with
+//     and corepack (`corepack yarn@4 add x`; from a URL, or with a variable that says where it fetches from, corepack itself is DENIED), one behind the other too; `deno` with
 //     a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
 //     (`pip {install,x}`, `npm $X x`, `echo install x | xargs npm`) is DENIED. So is what a workspace word hands
 //     on (`yarn workspace a add x`) and, for npx and the like, the word after an option they do not know. The list holds
@@ -639,6 +639,7 @@ function computedSubcommand(word, cmd, args) {
     if (py && (py.module ? COMPUTED.test(py.word) : LIST_WORD.test(py.word) && JUDGED_TOOL.test(py.word))) return py.word
     ;[cmd, args] = packageTool(cmd, args)
   }
+  if (cmd === 'corepack') return COMPUTED.test(args[0] ?? '') ? args[0] : null
   if (!valuesOf(cmd) || ['npx', 'uvx', 'bunx', 'pnpx'].includes(cmd)) return null
   return toolLines(cmd, args).map((line) => computedIn(cmd, line)).find((w) => w !== null) ?? null
 }
@@ -668,6 +669,16 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   return null
 }
 const COREPACK_FETCH = new Set(['use', 'up', 'prepare', 'pack', 'install'])
+// where corepack takes a package manager from, and whether it checks its signature. yarn and pnpm are corepack itself after
+// `corepack enable`.
+const COREPACK_STEER_ENV = /^COREPACK_(?:NPM_REGISTRY|INTEGRITY_KEYS|ENV_FILE|HOME|ENABLE_UNSAFE_CUSTOM_URLS)=/
+const setsCorepackEnv = (p) => [...(p.bare ? p.env : []), ...(['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd) ? p.args : [])]
+  .find((w) => COREPACK_STEER_ENV.test(w))
+function corepackSteered(cmd, args, env, ctx) {
+  if (!['corepack', 'yarn', 'pnpm', 'pnpx'].includes(cmd)) return null
+  if (cmd === 'corepack' && (!args[0] || args[0].startsWith('-') || ['enable', 'disable', 'cache'].includes(args[0]))) return null
+  return env.find((w) => COREPACK_STEER_ENV.test(w)) ?? ctx.corepackEnv ?? null
+}
 function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const home = ctx.home ?? homedir()
   const npmSteered = () => args.some(npmSteerArg) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
@@ -684,6 +695,8 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, npmOk)
+  const steered = corepackSteered(cmd, args, env, ctx)
+  if (steered) return steered
   // corepack fetches a program from a URL and runs it (`corepack x@https://...`), or keeps it for later (`corepack use`)
   if (cmd === 'corepack') return (COREPACK_FETCH.has(args[0]) ? args : args.slice(0, 1)).find((a) => /^[^@]*@.*[:$`{]/s.test(a)) ?? null
   // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
@@ -1804,6 +1817,11 @@ function textsOf(command, cmdVars = null) {
       const wordsZsh = shellOf !== undefined ? hands
         : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (['eval', 'trap', 'emulate'].includes(p.cmd) ? zsh : true))
       if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
+      // a shell behind a wrapper that find starts (`find -exec xargs sh -c '<text>'`); xargs itself takes no text
+      for (const q of p.cmd === 'find' ? innerCommands(p) : []) {
+        if (q.cmd === 'xargs' || !SHELL_TEXT_CMDS.has(q.cmd)) continue
+        for (const w of q.args) if (/\s/.test(w) && w !== XARGS_INPUT) queue.push({ text: w, depth: depth + 1, zsh: true })
+      }
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
         // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
@@ -2199,36 +2217,47 @@ function setsSteeringEnv(p) {
 // long ones of GNU take theirs as the next word too, and any start of the name will do (`--max-a 1`); --eof, --replace and
 // --max-lines only behind a `=`.
 const XARGS_SHORT = /^-[^-adEIJLnPRSseil]*[adEIJLnPRSs]$/
+const XARGS_INPUT = '<xargs input>'
 const XARGS_LONG = ['--arg-file', '--delimiter', '--max-args', '--max-chars', '--max-procs', '--process-slot-var']
 const xargsTakesNext = (w) => XARGS_SHORT.test(w) || (w.startsWith('--') && w.length > 2 && XARGS_LONG.some((o) => o.startsWith(w)))
 // The command a wrapper starts: `xargs <cmd>`, `find -exec <cmd> ;`, `corepack <pm>` (Samu N4)
-// and the ones that one starts in turn (`xargs corepack yarn@4 add`). A find below a find is not followed: the time would
-// double with each.
-function innerCommands(p, belowFind = false) {
+// and the ones that one starts in turn (`xargs corepack yarn@4 add`). A find below a find is not followed: the first one
+// already looks through all the words, and the time would double with each.
+function innerCommands(outer) {
   const out = []
-  const as = (words) => {
-    if (!words.length) return
-    const ci = commandIndexEnv(words)
-    if (words[ci] === undefined) return
-    const q = { cmd: programName(words[ci]), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w)) }
-    out.push(q)
-    if (q.cmd !== 'find' || !belowFind) out.push(...innerCommands(q, belowFind || q.cmd === 'find'))
-  }
-  if (p.cmd === 'xargs' || p.cmd === 'parallel') {
-    let k = 0
-    while (k < p.args.length && p.args[k].startsWith('-')) k += xargsTakesNext(p.args[k]) ? 2 : 1
-    // xargs appends what it reads: `echo <pkg> | xargs npx -y` names the package only on stdin
-    as([...p.args.slice(k), '<xargs input>'])
-  }
-  if (p.cmd === 'find') {
-    for (let k = 0; k < p.args.length; k++) {
-      if (!['-exec', '-execdir', '-ok', '-okdir'].includes(p.args[k])) continue
-      const end = p.args.findIndex((x, j) => j > k && (x === ';' || x === '\\;' || x === '+'))
-      as(p.args.slice(k + 1, end === -1 ? undefined : end))
+  const todo = [{ p: outer, belowFind: false }]
+  for (const { p, belowFind } of todo) {
+    const below = belowFind || p.cmd === 'find'
+    const as = (words) => {
+      if (!words.length) return
+      const ci = commandIndexEnv(words)
+      if (words[ci] === undefined) return
+      const q = { cmd: programName(words[ci]), args: words.slice(ci + 1), env: [...(p.env ?? []), ...words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))] }
+      out.push(q)
+      if (q.cmd !== 'find' || !below) todo.push({ p: q, belowFind: below })
     }
+    if (p.cmd === 'xargs' || p.cmd === 'parallel') {
+      let k = 0
+      while (k < p.args.length && p.args[k].startsWith('-')) k += xargsTakesNext(p.args[k]) ? 2 : 1
+      // xargs appends what it reads: `echo <pkg> | xargs npx -y` names the package only on stdin
+      as([...p.args.slice(k), XARGS_INPUT])
+    }
+    if (p.cmd === 'find') {
+      const isEnd = (w) => w === ';' || w === '\\;' || w === '+'
+      let started = false
+      let fed = false // by an xargs in between: `find -exec xargs find -exec npm i`
+      for (let k = 0; k < p.args.length; k++) {
+        if (isEnd(p.args[k])) started = fed = false
+        else if (started && ['xargs', 'parallel'].includes(programName(p.args[k]))) fed = true
+        if (!['-exec', '-execdir', '-ok', '-okdir'].includes(p.args[k])) continue
+        started = true
+        const end = p.args.findIndex((x, j) => j > k && isEnd(x))
+        as([...p.args.slice(k + 1, end === -1 ? undefined : end), ...(fed ? [XARGS_INPUT] : [])])
+      }
+    }
+    // `corepack yarn@4 add x` runs that version of yarn
+    if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as([p.args[0].replace(/@.*/s, ''), ...p.args.slice(1)])
   }
-  // `corepack yarn@4 add x` runs that version of yarn
-  if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as([p.args[0].replace(/@.*/s, ''), ...p.args.slice(1)])
   return out
 }
 
@@ -2477,6 +2506,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const configWrite = segs.some(writesPkgConfig)
   // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
   const envSteered = segs.some(setsSteeringEnv)
+  const corepackEnv = segs.map(setsCorepackEnv).find(Boolean)
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
@@ -2485,7 +2515,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
       if (sub !== null) {
         return deny(`\`${sub.slice(0, 120)}\` stands where a package tool's command or subcommand is read, and its value is computed (a brace list, a variable, a substitution, a glob or piped input), so the gate cannot tell whether it installs a package. Write the subcommand out: \`npm run $X\`, \`pip show $X\`.`)
       }
-      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered })
+      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered, corepackEnv })
       if (pkg !== null) {
         return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
       }
