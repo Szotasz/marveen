@@ -2844,7 +2844,7 @@ function withoutHeredocs(text) {
   return out.join('\n')
 }
 // Returns segment index -> the segment text with the literal in place (`cd '<dir>'`); the other segments are read as written.
-function literalCdSegments(cmd, segs) {
+function literalCdSegments(cmd, segs, cdBack = false) {
   const out = new Map()
   if (!cmd.includes('$') || !cmd.includes('=')) return out
   const bare = withoutHeredocs(cmd)
@@ -2861,7 +2861,7 @@ function literalCdSegments(cmd, segs) {
     if (!known || !known.size || split.segs[i] !== withoutHeredocs(String(seg.own))?.trim()) return
     const w = shellWords(seg.own)
     if (!w || !w.length || !['cd', 'pushd'].includes(w[0].value)) return
-    const arg = w.slice(1).find((x) => !/^-[LPe@]+$/.test(x.value))
+    const arg = w.slice(1).find((x) => !/^-[LPe@]+$/.test(x.value) && !(cdBack && x.value === '--'))
     // `dollar` marks an UNQUOTED expansion; a double-quoted one (`cd "$D"`) is read too, but a segment with a single quote or a
     // backslash may hold the literal text `$D` (`cd '$D'`, `cd \$D`): left unknown. Only the text after the command word counts: the
     // word itself may be written `c\d`, `\cd`, `'cd'` (ESCAPEDCD1210), the shell reads each as cd
@@ -2874,11 +2874,41 @@ function literalCdSegments(cmd, segs) {
   return out
 }
 
+// CDBACK1224: `cd -`, `cd "$OLDPWD"`, `cd ~-` and `popd` go back to a directory the command left, and `cd -- DIR` is `cd DIR`.
+// moveCwd knows none of these (the directory is unknown after them), so installFileDeny judges such a command a second time,
+// with the move written out. A second reading, not a better first one: a hit more can also switch an exemption on.
+const CD_BACK_RX = /(?:^|[\s;&|(`{])(?:popd(?![\w.-])|pushd\s*(?:$|[;&|)\n])|(?:cd|pushd)(?:\s+-[LPe@]+)*\s+["']?(?:--?(?=["']?(?:$|[\s;&|)}`]))|~-|\$\{?OLDPWD))/
+function cdWrittenOut(own, sep, ctx) {
+  const words = shellWords(String(own ?? '').trim())
+  const name = words?.[0]?.value
+  if (name !== 'cd' && name !== 'pushd' && name !== 'popd') return [own, sep]
+  let i = 1
+  while (/^-[LPe@]+$/.test(words[i]?.value ?? '')) i++
+  const arg = words[words[i]?.value === '--' ? i + 1 : i]?.value
+  const here = ctx.cwd ?? null
+  const stack = ctx.dirStack ?? []
+  let to = null
+  if (name === 'popd' || (name === 'pushd' && arg === undefined)) {
+    to = arg === undefined ? stack[0] : null // `popd +1`: unknown
+    ctx.dirStack = name === 'popd' ? stack.slice(1) : [here, ...stack.slice(1)]
+  } else {
+    if (/^(?:-|~-|\$(?:OLDPWD|\{OLDPWD\}))$/.test(arg ?? '')) to = ctx.prevCwd
+    if (name === 'pushd') ctx.dirStack = [here, ...stack]
+  }
+  ctx.prevCwd = here
+  // read as a move that worked: the first reading has the one that failed, and a second directory doubles every check after it.
+  // In a pipe or in the background it moves a child only, so those separators stay
+  if (to && !to.includes("'")) return [`cd '${to}'`, /^(?:\|&?|&)$/.test(sep) ? sep : '&&']
+  return [String(own).replace(/^(\s*\S+(?:\s+-[LPe@]+)*)\s+--\s+/, '$1 '), sep]
+}
+
 // INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
 // fail, and the next commands then run in the OLD directory. The old one is kept as ctx.altCwd, and the segment checks
 // that read the cwd are run on both (the stricter decides). A later cd moves both; when they meet, the second is
 // dropped. ctx.cwd keeps its meaning for the git rule (null: unknown, read as the install).
 function moveCwd(own, seg, ctx, reaches = null) {
+  let { sep } = seg
+  if (ctx.cdBack) [own, sep] = cdWrittenOut(own, sep, ctx)
   const before = ctx.cwd
   const altBefore = ctx.altCwd ?? null
   cwdAfterSegment(own, ctx)
@@ -2899,7 +2929,7 @@ function moveCwd(own, seg, ctx, reaches = null) {
     cwdAfterSegment(own, a)
     ctx.altCwd = a.cwd && !(ctx.cwd && sameKey(pathKey(a.cwd), pathKey(ctx.cwd))) ? a.cwd : null
   }
-  if (isCd && seg.sep !== '&&') {
+  if (isCd && sep !== '&&') {
     if (before && !(ctx.cwd && sameKey(pathKey(before), pathKey(ctx.cwd)))) ctx.altCwd = before
     if (ctx.cwd && !isDirectory(ctx.cwd)) {
       // UNKCWDEXTRACT1121 (review N4): a directory that is not there now but reaches a protected path (it may be made by
@@ -4540,6 +4570,11 @@ function literalPrinter(sg) {
 const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r['"\\]*a['"\\]*l['"\\]*l['"\\]*e['"\\]*l|a['"\\]*w['"\\]*k/
 
 export function installFileDeny(command, opts = {}) {
+  const first = installFileDenyOnce(command, opts)
+  return first || !CD_BACK_RX.test(String(command ?? '')) ? first : installFileDenyOnce(command, { ...opts, cdBack: true })
+}
+
+function installFileDenyOnce(command, opts) {
   scriptDetail = null
   const cmd = withoutReaderExecs(String(command ?? ''), opts.root)
   // The fast path below is judged with the STRICT re-shell reading (reShell true: no literal reading, the wider dotglob
@@ -4548,7 +4583,7 @@ export function installFileDeny(command, opts = {}) {
   const ctx0 = strictCtx(cmd, opts)
   const insideDir = (cwd) => !!cwd && installTargets(ctx0.root, ctx0.subAgent, ctx0.projectDir, ctx0.configDir).list.some((t) => t.dir
     && (t.pattern ? ['exact', 'under'].includes(patternRel(pathKey(cwd), t)) : underKey(pathKey(cwd), t.key)))
-  const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd), starShort: namesStarShort(cmd) }
+  const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd), starShort: namesStarShort(cmd), cdBack: opts.cdBack === true }
   // fast path: nothing in any spelling of the whole command reaches a target,
   // and no program in it writes into the cwd on its own
   // (a .claude source, or a dot-glob that may be one, goes on to the segments: claudeDirCopyIn)
@@ -4944,7 +4979,7 @@ export function installFileDeny(command, opts = {}) {
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
-  const literalCds = literalCdSegments(cmdForSegs, segs)
+  const literalCds = literalCdSegments(cmdForSegs, segs, ctx.cdBack)
   // Pipe consumers: the segments whose stdin is a pipe; a group or subshell inherits the pipe that feeds its first stage, so
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)
@@ -5093,10 +5128,10 @@ export function installFileDeny(command, opts = {}) {
   }
   const runsApart = ctx.reShell ? scriptRunsApart(segs) : null
   for (const seg of segs) {
-    for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd] = cwdStack.pop()
+    for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd, ctx.prevCwd, ctx.dirStack] = cwdStack.pop()
     const sub = subshellParts(seg.own)
     const grpEnd = pipedGroupEnd.get(segs.indexOf(seg))
-    for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null, !!ctx.cwdLost, ctx.gitAltCwd ?? null]) // UNKCWDEXTRACT1121 (review N1): and whether it was lost
+    for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null, !!ctx.cwdLost, ctx.gitAltCwd ?? null, ctx.prevCwd, ctx.dirStack]) // UNKCWDEXTRACT1121 (review N1): and whether it was lost
     // DBGATESUBST1125: this segment runs on a condition when the one before it ended in && or ||
     const at = segs.indexOf(seg)
     ctx.condSeg = at > 0 && (segs[at - 1].sep === '&&' || segs[at - 1].sep === '||')
