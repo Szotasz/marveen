@@ -3,6 +3,7 @@ import type http from 'node:http'
 import { join, basename } from 'node:path'
 import { serveFile, etagMatches, MIME } from '../http-helpers.js'
 import { serveContainedFile } from '../safe-file.js'
+import { logger } from '../../logger.js'
 import { PROJECT_ROOT, BRAND_NAME, STORE_DIR, DASHBOARD_CUSTOM_THEME } from '../../config.js'
 import type { RouteContext } from './types.js'
 
@@ -46,16 +47,21 @@ function assetVersion(webDir: string, fileName: string): string {
 //     file, nlink === 1 (a hard link to a secret is a regular file to lstat,
 //     security review on #3283), 1..MAX bytes;
 //   - the body is read from the same descriptor, and after the read the path must
-//     still name that inode with nlink === 1 (closes a rename swap race), so nothing
-//     can be swapped in between the check and the read.
+//     still name that inode (a second layer);
+//   - the body itself must start with CUSTOM_THEME_MARKER. This is the deciding check:
+//     it runs on the very bytes that are sent, whatever the path named at any moment.
 // index.html links the theme only when the same checks pass. It is served with
 // the .css MIME type only. Its CONTENT is not sanitised: it is the owner's own
 // file in the install's private store/ (see docs/en/custom-theme.md for what a
 // stylesheet can do without a CSP).
 export const CUSTOM_THEME_FILE = 'custom-theme.css'
 export const CUSTOM_THEME_MAX_BYTES = 256 * 1024
+// The exact first bytes of a theme file: no BOM, no space before it.
+export const CUSTOM_THEME_MARKER = '/* marveen-custom-theme */'
+const THEME_MARKER_BYTES = Buffer.from(CUSTOM_THEME_MARKER)
+let markerWarned = false
 
-interface CustomTheme { stat: Stats; body: Buffer | null }
+interface CustomTheme { stat: Stats; body: Buffer }
 
 // O_NOFOLLOW / O_NONBLOCK are POSIX; on a platform without them the lstat
 // pre-check below still refuses a symlink, and fstat still refuses the rest.
@@ -63,7 +69,7 @@ const THEME_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | 
 
 // CUSTOMTHEMERACE1204: off unless the install turns it on (DASHBOARD_CUSTOM_THEME=1 in .env);
 // off, nothing is opened, the route answers 404 and index.html does not link it.
-function openCustomTheme(storeDir: string, withBody: boolean): CustomTheme | null {
+function openCustomTheme(storeDir: string): CustomTheme | null {
   if (!DASHBOARD_CUSTOM_THEME) return null
   const file = join(storeDir, CUSTOM_THEME_FILE)
   let fd: number | undefined
@@ -72,25 +78,30 @@ function openCustomTheme(storeDir: string, withBody: boolean): CustomTheme | nul
     fd = openSync(file, THEME_OPEN_FLAGS)
     const st = fstatSync(fd)
     if (!st.isFile() || st.nlink !== 1 || st.size < 1 || st.size > CUSTOM_THEME_MAX_BYTES) return null
-    let body: Buffer | null = null
-    if (withBody) {
-      const buf = Buffer.alloc(st.size)
-      let off = 0
-      while (off < buf.length) {
-        const n = readSync(fd, buf, off, buf.length - off, off)
-        if (n === 0) break
-        off += n
-      }
-      body = buf.subarray(0, off)
+    const buf = Buffer.alloc(st.size)
+    let off = 0
+    while (off < buf.length) {
+      const n = readSync(fd, buf, off, buf.length - off, off)
+      if (n === 0) break
+      off += n
     }
+    const body = buf.subarray(0, off)
     // nlink belongs to the inode, not to the moment of the open: a file opened while
     // it had a second name (a hard link swapped in by rename) can drop back to
-    // nlink === 1 before the fstat above. So after the read, the path must still name
-    // this descriptor's file, and that must still be its only name (security review
-    // on #3283, swap race measured at ~2.5% leaks without this check, 0 with it).
+    // nlink === 1 before the fstat above. So the descriptor and the path are checked
+    // once more: a second layer, the marker below decides.
     const after = fstatSync(fd)
     const now = lstatSync(file)
     if (after.nlink !== 1 || now.ino !== st.ino || now.dev !== st.dev) return null
+    // The deciding check, on the bytes that will be sent; never on a second read.
+    if (!body.subarray(0, THEME_MARKER_BYTES.length).equals(THEME_MARKER_BYTES)) {
+      if (!markerWarned) {
+        markerWarned = true
+        logger.warn({ path: file, reason: 'no-marker' },
+          `the custom theme is ignored: the file must start with ${CUSTOM_THEME_MARKER} at its very first byte (no BOM, no space before it)`)
+      }
+      return null
+    }
     return { stat: st, body }
   } catch {
     return null
@@ -133,7 +144,7 @@ function serveIndexHtml(ctx: RouteContext, webDir: string, storeDir: string): vo
     // An install without a custom theme keeps exactly the four-part ETag it had
     // before the hook; with one, its version is appended so editing the theme
     // file invalidates a cached index.html (whose link carries the new ?v=).
-    const theme = openCustomTheme(storeDir, false)?.stat ?? null
+    const theme = openCustomTheme(storeDir)?.stat ?? null
     const themeTag = theme ? `-${customThemeVersion(theme)}` : ''
     const etag = `"${s.mtimeMs}-${s.size}-${assetVersion(webDir, 'app.js')}-${assetVersion(webDir, 'style.css')}${themeTag}"`
     const ifNoneMatch = req.headers['if-none-match']
@@ -214,7 +225,7 @@ export async function tryHandleStatic(ctx: RouteContext, webDir: string, storeDi
   if (path === '/custom-theme.css') {
     // Exact path only; the URL's ?v= is not part of `path`. Versioned like
     // style.css, so the same long max-age is safe.
-    const theme = openCustomTheme(storeDir, true)
+    const theme = openCustomTheme(storeDir)
     if (theme) sendCustomTheme(req, res, theme)
     else { res.writeHead(404); res.end() }
     return true
