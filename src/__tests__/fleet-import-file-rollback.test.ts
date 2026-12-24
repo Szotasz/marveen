@@ -18,6 +18,7 @@ const force = vi.hoisted(() => ({
   foreignInode: 0,
   chowns: [] as number[][],
   openFails: (_path: string): boolean => false,
+  chmodFails: false,
   renameFails: (_to: string): boolean => false,
   afterBoundary: false,
   registry: false,
@@ -46,6 +47,10 @@ vi.mock('node:fs', async (importOriginal) => {
     fchownSync: (_fd: number, uid: number, gid: number) => {
       force.chowns.push([uid, gid])
       throw refuse('EPERM')
+    },
+    fchmodSync: (fd: number, mode: number) => {
+      if (force.chmodFails) throw refuse('EIO')
+      real.fchmodSync(fd, mode)
     },
     renameSync: (from: string, to: string) => {
       if (force.renameFails(to)) throw refuse('EIO')
@@ -202,7 +207,7 @@ beforeEach(() => {
   rmSync(at.root, { recursive: true, force: true })
   mkdirSync(at.root, { recursive: true })
   logged.length = 0
-  Object.assign(force, { foreignInode: 0, chowns: [], openFails: () => false, renameFails: () => false, afterBoundary: false, registry: false })
+  Object.assign(force, { foreignInode: 0, chowns: [], openFails: () => false, chmodFails: false, renameFails: () => false, afterBoundary: false, registry: false })
   initDatabase(':memory:')
   // No path of the import may leave the temporary folder: checked before the first import, not after it.
   for (const path of [AGENTS_BASE_DIR, SCHEDULED_TASKS_DIR, engineBoundaryPath()]) expect(path.startsWith(`${at.root}/`)).toBe(true)
@@ -335,6 +340,17 @@ describe('a file that cannot be put back is named, and the others still go back'
     expect(differences(before)).toEqual({ ...NONE, changed: ['project/SOUL.md'] })
     expect(logged).toContainEqual([{ err: 'forced', notRestored: [soul], ownerLost: [] }, 'Fleet import failed, files put back'])
     expect(JSON.stringify([message, logged])).not.toContain('main SOUL.md')
+  })
+
+  it('a file that stops half way, its old content already written out, leaves no temporary file behind', () => {
+    seed()
+    failInTransaction()
+    force.chmodFails = true
+    const before = tree()
+    expect(failure()).toContain(PARTLY)
+    const { changed, gone, left } = differences(before)
+    expect(changed).toContain('project/CLAUDE.md')
+    expect({ gone, left }).toEqual({ gone: [], left: [] })
   })
 
   it('the vault goes back all or none: the old key beside the new content would open neither', () => {
