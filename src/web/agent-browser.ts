@@ -219,9 +219,10 @@ export function agentBrowserMcpConfig(agent: string, port: number): { command: s
 
 /**
  * Every sub-agent some web login allows gets the marveen-browser entry in its .mcp.json; every other one loses it.
- * The agent sees a change at its next start. Returns the agents whose file changed.
+ * The agent sees a change at its next start. Returns the agents whose file changed; `notSaved` gets a line for each agent
+ * that was left out: which one and why.
  */
-export async function syncAgentBrowserMcp(): Promise<string[]> {
+export async function syncAgentBrowserMcp(notSaved: string[] = []): Promise<string[]> {
   const wanted = new Set(agentsWithWebLogins())
   const changed: string[] = []
   for (const agent of listAgentNames()) {
@@ -230,6 +231,7 @@ export async function syncAgentBrowserMcp(): Promise<string[]> {
     let cfg: Record<string, unknown>
     try { cfg = readAgentMcpFile(mcpPath) } catch (err) {
       logger.warn({ err, agent }, 'agent browser: the MCP list cannot be used, its entry was not changed')
+      notSaved.push((err as Error).message)
       continue
     }
     const servers = (cfg.mcpServers && typeof cfg.mcpServers === 'object' ? cfg.mcpServers : {}) as Record<string, unknown>
@@ -247,6 +249,7 @@ export async function syncAgentBrowserMcp(): Promise<string[]> {
       writeAgentMcpFile(mcpPath, JSON.stringify(cfg, null, 2))
     } catch (err) {
       logger.warn({ err, agent }, 'agent browser: the MCP entry was not saved')
+      notSaved.push((err as Error).message)
       continue
     }
     changed.push(agent)

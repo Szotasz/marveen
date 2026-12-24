@@ -121,6 +121,11 @@ export function writeFileOwnedBy(path: string, data: string, owner: { uid: numbe
   })
 }
 
+// PERUSERMCPREAD1224: a 0600 file of the dashboard's own user in a folder a boxed agent can write. `recheck` as above.
+export function writeOwnFileRechecked(path: string, data: string, recheck: () => void): void {
+  replaceWithOpened(path, data, recheck)
+}
+
 /** A new 0600 file, made ready on its opened descriptor and then renamed over the path: an agent can write the folder, so
  *  a name may be swapped for a link at any time. On any error the old file stays and nothing is left behind. */
 function replaceWithOpened(path: string, data: string, ready: (fd: number) => void): void {

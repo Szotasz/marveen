@@ -91,6 +91,9 @@ describe('an MCP list that was not saved', () => {
     expect((await click('bind', { 'POST /api/vault/bindings': { status: 200, body: { ok: true, synced: 1 } } })).status)
       .toEqual([['vault-bind-status success', 'vault.bind.done {"n":1}']])
   })
+  it('adding, changing and removing a web login read it too', () => {
+    expect(APP.match(/if \(!toastNotSynced\(data\)\) showToast\(t\((?:isEdit \? 'vault\.weblogin\.toast\.updated' : )?'vault\.weblogin\.toast\.(?:added|deleted)'\), 'success'\)/g)).toHaveLength(2)
+  })
   it('changing or deleting a key reads the same field in all three places', () => {
     expect(APP.match(/if \(!toastNotSynced\(saved\)\) showToast\(t\(newVal \? 'vault\.toast\.updated_synced'/g)).toHaveLength(1)
     expect(APP.match(/if \(!reply\.ok\) \{ showToast\(t\('vault\.toast\.delete_error'\), 'error'\); return \}\n\s+toastNotSynced\(reply\.body\)/g)).toHaveLength(2)

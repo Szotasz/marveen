@@ -1110,7 +1110,7 @@ function settleMcpFileAtStart(name: string): void {
   try {
     if (settleAgentMcpFile(join(agentDir(name), '.mcp.json'))) logger.info({ name }, '.mcp.json rights corrected')
   } catch (err) {
-    logger.warn({ name, err: (err as Error).message }, 'the agent may not be able to read its .mcp.json')
+    logger.warn({ name, err: (err as Error).message }, '.mcp.json was not made ready for the agent')
   }
 }
 

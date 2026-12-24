@@ -9,6 +9,7 @@ import type * as Cp from 'node:child_process'
 import type http from 'node:http'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import type { BoundaryRecord } from '../web/agent-engine-boundary.js'
 
 const ROOT = vi.hoisted(() => {
   const { mkdtempSync, mkdirSync: mk } = require('node:fs') as typeof import('node:fs')
@@ -25,6 +26,8 @@ const h = vi.hoisted(() => ({
   stat: null as Partial<{ uid: number; gid: number; dev: number; ino: number }> | null,
   /** Runs once around the next open of a list, as another process that swaps a folder at that moment. */
   open: null as { before: () => void; after: () => void } | null,
+  /** Runs once after the new file beside a list is made. */
+  made: null as (() => void) | null,
   chowned: [] as number[][],
   warns: [] as string[],
   logins: [] as string[],
@@ -64,7 +67,12 @@ vi.mock('node:fs', async (orig) => {
     },
     openSync: (path: string, flags: number, rights?: number) => {
       const swap = path.endsWith('.mcp.json') ? h.open : null
-      if (!swap) return actual.openSync(path, flags, rights)
+      if (!swap) {
+        const fd = actual.openSync(path, flags, rights)
+        const made = path.endsWith('.tmp') ? h.made : null
+        if (made) { h.made = null; made() }
+        return fd
+      }
       h.open = null
       swap.before()
       const fd = actual.openSync(path, flags, rights)
@@ -76,7 +84,9 @@ vi.mock('node:fs', async (orig) => {
 })
 
 const { initDatabase } = await import('../db.js')
-const { checkAgentMcpWrite, readAgentMcpFile, settleAgentMcpFile, writeAgentMcpFile } = await import('../web/agent-mcp-file.js')
+const { MAIN_AGENT_ID } = await import('../config.js')
+const { checkAgentMcpWrite, isGuardedAgentFile, readAgentMcpFile, settleAgentMcpFile, writeAgentMcpFile } = await import('../web/agent-mcp-file.js')
+const { engineBoundaryPath, writeEngineBoundaryRecord } = await import('../web/agent-engine-boundary.js')
 const { tryHandleConnectors, writeConnectorIntoAgent } = await import('../web/routes/connectors.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
 const { addBinding, removeBindingsForSecret, syncSecret, unsyncBinding } = await import('../web/vault-bindings.js')
@@ -122,10 +132,12 @@ beforeEach(() => {
   initDatabase(':memory:')
   for (const d of ['agents', 'store', 'outside']) rmSync(join(ROOT, d), { recursive: true, force: true })
   for (const d of ['agents', 'store', 'outside']) mkdirSync(join(ROOT, d))
+  rmSync(join(ROOT, 'home', '.claude.json'), { force: true })
   h.ids = { uid: ME + 1000, gid: 4242 }
   h.chown = null
   h.stat = null
   h.open = null
+  h.made = null
   h.logins = []
   agent('svc', 'svc-user')
   agent('plain', null)
@@ -458,6 +470,170 @@ describe('the rest of what the callers promise', () => {
   })
 })
 
+/** Every writer again, for the agent in the Codex box: the same places are refused, and the file stays the dashboard's own. */
+describe('an agent in the Codex box', () => {
+  const MARK = 'MARKER9'
+  const elsewhere = join(ROOT, 'outside', 'x')
+  const MARKED = JSON.stringify({ mcpServers: { [SRV]: { command: MARK, env: { API_KEY: MARK } }, keep: { command: MARK } } })
+  /** How the agent runs, by the owner's store; its own agent-config.json says nothing of it. */
+  const runs = (name: string, record: Partial<BoundaryRecord>) => {
+    writeFileSync(join(own(name), 'agent-config.json'), '{}')
+    writeEngineBoundaryRecord(name, { engine: 'codex', codexConfigDir: join(ROOT, 'home', 'codex'), codexIdentity: 'seat', codexSandbox: 'relay', origin: 'api', ...record })
+  }
+  const spoilStore = () => { writeFileSync(engineBoundaryPath(join(ROOT, 'store')), 'not json') }
+  const PLANTED: Array<[string, (path: string) => void]> = [
+    ['a link at the file', (path) => { writeFileSync(elsewhere, MARKED, { mode: 0o600 }); rmSync(path); symlinkSync(elsewhere, path) }],
+    ['a second name of another file', (path) => { writeFileSync(elsewhere, MARKED, { mode: 0o600 }); rmSync(path); linkSync(elsewhere, path) }],
+  ]
+  /** No folder, answer or log line has the marker; only the file it was put in, by whatever names that has. */
+  const nothingCameOut = (path: string, said: unknown) => {
+    expect(JSON.stringify(said ?? null) + h.warns.join()).not.toContain(MARK)
+    expect(readFileSync(elsewhere, 'utf-8')).toBe(MARKED)
+    expect(snapshot(agents).filter((l) => l.includes(MARK) && !l.startsWith(`${path} `))).toEqual([])
+    const st = lstatSync(path)
+    expect(st.isSymbolicLink() || st.nlink === 2).toBe(true)
+  }
+  beforeEach(() => { h.ids = null; runs('svc', {}) })
+
+  describe.each(WRITERS)('%s', (_n, run, written, refused) => {
+    it('writes the list as before: 0600, nobody asks for a group or an owner', async () => {
+      chmodSync(own('svc'), 0o1700)
+      await run()
+      written(file('svc'))
+      expect([mode(file('svc')), lstatSync(file('svc')).uid, h.chowned]).toEqual([0o600, ME, []])
+    })
+    it.each(PLANTED)('%s: says so, nothing of the other file comes out', async (_m, plant) => {
+      plant(file('svc'))
+      const said = await run()
+      refused(said)
+      nothingCameOut(file('svc'), said)
+    })
+  })
+
+  describe.each<[string, () => unknown]>([
+    ['removing a connector', () => call(tryHandleConnectors as any, 'DELETE', `/api/connectors/${SRV}`)],
+    ['binding a key', () => { bind(join(project, LIST)); return syncSecret(VAULT_ID) }],
+    ['taking a key binding back', () => { bind(join(project, LIST)); return unsyncBinding(VAULT_ID, 'API_KEY') }],
+    ['deleting a bound key', () => { bind(join(project, LIST)); return removeBindingsForSecret(VAULT_ID) }],
+  ])('a project\'s list, %s', (_n, run) => {
+    it('a good one is written, 0600', async () => {
+      await run()
+      expect([mode(join(project, LIST)), readFileSync(join(project, LIST), 'utf-8') === CONTENT]).toEqual([0o600, false])
+    })
+    it.each(PLANTED)('%s: refused by name', async (_m, plant) => {
+      plant(join(project, LIST))
+      const said = await run()
+      expect(JSON.stringify(said)).toContain(`${join(project, LIST)} of agent svc`)
+      nothingCameOut(join(project, LIST), said)
+    })
+    it.each([['the projects folder', join(own('svc'), 'projects')], ['the project\'s folder', project]])('%s is a link: refused', async (_m, dir) => {
+      renameSync(dir, join(ROOT, 'outside', 'moved'))
+      symlinkSync(join(ROOT, 'outside', 'moved'), dir)
+      const before = snapshot(join(ROOT, 'outside'))
+      expect(JSON.stringify(await run())).toContain('of agent svc')
+      expect(snapshot(join(ROOT, 'outside'))).toEqual(before)
+    })
+  })
+
+  it('a folder swapped for a link while the file is made: nothing goes through the link', () => {
+    const target = join(ROOT, 'outside', 'target')
+    mkdirSync(target)
+    writeFileSync(join(target, LIST), MARKED)
+    h.made = () => { renameSync(project, join(ROOT, 'outside', 'moved')); symlinkSync(target, project) }
+    expect(() => writeAgentMcpFile(join(project, LIST), '{}')).toThrow('of agent svc')
+    expect(h.made).toBeNull()
+    expect(readFileSync(join(target, LIST), 'utf-8')).toBe(MARKED)
+    expect(readdirSync(target)).toEqual([LIST])
+  })
+  it('a folder swapped for a link around the read: nothing of the other file comes out', () => {
+    const other = join(ROOT, 'outside', 'other'), kept = join(ROOT, 'outside', 'kept')
+    mkdirSync(other)
+    writeFileSync(join(other, LIST), MARKED)
+    h.open = {
+      before: () => { renameSync(project, kept); symlinkSync(other, project) },
+      after: () => { rmSync(project); renameSync(kept, project) },
+    }
+    expect(() => readAgentMcpFile(join(project, LIST))).toThrow('cannot be read')
+    expect(h.warns.join()).toContain('another file was opened')
+    expect(h.warns.join()).not.toContain(MARK)
+  })
+  it('a dashboard that is root keeps the file its own', () => {
+    asUid(0)
+    writeAgentMcpFile(file('svc'), '{}')
+    expect([mode(file('svc')), readFileSync(file('svc'), 'utf-8'), h.chowned]).toEqual([0o600, '{}', []])
+  })
+  it('a plain file of an earlier dashboard user is no reason to refuse', () => {
+    asUid(ME + 2000)
+    expect(Object.keys(readAgentMcpFile(file('svc')))).toEqual(['mcpServers'])
+    writeAgentMcpFile(file('svc'), '{}')
+    expect(mode(file('svc'))).toBe(0o600)
+  })
+  it('at a start: the old rights go, and only once; no file, nothing to do; a planted one stays as it is', () => {
+    chmodSync(file('svc'), 0o644)
+    expect(settleAgentMcpFile(file('svc'))).toBe(true)
+    expect([mode(file('svc')), settleAgentMcpFile(file('svc'))]).toEqual([0o600, false])
+    rmSync(file('svc'))
+    expect(settleAgentMcpFile(file('svc'))).toBe(false)
+    writeFileSync(file('svc'), CONTENT)
+    PLANTED[1][1](file('svc'))
+    chmodSync(elsewhere, 0o640)
+    expect(() => settleAgentMcpFile(file('svc'))).toThrow('of agent svc')
+    expect(mode(elsewhere)).toBe(0o640)
+  })
+  it('the browser entry: the left-out agent is named, the others get theirs', async () => {
+    PLANTED[0][1](file('svc'))
+    h.logins = ['svc', 'plain']
+    const notSaved: string[] = []
+    expect(await syncAgentBrowserMcp(notSaved)).toEqual(['plain'])
+    expect(notSaved).toEqual([expect.stringContaining('of agent svc')])
+    expect(servers(file('plain'))).toHaveProperty(AGENT_BROWSER_MCP_NAME)
+  })
+
+  describe('who counts as boxed', () => {
+    const removeAll = () => call(tryHandleConnectors as any, 'DELETE', `/api/connectors/${SRV}`)
+    it('the owner\'s store says it, never the agent\'s own file', () => {
+      writeFileSync(join(own('svc'), 'agent-config.json'), JSON.stringify({ engine: 'codex', codexSandbox: 'full-access' }))
+      expect(isGuardedAgentFile(file('svc'))).toBe(true)
+      runs('svc', { codexSandbox: 'full-access', pending: ['codexSandbox'] })
+      expect(isGuardedAgentFile(file('svc'))).toBe(true)
+      runs('svc', { codexSandbox: 'nonsense' as never })
+      expect(isGuardedAgentFile(file('svc'))).toBe(true)
+    })
+    it.each<[string, () => void]>([
+      ['an open Codex agent', () => runs('svc', { codexSandbox: 'full-access' })],
+      ['a Claude agent', () => { runs('svc', { engine: 'claude', codexConfigDir: undefined, codexIdentity: undefined, codexSandbox: undefined }) }],
+      ['a Claude agent without a record', () => { writeEngineBoundaryRecord('svc', null) }],
+    ])('%s: as before, link or not', async (_n, make) => {
+      make()
+      expect(isGuardedAgentFile(file('svc'))).toBe(false)
+      chmodSync(file('svc'), 0o640)
+      expect((await removeAll()).body).toEqual({ ok: true, removed: 3 })
+      expect([mode(file('svc')), readFileSync(file('svc'), 'utf-8')]).toEqual([0o640, JSON.stringify({ mcpServers: { keep: { command: 'k' } } }, null, 2)])
+      PLANTED[0][1](file('svc'))
+      writeConnectorIntoAgent('svc', 'new', { command: 'n' })
+      expect([lstatSync(file('svc')).isFile(), mode(file('svc')), Object.keys(servers(file('svc')))]).toEqual([true, 0o600, [SRV, 'keep', 'new']])
+    })
+    it('never the main agent, also with a store that cannot be read', () => {
+      agent(MAIN_AGENT_ID, null)
+      spoilStore()
+      expect([isGuardedAgentFile(file('plain')), isGuardedAgentFile(file(MAIN_AGENT_ID))]).toEqual([true, false])
+      PLANTED[0][1](file(MAIN_AGENT_ID))
+      writeAgentMcpFile(file(MAIN_AGENT_ID), CONTENT)
+      expect([lstatSync(file(MAIN_AGENT_ID)).isFile(), mode(file(MAIN_AGENT_ID)), readFileSync(elsewhere, 'utf-8')]).toEqual([true, 0o600, MARKED])
+    })
+    it('a store that cannot be read: every other agent counts as boxed, and the ones with a plain file go on', async () => {
+      spoilStore()
+      PLANTED[0][1](file('plain'))
+      const r = await removeAll()
+      expect([r.status, r.body.removed]).toEqual([409, 2])
+      expect(r.body.error).toContain('of agent plain')
+      expect(r.body.error).not.toContain('of agent svc')
+      nothingCameOut(file('plain'), r.body)
+      expect([Object.keys(servers(file('svc'))), mode(file('svc'))]).toEqual([['keep'], 0o600])
+    })
+  })
+})
+
 // A writer that goes around the shared one writes a list a per-user agent cannot read, and follows a link in its folder.
 describe('no other writer of an agent\'s list', () => {
   const SRC = join(__dirname, '..')
@@ -471,7 +647,7 @@ describe('no other writer of an agent\'s list', () => {
   it('no file writes a list directly', () => {
     const direct = /(?:[wW]riteFileSync|renameSync|copyFileSync)\((?:mcpJsonPath|mcpPath|mcpJson|agentMcp|projMcp|target\.mcpFilePath|join\((?:[^()]|\([^()]*\))*'\.mcp\.json'\))/
     const found = sources(SRC).flatMap((f) => readFileSync(f, 'utf-8').split('\n').filter((l) => direct.test(l)).map((l) => `${f.slice(SRC.length + 1)}: ${l.trim()}`))
-    // The connector removal keeps the own mode of a file that is no per-user agent's.
+    // The connector removal keeps the own mode of a file that is no guarded agent's.
     expect(found).toEqual(['web/routes/connectors.ts: else atomicWriteFileSync(mcpPath, JSON.stringify(parsed, null, 2), { mode: statSync(mcpPath).mode & 0o777 })'])
   })
   it('both starts settle the file, and the start\'s writers use the shared pair', () => {

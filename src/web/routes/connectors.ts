@@ -11,7 +11,7 @@ import {
   type McpListEntry,
 } from '../../mcp-list-parser.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
-import { isPerUserAgentFile, readAgentMcpFile, writeAgentMcpFile } from '../agent-mcp-file.js'
+import { isGuardedAgentFile, readAgentMcpFile, writeAgentMcpFile } from '../agent-mcp-file.js'
 import { readFileOr, AGENTS_BASE_DIR, listAgentNames , readJsonObjectForWrite } from '../agent-config.js'
 import { getMcpListCache, refreshMcpListCache, purgeFromMcpListCache } from '../mcp-list.js'
 import { readBody, json } from '../http-helpers.js'
@@ -640,9 +640,9 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const removed = await serializeClaudeMcp(async () => {
       let count = 0
       for (const mcpPath of mcpFiles) {
-        const perUser = isPerUserAgentFile(mcpPath)
+        const guarded = isGuardedAgentFile(mcpPath)
         try {
-          const parsed = perUser ? readAgentMcpFile(mcpPath) as any : JSON.parse(readFileOr(mcpPath, '{}'))
+          const parsed = guarded ? readAgentMcpFile(mcpPath) as any : JSON.parse(readFileOr(mcpPath, '{}'))
           // Own keys only: "toString" or "__proto__" is truthy on every object,
           // so a plain lookup counted a removal and rewrote the file for nothing.
           const servers = parsed.mcpServers
@@ -650,13 +650,13 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
             delete servers[name]
             // Keep the file's own mode: ~/.claude.json is 0600, and a mode-less
             // write renames a umask-default (0644) file over it (VAULTMODE818).
-            if (perUser) writeAgentMcpFile(mcpPath, JSON.stringify(parsed, null, 2))
+            if (guarded) writeAgentMcpFile(mcpPath, JSON.stringify(parsed, null, 2))
             else atomicWriteFileSync(mcpPath, JSON.stringify(parsed, null, 2), { mode: statSync(mcpPath).mode & 0o777 })
             count++
           }
         } catch (err) {
-          // Unreadable files are skipped; a per-user agent's file may still hold the connector, so the answer says it.
-          if (perUser) notSaved.push((err as Error).message)
+          // Unreadable files are skipped; a guarded agent's file may still hold the connector, so the answer says it.
+          if (guarded) notSaved.push((err as Error).message)
         }
       }
       return count

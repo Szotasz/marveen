@@ -14640,7 +14640,7 @@ function renderWebLogins() {
       const res = await fetch(`/api/vault/web-logins/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { showToast(data.error || t('vault.toast.delete_error'), 'error'); return }
-      showToast(t('vault.weblogin.toast.deleted'), 'success')
+      if (!toastNotSynced(data)) showToast(t('vault.weblogin.toast.deleted'), 'success')
       _showWebLoginRestartNote(data.restartAgents)
       await loadWebLogins()
     } catch { showToast(t('vault.toast.network_error'), 'error') }
@@ -14772,7 +14772,7 @@ function closeWebLoginForm() {
       passEl.value = ''
       extraEl.value = ''
       closeWebLoginForm()
-      showToast(t(isEdit ? 'vault.weblogin.toast.updated' : 'vault.weblogin.toast.added'), 'success')
+      if (!toastNotSynced(data)) showToast(t(isEdit ? 'vault.weblogin.toast.updated' : 'vault.weblogin.toast.added'), 'success')
       _showWebLoginRestartNote(data.restartAgents)
       await loadWebLogins()
     } catch { showToast(t('vault.toast.network_error'), 'error') }
