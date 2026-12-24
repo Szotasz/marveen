@@ -210,6 +210,11 @@ function failure(res: http.ServerResponse, code: string, retryAfter?: number): v
  *  GROMZODISABLESTART1202: a switch-off leaves a stopped agent stopped (asked after the wait: it may have stopped
  *  meanwhile). */
 export async function restartAfterMxdReload(slug: string): Promise<void> {
+  // Before the first wait, so in the same step as the switch: a picture the owner saves from here on is newer than it.
+  const saves = savesOf(slug)
+  let over = () => {}
+  const reload = new Promise<void>((r) => { over = r })
+  reloads.set(slug, reload)
   await new Promise((r) => setTimeout(r, 2_000))
   for (let i = 0; i < 30; i++) {
     try {
@@ -218,7 +223,9 @@ export async function restartAfterMxdReload(slug: string): Promise<void> {
     } catch { /* still reloading */ }
     await new Promise((r) => setTimeout(r, 2_000))
   }
-  await avatarAfterReload(slug)
+  if (reloads.get(slug) === reload) reloads.delete(slug)
+  over()
+  await avatarAfterReload(slug, 2_000, AVATAR_APPLIED_RETRY_MS, saves)
   if (!agentDeps.readFlag(slug) && agentRunState(slug) === 'stopped') {
     logger.info({ slug }, 'gromzo agents: switched off; the agent is not running, so it is not started')
     return
@@ -229,9 +236,10 @@ export async function restartAfterMxdReload(slug: string): Promise<void> {
 }
 
 /** After mxd's reload: an add (its flag is on by now) sends the agent's dashboard picture, before the agent restarts;
- *  a remove (flag off) sends nothing. A failure is logged and changes nothing else: the add stands. */
-export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS): Promise<void> {
-  if (agentDeps.readFlag(slug)) await pushAvatarAfterAdd(slug, retryDelayMs, appliedRetryMs)
+ *  a remove (flag off) sends nothing. A failure is logged and changes nothing else: the add stands. `saves`: the
+ *  owner's saves as they stood at the switch. */
+export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS, saves = savesOf(slug)): Promise<void> {
+  if (agentDeps.readFlag(slug)) await pushAvatarAfterAdd(slug, retryDelayMs, appliedRetryMs, saves)
   else logger.info({ slug }, 'gromzo agents: no picture sent (the switch is off: a remove)')
 }
 
@@ -260,8 +268,13 @@ async function sendAvatarSettling(slug: string, retryDelayMs: number, saved?: Bu
 /** How many pictures the owner saved per agent since the dashboard started. A send after an add reads the agent's own
  *  folder, which the agent can write, so it stops when this moved: only the owner's picture may go then (Dani 52063). */
 const ownerSaves = new Map<string, number>()
+const savesOf = (slug: string): number => ownerSaves.get(slug) ?? 0
 
-/** True, with a log line, once the owner saved a picture since the add's send began. */
+/** mxd's reload after a switch, per agent, until it answers again. The owner's own send does not give up meanwhile
+ *  (GAVATARADDWINDOW1223): the send after the add leaves the picture to it. */
+const reloads = new Map<string, Promise<void>>()
+
+/** True, with a log line, once the owner saved a picture since the add. */
 function stoppedBySave(slug: string, superseded: () => boolean): boolean {
   if (!superseded()) return false
   logger.info({ slug }, 'gromzo agents: the send after the add stops (the owner saved a picture meanwhile)')
@@ -273,9 +286,9 @@ function stoppedBySave(slug: string, superseded: () => boolean): boolean {
  *  the agent (the new agent was not running there yet, right after its reload); it would set it only at the agent's
  *  NEXT start. So that is a WARN, and the picture goes again in the background, a little over a minute apart, until
  *  mxd sets it, the switch goes off, the owner saves a picture, or the tries run out. The agent restart never waits for it. */
-export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS): Promise<void> {
-  const saves = ownerSaves.get(slug)
-  const superseded = () => ownerSaves.get(slug) !== saves
+export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS, saves = savesOf(slug)): Promise<void> {
+  const superseded = () => savesOf(slug) !== saves
+  if (stoppedBySave(slug, superseded)) return
   const o = await sendAvatarSettling(slug, retryDelayMs, undefined, superseded)
   if (stoppedBySave(slug, superseded)) return
   if (!o.ok) {
@@ -366,7 +379,7 @@ export function pushSavedAvatar(
     const running = savedAvatars.has(slug)
     const bytes = image()
     savedAvatars.set(slug, bytes)
-    ownerSaves.set(slug, (ownerSaves.get(slug) ?? 0) + 1)
+    ownerSaves.set(slug, savesOf(slug) + 1)
     // A running send takes the newest one.
     if (!running) void sendSavedAvatar(slug, retryDelayMs, limitedRetryMs, appliedRetryMs)
       .catch((e) => logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture send failed (the save stands)'))
@@ -388,6 +401,7 @@ async function sendSavedAvatar(slug: string, retryDelayMs: number, limitedRetryM
         return
       }
       const image = savedAvatars.get(slug)
+      const reload = reloads.get(slug)
       const o = await sendAvatarSettling(slug, retryDelayMs, image)
       if (savedAvatars.get(slug) !== image) { // a newer one was saved meanwhile: it starts over
         limited = stored = 0
@@ -395,6 +409,10 @@ async function sendSavedAvatar(slug: string, retryDelayMs: number, limitedRetryM
       }
       if (!o.ok && o.code === 'rate_limited' && ++limited < AVATAR_LIMITED_TRIES) {
         await new Promise((r) => setTimeout(r, limitedRetryMs))
+        continue
+      }
+      if (!o.ok && reload) { // mxd was reloading: once more when it answers again
+        await reload
         continue
       }
       if (!o.ok || o.state !== 'avatar_sent') {
