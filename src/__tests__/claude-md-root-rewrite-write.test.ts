@@ -35,12 +35,14 @@ vi.mock('../web/agent-config.js', () => ({
   agentConfigRoot: () => join(tmpRoot, 'agents'),
   listAgentNames: () => ['agent-a'],
   readAgentCapabilities: () => [],
+  readsPlainFilesOnly: () => false,
 }))
 
 // Plain write so the round-trip is observable without the atomic-write temp
 // file machinery; the function under test still goes through the same call.
 vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
+  readAgentConfigFile: (path: string) => readFileSync(path, 'utf-8'),
 }))
 
 const { ensureProjectRootInClaudeMd } = await import('../web/agent-scaffold.js')

@@ -10,9 +10,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 // to unlink+rewrite the LIVE .env -- 2026-07-27 incident). Read at import
 // time; production never sets it.
 const PROJECT_ROOT = process.env.CLAUDECLAW_ENV_DIR ?? join(__dirname, '..')
+export const ENV_FILE_PATH = join(PROJECT_ROOT, '.env')
 
 export function readEnvFile(keys?: string[]): Record<string, string> {
-  const envPath = join(PROJECT_ROOT, '.env')
+  const envPath = ENV_FILE_PATH
   let content: string
   try {
     content = readFileSync(envPath, 'utf-8')
@@ -65,7 +66,7 @@ export function isSingleLineEnvValue(value: string): boolean {
 // no quote-stripping, so a quoted value would leak the quotes. Only non-empty
 // string values are written; empty updates are a no-op (no file touch).
 export function updateEnvFile(updates: Record<string, string>): void {
-  const envPath = join(PROJECT_ROOT, '.env')
+  const envPath = ENV_FILE_PATH
   const entries = Object.entries(updates).filter(
     ([, v]) => typeof v === 'string' && v.length > 0,
   )

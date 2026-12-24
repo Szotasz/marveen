@@ -5,7 +5,7 @@
 // database. Mutant rows 11, 12, 13, 14, 16 and 45 of plan 10.4 are pinned here.
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-agent-package-routes-'))
@@ -25,6 +25,7 @@ const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { createSession, _clearSessionCacheForTest } = await import('../web/auth-sessions.js')
 const { SESSION_COOKIE_NAME } = await import('../web/auth-gate.js')
 const { tryHandleAgentPackages, normalizeLinkCode, RELEASED_DEPS } = await import('../web/routes/agent-packages.js')
+const { atomicWriteFileSync } = await import('../web/atomic-write.js')
 const remote = await import('../web/agent-package/remote.js')
 const { makeRemote, refusalFor, removeCredentialTmpLeftovers, CATALOG_MAX_BYTES, REDEEM_TIMEOUT_MS, REQUEST_TIMEOUT_MS } = remote
 import { TEST_DEVICE_ID, TEST_ORIGIN, TEST_TOKEN, callRoute, makeFakeServer, type FakeServer } from './helpers/agent-package-fake-server.js'
@@ -564,13 +565,21 @@ describe('T3: interrupted-write leftovers of the credential file', () => {
     expect(readdirSync(STORE).sort()).toEqual([...keep].sort())
   })
 
-  it('the tmp name atomicWriteFileSync really leaves behind is one of them', async () => {
+  it('a save that fails leaves no tmp file', async () => {
     mkdirSync(join(CRED, 'blocker'), { recursive: true })
     fake.answer({ status: 200, body: JSON.stringify(REDEEM_OK) })
     expect((await call('POST', '/api/agent-packages/credential', SESSION, { code: CODE })).status).toBe(500)
-    const left = readdirSync(STORE).filter((f) => f !== 'agent-package-credential.json')
-    expect(left).toHaveLength(1)
-    expect(left[0]).toMatch(/^agent-package-credential\.json\.\d+\.\d+\.[0-9a-f]{8}\.tmp$/)
+    expect(readdirSync(STORE)).toEqual(['agent-package-credential.json'])
+  })
+
+  // A killed process still leaves its tmp file. The name comes from atomicWriteFileSync itself: the failed rename says it.
+  it('the tmp name atomicWriteFileSync really uses is one of them', () => {
+    mkdirSync(join(CRED, 'blocker'), { recursive: true })
+    let tmp = ''
+    try { atomicWriteFileSync(CRED, 'x') } catch (err) { tmp = (err as NodeJS.ErrnoException).path ?? '' }
+    expect(dirname(tmp)).toBe(STORE)
+    expect(basename(tmp)).toMatch(/^agent-package-credential\.json\.\d+\.\d+\.[0-9a-f]{8}\.tmp$/)
+    writeFileSync(tmp, 'x')
     expect(removeCredentialTmpLeftovers()).toBe(1)
     expect(readdirSync(STORE)).toEqual(['agent-package-credential.json'])
   })

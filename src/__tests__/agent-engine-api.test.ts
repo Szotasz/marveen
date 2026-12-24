@@ -40,7 +40,7 @@ vi.mock('../web/claude-cli-version.js', async original => ({
 const { tryHandleAgents, listAgentSummaries } = await import('../web/routes/agents.js')
 const { isAgentRunning } = await import('../web/agent-process.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
-const { CODEX_WEB_SEARCH_MIN } = await import('../web/codex-cli.js')
+const { CODEX_WEB_SEARCH_MACOS_ONLY, CODEX_WEB_SEARCH_MIN } = await import('../web/codex-cli.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
 const { codexLaunchFilePath } = await import('../web/agent-engine.js')
 const { engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
@@ -786,8 +786,37 @@ describe('codexWebSearch', () => {
     writeFileSync(bin, `#!/bin/sh\n${during}\n${version === null ? 'exit 1' : `echo 'codex-cli ${version}'`}\n`, { mode: 0o700 })
     vi.stubEnv('MARVEEN_CODEX_BIN', bin)
   }
-  beforeEach(() => codexIs('0.177.4'))
-  afterEach(() => { vi.unstubAllEnvs() })
+  // The system is given too, so both answers run on any machine: macOS unless a case says otherwise.
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const systemIs = (value: string) => Object.defineProperty(process, 'platform', { ...realPlatform, value })
+  beforeEach(() => { codexIs('0.177.4'); systemIs('darwin') })
+  afterEach(() => { vi.unstubAllEnvs(); Object.defineProperty(process, 'platform', realPlatform) })
+
+  it.each(['linux', 'win32'])('on %s it cannot be turned on, by an edit or a create; one already on can be turned off', async (system) => {
+    const create = (name: string, extra: Record<string, unknown> = {}) =>
+      request('/api/agents', 'POST', { name, description: 'x', engine: 'codex', codexSandbox: 'relay', ...extra })
+    const listed = () => listAgentSummaries().find(a => a.name === NAME)
+    const refusal = { code: 'web_search_macos_only', error: CODEX_WEB_SEARCH_MACOS_ONLY }
+    try {
+      expect((await create(NAME)).status).toBe(200)
+      expect(listed()).toMatchObject({ codexWebSearchAvailable: true })
+      systemIs(system)
+      expect(listed()).toMatchObject({ codexWebSearchAvailable: false })
+      expect(await put({ codexWebSearch: true })).toMatchObject({ status: 409, body: refusal })
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+      expect(await create('codex-search-new', { codexWebSearch: true })).toMatchObject({ status: 409, body: refusal })
+      expect(existsSync(agentDir('codex-search-new'))).toBe(false)
+
+      systemIs('darwin')
+      expect((await put({ codexWebSearch: true })).status).toBe(200)
+      systemIs(system)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
+      expect((await put({ codexWebSearch: false })).status).toBe(200)
+      expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
+    } finally {
+      for (const name of [NAME, 'codex-search-new']) rmSync(agentDir(name), { recursive: true, force: true })
+    }
+  })
 
   it('an older or unreadable Codex refuses the switch at once and stores nothing; turning it off never asks', async () => {
     try {
@@ -804,6 +833,25 @@ describe('codexWebSearch', () => {
         expect((await put({ codexWebSearch: false })).status).toBe(200)
         expect(readAgentEngineConfig(NAME)).not.toHaveProperty('codexWebSearch')
       }
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('a create with the switch on asks the version too: an older or unreadable Codex refuses it and creates nothing', async () => {
+    const create = () => request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay', codexWebSearch: true })
+    const store = engineBoundaryPath(join(sandbox, 'store'))
+    try {
+      for (const bad of ['0.177.3', null]) {
+        codexIs(bad)
+        const before = existsSync(store) ? readFileSync(store, 'utf-8') : null
+        const refused = await create()
+        expect(refused.status).toBe(409)
+        expect(refused.body).toMatchObject({ code: 'codex_too_old', needed: '0.177.4', version: bad })
+        expect(existsSync(agentDir(NAME))).toBe(false)
+        expect(existsSync(store) ? readFileSync(store, 'utf-8') : null).toBe(before)
+      }
+      codexIs('0.177.4')
+      expect((await create()).status).toBe(200)
+      expect(readAgentEngineConfig(NAME).codexWebSearch).toBe(true)
     } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 
@@ -824,6 +872,15 @@ describe('codexWebSearch', () => {
       codexIs('0.177.4', `rm -rf '${agentDir(NAME)}'`)
       expect((await put({ codexWebSearch: true })).status).toBe(404)
       expect(existsSync(agentDir(NAME))).toBe(false)
+    } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
+  })
+
+  it('a .mcp.json that does not parse is refused by its name, without its text', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: NAME, description: 'x', engine: 'codex', codexSandbox: 'relay' })).status).toBe(200)
+      const mcpJson = join(agentDir(NAME), '.mcp.json')
+      writeFileSync(mcpJson, '{"k":quoted-text')
+      expect(await put({ codexEffort: 'low', codexSandbox: 'relay' })).toEqual({ status: 400, body: { error: `${mcpJson} is not a valid JSON object` } })
     } finally { rmSync(agentDir(NAME), { recursive: true, force: true }) }
   })
 

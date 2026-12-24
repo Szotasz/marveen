@@ -104,7 +104,7 @@ describe('resume give-up', () => {
     const body = RUNNER_SRC.slice(start, end)
     const noneBranch = body.indexOf("if (decision.action === 'none') {")
     expect(noneBranch).toBeGreaterThan(-1)
-    const wiring = body.indexOf('if (decision.reason === RESUME_GIVE_UP_REASON) await reportResumeGiveUp(name)')
+    const wiring = body.indexOf('if (decision.reason === RESUME_GIVE_UP_REASON) await reportResumeGiveUp(name, waitedMs)')
     expect(wiring).toBeGreaterThan(noneBranch)
     // inside the none-branch: before that branch's own early return
     expect(wiring).toBeLessThan(body.indexOf('return', noneBranch))
@@ -141,5 +141,9 @@ describe('resume give-up', () => {
     expect(text).toContain('"samu"')
     expect(text).toContain(`${READY_TIMEOUT_MS / 60_000} percen belul`)
     expect(text).toContain('/x/HANDOFF.md')
+  })
+
+  it('a deadline that moved on: the notice says how long the wait really was', () => {
+    expect(resumeGiveUpNotice('samu', '/x/HANDOFF.md', 24.8 * 60_000)).toContain(' 25 percen belul')
   })
 })
