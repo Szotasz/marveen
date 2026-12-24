@@ -428,3 +428,43 @@ describe('a read loop over a variable: the header only names values, the body is
     deniedAllowlist('if true; then case x in x) ls;; esac; fi; for f in $F; do :; done')
   })
 })
+
+describe('OPTQUOTE1224: an option is judged as the program gets it, and the command word as the shell finds it', () => {
+  const F = 'store/egress-allowlist.json'
+  it.each([
+    `git grep '-Osh' x -- ${F}`,
+    `git grep \\-Osh x -- ${F}`,
+    `git grep "--open-files-in-pager=sh" x -- ${F}`,
+    `git grep --text''conv x -- ${F}`,
+    `git grep $'-Osh' x -- ${F}`,
+    `git grep $'\\x2dOsh' x -- ${F}`,
+    `git grep {-Osh,-n} x -- ${F}`,
+    `git -C "$(pwd)" grep '-Osh' x -- ${F}`,
+    `rg '--pre' sh x ${F}`,
+    `rg --p"re"=sh x ${F}`,
+    `rg $'--\\x70re' sh x ${F}`,
+    `rg --pr{e,e}=sh x ${F}`,
+    `rg '--pre' sh "$(date +%F)" ${F}`,
+    `rg --hostname-bin=/tmp/x --hyperlink-format=default x ${F}`,
+    `rg "--hostname-bin" /tmp/x x ${F}`,
+    `>/tmp/cat find ${F} -delete`,
+    `2>/tmp/cat find ${F} -delete`,
+    `V="a cat b" find ${F} -delete`,
+    `V='a cat b' find ${F} -delete`,
+  ])('denied: %s', (c) => deniedAllowlist(c))
+  // a word the gate cannot follow is no reason for a denial: these are everyday reads
+  it.each([
+    `git grep -n $'a\\tb' HEAD@{1} -- ${F}`,
+    `git show HEAD@{1}:${F}`,
+    `git show "HEAD:${F}"`,
+    `git grep x "\${REV:-HEAD}" -- ${F}`,
+    `echo "$(git grep -n x -- '${F}')"`,
+    `rg -m $((n+1)) x ${F}`,
+    `rg "$(date +%F)" ${F}`,
+    `rg -o 'id=\\d+' ${F} | head -1`,
+    `rg '{' ${F}`,
+    `rg x ${F} <<<y`,
+    `LC_ALL="C" grep x ${F}`,
+    `echo "$(git log -1 --format='%h (%cr)')"`,
+  ])('allowed: %s', (c) => allowed(c))
+})
