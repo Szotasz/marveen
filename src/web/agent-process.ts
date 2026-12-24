@@ -1,5 +1,5 @@
 import { assertPlainRelayAgentFiles, CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLaunchFilePath, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
-import { codexBinForLaunch } from './codex-cli.js'
+import { CODEX_WEB_SEARCH_MACOS_ONLY, codexBinForLaunch, codexWebSearchOnThisSystem } from './codex-cli.js'
 import { closeSearchMark, engineBoundaryPendingError, searchMarkToClose } from './agent-engine-boundary.js'
 import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync, openSync, fstatSync, readSync, closeSync, fchmodSync, constants, constants as fsConstants } from 'node:fs'
 import { encodeClaudeProjectDir, latestSession, projectDirHasSession } from '../claude-project-dir.js'
@@ -3136,7 +3136,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
-      assertPlainRelayAgentFiles(dir, { profile: engineConfig.codexSandbox })
+      if (engineConfig.codexWebSearch && !codexWebSearchOnThisSystem()) {
+        logger.warn({ name }, 'codex agent start refused: web search is on, and this system is not macOS')
+        return { ok: false, error: `${CODEX_WEB_SEARCH_MACOS_ONLY} Turn web search off in this agent's settings, then start it again.` }
+      }
+      assertPlainRelayAgentFiles(dir, { profile: engineConfig.codexSandbox, webSearch: engineConfig.codexWebSearch })
       // CODEXUI1213: no start without a login in the agent's Codex home (only the file's presence is checked).
       if (!codexHomeLoggedIn(engineConfig.codexConfigDir!)) {
         logger.warn({ name }, 'codex agent start refused: no Codex login in its home')

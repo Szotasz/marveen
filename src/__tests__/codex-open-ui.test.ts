@@ -38,7 +38,7 @@ const block = (() => {
   return limitsKey[0] + '\n' + APP.slice(i, j + END.length)
 })()
 
-type Agent = { name: string, engine: string, codexSandbox?: string, codexWebSearch?: boolean, running?: boolean, pending?: string[] }
+type Agent = { name: string, engine: string, codexSandbox?: string, codexWebSearch?: boolean, codexWebSearchAvailable?: boolean, running?: boolean, pending?: string[] }
 
 function load(agent: Agent | null, opts: { confirm?: boolean, status?: number, body?: Record<string, unknown> } = {}) {
   const radios: Record<string, FakeEl[]> = {
@@ -48,7 +48,7 @@ function load(agent: Agent | null, opts: { confirm?: boolean, status?: number, b
   const els: Record<string, FakeEl> = {
     agentCodexLimits: new FakeEl(), editAgentCodexLimits: new FakeEl(),
     editAgentCodexSandboxRunning: new FakeEl(), saveCodexSandboxBtn: new FakeEl(), editAgentCodexClosedNote: new FakeEl(),
-    editAgentCodexWebSearch: new FakeEl(), editAgentCodexWebSearchRow: new FakeEl(),
+    editAgentCodexWebSearch: new FakeEl(), editAgentCodexWebSearchRow: new FakeEl(), editAgentCodexWebSearchMacOnly: new FakeEl(),
   }
   const document = {
     getElementById: (id: string) => els[id] ?? null,
@@ -216,7 +216,7 @@ describe('the editor', () => {
 
 // CODEXWEBSEARCH1224: the web search switch, in the editor of a Closed agent only.
 describe('the web search switch', () => {
-  const closed = (extra: Partial<Agent> = {}): Agent => ({ name: 'kodi', engine: 'codex', codexSandbox: 'relay', running: false, ...extra })
+  const closed = (extra: Partial<Agent> = {}): Agent => ({ name: 'kodi', engine: 'codex', codexSandbox: 'relay', codexWebSearchAvailable: true, running: false, ...extra })
   const open = (agent: Agent, opts?: { confirm?: boolean, status?: number, body?: Record<string, unknown> }) => {
     const ui = load(agent, opts)
     ui.api.setCodexSandboxPicked('editAgent', agent.codexSandbox)
@@ -233,6 +233,24 @@ describe('the web search switch', () => {
     await pick('editAgent', 'full-access')
     expect(els.editAgentCodexWebSearchRow.hidden).toBe(true)
     expect(open(closed({ running: true })).els.editAgentCodexWebSearch.disabled).toBe(true)
+  })
+
+  it('where the server does not take it, it is locked with the reason under it; one stored on can be turned off', async () => {
+    expect(open(closed()).els.editAgentCodexWebSearchMacOnly.hidden).toBe(true)
+    const { els } = open(closed({ codexWebSearchAvailable: false }))
+    expect(els.editAgentCodexWebSearchRow.hidden).toBe(false)
+    expect(els.editAgentCodexWebSearch.disabled).toBe(true)
+    expect(els.editAgentCodexWebSearchMacOnly.hidden).toBe(false)
+
+    const agent = closed({ codexWebSearch: true, codexWebSearchAvailable: false })
+    const on = open(agent)
+    expect(on.els.editAgentCodexWebSearch.disabled).toBe(false)
+    expect(on.els.editAgentCodexWebSearchMacOnly.hidden).toBe(false)
+    await on.tick(false)
+    await on.api.saveCodexSandbox()
+    expect(JSON.parse(on.calls.fetches[0].init.body)).toEqual({ codexSandbox: 'relay', codexWebSearch: false })
+    expect(agent.codexWebSearch).toBeUndefined()
+    expect(on.els.editAgentCodexWebSearch.disabled).toBe(true)
   })
 
   it('turning it on asks first; Cancel sends nothing, OK sends one PUT, and the box text follows', async () => {
@@ -269,6 +287,7 @@ describe('the web search switch', () => {
     ['no login', 403, { code: 'owner_session_required', fields: ['codexWebSearch'], error: 'x' }, 'T(agents.engine.web_search_needs_login)'],
     ['an older Codex', 409, { code: 'codex_too_old', needed: '0.177.4', version: '0.170.0', error: 'x' }, 'T(agents.engine.web_search_codex_old {"needed":"0.177.4","version":"0.170.0"})'],
     ['an unreadable Codex', 409, { code: 'codex_too_old', needed: '0.177.4', version: null, error: 'x' }, 'T(agents.engine.web_search_codex_unknown {"needed":"0.177.4"})'],
+    ['not macOS', 409, { code: 'web_search_macos_only', error: 'x' }, 'T(agents.engine.web_search_macos_only)'],
     ['any other refusal', 409, { error: 'Stop the agent first' }, 'Stop the agent first'],
   ])('a refusal is said in the page language and stores nothing: %s', async (_label, status, body, text) => {
     const agent = closed()
@@ -292,6 +311,7 @@ describe('the web search switch', () => {
   it('the markup starts hidden and unticked, and the new agent form has no switch', () => {
     expect(HTML).toMatch(/id="editAgentCodexWebSearchRow"[^>]* hidden>/)
     expect(HTML).toMatch(/<input type="checkbox" id="editAgentCodexWebSearch">/)
+    expect(HTML).toMatch(/<small id="editAgentCodexWebSearchMacOnly" class="codex-pick-note" role="note" hidden [^>]*data-i18n="agents\.engine\.web_search_macos_only">/)
     expect(HTML).not.toContain('id="agentCodexWebSearch"')
   })
 })
@@ -299,7 +319,7 @@ describe('the web search switch', () => {
 describe('the texts', () => {
   const KEYS = ['sandbox_label', 'sandbox_open', 'sandbox_closed', 'sandbox_closed_note', 'sandbox_running', 'sandbox_open_confirm_title', 'sandbox_open_confirm_ok',
     'web_search_label', 'web_search_confirm_title', 'web_search_confirm', 'codex_limits_relay_search',
-    'web_search_needs_login', 'web_search_codex_old', 'web_search_codex_unknown']
+    'web_search_needs_login', 'web_search_macos_only', 'web_search_codex_old', 'web_search_codex_unknown']
   it('every new text is in Hungarian and English', () => {
     for (const k of KEYS) {
       expect(HU, k).toContain(`'agents.engine.${k}':`)
