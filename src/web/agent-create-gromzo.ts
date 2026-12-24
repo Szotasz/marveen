@@ -35,7 +35,7 @@ import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
 import { SETTING_CHANGE_CATEGORY, renderSettingChange, settingChangeTitle, verifiedSettingChange } from './setting-change-spec.js'
 import { SKILL_APPROVE_CATEGORY, skillApproveCardText } from './skill-approve-spec.js'
 import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText, driveFolderRemoveTitle, verifiedDriveFolderAllow } from './drive-folder-allow-spec.js'
-import { DATA_DELETE_CATEGORY, memoryDeleteCardText } from './memory-delete-spec.js'
+import { DATA_DELETE_CATEGORY, memoryDeleteCardText, memoryDeleteOutdated } from './memory-delete-spec.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody, verifiedScheduleChangeText } from './schedule-change-spec.js'
 import { storedScheduleChangeDetail } from './schedule-change-detail.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, type VerifiedPermissionChange } from './permission-change-spec.js'
@@ -180,12 +180,15 @@ async function notVerifiable(approval: Approval, deps: GromzoDecisionDeps, trans
   if (await probeDecisions(deps.call) !== 'ready') return 'not_verifiable'
   // GGATEPOSTRETRY1220 (Samu 105620): a renderer failure says so, not that the stored data is wrong; the same request
   // filed again (the same files) is handed back and posted again (repostIfNeverPosted)
+  const outdated = memoryDeleteOutdated(approval)
   const why = transient
     ? 'a kapu-ellenőrzés átmenetileg nem futott le (a renderelő foglalt volt, nem válaszolt időben, vagy nincs python3); ha az ügynök ugyanezt a kérést ugyanazokkal a fájlokkal újra beadja, a kártya újra megpróbál kimenni'
     : noPayload
       ? 'payload nélkül jött be (az approval-request --payload-file nélkül futott), ezért a kapu összefoglalója nem igazolható'
-      : 'a tárolt adata nem igazolható a horgonyhoz (a payload, a hash vagy a leírás nem a kapu formája)'
-  deps.alert(`[${label}] A kérés (${approval.id}, ${category}, kérő: ${requester}) NEM jelent meg a Gromzo-appban: ${why}. ${decideElsewhere(approval.category, false, 'A dashboardon dönthető el.')}`)
+      : outdated
+        ? 'az emlék a kérés óta megváltozott vagy már nincs meg'
+        : 'a tárolt adata nem igazolható a horgonyhoz (a payload, a hash vagy a leírás nem a kapu formája)'
+  deps.alert(`[${label}] A kérés (${approval.id}, ${category}, kérő: ${requester}) NEM jelent meg a Gromzo-appban: ${why}. ${decideElsewhere(approval.category, false, outdated ? 'A kérés már nem használható, jóváhagyva sem törölne: ha a törlés még kell, új kérés kell.' : 'A dashboardon dönthető el.')}`)
   return 'not_verifiable'
 }
 

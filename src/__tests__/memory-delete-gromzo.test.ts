@@ -92,11 +92,14 @@ describe('the request goes to the Gromzo app when it is filed', () => {
     expect(h.posts).toHaveLength(1)
   })
   it('the answer says where the owner decides: the Gromzo app, or without one the dashboard', async () => {
-    const own = (await filed('a')).body.how_to_proceed
+    const first = (await filed('a')).body
+    const own = first.how_to_proceed
+    expect(first.decide_in).toBe('gromzo')
     expect(own).toContain('a gazda Gromzo-appjában')
     expect(own).not.toContain('Dashboard')
     h.source = null
     const none = await filed('b')
+    expect(none.body.decide_in).toBe('dashboard')
     expect(none.body.how_to_proceed).not.toContain('Gromzo')
     expect(none.body.how_to_proceed).toContain('Dashboard -> Jóváhagyások')
   })
@@ -186,6 +189,40 @@ describe('what cannot be verified does not go out', () => {
     row('text-id', JSON.stringify({ memory_id: String(other) }), approval.content_hash)
     row('no-hash', approval.action_payload!, null)
     for (const id of ['other', 'none', 'broken', 'null', 'text-id', 'no-hash']) expect(await outcome(id), id).toEqual(['not_verifiable', false])
+  })
+})
+
+// MEMDELCAP1224 (Dani on #3940): approving a request whose memory changed deletes nothing, so the alert does not send
+// the main agent to the dashboard with it.
+describe('the alert of a card that did not go out', () => {
+  const alertOf = async (id: string) => {
+    const f = fake(ready)
+    await postApprovalToGromzo(db.getApproval(id)!, 'hu', f.deps)
+    expect(f.alerts).toHaveLength(1)
+    return f.alerts[0]
+  }
+  it('the memory was edited or deleted since: a new request is needed', async () => {
+    const edited = await filed('eredeti')
+    db.updateMemory(edited.id, 'átírt')
+    const gone = await filed('eltűnt')
+    db.deleteMemoryById(gone.id)
+    for (const { approval } of [edited, gone]) {
+      const text = await alertOf(approval.id)
+      expect(text).toContain('az emlék a kérés óta megváltozott vagy már nincs meg. A kérés már nem használható, jóváhagyva sem törölne: ha a törlés még kell, új kérés kell.')
+      expect(text).not.toContain('dashboard')
+    }
+  })
+  it('any other reason keeps today\'s text: another memory\'s id, no payload, a changed version', async () => {
+    const { id, approval } = await filed('ez törlődne')
+    const other = save('egy másik emlék')
+    const payloads = [JSON.stringify({ memory_id: other, version: JSON.parse(approval.action_payload!).version }), null, JSON.stringify({ memory_id: id, version: 'x' })]
+    db.updateMemory(id, 'átírt')
+    for (const [i, payload] of payloads.entries()) {
+      db.createApproval({ id: `r${i}`, agent_id: 'samu', category: 'data_delete', action_description: 'x', action_payload: payload, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: approval.content_hash })
+      const text = await alertOf(`r${i}`)
+      expect(text).toContain('a tárolt adata nem igazolható a horgonyhoz')
+      expect(text).toContain('A dashboardon dönthető el.')
+    }
   })
 })
 

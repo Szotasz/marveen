@@ -2667,6 +2667,7 @@ window._i18n.en = {
   'memories.confirm.delete_title': 'Delete the memory',
   'memories.confirm.delete_ok': 'Delete',
   'memories.toast.delete_pending': 'The delete is waiting for approval (Approvals page). After it is approved, click delete again.',
+  'memories.toast.delete_pending_gromzo': 'The delete is waiting for approval in your Gromzo app. After it is approved, click delete again.',
   'memories.toast.select_files': 'Select at least one file',
   'memories.toast.no_content':   'No importable content in files',
   'memories.toast.import_error': 'Import error',
