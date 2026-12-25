@@ -240,6 +240,15 @@ describe('a per-user agent, the dashboard is a plain user', () => {
       const r = await put({ mcpJson: '{"mcpServers":{}}', soulMd: 'new soul' })
       expect([r.status, existsSync(join(own('svc'), 'SOUL.md')), readFileSync(file('svc'), 'utf-8')]).toEqual([409, false, CONTENT])
     })
+    it.each<[string, () => void]>([
+      ['the agent\'s folder', () => folder(project, 0o770, process.getgid!())],
+      ['the project\'s folder', () => { folder(own('svc'), 0o770, process.getgid!()); folder(join(own('svc'), 'projects'), 0o770, GROUP) }],
+    ])('only %s is open to everyone: a project\'s list is refused before the first write', (_n, close) => {
+      close()
+      const before = snapshot(ROOT)
+      for (const use of [checkAgentMcpWrite, (path: string) => writeAgentMcpFile(path, '{}')]) expect(() => use(join(project, LIST))).toThrow('not shared with the agent\'s group')
+      expect(snapshot(ROOT)).toEqual(before)
+    })
     it('closed to everyone else, somebody set it by hand for the agent: written', () => {
       folder(own('svc'), 0o770, process.getgid!())
       writeAgentMcpFile(file('svc'), '{}')
