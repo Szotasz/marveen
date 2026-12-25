@@ -413,6 +413,20 @@ export function initDatabase(dbPathOverride?: string): void {
     )
   `)
 
+  // Migration: files_path on kanban_projects -- a Projektek fülön/a kártyán
+  // is lássa a projekt fájljainak útvonalát, és nyithassa meg helyi
+  // fájlkezelővel -- lásd open-file-manager endpoint, kanban-projects.ts).
+  try {
+    db.exec('ALTER TABLE kanban_projects ADD COLUMN files_path TEXT')
+  } catch {
+    // column already exists
+  }
+  try {
+    db.exec('ALTER TABLE kanban_projects ADD COLUMN files_path_updated_at INTEGER')
+  } catch {
+    // column already exists
+  }
+
   // Migration: add test_steps to kanban_cards (card 8fe51afd -- the testing
   // instructions get a field of their own instead of living in the comment
   // thread). Placed AFTER the testing-status rebuild above on purpose: that
@@ -4721,6 +4735,9 @@ export interface KanbanProjectSummary {
   /** Human-written 1-2 sentence description; null when no one has set one yet. */
   description: string | null
   descriptionUpdatedAt: number | null
+  /** Local filesystem path to the project's files (e.g. /data/projects/<slug>); null when not set yet. */
+  filesPath: string | null
+  filesPathUpdatedAt: number | null
   cardTotal: number
   cardDone: number
   /** MAX(updated_at) across the project's non-archived cards. */
@@ -4748,7 +4765,9 @@ export function listKanbanProjectSummaries(): KanbanProjectSummary[] {
       SUM(CASE WHEN kc.status = 'done' THEN 1 ELSE 0 END) AS cardDone,
       MAX(kc.updated_at) AS lastActivityAt,
       kp.description AS description,
-      kp.description_updated_at AS descriptionUpdatedAt
+      kp.description_updated_at AS descriptionUpdatedAt,
+      kp.files_path AS filesPath,
+      kp.files_path_updated_at AS filesPathUpdatedAt
     FROM kanban_cards kc
     LEFT JOIN kanban_projects kp ON kp.project = kc.project
     WHERE kc.archived_at IS NULL AND kc.project IS NOT NULL AND kc.project != ''
@@ -4757,6 +4776,7 @@ export function listKanbanProjectSummaries(): KanbanProjectSummary[] {
   `).all() as Array<{
     project: string; cardTotal: number; cardDone: number; lastActivityAt: number | null
     description: string | null; descriptionUpdatedAt: number | null
+    filesPath: string | null; filesPathUpdatedAt: number | null
   }>
 
   // Active assignees are a second, per-project query rather than a
@@ -4783,6 +4803,8 @@ export function listKanbanProjectSummaries(): KanbanProjectSummary[] {
       project: r.project,
       description: r.description ?? null,
       descriptionUpdatedAt: r.descriptionUpdatedAt ?? null,
+      filesPath: r.filesPath ?? null,
+      filesPathUpdatedAt: r.filesPathUpdatedAt ?? null,
       cardTotal: r.cardTotal,
       cardDone: r.cardDone,
       lastActivityAt: r.lastActivityAt,
@@ -4816,6 +4838,35 @@ export function upsertKanbanProjectDescription(project: string, description: str
     ON CONFLICT(project) DO UPDATE SET
       description = excluded.description,
       description_updated_at = excluded.description_updated_at,
+      updated_at = excluded.updated_at
+  `).run(project, trimmed, now, now, now)
+  return { changed: true }
+}
+
+/**
+ * Upsert a project's local files path (e.g. /data/projects/<slug>), shown on the
+ * Projektek overview and on every kanban card tagged with this project, with a
+ * button to open it in a local file manager (open-file-manager route). Same
+ * no-op-on-identical-value behaviour as upsertKanbanProjectDescription.
+ */
+export function upsertKanbanProjectFilesPath(project: string, filesPath: string): { changed: boolean } {
+  const trimmed = filesPath.trim()
+  const existing = db.prepare('SELECT files_path FROM kanban_projects WHERE project = ?').get(project) as
+    | { files_path: string | null }
+    | undefined
+  if (!existing && trimmed === '') {
+    return { changed: false }
+  }
+  if (existing && (existing.files_path ?? '') === trimmed) {
+    return { changed: false }
+  }
+  const now = Math.floor(Date.now() / 1000)
+  db.prepare(`
+    INSERT INTO kanban_projects (project, files_path, files_path_updated_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(project) DO UPDATE SET
+      files_path = excluded.files_path,
+      files_path_updated_at = excluded.files_path_updated_at,
       updated_at = excluded.updated_at
   `).run(project, trimmed, now, now, now)
   return { changed: true }

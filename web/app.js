@@ -3589,6 +3589,7 @@ async function showCardDetail(card) {
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.project')}</span>
       <span class="meta-value">${card.project ? escapeHtml(card.project) : t('kanban.meta.none')}</span>
+      ${card.project ? `<button type="button" class="btn-secondary btn-compact" id="cardOpenProjectFolderBtn" style="margin-left:6px" hidden>📂 ${escapeHtml(t('projects.open_folder'))}</button>` : ''}
     </div>
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.start')}</span>
@@ -3630,6 +3631,33 @@ async function showCardDetail(card) {
       showCardDetail(kanbanCards.find((candidate) => candidate.id === card.id) || card)
     } catch { showToast(t('kanban.toast.move_error'), 'error') }
   })
+
+  // Project files-path open button -- the path lives on the project, not the
+  // card, so it is looked up from the project-summary endpoint every time
+  // the modal opens.
+  const openFolderBtn = document.getElementById('cardOpenProjectFolderBtn')
+  if (openFolderBtn && card.project) {
+    fetch('/api/kanban-projects/summary').then(r => r.ok ? r.json() : []).then(summaries => {
+      const match = (Array.isArray(summaries) ? summaries : []).find(p => p.project === card.project)
+      if (match && match.filesPath) {
+        openFolderBtn.hidden = false
+        openFolderBtn.addEventListener('click', async () => {
+          try {
+            const res = await fetch('/api/open-file-manager', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: match.filesPath }),
+            })
+            if (!res.ok) throw new Error('HTTP ' + res.status)
+            showToast(t('projects.open_folder_ok'), 'success')
+          } catch (err) {
+            console.error('open file manager failed:', err)
+            showToast(t('projects.open_folder_error'), 'error')
+          }
+        })
+      }
+    }).catch(() => {})
+  }
 
   // Inline edit for status on detail view. HTML5 drag & drop is the only way to
   // change a card's column, and it is dead on touch devices (no dragstart is
@@ -18427,12 +18455,22 @@ function renderProjects() {
         <span class="overview-card-meta">${escapeHtml(t('projects.cards_done', { done: p.cardDone, total: p.cardTotal }))}</span>
       </div>
       <div class="project-card-progress"><div class="project-card-progress-fill" style="width:${pct}%"></div></div>
-      <div class="project-card-desc" data-role="desc-view" data-raw="${escapeHtml(p.description || '')}">${p.description ? escapeHtml(p.description) : `<em>${escapeHtml(t('projects.no_description'))}</em>`}</div>
-      <textarea class="project-card-desc-edit" data-role="desc-edit" hidden>${escapeHtml(p.description || '')}</textarea>
-      <div data-role="desc-actions" style="display:flex;gap:6px;margin:6px 0">
-        <button class="btn-secondary btn-compact" data-act="edit">${escapeHtml(t('projects.edit'))}</button>
-        <button class="btn-primary btn-compact" data-act="save" hidden>${escapeHtml(t('projects.save'))}</button>
-        <button class="btn-secondary btn-compact" data-act="cancel" hidden>${escapeHtml(t('projects.cancel'))}</button>
+      <div class="project-card-desc-row">
+        <div class="project-card-desc" data-role="desc-view" data-raw="${escapeHtml(p.description || '')}">${p.description ? escapeHtml(p.description) : `<em>${escapeHtml(t('projects.no_description'))}</em>`}</div>
+        <textarea class="project-card-desc-edit" data-role="desc-edit" hidden>${escapeHtml(p.description || '')}</textarea>
+        <div class="project-card-desc-actions" data-role="desc-actions">
+          <button class="btn-secondary btn-compact" data-act="edit" title="${escapeAttr(t('projects.edit'))}" aria-label="${escapeAttr(t('projects.edit'))}">✏️</button>
+          <button class="btn-primary btn-compact" data-act="save" hidden>${escapeHtml(t('projects.save'))}</button>
+          <button class="btn-secondary btn-compact" data-act="cancel" hidden>${escapeHtml(t('projects.cancel'))}</button>
+        </div>
+      </div>
+      <div class="project-card-path-row">
+        <span class="project-card-path-view" data-role="path-view" data-raw="${escapeHtml(p.filesPath || '')}" title="${escapeAttr(p.filesPath || '')}">${p.filesPath ? escapeHtml(p.filesPath) : `<em>${escapeHtml(t('projects.no_path'))}</em>`}</span>
+        <input type="text" class="input project-card-path-edit" data-role="path-edit" hidden value="${escapeAttr(p.filesPath || '')}" placeholder="/path/to/project">
+        <button class="btn-secondary btn-compact" data-act="path-edit" title="${escapeAttr(t('projects.path_edit'))}" aria-label="${escapeAttr(t('projects.path_edit'))}">✏️</button>
+        <button class="btn-primary btn-compact" data-act="path-save" hidden>${escapeHtml(t('projects.save'))}</button>
+        <button class="btn-secondary btn-compact" data-act="path-cancel" hidden>${escapeHtml(t('projects.cancel'))}</button>
+        <button class="btn-secondary btn-compact" data-act="open-folder" ${p.filesPath ? '' : 'disabled'} title="${escapeAttr(t('projects.open_folder'))}" aria-label="${escapeAttr(t('projects.open_folder'))}">📂</button>
       </div>
       <div class="project-card-assignees">${assigneeChips}</div>
       <div class="project-card-foot">
@@ -18485,6 +18523,64 @@ document.getElementById('projectsGrid')?.addEventListener('click', async (e) => 
     } catch (err) {
       console.error('save project description failed:', err)
       showToast(t('projects.save_error'), 'error')
+    }
+    return
+  }
+  const pathView = card.querySelector('[data-role="path-view"]')
+  const pathEdit = card.querySelector('[data-role="path-edit"]')
+  const pathEditBtn = card.querySelector('[data-act="path-edit"]')
+  const pathSaveBtn = card.querySelector('[data-act="path-save"]')
+  const pathCancelBtn = card.querySelector('[data-act="path-cancel"]')
+  const openFolderBtn = card.querySelector('[data-act="open-folder"]')
+
+  if (e.target.closest('[data-act="path-edit"]')) {
+    pathView.hidden = true; pathEdit.hidden = false
+    pathEditBtn.hidden = true; pathSaveBtn.hidden = false; pathCancelBtn.hidden = false
+    pathEdit.focus()
+    return
+  }
+  if (e.target.closest('[data-act="path-cancel"]')) {
+    pathEdit.value = pathView.dataset.raw ?? pathEdit.value
+    pathView.hidden = false; pathEdit.hidden = true
+    pathEditBtn.hidden = false; pathSaveBtn.hidden = true; pathCancelBtn.hidden = true
+    return
+  }
+  if (e.target.closest('[data-act="path-save"]')) {
+    const newPath = pathEdit.value.trim()
+    try {
+      const res = await fetch(`/api/kanban-projects/${encodeURIComponent(project)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filesPath: newPath }),
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      pathView.innerHTML = newPath ? escapeHtml(newPath) : `<em>${escapeHtml(t('projects.no_path'))}</em>`
+      pathView.dataset.raw = newPath
+      pathView.title = newPath
+      pathView.hidden = false; pathEdit.hidden = true
+      pathEditBtn.hidden = false; pathSaveBtn.hidden = true; pathCancelBtn.hidden = true
+      openFolderBtn.disabled = !newPath
+      showToast(t('common.saved'), 'success')
+    } catch (err) {
+      console.error('save project path failed:', err)
+      showToast(t('projects.save_error'), 'error')
+    }
+    return
+  }
+  if (e.target.closest('[data-act="open-folder"]')) {
+    const targetPath = pathView.dataset.raw
+    if (!targetPath) return
+    try {
+      const res = await fetch('/api/open-file-manager', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: targetPath }),
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      showToast(t('projects.open_folder_ok'), 'success')
+    } catch (err) {
+      console.error('open file manager failed:', err)
+      showToast(t('projects.open_folder_error'), 'error')
     }
     return
   }
