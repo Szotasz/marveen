@@ -697,7 +697,7 @@ function handoffMtime(name: string): number | null {
 export const STOP_WAITING_SHELLS = 'Ha van háttér-shelled, ami csak vár (sleep, figyelő), írd az átadóba, mire vár, és állítsd le; futó munkát ne állíts le. '
 
 // The handoff is written and read back at every restart, so its length is paid for twice each time.
-export const HANDOFF_SIZE_LIMIT = 'Az átadó legfeljebb 5000 bájt legyen (wc -c): minden szakasz röviden, az állandó korlátok maradjanak benne, a lezárt tételből elég az azonosítója; a hosszabb részlet menjen külön fájlba, az útja az átadóba. '
+export const HANDOFF_SIZE_LIMIT = 'Az átadó legfeljebb 5000 bájt legyen (wc -c): minden szakasz röviden, az állandó korlátok és az, hogy kire vagy milyen jelre vársz, maradjanak benne, a lezárt tételből elég az azonosítója; a hosszabb részlet menjen külön fájlba, az útja az átadóba. '
 
 export function handoffPrompt(pctRound: number, handoffPath: string): string {
   return (
