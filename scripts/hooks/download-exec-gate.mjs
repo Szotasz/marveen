@@ -125,7 +125,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, everyReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments, substitutionReading } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -2402,17 +2402,19 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  */
 export function decide(command, cwd, opts = {}) {
   listings.clear()
+  const judge = (text) => bothCaseReadings(() => decideReadings(text, cwd, opts), (r) => !r.allow)
   // a deny in any of these readings denies too, and what one of them records is recorded
   let seen = null
-  for (const text of [oddBlankReading(command), closedFdReading(command), coprocReading(command), ...heredocReadings(command)]) {
-    if (text == null) continue
-    const r = decide(text, cwd, opts)
+  for (const text of everyReading(command, shellReadings)) {
+    const r = judge(text)
     if (!r.allow) return r
     seen = seen ? bothRecords(seen, r) : r
   }
-  const own = bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+  const own = judge(command)
   return own.allow && seen ? bothRecords(own, seen) : own
 }
+// The second readings this gate takes (it joins continuations itself).
+const shellReadings = (c) => [oddBlankReading(c), closedFdReading(c), coprocReading(c), substitutionReading(c), ...heredocReadings(c)].filter((r) => r != null)
 function decideReadings(command, cwd, opts) {
   const asWritten = decideByValue(command, cwd, opts)
   const named = typeof command === 'string' ? cwdByName(command) : command

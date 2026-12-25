@@ -2044,9 +2044,59 @@ export function coprocReading(command) {
   return read === s ? null : read
 }
 
+// zsh runs `=(cmd)` where a word starts, a parameter's default included (`${x:-=(cmd)}`), and bash 5.3 runs `${ cmd; }`
+// and `${| cmd; }`, while the gates read plain text there. Read once more with the first written `<(cmd)` and the others
+// `$( cmd; )`. null when the command has none.
+const ZSH_FILE_SUBST = /(?<![^\s;&|()<>'"`])=\(/g
+const ZSH_DEFAULT_SUBST = /(\$\{[^{}\s]*[-=+?])=\(/g // read from the `${` on: a lookbehind took 7 s on 90 KB of `a=(`
+export function substitutionReading(command) {
+  const s = String(command ?? '')
+  const out = s.split('')
+  const ends = new Map() // where a `${ ` stands -> where its `}` stands, -1 when it has none
+  for (const { index } of s.matchAll(/\$\{(?=[ \t\n|])/g)) {
+    if (!ends.has(index)) funsubEnds(s, index, ends)
+    const end = ends.get(index)
+    if (end === -1) continue
+    out[index + 1] = '('
+    if (s[index + 2] === '|') out[index + 2] = ' '
+    out[end] = ')'
+  }
+  const read = out.join('')
+    .replace(ZSH_FILE_SUBST, (eq, at, all) => (/[<>]/.test(all[at - 1] ?? '') ? ' <(' : '<('))
+    .replace(ZSH_DEFAULT_SUBST, '$1<(')
+  return read === s ? null : read
+}
+// Finds the `}` that ends the `${ ` substitution at `at`, and of each one nested in it (one scan for a nest of them):
+// the first `}` standing where a reserved word is read that no `{` group or `${x}` inside has taken. Quotes count from
+// the substitution on only, so one written in a code string (sh -c '...') is read too.
+function funsubEnds(s, at, ends) {
+  const frame = (from) => ({ at: from, groups: 0, params: 0, closedAt: -1 }) // closedAt: the last group's `}`
+  const open = [frame(at)]
+  for (let i = at + 3; i < s.length && open.length; i++) {
+    const c = s[i]
+    const top = open.at(-1)
+    if (c === '\\') i++
+    else if (c === "'" || c === '`') { i = s.indexOf(c, i + 1); if (i === -1) break }
+    else if (c === '"') { i = dquoteEnd(s, i + 1); if (i === -1) break }
+    else if (c === '$' && s[i + 1] === "'") { for (i += 2; i < s.length && s[i] !== "'"; i++) if (s[i] === '\\') i++ }
+    else if (c === '#' && /[\s;&|(]/.test(s[i - 1])) { const nl = s.indexOf('\n', i); i = (nl < 0 ? s.length : nl) - 1 }
+    else if (c === '$' && s[i + 1] === '{') {
+      if (/[ \t\n|]/.test(s[i + 2] ?? '')) { open.push(frame(i)); i += 2 } else { top.params++; i++ }
+    } else if (c === '{' && /\s/.test(s[i + 1] ?? '') && commandPosition(s.slice(Math.max(top.at + 3, i - 32), i))) top.groups++
+    else if (c === '}') {
+      if (top.params) { top.params--; continue }
+      let j = i - 1
+      while (s[j] === ' ' || s[j] === '\t') j--
+      if (j !== top.closedAt && !/[;&\n)]/.test(s[j]) && !/(?:\]\]|(?<![^\s;&])(?:fi|done|esac))$/.test(s.slice(Math.max(0, j - 4), j + 1))) continue
+      if (top.groups) { top.groups--; top.closedAt = i } else { ends.set(top.at, i); open.pop() }
+    }
+  }
+  for (const f of open) ends.set(f.at, -1)
+}
+
 // Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
 export function altReadings(command) {
-  return [blindJoinReading(command), commentBreakReading(command), oddBlankReading(command), closedFdReading(command), coprocReading(command), ...heredocReadings(command)].filter((r) => r != null)
+  return [blindJoinReading(command), commentBreakReading(command), oddBlankReading(command), closedFdReading(command), coprocReading(command), substitutionReading(command), ...heredocReadings(command)].filter((r) => r != null)
 }
 
 // GATEPARAMHEREDOC1214: which `<<` opens a heredoc, as bash 3.2 and zsh 5.9 read it. Inside arithmetic, ${...}, an index,
@@ -2247,6 +2297,19 @@ export function heredocReadings(command) {
     for (const t of joined) read(t)
   }
   return [...out]
+}
+
+// Every text the second readings lead to (a reading has second readings of its own), each distinct one once: several
+// readings reach one text in every order of them, and a gate that called itself on each reading judged it each time.
+// A text comes after its own readings, so the first denial is the same one as that recursion met. The `seen` set lives
+// as long as one walk, in which only the text changes: cwd, options and the case readings are the caller's.
+export function* everyReading(command, readings = altReadings, seen = new Set()) {
+  for (const r of readings(command)) {
+    if (seen.has(r)) continue
+    seen.add(r)
+    yield* everyReading(r, readings, seen)
+    yield r
+  }
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
@@ -5309,11 +5372,12 @@ function scanDequoted(command, inherited) {
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-    for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
-      const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+    const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
+      const alt = judge({ ...toolInput, command: r })
       if (alt.deny) return alt
     }
-    return bothCaseReadings(() => decide(toolName, toolInput, opts), (r) => r.deny)
+    return judge(toolInput)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
