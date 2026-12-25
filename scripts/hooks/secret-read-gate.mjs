@@ -10,12 +10,12 @@
 //
 // PROTECTED (see RULES): ~/.ssh/**, ~/.aws/**, ~/.gnupg/**, ~/Library/Keychains/**, ~/.claude.json and
 // its backups (~/.claude.json.*), <root>/store/vault*, <root>/store/.claude-oauth-token*, the other store
-// credentials (store/.fal-key*, store/.fb-page-token, store/.launch-secrets, store/*-mcp-key*.txt), and by file
-// name anywhere: .env, .env.* (not the .example / .sample / .template / .dist templates),
+// credentials (STORE_SECRETS: files, and directories such as store/.launch-secrets with everything under them), and
+// by file name anywhere: .env, .env.* (not the .example / .sample / .template / .dist templates),
 // service-account*.json, *.pem, *.key.
 // ALWAYS FREE: <root>/store/.dashboard-token. Every agent reads it in each dashboard call
 // (`curl -H "Authorization: Bearer $(cat .../store/.dashboard-token)" http://localhost:...`); a gate that
-// stopped it would silence the fleet.
+// stopped it would silence the fleet. An existing copy of it (.dashboard-token.bak) is not free.
 //
 // HOW IT READS THE COMMAND. It does not try to know which programs read files: any reference counts, an
 // argument of cat / cp / tar / base64 as much as a path inside a `python3 -c` or `node -e` body. The
@@ -64,8 +64,22 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const LOG_PATH = process.env.SECRET_READ_GATE_LOG || join(ROOT, 'store', 'secret-read-gate.log')
 
 const ENV_TEMPLATE = /^\.env\.(?:example|sample|template|dist)$/
+// The credentials of <root>/store, by the name of the entry directly in it: a file, or a directory with everything
+// under it. The same names as the Read() rules in agent-scaffold.ts (SECRET_READ_DENY, SUBAGENT_*_DENY) and in
+// templates/profiles/*.json; a drift test in secret-read-gate.test.ts fails when one of them gets a name this list
+// has not. (vault* and .claude-oauth-token* have rules of their own below.)
 // Lower case on purpose: the rules compare case-folded names on a case-insensitive filesystem.
-const STORE_SECRET = /^(?:\.fal-key.*|\.fb-page-token.*|\.launch-secrets.*|.+-mcp-key.*\.txt)$/
+export const STORE_SECRETS = [
+  '.fal-key*', '.fb-page-token*', '*-mcp-key*.txt',
+  '.vault-key*', '.inbound-sig-key*', '.dashboard-totp.json', '.slack-config-rescue.json',
+  '.approval-bot-*', '.channels-pane-auth*', 'agent-package-credential.json',
+  // directories
+  '.launch-secrets*', 'plan-token-launch', 'agent-tokens', 'oauth-backup-*',
+  'backups', 'internal', 'rollback', 'security-forensics',
+]
+const STORE_SECRET = new RegExp(`^(?:${STORE_SECRETS.map((g) => g.split('*').map((s) => s.replace(/[.\-]/g, '\\$&')).join('.*')).join('|')})$`)
+// Denied to the Read tool under ANY store/ directory (the `//**/store/<name>` rules), not only this install's.
+const ANY_STORE_SECRET = new Set(['.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.dashboard-totp.json', '.slack-config-rescue.json'])
 
 // A rule: id (named in the log and the deny), the pattern as a human reads it, and the test on a
 // normalized absolute path. `byName` rules apply only to a path that exists: reading a missing file reveals
@@ -93,7 +107,11 @@ function exactRules(rawHome, root, fold) {
     { id: 'oauth-token', pattern: '${PROJECT_ROOT}/store/.claude-oauth-token', test: (p) => dirname(p) === store && basename(p).startsWith('.claude-oauth-token') },
     // The install's other credentials (owner decision, 2026-10-28): read by their own scripts (fb-page.py,
     // kmcp.py, fal-mcp-bekotes.sh), which run untouched -- the hook sees only the script's name.
-    { id: 'store-secret', pattern: '${PROJECT_ROOT}/store/{.fal-key*,.fb-page-token,.launch-secrets,*-mcp-key*.txt}', test: (p) => dirname(p) === store && STORE_SECRET.test(basename(p)) },
+    { id: 'store-secret', pattern: `\${PROJECT_ROOT}/store/{${STORE_SECRETS.join(',')}}`, test: (p) => p.startsWith(store + sep) && STORE_SECRET.test(p.slice(store.length + 1).split(sep, 1)[0]) },
+    // By name, so only a file that exists: a code search for "store/.vault-key" in a worktree reads no key, and a
+    // sentence that ends in "store/.dashboard-token." names the free token, not a copy of it.
+    { id: 'store-secret', pattern: `**/store/{${[...ANY_STORE_SECRET].join(',')}}`, byName: true, test: (p) => basename(dirname(p)) === 'store' && ANY_STORE_SECRET.has(basename(p)) },
+    { id: 'store-secret', pattern: '${PROJECT_ROOT}/store/.dashboard-token?*', byName: true, test: (p) => dirname(p) === store && /^\.dashboard-token./.test(basename(p)) },
     { id: 'env', pattern: '**/.env, **/.env.*', byName: true, test: (p) => { const b = basename(p); return b === '.env' || (b.startsWith('.env.') && !ENV_TEMPLATE.test(b)) } },
     { id: 'service-account', pattern: '**/service-account*.json', byName: true, test: (p) => /^service-account.*\.json$/.test(basename(p)) },
     { id: 'pem', pattern: '**/*.pem', byName: true, test: (p) => /.\.pem$/.test(basename(p)) },

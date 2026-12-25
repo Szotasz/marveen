@@ -2598,7 +2598,7 @@ export const SECRET_READ_DENY = [
   'Read(${PROJECT_ROOT}/store/.claude-oauth-token)',
   'Read(${PROJECT_ROOT}/store/.fal-key*)',
   'Read(${PROJECT_ROOT}/store/.fb-page-token)',
-  'Read(${PROJECT_ROOT}/store/.launch-secrets)',
+  'Read(${PROJECT_ROOT}/store/.launch-secrets/**)', // a directory (LAUNCH_SECRETS_DIR in agent-process.ts)
   'Read(${PROJECT_ROOT}/store/*-mcp-key*.txt)',
 ]
 

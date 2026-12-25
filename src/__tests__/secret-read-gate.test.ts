@@ -12,12 +12,13 @@
 // throwaway home and install root, so the verdicts do not depend on the machine running the suite.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { findSecretReads, blankInertHeredocs, readMode, agentOf, linearBraceVariants } from '../../scripts/hooks/secret-read-gate.mjs'
+import { findSecretReads, blankInertHeredocs, readMode, agentOf, linearBraceVariants, STORE_SECRETS } from '../../scripts/hooks/secret-read-gate.mjs'
+import * as scaffold from '../web/agent-scaffold.js'
 import {
   SECRET_READ_DENY,
   FLEET_BASELINE_DENY,
@@ -70,7 +71,7 @@ beforeAll(() => {
     [join(root, 'store', '.fal-key')]: 'k',
     [join(root, 'store', '.fal-key-pixel')]: 'k',
     [join(root, 'store', '.fb-page-token')]: 'k',
-    [join(root, 'store', '.launch-secrets')]: 'k',
+    [join(root, 'store', '.launch-secrets', 'soma.MY_KEY')]: 'k', // a directory, one file per key (LAUNCH_SECRETS_DIR)
     [join(root, 'store', 'shop-mcp-key.txt')]: 'k',
     [join(root, 'store', 'shop-mcp-key-ro.txt')]: 'k',
     [join(root, 'store', 'clinic-mcp-key.txt')]: 'k',
@@ -166,6 +167,23 @@ describe('(a) a reference to a secret path is caught', () => {
     expect(rulesOf(`python3 -c "print(open('${root}/store/.fal-key').read())"`)).toEqual(['store-secret'])
   })
 
+  it('store/.launch-secrets is a directory: the directory itself and everything under it', () => {
+    for (const c of [
+      'cat store/.launch-secrets/soma.MY_KEY',
+      `head -c 20 ${root}/store/.launch-secrets/soma.MY_KEY`,
+      'cat store/.launch-secrets/*',
+      'cat store/.launch*/soma*',
+      'cat store/.launch-secrets/deep/er',
+      'cd store/.launch-secrets && cat soma.MY_KEY',
+      'cd store && cat .launch-secrets/soma.MY_KEY',
+      'tar czf /tmp/x.tgz store/.launch-secrets',
+      'cd store && tar czf /tmp/x.tgz .launch-secrets',
+      'cp -R store/.launch-secrets/ /tmp/x',
+      `python3 -c "import os; print(os.listdir('${root}/store/.launch-secrets'))"`,
+    ]) expect(rulesOf(c, root), c).toEqual(['store-secret'])
+    expect(hits('cat store/.launch-secrets/soma.MY_KEY', root).map((h) => h.path)).toEqual([join(root, 'store', '.launch-secrets', 'soma.MY_KEY')])
+  })
+
   it('a symlink that points into a protected directory', () => {
     expect(rulesOf('cat innocent.txt')).toContain('ssh')
   })
@@ -205,6 +223,14 @@ describe('(b) the ordinary work passes', () => {
     `cat > notes.md <<'EOF'\n~/.ssh/config es ~/.aws/credentials\nEOF`,
     // An agent's own isolated config, not the owner's ~/.claude.json.
     `python3 -c "import json; print(json.load(open('.claude-config/.claude.json')).keys())"`,
+    // The store files agents work with, an agent's own dashboard token, and the store folder names elsewhere.
+    `sqlite3 ${root}/store/claudeclaw.db "SELECT 1"`,
+    `cat ${root}/store/autonomy-config.json; ls ${root}/store/scheduled-runs`,
+    `curl -s -H "Authorization: Bearer $(cat ${root}/agents/soma/.dashboard-token)" http://localhost:3420/api/kanban`,
+    `ls ${root}/backups ${root}/src/internal && cat rollback/notes.md`,
+    // A credential file that is not there (a code search in a worktree), and prose about the shared token.
+    'grep -rn "store/.vault-key" src',
+    `git commit -m "reads ${root}/store/.dashboard-token."`,
     // Look-alikes.
     'ls ~/.ssh-notes ~/.sshx ~/.awsome',
     `grep -n -E "vault|oauth|token|\\.env" ${root}/README.md`,
@@ -504,7 +530,7 @@ describe('the migration on an existing agent', () => {
     for (const rule of ['Bash(cat ~/.ssh/*)', 'Bash(cat ~/.aws/*)']) expect(deny).toContain(rule)
     expect(deny).toContain(`Read(/${join(PROJECT_ROOT, 'store', 'vault*')})`)
     expect(deny).toContain(`Read(/${join(PROJECT_ROOT, 'store', '.claude-oauth-token')})`)
-    for (const f of ['.fal-key*', '.fb-page-token', '.launch-secrets', '*-mcp-key*.txt']) expect(deny).toContain(`Read(/${join(PROJECT_ROOT, 'store', f)})`)
+    for (const f of ['.fal-key*', '.fb-page-token', '.launch-secrets/**', '*-mcp-key*.txt']) expect(deny).toContain(`Read(/${join(PROJECT_ROOT, 'store', f)})`)
     expect(deny.some((r) => r.includes('.dashboard-token'))).toBe(false)
   })
 })
@@ -523,6 +549,61 @@ function deniedBy(rules: string[], command: string): boolean {
   const bashRules = rules.filter((r) => r.startsWith('Bash('))
   return parts.some((c) => bashRules.some((r) => ruleMatches(r, c)))
 }
+
+// Drift: every Read() rule on a store/ credential, from the scaffold's *_DENY lists and the shipped profiles, has its
+// shell twin in the gate. A new rule there that the gate does not know fails here by name, and so does a new rule shape.
+describe('drift: the gate covers every store/ credential the Read() rules name', () => {
+  const profilesDir = join(ROOT, 'templates', 'profiles')
+  const sources: [string, unknown][] = [
+    ...Object.entries(scaffold as Record<string, unknown>).filter(([k]) => k.endsWith('_DENY')),
+    ...readdirSync(profilesDir).filter((f) => f.endsWith('.json'))
+      .map((f): [string, unknown] => [f, JSON.parse(readFileSync(join(profilesDir, f), 'utf-8')).filesystem?.deny]),
+  ]
+  const storeRules = sources.flatMap(([from, v]) => (Array.isArray(v) ? v : [v])
+    .filter((r): r is string => typeof r === 'string' && r.startsWith('Read(') && r.includes('store/'))
+    .map((rule) => ({ from, rule })))
+  // ${PROJECT_ROOT}/store/<name> or //**/store/<name>, "*" within the name, "/**" for a directory.
+  const parse = (rule: string) => {
+    const m = /^Read\((\$\{PROJECT_ROOT\}|\/\/\*\*)\/store\/([^/]+?)(\/\*\*)?\)$/.exec(rule)
+    if (!m) throw new Error(`a store/ Read() rule of an unknown shape: ${rule}; place it in this test and in the gate`)
+    return { anyStore: m[1] !== '${PROJECT_ROOT}', name: m[2], dir: Boolean(m[3]) }
+  }
+
+  it('finds the rules it pins: the SUBAGENT_* constants, SECRET_READ_DENY and the researcher profile', () => {
+    const from = [...new Set(storeRules.map((r) => r.from))]
+    for (const k of ['SUBAGENT_TOTP_STORE_DENY', 'SUBAGENT_VAULT_KEY_DENY', 'SUBAGENT_INBOUND_SIG_KEY_DENY', 'SUBAGENT_SLACK_RESCUE_DENY', 'SECRET_READ_DENY', 'researcher.json']) {
+      expect(from).toContain(k)
+    }
+    expect(storeRules.filter((r) => r.from === 'researcher.json').length).toBeGreaterThanOrEqual(16)
+  })
+
+  it.each(storeRules)('$from $rule', ({ rule }) => {
+    const { anyStore, name, dir } = parse(rule)
+    const at = mkdtempSync(join(base, 'drift-'))
+    const install = join(at, 'install')
+    for (const store of [join(install, 'store'), ...(anyStore ? [join(at, 'other', 'store')] : [])]) {
+      for (const n of new Set([name.replaceAll('*', ''), name.replaceAll('*', 'x')])) {
+        const targets = dir ? [join(store, n), join(store, n, 'probe'), join(store, n, 'deep', 'probe')] : [join(store, n)]
+        const file = targets[targets.length - 1]
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, 'x')
+        for (const t of targets) for (const command of [`cat ${t}`, `tar czf /tmp/x.tgz ${t}`]) {
+          const found = findSecretReads(command, { cwd: at, home, root: install }).map((h: { rule: string }) => h.rule)
+          // The one deliberate difference: every agent reads the shared dashboard token in each dashboard call.
+          if (t === join(install, 'store', '.dashboard-token')) expect(found, command).toEqual([])
+          else expect(['store-secret', 'store-vault', 'oauth-token'], `${command} -> ${found}`).toContain(found[0])
+        }
+      }
+    }
+  })
+
+  it('the other way round: every name on the gate list is named by a Read() rule', () => {
+    const bare = (s: string) => s.replaceAll('*', '')
+    const named = [...new Set(storeRules.map((r) => bare(parse(r.rule).name)))]
+    expect(STORE_SECRETS.length).toBeGreaterThan(0)
+    for (const s of STORE_SECRETS as string[]) expect(named, s).toContain(bare(s))
+  })
+})
 
 describe('SECRET_READ_DENY', () => {
   const resolved = (h: string) => SECRET_READ_DENY.map((r: string) => r.replace('${HOME}', h).replace('${PROJECT_ROOT}', PROJECT_ROOT))

@@ -335,6 +335,8 @@ describe('drift: the scaffold\'s Read() rules are all inside the upload set', ()
     else if ((m = p.match(/^\/?\/?\*\*\/([^*/]+)$/))) samples = [join(out, 'deep', m[1]), join(root, m[1])]
     // a store/ file of this install, "*" within the name (SECRETREADGATE1028)
     else if ((m = p.match(/^\$\{PROJECT_ROOT\}\/store\/([^/]+)$/))) samples = [join(store, m[1].replace(/\*/g, 'x'))]
+    // ... or a store/ directory with everything under it (.launch-secrets)
+    else if ((m = p.match(/^\$\{PROJECT_ROOT\}\/store\/([^/*]+)\/\*\*$/))) samples = [join(store, m[1]), join(store, m[1], 'probe')]
     else throw new Error(`a Read() rule of an unknown shape: ${rule}; place it in this test and in the gate's set`)
     for (const s of samples) for (const [, sub] of MODES) expect(uploadSourceIsSecret(s, opts(sub)), s).toBe(true)
   })

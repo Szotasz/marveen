@@ -1255,10 +1255,15 @@ main agent) and catches a command that **refers** to a secret path, whatever the
 
 - protected: `~/.ssh/**`, `~/.aws/**`, `~/.gnupg/**`, `~/Library/Keychains/**`, `~/.claude.json`
   (and its backups), `store/vault*`, `store/.claude-oauth-token`, the other store credentials
-  (`store/.fal-key*`, `store/.fb-page-token`, `store/.launch-secrets`, `store/*-mcp-key*.txt`; their own
-  scripts read them inside and run untouched), and by file name `.env`, `.env.*`
+  (their own scripts read them inside and run untouched), and by file name `.env`, `.env.*`
   (not `.env.example` / `.sample` / `.template` / `.dist`), `service-account*.json`, `*.pem`, `*.key`;
-- always free: `store/.dashboard-token`, read in every dashboard call;
+- the other store credentials are the `STORE_SECRETS` list in the hook: files (`.vault-key*`,
+  `.inbound-sig-key*`, `.approval-bot-*`, `*-mcp-key*.txt` ...) and directories with everything under them
+  (`.launch-secrets`, `agent-tokens`, `plan-token-launch`, `oauth-backup-*`, `backups`, `internal`,
+  `rollback`, `security-forensics`); naming the directory itself (`tar`, `cp -R`) counts too. A test holds
+  the list to the `Read()` rules on `store/` in `agent-scaffold.ts` and `templates/profiles/*.json`;
+- always free: `store/.dashboard-token`, read in every dashboard call (an existing copy of it, such as
+  `.dashboard-token.bak`, is not);
 - read forms: `~`, `$HOME`, `${HOME}`, absolute and relative (against the cwd and every `cd` in the
   command), quoting removed, brace lists, variables set in the same command, globs expanded against
   the filesystem, symlinks followed; interpreter one-liners and a heredoc that is a program are read
@@ -1275,10 +1280,11 @@ hash of the command (never its text). On = block: the call is denied with the ru
 named. An internal error in the gate denies in block mode (fail-closed) and is logged and allowed in
 warn mode. The setting reaches the agents as the hook's `--block` argument at the next dashboard restart.
 It is deliberately not a store file: a sub-agent could rewrite one to switch itself back to warn.
+Switching it from block back to warn needs the dashboard login; the shared token can only switch it on.
 
 `SECRET_READ_DENY` in `agent-scaffold.ts` is the second layer, on the same sub-agents:
-`Read(~/.claude.json)`, `Read(store/vault*)`, `Read(store/.claude-oauth-token)`, the four store
-credential rules above, and the two exact
+`Read(~/.claude.json)`, `Read(store/vault*)`, `Read(store/.claude-oauth-token)`, `Read(store/.fal-key*)`,
+`Read(store/.fb-page-token)`, `Read(store/.launch-secrets/**)`, `Read(store/*-mcp-key*.txt)`, and the two exact
 `cat ~/.ssh/*`, `cat ~/.aws/*` text rules. It is not in `FLEET_BASELINE_DENY`, because that list is
 also the main agent's floor (the tracked `.claude/settings.json`, which binds the owner's own sessions
 in this repo too), and the main agent may read a tool's API key from `~/.claude.json`.
