@@ -136,6 +136,12 @@ describe('Bash is fail-closed on the protected files', () => {
   ])('an everyday glob stays free: %s', (command) => {
     expect(decide('Bash', { command }).deny).toBe(false)
   })
+  // read letter by letter, each `$name}` multiplies the readings of the word: these eight took seconds (review on #3889)
+  it.each([['x.inb*', { deny: false }], ['.inb*', { deny: true, reason: 'inbound-sig-key' }]])('a long repetitive word before %s is decided fast', (end, verdict) => {
+    const started = performance.now()
+    expect(decide('Bash', { command: `cat store/${'$abcdefgh}'.repeat(8)}${end}` })).toEqual(verdict)
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
   // bash's dotglob (and GLOBIGNORE), zsh's GLOB_DOTS and (D): a glob reaches a dotfile without a leading dot
   it.each(['shopt -s dotglob; cat store/[.]inb*', 'shopt -s dotglob\ncat store/*sig-key', "bash -O dotglob -c 'cat store/[.]inb*'", 'shopt -s dotglob; cat store/?inbound-sig-key',
     'shopt -s dotglob; cat store/*', 'shopt -s dotglob; cat store/[!a]inbound-sig-key', 'shopt -s dot""glob; cat store/*key', 'GLOBIGNORE=x; cat store/*sig-key', 'shopt -s dotglob; cat st*/*sig-key',

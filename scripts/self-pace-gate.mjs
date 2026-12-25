@@ -968,8 +968,9 @@ const globsMatchDots = (command) => DOT_GLOB_OPTION_RX.test(command.replace(/[-_
   || ZSH_DOT_FLAG_RX.test(command) || [...command.matchAll(ZSH_QUALIFIER_RX)].some((m) => ZSH_DOT_QUALIFIER_RX.test(m[1]))
 
 /** What may stand before the dot of a name and leave it a dotfile: an expansion that comes out empty (`store/$x.inb*`; `$_`
- *  stands for a substitution), or the end of one that a slash cut (`${x:-store/}.inb*`). */
-const MAYBE_EMPTY_RX = /^(?:\$(?:\w+|[@*#?!$-]|\{[^{}]*\})|[^.${}]*\})+(?=\.)/
+ *  stands for a substitution), or the end of one that a slash cut (`${x:-store/}.inb*`). `(?!\w)`: a name is read whole, else
+ *  the readings of a long `$name}$name}...` multiply up to the deadline. */
+const MAYBE_EMPTY_RX = /^(?:\$(?:\w+(?!\w)|[@*#?!$-]|\{[^{}]*\})|[^.${}]*\})+(?=\.)/
 
 /** The secret of the store this segment may read, as the reason of the denial ('inbound-sig-key', 'secret-store-file'), or null.
  *  `ownText`: the segment is surely one whole command with its quotes resolved, and grep and sed are the programs.
