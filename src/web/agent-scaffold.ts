@@ -2579,8 +2579,8 @@ export const FLEET_SUDO_DENY = ['Bash(sudo:*)', 'Bash(*/sudo *)']
 //
 // WHY NOT IN FLEET_BASELINE_DENY: that list is the main agent's floor too, pinned to the tracked
 // .claude/settings.json by a parity test, and that file also binds the owner's own sessions in this
-// repo. The main agent reads the HarderPM key from ~/.claude.json (pm.py), so a Read(~/.claude.json) there
-// would break the PM work. Extending these rules to the main agent is a separate owner decision; folding
+// repo. The main agent may read a tool's API key from ~/.claude.json, so a Read(~/.claude.json) there
+// would break that work. Extending these rules to the main agent is a separate owner decision; folding
 // this list into FLEET_BASELINE_DENY (and the tracked file) is the one-line change that makes it.
 //
 // What a deny rule here does NOT do: the Bash rules are anchored full-match text rules (see RULE

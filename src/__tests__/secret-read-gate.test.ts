@@ -71,10 +71,10 @@ beforeAll(() => {
     [join(root, 'store', '.fal-key-pixel')]: 'k',
     [join(root, 'store', '.fb-page-token')]: 'k',
     [join(root, 'store', '.launch-secrets')]: 'k',
-    [join(root, 'store', 'dentalsalon-mcp-key.txt')]: 'k',
-    [join(root, 'store', 'dentalsalon-mcp-key-ro.txt')]: 'k',
-    [join(root, 'store', 'kisallatdoki-mcp-key.txt')]: 'k',
-    [join(root, 'store', 'kisallatdoki-mcp', 'kmcp.py')]: '#',
+    [join(root, 'store', 'shop-mcp-key.txt')]: 'k',
+    [join(root, 'store', 'shop-mcp-key-ro.txt')]: 'k',
+    [join(root, 'store', 'clinic-mcp-key.txt')]: 'k',
+    [join(root, 'store', 'clinic-mcp', 'kmcp.py')]: '#',
     [join(root, 'scripts', 'fb-page.py')]: '#',
     [join(root, 'README.md')]: '# x',
     [join(cwd, 'cert', 'server.pem')]: 'p',
@@ -160,7 +160,7 @@ describe('(a) a reference to a secret path is caught', () => {
   })
 
   it('the store credentials (owner decision 2026-10-28)', () => {
-    for (const f of ['.fal-key', '.fal-key-pixel', '.fb-page-token', '.launch-secrets', 'dentalsalon-mcp-key.txt', 'dentalsalon-mcp-key-ro.txt', 'kisallatdoki-mcp-key.txt']) {
+    for (const f of ['.fal-key', '.fal-key-pixel', '.fb-page-token', '.launch-secrets', 'shop-mcp-key.txt', 'shop-mcp-key-ro.txt', 'clinic-mcp-key.txt']) {
       expect(rulesOf(`cat store/${f}`, root)).toEqual(['store-secret'])
     }
     expect(rulesOf(`python3 -c "print(open('${root}/store/.fal-key').read())"`)).toEqual(['store-secret'])
@@ -180,7 +180,7 @@ describe('(b) the ordinary work passes', () => {
     // The dashboard calls: every agent, every round. The one exception the gate must never touch.
     `curl -s -H "Authorization: Bearer $(cat ${root}/store/.dashboard-token)" "http://localhost:3420/api/memories?agent=soma&q=x"`,
     `curl -s -X POST http://localhost:3420/api/messages -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ../../store/.dashboard-token)" --data-binary @- <<'JSON'\n{"from":"soma","to":"marveen","content":"a .env es a ~/.ssh nem kell"}\nJSON`,
-    `curl -s -H "Authorization: Bearer $(cat ${root}/store/.dashboard-token)" http://localhost:3420/api/vault/dentalsalon`,
+    `curl -s -H "Authorization: Bearer $(cat ${root}/store/.dashboard-token)" http://localhost:3420/api/vault/shop`,
     `T=$(cat ${root}/store/.dashboard-token); curl -s -H "Authorization: Bearer $T" http://localhost:3420/api/kanban`,
     `bash ${root}/scripts/agent-msg.sh soma marveen "kesz"`,
     `cat jelentes.md | bash ${root}/scripts/agent-msg.sh soma marveen -`,
@@ -188,10 +188,10 @@ describe('(b) the ordinary work passes', () => {
     `bash ${root}/scripts/agent-mem.sh soma hot`,
     // The store credentials' own scripts read them inside: running them is not a reference.
     `cd ${root} && python3 scripts/fb-page.py post --page x --message "szia"`,
-    `cd ${root} && python3 store/kisallatdoki-mcp/kmcp.py tool @x.json`,
-    `python3 ${root}/store/kisallatdoki-mcp/kmcp.py tool @x.json`,
+    `cd ${root} && python3 store/clinic-mcp/kmcp.py tool @x.json`,
+    `python3 ${root}/store/clinic-mcp/kmcp.py tool @x.json`,
     // Soma's GA4 report: the service-account key is read INSIDE the script, which the gate does not see.
-    `cd ${root}/store/dentalsalon-ga4 && ${home}/code/mcp-ga4/.venv/bin/python jelentes.py`,
+    `cd ${root}/store/shop-ga4 && ${home}/code/mcp-ga4/.venv/bin/python jelentes.py`,
     `cd ${root}/.claude/skills/levai-havi-jelentes/scripts && python3 stdio_mcp.py gscServer get_advanced_search_analytics '{"siteUrl":"sc-domain:x.hu"}'`,
     `grep -r valami ${root}/agents/watson/research`,
     'cat README.md',

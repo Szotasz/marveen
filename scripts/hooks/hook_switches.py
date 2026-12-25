@@ -66,6 +66,7 @@ DEFAULT_NON_DISABLEABLE = frozenset({
     "download-exec-gate",       # nothing fetched from a foreign source is run (GHCOMMENTMALWARE1220)
     "shell-rescan-guard",       # a Bash command whose own text the shell would re-scan
     "secret-gate",
+    "secret-read-gate",         # no secret file is read through the shell (SECRETREADGATE1028)
     "sender-role-gate",
     # state integrity
     "memory-frontmatter-gate",

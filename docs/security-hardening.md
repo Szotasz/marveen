@@ -1281,7 +1281,7 @@ It is deliberately not a store file: a sub-agent could rewrite one to switch its
 credential rules above, and the two exact
 `cat ~/.ssh/*`, `cat ~/.aws/*` text rules. It is not in `FLEET_BASELINE_DENY`, because that list is
 also the main agent's floor (the tracked `.claude/settings.json`, which binds the owner's own sessions
-in this repo too), and the main agent reads the HarderPM key from `~/.claude.json`.
+in this repo too), and the main agent may read a tool's API key from `~/.claude.json`.
 
 **Not covered, stated out loud:** a script written to a file and run afterwards (the hook sees its
 name only); a path assembled at run time from pieces; a relative path behind a `cd` an earlier call
