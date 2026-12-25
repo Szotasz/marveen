@@ -640,6 +640,8 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // MAINEXTRAHOOKS1123: + 5 EXTRA_HOOKS_MAIN_AGENT_WRITE (comments, and the EXTRA_HOOKS_SWITCH constant that
     // mainExtraHooksWriteOn reads, an override-only mirror parity-tested above; the full deny texts are in the docs)
     'scripts/hooks/db-write-gate.mjs': 8,
+    // SECRETREADGATE1028: a comment naming SECRET_READ_GATE_BLOCK; the hook gets the mode as its --block argument
+    'scripts/hooks/secret-read-gate.mjs': 1,
     // ISSUE2556X: a comment and a log line; both read through owner-chat.sh / owner_chat.py (the mirrors above)
     'scripts/main-inbox-observer.sh': 2,
     'scripts/hooks/persona-change-notify.py': 1,

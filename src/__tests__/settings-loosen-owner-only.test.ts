@@ -101,6 +101,42 @@ describe('BASH_SANDBOX_AGENTS: the shared token may tighten it, never loosen it'
   })
 })
 
+describe('SECRET_READ_GATE_BLOCK on the Settings route: block back to warn is for the owner only (SECRETREADGATE1028)', () => {
+  const KEY = 'SECRET_READ_GATE_BLOCK'
+  const setGate = (value: unknown, auth: Auth, headers: Record<string, string> = {}) => call('POST', '/api/settings', { key: KEY, value }, auth, headers)
+  // a dashboard login exists (the normal state): the bare token is not the owner
+  beforeAll(() => { ownerId = createDashboardUser('owner-srg', 'x'.repeat(60)).id })
+  beforeEach(() => { settings.clear() })
+
+  it('the token may switch it to block, and may not switch it back, by POST or by reset; the value stays', async () => {
+    settings.set(KEY, '0')
+    expect((await setGate('1', { kind: 'token' })).status).toBe(200)
+    expect(settings.get(KEY)).toBe('1')
+    for (const off of ['0', 'false', false, '']) {
+      const r = await setGate(off, { kind: 'token' })
+      expect([r.status, r.body.code], JSON.stringify(off)).toEqual([403, 'owner_session_required'])
+    }
+    expect((await setGate('0', { kind: 'device', scope: 'full' })).status).toBe(403)
+    expect((await call('DELETE', `/api/settings/${KEY}`, undefined, { kind: 'token' })).status).toBe(403)
+    expect(settings.get(KEY)).toBe('1')
+  })
+
+  it('the owner session may switch it back to warn', async () => {
+    settings.set(KEY, '1')
+    expect((await setGate('0', { kind: 'token' }, { cookie: ownerCookie() })).status).toBe(200)
+    expect(settings.get(KEY)).toBe('0')
+  })
+
+  it('the loosens rule: only on to off loosens', () => {
+    const def = SETTINGS_REGISTRY.find((d) => d.key === KEY)!
+    expect(def.loosens?.('1', '0')).toBe(true)
+    expect(def.loosens?.('1', '')).toBe(true)
+    expect(def.loosens?.('0', '1')).toBe(false)
+    expect(def.loosens?.('1', '1')).toBe(false)
+    expect(def.loosens?.('0', '0')).toBe(false)
+  })
+})
+
 describe('NOTIFY_GROMZO on the Settings route: the shared token changes nothing (NOTIFYGROMZOPROPOSE1224)', () => {
   const NG = 'NOTIFY_GROMZO'
   const setNg = (value: string, auth: Auth, headers: Record<string, string> = {}) => call('POST', '/api/settings', { key: NG, value }, auth, headers)
