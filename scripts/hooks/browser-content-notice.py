@@ -666,13 +666,13 @@ def log_record(record):
 
 
 # MEMSOURCE1223: the same read is also reported to the dashboard, which labels the memories this session saves afterwards
-# (src/memory-sources.ts). Hosts and fixed tags only: never a path, a query, a login or a piece of the command.
+# (src/memory-sources.ts). Hosts and fixed tags only: never a path, a file name, a query, a login or a piece of the command.
 BASH_URL_READERS = ("curl", "wget", "http", "https", "lynx", "w3m", "yt-dlp")
 
 
 def read_sources(tool_name, tool_input, reader, read_file):
     if read_file is not None:
-        return ["file:" + os.path.basename(read_file)]
+        return ["file"]
     if reader is not None:
         hosts = []
         if reader in BASH_URL_READERS:
@@ -699,16 +699,33 @@ def _env_file(key):
 
 
 def report_read(payload, sources):
-    """Best effort and short: a dashboard that is down costs the memory label, never the notice itself."""
+    """Best effort and short: a dashboard that is down costs the memory label, never the notice itself. The file made here
+    first stays behind unless the report was taken, and the server then calls this session's saves unknown, not clean."""
     session = payload.get("session_id")
+    if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", session):
+        return  # the server takes no such session id, so its saves are unknown already
     try:
         with open(os.environ.get("MARVEEN_TOKEN_FILE") or REPO_ROOT / "store" / ".dashboard-token", encoding="utf-8") as f:
             token = f.read().strip()
-    except OSError:
+    except FileNotFoundError:
         return  # no dashboard on this checkout
-    if not token or not isinstance(session, str) or not session:
-        return
+    except OSError:
+        token = ""
+    pending = None
     try:
+        folder = Path(os.environ.get("UNREPORTED_READS_DIR") or REPO_ROOT / "store" / "unreported-reads")
+        folder.mkdir(parents=True, exist_ok=True)
+        pending = folder / ("%s.%d" % (session, os.getpid()))
+        pending.touch()
+    except OSError as exc:
+        try:
+            import hook_errlog  # noqa: E402
+            hook_errlog.report("browser-content-notice", "an external read cannot be marked as unreported", exc)
+        except Exception:
+            pass
+    try:
+        if not token:
+            raise ValueError("no dashboard token")
         import urllib.request
         import ledger_lib
         host = "[::1]" if _env_file("WEB_HOST") == "::1" else "127.0.0.1"
@@ -717,6 +734,8 @@ def report_read(payload, sources):
         req = urllib.request.Request("http://%s:%s/api/external-reads" % (host, port), data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
         urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=2).close()
+        if pending is not None:
+            pending.unlink()
     except Exception as exc:
         try:
             import hook_errlog  # noqa: E402

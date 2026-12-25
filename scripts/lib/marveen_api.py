@@ -122,7 +122,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (a page holds at most 200 rows, the most recently read first; --offset skips that many to read the next)
   memory-by-source <agent> <source> [--limit <n>] [--json]
                 (read only: the memories whose writer had read this external source before; a host or part of one, or
-                 web-search, mcp:<server>, bash:<program>, file:<name>. Search, list and this verb show it as read=<sources>)
+                 web-search, mcp:<server>, bash:<program>, file. Search, list and this verb show it as read=<sources>,
+                 read=(none) when no external read is recorded, read=(unknown) when nobody can tell; a last (more) = the
+                 list is not complete. The first line counts the other rows this verb cannot answer for: incomplete= and unknown=)
   memory-get <memory-id>
                 (read only: one memory by its id, the full text)
   memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
@@ -1328,9 +1330,9 @@ def memory_rows(text, match_kind=False):
         if match_kind:
             sim = r.get('similarity')
             kind = f" match={r.get('match_kind') or '?'}" + (f' sim={sim:.3f}' if isinstance(sim, (int, float)) else '')
-        read = r.get('external_sources')
-        if read:
-            kind += f" read={','.join(read)}"
+        if 'external_sources' in r:
+            read = r['external_sources']
+            kind += ' read=' + ('(unknown)' if read is None else ','.join(read) or '(none)')
         out.append(f"#{r.get('id')} {r.get('category')} {when(r.get('created_at') or 0)}{upd} {r.get('agent_id')}{kind} "
                    f"[{r.get('keywords') or ''}] {r.get('content')}")
     return '\n'.join(out)

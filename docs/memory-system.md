@@ -105,9 +105,11 @@ Egy weboldal, levél vagy pull request hatással lehet arra, amit az ágens utá
 |---|---|
 | `["marveen.io", "web-search"]` | ezeket olvasta előtte ugyanabban a munkamenetben |
 | `[]` | a munkamenet ismert, külső olvasás nincs róla feljegyezve |
-| `null` | ismeretlen: a mentés nem küldött munkamenet-azonosítót (nyers `curl`, import, régi sor) |
+| `null` | ismeretlen: a mentés nem küldött munkamenet-azonosítót (nyers `curl`, import, régi sor), vagy a munkamenet egy külső olvasását nem sikerült jelenteni |
 
-A mezőt a szerver tölti ki, a modell egyik felét sem írja: a külső olvasást a `browser-content-notice.py` hook jelenti (`POST /api/external-reads`; csak gépnév vagy rövid címke: `web-search`, `mcp:<szerver>`, `bash:<program>`, `file:<név>`), a munkamenetet a `marveen-api.sh` küldi az `X-Session-Id` fejlécben. Átíráskor a régi és az új források összeadódnak, a `supersedes`-szel mentett új sor örökli a leváltottakét, a tier-mozgatás nem változtat rajta.
+Ha a lista utolsó eleme `(more)`, a lista nem teljes: 50 forrásnál több volt, vagy egy részük ismeretlen. A segéd sorai a három állapotot így írják: `read=marveen.io,web-search`, `read=(none)`, `read=(unknown)`.
+
+A mezőt a szerver tölti ki, a modell egyik felét sem írja: a külső olvasást a `browser-content-notice.py` hook jelenti (`POST /api/external-reads`; csak gépnév vagy rövid címke: `web-search`, `mcp:<szerver>`, `bash:<program>`, `file`; fájlnév nem), a munkamenetet a `marveen-api.sh` küldi az `X-Session-Id` fejlécben. Átíráskor a régi és az új források összeadódnak, a `supersedes`-szel mentett új sor örökli a leváltottakét, a tier-mozgatás nem változtat rajta. A hook a jelentés előtt egy fájlt tesz a `store/unreported-reads/` mappába, és csak a sikeres jelentés után veszi le: ha a dashboard nem felel, vagy a hook közben leáll, a fájl ott marad, és a munkamenet későbbi mentései `null` jelölést kapnak (ha más forrást ismerünk: a neveket és a `(more)` jelet).
 
 Ha egy forrásról kiderül, hogy rossz, az utána mentett emlékek kikereshetők:
 
@@ -115,7 +117,9 @@ Ha egy forrásról kiderül, hogy rossz, az utána mentett emlékek kikereshető
 bash scripts/marveen-api.sh memory-by-source AGENS marveen.io
 ```
 
-Csak jelöl: semmit nem tilt, és nem bizonyítja, hogy a szöveg onnan származik. Amit nem lát: a fájlon át (pl. `HANDOFF.md`) a következő munkamenetbe vitt szöveg, és az olyan szkript letöltése, amelyet a hook nem ismer külső olvasónak (ezek felvehetők a `store/untrusted-bash-readers.json` `readers` listájára). A munkamenet-azonosító önbevallott, mint az `X-Agent-Id`. A 90 napja tétlen munkamenetek olvasásai törlődnek; a már kiírt jelölés megmarad.
+A kimenet első sora (`X-Memory-Search`) azt is megmondja, hány további élő emlékről nem tud nyilatkozni: `incomplete=` a nem teljes listájú, `unknown=` az ismeretlen jelölésű sorok száma.
+
+Csak jelöl: semmit nem tilt, és nem bizonyítja, hogy a szöveg onnan származik. Amit nem lát: a fájlon át (pl. `HANDOFF.md`) a következő munkamenetbe vitt szöveg, és az olyan szkript letöltése, amelyet a hook nem ismer külső olvasónak (ezek felvehetők a `store/untrusted-bash-readers.json` `readers` listájára). A munkamenet-azonosító önbevallott, mint az `X-Agent-Id`. A 90 napja tétlen munkamenetek olvasásai és a 90 napnál régebbi jelentetlen-fájlok törlődnek; a már kiírt jelölés megmarad.
 
 ### PreCompact hook (automatikus mentés)
 

@@ -20,7 +20,7 @@ import { detectHomoglyphs, formatHomoglyphWarning } from '../../homoglyph.js'
 import type { HybridSearchTrace } from '../../db.js'
 import { resolveDateFilter } from '../../date-range.js'
 import { getMemorySupersessions, parseSupersedeRefs } from '../../memory-supersede.js'
-import { cleanSource, labelMemory, memorySources, parseSources, sessionIdFrom } from '../../memory-sources.js'
+import { cleanSource, labelMemory, memorySources, MORE_SOURCES, parseSources, sessionIdFrom } from '../../memory-sources.js'
 import type { RouteContext } from './types.js'
 import type { ApprovalLang } from '../../approval-slack.js'
 import { findDuplicateMemories, DEDUP_RECENT_LIMIT, type DedupCandidate } from '../memory-dedup.js'
@@ -855,20 +855,28 @@ Respond ONLY with JSON, nothing else:
 
   // MEMSOURCE1223: GET /api/memories/by-source?source=<text>[&agent=][&limit=] -- every standing memory whose writer had
   // read a matching source, so one bad source can be followed to what was saved after it. Newest first.
+  // The header also counts the standing rows it cannot answer for: no match, but the list is not complete, or unknown.
   if (path === '/api/memories/by-source' && method === 'GET') {
     const source = cleanSource(url.searchParams.get('source'))
     if (!source) { json(res, { error: '"source" is required (a host such as example.com, or a tag such as web-search)' }, 400); return true }
     const agent = url.searchParams.get('agent') || ''
     const limitRaw = parseInt(url.searchParams.get('limit') || '50', 10)
     const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 50
+    const standing = `retracted_at IS NULL${agent ? " AND (agent_id = ? OR category = 'shared')" : ''}`
+    const matches = `EXISTS (SELECT 1 FROM json_each(memories.external_sources) WHERE value <> '${MORE_SOURCES}' AND value LIKE ? ESCAPE '\\')`
+    const params = [...(agent ? [agent] : []), `%${escapeLike(source)}%`]
     const rows = getDb().prepare(
       `SELECT id, agent_id, category, content, keywords, created_at, updated_at, updated_by, external_sources FROM memories
-       WHERE retracted_at IS NULL${agent ? " AND (agent_id = ? OR category = 'shared')" : ''}
-         AND EXISTS (SELECT 1 FROM json_each(memories.external_sources) WHERE value LIKE ? ESCAPE '\\')
+       WHERE ${standing} AND ${matches}
        ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ?`,
-    ).all(...(agent ? [agent] : []), `%${escapeLike(source)}%`, limit + 1) as Record<string, unknown>[]
+    ).all(...params, limit + 1) as Record<string, unknown>[]
+    const open = getDb().prepare(
+      `SELECT COUNT(*) FILTER (WHERE external_sources IS NULL) AS unknown,
+              COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM json_each(memories.external_sources) WHERE value = '${MORE_SOURCES}')) AS incomplete
+       FROM memories WHERE ${standing} AND NOT ${matches}`,
+    ).get(...params) as { unknown: number; incomplete: number }
     const shown = rows.slice(0, limit)
-    res.setHeader('X-Memory-Search', `by-source=true; hits=${shown.length}; truncated=${rows.length > limit}`)
+    res.setHeader('X-Memory-Search', `by-source=true; hits=${shown.length}; truncated=${rows.length > limit}; incomplete=${open.incomplete}; unknown=${open.unknown}`)
     json(res, shown.map((r) => ({ ...r, external_sources: parseSources(r.external_sources) })))
     return true
   }
