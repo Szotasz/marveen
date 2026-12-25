@@ -16,7 +16,7 @@ export const AGENT_PUT_WRITABLE_FIELDS = [
   'engine', 'codexConfigDir', 'codexSandbox', 'codexIdentity', 'codexModel', 'codexEffort', 'codexBinary', 'codexWebSearch',
   'claudeMd', 'soulMd', 'mcpJson', 'model',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-  'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName',
+  'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName', 'openrouterAccount',
 ] as const
 
 // APIAGENTWRITE1104: the fields that change what an agent is told (CLAUDE.md, SOUL.md), what it runs (.mcp.json: a
@@ -31,11 +31,12 @@ export const AGENT_PUT_WRITABLE_FIELDS = [
 // token must not rename itself or another agent.
 // CODEXUI1213: codexModel and codexEffort are the owner's too (Samu 96600): they move what a Codex agent costs.
 // CODEXWEBSEARCH1224: codexWebSearch lets a sandboxed Codex agent search the web; the owner alone turns it on or off.
+// openrouterAccount is the owner's: it picks which OpenRouter account is billed.
 export const AGENT_PUT_OWNER_FIELDS = [
   'engine', 'codexConfigDir', 'codexSandbox', 'codexIdentity', 'codexModel', 'codexEffort', 'codexBinary', 'codexWebSearch',
   'claudeMd', 'soulMd', 'mcpJson',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-  'customProvider', 'codeMode', 'skillOverrides', 'displayName',
+  'customProvider', 'codeMode', 'skillOverrides', 'displayName', 'openrouterAccount',
 ] as const
 
 /** The owner-only fields present in a PUT body, in AGENT_PUT_OWNER_FIELDS order. A field set to null or '' counts:
