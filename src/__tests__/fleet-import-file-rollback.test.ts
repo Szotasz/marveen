@@ -115,7 +115,7 @@ vi.mock('../logger.js', () => {
 import { getDb, initDatabase } from '../db.js'
 import { AGENTS_BASE_DIR, readAgentEngineConfig } from '../web/agent-config.js'
 import { codexLaunchFilePath, codexRelayDir } from '../web/agent-engine.js'
-import { engineBoundaryPath, readEngineBoundaryStore } from '../web/agent-engine-boundary.js'
+import { engineBoundaryPath, hasCodexTrace, readEngineBoundaryStore } from '../web/agent-engine-boundary.js'
 import { importFleet } from '../web/fleet-transfer.js'
 import { SCHEDULED_TASKS_DIR } from '../web/scheduled-tasks-io.js'
 
@@ -418,6 +418,27 @@ describe('the launch file of an overrides agent that an import replaces', () => 
     run()
     run()
     expect(existsSync(launch())).toBe(false)
+    expect(record()).toEqual(WAITS)
+  })
+
+  it('a Codex package in between does not lift the wait either', () => {
+    store({ regi: { ...OWNER, codexSandbox: 'full-access' } })
+    run({ agents: [agent('regi', CODEX)] })
+    expect(record()).toEqual({ ...CODEX, codexIdentity: 'seat', origin: 'import' })
+    expect(hasCodexTrace('regi', join(AGENTS_BASE_DIR, 'regi'))).toBe(false)
+    expect(warnings(run())).toContain("Engine boundary waits for the owner's confirmation: regi")
+    expect(record()).toEqual(WAITS)
+    expect(readAgentEngineConfig('regi')).toMatchObject({ engine: 'claude', pending: ['engine'] })
+  })
+
+  it.each([
+    ['a Codex record', { ...OWNER, codexIdentity: 'seat', codexSandbox: 'full-access' }],
+    ['a Claude record with only the sandbox waiting', { engine: 'claude', pending: ['codexSandbox'], origin: 'import' }],
+  ])('over %s it waits with no trace left', (_what, old) => {
+    rmSync(launch())
+    store({ regi: old })
+    expect(hasCodexTrace('regi', join(AGENTS_BASE_DIR, 'regi'))).toBe(false)
+    run()
     expect(record()).toEqual(WAITS)
   })
 

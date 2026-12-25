@@ -138,18 +138,22 @@ describe('agent bundle (C5)', () => {
     expect(importAgentBundle(pack(relayStage, 'carried'), { resolveDest: n => join(dest, n), boundaryPath: storePath() }).boundaryPending).toEqual(['engine'])
   })
 
-  // IMPORTLAUNCHFILE1224: both imports, each with a package of the plain Claude agent 'over', made before any Codex trace.
+  // IMPORTLAUNCHFILE1224: both imports, each with a package of the agent 'over' (a plain Claude one, or a Codex one that
+  // waits for nothing), made before any Codex trace.
+  const CODEX = { engine: 'codex', codexConfigDir: '/src/home', codexIdentity: 'seat', codexSandbox: 'relay' } as const
   const packed = {
-    single: () => {
+    single: (codex = false) => {
       const stage = mkdtempSync(join(sandbox, 'stage-'))
       mkdirSync(join(stage, 'agent'))
-      writeFileSync(join(stage, 'agent', 'agent-config.json'), JSON.stringify({ engine: 'claude' }))
+      writeFileSync(join(stage, 'agent', 'agent-config.json'), JSON.stringify(codex ? CODEX : { engine: 'claude' }))
       const bytes = pack(stage, 'over')
       return () => importAgentBundle(bytes, { overwrite: true, boundaryPath: storePath() }).boundaryPending
     },
-    all: () => {
+    all: (codex = false) => {
       const out = join(mkdtempSync(join(sandbox, 'stage-')), 'all.tar.gz')
+      if (codex) boundary.writeEngineBoundaryRecord('over', { ...CODEX, origin: 'api' }, storePath())
       exportAllAgentsBundle(out, ['over'])
+      if (codex) boundary.writeEngineBoundaryRecord('over', null, storePath())
       const bytes = readFileSync(out)
       return () => {
         const { imported } = importAllAgentsBundle(bytes, { overwrite: true, boundaryPath: storePath() })
@@ -186,6 +190,32 @@ describe('agent bundle (C5)', () => {
         expect(recordOfOver()).toEqual(WAITS)
         expect(readAgentEngineConfig('over')).toMatchObject({ engine: 'claude', pending: ['engine'] })
       }
+    })
+
+    it('a Codex package in between does not lift the wait either', () => {
+      const codex = packed[way](true)
+      launched()
+      boundary.writeEngineBoundaryRecord('over', { engine: 'codex', codexIdentity: 'overrides', codexSandbox: 'full-access', origin: 'api' }, storePath())
+      expect(codex()).toBeUndefined()
+      expect(recordOfOver()).toEqual({ ...CODEX, origin: 'import' })
+      expect(trace('over')).toBe(false)
+      expect(run()).toEqual(['engine'])
+      expect(recordOfOver()).toEqual(WAITS)
+      expect(readAgentEngineConfig('over')).toMatchObject({ engine: 'claude', pending: ['engine'] })
+    })
+
+    it('over a Codex record it waits with no trace left', () => {
+      boundary.writeEngineBoundaryRecord('over', { engine: 'codex', codexIdentity: 'seat', codexSandbox: 'full-access', origin: 'api' }, storePath())
+      expect(trace('over')).toBe(false)
+      expect(run()).toEqual(['engine'])
+      expect(recordOfOver()).toEqual(WAITS)
+    })
+
+    it('over a Claude record with only the sandbox waiting it waits too', () => {
+      boundary.writeEngineBoundaryRecord('over', { engine: 'claude', pending: ['codexSandbox'], origin: 'import' }, storePath())
+      expect(trace('over')).toBe(false)
+      expect(run()).toEqual(['engine'])
+      expect(recordOfOver()).toEqual(WAITS)
     })
 
     it('the trace is looked for before the old folder goes: an overrides file only in it is enough', () => {

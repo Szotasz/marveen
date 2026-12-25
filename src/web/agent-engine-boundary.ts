@@ -196,15 +196,16 @@ export function hasCodexTrace(name: string, agentFolder: string): boolean {
 
 /**
  * The record an import writes for `name`: the package's own one, or for a plain Claude agent (null) one that waits for
- * the owner, when a Codex agent ran here under this name or when the record it replaces waits already (an earlier
- * import removed the launch file that showed it). To be asked before anything of the replaced agent is removed. An
+ * the owner, when a Codex agent ran here under this name, or when the record it replaces is a Codex one or has any
+ * field waiting (no trace need be left by then). To be asked before anything of the replaced agent is removed. An
  * unreadable store stops the import.
  */
 export function importedRecord(name: string, agentFolder: string, record: BoundaryRecord | null, path: string = engineBoundaryPath()): BoundaryRecord | null {
   const store = readEngineBoundaryStore(path)
   if (!store.ok) throw new Error(`engine boundary store is unreadable, not overwriting it: ${path}`)
   if (record) return record
-  const waits = Object.hasOwn(store.agents, name) && store.agents[name].pending?.includes('engine')
+  const old = Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+  const waits = old !== undefined && (old.engine !== 'claude' || !!old.pending?.length)
   return waits || hasCodexTrace(name, agentFolder) ? { engine: 'claude', pending: ['engine'], origin: 'import' } : null
 }
 
