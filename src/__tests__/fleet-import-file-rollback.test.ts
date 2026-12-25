@@ -3,7 +3,7 @@
 // Run in a real temporary folder and on the real schema (':memory:'), with the errors forced.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
 const at = vi.hoisted(() => {
@@ -382,6 +382,25 @@ describe('a file that cannot be put back is named, and the others still go back'
       `ezért az ügynök lehet, hogy nem tudja olvasni őket: ${mcp} (régi tulajdonos: 54321:54321).`)
     expect(differences(before)).toEqual(NONE)
     expect(force.chowns).toEqual([[54321, 54321]])
+  })
+
+  it.each([
+    ['4755', false], ['2755', false], ['4755', true], ['2755', true],
+  ])('a %s file goes back with its content and plain rights (owner kept: %s)', (rights, ownerKept) => {
+    seed()
+    failInTransaction()
+    const rules = join(at.project, 'agents/regi/CLAUDE.md')
+    const old = readFileSync(rules, 'utf-8')
+    // A group this process is in, for the folder too: on macOS a new file has its folder's group.
+    const files = readdirSync(dirname(rules), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(dirname(rules), e.name))
+    for (const path of [dirname(rules), ...files]) chownSync(path, process.getuid!(), process.getgid!())
+    chmodSync(rules, parseInt(rights, 8))
+    expect((statSync(rules).mode & 0o7777).toString(8)).toBe(rights)
+    if (!ownerKept) force.foreignInode = lstatSync(rules).ino
+    expect(failure()).toContain(ownerKept ? UNCHANGED : PARTLY)
+    expect(readFileSync(rules, 'utf-8')).toBe(old)
+    expect((statSync(rules).mode & 0o7777).toString(8)).toBe('755')
+    expect(force.chowns).toEqual(ownerKept ? [] : [[54321, 54321]])
   })
 })
 

@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
@@ -377,6 +377,27 @@ describe('token provisioning (ensureAgentToken)', () => {
     expect(migrateAgentClaudeMdTokenRefs('zeta', base, main)).toBe(false)
     expect(lstatSync(join(base, 'zeta', 'CLAUDE.md')).isSymbolicLink()).toBe(true)
     expect(readFileSync(target, 'utf-8')).toBe(`$(cat ${main})`)
+  })
+
+  it.each([
+    ['4755', 'migrate'], ['2755', 'migrate'], ['4755', 'revert'], ['2755', 'revert'],
+  ])('a CLAUDE.md with the rights %s is rewritten with its plain rights (%s)', (rights, way) => {
+    const main = '/opt/y/store/.dashboard-token'
+    const own = agentTokenPath(AGENT, base)
+    const md = join(base, AGENT, 'CLAUDE.md')
+    const migrate = way === 'migrate'
+    const rewrite = migrate ? migrateAgentClaudeMdTokenRefs : revertAgentClaudeMdTokenRefs
+    const from = migrate ? main : own, to = migrate ? own : main
+    // Not mode(): that one leaves out what this is about.
+    const rightsNow = () => (lstatSync(md).mode & 0o7777).toString(8)
+    writeFileSync(md, `$(cat ${from})\n`)
+    // A group this process is in, for the folder too: on macOS a new file has its folder's group.
+    for (const path of [join(base, AGENT), md]) chownSync(path, process.getuid!(), process.getgid!())
+    chmodSync(md, parseInt(rights, 8))
+    expect(rightsNow()).toBe(rights)
+    expect(rewrite(AGENT, base, main)).toBe(true)
+    expect(readFileSync(md, 'utf-8')).toBe(`$(cat ${to})\n`)
+    expect(rightsNow()).toBe('755')
   })
 
   it('an agent token file holding a COPY of the main token is rotated, and ignored by the loader until then', () => {

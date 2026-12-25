@@ -35,7 +35,8 @@ function readBefore(path: string): Before {
   try {
     const st = fstatSync(fd)
     if (!st.isFile()) throw new Error(`${path} is not a regular file; refusing to overwrite it`)
-    return { kind: 'file', content: readFileSync(fd), mode: st.mode & 0o7777, uid: st.uid, gid: st.gid }
+    // Plain rights only.
+    return { kind: 'file', content: readFileSync(fd), mode: st.mode & 0o777, uid: st.uid, gid: st.gid }
   } finally { closeSync(fd) }
 }
 

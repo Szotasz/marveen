@@ -414,7 +414,7 @@ function anyAgentTokenRefRes(baseDir: string): RegExp[] {
 }
 
 // Rewrite a REGULAR CLAUDE.md through `edit`; a symlinked CLAUDE.md is left
-// alone rather than replaced by a copy, and the file mode is carried over.
+// alone rather than replaced by a copy, and the plain rights are carried over.
 // Idempotent: no write when nothing changes.
 function rewriteAgentClaudeMd(name: string, baseDir: string, edit: (text: string) => string): boolean {
   const mdPath = join(baseDir, name, 'CLAUDE.md')
@@ -425,7 +425,7 @@ function rewriteAgentClaudeMd(name: string, baseDir: string, edit: (text: string
       logger.warn({ name, mdPath }, 'agent token migration: CLAUDE.md is not a regular file; not rewriting it')
       return false
     }
-    mode = st.mode & 0o7777
+    mode = st.mode & 0o777
   } catch { return false }
   let existing: string
   try { existing = readFileSync(mdPath, 'utf-8') } catch { return false }
