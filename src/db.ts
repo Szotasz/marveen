@@ -2189,7 +2189,8 @@ export function initDatabase(dbPathOverride?: string): void {
   // AGENTCREATEPR3-1119: an approval posted to the owner's Gromzo app through mxd's decisions verbs. mxd_hash is the hash
   // mxd computed over the posted row (the one its consume is spent against); spec_hash is the approval's content hash the
   // posted row showed (the core decides against it, never the approval's current hash). state: pending (waiting for the owner's
-  // answer), consuming (the answer was approve and mxd's consume is under way), done, failed. A security table.
+  // answer), consuming (the answer was approve and mxd's consume is under way), done, failed. last_checked_seq is the
+  // watcher's rotation key (GROMZOWATCHROT1224): NULL = never checked. A security table.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_gromzo_posts (
       approval_id TEXT PRIMARY KEY,
@@ -2198,9 +2199,11 @@ export function initDatabase(dbPathOverride?: string): void {
       state TEXT NOT NULL,
       posted_at INTEGER NOT NULL,
       updated_at INTEGER,
-      note TEXT
+      note TEXT,
+      last_checked_seq INTEGER
     )
   `)
+  try { db.exec('ALTER TABLE approval_gromzo_posts ADD COLUMN last_checked_seq INTEGER') } catch { /* already exists */ }
   // APPROVALTGBOT1128: an agent_create approval the server posted with the SEPARATE approval bot (not the main bot, whose
   // updates belong to the channel plugin) into the owner's private Telegram chat, with two inline buttons. chat_id and
   // message_id name the posted message, so a click counts only on it; owner_user_id is a snapshot of
@@ -9508,7 +9511,7 @@ export function decideApprovalFromSlack(p: {
 
 // AGENTCREATEPR3-1119: the Gromzo approval rows (see the table's comment).
 /** category: the approval's category, joined from approvals (VOICEACTION1204; null when the approval row is gone). */
-export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null; category?: string | null; timeout_at?: number | null; approval_status?: string | null; approval_resolved_by?: string | null }
+export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null; last_checked_seq: number | null; category?: string | null; timeout_at?: number | null; approval_status?: string | null; approval_resolved_by?: string | null }
 export function recordApprovalGromzoPost(approvalId: string, mxdHash: string, specHash: string): boolean {
   return db.prepare('INSERT OR IGNORE INTO approval_gromzo_posts (approval_id, mxd_hash, spec_hash, state, posted_at) VALUES (?, ?, ?, ?, ?)')
     .run(approvalId, mxdHash, specHash, 'pending', Math.floor(Date.now() / 1000)).changes > 0
@@ -9522,14 +9525,26 @@ export const GROMZO_EXPIRED_WATCH_S = 8 * 24 * 3600
  *  before its timeout_at is expired too, Dani 6421956631; the live ones first). GROMZOWITHDRAW1220: a request decided
  *  outside Gromzo (approved or rejected) is read in the same window, so an answer on its card is never spent and said
  *  once; resolved_by tells the watcher why a request closed. A request with no timeout_at counts from its decision
- *  (GROMZOREJECTSILENT1220, Dani 105664). */
+ *  (GROMZOREJECTSILENT1220, Dani 105664).
+ *  GROMZOWATCHROT1224: one round of at most [limit] rows, the least recently checked first (never checked before any
+ *  checked one), then the oldest. A fifth of the round is kept for the closed requests, so many open ones never starve
+ *  them; what either side leaves free the other uses. With 50: n open rows are all reached within ceil(n / 40) rounds,
+ *  m closed ones within ceil(m / 10). */
 export function pendingApprovalGromzoPosts(limit = 50): ApprovalGromzoPost[] {
-  const now = Math.floor(Date.now() / 1000)
-  return db.prepare(`
+  const rows = (where: string, ...args: number[]) => db.prepare(`
     SELECT g.*, a.category AS category, a.timeout_at AS timeout_at, a.status AS approval_status, a.resolved_by AS approval_resolved_by FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
-    WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status IN ('timeout', 'approved', 'rejected') AND COALESCE(a.timeout_at, a.resolved_at) > ?))
-    ORDER BY (a.status = 'pending') DESC, g.posted_at ASC LIMIT ?
-  `).all(now - GROMZO_EXPIRED_WATCH_S, limit) as ApprovalGromzoPost[]
+    WHERE g.state = 'pending' AND ${where}
+    ORDER BY COALESCE(g.last_checked_seq, 0) ASC, g.posted_at ASC, g.rowid ASC LIMIT ?
+  `).all(...args, limit) as ApprovalGromzoPost[]
+  const open = rows("a.status = 'pending'")
+  const closed = rows("a.status IN ('timeout', 'approved', 'rejected') AND COALESCE(a.timeout_at, a.resolved_at) > ?", Math.floor(Date.now() / 1000) - GROMZO_EXPIRED_WATCH_S)
+  const closedTaken = Math.min(closed.length, Math.max(Math.floor(limit / 5), limit - open.length))
+  return [...open.slice(0, limit - closedTaken), ...closed.slice(0, closedTaken)]
+}
+/** GROMZOWATCHROT1224: the watcher took this row now (the rotation key of pendingApprovalGromzoPosts). A growing number,
+ *  not a time: a clock set back must not put the rows just checked ahead of the waiting ones (Dani 55386). */
+export function markApprovalGromzoPostChecked(approvalId: string): void {
+  db.prepare('UPDATE approval_gromzo_posts SET last_checked_seq = (SELECT COALESCE(MAX(last_checked_seq), 0) + 1 FROM approval_gromzo_posts) WHERE approval_id = ?').run(approvalId)
 }
 /** LATEREJECT1224: the cards of standing permissions that pendingApprovalGromzoPosts no longer reads: their request
  *  closed unanswered GROMZO_EXPIRED_WATCH_S ago, and no answer was read since. */
