@@ -2171,7 +2171,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // EGRESSDOMAINAPPROVE1206: the stored request behind an egress_domain approval (egress-domain-approval.ts). spec_json is
   // the canonical {domains, reason, requested_by} the owner was shown, content_hash its sha256 (equal to the approvals
   // row's). allowlist_before_sha / allowlist_after_sha: the egress allowlist's bytes the consumer read and wrote, set
-  // before the write, so the allowlist baseline knows that exact transition as the approved one. A security table.
+  // before the write, so the allowlist baseline knows that exact transition as the approved one. allowlist_used_at: when
+  // that transition was used up (the baseline matched it, or the write ended without it); a used pair matches nothing, so
+  // the same transition a second time alarms. A security table.
   db.exec(`
     CREATE TABLE IF NOT EXISTS egress_domain_specs (
       approval_id TEXT PRIMARY KEY,
@@ -2182,6 +2184,7 @@ export function initDatabase(dbPathOverride?: string): void {
       consumed_at INTEGER,
       allowlist_before_sha TEXT,
       allowlist_after_sha TEXT,
+      allowlist_used_at INTEGER,
       outcome TEXT,
       outcome_at INTEGER
     )

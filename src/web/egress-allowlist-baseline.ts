@@ -43,7 +43,10 @@ export interface BaselineResult {
   approved?: { approvalId: string; domains: string[] } | null
 }
 
-/** EGRESSDOMAINAPPROVE1206: the owner-approved request whose write is exactly this transition, or null. */
+/**
+ * EGRESSDOMAINAPPROVE1206: the owner-approved request whose write is exactly this transition, or null. A match uses the
+ * approval up: the same transition a second time is not approved.
+ */
 export type ApprovedChangeLookup = (previousSha: string, currentSha: string) => { approvalId: string; domains: string[] } | null
 
 function sha256(buf: Buffer): string {
@@ -120,6 +123,15 @@ export function checkEgressAllowlistBaseline(
   const prev = lastEntry(historyDir)
   if (prev && prev.sha === sha) return { sha, previous: prev.sha, recorded: false, report: null }
 
+  // EGRESSDOMAINAPPROVE1206: the server's own write of an owner-approved egress_domain request, recorded on its spec row
+  // (before -> after sha) before the write. Only that exact transition is quiet, once; the history entry is kept as for
+  // any. Looked up (and used up) BEFORE the entry is written: a check cut short in between alarms on the next one, while
+  // the other order would leave the pair usable for a later repeat.
+  let approved: BaselineResult['approved'] = null
+  if (prev && approvedChange) {
+    try { approved = approvedChange(prev.sha, sha) } catch { approved = null }
+  }
+
   mkdirSync(historyDir, { recursive: true })
   // The name sorts after the last entry even within the same millisecond (EGRESSDOMAINAPPROVE1206: the approved write
   // records right after a flush), or the next check would compare with the wrong "last" entry.
@@ -134,10 +146,6 @@ export function checkEgressAllowlistBaseline(
 
   if (!prev) return { sha, previous: null, recorded: true, report: null }
 
-  // EGRESSDOMAINAPPROVE1206: the server's own write of an owner-approved egress_domain request, recorded on its spec row
-  // (before -> after sha) before the write. Only that exact transition is quiet; the history entry is kept as for any.
-  let approved: BaselineResult['approved'] = null
-  try { approved = approvedChange ? approvedChange(prev.sha, sha) : null } catch { approved = null }
   if (approved) {
     logger.info({ approvalId: approved.approvalId, domains: approved.domains, sha: sha.slice(0, 12) }, 'egress-allowlist.json changed by an owner-approved egress_domain request')
     return { sha, previous: prev.sha, recorded: true, report: null, approved }

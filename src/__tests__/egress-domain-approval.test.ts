@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const h = vi.hoisted(() => {
@@ -49,7 +49,7 @@ const VENDOR = join(h.store, 'egress-vendor-hosts.json')
 const HISTORY = join(h.store, HISTORY_DIRNAME)
 const SUB = { kind: 'token', agent: 'samu', tokenAgent: 'samu' }
 const OWNER_SESSION = { kind: 'session', user: 'owner' }
-const REASON = 'A dentalsalon.hu árlistáját kell olvasnom a PM #2526 jegyhez'
+const REASON = 'A minta-bolt.hu árlistáját kell olvasnom a 1234-es jegyhez'
 const sha = (s: string | Buffer) => createHash('sha256').update(s).digest('hex')
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf-8')) as Record<string, unknown>
 const alarms = () => h.alerts.filter((a) => a.text.startsWith('[EGRESS-ALLOWLIST]'))
@@ -196,7 +196,7 @@ describe('5. a wrong domain or reason is never filed (400, no approval row)', ()
       expect(db.listApprovals({ limit: 10 })).toHaveLength(0)
     })
   }
-  for (const [what, reason] of [['missing', undefined], ['empty', '  '], ['two lines', 'a\nb'], ['too long', 'x'.repeat(301)], ['line separator', 'a b']] as Array<[string, unknown]>) {
+  for (const [what, reason] of [['missing', undefined], ['empty', '  '], ['two lines', 'a\nb'], ['too long', 'x'.repeat(301)], ['line separator', 'a b'], ['right-to-left override', 'a\u202eb'], ['zero-width space', 'a\u200bb']] as Array<[string, unknown]>) {
     it(`reason: ${what}`, async () => {
       const body = reason === undefined ? { domains: ['example.org'] } : { domains: ['example.org'], reason }
       expect((await call('POST', '/api/egress-domain-requests', body)).status).toBe(400)
@@ -310,14 +310,85 @@ describe('3b. the baseline stays loud for every change but the approved write it
     expect(alarms()).toHaveLength(1)
   })
 
-  it('only the exact recorded transition counts: the right "after" bytes from another "before" is no approved change', async () => {
+  /** A spec row as it stands between the consumer's sha stamp and the baseline's check: the pair is on it, unused. */
+  function openPair(id: string, before: string, after: string): void {
+    db.getDb().prepare('UPDATE egress_domain_specs SET allowlist_before_sha = ?, allowlist_after_sha = ?, allowlist_used_at = NULL, consumed_at = 1 WHERE approval_id = ?').run(before, after, id)
+  }
+  const check = () => checkEgressAllowlistBaseline(h.store, (t) => h.alerts.push({ to: 'marveen', text: t }), new Date(), egress.approvedAllowlistChange)
+
+  it('only the exact recorded transition counts, and it counts once', async () => {
     const r = await file(['example.org'])
     await approve(r.body.approvalId, r.body.contentHash)
-    const row = db.getDb().prepare('SELECT allowlist_before_sha, allowlist_after_sha FROM egress_domain_specs WHERE approval_id = ?').get(r.body.approvalId) as { allowlist_before_sha: string; allowlist_after_sha: string }
-    expect(row.allowlist_after_sha).toBe(sha(readFileSync(ALLOW)))
-    expect(egress.approvedAllowlistChange(row.allowlist_before_sha, row.allowlist_after_sha)?.approvalId).toBe(r.body.approvalId)
-    expect(egress.approvedAllowlistChange('0'.repeat(64), row.allowlist_after_sha)).toBeNull()
-    expect(egress.approvedAllowlistChange(row.allowlist_before_sha, '0'.repeat(64))).toBeNull()
+    const row = db.getDb().prepare('SELECT allowlist_before_sha b, allowlist_after_sha a, allowlist_used_at used FROM egress_domain_specs WHERE approval_id = ?').get(r.body.approvalId) as { b: string; a: string; used: number | null }
+    expect(row.a).toBe(sha(readFileSync(ALLOW)))
+    expect(row.used).not.toBeNull()
+    // the approved write itself used the pair up
+    expect(egress.approvedAllowlistChange(row.b, row.a)).toBeNull()
+    openPair(r.body.approvalId, row.b, row.a)
+    expect(egress.approvedAllowlistChange('0'.repeat(64), row.a)).toBeNull()
+    expect(egress.approvedAllowlistChange(row.b, '0'.repeat(64))).toBeNull()
+    // a wrong pair uses nothing up; the right one matches once
+    expect(egress.approvedAllowlistChange(row.b, row.a)?.approvalId).toBe(r.body.approvalId)
+    expect(egress.approvedAllowlistChange(row.b, row.a)).toBeNull()
+  })
+
+  it('the same approved transition a second time alarms: restored to the old bytes, then written again', async () => {
+    const before = readFileSync(ALLOW)
+    const r = await file(['example.org'])
+    await approve(r.body.approvalId, r.body.contentHash)
+    const after = readFileSync(ALLOW)
+    expect(alarms()).toHaveLength(0)
+    writeFileSync(ALLOW, before)
+    expect(check().report).toContain('CHANGED')
+    writeFileSync(ALLOW, after)
+    const again = check()
+    expect(again).toMatchObject({ previous: sha(before), sha: sha(after), recorded: true, approved: null })
+    expect(again.report).toContain('domains +example.org')
+    expect(alarms()).toHaveLength(2)
+  })
+
+  it('the pair is used up before the history entry is written: a check cut short in between alarms, it does not stay quiet', async () => {
+    const r = await file(['example.org'])
+    const before = readFileSync(ALLOW)
+    const after = Buffer.from(`${JSON.stringify({ ...readJson(ALLOW), domains: ['already.hu', 'example.org'] }, null, 2)}\n`)
+    openPair(r.body.approvalId, sha(before), sha(after))
+    writeFileSync(ALLOW, after)
+    const entries = readdirSync(HISTORY).length
+    let seen = -1
+    checkEgressAllowlistBaseline(h.store, () => {}, new Date(), (p, c) => { seen = readdirSync(HISTORY).length; return egress.approvedAllowlistChange(p, c) })
+    expect(seen).toBe(entries)
+  })
+
+  it('a write that fails leaves no usable pair: the same bytes written later by anyone else alarm', async () => {
+    const r = await file(['example.org'])
+    chmodSync(h.store, 0o500) // the lists stay readable, the atomic write cannot create its temp file
+    let status = 0
+    try { status = (await approve(r.body.approvalId, r.body.contentHash)).status } finally { chmodSync(h.store, 0o700) }
+    expect(status).toBe(500)
+    expect(egress.egressDomainOutcome(r.body.approvalId)).toMatch(/^failed:exception/)
+    const row = db.getDb().prepare('SELECT allowlist_before_sha b, allowlist_after_sha a FROM egress_domain_specs WHERE approval_id = ?').get(r.body.approvalId) as { b: string; a: string }
+    expect(row.b).toBe(sha(readFileSync(ALLOW)))
+    expect(egress.approvedAllowlistChange(row.b, row.a)).toBeNull()
+  })
+
+  it('a restart between the stamp and the write leaves no usable pair either', async () => {
+    const r = await file(['example.org'])
+    const after = `${JSON.stringify({ ...readJson(ALLOW), domains: ['already.hu', 'example.org'] }, null, 2)}\n`
+    openPair(r.body.approvalId, sha(readFileSync(ALLOW)), sha(after))
+    expect(egress.sweepEgressDomainOnStart()).toEqual({ consumed: 0, interrupted: 1 })
+    writeFileSync(ALLOW, after)
+    expect(check().report).toContain('domains +example.org')
+  })
+
+  it('a restart after the write but before the baseline saw it: the approved change is recorded without an alarm', async () => {
+    const r = await file(['example.org'])
+    const before = readFileSync(ALLOW)
+    const after = `${JSON.stringify({ ...readJson(ALLOW), domains: ['already.hu', 'example.org'] }, null, 2)}\n`
+    openPair(r.body.approvalId, sha(before), sha(after))
+    writeFileSync(ALLOW, after)
+    expect(egress.sweepEgressDomainOnStart()).toEqual({ consumed: 0, interrupted: 1 })
+    expect(alarms()).toHaveLength(0)
+    expect(check()).toMatchObject({ recorded: false, sha: sha(after) })
   })
 })
 
@@ -343,6 +414,11 @@ describe('4. only the owner decides: no self-approval by API, by a born-approved
     const born = await call('POST', '/api/approvals', { agent_id: 'marveen', category: 'egress_domain', action_description: 'x', owner_approved_message_id: 1234 }, OWNER_SESSION, 'marveen')
     expect(born.status).toBe(403)
     expect(db.listApprovals({ limit: 10 })).toHaveLength(0)
+  })
+
+  it('the category sits in both lists: a decision must carry the hash shown, and only the server consumes it', () => {
+    expect(db.HASH_BOUND_APPROVAL_CATEGORIES.has('egress_domain')).toBe(true)
+    expect(db.SERVER_CONSUMED_CATEGORIES).toContain('egress_domain')
   })
 
   it('no agent can consume it through the generic consume (the server consumes it), and a delegated approver is never in scope', async () => {

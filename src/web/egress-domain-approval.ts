@@ -15,8 +15,8 @@
 //   3. The allowlist baseline (egress-allowlist-baseline.ts) reports every change of the allowlist to the main agent as
 //      an alarm. A change this consumer wrote is recorded by its before and after sha256 on the spec row BEFORE the
 //      write; the baseline treats exactly that transition (the last recorded bytes -> the bytes written here) as the
-//      approved change and raises no alarm. Any other byte, before or after, still alarms. Pending unrecorded changes
-//      are flushed (recorded and alarmed) before the read, so an approval never launders a change made in between.
+//      approved change and raises no alarm, once: the match uses the pair up, so a later repeat of the same transition
+//      alarms. Any other byte, before or after, still alarms. Pending unrecorded changes are flushed (recorded and alarmed) before the read, so an approval never launders a change made in between.
 //   4. sweepEgressDomainOnStart: an approval decided while the consumer could not run is consumed now; one consumed
 //      without an outcome is alerted, never re-run.
 // Who decides: the owner only. The approval bot's button (approval-telegram-bot.ts) or the dashboard with the owner's
@@ -92,8 +92,8 @@ export function egressDomainProblem(d: unknown): string | null {
 export function egressReasonProblem(r: unknown): string | null {
   if (typeof r !== 'string' || !r.trim()) return 'reason is required'
   if (r.trim().length > EGRESS_DOMAIN_REASON_MAX) return `reason is over ${EGRESS_DOMAIN_REASON_MAX} characters`
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(r.trim())) return 'reason must be one line of text (no line break or control character)'
+  // Cc control, Cf format (bidi controls, zero-width characters), Zl/Zp separators: the owner must see what was written.
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(r.trim())) return 'reason must be one line of text (no line break, control or invisible character)'
   return null
 }
 
@@ -262,6 +262,21 @@ function addTo(obj: ListFile, domains: string[], notes: Array<{ key: string; not
 export interface ApplyDeps { paths: EgressPaths; now: () => Date; owner: () => string; report: (text: string) => void }
 const defaultApplyDeps = (): ApplyDeps => ({ paths: defaultPaths(), now: () => new Date(), owner: () => OWNER_NAME, report: queueAllowlistReport })
 
+/**
+ * The end of the approved write: the baseline records the new bytes now (no alarm: the transition is on the spec row),
+ * and the pair is used up whether or not it matched, so a write that never landed leaves nothing to match later.
+ */
+function settleAllowlistWrite(approvalId: string, deps: Pick<ApplyDeps, 'paths' | 'report'>): void {
+  try {
+    checkEgressAllowlistBaseline(deps.paths.storeDir, deps.report, new Date(), approvedAllowlistChange)
+  } catch (err) {
+    logger.error({ approvalId, err: err instanceof Error ? err.message : String(err) }, 'egress_domain: the allowlist baseline check failed; the watcher will report the change')
+  } finally {
+    getDb().prepare('UPDATE egress_domain_specs SET allowlist_used_at = ? WHERE approval_id = ? AND allowlist_used_at IS NULL')
+      .run(Math.floor(Date.now() / 1000), approvalId)
+  }
+}
+
 /** Writes the approved domains into both lists. Exported for the tests; the consumer is the production caller. */
 export function applyEgressDomains(approvalId: string, spec: EgressDomainSpec, resolvedBy: string | null, deps: ApplyDeps = defaultApplyDeps()): string {
   const now = deps.now()
@@ -280,28 +295,36 @@ export function applyEgressDomains(approvalId: string, spec: EgressDomainSpec, r
   // Recorded before the write: the baseline check that sees the new bytes must find them here.
   getDb().prepare('UPDATE egress_domain_specs SET allowlist_before_sha = ?, allowlist_after_sha = ? WHERE approval_id = ?')
     .run(beforeSha, sha256(Buffer.from(allowText, 'utf-8')), approvalId)
-  atomicWriteFileSync(allowlistPath(deps.paths), allowText, allow.mode !== undefined ? { mode: allow.mode } : {})
+  try {
+    atomicWriteFileSync(allowlistPath(deps.paths), allowText, allow.mode !== undefined ? { mode: allow.mode } : {})
+  } finally {
+    settleAllowlistWrite(approvalId, deps)
+  }
   try {
     atomicWriteFileSync(vendorPath(deps.paths), listText(vendor.obj), vendor.mode !== undefined ? { mode: vendor.mode } : {})
   } catch (err) {
     logger.error({ approvalId, err: err instanceof Error ? err.message : String(err) }, 'egress_domain: the WebFetch list is written, the Bash list is NOT')
     return 'failed:vendor_hosts_write'
   }
-  // The baseline records the approved bytes now (no alarm: the transition is on the spec row).
-  checkEgressAllowlistBaseline(deps.paths.storeDir, deps.report, new Date(), approvedAllowlistChange)
   return 'applied'
 }
 
 /**
  * The approved transition of the allowlist the baseline saw (previous recorded sha -> current sha), or null. Only a
  * row this consumer stamped matches, and only the exact pair: any other byte before or after is no approved change.
+ * One use: the lookup IS the use (one UPDATE), so the same pair a second time (the approved bytes put back after a
+ * restore, say) finds nothing and alarms.
  */
 export function approvedAllowlistChange(previousSha: string, currentSha: string): { approvalId: string; domains: string[] } | null {
   const row = getDb().prepare(`
-    SELECT approval_id, spec_json FROM egress_domain_specs
-    WHERE consumed_at IS NOT NULL AND allowlist_before_sha = ? AND allowlist_after_sha = ?
-    ORDER BY consumed_at DESC LIMIT 1
-  `).get(previousSha, currentSha) as { approval_id: string; spec_json: string } | undefined
+    UPDATE egress_domain_specs SET allowlist_used_at = ?
+    WHERE approval_id = (
+      SELECT approval_id FROM egress_domain_specs
+      WHERE consumed_at IS NOT NULL AND allowlist_used_at IS NULL AND allowlist_before_sha = ? AND allowlist_after_sha = ?
+      ORDER BY consumed_at DESC LIMIT 1
+    )
+    RETURNING approval_id, spec_json
+  `).get(Math.floor(Date.now() / 1000), previousSha, currentSha) as { approval_id: string; spec_json: string } | undefined
   if (!row) return null
   const spec = parseSpec(row.spec_json)
   return spec ? { approvalId: row.approval_id, domains: spec.domains } : null
@@ -358,6 +381,7 @@ export function sweepEgressDomainOnStart(): { consumed: number; interrupted: num
   `).all(EGRESS_DOMAIN_CATEGORY) as Approval[]
   const interrupted = db.prepare('SELECT approval_id FROM egress_domain_specs WHERE consumed_at IS NOT NULL AND outcome IS NULL').all() as Array<{ approval_id: string }>
   for (const r of interrupted) {
+    settleAllowlistWrite(r.approval_id, defaultApplyDeps())
     setOutcome(r.approval_id, 'interrupted')
     alertMain(`Az egress_domain jóváhagyott kérése (${r.approval_id}) a fogyasztás után megszakadt (újraindulás). Nem futtatom újra: nézd meg a két listát, és ha kell, kérd újra.`)
   }

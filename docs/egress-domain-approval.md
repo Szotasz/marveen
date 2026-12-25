@@ -37,7 +37,9 @@ de már nem kell hozzá terminál.
 
 A figyelő továbbra is minden változást elment a history-ba. A jóváhagyott írásra nem riaszt: a fogyasztó
 az írás ELŐTT a kérés sorára jegyzi a fájl előtte és utána sha256-ját, és a figyelő csak ezt a pontos
-átmenetet tekinti jóváhagyottnak. Ha a fájl a jóváhagyás előtt rögzítetlenül megváltozott, a fogyasztó az
+átmenetet tekinti jóváhagyottnak, egyszer. Az egyezés felhasználja a párt (`allowlist_used_at`), ezért ugyanaz az
+átmenet másodszor (például visszaállítás után újra beírva) már riaszt. Ha az írás elmarad vagy megszakad, a pár akkor
+is lezárul, és később semmivel nem egyezik. Ha a fájl a jóváhagyás előtt rögzítetlenül megváltozott, a fogyasztó az
 olvasás előtt riasztással rögzíti azt a változást. A jóváhagyott írás így nem mossa bele a saját változásába.
 Minden más változás, előtte és utána is, ugyanúgy riaszt, mint eddig.
 
