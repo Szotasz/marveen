@@ -240,7 +240,11 @@ describe('review fixes', () => {
     expect(ci('cat ~/.Aws/Credentials')).toContain('aws')
     expect(ci('cat ~/.Claude.JSON')).toContain('claude-json')
     expect(ci(`cat ${root}/STORE/Vault.json`)).toContain('store-vault')
-    expect(ci('cat ../../.ENV')).toContain('env')
+    // env is a file-name rule, so it needs the file to exist: only a case-insensitive filesystem opens the fixture's
+    // .env as .ENV. On a case-sensitive one (the Linux runner) there is no such file, and no finding is the right answer.
+    const envCi = ci('cat ../../.ENV')
+    if (existsSync(join(root, '.ENV'))) expect(envCi).toContain('env')
+    else expect(envCi).toEqual([])
     // ... and the dashboard token stays free in any case.
     expect(ci(`cat ${root}/store/.Dashboard-Token`)).toEqual([])
     // A case-sensitive filesystem (Linux) compares exactly: ~/.SSH is another directory there. (A file
