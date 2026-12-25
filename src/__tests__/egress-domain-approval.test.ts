@@ -496,7 +496,7 @@ describe('5. one use, and it expires', () => {
 
 describe('the domain rule itself', () => {
   it('accepts ordinary and deep domains, refuses the rest', () => {
-    for (const ok of ['example.org', 'api.example.net', 'xn--bcsi-5qa.hu', 'a-b.co.uk', 'dentalsalon.hu']) expect([ok, egress.egressDomainProblem(ok)]).toEqual([ok, null])
+    for (const ok of ['example.org', 'api.example.net', 'xn--bcsi-5qa.hu', 'a-b.co.uk', 'minta-bolt.hu']) expect([ok, egress.egressDomainProblem(ok)]).toEqual([ok, null])
     for (const no of ['*.x.org', 'org', '10.0.0.1', 'co.uk', 'org.hu', 'EXAMPLE.org', 'ex ample.org', 'example.org.', '-a.org']) expect(egress.egressDomainProblem(no)).not.toBeNull()
     for (const suffix of ['github.io', 'workers.dev', 'vercel.app', 's3.amazonaws.com', 'blob.core.windows.net', 'ngrok-free.app']) {
       expect(egress.egressDomainProblem(suffix)).toMatch(/shared-hosting suffix/)
