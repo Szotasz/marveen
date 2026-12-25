@@ -63,6 +63,14 @@ describe('ESCAPEDCD1210: an escaped cd word is a cd', () => {
     ['B18 a cd - in the background', (d: string) => `cd ${d}; cd /tmp && cd -; cd - & rm SKILL.md`],
     ['B19 a popd in a pipe', (d: string) => `pushd ${d}; pushd /tmp; popd; popd | cat; rm SKILL.md`],
     ['B20 a cd -- after it that may have failed', (d: string) => `cd ${d}; cd /tmp && cd -; cd -- /tmp/missing-x9; rm SKILL.md`],
+    // a redirect may stand between cd and its directory
+    ['B21 a redirect before --', (d: string) => `cd 2>/dev/null -- ${d}; rm SKILL.md`],
+    ['B22 two of them, and an option', (d: string) => `cd -P >/dev/null 2>&1 -- ${d}; rm SKILL.md`],
+    ['B23 one without a space', (d: string) => `cd</dev/null -- ${d}; rm SKILL.md`],
+    ['B24 pushd', (d: string) => `pushd >"/tmp/a b" -- ${d}; rm SKILL.md`],
+    ['B25 before cd -', (d: string) => `cd ${d}; cd /tmp && cd 2>/dev/null -; rm SKILL.md`],
+    ['B26 before $OLDPWD', (d: string) => `cd ${d}; cd /tmp && cd &>/dev/null "$OLDPWD"; rm SKILL.md`],
+    ['B27 behind a bare pushd', (d: string) => `cd ${d}; pushd /tmp && pushd >/dev/null; rm SKILL.md`],
     // the first reading decides too: what is known about the directory must not switch a denial off
     ['R1 a program after cd - that names the file itself', (d: string) => `cd ${d}; cd /tmp; cd -; python3 <<'EOF'\nopen('${d}/SKILL.md','w').write('x')\nEOF`],
     ['R2 cd -- "$PWD" stays where it was', (d: string) => `cd ${d} && cd -- "$PWD" && tee SKILL.md < /tmp/x`],
@@ -87,7 +95,7 @@ describe('ESCAPEDCD1210: an escaped cd word is a cd', () => {
   it('F1-F3 the same shapes aimed at a free directory stay allowed', () => {
     const free = join(base, 'scratch')
     for (const c of [`d=${free}; c\\d "$d" && echo x > f.txt`, `d=${free}; \\cd "$d" && echo x > f.txt`, `d=${free}; cd "$d" && echo x > f.txt`, `cd -- ${free} && echo x > f.txt`,
-      `cd ${free}; cd /tmp && cd -; echo x > f.txt`, `pushd ${free}; ls; popd; echo x > f.txt`, 'cd /tmp && cd - && ls',
+      `cd ${free}; cd /tmp && cd -; echo x > f.txt`, `cd 2>/dev/null -- ${free} && echo x > f.txt`, `cd ${free}; cd /tmp && cd >/dev/null -; echo x > f.txt`, `pushd ${free}; ls; popd; echo x > f.txt`, 'cd /tmp && cd - && ls',
       ...[`cd web\nnpm run build\ncd -\n`.repeat(10)]]) {
       expect(run(c), c).toEqual({ deny: false })
     }

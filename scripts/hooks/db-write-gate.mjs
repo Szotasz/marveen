@@ -2877,7 +2877,11 @@ function literalCdSegments(cmd, segs, cdBack = false) {
 // CDBACK1224: `cd -`, `cd "$OLDPWD"`, `cd ~-` and `popd` go back to a directory the command left, and `cd -- DIR` is `cd DIR`.
 // moveCwd knows none of these (the directory is unknown after them), so installFileDeny judges such a command a second time,
 // with the move written out. A second reading, not a better first one: a hit more can also switch an exemption on.
-const CD_BACK_RX = /(?:^|[\s;&|(`{])(?:popd(?![\w.-])|pushd\s*(?:$|[;&|)\n])|(?:cd|pushd)(?:\s+-[LPe@]+)*\s+["']?(?:--?(?=["']?(?:$|[\s;&|)}`]))|~-|\$\{?OLDPWD))/
+// What may stand before the directory: options, and redirects (`cd 2>/dev/null -- DIR`), which bash takes out wherever they are.
+const CD_GAP = /(?:\s+-[LPe@]+|(?:\s+(?:\d+|\{\w+\})?)?(?:&>>?|<<<?|<>|>>|[<>][&|]?)\s*(?:\\[^]|"[^"]*"|'[^']*'|[^\s;&|<>"'\\])+)*/.source
+const CD_BACK_RX = new RegExp('(?:^|[\\s;&|(`{])(?:popd(?![\\w.-])|pushd' + CD_GAP + '\\s*(?:$|[;&|)\\n])|(?:cd|pushd)' + CD_GAP +
+  '\\s+["\']?(?:--?(?=["\']?(?:$|[\\s;&|)}`]))|~-|\\$\\{?OLDPWD))')
+const CD_DASHES_RX = new RegExp('^(\\s*\\S+' + CD_GAP + ')\\s+--\\s+')
 function cdWrittenOut(own, sep, ctx) {
   const words = shellWords(String(own ?? '').trim())
   const name = words?.[0]?.value
@@ -2899,7 +2903,7 @@ function cdWrittenOut(own, sep, ctx) {
   // read as a move that worked: the first reading has the one that failed, and a second directory doubles every check after it.
   // In a pipe or in the background it moves a child only, so those separators stay
   if (to && !to.includes("'")) return [`cd '${to}'`, /^(?:\|&?|&)$/.test(sep) ? sep : '&&']
-  return [String(own).replace(/^(\s*\S+(?:\s+-[LPe@]+)*)\s+--\s+/, '$1 '), sep]
+  return [String(own).replace(CD_DASHES_RX, '$1 '), sep]
 }
 
 // INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
