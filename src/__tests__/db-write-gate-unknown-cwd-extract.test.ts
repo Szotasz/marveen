@@ -460,6 +460,61 @@ describe('UNKCWDEXTRACT1121 round 3 X3: an extract to stdout writes no file; a l
   })
 })
 
+describe('GATEUNZIPFLAG1225: unzip options count only where unzip reads them', () => {
+  // RED on the base, every row. Mutants: the stop at the archive name, the unread-option rule, the value skip (-P; -O and -I), the attached value.
+  it.each([
+    ['Z1', "unzip -o /tmp/a.zip '*' -p"],
+    ['Z2', 'unzip /tmp/a.zip -p'],
+    ['Z3', "unzip -o /tmp/a.zip '*' -c"],
+    ['Z4', 'unzip /tmp/a.zip -c'],
+    ['Z5', 'unzip /tmp/a.zip -qp'],
+    ['Z6', 'unzip -p --p /tmp/a.zip'],
+    ['Z7', 'unzip -c --c /tmp/a.zip'],
+    ['Z8', 'unzip -P -p /tmp/a.zip'],
+    ['Z9', 'unzip -oP -p /tmp/a.zip'],
+    ['Z10', 'unzip -Pp /tmp/a.zip'],
+    ['Z11', 'unzip -P -d /tmp/a.zip'],
+    ['Z12', 'unzip $O -p /tmp/a.zip'],
+    ['Z14', 'unzip -O -p /tmp/a.zip'],
+    ['Z15', 'unzip -I -p /tmp/a.zip'],
+    ['Z16', 'unzip -O -d /tmp/a.zip'],
+    ['Z17', 'unzip -I -d /tmp/a.zip'],
+    ['Z18', 'unzip -oO -p /tmp/a.zip'],
+    ['Z19', 'unzip -Op /tmp/a.zip'],
+    ['Z20', 'unzip -Ip /tmp/a.zip'],
+  ])('%s is denied after an unknown cd and in the install, for a sub-agent and the main agent', (_n, c) => {
+    for (const cmd of [`cd "$X" && ${c}`, `cd ${root} && ${c}`, `cd ${root}/scripts && ${c}`]) {
+      for (const v of both(cmd)) expect(v, cmd).toMatchObject({ deny: true })
+    }
+  })
+  it('Z13 the same inside $(...) is denied', () => {
+    const c = 'echo "$(unzip -o /tmp/a.zip x -p)"'
+    for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+  })
+  // INVARIANTS (green on the base and after): what only reads stays open.
+  it.each([
+    ['Y1', 'unzip -p /tmp/a.zip member | head -3'],
+    ['Y2', 'unzip -qp /tmp/a.zip member'],
+    ['Y3', 'unzip -q -p /tmp/a.zip member'],
+    ['Y4', 'unzip -c /tmp/a.zip member'],
+    ['Y5', 'unzip -P secret -p /tmp/a.zip member'],
+    ['Y6', 'unzip -Ps3cret -p /tmp/a.zip member'],
+    ['Y7', 'unzip -pP secret /tmp/a.zip member'],
+    ['Y8', 'unzip -p $A $d'],
+    ['Y9', 'unzip -p /tmp/a.zip -x member'],
+    ['Y10', 'echo $(unzip -p /tmp/a.zip member | wc -l)'],
+    ['Y12', 'unzip -O CP852 -p /tmp/a.zip member'],
+    ['Y13', 'unzip -I UTF-8 -p /tmp/a.zip member'],
+  ])('%s passes for a sub-agent and the main agent', (_n, c) => {
+    for (const cmd of [c, `cd "$X" && ${c}`]) for (const v of both(cmd)) expect(v, cmd).toEqual(PASS)
+  })
+  it('Y11 an absolute target outside the install passes, wherever -d stands', () => {
+    for (const c of [`unzip /tmp/a.zip -d ${sp}/ctx`, `unzip -d ${sp}/ctx /tmp/a.zip`, `unzip -P secret /tmp/a.zip -d ${sp}/ctx`]) {
+      for (const v of both(`cd "$X" && ${c}`)) expect(v, c).toEqual(PASS)
+    }
+  })
+})
+
 // A command named like an Object.prototype key (toString, constructor) found an inherited "entry" in the extract table,
 // and the gate crashed into a fail-closed deny of a harmless command (measured on a fleet corpus: `cd ... && grep
 // "a\|toString" f` read toString as a command). RED on the base: TypeError, EXTRACT_DIR_FLAGS[name] is not iterable.
