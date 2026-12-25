@@ -118,6 +118,16 @@ function agent(name: string, runAsUser: string | null): void {
   writeFileSync(join(own(name), 'agent-config.json'), JSON.stringify(runAsUser ? { runAsUser } : {}))
   writeFileSync(file(name), CONTENT, { mode: 0o600 })
 }
+/** Swaps a folder for a link to `target`, and takes the new file along: the rename finds it there, so it would replace
+ *  the target's list. Without that the rename fails by itself, and a missing recheck would go unseen. */
+function swapForLink(dir: string, target: string): void {
+  const moved = join(ROOT, 'outside', 'moved')
+  renameSync(dir, moved)
+  const made = readdirSync(moved).filter((name) => name.endsWith('.tmp'))
+  expect(made).toHaveLength(1)
+  renameSync(join(moved, made[0]), join(target, made[0]))
+  symlinkSync(target, dir)
+}
 /** Every entry under a dir with its rights and content: equal before and after means nothing was written. */
 function snapshot(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -306,10 +316,13 @@ describe('a per-user agent, the dashboard is root', () => {
     expect(snapshot(ROOT)).toEqual(before)
   })
   it('a folder swapped for a link while the file is made: nothing goes through the link', () => {
-    mkdirSync(join(ROOT, 'outside', 'target'))
-    h.chown = () => { renameSync(own('svc'), join(ROOT, 'outside', 'moved')); symlinkSync(join(ROOT, 'outside', 'target'), own('svc')) }
-    expect(() => writeAgentMcpFile(file('svc'), '{}')).toThrow('svc')
-    expect(readdirSync(join(ROOT, 'outside', 'target'))).toEqual([])
+    const target = join(ROOT, 'outside', 'target')
+    mkdirSync(target)
+    writeFileSync(join(target, LIST), 'the list of another folder')
+    h.chown = () => { swapForLink(own('svc'), target) }
+    expect(() => writeAgentMcpFile(file('svc'), '{}')).toThrow('of agent svc')
+    expect(readFileSync(join(target, LIST), 'utf-8')).toBe('the list of another folder')
+    expect(readdirSync(target)).toEqual([LIST])
     expect(readFileSync(join(ROOT, 'outside', 'moved', LIST), 'utf-8')).toBe(CONTENT)
   })
 })
@@ -566,7 +579,7 @@ describe('an agent in the Codex box', () => {
     const target = join(ROOT, 'outside', 'target')
     mkdirSync(target)
     writeFileSync(join(target, LIST), MARKED)
-    h.made = () => { renameSync(project, join(ROOT, 'outside', 'moved')); symlinkSync(target, project) }
+    h.made = () => { swapForLink(project, target) }
     expect(() => writeAgentMcpFile(join(project, LIST), '{}')).toThrow('of agent svc')
     expect(h.made).toBeNull()
     expect(readFileSync(join(target, LIST), 'utf-8')).toBe(MARKED)
