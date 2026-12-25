@@ -3,7 +3,7 @@
 // Run in a real temporary folder and on the real schema (':memory:'), with the errors forced.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
 const at = vi.hoisted(() => {
@@ -113,8 +113,9 @@ vi.mock('../logger.js', () => {
 })
 
 import { getDb, initDatabase } from '../db.js'
-import { AGENTS_BASE_DIR } from '../web/agent-config.js'
-import { engineBoundaryPath } from '../web/agent-engine-boundary.js'
+import { AGENTS_BASE_DIR, readAgentEngineConfig } from '../web/agent-config.js'
+import { codexLaunchFilePath, codexRelayDir } from '../web/agent-engine.js'
+import { engineBoundaryPath, hasCodexTrace, readEngineBoundaryStore } from '../web/agent-engine-boundary.js'
 import { importFleet } from '../web/fleet-transfer.js'
 import { SCHEDULED_TASKS_DIR } from '../web/scheduled-tasks-io.js'
 
@@ -381,5 +382,103 @@ describe('a file that cannot be put back is named, and the others still go back'
       `ezért az ügynök lehet, hogy nem tudja olvasni őket: ${mcp} (régi tulajdonos: 54321:54321).`)
     expect(differences(before)).toEqual(NONE)
     expect(force.chowns).toEqual([[54321, 54321]])
+  })
+})
+
+describe('the launch file of an overrides agent that an import replaces', () => {
+  const launch = () => codexLaunchFilePath('regi')
+  const OWNER = { engine: 'codex', codexConfigDir: '/old/home', codexIdentity: 'overrides', codexSandbox: 'relay', origin: 'api' }
+  const WAITS = { engine: 'claude', pending: ['engine'], origin: 'import' }
+  const store = (agents: Record<string, unknown>) => put(engineBoundaryPath(), JSON.stringify({ version: 1, agents }), 0o600)
+  const record = (name = 'regi') => {
+    const s = readEngineBoundaryStore()
+    if (!s.ok) throw new Error('the boundary store is unreadable')
+    return s.agents[name]
+  }
+  const warnings = (result: unknown) => ((result as { warnings?: string[] }).warnings ?? []).join('\n')
+  beforeEach(() => {
+    seed()
+    store({ regi: OWNER })
+    put(launch(), 'sandbox_mode="workspace-write"\n', 0o600)
+    expect(launch().startsWith(`${at.root}/`)).toBe(true)
+  })
+
+  it('goes with an import of a plain Claude agent, which then waits for the owner', () => {
+    expect(warnings(run())).toContain("Engine boundary waits for the owner's confirmation: regi")
+    expect(existsSync(launch())).toBe(false)
+    expect(record()).toEqual(WAITS)
+    // What the start asks: a pending field refuses it.
+    expect(readAgentEngineConfig('regi')).toMatchObject({ engine: 'claude', pending: ['engine'] })
+    // An agent that never ran Codex here waits for nobody.
+    expect(record('uj')).toBeUndefined()
+    expect(readAgentEngineConfig('uj').pending).toBeUndefined()
+  })
+
+  it('a second import does not lift the wait, though no trace is left by then', () => {
+    run()
+    run()
+    expect(existsSync(launch())).toBe(false)
+    expect(record()).toEqual(WAITS)
+  })
+
+  it('a Codex package in between does not lift the wait either', () => {
+    store({ regi: { ...OWNER, codexSandbox: 'full-access' } })
+    run({ agents: [agent('regi', CODEX)] })
+    expect(record()).toEqual({ ...CODEX, codexIdentity: 'seat', origin: 'import' })
+    expect(hasCodexTrace('regi', join(AGENTS_BASE_DIR, 'regi'))).toBe(false)
+    expect(warnings(run())).toContain("Engine boundary waits for the owner's confirmation: regi")
+    expect(record()).toEqual(WAITS)
+    expect(readAgentEngineConfig('regi')).toMatchObject({ engine: 'claude', pending: ['engine'] })
+  })
+
+  it.each([
+    ['a Codex record', { ...OWNER, codexIdentity: 'seat', codexSandbox: 'full-access' }],
+    ['a Claude record with only the sandbox waiting', { engine: 'claude', pending: ['codexSandbox'], origin: 'import' }],
+  ])('over %s it waits with no trace left', (_what, old) => {
+    rmSync(launch())
+    store({ regi: old })
+    expect(hasCodexTrace('regi', join(AGENTS_BASE_DIR, 'regi'))).toBe(false)
+    run()
+    expect(record()).toEqual(WAITS)
+  })
+
+  it('once the owner confirmed Claude, an import asks nothing more', () => {
+    rmSync(launch())
+    store({ regi: { engine: 'claude', origin: 'api' } })
+    run()
+    expect(record()).toBeUndefined()
+    expect(readAgentEngineConfig('regi').pending).toBeUndefined()
+  })
+
+  it('a relay spool alone makes it wait too, and the import leaves the spool', () => {
+    rmSync(launch())
+    mkdirSync(codexRelayDir('regi'), { recursive: true })
+    run()
+    expect(record()).toEqual(WAITS)
+    expect(existsSync(codexRelayDir('regi'))).toBe(true)
+  })
+
+  it('goes with an import of a Codex agent, whose own record is kept as the package gives it', () => {
+    run({ agents: [agent('regi', CODEX)] })
+    expect(existsSync(launch())).toBe(false)
+    expect(record()).toEqual({ ...CODEX, codexIdentity: 'seat', origin: 'import' })
+  })
+
+  it('a link in its place is removed, not followed', () => {
+    const behind = join(at.root, 'behind')
+    put(behind, 'kept', 0o644)
+    rmSync(launch())
+    symlinkSync(behind, launch())
+    run()
+    expect(lstatSync(launch(), { throwIfNoEntry: false })).toBeUndefined()
+    expect(readFileSync(behind, 'utf-8')).toBe('kept')
+  })
+
+  it('a failed import puts it back with its mode, and the old record too', () => {
+    failAtCommit()
+    const before = tree()
+    expect(failure()).toBe(`FOREIGN KEY constraint failed -- ${UNCHANGED}`)
+    expect(differences(before)).toEqual(NONE)
+    expect(record()).toEqual(OWNER)
   })
 })
