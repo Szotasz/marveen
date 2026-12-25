@@ -123,6 +123,7 @@ describe('menuRecoveryOnUsageLimit', () => {
   it.each([
     "You've hit your weekly limit · resets Dec 5, 6am (UTC)",
     "You've hit your session limit · resets 6:20pm (UTC)",
+    "You've hit your 5-hour limit · resets 10:30am (UTC)",
     BANNER,
   ])('a menu under "%s" keeps the Escape and drops the alert', (line) => {
     const p = menuPane(line)

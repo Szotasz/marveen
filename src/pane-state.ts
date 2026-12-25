@@ -1192,7 +1192,7 @@ export function permissionPromptSummary(pane: string): PermissionPromptSummary |
 // resets 6:20pm" there, and an agent can quote a banner in a reply. The
 // "has reset" forms ("Usage limit reset · continuing automatically") and the
 // "approaching" warning are not a wall, and neither regex below matches them.
-const QUOTA_WALL_RX = /\busage limit reached\b|\bhit (?:your|the) (?:session|usage|weekly) limit\b|\b(?:session|weekly|\d+-hour) limit reached\b/i
+const QUOTA_WALL_RX = /\busage limit reached\b|\bhit (?:your|the) (?:session|usage|weekly|\d+-hour) limit\b|\b(?:session|weekly|\d+-hour) limit reached\b/i
 // "limit resets 6:20pm", "resets at 2am", "continuing automatically at 7:40pm":
 // the time is whatever the CLI printed, up to the next · separator or the line
 // end. A real one is short ("Sep 28, 5pm (UTC)" is 17 characters); anything
