@@ -172,7 +172,7 @@ Ezért a deploy-blokkerek mindig a userre várnak. Mitigation:
 
 **Sub-agent restart via dashboard API**:
 1. `tmux kill-session -t agent-<name>` (megöli a stuck session-t)
-2. `bash scripts/marveen-api.sh agent-restart <name>` → `{"ok":true}` válasz
+2. `bash scripts/marveen-api.sh agent-restart <name>` → `{"ok":true}` válasz. A szándékosan leállított ágens 409-et ad (`stopped-not-desired`): azt a dashboardról kell elindítani
 3. Verify: `tmux ls | grep agent-<name>` → új session friss "created"-dátummal
 4. `ps -o pid,etime,command -p <pid>` → `claude --continue --dangerously-skip-permissions --model <model> --channels plugin:telegram@claude-plugins-official` fut, "continue" mode betölti az utolsó session state-jét
 5. Verify-ping: inter-agent message a `/api/messages`-en, várd a választ ~30-60s alatt

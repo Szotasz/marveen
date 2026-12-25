@@ -40,7 +40,7 @@ A jelenlegi beszélgetés kontextusából gyűjtsd össze:
 Húzd be a külső állapotot is:
 
 ```bash
-AGENT_ID="$(echo $BOT_NAME | tr '[:upper:]' '[:lower:]')"
+AGENT_ID="<your-agent-id>"  # write your own id in: the shell does not know it
 
 # Recent memories written this session
 bash scripts/marveen-api.sh memory-list "$AGENT_ID" hot --limit 20
@@ -143,10 +143,10 @@ A felhasználó jóváhagyása után:
 
 A végrehajtás után naplózd a retrospektívet a napi naplóba:
 ```bash
-# Write the entry into retro-log.md with your file tool first (HH:MM from `date +%H:%M`):
+# Write the entry into api-retro.txt with your file tool first (HH:MM from `date +%H:%M`):
 #   ## HH:MM -- Retrospective
 #   [count] skill changes, [count] memory updates, [count] workflow changes applied.
-bash scripts/marveen-api.sh daily-log "$AGENT_ID" retro-log.md
+bash scripts/marveen-api.sh daily-log "<your-agent-id>" api-retro.txt
 ```
 
 ## Buktatók

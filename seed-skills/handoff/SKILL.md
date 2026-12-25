@@ -37,7 +37,7 @@ Gyűjts adatot ezekből a forrásokból (hagyd ki, amelyik üreset ad):
 # Via the dashboard API, NOT the sqlite3 CLI: sqlite3 (and jq) are absent on a
 # stock Linux install -- measured on two live hosts 2026-08-04, where the CLI
 # call died with exit 127 while python3 was present on both.
-AGENT_ID="$(echo $BOT_NAME | tr '[:upper:]' '[:lower:]')"
+AGENT_ID="<your-agent-id>"  # write your own id in: the shell does not know it
 bash scripts/marveen-api.sh kanban-list --json | AGENT_ID="$AGENT_ID" python3 -c "
 import json,os,sys
 me=os.environ.get('AGENT_ID','')
@@ -115,7 +115,7 @@ Keep each step concrete enough to execute without asking questions.}
 
 ```bash
 # First line of HANDOFF.md in this mode: [HANDOFF] purpose: ... (add it with your file tool)
-bash scripts/marveen-api.sh message "$AGENT_ID" TARGET HANDOFF.md
+bash scripts/marveen-api.sh message "<your-agent-id>" TARGET HANDOFF.md
 ```
 
 ### 4. Visszaigazolás

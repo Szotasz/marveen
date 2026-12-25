@@ -172,7 +172,7 @@ So deploy blockers always wait on the user. Mitigation:
 
 **Sub-agent restart via the dashboard API**:
 1. `tmux kill-session -t agent-<name>` (kills the stuck session)
-2. `bash scripts/marveen-api.sh agent-restart <name>` → `{"ok":true}` response
+2. `bash scripts/marveen-api.sh agent-restart <name>` → `{"ok":true}` response. An agent that was stopped on purpose gets a 409 (`stopped-not-desired`): start it from the dashboard
 3. Verify: `tmux ls | grep agent-<name>` → a new session with a fresh "created" date
 4. `ps -o pid,etime,command -p <pid>` → `claude --continue --dangerously-skip-permissions --model <model> --channels plugin:telegram@claude-plugins-official` is running; "continue" mode loads the last session state
 5. Verify ping: an inter-agent message on `/api/messages`, wait for the reply within ~30-60s

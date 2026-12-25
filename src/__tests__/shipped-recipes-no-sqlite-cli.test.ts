@@ -107,6 +107,10 @@ describe('shipped recipes only use binaries the installer guarantees', () => {
     expect(handoff).toMatch(/python3/)
   })
 
+  it('no fenced shell block takes the agent id from BOT_NAME, which is empty in a sub-agent shell', () => {
+    expect(SHIPPED.filter((f) => shellBlocks(read(f)).some((b) => /\$\{?BOT_NAME/.test(b)))).toEqual([])
+  })
+
   it('the recipes resolve the port instead of hardcoding 3420', () => {
     const handoff = read(join(ROOT, 'seed-skills', 'handoff', 'SKILL.md'))
     // Neither the handoff skill nor the audit (SEEDNOTOKEN1218) builds a URL: the helper resolves the port.
