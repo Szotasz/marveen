@@ -228,6 +228,24 @@ describe('a per-user agent, the dashboard is a plain user', () => {
     expect(() => writeAgentMcpFile(join(project, LIST), '{}')).toThrow('svc')
     expect(snapshot(ROOT)).toEqual(before)
   })
+  // A 002 umask makes such a folder: the agent is not in that group (groupIsShared, STAMPMODE1224).
+  describe.skipIf(GROUP === process.getgid!())('the agent\'s folder has the dashboard\'s own group and is open to everyone', () => {
+    beforeEach(() => { chownSync(agents, -1, GROUP); for (const d of [own('svc'), join(own('svc'), 'projects'), project]) folder(d, 0o775, process.getgid!()) })
+    it.each([['its list', () => file('svc')], ['a project\'s list', () => join(project, LIST)]])('%s: refused before the first write, the old file stays', (_n, path) => {
+      const before = snapshot(ROOT)
+      for (const use of [() => checkAgentMcpWrite(path()), () => writeAgentMcpFile(path(), '{}'), () => settleAgentMcpFile(path())]) expect(use).toThrow('not shared with the agent\'s group')
+      expect(snapshot(ROOT)).toEqual(before)
+    })
+    it('the editor saves nothing of the request', async () => {
+      const r = await put({ mcpJson: '{"mcpServers":{}}', soulMd: 'new soul' })
+      expect([r.status, existsSync(join(own('svc'), 'SOUL.md')), readFileSync(file('svc'), 'utf-8')]).toEqual([409, false, CONTENT])
+    })
+    it('closed to everyone else, somebody set it by hand for the agent: written', () => {
+      folder(own('svc'), 0o770, process.getgid!())
+      writeAgentMcpFile(file('svc'), '{}')
+      expect([mode(file('svc')), lstatSync(file('svc')).gid]).toEqual([0o640, process.getgid!()])
+    })
+  })
   it.skipIf(OTHER_GROUP === GROUP)('a project folder of another group than the agent\'s folder: no write', () => {
     folder(project, 0o770, OTHER_GROUP)
     const before = snapshot(ROOT)

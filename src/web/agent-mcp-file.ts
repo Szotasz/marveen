@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { lstatSync, realpathSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { AGENTS_BASE_DIR, readAgentRunAsUser, readJsonObjectForWrite, readsPlainFilesOnly } from './agent-config.js'
-import { readAgentConfigFile, tightenMcpJsonMode, writeFileOwnedBy, writeMcpJsonFile, writeOwnFileRechecked, writePerUserAgentFile } from './atomic-write.js'
+import { groupIsShared, readAgentConfigFile, tightenMcpJsonMode, writeFileOwnedBy, writeMcpJsonFile, writeOwnFileRechecked, writePerUserAgentFile } from './atomic-write.js'
 
 /** The group may read, never write: the dashboard writes the file, the agent only reads it. */
 const GROUP_READ_MODE = 0o640
@@ -84,20 +84,22 @@ function checkPlace(file: GuardedFile): { ids: Ids | null; old: Stats | undefine
   return { ids, old }
 }
 
-/** Whether the folder's group is the way for the agent to read a file in it: the group of the agent's own folder, with
- *  full rights. Whoever has these can replace the file anyway, so reading gives them nothing new; in a sticky folder they
- *  cannot, so there the group gets nothing. */
+/** Whether the folder's group is the way for the agent to read a file in it: the group of the agent's own folder, shared
+ *  with the agent (groupIsShared, which writePerUserAgentFile asks too). Whoever has its rights can replace the file
+ *  anyway, so reading gives them nothing new; in a sticky folder they cannot, so there the group gets nothing. */
 function groupMayRead(file: GuardedFile): boolean {
-  const dir = lstatSync(dirname(file.path))
+  const folder = dirname(file.path)
+  const dir = lstatSync(folder)
   const own = lstatSync(join(AGENTS_BASE_DIR, file.agent))
-  return dir.isDirectory() && dir.gid === own.gid && (dir.mode & 0o070) === 0o070 && (dir.mode & 0o1000) === 0
+  return dir.isDirectory() && dir.gid === own.gid && (dir.mode & 0o1000) === 0
+    && groupIsShared(own, lstatSync(AGENTS_BASE_DIR)) && groupIsShared(dir, lstatSync(dirname(folder)))
 }
 
 /** Everything a write needs, asked before it: throws when the file would have to stay as it is. */
 function checkWrite(file: GuardedFile): Ids | null {
   const { ids } = checkPlace(file)
   if (ids !== null && !isRoot() && !groupMayRead(file)) {
-    refuse(file, 'its folder is sticky, or the group of the agent\'s folder has no full rights there')
+    refuse(file, 'its folder is sticky, or it is not shared with the agent\'s group')
   }
   return ids
 }
