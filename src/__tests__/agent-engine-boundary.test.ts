@@ -197,7 +197,8 @@ describe('agent bundle (C5)', () => {
       launched()
       boundary.writeEngineBoundaryRecord('over', { engine: 'codex', codexIdentity: 'overrides', codexSandbox: 'full-access', origin: 'api' }, storePath())
       expect(codex()).toBeUndefined()
-      expect(recordOfOver()).toEqual({ ...CODEX, origin: 'import' })
+      // No codexConfigDir: a bundle import leaves out what belongs to the source machine.
+      expect(recordOfOver()).toEqual({ engine: 'codex', codexIdentity: 'seat', codexSandbox: 'relay', origin: 'import' })
       expect(trace('over')).toBe(false)
       expect(run()).toEqual(['engine'])
       expect(recordOfOver()).toEqual(WAITS)
