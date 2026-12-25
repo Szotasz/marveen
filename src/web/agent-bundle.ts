@@ -548,7 +548,7 @@ export function peekBundleKind(bundle: Buffer): 'agent' | 'fleet' {
 }
 
 export interface FleetImportResult {
-  imported: { name: string; overwritten: boolean }[]
+  imported: { name: string; overwritten: boolean; boundaryPending?: PendingField[] }[]
   skipped: { name: string; reason: string }[]
   includesSecrets: boolean
 }
