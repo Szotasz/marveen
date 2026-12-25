@@ -3053,7 +3053,7 @@ export function injectSecretReadGate(existing: Record<string, unknown>): void {
   if (isUnsafeHookCommand(command)) return
   const entry = {
     matcher: 'Bash',
-    hooks: [{ type: 'command', command, timeout: 10 }],
+    hooks: [gateHookHandler(command)],
   }
   const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
   hooks.PreToolUse = [

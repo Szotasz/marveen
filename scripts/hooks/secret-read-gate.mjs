@@ -40,7 +40,7 @@
 // MODE. `warn` (the default): a hit is logged and the call goes through, for the two-day rollout review.
 // `block`: a hit is denied with the rule and the path named. Switch: the `--block` argument, which the
 // scaffold writes from the SECRET_READ_GATE_BLOCK dashboard setting (not a store file a sub-agent could
-// rewrite to switch itself back); env SECRET_READ_GATE_MODE=block|warn overrides it, for tests. The log
+// rewrite to switch itself back, and no environment variable, which a settings "env" block could set). The log
 // (store/secret-read-gate.log, JSONL) holds time, mode, agent, cwd, rule, pattern, the matched path, the
 // program names of the command and a hash of it -- never the command text, which may carry a value.
 //
@@ -484,9 +484,7 @@ export function findSecretReads(command, { cwd = process.cwd(), home = homedir()
   return hits
 }
 
-export function readMode(argv = process.argv, env = process.env) {
-  const fromEnv = env.SECRET_READ_GATE_MODE
-  if (fromEnv === 'block' || fromEnv === 'warn') return fromEnv
+export function readMode(argv = process.argv) {
   return argv.includes('--block') ? 'block' : 'warn'
 }
 
@@ -511,6 +509,9 @@ function isInvokedDirectly() {
 }
 
 if (isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   let payload
   try { payload = JSON.parse(readFileSync(0, 'utf-8')) } catch { process.exit(0) }
   if (payload?.tool_name !== 'Bash') process.exit(0)

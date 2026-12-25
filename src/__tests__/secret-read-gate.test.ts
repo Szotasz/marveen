@@ -330,12 +330,9 @@ describe('review fixes', () => {
 })
 
 describe('mode and identity', () => {
-  it('warn by default, block by the --block argument, env overrides both ways', () => {
-    expect(readMode(['node', 'g.mjs'], {})).toBe('warn')
-    expect(readMode(['node', 'g.mjs', '--block'], {})).toBe('block')
-    expect(readMode(['node', 'g.mjs'], { SECRET_READ_GATE_MODE: 'block' })).toBe('block')
-    expect(readMode(['node', 'g.mjs', '--block'], { SECRET_READ_GATE_MODE: 'warn' })).toBe('warn')
-    expect(readMode(['node', 'g.mjs'], { SECRET_READ_GATE_MODE: 'nonsense' })).toBe('warn')
+  it('warn by default, block by the --block argument', () => {
+    expect(readMode(['node', 'g.mjs'])).toBe('warn')
+    expect(readMode(['node', 'g.mjs', '--block'])).toBe('block')
   })
 
   it('the agent comes from the config dir, else the cwd', () => {
@@ -377,6 +374,11 @@ describe('the hook process', () => {
     expect(out.permissionDecisionReason).toContain('aws')
     expect(out.permissionDecisionReason).toContain('~/.aws/credentials')
     expect(JSON.parse(readFileSync(log, 'utf-8')).decision).toBe('deny')
+  })
+
+  it('block: no environment variable switches it back to warn', () => {
+    const r = run(bash('cat ~/.ssh/config'), ['--block'], { SECRET_READ_GATE_MODE: 'warn' })
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
   })
 
   it('block: the dashboard-token call passes and leaves no log line', () => {
