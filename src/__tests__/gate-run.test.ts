@@ -520,7 +520,7 @@ describe('every shipped gate leaves the verdict mark', () => {
     ['scripts/hooks/repl-code-gate.py', 'Bash'], ['scripts/hooks/shell-rescan-guard.py', 'Bash'],
     ['scripts/hooks/destructive-gate.py', 'Bash'], ['scripts/hooks/credential-gate.py', 'Bash'],
     ['scripts/hooks/second-reviewer-gate.py', 'Bash'], ['scripts/hooks/sender-role-gate.py', 'Bash'],
-    ['scripts/hooks/fleet-freeze-gate.sh', 'Bash'],
+    ['scripts/hooks/fleet-freeze-gate.sh', 'Bash'], ['scripts/hooks/google-cli-gate.py', 'Bash'],
     // a read-only tool: the gate's exit 0 with an empty stdout, the very case the launcher denies without the mark
     ['scripts/hooks/calendar-invite-gate.py', 'mcp__google-calendar__list-events'],
   ]

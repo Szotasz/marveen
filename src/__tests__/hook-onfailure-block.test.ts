@@ -244,11 +244,12 @@ describe('(c2) upgradeLegacyHookCommands: a template hook that moved from fail-c
 })
 
 describe('(d) the tracked main settings and the template', () => {
-  it('.claude/settings.json: every marked handler says "block" (26), no other handler has onFailure', () => {
+  it('.claude/settings.json: every marked handler says "block" (27), no other handler has onFailure', () => {
     const s = JSON.parse(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')) as Record<string, unknown>
     // 24 since REVFOLLOW3564T65-1218: the copy gate on the Teams reply/edit_message/create_poll tools.
     // 25 since GROMZOCOPYGATE1218: the copy gate on the gromzo-channel reply tool.
-    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(26)
+    // 27 since GCALBASHROUTE1219: the Google command line gate on Bash.
+    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(27)
   })
   it('templates/settings.json.template: every marked handler says "block" (5), no other handler has onFailure', () => {
     expect(expectOnlyMarkedBlock(JSON.parse(tplText()), 'template').marked).toBe(5)
@@ -263,6 +264,7 @@ describe('(e) generated entries', () => {
     scaffold.injectSelfPaceGate(s)
     scaffold.injectDbWriteGate(s)
     scaffold.injectMxdPathGate(s)
+    scaffold.injectGoogleCliGate(s)
     scaffold.injectKanbanWriteGate(s)
     scaffold.injectDigestProvenanceGate(s)
     scaffold.injectEgressGate(s)
@@ -276,8 +278,8 @@ describe('(e) generated entries', () => {
     scaffold.injectSecondReviewerGate(s)
     scaffold.injectWebSearchEnvelope(s)
     const { marked: m, other } = expectOnlyMarkedBlock(s, 'sub')
-    // 16 injectors, the approval gate writes 7 groups
-    expect(m).toBe(22)
+    // 17 injectors, the approval gate writes 7 groups
+    expect(m).toBe(23)
     expect(other).toBeGreaterThanOrEqual(1) // the WebSearch envelope notice, fail-open on purpose
   })
 

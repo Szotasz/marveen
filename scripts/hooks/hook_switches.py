@@ -53,6 +53,7 @@ DEFAULT_NON_DISABLEABLE = frozenset({
     "email-approval-gate",      # level-aware email approval (main agent)
     "email-send-gate",          # sub-agent email gate + verified-recipient ledger
     "calendar-invite-gate",     # calendar invites and Drive sharing need a one-shot owner approval
+    "google-cli-gate",          # from Bash the Google command line tools may only read (GCALBASHROUTE1219)
     "second-reviewer-gate",
     # egress, provenance, credentials, destructive commands
     "egress-gate",

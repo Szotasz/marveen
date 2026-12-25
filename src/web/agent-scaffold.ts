@@ -467,6 +467,20 @@ export function pythonHookCommand(scriptPath: string, args: readonly string[] = 
   return `command -v python3 >/dev/null 2>&1 || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath), opts)}`
 }
 
+/**
+ * The hook command of scripts/hooks/google-cli-gate.py (GCALBASHROUTE1219). It stands on every Bash call, so it first
+ * looks for a tool's name in the call and starts the gate only when one is there: a call without a name passes whatever
+ * state the gate is in, a call with one is denied when the gate is missing, broken or late (the shared tail). Between
+ * the letters the shell may have quotes, backslashes, backticks and a line continuation (a backslash and `\n` in the
+ * JSON text), and a Mac's disk finds `GOG` too. A grep that cannot run counts as a name found.
+ */
+export function googleCliGateCommand(scriptPath: string): string {
+  const names = ['gog', 'gws', 'connectors'].map((n) => [...n].join('${j}')).join('|')
+  return 'p=$(cat); j="([\\\\\\"\'\\`]|\\\\\\\\n)*"; '
+    + `printf '%s' "$p" | LC_ALL=C grep -qiE "${names}"; [ "$?" = 1 ] && exit 0; `
+    + `printf '%s' "$p" | { ${pythonHookCommand(scriptPath)}; }`
+}
+
 // Card 723bbb70: the gate command's exit status is made FAIL-CLOSED here, in one place for every gate
 // the builders above assemble. Claude Code blocks a tool call only on exit 2 (or a deny on stdout with
 // exit 0); any other status is a NON-blocking error and the call goes through. A gate that is itself
@@ -1597,6 +1611,9 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   // (g) Calendar writes and Drive sharing need the owner's one-shot approval (GCALGATESUB1219): every sub-agent; the
   // main agent's entry is repo-shipped in the tracked .claude/settings.json.
   if (agentGetsGovernanceGates(name)) injectCalendarInviteGate(existing)
+  // (h) from Bash the Google command line tools may only read (GCALBASHROUTE1219): every sub-agent; the main agent's
+  // entry is repo-shipped in the tracked .claude/settings.json.
+  if (agentGetsGovernanceGates(name)) injectGoogleCliGate(existing)
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
@@ -2828,6 +2845,27 @@ export function injectCalendarInviteGate(existing: Record<string, unknown>): voi
   const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
   hooks.PreToolUse = [
     ...prev.filter((e) => !JSON.stringify(e).includes('calendar-invite-gate.py')),
+    entry,
+  ]
+}
+
+// Idempotently wire the Google command line gate (GCALBASHROUTE1219): the calendar gate above judges MCP tools only, so
+// a write from Bash needed no approval. Its own small file and entry, because the calendar gate's entry is found by its
+// script name.
+export const GOOGLE_CLI_GATE_MATCHER = 'Bash'
+export function injectGoogleCliGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = googleCliGateCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'google-cli-gate.py'))
+  if (isUnsafeHookCommand(command)) {
+    logger.error({ command }, 'google-cli-gate not wired: its script is missing (GCALBASHROUTE1219)')
+    return
+  }
+  const entry = { matcher: GOOGLE_CLI_GATE_MATCHER, hooks: [gateHookHandler(command)] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('google-cli-gate.py')),
     entry,
   ]
 }
@@ -4187,6 +4225,10 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const calGateStale = ptu.some((e) => JSON.stringify(e).includes('calendar-invite-gate.py')
     && (e as { matcher?: unknown })?.matcher !== CALENDAR_INVITE_GATE_MATCHER)
   const needCalGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, calGateCmd) || calGateStale)
+  const googleCliCmd = googleCliGateCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'google-cli-gate.py'))
+  const googleCliStale = ptu.some((e) => JSON.stringify(e).includes('google-cli-gate.py')
+    && (e as { matcher?: unknown })?.matcher !== GOOGLE_CLI_GATE_MATCHER)
+  const needGoogleCli = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, googleCliCmd) || googleCliStale)
   // The destructive gate has the same two failure modes, plus a third that is
   // specific to it: it was hand-wired on 2026-09-08, so an install can carry a
   // correct-looking entry this code never wrote. Treat a stale matcher as
@@ -4210,7 +4252,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     && (!hookCommandWired(ptuJson, reviewerCmd) || reviewerStale)
   // Off with an entry still wired: the entry goes (see removeSecondReviewerGate).
   const dropReviewer = !agentGetsSecondReviewer(name, profile) && hasSecondReviewerHook(ptu)
-  if (!needApproval && !needEmail && !needPace && !needDbGate && !needMxdGate && !needCalGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
+  if (!needApproval && !needEmail && !needPace && !needDbGate && !needMxdGate && !needCalGate && !needGoogleCli && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needApproval) {
@@ -4222,6 +4264,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (needDbGate) injectDbWriteGate(settings)
   if (needMxdGate) injectMxdPathGate(settings)
   if (needCalGate) injectCalendarInviteGate(settings)
+  if (needGoogleCli) injectGoogleCliGate(settings)
   if (needDestructive) injectDestructiveGate(settings)
   if (needCredential) injectCredentialGate(settings)
   if (needReviewer) injectSecondReviewerGate(settings)
