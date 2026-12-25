@@ -299,6 +299,23 @@ class Places(Base):
                     "connectors --json google_workspace list_accounts")
         self.passes("connectors google_workspace --help", "connectors google_workspace list_calendar_events --calendar_id x")
 
+    def test_the_help_of_the_google_service_stands_alone(self):
+        self.passes("connectors google_workspace", "connectors google_workspace --help", "connectors google_workspace -h", "connectors --help",
+                    "connectors google_workspace --help | head", "env connectors google_workspace -h")
+        for flag in ("--help", "-h"):
+            self.denied("connectors google_workspace %s x create_calendar_event --summary y --help=false" % flag,
+                        "connectors google_workspace %s create_calendar_event" % flag, "connectors google_workspace %s list_accounts" % flag,
+                        "connectors google_workspace %s %s" % (flag, flag), "connectors google_workspace %s $X" % flag, "connectors google_workspace %s \"$@\"" % flag,
+                        "echo create_calendar_event | xargs connectors google_workspace %s" % flag)
+        self.denied("connectors $X google_workspace --help", "connectors google_workspace create_calendar_event --summary --help")
+
+    def test_an_empty_word_for_the_operation_of_connectors(self):
+        for empty in ("''", '""', "$''", '$""', '"" ""', "'' \"\" $''"):
+            self.denied("connectors google_workspace %s create_calendar_event" % empty, "connectors google_workspace %s list_accounts" % empty,
+                        "connectors google_workspace --help %s create_calendar_event" % empty, "connectors google_workspace %s" % empty,
+                        "bash -c 'connectors google_workspace \"\" create_calendar_event'")
+        self.passes("connectors google_workspace list_calendar_events --calendar_id ''")
+
     def test_the_time_of_long_commands(self):
         # every word is walked over once, however the wrappers and the names follow each other
         for shape in (lambda n: "env " * n + READ, lambda n: "foo " + "bash " * n + READ, lambda n: "foo " + "gog calendar events " * n,

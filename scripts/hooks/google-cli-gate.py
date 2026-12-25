@@ -747,7 +747,7 @@ class Judge:
 
     @staticmethod
     def connectors(words, k, fills, more):
-        """Its own help knows no option but --help, so any other one before the operation is denied."""
+        """Its own help knows no option but --help, so any other one before the operation is denied, and the help stands alone."""
         first = None
         for j in range(k, len(words)):
             t = words[j].text
@@ -756,9 +756,12 @@ class Judge:
                 if any(w.text.startswith("-") for w in words[k:j]):
                     return "ismeretlen kapcsoló a művelet előtt"
                 operation = t[m.end():].lstrip("_.:/-")
-                if not operation and j + 1 < len(words):
-                    operation = words[j + 1].text
-                if operation in CONNECTORS_READERS or operation in ("--help", "-h") or not (operation or fills):
+                if not operation:
+                    after = [w.text for w in words[j + 1:]]
+                    if after in ([], ["--help"], ["-h"]) and not fills and not any(w.dynamic for w in words[k:]):
+                        return None
+                    operation = after[0] if after else ""
+                if operation in CONNECTORS_READERS:
                     return None
                 return "nem olvasó parancs (connectors google_workspace)"
             if first is None and not t.startswith("-"):
