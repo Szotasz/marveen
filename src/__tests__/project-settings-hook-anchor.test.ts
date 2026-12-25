@@ -123,6 +123,8 @@ const EXPECTED: Record<string, string[]> = {
     // GHCOMMENTMALWARE1220: nothing fetched from a foreign source is run (download
     // ledger store/download-ledger.jsonl, owner list store/download-allowed.json); fail-closed tail.
     'download-exec-gate.mjs @ Bash',
+    // GCALBASHROUTE1219: from Bash the Google command line tools may only read
+    'google-cli-gate.py @ Bash',
   ],
   Stop: ['marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py', 'slack_progress_clear.py', 'login-lost-alert.py'],
   StopFailure: ['ledger-turn-failure.py', 'login-lost-alert.py'],

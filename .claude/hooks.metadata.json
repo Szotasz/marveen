@@ -440,6 +440,14 @@
         "gate": true,
         "purpose": "PreToolUse hook (matcher: Bash): nothing fetched from a foreign source is run (GHCOMMENTMALWARE1220).",
         "fingerprint": "6b1f9e100de1afcf7fe1afa49e2694706f5f829e98a1b0018cb14f33516cb0c9"
+      },
+      {
+        "index": 30,
+        "id": "pre-tool-use/google-cli-gate",
+        "hook": "google-cli-gate",
+        "gate": true,
+        "purpose": "PreToolUse gate on Bash: the Google command line tools may only read (GCALBASHROUTE1219).",
+        "fingerprint": "94016e6acee8449cb6314466ad41979dec9ed4b033d41385ab97006104be2bb4"
       }
     ],
     "Stop": [
