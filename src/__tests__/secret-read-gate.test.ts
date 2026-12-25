@@ -42,15 +42,13 @@ import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const HOOK = join(ROOT, 'scripts', 'hooks', 'secret-read-gate.mjs')
 
-let base: string
-let home: string
-let root: string
-let cwd: string
+// Set when the file loads, not in beforeAll: the case tables below build their commands from these paths while the
+// tests are collected (set later, every `${root}/store/...` there would read undefined/store/... and prove nothing).
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'secret-read-gate-')))
+const home = join(base, 'home')
+const root = join(base, 'install')
+const cwd = join(root, 'agents', 'soma')
 beforeAll(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'secret-read-gate-')))
-  home = join(base, 'home')
-  root = join(base, 'install')
-  cwd = join(root, 'agents', 'soma')
   const files: Record<string, string> = {
     [join(home, '.ssh', 'id_ed25519')]: 'k',
     [join(home, '.ssh', 'config')]: 'k',
