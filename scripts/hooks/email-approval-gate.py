@@ -737,7 +737,8 @@ def owner_cc_missing(tool_input: dict, owner: str, tool: str = "", draft: bool =
 # send_mail(_auto)$: the harder-mail sends (HARDERMAILGATES1019), the suffix
 # classify_mail_tool gates them by.
 _OWNER_CC_SEND_FALLBACK = re.compile(
-    r"send_email|gmail__(reply|reply_all|send_message|forward)$|send_mail(_auto)?$", re.I)
+    r"send_email|gmail__(reply|reply_all|send_message|forward)$|send_mail(_auto)?$"
+    r"|(icloud_mail_send|send_outlook)_message$|mcp__.*mail.*__.*send[-_]message$", re.I)
 
 
 def owner_cc_scope(tool: str, kind, tool_input: dict):
@@ -2553,6 +2554,12 @@ def main():
         if not _MAYBE_MAIL_TOOL.search(tool):
             sys.exit(0)  # no mail kind is possible: the extractor is not needed
         kind = scope_kind(tool)
+        # CONNMAILGATE1224: a raw field holds a letter nobody read, so no level and no approval lets it through,
+        # a draft neither. The key is looked for here first: a call without one never needs the extractor.
+        if kind is not None and any(str(k).strip().lower() == "raw" for k in tool_input):
+            extract = _load_email_extract()
+            if extract.raw_letter_call(kind, tool_input, kind == "manage_email" and manage_email_is_send(tool_input, tool)):
+                deny(f"A level nem engedheto at: {extract.RAW_LETTER_REASON}.")
         # MAILCCGATE1016: the owner-CC check, before the level (it applies at
         # every level) and for drafts too. MCP tools only: the Bash senders
         # carry their own owner-CC default (scripts/support-mail/send.py,
@@ -2576,6 +2583,13 @@ def main():
     level, note = read_email_level()
     prefix = f"({note})\n" if note else ""
     if level >= 3:
+        if kind == "connector_send" and _load_email_extract().connectors_letter_kind(tool):
+            # CONNMAILGATE1224: a connectors.hu letter without a recipient, or with a field its schema does not
+            # have, is not sent unread at level 3 either. The other senders keep their level-3 pass.
+            why = _load_collect_email_envelope()(tool, tool_input)["unreadable_reason"]
+            if why:
+                deny(prefix + f"A level nem olvashato ki teljesen: {why}.\n"
+                     "Fail-closed ezen a szinten is: javitsd a mezot, aztan kuldd ujra.")
         sys.exit(0)
     if tool == "Bash":
         prefix += draft_hint_note(cmd, payload.get("cwd"))

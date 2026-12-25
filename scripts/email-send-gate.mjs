@@ -5098,6 +5098,39 @@ const MS365_DRAFT_SUFFIXES = ['create_draft_email', 'create_shared_mailbox_draft
   'create_shared_mailbox_reply_all_draft', 'create_shared_mailbox_forward_draft',
   'update_mail_message', 'update_shared_mailbox_message']
 
+// CONNMAILGATE1224: the connectors.hu letter senders, twin of connectors_letter_kind and mail_server_name in
+// email_extract.py. The prefixed names are letters on a server of any name; a bare send_message is one when the
+// SERVER name (between the first mcp__ and the last __) holds "mail".
+function isConnectorsLetter(toolName) {
+  const raw = String(toolName ?? '').toLowerCase()
+  const n = raw.replaceAll('-', '_')
+  if (n.endsWith('send_outlook_message') || n.endsWith('icloud_mail_send_message')) return true
+  const start = raw.indexOf('mcp__')
+  const end = raw.lastIndexOf('__')
+  return n.endsWith('send_message') && start >= 0 && end >= start + 5 && raw.slice(start + 5, end).includes('mail')
+}
+
+// CONNMAILGATE1224: a `raw` field (any case, an empty value too) holds a whole encoded letter no gate reads, and a
+// server that takes it may send it INSTEAD of the visible fields. A multiplexer call counts only when it writes a
+// letter: a read names every one of its operations, and none of them is a send or a draft.
+const RAW_LETTER_OPS = new Set(['send', 'new', 'reply', 'reply_all', 'replyall', 'forward'])
+function hasRawLetter(mailKind, toolInput) {
+  if (mailKind === null || !toolInput || typeof toolInput !== 'object') return false
+  if (!Object.keys(toolInput).some((k) => k.trim().toLowerCase() === 'raw')) return false
+  if (mailKind !== 'manage_email') return true
+  const ops = [toolInput.operation, toolInput.action]
+    .filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase().replaceAll('-', '_'))
+  return !ops.length || ops.some((op) => RAW_LETTER_OPS.has(op) || op.includes('draft'))
+}
+
+export function buildRawLetterMsg() {
+  return (
+    'EMAIL-KAPU: TILTVA. A hivasban raw mezo van: ebben egy teljes, kodolt level mehet, amit a kapu nem olvas, es a ' +
+    'szerver a lathato mezok helyett ezt kuldheti ki. Ez minden szinten tiltott, jovahagyassal is. Irj piszkozatot ' +
+    'olvashato mezokkel (to, subject, body), raw mezo nelkul (peldaul draft_email vagy create_draft).'
+  )
+}
+
 export function classifyMailTool(toolName) {
   const n = String(toolName ?? '').toLowerCase().replaceAll('-', '_')
   if (!n || n === 'bash') return null
@@ -5105,6 +5138,7 @@ export function classifyMailTool(toolName) {
   if (n.includes('send_email') || n.includes('send_gmail_message')) return 'send_email'
   if (n.endsWith('reply_all')) return 'connector_send'
   if (n.includes('gmail') && CONNECTOR_GENERIC_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
+  if (isConnectorsLetter(toolName)) return 'connector_send'
   if (MAILBOX_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
   if (MS365_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
   if (MS365_DRAFT_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'send_draft'
@@ -5382,6 +5416,8 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // guards the paths where an address can be typed from memory: drafting and
   // manage_email.
   const mailKind = classifyMailTool(name)
+  // Before every grant and narrowing below: none of them reads the raw field.
+  if (hasRawLetter(mailKind, toolInput)) return { deny: true, kind: 'raw-letter' }
   if (mailKind === 'send_email') {
     // MCPSENDGRANT3581: an owner grant for exactly this tool and agent narrows the deny to a per-letter approved send
     // (mcpSendDecision); every other send_email tool keeps the unconditional deny (and the thread-reply narrowing).
@@ -5889,6 +5925,7 @@ if (!isMainThread && workerData?.emailSendGateWorker) {
     // vouch for an unsourced recipient.
     if (kind === 'unparseable-recipient') deny(buildUnparseableRecipientMsg(addresses ?? []))
     if (kind === 'unverified-recipient') deny(buildUnverifiedRecipientMsg(addresses ?? []))
+    if (kind === 'raw-letter') deny(buildRawLetterMsg())
     if (kind === 'draft-required') deny(buildDraftOnlyMsg(ownerName))
     if (kind === 'wrapper-depth') deny(buildWrapperDepthMsg())
     if (kind === 'unverifiable-construction') deny(buildUnverifiableConstructionMsg(botName, ownerName))

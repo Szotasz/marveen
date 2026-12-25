@@ -6519,7 +6519,7 @@ try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from email_extract import (collect_bash_body, collect_harder_mail_text, collect_mcp_body,  # noqa: E402
                                classify_mail_tool, is_harder_mail_tool, is_ms365_tool,
-                               ms365_text_checked)
+                               ms365_text_checked, raw_letter_call, RAW_LETTER_REASON)
 except Exception as _extract_exc:  # noqa: BLE001 -- deliberate fail-closed stub
     _EXTRACT_ERR = repr(_extract_exc)
 
@@ -6540,6 +6540,11 @@ except Exception as _extract_exc:  # noqa: BLE001 -- deliberate fail-closed stub
 
     def ms365_text_checked(tool_input):
         return ("", None)
+
+    RAW_LETTER_REASON = ""
+
+    def raw_letter_call(kind, tool_input, sends=False):
+        return False  # every letter is unreadable here already, so it is denied anyway
 
     def classify_mail_tool(tool_name):
         # Without the shared classifier nothing can be classified precisely.
@@ -7348,9 +7353,15 @@ def main():
     # email-send-gate's MANAGEOP904 fix: a multiplexer cannot be classified by
     # its name, only by the operation it was asked to perform.
     mail_kind = classify_mail_tool(tool)
+    is_mux = str(tool or "").lower().replace("-", "_").endswith("email__messages")
+    # CONNMAILGATE1224: the raw field is a letter this audit cannot read; the visible text beside it proves nothing.
+    if raw_letter_call(mail_kind, tool_input,
+                       is_mux and any(o not in EMAIL_MUX_READ_OPS for o in multiplexer_ops(tool_input))):
+        sys.stderr.write(f"KIMENO-SZOVEG KAPU: TILTVA, mert {RAW_LETTER_REASON}.\n")
+        sys.exit(2)
     if mail_kind == "manage_email":
         ops = multiplexer_ops(tool_input)
-        if str(tool or "").lower().replace("-", "_").endswith("email__messages"):
+        if is_mux:
             outbound = [o for o in ops if o not in EMAIL_MUX_READ_OPS]
             if ops and not outbound:
                 sys.exit(0)  # every named operation is a measured read: no outgoing text of ours
