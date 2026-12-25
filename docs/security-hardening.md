@@ -1291,4 +1291,5 @@ in this repo too), and the main agent may read a tool's API key from `~/.claude.
 
 **Not covered, stated out loud:** a script written to a file and run afterwards (the hook sees its
 name only); a path assembled at run time from pieces; a relative path behind a `cd` an earlier call
-made; a secret file that is not on the list.
+made; a parent of a protected directory taken whole (`tar czf x ~`, `cp -R store x`); a secret file that is
+not on the list.

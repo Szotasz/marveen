@@ -11,6 +11,7 @@ import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
 import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
+import { isSettingValueOn } from '../setting-flag.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
 import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
@@ -3035,7 +3036,8 @@ export function agentGetsSecretReadGate(name: string): boolean {
 // to switch itself back to warn, while config-overrides.json is already a protected store file and an
 // agent's own settings.json is rewritten by this scaffold. An unreadable setting reads as warn.
 export function secretReadGateBlock(read: (key: string) => string | number = getEffectiveSettingValue): boolean {
-  try { return String(read('SECRET_READ_GATE_BLOCK')) === '1' } catch { return false }
+  // The same on values as the key's `loosens`: a .env line saying "true" counts as block there, so it must be block here.
+  try { return isSettingValueOn(read('SECRET_READ_GATE_BLOCK')) } catch { return false }
 }
 export function secretReadGateCommand(block = secretReadGateBlock()): string {
   return hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'secret-read-gate.mjs'), block ? ['--block'] : [])

@@ -37,6 +37,7 @@ import {
 } from '../web/agent-scaffold.js'
 import { agentDir } from '../web/agent-config.js'
 import { loadProfileTemplate } from '../web/profiles.js'
+import { getSettingDefinition } from '../config-registry.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -475,6 +476,13 @@ describe('wiring', () => {
     expect(secretReadGateBlock(() => '1')).toBe(true)
     expect(secretReadGateBlock(() => '0')).toBe(false)
     expect(secretReadGateBlock(() => { throw new Error('x') })).toBe(false)
+    // The gate and the owner check read "on" alike: a value one takes for block and the other for warn (a .env line
+    // saying "true") would let the shared token drop the gate to warn by a reset that does not look like a loosening.
+    const def = getSettingDefinition('SECRET_READ_GATE_BLOCK')!
+    for (const v of ['1', 'true', 'TRUE', 'yes', 'on', ' on ', '0', 'false', 'off', '', '2']) {
+      expect(secretReadGateBlock(() => v), JSON.stringify(v)).toBe(def.loosens!(v, '0'))
+    }
+    expect(secretReadGateBlock(() => 'true')).toBe(true)
   })
 
   it('is called from the spawn path and the startup migration', () => {

@@ -49,6 +49,8 @@
 //   - a path assembled at run time from pieces (`'.ss' + 'h'`, `${X}h`, base64, a value read from a file);
 //   - a relative path behind a cd the command does not show (an earlier call's cwd is not tracked beyond
 //     the payload's cwd);
+//   - a parent of a protected directory taken whole (`tar czf x ~`, `cp -R store x`, `grep -r . store`): the
+//     command names the parent, not the secret;
 //   - a secret file that is not on the list: adding a rule is a one-line change once the owner names it.
 //
 // An internal error follows the mode: in block mode it denies (fail-closed), in warn mode it is logged
