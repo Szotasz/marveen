@@ -26,13 +26,13 @@ export async function tryHandleToolLog(ctx: RouteContext): Promise<boolean> {
 
   // POST /api/external-reads -- a session read content from outside (browser-content-notice hook, MEMSOURCE1223)
   if (path === '/api/external-reads' && method === 'POST') {
-    let data: { session_id?: unknown; sources?: unknown; agent_id?: unknown } | null
+    let data: { session_id?: unknown; sources?: unknown; agent_id?: unknown; more?: unknown } | null
     try { data = JSON.parse((await readBody(req)).toString()) } catch { data = null }
     if (!data || !isSessionId(data.session_id) || !Array.isArray(data.sources)) {
       json(res, { error: 'session_id and sources (a list) required' }, 400)
       return true
     }
-    const recorded = recordExternalRead(data.session_id, data.sources, typeof data.agent_id === 'string' ? data.agent_id : null)
+    const recorded = recordExternalRead(data.session_id, data.sources, typeof data.agent_id === 'string' ? data.agent_id : null, undefined, data.more === true)
     if (recorded === 0) { json(res, { error: 'no usable source' }, 400); return true }
     json(res, { ok: true, recorded })
     return true

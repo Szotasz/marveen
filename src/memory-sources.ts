@@ -41,8 +41,9 @@ export function cleanSource(value: unknown): string {
   return typeof value === 'string' ? value.toLowerCase().replace(/[^a-z0-9.:_-]/g, '').slice(0, 100) : ''
 }
 
-// The hook puts a `<session>.<pid>` file here before it reports a read and removes it once the server took the report, so
+// The hook puts a `<session>.<random hex>` file here before it reports a read and removes it once the server took the report, so
 // a report that failed, or a hook that was killed on the way, leaves its file behind. Read at call time, for the tests.
+const UNREPORTED_FILE_RE = /^[A-Za-z0-9_-]{8,128}\.[0-9a-f]{16}$/
 const unreportedDir = () => process.env.UNREPORTED_READS_DIR || join(STORE_DIR, 'unreported-reads')
 
 /** null = the folder is there but cannot be read, so nobody can tell. */
@@ -56,6 +57,7 @@ function unreportedFiles(): string[] | null {
 
 function pruneUnreported(before: number): void {
   for (const name of unreportedFiles() ?? []) {
+    if (!UNREPORTED_FILE_RE.test(name)) continue // the folder can be set by an environment variable: only our own files go
     const file = join(unreportedDir(), name)
     try {
       if (statSync(file).mtimeMs < before * 1000) rmSync(file)
@@ -65,15 +67,22 @@ function pruneUnreported(before: number): void {
   }
 }
 
-/** Records one read; returns how many sources were stored. */
-export function recordExternalRead(sessionId: string, sources: unknown[], agentId: string | null, now = Math.floor(Date.now() / 1000)): number {
-  const clean = [...new Set(sources.map(cleanSource).filter(Boolean))].slice(0, MAX_SOURCES_PER_READ)
+/**
+ * Records one read; returns how many sources were stored. `more`: the sender had more sources than it named. That, or a
+ * list cut here, is kept as a (more) row of the session; cleanSource takes the parentheses off, so no source can pose as it.
+ */
+export function recordExternalRead(
+  sessionId: string, sources: unknown[], agentId: string | null, now = Math.floor(Date.now() / 1000), more = false,
+): number {
+  const all = [...new Set(sources.map(cleanSource).filter(Boolean))]
+  const clean = all.slice(0, MAX_SOURCES_PER_READ)
+  const marks = clean.length > 0 && (more || all.length > clean.length) ? [MORE_SOURCES] : []
   const db = getDb()
   const upsert = db.prepare(`
     INSERT INTO external_reads (session_id, source, agent_id, reads, first_at, last_at) VALUES (?, ?, ?, 1, ?, ?)
     ON CONFLICT(session_id, source) DO UPDATE SET reads = reads + 1, last_at = excluded.last_at`)
   db.transaction(() => {
-    for (const source of clean) upsert.run(sessionId, source, agentId, now, now)
+    for (const source of [...clean, ...marks]) upsert.run(sessionId, source, agentId, now, now)
     db.prepare('DELETE FROM external_reads WHERE last_at < ?').run(now - KEEP_SECS)
   })()
   pruneUnreported(now - KEEP_SECS)
@@ -86,7 +95,7 @@ export function sessionSources(sessionId: string | undefined): string[] | null {
   const named = (getDb().prepare('SELECT source FROM external_reads WHERE session_id = ? ORDER BY first_at, source').all(sessionId) as { source: string }[])
     .map((r) => r.source)
   const lost = unreportedFiles()?.some((f) => f.startsWith(`${sessionId}.`)) ?? true
-  return lost ? mergeSources(named, null) : named
+  return mergeSources(named, lost ? null : [])
 }
 
 export function parseSources(stored: unknown): string[] | null {

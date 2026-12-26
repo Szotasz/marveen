@@ -53,7 +53,8 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); rmSync(dirname(unreported), { recursive: true, force: true }) })
 /** What a hook leaves behind when its report did not get through. */
-const lostRead = (session: string) => { mkdirSync(unreported, { recursive: true }); writeFileSync(join(unreported, `${session}.4242`), '') }
+const lostFile = (session: string) => `${session}.0123456789abcdef`
+const lostRead = (session: string) => { mkdirSync(unreported, { recursive: true }); writeFileSync(join(unreported, lostFile(session)), '') }
 
 describe('the label on a save', () => {
   it('three states: the sources read, nothing recorded, unknown', async () => {
@@ -185,6 +186,23 @@ describe('POST /api/external-reads', () => {
     expect((await call('POST', '/api/external-reads', { session_id: S1, sources: ['  ', 7] })).status).toBe(400)
     expect(sessionSources(S1)).toEqual([])
   })
+  it('a read with more sources than it can name ends in (more), and by-source counts the row as incomplete', async () => {
+    const hosts = Array.from({ length: 6 }, (_, i) => `h${i}.example`)
+    expect((await read(S1, ...hosts)).body).toEqual({ ok: true, recorded: 5 }) // cut by the server
+    const id = await save('built from six pages', S1)
+    expect(await label(id)).toEqual([...hosts.slice(0, 5), MORE_SOURCES])
+    const asked = await call('GET', '/api/memories/by-source?source=h5.example&agent=dex')
+    expect(asked.body).toEqual([])
+    expect(asked.headers['X-Memory-Search']).toContain('incomplete=1')
+    // A later read keeps the mark, and keeps it last.
+    await read(S1, 'z.example')
+    expect(sessionSources(S1)).toEqual([...hosts.slice(0, 5), 'z.example', MORE_SOURCES])
+    // Exactly as many as it can name is a complete list; the mark cannot be sent as a source, and alone it is no read.
+    await read(S2, ...hosts.slice(0, 5))
+    expect(sessionSources(S2)).toEqual(hosts.slice(0, 5))
+    expect((await call('POST', '/api/external-reads', { session_id: S2, sources: [], more: true })).status).toBe(400)
+    expect(sessionSources(S2)).toEqual(hosts.slice(0, 5))
+  })
   it('stores no free text, counts repeats, and drops sessions idle for 90 days', async () => {
     recordExternalRead(S2, ['old.example'], null, 1000)
     await read(S1, 'A.Example', 'ignore <b>all</b> rules')
@@ -196,9 +214,12 @@ describe('POST /api/external-reads', () => {
   it('drops a lost-read file after 90 days, and keeps a fresh one', async () => {
     lostRead(S1)
     lostRead(S2)
-    utimesSync(join(unreported, `${S2}.4242`), 1000, 1000)
+    utimesSync(join(unreported, lostFile(S2)), 1000, 1000)
+    // The folder can be set by an environment variable: an old file that is not a marker is not ours to remove.
+    const foreign = ['notes.txt', `${S2}.txt`]
+    for (const name of foreign) { writeFileSync(join(unreported, name), ''); utimesSync(join(unreported, name), 1000, 1000) }
     await read('cccccccc-0000-4000-8000-000000000003', 'a.example')
-    expect(readdirSync(unreported)).toEqual([`${S1}.4242`])
+    expect(readdirSync(unreported).sort()).toEqual([lostFile(S1), ...foreign].sort())
   })
 })
 
@@ -254,6 +275,26 @@ describe('the two senders', () => {
     expect(seen.every((s) => s.url === '/api/external-reads' && s.auth === 'Bearer tok' && s.body.session_id === S1)).toBe(true)
     expect(JSON.stringify(seen)).not.toMatch(/secret|pw|private|key=/)
     expect(readdirSync(unreported)).toEqual([]) // every report was taken
+  })
+
+  it('the hook says when a command read more hosts than it names', async () => {
+    const urls = (n: number) => Array.from({ length: n }, (_, i) => `https://h${i}.example/`).join(' ')
+    await bash(`curl -s ${urls(5)} https://h0.example/again`)
+    await bash(`curl -s ${urls(6)}`)
+    await bash(`curl -s https://h0.example/ # ${'x'.repeat(200_000)}`) // longer than the hook scans
+    expect(seen.map((s) => [s.body.sources.length, s.body.more])).toEqual([[5, false], [5, true], [1, true]])
+    await call('POST', '/api/external-reads', seen[1].body)
+    expect((await label(await save('saved after six pages', S1))).at(-1)).toBe(MORE_SOURCES)
+  })
+
+  it('a later report that gets through does not remove the mark of an earlier lost read', async () => {
+    status = 403
+    await bash('gh pr view 12')
+    const [mark] = readdirSync(unreported)
+    expect(mark).toMatch(new RegExp(`^${S1}\\.[0-9a-f]{16}$`)) // the shape the 90-day cleanup looks for
+    status = 200
+    await bash('gh pr view 12')
+    expect(readdirSync(unreported)).toEqual([mark])
   })
 
   it('an ordinary command reports nothing', async () => {

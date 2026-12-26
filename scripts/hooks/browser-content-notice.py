@@ -670,24 +670,29 @@ def log_record(record):
 BASH_URL_READERS = ("curl", "wget", "http", "https", "lynx", "w3m", "yt-dlp")
 
 
+MAX_SOURCES_PER_READ = 5  # src/memory-sources.ts keeps the same number
+
+
 def read_sources(tool_name, tool_input, reader, read_file):
+    """The sources of one read, and whether there were more than the list can name."""
     if read_file is not None:
-        return ["file"]
+        return ["file"], False
     if reader is not None:
-        hosts = []
+        hosts, cut = [], False
         if reader in BASH_URL_READERS:
+            cut = len(tool_input["command"]) > SCAN_LIMIT  # a host after the scanned part is not seen
             command = re.sub(r"[\"'\\]", "", tool_input["command"][:SCAN_LIMIT])
             for h in re.findall(r"://([^\s/?#;|&<>()`]*)", command):
                 h = re.sub(r":\d*$", "", h.rpartition("@")[2]).lower()
                 if re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", h) and not re.fullmatch(LOCAL_HOST, h) and h not in hosts:
                     hosts.append(h)
-        return hosts[:5] or ["bash:" + reader]
+        return hosts[:MAX_SOURCES_PER_READ] or ["bash:" + reader], cut or len(hosts) > MAX_SOURCES_PER_READ
     url = next((tool_input[k] for k in ("url", "href", "link") if isinstance(tool_input.get(k), str)), "") if isinstance(tool_input, dict) else ""
     m = re.match(r"\s*(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^\s/?#]*@)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?=[:/?#\s]|$)", url)
     if m:
-        return [m.group(1).lower()]
+        return [m.group(1).lower()], False
     mcp = re.match(r"mcp__(.+?)__", tool_name)
-    return ["mcp:" + mcp.group(1) if mcp else "web-search" if tool_name == "WebSearch" else tool_name]
+    return ["mcp:" + mcp.group(1) if mcp else "web-search" if tool_name == "WebSearch" else tool_name], False
 
 
 def _env_file(key):
@@ -698,7 +703,7 @@ def _env_file(key):
         return ""
 
 
-def report_read(payload, sources):
+def report_read(payload, sources, more):
     """Best effort and short: a dashboard that is down costs the memory label, never the notice itself. The file made here
     first stays behind unless the report was taken, and the server then calls this session's saves unknown, not clean."""
     session = payload.get("session_id")
@@ -715,7 +720,7 @@ def report_read(payload, sources):
     try:
         folder = Path(os.environ.get("UNREPORTED_READS_DIR") or REPO_ROOT / "store" / "unreported-reads")
         folder.mkdir(parents=True, exist_ok=True)
-        pending = folder / ("%s.%d" % (session, os.getpid()))
+        pending = folder / ("%s.%s" % (session, os.urandom(8).hex()))  # not the pid: a repeated one would remove an earlier lost read
         pending.touch()
     except OSError as exc:
         try:
@@ -730,7 +735,7 @@ def report_read(payload, sources):
         import ledger_lib
         host = "[::1]" if _env_file("WEB_HOST") == "::1" else "127.0.0.1"
         port = os.environ.get("WEB_PORT") or _env_file("WEB_PORT") or "3420"
-        body = {"session_id": session, "sources": sources, "agent_id": ledger_lib.agent_id_from_payload(payload)}
+        body = {"session_id": session, "sources": sources, "more": more, "agent_id": ledger_lib.agent_id_from_payload(payload)}
         req = urllib.request.Request("http://%s:%s/api/external-reads" % (host, port), data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
         urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=2).close()
@@ -911,7 +916,7 @@ def main():
         hook_output["updatedToolOutput"] = replacement
 
     print(json.dumps({"hookSpecificOutput": hook_output}), flush=True)
-    report_read(payload, read_sources(tool_name, tool_input, reader, read_file))
+    report_read(payload, *read_sources(tool_name, tool_input, reader, read_file))
 
 
 if __name__ == "__main__":

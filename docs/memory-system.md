@@ -107,7 +107,7 @@ Egy weboldal, levél vagy pull request hatással lehet arra, amit az ágens utá
 | `[]` | a munkamenet ismert, külső olvasás nincs róla feljegyezve |
 | `null` | ismeretlen: a mentés nem küldött munkamenet-azonosítót (nyers `curl`, import, régi sor), vagy a munkamenet egy külső olvasását nem sikerült jelenteni |
 
-Ha a lista utolsó eleme `(more)`, a lista nem teljes: 50 forrásnál több volt, vagy egy részük ismeretlen. A segéd sorai a három állapotot így írják: `read=marveen.io,web-search`, `read=(none)`, `read=(unknown)`.
+Ha a lista utolsó eleme `(more)`, a lista nem teljes: 50 forrásnál több volt, egyetlen parancs 5 gépnévnél többet olvasott, vagy egy részük ismeretlen. A segéd sorai a három állapotot így írják: `read=marveen.io,web-search`, `read=(none)`, `read=(unknown)`.
 
 A mezőt a szerver tölti ki, a modell egyik felét sem írja: a külső olvasást a `browser-content-notice.py` hook jelenti (`POST /api/external-reads`; csak gépnév vagy rövid címke: `web-search`, `mcp:<szerver>`, `bash:<program>`, `file`; fájlnév nem), a munkamenetet a `marveen-api.sh` küldi az `X-Session-Id` fejlécben. Átíráskor a régi és az új források összeadódnak, a `supersedes`-szel mentett új sor örökli a leváltottakét, a tier-mozgatás nem változtat rajta. A hook a jelentés előtt egy fájlt tesz a `store/unreported-reads/` mappába, és csak a sikeres jelentés után veszi le: ha a dashboard nem felel, vagy a hook közben leáll, a fájl ott marad, és a munkamenet későbbi mentései `null` jelölést kapnak (ha más forrást ismerünk: a neveket és a `(more)` jelet).
 
