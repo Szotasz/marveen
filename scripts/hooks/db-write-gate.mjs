@@ -2750,8 +2750,31 @@ function reshells(rest, splits) {
   const n = (commandName(rest) || v.slice(v.lastIndexOf('/') + 1)).toLowerCase().replace(/[\d.]+$/, '')
   return n === 'find' ? rest.some((w) => FIND_EXEC.has(w.value)) : RESHELL_NAMES.has(n)
 }
+// GATEUNZIPFLAG1225: unzip reads its options only before the archive name; the word after -P (the password) and, on Linux
+// builds, after -O / -I (a character set) is a value
+const unzipArgs = (args) => {
+  const kept = []
+  let i = 0
+  for (; i < args.length && args[i].startsWith('-'); i++) {
+    kept.push(args[i])
+    if (/^-[A-HJ-NQ-Za-z]*[IOP]$/.test(args[i])) i++
+  }
+  return [...kept, ...args.slice(i)]
+}
+// ...so -p / -c send the members to stdout only there; an option word this does not read keeps the extract
+const unzipToStdout = (args) => {
+  let found = false
+  for (const v of args) {
+    if (!v.startsWith('-')) break
+    const m = /^-(?!$)([A-HJ-NQ-Za-z]*)(?:[IOP].*)?$/s.exec(v)
+    if (!m) return false
+    if (/[pc]/.test(m[1])) found = true
+  }
+  return found
+}
 function writesIntoCwd(words, name) {
-  const vals = words.map((w) => w.value)
+  const all = words.map((w) => w.value)
+  const vals = name === 'unzip' ? [all[0], ...unzipArgs(all.slice(1))] : all
   const named = (...flags) => vals.some((v, i) => flags.some((f) =>
     v === f ? i + 1 < vals.length : v.startsWith(f + '=') || (f.length === 2 && v.startsWith(f) && v.length > 2)))
   if (name === 'tar' || name === 'bsdtar' || name === 'gtar') {
@@ -2761,8 +2784,7 @@ function writesIntoCwd(words, name) {
     const toStdout = vals.slice(1).some((v, i) => v === '--to-stdout' || /^-[A-Za-z]*O[A-Za-z]*$/.test(v) || (i === 0 && /^[A-Za-z]*O[A-Za-z]*$/.test(v)))
     return extract && !toStdout && !named('-C', '--directory', '--cd')
   }
-  // unzip -p / -c write the member to stdout (a letter cluster of options only, as above)
-  if (name === 'unzip') return !named('-d') && !vals.slice(1).some((v) => /^-[A-Za-z]*[pc][A-Za-z]*$/.test(v))
+  if (name === 'unzip') return !named('-d') && !unzipToStdout(vals.slice(1))
   if (name === 'patch') return !named('-d', '--directory')
   if (name === 'cpio') return vals.slice(1).some((v) => /^-[A-Za-z]*i/.test(v) || v === '--extract') && !named('-D', '--directory')
   if (name === '7z' || name === '7za') return ['x', 'e'].includes(vals[1]) && !vals.some((v) => v.startsWith('-o'))
