@@ -73,37 +73,27 @@ mkdir -p /tmp/bb-synth && cat > /tmp/bb-synth/synthetic.json << 'JSON'
 JSON
 ~/.local/bin/bumblebee scan --profile baseline --exposure-catalog /tmp/bb-synth | \
   grep -c '"record_type":"finding"'   # must be > 0
-rm -rf /tmp/bb-synth
+# no delete: the next run overwrites the same literal path; neutralise the control now
+printf '%s\n' '{"entries": []}' > /tmp/bb-synth/synthetic.json
 ```
 If the control yields findings, today's real 0 is a real zero. If the control
 yields 0, do NOT report clean -- report INSTRUMENT FAILURE (and check your
 synthetic file's field names first: that is the cheaper of the two causes).
 Never put the synthetic file into the real catalog dir.
+Do not delete `/tmp/bb-synth`: the control always writes the same literal path, and ends by overwriting it with an empty catalog.
 
 6. **Telegram ONLY if finding > 0**: send alert with finding details (ecosystem, package, version, which threat catalog matched). If 0 findings AND the positive control passed: stay silent (heartbeat style, transcript line only). A zero without the control is UNVERIFIED and must be reported as such, not as clean.
 
-7. **Monthly threat-intel refresh** (once per ~30 days). Key the 30-day rule on
-a refresh-check marker, NOT on the catalog files' mtime: catalog file mtime
-never changes while upstream is unchanged, so an mtime rule re-clones on every
-weekly run once the files age past 30 days (measured 2026-09-07: 35-day-old
-files, upstream byte-identical -- the clone was pure waste). Compare content,
-copy only on change, and stamp the marker either way:
+7. **Catalog refresh from the install's seed directory** (at the end of every run; a local copy, no network).
+The catalogs come from the install's own directory: a Marveen update brings the new files into
+`seed-scheduled-tasks/bumblebee-hygiene-scan/threat-intel`, from a pinned source commit, with a schema
+checked by a test. Do NOT clone, download or `git pull` in this task.
 ```bash
-MARKER="$BB_CATALOG/.last-refresh-check"
-if [ -z "$(find "$MARKER" -mtime -30 2>/dev/null)" ]; then
-  cd /tmp && rm -rf bb-ti-update
-  git clone -q --depth 1 https://github.com/perplexityai/bumblebee.git bb-ti-update 2>/dev/null
-  if [ -d bb-ti-update/threat_intel ]; then
-    LOCAL_SUM=$(cat "$BB_CATALOG"/*.json 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
-    UPSTREAM_SUM=$(cat bb-ti-update/threat_intel/*.json | shasum -a 256 | cut -d' ' -f1)
-    if [ "$LOCAL_SUM" != "$UPSTREAM_SUM" ]; then
-      cp bb-ti-update/threat_intel/*.json "$BB_CATALOG/"
-    fi
-  fi
-  rm -rf bb-ti-update
-  touch "$MARKER"
-fi
+cp -R "{{INSTALL_DIR}}/seed-scheduled-tasks/bumblebee-hygiene-scan/threat-intel/." ~/.claude/tools/bumblebee-threat-intel/
 ```
+The copy overwrites a file the seed ships with the seed's version and adds a new one. A file that is in
+the target directory but not in the seed stays: delete nothing from the target directory. A catalog added
+this way counts from the next run. If the seed directory is missing, skip the step with a transcript line.
 
 ## Pitfalls
 - Findings ONLY appear with `--exposure-catalog` flag (otherwise always 0). The catalogs live in `~/.claude/tools/bumblebee-threat-intel/`.
@@ -111,9 +101,9 @@ fi
 - If Go is not available (< 1.25 or not installed), the binary cannot be built. The task must GRACEFULLY SKIP, not crash.
 - 0 findings does NOT mean absolute safety, only that the threats in the currently loaded catalogs are not present. Do not quote a fixed threat count from memory -- it goes stale (a "6 threats" figure survived here while the real catalogs held 12 files / 1099 entries); if the number is needed, count it from the loaded catalog files' `entries` arrays.
 - Do NOT spam: 0 findings = no Telegram message.
-- The vendored catalogs in seed-scheduled-tasks are a bootstrap fallback. The monthly refresh keeps them current.
+- The catalogs come from the install's `seed-scheduled-tasks/bumblebee-hygiene-scan/threat-intel` directory: a Marveen update keeps it current, step 7 copies it into the directory in use. The task itself downloads nothing.
 - SILENT-SKIP BLIND SPOT (measured 2026-08-10): if the binary is missing -- no Go toolchain on the machine (`go: command not found`), or it was simply never built -- step 1 exits 0 every single Monday while the catalogs sit there looking healthy. "Graceful skip + no Telegram" then means the coverage gap is permanently invisible: no alert, no transcript anyone reads, week after week. RULE: on a skip, before `exit 0`, check whether a `hot` memory about the gap already exists (`GET /api/memories?q=bumblebee&strict=1`) and write one if not. **The `&strict=1` is the whole check** (MEMKERESVAK917): without it the search is forgiving, so when no memory matches it answers with whatever the leftover filler words pulled in, and the absence test reads that as "already exists" and never writes. Measured on the owner store with a naturally phrased query of exactly this shape -- `q=bumblebee binary hianyzik Go toolchain nincs` -- the endpoint answered `X-Memory-Search: strict=false; relaxed=true; hits=50`. Fifty rows, none of them the memory being looked for. With `strict=1` an empty answer means exactly what it looks like. That is what surfaces it in the Dream Engine / napindito Top-3 instead of it vanishing. The no-Telegram rule bans spam, NOT record-keeping.
-- Do NOT run step 7 (catalog refresh) when the binary is missing. Refreshing threat intel for a scanner that cannot run is pure churn -- and a `git clone` + `cp` over the catalog dir is a mutation with zero payoff. Fix the binary first, refresh after.
+- Do NOT run step 7 (catalog refresh) when the binary is missing. Refreshing threat intel for a scanner that cannot run is pure churn -- and a `cp` over the catalog dir is a mutation with zero payoff. Fix the binary first, refresh after.
 - Building the binary means installing a whole Go toolchain (`brew install go`) on the user's machine. That is a user decision, not an autonomous one -- escalate and wait, do not self-install.
 
 
