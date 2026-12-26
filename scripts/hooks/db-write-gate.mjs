@@ -6321,6 +6321,9 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 // re-runs text (`python3 - <<'E' ... E` followed by `bash scripts/x.sh`), so a denied command gets a second look: the
 // command with those signs taken out of its quoted bodies, or null. A name written out in a body stays as it is, and so
 // does everything outside the bodies: a protected file named anywhere is still found.
+// The general rule: a sign may only be replaced where no rule reads it. The rewritten text is only judged, the original is
+// what runs, so a sign that means something to a rule must reach that rule. In SQL `[approvals]` is a quoted name and
+// `/**/` a comment, and the database rules read both: code that opens a database gets no second look at all.
 // Closed on every side, one unknown part and there is no second look:
 //   - a body goes to `cat > FILE` or to `python3 -`, and python code must be data for py-inline-data.py on its own;
 //   - every other command is one of the kinds in quietKind: a reader, an assignment, a few git subcommands, a read-only
@@ -6380,6 +6383,9 @@ function bodyReader(own, words) {
   const first = words.slice(1).find((w) => !PY_SCRIPT_FLAGS.has(w.value))
   return !first || first.value === '-' ? 'code' : null
 }
+// sqlite3 is the only database module py-inline-data.py lets through, and a module name in other than ASCII letters is not
+// let through at all: code that opens a database holds this word, whatever alias it uses.
+const opensDatabase = (body) => /sqlite/i.test(body)
 const WRITE_MODE_RX = /(['"])[rbtU]*[wax+][rbtU+]*\1/ // the mode of an open() that writes
 // a command's text as written and as the shell reads its words (`f.t""xt` is f.txt), in one case
 const spelledText = (own, words) => [own, ...words.map((w) => w.value), ...words.redirects.map((r) => r.value)].join('\n').toLowerCase()
@@ -6419,6 +6425,7 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
       const piped = /^\|&?$/.test(segs[i - 1]?.sep ?? '') || (/^\|&?$/.test(seg.sep) && kind === 'text')
       if (!kind || piped || /\.git\b|\bhooks\b/.test(body)) return null
       if (kind === 'code' && pythonDataVerdict(`python3 - <<'GATE_E'\n${body}\nGATE_E\n`) !== 'data') return null
+      if (kind === 'code' && opensDatabase(body)) return null
       bodies.push(body)
       mayWrite.push(spelledText(own, words))
       if (kind === 'code') mayWrite.push(body.toLowerCase())
