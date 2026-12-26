@@ -1467,6 +1467,8 @@ function anyDepthRel(W, n, fits) {
 // leads with the fix: write the path without the expansion).
 // DLGATEHOLES1223: `${n:-A}`, `${n:=A}`, `${n+A}`: the word may be A, with what stands around it
 const OPERAND_RX = /\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:{0,2}[-+=]([^{}]*)\}/g
+// DBGATEOPERAND1226: the text with every such expansion written as its own word, or '' when it holds none
+const operandText = (text) => { const t = String(text).replace(OPERAND_RX, '$1'); return t !== String(text) ? t : '' }
 export function classifyWord(word, ctx, why) {
   const given = String(word).replace(OPERAND_RX, '$1')
   if (given !== String(word)) {
@@ -4588,7 +4590,11 @@ export function installFileDeny(command, opts = {}) {
   ctx.tmuxPlain = !TMUX_REDEF_RX.test(cmd) && !(decoded && TMUX_REDEF_RX.test(decoded))
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative
   // word lands elsewhere, so a command that changes directory always goes on to the segments, which follow the cwd.
-  if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
+  // DBGATEOPERAND1226 (Revizor k867, Marveen 20205): a `${X-word}` / `${X:=word}` / `${X+word}` expansion gives its word as
+  // the value when X is unset (or set); classifyWord already reads a word so (OPERAND_RX), the text search reads the
+  // command so too, else `D=${X-st}ore/<protected>; python3 s.py "$D"` names nothing in its raw text and leaves here
+  const operands = operandText(cmd)
+  if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !(operands && hitsIn(operands, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
   // GATESCRIPTARG1111: a python/node script-file run is no re-shelling program for its quoted arguments (reShellText)
   ctx.reShell = reShellsText(reShellText(cmd, ctx.root))
@@ -4970,7 +4976,9 @@ export function installFileDeny(command, opts = {}) {
     try { return fn() } finally { ctx.cwd = c; ctx.cwdInsideDir = d }
   }
   const both = (fn) => fn() || atAlt(fn)
-  const hitsBoth = (text) => [...hitsIn(text, ctx), ...(atAlt(() => hitsIn(text, ctx)) ?? [])]
+  const hitsOne = (text) => [...hitsIn(text, ctx), ...(atAlt(() => hitsIn(text, ctx)) ?? [])]
+  // DBGATEOPERAND1226: every text search here also reads the expansions' own words (`${X-st}ore` as `store`), as the fast path does
+  const hitsBoth = (text) => { const o = operandText(text); return o ? [...hitsOne(text), ...hitsOne(o)] : hitsOne(text) }
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0

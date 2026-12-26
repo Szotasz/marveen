@@ -119,6 +119,12 @@ a brace or glob source and a symlink to its directory. A variable that holds the
 to a shell, the command word. A spelling built from the command's own literal assignments (`S=/abs; ... $S/a.sh`)
 counts as well. All of this acts only when the written text names a protected path.
 
+DBGATEOPERAND1226: an expansion that carries its own word (`${X-word}`, `${X:-word}`, `${X=word}`, `${X:=word}`,
+`${X+word}`, `${X:+word}`) is read with that word as its value, everywhere the gate searches the text, not only where
+it reads a single word. Before, a protected name split between the operand and the text after it
+(`D=${X-st}ore/autonomy-config.json; python3 s.py "$D"`) named nothing in the raw text and passed; a copy onto the same
+word was already denied.
+
 The caller's own script (a path or a `.sh` name) is no own code when the same command made that program. That covers
 a copy, a link, `install`, `tee`, or a redirect of another file's content such as `cat /bin/sh > m`. Its run is judged
 like any program's. A script whose text the command writes itself (a heredoc, `echo`/`printf`) keeps the exception:
