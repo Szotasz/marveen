@@ -75,6 +75,7 @@ import { startEventLoopLagMonitor } from './web/event-loop-lag-monitor.js'
 import { collectTokenUsage } from './web/token-usage.js'
 import { checkAgentBudgets, collectTokenUsageAndCheckBudgets } from './web/agent-budget-alerts.js'
 import { logger } from './logger.js'
+import { KanbanRoleError, roleRefusalAnswer } from './kanban-roles.js'
 import { tryHandleAuth } from './web/routes/auth.js'
 import { tryHandleSecurity } from './web/routes/security.js'
 import { tryHandleBridgeServicePorts } from './web/routes/bridge-service-ports.js'
@@ -426,6 +427,12 @@ export function startWebServer(port = 3420): http.Server {
         json(res, {
           error: 'Hibas JSON torzs, a keres nem hajtodott vegre. Sortores es idezojel a szoveges mezokben escape-elve kell legyen.',
         }, 400)
+        return
+      }
+      // The role table refused a card write, on whichever route: the caller's to solve, and it is told who may take it.
+      if (err instanceof KanbanRoleError) {
+        logger.warn({ method, path, reason: err.message }, 'kanban write refused by the role table')
+        json(res, roleRefusalAnswer(err, path), 409)
         return
       }
       logger.error({ err, method, path }, 'Web szerver hiba')

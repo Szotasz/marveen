@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { extname, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { MAIN_AGENT_ID, BOT_NAME, PROJECT_ROOT } from '../../config.js'
-import { listIdeas, createIdea, updateIdea, deleteIdea, listIdeaCategories, createKanbanCard, getDb, getIdeaComments, addIdeaComment, logIdeaStatusChange, getIdeaStatusLog, listIdeaAttachments, getIdeaAttachment, addIdeaAttachment, deleteIdeaAttachment } from '../../db.js'
+import { listIdeas, createIdea, updateIdea, deleteIdea, listIdeaCategories, createKanbanCardOrOwnerless, getDb, getIdeaComments, addIdeaComment, logIdeaStatusChange, getIdeaStatusLog, listIdeaAttachments, getIdeaAttachment, addIdeaAttachment, deleteIdeaAttachment } from '../../db.js'
 import { generateBreakdown } from '../llm-breakdown.js'
 import { stripDisallowedBoardTextChars } from '../../board-text.js'
 import { logger } from '../../logger.js'
@@ -379,7 +379,7 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
     const status = phase === 'plan' ? 'planned' : 'waiting'
     // KANBANTEXTBIDI1203: an idea's text reaches the board as a card: cleaned, not refused (nobody retypes it here)
     const title = stripDisallowedBoardTextChars(phase === 'plan' ? idea.title : `[Részlet kidolgozás] ${idea.title}`)
-    createKanbanCard({
+    createKanbanCardOrOwnerless({
       id: cardId,
       title,
       description: stripDisallowedBoardTextChars(idea.description ?? ''),
@@ -433,7 +433,7 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
       : baseDesc
     const parentId = randomUUID().slice(0, 8)
     // KANBANTEXTBIDI1203: the idea's text and the model's subtasks are cleaned, not refused
-    createKanbanCard({
+    createKanbanCardOrOwnerless({
       id: parentId,
       title: stripDisallowedBoardTextChars(idea.title),
       description: stripDisallowedBoardTextChars(parentDesc),
@@ -446,7 +446,7 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
     for (const st of subtasks) {
       if (!st.title) continue
       const childId = randomUUID().slice(0, 8)
-      createKanbanCard({
+      createKanbanCardOrOwnerless({
         id: childId,
         title: stripDisallowedBoardTextChars(String(st.title)).slice(0, 120),
         description: stripDisallowedBoardTextChars(String(st.description ?? '')).slice(0, 500),

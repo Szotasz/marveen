@@ -44,7 +44,7 @@ const COMMENT_MAX = 10_000
 const PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const
 const NOT_FOUND = 'card not found'
 
-const CREATE_FIELDS = ['title', 'description', 'assignee', 'priority', 'due_date', 'project'] as const
+const CREATE_FIELDS = ['title', 'description', 'assignee', 'priority', 'due_date', 'project', 'work_kind'] as const
 const MOVE_FIELDS = ['status', 'evidence', 'sort_order', 'shifts'] as const
 // sort_order is a REAL column; a value this far out is a client bug, not a position.
 const SORT_ORDER_MAX = 1e12
@@ -369,12 +369,19 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
       if (!pr) { json(res, { error: `project must be a non-empty string of at most ${PROJECT_MAX} characters` }, 400); return true }
       project = pr
     }
+    let workKind: string | undefined
+    if (body.work_kind !== undefined && body.work_kind !== null) {
+      const k = nonEmptyString(body.work_kind, PROJECT_MAX)
+      if (!k || firstDisallowedBoardTextChar(k)) { json(res, { error: `work_kind must be a non-empty string of at most ${PROJECT_MAX} characters, without control or bidi characters` }, 400); return true }
+      workKind = k
+    }
     const id = randomUUID().slice(0, 8)
     createKanbanCard({
       id, title, assignee, priority,
       ...(description !== undefined ? { description } : {}),
       ...(dueDate !== undefined ? { due_date: dueDate } : {}),
       ...(project !== undefined ? { project } : {}),
+      ...(workKind !== undefined ? { work_kind: workKind } : {}),
     })
     logger.info({ id, agent: p.agent, person: p.person.id }, 'board: card created')
     json(res, { ok: true, id, card: getKanbanCard(id) })

@@ -21,7 +21,7 @@ Két dolog teszi különlegessé:
 
 ### Tárolás
 
-SQLite (`store/`): `kanban_cards` (id, title, status, project, priority, assignee, sort_order, archived_at, időbélyegek) + `kanban_comments` (kártya-szintű napló).
+SQLite (`store/`): `kanban_cards` (id, title, status, project, work_kind, priority, assignee, sort_order, archived_at, időbélyegek) + `kanban_comments` (kártya-szintű napló).
 
 - **Státuszok:** `planned`, `in_progress`, `waiting`, `testing`, `done`
 - **Prioritások:** `low`, `normal`, `high`, `urgent`
@@ -70,12 +70,40 @@ A feloldás (`waiting` -> `planned`, a válasz `unblocked` mezője) és a lezár
 
 Közvetlen SQLite, vagy a dashboard kanban-felülete. A kártya-állapot minden ügynök kontextusába automatikusan bekerül.
 
+### Szereptábla: ki milyen lapot kaphat
+
+A `store/szereptabla.json` a gazda fájlja: ügynökönként megmondja, milyen munkafajtát melyik projekten végezhet. Fájl nélkül semmi nem változik, minden lap úgy megy, mint eddig.
+
+```json
+{
+  "mod": "figyelmeztet",
+  "munkafajtak": ["kód", "átnézés", "szöveg"],
+  "projektek": ["projekt-egy", "projekt-kettő"],
+  "ugynokok": {
+    "agent-a": { "munka": { "kód": ["projekt-egy"], "átnézés": ["*"] }, "megjegyzes": "..." },
+    "agent-b": { "munka": {} }
+  }
+}
+```
+
+- **`mod`:** `figyelmeztet` esetén a lap átmegy, és egy gépi komment kerül rá (`[SZEREP-FIGYELMEZTETÉS]`, laponként és szövegenként egyszer). `megállít` esetén a lap nem jön létre, illetve nem változik.
+- **`"*"`** minden projektet jelent, a projekt nélküli lapot is. Az üres `munka` azt jelenti, hogy az ügynök nem kaphat lapot. Ugyanez áll arra az ügynökre, aki a fájlban nem szerepel. Aki nem ügynök (ember, külső szerző), azt a szabály nem érinti.
+- **Mikor néz rá a lapra:** új lapnál, új felelősnél, munkafajta- vagy projektváltásnál, `in_progress`-be lépéskor, és amikor egy lezárt vagy archivált lap újra megnyílik. A cím, a komment, a lezárás és a futó munka nem számít.
+- **Hol él:** az adatbázis triggereiben (`src/kanban-roles.ts`), ezért minden írásra érvényes: az API-ra, a kártya-szkriptre és a kézi SQL-re is.
+- **Változás:** a dashboard néhány másodpercen belül betölti a fájlt. Hiányzó vagy hibás fájlnál a korábban betöltött tábla marad érvényben. A hiba a naplóban és a `GET /api/kanban/roles` `problem` mezőjében látszik.
+
+**Az API-n** a `work_kind` és a `project` a létrehozásnál, a `PUT`-nál és a `/move`-nál is megadható. Az elutasítás `409`: `{"error": "...", "reason": "role_refused", "allowed": [...], "kinds": [...]}`, az `allowed` azokat sorolja fel, akik a lapot megkaphatják.
+
+**A kártya-szkriptben** ugyanez a `--work-kind` és a `--project`. Elutasításnál semmi nem íródik, és új lapnál a szkript kiír egy kész parancsot, amely felelős nélkül veszi fel a lapot (`--nincs-felelos`). A figyelmeztetések listája: `python3 scripts/kartya-es-ertesites.py --szerep-figyelmeztetesek`.
+
+**A gép által felvett lap** (ötletből készült lap, részfeladat, flotta-átvétel) nem vész el: ha a felelős nem kaphatja meg, felelős nélkül jön létre, és egy komment megmondja, kié lett volna, és miért nem lehet az övé. A részfeladat a szülő munkafajtáját és projektjét örökli.
+
 ### Kártya-előzmények
 
 Két, csak hozzáírt tábla rögzíti, mi változott egy kártyán, és ki változtatta (a kérés `actor` mezője):
 
 - `kanban_card_events`: valódi státusz-átmenetenként egy sor (`from_status`, `to_status`); a `/move` útvonal és a `PUT /api/kanban/:id` is írja. Olvasása: `GET /api/kanban/:id/events`.
-- `kanban_card_field_events`: a `due_date`, az `assignee` vagy a `priority` valódi változásánként egy sor a `PUT /api/kanban/:id` útján (`field`, `old_value`, `new_value`, szövegként; `null`, ha a mező üres volt vagy üres lett). A változatlanul visszaküldött érték nem ír sort. Olvasása: `GET /api/kanban/:id/field-events`.
+- `kanban_card_field_events`: a `due_date`, az `assignee`, a `priority` vagy a `work_kind` valódi változásánként egy sor a `PUT /api/kanban/:id` útján, a `work_kind`-nál a `/move` útján is (`field`, `old_value`, `new_value`, szövegként; `null`, ha a mező üres volt vagy üres lett). A változatlanul visszaküldött érték nem ír sort. Olvasása: `GET /api/kanban/:id/field-events`.
 
 Mindkét írás (`PUT /api/kanban/:id` és `POST /api/kanban/:id/move`) `actor`-a szöveg vagy `null`; más típust 400-zal utasít el, mielőtt bármit írna, és az írás a soraival egy tranzakció. Az üres vagy csak szóközből álló actor hiányzónak számít: ilyenkor a dashboard-munkamenet felhasználója kerül a sorba, a tokenes hívóé névtelen (`null`) marad.
 

@@ -9,7 +9,8 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { logger } from '../logger.js'
-import { createAgentMessage } from '../db.js'
+import { createAgentMessage, getDb } from '../db.js'
+import { addUnlistedAgents } from '../kanban-roles.js'
 import { MAIN_AGENT_ID, RESERVED_AGENT_IDS } from '../config.js'
 import { isValidModelId, InvalidModelIdError } from '../model-id.js'
 import { isModelUnsupportedByCli, CLAUDE_MODEL_MIN_CLI } from '../claude-cli-support.js'
@@ -123,6 +124,8 @@ export function writeAgentBase(name: string, base: AgentBase): void {
   // template -- cannot leave an agent unguarded.
   seedContextGuardForNewAgent(name)
   if (base.displayName && base.displayName !== name) writeAgentDisplayName(name, base.displayName)
+  // Where the role table is on, an agent it does not list may take no card; without its row it would count as a person.
+  try { addUnlistedAgents(getDb(), [name]) } catch (err) { logger.warn({ err, name }, 'role table: the new agent gets its row at the next load') }
 }
 
 // Dropped into the agent dir when personality generation failed and the agent was

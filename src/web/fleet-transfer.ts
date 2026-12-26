@@ -31,7 +31,8 @@ import { SCHEDULED_TASKS_DIR, type ScheduledTaskWritten } from './scheduled-task
 import { registerScheduledTask } from './schedule-registry.js'
 import { getBindings } from './vault-bindings.js'
 import { resolveMasterKeyForExport } from './vault.js'
-import { getDb, backfillEmbeddings } from '../db.js'
+import { getDb, backfillEmbeddings, ownerlessNote } from '../db.js'
+import { KanbanRoleError, withRoleRefusal } from '../kanban-roles.js'
 import { logger } from '../logger.js'
 import { isValidModelId } from '../model-id.js'
 
@@ -1580,19 +1581,19 @@ export function importFleet(
         logger.warn({ cardIds: cardPlan.parentCycle }, 'Fleet import: kanban cards written without their parent, the parents form a cycle')
       }
       for (const { card: c, parentId } of cardPlan.cards) {
-        db.prepare(
+        const writeCard = (assignee: string | null) => db.prepare(
           `INSERT OR IGNORE INTO kanban_cards
-           (id, title, description, test_steps, status, assignee, priority, project,
+           (id, title, description, test_steps, status, assignee, priority, project, work_kind,
             due_date, start_date, sort_order, created_at, updated_at, archived_at, parent_id, dispatched_at,
             claimed_by, claimed_at, claim_expires_at, version, done_evidence,
             wait_kind, wait_note, wait_until)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(c.id, ...(() => {
           // KANBANTEXTBIDI1203: the cleaned text, when the plan had to clean it
           const t = boardPlan.cardText.get(String(c.id))
           return t ? [t.title, t.description, t.test_steps] : [c.title, c.description ?? null, c.test_steps ?? null]
-        })(), c.status, c.assignee ?? null,
-          c.priority, c.project ?? null, c.due_date ?? null, c.start_date ?? null, c.sort_order,
+        })(), c.status, assignee,
+          c.priority, c.project ?? null, c.work_kind ?? null, c.due_date ?? null, c.start_date ?? null, c.sort_order,
           c.created_at, c.updated_at, c.archived_at ?? null, parentId, c.dispatched_at ?? null,
           // The claim lock rides along: a card someone was working on stays
           // held on the new host until the holder releases it or its TTL ends,
@@ -1606,6 +1607,15 @@ export function importFleet(
           // Why a waiting card waits: the export is SELECT *, so without these the reason is dropped on the new host.
           // FLEETIMPORTBIDI1203: cleaned and validated like the routes do (planImportedBoardText).
           ...(() => { const w = boardPlan.waitReasons.get(String(c.id)); return [w?.kind ?? null, w?.note ?? null, w?.until ?? null] })())
+        // A card this host's role table refuses goes in without its owner, and says so: one card must not roll back the restore.
+        try {
+          withRoleRefusal(db, () => c, () => writeCard(c.assignee ?? null))
+        } catch (err) {
+          if (!(err instanceof KanbanRoleError)) throw err
+          writeCard(null)
+          db.prepare('INSERT INTO kanban_comments (card_id, author, content, created_at, automated) VALUES (?, ?, ?, ?, 1)')
+            .run(c.id, 'system', ownerlessNote(c.assignee, err.message), Math.floor(Date.now() / 1000))
+        }
       }
 
       // kanban comments (idempotent: card_id + content)

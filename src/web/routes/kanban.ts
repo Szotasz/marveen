@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import {
-  listKanbanCards, kanbanAssigneeExists, createKanbanCard, writeKanbanCard, KANBAN_WRITABLE_FIELDS, KANBAN_CREATE_FIELDS,
+  listKanbanCards, kanbanAssigneeExists, createKanbanCard, createKanbanCardOrOwnerless, writeKanbanCard, KANBAN_WRITABLE_FIELDS, KANBAN_CREATE_FIELDS,
   deleteKanbanCard, moveKanbanCard, archiveKanbanCard, unarchiveKanbanCard,
   getKanbanComments, addKanbanComment, getKanbanCardEvents, getKanbanCardFieldEvents, listKanbanProjects,
   getKanbanCard, getChildCards, getDb, KANBAN_STATUSES,
@@ -41,6 +41,7 @@ import { resolveKanbanDispatch, parseDispatchSkipAgents } from '../../kanban-dis
 import { generateBreakdown } from '../llm-breakdown.js'
 import { getCardTokenUsage } from '../token-usage.js'
 import { logger } from '../../logger.js'
+import { roleChoices, roleFileProblem } from '../../kanban-roles.js'
 import { detectHomoglyphs, formatHomoglyphWarning } from '../../homoglyph.js'
 import { MAX_LABEL_PALETTE_ENTRIES, resolveLabelColor } from '../../css-color.js'
 import { readBody, json, jsonMaybeGzip, methodNotAllowed } from '../http-helpers.js'
@@ -85,7 +86,7 @@ const KANBAN_READONLY_FIELDS = new Set<string>([
 
 // Every key POST /api/kanban/:id/move accepts; anything else is a 400, same
 // rule as the PUT above.
-const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence', 'wait'] as const
+const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence', 'wait', 'work_kind', 'project'] as const
 
 // Soft warnings on card creation (POST /api/kanban). The board is ordered by
 // priority + due date and grouped by project, so both are expected on a new
@@ -1141,6 +1142,12 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // The kinds and projects the role table knows, for the card form. `problem`: the owner's file was not taken.
+  if (path === '/api/kanban/roles' && method === 'GET') {
+    json(res, { ...roleChoices(getDb()), problem: roleFileProblem() })
+    return true
+  }
+
   if (path === '/api/kanban/assignees' && method === 'GET') {
     // `nickname` is the character name behind the portrait. Undefined when
     // store/team-nicknames.json has no entry, and the board then falls back to
@@ -1163,7 +1170,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   // PUTs the whole card back on an assignee or parent edit, and a value stored before this rule must not block an
   // unrelated edit (no migration: stored rows are left as they are).
   const boardTextRefusal = (fields: Record<string, unknown>, before: Record<string, unknown> | null): string | null => {
-    for (const f of ['title', 'description', 'test_steps']) {
+    for (const f of ['title', 'description', 'test_steps', 'work_kind']) {
       const v = fields[f]
       // The rule below runs on a string only, so a value that is present has to be one.
       if (v !== undefined && v !== null && typeof v !== 'string') return `A(z) ${f} mező csak szöveg lehet`
@@ -1524,7 +1531,14 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `Unknown field(s): ${unknownMoveKeys.join(', ')}. Accepted: ${KANBAN_MOVE_FIELDS.join(', ')}` }, 400)
       return true
     }
-    const { status, sort_order, actor, expected_status, evidence, wait } = moveBody as { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; expected_status?: unknown; evidence?: unknown; wait?: unknown }
+    const { status, sort_order, actor, expected_status, evidence, wait, work_kind, project } = moveBody as { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; expected_status?: unknown; evidence?: unknown; wait?: unknown; work_kind?: unknown; project?: unknown }
+    // Given with the move, written with it (the role table may need them to let the card start).
+    for (const [f, v] of [['work_kind', work_kind], ['project', project]] as const) {
+      if (v === undefined) continue
+      if (typeof v !== 'string' || !v.trim()) { json(res, { error: `${f} must be a non-empty string` }, 400); return true }
+      const cp = firstDisallowedBoardTextChar(v)
+      if (cp) { json(res, { error: `${f} must not contain a control or bidi character (${cp})` }, 400); return true }
+    }
     if (evidence !== undefined && evidence !== null && typeof evidence !== 'string') {
       json(res, { error: 'evidence must be a string or null' }, 400)
       return true
@@ -1556,6 +1570,8 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const moveOpts = {
       ...(hasExpected ? { expectedStatus: expected_status as Parameters<typeof moveKanbanCard>[1] } : {}),
       ...(hasEvidence ? { evidence: evidence as string } : {}),
+      ...(typeof work_kind === 'string' ? { work_kind } : {}),
+      ...(typeof project === 'string' ? { project } : {}),
     }
     // Optional `wait` (the wait reason), only for a move INTO waiting. Validated
     // before the move, so a bad reason leaves the card where it was.
@@ -1787,7 +1803,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       const ids: string[] = []
       for (const st of subtasks) {
         const id = randomUUID().slice(0, 8).toUpperCase()
-        createKanbanCard({
+        createKanbanCardOrOwnerless({
           id,
           // KANBANTEXTBIDI1203: a subtask's text is usually model output nobody retypes, so a string is cleaned, not refused
           title: typeof st.title === 'string' ? stripDisallowedBoardTextChars(st.title) : st.title,
@@ -1798,6 +1814,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
           assignee: st.assignee ?? parent.assignee ?? undefined,
           priority: (st.priority as any) ?? 'normal',
           project: parent.project ?? undefined,
+          work_kind: parent.work_kind ?? undefined,
           parent_id: parentId,
         })
         ids.push(id)

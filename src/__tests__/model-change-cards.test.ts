@@ -16,7 +16,7 @@ const CHANGES = [
   { agent: 'bela', currentModel: 'claude-opus-4-8', suggestedModel: 'claude-haiku-5-5', reason: 'short replies' },
 ]
 
-async function clickCreate(opts: { loaded?: string; server?: string; confirmed?: boolean }) {
+async function clickCreate(opts: { loaded?: string; server?: string; confirmed?: boolean; answer?: (body: Record<string, unknown>) => { status: number; reason?: string } }) {
   const window: { _marveen?: { agentId: string } } = opts.loaded ? { _marveen: { agentId: opts.loaded } } : {}
   const cards: Array<{ url: string; body: Record<string, unknown> }> = []
   const ensureMarveenLoaded = async () => { if (!window._marveen && opts.server) window._marveen = { agentId: opts.server } }
@@ -25,7 +25,11 @@ async function clickCreate(opts: { loaded?: string; server?: string; confirmed?:
     `${MAIN_AGENT_ID_SRC}; return ${HANDLER}`,
   )(
     window, async () => opts.confirmed ?? true, (k: string) => k, CHANGES, { disabled: false, textContent: '' },
-    async (url: string, init: { body: string }) => { cards.push({ url, body: JSON.parse(init.body) }); return { ok: true } },
+    async (url: string, init: { body: string }) => { 
+      const body = JSON.parse(init.body), said = opts.answer?.(body) ?? { status: 200 }
+      cards.push({ url, body })
+      return { ok: said.status === 200, status: said.status, json: async () => ({ reason: said.reason }) }
+    },
     () => {}, ensureMarveenLoaded,
   ) as () => Promise<void>
   await handler()
@@ -47,6 +51,12 @@ describe('the cards of the suggested model changes', () => {
 
   it('an install whose main agent is marveen keeps getting them', async () => {
     expect((await clickCreate({ loaded: 'marveen' })).map(c => c.body.assignee)).toEqual(['marveen', 'marveen'])
+  })
+
+  it('where the role table keeps a card from the main agent, it goes in without an owner; any other refusal stands', async () => {
+    const answer = (reason: string) => (body: Record<string, unknown>) => (body.assignee ? { status: 409, reason } : { status: 200 })
+    expect((await clickCreate({ loaded: 'zoe', answer: answer('role_refused') })).map(c => c.body.assignee)).toEqual(['zoe', undefined, 'zoe', undefined])
+    expect((await clickCreate({ loaded: 'zoe', answer: answer('other') })).map(c => c.body.assignee)).toEqual(['zoe', 'zoe'])
   })
 
   it('a refused question makes no card', async () => {
