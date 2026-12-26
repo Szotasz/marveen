@@ -589,6 +589,70 @@ describe('proposed skills (D4)', async () => {
     expect(readFileSync(join(liveDir('multi'), 'scripts', 'run.sh'), 'utf-8')).toBe('echo hi\n')
   })
 
+  // SKILLBAKEXCL1209: backups next to the live files are not part of the skill.
+  const BAKS = ['SKILL.md.bak', 'SKILL.md.bak-20261203T101010Z', 'SKILL.md.bak.1', 'SKILL.md.BAK2', 'notes.md~',
+    'references/x.md.bak', 'scripts.bak-20261201/run.sh']
+  const mkLiveWithBackups = (n: string) => {
+    mkLive(n)
+    const L = liveDir(n)
+    for (const d of ['scripts', 'references', 'scripts.bak-20261201']) mkdirSync(join(L, d), { recursive: true })
+    writeFileSync(join(L, 'scripts', 'run.sh'), 'echo hi\n')
+    writeFileSync(join(L, 'references', 'x.md'), 'ref\n')
+    for (const b of BAKS) writeFileSync(join(L, b), 'backup\n')
+    return L
+  }
+
+  it('P5d: a replacement leaves the live skill\'s backup files out of the proposal; a moved live backup is no drift', () => {
+    const L = mkLiveWithBackups('baks')
+    const m = propose('baks')
+    const p = q.getPending(m.id)!
+    expect(p.report.files.map((f) => f.path).sort()).toEqual(['SKILL.md', 'references/x.md', 'scripts/run.sh'])
+    for (const b of BAKS) expect(existsSync(join(PENDING, m.id, 'skill', b))).toBe(false)
+    expect(existsSync(join(PENDING, m.id, 'skill', 'scripts.bak-20261201'))).toBe(false)
+    expect(p.liveDrift).toBeUndefined()
+    expect(p.approvable).toBe(true)
+    // The live backups are untouched by the proposal, and one that changes afterwards is not reported as drift.
+    for (const b of BAKS) expect(readFileSync(join(L, b), 'utf-8')).toBe('backup\n')
+    writeFileSync(join(L, 'SKILL.md.bak'), 'changed\n')
+    expect(q.getPending(m.id)!.liveDrift).toBeUndefined()
+  })
+
+  it('P5e: approving it installs the proposal without the backups, and keeps them in the replaced copy', () => {
+    const L = mkLiveWithBackups('baks2')
+    const m = propose('baks2')
+    const r = q.approvePending(m.id, q.getPending(m.id)!.hash)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(readFileSync(join(L, 'SKILL.md'), 'utf-8')).toBe(md)
+    expect(readFileSync(join(L, 'scripts', 'run.sh'), 'utf-8')).toBe('echo hi\n')
+    expect(readFileSync(join(L, 'references', 'x.md'), 'utf-8')).toBe('ref\n')
+    for (const b of BAKS) {
+      expect(existsSync(join(L, b))).toBe(false)
+      expect(readFileSync(join(r.backup!, b), 'utf-8')).toBe('backup\n')
+    }
+  })
+
+  it('P5f: what counts as a backup name', () => {
+    for (const n of ['SKILL.md.bak', 'SKILL.md.bak-20261203', 'x.bak.1', 'x.bak_old', 'x.BAK', 'x.bak2', 'x.bak~', 'notes.md~',
+      'scripts.bak-1', 'SKILL.md.backup', 'x.backup-2026'])
+      expect(q.isSkillBackupName(n), n).toBe(true)
+    for (const n of ['SKILL.md', 'backup.md', 'backups.md', 'bakery.md', 'x.bakery', 'x.backups', 'run.sh', 'references', 'bak', 'bak-notes', 'x.ba'])
+      expect(q.isSkillBackupName(n), n).toBe(false)
+  })
+
+  it('P5g: a live backup created after the proposal still binds: the approval is refused and nothing changes', () => {
+    const L = mkLiveWithBackups('baks3')
+    const m = propose('baks3')
+    const hash = q.getPending(m.id)!.hash
+    writeFileSync(join(L, 'SKILL.md~'), 'editor backup\n')
+    const r = q.approvePending(m.id, hash)
+    expect(r).toMatchObject({ ok: false, status: 409 })
+    expect(readFileSync(join(L, 'SKILL.md'), 'utf-8')).toBe('old')
+    for (const b of BAKS) expect(readFileSync(join(L, b), 'utf-8')).toBe('backup\n')
+    expect(readFileSync(join(L, 'SKILL.md~'), 'utf-8')).toBe('editor backup\n')
+    expect(q.getPending(m.id)).not.toBeNull()
+  })
+
   // #2601: the install failure is forced with a 0o555 pending dir, and root ignores mode bits: as root the approval
   // succeeds, the pending dir is gone, and the premise of the test cannot hold. Skipped as root, as the repo's other
   // permission-based tests (channel-coordinator-pidlock T8, hook-failure-scan); the guard used to sit inside the try,
