@@ -5658,7 +5658,7 @@ function mcpVerdict(m, opts) {
 //   - the install's whole store/ and everything under it: it holds the tokens, the vault key, the rotation backups
 //     (.claude-oauth-token.bak.rotation.*), agent-tokens/ and the files no name list knows yet; nothing to deliver
 //     lives there (deliverables are under workspace/ and agents/*/work);
-//   - the Read() floor: ~/.ssh, ~/.aws, ~/.gnupg, and a .env (or .env.*) by name anywhere;
+//   - the Read() floor: ~/.ssh, ~/.aws, ~/.gnupg, and by name anywhere a .env (or .env.*) and the approval bot's token and key;
 //   - the sub-agent Read() names under any store/ directory (the //**/store/<name> form);
 //   - a Claude login (.credentials.json in any config dir), the gh, gcloud and docker logins, the product's Google
 //     logins (~/.gmail-mcp, ~/.config/google-drive-mcp, ~/.config/google-calendar-mcp, the service-account key
@@ -5682,7 +5682,7 @@ function localSecretDirs(root) {
   return (Array.isArray(rows) ? rows : []).map((e) => e?.path).filter((p) => typeof p === 'string' && isAbsolute(p))
 }
 const SECRET_STORE_NAMES = new Set(['.dashboard-totp.json', '.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.slack-config-rescue.json'])
-const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.claude\.json(?:\..*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
+const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.approval-bot-(?:token|key)|\.credentials\.json|\.claude\.json(?:\..*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
 function secretForms(abs) {
   // pathKey resolves the deepest existing ancestor natively: given the raw spelling, a ".." after a symlink is read
   // from the link's target, as the OS reads it

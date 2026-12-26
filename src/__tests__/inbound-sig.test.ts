@@ -279,7 +279,7 @@ describe('guards on the source', () => {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
       expect(sp.gateDecision('Bash', { command: cmd }, { projectRoot: TMP, subAgent: true, cwd: TMP })?.deny, cmd).toBe(true)
     }
-    for (const cmd of ['ls src/*', 'cat *', 'ls store/.dashboard*', 'cat store/.*token']) {
+    for (const cmd of ['ls src/*', 'cat *', 'ls store/.dashboard*', 'cat store/.*lock']) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
     }
     // DOCUMENTED PASSES (a text brake, not an OS boundary; the stated limit in self-pace-gate.mjs): a name assembled at

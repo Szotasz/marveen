@@ -2463,6 +2463,13 @@ export const FLEET_BASELINE_DENY = [
   // A sub-agent runs in agents/<name>, so the install root's .env (one level up) was readable with the Read tool.
   // The '//' form is anchored at the filesystem root and matches a .env at any depth, the install root included.
   'Read(//**/.env)',
+  // The owner's approval bot (#2160): its token and the key its button data is signed with. Only the
+  // dashboard server reads them. The `//**/store/` form is the one measured from a sub-agent-shaped cwd, two levels below
+  // the store (2026-11-19, see SUBAGENT_TOTP_STORE_DENY below); it was not measured again on these two files. The
+  // 2026-10-22 child-session measurement was of the plain `**/` form and its cwd was not recorded, so it says nothing
+  // about a sub-agent. Bash reads are the self-pace gate's (secretReadReason).
+  'Read(//**/store/.approval-bot-token)',
+  'Read(//**/store/.approval-bot-key)',
   'Bash(sudo:*)',
   'Bash(*/sudo *)',
   'Bash(rm -rf ${HOME}:*)',

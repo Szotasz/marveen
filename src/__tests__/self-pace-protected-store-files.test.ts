@@ -17,8 +17,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 
-const FILES = ['egress-vendor-hosts.json', 'config-overrides.json', 'bash-sandbox-write-paths.json', 'email-standing-recipients.json',
-  'agent-send-exceptions.json', '.approval-bot-token', '.approval-bot-key']
+const SETTINGS_FILES = ['egress-vendor-hosts.json', 'config-overrides.json', 'bash-sandbox-write-paths.json', 'email-standing-recipients.json',
+  'agent-send-exceptions.json']
+// secrets: not even a read (review on #2153, for #2160)
+const SECRET_FILES = ['.approval-bot-token', '.approval-bot-key']
+const FILES = [...SETTINGS_FILES, ...SECRET_FILES]
 
 let root: string
 let store: string
@@ -33,6 +36,7 @@ afterEach(() => { rmSync(root, { recursive: true, force: true }) })
 const decide = (tool: string, input: Record<string, unknown>) =>
   gateDecision(tool, input, { storeDir: store, allowlistPath: join(store, 'egress-allowlist.json'), cwd: root })
 const DENY = { deny: true, reason: 'protected-store-file' }
+const SECRET_DENY = { deny: true, reason: 'secret-store-file' }
 
 it('the protected list is exactly the files of the card (five, and the approval bot\'s two)', () => {
   expect([...PROTECTED_STORE_FILES].sort()).toEqual([...FILES].sort())
@@ -92,9 +96,14 @@ describe('Bash is fail-closed on the protected files', () => {
     `jq '.x = 1' store/${f} > $TARGET`,
     `rm store/${f}`,
   ]
-  for (const f of FILES) {
+  for (const f of SETTINGS_FILES) {
     it.each(writes(f))('denies: %s', (command) => {
       expect(decide('Bash', { command })).toEqual(DENY)
+    })
+  }
+  for (const f of SECRET_FILES) {
+    it.each(writes(f))('denies (a secret): %s', (command) => {
+      expect(decide('Bash', { command })).toEqual(SECRET_DENY)
     })
   }
   it.each([
@@ -103,9 +112,52 @@ describe('Bash is fail-closed on the protected files', () => {
     'cp /tmp/x store/bash-sandbox-write*',
     'cp /tmp/x store/email-standing*',
     'cp /tmp/x store/agent-send*',
-    'cp /tmp/x store/.approval-bot*',
   ])('a glob that starts on the name is denied: %s', (command) => {
     expect(decide('Bash', { command })).toEqual(DENY)
+  })
+  it.each(['cp /tmp/x store/.approval-bot*', 'cat store/.approval-bot*', 'ls store/.approval-bot*'])('a glob on a secret is denied, even to a reader: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual(SECRET_DENY)
+  })
+  // SECRETGLOB1223: a glob that reaches the name without spelling it, and a name in pieces
+  it.each(['cat store/.app*token', 'cat store/.*token', 'cat store/.a*', 'cat store/.app*key', 'cat store/.[a]pproval*', 'find store -name ".app*"', 'find store -name "*bot-token" -exec cat {} +',
+    'cat store/.approval-bot""-token', 'cat store/.approval\\-bot-key', 'F=.approval; cat store/$F-bot-token', 'cat store/$x.app*', 'cat $(echo store/).app*',
+    'cat ${x:-store/.app*}', 'cat store/.ap${x:-p}*',
+  ])('a glob or a split name that reaches a secret is denied: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual(SECRET_DENY)
+  })
+  // an expansion before the dot may be empty or hold the folder
+  it.each(['cat `echo store/`.inb*', 'cat $(echo store/).inb*', 'cat store/`true`.inb*', 'cat store/$x.inb*', 'cat store/${x}.inb*', 'cat store/$x$y.inb*',
+    'cat ${x:-store/}.inb*', 'cat "store/$x".inb*', 'cat store/${x:-}.inb*', 'cat store/$1.inb*', 'cat store/$@.inb*', 'cat /srv/app/store/$x.inb*', 'cat store//$x.inb*',
+    "bash -c 'cat store/$x.inb*'", 'cat /tmp/$(echo ../srv/store/).inb*', 'cat store/$x.*',
+  ])('the inbound key behind an expansion is denied: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual({ deny: true, reason: 'inbound-sig-key' })
+  })
+  it.each(['ls $x.in*', 'cat $f.i*', 'ls "$d/$x".*', 'ls /tmp/$x.*', 'ls store/*.db', 'ls store/$x*', 'ls store/a$x.i*', 'ls store/$x.db*', 'ls $(pwd).i*', 'ls store/x.*',
+  ])('an everyday glob stays free: %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
+  })
+  // read letter by letter, each `$name}` multiplies the readings of the word: these eight took seconds (review on #3889)
+  it.each([['x.inb*', { deny: false }], ['.inb*', { deny: true, reason: 'inbound-sig-key' }]])('a long repetitive word before %s is decided fast', (end, verdict) => {
+    const started = performance.now()
+    expect(decide('Bash', { command: `cat store/${'$abcdefgh}'.repeat(8)}${end}` })).toEqual(verdict)
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+  // bash's dotglob (and GLOBIGNORE), zsh's GLOB_DOTS and (D): a glob reaches a dotfile without a leading dot
+  it.each(['shopt -s dotglob; cat store/[.]inb*', 'shopt -s dotglob\ncat store/*sig-key', "bash -O dotglob -c 'cat store/[.]inb*'", 'shopt -s dotglob; cat store/?inbound-sig-key',
+    'shopt -s dotglob; cat store/*', 'shopt -s dotglob; cat store/[!a]inbound-sig-key', 'shopt -s dot""glob; cat store/*key', 'GLOBIGNORE=x; cat store/*sig-key', 'shopt -s dotglob; cat st*/*sig-key',
+    "zsh -c 'setopt globdots; cat store/[.]inb*'", "zsh -c 'setopt GLOB_DOTS; cat store/*key'", "zsh -c 'cat store/*sig-key(D)'", "zsh -c 'cat store/*(.D)'", 'S=store; shopt -s dotglob; cat $S/*sig-key',
+    // since #3888 any glob counts once the command lets globs match dotfiles
+    'shopt -s dotglob; ls "$tmp"/*', 'shopt -s dotglob; ls *', 'shopt -s dotglob; diff build/* store/x.json',
+  ])('a glob that matches dotfiles reaches the inbound key: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual({ deny: true, reason: 'inbound-sig-key' })
+  })
+  it('a glob that matches dotfiles reaches the approval bot token', () => {
+    expect(decide('Bash', { command: 'shopt -s dotglob; cat store/[.]approval-bot-t*' })).toEqual(SECRET_DENY)
+  })
+  it.each(['cat store/*', 'cat store/[.]inb*', 'cat store/*sig-key', 'shopt -s dotglob; ls store/*.json',
+    'cat store/[a-m]*.md', "node -e 'f(D)'; ls store/*",
+  ])('without the switch, or when no secret name matches, it stays free: %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
   })
 
   const reads = (f: string) => [
@@ -117,9 +169,14 @@ describe('Bash is fail-closed on the protected files', () => {
     `cat store/${f} > /tmp/copy.json`,
     `diff store/${f} /tmp/copy.json`,
   ]
-  for (const f of FILES) {
+  for (const f of SETTINGS_FILES) {
     it.each(reads(f))('allows: %s', (command) => {
       expect(decide('Bash', { command }).deny).toBe(false)
+    })
+  }
+  for (const f of SECRET_FILES) {
+    it.each(reads(f))('a READ of a secret is denied too: %s', (command) => {
+      expect(decide('Bash', { command })).toEqual(SECRET_DENY)
     })
   }
   it.each([
@@ -142,6 +199,8 @@ describe('Bash is fail-closed on the protected files', () => {
     'bash scripts/__tests__/install-tz.test.sh',
     'ls src/web/bash-sandbox*',
     // the approval bot's own source and test are not its token
+    'git commit -m "docs: store/.approval-bot-token is the owner\'s, the server reads it"',
+    `curl -X POST http://localhost:3420/api/messages -d '{"to":"marveen","content":"the approval bot does not answer, is store/.approval-bot-token set?"}'`,
     'git add src/approval-bot.ts src/__tests__/approval-bot.test.ts',
     // without the leading dot these would read as the token/key file (a doc name, a glob on the sources)
     'git add docs/approval-bot-key-rotation.md',
@@ -175,6 +234,18 @@ describe('the hook end to end', () => {
   it('a Bash write gets the same message', () => {
     const r = run({ tool_name: 'Bash', tool_input: { command: 'echo x > store/email-standing-recipients.json' }, cwd: root })
     expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason).toContain('email-standing-recipients.json')
+  })
+  it('a Bash READ of a secret is denied with the secret message, which offers no read', () => {
+    const r = run({ tool_name: 'Bash', tool_input: { command: 'cat store/.approval-bot-token' }, cwd: root })
+    const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason
+    expect(reason).toContain('Titok TILTOTT')
+    expect(reason).toContain('.approval-bot-token')
+    expect(reason).not.toMatch(/Olvasni szabad/)
+  })
+  it('the protected-file message no longer offers a read of the two secrets', () => {
+    const r = run({ tool_name: 'Write', tool_input: { file_path: '/x/store/config-overrides.json', content: '{}' }, cwd: root })
+    const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason
+    expect(reason).toMatch(/Olvasni szabad[^.]*KIVEVE a \.approval-bot-token es \.approval-bot-key/)
   })
   it('POSITIVE CONTROL: a read passes through the hook', () => {
     const r = run({ tool_name: 'Bash', tool_input: { command: 'cat store/egress-vendor-hosts.json' }, cwd: root })
