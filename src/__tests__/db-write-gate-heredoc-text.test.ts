@@ -146,3 +146,45 @@ describe('python code beside the API helper: the path it writes is written out',
     expect(run(`open('scripts/marveen-api.sh', 'w').write('x')`)).toBeNull()
   })
 })
+
+// The database rules read `[name]` and `/* */`, two of the signs the second look takes out. The original text is what runs.
+describe('python code that opens a database gets no second look', () => {
+  const DB = '@R@/store/claudeclaw.db'
+  const body = (sql: string) => `import sqlite3\nc = sqlite3.connect('${DB}')\nc.execute("""${sql}""")\nc.commit()\nprint('a * b')`
+  const NAMES = ['approvals', '[approvals]', '"approvals"', '`approvals`', 'main.approvals', 'main.[approvals]', '[main].[approvals]', '/**/approvals', '/* x */ approvals', '/**/[approvals]']
+  const closed = (c: string) => {
+    expect(both(c)).toEqual(DENY)
+    expect(withoutHeredocSigns(c.replaceAll('@R@', root), root)).toBeNull()
+  }
+  it.each([
+    ...NAMES.flatMap((n) => [`UPDATE ${n} SET status = 1`, `DELETE FROM ${n}`, `INSERT INTO ${n} VALUES (1)`]),
+    'INSERT OR REPLACE INTO [approvals] VALUES (1)',
+    'UPDATE/**/approvals SET status = 1',
+    'UPDATE/**/[approvals]SET status = 1',
+    'DELETE/**/FROM/**/approvals',
+    'DROP TABLE [approvals]',
+    'ALTER TABLE [approvals] RENAME TO x',
+    'WITH x AS (SELECT * FROM t) UPDATE [approvals] SET status = 1',
+    'CREATE TRIGGER t AFTER INSERT ON memories BEGIN UPDATE [approvals] SET status = 1; END',
+  ])('%s', (sql) => closed(code(body(sql), API)))
+
+  const SQL = 'UPDATE [approvals] SET status = 1'
+  it.each([
+    ['an alias of the module', body(SQL).replace('import sqlite3', 'import sqlite3 as s').replace('sqlite3.connect', 's.connect')],
+    ['only the function', body(SQL).replace('import sqlite3', 'from sqlite3 import connect as k').replace('sqlite3.connect', 'k')],
+    ['the module in other letters', body(SQL).replace('import sqlite3', 'import \uff53qlite3 as s').replace('sqlite3.connect', 's.connect')],
+    ['the module in a list', body(SQL).replace('import sqlite3', 'import json, sqlite3')],
+    ['a path put together', body(SQL).replace(`'${DB}'`, `'@R@/store/' + 'claude' + 'claw.db'`)],
+    ['a relative path', body(SQL).replace(DB, 'store/claudeclaw.db')],
+    ['another database, attached', body(`ATTACH '${DB}' AS m`).replace(`'${DB}')`, `'/tmp/w/x.db')`) + `\nc.execute('DELETE FROM m.[approvals]')`],
+    ['the statement in a name', body(SQL).replace(`c.execute("""${SQL}""")`, `q = "${SQL}"\nc.execute(q)`)],
+  ])('%s', (_n, b) => closed(code(b, API)))
+
+  it('the helper first, or a second body beside it', () => {
+    closed(`${API}\n${code(body(SQL), 'date +%T')}`)
+    closed(`${text('date +%T')}\n${code(body(SQL), API)}`)
+  })
+  it('another database module is no data code at all', () => {
+    for (const m of ['apsw', 'dbm', 'shelve', '_sqlite3']) expect(withoutHeredocSigns(code(`import ${m}\nprint('a * b')`, API), root)).toBeNull()
+  })
+})

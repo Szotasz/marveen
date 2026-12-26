@@ -285,7 +285,7 @@ Amit ez a szabaly nem fed (szoveg-alapu fek, NEM OS-hatar): ha a fajlnev egesze 
 
 Egy idezett cimkeju heredoc (<<'E') torzse szoveg: a shell nem bontja ki benne a csillagot, es egy zarojel utani pont nem mappanev. Ha a kapu egy parancsot tiltana, masodszor is megnezi, a torzsek csillagai es ilyen pontjai nelkul. A torzsben kiirt fajlnev megmarad, tehat egy ott megnevezett vedett fajl tovabbra is tilt. Masodik nezes csak akkor van, ha a parancs minden resze ismert: a torzset "cat > FAJL" vagy "python3 -" kapja (a python-kod a py-inline-data.py szerint adat), a tobbi parancs olvaso, ertekadas, egyszeru git, csak olvaso sqlite3, vagy egy kesz szkript futtatasa.
 
-Tiltva marad: amit ugyanaz a parancs fajlba ir es le is futtat (bash F, source F, chmod +x F && F, python3 F), a szkript mellett kodfajlt iro cat, es a szkript mellett fajlt iro python-torzs is. Kiveve a scripts/marveen-api.sh-t: az csak elkuldi a kapott fajlt. Kiut: ird a szkriptet a Write eszkozzel, es futtasd kulon parancsban.
+Tiltva marad: amit ugyanaz a parancs fajlba ir es le is futtat (bash F, source F, chmod +x F && F, python3 F), a szkript mellett kodfajlt iro cat, es a szkript mellett fajlt iro python-torzs is. Kiveve a scripts/marveen-api.sh-t: az csak elkuldi a kapott fajlt. Adatbazist nyito python-torzsnel (sqlite3, barmilyen neven) nincs masodik nezes, mert az SQL-ben a [nev] es a /* */ is jelent valamit. Kiut: ird a szkriptet a Write eszkozzel, es futtasd kulon parancsban.
 
 ### Csak olvaso behelyettesites (GATEREADSUBST1226)
 
