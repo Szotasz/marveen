@@ -6327,7 +6327,8 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 //     sqlite3, inline python that is data, or a script file run by a shell, python or node;
 //   - no script that is run, and no argument one is given, is named in python code or by a command that may write; and
 //     beside a script other than the API helper, the code writes nothing and cat writes only a text file (the script may
-//     load a file nobody names). So a file the same command writes and then runs
+//     load a file nobody names). Beside the API helper the code writes only to paths written out in it, since a name put
+//     together could be the helper's own. So a file the same command writes and then runs
 //     (bash F, source F, chmod +x F && F, python3 F) keeps the strict view.
 const QUOTED_TAG_RX = /<<-?[ \t]*(['"])[A-Za-z_]\w*\1/g
 const LOOP_LEAD_RX = /^(?:(?:do|then|else)\s+)+/
@@ -6383,6 +6384,21 @@ const WRITE_MODE_RX = /(['"])[rbtU]*[wax+][rbtU+]*\1/ // the mode of an open() t
 // a command's text as written and as the shell reads its words (`f.t""xt` is f.txt), in one case
 const spelledText = (own, words) => [own, ...words.map((w) => w.value), ...words.redirects.map((r) => r.value)].join('\n').toLowerCase()
 const plainBody = (body) => body.replace(/[*?[]/g, '_').replace(/(?<=[)`>\]},])\.+(?![\w./])/g, '_')
+// Is every open() of this python code given its path written out: a plain literal, or a name set once to one?
+function opensWrittenOut(body) {
+  if (/\bPath\b|\bwrite_(?:text|bytes)\b/.test(body)) return false
+  const plain = /^\s*(?:'[^'"\\{}\n]*'|"[^'"\\{}\n]*")\s*[,)]/
+  return [...body.matchAll(/\bopen\b/g)].every((m) => {
+    const call = /^open\s*\(/.exec(body.slice(m.index))
+    if (!call) return false
+    const rest = body.slice(m.index + call[0].length)
+    if (plain.test(rest)) return true
+    const name = /^\s*([A-Za-z_]\w*)\s*[,)]/.exec(rest)?.[1]
+    if (!name) return false
+    const set = [...body.matchAll(new RegExp(`(?<![\\w.])${name}\\b(?!\\s*(?:[).\\]:}]|,\\s*(?:encoding|newline|['"])))`, 'g'))]
+    return set.length === 1 && new RegExp(`(?:^|\\n)${name}\\s*=\\s*(?:'[^'"\\\\{}\\n]*'|"[^'"\\\\{}\\n]*")[ \\t]*(?:[;#][^\\n]*)?(?:\\n|$)`).test(body)
+  })
+}
 export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
   const cmd = String(command ?? '')
   if (!cmd.match(QUOTED_TAG_RX)) return null
@@ -6391,7 +6407,8 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
   const runs = []
   const mayWrite = [] // the text of every command that may put a file somewhere, and the python code
   const bodies = []
-  let writesUnnamed = false // a file a script may load without naming it, or under a name the code puts together
+  let writesUnnamed = false // a file a script may load without naming it
+  let writesBuilt = false // under a name the code puts together: it could be any file, the API helper too
   for (const [i, seg] of segs.entries()) {
     const own = seg.own.replace(LOOP_LEAD_RX, '')
     const words = shellWords(own)
@@ -6405,7 +6422,9 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
       bodies.push(body)
       mayWrite.push(spelledText(own, words))
       if (kind === 'code') mayWrite.push(body.toLowerCase())
-      if (kind === 'text' ? !/\.(?:txt|md|json|csv|tsv)$/.test(words.redirects[0].value) : WRITE_MODE_RX.test(body) || pythonOpenActs(body)) writesUnnamed = true
+      const codeWrites = kind === 'code' && (WRITE_MODE_RX.test(body) || pythonOpenActs(body))
+      if (kind === 'text' ? !/\.(?:txt|md|json|csv|tsv)$/.test(words.redirects[0].value) : codeWrites) writesUnnamed = true
+      if (codeWrites && !opensWrittenOut(body)) writesBuilt = true
       continue
     }
     const kind = quietKind(own, words)
@@ -6415,7 +6434,7 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
     else if (!kind.reads) mayWrite.push(spelledText(own, words))
   }
   if (!bodies.length) return null
-  if (writesUnnamed && runs.some((r) => r.args)) return null
+  if ((writesBuilt && runs.length) || (writesUnnamed && runs.some((r) => r.args))) return null
   for (const r of runs) {
     // its own words count too, but for the one that names it: `python3 a.py > b.py; python3 b.py`
     const others = [...mayWrite, ...runs.map((o) => (o.run === r.run ? o.redirected : o.text))]
@@ -6435,7 +6454,8 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
 // the whole command. The second look at a denied command reads each of them as one plain word, READ_OUTPUT, or gives null.
 // The output stays unknown, so it may only be shown, compared or read from. Closed on every side:
 //   - inside: plain readers and a read-only sqlite3 SELECT, piped, with no output file, no program find or sqlite3 would
-//     start, and no file whose name says it holds a secret;
+//     start, and no file whose name says it holds a secret, in pieces (`.dash""board-token`) too, nor a pattern that may
+//     name one: over a hidden name, below store/, or with a folder left open;
 //   - outside: every command that takes the output, or a variable or a loop variable that got it, is one of the kinds in
 //     takesOutput. As a path to write, a command, a script's argument or the text of a redirect it gives null, and so
 //     does any pipe into a program that is no reader.
@@ -6447,9 +6467,16 @@ const OUTPUT_READERS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep',
   'diff', 'cmp', 'echo', 'printf', 'readlink', 'realpath', 'basename', 'dirname', 'du', 'cut', 'tr', 'nl', 'seq', 'sleep'])
 const COMPARE_LEAD_RX = /^(?:(?:do|then|else|elif|if|while|until|!|\{)\s+)+/
 const CASE_ARM_RX = /^[\w*?.-]+\)(?:\s*(?:break|continue|true))?$/ // the end of `case $x in a|b) break`: its bar is no pipe
+const OPEN_SECRET_RX = /(?:^|\/)\.[^/]*[*?[{]|(?:^|\/)store\/.*[*?[{]|[*?[{][^/]*\//
+const maySecret = (v) => SECRET_FILE_RX.test(v) || OPEN_SECRET_RX.test(v)
 const filesOnly = (words) => !words.redirects.some((r) => r.value !== '/dev/null')
 const unknownWord = (w) => w.dollar || w.dqDollar || w.value.includes(READ_OUTPUT)
 const plainPrintf = (words, name) => name !== 'printf' || (!!words[1] && !unknownWord(words[1]) && !words[1].value.startsWith('-'))
+// the text grep looks for, and the name find matches, are no files: `grep '.*x' f`, `find d -name '.x*'`
+const isPattern = (words, name, i) => !SECRET_FILE_RX.test(words[i].value)
+  && ((/^[ef]?grep$/.test(name) && i === words.findIndex((w, k) => k > 0 && !w.value.startsWith('-'))
+      && !words.some((w) => /^-\w*[ef]|^--(?:file|regexp)/.test(w.value)))
+    || (name === 'find' && /^-i?(?:name|path)$/.test(words[i - 1].value)) || name === 'sqlite3')
 function onlyReads(inner, root) {
   if (SECRET_FILE_RX.test(inner)) return false
   const segs = shellSegments(inner, { surface: 'security', projectRoot: root })
@@ -6457,6 +6484,9 @@ function onlyReads(inner, root) {
     const words = seg.bodies.length || !/^\|?$/.test(seg.sep) ? null : shellWords(seg.own)
     if (!words?.length || !filesOnly(words)) return false
     const name = commandName(words)
+    // a file read through `<` is none of the words
+    if (seg.own.replace(/["'\\]/g, '').split('<').slice(1).some((file) => maySecret(file.trim()))) return false
+    if (words.some((w, i) => i > 0 && maySecret(w.value) && !isPattern(words, name, i))) return false
     if (name === 'date') return !words.some((w) => unknownWord(w) || /^(?:-[a-zA-Z]*s|--set)/.test(w.value))
     return OUTPUT_READERS.has(name) || readsBySqlite(words, name)
       || (isReadOnlyFsCommand(words, name) && !words.some(unknownWord))
@@ -6495,6 +6525,13 @@ export function withoutReadSubstitutions(command, root = INSTALL_ROOT) {
   if (text === cmd) return null
   const segs = shellSegments(text, { surface: 'security', projectRoot: root })?.map((s) => ({ ...s, own: s.own.replace(COMPARE_LEAD_RX, '') }))
   if (!segs) return null
+  // the file may stand in a variable, or the folder in a cd: `f=store/.dash*; x=$(cat $f)`, `cd store; x=$(cat *)`
+  if (segs.some(({ own }) => {
+    const words = shellWords(own)
+    if (!words?.length) return /^(?:for\s|\w+=)/.test(own) && maySecret(own)
+    if (/^for\s/.test(own) || ASSIGN_RX.test(words[0].value)) return words.some((w) => maySecret(w.value.replace(/^\w+=/, '')))
+    return words[0].value === 'cd' && /(?:^|\/)(?:store|\.[\w-]+)\/?$/.test(words[1]?.value ?? '')
+  })) return null
   const names = new Set()
   const holds = (s) => s.includes(READ_OUTPUT) || [...names].some((n) => new RegExp(`\\$(?:\\{[#!]?)?${n}(?!\\w)`).test(s))
   for (let size = -1; size !== names.size;) {

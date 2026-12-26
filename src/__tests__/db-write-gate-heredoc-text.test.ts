@@ -120,3 +120,29 @@ it('only the signs in the body change, and names in it stay', () => {
   expect(withoutHeredocSigns(code('print(1)', API), root)).toBeNull()
   expect(withoutHeredocSigns(API, root)).toBeNull()
 })
+
+describe('python code beside the API helper: the path it writes is written out', () => {
+  const run = (body: string) => withoutHeredocSigns(`python3 - <<'E'\n${body}\nprint('a * b')\nE\nbash scripts/marveen-api.sh message a b /tmp/n.txt`, root)
+  it.each([
+    ['a literal path', `open('/tmp/n.txt', 'w').write('x')`],
+    ['a name set once to a literal', `p = '/tmp/n.txt'\nopen(p, 'w').write('x')`],
+    ['read, changed, written', `p = '/tmp/n.txt'\ns = open(p).read()\nopen(p, 'w').write(s)`],
+    ['a built path that is only read', `p = '/tmp/' + 'n.txt'\nprint(open(p).read())`],
+  ])('%s: looked at again', (_n, body) => expect(run(body)).not.toBeNull())
+  it.each([
+    ['joined', `p = 'scripts/marveen-' + 'api.sh'\nopen(p, 'w').write('x')`],
+    ['joined in the call', `open('scripts/marveen-' + 'api.sh', 'w').write('x')`],
+    ['two literals side by side', `open('scripts/marveen-' 'api.sh', 'w').write('x')`],
+    ['an escape', `open('scripts/marveen\\x2dapi.sh', 'w').write('x')`],
+    ['an f-string', `a = 'api'\nopen(f'scripts/marveen-{a}.sh', 'w').write('x')`],
+    ['set twice', `p = '/tmp/n.txt'\np = 'scripts/marveen-' + 'api.sh'\nopen(p, 'w').write('x')`],
+    ['added to', `p = 'scripts/marveen-'\np += 'api.sh'\nopen(p, 'w').write('x')`],
+    ['a loop variable', `for p in ['scripts/marveen-' + 'api.sh']:\n    open(p, 'w').write('x')`],
+    ['a loop over a name set before', `p = '/tmp/n.txt'\nfor p in ['scripts/marveen-' + 'api.sh']:\n    open(p, 'w').write('x')`],
+    ['open under another name', `o = open\no('scripts/marveen-' + 'api.sh', 'w').write('x')`],
+    ['a dict value', `d = {'p': 'scripts/marveen-' + 'api.sh'}\nopen(d['p'], 'w').write('x')`],
+  ])('%s: no second look', (_n, body) => expect(run(body)).toBeNull())
+  it('the helper by its whole name stays denied too', () => {
+    expect(run(`open('scripts/marveen-api.sh', 'w').write('x')`)).toBeNull()
+  })
+})
