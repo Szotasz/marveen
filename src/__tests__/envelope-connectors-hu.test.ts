@@ -1,50 +1,50 @@
 // CONNENVELOPE1224: the connectors.hu tools bring mail, CRM notes, invoices and orders other people wrote. They reach the
-// agent in the untrusted envelope, and the record of the read keeps none of their text. The wiring (the matcher) and the
-// record (the hook's private list) are two copies of one rule, so both are held here to the same expected answers.
+// agent in the untrusted envelope, and the record of the read keeps none of their text. Since ENVELOPEALLMCP1226 that holds
+// for every MCP tool; the decision per connector picks the wording of the label (CATALOG_MAIL_RX in the hook).
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { CONNECTORS_HU_NAV_TOOLS, CONNECTORS_HU_TOOL_PREFIXES, WEBSEARCH_ENVELOPE_MATCHER, WEBSEARCH_ENVELOPE_SCRIPT, injectWebSearchEnvelope, webSearchEnvelopeCommand } from '../web/agent-scaffold.js'
+import { WEBSEARCH_ENVELOPE_MATCHER, WEBSEARCH_ENVELOPE_SCRIPT, injectWebSearchEnvelope, webSearchEnvelopeCommand } from '../web/agent-scaffold.js'
 
 const ROOT = join(__dirname, '..', '..')
 const HOOK = join(ROOT, 'scripts', 'hooks', WEBSEARCH_ENVELOPE_SCRIPT)
 const { connectors } = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'connectors-hu-tools.json'), 'utf-8')) as { connectors: Record<string, string[]> }
 
 // The decision per connector. Written out here, not read from the source under test.
-const ENVELOPED = ['billingo', 'google_workspace', 'icloud_calendar', 'icloud_mail', 'microsoft', 'minicrm', 'nav', 'pipedrive', 'szamlazz_hu', 'unas', 'wise']
-const LEFT_OUT = ['echo', 'falai'] // our own words back, and generated pictures
+const MAIL_LABEL = ['billingo', 'google_workspace', 'icloud_calendar', 'icloud_mail', 'microsoft', 'minicrm', 'nav', 'pipedrive', 'szamlazz_hu', 'unas', 'wise']
+const GENERIC_LABEL = ['echo', 'falai'] // our own words back, and generated pictures
 
 const wired = (tool: string) => new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool)
-const privateInLog = (tools: string[]): boolean[] => {
-  const code = 'import json, runpy, sys\nrx = runpy.run_path(sys.argv[1])["PRIVATE_PAYLOAD_RX"]\nprint(json.dumps([bool(rx.match(t)) for t in json.load(sys.stdin)]))'
-  const r = spawnSync('python3', ['-I', '-S', '-c', code, HOOK], { input: JSON.stringify(tools), encoding: 'utf-8' })
+const hookRx = (name: string, tools: string[]): boolean[] => {
+  const code = 'import json, runpy, sys\nrx = runpy.run_path(sys.argv[1])[sys.argv[2]]\nprint(json.dumps([bool(rx.match(t)) for t in json.load(sys.stdin)]))'
+  const r = spawnSync('python3', ['-I', '-S', '-c', code, HOOK, name], { input: JSON.stringify(tools), encoding: 'utf-8' })
   expect(r.stderr).toBe('')
   return JSON.parse(r.stdout)
 }
-const expectBoth = (cases: Array<[string, boolean]>) => {
-  const inLog = privateInLog(cases.map(([tool]) => tool))
-  expect(cases.map(([tool], i) => [tool, wired(tool), inLog[i]])).toEqual(cases.map(([tool, want]) => [tool, want, want]))
+const expectLabel = (cases: Array<[string, boolean]>) => {
+  const tools = cases.map(([tool]) => tool)
+  const inLog = hookRx('PRIVATE_PAYLOAD_RX', tools)
+  const mail = hookRx('CATALOG_MAIL_RX', tools)
+  expect(tools.map((tool, i) => [tool, wired(tool), inLog[i], mail[i]])).toEqual(cases.map(([tool, want]) => [tool, true, true, want]))
 }
 
 describe('connectors.hu tools in the untrusted envelope', () => {
-  it('every connector of the recorded list has a decision, and the source holds the same one', () => {
-    expect(Object.keys(connectors).sort()).toEqual([...ENVELOPED, ...LEFT_OUT].sort())
-    expect([...CONNECTORS_HU_TOOL_PREFIXES, 'nav'].sort()).toEqual(ENVELOPED)
-    expect([...CONNECTORS_HU_NAV_TOOLS].sort()).toEqual([...connectors.nav].sort())
+  it('every connector of the recorded list has a decision', () => {
+    expect(Object.keys(connectors).sort()).toEqual([...MAIL_LABEL, ...GENERIC_LABEL].sort())
   })
 
   it.each(['mycrm', 'szamlazas-2', 'plugin_acme_gateway', 'claude_ai_My_Gateway'])('server %s: the tool name decides', (server) => {
-    expectBoth(Object.entries(connectors).flatMap(([id, tools]) => tools.map((t): [string, boolean] => [`mcp__${server}__${id}_${t}`, ENVELOPED.includes(id)])))
+    expectLabel(Object.entries(connectors).flatMap(([id, tools]) => tools.map((t): [string, boolean] => [`mcp__${server}__${id}_${t}`, MAIL_LABEL.includes(id)])))
   })
 
   it.each(['connectors', 'connectors-hu', 'connectors_hu', 'Connectors-HU', 'CONNECTORS', 'connectors-iroda', 'claude_ai_connectors_hu', 'claude_ai_Connectors-hu'])('server %s: every tool of it counts', (server) => {
-    expectBoth([...Object.entries(connectors).flatMap(([id, tools]) => tools.map((t) => `${id}_${t}`)), 'get_gmail_message', 'nav_something_new', 'newconnector_get'].map((t) => [`mcp__${server}__${t}`, true]))
+    expectLabel([...Object.entries(connectors).flatMap(([id, tools]) => tools.map((t) => `${id}_${t}`)), 'get_gmail_message', 'nav_something_new', 'newconnector_get'].map((t) => [`mcp__${server}__${t}`, true]))
   })
 
-  it('an ordinary tool stays out, and so does the endpoint of one connector under a name of its own (a stated limit)', () => {
-    expectBoth([
+  it('an ordinary tool gets the generic label, and so does the endpoint of one connector under a name of its own (a stated limit)', () => {
+    expectLabel([
       'mcp__browser__nav_open_page', 'mcp__browser__nav_query_invoice_data_view', 'mcp__site__navigate', 'mcp__db__otherwise_get', 'mcp__x__wisely', 'mcp__docs__microsoftish',
       'mcp__my-connectors__get', 'mcp__myconnectors__get', 'mcp__claude_ai_Supabase__execute_sql', 'mcp__filesystem__read_file', 'mcp__posta__get_gmail_message',
     ].map((t) => [t, false]))
