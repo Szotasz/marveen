@@ -45,6 +45,15 @@ describe('external CLAUDE.md import dialog: recognised as a first-run gate', () 
   })
 
   it('a pane that only quotes the question is not the dialog', () => {
+    // No idle footer: with one, detectsFirstRunGate returns null before any
+    // gate regex runs, and this would test the footer instead.
+    const quoted = ['● Eddie: the dialog said "Allow external CLAUDE.md file imports?" this morning', '', ' and nobody answered it.'].join('\n')
+    expect(detectsFirstRunGate(quoted)).toBeNull()
+    // Control: the missing accept option is the only thing that kept it out.
+    expect(detectsFirstRunGate(`${quoted}\n   Yes, allow external imports`)).toBe('external-imports')
+  })
+
+  it('a live prompt under the quoted question is not the dialog either', () => {
     const quoted = ['● Eddie: the dialog said "Allow external CLAUDE.md file imports?" this morning', '', SEP, '❯ ', SEP,
       '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')
     expect(detectsFirstRunGate(quoted)).toBeNull()
