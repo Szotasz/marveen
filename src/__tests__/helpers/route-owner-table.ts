@@ -87,6 +87,7 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "ideas.ts POST <promoteBreakdownMatch>", cls: "agent", why: "ideas board: fleet work items" },
   { key: "ideas.ts POST <revertMatch>", cls: "agent", why: "ideas board: fleet work items" },
   { key: "kanban-projects.ts PUT <descMatch>", cls: "agent", why: "kanban project description" },
+  { key: "kanban-projects.ts POST /api/open-file-manager", cls: "agent", why: "opens a local file-manager window on this machine's own desktop session for an existing directory under PROJECT_FILES_ROOT; no data read or returned, a GUI-only side effect" },
   { key: "kanban.ts POST /api/kanban/labels", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
   { key: "kanban.ts PUT <labelMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
   { key: "kanban.ts DELETE <labelMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
