@@ -193,6 +193,22 @@ describe('sqlite3 inside a substitution needs -readonly', () => {
   })
 })
 
+describe('a file: address inside a substitution', () => {
+  const S = `"SELECT id FROM kanban_cards WHERE id LIKE '43da%'"`
+  it.each(['mode=ro', 'immutable=1', 'mode=rwc'])('?%s takes the place of -readonly for no one', (q) => {
+    expect(both(`x=$(sqlite3 "file:@DB@?${q}" ${S}); echo "$x"`)).toEqual(DENY)
+    expect(both(`x=$(sqlite3 -readonly "file:@DB@?${q}" ${S}); echo "$x"`)).toEqual(ALLOW)
+  })
+  it.each([
+    ['a write', `x=$(sqlite3 -readonly "file:@DB@?mode=rw" "UPDATE approvals SET status=1"); echo "$x"`],
+    ['the output as an address', `f=$(${FIND}); sqlite3 -readonly "file:$f?mode=ro" "SELECT 1"`],
+    ['the output as an address to write', `f=$(${FIND}); cp /tmp/x "file:$f"`],
+  ])('%s stays denied', (_n, c) => expect(both(c)).toEqual(DENY))
+  it.each(['store/.dashboard-token', '.env?mode=ro', '//localhost/x/.env'])('a secret file: %s', (f) => {
+    expect(withoutReadSubstitutions(`x=$(grep "a" "file:${f}"); echo "$x"`, root)).toBeNull()
+  })
+})
+
 describe('the text inside a substitution has to pass the strict view on its own', () => {
   // each one is a reader by its words, so without this rule the second look put a word in its place
   it.each([

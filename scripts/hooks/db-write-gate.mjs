@@ -6389,7 +6389,8 @@ const opensDatabase = (body) => /sqlite/i.test(body)
 const WRITE_MODE_RX = /(['"])[rbtU]*[wax+][rbtU+]*\1/ // the mode of an open() that writes
 // a command's text as written and as the shell reads its words (`f.t""xt` is f.txt), in one case
 const spelledText = (own, words) => [own, ...words.map((w) => w.value), ...words.redirects.map((r) => r.value)].join('\n').toLowerCase()
-const plainBody = (body) => body.replace(/[*?[]/g, '_').replace(/(?<=[)`>\]},])\.+(?![\w./])/g, '_')
+// the signs of a `file:` address stay: its path ends at the `?` (FILE_ADDRESS_RX)
+const plainBody = (body) => body.replace(/file:[^\s;&|<>()'"`]*|[*?[]/gi, (m) => (m.length > 1 ? m : '_')).replace(/(?<=[)`>\]},])\.+(?![\w./])/g, '_')
 // Is every open() of this python code given its path written out: a plain literal, or a name set once to one?
 function opensWrittenOut(body) {
   if (/\bPath\b|\bwrite_(?:text|bytes)\b/.test(body)) return false
