@@ -95,6 +95,24 @@ A memória 3 rétegből áll (hot/warm/cold) + napi napló.
 | "Emlékezz erre!" | cold |
 | Más ágensnek is kell | shared |
 
+### Negyedik forrás: állandó csatorna-napló (NEM memória-tier, de MINDIG nézd meg)
+
+A hot/warm/cold/shared négyes a SAJÁT MAGAD szándékosan elmentett emléke. Van egy
+ÖTÖDIK, ettől FÜGGETLEN forrás: `store/channel-logs/{{MAIN_AGENT_ID}}.log` (append-only
+szöveges napló, a `channel-log-permanent.py` scheduled task tölti, BE/KI Telegram-
+üzenetek, soha nem törlődik). Ez NEM ugyanaz, mint a saját Claude Code session-
+transzkriptod: azokat Claude Code saját maga törli kb. 30 napnál régebbi korral
+(cleanupPeriodDays), a channel-log viszont korlátlan ideig megmarad.
+
+**Ha a tulajdonos egy korábbi beszélgetésre hivatkozik, és a memória-keresés
+(`/api/memories`) nem talál semmit, MIELŐTT kimondanád hogy "nincs ilyen", fuss le
+egy egyszerű keresést ebben a naplóban is**:
+```bash
+grep -n -i "KULCSSZO" /MARVEEN/marveen/store/channel-logs/{{MAIN_AGENT_ID}}.log
+```
+A kettő (memória-keresés és channel-log) FÜGGETLEN forrás -- az egyik nulla találata
+nem bizonyíték a másik hiányára.
+
 ### NINCS MENTAL NOTE! Ha meg kell jegyezni -> AZONNAL mentsd:
 
 A dashboard `/api/*` végpontjai Bearer tokennel védettek. A hívásokat a `scripts/marveen-api.sh`

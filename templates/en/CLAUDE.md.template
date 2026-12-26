@@ -95,6 +95,24 @@ Memory has 3 layers (hot/warm/cold) + a daily log.
 | "Remember this!" | cold |
 | Another agent needs it too | shared |
 
+### Fourth source: the permanent channel log (NOT a memory tier, but ALWAYS check it)
+
+The hot/warm/cold/shared four are memories YOU deliberately saved. There is a FIFTH,
+independent source: `store/channel-logs/{{MAIN_AGENT_ID}}.log` (an append-only text
+log, filled by the `channel-log-permanent.py` scheduled task, inbound/outbound
+Telegram messages, never deleted). This is NOT the same as your own Claude Code
+session transcript: Claude Code itself deletes those after roughly 30 days
+(cleanupPeriodDays), while the channel log keeps everything indefinitely.
+
+**If the owner refers to an earlier conversation and the memory search
+(`/api/memories`) finds nothing, BEFORE you say "there is no such thing", run a
+plain search in this log too**:
+```bash
+grep -n -i "KEYWORD" /MARVEEN/marveen/store/channel-logs/{{MAIN_AGENT_ID}}.log
+```
+The two (memory search and the channel log) are independent sources: a zero hit in
+one is not proof of absence in the other.
+
 ### NO MENTAL NOTES! If it needs remembering -> save it IMMEDIATELY:
 
 The dashboard's `/api/*` endpoints are protected by a Bearer token. The calls are made by the
