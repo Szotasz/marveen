@@ -3007,9 +3007,13 @@
               <div id="codexLoginState" role="status" aria-live="polite" style="font-size:12.5px;margin:4px 0 8px;color:var(--text-muted)"></div>
               <div class="info-box" id="codexLoginNext" role="note" hidden data-i18n="agents.codexLogin.next_step">Következő lépés: a Codex-belépés. Amíg nem lépsz be (böngészőben vagy API-kulccsal), az ügynök nem indul el.</div>
               <div id="codexLoginDevice" class="info-box" hidden>
-                <div data-i18n="agents.codexLogin.device_steps">Nyisd meg a címet a böngésződben, és írd be ezt a kódot. A kód csak néhány percig érvényes.</div>
+                <div data-i18n="agents.codexLogin.device_steps">A böngésző nem nyílik meg magától. Kattints a címre (új lapon nyílik meg), és írd be ott ezt a kódot. A kód csak néhány percig érvényes.</div>
                 <a id="codexLoginUrl" href="#" target="_blank" rel="noopener noreferrer" style="display:block;margin:6px 0;word-break:break-all;color:var(--accent)"></a>
-                <code id="codexLoginCode" style="display:inline-block;font-size:16px;letter-spacing:1px;padding:2px 6px;user-select:all"></code>
+                <div class="codex-login-code-row">
+                  <code id="codexLoginCode" class="codex-login-code"></code>
+                  <button type="button" class="btn-secondary btn-compact" id="codexLoginCopyBtn" data-i18n="common.copy">Másolás</button>
+                </div>
+                <div class="codex-login-code-hint" data-i18n="agents.codexLogin.digits_hint">Az aláhúzott jelek számjegyek, a többi betű.</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
                 <button class="btn-secondary btn-compact" id="codexLoginDeviceBtn" data-i18n="agents.codexLogin.device_btn">Belépés böngészőben</button>

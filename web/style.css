@@ -5622,6 +5622,24 @@ a.oss-inv-name:hover { text-decoration: underline; }
 }
 .info-box strong { color: var(--info); }
 
+/* CODEXLOGINCODEUX1214: the Codex one-time code. The named fonts mark the zero (slashed or dotted); where none of them is
+   installed, the underlined digits still tell O from 0 and I from 1. */
+.codex-login-code-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0 4px; }
+.codex-login-code {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text);
+  font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Cascadia Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Roboto Mono', monospace;
+  font-size: 24px;
+  font-variant-numeric: slashed-zero;
+  letter-spacing: 2px;
+  line-height: 1.4;
+  user-select: all;
+}
+.codex-login-digit { text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--accent); text-underline-offset: 5px; }
+.codex-login-code-hint { font-size: 12px; color: var(--text-dim); }
+
 .connector-stale-banner {
   padding: 10px 14px;
   margin: 0 0 12px;

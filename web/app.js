@@ -8644,6 +8644,19 @@ function showCodexLoginStep() {
   document.getElementById('codexLoginBox').scrollIntoView({ block: 'center' })
   document.getElementById('codexLoginDeviceBtn').focus({ preventScroll: true })
 }
+// CODEXLOGINCODEUX1214: the one-time code with every digit in its own underlined <span>, so an O is not read as a 0 (nor
+// an I as a 1) whatever font the device has. The poll renders every 3 seconds: an unchanged code is left alone, so a
+// selection of it stays.
+function renderCodexLoginCode(el, code) {
+  if (el.textContent === code) return
+  el.textContent = ''
+  for (const part of code.match(/[0-9]|[^0-9]+/g) || []) {
+    const span = document.createElement('span')
+    if (/^[0-9]$/.test(part)) span.className = 'codex-login-digit'
+    span.textContent = part
+    el.appendChild(span)
+  }
+}
 function renderCodexLogin(st) {
   const pending = !!(st && st.device && st.device.status === 'pending')
   // CODEXAGENTUX1214: while there is no login, the box says it is the next step the agent waits for.
@@ -8662,9 +8675,9 @@ function renderCodexLogin(st) {
   document.getElementById('codexLoginLogoutHint').hidden = !(canLogout && st.running === true)
   const link = document.getElementById('codexLoginUrl')
   const url = pending ? String(st.device.url || '') : ''
-  link.textContent = url
+  if (link.textContent !== url) link.textContent = url
   link.href = safeHref(/^https:\/\//.test(url) ? url : '') || '#'
-  document.getElementById('codexLoginCode').textContent = pending ? String(st.device.code || '') : ''
+  renderCodexLoginCode(document.getElementById('codexLoginCode'), pending ? String(st.device.code || '') : '')
 }
 // Returns the state it read (null when it read none), so the sign-out can measure its own result (CODEXLOGOUT1213).
 async function refreshCodexLogin(name, { announce = false } = {}) {
@@ -8719,6 +8732,12 @@ document.getElementById('codexLoginDeviceBtn').addEventListener('click', async (
     }
   } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { btn.disabled = false }
   refreshCodexLogin(name, { announce: true })
+})
+document.getElementById('codexLoginCopyBtn').addEventListener('click', async () => {
+  const code = document.getElementById('codexLoginCode').textContent
+  if (!code) return
+  if (await copyTextToClipboard(code)) showToast(t('common.toast.copied'), 'success')
+  else showToast(t('agents.codexLogin.copy_failed'), { kind: 'error', duration: 6000 })
 })
 document.getElementById('codexLoginCancelBtn').addEventListener('click', async () => {
   if (!currentAgent) return
