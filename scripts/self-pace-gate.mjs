@@ -500,6 +500,11 @@ export const PROTECTED_STORE_FILES = new Set([
 const PROTECTED_MENTION_RX =
   /(?:egress[-_]?vendor[-_]?hosts(?:[-_][\w.-]*)?|config[-_]?overrides|bash[-_]?sandbox[-_]?write[-_]?paths|email[-_]?standing[-_]?recipients|agent[-_]?send[-_]?exceptions)\.json|\.approval[-_]?bot[-_]?(?:token|key)\b|(?:egress[-_]?vendor|config[-_]?overrid|bash[-_]?sandbox[-_]?write|email[-_]?standing|\.approval[-_]?bot|agent[-_]?send)[\w.-]*[*?[]/i
 
+// OPTQUOTE1224: `git grep '-Osh' x <file>` and `rg --p"re"=sh x <file>` hand the bare option to the program, so the option
+// rules read each word without its quotes and backslashes too. An option built by the shell (`{-Osh,-n}`, `--pr{e,e}=sh`,
+// $'\x2dOsh') is no read. Both only ever deny.
+const BUILT_OPTION_RX = /^(?:\{[^'"]*,|--?[^='"]*\{|(?:--?[^=]*)?\$'[^']*\\[xuU0-7])/
+
 // One rule for every protected store object: a segment that mentions it may only be a plain
 // READ, and no output redirect in it may point at it (or at a target built at runtime).
 // `mentions(text)` says whether a text names the protected object.
@@ -515,14 +520,20 @@ function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, fragment =
   let i = 0
   while (i < words.length && SEGMENT_KEYWORDS.has(words[i])) i++
   while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++ // leading VAR=x
+  // the split on blanks can take the command word from a redirect (`>/tmp/cat find <file> -delete`) or from the middle of
+  // a quoted value (`V="a cat b" find <file> -delete`)
+  if (/^\d*[<>&]/.test(words[i] ?? '') || words.slice(0, i).some((w) => (w.match(/["']/g)?.length ?? 0) % 2)) return false
   const cmd = (words[i] ?? '').replace(/^.*\//, '')
+  const args = words.slice(i + 1)
+  const readings = [args, args.map(bareWord)]
+  const built = args.some((w) => BUILT_OPTION_RX.test(w))
   // `git grep` reads too (EGRESSFP1106 (c)), in the narrow form gitGrepReadOnly accepts; a leading VAR=x in front of
   // git (GIT_PAGER, GIT_CONFIG_PARAMETERS, ...) can make it run a program, so then it is not a read.
-  const gitRead = cmd === 'git' && i === 0 && (gitGrepReadOnly(words.slice(i + 1)) || gitObjectReadOnly(words.slice(i + 1)))
+  const gitRead = cmd === 'git' && i === 0 && !built && readings.every((r) => gitGrepReadOnly(r) || gitObjectReadOnly(r))
   if (!ALLOWLIST_READERS.has(cmd) && !gitRead) return false
   // rg runs a program with --pre (EGRESSFP1106, Samu 71567), and a RIPGREP_CONFIG_PATH prefix can bring --pre in from
   // a file: then it is not a read.
-  if (cmd === 'rg' && (rgConfigNamed || !rgReadOnly(words.slice(i + 1), i > 0))) return false
+  if (cmd === 'rg' && (rgConfigNamed || built || !readings.every((r) => rgReadOnly(r, i > 0)))) return false
   // A command substitution inside the read runs a command of its own: each piece after a `$(` or a backtick (to its
   // `)`, the naive segments may have cut it) is measured with this same rule (Dani 57649: `echo $(cp /tmp/a
   // <allowlist>)` passed as a read).
@@ -1106,12 +1117,13 @@ export function gitObjectReadOnly(words) {
 
 // rg is a reader, except --pre <program> / --pre=<program> (rg runs it on every file), and any environment prefix
 // (RIPGREP_CONFIG_PATH names a config file that may hold --pre). --pre-glob only narrows --pre; --pretty is a read.
+// --hostname-bin <program> runs one too (for the hyperlinks).
 const RG_CONFIG_ENV_RX = /RIPGREP_CONFIG_PATH/
 // a bare HOME word: not $HOME / ${HOME} (a read), not part of a longer name (HOMEBREW_X, MY_HOME)
 const HOME_TOUCH_RX = /(?<![$\w{])HOME(?!\w)/
 export function rgReadOnly(words, envPrefix = false) {
   if (envPrefix) return false
-  return !words.some((w) => w === '--pre' || w.startsWith('--pre='))
+  return !words.some((w) => /^--(?:pre|hostname-bin)(?:=|$)/.test(w))
 }
 
 // EGRESSFP1106 (a): the segments the protected-store and allowlist rules judge. A separator inside a quoted string
@@ -4111,7 +4123,7 @@ export function isReadOnlyFsCommand(words, name) {
     return words.slice(1).filter((w, i) => !/^-./.test(w.value) || (ended > 0 && i >= ended)).length <= 1
   }
   if (name === 'find') return !words.some((w) => w.dollar || w.star || FIND_ACTION_RX.test(w.value))
-  if (name === 'rg') return !words.some((w) => w.value.startsWith('--pre'))
+  if (name === 'rg') return !words.some((w) => /^--(?:pre|hostname-bin)/.test(w.value))
   if (name === 'sed') return sedIsPrintOnly(words)
   if (name === 'sort') return sortIsReadOnly(words)
   return true
