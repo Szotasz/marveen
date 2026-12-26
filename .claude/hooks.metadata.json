@@ -147,7 +147,7 @@
         "hook": "browser-content-notice",
         "gate": false,
         "purpose": "PostToolUse hook: envelope browser / search payloads as untrusted content.",
-        "fingerprint": "0d29ed1ec59dfe8cdb7a77e0cc743bfc29d01e0e5a24d16b66d9a3eea36081eb"
+        "fingerprint": "a135a7cfcff4b78c34703a33643f0a27eac09f0026108233eb5836e961abdcaa"
       },
       {
         "index": 5,
@@ -263,7 +263,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email (send / draft / reply / forward tool family).",
-        "fingerprint": "85a58de435a599bb61b1e9ab87b9e6eab9bb64486bec4e06ee1e69f464b2932d"
+        "fingerprint": "4f2c6eb2ddb1537f401bb24a3b327054ab9ce6c02d15d10ede457383aef08348"
       },
       {
         "index": 8,
@@ -359,7 +359,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email (send / draft / reply / forward tool family).",
-        "fingerprint": "5461116c9be98e62c88c69caf43c6def8b6644bdaf0d4260ea9dd32fc2a642ea"
+        "fingerprint": "f4596453a22b442211de7b5140fdb4fba014be3430b5a9af818c4fd62da0c8ca"
       },
       {
         "index": 20,
@@ -367,7 +367,7 @@
         "hook": "calendar-invite-gate",
         "gate": true,
         "purpose": "Calendar-invite and Drive-sharing approval gate (PreToolUse, fail-closed).",
-        "fingerprint": "bc28948965aaa6a77bc46568a69e5ede6b902cc2067eb1d43304e8c6274c44cd"
+        "fingerprint": "cf7dabf8e6630f309056b3e159db202ea658d1aba074bdf2aee4ff71b2d5d60f"
       },
       {
         "index": 21,
@@ -440,6 +440,14 @@
         "gate": true,
         "purpose": "PreToolUse hook (matcher: Bash): nothing fetched from a foreign source is run (GHCOMMENTMALWARE1220).",
         "fingerprint": "6b1f9e100de1afcf7fe1afa49e2694706f5f829e98a1b0018cb14f33516cb0c9"
+      },
+      {
+        "index": 30,
+        "id": "pre-tool-use/google-cli-gate",
+        "hook": "google-cli-gate",
+        "gate": true,
+        "purpose": "PreToolUse gate on Bash: the Google command line tools may only read (GCALBASHROUTE1219).",
+        "fingerprint": "94016e6acee8449cb6314466ad41979dec9ed4b033d41385ab97006104be2bb4"
       }
     ],
     "Stop": [

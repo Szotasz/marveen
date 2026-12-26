@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  altReadings, bothCaseReadings, expandBraces, globMatchesName, heredocReadings, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
+  bothCaseReadings, everyReading, expandBraces, globMatchesName, heredocReadings, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -780,11 +780,12 @@ function namesSupportToken(text) {
 // opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths, opts.codexGromzoPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
   // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-  for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
-    const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+  const judge = (input) => bothCaseReadings(() => decideOne(toolName, input, opts), (r) => r.deny)
+  for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
+    const alt = judge({ ...toolInput, command: r })
     if (alt.deny) return alt
   }
-  return bothCaseReadings(() => decideOne(toolName, toolInput, opts), (r) => r.deny)
+  return judge(toolInput)
 }
 function decideOne(toolName, toolInput, opts) {
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)

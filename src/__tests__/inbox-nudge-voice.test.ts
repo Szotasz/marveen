@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   voiceId: 'hangvonal' as string | null,
   frozen: false,
   batchMinutes: 0,
+  alerts: 0,
 }))
 
 vi.mock('../db.js', () => ({ getPendingMessages: () => m.pending }))
@@ -31,7 +32,7 @@ vi.mock('../web/agent-process.js', () => ({
     return m.sendResult
   },
 }))
-vi.mock('../web/channel-monitor.js', () => ({ sendAlert: () => undefined }))
+vi.mock('../web/channel-monitor.js', () => ({ sendAlert: () => { m.alerts++ } }))
 vi.mock('../web/fleet-freeze.js', () => ({
   whileNotFrozen: (_label: string, fn: (...a: unknown[]) => unknown) => (...a: unknown[]) => (m.frozen ? undefined : fn(...a)),
 }))
@@ -39,6 +40,8 @@ vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (k: string) =
 vi.mock('../web/agent-text-lang.js', () => ({ agentFacingLang: () => 'hu' as const }))
 
 import * as W from '../web/inbox-nudge-watcher.js'
+import { MAIN_AGENT_ID } from '../config.js'
+import { setDeliveryHoldProbe } from '../web/delivery-hold.js'
 
 const VOICE = 'hangvonal'
 const nowSec = () => Math.floor(Date.now() / 1000)
@@ -59,10 +62,12 @@ beforeEach(() => {
   m.voiceId = VOICE
   m.frozen = false
   m.batchMinutes = 0
+  m.alerts = 0
 })
 afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
+  setDeliveryHoldProbe(null)
 })
 
 describe('voice channel: nudged at once', () => {
@@ -217,6 +222,64 @@ describe('INBOX_NUDGE_BATCH_MINUTES at the tick: the setting reaches the 20 s bo
     m.batchMinutes = 0
     m.pending = [row(5, 'tarsugynok', 10 * MIN)]
     await W.runInboxNudgeTick()
+    expect(m.sends.length).toBe(1)
+  })
+})
+
+describe('a delivery hold on the main agent (#3930)', () => {
+  const MIN = 60_000
+  const T0 = 1_800_000_000_000
+  /** The main agent is held until `untilMs`; any other agent for ever, so an ask for the wrong one shows. */
+  const holdUntil = (untilMs: number) => setDeliveryHoldProbe((agent, now) => (
+    agent !== MAIN_AGENT_ID || now < untilMs ? { phase: 'await-ready', untilMs } : null))
+  const tickAt = async (ms: number) => { vi.setSystemTime(ms); await W.runInboxNudgeTick() }
+
+  it('H1 nothing is typed while it lasts, and the first tick after it types once', async () => {
+    vi.useFakeTimers({ now: T0 })
+    m.pending = [row(5, 'tarsugynok', 60)]
+    holdUntil(T0 + 25 * MIN)
+    for (let t = 0; t < 25; t++) await tickAt(T0 + t * MIN)
+    await tickAt(T0 + 25 * MIN - 1)
+    expect(m.sends).toEqual([])
+    await tickAt(T0 + 25 * MIN)
+    expect(m.sends).toEqual([T0 + 25 * MIN])
+    expect(m.alerts).toBe(0)
+  })
+
+  it('H2 no "drain did not claim" alert while it lasts', async () => {
+    vi.useFakeTimers({ now: T0 })
+    m.pending = [row(5, 'tarsugynok', 60)]
+    for (let n = 0; n < W.MAX_STALE_NUDGES; n++) await tickAt(T0 + n * W.STALE_NUDGE_COOLDOWN_MS)
+    expect(m.sends.length).toBe(W.MAX_STALE_NUDGES)
+    holdUntil(T0 + 40 * MIN)
+    await tickAt(T0 + 30 * MIN)
+    expect(m.alerts).toBe(0)
+    await tickAt(T0 + 40 * MIN)
+    expect(m.alerts).toBe(1)
+  })
+
+  it('H3 an authenticated STOP or urgent row is not held, wherever it stands in the list', async () => {
+    holdUntil(Infinity)
+    const plain = row(5, 'tarsugynok', 60)
+    const stop = Object.assign(row(6, 'system', 30), { content: '[STOP] most', stop_authorized: 1 })
+    for (const passing of [stop, Object.assign(row(7, 'tarsugynok', 30), { urgent: 1 })]) {
+      W._resetNudgeStateForTest()
+      m.sends = []
+      m.pending = [plain, passing]
+      await W.runInboxNudgeTick()
+      expect(m.sends.length).toBe(1)
+    }
+    W._resetNudgeStateForTest()
+    m.sends = []
+    m.pending = [Object.assign(row(8, 'tarsugynok', 60), { content: '[STOP] most' })]
+    await W.runInboxNudgeTick()
+    expect(m.sends).toEqual([])
+  })
+
+  it('H4 a live call is not held', async () => {
+    holdUntil(Infinity)
+    m.pending = [row(7, VOICE, 1)]
+    await W.runVoiceNudgeTick()
     expect(m.sends.length).toBe(1)
   })
 })

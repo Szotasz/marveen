@@ -172,8 +172,8 @@ describe('standing-recipient activation (STANDING_CATEGORY)', () => {
     expect((await patch(pending.body.id, { status: 'approved', resolved_by: 'telegram_text' }, TOKEN)).status).toBe(403)
     expect(gate(letter(addr)).code).toBe(2)
     expect(gate(letter(addr)).code).toBe(2)
-    // tidy: the pending row must not answer the owner-control test below
-    expect((await patch(pending.body.id, { status: 'rejected', resolved_by: 'test' }, TOKEN)).status).toBe(200)
+    // tidy: the pending row must not answer the owner-control test below (a rejection would, within the same second)
+    expect((await patch(pending.body.id, { status: 'timeout', resolved_by: 'test' }, TOKEN)).status).toBe(200)
   })
 
   it('POSITIVE CONTROL: the owner session activates it, and later letters to it pass', async () => {

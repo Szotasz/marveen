@@ -67,6 +67,13 @@ describe('detectQuotaWall: the live usage-limit banner', () => {
     const pane = ['', SEP, '❯ ', SEP, '  ⚠ Usage limit reached', '  5h 100% | 7d 87%'].join('\n')
     expect(detectQuotaWall(pane)).toEqual({ banner: '⚠ Usage limit reached', resetsAt: null })
   })
+
+  it('knows the 5-hour wording like the session and weekly ones (marveen#3804), under the box only', () => {
+    // Not a captured banner: the reporter's pane has this wording above the box, where it stays conversation.
+    const line = "⚠ You've hit your 5-hour limit · resets 10:30am (UTC)"
+    expect(detectQuotaWall(['', SEP, '❯ ', SEP, `  ${line}`].join('\n'))).toEqual({ banner: line, resetsAt: '10:30am (UTC)' })
+    expect(detectQuotaWall([`  ${line}`, '', SEP, '❯ ', SEP, '  ? for shortcuts'].join('\n'))).toBeNull()
+  })
 })
 
 describe('detectQuotaWall: what is NOT a wall', () => {

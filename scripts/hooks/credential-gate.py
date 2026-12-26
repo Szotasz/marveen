@@ -110,10 +110,12 @@ def alias_authorized(anchor: str):
     try:
         con.execute("PRAGMA busy_timeout=5000")
         # A request that ran out unanswered ('timeout') is no decision: it
-        # neither grants nor revokes.
+        # neither grants nor revokes. Within one second a rejection wins, then
+        # rowid; the same order as email-approval-gate.py standing_authorized.
         row = con.execute(
             "SELECT id, status FROM approvals WHERE category=? AND content_hash=?"
-            " AND resolved_at IS NOT NULL AND status IN ('approved','rejected') ORDER BY resolved_at DESC, rowid DESC LIMIT 1",
+            " AND resolved_at IS NOT NULL AND status IN ('approved','rejected')"
+            " ORDER BY resolved_at DESC, (status = 'rejected') DESC, rowid DESC LIMIT 1",
             (ALIAS_CATEGORY, anchor)).fetchone()
         if row and row[1] == "approved":
             return True, row[0]

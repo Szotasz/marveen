@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { linkSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, lstatSync, symlinkSync, readdirSync, existsSync } from 'node:fs'
+import { linkSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, lstatSync, chmodSync, symlinkSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -37,6 +37,7 @@ beforeEach(() => {
   mkdirSync(join(shared, 'plugins'), { recursive: true })
   mkdirSync(join(SANDBOX, 'other'))
   mkdirSync(cfg(), { recursive: true })
+  chmodSync(cfg(), 0o770)
   writeFileSync(join(shared, 'settings.json'), '{}')
   writeFileSync(join(shared, 'plugins', 'known_marketplaces.json'), '{"m":{}}')
   writeFileSync(join(shared, 'plugins', 'installed_plugins.json'), '{"plugins":{}}')

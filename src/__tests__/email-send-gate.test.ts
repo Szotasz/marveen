@@ -115,6 +115,46 @@ describe('gateDecision', () => {
 // The verified-recipient gate (2026-08-14, support@connectors.hu bounce): an
 // address that no source ever produced must not reach a To/Cc/Bcc field, not
 // even in a draft -- the owner presses send on what we typed.
+// CONNMAILGATE1224: the raw field holds a letter this gate cannot read.
+describe('a raw field on a letter-writing call', () => {
+  const verified = () => true
+  const readable = { to: ['known@example.com'], subject: 'T', body: 'x' }
+  const decide = (tool: string, input: Record<string, unknown>) => gateDecision(tool, input, verified)
+
+  it('is denied on every send and draft, alone, beside readable fields, empty, and in any case', () => {
+    for (const tool of ['mcp__iroda__google_workspace_send_gmail_message', 'mcp__gmail__send_email', 'mcp__gmail__draft_email',
+      'mcp__gmail__update_draft', 'mcp__gmail__send_draft', 'mcp__iroda__icloud_mail_send_message', 'mcp__icloud-mail__send_message']) {
+      for (const input of [{ raw: 'eA' }, { ...readable, raw: 'eA' }, { ...readable, raw: '' }, { ...readable, raw: null }, { ...readable, RAW: 'eA' }]) {
+        // its own kind: the thread-reply narrowing releases only 'send_email'
+        expect(decide(tool, input), `${tool} ${JSON.stringify(input)}`).toEqual({ deny: true, kind: 'raw-letter' })
+      }
+    }
+  })
+
+  it('without it a draft to a known address still passes and a send keeps its kind', () => {
+    expect(decide('mcp__gmail__draft_email', readable).deny).toBe(false)
+    expect(decide('mcp__gmail__send_email', readable).kind).toBe('send_email')
+  })
+
+  it('on the multiplexer it counts for a send, a draft and an unreadable operation, not for a read', () => {
+    const mux = 'mcp__google-workspace__manage_email'
+    for (const op of [{ operation: 'send', draft: true }, { operation: 'draft' }, { action: 'Reply-All' }, {}]) {
+      expect(decide(mux, { ...readable, ...op, raw: 'eA' }).kind, JSON.stringify(op)).toBe('raw-letter')
+    }
+    expect(decide(mux, { operation: 'search', raw: true }).deny).toBe(false)
+  })
+
+  it('an mcpSend grant does not let it through', () => {
+    const grant = { mcpSend: { probe: [{ server: 'gmail', tool: 'send_email', pin: 'x' }] } }
+    expect(gateDecision('mcp__gmail__send_email', { ...readable, raw: 'eA' }, verified, process.cwd(), 'probe', () => grant, () => 2).kind).toBe('raw-letter')
+  })
+
+  it('a tool that writes no letter is not judged by it', () => {
+    expect(decide('mcp__gmail__read_email', { raw: true }).deny).toBe(false)
+    expect(decide('mcp__slack__send_message', { raw: 'eA' }).deny).toBe(false)
+  })
+})
+
 describe('unverified recipients', () => {
   // ledger stand-in: only these two addresses have a recorded source
   const known = new Set(['hello@connectors.hu', 'owner@example.com'])
@@ -378,7 +418,8 @@ describe('injectEmailSendGate', () => {
       + '|.*forward[-_]calendar[-_]event.*|.*reply[-_]to[-_]group[-_]thread.*|.*draft[-_]email.*'
       + '|.*create[-_]shared[-_]mailbox[-_]draft.*|.*create[-_]reply[-_]draft.*|.*create[-_]reply[-_]all[-_]draft.*|.*create[-_]forward[-_]draft.*'
       + '|.*create[-_]shared[-_]mailbox[-_]reply[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]all[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]forward[-_]draft.*'
-      + '|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*')
+      + '|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*'
+      + '|.*icloud[-_]mail[-_]send[-_]message.*|.*send[-_]outlook[-_]message.*|.*[Mm][Aa][Ii][Ll].*__.*send[-_]message.*')
     const inner = (hooks[0].hooks as Array<{ command: string }>)[0]
     expect(inner.command).toContain('email-send-gate.mjs')
   })
