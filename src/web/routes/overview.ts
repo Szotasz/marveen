@@ -11,6 +11,7 @@ import { agentDisplayLabel } from '../agent-display-label.js'
 import { isAgentRunning } from '../agent-process.js'
 import { json, jsonMaybeGzip } from '../http-helpers.js'
 import { readQuotaSnapshot, DEFAULT_MAX_AGE_SEC, readFableSnapshot, DEFAULT_FABLE_MAX_AGE_SEC, readModQuotaSnapshot, chooseQuotaSnapshot, type QuotaSnapshot } from '../quota.js'
+import { fresherSnapshot, readUsageCollectSnapshot } from '../quota-notice.js'
 import { STATE_OBSERVER_STATE_DIR } from '../state-observer.js'
 import { createUserTurnCounter } from '../user-turns.js'
 import type { RouteContext } from './types.js'
@@ -30,12 +31,16 @@ const userTurns = createUserTurnCounter(join(homedir(), '.claude', 'projects'))
 // agent-state-observer mod's readings do. The fresher of the two wins, and the
 // snapshot says which one it is. Shared with the operator status
 // (DASHOPERATOR1005), so the two surfaces cannot disagree either.
+// usage-collect.py's measurement counts too, by the same rule as in
+// quota-notice.ts: the mod keeps the highest reading of a window, so after a
+// reset in the middle of a window an idle agent's old number would stay (#3977).
 export function readFleetQuota(nowSec: number): QuotaSnapshot {
   const maxAgeSec = Number(process.env.QUOTA_MAX_AGE_SEC) || DEFAULT_MAX_AGE_SEC
-  return chooseQuotaSnapshot(
+  const pick = chooseQuotaSnapshot(
     readQuotaSnapshot(join(PROJECT_ROOT, 'store', '.claude-rate-limits.json'), nowSec, maxAgeSec),
     readModQuotaSnapshot(STATE_OBSERVER_STATE_DIR, nowSec, maxAgeSec),
   )
+  return fresherSnapshot(pick, readUsageCollectSnapshot(join(PROJECT_ROOT, 'store', 'usage-latest.json'), nowSec))
 }
 
 export async function tryHandleOverview(ctx: RouteContext): Promise<boolean> {
