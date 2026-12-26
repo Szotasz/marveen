@@ -119,7 +119,7 @@
 // The upgrade exception of (d) believes the files on disk (a dist-info made by hand in an earlier call passes) and does
 // not ask that the new version be higher.
 
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -138,6 +138,34 @@ export const OWN_OWNERS = Object.freeze(['szotasz'])
 export const OWNER_NPM = Object.freeze(['netlify-cli', '@openai/codex'])
 export const OWNER_PIP = Object.freeze(['mcp'])
 const TAG = 'download-exec-gate (GHCOMMENTMALWARE1220)'
+
+// SEARCHARGDATA1226: the one call whose quoted words are data. A quoted word of `bash <script> "<words>"` is read as
+// shell text, since a script may run it. Our own helper's memory-search does not: marveen-api.sh hands every argument
+// to scripts/lib/marveen_api.py as argv, and that sends the query URL-encoded in one GET. Measured 2026-12-26: a
+// search for a memory about an install (`memory-search elliott "npm install claude"`) was denied as that install.
+// The exception is the whole command, not a segment of it: `bash`, the helper that ships beside this gate, the verb,
+// an agent name, then words that are bare or quoted with nothing the shell reads inside the quotes (no `$`, backtick,
+// backslash, `!` or control character; no `'` in single quotes, no `"` in double ones). Nothing else fits in it: no
+// second command, assignment, redirection, substitution, wrapper, option of bash or line break. The helper is written
+// as a plain path and is the file itself in the real scripts directory: through a link to it, its `$DIR/lib` would be
+// the link's directory. Then ONE reading is left out, and only for these words: they are not queued as shell text
+// (textsOf). Every other rule still sees the call and its words.
+const OWN_API = join(ROOT, 'scripts', 'marveen-api.sh')
+const DATA_BARE = '[\\p{L}\\p{N}_.:,@%+-]+'
+const DATA_SINGLE = "'[^'$`\\\\\\p{Cc}]*'"
+const DATA_DOUBLE = '"[^"$`\\\\!\\p{Cc}]*"'
+const SEARCH_CALL = new RegExp(`^ *bash +([\\p{L}\\p{N}_./@+-]+) +memory-search +[a-z0-9][a-z0-9-]{0,63}((?: +(?:${DATA_BARE}|${DATA_SINGLE}|${DATA_DOUBLE}))+) *$`, 'u')
+/** -> the quoted words of an own memory-search call (a Set, as the shell hands them on), or null when it is none. */
+export function ownSearchWords(command, cwd) {
+  const m = typeof command === 'string' ? SEARCH_CALL.exec(command) : null
+  if (!m || m[1].split('/').includes('..')) return null
+  const script = resolve(typeof cwd === 'string' && cwd.startsWith('/') ? cwd : process.cwd(), m[1])
+  try {
+    if (basename(script) !== basename(OWN_API) || !lstatSync(script).isFile()) return null
+    if (realpathSync(dirname(script)) !== realpathSync(dirname(OWN_API))) return null
+  } catch { return null }
+  return new Set([...m[2].matchAll(/'([^']*)'|"([^"]*)"/g)].map((q) => q[1] ?? q[2]))
+}
 const MAX_TEXTS = 200
 const MAX_DEPTH = 8
 
@@ -1874,7 +1902,8 @@ function plainAssignments(text, skip = [], braces = false) {
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
 // Each segment carries zsh: whether zsh reads its text (the command itself, and what it hands on unless the
 // command is another shell), since only zsh reads glob qualifiers (F13).
-function textsOf(command, cmdVars = null) {
+// data (SEARCHARGDATA1226): { command, words } of an own memory-search call; its quoted words are no text.
+function textsOf(command, cmdVars = null, data = null) {
   const queue = [{ text: String(command ?? ''), depth: 0, zsh: true }]
   const seen = new Set()
   const out = []
@@ -1939,8 +1968,11 @@ function textsOf(command, cmdVars = null) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
         // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
         const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
+        // only in the command as it was written, where it is the one segment, and only the words read from it
+        const dataCall = data !== null && depth === 0 && text === data.command && parsed.length === 1 && p.cmd === 'bash'
         for (const w of p.words) {
           if (!/\s/.test(w)) continue
+          if (dataCall && data.words.has(w)) continue
           queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wordsZsh })
         }
       }
@@ -2402,6 +2434,9 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  */
 export function decide(command, cwd, opts = {}) {
   listings.clear()
+  // SEARCHARGDATA1226: read from the command itself here, never taken from the caller
+  const words = ownSearchWords(command, cwd)
+  opts = { ...opts, searchData: words?.size ? { command, words } : null }
   const judge = (text) => bothCaseReadings(() => decideReadings(text, cwd, opts), (r) => !r.allow)
   // a deny in any of these readings denies too, and what one of them records is recorded
   let seen = null
@@ -2455,7 +2490,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const ledger = opts.ledger ?? readLedger()
   const here = typeof cwd === 'string' && cwd.startsWith('/') ? cwd : process.cwd()
   let texts
-  try { texts = textsOf(command) } catch (e) {
+  try { texts = textsOf(command, null, opts.searchData ?? null) } catch (e) {
     if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
     // Samu N6 (#3694): an unreadable command passes only when it names nothing this gate judges
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
@@ -2480,7 +2515,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
       if (!fresh.length) break
       if (round >= MAX_DEPTH) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
       for (const [n, v] of fresh) byName[n] = v
-      try { texts = textsOf(command, byName) } catch (e) {
+      try { texts = textsOf(command, byName, opts.searchData ?? null) } catch (e) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }

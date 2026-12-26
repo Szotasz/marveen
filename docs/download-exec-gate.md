@@ -3,7 +3,8 @@
 `scripts/hooks/download-exec-gate.mjs` is a PreToolUse gate on Bash for every agent: nothing fetched from a foreign
 source is run, and a package that is not a locked dependency of the project installs only from the owner's list
 (`store/download-allowed.json`). The full rules and their limits are in the header of the script. This page is about
-the one thing an agent has to do by hand: a pip upgrade without the list.
+the one thing an agent has to do by hand, a pip upgrade without the list, and about the one call whose quoted words
+are data: a memory search (the last section).
 
 ## Upgrading an installed pip package
 
@@ -46,3 +47,29 @@ name: it goes to the owner's list.
   passes too, and the upgrade takes the package of the same name from PyPI.
 - It does not ask that the new version be higher, so a downgrade to an old release passes too.
 - `uv`, `pipx`, a venv with two Python versions under `lib/`, and a version that is not three numbers are not covered.
+
+## Searching memory for an install (SEARCHARGDATA1226)
+
+A quoted word behind `bash <script>` is read as shell text, because a script may run it. So a search for a memory
+about an install was denied as that install. One call is exempt, because its words are data: the helper's
+`memory-search` hands them to `scripts/lib/marveen_api.py` as argv, and that sends the query URL-encoded in one GET.
+
+```bash
+bash /abs/install/scripts/marveen-api.sh memory-search elliott "npm install claude" --limit 1
+```
+
+The whole command has this shape and nothing else:
+
+- `bash`, with no option, wrapper or assignment before it;
+- the helper that ships beside the gate, as a plain path (absolute, or `scripts/marveen-api.sh` from the install
+  root): the file itself in the install's own `scripts` directory, not a link to it, not a copy elsewhere, no `..`;
+- `memory-search`, then the agent name, both bare;
+- then words separated by blanks, each bare (letters, digits, `_ . : , @ % + -`) or one quoted string. Inside
+  single quotes no `'`, inside double quotes no `"` and no `!`; in either no `$`, backtick, backslash or line break.
+
+No second command, pipe, redirection, `2>&1`, comment or `$(...)`: with any of them the command is judged as before,
+so the quoted words are read as shell text again. Write the search as a call of its own.
+
+What the exception changes is one reading: these quoted words are not judged as a command. Every other rule still
+sees the call and its words (a recorded download path in the query is still a path next to `bash`). Other verbs are
+not covered: their text comes from a file (for `memory-save`, the keywords too with `--keywords-file`).
