@@ -7,7 +7,7 @@
 //      TRIGGER|INDEX ... ON) on a security table of the dashboard database
 //      (SECURITY_TABLES in self-pace-gate.mjs: approvals, approval_events,
 //      auth_sessions, colleague_sessions, dashboard_users, device_keys, vault_ssh_keys, support_consents, support_password_state,
-//      custom_commands, inbound_sig_log), whatever
+//      custom_commands, inbound_sig_log, the three kanban_role_ tables), or a DROP of one of their triggers, whatever
 //      program runs it: sqlite3, python -c, node -e, a heredoc, a pipe. Also
 //      PRAGMA writable_schema and any write on sqlite_master / sqlite_schema
 //      (and the temp aliases): through them a table is renamed, written under
@@ -433,6 +433,10 @@ export const PROTECTED_INSTALL_PATHS = [
 //                                          as alive. Only limit-monitor.sh appends to it; the dashboard only stats it; no
 //                                          skill or task names it (measured 2026-11-28 on develop and on #3198 head
 //                                          6553f8cb), so the main agent stays free.
+//   store/szereptabla.json              -- the owner's role table (SZEREPTABLAKOD1226): who may take which card. The server
+//                                          loads it into the tables the card triggers read, so a sub-agent that wrote it
+//                                          could hand itself any card or switch the rule to warnings. The main agent
+//                                          writes it on the owner's word, so it stays free.
 export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: '.env' },
   { rel: 'store/provenance-gate-rules.json' },
@@ -454,6 +458,7 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: 'store/.limit-monitor-quota-state' },
   { rel: 'store/.limit-monitor-heartbeat' },
   { rel: 'store/limit-monitor.log' },
+  { rel: 'store/szereptabla.json' },
   { rel: 'store/owner-alert-outbox', dir: true },
   // The user's shared Claude settings (Dani 67840/67841): every agents/*/.claude-config/settings.local.json is a
   // SYMLINK to ~/.claude/settings.local.json, a real file the main agent loads too, so a sub-agent writing it (through
