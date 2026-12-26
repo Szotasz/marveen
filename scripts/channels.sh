@@ -1574,7 +1574,13 @@ case "$CHANNEL_PROVIDER" in
   gromzo)   STATE_ENV_VAR="GROMZO_STATE_DIR" ;;
   *)        STATE_ENV_VAR="TELEGRAM_STATE_DIR" ;;
 esac
-ORPHAN_PIDS="$(/bin/ps eww -e 2>/dev/null | awk -v needle="${STATE_ENV_VAR}=${MAIN_CHAN_DIR}" '$0 ~ needle { print $1 }')"
+# Both reap passes select by environment, and the environment is inherited, so
+# this script and whatever started it can be in the selection. Neither pass may
+# signal them: see scripts/lib/channel-reap-protect.sh for the measured case
+# (the update finalizer, killed before it could write the verdict).
+# shellcheck source=lib/channel-reap-protect.sh
+. "$INSTALL_DIR/scripts/lib/channel-reap-protect.sh"
+ORPHAN_PIDS="$(/bin/ps eww -e 2>/dev/null | awk -v needle="${STATE_ENV_VAR}=${MAIN_CHAN_DIR}" '$0 ~ needle { print $1 }' | channel_reap_drop_protected)"
 if [ -n "$ORPHAN_PIDS" ]; then
   # shellcheck disable=SC2086
   /bin/kill -TERM $ORPHAN_PIDS 2>/dev/null || true
@@ -1615,7 +1621,7 @@ case "$CHANNEL_PROVIDER" in
   gromzo) PLUGIN_SEG="/gromzo-channel" ;;
   *)     PLUGIN_SEG="/${CHANNEL_PROVIDER}" ;;
 esac
-ORPHAN_PIDS2="$(/bin/ps axeww 2>/dev/null | awk -v needle="CLAUDE_PLUGIN_ROOT=" -v prov="$PLUGIN_SEG" -v subdir="${INSTALL_DIR}/agents/" '$0 ~ (needle "[^ ]*" prov "([/@ ]|$)") && index($0, subdir) == 0 { print $1 }')"
+ORPHAN_PIDS2="$(/bin/ps axeww 2>/dev/null | awk -v needle="CLAUDE_PLUGIN_ROOT=" -v prov="$PLUGIN_SEG" -v subdir="${INSTALL_DIR}/agents/" '$0 ~ (needle "[^ ]*" prov "([/@ ]|$)") && index($0, subdir) == 0 { print $1 }' | channel_reap_drop_protected)"
 if [ -n "$ORPHAN_PIDS2" ]; then
   # shellcheck disable=SC2086
   /bin/kill -TERM $ORPHAN_PIDS2 2>/dev/null || true
