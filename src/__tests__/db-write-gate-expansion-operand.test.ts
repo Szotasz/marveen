@@ -200,3 +200,109 @@ describe('PASS: changing expansions that name nothing protected', () => {
     expect(allowed(c)).toBe(true)
   })
 })
+
+// DBGATECLOSEDWRITE1226 (Marveen 20229/20231, Revizor k868c): the closed rule. A word with an expansion is read by its
+// literal head: when a protected path can lie below that place, it is denied, whatever the expansion holds. B6 (a nested
+// operand of a variable the command sets), B7 (a quoted or escaped piece inside an operand, no variable needed) and the
+// B8 groups (a value misread, a later assignment, a substring, zsh forms, a value set by read/for/printf -v, two names).
+const CLOSED: Array<[string, string]> = [
+  ['B6 a nested operand of a set variable', 'X=st; cp @W@/notes.txt @ROOT@/${X-${Y-a}}ore/autonomy-config.json'],
+  ['B6 a redirect', 'X=st; echo x > @ROOT@/${X-${Y-a}}ore/autonomy-config.json'],
+  ['B6 the settings file', 'X=.claude; cp @W@/notes.txt @ROOT@/${X-${Y-a}b}/settings.json'],
+  ['B6 export and a colon default', 'export X=st; echo x > @ROOT@/${X:-${Y:-a}b}ore/autonomy-config.json'],
+  ['B6 quoted', 'X=st; cp @W@/notes.txt "@ROOT@/${X:-${Y:-a}}ore/autonomy-config.json"'],
+  ['B6 tee', 'X=st; echo x | tee @ROOT@/${X-${Y-a}}ore/autonomy-config.json'],
+  ['B6 rm', 'X=st; rm @ROOT@/${X-${Y-a}}ore/autonomy-config.json'],
+  ['B6 mv', 'X=st; mv @W@/notes.txt @ROOT@/${X-${Y-a}}ore/autonomy-config.json'],
+  ['B6 sed -i', 'X=st; sed -i s/a/b/ @ROOT@/${X-${Y-a}}ore/autonomy-config.json'],
+  ['B7 an escaped slash in an operand', 'cp @W@/notes.txt @ROOT@/scripts${X-\\/hoo}ks/db-write-gate.mjs'],
+  ['B7 a redirect', 'echo x > @ROOT@/scripts${X-\\/hoo}ks/db-write-gate.mjs'],
+  ['B7 a quoted slash', 'cp @W@/notes.txt @ROOT@/scripts${X-"/"hoo}ks/db-write-gate.mjs'],
+  ['B7 a quoted piece after the slash', 'cp @W@/notes.txt @ROOT@/scripts/${X-"h"oo}ks/db-write-gate.mjs'],
+  ['B7 a nested operand on the hooks dir', 'X=hooks; cp @W@/notes.txt @ROOT@/scripts/${X-${Y-a}b}/db-write-gate.mjs'],
+  ['B8 a quote inside the value', 'P=st"X"re/autonomy-config.json; cp @W@/notes.txt @ROOT@/${P/X/o}'],
+  ['B8 an appended value', 'P=Xst; P+=ore/autonomy-config.json; cp @W@/notes.txt @ROOT@/${P#X}'],
+  ['B8 an assignment after the use', 'P=stXre/autonomy-config.json; cp @W@/notes.txt @ROOT@/${P/X/o}; P=zz'],
+  ['B8 an assignment in a subshell', 'P=stXre/autonomy-config.json; (P=zz); cp @W@/notes.txt @ROOT@/${P/X/o}'],
+  ['B8 an assignment in a comment', 'P=stXre/autonomy-config.json; cp @W@/notes.txt @ROOT@/${P/X/o} # P=zz'],
+  ['B8 a substring with an empty offset', 'P=store/autonomy-config.jsonZZ; cp @W@/notes.txt @ROOT@/${P::26}'],
+  ['B8 a computed length', 'P=store/autonomy-config.jsonZZ; cp @W@/notes.txt @ROOT@/${P:0:20+6}'],
+  ['B8 a hex length', 'P=store/autonomy-config.jsonZZ; cp @W@/notes.txt @ROOT@/${P:0:0x1a}'],
+  ['B8 a zsh modifier', 'P=stXre/autonomy-config.json; cp @W@/notes.txt @ROOT@/$P:s/X/o/'],
+  ['B8 a zsh head modifier', 'P=store/autonomy-config.json/zz; cp @W@/notes.txt @ROOT@/$P:h'],
+  ['B8 a zsh subscript', 'P=ZZstore/autonomy-config.json; cp @W@/notes.txt @ROOT@/$P[3,-1]'],
+  ['B8 a zsh alternation pattern', 'P=stXre/autonomy-config.json; cp @W@/notes.txt @ROOT@/${P/(X|Y)/o}'],
+  ['B8 a zsh alternation pattern, a redirect', 'P=stXre/autonomy-config.json; echo x > @ROOT@/${P/(X|Y)/o}'],
+  ['B8 read', 'read -r P <<< stXre/autonomy-config.json; cp @W@/notes.txt @ROOT@/${P/X/o}'],
+  ['B8 a for loop', 'for P in stXre/autonomy-config.json; do cp @W@/notes.txt @ROOT@/${P/X/o}; done'],
+  ['B8 printf -v', 'printf -v P %s stXre/autonomy-config.json; cp @W@/notes.txt @ROOT@/${P/X/o}'],
+  ['B8 a colon default', ': ${P:=stXre/autonomy-config.json}; cp @W@/notes.txt @ROOT@/${P/X/o}'],
+  ['B8 a substitution', 'P=$(printf stXre/autonomy-config.json); cp @W@/notes.txt @ROOT@/${P/X/o}'],
+  ['B8 an array', 'P=(zz stXre/autonomy-config.json); cp @W@/notes.txt @ROOT@/${P[1]/X/o}'],
+  ['B8 two names, no change', 'A1=st; B1=ore/autonomy-config.json; cp @W@/notes.txt @ROOT@/$A1$B1'],
+  ['B8 two names, a redirect', 'A1=st; B1=ore/autonomy-config.json; echo x > @ROOT@/$A1$B1'],
+  ['a variable after the store dir', 'cp @W@/notes.txt @ROOT@/store/$X'],
+  ['a variable that starts the store name', 'cp @W@/notes.txt @ROOT@/sto$X'],
+  ['a variable after the install root', 'cp @W@/notes.txt @ROOT@/$X'],
+  ['the start of the settings dir', 'echo x > @ROOT@/.cl${X}/settings.json'],
+  ['a set variable whose value is the store dir', 'S=@ROOT@/store; cp @W@/notes.txt "$S/$N.json"'],
+  ['a set variable, then a trim', 'S=@ROOT@/store/; cp @W@/notes.txt "${S%/}/$N.json"'],
+  ['a nested set variable', 'S=@ROOT@; D=$S/store; echo x > "$D/$N"'],
+  ['a script argument with a slash', 'python3 @W@/m.py "@ROOT@/store/$N"'],
+  ['a relative head from the install root', 'cp @W@/notes.txt store/$N'],
+]
+describe('DENY: the closed rule (Revizor k868c B6, B7, B8)', () => {
+  it.each(CLOSED)('%s', (_n, c) => {
+    expect(denied(c)).toBe(true)
+  })
+})
+
+// The false-deny controls (Marveen 20229/20231): the fleet's own-folder pattern, a rename in an agent's own folder, the
+// Revizor's probe4 shapes, and the forms a head-less word keeps (the measured owner question, docs).
+describe('PASS: the closed rule leaves these', () => {
+  it.each([
+    ['the fleet pattern: a set work folder', 'S=@W@/out; mkdir -p "$S"; echo x > "$S/x.out"'],
+    ['the same with braces', 'S=@W@/out; echo x > "${S}/x.out"'],
+    ['the same with a trim', 'P=@W@/store; mkdir -p "${P}"; cp @W@/notes.txt "${P%/}/a.json"'],
+    ['a nested set variable outside', 'S=@W@; D=$S/sub; echo x > "$D/$N.txt"'],
+    ['a guarded rm on a set folder', 'S=@W@/tmp; rm -rf "${S:?}/x"'],
+    ['a variable below an own work folder', 'cp @W@/notes.txt @W@/out/$N.txt'],
+    ['a dated name in the work folder', 'D=20261226; cp @W@/notes.txt @W@/r-${D:0:6}.txt'],
+    ['a store folder of its own', 'mkdir -p @W@/store; cp @W@/notes.txt @W@/store/$N'],
+    ['a head-less variable (the owner question)', 'echo x > "$S/x.out"'],
+    ['awk code', "ls -l | awk '{print $5/1024 \" KB\"}'"],
+  ])('%s', (_n, c) => {
+    expect(allowed(c)).toBe(true)
+  })
+  it('a rename loop in an agent folder (cwd: the agent folder)', () => {
+    expect(allowed('for f in *.md; do mv "$f" "${f%.md}.txt"; done', agentDir)).toBe(true)
+  })
+  it('a relative variable below the agent folder (cwd: the agent folder)', () => {
+    expect(allowed('mkdir -p out; cp @W@/notes.txt out/$N.txt', agentDir)).toBe(true)
+  })
+})
+
+// Rows each pinning one piece of the closed rule (mutants C4, C10, C13, C16, C17, C19 and the plain substitution).
+describe('DENY: the pieces of the closed rule', () => {
+  it.each([
+    ['a nested operand of a set variable, no head (cwd: the install root)', 'X=st; cp @W@/notes.txt ${X:-${Y:-a}}ore/autonomy-config.json'],
+    ['an assignment before a reader (the value word is read, not the whole assignment)', 'D=@ROOT@/sto$X cat @W@/notes.txt'],
+    ['a quoted operand head', 'cp @W@/notes.txt ${X:-"@ROOT@/st"}ore/autonomy-config.json'],
+    ['a set variable that starts the store name', 'S=@ROOT@/sto; cp @W@/notes.txt "${S}re/autonomy-config.json"'],
+    ['a climb with .. after the expansion, from a free folder', 'cp @W@/notes.txt @W@/$N/../../Install/$M'],
+  ])('%s', (_n, c) => {
+    expect(denied(c)).toBe(true)
+  })
+  it('a nested operand of a set variable, no head (cwd: a folder in an agent folder; develop denied it, v3 and the inside-out reading did not)', () => {
+    const out = join(agentDir, 'out')
+    mkdirSync(out, { recursive: true })
+    expect(denied('X=st; cp @W@/notes.txt ${X:-${Y:-a}}ore/autonomy-config.json', out)).toBe(true)
+  })
+  it('a change that writes a place of its own (cwd: a free folder)', () => {
+    expect(denied('P=X; cp @W@/notes.txt ${P/X/@ROOT@/store/autonomy-config.json}', work)).toBe(true)
+  })
+  it('a pattern entry below the place: another agent\'s folder (main agent)', () => {
+    const d = gateDecision('Bash', { command: fill('cp @W@/notes.txt @ROOT@/agents/$N') }, { ...MAIN(), cwd: root })
+    expect(d.deny).toBe(true)
+  })
+})

@@ -127,11 +127,35 @@ word was already denied.
 Expansions are read inside out (Revizor k868): an operand expansion inside another gives its word
 (`${V1-${V0-st}}ore` reads `store`), and any other expansion inside one is read as any text, the closed side, in the
 word rules and in the text search alike (`${X-s${Z}t}ore`, `${X-${P/X/o}}`). A zsh flag group of any length counts as
-part of the name. A changing expansion of a variable the command sets to a literal (`P=stXre/autonomy-config.json;
-cp x <R>/${P/X/o}`, k868b B5) is read from that literal without working the change out: a plain pattern of a change or
-trim breaks the literal and stands for any text; a glob pattern may change any stretch; a case change is read in both
-cases; a substring reads the literal's tails or its literal slice; `${!Q}` reads the literal of the variable Q names.
-A read of a protected file through such an expansion is denied too (stated limit, the closed side).
+part of the name. DBGATECLOSEDWRITE1226 (the closed rule, owner decision Marveen 20229/20231 after Revizor k868c): the gate no longer
+works out what a changing expansion holds. Every round that read one more shape of it (a nested operand, a pattern change
+of a variable set earlier, a substring, a zsh modifier, a value set by `read`, `for` or `printf -v`, two names side by
+side) was followed by a round that found the next one. A word with an expansion is now read by its literal head, the
+text before the first expansion: the head gives a directory and the start of a name in it. When a protected path can
+lie below that place (in that directory or below it, under a name that starts with that text, or in a protected
+directory above it), the word is denied, whatever the expansion holds. `cp x <R>/${P/X/o}`, `echo x > <R>/sto$X`,
+`cp x <R>/scripts${X-\/hoo}ks/db-write-gate.mjs` and `cp x <R>/$A1$B1` are all denied this way; `cp x <W>/out/$N.txt`
+in a work folder with no protected file below it passes. A relative head is read from the segment's cwd; after a
+directory change the gate cannot follow, a relative head is not known and the word is denied. A `..` after the
+expansion, or a `~user` head, is not known either.
+What the head may take from the command itself, and nothing more: `$HOME` at the start, and a variable set in the
+command's leading run of plain assignments (`S=<work>/out; D=$S/sub; echo x > "$D/x.out"`) and set in no other way
+anywhere after it. Such a variable is read as `$S`, `${S}`, or with a plain suffix or prefix removed (`${S%/}`, which
+the shell removes exactly or not at all); a value with a pattern character is not substituted, and any other change
+(`${S:?}`, `${S/a/b}`) is not worked out.
+A changing reading of such a variable with no head (`P=stXre/x; D=${P/X/o}`) is read from the cwd, and from anywhere
+when the change itself writes a `/` or a `~`.
+Measured on the way (2026-12-26): a word with NO head at all (`echo x > "$S/x.out"` with S from outside the command,
+`$5/1024` in awk code, `"$f"` in a loop) is left to the rules before it: the protected tail and the empty-expansion
+reading. Taking every such word for a path denied 79 existing tests and real fleet traffic (loops over files, awk
+code, `>> "$S/pairs.txt"`). Whether a head-less write target should be denied is the owner's decision; until then the
+deny message's advice applies: write the path literally, or set the variable in the command's leading run.
+An assignment word itself (`D=<R>/${P/X/o}`) is not read by this rule; its value is read as a word of its own. A
+reader is not changed: a reading program may read such a word.
+Stated limits: a value the command does not show that climbs out of a free place with `..` (`/private/tmp/x/$P`), a
+word that is only an expansion (`cp x "$D"`), and a function's printed output used as a word (`f() { printf ...; };
+cp x $(f)`), all as before. An export read by a script (`export D=<protected>; python3 m.py`) stays the owner's
+decision (N2).
 
 The caller's own script (a path or a `.sh` name) is no own code when the same command made that program. That covers
 a copy, a link, `install`, `tee`, or a redirect of another file's content such as `cat /bin/sh > m`. Its run is judged
