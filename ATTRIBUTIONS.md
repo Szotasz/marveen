@@ -10,7 +10,7 @@ A Marveen saját licensze: [LICENSE](./LICENSE) (MIT).
 - **Forrás**: https://github.com/perplexityai/bumblebee
 - **Szerző**: Perplexity AI
 - **Licensz**: Apache 2.0
-- **Hol a Marveen-ben**: `seed-scheduled-tasks/bumblebee-hygiene-scan/` (a bináris, a scan profil és a beépített threat-intel katalógusok az integráció időpontjában aktuális verziójukkal)
+- **Hol a Marveen-ben**: `seed-scheduled-tasks/bumblebee-hygiene-scan/` (a bináris és a scan profil az integráció időpontjában aktuális verziójukkal; a `threat-intel/` mappa katalógusai a forrás `threat_intel/` mappájának JSON-fájljai változtatás nélkül, a `d8c4986d6818dfd53b9a5c79842c6108ad15e745` commitból, 2026-12-26-án átvéve)
 - **Mit csinál nálunk**: heti hétfő 09:00-kor read-only leltár a telepített csomagokról, MCP konfigurációkról és kiterjesztésekről, összeillesztve a beépített ellátási-lánc fenyegetés-katalógusokkal. Csak találat esetén szól.
 
 ### Zhutov skill csomag (handoff / retrospective / skill-management)
