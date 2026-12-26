@@ -420,6 +420,8 @@ This is a deny list, not a sandbox.
 - Still open, by construction: plain-http external fetches, an interpreter
   one-liner (`python3 -c`, `node -e`), and a URL hidden in a shell variable.
   Closing those needs a Bash `PreToolUse` hook that parses the command.
+- **The parser hook knows two downloaders by name, `curl` and `wget`.** It does
+  not look at another program that fetches a URL, whatever the host.
 - **A script file is read only when the install turns it on.** With
   `"script_files": "on"` in `store/egress-vendor-hosts.json` the parser hook
   (`scripts/hooks/bash-egress-parser.mjs`) reads the file named on the command
