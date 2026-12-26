@@ -286,8 +286,8 @@ def test_cross_recipient_and_alias():
     r = gate(store, "Bash", bash_send(td, "harmadik@example.invalid", LETTER))
     check("the alias covers exactly its recipient set", r.returncode == 2 and "MASIK" in r.stderr)
 
-    # STANDEXPIRE1224: a request that ran out unanswered is no decision of the owner. The rows share a second, so the
-    # insertion order decides, as in the gate. A live alias leaves only the letter's own acknowledgement to ask for.
+    # STANDEXPIRE1224: a request that ran out unanswered is no decision of the owner. The rows share a second, where a
+    # rejection wins (standing-decision-order.test.py). A live alias leaves only the letter's own acknowledgement to ask for.
     for rows, live in ((("approved", "timeout"), True), (("approved", "pending"), True),
                        (("approved", "rejected"), False), (("approved", "rejected", "timeout"), False),
                        (("rejected", "timeout"), False), (("timeout",), False)):

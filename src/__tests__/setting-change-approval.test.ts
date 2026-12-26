@@ -557,6 +557,14 @@ describe('the owner\'s card', () => {
     const a = db.getApproval(filed(A))!
     const refused = async (r: any) => (r.verb === 'decision_post' ? { ok: false, error: 'bad_request' } : ready(r)) as any
     expect(await realGromzo.postApprovalToGromzo(a, 'hu', { call: refused, alert })).toBe('refused')
+    // GROMZOWATCHROT1224: no room at mxd (full, and only then): nothing can approve it until there is
+    const NO_ROOM = 'amíg nem szabadul fel, ez a kérés sehol nem hagyható jóvá, és újra beadni is csak utána érdemes'
+    const full: string[] = []
+    const noRoom = async (r: any) => (r.verb === 'decision_post' ? { ok: false, error: 'full' } : ready(r)) as any
+    expect(await realGromzo.postApprovalToGromzo(a, 'hu', { call: noRoom, alert: (t) => { full.push(t) } })).toBe('refused')
+    expect(full).toEqual([expect.stringContaining(NO_ROOM)])
+    expect(full[0]).toContain(NO_DASHBOARD)
+    expect(alerts[0]).not.toContain(NO_ROOM)
     // not verifiable: the card did not go out either
     db.initDatabase(':memory:')
     const b = db.getApproval(filed(A))!

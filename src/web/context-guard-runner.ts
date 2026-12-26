@@ -7,7 +7,8 @@ import { logger } from '../logger.js'
 import { BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { hardRestartMarveenChannels, lastMainRespawnAt, MARVEEN_POST_RESPAWN_GRACE_MS, markAgentRestartPending, readConfiguredMainModel } from './channel-monitor.js'
 import { shouldDeferForRecentRespawn } from './stuck-tool-call-watcher.js'
-import { listAgentNames, listAllAgentNames, agentDir, readAgentModel, readAgentRemoteHost, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens } from './agent-config.js'
+import { listAgentNames, listAllAgentNames, agentDir, readAgentModel, readAgentRemoteHost, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentRunAsUser } from './agent-config.js'
+import { paneSessionId } from './pane-session.js'
 import { configDirFor } from './main-transcript-root.js'
 import {
   agentRunState,
@@ -83,6 +84,9 @@ import {
   INITIAL_GUARD_STATE,
   READY_TIMEOUT_MS,
   RESUME_GIVE_UP_REASON,
+  RESUME_LAPSED_PANE_REASON,
+  RESUME_LAPSED_TURN_REASON,
+  RESUME_WORKING_REASON,
   BUSY_OVERDUE_REASON_PREFIX,
   SIZE_STAND_DOWN_REASON_PREFIX,
   SIZE_STAND_DOWN_PENDING_REASON_PREFIX,
@@ -984,8 +988,8 @@ export function resumePrompt(
 }
 
 /** Operator notice for a resume give-up. Exported so the wording is pinned by a test. */
-export function resumeGiveUpNotice(name: string, handoffPath: string): string {
-  return `[CONTEXT-GUARD] A(z) "${name}" agent restartja utan a session ${READY_TIMEOUT_MS / 60_000} percen belul nem lett kesz, ` +
+export function resumeGiveUpNotice(name: string, handoffPath: string, waitedMs: number = READY_TIMEOUT_MS): string {
+  return `[CONTEXT-GUARD] A(z) "${name}" agent restartja utan a session ${Math.round(waitedMs / 60_000)} percen belul nem lett kesz, ` +
     'ezert a folytatasi (resume) prompt NEM ment ki. Az agent vagy nem fut, vagy nem fogad promptot, vagy a handoff nelkul indult el. ' +
     `Nezd meg a pane-t; ha all, add be neki kezzel a handoffot: ${handoffPath}`
 }
@@ -997,15 +1001,49 @@ export function resumeGiveUpNotice(name: string, handoffPath: string): string {
  * same sinks as the rescue-failure alert: the main agent's own inbox is not a
  * sink for an alert about the main agent.
  */
-export async function reportResumeGiveUp(name: string): Promise<void> {
-  logger.warn({ name }, 'context-guard: resume give-up -- the restarted session never became ready, resume prompt not sent')
-  const text = resumeGiveUpNotice(name, handoffPathFor(name))
+export async function reportResumeGiveUp(name: string, waitedMs?: number): Promise<void> {
+  logger.warn({ name, waitedMs }, 'context-guard: resume give-up -- the restarted session never became ready, resume prompt not sent')
+  await raiseResumeNotice(name, resumeGiveUpNotice(name, handoffPathFor(name), waitedMs))
+}
+
+async function raiseResumeNotice(name: string, text: string): Promise<void> {
   try {
     if (name === MAIN_AGENT_ID) await notifyChannel(text)
     else createAgentMessage(name, MAIN_AGENT_ID, text, 'context-guard resume give-up notice')
   } catch (err) {
     logger.error({ err, name }, 'context-guard: FAILED TO RAISE the resume give-up notice')
   }
+}
+
+/** ISSUE3930RESUMEBUSY: notice for a resume that lapsed while the pane read busy and the transcript stood still. */
+export function resumeLapsedBusyNotice(name: string, handoffPath: string, waitedMs: number, turnAgoMs: number | null): string {
+  return `[CONTEXT-GUARD] A(z) "${name}" ágens az újraindítása után ${Math.round(waitedMs / 60_000)} perccel is foglaltnak látszik, ` +
+    (turnAgoMs === null ? 'de a naplójában nem találtam friss munkát. ' : `de a naplójába ${Math.floor(turnAgoMs / 60_000)} perce nem írt. `) +
+    'A folytatási (resume) prompt NEM ment ki, és már nem is megy ki. Lehet egy hosszú parancs, és lehet beragadás: kívülről nem dönthető el. ' +
+    `Nézd meg a pane-t; ha áll, add be neki kézzel az átadót: ${handoffPath}`
+}
+
+/** How recent a turn line has to be for the restarted session to count as working at the ready deadline: one sweep. */
+const RESUME_TURN_FRESH_MS = INTERVAL_MS
+
+/**
+ * ISSUE3930RESUMEBUSY: does the restarted session work? Positive signs only: a fresh turn line in the transcript of the
+ * session that runs in the pane, or a pane that reads busy. An unknown pane and an unreadable transcript show nothing,
+ * and the newest file of the folder is not asked: it can be the replaced session's, or another process's.
+ */
+function measureResumeWork(name: string, session: string, nowMs: number): { work: 'turn' | 'pane' | null; turnAgoMs: number | null } {
+  let turnAgoMs: number | null = null
+  try {
+    const id = paneSessionId(session, (args) => tmuxInvocationFor(args), configDirFor(name), readAgentRunAsUser(name) != null)
+    // 0 = the session never had a turn.
+    const at = id === null ? null : readLastTurnActivityMs(workingDirFor(name), configDirFor(name), id)
+    if (at) turnAgoMs = Math.max(0, nowMs - at)
+  } catch (err) {
+    logger.debug({ err, name }, 'context-guard: the restarted session\'s own transcript cannot be told')
+  }
+  if (turnAgoMs !== null && turnAgoMs < RESUME_TURN_FRESH_MS) return { work: 'turn', turnAgoMs }
+  const pane = capturePane(session)
+  return { work: pane !== null && detectPaneState(pane) === 'busy' ? 'pane' : null, turnAgoMs }
 }
 
 /** Raw observed context size (tokens) for the idle-flush tier's absolute threshold. */
@@ -1206,7 +1244,10 @@ function startResumeDelivery(name: string): void {
   resumeLoops.set(name, token)
   const session = sessionFor(name)
   // Time already spent since the restart (a dashboard restart re-arms an old
-  // obligation) counts toward the first look.
+  // obligation) counts toward the first look and toward the TTL edge, where the
+  // loop ends: the sweep may wait that long for a working session, and a short
+  // free moment between two sweeps is only seen here. A sweep that gives up
+  // earlier ends the loop through stillOwed.
   const spentMs = Math.max(0, Date.now() - token)
   void deliverWhenReady(
     name,
@@ -1215,7 +1256,7 @@ function startResumeDelivery(name: string): void {
       const e = pendingResumes[name] ?? entry
       return resumePrompt(name, handoffPathFor(name), handoffMtime(name) !== null, e.handoffStaleMinutes, e.heavyJobs ?? null, e.reason)
     },
-    { ...RESUME_DELIVERY_OPTIONS, firstMs: Math.max(0, RESUME_DELIVERY_OPTIONS.firstMs - spentMs), deadlineMs: READY_TIMEOUT_MS },
+    { ...RESUME_DELIVERY_OPTIONS, firstMs: Math.max(0, RESUME_DELIVERY_OPTIONS.firstMs - spentMs), deadlineMs: Math.max(0, PENDING_RESUME_TTL_MS - spentMs) },
     {
       // Cheapest probe first: the transcript tail is read only for a pane that
       // already reads ready, so a long busy spell costs captures, not file reads.
@@ -1383,6 +1424,10 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
   const sessionReady = running && state.phase === 'await-ready'
     ? await isSessionReadyForPrompt(session)
     : false
+  // Asked at the ready deadline only: before it the wait goes on either way.
+  const resume = running && state.phase === 'await-ready' && !sessionReady && nowMs >= state.deadlineMs
+    ? measureResumeWork(name, session, nowMs)
+    : null
   // One classification, two distinct signals: 'idle' (safe to restart) and
   // 'busy' (positively mid-turn -- restarts defer). A pane that is neither
   // (error banner, modal, unknown surface) is treated as NOT busy, so a
@@ -1567,6 +1612,7 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
     pendingResumeExpiresAtMs: pendingResumes[name]
       ? pendingResumes[name].restartedAtMs + PENDING_RESUME_TTL_MS
       : null,
+    resumeWork: resume?.work ?? null,
   }
 
   let decision = decideGuard(state, inputs, cfg)
@@ -1691,7 +1737,16 @@ async function checkAgent(name: string, nowMs: number, betweenSweeps = false): P
   }
   if (decision.action === 'none') {
     alertHandoffStall(name, state, inputs, decision.reason)
-    if (decision.reason === RESUME_GIVE_UP_REASON) await reportResumeGiveUp(name)
+    // The real wait: a session that worked for a while moved the deadline on.
+    const waitedMs = inputs.pendingResumeExpiresAtMs === null ? undefined : nowMs - (inputs.pendingResumeExpiresAtMs - PENDING_RESUME_TTL_MS)
+    if (decision.reason === RESUME_GIVE_UP_REASON) await reportResumeGiveUp(name, waitedMs)
+    if (decision.reason === RESUME_WORKING_REASON || decision.reason === RESUME_LAPSED_TURN_REASON) {
+      logger.info({ name, waitedMs, work: resume?.work, turnAgoMs: resume?.turnAgoMs }, `context-guard: ${decision.reason}`)
+    }
+    if (decision.reason === RESUME_LAPSED_PANE_REASON) {
+      logger.warn({ name, waitedMs, turnAgoMs: resume?.turnAgoMs }, `context-guard: ${decision.reason}`)
+      await raiseResumeNotice(name, resumeLapsedBusyNotice(name, handoffPathFor(name), waitedMs ?? PENDING_RESUME_TTL_MS, resume?.turnAgoMs ?? null))
+    }
     if (decision.reason.startsWith(BUSY_OVERDUE_REASON_PREFIX)) logger.warn({ name, reason: decision.reason }, 'context-guard: pane still busy far past the handoff deadline -- restart stays deferred')
     // CGUARDSTANDDOWN1221: the first low reading of a size sequence, and the
     // stand-down that the second one confirms. The stand-down moves the state

@@ -117,6 +117,7 @@ API Error: 429 Too Many Requests
 rate_limit_error
 Out of credits
 You've hit your Fable limit · resets 10pm
+You've hit your 5-hour limit · resets 10:30am (UTC)
 LINES
 
 echo "(b) noise that must stay quiet"
@@ -134,6 +135,7 @@ Mailjet free tier: 200 email/nap limit
 limit-monitor: signal unchanged, already alerted
   ⎿  $ cd /Users/alice/wt-modellimit && grep -n 'grep -iE "usage limit reached' scripts/limit-monitor.sh
 $ grep -iE "usage limit reached|hit your" store/channels.log
+$ echo "You've hit your 5-hour limit" >> notes.txt
 LINES
 
 echo "(c) the measured path: rate_limits from the status line"

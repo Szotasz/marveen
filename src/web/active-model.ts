@@ -230,12 +230,14 @@ function isLocalCommandLine(e: { type?: unknown; message?: { content?: unknown }
   return typeof c === 'string' && /^\s*<(local-command-(stdout|stderr|caveat)|command-name)>/.test(c)
 }
 
-export function readLastTurnActivityMs(workingDir: string, configDir?: string): number | null {
+// With a `session` only that session's own transcript is read, whichever file
+// of the folder is the newest.
+export function readLastTurnActivityMs(workingDir: string, configDir?: string, session?: string): number | null {
   try {
     const dir = projectsDirFor(workingDir, configDir)
     if (!existsSync(dir)) return null
     const newest = readdirSync(dir)
-      .filter(f => f.endsWith('.jsonl'))
+      .filter(f => (session === undefined ? f.endsWith('.jsonl') : f === `${session}.jsonl`))
       .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs, size: statSync(join(dir, f)).size }))
       .sort((a, b) => b.mtime - a.mtime)[0]
     if (!newest) return null

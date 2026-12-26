@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { altReadings, bothCaseReadings, caseTracker, HEREDOC_OPEN_AT, heredocEndRx, heredocReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, bothCaseReadings, caseTracker, everyReading, HEREDOC_OPEN_AT, heredocEndRx, heredocReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -2158,13 +2158,14 @@ function judgeBody(text, depth, vendorHosts, vendorDomains, tainted) {
 // stdinTainted: this text is a function body whose call may receive curl / wget on stdin (the calling
 // command names either), so a shell in it that reads stdin denies (see 'shell-stdin').
 export function classify(command, depth = 0, vendorHosts = new Set(), vendorDomains = new Set(), stdinTainted = false) {
+  const one = (text) => classifyText(text, depth, vendorHosts, vendorDomains, stdinTainted)
+  const judge = depth === 0 ? (text) => bothCaseReadings(() => one(text), (r) => r.deny) : one
   // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-  for (const r of depth === 0 ? altReadings(command) : heredocReadings(command)) {
-    const alt = classify(r, depth, vendorHosts, vendorDomains, stdinTainted)
+  for (const r of everyReading(command, depth === 0 ? altReadings : heredocReadings)) {
+    const alt = judge(r)
     if (alt.deny) return alt
   }
-  if (depth === 0) return bothCaseReadings(() => classifyText(command, 0, vendorHosts, vendorDomains, stdinTainted), (r) => r.deny)
-  return classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted)
+  return judge(command)
 }
 function classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted) {
   if (depth === 0) fnMemo = new Map()

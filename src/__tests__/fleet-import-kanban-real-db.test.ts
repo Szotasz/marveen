@@ -519,6 +519,11 @@ describe('fleet import: parents and children in any order (IMPORTPARENTORDER1224
     expect(run([card('c', 'p'), card('c', 'x'), card('p'), card('x')])).toEqual({ c: 'p', p: null, x: null })
   })
 
+  it('a card whose id is a number (a hand-edited file) is left out, and the rest goes in (IMPORTFILEROLLBACK1224)', () => {
+    initDatabase(':memory:')
+    expect(run([card(1 as unknown as string), card('c', 1), card('d', '1'), card('x')])).toEqual({ c: null, d: null, x: null })
+  })
+
   it('a chain deeper than the dashboard walks stays whole, written from the top', () => {
     initDatabase(':memory:')
     const chain = Array.from({ length: 40 }, (_, i) => card(`n${i}`, i === 39 ? null : `n${i + 1}`))

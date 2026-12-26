@@ -10,7 +10,7 @@ import {
   readdirSync,
   statSync,
 } from 'node:fs'
-import { exportBoundaryConfig, importBoundary, readEngineBoundaryStore, writeEngineBoundaryRecord, type BoundaryRecord, type PendingField } from './agent-engine-boundary.js'
+import { exportBoundaryConfig, importBoundary, importedRecord, readEngineBoundaryStore, writeEngineBoundaryRecord, type BoundaryRecord, type PendingField } from './agent-engine-boundary.js'
 import { removeCodexLaunchFile } from './agent-engine.js'
 import { join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -363,19 +363,22 @@ export function importAgentBundle(
     sanitizeImportedConfig(stagedAgentDir)
     // MIOAGENTINSTALL1114 (plan 4.2, M27): a package record from an archive must not make an agent a "package agent".
     dropPackageRecord(stagedAgentDir)
-    const boundary = splitStagedBoundary(stagedAgentDir)
+    const staged = splitStagedBoundary(stagedAgentDir)
 
     const dest = resolveDest(name) // agentDir: safeJoin rejects traversal
     const exists = existsSync(dest)
     if (exists && !opts.overwrite) {
       throw new Error(`Agent "${name}" already exists on this machine`)
     }
+    // Before the old folder goes: a Codex trace may be in it.
+    const boundary = importedRecord(name, dest, staged, opts.boundaryPath)
     if (exists) rmSync(dest, { recursive: true, force: true })
     mkdirSync(join(dest, '..'), { recursive: true })
     cpSync(stagedAgentDir, dest, { recursive: true })
     // Null removes an overwritten agent's old record too.
     writeEngineBoundaryRecord(name, boundary, opts.boundaryPath)
-    removeCodexLaunchFile(name) // it was part of the replaced folder before
+    // After the record: until then the launch file is what makes the agent wait for the owner.
+    removeCodexLaunchFile(name)
 
     // ISSUE3056: the file memory, read as untrusted (lstat, plain *.md only, the cap), into the target's own folder,
     // never over an existing file, and never into a folder the main agent or another agent shares.
@@ -545,7 +548,7 @@ export function peekBundleKind(bundle: Buffer): 'agent' | 'fleet' {
 }
 
 export interface FleetImportResult {
-  imported: { name: string; overwritten: boolean }[]
+  imported: { name: string; overwritten: boolean; boundaryPending?: PendingField[] }[]
   skipped: { name: string; reason: string }[]
   includesSecrets: boolean
 }
@@ -590,10 +593,11 @@ export function importAllAgentsBundle(
 
       sanitizeImportedConfig(stagedAgentDir)
       dropPackageRecord(stagedAgentDir)
-      const boundary = splitStagedBoundary(stagedAgentDir)
+      const staged = splitStagedBoundary(stagedAgentDir)
       const dest = resolveDest(name) // agentDir: safeJoin rejects traversal
       const exists = existsSync(dest)
       if (exists && !opts.overwrite) { skipped.push({ name, reason: 'already exists' }); continue }
+      const boundary = importedRecord(name, dest, staged, opts.boundaryPath) // before the old folder goes, as above
       if (exists) rmSync(dest, { recursive: true, force: true })
       mkdirSync(join(dest, '..'), { recursive: true })
       cpSync(stagedAgentDir, dest, { recursive: true })

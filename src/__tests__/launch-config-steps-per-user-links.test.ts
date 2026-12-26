@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, lstatSync, statSync, symlinkSync, linkSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, lstatSync, statSync, chmodSync, symlinkSync, linkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { EventEmitter } from 'node:events'
@@ -71,6 +71,7 @@ beforeEach(() => {
   SAVED = []
   mkdirSync(join(SANDBOX, 'home', '.claude'), { recursive: true })
   mkdirSync(cfg(), { recursive: true })
+  chmodSync(cfg(), 0o770)
 })
 afterEach(() => { rmSync(SANDBOX, { recursive: true, force: true }) })
 
@@ -181,9 +182,10 @@ describe('the launch steps on a per-user agent config dir (AGENTCFGLINKB1224)', 
   it('startAgentProcess tells every stamp that the config dir is a per-user agent\'s', () => {
     const source = readFileSync(new URL('../web/agent-process.ts', import.meta.url), 'utf-8')
     expect(source).toContain('const perUserConfig = claudeConfigDir !== null && readAgentRunAsUser(name) != null')
-    expect(source).toContain('      dir,\n      undefined,\n      perUserConfig,\n    )')
-    expect(source).toMatch(/stampFableOverageConsent\(\n[^\n]+\n      perUserConfig,\n    \)/)
-    expect(source).toContain('        customApiKeyForApproval,\n        perUserConfig,\n      )')
-    expect(source).toContain('stampCustomApiKeyApproval(target, stampKey, perUserConfig)')
+    expect(source).toContain('const perUserOwnDir = isPerUserOwnConfigDir(name, claudeConfigDir)')
+    expect(source).toContain('      dir,\n      undefined,\n      perUserConfig,\n      perUserOwnDir,\n    )')
+    expect(source).toMatch(/stampFableOverageConsent\(\n[^\n]+\n      perUserConfig,\n      perUserOwnDir,\n    \)/)
+    expect(source).toContain('        customApiKeyForApproval,\n        perUserConfig,\n        perUserOwnDir,\n      )')
+    expect(source).toContain('stampCustomApiKeyApproval(target, stampKey, perUserConfig, perUserOwnDir)')
   })
 })

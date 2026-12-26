@@ -173,6 +173,12 @@ export function cardAgentChars(text: string): string[] {
   return Array.from(text.replace(UNSAFE_RX, '').replace(WIDE_RX, '?'))
 }
 
+/** What cardAgentChars does to a text: whether it drops characters, and how many it shows as "?". */
+export function cardAgentLoss(text: string): { hidden: boolean; replaced: number } {
+  const kept = text.replace(UNSAFE_RX, '')
+  return { hidden: kept !== text, replaced: kept.match(WIDE_RX)?.length ?? 0 }
+}
+
 /** Those characters as lines that each carry AGENT_LINE_MARK, none wider than AGENT_LINE_COLS. */
 export function markedAgentText(chars: string[]): string {
   return chars.join('').split('\n').flatMap(markedLines).join('\n')

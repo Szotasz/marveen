@@ -75,8 +75,9 @@ describe('a category with its own filing path', () => {
 })
 
 describe('a category without a Gromzo card', () => {
-  // the last two are names of Object.prototype: free text, never a Gromzo kind
-  for (const category of ['external_message', 'deploy_retry', 'update_rebase', 'email_standing_recipient', 'credential_alias', 'constructor', 'toString']) {
+  // the last one is a name of Object.prototype: free text, never a Gromzo kind. A category key without a card of its own
+  // may get the plain card (plain-approval-gromzo.test.ts).
+  for (const category of ['external_message', 'update_rebase', 'email_standing_recipient', 'credential_alias', 'toString']) {
     it(`${category}: 201 with every field of the row, and the two added ones`, async () => {
       const r = await file({ category, content_hash: 'b'.repeat(64) })
       expect(r.status).toBe(201)

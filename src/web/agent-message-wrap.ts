@@ -26,7 +26,7 @@ import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, NOTIFY_S
 import { ownerAlertInstruction, parseOwnerAlertFrame } from '../owner-alert-frame.js'
 import { approvalTextLang } from './agent-text-lang.js'
 import { isKnownAgent, readAgentChannelProvider } from './agent-config.js'
-import { codexWebSearchOn } from './agent-engine-boundary.js'
+import { codexWebSearchOn, searchMarkCovers } from './agent-engine-boundary.js'
 import { readAgentTeam } from './agent-team.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../channel-coordinator/ingest.js'
 import { rowSigOk, type SignedRowFields } from '../inbound-sig.js'
@@ -269,6 +269,8 @@ export type ClassifiableRow = SignedRowFields & { inbound_sig?: string | null }
 // Not silently dropped: a real owner message written while the key was missing still arrives, as untrusted data.
 export function classifyAgentMessage(row: ClassifiableRow): { category: AgentMessageCategory; safeFrom: string } | null {
   const cls = classifySenderId(row.from_agent, row.to_agent)
+  // CODEXSEARCHTAINT1224: a message written before the first start without web search stays data, whenever it arrives.
+  if (cls?.category === 'trusted-peer' && searchMarkCovers(row.from_agent, row.id)) return { category: 'untrusted', safeFrom: cls.safeFrom }
   // The owner's voice either way: the channel lanes and the desktop companion (FIGURAKULCS1125) need the signature.
   // NOTIFYGROMZOFOLLOW1218: the owner-alert relay's rows need it too: their prefix carries an instruction.
   if (!cls || (cls.category !== 'channel-inbound' && cls.category !== 'companion-inbound' && cls.category !== 'gromzo-inbound' && cls.category !== 'owner-alert')) return cls

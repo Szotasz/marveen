@@ -207,13 +207,15 @@ const NAME_CASES = JSON.parse(
 ) as {
   servers: string[]
   prefixes: string[]
-  bases: Record<string, { kind: Kind; needs_gmail?: boolean }>
+  bases: Record<string, { kind: Kind; needs_gmail?: boolean; or_mail_server?: boolean }>
   matcher_must_not_fire: string[]
   cases: Array<{ name: string; expected: Kind; matcher_exempt?: string }>
 }
 
 function expectedFor(server: string, prefix: string, base: string): Kind {
   const b = NAME_CASES.bases[base]
+  // CONNMAILGATE1224: a send_message is a letter on any server with "mail" in its name.
+  if (b.or_mail_server && server.toLowerCase().includes('mail')) return b.kind
   if (b.needs_gmail && !(server + prefix).toLowerCase().includes('gmail')) return null
   return b.kind
 }
@@ -412,6 +414,27 @@ describe('mail-tool names are classified by suffix, identically in Python and JS
       expect(gateDecision(name, { text: 'x', to: ['invented@example.com'] }, () => false).deny, name).toBe(false)
     }
   })
+
+  it('the connectors.hu senders are in the shared list, and the tracked entries, run as the main session runs them, stop a raw letter (CONNMAILGATE1224)', () => {
+    // Pinned here: dropping a row from the shared list would drop it from the parity matrix without a red test.
+    for (const base of ['icloud_mail_send_message', 'send_outlook_message']) expect(NAME_CASES.bases[base], base).toEqual({ kind: 'connector_send' })
+    expect(NAME_CASES.bases.send_message.or_mail_server).toBe(true)
+    // The raw denial comes before the autonomy level is read, so nothing here depends on the install's store.
+    for (const tool of ['mcp__iroda__icloud_mail_send_message', 'mcp__iroda__microsoft_send_outlook_message', 'mcp__icloud-mail__send_message',
+      'mcp__iroda__google_workspace_send_gmail_message']) {
+      for (const script of EMAIL_HOOKS) {
+        const entry = (SETTINGS.hooks?.PreToolUse ?? []).find((e) =>
+          (e.hooks ?? []).some((h) => (h.command ?? '').includes(script)) && new RegExp(`^(?:${e.matcher})$`).test(tool))
+        expect(entry, `${script} is not wired for ${tool}`).toBeDefined()
+        const r = spawnSync('/bin/sh', ['-c', entry!.hooks![0].command!], {
+          input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { to: ['a@example.com'], body: 'x', raw: 'eA' }, cwd: ROOT }),
+          encoding: 'utf-8', cwd: ROOT, timeout: 20_000, env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT },
+        })
+        expect(r.stderr, `${script} ${tool}`).toContain('raw mezo van')
+        expect(r.status, `${script} ${tool}`).toBe(2)
+      }
+    }
+  }, 60_000)
 
   it('control: the previous matcher misses a send_draft on a server without "gmail" in its name', () => {
     const pre = new RegExp('^(?:Bash|.*send_email.*|.*manage_email.*|.*[Gg]mail.*__.*|.*draft_email.*)$')

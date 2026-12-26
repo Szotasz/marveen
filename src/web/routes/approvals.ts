@@ -1,4 +1,5 @@
-import { GROMZO_KINDS, postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
+import { GROMZO_KINDS, plainCardRefusal, postAgentCreateToGromzo, postApprovalToGromzo } from '../agent-create-gromzo.js'
+import { openPlainCards, plainCapNote, plainCardNote, trackPlainPost } from '../plain-approval-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, verifyGateFiling, type GateFilingResult, type VerifiedPermissionChange } from '../permission-change-spec.js'
 import { DATA_DELETE_CATEGORY } from '../memory-delete-spec.js'
 import { SLACK_APP_SCOPES_OP } from '../slack-app-scopes.js'
@@ -13,7 +14,7 @@ import {
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
   createApproval, getApproval, resolveApproval, listApprovals, expireTimedOutApprovals,
   createAgentMessage, pushApprovalDecision, setApprovalTelegramMessageId, decideApproval, markApprovalNotified,
-  getDb, getApprovalGromzoPost, GROMZO_ONLY_APPROVAL_CATEGORIES,
+  getDb, getApprovalGromzoPost, GROMZO_ONLY_APPROVAL_CATEGORIES, isPlainCardCategory,
   type Approval,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -387,6 +388,14 @@ export function _setGromzoNoticeWaitMsForTest(ms: number | null): void { gromzoN
 /** Starts a Gromzo post; a poster that throws (at once or later) only means "not posted", never a lost notice. */
 function startGromzoPost(post: GateRequestPoster, approval: Approval, lang: ApprovalLang, filed?: VerifiedPermissionChange): Promise<unknown> {
   try { return post(approval, lang, filed).catch(() => 'error') } catch { return Promise.resolve('error') }
+}
+
+/** GROMZOPERMCHG1217 (slice 3): the plain card of a request just filed: its post, or why it gets none. The cap's count
+ *  and the new card's own place are taken with nothing awaited in between, so parallel filings cannot pass it together. */
+function startPlainCard(approval: Approval, lang: ApprovalLang): { post: Promise<unknown> } | { note: string } {
+  const refusal = plainCardRefusal(approval, lang)
+  const note = refusal ? plainCardNote(refusal) : plainCapNote(openPlainCards(approval.agent_id))
+  return note !== null ? { note } : { post: trackPlainPost(approval, startGromzoPost(permissionChangeGromzoPoster, approval, lang)) }
 }
 
 /** GDECSTALECORE1218 (Samu PRR_kwDOR8_v088AAAABfsgYOA): an open request handed back to its requester again whose Gromzo
@@ -1258,21 +1267,26 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // no other category is posted from here. MCPSENDGRANT3581: email_send too (issue #3581); the post is its own filter
     // (only an envelope that re-hashes to content_hash, from an agent-name requester, goes out).
     // GCALGROMZOKIND1219: calendar_invite too, on permission_change's filter (verifyGateRow).
-    if (chatApprovedMessageId == null && (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send')) {
-      const lang = (reactionDeps.lang ?? approvalTextLang)()
+    // Slice 3: a category without a card or a path of its own goes out as the plain card, on an install that has Gromzo.
+    const lang = (reactionDeps.lang ?? approvalTextLang)()
+    const plain = chatApprovedMessageId == null && isPlainCardCategory(approval.category) && gromzoInstallDeps.gromzoSource() !== null ? startPlainCard(approval, lang) : null
+    if (plain && 'post' in plain) {
+      notifyOwner(approval, null, false, lang, plain.post)
+    } else if (chatApprovedMessageId == null && (approval.category === PERMISSION_CHANGE_CATEGORY || approval.category === CALENDAR_INVITE_CATEGORY || approval.category === 'email_send')) {
       // GGATEPOSTRETRY1220 (Samu 105620): the post builds on this filing's own check (no second render, so a renderer
       // that is busy a moment later cannot keep the verified request's card off Gromzo)
       notifyOwner(approval, null, false, lang, startGromzoPost(permissionChangeGromzoPoster, approval, lang, gate?.verified))
     } else {
-      notifyOwner(approval, chatApprovedMessageId)
+      notifyOwner(approval, chatApprovedMessageId, false, lang)
     }
     notifyMainAgent(approval)
     logger.info({ id, agent_id, category, chatApprovedMessageId, forAgent }, chatApprovedMessageId != null ? 'Approval created as already approved in chat' : 'Approval request created')
     // GROMZOPERMCHG1217: an open request of a category without a Gromzo card says so to its requester, on an install
-    // that has Gromzo. Only added fields: the status and the row's own fields stay as they were.
+    // that has Gromzo. Only added fields: the status and the row's own fields stay as they were. A plain card that did
+    // not go out names its reason.
     const dataDelete = approval.category === DATA_DELETE_CATEGORY
-    const noCard = chatApprovedMessageId == null && (dataDelete || !Object.hasOwn(GROMZO_KINDS, approval.category)) && gromzoInstallDeps.gromzoSource() !== null
-    json(res, noCard ? { ...approval, gromzo_card: 'not_supported', gromzo_note: dataDelete ? DATA_DELETE_NO_CARD_NOTE : NO_GROMZO_CARD_NOTE } : approval, 201)
+    const noCard = chatApprovedMessageId == null && (dataDelete || !Object.hasOwn(GROMZO_KINDS, approval.category)) && !(plain && 'post' in plain) && gromzoInstallDeps.gromzoSource() !== null
+    json(res, noCard ? { ...approval, gromzo_card: 'not_supported', gromzo_note: dataDelete ? DATA_DELETE_NO_CARD_NOTE : plain && 'note' in plain ? plain.note : NO_GROMZO_CARD_NOTE } : approval, 201)
     return true
   }
 
