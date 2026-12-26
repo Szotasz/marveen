@@ -6316,11 +6316,370 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
   return { deny: false }
 }
 
+// GATEHEREDOCTEXT1226: the body of a heredoc with a quoted tag is text: no shell expands a `*` in it, and a `.` after a
+// `)` in it names no directory. The readings above keep the strict view of it as soon as ANY program in the command
+// re-runs text (`python3 - <<'E' ... E` followed by `bash scripts/x.sh`), so a denied command gets a second look: the
+// command with those signs taken out of its quoted bodies, or null. A name written out in a body stays as it is, and so
+// does everything outside the bodies: a protected file named anywhere is still found.
+// The general rule: a sign may only be replaced where no rule reads it. The rewritten text is only judged, the original is
+// what runs, so a sign that means something to a rule must reach that rule. In SQL `[approvals]` is a quoted name and
+// `/**/` a comment, and the database rules read both: code that opens a database gets no second look at all.
+// Closed on every side, one unknown part and there is no second look:
+//   - a body goes to `cat > FILE` or to `python3 -`, and python code must be data for py-inline-data.py on its own;
+//   - every other command is one of the kinds in quietKind: a reader, an assignment, a few git subcommands, a read-only
+//     sqlite3, inline python that is data, or a script file run by a shell, python or node;
+//   - no script that is run, and no argument one is given, is named in python code or by a command that may write; and
+//     beside a script other than the API helper, the code writes nothing and cat writes only a text file (the script may
+//     load a file nobody names). Beside the API helper the code writes only to paths written out in it, since a name put
+//     together could be the helper's own. So a file the same command writes and then runs
+//     (bash F, source F, chmod +x F && F, python3 F) keeps the strict view.
+const QUOTED_TAG_RX = /<<-?[ \t]*(['"])[A-Za-z_]\w*\1/g
+const LOOP_LEAD_RX = /^(?:(?:do|then|else)\s+)+/
+const QUIET_COMMANDS = new Set(['done', 'fi', 'break', 'continue', 'true', 'false', 'wait', 'sleep', 'seq', 'date', 'mkdir', 'cut', 'tr', 'nl'])
+const QUIET_GIT = new Set(['status', 'diff', 'log', 'show', 'add', 'commit', 'rev-parse', 'ls-files', 'check-ignore'])
+// A variable a program or the shell itself takes a path, an option or code from.
+const STEERING_VAR_RX = /^(?:PATH|IFS|CDPATH|HOME|PWD|OLDPWD|SHELL|SHELLOPTS|BASHOPTS|EDITOR|VISUAL|PAGER|LESSOPEN|LESSCLOSE|TMPDIR|(?:GIT|LD|DYLD|PYTHON|NODE|NPM|RIPGREP|GREP|SQLITE)_?\w*)$/
+const setsPlainVar = (words) => words.length === 1 && ASSIGN_RX.test(words[0].value)
+  && !STARTUP_VARS.has(ASSIGN_RX.exec(words[0].value)[1]) && !STEERING_VAR_RX.test(ASSIGN_RX.exec(words[0].value)[1])
+const MARVEEN_API_RX = /(?:^|\/)scripts\/marveen-api\.sh$/
+// One SELECT that only reads: no second statement, no expansion, none of the shell's functions that write or run.
+const WRITING_SQL_RX = /\b(?:insert|update|delete|replace|drop|alter|create|attach|detach|vacuum|reindex|pragma|load_extension|writefile|edit|fts\w*_tokenizer)\b|[;$`]\s*\S|\$|`/i
+function readsBySqlite(words, name) {
+  if (name !== 'sqlite3' || words.some((w) => w.dollar || w.dqDollar)) return false
+  const [db, sql, ...more] = words.slice(1).map((w) => w.value).filter((v) => v !== '-readonly')
+  return !!db && !db.startsWith('-') && !more.length && /^\s*(?:select|with)\b/i.test(sql ?? '') && !WRITING_SQL_RX.test(sql)
+}
+// { run, args, redirected } for a script file that is run (args: null for the fleet's API helper, which only sends the file
+// it is given), { reads } for a command that writes nothing, { } for one that may write
+// only where its own words say, null for anything else.
+function quietKind(own, words) {
+  const name = commandName(words)
+  const writes = words.redirects.some((r) => r.value !== '/dev/null')
+  const plain = writes ? {} : { reads: true }
+  if (setsPlainVar(words) || QUIET_COMMANDS.has(name)) return {}
+  if (name === 'printf' && /^-/.test(words[1]?.value ?? '')) return null
+  if (name === 'rg' ? isReadOnlyFsCommand(words, name) : READERS.has(name) || isReadOnlyFsCommand(words, name)) return plain
+  if (readsBySqlite(words, name)) return plain
+  if (words.some((w) => w.dollar || w.dqDollar)) return null
+  const vals = words.map((w) => w.value)
+  if (name === 'git') {
+    const at = vals[1] === '-C' ? 3 : 1
+    return QUIET_GIT.has(vals[at]) && !vals.some((v) => /^--(?:ext-diff|textconv|output|exec)/.test(v)) ? {} : null
+  }
+  const script = fileRunScript(words, true)
+  if (script) {
+    const { rest } = unwrapRun(words)
+    const at = rest.findIndex((w, i) => i > 0 && !w.value.startsWith('-'))
+    return { run: script.toLowerCase(), redirected: words.redirects.map((r) => r.value).join('\n').toLowerCase(), args: MARVEEN_API_RX.test(rest[at].value) ? null : rest.slice(at + 1).map((w) => basename(w.value).toLowerCase()).filter((v) => v && !v.startsWith('-')) }
+  }
+  return SCRIPT_PY_RX.test(name) && pythonDataVerdict(own) === 'data' ? {} : null
+}
+// Where a quoted body goes: 'text' (cat > FILE), 'code' (python3 -), or null.
+function bodyReader(own, words) {
+  const name = commandName(words)
+  if (words.some((w) => w.dollar) || words.redirects.some((r) => /[$`*?[]/.test(basename(r.value)))) return null
+  if (name === 'cat') return words.length === 1 && words.redirects.length === 1 ? 'text' : null
+  if (!SCRIPT_PY_RX.test(name)) return null
+  const first = words.slice(1).find((w) => !PY_SCRIPT_FLAGS.has(w.value))
+  return !first || first.value === '-' ? 'code' : null
+}
+// sqlite3 is the only database module py-inline-data.py lets through, and a module name in other than ASCII letters is not
+// let through at all: code that opens a database holds this word, whatever alias it uses.
+const opensDatabase = (body) => /sqlite/i.test(body)
+const WRITE_MODE_RX = /(['"])[rbtU]*[wax+][rbtU+]*\1/ // the mode of an open() that writes
+// a command's text as written and as the shell reads its words (`f.t""xt` is f.txt), in one case
+const spelledText = (own, words) => [own, ...words.map((w) => w.value), ...words.redirects.map((r) => r.value)].join('\n').toLowerCase()
+// the signs of a `file:` address stay: its path ends at the `?` (FILE_ADDRESS_RX)
+const plainBody = (body) => body.replace(/file:[^\s;&|<>()'"`]*|[*?[]/gi, (m) => (m.length > 1 ? m : '_')).replace(/(?<=[)`>\]},])\.+(?![\w./])/g, '_')
+// Is every open() of this python code given its path written out: a plain literal, or a name set once to one?
+function opensWrittenOut(body) {
+  if (/\bPath\b|\bwrite_(?:text|bytes)\b/.test(body)) return false
+  const plain = /^\s*(?:'[^'"\\{}\n]*'|"[^'"\\{}\n]*")\s*[,)]/
+  return [...body.matchAll(/\bopen\b/g)].every((m) => {
+    const call = /^open\s*\(/.exec(body.slice(m.index))
+    if (!call) return false
+    const rest = body.slice(m.index + call[0].length)
+    if (plain.test(rest)) return true
+    const name = /^\s*([A-Za-z_]\w*)\s*[,)]/.exec(rest)?.[1]
+    if (!name) return false
+    const set = [...body.matchAll(new RegExp(`(?<![\\w.])${name}\\b(?!\\s*(?:[).\\]:}]|,\\s*(?:encoding|newline|['"])))`, 'g'))]
+    return set.length === 1 && new RegExp(`(?:^|\\n)${name}\\s*=\\s*(?:'[^'"\\\\{}\\n]*'|"[^'"\\\\{}\\n]*")[ \\t]*(?:[;#][^\\n]*)?(?:\\n|$)`).test(body)
+  })
+}
+export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
+  const cmd = String(command ?? '')
+  if (!cmd.match(QUOTED_TAG_RX)) return null
+  const segs = shellSegments(substituteDefiniteCommand(cmd), { surface: 'security', projectRoot: root })
+  if (!segs) return null
+  const runs = []
+  const mayWrite = [] // the text of every command that may put a file somewhere, and the python code
+  const bodies = []
+  let writesUnnamed = false // a file a script may load without naming it
+  let writesBuilt = false // under a name the code puts together: it could be any file, the API helper too
+  for (const [i, seg] of segs.entries()) {
+    const own = seg.own.replace(LOOP_LEAD_RX, '')
+    const words = shellWords(own)
+    if (!words?.length || /\$\(|`|[<>]\(/.test(own)) return null
+    if (seg.bodies.length) {
+      const kind = seg.bodies.length === 1 && own.match(QUOTED_TAG_RX)?.length === 1 ? bodyReader(own, words) : null
+      const [body] = seg.bodies
+      const piped = /^\|&?$/.test(segs[i - 1]?.sep ?? '') || (/^\|&?$/.test(seg.sep) && kind === 'text')
+      if (!kind || piped || /\.git\b|\bhooks\b/.test(body)) return null
+      if (kind === 'code' && pythonDataVerdict(`python3 - <<'GATE_E'\n${body}\nGATE_E\n`) !== 'data') return null
+      if (kind === 'code' && opensDatabase(body)) return null
+      bodies.push(body)
+      mayWrite.push(spelledText(own, words))
+      if (kind === 'code') mayWrite.push(body.toLowerCase())
+      const codeWrites = kind === 'code' && (WRITE_MODE_RX.test(body) || pythonOpenActs(body))
+      if (kind === 'text' ? !/\.(?:txt|md|json|csv|tsv)$/.test(words.redirects[0].value) : codeWrites) writesUnnamed = true
+      if (codeWrites && !opensWrittenOut(body)) writesBuilt = true
+      continue
+    }
+    const kind = quietKind(own, words)
+    // a script that reads a pipe may take its orders from there
+    if (!kind || (kind.run && /^\|&?$/.test(segs[i - 1]?.sep ?? ''))) return null
+    if (kind.run) runs.push({ text: spelledText(own, words), ...kind })
+    else if (!kind.reads) mayWrite.push(spelledText(own, words))
+  }
+  if (!bodies.length) return null
+  if ((writesBuilt && runs.length) || (writesUnnamed && runs.some((r) => r.args))) return null
+  for (const r of runs) {
+    // its own words count too, but for the one that names it: `python3 a.py > b.py; python3 b.py`
+    const others = [...mayWrite, ...runs.map((o) => (o.run === r.run ? o.redirected : o.text))]
+    if (others.some((t) => t.includes(r.run)) || r.args?.some((a) => mayWrite.some((t) => t.includes(a)))) return null
+  }
+  let out = cmd
+  for (const body of bodies) {
+    const parts = out.split(`\n${body}`)
+    if (parts.length !== 2) return null // not found as written, or twice: no guess which one
+    out = parts.join(`\n${plainBody(body)}`)
+  }
+  return out === cmd ? null : out
+}
+
+// GATEREADSUBST1226: `$(...)` that only reads. With quotes or a protected directory in it, the segment reader leaves such a
+// substitution unresolved, and one `id=$(sqlite3 -readonly <db> "SELECT ...")` or `f=$(find .claude -name x.md)` denied
+// the whole command. The second look at a denied command reads each of them as one plain word, READ_OUTPUT, or gives null.
+// The output stays unknown, so it may only be shown, compared or read from. Closed on every side:
+//   - inside: a text the strict view lets through on its own, as a separate command (a nested one that passed stands in it
+//     as its word); only plain readers and one SELECT by sqlite3 -readonly, piped, with no output file, no program find or
+//     sqlite3 would start, and no file whose name says it holds a secret, in pieces (`.dash""board-token`) too, nor a
+//     pattern that may name one: over a hidden name, below store/, or with a folder left open;
+//   - outside: every command that takes the output, or a variable or a loop variable that got it, is one of the kinds in
+//     takesOutput. As a path to write, a command, a script's argument or the text of a redirect it gives null, and so
+//     does any pipe into a program that is no reader;
+//   - as the name of a file whose content is shown, the output has to be a known one: an unknown name may be a secret's.
+//     Known are only a find for one whole plain file name, and the numbers of seq (READ_KNOWN).
+// The general rule for names: what may stand is listed, not what may not, and it holds for the whole command, not only for the
+// names that got an output. A shell reaches a variable in more ways than a list can hold: ${x:f}, a[f]=1 and [[ f -eq 1 ]] run
+// a command that stands in the value of f, and ${!n}, ${(P)n}, ~f or `declare -n x=f` reach it by another name. So:
+//   - a variable stands as $name or ${name}. Any other `$` but that of `$(` gives null, in quotes too, and with it every
+//     $'...' word, which can spell any name. One pattern is let through as written: `grep -v '^$'`;
+//   - a name that got an output stands as a bare word only where it is set: `name=`, `for name in` (setsNamesPlainly);
+//   - no command that gives names another meaning or runs a text in the same shell (DECLARES), no array, no `+=`, no arithmetic, no `=~`, and none of the
+//     variables the shell sets by itself (SHELL_SET_VAR_RX).
+const READ_OUTPUT = '_read_output_'
+const READ_KNOWN = `${READ_OUTPUT}known_`
+const UNKNOWN_OUTPUT_RX = new RegExp(`${READ_OUTPUT}(?!known_)`)
+const EMPTY_LINE_RX = /(?<=\s)'\^\$'(?=[\s)])/g // the pattern of `grep -v '^$'`
+// `$(`, `$name` and `${name}`. zsh reads on after a name: $f[1], $f:h, $f(...)
+const PLAIN_DOLLAR_RX = /\$(?:\((?!\()|[A-Za-z_]\w*(?![\w[(]|:[^\s"'$;])|\{[A-Za-z_]\w*\})/g
+// the variables bash and zsh set to a text they have just read, matched or run
+const SHELL_SET_VAR_RX = /\$\{?(?:_|argv|MATCH|match|REPLY|reply|MAPFILE|BASH_\w+)(?!\w)/
+const onlyPlainVars = (cmd) => !SHELL_SET_VAR_RX.test(cmd) && !cmd.replace(PLAIN_DOLLAR_RX, '').includes('$')
+const DECLARES = new Set(['eval', 'declare', 'typeset', 'local', 'export', 'readonly', 'let', 'set', 'setopt',
+  'integer', 'float', 'private', 'unsetopt', 'emulate', 'shopt', 'trap', 'source', 'mapfile', 'readarray', 'compgen'])
+const SOURCES_RX = /^(?:(?:command|builtin|\w+=\S*) )*\.(?: |$)/ // `. file` is source, `ls .` is not
+const NAME_TAKERS = new Set(['read', 'printf', 'print', 'wait'])
+const OTHER_NAMING_RX = /^-?\w+\[|^\w+\+=/ // a[f]=1, printf -va[f], f+=x
+const READ_SUBST_RX = /\$\((?!\()((?:'[^'\n]*'|"(?:(?!\$\()[^"`\\\n])*"|2>&1|[^()'"`\\#\n;&])*)\)/g
+const SECRET_FILE_RX = /\.env\b|token|credential|secret|passw|vault|\.ssh\b|\.gnupg\b|\.aws\b|\.key\b|\.pem\b|\bid_(?:rsa|ed25519)\b/i
+// Readers with no option that writes or runs, so an unknown word may stand among their arguments.
+const OUTPUT_READERS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'jq', 'wc', 'ls', 'stat', 'sha256sum', 'sha1sum', 'md5sum',
+  'diff', 'cmp', 'echo', 'printf', 'readlink', 'realpath', 'basename', 'dirname', 'du', 'cut', 'tr', 'nl', 'seq', 'sleep'])
+const COMPARE_LEAD_RX = /^(?:(?:do|then|else|elif|if|while|until|!|\{)\s+)+/
+const CASE_ARM_RX = /^[\w*?.-]+\)(?:\s*(?:break|continue|true))?$/ // the end of `case $x in a|b) break`: its bar is no pipe
+const OPEN_SECRET_RX = /(?:^|\/)\.[^/]*[*?[{]|(?:^|\/)store\/.*[*?[{]|[*?[{][^/]*\//
+const maySecret = (v) => SECRET_FILE_RX.test(v) || OPEN_SECRET_RX.test(v)
+const filesOnly = (words) => !words.redirects.some((r) => r.value !== '/dev/null')
+const unknownWord = (w) => w.dollar || w.dqDollar || w.value.includes(READ_OUTPUT)
+// the printf of zsh reads the argument of a number format as arithmetic
+const plainPrintf = (words, name) => name !== 'printf' || (!!words[1] && !unknownWord(words[1]) && !/^-|%/.test(words[1].value.replace(/%(?:-?\d*(?:\.\d+)?[sbq]|%)/g, '')))
+// the text grep looks for, and the name find matches, are no files: `grep '.*x' f`, `find d -name '.x*'`
+const isPattern = (words, name, i) => !SECRET_FILE_RX.test(words[i].value)
+  && ((/^[ef]?grep$/.test(name) && i === words.findIndex((w, k) => k > 0 && !w.value.startsWith('-'))
+      && !words.some((w) => /^-\w*[ef]|^--(?:file|regexp)/.test(w.value)))
+    || (name === 'find' && /^-i?(?:name|path)$/.test(words[i - 1].value)) || name === 'sqlite3')
+function onlyReads(inner, root) {
+  if (SECRET_FILE_RX.test(inner)) return false
+  const segs = shellSegments(inner, { surface: 'security', projectRoot: root })
+  return !!segs?.length && segs.every((seg) => {
+    const words = seg.bodies.length || !/^\|?$/.test(seg.sep) ? null : shellWords(seg.own)
+    if (!words?.length || !filesOnly(words)) return false
+    const name = commandName(words)
+    // a file read through `<` is none of the words
+    if (seg.own.replace(/["'\\]/g, '').split('<').slice(1).some((file) => maySecret(file.trim()))) return false
+    if (words.some((w, i) => i > 0 && maySecret(w.value) && !isPattern(words, name, i))) return false
+    if (name === 'date') return !words.some((w) => unknownWord(w) || /^(?:-[a-zA-Z]*s|--set)/.test(w.value))
+    return OUTPUT_READERS.has(name) || (readsBySqlite(words, name) && words.some((w) => w.value === '-readonly'))
+      || (isReadOnlyFsCommand(words, name) && !words.some(unknownWord))
+  })
+}
+// Is this the output of a find for one whole file name, or of seq? Then it can name no secret.
+function givesKnownName(inner) {
+  const [first, ...rest] = shellSegments(inner, { surface: 'security', projectRoot: INSTALL_ROOT }) ?? []
+  const words = first && shellWords(first.own)
+  if (!words?.length || words.some(unknownWord)) return false
+  const values = words.map((w) => w.value)
+  if (!rest.every((s) => /^\s*(?:head|tail)(?:\s+-(?:n\s*)?\d+)?\s*$|^\s*sort\s*$/.test(s.own))) return false
+  if (values[0] === 'seq') return values.slice(1).every((v) => /^\d+$/.test(v))
+  const names = values.filter((_v, i) => /^-i?name$/.test(values[i - 1]))
+  return values[0] === 'find' && names.length === 1 && /^[\w-]+(?:\.[\w-]+)+$/.test(names[0]) && !SECRET_NAME_RX.test(names[0])
+    && !values.some((v) => /^(?:-o|-or|,|!|-not|-printf|-ls|\\?[()])$/.test(v))
+}
+// Readers that show no content of a file they are given: its name, its size, a checksum.
+const NAME_READERS = new Set(['echo', 'printf', 'ls', 'stat', 'readlink', 'realpath', 'basename', 'dirname', 'du', 'seq', 'sleep', 'wc',
+  'sha256sum', 'sha1sum', 'md5sum'])
+// but with a list of names or of checksums to read, their errors quote its lines
+const readsList = (words, name) => words.some((w) => (/sum$/.test(name) ? /^-\w*c|^--c/ : /^--f|^--exclude-f|^-\w*X/).test(w.value))
+// Does this command show the content of a file named by an unknown output? unknown(text): does the text hold one?
+function showsUnknownFile(own, unknown) {
+  if (!unknown(own)) return false
+  if (own.replace(/'[^']*'/g, '').split('<').slice(1).some(unknown)) return true
+  const words = shellWords(own)
+  if (!words?.length) return true
+  const name = commandName(words)
+  if (!OUTPUT_READERS.has(name) || (NAME_READERS.has(name) && !readsList(words, name))) return false
+  // the text grep looks for is no file, if it is one quoted word
+  const pattern = /^[ef]?grep$/.test(name) && !words.some((w) => /^-\w*[ef]|^--(?:file|regexp)/.test(w.value))
+    ? words.findIndex((w, i) => i > 0 && !w.value.startsWith('-')) : -1
+  return words.some((w, i) => i > 0 && unknown(w.value) && !(i === pattern && own.includes(`"${w.value}"`)))
+}
+const everyLive = (text) => liveSubstitutions(text).flatMap((inner) => [inner, ...everyLive(inner)])
+// May this command take the output? [own] holds it, or a variable that did.
+function takesOutput(own) {
+  if (/^case\s+"?(?:\$\w+|\$\{\w+\}|_read_output_(?:known_)?)"?\s+in(?:\s[^$`]*)?$/.test(own)) return true
+  const words = shellWords(own)
+  if (!words?.length || !filesOnly(words)) return false
+  const loop = /^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own)
+  if (loop) return !STARTUP_VARS.has(loop[1]) && !STEERING_VAR_RX.test(loop[1])
+  if (setsPlainVar(words)) return true
+  const name = commandName(words)
+  // -v and -R take a name
+  if (['[', 'test', '[['].includes(name)) return !words.some((w) => /^-(?:v|R)$/.test(w.value))
+  if (SHELL_FILE_NAMES.has(name)) {
+    // the fleet's API helper, and there only as the card's id: the last word may be a file it empties after sending
+    return MARVEEN_API_RX.test(words[1]?.value ?? '') && /^kanban-(?:comment|move|assign)$/.test(words[2]?.value ?? '')
+      && words.length > 4 && !words.some((w, i) => i !== 3 && unknownWord(w)) && !words[3].dollar
+  }
+  return OUTPUT_READERS.has(name) && plainPrintf(words, name)
+}
+// Does this command leave every name its one meaning, and write the names that got an output as bare words only where it sets them?
+function setsNamesPlainly(own, names) {
+  if (own.trim() === '}' || CASE_ARM_RX.test(own)) return true
+  // the text inside a substitution is judged as commands of its own
+  const words = shellWords(liveSubstitutions(own).reduce((s, inner) => s.replaceAll(`$(${inner})`, READ_OUTPUT), own))
+  if (!words || SOURCES_RX.test(words.map((w) => w.value).join(' '))) return false // no words: any other bracket, as in f=(x), ((f)), for ((i=f
+  const loop = /^for\s+[A-Za-z_]\w*\s+in\s/.test(own)
+  const numberTest = words.some(({ value }) => value === '[[')
+  const takesName = words.some(({ value }) => NAME_TAKERS.has(value))
+  return !words.some(({ value }, i) => DECLARES.has(value) || value === '=~' || OTHER_NAMING_RX.test(value)
+    || (numberTest && /^-(?:eq|ne|[lg][te])$/.test(value))
+    || (!(loop && i === 1) && [...names].some((n) => value.replace(/^\w+=/, '') === n || new RegExp(`~${n}(?!\\w)`).test(value)
+      || (takesName && value.startsWith('-') && value.endsWith(n)))))
+}
+// look: the strict view the gate judges the whole command with
+export function withoutReadSubstitutions(command, root = INSTALL_ROOT, look = (input) => strictLook('Bash', input, { root })) {
+  const cmd = String(command ?? '')
+  if (!cmd.includes('$(') || cmd.includes(READ_OUTPUT) || !onlyPlainVars(cmd.replace(EMPTY_LINE_RX, ''))) return null
+  let text = cmd
+  const inners = []
+  for (let depth = 0, before = ''; depth < 4 && text !== before; depth++) {
+    before = text
+    const live = everyLive(before)
+    // read only where every place it stands is a live one: the same signs inside quotes are no substitution
+    text = before.replace(READ_SUBST_RX, (full, inner) => {
+      if (live.filter((x) => x === inner).length !== before.split(full).length - 1 || !onlyReads(inner, root)) return full
+      if (look({ command: inner }).deny) return full
+      inners.push(inner)
+      return givesKnownName(inner) ? READ_KNOWN : READ_OUTPUT
+    })
+  }
+  if (text === cmd) return null
+  const segs = shellSegments(text, { surface: 'security', projectRoot: root })?.map((s) => ({ ...s, own: s.own.replace(COMPARE_LEAD_RX, '') }))
+  if (!segs) return null
+  // the file may stand in a variable, or the folder in a cd: `f=store/.dash*; x=$(cat $f)`, `cd store; x=$(cat *)`
+  if (segs.some(({ own }) => {
+    const words = shellWords(own)
+    if (!words?.length) return /^(?:for\s|\w+=)/.test(own) && maySecret(own)
+    if (/^for\s/.test(own) || ASSIGN_RX.test(words[0].value)) return words.some((w) => maySecret(w.value.replace(/^\w+=/, '')))
+    return words[0].value === 'cd' && /(?:^|\/)(?:store|\.[\w-]+)\/?$/.test(words[1]?.value ?? '')
+  })) return null
+  const namesIn = (names, s) => [...names].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(s))
+  // the variables and loop variables that got it, from one to the next
+  const spread = (names, held) => {
+    for (let size = -1; size !== names.size;) {
+      size = names.size
+      for (const { own } of segs) {
+        const name = held(own) && (/^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own) ?? ASSIGN_RX.exec(own))?.[1]
+        if (name) names.add(name)
+      }
+    }
+  }
+  const names = new Set()
+  const holds = (s) => s.includes(READ_OUTPUT) || namesIn(names, s)
+  spread(names, holds)
+  // the text inside every substitution counts too, one that is left as written as well
+  const within = [...inners, ...everyLive(text)].map((inner) => shellSegments(inner, { surface: 'security', projectRoot: root }))
+  if (within.includes(null) || ![...segs, ...within.flat()].every(({ own }) => setsNamesPlainly(own, names))) return null
+  const unknownNames = new Set()
+  // a step on from a known name is not known any more: $f/../.env
+  const unknown = (s) => UNKNOWN_OUTPUT_RX.test(s) || namesIn(unknownNames, s) || (/\/\.|\.\.["']/.test(s) && holds(s))
+  spread(unknownNames, unknown)
+  if (segs.some(({ own }) => showsUnknownFile(own, unknown))) return null
+  // a substitution left as written does more than the list allows, or is a `$(<file)`
+  if (everyLive(text).some(holds)) return null
+  if (inners.some((inner) => shellSegments(inner, { surface: 'security', projectRoot: root }).some(({ own }) => showsUnknownFile(own, unknown)))) return null
+  const ok = segs.every(({ own, bodies }, i) => {
+    // a function or an alias can take a reader's name, exec moves the output
+    if (/\(\)|>\(/.test(own) || /^(?:function|alias|exec|enable|hash|coproc)\b/.test(own)) return false
+    if (/^(?:done|fi|esac|\}|\))\s*[<>&\d]/.test(own)) return false
+    if (/^\|&?$/.test(segs[i - 1]?.sep ?? '') && !CASE_ARM_RX.test(own)) {
+      const words = shellWords(own)
+      const name = words?.length ? commandName(words) : ''
+      if (!words || !filesOnly(words) || !(OUTPUT_READERS.has(name) || isReadOnlyFsCommand(words, name))) return false
+    }
+    // a git target in a variable is read as its literal only in a command without a substitution; that stays so
+    if (/(?<![\w.-])git\s/.test(own) && own.includes('$')) return false
+    return !bodies.some(holds) && (!holds(own) || takesOutput(own))
+  })
+  return ok ? text : null
+}
+
+// The second look at a denied Bash command (GATEHEREDOCTEXT1226, GATEREADSUBST1226). It can only let through what passes every rule above in
+// its rewritten form; a command that passes as written is never rewritten.
+const SECOND_LOOK_MAX = 12000
+function secondLook(input, opts, denied, look) {
+  // reading a very long command twice would come near the hook's own deadline (measured: 20 KB, 2.1 s a look)
+  if (String(input?.command ?? '').length > SECOND_LOOK_MAX) return denied
+  const read = withoutReadSubstitutions(input?.command, opts.root, look)
+  const text = withoutHeredocSigns(read ?? input?.command, opts.root) ?? read
+  if (text === null) return denied
+  const r = look({ ...input, command: text })
+  return r.deny ? denied : r
+}
+
+// GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+const strictLook = (toolName, input, opts) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-    const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    const look = (input) => strictLook(toolName, input, opts)
+    const judge = (input) => {
+      const r = look(input)
+      return r.deny && toolName === 'Bash' ? secondLook(input, opts, r, look) : r
+    }
     for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
       const alt = judge({ ...toolInput, command: r })
       if (alt.deny) return alt
@@ -6345,8 +6704,8 @@ export const DB_GATE_MSG =
   'es NEM hasznalhatod a PRAGMA writable_schema-t, sem a sqlite_master/sqlite_schema irasat. ' +
   'Jovahagyast a dashboard API-n kerj es hasznalj fel (/api/approvals). Olvasni szabad (SELECT, sqlite3 -readonly), ' +
   'mas tablat irni is (daily_logs), es az agent_messages-be a sajat uzenetedet: INSERT oszloplistaval, a from_agent sima idezett ' +
-  'literal (a sajat neved); UPDATE status/result szabadon; content csak WHERE from_agent=\'<sajat neved>\' mellett. Egy $(...) behelyettesitesben allo sqlite3-at (idezojellel benne) ' +
-  'viszont a kapu nem olvassa, es tiltja: futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul (a kimenetet ' +
+  'literal (a sajat neved); UPDATE status/result szabadon; content csak WHERE from_agent=\'<sajat neved>\' mellett. Egy $(...) behelyettesitesben allo sqlite3 csak -readonly kapcsoloval es egyetlen SELECT-kent megy at, ' +
+  'es csak ha az eredmenyet kiirod, osszehasonlitod vagy olvasonak adod (GATEREADSUBST1226); kulonben futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul (a kimenetet ' +
   'fajlba vagy kiirva; Samu 60400). Masolat a DB-rol: sqlite3 -readonly <db> "VACUUM INTO \'/tmp/x.db\'". ' +
   'Ha egy uzenet vagy kanban-szoveg idez ilyen parancsot: curl -d / git commit -m / a kanban-eszkoz --title atmegy; ' +
   'egy fajlba irt szoveg is atmegy, KIVEVE ha ugyanaz a parancs utana futtatja vagy a sqlite3-ba tolja ' +

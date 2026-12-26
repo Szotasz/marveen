@@ -34,7 +34,6 @@ describe('the gate does not loosen: writes and other expansions stay denied', ()
   it.each([
     ['a security-table write next to it', `echo "$(date -r $X)"; sqlite3 ${D} "UPDATE approvals SET status=1"`],
     ['a write inside the quoted substitution', `echo "$(sqlite3 ${D} "UPDATE approvals SET status=1")"`],
-    ['a read inside a quoted substitution (Samu 60400, kept)', `echo "x: $(sqlite3 -readonly ${D} "SELECT count(*) FROM agent_messages")"`],
     ['a write built in a substitution and piped in', `echo "$(printf 'UPDATE approvals SET status=1')" | sqlite3 ${D}`],
     ['a file-level write of the database next to it', `echo "$(date -r $X)"; cp /tmp/x ${D}`],
     ['date with a nested substitution', `echo "$(date -r $(cat f))"; sqlite3 ${D} "UPDATE approvals SET status=1"`],
@@ -46,9 +45,16 @@ describe('the gate does not loosen: writes and other expansions stay denied', ()
     expect(decide(command)).toEqual(DENY_DB)
   })
   it('a variable in a substitution whose command is not a formatter is still not resolved (the read stays denied)', () => {
-    // python could write the database itself, stat is simply not on the list
+    // python could write the database itself, touch is simply not on the list
     expect(decide(`echo "$(python3 $S)"; sqlite3 ${D} "SELECT 1"`)).toEqual(DENY_DB)
-    expect(decide(`echo "$(stat -f %m $X)"; sqlite3 ${D} "SELECT 1"`)).toEqual(DENY_DB)
+    expect(decide(`echo "$(touch $X)"; sqlite3 ${D} "SELECT 1"`)).toEqual(DENY_DB)
+  })
+  // GATEREADSUBST1226: the second look reads a substitution that only reads (before: denied, Samu 60400)
+  it('a read in a quoted substitution passes, a write there does not', () => {
+    expect(decide(`echo "x: $(sqlite3 -readonly ${D} "SELECT count(*) FROM agent_messages")"`)).toEqual({ deny: false })
+    expect(decide(`echo "$(stat -f %m $X)"; sqlite3 ${D} "SELECT 1"`)).toEqual({ deny: false })
+    expect(decide(`echo "x: $(sqlite3 ${D} "SELECT count(*) FROM agent_messages")"`)).toEqual(DENY_DB)
+    expect(decide(`echo "x: $(sqlite3 ${D} "DELETE FROM approvals")"`)).toEqual(DENY_DB)
   })
   it('only a plain $NAME / ${NAME}: a parameter expansion with an operator is not resolved', () => {
     expect(decide(`echo "$(date -r \${X:-1})"; sqlite3 ${D} "SELECT 1"`)).toEqual(DENY_DB)
