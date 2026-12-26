@@ -6470,12 +6470,28 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
 //     does any pipe into a program that is no reader;
 //   - as the name of a file whose content is shown, the output has to be a known one: an unknown name may be a secret's.
 //     Known are only a find for one whole plain file name, and the numbers of seq (READ_KNOWN).
-// A $'...' word can spell any name, so a command with one gets no second look.
+// The general rule for names: what may stand is listed, not what may not, and it holds for the whole command, not only for the
+// names that got an output. A shell reaches a variable in more ways than a list can hold: ${x:f}, a[f]=1 and [[ f -eq 1 ]] run
+// a command that stands in the value of f, and ${!n}, ${(P)n}, ~f or `declare -n x=f` reach it by another name. So:
+//   - a variable stands as $name or ${name}. Any other `$` but that of `$(` gives null, in quotes too, and with it every
+//     $'...' word, which can spell any name. One pattern is let through as written: `grep -v '^$'`;
+//   - a name that got an output stands as a bare word only where it is set: `name=`, `for name in` (setsNamesPlainly);
+//   - no command that gives names another meaning or runs a text in the same shell (DECLARES), no array, no `+=`, no arithmetic, no `=~`, and none of the
+//     variables the shell sets by itself (SHELL_SET_VAR_RX).
 const READ_OUTPUT = '_read_output_'
 const READ_KNOWN = `${READ_OUTPUT}known_`
 const UNKNOWN_OUTPUT_RX = new RegExp(`${READ_OUTPUT}(?!known_)`)
-const ANSI_WORD_RX = /\$'/
 const EMPTY_LINE_RX = /(?<=\s)'\^\$'(?=[\s)])/g // the pattern of `grep -v '^$'`
+// `$(`, `$name` and `${name}`. zsh reads on after a name: $f[1], $f:h, $f(...)
+const PLAIN_DOLLAR_RX = /\$(?:\((?!\()|[A-Za-z_]\w*(?![\w[(]|:[^\s"'$;])|\{[A-Za-z_]\w*\})/g
+// the variables bash and zsh set to a text they have just read, matched or run
+const SHELL_SET_VAR_RX = /\$\{?(?:_|argv|MATCH|match|REPLY|reply|MAPFILE|BASH_\w+)(?!\w)/
+const onlyPlainVars = (cmd) => !SHELL_SET_VAR_RX.test(cmd) && !cmd.replace(PLAIN_DOLLAR_RX, '').includes('$')
+const DECLARES = new Set(['eval', 'declare', 'typeset', 'local', 'export', 'readonly', 'let', 'set', 'setopt',
+  'integer', 'float', 'private', 'unsetopt', 'emulate', 'shopt', 'trap', 'source', 'mapfile', 'readarray', 'compgen'])
+const SOURCES_RX = /^(?:(?:command|builtin|\w+=\S*) )*\.(?: |$)/ // `. file` is source, `ls .` is not
+const NAME_TAKERS = new Set(['read', 'printf', 'print', 'wait'])
+const OTHER_NAMING_RX = /^-?\w+\[|^\w+\+=/ // a[f]=1, printf -va[f], f+=x
 const READ_SUBST_RX = /\$\((?!\()((?:'[^'\n]*'|"(?:(?!\$\()[^"`\\\n])*"|2>&1|[^()'"`\\#\n;&])*)\)/g
 const SECRET_FILE_RX = /\.env\b|token|credential|secret|passw|vault|\.ssh\b|\.gnupg\b|\.aws\b|\.key\b|\.pem\b|\bid_(?:rsa|ed25519)\b/i
 // Readers with no option that writes or runs, so an unknown word may stand among their arguments.
@@ -6487,7 +6503,8 @@ const OPEN_SECRET_RX = /(?:^|\/)\.[^/]*[*?[{]|(?:^|\/)store\/.*[*?[{]|[*?[{][^/]
 const maySecret = (v) => SECRET_FILE_RX.test(v) || OPEN_SECRET_RX.test(v)
 const filesOnly = (words) => !words.redirects.some((r) => r.value !== '/dev/null')
 const unknownWord = (w) => w.dollar || w.dqDollar || w.value.includes(READ_OUTPUT)
-const plainPrintf = (words, name) => name !== 'printf' || (!!words[1] && !unknownWord(words[1]) && !words[1].value.startsWith('-'))
+// the printf of zsh reads the argument of a number format as arithmetic
+const plainPrintf = (words, name) => name !== 'printf' || (!!words[1] && !unknownWord(words[1]) && !/^-|%/.test(words[1].value.replace(/%(?:-?\d*(?:\.\d+)?[sbq]|%)/g, '')))
 // the text grep looks for, and the name find matches, are no files: `grep '.*x' f`, `find d -name '.x*'`
 const isPattern = (words, name, i) => !SECRET_FILE_RX.test(words[i].value)
   && ((/^[ef]?grep$/.test(name) && i === words.findIndex((w, k) => k > 0 && !w.value.startsWith('-'))
@@ -6543,13 +6560,13 @@ const everyLive = (text) => liveSubstitutions(text).flatMap((inner) => [inner, .
 function takesOutput(own) {
   if (/^case\s+"?(?:\$\w+|\$\{\w+\}|_read_output_(?:known_)?)"?\s+in(?:\s[^$`]*)?$/.test(own)) return true
   const words = shellWords(own)
-  if (!words?.length || !filesOnly(words) || /\$\{\w+(?:\[|:?=)/.test(own)) return false
+  if (!words?.length || !filesOnly(words)) return false
   const loop = /^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own)
   if (loop) return !STARTUP_VARS.has(loop[1]) && !STEERING_VAR_RX.test(loop[1])
   if (setsPlainVar(words)) return true
   const name = commandName(words)
-  // [[ ]] reads the operands of a number test as arithmetic, which can run a command; -v takes a name
-  if (['[', 'test', '[['].includes(name)) return !words.some((w) => /^-(?:v|R)$/.test(w.value) || (name === '[[' && /^-(?:eq|ne|[lg][te])$/.test(w.value)))
+  // -v and -R take a name
+  if (['[', 'test', '[['].includes(name)) return !words.some((w) => /^-(?:v|R)$/.test(w.value))
   if (SHELL_FILE_NAMES.has(name)) {
     // the fleet's API helper, and there only as the card's id: the last word may be a file it empties after sending
     return MARVEEN_API_RX.test(words[1]?.value ?? '') && /^kanban-(?:comment|move|assign)$/.test(words[2]?.value ?? '')
@@ -6557,10 +6574,24 @@ function takesOutput(own) {
   }
   return OUTPUT_READERS.has(name) && plainPrintf(words, name)
 }
+// Does this command leave every name its one meaning, and write the names that got an output as bare words only where it sets them?
+function setsNamesPlainly(own, names) {
+  if (own.trim() === '}' || CASE_ARM_RX.test(own)) return true
+  // the text inside a substitution is judged as commands of its own
+  const words = shellWords(liveSubstitutions(own).reduce((s, inner) => s.replaceAll(`$(${inner})`, READ_OUTPUT), own))
+  if (!words || SOURCES_RX.test(words.map((w) => w.value).join(' '))) return false // no words: any other bracket, as in f=(x), ((f)), for ((i=f
+  const loop = /^for\s+[A-Za-z_]\w*\s+in\s/.test(own)
+  const numberTest = words.some(({ value }) => value === '[[')
+  const takesName = words.some(({ value }) => NAME_TAKERS.has(value))
+  return !words.some(({ value }, i) => DECLARES.has(value) || value === '=~' || OTHER_NAMING_RX.test(value)
+    || (numberTest && /^-(?:eq|ne|[lg][te])$/.test(value))
+    || (!(loop && i === 1) && [...names].some((n) => value.replace(/^\w+=/, '') === n || new RegExp(`~${n}(?!\\w)`).test(value)
+      || (takesName && value.startsWith('-') && value.endsWith(n)))))
+}
 // look: the strict view the gate judges the whole command with
 export function withoutReadSubstitutions(command, root = INSTALL_ROOT, look = (input) => strictLook('Bash', input, { root })) {
   const cmd = String(command ?? '')
-  if (!cmd.includes('$(') || cmd.includes(READ_OUTPUT) || ANSI_WORD_RX.test(cmd.replace(EMPTY_LINE_RX, ''))) return null
+  if (!cmd.includes('$(') || cmd.includes(READ_OUTPUT) || !onlyPlainVars(cmd.replace(EMPTY_LINE_RX, ''))) return null
   let text = cmd
   const inners = []
   for (let depth = 0, before = ''; depth < 4 && text !== before; depth++) {
@@ -6584,7 +6615,7 @@ export function withoutReadSubstitutions(command, root = INSTALL_ROOT, look = (i
     if (/^for\s/.test(own) || ASSIGN_RX.test(words[0].value)) return words.some((w) => maySecret(w.value.replace(/^\w+=/, '')))
     return words[0].value === 'cd' && /(?:^|\/)(?:store|\.[\w-]+)\/?$/.test(words[1]?.value ?? '')
   })) return null
-  const namesIn = (names, s) => [...names].some((n) => new RegExp(`\\$(?:\\{[#!]?)?${n}(?!\\w)`).test(s))
+  const namesIn = (names, s) => [...names].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(s))
   // the variables and loop variables that got it, from one to the next
   const spread = (names, held) => {
     for (let size = -1; size !== names.size;) {
@@ -6598,17 +6629,20 @@ export function withoutReadSubstitutions(command, root = INSTALL_ROOT, look = (i
   const names = new Set()
   const holds = (s) => s.includes(READ_OUTPUT) || namesIn(names, s)
   spread(names, holds)
+  // the text inside every substitution counts too, one that is left as written as well
+  const within = [...inners, ...everyLive(text)].map((inner) => shellSegments(inner, { surface: 'security', projectRoot: root }))
+  if (within.includes(null) || ![...segs, ...within.flat()].every(({ own }) => setsNamesPlainly(own, names))) return null
   const unknownNames = new Set()
-  // a part cut out of a known name is not known any more, nor is a step on from it: ${f%.md}, $f/../.env
-  const unknown = (s) => UNKNOWN_OUTPUT_RX.test(s) || namesIn(unknownNames, s) || (/\$\{\w+[^\w}]|\/\.|\.\.["']/.test(s) && holds(s))
+  // a step on from a known name is not known any more: $f/../.env
+  const unknown = (s) => UNKNOWN_OUTPUT_RX.test(s) || namesIn(unknownNames, s) || (/\/\.|\.\.["']/.test(s) && holds(s))
   spread(unknownNames, unknown)
   if (segs.some(({ own }) => showsUnknownFile(own, unknown))) return null
   // a substitution left as written does more than the list allows, or is a `$(<file)`
   if (everyLive(text).some(holds)) return null
   if (inners.some((inner) => shellSegments(inner, { surface: 'security', projectRoot: root }).some(({ own }) => showsUnknownFile(own, unknown)))) return null
   const ok = segs.every(({ own, bodies }, i) => {
-    // a function or an alias can take a reader's name, exec moves the output, $_ and ${!x} reach it by another name
-    if (/\(\)|>\(|\$\(\(|\$\[|^\(\(|\$\{?_(?!\w)|\$\{!/.test(own) || /^(?:function|alias|exec|enable|hash|coproc)\b/.test(own)) return false
+    // a function or an alias can take a reader's name, exec moves the output
+    if (/\(\)|>\(/.test(own) || /^(?:function|alias|exec|enable|hash|coproc)\b/.test(own)) return false
     if (/^(?:done|fi|esac|\}|\))\s*[<>&\d]/.test(own)) return false
     if (/^\|&?$/.test(segs[i - 1]?.sep ?? '') && !CASE_ARM_RX.test(own)) {
       const words = shellWords(own)
