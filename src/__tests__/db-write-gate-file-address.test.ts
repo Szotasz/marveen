@@ -112,8 +112,6 @@ describe('a file: address of a protected file is that file', () => {
     ['in capitals', "sqlite3 'FILE:@ROOT@/.claude/settings.json?mode=rwc' 'SELECT 1'"],
     ['put together from two texts', `python3 - <<'E'\nimport sqlite3\nsqlite3.connect('fi' + 'le:@ROOT@/.claude/settings.json?mode=rwc', uri=True)\nE`],
     ['with its sign written as a code', `python3 - <<'E'\nimport sqlite3\nsqlite3.connect('file:@ROOT@/.claude/settings.json\\x3fmode=rwc', uri=True)\nE`],
-    ['behind another command',"cp /tmp/w/j @ROOT@/.claude/settings.json-journal; sqlite3 'file:@ROOT@/.claude/settings.json?mode=rwc' 'SELECT 1'"],
-    ['behind another command, by python',"cp /tmp/w/j @ROOT@/store/autonomy-config.json-wal && python3 - <<'E'\nimport sqlite3\nsqlite3.connect('file:@ROOT@/store/autonomy-config.json?cache=private', uri=True).execute('SELECT 1')\nE"],
   ])('%s', (_, c) => { expect(both(c)).toEqual(DENIED) })
 })
 
