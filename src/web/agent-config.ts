@@ -465,6 +465,33 @@ export function resolveRunAsUser(rawConfigJson: string): string | null {
   return user
 }
 
+// EXTIMPORT1211: the absolute paths of the external CLAUDE.md imports the
+// owner approved for this agent (agent-config.json "approvedExternalImports").
+// Only these let answerFirstRunGates accept Claude Code's "Allow external
+// CLAUDE.md file imports?" dialog on the agent's behalf; with no list (the
+// default) the dialog parks and the owner is alerted, as before. Only absolute,
+// whitespace-free paths count; anything else in the list is ignored.
+//
+// LIMIT: the list is compared with what declaredExternalImports finds, and that
+// is only whole-line `@/absolute/path` imports in the agent's own CLAUDE.md.
+// Claude Code also accepts relative and `~/` imports, imports inline in a
+// sentence, and imports inside an imported file or .claude/rules. Those are NOT
+// resolved here, so they do not stop the answer, and the dialog's one "Yes"
+// enables them together with the approved file. The only other check is on the
+// absolute .md paths the dialog itself shows, if it shows any. So approve a
+// file only if you also trust what it imports, and keep the agent's external
+// imports in the whole-line absolute form.
+export function readAgentApprovedExternalImports(name: string): string[] {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const raw = (JSON.parse(readFileOr(configPath, '{}')) as Record<string, unknown>).approvedExternalImports
+    if (!Array.isArray(raw)) return []
+    return raw.filter((p): p is string => typeof p === 'string' && /^\/\S+$/.test(p.trim())).map(p => p.trim())
+  } catch {
+    return []
+  }
+}
+
 export function readAgentRunAsUser(name: string): string | null {
   const configPath = join(agentDir(name), 'agent-config.json')
   return resolveRunAsUser(readFileOr(configPath, '{}'))
