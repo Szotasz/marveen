@@ -129,8 +129,8 @@ describe('readJsonObjectForWrite never clobbers an existing config', () => {
     // PULLDELIV920, the 15th; writeAgentGromzo, GROMZOAGENTPICK1101, the 16th; writeAgentTagline, TEAMTAGLINE1102,
     // the 17th; writeAgentCodeMode and writeAgentCodeModeLaunched, CODEMODEFLAG1119, the 18th and 19th;
     // writeAgentSkillOverrides the 20th; writeAgentProjectsRootLaunched the 21st; updateLatestRecord,
-    // MODELLATEST1223, the 22nd), one each in the other four.
-    expect(read('src/web/agent-config.ts').match(/= readJsonObjectForWrite\(configPath\)/g)).toHaveLength(22)
+    // MODELLATEST1223, the 22nd; writeAgentOpenRouterAccount, kanban 22b87620, the 23rd), one each in the other four.
+    expect(read('src/web/agent-config.ts').match(/= readJsonObjectForWrite\(configPath\)/g)).toHaveLength(23)
     expect(read('src/web/agent-team.ts')).toContain('config = readJsonObjectForWrite(configPath)')
     expect(read('src/web/scheduled-tasks-io.ts')).toContain('config = readJsonObjectForWrite(configPath)')
     expect(read('src/web/routes/connectors.ts')).toContain('mcpConfig = readJsonObjectForWrite(mcpPath)')

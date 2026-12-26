@@ -181,7 +181,7 @@ describe('resolveProviderEnv -- a custom provider with a declared context window
 describe('wiring: both custom-provider launch paths pass the agent\'s declared window', () => {
   const src = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
   it('the sub-agent launch passes it only for a custom provider', () => {
-    expect(src).toContain('}, customProviderDef, isCustom ? readAgentCustomProviderContextTokens(name) : null).exportsStr')
+    expect(src).toContain('}, customProviderDef, isCustom ? readAgentCustomProviderContextTokens(name) : null, readAgentOpenRouterAccount(name)).exportsStr')
   })
   it('buildCustomProviderLaunchEnv appends it after the model', () => {
     expect(src).toContain("export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(readAgentCustomProviderContextTokens(agentName))}`\n  return { envPrefix, customApiKeyForApproval, model }")

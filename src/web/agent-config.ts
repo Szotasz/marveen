@@ -1376,6 +1376,24 @@ export function readAgentCustomProviderContextTokens(name: string): number | nul
   return null
 }
 
+/** The vault key id of the OpenRouter account the agent runs on; null = the fleet key. See openrouter-accounts.ts. */
+export function readAgentOpenRouterAccount(name: string): string | null {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const value = JSON.parse(readFileOr(configPath, '{}')).openrouterAccount
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  } catch { /* fall through */ }
+  return null
+}
+
+export function writeAgentOpenRouterAccount(name: string, id: string | null): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config: Record<string, unknown> = readJsonObjectForWrite(configPath)
+  if (id && id.trim()) config.openrouterAccount = id.trim()
+  else delete config.openrouterAccount
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
 export function writeAgentCustomProvider(name: string, id: string | null): void {
   const configPath = join(agentDir(name), 'agent-config.json')
   let config: Record<string, unknown> = {}

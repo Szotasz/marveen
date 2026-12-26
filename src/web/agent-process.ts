@@ -52,7 +52,7 @@ import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from 
 import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
 import { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 import { startTelegramCodexBridge, stopTelegramCodexBridge } from './telegram-codex-bridge.js'
-import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentExtraPlugins, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentExtraPlugins, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentOpenRouterAccount, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -133,6 +133,7 @@ import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
 import { recordInjectedPrompt, forgetInjectedPrompt } from './injected-prompt-registry.js'
 import { getSecret } from './vault.js'
 import { resolveOpenRouterModel } from './openrouter-models.js'
+import { DEFAULT_OPENROUTER_ACCOUNT } from './openrouter-accounts.js'
 import { reapChannelOrphans, reapDetachedChannelClaudes, reapGromzoOrphans } from './channel-poller-reap.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { notifyChannel, alertIsRedirected } from '../notify.js'
@@ -2193,6 +2194,8 @@ export function resolveProviderEnv(
   customProviderDef?: CustomProviderDef | null,
   /** The agent's customProviderContextTokens; only the custom-provider branch uses it. */
   customContextTokens?: number | null,
+  /** The agent's OpenRouter account (vault key id); null = the fleet key. Only the OpenRouter branch uses it. */
+  openRouterAccount?: string | null,
 ): { provider: ProviderKind; exportsStr: string } {
   // Generic custom-provider env: built from the provider definition stored in
   // store/custom-providers.json. Only Anthropic-Messages-compatible endpoints
@@ -2254,7 +2257,14 @@ export function resolveProviderEnv(
   }
   if (isOpenRouter) {
     // Anthropic-compatible endpoint at https://openrouter.ai/api (the SDK appends /v1/messages).
-    const keyRef = secretShellRef('openrouter-fleet-key') ?? '""'
+    const account = openRouterAccount || DEFAULT_OPENROUTER_ACCOUNT
+    // A chosen account never falls back to another one: that would bill the wrong account silently.
+    if (!account.startsWith('openrouter-')) throw new Error(`Invalid OpenRouter account "${account}".`)
+    const ref = secretShellRef(account)
+    if (!ref && account !== DEFAULT_OPENROUTER_ACCOUNT) {
+      throw new Error(`OpenRouter account key "${account}" not found. Add it in the Vault tab or pick another account.`)
+    }
+    const keyRef = ref ?? '""'
     return {
       provider: 'openrouter',
       // A 1M OpenRouter model needs the CLI told the real window (it caps unknown
@@ -3515,7 +3525,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       providerEnv = resolveProviderEnv(model, (id) => {
         const ertek = (getSecret(id) ?? '').trim()
         return ertek ? launchSecretRef(`${name}.${id}`, ertek) : null
-      }, customProviderDef, isCustom ? readAgentCustomProviderContextTokens(name) : null).exportsStr
+      }, customProviderDef, isCustom ? readAgentCustomProviderContextTokens(name) : null, readAgentOpenRouterAccount(name)).exportsStr
     } catch (err) {
       // Custom-provider vault key missing (deleted from the vault after the
       // provider was configured). Abort launch with a clear error rather than

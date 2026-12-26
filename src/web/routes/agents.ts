@@ -1,3 +1,4 @@
+import { listOpenRouterAccounts, DEFAULT_OPENROUTER_ACCOUNT } from '../openrouter-accounts.js'
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
 import { validateAgentEngine, refuseAgentWritableCodexBinary, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, removeCodexLaunchFile, type AgentEngine } from '../agent-engine.js'
 import { parseMcpServers, readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
@@ -87,6 +88,8 @@ import {
   writeAgentVoiceConfig,
   KNOWN_VOICE_MODELS,
   readAgentCustomProvider,
+  readAgentOpenRouterAccount,
+  writeAgentOpenRouterAccount,
   writeAgentCustomProvider,
   type AuthMode,
   readJsonObjectForWrite,
@@ -641,6 +644,7 @@ interface AgentDetail extends AgentSummary {
   memoryIsolation: boolean
   codeMode: boolean
   customProvider: string | null
+  openrouterAccount: string | null
   claudeMd: string
   soulMd: string
   mcpJson: string
@@ -825,6 +829,7 @@ function getAgentDetail(name: string): AgentDetail {
     memoryIsolation: readAgentMemoryIsolation(name),
     codeMode: readAgentCodeMode(name),
     customProvider: readAgentCustomProvider(name),
+    openrouterAccount: readAgentOpenRouterAccount(name),
     claudeMd,
     soulMd,
     mcpJson,
@@ -1341,7 +1346,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const hasMinimax = getSecret('MINIMAX_API_KEY') !== null
     // OpenRouter is gated behind the vault key, same as DeepSeek: surfacing the
     // options without the key would let the operator pick a model that 401s.
-    const hasOpenRouter = getSecret('openrouter-fleet-key') !== null
+    const openrouterAccounts = listOpenRouterAccounts()
+    const hasOpenRouter = openrouterAccounts.length > 0
     const orCatalog = loadOpenRouterCatalog()
     // PICKERCLIKAPU923: the INSTALLED CLI decides which Claude ids are
     // launchable (2.1.110, the customer pin, answers 400 unrecognized_model on
@@ -1384,6 +1390,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       // Feeds the "OpenRouter - kézi" optgroup in every agent's model dropdown.
       openrouterManual: hasOpenRouter ? loadCuratedManual() : [],
       openrouterConfigured: hasOpenRouter,
+      openrouterAccounts,
       // Custom Anthropic-compatible providers defined in store/custom-providers.json.
       customProviders: listCustomProviders(),
       // HOSTINGERSUBAGENTAUTH1122: the create form's warning and router preselection.
@@ -1396,7 +1403,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // (the browse popup is hidden for sub-agents), but the API just gates on the
   // vault key; the ticked set is shared across all agents' dropdowns.
   if (path === '/api/openrouter/manual' && method === 'GET') {
-    if (getSecret('openrouter-fleet-key') === null) {
+    if (listOpenRouterAccounts().length === 0) {
       json(res, { error: 'OpenRouter not configured' }, 403)
       return true
     }
@@ -1410,7 +1417,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       refuseOwner(res, 'Changing the curated OpenRouter model list needs the dashboard login (an owner session).')
       return true
     }
-    if (getSecret('openrouter-fleet-key') === null) {
+    if (listOpenRouterAccounts().length === 0) {
       json(res, { error: 'OpenRouter not configured' }, 403)
       return true
     }
@@ -1426,7 +1433,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // Gated behind the vault key like the tier group. The upstream /models list
   // is public; the module caches it for 6h.
   if (path === '/api/openrouter/models' && method === 'GET') {
-    if (getSecret('openrouter-fleet-key') === null) {
+    if (listOpenRouterAccounts().length === 0) {
       json(res, { error: 'OpenRouter not configured' }, 403)
       return true
     }
@@ -3244,6 +3251,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       skillOverrides?: Record<string, string> | null
       modelProfile?: string | null
       customProvider?: string | null
+      openrouterAccount?: string | null
       displayName?: unknown
     }
 
@@ -3267,6 +3275,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // Clearing it (null or '') stays allowed, and a body without the field is not checked.
     if (typeof data.customProvider === 'string' && data.customProvider.trim() && !loadCustomProvider(data.customProvider.trim())) {
       json(res, { error: `Unknown custom provider: ${data.customProvider.trim()}` }, 400)
+      return true
+    }
+    // Only a listed account: the value is a vault key id that the launcher will read. null/'' = back to the fleet key.
+    if (data.openrouterAccount !== undefined && data.openrouterAccount !== null && data.openrouterAccount !== '' &&
+        !listOpenRouterAccounts().some((a) => a.id === data.openrouterAccount)) {
+      json(res, { error: 'Unknown OpenRouter account (no such account, or its key is not in the vault)' }, 400)
       return true
     }
     // Checked before the first write too. null clears the field; the main agent keeps the shared listing.
@@ -3479,6 +3493,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     if (data.customProvider !== undefined) {
       writeAgentCustomProvider(name, data.customProvider || null)
+    }
+    if (data.openrouterAccount !== undefined) {
+      writeAgentOpenRouterAccount(name, data.openrouterAccount === DEFAULT_OPENROUTER_ACCOUNT ? null : data.openrouterAccount)
     }
     if (displayNameNext !== undefined) writeAgentDisplayName(name, displayNameNext)
     if (data.authMode !== undefined) {

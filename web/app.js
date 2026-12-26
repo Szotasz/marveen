@@ -6239,6 +6239,7 @@ async function openAgentDetail(agentName) {
   if (currentAgent.engine === 'codex') { refreshCodexLogin(currentAgent.name); document.getElementById('codexLoginApiKey').value = '' }
 
   // Settings tab - load Ollama + DeepSeek + custom-provider models then set value
+  openModelPicker()
   loadAvailableModels()
   loadOllamaModels().then(() => {
     const sel = document.getElementById('editAgentModel')
@@ -6282,6 +6283,8 @@ async function openAgentDetail(agentName) {
     updateCustomModelIdRow(sel)
     markMissingCustomProvider(sel, customProviderId, customProviderId ? null : (mv.startsWith('custom:') ? mv : null))
     renderNewerModelRow(currentAgent)
+    modelPickerTouched = false
+    refreshModelPicker()
   })
   populateProfileSelect(
     document.getElementById('editAgentProfile'),
@@ -7225,6 +7228,7 @@ async function loadAvailableModels() {
     updateCustomModelIdRow(document.getElementById('editAgentModel'))
     applySubAgentAuthAdvice(data.subAgentAuth)
     updateCustomModelIdRow(document.getElementById('agentModel'))
+    refreshModelPicker()
   } catch { /* dashboard not available */ }
 }
 
@@ -8358,6 +8362,138 @@ function updateCustomModelIdRow(selectEl) {
   row.style.display = (selectEl.value || '').startsWith('custom:') ? '' : 'none'
 }
 
+// --- Two-row model picker on the agent card (kanban 22b87620): provider/account above, its models below ---
+// editAgentModel stays the holder of the chosen model (a custom provider is its "custom:<id>" value), so every
+// other reader of it works unchanged; this block only decides which of its options are offered.
+const DEFAULT_OPENROUTER_ACCOUNT = 'openrouter-fleet-key'
+let modelPickerPlans = []
+let modelPickerTouched = false
+
+function modelFamily(value) {
+  const v = String(value || '')
+  if (v.startsWith('custom:')) return v
+  if (v.startsWith('claude-')) return 'claude'
+  if (v.startsWith('deepseek-')) return 'deepseek'
+  if (v.startsWith('minimax-')) return 'minimax'
+  if (v.startsWith('openrouter-auto:') || v.includes('/')) return 'openrouter'
+  return 'ollama'
+}
+
+// The provider row value the agent is saved with: 'claude', 'claude-plan:<id>', 'openrouter:<key>', 'custom:<id>', ...
+function savedModelProvider(agent) {
+  if (agent.customProvider) return `custom:${agent.customProvider}`
+  const family = modelFamily(agent.activeModel || agent.model || 'claude-opus-4-8[1m]')
+  if (family === 'openrouter') return `openrouter:${agent.openrouterAccount || DEFAULT_OPENROUTER_ACCOUNT}`
+  if (family === 'claude' && agent.claudePlan) return `claude-plan:${agent.claudePlan}`
+  return family
+}
+
+function providerFamily(provider) {
+  if (provider.startsWith('custom:')) return provider
+  if (provider.startsWith('claude-plan:')) return 'claude'
+  return provider.split(':')[0]
+}
+
+function buildProviderOptions(agent) {
+  const data = lastAvailableModelsData || {}
+  const saved = savedModelProvider(agent)
+  const list = [['claude', t('agents.model.provider_claude_shared')]]
+  for (const p of modelPickerPlans) list.push([`claude-plan:${p.id}`, `Claude - ${p.label}`])
+  if (data.deepseekConfigured) list.push(['deepseek', 'DeepSeek'])
+  if (data.minimaxConfigured) list.push(['minimax', 'MiniMax'])
+  for (const a of data.openrouterAccounts || []) list.push([`openrouter:${a.id}`, `🔀 ${a.label}`])
+  list.push(['ollama', t('agents.model.provider_ollama')])
+  // A custom provider pointing at openrouter.ai with an "openrouter-" vault key is already
+  // listed above as an account (see src/web/openrouter-accounts.ts): showing it again here
+  // duplicated every OpenRouter account under the generic custom-provider group too.
+  const isOpenRouterAccount = (p) => {
+    if (!p.vaultKey || !p.vaultKey.startsWith('openrouter-')) return false
+    try { return new URL(p.baseUrl).hostname === 'openrouter.ai' } catch { return false }
+  }
+  for (const p of data.customProviders || []) {
+    if (isOpenRouterAccount(p)) continue
+    list.push([`custom:${p.id}`, `🔧 ${p.label}`])
+  }
+  // The agent's own setting is always listed, also when its key or plan is gone: a save must not move it silently.
+  if (!list.some(([v]) => v === saved)) list.push([saved, saved])
+  return list
+}
+
+function filterModelOptions(family) {
+  const sel = document.getElementById('editAgentModel')
+  for (const group of sel.querySelectorAll('optgroup')) {
+    let shown = 0
+    for (const opt of group.querySelectorAll('option')) {
+      opt.hidden = modelFamily(opt.value) !== family
+      if (!opt.hidden) shown++
+    }
+    group.hidden = shown === 0
+    group.disabled = shown === 0
+  }
+  for (const opt of sel.querySelectorAll(':scope > option')) opt.hidden = modelFamily(opt.value) !== family
+}
+
+function applyModelProvider(userChanged) {
+  const providerSel = document.getElementById('editAgentProvider')
+  const sel = document.getElementById('editAgentModel')
+  const provider = providerSel.value
+  const family = providerFamily(provider)
+  const custom = family.startsWith('custom:')
+  filterModelOptions(family)
+  const offered = Array.from(sel.options).filter(o => !o.hidden && !o.disabled)
+  if (userChanged) {
+    const agent = currentAgent
+    const own = agent.activeModel || agent.model || 'claude-opus-4-8[1m]'
+    const sameFamily = !custom && modelFamily(own) === family
+    const ownOffered = sameFamily && offered.some(o => o.value === own)
+    if (custom) {
+      sel.value = provider
+      const input = document.getElementById('editAgentModelCustomModelId')
+      input.value = savedModelProvider(agent) === provider && !own.startsWith('custom:') ? own : ''
+    } else if (ownOffered) {
+      sel.value = own
+    } else {
+      sel.value = offered.length ? offered[0].value : ''
+    }
+    document.getElementById('editAgentModelProviderMissing').hidden = true
+  }
+  const none = !custom && !Array.from(sel.options).some(o => !o.hidden)
+  document.getElementById('editAgentModelNone').hidden = !none
+  sel.style.display = custom || none ? 'none' : ''
+  updateCustomModelIdRow(sel)
+  const browse = document.getElementById('openrouterBrowseBtn')
+  const mid = (typeof mainAgentId === 'function') ? mainAgentId() : ''
+  const isMain = !!currentAgent && (currentAgent.role === 'main' || currentAgent.name === mid || currentAgent.agentId === mid)
+  // The browse popup curates the SHARED manual list, independent of this agent's own provider row
+  // (kanban 22b87620 regression: it used to show whenever OpenRouter is configured and this is the
+  // main agent, family-gating it hid it for the main agent's own Claude model).
+  if (browse) browse.style.display = (!!(lastAvailableModelsData || {}).openrouterConfigured && isMain) ? '' : 'none'
+}
+
+// Runs after every (re)load of the model lists; keeps the user's row choice once they made one.
+function refreshModelPicker() {
+  const providerSel = document.getElementById('editAgentProvider')
+  if (!providerSel || !currentAgent) return
+  const keep = modelPickerTouched ? providerSel.value : savedModelProvider(currentAgent)
+  providerSel.innerHTML = ''
+  for (const [value, label] of buildProviderOptions(currentAgent)) providerSel.add(new Option(label, value))
+  providerSel.value = keep
+  applyModelProvider(false)
+}
+
+function openModelPicker() {
+  modelPickerTouched = false
+  refreshModelPicker()
+  fetch('/api/claude-plans')
+    .then(res => (res.ok ? res.json() : []))
+    .catch(() => [])
+    .then((plans) => { modelPickerPlans = Array.isArray(plans) ? plans : []; refreshModelPicker() })
+}
+
+document.getElementById('editAgentProvider').addEventListener('change', () => {
+  modelPickerTouched = true
+  applyModelProvider(true)
+})
 // --- OpenRouter manual-list curation (tick models into the shared dropdown) ---
 let openrouterAllModels = null
 let openrouterCurated = new Set()  // ids currently in the curated manual list
@@ -8569,16 +8705,28 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
   const customModelInput = document.getElementById('editAgentModelCustomModelId')
   const customModelId = isCustom ? customModelInput.value.trim() : ''
   if (isCustom && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const provider = document.getElementById('editAgentProvider').value
   const newModel = isCustom ? customModelId : selectVal
+  if (!newModel) { showToast(t('agents.model.provider_no_models'), 'warn'); return }
   const name = currentAgent.name
+  const body = { model: newModel, customProvider: customProviderId }
+  if (provider.startsWith('openrouter:')) body.openrouterAccount = provider.slice('openrouter:'.length)
+  if (providerFamily(provider) === 'claude') {
+    const plan = provider.startsWith('claude-plan:') ? provider.slice('claude-plan:'.length) : ''
+    if (plan !== (currentAgent.claudePlan || '')) body.claudePlan = plan
+  }
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: newModel, customProvider: customProviderId }),
+      body: JSON.stringify(body),
     })
     if (!res.ok) throw new Error()
     currentAgent.model = newModel
+    currentAgent.activeModel = newModel
+    currentAgent.customProvider = customProviderId
+    if (body.openrouterAccount !== undefined) currentAgent.openrouterAccount = body.openrouterAccount === DEFAULT_OPENROUTER_ACCOUNT ? null : body.openrouterAccount
+    if (body.claudePlan !== undefined) currentAgent.claudePlan = body.claudePlan || null
     // MODELUPGRADEHINT1216: the newer model is saved now, so the row stops offering it.
     if (currentAgent.newerModel && currentAgent.newerModel.id === newModel) { currentAgent.newerModel = null; renderNewerModelRow(currentAgent) }
     markFieldSaved(customModelInput)
