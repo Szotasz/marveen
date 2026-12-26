@@ -45,7 +45,7 @@ describe('the gate does not loosen: writes and other expansions stay denied', ()
     expect(decide(command)).toEqual(DENY_DB)
   })
   it('a variable in a substitution whose command is not a formatter is still not resolved (the read stays denied)', () => {
-    // python could write the database itself, stat is simply not on the list
+    // python could write the database itself, touch is simply not on the list
     expect(decide(`echo "$(python3 $S)"; sqlite3 ${D} "SELECT 1"`)).toEqual(DENY_DB)
     expect(decide(`echo "$(touch $X)"; sqlite3 ${D} "SELECT 1"`)).toEqual(DENY_DB)
   })
@@ -53,6 +53,7 @@ describe('the gate does not loosen: writes and other expansions stay denied', ()
   it('a read in a quoted substitution passes, a write there does not', () => {
     expect(decide(`echo "x: $(sqlite3 -readonly ${D} "SELECT count(*) FROM agent_messages")"`)).toEqual({ deny: false })
     expect(decide(`echo "$(stat -f %m $X)"; sqlite3 ${D} "SELECT 1"`)).toEqual({ deny: false })
+    expect(decide(`echo "x: $(sqlite3 ${D} "SELECT count(*) FROM agent_messages")"`)).toEqual(DENY_DB)
     expect(decide(`echo "x: $(sqlite3 ${D} "DELETE FROM approvals")"`)).toEqual(DENY_DB)
   })
   it('only a plain $NAME / ${NAME}: a parameter expansion with an operator is not resolved', () => {

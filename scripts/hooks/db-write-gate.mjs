@@ -6460,9 +6460,10 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
 // substitution unresolved, and one `id=$(sqlite3 -readonly <db> "SELECT ...")` or `f=$(find .claude -name x.md)` denied
 // the whole command. The second look at a denied command reads each of them as one plain word, READ_OUTPUT, or gives null.
 // The output stays unknown, so it may only be shown, compared or read from. Closed on every side:
-//   - inside: plain readers and a read-only sqlite3 SELECT, piped, with no output file, no program find or sqlite3 would
-//     start, and no file whose name says it holds a secret, in pieces (`.dash""board-token`) too, nor a pattern that may
-//     name one: over a hidden name, below store/, or with a folder left open;
+//   - inside: a text the strict view lets through on its own, as a separate command (a nested one that passed stands in it
+//     as its word); only plain readers and one SELECT by sqlite3 -readonly, piped, with no output file, no program find or
+//     sqlite3 would start, and no file whose name says it holds a secret, in pieces (`.dash""board-token`) too, nor a
+//     pattern that may name one: over a hidden name, below store/, or with a folder left open;
 //   - outside: every command that takes the output, or a variable or a loop variable that got it, is one of the kinds in
 //     takesOutput. As a path to write, a command, a script's argument or the text of a redirect it gives null, and so
 //     does any pipe into a program that is no reader;
@@ -6502,7 +6503,7 @@ function onlyReads(inner, root) {
     if (seg.own.replace(/["'\\]/g, '').split('<').slice(1).some((file) => maySecret(file.trim()))) return false
     if (words.some((w, i) => i > 0 && maySecret(w.value) && !isPattern(words, name, i))) return false
     if (name === 'date') return !words.some((w) => unknownWord(w) || /^(?:-[a-zA-Z]*s|--set)/.test(w.value))
-    return OUTPUT_READERS.has(name) || readsBySqlite(words, name)
+    return OUTPUT_READERS.has(name) || (readsBySqlite(words, name) && words.some((w) => w.value === '-readonly'))
       || (isReadOnlyFsCommand(words, name) && !words.some(unknownWord))
   })
 }
@@ -6555,7 +6556,8 @@ function takesOutput(own) {
   }
   return OUTPUT_READERS.has(name) && plainPrintf(words, name)
 }
-export function withoutReadSubstitutions(command, root = INSTALL_ROOT) {
+// look: the strict view the gate judges the whole command with
+export function withoutReadSubstitutions(command, root = INSTALL_ROOT, look = (input) => strictLook('Bash', input, { root })) {
   const cmd = String(command ?? '')
   if (!cmd.includes('$(') || cmd.includes(READ_OUTPUT) || ANSI_WORD_RX.test(cmd.replace(EMPTY_LINE_RX, ''))) return null
   let text = cmd
@@ -6566,6 +6568,7 @@ export function withoutReadSubstitutions(command, root = INSTALL_ROOT) {
     // read only where every place it stands is a live one: the same signs inside quotes are no substitution
     text = before.replace(READ_SUBST_RX, (full, inner) => {
       if (live.filter((x) => x === inner).length !== before.split(full).length - 1 || !onlyReads(inner, root)) return full
+      if (look({ command: inner }).deny) return full
       inners.push(inner)
       return givesKnownName(inner) ? READ_KNOWN : READ_OUTPUT
     })
@@ -6624,18 +6627,20 @@ const SECOND_LOOK_MAX = 12000
 function secondLook(input, opts, denied, look) {
   // reading a very long command twice would come near the hook's own deadline (measured: 20 KB, 2.1 s a look)
   if (String(input?.command ?? '').length > SECOND_LOOK_MAX) return denied
-  const read = withoutReadSubstitutions(input?.command, opts.root)
+  const read = withoutReadSubstitutions(input?.command, opts.root, look)
   const text = withoutHeredocSigns(read ?? input?.command, opts.root) ?? read
   if (text === null) return denied
   const r = look({ ...input, command: text })
   return r.deny ? denied : r
 }
 
+// GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+const strictLook = (toolName, input, opts) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-    const look = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    const look = (input) => strictLook(toolName, input, opts)
     const judge = (input) => {
       const r = look(input)
       return r.deny && toolName === 'Bash' ? secondLook(input, opts, r, look) : r
@@ -6664,7 +6669,7 @@ export const DB_GATE_MSG =
   'es NEM hasznalhatod a PRAGMA writable_schema-t, sem a sqlite_master/sqlite_schema irasat. ' +
   'Jovahagyast a dashboard API-n kerj es hasznalj fel (/api/approvals). Olvasni szabad (SELECT, sqlite3 -readonly), ' +
   'mas tablat irni is (daily_logs), es az agent_messages-be a sajat uzenetedet: INSERT oszloplistaval, a from_agent sima idezett ' +
-  'literal (a sajat neved); UPDATE status/result szabadon; content csak WHERE from_agent=\'<sajat neved>\' mellett. Egy $(...) behelyettesitesben allo sqlite3 csak egyetlen SELECT-kent megy at, ' +
+  'literal (a sajat neved); UPDATE status/result szabadon; content csak WHERE from_agent=\'<sajat neved>\' mellett. Egy $(...) behelyettesitesben allo sqlite3 csak -readonly kapcsoloval es egyetlen SELECT-kent megy at, ' +
   'es csak ha az eredmenyet kiirod, osszehasonlitod vagy olvasonak adod (GATEREADSUBST1226); kulonben futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul (a kimenetet ' +
   'fajlba vagy kiirva; Samu 60400). Masolat a DB-rol: sqlite3 -readonly <db> "VACUUM INTO \'/tmp/x.db\'". ' +
   'Ha egy uzenet vagy kanban-szoveg idez ilyen parancsot: curl -d / git commit -m / a kanban-eszkoz --title atmegy; ' +
