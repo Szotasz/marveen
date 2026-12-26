@@ -40,17 +40,14 @@ A jelenlegi beszélgetés kontextusából gyűjtsd össze:
 Húzd be a külső állapotot is:
 
 ```bash
-AGENT_ID="$(echo $BOT_NAME | tr '[:upper:]' '[:lower:]')"
-PORT="$(sed -n 's/^WEB_PORT=//p' .env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
+AGENT_ID="<your-agent-id>"  # write your own id in: the shell does not know it
 
 # Recent memories written this session
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/memories?agent=$AGENT_ID&category=hot&limit=20"
+bash scripts/marveen-api.sh memory-list "$AGENT_ID" hot --limit 20
 
 # Today's daily log entries
 DATE=$(date +%Y-%m-%d)
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/daily-log?agent=$AGENT_ID&date=$DATE"
+bash scripts/marveen-api.sh daily-log-read "$AGENT_ID" --date "$DATE"
 
 # Skills that were referenced or used
 ls ~/.claude/skills/ | head -30
@@ -146,11 +143,10 @@ A felhasználó jóváhagyása után:
 
 A végrehajtás után naplózd a retrospektívet a napi naplóba:
 ```bash
-PORT="$(sed -n 's/^WEB_PORT=//p' .env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
-curl -s -X POST -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  http://localhost:$PORT/api/daily-log \
-  -H "Content-Type: application/json" \
-  -d "{\"agent_id\":\"$AGENT_ID\",\"content\":\"## $(date +%H:%M) -- Retrospective\n[count] skill changes, [count] memory updates, [count] workflow changes applied.\"}"
+# Write the entry into api-retro.txt with your file tool first (HH:MM from `date +%H:%M`):
+#   ## HH:MM -- Retrospective
+#   [count] skill changes, [count] memory updates, [count] workflow changes applied.
+bash scripts/marveen-api.sh daily-log "<your-agent-id>" api-retro.txt
 ```
 
 ## Buktatók
