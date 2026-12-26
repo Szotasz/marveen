@@ -289,7 +289,7 @@ Tiltva marad: amit ugyanaz a parancs fajlba ir es le is futtat (bash F, source F
 
 ### Csak olvaso behelyettesites (GATEREADSUBST1226)
 
-Egy $(...), amiben csak olvaso parancs all (cat, grep, find -exec nelkul, egyetlen SELECT a sqlite3-ban), a masodik nezesben egy ismeretlen szo. Csak megjeleniteni, osszehasonlitani, vagy egy olvasonak atadni szabad, a scripts/marveen-api.sh-nak pedig a kartya azonositojakent. Ha az eredmeny irando utvonal, parancs, szkript-argumentum, atiranyitas celja vagy tartalma, vagy nem olvasoba csovezett szoveg, a tiltas marad. Titkot sejteto fajlnevnel (.env, token, credentials, .ssh) nincs masodik nezes, es 12 000 karakternel hosszabb parancsnal sincs. Kiut: futtasd az olvasast kulon parancsban, es a kiirt erteket ird be szo szerint.
+Egy $(...), amiben csak olvaso parancs all (cat, grep, find -exec nelkul, egyetlen SELECT a sqlite3-ban), a masodik nezesben egy ismeretlen szo. Csak megjeleniteni, osszehasonlitani, vagy egy olvasonak atadni szabad, a scripts/marveen-api.sh-nak pedig a kartya azonositojakent. Ha az eredmeny irando utvonal, parancs, szkript-argumentum, atiranyitas celja vagy tartalma, vagy nem olvasoba csovezett szoveg, a tiltas marad. Titkot sejteto fajlnevnel (.env, token, credentials, .ssh), es ilyet is lefedo helyettesito jelnel (rejtett nev, store/ alatt) nincs masodik nezes, es 12 000 karakternel hosszabb parancsnal sincs. Kiut: futtasd az olvasast kulon parancsban, es a kiirt erteket ird be szo szerint.
 
 ### ENVRELAXGATE1104
 

@@ -134,3 +134,32 @@ it('only the substitutions change', () => {
   expect(withoutReadSubstitutions(`echo _read_output_ $(grep "x" f.txt)`, root)).toBeNull()
   expect(withoutReadSubstitutions('echo hello', root)).toBeNull()
 })
+
+describe('a secret file under a pattern or in pieces', () => {
+  it.each([
+    'store/.dash*', 'store/.dashboard-t?ken', 'store/.dashboard-[t]oken', '.e*', '~/.ss*/config', 'store/.dash""board-to""ken', `store/.dashboard-'to'ken`,
+    'store/*', 'st*/.dash*', 's*/dash', 'store/.{dash,x}*', '.en""v',
+  ])('%s', (f) => {
+    expect(withoutReadSubstitutions(`t=$(cat ${f}); echo "$t"`, root)).toBeNull()
+    expect(withoutReadSubstitutions(`f=${f}; t=$(cat $f "x"); echo "$t"`, root)).toBeNull()
+    expect(withoutReadSubstitutions(`for f in ${f}; do t=$(cat $f "x"); echo "$t"; done`, root)).toBeNull()
+  })
+  it.each(['< .env', '<.e*', '0< .en""v', '< "a b"/.e*', '< store/.dash*', '< f.txt < .e*', "< '.en'v", '< .en\\v'])('read through a redirect: %s', (r) => {
+    expect(withoutReadSubstitutions(`t=$(cat ${r}); echo "$t"`, root)).toBeNull()
+    expect(withoutReadSubstitutions(`t=$(cat f.txt | grep "x" ${r}); echo "$t"`, root)).toBeNull()
+  })
+  it('a plain file read through a redirect is read', () => {
+    expect(withoutReadSubstitutions(`t=$(wc -l < f.txt); echo "$t"`, root)).toBe('t=_read_output_; echo "$t"')
+  })
+  it('a pattern after a cd into store', () => expect(withoutReadSubstitutions(`cd store; t=$(cat "a" *); echo "$t"`, root)).toBeNull())
+  it('grep takes the first word as a pattern, not the second', () => {
+    expect(withoutReadSubstitutions(`t=$(grep '.*x' f.txt); echo "$t"`, root)).not.toBeNull()
+    expect(withoutReadSubstitutions(`t=$(grep x .da*); echo "$t"`, root)).toBeNull()
+    expect(withoutReadSubstitutions(`t=$(grep -e x .da*); echo "$t"`, root)).toBeNull()
+    expect(withoutReadSubstitutions(`t=$(grep -f .da* f.txt); echo "$t"`, root)).toBeNull()
+  })
+  it('a pattern over plain files is read', () => {
+    expect(withoutReadSubstitutions(`t=$(ls /tmp/w/*.txt | tail -1); echo "$t"`, root)).toBe('t=_read_output_; echo "$t"')
+    expect(withoutReadSubstitutions(`t=$(find . -name '.x*' | head -1); echo "$t"`, root)).not.toBeNull()
+  })
+})
