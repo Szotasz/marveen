@@ -1342,7 +1342,16 @@ const FIRST_RUN_GATES: Array<{ kind: FirstRunGateKind; rx: RegExp }> = [
   // merely skip the answer (answerFirstRunGates reports 'unchanged'), it hands
   // the pane to the GENERIC blocking-menu recovery, which sends Escape -- and
   // on this dialog Escape IS "No, exit". A fresh install quit on startup.
-  { kind: 'trust', rx: /Do you trust the files in this folder\?|Yes, I trust this folder/ },
+  //
+  // TRUSTREPO1226: a THIRD wording, measured live on 2026-12-26 (Claude Code
+  // 2.1.353-2.1.358, every sub-agent of a git-checkout install). When the cwd
+  // sits inside a git repository the dialog asks about the REPOSITORY ROOT,
+  // not the folder: heading "Trust this repository?", option
+  // "Yes, I trust this repository", "No, exit" first and highlighted. Neither
+  // older string occurs in it, so the pane read as no gate, fell through to the
+  // generic blocking-menu recovery, and the dashboard respawned the agents
+  // every ~15 s for six days. Same anchor discipline: the option text.
+  { kind: 'trust', rx: /Do you trust the files in this folder\?|Yes, I trust this (?:folder|repository)/ },
   { kind: 'bypass-permissions', rx: /Bypass Permissions mode/ },
   { kind: 'login', rx: /Select login method/ },
   { kind: 'theme', rx: /Choose the text style/ },

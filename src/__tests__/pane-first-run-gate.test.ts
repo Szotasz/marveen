@@ -180,6 +180,36 @@ const TRUST_PANE_2_1_252 = [
   ' Enter to confirm · Esc to cancel',
 ].join('\n')
 
+// TRUSTREPO1226: the repository-root wording, captured live with tmux
+// capture-pane on 2026-12-26 from a parked sub-agent (Claude Code 2.1.358,
+// cwd agents/<name> inside a git checkout). The capture was filtered of blank
+// lines before it was saved, so the blank rows here are reinserted the way the
+// earlier captures place them; every non-blank line is verbatim except the
+// genericised path. Note the lower-case footer.
+const TRUST_PANE_REPO = [
+  '────────────────────────────────────────────────────────────────',
+  ' Trust this repository?',
+  '',
+  ' /home/gabor/marveen',
+  '',
+  ' Files here can run code without asking. Learn more',
+  '',
+  ' ❯ No, exit',
+  '   Yes, I trust this repository',
+  '',
+  ' enter to confirm · esc to cancel',
+].join('\n')
+
+// Negative control for the new anchor: an idle pane quoting it.
+const IDLE_WITH_REPO_QUOTE_PANE = [
+  ' A sub-agent a "Yes, I trust this repository" soron allt.',
+  '',
+  '──────────────────────────────────────────────────',
+  ' ❯ ',
+  '──────────────────────────────────────────────────',
+  '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+].join('\n')
+
 // A trust-shaped panel whose accept option is missing entirely: the layout is
 // not one we model, so the answer must be "send nothing".
 const TRUST_PANE_UNKNOWN_SHAPE = [
@@ -323,6 +353,20 @@ describe('first-run gate wiring contracts', () => {
     expect(launchIdx).toBeGreaterThan(0)
     // The stamp must happen BEFORE the tmux session is spawned.
     expect(launchIdx).toBeGreaterThan(stampIdx)
+  })
+})
+
+describe('repository-root trust dialog (TRUSTREPO1226)', () => {
+  it('classifies the "Trust this repository?" dialog as the trust gate', () => {
+    expect(detectsFirstRunGate(TRUST_PANE_REPO)).toBe('trust')
+  })
+
+  it('does NOT flag an idle pane quoting the repository option text', () => {
+    expect(detectsFirstRunGate(IDLE_WITH_REPO_QUOTE_PANE)).toBeNull()
+  })
+
+  it('moves off the highlighted "No, exit" onto the accept row', () => {
+    expect(firstRunAcceptKeys(TRUST_PANE_REPO)).toEqual(['Down', 'Enter'])
   })
 })
 
