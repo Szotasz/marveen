@@ -1468,12 +1468,12 @@ function anyDepthRel(W, n, fits) {
 // DLGATEHOLES1223: `${n:-A}`, `${n:=A}`, `${n+A}`: the word may be A, with what stands around it
 // DBGATEOPERAND1226 (Revizor k868 B1-B3): expansions are read inside out, in one pass over the text. An expansion with an
 // operand (`-`, `=`, `+`, with or without `:`, after a name, an index or a zsh flag group of any length) gives its word;
-// any other expansion inside an expansion gives `fill` ('' in the text search; CUT_SUBST, any text, in classifyWord,
-// which exprMayName judges: the closed side); an outermost expansion without an operand stays as it is, and so does
+// any other expansion inside an expansion gives `fill` ('' for a copy's landing; CUT_SUBST, any text, which exprMayName
+// judges: the closed side, in classifyWord and the text search); an outermost expansion without an operand stays as it is, and so does
 // an expansion with no closing brace. So `${V1-${V0-st}}ore` and `${X-s${Z}t}ore` read `store`; a zsh name that is an
 // expansion (`${${X}:-st}ore`) reads `${:-st}ore` and is judged by the expansion rules.
 const OPERAND_BODY_RX = /^(?:\([^)]*\))?[=~^#]*\w+(?:\[[^\]]*\])?:{0,2}[-+=]([\s\S]*)$/
-function resolveOperands(text, fill) {
+function resolveOperands(text, fill, other) {
   const s = String(text)
   if (!s.includes('${')) return s
   const out = ['']
@@ -1482,7 +1482,8 @@ function resolveOperands(text, fill) {
     if (s[i] === '}' && out.length > 1) {
       const body = out.pop()
       const o = OPERAND_BODY_RX.exec(body)
-      out[out.length - 1] += o ? o[1] : out.length > 1 ? fill : '${' + body + '}'
+      const r = o ? null : other?.(body)
+      out[out.length - 1] += o ? o[1] : r != null ? r : out.length > 1 ? fill : '${' + body + '}'
       continue
     }
     out[out.length - 1] += s[i]
@@ -1491,12 +1492,97 @@ function resolveOperands(text, fill) {
   for (let k = 1; k < out.length; k++) r += '${' + out[k]
   return r
 }
-// DBGATEOPERAND1226: the text with every such expansion written as its own word, or '' when it holds none
-const operandText = (text) => { const t = resolveOperands(text, ''); return t !== String(text) ? t : '' }
+// DBGATEOPERAND1226 (Revizor k868b B4, B5): the closed readings of a text. (1) Every operand expansion is its word, and
+// every expansion inside an expansion is any text (CUT_SUBST). (2) A changing expansion of a variable the command sets to a literal
+// (`P=stXre/autonomy-config.json; cp x <R>/${P/X/o}`) is read from that literal without working the change out: a pattern
+// change or trim (`/`, `//`, `/#`, `/%`, `#`, `##`, `%`, `%%`) breaks the literal at every place its plain pattern stands
+// and puts any text there, and the plain replacement too (a pattern with a glob, a quote, an escape or an expansion: any
+// text before the literal's shortest named tail and after its shortest named head, and the replacement amid any text); a case
+// change reads the literal as it is, in lower and in upper case; a substring reads every tail of it (from at most the
+// 64th character), or the one slice its literal numbers give; an indirect `${!Q}` reads the literal of the variable Q
+// names; any other change of such a variable is any text. Returns the texts that differ from the given one.
+const LIT_ASSIGN_RX = /(?:^|[;&|\s(])([A-Za-z_]\w*)=(?:'([^']*)'|"([^"\\$`]*)"|([^\s;&|'"$`()<>\\]+))/g
+function literalAssignments(cmd) {
+  const lits = new Map()
+  for (const m of String(cmd).matchAll(LIT_ASSIGN_RX)) lits.set(m[1], m[2] ?? m[3] ?? m[4])
+  return lits
+}
+const PLAIN_PATTERN_RX = /^[^*?[\]\\'"$`{}]+$/
+function changedReadings(body, lits) {
+  let m = /^!([A-Za-z_]\w*)$/.exec(body)
+  if (m) return lits.has(m[1]) ? [lits.has(lits.get(m[1])) ? lits.get(lits.get(m[1])) : CUT_SUBST] : null
+  m = /^([A-Za-z_]\w*)([\s\S]+)$/.exec(body)
+  if (!m || !lits.has(m[1])) return null
+  const v = lits.get(m[1])
+  const op = m[2]
+  // a pattern this gate does not read (a glob, a quote, an escape, an expansion) may change any stretch: any text before
+  // the literal's shortest tail and after its shortest head that hold a letter or a digit (the widest such readings), and
+  // a plain replacement between any texts
+  const tail = /[A-Za-z0-9][^A-Za-z0-9]*$/.exec(v)?.[0]
+  const head = /^[^A-Za-z0-9]*[A-Za-z0-9]/.exec(v)?.[0]
+  const anyStretch = (to) => [CUT_SUBST, ...(tail ? [CUT_SUBST + tail] : []), ...(head ? [head + CUT_SUBST] : []),
+    ...(to && PLAIN_PATTERN_RX.test(to) ? [CUT_SUBST + to + CUT_SUBST] : [])]
+  // a plain pattern: any text where it stands, and a plain replacement there too (every place, and the first one)
+  const broken = (pat, to) => (!PLAIN_PATTERN_RX.test(pat) ? anyStretch(to) : !v.includes(pat) ? [v]
+    : [v.split(pat).join(CUT_SUBST), ...(to != null && (to === '' || PLAIN_PATTERN_RX.test(to)) ? [v.split(pat).join(to), v.replace(pat, to)] : [])])
+  let o = /^\/[#%/]?((?:[^/\\]|\\.)*)(?:\/([\s\S]*))?$/.exec(op)
+  if (o) return broken(o[1], o[2] ?? '')
+  o = /^(?:##?|%%?)([\s\S]*)$/.exec(op)
+  if (o) return broken(o[1], null)
+  if (/^(?:\^\^?|,,?|~~?)$/.test(op)) return [v, v.toLowerCase(), v.toUpperCase()]
+  o = /^:\s*(-?\d+)(?:\s*:\s*(-?\d+))?$/.exec(op)
+  if (o) {
+    const a = Number(o[1]) < 0 ? Math.max(0, v.length + Number(o[1])) : Number(o[1])
+    const e = o[2] == null ? v.length : Number(o[2]) < 0 ? v.length + Number(o[2]) : a + Number(o[2])
+    return [v.slice(a, e)]
+  }
+  if (/^:/.test(op)) return Array.from({ length: Math.min(v.length, 64) + 1 }, (_x, i) => v.slice(i))
+  if (/^@[A-Za-z]$/.test(op)) return [v]
+  return [CUT_SUBST]
+}
+// the words of a text that hold an expansion: split at a blank or a shell operator outside every `${...}`
+function expansionWords(text) {
+  const words = []
+  let cur = ''
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '$' && text[i + 1] === '{') { depth++; cur += '${'; i++; continue }
+    if (ch === '}' && depth > 0) depth--
+    else if (depth === 0 && /[\s;&|<>()]/.test(ch)) { if (cur.includes('${')) words.push(cur); cur = ''; continue }
+    cur += ch
+  }
+  if (cur.includes('${')) words.push(cur)
+  return words
+}
+// Per word, so the work grows with the text, not with the text times the readings: the k-th text holds every word's
+// k-th reading, one per line (a word with fewer readings only in the texts its readings reach).
+function closedReadings(text, lits) {
+  const t = String(text)
+  if (!t.includes('${')) return []
+  const per = expansionWords(t).map((w) => {
+    const out = new Set([resolveOperands(w, CUT_SUBST)])
+    if (lits?.size) {
+      let most = 1
+      for (let k = 0; k < most && k < 130; k++) {
+        out.add(resolveOperands(w, CUT_SUBST, (body) => {
+          const r = changedReadings(body, lits)
+          if (!r) return null
+          most = Math.max(most, r.length)
+          return r[Math.min(k, r.length - 1)]
+        }))
+      }
+    }
+    out.delete(w)
+    return [...out]
+  }).filter((r) => r.length)
+  const most = Math.max(0, ...per.map((r) => r.length))
+  return Array.from({ length: most }, (_x, k) => per.filter((r) => k < r.length).map((r) => r[k]).join('\n'))
+}
 export function classifyWord(word, ctx, why) {
-  // DBGATEOPERAND1226: an expansion inside an expansion is read as any text (CUT_SUBST), the closed side
-  const given = resolveOperands(word, CUT_SUBST)
-  if (given !== String(word)) {
+  // DBGATEOPERAND1226: an expansion inside an expansion is read as any text (CUT_SUBST), the closed side, and a changing
+  // expansion of a variable the command sets to a literal is read from that literal (closedReadings)
+  for (const given of closedReadings(word, ctx.literals)) {
     const c = classifyWord(given, ctx, why)
     if (c && c !== 'ancestor') return c
   }
@@ -4616,10 +4702,11 @@ export function installFileDeny(command, opts = {}) {
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative
   // word lands elsewhere, so a command that changes directory always goes on to the segments, which follow the cwd.
   // DBGATEOPERAND1226 (Revizor k867, Marveen 20205): a `${X-word}` / `${X:=word}` / `${X+word}` expansion gives its word as
-  // the value when X is unset (or set); classifyWord already reads a word so (resolveOperands), the text search reads the
-  // command so too, else `D=${X-st}ore/<protected>; python3 s.py "$D"` names nothing in its raw text and leaves here
-  const operands = operandText(cmd)
-  if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !(operands && hitsIn(operands, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
+  // the value when X is unset (or set); classifyWord reads a word so, and the text search reads the command so too
+  // (closedReadings, k868b), else `D=${X-st}ore/<protected>; python3 s.py "$D"` names nothing in its raw text and leaves here
+  ctx.literals = literalAssignments(cmd)
+  const closedHit = (text) => closedReadings(text, ctx.literals).some((r) => hitsIn(r, ctx).length)
+  if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !closedHit(cmd) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
   // GATESCRIPTARG1111: a python/node script-file run is no re-shelling program for its quoted arguments (reShellText)
   ctx.reShell = reShellsText(reShellText(cmd, ctx.root))
@@ -5003,7 +5090,7 @@ export function installFileDeny(command, opts = {}) {
   const both = (fn) => fn() || atAlt(fn)
   const hitsOne = (text) => [...hitsIn(text, ctx), ...(atAlt(() => hitsIn(text, ctx)) ?? [])]
   // DBGATEOPERAND1226: every text search here also reads the expansions' own words (`${X-st}ore` as `store`), as the fast path does
-  const hitsBoth = (text) => { const o = operandText(text); return o ? [...hitsOne(text), ...hitsOne(o)] : hitsOne(text) }
+  const hitsBoth = (text) => [...hitsOne(text), ...closedReadings(text, ctx.literals).flatMap((r) => hitsOne(r))]
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0

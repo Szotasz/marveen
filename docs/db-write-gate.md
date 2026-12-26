@@ -125,9 +125,13 @@ it reads a single word. Before, a protected name split between the operand and t
 (`D=${X-st}ore/autonomy-config.json; python3 s.py "$D"`) named nothing in the raw text and passed; a copy onto the same
 word was already denied.
 Expansions are read inside out (Revizor k868): an operand expansion inside another gives its word
-(`${V1-${V0-st}}ore` reads `store`), and any other expansion inside one is read as empty in the text search and as any
-text in the word rules, the closed side (`${X-s${Z}t}ore`, `${X-${P/X/o}}`). A zsh flag group of any length counts as
-part of the name. A read of a protected file through such a nested expansion is denied too (stated limit).
+(`${V1-${V0-st}}ore` reads `store`), and any other expansion inside one is read as any text, the closed side, in the
+word rules and in the text search alike (`${X-s${Z}t}ore`, `${X-${P/X/o}}`). A zsh flag group of any length counts as
+part of the name. A changing expansion of a variable the command sets to a literal (`P=stXre/autonomy-config.json;
+cp x <R>/${P/X/o}`, k868b B5) is read from that literal without working the change out: a plain pattern of a change or
+trim breaks the literal and stands for any text; a glob pattern may change any stretch; a case change is read in both
+cases; a substring reads the literal's tails or its literal slice; `${!Q}` reads the literal of the variable Q names.
+A read of a protected file through such an expansion is denied too (stated limit, the closed side).
 
 The caller's own script (a path or a `.sh` name) is no own code when the same command made that program. That covers
 a copy, a link, `install`, `tee`, or a redirect of another file's content such as `cat /bin/sh > m`. Its run is judged
