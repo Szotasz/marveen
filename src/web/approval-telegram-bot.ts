@@ -36,6 +36,7 @@ import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
+import { verifiedEgressDomainSpec, renderEgressDomain, egressDomainOutcome, EGRESS_DOMAIN_CATEGORY } from './egress-domain-approval.js'
 import { getApproval } from '../db.js'
 import { SCHEDULE_CHANGE_CATEGORY, verifiedScheduleChangeText, scheduleChangeOutcome } from './schedule-change-approval.js'
 import type { ApprovalLang } from './approval-texts.js'
@@ -163,6 +164,13 @@ const T = {
       rejected: 'Elutasítva. Az ütemezés nem változik.',
       notApplied: (outcome: string | null) => `Jóváhagyva, de a módosítás NEM lett alkalmazva (${outcome ?? 'nincs eredmény'}). A főágens értesítést kapott: nézd meg a feladatot.`,
     },
+    egressTitle: (id: string) => `Jóváhagyás kell: kimenő domain engedélyezése (${id})`,
+    egressTooLong: (id: string) => `Jóváhagyás kell: kimenő domain engedélyezése (${id}). A kérés túl hosszú egy Telegram-üzenethez, ezért csak a dashboardon dönthető el.`,
+    egressResult: {
+      approved: 'Jóváhagyva. A domainek felkerültek mindkét listára (WebFetch és Bash-curl).',
+      rejected: 'Elutasítva. Egyik lista sem változik.',
+      notApplied: (outcome: string) => `Jóváhagyva, de a domaineket a szerver NEM írta be (${outcome}). Nézd meg a dashboardon.`,
+    },
   },
   en: {
     approve: 'Approve', reject: 'Reject',
@@ -190,6 +198,13 @@ const T = {
       approved: 'Approved. The change is applied to the schedule as the approved text says.',
       rejected: 'Rejected. The schedule does not change.',
       notApplied: (outcome: string | null) => `Approved, but the change was NOT applied (${outcome ?? 'no outcome'}). The main agent was told: check the task.`,
+    },
+    egressTitle: (id: string) => `Approval needed: open outbound domains (${id})`,
+    egressTooLong: (id: string) => `Approval needed: open outbound domains (${id}). The request is too long for one Telegram message, so it can be decided on the dashboard only.`,
+    egressResult: {
+      approved: 'Approved. The domains are in both lists now (WebFetch and Bash curl).',
+      rejected: 'Rejected. Neither list changes.',
+      notApplied: (outcome: string) => `Approved, but the server did NOT write the domains (${outcome}). Check the dashboard.`,
     },
   },
 } as const
@@ -225,6 +240,14 @@ function verifiedPostText(approval: Approval, lang: ApprovalLang): { text: strin
     const body = verifiedScheduleChangeText(approval)
     return body ? { text: `${t.scheduleTitle(approval.id, approval.agent_id)}\n\n${body}\n\n${t.footer}`, tooLong: t.scheduleTooLong(approval.id) } : null
   }
+  if (approval.category === EGRESS_DOMAIN_CATEGORY) {
+    // EGRESSDOMAINAPPROVE1206: the stored request, only while it still hashes to the approval
+    const spec = verifiedEgressDomainSpec(approval)
+    return spec ? {
+      text: `${t.egressTitle(approval.id)}\n\n${renderEgressDomain(spec, approval.content_hash, lang)}\n\n${t.footer}`,
+      tooLong: t.egressTooLong(approval.id),
+    } : null
+  }
   return null
 }
 
@@ -239,7 +262,7 @@ function isConnectPhaseError(err: unknown): boolean {
  *  says why it did not go out. */
 export async function postApprovalToTelegramBot(approval: Approval, lang: ApprovalLang, deps: TelegramApprovalDeps): Promise<TelegramPostOutcome> {
   try {
-    if (approval.category !== 'agent_create' && approval.category !== 'email_send' && approval.category !== SCHEDULE_CHANGE_CATEGORY) return 'not_supported'
+    if (approval.category !== 'agent_create' && approval.category !== 'email_send' && approval.category !== SCHEDULE_CHANGE_CATEGORY && approval.category !== EGRESS_DOMAIN_CATEGORY) return 'not_supported'
     const route = telegramApprovalRoute(deps)
     if (!route.ok) {
       reportSetupError(route, deps)
@@ -352,7 +375,7 @@ export async function handleTelegramUpdate(u: Update, ctx: { token: string; owne
   if (given.length !== want.length || !timingSafeEqual(given, want)) { answer(t.result.refused); return 'nonce_mismatch' }
   const status = match[1] === 'a' ? 'approved' as const : 'rejected' as const
   const d = decideApprovalFromTelegram({ approvalId: post.approval_id, status, updateId: u.update_id, ownerUserId: ctx.owner })
-  // EMAILTGBOT1201, SCHEDBOT1220: the outcome in the words of the request's category
+  // EMAILTGBOT1201, SCHEDBOT1220, EGRESSDOMAINAPPROVE1206: the outcome in the words of the request's category
   const category = (d.approval ?? getApproval(post.approval_id))?.category
   // the consumer ran inside the decision: an approved change it did not apply is no success (as on the dashboard)
   const scheduleWord = (): string => {
@@ -360,7 +383,12 @@ export async function handleTelegramUpdate(u: Update, ctx: { token: string; owne
     const outcome = scheduleChangeOutcome(post.approval_id)
     return outcome === 'applied' ? t.scheduleResult.approved : t.scheduleResult.notApplied(outcome)
   }
-  const word = d.outcome === 'decided' ? (category === 'email_send' ? t.emailResult[status] : category === SCHEDULE_CHANGE_CATEGORY ? scheduleWord() : t.result[status])
+  const egressWord = (): string => {
+    if (status === 'rejected') return t.egressResult.rejected
+    const outcome = egressDomainOutcome(post.approval_id)
+    return outcome === 'applied' ? t.egressResult.approved : t.egressResult.notApplied(outcome ?? 'no outcome')
+  }
+  const word = d.outcome === 'decided' ? (category === 'email_send' ? t.emailResult[status] : category === SCHEDULE_CHANGE_CATEGORY ? scheduleWord() : category === EGRESS_DOMAIN_CATEGORY ? egressWord() : t.result[status])
     : d.outcome === 'post_already_used' || d.outcome === 'update_already_used' ? t.result.used
     : t.result[d.outcome]
   answer(word)

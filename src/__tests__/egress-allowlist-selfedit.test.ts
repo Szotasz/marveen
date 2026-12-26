@@ -389,7 +389,8 @@ describe('baseline: the dashboard actually runs it (binding lock)', () => {
     // same branch as the reader watcher: right after it, before the branch logs its patches
     expect(call).toBeGreaterThan(reader)
     expect(src.slice(reader, call)).not.toMatch(/^\s*\}/m) // no block closes in between
-    expect(src.slice(call, call + 80)).toContain('watchEgressAllowlistBaseline(STORE_DIR, queueAllowlistReport)')
+    // EGRESSDOMAINAPPROVE1206: the owner-approved egress_domain write is the one quiet transition
+    expect(src.slice(call, call + 120)).toContain('watchEgressAllowlistBaseline(STORE_DIR, queueAllowlistReport, 5000, approvedAllowlistChange)')
   })
 })
 
