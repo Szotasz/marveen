@@ -6430,10 +6430,104 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
   return out === cmd ? null : out
 }
 
-// The second look at a denied Bash command (GATEHEREDOCTEXT1226). It can only let through what passes every rule above in
+// GATEREADSUBST1226: `$(...)` that only reads. With quotes or a protected directory in it, the segment reader leaves such a
+// substitution unresolved, and one `id=$(sqlite3 -readonly <db> "SELECT ...")` or `f=$(find .claude -name x.md)` denied
+// the whole command. The second look at a denied command reads each of them as one plain word, READ_OUTPUT, or gives null.
+// The output stays unknown, so it may only be shown, compared or read from. Closed on every side:
+//   - inside: plain readers and a read-only sqlite3 SELECT, piped, with no output file, no program find or sqlite3 would
+//     start, and no file whose name says it holds a secret;
+//   - outside: every command that takes the output, or a variable or a loop variable that got it, is one of the kinds in
+//     takesOutput. As a path to write, a command, a script's argument or the text of a redirect it gives null, and so
+//     does any pipe into a program that is no reader.
+const READ_OUTPUT = '_read_output_'
+const READ_SUBST_RX = /\$\((?!\()((?:'[^'\n]*'|"(?:(?!\$\()[^"`\\\n])*"|2>&1|[^()'"`\\#\n;&])*)\)/g
+const SECRET_FILE_RX = /\.env\b|token|credential|secret|passw|vault|\.ssh\b|\.gnupg\b|\.aws\b|\.key\b|\.pem\b|\bid_(?:rsa|ed25519)\b/i
+// Readers with no option that writes or runs, so an unknown word may stand among their arguments.
+const OUTPUT_READERS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'jq', 'wc', 'ls', 'stat', 'sha256sum', 'sha1sum', 'md5sum',
+  'diff', 'cmp', 'echo', 'printf', 'readlink', 'realpath', 'basename', 'dirname', 'du', 'cut', 'tr', 'nl', 'seq', 'sleep'])
+const COMPARE_LEAD_RX = /^(?:(?:do|then|else|elif|if|while|until|!|\{)\s+)+/
+const CASE_ARM_RX = /^[\w*?.-]+\)(?:\s*(?:break|continue|true))?$/ // the end of `case $x in a|b) break`: its bar is no pipe
+const filesOnly = (words) => !words.redirects.some((r) => r.value !== '/dev/null')
+const unknownWord = (w) => w.dollar || w.dqDollar || w.value.includes(READ_OUTPUT)
+const plainPrintf = (words, name) => name !== 'printf' || (!!words[1] && !unknownWord(words[1]) && !words[1].value.startsWith('-'))
+function onlyReads(inner, root) {
+  if (SECRET_FILE_RX.test(inner)) return false
+  const segs = shellSegments(inner, { surface: 'security', projectRoot: root })
+  return !!segs?.length && segs.every((seg) => {
+    const words = seg.bodies.length || !/^\|?$/.test(seg.sep) ? null : shellWords(seg.own)
+    if (!words?.length || !filesOnly(words)) return false
+    const name = commandName(words)
+    if (name === 'date') return !words.some((w) => unknownWord(w) || /^(?:-[a-zA-Z]*s|--set)/.test(w.value))
+    return OUTPUT_READERS.has(name) || readsBySqlite(words, name)
+      || (isReadOnlyFsCommand(words, name) && !words.some(unknownWord))
+  })
+}
+const everyLive = (text) => liveSubstitutions(text).flatMap((inner) => [inner, ...everyLive(inner)])
+// May this command take the output? [own] holds it, or a variable that did.
+function takesOutput(own) {
+  if (/^case\s+"?(?:\$\w+|\$\{\w+\}|_read_output_)"?\s+in(?:\s[^$`]*)?$/.test(own)) return true
+  const words = shellWords(own)
+  if (!words?.length || !filesOnly(words) || /\$\{\w+(?:\[|:?=)/.test(own)) return false
+  const loop = /^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own)
+  if (loop) return !STARTUP_VARS.has(loop[1]) && !STEERING_VAR_RX.test(loop[1])
+  if (setsPlainVar(words)) return true
+  const name = commandName(words)
+  // [[ ]] reads the operands of a number test as arithmetic, which can run a command; -v takes a name
+  if (['[', 'test', '[['].includes(name)) return !words.some((w) => /^-(?:v|R)$/.test(w.value) || (name === '[[' && /^-(?:eq|ne|[lg][te])$/.test(w.value)))
+  if (SHELL_FILE_NAMES.has(name)) {
+    // the fleet's API helper, and there only as the card's id: the last word may be a file it empties after sending
+    return MARVEEN_API_RX.test(words[1]?.value ?? '') && /^kanban-(?:comment|move|assign)$/.test(words[2]?.value ?? '')
+      && words.length > 4 && !words.some((w, i) => i !== 3 && unknownWord(w)) && !words[3].dollar
+  }
+  return OUTPUT_READERS.has(name) && plainPrintf(words, name)
+}
+export function withoutReadSubstitutions(command, root = INSTALL_ROOT) {
+  const cmd = String(command ?? '')
+  if (!cmd.includes('$(') || cmd.includes(READ_OUTPUT)) return null
+  let text = cmd
+  for (let depth = 0, before = ''; depth < 4 && text !== before; depth++) {
+    before = text
+    const live = everyLive(before)
+    // read only where every place it stands is a live one: the same signs inside quotes are no substitution
+    text = before.replace(READ_SUBST_RX, (full, inner) =>
+      (live.filter((x) => x === inner).length === before.split(full).length - 1 && onlyReads(inner, root) ? READ_OUTPUT : full))
+  }
+  if (text === cmd) return null
+  const segs = shellSegments(text, { surface: 'security', projectRoot: root })?.map((s) => ({ ...s, own: s.own.replace(COMPARE_LEAD_RX, '') }))
+  if (!segs) return null
+  const names = new Set()
+  const holds = (s) => s.includes(READ_OUTPUT) || [...names].some((n) => new RegExp(`\\$(?:\\{[#!]?)?${n}(?!\\w)`).test(s))
+  for (let size = -1; size !== names.size;) {
+    size = names.size
+    for (const { own } of segs) {
+      const name = holds(own) && (/^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own) ?? ASSIGN_RX.exec(own))?.[1]
+      if (name) names.add(name)
+    }
+  }
+  const ok = segs.every(({ own, bodies }, i) => {
+    // a function or an alias can take a reader's name, exec moves the output, $_ and ${!x} reach it by another name
+    if (/\(\)|>\(|\$\(\(|\$\[|^\(\(|\$\{?_(?!\w)|\$\{!/.test(own) || /^(?:function|alias|exec|enable|hash|coproc)\b/.test(own)) return false
+    if (/^(?:done|fi|esac|\}|\))\s*[<>&\d]/.test(own)) return false
+    if (/^\|&?$/.test(segs[i - 1]?.sep ?? '') && !CASE_ARM_RX.test(own)) {
+      const words = shellWords(own)
+      const name = words?.length ? commandName(words) : ''
+      if (!words || !filesOnly(words) || !(OUTPUT_READERS.has(name) || isReadOnlyFsCommand(words, name))) return false
+    }
+    // a git target in a variable is read as its literal only in a command without a substitution; that stays so
+    if (/(?<![\w.-])git\s/.test(own) && own.includes('$')) return false
+    return !bodies.some(holds) && (!holds(own) || takesOutput(own))
+  })
+  return ok ? text : null
+}
+
+// The second look at a denied Bash command (GATEHEREDOCTEXT1226, GATEREADSUBST1226). It can only let through what passes every rule above in
 // its rewritten form; a command that passes as written is never rewritten.
+const SECOND_LOOK_MAX = 12000
 function secondLook(input, opts, denied, look) {
-  const text = withoutHeredocSigns(input?.command, opts.root)
+  // reading a very long command twice would come near the hook's own deadline (measured: 20 KB, 2.1 s a look)
+  if (String(input?.command ?? '').length > SECOND_LOOK_MAX) return denied
+  const read = withoutReadSubstitutions(input?.command, opts.root)
+  const text = withoutHeredocSigns(read ?? input?.command, opts.root) ?? read
   if (text === null) return denied
   const r = look({ ...input, command: text })
   return r.deny ? denied : r
@@ -6472,8 +6566,8 @@ export const DB_GATE_MSG =
   'es NEM hasznalhatod a PRAGMA writable_schema-t, sem a sqlite_master/sqlite_schema irasat. ' +
   'Jovahagyast a dashboard API-n kerj es hasznalj fel (/api/approvals). Olvasni szabad (SELECT, sqlite3 -readonly), ' +
   'mas tablat irni is (daily_logs), es az agent_messages-be a sajat uzenetedet: INSERT oszloplistaval, a from_agent sima idezett ' +
-  'literal (a sajat neved); UPDATE status/result szabadon; content csak WHERE from_agent=\'<sajat neved>\' mellett. Egy $(...) behelyettesitesben allo sqlite3-at (idezojellel benne) ' +
-  'viszont a kapu nem olvassa, es tiltja: futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul (a kimenetet ' +
+  'literal (a sajat neved); UPDATE status/result szabadon; content csak WHERE from_agent=\'<sajat neved>\' mellett. Egy $(...) behelyettesitesben allo sqlite3 csak egyetlen SELECT-kent megy at, ' +
+  'es csak ha az eredmenyet kiirod, osszehasonlitod vagy olvasonak adod (GATEREADSUBST1226); kulonben futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul (a kimenetet ' +
   'fajlba vagy kiirva; Samu 60400). Masolat a DB-rol: sqlite3 -readonly <db> "VACUUM INTO \'/tmp/x.db\'". ' +
   'Ha egy uzenet vagy kanban-szoveg idez ilyen parancsot: curl -d / git commit -m / a kanban-eszkoz --title atmegy; ' +
   'egy fajlba irt szoveg is atmegy, KIVEVE ha ugyanaz a parancs utana futtatja vagy a sqlite3-ba tolja ' +
