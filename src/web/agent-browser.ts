@@ -15,8 +15,9 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
-import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
-import { AGENTS_BASE_DIR, listAgentNames, readJsonObjectForWrite } from './agent-config.js'
+import { atomicWriteFileSync } from './atomic-write.js'
+import { readAgentMcpFile, writeAgentMcpFile } from './agent-mcp-file.js'
+import { AGENTS_BASE_DIR, listAgentNames } from './agent-config.js'
 import { agentsWithWebLogins } from './vault-web-logins.js'
 
 export const AGENT_BROWSER_MCP_NAME = 'marveen-browser'
@@ -218,16 +219,21 @@ export function agentBrowserMcpConfig(agent: string, port: number): { command: s
 
 /**
  * Every sub-agent some web login allows gets the marveen-browser entry in its .mcp.json; every other one loses it.
- * The agent sees a change at its next start. Returns the agents whose file changed.
+ * The agent sees a change at its next start. Returns the agents whose file changed; `notSaved` gets a line for each agent
+ * that was left out: which one and why.
  */
-export async function syncAgentBrowserMcp(): Promise<string[]> {
+export async function syncAgentBrowserMcp(notSaved: string[] = []): Promise<string[]> {
   const wanted = new Set(agentsWithWebLogins())
   const changed: string[] = []
   for (const agent of listAgentNames()) {
     const mcpPath = join(AGENTS_BASE_DIR, agent, '.mcp.json')
     if (!existsSync(join(AGENTS_BASE_DIR, agent))) continue
     let cfg: Record<string, unknown>
-    try { cfg = readJsonObjectForWrite(mcpPath) } catch { continue }
+    try { cfg = readAgentMcpFile(mcpPath) } catch (err) {
+      logger.warn({ err, agent }, 'agent browser: the MCP list cannot be used, its entry was not changed')
+      notSaved.push((err as Error).message)
+      continue
+    }
     const servers = (cfg.mcpServers && typeof cfg.mcpServers === 'object' ? cfg.mcpServers : {}) as Record<string, unknown>
     const has = Object.prototype.hasOwnProperty.call(servers, AGENT_BROWSER_MCP_NAME)
     if (wanted.has(agent)) {
@@ -239,7 +245,13 @@ export async function syncAgentBrowserMcp(): Promise<string[]> {
       const { [AGENT_BROWSER_MCP_NAME]: _gone, ...rest } = servers
       cfg.mcpServers = rest
     }
-    writeMcpJsonFile(mcpPath, JSON.stringify(cfg, null, 2))
+    try {
+      writeAgentMcpFile(mcpPath, JSON.stringify(cfg, null, 2))
+    } catch (err) {
+      logger.warn({ err, agent }, 'agent browser: the MCP entry was not saved')
+      notSaved.push((err as Error).message)
+      continue
+    }
     changed.push(agent)
   }
   return changed

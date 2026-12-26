@@ -36,7 +36,7 @@ vi.mock('../web/vault.js', () => ({
   listSecrets: () => [...h.secrets.entries()].map(([id, s]) => ({ id, label: s.label, createdAt: '2026-10-01', updatedAt: '2026-10-02', value: s.value })),
   setSecret: (id: string, label: string, value: string) => { h.secrets.set(id, { label, value }) },
 }))
-vi.mock('../web/vault-bindings.js', () => ({ syncSecret: () => ({ updated: 0 }) }))
+vi.mock('../web/vault-bindings.js', () => ({ syncSecret: () => ({ updated: 0, errors: [] }) }))
 vi.mock('../notify.js', () => ({ notifySecurityEvent: async (t: string) => { h.notified.push(t) } }))
 
 async function recordForward(handler: string, ctx: any): Promise<boolean> {

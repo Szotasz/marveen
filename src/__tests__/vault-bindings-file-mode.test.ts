@@ -13,16 +13,13 @@ const vaultBindingsSrc = join(here, '..', 'web', 'vault-bindings.ts')
 // files (for the user target this IS ~/.claude.json). atomicWriteFileSync
 // renames a fresh tmp file over the target, so WITHOUT an explicit mode the
 // result inherits the umask (0644) and silently loosens a 0600 credential file
-// to group/other-readable. Every write of target.mcpFilePath must pin 0600.
-describe('VAULTMODE818: vault-bindings pins 0600 on credential-bearing writes', () => {
-  it('every atomicWriteFileSync(target.mcpFilePath, ...) passes mode 0o600', () => {
+// to group/other-readable. Every write of target.mcpFilePath goes through
+// writeAgentMcpFile, which pins the mode (agent-mcp-file.test.ts measures it).
+describe('VAULTMODE818: vault-bindings pins the mode on credential-bearing writes', () => {
+  it('target.mcpFilePath is written only through writeAgentMcpFile', () => {
     const src = readFileSync(vaultBindingsSrc, 'utf8')
-    // Each such write is a single line; the credential-file write must pin 0600.
-    const lines = src.split('\n').filter(l => l.includes('atomicWriteFileSync(target.mcpFilePath'))
-    expect(lines.length).toBeGreaterThan(0)
-    for (const line of lines) {
-      expect(line, `credential-file write must set 0600:\n${line}`).toMatch(/mode:\s*0o600/)
-    }
+    expect(src).not.toMatch(/[wW]riteFileSync\(target\.mcpFilePath/)
+    expect(src.match(/writeAgentMcpFile\(target\.mcpFilePath, /g)).toHaveLength(3)
   })
 
   it('atomicWriteFileSync with mode 0600 keeps a file 0600 even overwriting a 0644 one', () => {

@@ -119,6 +119,27 @@ describe('an entry allows nobody until the owner names an agent', () => {
   })
 })
 
+describe('an agent whose MCP list could not follow (PERUSERMCPREAD1224)', () => {
+  const body = { origin: 'https://shop.example.com', username: 'owner@example.com', password: SECRET, allowedAgents: ['geri'] }
+  const all = async () => {
+    const added = await call('POST', '/api/vault/web-logins', SESSION, body)
+    const path = `/api/vault/web-logins/${added.json().login.id}`
+    return [added, await call('PUT', path, SESSION, { username: 'other@example.com' }), await call('DELETE', path, SESSION)]
+  }
+  it.each<[string, (notSaved: string[]) => Promise<string[]>, string[], string]>([
+    ['one agent was left out', async (notSaved) => { notSaved.push('list of agent geri was left as it is'); return ['dani'] }, ['dani'], 'list of agent geri was left as it is'],
+    ['the whole step failed', async () => { throw new Error('no ports') }, [], 'no ports'],
+  ])('%s: the login is saved, and adding, changing and removing it all say which and why', async (_n, sync, restartAgents, line) => {
+    webLoginDeps.syncMcp = sync
+    const answers = await all()
+    expect(answers.map((r) => r.status)).toEqual([201, 200, 200])
+    for (const r of answers) expect(r.json()).toMatchObject({ restartAgents, errors: [line] })
+  })
+  it('nothing to say: the answer has no errors field', async () => {
+    for (const r of await all()) expect([r.json().restartAgents, 'errors' in r.json()]).toEqual([[], false])
+  })
+})
+
 describe('writes are the owner\'s', () => {
   const ownerCookie = (): string => {
     const u = getDashboardUser('owner') ?? createDashboardUser('owner', 'x-not-a-real-hash')

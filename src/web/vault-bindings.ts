@@ -3,6 +3,7 @@ import { join, basename } from 'node:path'
 import { homedir } from 'node:os'
 import { PROJECT_ROOT } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
+import { readAgentMcpFile, writeAgentMcpFile } from './agent-mcp-file.js'
 import { readFileOr, AGENTS_BASE_DIR, listAgentNames } from './agent-config.js'
 import { getSecret, listSecrets } from './vault.js'
 import { getExternalProjectPaths } from './dashboard-settings.js'
@@ -101,14 +102,16 @@ export function removeBinding(vaultSecretId: string, envVar: string): boolean {
   return true
 }
 
-export function removeBindingsForSecret(vaultSecretId: string): void {
+/** Returns what could not be changed: a config that still names the removed secret. */
+export function removeBindingsForSecret(vaultSecretId: string): string[] {
+  const errors: string[] = []
   const store = readBindings()
   const toRemove = store.bindings.filter(b => b.vaultSecretId === vaultSecretId)
   const remaining = store.bindings.filter(b => b.vaultSecretId !== vaultSecretId)
   for (const binding of toRemove) {
     for (const target of binding.targets) {
       try {
-        const content = JSON.parse(readFileOr(target.mcpFilePath, '{}'))
+        const content = readAgentMcpFile(target.mcpFilePath) as any
         const serverCfg = content.mcpServers?.[target.serverName]
         if (!serverCfg) continue
         if (binding.headerName) {
@@ -123,17 +126,16 @@ export function removeBindingsForSecret(vaultSecretId: string): void {
           delete serverCfg.env[binding.envVar]
           if (!serverHasVaultRefs(serverCfg.env)) unwrapCommand(serverCfg)
         }
-        // 0600: these files carry vault:-wrapped credential references and,
-        // for the user target, this IS ~/.claude.json. atomicWriteFileSync
-        // renames a fresh tmp file over the target, so without an explicit mode
-        // the result inherits the umask (0644) and silently loosens a 0600
-        // credential file to group/other-readable (VAULTMODE818).
-        atomicWriteFileSync(target.mcpFilePath, JSON.stringify(content, null, 2), { mode: 0o600 })
-      } catch { /* skip */ }
+        // 0600 for every target (VAULTMODE818: the user target IS ~/.claude.json), except a per-user agent's own file.
+        writeAgentMcpFile(target.mcpFilePath, JSON.stringify(content, null, 2))
+      } catch (err) {
+        errors.push(`Failed to update ${target.mcpFilePath}: ${(err as Error).message}`)
+      }
     }
   }
   store.bindings = remaining
   writeBindings(store)
+  return errors
 }
 
 export function collectAllMcpFilePaths(): Array<{ path: string, label: string }> {
@@ -286,7 +288,7 @@ export function syncSecret(vaultSecretId: string): SyncResult {
   for (const binding of bindings) {
     for (const target of binding.targets) {
       try {
-        const content = JSON.parse(readFileOr(target.mcpFilePath, '{}'))
+        const content = readAgentMcpFile(target.mcpFilePath) as any
         const serverCfg = content.mcpServers?.[target.serverName]
         if (!serverCfg) {
           errors.push(`Server "${target.serverName}" not found in ${target.mcpFilePath}`)
@@ -304,12 +306,8 @@ export function syncSecret(vaultSecretId: string): SyncResult {
           serverCfg.env[binding.envVar] = `vault:${vaultSecretId}`
           if (serverCfg.command && !serverCfg.url) wrapCommand(serverCfg)
         }
-        // 0600: these files carry vault:-wrapped credential references and,
-        // for the user target, this IS ~/.claude.json. atomicWriteFileSync
-        // renames a fresh tmp file over the target, so without an explicit mode
-        // the result inherits the umask (0644) and silently loosens a 0600
-        // credential file to group/other-readable (VAULTMODE818).
-        atomicWriteFileSync(target.mcpFilePath, JSON.stringify(content, null, 2), { mode: 0o600 })
+        // 0600 for every target (VAULTMODE818: the user target IS ~/.claude.json), except a per-user agent's own file.
+        writeAgentMcpFile(target.mcpFilePath, JSON.stringify(content, null, 2))
         updated++
       } catch (err: any) {
         errors.push(`Failed to update ${target.mcpFilePath}: ${err.message}`)
@@ -321,7 +319,9 @@ export function syncSecret(vaultSecretId: string): SyncResult {
   return { updated, errors }
 }
 
-export function unsyncBinding(vaultSecretId: string, envVar: string): void {
+/** Returns what could not be changed: a config that still names the secret. */
+export function unsyncBinding(vaultSecretId: string, envVar: string): string[] {
+  const errors: string[] = []
   const all = getBindings()
   const bindings = all.filter(
     b => b.vaultSecretId === vaultSecretId && b.envVar === envVar,
@@ -334,7 +334,7 @@ export function unsyncBinding(vaultSecretId: string, envVar: string): void {
   for (const binding of bindings) {
     for (const target of binding.targets) {
       try {
-        const content = JSON.parse(readFileOr(target.mcpFilePath, '{}'))
+        const content = readAgentMcpFile(target.mcpFilePath) as any
         const serverCfg = content.mcpServers?.[target.serverName]
         if (!serverCfg) continue
         if (binding.headerName) {
@@ -347,15 +347,14 @@ export function unsyncBinding(vaultSecretId: string, envVar: string): void {
           delete serverCfg.env[envVar]
           if (!serverHasVaultRefs(serverCfg.env)) unwrapCommand(serverCfg)
         }
-        // 0600: these files carry vault:-wrapped credential references and,
-        // for the user target, this IS ~/.claude.json. atomicWriteFileSync
-        // renames a fresh tmp file over the target, so without an explicit mode
-        // the result inherits the umask (0644) and silently loosens a 0600
-        // credential file to group/other-readable (VAULTMODE818).
-        atomicWriteFileSync(target.mcpFilePath, JSON.stringify(content, null, 2), { mode: 0o600 })
-      } catch { /* skip */ }
+        // 0600 for every target (VAULTMODE818: the user target IS ~/.claude.json), except a per-user agent's own file.
+        writeAgentMcpFile(target.mcpFilePath, JSON.stringify(content, null, 2))
+      } catch (err) {
+        errors.push(`Failed to update ${target.mcpFilePath}: ${(err as Error).message}`)
+      }
     }
   }
+  return errors
 }
 
 export function syncAllBindings(): SyncResult {

@@ -503,7 +503,7 @@ export async function tryHandleOperator(ctx: RouteContext, webDir: string): Prom
     const what = existing ? `MEGLÉVŐ titok cserélve: "${id}"` : `új titok létrehozva: "${id}"`
     void notifySecurityEvent(`Üzemeltetői vault-írás, ${what}. Kulcs: ${ctx.auth.device ?? '?'}, ${when}. (Az érték nem kerül az értesítésbe.)`)
     // The value is never echoed back.
-    json(res, { ok: true, id, created: !existing, synced: sync.updated })
+    json(res, { ok: true, id, created: !existing, synced: sync.updated, ...(sync.errors.length ? { errors: sync.errors } : {}) })
     return true
   }
 

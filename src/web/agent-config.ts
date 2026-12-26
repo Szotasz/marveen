@@ -1502,8 +1502,8 @@ export function readAgentEngineConfigSafe(name: string): AgentEngineConfig {
   }
 }
 
-/** Whether the server reads this agent's CLAUDE.md only as a plain file: a codexSandbox=relay agent, and one whose
- *  engine the owner's store does not tell (unreadable, or waiting for the owner). Never the main agent. */
+/** Whether the server takes this agent's CLAUDE.md and .mcp.json only as plain files: a codexSandbox=relay agent, and one
+ *  whose engine the owner's store does not tell (unreadable, or waiting for the owner). Never the main agent. */
 export function readsPlainFilesOnly(name: string): boolean {
   if (name === MAIN_AGENT_ID) return false
   try {

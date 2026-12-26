@@ -44,7 +44,7 @@ export const webLoginDeps = {
   ensureBrowser: (agent: string): Promise<string | null> => ensureAgentBrowser(agent),
   fill: (req: FillRequest): Promise<FillResult> => fillWebLogin(req),
   outputDir: (agent: string): string => agentBrowserOutputDir(agent),
-  syncMcp: (): Promise<string[]> => syncAgentBrowserMcp(),
+  syncMcp: (notSaved: string[]): Promise<string[]> => syncAgentBrowserMcp(notSaved),
   /** VAULTLOGINFOLLOW1123 N4: when the second sweep of the output folder runs after the answer. */
   secondSweepDelayMs: 3000,
 }
@@ -109,11 +109,15 @@ function writeRefused(ctx: RouteContext, what: string): boolean {
   return true
 }
 
-async function syncMcpQuietly(): Promise<string[]> {
-  try { return await webLoginDeps.syncMcp() } catch (err) {
+/** The web login itself is saved by now: the answer says which agents to restart, and which could not follow and why. */
+async function syncMcpQuietly(): Promise<{ restartAgents: string[]; errors?: string[] }> {
+  const errors: string[] = []
+  let restartAgents: string[] = []
+  try { restartAgents = await webLoginDeps.syncMcp(errors) } catch (err) {
     logger.warn({ err: (err as Error).message }, 'vault web login: MCP sync failed')
-    return []
+    errors.push((err as Error).message)
   }
+  return { restartAgents, ...(errors.length ? { errors } : {}) }
 }
 
 /** One login at a time per agent: two fills in one browser would race for the same page. */
@@ -148,8 +152,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     const r = createWebLogin(body, listAgentNames())
     if ('error' in r) { json(res, { error: r.error }, r.status); return true }
     logger.info({ event: 'vault-web-login-created', id: r.id, origin: r.origin }, 'vault web login created')
-    const restart = await syncMcpQuietly()
-    json(res, { login: toApi(r), restartAgents: restart }, 201)
+    json(res, { login: toApi(r), ...(await syncMcpQuietly()) }, 201)
     return true
   }
 
@@ -165,8 +168,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     const r = updateWebLogin(id, body, listAgentNames())
     if ('error' in r) { json(res, { error: r.error }, r.status); return true }
     logger.info({ event: 'vault-web-login-updated', id, password: body.password !== undefined, extra: body.extraValue !== undefined }, 'vault web login updated')
-    const restart = await syncMcpQuietly()
-    json(res, { login: toApi(r), restartAgents: restart })
+    json(res, { login: toApi(r), ...(await syncMcpQuietly()) })
     return true
   }
 
@@ -174,8 +176,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (writeRefused(ctx, 'Removing a web login')) return true
     if (!deleteWebLogin(id)) { json(res, { error: 'Not found' }, 404); return true }
     logger.info({ event: 'vault-web-login-deleted', id }, 'vault web login deleted')
-    const restart = await syncMcpQuietly()
-    json(res, { ok: true, restartAgents: restart })
+    json(res, { ok: true, ...(await syncMcpQuietly()) })
     return true
   }
 

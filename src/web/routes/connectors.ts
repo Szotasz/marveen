@@ -10,7 +10,8 @@ import {
   catalogMatchesConfigured,
   type McpListEntry,
 } from '../../mcp-list-parser.js'
-import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
+import { atomicWriteFileSync } from '../atomic-write.js'
+import { isGuardedAgentFile, readAgentMcpFile, writeAgentMcpFile } from '../agent-mcp-file.js'
 import { readFileOr, AGENTS_BASE_DIR, listAgentNames , readJsonObjectForWrite } from '../agent-config.js'
 import { getMcpListCache, refreshMcpListCache, purgeFromMcpListCache } from '../mcp-list.js'
 import { readBody, json } from '../http-helpers.js'
@@ -215,10 +216,10 @@ export function findConnectorConfigWithSource(connectorName: string): { config: 
  *  per-target write). The caller has checked the agent name against the known agents. */
 export function writeConnectorIntoAgent(agentName: string, connectorName: string, connectorConfig: unknown): void {
   const mcpPath = join(AGENTS_BASE_DIR, agentName, '.mcp.json')
-  const mcpConfig = readJsonObjectForWrite(mcpPath) as any
+  const mcpConfig = readAgentMcpFile(mcpPath) as any
   if (!mcpConfig.mcpServers) mcpConfig.mcpServers = {}
   mcpConfig.mcpServers[connectorName] = connectorConfig
-  writeMcpJsonFile(mcpPath, JSON.stringify(mcpConfig, null, 2))
+  writeAgentMcpFile(mcpPath, JSON.stringify(mcpConfig, null, 2))
 }
 
 export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
@@ -635,11 +636,13 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     }
     // Must not interleave with a running `claude mcp add/remove` child that
     // rewrites the same ~/.claude.json, so hold the CLI slot for the whole loop.
+    const notSaved: string[] = []
     const removed = await serializeClaudeMcp(async () => {
       let count = 0
       for (const mcpPath of mcpFiles) {
+        const guarded = isGuardedAgentFile(mcpPath)
         try {
-          const parsed = JSON.parse(readFileOr(mcpPath, '{}'))
+          const parsed = guarded ? readAgentMcpFile(mcpPath) as any : JSON.parse(readFileOr(mcpPath, '{}'))
           // Own keys only: "toString" or "__proto__" is truthy on every object,
           // so a plain lookup counted a removal and rewrote the file for nothing.
           const servers = parsed.mcpServers
@@ -647,15 +650,21 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
             delete servers[name]
             // Keep the file's own mode: ~/.claude.json is 0600, and a mode-less
             // write renames a umask-default (0644) file over it (VAULTMODE818).
-            atomicWriteFileSync(mcpPath, JSON.stringify(parsed, null, 2), { mode: statSync(mcpPath).mode & 0o777 })
+            if (guarded) writeAgentMcpFile(mcpPath, JSON.stringify(parsed, null, 2))
+            else atomicWriteFileSync(mcpPath, JSON.stringify(parsed, null, 2), { mode: statSync(mcpPath).mode & 0o777 })
             count++
           }
-        } catch { /* skip unreadable files */ }
+        } catch (err) {
+          // Unreadable files are skipped; a guarded agent's file may still hold the connector, so the answer says it.
+          if (guarded) notSaved.push((err as Error).message)
+        }
       }
       return count
     })
-    if (removed > 0) {
-      purgeFromMcpListCache(name)
+    if (removed > 0) purgeFromMcpListCache(name)
+    if (notSaved.length > 0) {
+      json(res, { error: `Not every MCP list could be changed: ${notSaved.join('; ')}`, removed }, 409)
+    } else if (removed > 0) {
       json(res, { ok: true, removed })
     } else if (purgeFromMcpListCache(name)) {
       json(res, { ok: true, removed: 0, purgedFromCache: true })
@@ -692,23 +701,27 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     if (!connectorConfig) { json(res, { error: 'Connector not found' }, 404); return true }
 
     const targetSet = new Set(targetAgents)
-    for (const agentName of targetAgents) writeConnectorIntoAgent(agentName, connectorName, connectorConfig)
+    const notSaved: string[] = []
+    for (const agentName of targetAgents) {
+      try { writeConnectorIntoAgent(agentName, connectorName, connectorConfig) } catch (err) { notSaved.push((err as Error).message) }
+    }
 
     if (visibleAgents) {
       for (const agentName of visibleAgents) {
         if (targetSet.has(agentName)) continue
         const mcpPath = join(AGENTS_BASE_DIR, agentName, '.mcp.json')
         try {
-          const mcpConfig = JSON.parse(readFileOr(mcpPath, '{}'))
+          const mcpConfig = readAgentMcpFile(mcpPath) as any
           if (mcpConfig.mcpServers && mcpConfig.mcpServers[connectorName]) {
             delete mcpConfig.mcpServers[connectorName]
-            writeMcpJsonFile(mcpPath, JSON.stringify(mcpConfig, null, 2))
+            writeAgentMcpFile(mcpPath, JSON.stringify(mcpConfig, null, 2))
           }
-        } catch { /* skip */ }
+        } catch (err) { notSaved.push((err as Error).message) }
       }
     }
 
-    json(res, { ok: true })
+    if (notSaved.length > 0) json(res, { error: `The assignment was not saved for every agent: ${notSaved.join('; ')}` }, 409)
+    else json(res, { ok: true })
     return true
   }
 
@@ -907,7 +920,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     setSecret(id.trim(), normalizeVaultLabel(id.trim(), label ?? ''), value)
     if (tokenOverwrite) logger.warn({ event: 'vault-overwrite', id: id.trim(), ...principalOf(ctx.auth), reason: 'machine-rotated' }, 'vault: a machine-rotated secret was replaced with the access token')
     const syncResult = syncSecret(id.trim())
-    json(res, { ok: true, synced: syncResult.updated })
+    json(res, { ok: true, synced: syncResult.updated, ...(syncResult.errors.length ? { errors: syncResult.errors } : {}) })
     return true
   }
 
@@ -1031,8 +1044,8 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const id = decodeURIComponent(vaultMatch[1])
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
     if (!deleteSecret(id)) { json(res, { error: 'Not found' }, 404); return true }
-    removeBindingsForSecret(id)
-    json(res, { ok: true })
+    const errors = removeBindingsForSecret(id)
+    json(res, { ok: true, ...(errors.length ? { errors } : {}) })
     return true
   }
 
@@ -1133,9 +1146,9 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   if (bindingDeleteMatch && method === 'DELETE') {
     const secretId = decodeURIComponent(bindingDeleteMatch[1])
     const envVar = decodeURIComponent(bindingDeleteMatch[2])
-    unsyncBinding(secretId, envVar)
+    const errors = unsyncBinding(secretId, envVar)
     if (!removeBinding(secretId, envVar)) { json(res, { error: 'Binding not found' }, 404); return true }
-    json(res, { ok: true })
+    json(res, { ok: true, ...(errors.length ? { errors } : {}) })
     return true
   }
 

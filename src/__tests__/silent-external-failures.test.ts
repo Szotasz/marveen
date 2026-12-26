@@ -121,7 +121,8 @@ describe('readJsonObjectForWrite never clobbers an existing config', () => {
     }
     const proc = read('src/web/agent-process.ts')
     expect(proc).toContain('const data = readJsonObjectForWrite(dotClaudePath, (path) => readStampedClaudeJson(path, perUser, perUserOwnDir))')
-    expect(proc).toContain('const existing = readJsonObjectForWrite(mcpJsonPath)')
+    // readAgentMcpFile is readJsonObjectForWrite for an agent's own list (PERUSERMCPREAD1224).
+    expect(proc).toContain('const existing = readAgentMcpFile(mcpJsonPath)')
     expect(read('src/web/fleet-transfer.ts')).toContain('const overrides = readJsonObjectForWrite(overridesPath)')
     expect(read('src/web/routes/schedules.ts')).toContain('config = readJsonObjectForWrite(configPath)')
     expect(read('src/web/model-fallback-runner.ts')).toContain('readJsonObjectForWrite(MAIN_SETTINGS_PATH)')
@@ -133,7 +134,7 @@ describe('readJsonObjectForWrite never clobbers an existing config', () => {
     expect(read('src/web/agent-config.ts').match(/= readJsonObjectForWrite\(configPath\)/g)).toHaveLength(22)
     expect(read('src/web/agent-team.ts')).toContain('config = readJsonObjectForWrite(configPath)')
     expect(read('src/web/scheduled-tasks-io.ts')).toContain('config = readJsonObjectForWrite(configPath)')
-    expect(read('src/web/routes/connectors.ts')).toContain('mcpConfig = readJsonObjectForWrite(mcpPath)')
+    expect(read('src/web/routes/connectors.ts')).toContain('mcpConfig = readAgentMcpFile(mcpPath)')
     expect(read('src/web/routes/agents.ts')).toContain('readJsonObjectForWrite(settingsPath)')
   })
 
