@@ -13,6 +13,7 @@ import {
   EMAIL_THREAD_REPLY_FLAG,
   injectEmailSendGate,
   injectSelfPaceGate,
+  injectDbWriteGate,
   injectEgressGate,
   injectBashEgressParser,
   injectDestructiveGate,
@@ -154,6 +155,23 @@ describe('the builders', () => {
     expect(gateDeadlineSec(15)).toBe(13)
     expect(gateDeadlineSec(2)).toBe(1)
     expect(hookCommand('/d/g.mjs', [], 15)).toContain('timeout -k 1 13 ')
+  })
+
+  it('the db-write and the self-pace gate decide inside their own launcher, outer and hook limits, for the main agent too', () => {
+    const s: Record<string, unknown> = {}
+    injectSelfPaceGate(s)
+    injectDbWriteGate(s)
+    const main = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf8')) as typeof s
+    const rows = [s, main].flatMap((x) => (x.hooks as { PreToolUse: { hooks: { command: string; timeout: number }[] }[] }).PreToolUse.flatMap((e) => e.hooks))
+      .map((h) => ({ h, gate: h.command.match(/gate=((?:self-pace|db-write)-gate\.mjs) /)?.[1] })).filter((r) => r.gate)
+    expect(rows.map((r) => r.gate)).toEqual(['self-pace-gate.mjs', 'db-write-gate.mjs', 'db-write-gate.mjs'])
+    for (const { h, gate } of rows) {
+      const src = readFileSync(join(PROJECT_ROOT, 'scripts', gate === 'db-write-gate.mjs' ? 'hooks' : '', gate as string), 'utf8')
+      const decision = Number(src.match(/_GATE_DEADLINE_MS\) \|\| (\d+)\)/)?.[1]) / 1000
+      const launchers = [...h.command.matchAll(/ mark (\d+) /g)].map((m) => Number(m[1]))
+      const outer = Number(h.command.match(/timeout -k 1 (\d+) /)?.[1])
+      expect([decision, ...new Set(launchers), outer, h.timeout]).toEqual([15, 17, 18, 20])
+    }
   })
 
   it('refuses an argument or a label that would need shell quoting', () => {
