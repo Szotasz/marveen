@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { encodeClaudeProjectDir } from '../claude-project-dir.js'
 
@@ -127,7 +127,7 @@ function sameBytes(file: string, at: number, want: Buffer): boolean {
 
 // Test hooks: the bytes the backward scans have read so far, and a reset of the remembered scans.
 export function transcriptScanBytesReadForTests(): number { return scanBytesRead }
-export function resetTranscriptScansForTests(): void { scans.clear(); scanBytesRead = 0; cache.clear(); ctxCache.clear() }
+export function resetTranscriptScansForTests(): void { scans.clear(); pointScans.clear(); scanBytesRead = 0; cache.clear(); ctxCache.clear() }
 
 // Resolve the session-log directory Claude Code writes for a working dir.
 // Logs live under <config-root>/projects/<encoded-working-dir>/, where the
@@ -230,12 +230,14 @@ function isLocalCommandLine(e: { type?: unknown; message?: { content?: unknown }
   return typeof c === 'string' && /^\s*<(local-command-(stdout|stderr|caveat)|command-name)>/.test(c)
 }
 
-export function readLastTurnActivityMs(workingDir: string, configDir?: string): number | null {
+// With a `session` only that session's own transcript is read, whichever file
+// of the folder is the newest.
+export function readLastTurnActivityMs(workingDir: string, configDir?: string, session?: string): number | null {
   try {
     const dir = projectsDirFor(workingDir, configDir)
     if (!existsSync(dir)) return null
     const newest = readdirSync(dir)
-      .filter(f => f.endsWith('.jsonl'))
+      .filter(f => (session === undefined ? f.endsWith('.jsonl') : f === `${session}.jsonl`))
       .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs, size: statSync(join(dir, f)).size }))
       .sort((a, b) => b.mtime - a.mtime)[0]
     if (!newest) return null
@@ -294,7 +296,15 @@ export function readContextTokensFromProjectDir(workingDir: string, configDir?: 
         .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs }))
         .sort((a, b) => b.mtime - a.mtime)
       if (jsonls.length > 0) {
-        value = lastAnswerInTranscript<number>('context-tokens', join(dir, jsonls[0].f), (entry) => {
+        value = lastAnswerInTranscript<number | null>('context-tokens', join(dir, jsonls[0].f), (entry) => {
+          // COMPACTCTX1220: a compaction written after the last usage line ends that reading. Until the next turn's
+          // usage the session holds the compacted context, so the boundary's postTokens is the size, or null
+          // (unmeasurable) when it carries none; the pre-compaction usage would read near 100% against the
+          // compaction point (measured 2026-12-20: 312 364 / 313 007 on a session that held 124 669).
+          if (entry?.type === 'system' && entry?.subtype === 'compact_boundary') {
+            const post = Number(entry?.compactMetadata?.postTokens)
+            return Number.isFinite(post) && post > 0 ? post : null
+          }
           const u = entry?.message?.usage
           if (!u || typeof u !== 'object') return undefined
           const inp = Number(u.input_tokens) || 0
@@ -308,6 +318,171 @@ export function readContextTokensFromProjectDir(workingDir: string, configDir?: 
   } catch { /* fall through */ }
   ctxCache.set(cacheKey, { value, expiresAt: now + TTL_MS })
   return value
+}
+
+function newestTranscript(workingDir: string, configDir?: string): string | null {
+  const dir = projectsDirFor(workingDir, configDir)
+  if (!existsSync(dir)) return null
+  const newest = readdirSync(dir)
+    .filter(f => f.endsWith('.jsonl'))
+    .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)[0]
+  return newest ? join(dir, newest.f) : null
+}
+
+/** CGUARDDENOMLOW1221: the live session's id, which is the name of its newest transcript. Null when there is none. */
+export function readTranscriptSessionFromProjectDir(workingDir: string, configDir?: string): string | null {
+  try {
+    const file = newestTranscript(workingDir, configDir)
+    return file ? basename(file, '.jsonl') : null
+  } catch { return null }
+}
+
+/**
+ * CGUARDDENOMLOW1221: the live session's newest compaction (automatic or by hand): when it ended and how many tokens
+ * it left (null when the line does not say). A line of another session copied into the file does not count, nor a
+ * sub-agent's, nor one without a readable time.
+ */
+export function readLastCompactionFromProjectDir(
+  workingDir: string, configDir?: string,
+): { session: string; atMs: number; postTokens: number | null } | null {
+  try {
+    const file = newestTranscript(workingDir, configDir)
+    if (!file) return null
+    const session = basename(file, '.jsonl')
+    return lastAnswerInTranscript('last-compaction', file, (entry) => {
+      if (entry?.type !== 'system' || entry?.subtype !== 'compact_boundary') return undefined
+      if (entry.sessionId !== session || entry.isSidechain === true) return undefined
+      const atMs = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN
+      if (!Number.isFinite(atMs)) return undefined
+      const post = entry.compactMetadata?.postTokens
+      return { session, atMs, postTokens: typeof post === 'number' && Number.isFinite(post) && post > 0 ? post : null }
+    })
+  } catch { return null }
+}
+
+/** How many of the newest automatic compactions readAutoCompactPointFromProjectDir looks at. */
+export const AUTO_COMPACT_POINTS_KEPT = 3
+
+/**
+ * CGUARDDENOMLOW1221: an automatic compaction this long after the session's last answer is Claude Code's idle
+ * compaction (changelog 2.1.314: it summarizes an idle conversation above 200k tokens), not the point where a working
+ * session compacts. Measured 2026-12-21..23 on 322 automatic compactions: 279 came at most 1544 s after the last
+ * answer, all at 340k tokens or more; 43 came 3235 to 3307 s after it, most of them far below that.
+ */
+export const IDLE_COMPACTION_AFTER_MS = 40 * 60_000
+/** Only above this many tokens. A smaller one after a long pause is a working one: a message came, and the session with
+ *  a smaller window compacted at once (Dani on #3890). The smallest idle one measured: 200,871. */
+export const IDLE_COMPACTION_ABOVE_TOKENS = 200_000
+
+// linesBackward over [from, to), then on over [0, from) for as long as `goOn` says so.
+function* linesFromEnd(fd: number, from: number, to: number, goOn: () => boolean): Generator<{ start: number; text: string }> {
+  yield* linesBackward(fd, from, to)
+  if (from === 0 || !goOn()) return
+  for (const line of linesBackward(fd, 0, from)) {
+    yield line
+    if (!goOn()) return
+  }
+}
+
+type PointScan = {
+  dev: number; ino: number; size: number; mtimeMs: number; lastLineStart: number; anchor: Buffer
+  points: { start: number; value: number; idle: boolean }[] // newest first, at most AUTO_COMPACT_POINTS_KEPT
+}
+const pointScans = new Map<string, PointScan>()
+const workingPoints = (points: PointScan['points']): number[] => points.filter(p => !p.idle).map(p => p.value)
+
+// When the main session's last answer was written (NaN: the line has no readable time), or undefined for any other line.
+function answerTime(entry: any): number | undefined {
+  const u = entry?.message?.usage
+  if (!u || typeof u !== 'object' || entry.isSidechain === true) return undefined
+  const total = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0)
+  return total > 0 ? Date.parse(entry.timestamp) : undefined
+}
+
+// The preTokens of the file's newest AUTO_COMPACT_POINTS_KEPT automatic compactions, newest first, the idle ones among
+// them left out; one whose last answer or own time is unknown counts. An older one never takes an idle one's place:
+// it can be from another window (measured 2026-12-23: 969k behind five idle ones). The scan is remembered the way
+// lastAnswerInTranscript remembers its own (identity, size, mtime, last line start, anchor), so a grown file is read
+// only from the start of its previous last line, and an unchanged one not at all.
+function lastAutoCompactPoints(file: string): number[] {
+  const st = statSync(file)
+  const prev = pointScans.get(file)
+  let from = 0
+  let kept: PointScan['points'] = []
+  if (prev && prev.dev === st.dev && prev.ino === st.ino) {
+    if (st.size === prev.size && st.mtimeMs === prev.mtimeMs) return workingPoints(prev.points)
+    if (st.size > prev.size && sameBytes(file, prev.lastLineStart - prev.anchor.length, prev.anchor)) {
+      from = prev.lastLineStart
+      kept = prev.points.filter(p => p.start < prev.lastLineStart)
+    }
+  }
+  // Newest first. `at`: the compaction's own time while the answer before it is still looked for.
+  const fresh: { start: number; value: number; idle: boolean; at?: number }[] = []
+  let lastLineStart = from
+  let anchor: Buffer = Buffer.alloc(0)
+  const fd = openSync(file, 'r')
+  try {
+    const looking = () => fresh.some(p => p.at !== undefined)
+    let first = true
+    // Past `from` only for the answer before a new compaction: the compactions there are in `kept`.
+    for (const { start, text } of linesFromEnd(fd, from, st.size, looking)) {
+      if (first) { lastLineStart = start; first = false }
+      const boundary = text.includes('"compact_boundary"')
+      if (!boundary && !(looking() && text.includes('"usage"'))) continue
+      let entry: any
+      try { entry = JSON.parse(text.trim()) } catch { continue /* a malformed line */ }
+      const answeredAt = answerTime(entry)
+      if (answeredAt !== undefined) {
+        for (const p of fresh) {
+          if (p.at === undefined) continue
+          p.idle = p.value > IDLE_COMPACTION_ABOVE_TOKENS && p.at - answeredAt > IDLE_COMPACTION_AFTER_MS
+          p.at = undefined
+        }
+        if (fresh.length >= AUTO_COMPACT_POINTS_KEPT) break
+        continue
+      }
+      if (start < from) continue
+      if (entry?.type !== 'system' || entry?.subtype !== 'compact_boundary') continue
+      if (entry?.compactMetadata?.trigger !== 'auto') continue
+      const pre = Number(entry.compactMetadata.preTokens)
+      if (!Number.isFinite(pre) || pre <= 0) continue
+      const at = Date.parse(entry.timestamp)
+      fresh.push({ start, value: pre, idle: false, at: Number.isFinite(at) ? at : undefined })
+      if (fresh.length >= AUTO_COMPACT_POINTS_KEPT && !looking()) break
+    }
+    const anchorLen = Math.min(ANCHOR_BYTES, lastLineStart)
+    anchor = Buffer.alloc(anchorLen)
+    if (anchorLen > 0) scanBytesRead += readSync(fd, anchor, 0, anchorLen, lastLineStart - anchorLen)
+  } finally { closeSync(fd) }
+  const points = [...fresh.map(({ start, value, idle }) => ({ start, value, idle })), ...kept].slice(0, AUTO_COMPACT_POINTS_KEPT)
+  if (pointScans.size >= MAX_REMEMBERED_SCANS && !pointScans.has(file)) pointScans.clear()
+  pointScans.set(file, { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, lastLineStart, anchor, points })
+  return workingPoints(points)
+}
+
+/**
+ * CGCOMPACT1212: the context size (tokens) at which Claude Code auto-compacts the live session, read from the
+ * newest transcript's `compact_boundary` lines with `compactMetadata.trigger === "auto"` (their `preTokens`): the
+ * LARGEST of the last AUTO_COMPACT_POINTS_KEPT, the idle ones among them left out (IDLE_COMPACTION_AFTER_MS). One early compaction must not set the denominator (Samu, 2026-12-12:
+ * 11 of 84 compactions of one [1m] session fell below 340k, the smallest near 201k; taken alone, that one would bring
+ * the handoff at about half the window). Null when none of those is left; the caller
+ * then takes the model's own default. This is where the CLI
+ * actually compacts, measured, so it needs no knowledge of the CLI's default window (measured on this host
+ * 2026-12-12: 340k-400k on "[1m]" sessions).
+ */
+export function readAutoCompactPointFromProjectDir(workingDir: string, configDir?: string): number | null {
+  try {
+    const dir = projectsDirFor(workingDir, configDir)
+    if (!existsSync(dir)) return null
+    const newest = readdirSync(dir)
+      .filter(f => f.endsWith('.jsonl'))
+      .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)[0]
+    if (!newest) return null
+    const points = lastAutoCompactPoints(join(dir, newest.f))
+    return points.length > 0 ? Math.max(...points) : null
+  } catch { return null }
 }
 
 /**

@@ -76,7 +76,11 @@ describe('setCodeModeCaveats', () => {
   })
 
   it('a per-user agent keeps group access', () => {
-    const p = join(tmp, 'g.json')
+    // Its config dir: one the agent's group has full rights on (STAMPMODE1224).
+    const dir = join(tmp, 'per-user')
+    mkdirSync(dir)
+    chmodSync(dir, 0o770)
+    const p = join(dir, 'g.json')
     writeFileSync(p, ORIGINAL)
     chmodSync(p, 0o600)
     setCodeModeCaveats(p, true, { groupShared: true })

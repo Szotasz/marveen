@@ -8,6 +8,7 @@
 //
 // What is pinned: for every header form and every whitespace that can stand between its words, the filter defuses
 // the header, and the typed text (the filter's output through the real pane mapping) holds no header either.
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { sanitizePromptText } from '../web/prompt-text-sanitize.js'
 import { paneTyped } from '../web/pane-text.js'
@@ -90,6 +91,30 @@ describe('the shared prompt filter: a message header with any whitespace between
   })
 })
 
+// PROMPTTEXTTAG1222: the closing '>' is optional, and every tag name of prompt-safety.ts is known here too.
+const TAG_NAMES = ['channel', 'scheduled-task', 'trusted-peer', 'untrusted', 'companion', 'system-reminder', 'task-notification', 'command-name', 'local-command-stdout']
+
+describe('the shared prompt filter: a wrapper tag, closed or left open', () => {
+  it.each(TAG_NAMES)('<%s>: no head survives, the text around it does', (name) => {
+    const head = new RegExp(`<\\s*/?\\s*${name}`, 'i')
+    expect(sanitizePromptText(`before <${name} source="x">inside</${name}> after`)).toBe('before [stripped-tag]inside[stripped-tag] after')
+    for (const open of [`<${name}`, `<${name} source="x"`, `</${name}`, `< / ${name}`, `&lt;${name} a`, `<${name.toUpperCase()}\n`]) {
+      const out = sanitizePromptText(`before ${open}`)
+      expect(out, open).toMatch(/^before \[stripped-tag\]/)
+      expect(out, open).not.toMatch(head)
+    }
+    // Only the head of an open one goes: what the text says after it is kept.
+    expect(sanitizePromptText(`before <${name} and the rest`)).toBe('before [stripped-tag] and the rest')
+  })
+
+  it('knows every tag that prompt-safety.ts scrubs', () => {
+    const src = readFileSync(new URL('../prompt-safety.ts', import.meta.url), 'utf8')
+    const names = [...(/SECURITY_TAG_NAMES = \[([^\]]+)\]/.exec(src)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1])
+    expect(names.length).toBeGreaterThanOrEqual(4)
+    for (const name of names) expect(sanitizePromptText(`<${name}`), name).toBe('[stripped-tag]')
+  })
+})
+
 describe('the shared prompt filter: what it leaves alone', () => {
   it.each([
     ['the word in brackets with no at-sign', '[Uzenet kuldese a csapatnak] holnap'],
@@ -98,6 +123,10 @@ describe('the shared prompt filter: what it leaves alone', () => {
     ['the word glued to the at-sign (no gap, not a header form)', `[Uzenet${AT}samu]`],
     ['the federated words with no at-sign after them', '[Üzenet a távoli gépről] megjött'],
     ['a line break in ordinary text', 'elso sor\nmasodik sor'],
+    ['a comparison and an arrow', 'ha a < b és b > c, akkor a -> c'],
+    ['another tag, closed and open', 'a <b>fontos</b> rész és egy <div'],
+    ['a longer word that starts like a tag name', 'a <channels> és az <untrustedness lap'],
+    ['the names without a bracket', 'a channel, a companion és a scheduled-task neve'],
   ])('%s is returned unchanged', (_name, text) => {
     expect(sanitizePromptText(text)).toBe(text)
   })

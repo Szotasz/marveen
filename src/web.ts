@@ -34,15 +34,16 @@ import { detectLanIp } from './web/network-info.js'
 import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-config.js'
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { retireRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
-import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
+import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureDiscordCopyGate, ensureTeamsCopyGate, ensureGromzoCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
 import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile, pruneUserScopeDuplicateHooksFile } from './web/hook-registration-guard.js'
 import { extraHookScriptNames } from './web/extra-hook-entries.js'
-import { mainAgentConfigDirIfSeparate } from './web/agent-process.js'
+import { mainAgentConfigDirIfSeparate, resumeGromzoCodexBridges, resumeTelegramCodexBridges } from './web/agent-process.js'
 import { refreshMarveenBotUsername } from './web/telegram.js'
 import { startMessageRouter } from './web/message-router.js'
 import { countDashboardUsers, createAgentMessage } from './db.js'
-import { setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from './notify.js'
+import { gromzoLiveFileSink, setGromzoLiveSink, setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from './notify.js'
 import { approvalTextLang } from './web/agent-text-lang.js'
+import { ownerAlertRelaySink } from './web/owner-alert-relay.js'
 import { startUpdateChecker } from './web/update-checker.js'
 import { startScheduleRunner, startHeartbeatGapGuard } from './web/schedule-runner.js'
 import { startPromiseRunner } from './web/promise-runner.js'
@@ -50,6 +51,7 @@ import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
 import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
 import { startLiveVaultKeyServer } from './web/vault-key-live.js'
+import { startLiveGromzoCommands } from './web/gromzo-commands-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
@@ -59,6 +61,7 @@ import { startTeamsCredentialMonitor } from './web/teams-credential-monitor.js'
 import { startStuckInputWatcher } from './web/stuck-input-watcher.js'
 import { startMessageSeenSweep } from './web/message-seen-sweep.js'
 import { startMidTurnCommandWatcher } from './web/midturn-commands.js'
+import { scheduleModelUpgradeNotice } from './web/model-upgrade-notify.js'
 import { startInboxNudgeWatcher } from './web/inbox-nudge-watcher.js'
 import { startStuckToolCallWatcher } from './web/stuck-tool-call-watcher.js'
 import { startReauthHealer } from './web/reauth-healer.js'
@@ -90,6 +93,8 @@ import { runPendingWrite } from './web/pending-write.js'
 import { tryHandleCustomCommands } from './web/routes/custom-commands.js'
 import { startCapabilitySummaryRunner } from './web/federation/capability-runner.js'
 import { ensureFederationClaudeMdSection } from './web/federation/onboarding.js'
+import { ensureOwnerAlertRuleSection } from './web/owner-alert-rule-section.js'
+import { ensureSharedRulesSection } from './web/shared-rules-section.js'
 import { tryHandleAgentTerminal } from './web/routes/agent-terminal.js'
 import { tryHandleAgentConversation } from './web/routes/agent-conversation.js'
 import { tryHandleAgentTaskState } from './web/routes/agent-taskstate.js'
@@ -98,6 +103,7 @@ import { tryHandleDailyLog } from './web/routes/daily-log.js'
 import { tryHandlePrLedger } from './web/routes/pr-ledger.js'
 import { tryHandleOpensourceInventory } from './web/routes/opensource-inventory.js'
 import { tryHandleCliInventory } from './web/routes/cli-inventory.js'
+import { tryHandleCodexCli } from './web/routes/codex-cli.js'
 import { tryHandleHomoglyphs } from './web/routes/homoglyphs.js'
 import { tryHandleMemories } from './web/routes/memories.js'
 import { tryHandleMigrate } from './web/routes/migrate.js'
@@ -130,10 +136,15 @@ import { tryHandleApprovals, startApprovalTimeoutSweeper, startApprovalReactionS
 import { registerAgentCreateConsumer, sweepAgentCreateOnStart } from './web/agent-create-approval.js'
 import { registerScheduleChangeConsumer, sweepScheduleChangeOnStart } from './web/schedule-change-approval.js'
 import { registerVoiceActionConsumer, sweepVoiceActionOnStart } from './web/voice-action-approval.js'
+import { registerSettingChangeConsumer, sweepSettingChangeOnStart } from './web/setting-change-approval.js'
+import { registerSkillApproveConsumer, sweepSkillApproveOnStart } from './web/skill-approve-approval.js'
+import { registerDriveFolderAllowConsumer, sweepDriveFolderAllowOnStart } from './web/drive-folder-allow-approval.js'
 import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
 import { initGromzoConsentWatch, tryHandleGromzo } from './web/routes/gromzo.js'
+import { tryHandleGromzoRelay } from './web/routes/gromzo-relay.js'
+import { tryHandleTelegramRelay } from './web/routes/telegram-relay.js'
 import { tryHandleTokenUsage } from './web/routes/token-usage.js'
 import { tryHandleCosts, startCostsSyncTask } from './web/routes/costs.js'
 import { tryHandleIdeas } from './web/routes/ideas.js'
@@ -333,6 +344,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandlePrLedger(routeCtx)) return
       if (await tryHandleOpensourceInventory(routeCtx)) return
       if (await tryHandleCliInventory(routeCtx)) return
+      if (await tryHandleCodexCli(routeCtx)) return
       if (await tryHandleHomoglyphs(routeCtx)) return
       if (await tryHandleMemories(routeCtx)) return
       if (await tryHandleMigrate(routeCtx)) return
@@ -370,6 +382,8 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleDesktopLock(routeCtx)) return
       if (await tryHandleFleetFreeze(routeCtx)) return
       if (await tryHandleGromzo(routeCtx)) return
+      if (await tryHandleGromzoRelay(routeCtx)) return
+      if (await tryHandleTelegramRelay(routeCtx)) return
       if (await tryHandleTokenUsage(routeCtx)) return
       if (await tryHandleCosts(routeCtx)) return
       if (await tryHandleIdeas(routeCtx)) return
@@ -573,6 +587,9 @@ export function startWebServer(port = 3420): http.Server {
   // GROMZOBRIDGEWIZARD1107 D1: a pending Gromzo approval comes back after a restart; the server checks it on its own only
   // with the background services on (finishing a switch restarts a live session).
   initGromzoConsentWatch({ watch: !servicesOff })
+  if (!servicesOff) resumeGromzoCodexBridges()
+  // A running Codex agent with its own Telegram bot gets its bridge back after a dashboard restart.
+  if (!servicesOff) resumeTelegramCodexBridges()
 
   const routerInterval = servicesOff ? undefined : startMessageRouter()
   if (!servicesOff) logger.info('Agent message router started (5s poll)')
@@ -580,7 +597,9 @@ export function startWebServer(port = 3420): http.Server {
   // agent's inbox (once an hour) instead of vanishing; the log line fires every time.
   if (!servicesOff) setOwnerChatMissingSink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
   // GROMZONOPROVIDER1108: on a gromzo install every owner alert goes to the main agent, which relays it over Gromzo.
-  if (!servicesOff) setOwnerRelaySink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
+  if (!servicesOff) setOwnerRelaySink(ownerAlertRelaySink)
+  // SLACKNOTIFYGROMZO1218: the sweep's Gromzo verdict, recorded for scripts/notify.sh (NOTIFY_GROMZO=on).
+  if (!servicesOff) setGromzoLiveSink(gromzoLiveFileSink)
   setOwnerRelayLang(() => approvalTextLang())
   // GROMZONOPROVIDER1108: update.sh's provider migration leaves a marker; the owner hears it once, through the main
   // agent (the install now talks through Gromzo). The marker is renamed after the notice, so it is said once.
@@ -647,6 +666,8 @@ export function startWebServer(port = 3420): http.Server {
   const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
   // GROMZOVOICEPROVIDER1207 (step 5): the keys the owner sends from the app's verified device, into the vault.
   const vaultKeyServer = servicesOff ? undefined : startLiveVaultKeyServer()
+  // GSLASHCMD1222: the owner's slash commands typed in Gromzo.
+  const gromzoCommands = servicesOff ? undefined : startLiveGromzoCommands()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -697,6 +718,9 @@ export function startWebServer(port = 3420): http.Server {
 
   const midTurnCommandInterval = servicesOff ? undefined : startMidTurnCommandWatcher()
   if (!servicesOff) logger.info('Mid-turn command watcher started (3s poll)')
+
+  // MODELUPGRADEHINT1216: one owner message, two minutes after the start, about sub-agents on an older Claude model.
+  if (!servicesOff) scheduleModelUpgradeNotice()
 
   const stuckToolCallInterval = servicesOff ? undefined : startStuckToolCallWatcher()
   if (!servicesOff) logger.info('Stuck-tool-call watcher started (30s poll, 35s offset)')
@@ -766,6 +790,14 @@ export function startWebServer(port = 3420): http.Server {
   // VOICEACTION1204: the same for voice_action proposals
   registerVoiceActionConsumer()
   try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
+  registerSettingChangeConsumer()
+  try { sweepSettingChangeOnStart() } catch (err) { logger.error({ err }, 'setting_change start-up sweep failed') }
+  // SKILLAPPROVEGZ1221: the same for a quarantined skill approved in Gromzo
+  registerSkillApproveConsumer()
+  void sweepSkillApproveOnStart().catch((err) => logger.error({ err }, 'skill_approve start-up sweep failed'))
+  // DRIVELISTGZ1221: the same for a Drive gate list row approved in Gromzo
+  registerDriveFolderAllowConsumer()
+  try { sweepDriveFolderAllowOnStart() } catch (err) { logger.error({ err }, 'drive_folder_allow start-up sweep failed') }
   // AGENTCREATEPR3-1119: the owner's Gromzo answers to agent_create rows, read from mxd every 15 s
   if (!servicesOff) startGromzoDecisionWatch()
   // APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's agent_create posts, every 10 s while one waits
@@ -835,6 +867,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   // dashboard-editor buffer PUT.
   if (!servicesOff) {
     ensureFederationClaudeMdSection()
+    // Before the sections it may stand for: their writers read its list.
+    ensureSharedRulesSection(MAIN_AGENT_ID)
     ensureAutonomySection(MAIN_AGENT_ID)
     ensureSkillsPathTrapSection(MAIN_AGENT_ID)
     ensureSystemDirectiveAuthSection(MAIN_AGENT_ID)
@@ -850,8 +884,12 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
     // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
     ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    // Again, now that the section writers have run: the block's last line names what they left out.
+    ensureSharedRulesSection(MAIN_AGENT_ID, 'after-writers')
     // SOULNOLOAD1114: the root SOUL.md's text, copied in with its at-signs neutralized (never an import).
     ensureSoulSection(MAIN_AGENT_ID)
+    // TEMPLATEREGENREACH1218: the #3641 owner-alert rule, main agent only (the templates no longer carry it).
+    ensureOwnerAlertRuleSection()
   }
 
   // Owner slash commands (CMD920, spec D-4): the registry the main session's
@@ -956,6 +994,9 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
         if (ensureGovernanceGateCommands(agentName)) govPatched.push(agentName)
         if (ensureTelegramCopyGate(agentName)) copyGatePatched.push(agentName)
         if (ensureSlackCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureDiscordCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureTeamsCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureGromzoCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureChildClaudeGuard(agentName)) childGuardPatched.push(agentName)
         if (ensureWebSearchEnvelope(agentName)) envelopePatched.push(agentName)
         // Install-local extras (store/extra-hooks.json) LAST: after every
@@ -1046,6 +1087,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
     voiceTokenServer?.stop()
     vaultKeyServer?.stop()
+    gromzoCommands?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)

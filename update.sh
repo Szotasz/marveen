@@ -2559,15 +2559,19 @@ fi
 
 # BRIDGESSHDSTREAMLOCAL1207: an install made before the installer's sshd step may still let this user open a
 # unix-socket listener through sshd. Closing it needs root, which this update does not have: one line names the root
-# command (the official copy of this version, fetched into a root-owned temp dir, never this checkout). Linux only,
-# printed only while the answer is open or cannot be proven (silent when this user's drop-in from the step is in place
-# unchanged: placed); a hint, never a failure.
+# command (the official copy of this version, fetched into a root-owned temp dir, never this checkout). On macOS the
+# command clears the environment first: sudo there keeps the caller's PATH, which the user can write. Printed only
+# while the answer is open or cannot be proven (silent when this user's drop-in from the step is in place unchanged:
+# placed); a hint, never a failure.
 _sl_cli="$INSTALL_DIR/dist/sshd-streamlocal-status-cli.js"
 if [ -f "$_sl_cli" ] && command -v node >/dev/null 2>&1; then
   _sl_state="$(node "$_sl_cli" 2>/dev/null || true)"
   _sl_user="$(id -un)"
   _sl_ref="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || echo main)"
   _sl_cmd="sudo bash -c 'd=\$(mktemp -d) && curl -fsSL https://raw.githubusercontent.com/Szotasz/marveen/${_sl_ref}/scripts/sshd-streamlocal-lock.sh -o \"\$d/sshd-streamlocal-lock.sh\" && bash \"\$d/sshd-streamlocal-lock.sh\" --user ${_sl_user}'"
+  if [ "$(uname -s)" = Darwin ]; then
+    _sl_cmd="sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash${_sl_cmd#sudo bash}"
+  fi
   case "$_sl_state" in
     open)
       if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then

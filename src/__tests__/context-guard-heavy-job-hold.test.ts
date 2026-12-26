@@ -131,6 +131,8 @@ vi.mock('../web/active-model.js', () => ({
   readTranscriptMtimeFromProjectDir: () => null,
   readTranscriptTailFromProjectDir: () => null,
   readLastTurnActivityMs: () => null,
+  readTranscriptSessionFromProjectDir: () => null,
+  readLastCompactionFromProjectDir: () => null,
 }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))
 vi.mock('../notify.js', async () => {
@@ -255,12 +257,15 @@ describe('heavy-job gate restart hold', () => {
     expect(resumeTexts()[0]).not.toContain('nehez-feladat')
   })
 
-  it('queued job: held the same way', async () => {
+  it('queued job (BGWAIT1222): not held, no alert, and the fresh session is told it never started', async () => {
     hardTier(45)
     job(5002, 'agent-build', 'queued')
     await boot()
+    await at(270)
+    expect(restarts()).toBe(1)
+    expect(alerts()).toHaveLength(0)
     await at(600)
-    expect(restarts()).toBe(0)
+    expect(resumeTexts()[0]).toContain('EL SEM INDULT: "agent-build"')
   })
 
   it('job ends during the hold: restart on the next sweep, reported as ended (not killed), no alert', async () => {

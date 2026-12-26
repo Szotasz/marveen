@@ -12,7 +12,7 @@ import { mxdDashCall } from './mxd-dash.js'
 import { getSecret } from './vault.js'
 import { buildCallContext, issueVoiceToken, liveVoiceProviders, VOICE_PROVIDER_ADAPTERS, type VoiceCallContext, type VoiceFetch } from './voice-token.js'
 import { buildVoiceOptions, newVoiceListCache } from './voice-options.js'
-import { buildVoiceOptionsV2, newVoiceListsCache, providerLists } from './voice-options-v2.js'
+import { buildVoiceOptionsV2, elevenLabsSavedVoice, newVoiceListsCache, providerLists } from './voice-options-v2.js'
 import { newVoiceSaveState, saveVoiceSettings } from './voice-settings-save.js'
 import { startVoiceTokenServer } from './voice-token-server.js'
 
@@ -41,7 +41,7 @@ export function startLiveVoiceTokenServer(): { stop: () => void } {
   return startVoiceTokenServer({
     call: (request, timeoutMs) => mxdDashCall(request, { timeoutMs }),
     enabled: () => liveVoiceProviders(base).length > 0,
-    issue: (req) => issueVoiceToken(req, { ...base, fetch: providerFetch, call: callContext }),
+    issue: (req) => issueVoiceToken(req, { ...base, fetch: providerFetch, call: callContext, savedVoice: (a) => elevenLabsSavedVoice(a, listDeps) }),
     options: () => buildVoiceOptions({ ...base, fetch: providerFetch, nowMs: Date.now, cache }),
     optionsV2: (req) => buildVoiceOptionsV2(req, listDeps),
     save: (ask) => saveVoiceSettings(ask, {

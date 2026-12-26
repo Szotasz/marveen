@@ -33,6 +33,23 @@ describe('detectsUsageLimit', () => {
     expect(detectsUsageLimit('Session limit reached ∙ resets at 2am')).toBe(true)
   })
 
+  it('matches "hit your weekly limit" as the pane draws it, and not when a line only quotes it (USAGEWEEKLYPANE1116)', () => {
+    expect(detectsUsageLimit("  ⎿  You've hit your weekly limit · resets 6am (Europe/Budapest)")).toBe(true)
+    expect(detectsUsageLimit("  ⎿  You've hit your weekly limit · resets Sep 28, 6am (Europe/Budapest)")).toBe(true)
+    expect(detectsUsageLimit("● The task answered: You've hit your weekly limit · resets 6am")).toBe(false)
+    expect(detectsUsageLimit("> You've hit your weekly limit")).toBe(false)
+  })
+
+  it('matches "hit your 5-hour limit" standing alone, and not when a line only quotes it (marveen#3804)', () => {
+    // The reporter's line, without the "⚠ Usage limit reached" banner that was recognised next to it.
+    expect(detectsUsageLimit("  ⎿  You've hit your 5-hour limit · resets 10:30am (UTC)")).toBe(true)
+    expect(detectsUsageLimit("You've hit your 5-hour limit")).toBe(true)
+    expect(detectsUsageLimit("● The task answered: You've hit your 5-hour limit · resets 10:30am")).toBe(false)
+    expect(detectsUsageLimit("> You've hit your 5-hour limit")).toBe(false)
+    expect(detectsUsageLimit("  If a pane says 'hit your 5-hour limit', tell the owner.")).toBe(false)
+    expect(detectsUsageLimit("You've hit your 5-hour target")).toBe(false)
+  })
+
   it('matches the exhausted-extra-usage reply, in the verbatim wordings measured live', () => {
     // 2798 scheduled turns answered with these between 2026-09-20T02:19Z and
     // 2026-09-21T03:59Z; the detector was silent on every one of them.

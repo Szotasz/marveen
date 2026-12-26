@@ -17,6 +17,28 @@ Outbound, they reach only:
 
 Every other host is blocked without a prompt, raw sockets and proxy bypasses included.
 
+## Open read posture (optional, off by default)
+
+`store/egress-allowlist.json` may carry `"bash_read_posture": "open"` (the Bash counterpart of the quarantine-reader's
+`quarantine_reader_posture`). Then `scripts/hooks/bash-egress-parser.mjs` lets ONE plain fetch of any public host
+through, and nothing else: `curl -q [-sS -I -m N -H 'Accept: ...'] <http(s) URL>` or
+`wget --no-config --max-redirect=0 -qO- <URL>` (`-q` / `--no-config` first, so `~/.curlrc` / `~/.wgetrc` cannot add a
+body or a header). No body, no credential or cookie header (only fixed headers: Accept*, Cache-Control, a numeric Range;
+no free-text header or user-agent), no `$var`, backtick,
+`~`, pipe, `;`, `&` or redirection, no secret-store word (vault, `.env`, token, secret, credential, password, `key=`,
+bearer, auth, cookie), no redirect follower (`-L`), no file written, no IP literal, port or userinfo, no `.local`,
+`.internal`, `.lan`, `.localhost` or wildcard-DNS host, no token-shaped (32+ hex/base64) run in the URL. Every pass
+is appended to `store/bash-egress-read.jsonl` (host, path, query length, never the query text); if that cannot be
+written, the command is judged as with the posture off. A missing key, any other value or an unreadable file means
+"off": the behaviour is unchanged. Not covered: a public DNS name that points at a private IP (no lookup is done),
+and the token-shape test is a heuristic.
+
+**Risk: with `"open"` the read is an outbound data channel.** Any agent, the main one included, can send arbitrary
+data to any public host in the URL path or in a subdomain, for example after a prompt injection. The token-shape
+test only stops a token copied as is: anything re-encoded (letters only), split into chunks or put in the host name
+passes. The read log records where a request went, it does not prevent it. Turning it on is a risk the owner of the
+install accepts.
+
 ## Turning it on
 
 1. Settings: `BASH_SANDBOX_AGENTS = soma` (several agents can be given, separated by commas or spaces).

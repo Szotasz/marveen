@@ -105,7 +105,7 @@ describe('notifyChannel: the owner chat is resolved at send time, and a refusal 
     expect(sink).not.toHaveBeenCalled()
   })
 
-  it('(n6) security events follow the same resolution and stay silent when there is none', async () => {
+  it('(n6) security events follow the same resolution, and a refusal is heard like any owner alert', async () => {
     pair('telegram', { allowFrom: ['5040302010'] })
     await notifySecurityEvent('break-glass')
     expect(mockSend).toHaveBeenCalledWith('bot-token', '5040302010', 'break-glass', 'HTML')
@@ -113,7 +113,9 @@ describe('notifyChannel: the owner chat is resolved at send time, and a refusal 
     mockSend.mockClear()
     await notifySecurityEvent('break-glass')
     expect(mockSend).not.toHaveBeenCalled()
-    expect(sink).not.toHaveBeenCalled()
+    // NOTIFYNOTARGETSILENT1218 (Marveen 103972): it used to stay silent here; a security event is not dropped in silence.
+    expect(sink).toHaveBeenCalledTimes(1)
+    expect(String(sink.mock.calls[0]![0])).toContain('[notify-undelivered]')
   })
 
   it('(n7) a Slack install reads its own access.json; a channel is never an alert owner, so the refusal is heard', async () => {

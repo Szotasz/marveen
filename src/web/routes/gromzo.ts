@@ -30,6 +30,7 @@ import type http from 'node:http'
 import { logger } from '../../logger.js'
 import { json, methodNotAllowed, readBody } from '../http-helpers.js'
 import { ownerCookieSession } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 
 /** The 403 body. Same code as auth.ts OWNER_SESSION_REQUIRED (the panel keys its
  *  sentence on it), but its own text: that one says the token works before the
@@ -40,15 +41,15 @@ export const OWNER_QR_SESSION_REQUIRED = {
 }
 import { mxdDashCall, MxdDashError, MXD_AGENT_SLUG_RE, requestOwnerQr, type MxdDashCall, type OwnerQr } from '../mxd-dash.js'
 import {
-  checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, listGromzoAgentsWithStatus, needsReauthOfPane, pendingGromzoConsentSlug, restorePendingGromzoConsents,
-  sendGromzoAvatar, setPendingConsentStore, statusFactsOf, watcherDelayMs, type GromzoAgentDeps, type GromzoAgentOutcome, type PendingConsentStore,
+  checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, listGromzoAgentsWithStatus, paneSignalsOf, pendingGromzoConsentSlug, restorePendingGromzoConsents,
+  sendGromzoAvatar, setPendingConsentStore, statusFactsOf, watcherDelayMs, type GromzoAgentDeps, type GromzoAgentOutcome, type PaneSignals, type PendingConsentStore,
 } from '../gromzo-agents.js'
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { avatarProblem, readAgentAvatar } from '../gromzo-avatar.js'
+import { avatarProblem, checkAvatarBytes, readAgentAvatar, type AvatarProblem } from '../gromzo-avatar.js'
 import { agentDir, listAgentNames, readAgentDisplayName, readAgentGromzo, writeAgentGromzo } from '../agent-config.js'
-import { capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
-import { detectReauthNeeded } from '../reauth-detect.js'
+import { agentRunState, agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
+import { detectReauthNeeded, detectStartupNotices } from '../reauth-detect.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, currentBotName } from '../../config.js'
 import { mainGromzoPendingReason } from '../main-gromzo-launch.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
@@ -162,6 +163,8 @@ export function httpStatusFor(code: string): number {
     case 'not_running':
     case 'no_access':
     case 'forbidden':
+    // MXDHARDEN1213 (4): mxd refused dash.sock's token twice (the client read it again in between).
+    case 'bad_token':
       return 503
     case 'timeout': return 504
     case 'not_linked':
@@ -203,8 +206,15 @@ function failure(res: http.ServerResponse, code: string, retryAfter?: number): v
 }
 
 /** After mxd's reload (it exits ~0.5 s after an add or a remove): wait until dash.sock answers again, up to ~60 s,
- *  then restart that ONE agent so its Gromzo plugin loads or goes. Nothing else is restarted. */
-async function restartAfterMxdReload(slug: string): Promise<void> {
+ *  then restart that ONE agent so its Gromzo plugin loads or goes. Nothing else is restarted.
+ *  GROMZODISABLESTART1202: a switch-off leaves a stopped agent stopped (asked after the wait: it may have stopped
+ *  meanwhile). */
+export async function restartAfterMxdReload(slug: string): Promise<void> {
+  // Before the first wait, so in the same step as the switch: a picture the owner saves from here on is newer than it.
+  const saves = savesOf(slug)
+  let over = () => {}
+  const reload = new Promise<void>((r) => { over = r })
+  reloads.set(slug, reload)
   await new Promise((r) => setTimeout(r, 2_000))
   for (let i = 0; i < 30; i++) {
     try {
@@ -213,16 +223,23 @@ async function restartAfterMxdReload(slug: string): Promise<void> {
     } catch { /* still reloading */ }
     await new Promise((r) => setTimeout(r, 2_000))
   }
-  await avatarAfterReload(slug)
+  if (reloads.get(slug) === reload) reloads.delete(slug)
+  over()
+  await avatarAfterReload(slug, 2_000, AVATAR_APPLIED_RETRY_MS, saves)
+  if (!agentDeps.readFlag(slug) && agentRunState(slug) === 'stopped') {
+    logger.info({ slug }, 'gromzo agents: switched off; the agent is not running, so it is not started')
+    return
+  }
   const res = await restartAgentProcess(slug)
   if (res.ok) logger.info({ slug }, 'gromzo agents: the agent restarted for its Gromzo switch')
   else logger.error({ slug, error: res.error }, 'gromzo agents: the agent did NOT restart after its Gromzo switch')
 }
 
 /** After mxd's reload: an add (its flag is on by now) sends the agent's dashboard picture, before the agent restarts;
- *  a remove (flag off) sends nothing. A failure is logged and changes nothing else: the add stands. */
-export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS): Promise<void> {
-  if (agentDeps.readFlag(slug)) await pushAvatarAfterAdd(slug, retryDelayMs, appliedRetryMs)
+ *  a remove (flag off) sends nothing. A failure is logged and changes nothing else: the add stands. `saves`: the
+ *  owner's saves as they stood at the switch. */
+export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS, saves = savesOf(slug)): Promise<void> {
+  if (agentDeps.readFlag(slug)) await pushAvatarAfterAdd(slug, retryDelayMs, appliedRetryMs, saves)
   else logger.info({ slug }, 'gromzo agents: no picture sent (the switch is off: a remove)')
 }
 
@@ -231,28 +248,49 @@ export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appl
 export const AVATAR_APPLIED_RETRY_MS = 65_000
 const AVATAR_APPLIED_TRIES = 3
 
-/** One send, with a few tries while mxd may still be settling after its reload (transport failure or "unavailable"). */
-async function sendAvatarSettling(slug: string, retryDelayMs: number): Promise<GromzoAgentOutcome> {
+/** One send, with a few tries while mxd may still be settling after its reload (transport failure or "unavailable");
+ *  no further try once `superseded` says so. */
+async function sendAvatarSettling(slug: string, retryDelayMs: number, saved?: Buffer, superseded = () => false): Promise<GromzoAgentOutcome> {
   let o: GromzoAgentOutcome = { ok: false, code: 'io' }
   for (let attempt = 1; attempt <= 3; attempt++) {
-    try { o = await sendGromzoAvatar(slug, agentDeps) } catch (e) {
+    try { o = await sendGromzoAvatar(slug, agentDeps, saved) } catch (e) {
       o = { ok: false, code: e instanceof MxdDashError ? e.code : 'io' }
     }
     if (o.ok) return o
     const retry = o.code === 'unavailable' || o.code === 'not_running' || o.code === 'timeout' || o.code === 'io'
     if (!retry || attempt === 3) return o
     await new Promise((r) => setTimeout(r, retryDelayMs))
+    if (superseded()) return o
   }
   return o
+}
+
+/** How many pictures the owner saved per agent since the dashboard started. A send after an add reads the agent's own
+ *  folder, which the agent can write, so it stops when this moved: only the owner's picture may go then (Dani 52063). */
+const ownerSaves = new Map<string, number>()
+const savesOf = (slug: string): number => ownerSaves.get(slug) ?? 0
+
+/** mxd's reload after a switch, per agent, until it answers again. The owner's own send does not give up meanwhile
+ *  (GAVATARADDWINDOW1223): the send after the add leaves the picture to it. */
+const reloads = new Map<string, Promise<void>>()
+
+/** True, with a log line, once the owner saved a picture since the add. */
+function stoppedBySave(slug: string, superseded: () => boolean): boolean {
+  if (!superseded()) return false
+  logger.info({ slug }, 'gromzo agents: the send after the add stops (the owner saved a picture meanwhile)')
+  return true
 }
 
 /** The picture after an add. Logs the slug and the size only, and every outcome (GAZDA-TESZT build 19, Samu 65189:
  *  an add whose picture never showed). mxd answers applied=false when it stored the picture but could not set it on
  *  the agent (the new agent was not running there yet, right after its reload); it would set it only at the agent's
  *  NEXT start. So that is a WARN, and the picture goes again in the background, a little over a minute apart, until
- *  mxd sets it, the switch goes off, or the tries run out. The agent restart never waits for it. */
-export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS): Promise<void> {
-  const o = await sendAvatarSettling(slug, retryDelayMs)
+ *  mxd sets it, the switch goes off, the owner saves a picture, or the tries run out. The agent restart never waits for it. */
+export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS, saves = savesOf(slug)): Promise<void> {
+  const superseded = () => savesOf(slug) !== saves
+  if (stoppedBySave(slug, superseded)) return
+  const o = await sendAvatarSettling(slug, retryDelayMs, undefined, superseded)
+  if (stoppedBySave(slug, superseded)) return
   if (!o.ok) {
     logger.warn({ slug, code: o.code }, 'gromzo agents: picture NOT sent after the add (the add stands)')
     return
@@ -280,21 +318,23 @@ export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, app
   }
   logger.warn({ slug, bytes: o.bytes, applied: false }, 'gromzo agents: picture stored by mxd but NOT set on the agent yet; sending it again')
   avatarRetrying.add(slug)
-  void retryUntilApplied(slug, retryDelayMs, appliedRetryMs)
+  void retryUntilApplied(slug, retryDelayMs, appliedRetryMs, superseded)
     .catch((e) => logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: picture retry failed'))
     .finally(() => avatarRetrying.delete(slug))
 }
 
 const avatarRetrying = new Set<string>()
 
-async function retryUntilApplied(slug: string, retryDelayMs: number, gapMs: number): Promise<void> {
+async function retryUntilApplied(slug: string, retryDelayMs: number, gapMs: number, superseded: () => boolean): Promise<void> {
   for (let tryNo = 2; tryNo <= AVATAR_APPLIED_TRIES; tryNo++) {
     await new Promise((r) => setTimeout(r, gapMs))
     if (!agentDeps.readFlag(slug)) {
       logger.info({ slug }, 'gromzo agents: picture retry stopped (the switch went off)')
       return
     }
-    const o = await sendAvatarSettling(slug, retryDelayMs)
+    if (stoppedBySave(slug, superseded)) return
+    const o = await sendAvatarSettling(slug, retryDelayMs, undefined, superseded)
+    if (stoppedBySave(slug, superseded)) return
     if (o.ok && o.state === 'avatar_sent' && o.applied) {
       logger.info({ slug, bytes: o.bytes, applied: true, try: tryNo }, 'gromzo agents: picture set on the agent')
       return
@@ -311,11 +351,97 @@ async function retryUntilApplied(slug: string, retryDelayMs: number, gapMs: numb
   logger.warn({ slug, tries: AVATAR_APPLIED_TRIES }, 'gromzo agents: picture still NOT set on the agent; mxd sets the stored one at the agent\'s next start')
 }
 
-/** The main row's needsReauth as the live dashboard reads it: the main channels session's pane through the same
- *  markers as the agent card (Dani 72997 m3: no pane is unknown, null). Exported so the wiring itself is tested
+// GAVATARPUSH1223: the owner saved a new picture for an agent on the dashboard, and Gromzo shows it without another
+// step. Only the owner's own session sends (Dani 64587: an agent must not change the picture the team sees), and what
+// goes is the bytes of that save, held here: the file sits in the agent's folder, and the agent could change it while a
+// send waits.
+/** mxd takes one picture per agent per minute and says no more than rate_limited; a refused one does not move the
+ *  minute, so asking again this often puts the picture up soon after it is allowed. */
+export const AVATAR_LIMITED_RETRY_MS = 10_000
+/** Longer than two of mxd's minutes: a try again after an add may take the first one. */
+const AVATAR_LIMITED_TRIES = 15
+
+/** The newest saved picture per agent, while its send runs. An entry means a send runs. */
+const savedAvatars = new Map<string, Buffer>()
+
+/** Called after the save succeeded. Never throws and never waits: the save stands whatever happens here. Returns why
+ *  Gromzo cannot take this picture (a WebP), for the save's answer; null otherwise, also when none would go anyway. */
+export function pushSavedAvatar(
+  slug: string, auth: RouteContext['auth'], req: http.IncomingMessage, image: () => Buffer,
+  retryDelayMs = 2_000, limitedRetryMs = AVATAR_LIMITED_RETRY_MS, appliedRetryMs = AVATAR_APPLIED_RETRY_MS,
+): AvatarProblem | null {
+  try {
+    if (slug === MAIN_AGENT_ID || !agentDeps.readFlag(slug)) return null
+    if (!isOwnerSession(auth, req)) {
+      logger.warn({ slug }, 'gromzo agents: saved picture NOT sent to Gromzo (only the owner\'s dashboard session sends it)')
+      return null
+    }
+    const running = savedAvatars.has(slug)
+    const bytes = image()
+    savedAvatars.set(slug, bytes)
+    ownerSaves.set(slug, savesOf(slug) + 1)
+    // A running send takes the newest one.
+    if (!running) void sendSavedAvatar(slug, retryDelayMs, limitedRetryMs, appliedRetryMs)
+      .catch((e) => logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture send failed (the save stands)'))
+    const checked = checkAvatarBytes(bytes)
+    return checked.ok ? null : checked.code
+  } catch (e) {
+    logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture NOT sent to Gromzo (the save stands)')
+    return null
+  }
+}
+
+async function sendSavedAvatar(slug: string, retryDelayMs: number, limitedRetryMs: number, appliedRetryMs: number): Promise<void> {
+  let limited = 0
+  let stored = 0
+  try {
+    for (;;) {
+      if (!agentDeps.readFlag(slug)) {
+        logger.info({ slug }, 'gromzo agents: saved picture not sent (the switch went off)')
+        return
+      }
+      const image = savedAvatars.get(slug)
+      const reload = reloads.get(slug)
+      const o = await sendAvatarSettling(slug, retryDelayMs, image)
+      if (savedAvatars.get(slug) !== image) { // a newer one was saved meanwhile: it starts over
+        limited = stored = 0
+        continue
+      }
+      if (!o.ok && o.code === 'rate_limited' && ++limited < AVATAR_LIMITED_TRIES) {
+        await new Promise((r) => setTimeout(r, limitedRetryMs))
+        continue
+      }
+      if (!o.ok && reload) { // mxd was reloading: once more when it answers again
+        await reload
+        continue
+      }
+      if (!o.ok || o.state !== 'avatar_sent') {
+        logger.warn({ slug, code: o.ok ? o.state : o.code }, 'gromzo agents: saved picture NOT sent to Gromzo (the save stands)')
+        return
+      }
+      if (o.applied || o.pending) {
+        logger.info({ slug, bytes: o.bytes, applied: o.applied, pending: o.pending }, 'gromzo agents: saved picture sent to Gromzo')
+        return
+      }
+      if (++stored >= AVATAR_APPLIED_TRIES) {
+        logger.warn({ slug, tries: stored }, 'gromzo agents: saved picture stored by mxd but NOT set on the agent; mxd sets it at the agent\'s next start')
+        return
+      }
+      limited = 0
+      await new Promise((r) => setTimeout(r, appliedRetryMs))
+    }
+  } finally {
+    savedAvatars.delete(slug) // in the same step as the last look at it, so a save is never left behind
+  }
+}
+
+/** A row's pane signals as the live dashboard reads them: the agent's own session pane (the main channels session for
+ *  the main agent) through the agent card's markers and the startup notices (Dani 72997 m3: no pane is unknown, null;
+ *  GAGENTAUTHHONESTY1218: every agent, no longer the main one only). Exported so the wiring itself is tested
  *  (Dani 73072): the session it captures, and that a capture failure stays unknown. */
-export function mainNeedsReauthNow(): boolean | null {
-  return needsReauthOfPane(capturePane(MAIN_CHANNELS_SESSION), detectReauthNeeded)
+export function paneSignalsNow(slug: string): PaneSignals | null {
+  const session = slug === MAIN_AGENT_ID ? MAIN_CHANNELS_SESSION : agentSessionName(slug)
+  return paneSignalsOf(capturePane(session), detectReauthNeeded, detectStartupNotices)
 }
 
 const defaultAgentDeps: GromzoAgentDeps = {
@@ -334,8 +460,9 @@ const defaultAgentDeps: GromzoAgentDeps = {
   },
   // GROMZOBRIDGEWIZARD1107 (Samu 72990): measured on the QA VPS, a main session without a Claude sign-in runs, shows
   // "Not logged in" and ignores its channels, while mxd lists the agent as running. The same pane check as the
-  // dashboard's agent card (routes/agents.ts) tells the wizard not to call it reachable.
-  mainNeedsReauth: () => mainNeedsReauthNow(),
+  // dashboard's agent card (routes/agents.ts) tells the wizard not to call it reachable. GAGENTAUTHHONESTY1218 (Ábel,
+  // gz025r2): the same for every agent, plus the startup notices a session shows before its first turn.
+  paneSignals: (slug) => paneSignalsNow(slug),
   displayName: (slug) => readAgentDisplayName(slug) || slug,
   // GROMZONAMETAKEN1106 (the owner, Samu 71820): the main agent joins Gromzo under the name the owner set for it
   // (.env BOT_NAME, read per call like the dashboard's own label; "Marveen" when unset); every other agent under its
@@ -527,7 +654,8 @@ async function handleAgents(ctx: RouteContext): Promise<boolean> {
       bodyName = n
     }
   }
-  if (!isOwnerSession(auth, req)) {
+  // switching an agent on still asks the owner in the Gromzo app (mxd's own consent)
+  if (!isOwnerSession(auth, req) && !mayActInternally(auth, req, 'gromzo_agents', `Gromzo agents: ${action ? `${action[2]} ${action[1]}` : 'list read'}`)) {
     logger.warn({ kind: auth?.kind, path }, 'gromzo agents: refused (needs the owner session)')
     json(res, OWNER_QR_SESSION_REQUIRED, 403)
     return true
@@ -603,8 +731,13 @@ export async function tryHandleGromzo(ctx: RouteContext): Promise<boolean> {
       if (orgBlock.length) out.orgBlock = orgBlock
       // Only a bool passes (never an id); a failure only as a lower-case code.
       if (wantOwner && out.linked === true) {
-        if (typeof r.owner_seat === 'boolean') out.ownerSeat = r.owner_seat
-        else if (typeof r.owner_seat_error === 'string' && /^[a-z0-9_]{1,40}$/.test(r.owner_seat_error)) out.ownerSeatError = r.owner_seat_error
+        if (typeof r.owner_seat === 'boolean') {
+          out.ownerSeat = r.owner_seat
+          // GOWNERGONECHECK1217 (marveen-mxd #152): mxd adds owner_gone beside the seat only when the controller
+          // said it (true: the owner's account is deactivated or erased, so the seat is false). Absent means unknown
+          // (an older mxd or controller, or the controller's Synapse check failed), and nothing is added here.
+          if (typeof r.owner_gone === 'boolean') out.ownerGone = r.owner_gone
+        } else if (typeof r.owner_seat_error === 'string' && /^[a-z0-9_]{1,40}$/.test(r.owner_seat_error)) out.ownerSeatError = r.owner_seat_error
       }
       json(res, out)
     } catch (e) {

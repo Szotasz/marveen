@@ -37,6 +37,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
 // broken recipient-ledger.mjs (a syntax error, a conflicted merge, a missing
@@ -176,9 +177,61 @@ export function validSelfGatedException(entry) {
     && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
 }
 
-export function readAgentSendExceptions() {
+// MCPSENDGRANT3581 (issue #3581, owner decision 2026-12-18): a top-level "mcpSend" map opens ONE named MCP
+// send_email tool for ONE named sub-agent, and only through a per-letter approval (email_send level 2, the py
+// approval gate bound). Shape: { "<agent>": [ { "server": "<name>", "tool": "send_email", "pin": <definition> } ] }.
+// The pin is the server's whole definition as the agent's MCP config must hold it, a closed key set:
+// {"type": "http"|"sse", "url": "https://...", "headersSha256": <64 hex>|null} or
+// {"type": "stdio", "command": "<absolute path>", "args": [...], "cwd": "<absolute path>"|null, "envSha256": <64 hex>|null}.
+// env and headers hold secrets, so the pin carries the sha256 of their canonical JSON (mcpCanonicalJson); null means
+// the definition has none (or an empty object). `--print-mcp-pin <agent> <server>` prints the pin from the agent's
+// config layers without any env or header value. An invalid entry grants nothing (the whole agent's list is dropped);
+// the twin validator is validMcpSendGrant in src/web/agent-scaffold.ts.
+export const MCP_SEND_SERVER_RX = /^[A-Za-z0-9_-]{1,64}$/
+export const MCP_SEND_TOOLS = new Set(['send_email'])
+export const MCP_SEND_MAX_ITEMS = 16
+const MCP_PIN_HASH_RX = /^[0-9a-f]{64}$/
+const validPinHash = (h) => h === null || (typeof h === 'string' && MCP_PIN_HASH_RX.test(h))
+export function validMcpSendPin(pin) {
+  if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false
+  const keys = Object.keys(pin).sort().join(',')
+  if (pin.type === 'http' || pin.type === 'sse') {
+    return keys === 'headersSha256,type,url' && typeof pin.url === 'string' && /^https:\/\/[^\s]+$/.test(pin.url)
+      && validPinHash(pin.headersSha256)
+  }
+  if (pin.type === 'stdio') {
+    return keys === 'args,command,cwd,envSha256,type' && canonicalAbsolutePath(pin.command)
+      && Array.isArray(pin.args) && pin.args.every(a => typeof a === 'string')
+      && (pin.cwd === null || canonicalAbsolutePath(pin.cwd)) && validPinHash(pin.envSha256)
+  }
+  return false
+}
+// A "__" inside the name, or a "_" at its edge, makes mcp__<server>__<tool> readable as another server + tool pair.
+function mcpSendServerUnambiguous(server) {
+  return !server.includes('__') && !server.startsWith('_') && !server.endsWith('_')
+}
+export function validMcpSendGrant(list) {
+  if (!Array.isArray(list) || list.length === 0 || list.length > MCP_SEND_MAX_ITEMS) return false
+  const names = new Set()
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    if (Object.keys(item).sort().join(',') !== 'pin,server,tool') return false
+    if (typeof item.server !== 'string' || !MCP_SEND_SERVER_RX.test(item.server) || !mcpSendServerUnambiguous(item.server)
+      || item.server.startsWith('plugin_') || item.server.startsWith('claude_ai_')) return false
+    if (typeof item.tool !== 'string' || !MCP_SEND_TOOLS.has(item.tool) || !validMcpSendPin(item.pin)) return false
+    const full = `mcp__${item.server}__${item.tool}`
+    if (names.has(full)) return false
+    names.add(full)
+  }
+  return true
+}
+
+export function readAgentSendExceptions(path = AGENT_SEND_EXCEPTIONS_PATH) {
   try {
-    const config = JSON.parse(readFileSync(AGENT_SEND_EXCEPTIONS_PATH, 'utf8'))
+    // MCPSENDANCHOR1218 (Iris #3616): decoded strictly, as the py approval gate reads it (strict UTF-8, a BOM refused):
+    // a file with an invalid byte anywhere gives no grant in either gate. The lenient 'utf8' read replaced the byte, so
+    // this gate saw an mcpSend grant the py gate did not, and the letter was anchored without sender_tool.
+    const config = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path)))
     if (!config || typeof config !== 'object' || Array.isArray(config)) return {}
     const out = {}
     const agentsOk = !!config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents)
@@ -188,8 +241,172 @@ export function readAgentSendExceptions() {
       out.selfGated = Object.fromEntries(Object.entries(sg).filter(([name, e]) =>
         !(agentsOk && Object.hasOwn(config.agents, name)) && validSelfGatedException(e)))
     }
+    const ms = config.mcpSend
+    if (ms && typeof ms === 'object' && !Array.isArray(ms)) {
+      out.mcpSend = Object.fromEntries(Object.entries(ms).filter(([, l]) => validMcpSendGrant(l)))
+    }
     return out
   } catch { return {} }
+}
+
+// MCPSENDGRANT3581: the grant item for this exact tool name, or null.
+export function agentMcpSendGrant(toolName, agentName, config) {
+  if (!agentName || !Object.hasOwn(config?.mcpSend ?? {}, agentName)) return null
+  return config.mcpSend[agentName].find((i) => toolName === `mcp__${i.server}__${i.tool}`) ?? null
+}
+
+// MCPSENDGRANT3581: the MCP config layers a sub-agent's session reads a server definition from (its project
+// .mcp.json, the install root's, and its config dir's .claude.json: the user-level and every project's map). The hook
+// payload names the server only by the tool name, so a same-named server with another definition would pass as this
+// one: every definition of the name must be the pinned definition (a closed key set; env and headers by hash, see
+// mcpPinFromDefinition), a layer that exists but cannot be read fails closed, and no definition at all fails too. Known limit (docs/agent-send-exceptions.md): this reads the files now, the running
+// server is what the session loaded at its start; writing these files is refused to sub-agents by the db-write gate.
+export function mcpConfigLayers(agentName, root = join(dirname(fileURLToPath(import.meta.url)), '..'), env = process.env) {
+  const configDir = env.CLAUDE_CONFIG_DIR
+  const layers = [
+    { path: join(root, 'agents', agentName, '.mcp.json'), kind: 'project' },
+    { path: join(root, '.mcp.json'), kind: 'project' },
+    { path: join(root, 'agents', agentName, '.claude-config', '.claude.json'), kind: 'user' },
+    { path: configDir ? join(configDir, '.claude.json') : join(homedir(), '.claude.json'), kind: 'user' },
+  ]
+  return layers.filter((l, i) => layers.findIndex((o) => o.path === l.path) === i)
+}
+// Canonical JSON (the pin hash and the pin compare): object keys sorted by code point, no whitespace, UTF-8 for the hash.
+function codePointCompare(a, b) {
+  const A = Array.from(a, (c) => c.codePointAt(0)), B = Array.from(b, (c) => c.codePointAt(0))
+  for (let i = 0; i < Math.min(A.length, B.length); i++) if (A[i] !== B[i]) return A[i] - B[i]
+  return A.length - B.length
+}
+export function mcpCanonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(mcpCanonicalJson).join(',')}]`
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort(codePointCompare).map((k) => `${JSON.stringify(k)}:${mcpCanonicalJson(v[k])}`).join(',')}}`
+  }
+  return JSON.stringify(v)
+}
+export const mcpCanonicalSha256 = (v) => createHash('sha256').update(mcpCanonicalJson(v), 'utf8').digest('hex')
+
+const MCP_DEF_KEYS = { stdio: ['type', 'command', 'args', 'env', 'cwd'], http: ['type', 'url', 'headers'], sse: ['type', 'url', 'headers'] }
+// env or headers: absent, null or {} -> null; a plain object of strings -> its hash; anything else -> undefined (deny).
+function secretMapHash(m) {
+  if (m === undefined || m === null) return null
+  if (!isPlainObject(m) || !Object.values(m).every((x) => typeof x === 'string')) return undefined
+  return Object.keys(m).length ? mcpCanonicalSha256(m) : null
+}
+/**
+ * The pin a server definition stands for, or a reason. The key set is closed: any key outside MCP_DEF_KEYS refuses.
+ * A reason names keys only, never a value. A ${VAR} reference is pinned as its raw text; the resolved value comes
+ * from the session's start environment, the same class as the known limit below.
+ */
+export function mcpPinFromDefinition(def) {
+  if (!isPlainObject(def)) return { ok: false, reason: 'a definicio nem objektum' }
+  const type = def.type ?? (typeof def.command === 'string' ? 'stdio' : undefined)
+  if (!Object.hasOwn(MCP_DEF_KEYS, type)) return { ok: false, reason: 'ismeretlen tipus' }
+  const extra = Object.keys(def).filter((k) => !MCP_DEF_KEYS[type].includes(k))
+  if (extra.length) return { ok: false, reason: `nem rogzitheto kulcs: ${extra.map((k) => JSON.stringify(k)).join(', ')}` }
+  if (type === 'stdio') {
+    const args = def.args ?? []
+    if (typeof def.command !== 'string' || !Array.isArray(args) || !args.every((a) => typeof a === 'string')) {
+      return { ok: false, reason: 'command vagy args nem szoveg' }
+    }
+    const envSha256 = secretMapHash(def.env)
+    if (envSha256 === undefined) return { ok: false, reason: 'env: nem szoveg-ertekeket tarto objektum' }
+    const cwd = def.cwd ?? null
+    if (cwd !== null && typeof cwd !== 'string') return { ok: false, reason: 'cwd nem szoveg' }
+    return { ok: true, pin: { type, command: def.command, args, cwd, envSha256 } }
+  }
+  if (typeof def.url !== 'string') return { ok: false, reason: 'url nem szoveg' }
+  const headersSha256 = secretMapHash(def.headers)
+  if (headersSha256 === undefined) return { ok: false, reason: 'headers: nem szoveg-ertekeket tarto objektum' }
+  return { ok: true, pin: { type, url: def.url, headersSha256 } }
+}
+function definitionMatchesPin(def, pin) {
+  const r = mcpPinFromDefinition(def)
+  return r.ok && mcpCanonicalJson(r.pin) === mcpCanonicalJson(pin)
+}
+// Every definition of `server` in the layers, or a reason (an unreadable layer or invalid JSON fails closed).
+function mcpServerDefinitions(server, layers) {
+  const defs = []
+  for (const { path, kind } of layers) {
+    let text
+    try { text = readFileSync(path, 'utf8') } catch (e) {
+      if (e?.code === 'ENOENT') continue
+      return { ok: false, reason: `${path} nem olvashato` }
+    }
+    let cfg
+    try { cfg = JSON.parse(text) } catch { return { ok: false, reason: `${path} nem ervenyes JSON` } }
+    const maps = [cfg?.mcpServers]
+    if (kind === 'user' && cfg?.projects && typeof cfg.projects === 'object') {
+      for (const p of Object.values(cfg.projects)) maps.push(p?.mcpServers)
+    }
+    for (const m of maps) {
+      if (m && typeof m === 'object' && Object.hasOwn(m, server)) defs.push({ path, def: m[server] })
+    }
+  }
+  return defs.length ? { ok: true, defs } : { ok: false, reason: `a "${server}" szerver egyik MCP-konfigban sincs definialva` }
+}
+/** { ok: true } when every definition of `server` in the agent's MCP config layers is the pinned definition; else a reason. */
+export function mcpServerPinHolds(server, pin, agentName, layers = mcpConfigLayers(agentName)) {
+  const r = mcpServerDefinitions(server, layers)
+  if (!r.ok) return r
+  for (const { path, def } of r.defs) {
+    if (!definitionMatchesPin(def, pin)) return { ok: false, reason: `${path}: a "${server}" szerver definicioja nem a rogzitett` }
+  }
+  return { ok: true }
+}
+const MCP_PIN_AGENT_RX = /^[a-z0-9][a-z0-9_-]{0,31}$/
+/** The pin to put in an mcpSend grant, read from the agent's layers; no env or header value is ever in the result. */
+export function printMcpPin(agentName, server, layers) {
+  if (typeof agentName !== 'string' || !MCP_PIN_AGENT_RX.test(agentName)) return { ok: false, reason: 'ervenytelen ugynoknev' }
+  if (typeof server !== 'string' || !MCP_SEND_SERVER_RX.test(server) || !mcpSendServerUnambiguous(server)) {
+    return { ok: false, reason: 'ervenytelen szervernev' }
+  }
+  const r = mcpServerDefinitions(server, layers ?? mcpConfigLayers(agentName))
+  if (!r.ok) return r
+  let pin = null
+  for (const { path, def } of r.defs) {
+    const p = mcpPinFromDefinition(def)
+    if (!p.ok) return { ok: false, reason: `${path}: ${p.reason}` }
+    if (pin && mcpCanonicalJson(pin) !== mcpCanonicalJson(p.pin)) return { ok: false, reason: `a "${server}" szerver retegenkent eltero definicioval all` }
+    pin = p.pin
+  }
+  if (!validMcpSendPin(pin)) return { ok: false, reason: 'a definicio nem rogzitheto (https url, abszolut command es cwd kell)' }
+  return { ok: true, pin }
+}
+
+// MCPSENDGRANT3581: the fields the email_send anchor covers for a granted send (to, cc, bcc and subject + body as the
+// text; reply_to_uid with its folder as reply_to, email_extract.py). Any other non-empty field could change the letter
+// without changing the anchor, so it is refused.
+export const MCP_SEND_FIELDS = new Set(['to', 'cc', 'bcc', 'subject', 'body', 'reply_to_uid', 'reply_to_folder'])
+// The anchor takes these as text (str() in email_extract.py): a list, object, number or boolean would be anchored as a
+// text the server does not receive, so they must be strings when present.
+export const MCP_SEND_TEXT_FIELDS = ['subject', 'body', 'reply_to_uid', 'reply_to_folder']
+
+/** The gate's verdict on a send through an mcpSend grant (never a bare allow without the approval gate bound). */
+export function mcpSendDecision(grant, toolInput, agentName, verify, readEmailLevel = readEmailSendLevel, pinCheck = mcpServerPinHolds, gateBound = agentApprovalGateBound) {
+  const level = readEmailLevel()
+  if (level !== 2) return { deny: true, kind: 'mcp-send-level', addresses: [String(level)] }
+  if (!gateBound(agentName)) return { deny: true, kind: 'approval-gate-unbound' }
+  if (!isPlainObject(toolInput)) return { deny: true, kind: 'mcp-send-field', addresses: ['(nem objektum)'] }
+  const extra = Object.keys(toolInput).filter((k) => !MCP_SEND_FIELDS.has(k)
+    && !(toolInput[k] === undefined || toolInput[k] === null || toolInput[k] === ''))
+  if (extra.length) return { deny: true, kind: 'mcp-send-field', addresses: extra }
+  const nonText = MCP_SEND_TEXT_FIELDS.filter((k) => toolInput[k] !== undefined && toolInput[k] !== null
+    && typeof toolInput[k] !== 'string')
+  if (nonText.length) return { deny: true, kind: 'mcp-send-field', addresses: nonText.map((k) => `${k} (nem szoveg)`) }
+  if (Object.hasOwn(toolInput, 'reply_to_folder') && !Object.hasOwn(toolInput, 'reply_to_uid')
+    && !(toolInput.reply_to_folder === undefined || toolInput.reply_to_folder === null || toolInput.reply_to_folder === '')) {
+    return { deny: true, kind: 'mcp-send-field', addresses: ['reply_to_folder (reply_to_uid nelkul)'] }
+  }
+  const unparseable = unparseableRecipients(toolInput)
+  if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
+  if (!parseAddresses(toolInput.to ?? '').addresses.length) return { deny: true, kind: 'mcp-send-field', addresses: ['to (ures)'] }
+  if (!toolInput.subject && !toolInput.body) return { deny: true, kind: 'mcp-send-field', addresses: ['subject es body (ures)'] }
+  const bad = unverifiedRecipients(toolInput, verify)
+  if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
+  const pin = pinCheck(grant.server, grant.pin, agentName)
+  if (!pin.ok) return { deny: true, kind: 'mcp-send-pin', addresses: [pin.reason] }
+  return { deny: false, kind: 'mcp-send-grant' }
 }
 
 // SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the effective email_send
@@ -613,7 +830,59 @@ const SEND_PATTERNS = [
 // is KEPT -- only the body is cut. Without this, marker-first spellings
 // leaked the body into command position (FP), and dropping the intro
 // would have lost a heredoc-fed real sender (FN).
-const HEREDOC_RE = /(<<-?\s*'?(\w+)'?[^\n]*)\n[\s\S]*?\n\2(?=\s|$)/g
+// HEREDOCTAG1221: the line that ends a heredoc, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the
+// tag alone on its line, after <<- the tag after leading tabs only; a space before it or a blank after it is no end.
+// A twin of heredocEndRx in self-pace-gate.mjs (not imported: that module costs ~26 ms to load on every call) and of
+// _heredoc_end_rx in hooks/outgoing-copy-gate.py; hooks/heredoc-end-cases.json binds the three.
+// A line ends at \n only (no `m` flag: in JavaScript it also ends a line at \r, U+2028 and U+2029; Samu 49373).
+export function heredocEndRx(tag, tabs) {
+  return new RegExp(`(?<![^\\n])${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^\\n])`)
+}
+// The heredoc openers: group 1 the intro (the operator to the end of its line), group 2 the dash of <<-, the tag in
+// group 3 (group 4 in UV_HEREDOC_OPEN, whose quotes must pair).
+// The tag is the shell's whole word (Samu 49373): it ends only at a blank, a newline or a metacharacter.
+const HEREDOC_OPEN = /(<<(-?)\s*'?(\w[^ \t\n;&|()<>'"\\]*)'?[^\n]*)\n/g
+const HEREDOC_TABS_OPEN = /(<<(-?)\s*['"]?(\w[^ \t\n;&|()<>'"\\]*)['"]?[^\n]*)\n/g // Revizor 5939 P2 b; see _HEREDOC_TABS_OPEN
+const UV_HEREDOC_OPEN = /(<<(-?)\s*(['"]?)(\w[^ \t\n;&|()<>'"\\]*)\3[^\n]*)\n/g
+// The heredocs of a command, each as [full, intro, tag] with .index: the full text runs from the operator to the end
+// of its closing tag, the body ending where the shell ends it (heredocEndRx). An opener whose body never ends is
+// skipped, and the search goes on from the next character (as a regex scan would).
+export function heredocMatches(cmd, open = HEREDOC_OPEN, tagGroup = 3) {
+  const out = []
+  const rx = new RegExp(open.source, 'y')
+  for (let at = cmd.indexOf('<<'); at !== -1; at = cmd.indexOf('<<', at)) {
+    if (cmd.startsWith('<<<', at)) { at += 3; continue } // a here-string opens no heredoc
+    // Samu 49497: every << is read as a whole opener, or no heredoc is taken out from here on and the rest is read as
+    // written: an opener this reading does not know (<<\EOF, <<.E, <<1), a quote not closed after the tag, a tag word
+    // that goes on past what the opener read (a quote, a backslash)
+    rx.lastIndex = at
+    const m = rx.exec(cmd)
+    if (!m) return out
+    const lead = /^<<-?\s*(['"]?)/.exec(m[1])
+    let tagEnd = at + lead[0].length + m[tagGroup].length
+    if (lead[1]) { if (cmd[tagEnd] !== lead[1]) return out; tagEnd++ }
+    if (tagEnd < cmd.length && !/[ \t\n;&|()<>]/.test(cmd[tagEnd])) return out
+    const bodyStart = at + m[0].length
+    const rel = heredocEndRx(m[tagGroup], m[2] === '-').exec(cmd.slice(bodyStart))
+    if (!rel) { at += 2; continue }
+    const end = bodyStart + rel.index + rel[0].length
+    const r = [cmd.slice(at, end), m[1], m[tagGroup]]
+    r.index = at
+    out.push(r)
+    at = end
+  }
+  return out
+}
+// The command with each heredoc's body and closing line taken out, its intro kept.
+function heredocIntros(cmd, open = HEREDOC_OPEN) {
+  let out = ''
+  let last = 0
+  for (const m of heredocMatches(cmd, open)) {
+    out += cmd.slice(last, m.index) + m[1]
+    last = m.index + m[0].length
+  }
+  return out + cmd.slice(last)
+}
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z_0-9]*=/
 // KWSPLIT924: shell reserved words that put the NEXT word in command position.
 // Stripped only at the head of a segment, never used as separators -- see the
@@ -690,6 +959,10 @@ const PYTHON = /^python(3(\.\d+t?)?)?$/i
 // (NODE_INTERPRETERS, maintainer decision) is unchanged on purpose.
 const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx)$/i
 const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
+// REPOMAILSEND930: an install's own mail script (a name with mail/smtp in it) is a
+// sender when its FIRST positional argument is `send`; `search`, `read`, a draft
+// subcommand pass. Twin: _REPO_MAILPY in scripts/hooks/outgoing-copy-gate.py.
+const REPO_MAILPY = /^[a-z0-9_-]*(mail|smtp)[a-z0-9_-]*\.(py|mjs|js|ts)$/i
 const WRAPPER_SHELL = /^(sh|bash|zsh|dash)$/i
 const CURLISH = /^(curl|wget|http)$/i
 const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$|\s)/i // EVALXARGSMAIL1126 (M3): a blank after the host, as in the python twin
@@ -1004,7 +1277,7 @@ const PROC_SUBST_OPENERS = ['<', '>', '=']
 const PROC_SUBST_WORD = '$__SUBST__' // the undecidable word flattenSubstitutions writes for a substitution
 
 export function segmentsTokens(cmd) {
-  const s = maskSubshellMarkers(cmd.replace(HEREDOC_RE, '$1'))
+  const s = maskSubshellMarkers(heredocIntros(cmd))
   const segments = []
   let cur = []
   let tok = ''
@@ -1604,6 +1877,13 @@ function headIsSend(toks, depth) {
   const scriptTok = pythonScriptOperand(rest).script // the script position (interpreter options, redirections skipped), not a data argument
   if (UNDECIDABLE_PATH.test(toks[0]) && (undecidableRecipientSends(rest)
       || (scriptTok != null && SENDPY.test(basename(scriptTok)) && rest.some((t) => recipientFlag(t))))) return true
+  // an install's own mail script with the `send` subcommand (REPOMAILSEND930)
+  if (candidates.some((c) => REPO_MAILPY.test(c))) {
+    let positional = rest.filter((t) => !t.startsWith('-'))
+    // After a runner the first positional is the script itself, not the subcommand.
+    if (positional.length && REPO_MAILPY.test(basename(positional[0]))) positional = positional.slice(1)
+    if (positional.length && positional[0].toLowerCase() === 'send') return true
+  }
   if (toks.some((t) => GRAPHMAIL.test(basename(t))) && rest.includes('send')) return true
   // RESENDGETTWIN1010: only an actual send (POST/PUT/..., or a body) fires; a
   // read-only GET/HEAD passes; an undecidable method stays fail-closed.
@@ -2065,7 +2345,7 @@ function writtenThenRun(cmd, written, depth) {
 }
 function heredocProgramSends(cmd, depth = 0) {
   const written = new Map()
-  for (const m of cmd.matchAll(HEREDOC_RE)) {
+  for (const m of heredocMatches(cmd)) {
     const opener = cmd.slice(cmd.lastIndexOf('\n', m.index - 1) + 1, m.index) + m[1]
     const w = HEREDOC_REDIRECT.exec(opener)
     if (w) written.set(w[2], cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
@@ -2307,9 +2587,8 @@ function stripCommentsBash(cmd, drop = true) {
   return out
 }
 // Revizor 5927 L1-L3: heredoc bodies out and bash's comments dropped before any other added scanner; see _bash_pre
-const HEREDOC_TABS = /(<<-?\s*['"]?(\w+)['"]?[^\n]*)\n[\s\S]*?\n\t*\2(?=\s|$)/g // Revizor 5939 P2 b; see _HEREDOC_TABS
 function bashPre(cmd) {
-  const pre = cmd.includes('<<') ? cmd.replace(HEREDOC_TABS, '$1') : cmd
+  const pre = cmd.includes('<<') ? heredocIntros(cmd, HEREDOC_TABS_OPEN) : cmd
   return pre.includes('#') ? stripCommentsBash(pre) : pre
 }
 function extraReadings(cmd) {
@@ -2331,25 +2610,28 @@ const LEAD_REDIR_TEXT = /(^|[;&|\n({])([ \t]*)(?:\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>
 // KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text; see _subst_bodies
 function substBodies(plain) {
   const out = []
-  for (const p of plain) {
-    for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src))
-    out.push(...heredocSubstBodies(p))
+  // F21 (Samu 49796): with the case patterns read, and with every `)` counted; a send in either reading is a send
+  for (const readCases of [true, false]) {
+    for (const p of plain) {
+      for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src, readCases))
+      out.push(...heredocSubstBodies(p, readCases))
+    }
   }
   return [...new Set(out)]
 }
 const HEREDOC_QUOTED = /<<-?\s*['"\\]/
 // Revizor 5927 M2 (J14): $( ) and `...` in an unquoted heredoc body; see _heredoc_subst_bodies
-function heredocSubstBodies(cmd) {
+function heredocSubstBodies(cmd, readCases) {
   if (!cmd.includes('<<')) return []
   const out = []
-  for (const m of cmd.matchAll(HEREDOC_RE)) {
+  for (const m of heredocMatches(cmd)) {
     if (HEREDOC_QUOTED.test(m[1])) continue
     const body = m[0].slice(m[1].length + 1)
     const n = body.length
     for (let i = 0; i < n;) {
       if (body[i] === '\\') { i += 2; continue }
       if (body.startsWith('$(', i)) {
-        const j = dqCloseParen(body, i + 2)
+        const j = dqCloseParen(body, i + 2, readCases)
         out.push(body.slice(i + 2, j))
         i = j + 1
         continue
@@ -2366,10 +2648,29 @@ function heredocSubstBodies(cmd) {
   }
   return out
 }
-function dqCloseParen(cmd, i) {
+// F21: a `)` that ends a case pattern does not end the substitution (the rule of caseTracker in self-pace-gate.mjs; the
+// python twin is _dq_close_paren). A case opens in command position; `in` closes at an `esac`, zsh's `{` at its `}`.
+const DQ_CASE_WORD = /(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))/y
+const DQ_CMD_POS = /(?:^|[;&|({!\n)]|(?:^|[\s;&|(){}])(?:if|then|else|elif|do|while|until|time|coproc|always|\{)|(?:^|[\s;&|(){}])[A-Za-z_]\w*\+?=\S*)[ \t]*$/
+const DQ_ESAC_AFTER = /(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*$/
+function dqCaseWord(cmd, i, depth, open) {
+  DQ_CASE_WORD.lastIndex = i
+  const w = DQ_CASE_WORD.exec(cmd)?.[0]
+  if (!w) return
+  const top = open.at(-1)?.depth === depth ? open.at(-1) : null
+  const before = cmd.slice(Math.max(0, i - 4096), i)
+  if (w === 'case') { if (DQ_CMD_POS.test(before)) open.push({ depth, end: null, groups: 0 }) }
+  else if (!top) return
+  else if (!top.end) { if (w === 'in') top.end = 'esac'; else if (w === '{') top.end = '}' }
+  else if (w === 'esac') { if (top.end === w && (DQ_CMD_POS.test(before) || DQ_ESAC_AFTER.test(before))) open.pop() }
+  else if (top.end === '}' && w === '{') { if (DQ_CMD_POS.test(before)) top.groups++ }
+  else if (top.end === '}' && w === '}' && --top.groups < 0) open.pop()
+}
+function dqCloseParen(cmd, i, readCases) {
   let depth = 1
   let q = null
   const n = cmd.length
+  const cases = []
   while (i < n) {
     const ch = cmd[i]
     if (q) {
@@ -2382,15 +2683,18 @@ function dqCloseParen(cmd, i) {
     if (ch === "'" || ch === '"') q = ch
     else if (ch === '(') depth++
     else if (ch === ')') {
-      depth--
-      if (depth === 0) return i
-    }
+      while (cases.length && cases.at(-1).depth > depth) cases.pop()
+      if (!cases.at(-1)?.end || cases.at(-1).depth !== depth) {
+        depth--
+        if (depth === 0) return i
+      }
+    } else if (readCases) dqCaseWord(cmd, i, depth, cases)
     i++
   }
   return n
 }
 // KNOWNLIMITS1127 (M1): the $( ) and `...` bodies inside double quotes; see _dq_subst_bodies in the python twin
-function dqSubstBodies(cmd) {
+function dqSubstBodies(cmd, readCases) {
   if (!cmd.includes('"') || (!cmd.includes('$(') && !cmd.includes('`'))) return []
   const out = []
   let q = null
@@ -2402,7 +2706,7 @@ function dqSubstBodies(cmd) {
     if (q === null) { if (ch === "'" || ch === '"') q = ch; i++; continue }
     if (ch === '"') { q = null; i++; continue }
     if (cmd.startsWith('$(', i)) { // `$((` too, see the python twin
-      const j = dqCloseParen(cmd, i + 2)
+      const j = dqCloseParen(cmd, i + 2, readCases)
       out.push(cmd.slice(i + 2, j))
       i = j + 1
       continue
@@ -2475,7 +2779,6 @@ function readingSends(cmd, depth, fallback = true) {
 // EMAILGATEPIPESH1116: a send whose command text a producer pipes or hands to a shell is refused the same way (the
 // producers are listed at the python twin).
 const UNVERIFIABLE_HINT = /<<|<\(|=\(|xargs|parallel|\||\$\(|`/
-const UV_HEREDOC = /(<<-?\s*(['"]?)(\w+)\2[^\n]*)\n(?:[\s\S]*?\n)?\3(?=\s|$)/g
 const UV_PIPE_OUT = '__GATEPIPEOUT__'
 const UV_PIPE_IN = '__GATEPIPEIN__'
 const UV_GROUP_OPEN = '__GATEGROUPOPEN__'
@@ -2506,13 +2809,18 @@ const XARGS_LONG_FLAG = ['null', 'no-run-if-empty', 'interactive', 'verbose', 'e
 const uvTokens = (cmd) => segmentsTokens(stripShellComments(cmd))
 
 function uvMark(cmdIn, texts) {
-  const cmd = cmdIn.replace(UV_HEREDOC, (g0, g1, _q, tag, offset, whole) => {
+  let cmd = ''
+  let last = 0
+  for (const g of heredocMatches(cmdIn, UV_HEREDOC_OPEN, 4)) {
+    const [g0, g1, tag] = g
     texts.push(['heredoc', g0.slice(g1.length + 1, g0.length - tag.length)])
     const head = /<<-?\s*(['"]?)\w+\1/.exec(g1)
-    const sep = /(?:^|[\s;&|(])\d+$/.test(whole.slice(0, offset)) ? '' : ' ' // `0<<TAG` keeps its fd
-    return `${sep}<< __GATEHEREDOC${texts.length - 1}__` + g1.slice(head.index + head[0].length)
-  })
-  let out = ''
+    const sep = /(?:^|[\s;&|(])\d+$/.test(cmdIn.slice(0, g.index)) ? '' : ' ' // `0<<TAG` keeps its fd
+    cmd += cmdIn.slice(last, g.index) + `${sep}<< __GATEHEREDOC${texts.length - 1}__` + g1.slice(head.index + head[0].length)
+    last = g.index + g0.length
+  }
+  cmd += cmdIn.slice(last)
+  const out = [] // pieces as in the python twin: slicing the tail off one growing string copies all of it each time
   let q = null
   const parens = [] // 's' for an open `$(`, 'g' for a group `(`: which `)` closes a group
   let scans = 0 // substitution scans after eval / -c, each up to the end of the command: bounded
@@ -2522,9 +2830,9 @@ function uvMark(cmdIn, texts) {
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
       if (ch === q) q = null
-      out += ch
+      out.push(ch)
       continue
     }
     if (ch === '"' && cmd.slice(i + 1, i + 3) === '$(' && uvSubstArg(out)) {
@@ -2532,17 +2840,17 @@ function uvMark(cmdIn, texts) {
       const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 3) : -2
       if (end > 0 && end < cmd.length && cmd[end] === '"') {
         texts.push(['cmdsubst', cmd.slice(i + 3, end - 1)])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
         i = end
         continue
       }
       if (end === -2) { // past the scan bound: cannot be told
         texts.push(['cmdsubst', null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       }
     }
-    if (ch === "'" || ch === '"') { q = ch; out += ch; continue }
-    if (ch === '\\' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+    if (ch === "'" || ch === '"') { q = ch; out.push(ch); continue }
+    if (ch === '\\' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
     if (ch === '`') {
       // EMAILGATEPIPESH1116 R1: an unquoted backquote pair after eval / a -c flag, or in a producer's word
       const kind = uvSubstArg(out) ? 'cmdsubst' : uvProducerContext(out, cmdStart, first) ? 'wordsubst' : null
@@ -2550,25 +2858,25 @@ function uvMark(cmdIn, texts) {
         let j = i + 1
         while (j < cmd.length && cmd[j] !== '`') j += cmd[j] === '\\' ? 2 : 1
         texts.push([kind, j < cmd.length ? cmd.slice(i + 1, j) : null])
-        out += kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`)
         i = j
         continue
       }
-      out += ch
+      out.push(ch)
       cmdStart = out.length
       continue
     }
     if (ch === '&' && ((i > 0 && '<>'.includes(cmd[i - 1])) || cmd[i + 1] === '>')) continue // R1: `2>&1`, `&>f`
-    if (ch === ';' || ch === '&' || ch === '\n') { out += ch; cmdStart = out.length; continue }
+    if (ch === ';' || ch === '&' || ch === '\n') { out.push(ch); cmdStart = out.length; continue }
     if (ch === '#' && (i === 0 || ' \t\n;&|('.includes(cmd[i - 1]))) {
-      while (i < cmd.length && cmd[i] !== '\n') out += cmd[i++] // a comment: an apostrophe in it opens no quote
+      while (i < cmd.length && cmd[i] !== '\n') out.push(cmd[i++]) // a comment: an apostrophe in it opens no quote
       i--
       continue
     }
     if (ch === '|' && !(i > 0 && cmd[i - 1] === '>')) {
-      if (cmd[i + 1] === '|') { out += '||'; i++; cmdStart = out.length; continue }
+      if (cmd[i + 1] === '|') { out.push('||'); i++; cmdStart = out.length; continue }
       // a pipe: the segment before it ends in UV_PIPE_OUT, the one after it starts with UV_PIPE_IN
-      out += ` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `
+      out.push(` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `)
       if (cmd[i + 1] === '&') i++
       cmdStart = out.length
       continue
@@ -2585,7 +2893,7 @@ function uvMark(cmdIn, texts) {
         else if (c === ')') depth--
       }
       texts.push(['procsubst', depth === 0 ? cmd.slice(i + 2, j - 1) : null])
-      out += ` __GATEPROCSUBST${texts.length - 1}__ `
+      out.push(` __GATEPROCSUBST${texts.length - 1}__ `)
       i = j - 1
       continue
     }
@@ -2594,36 +2902,36 @@ function uvMark(cmdIn, texts) {
       if (uvSubstArg(out)) {
         const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 2) : -1 // past the bound: cannot tell
         texts.push(['cmdsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       } else if (uvProducerContext(out, cmdStart, first)) {
         // EMAILGATEPIPESH1116 R1: an unquoted substitution in an echo / printf word (python twin)
         const end = uvCloseParen(cmd, i + 2)
         texts.push(['wordsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(`__GATEWORDSUBST${texts.length - 1}__`)
         i = end > 0 ? end - 1 : cmd.length
         continue
       }
       parens.push('s')
       starts.push(cmdStart)
-      out += '$('
+      out.push('$(')
       i++
       cmdStart = out.length
       continue
     }
-    if (ch === '(') { parens.push('g'); out += `( ${UV_GROUP_OPEN} `; cmdStart = out.length; continue }
+    if (ch === '(') { parens.push('g'); out.push(`( ${UV_GROUP_OPEN} `); cmdStart = out.length; continue }
     if (ch === ')' && parens.length) {
-      if (parens.pop() === 'g') { out += `) ${UV_GROUP_CLOSE} `; cmdStart = out.length; continue }
+      if (parens.pop() === 'g') { out.push(`) ${UV_GROUP_CLOSE} `); cmdStart = out.length; continue }
       cmdStart = starts.length ? starts.pop() : out.length
     }
-    out += ch
+    out.push(ch)
   }
-  return out
+  return out.join('')
 }
 
 // EMAILGATEPIPESH1116 R1: see _uv_producer_context in hooks/outgoing-copy-gate.py
 function uvProducerContext(out, start, cache) {
   if (cache.has(start)) return cache.get(start)
-  const text = out.slice(start)
+  const text = out.slice(start).join('')
   let words = text.split(/\s+/).filter(Boolean)
   while (words.length && (UV_PRODUCER_SKIP.includes(words[0]) || /^[A-Za-z0-9_]+=/.test(words[0]))) words = words.slice(1)
   // the substitution in the command name itself (no complete name before it) makes no producer
@@ -2631,7 +2939,10 @@ function uvProducerContext(out, start, cache) {
   return cache.get(start)
 }
 
-const uvSubstArg = (out) => UV_SUBST_ARG.test((out.length <= 64 ? ' ' : 'x') + out.slice(-64))
+function uvSubstArg(out) {
+  const tail = out.slice(-64).join('')
+  return UV_SUBST_ARG.test((out.length <= 64 && tail.length <= 64 ? ' ' : 'x') + tail.slice(-64))
+}
 
 function uvCloseParen(s, jIn) {
   let depth = 1
@@ -3762,12 +4073,17 @@ const FILE_EXEC_CALL = new RegExp(
 const FILE_EXEC_ARG = new RegExp(
   String.raw`^\s*\[?\s*['"` + '`' + String.raw`](?:[^'"` + '`' + String.raw`\s]*\/)?(?:sendmail|msmtp|swaks)(?=['"` + '`' + String.raw`\s])`)
 function fileExecSends(raw, masked) {
-  const rawCp = Array.from(raw)
   // not expected; the raw text is then judged alone, which errs toward a send
-  if (rawCp.length !== Array.from(masked).length) masked = raw
+  if (Array.from(raw).length !== Array.from(masked).length) masked = raw
+  const width = (s, i) => (s.codePointAt(i) > 0xffff ? 2 : 1)
+  let at = 0 // the same code point in the masked text and
+  let rawAt = 0 // in the raw one
   for (const m of masked.matchAll(FILE_EXEC_CALL)) {
-    const at = Array.from(masked.slice(0, m.index + m[0].length)).length
-    if (FILE_EXEC_ARG.test(rawCp.slice(at).join(''))) return true
+    for (const end = m.index + m[0].length; at < end;) {
+      at += width(masked, at)
+      rawAt += width(raw, rawAt)
+    }
+    if (FILE_EXEC_ARG.test(raw.slice(rawAt))) return true
   }
   return false
 }
@@ -4123,7 +4439,7 @@ function bindName(s, at) {
   return m ? { name: m[0], end: at + m[0].length } : null
 }
 function heredocBodySpans(cmd) {
-  return [...cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))].map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
+  return heredocMatches(cmd).map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
 }
 function bindScan(cmd) {
   const spans = heredocBodySpans(cmd)
@@ -4398,7 +4714,7 @@ export function writtenScripts(cmd, cwd) {
   const out = new Map()
   // a control word anywhere (outside the bodies) can make the write conditional: `if x; then :; cat > P <<TAG`
   const hasCd = /(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)|(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)/.test(cmd)
-  for (const m of cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))) {
+  for (const m of heredocMatches(cmd)) {
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
     const openerEnd = m.index + m[1].length
     const opener = cmd.slice(lineStart, openerEnd)
@@ -4456,7 +4772,7 @@ export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScri
   const cmd = resolveDeterministicSubst(bound, cwd)
   let segments
   try {
-    segments = segmentsTokens(stripShellComments(cmd.replace(HEREDOC_RE, '$1')))
+    segments = segmentsTokens(stripShellComments(heredocIntros(cmd)))
   } catch {
     return false // unparseable: isSendInvocation's legacy fallback already judged it
   }
@@ -4643,7 +4959,7 @@ function undoDquoteEscapes(s) {
 // more with every substitution as one undecidable word, on the base the segmenter reads (no heredoc bodies, no
 // comments), but ONLY the runs that carry an address. See _flat_addressed_run_sends in the python twin.
 function flatAddressedRunSends(cmd, cwd, readScript, depth, cmdWords) {
-  const base = stripShellComments(cmd.replace(HEREDOC_RE, '$1'))
+  const base = stripShellComments(heredocIntros(cmd))
   const flat = flattenSubstitutions(base)
   if (flat === base) return false
   let segments
@@ -4782,6 +5098,39 @@ const MS365_DRAFT_SUFFIXES = ['create_draft_email', 'create_shared_mailbox_draft
   'create_shared_mailbox_reply_all_draft', 'create_shared_mailbox_forward_draft',
   'update_mail_message', 'update_shared_mailbox_message']
 
+// CONNMAILGATE1224: the connectors.hu letter senders, twin of connectors_letter_kind and mail_server_name in
+// email_extract.py. The prefixed names are letters on a server of any name; a bare send_message is one when the
+// SERVER name (between the first mcp__ and the last __) holds "mail".
+function isConnectorsLetter(toolName) {
+  const raw = String(toolName ?? '').toLowerCase()
+  const n = raw.replaceAll('-', '_')
+  if (n.endsWith('send_outlook_message') || n.endsWith('icloud_mail_send_message')) return true
+  const start = raw.indexOf('mcp__')
+  const end = raw.lastIndexOf('__')
+  return n.endsWith('send_message') && start >= 0 && end >= start + 5 && raw.slice(start + 5, end).includes('mail')
+}
+
+// CONNMAILGATE1224: a `raw` field (any case, an empty value too) holds a whole encoded letter no gate reads, and a
+// server that takes it may send it INSTEAD of the visible fields. A multiplexer call counts only when it writes a
+// letter: a read names every one of its operations, and none of them is a send or a draft.
+const RAW_LETTER_OPS = new Set(['send', 'new', 'reply', 'reply_all', 'replyall', 'forward'])
+function hasRawLetter(mailKind, toolInput) {
+  if (mailKind === null || !toolInput || typeof toolInput !== 'object') return false
+  if (!Object.keys(toolInput).some((k) => k.trim().toLowerCase() === 'raw')) return false
+  if (mailKind !== 'manage_email') return true
+  const ops = [toolInput.operation, toolInput.action]
+    .filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase().replaceAll('-', '_'))
+  return !ops.length || ops.some((op) => RAW_LETTER_OPS.has(op) || op.includes('draft'))
+}
+
+export function buildRawLetterMsg() {
+  return (
+    'EMAIL-KAPU: TILTVA. A hivasban raw mezo van: ebben egy teljes, kodolt level mehet, amit a kapu nem olvas, es a ' +
+    'szerver a lathato mezok helyett ezt kuldheti ki. Ez minden szinten tiltott, jovahagyassal is. Irj piszkozatot ' +
+    'olvashato mezokkel (to, subject, body), raw mezo nelkul (peldaul draft_email vagy create_draft).'
+  )
+}
+
 export function classifyMailTool(toolName) {
   const n = String(toolName ?? '').toLowerCase().replaceAll('-', '_')
   if (!n || n === 'bash') return null
@@ -4789,6 +5138,7 @@ export function classifyMailTool(toolName) {
   if (n.includes('send_email') || n.includes('send_gmail_message')) return 'send_email'
   if (n.endsWith('reply_all')) return 'connector_send'
   if (n.includes('gmail') && CONNECTOR_GENERIC_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
+  if (isConnectorsLetter(toolName)) return 'connector_send'
   if (MAILBOX_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
   if (MS365_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
   if (MS365_DRAFT_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'send_draft'
@@ -5066,7 +5416,15 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // guards the paths where an address can be typed from memory: drafting and
   // manage_email.
   const mailKind = classifyMailTool(name)
-  if (mailKind === 'send_email') return { deny: true, kind: 'send_email' }
+  // Before every grant and narrowing below: none of them reads the raw field.
+  if (hasRawLetter(mailKind, toolInput)) return { deny: true, kind: 'raw-letter' }
+  if (mailKind === 'send_email') {
+    // MCPSENDGRANT3581: an owner grant for exactly this tool and agent narrows the deny to a per-letter approved send
+    // (mcpSendDecision); every other send_email tool keeps the unconditional deny (and the thread-reply narrowing).
+    const grant = agentMcpSendGrant(name, agentName, readExceptionConfig())
+    if (grant) return mcpSendDecision(grant, toolInput, agentName, verify, readEmailLevel)
+    return { deny: true, kind: 'send_email' }
+  }
   // The claude.ai Gmail connector (mcp__claude_ai_Gmail__*) has no send_email:
   // its sends are send_message / reply / forward. Drafts stay allowed and the
   // reads are not sends, only the three send-shaped tools are denied
@@ -5228,6 +5586,26 @@ export function buildApprovalGateUnboundMsg() {
     '(respawn), hogy a scaffold bekotse az email-approval-gate.py hookot; a draft-mode ' +
     'hivasokat ez nem erinti.'
   )
+}
+
+// MCPSENDGRANT3581: the deny wording of a send through an mcpSend grant. Each names the fix the agent (or the owner)
+// can make; none of them is lifted by rewording the same call.
+export function buildMcpSendMsg(kind, details = []) {
+  const d = details.join(', ')
+  if (kind === 'mcp-send-level') {
+    return 'EMAIL-KAPU: TILTVA. Az MCP-kuldesi kivetel csak levelenkenti jovahagyassal kuld, vagyis csak ' +
+      `email_send = 2 szinten; most a szint ${d}. Javitas: a szintet a gazda allitja; addig irj piszkozatot.`
+  }
+  if (kind === 'mcp-send-field') {
+    return 'EMAIL-KAPU: TILTVA. Az MCP-kuldesi kivetelnel a hivas csak a to, cc, bcc, subject, body, reply_to_uid es ' +
+      `reply_to_folder mezot viheti (a jovahagyas horgonya ezeket fedi), es a to nem lehet ures. Gond: ${d}. ` +
+      'Javitas: kuldd ugyanezt a levelet csak ezekkel a mezokkel.'
+  }
+  if (kind === 'mcp-send-pin') {
+    return 'EMAIL-KAPU: TILTVA. Az MCP-kuldesi kivetel egy rogzitett szerver-definiciohoz kotott, es az MCP-konfig ' +
+      `ettol elter vagy nem olvashato (${d}). Ezt nem te javitod: jelezd a fo ugynoknek, a gazda donti el.`
+  }
+  return buildApprovalGateUnboundMsg()
 }
 
 // SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): mirror of the py gate's level-1
@@ -5443,6 +5821,37 @@ export function buildThreadDenyMsg(botName, detail) {
 
 function allow() { process.exit(0) }
 
+// GATEDEADLINE1222: the decision runs in a worker thread against a deadline, as in the self-pace, db-write and download gates: a
+// decision that throws, never answers or outlives the deadline is a DENY, said by the main thread, which stays responsive.
+// EMAIL_SEND_GATE_DEADLINE_MS can only lower it. The thread check that may follow asks the network: the whole run ends within
+// RUN_DEADLINE_MS, inside the hook's own limit.
+const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.EMAIL_SEND_GATE_DEADLINE_MS) || 5000))
+const RUN_DEADLINE_MS = DECISION_DEADLINE_MS + 3000
+
+function decideInWorker(toolName, toolInput, cwd, agentName) {
+  return new Promise((done, fail) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { emailSendGateWorker: true, toolName, toolInput, cwd, agentName } })
+    const timer = setTimeout(() => {
+      w.terminate()
+      fail(new Error(`decision exceeded ${DECISION_DEADLINE_MS} ms`))
+    }, DECISION_DEADLINE_MS)
+    w.once('message', (m) => {
+      clearTimeout(timer)
+      w.terminate()
+      if (typeof m?.decision?.deny === 'boolean') done(m.decision)
+      else fail(new Error(m?.error ?? 'malformed verdict from the decision worker'))
+    })
+    w.once('error', (e) => { clearTimeout(timer); fail(e) })
+    w.once('exit', (code) => { clearTimeout(timer); fail(new Error(`decision worker exited ${code} without a verdict`)) })
+  })
+}
+
+function failClosed(err) {
+  process.stderr.write(`Email-kapu: a hivas nem vizsgalhato (${String(err?.message ?? err).split('\n')[0].slice(0, 200)}), ezert TILTVA. `
+    + 'Ha a parancs hosszu, bontsd kisebbre; a hosszu szoveget elobb ird fajlba a Write eszkozzel.\n')
+  process.exit(2)
+}
+
 function deny(reason) {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
@@ -5469,7 +5878,24 @@ function isInvokedDirectly() {
     return false
   }
 }
-if (isInvokedDirectly()) {
+// MCPSENDGRANT3581: the read-only pin printer for the owner. It leaves no gate mark, so a hook run never ends here as
+// an allow (the launcher denies an exit without the mark).
+if (isMainThread && isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
+  const r = printMcpPin(process.argv[3], process.argv[4])
+  if (!r.ok) { process.stderr.write(`MCP pin: ${r.reason}\n`); process.exit(1) }
+  process.stdout.write(`${JSON.stringify(r.pin)}\n`)
+  process.exit(0)
+}
+if (!isMainThread && workerData?.emailSendGateWorker) {
+  try {
+    const { deny: shouldDeny, kind, addresses } = gateDecision(workerData.toolName, workerData.toolInput, null, workerData.cwd, workerData.agentName)
+    parentPort.postMessage({ decision: { deny: shouldDeny, kind, addresses } })
+  } catch (err) {
+    parentPort.postMessage({ error: String(err?.message ?? err) })
+  }
+} else if (isMainThread && isInvokedDirectly()) {
+  process.on('uncaughtException', failClosed)
+  process.on('unhandledRejection', failClosed)
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
   // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
   try { (await import('./hooks/gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
@@ -5483,11 +5909,11 @@ if (isInvokedDirectly()) {
   try {
     const agentFlag = process.argv.indexOf('--agent')
     const agentName = agentFlag >= 0 ? process.argv[agentFlag + 1] : null
-    decision = gateDecision(payload?.tool_name, payload?.tool_input, null, payload?.cwd || process.cwd(), agentName)
+    decision = await decideInWorker(payload?.tool_name, payload?.tool_input, payload?.cwd || process.cwd(), agentName)
   } catch (err) {
     // HOOKDEPLOAD1008: the call needed the ledger, and the ledger module did
-    // not load. Anything else that throws here is not this branch's to judge.
-    if (!LEDGER_LOAD_ERROR) throw err
+    // not load. Anything else that fails here is a deny too (GATEDEADLINE1222).
+    if (!LEDGER_LOAD_ERROR) failClosed(err)
     process.stderr.write(buildLedgerUnavailableMsg(LEDGER_LOAD_ERROR))
     process.exit(2)
   }
@@ -5499,12 +5925,14 @@ if (isInvokedDirectly()) {
     // vouch for an unsourced recipient.
     if (kind === 'unparseable-recipient') deny(buildUnparseableRecipientMsg(addresses ?? []))
     if (kind === 'unverified-recipient') deny(buildUnverifiedRecipientMsg(addresses ?? []))
+    if (kind === 'raw-letter') deny(buildRawLetterMsg())
     if (kind === 'draft-required') deny(buildDraftOnlyMsg(ownerName))
     if (kind === 'wrapper-depth') deny(buildWrapperDepthMsg())
     if (kind === 'unverifiable-construction') deny(buildUnverifiableConstructionMsg(botName, ownerName))
     if (kind === 'script-send') deny(buildScriptSendMsg(botName, ownerName))
     if (kind === 'approval-gate-unbound') deny(buildApprovalGateUnboundMsg())
     if (kind === 'self-gated-level-1') deny(buildSelfGatedLevel1Msg())
+    if (kind === 'mcp-send-level' || kind === 'mcp-send-field' || kind === 'mcp-send-pin') deny(buildMcpSendMsg(kind, addresses ?? []))
     // Thread-scoped narrowing: only when the scaffold wired this agent's hook
     // command with the flag (capability-driven, regenerated on every spawn),
     // and only for the direct send_email tool. Bash send routes and
@@ -5514,7 +5942,10 @@ if (isInvokedDirectly()) {
       if (!req.ok) deny(buildThreadDenyMsg(botName, req.reason))
       let verdict
       try {
-        const participants = await fetchThreadParticipants(req.threadId)
+        const participants = await Promise.race([
+          fetchThreadParticipants(req.threadId),
+          new Promise((_, late) => { setTimeout(() => late(new Error('late')), RUN_DEADLINE_MS - performance.now()) }),
+        ])
         verdict = threadMembershipDecision(req.recipients, participants)
       } catch {
         verdict = { allow: false, reason: 'a szal resztvevoi nem olvashatok (fail-closed)' }

@@ -1805,23 +1805,23 @@
           <div class="vault-add-fields web-login-fields">
             <div class="vault-field-group">
               <label class="vault-field-label" for="webLoginOriginInput" data-i18n="vault.weblogin.form.origin">Oldal címe (origó)</label>
-              <input type="url" id="webLoginOriginInput" class="input" placeholder="https://www.pelda.hu" data-i18n-placeholder="vault.weblogin.form.origin_ph" autocomplete="off">
+              <input type="url" id="webLoginOriginInput" class="input" placeholder="https://www.pelda.hu" data-i18n-placeholder="vault.weblogin.form.origin_ph" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="vault-field-group">
               <label class="vault-field-label" for="webLoginUserInput" data-i18n="vault.weblogin.form.username">Felhasználónév</label>
-              <input type="text" id="webLoginUserInput" class="input" autocomplete="off">
+              <input type="text" id="webLoginUserInput" class="input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="vault-field-group">
               <label class="vault-field-label" for="webLoginPassInput" data-i18n="vault.weblogin.form.password">Jelszó</label>
-              <input type="password" id="webLoginPassInput" class="input" autocomplete="new-password">
+              <span class="web-login-secret"><input type="password" id="webLoginPassInput" class="input" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" spellcheck="false" autocapitalize="off"><button type="button" class="web-login-eye" id="webLoginPassInputEye" aria-pressed="false" aria-controls="webLoginPassInput" title="A beírt érték megmutatása" aria-label="A beírt érték megmutatása" data-i18n-title="vault.weblogin.form.show_typed" data-i18n-aria-label="vault.weblogin.form.show_typed" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
             </div>
             <div class="vault-field-group">
               <label class="vault-field-label" for="webLoginUrlInput" data-i18n="vault.weblogin.form.login_url">Belépő oldal (opcionális)</label>
-              <input type="url" id="webLoginUrlInput" class="input" placeholder="https://www.pelda.hu/belepes" data-i18n-placeholder="vault.weblogin.form.login_url_ph" autocomplete="off">
+              <input type="url" id="webLoginUrlInput" class="input" placeholder="https://www.pelda.hu/belepes" data-i18n-placeholder="vault.weblogin.form.login_url_ph" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="vault-field-group">
               <label class="vault-field-label" for="webLoginStartUrlInput" data-i18n="vault.weblogin.form.start_url">Kezdő oldal (opcionális, más címen is lehet)</label>
-              <input type="url" id="webLoginStartUrlInput" class="input" placeholder="https://app.pelda.hu" data-i18n-placeholder="vault.weblogin.form.start_url_ph" autocomplete="off">
+              <input type="url" id="webLoginStartUrlInput" class="input" placeholder="https://app.pelda.hu" data-i18n-placeholder="vault.weblogin.form.start_url_ph" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
               <p class="web-login-hint" data-i18n="vault.weblogin.form.start_url_hint">Csak itt indul a böngésző (például egy alkalmazás, amely a saját belépő oldalára irányít át). A jelszót továbbra is csak az oldal saját címén írja be.</p>
             </div>
           </div>
@@ -1830,26 +1830,26 @@
             <div class="vault-add-fields web-login-fields">
               <div class="vault-field-group">
                 <label class="vault-field-label" for="webLoginUserSelInput" data-i18n="vault.weblogin.form.user_selector">Felhasználónév-mező (CSS-szelektor)</label>
-                <input type="text" id="webLoginUserSelInput" class="input" placeholder="#email" autocomplete="off">
+                <input type="text" id="webLoginUserSelInput" class="input" placeholder="#email" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="vault-field-group">
                 <label class="vault-field-label" for="webLoginPassSelInput" data-i18n="vault.weblogin.form.pass_selector">Jelszómező (CSS-szelektor)</label>
-                <input type="text" id="webLoginPassSelInput" class="input" placeholder="#password" autocomplete="off">
+                <input type="text" id="webLoginPassSelInput" class="input" placeholder="#password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
             </div>
             <p class="web-login-hint" data-i18n="vault.weblogin.form.extra_hint">Extra mező ugyanazon az űrlapon (pl. cégazonosító): a jelszó előtt tölti ki. Szerkesztéskor üres érték = a régi marad; a szelektor törlése az egész extra mezőt törli.</p>
             <div class="vault-add-fields web-login-fields">
               <div class="vault-field-group">
                 <label class="vault-field-label" for="webLoginExtraLabelInput" data-i18n="vault.weblogin.form.extra_label">Extra mező neve</label>
-                <input type="text" id="webLoginExtraLabelInput" class="input" maxlength="64" placeholder="Cégazonosító" data-i18n-placeholder="vault.weblogin.form.extra_label_ph" autocomplete="off">
+                <input type="text" id="webLoginExtraLabelInput" class="input" maxlength="64" placeholder="Cégazonosító" data-i18n-placeholder="vault.weblogin.form.extra_label_ph" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="vault-field-group">
                 <label class="vault-field-label" for="webLoginExtraSelInput" data-i18n="vault.weblogin.form.extra_selector">Extra mező (CSS-szelektor)</label>
-                <input type="text" id="webLoginExtraSelInput" class="input" placeholder="#companyId" autocomplete="off">
+                <input type="text" id="webLoginExtraSelInput" class="input" placeholder="#companyId" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="vault-field-group">
                 <label class="vault-field-label" for="webLoginExtraValueInput" data-i18n="vault.weblogin.form.extra_value">Extra mező értéke</label>
-                <input type="password" id="webLoginExtraValueInput" class="input" autocomplete="new-password">
+                <span class="web-login-secret"><input type="password" id="webLoginExtraValueInput" class="input" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" spellcheck="false" autocapitalize="off"><button type="button" class="web-login-eye" id="webLoginExtraValueInputEye" aria-pressed="false" aria-controls="webLoginExtraValueInput" title="A beírt érték megmutatása" aria-label="A beírt érték megmutatása" data-i18n-title="vault.weblogin.form.show_typed" data-i18n-aria-label="vault.weblogin.form.show_typed" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
               </div>
             </div>
           </details>
@@ -2680,24 +2680,59 @@
           </div>
           <div class="form-group">
             <label for="agentName" data-i18n="common.name">Név</label>
-            <input type="text" id="agentName" placeholder="pl. kutató, copywriter, fejlesztő" data-i18n-placeholder="agents.create.name_ph">
+            <input type="text" id="agentName" maxlength="32" placeholder="pl. kutató, copywriter, fejlesztő" data-i18n-placeholder="agents.create.name_ph">
           </div>
           <div class="form-group">
             <label for="agentDesc" data-i18n="agents.wizard.desc_label">Írd le szabadon, mit szeretnél hogy csináljon ez az ügynök</label>
             <textarea id="agentDesc" rows="4" placeholder="pl. Piackutatást végez, versenytársakat elemez, táblázatos összefoglalókat készít magyarul." data-i18n-placeholder="agents.create.desc_ph"></textarea>
           </div>
           <div class="form-group">
+            <label for="agentEngine" data-i18n="agents.engine.label">Motor</label>
+            <select id="agentEngine">
+              <option value="claude" data-i18n="agents.engine.claude">Claude Code</option>
+              <option value="codex" data-i18n="agents.engine.codex">Codex</option>
+            </select>
+          </div>
+          <div class="form-group" id="agentCodexGroup" hidden>
+            <!-- CODEXINSTALL1214: the Codex CLI on this machine, installed or updated from here (owner session) -->
+            <div class="info-box" id="agentCodexCliBox" style="margin-bottom:10px">
+              <div id="agentCodexCliState" role="status" aria-live="polite" data-i18n="agents.codexCli.checking">A Codex CLI ellenőrzése...</div>
+              <button type="button" class="btn-secondary btn-compact" id="agentCodexCliBtn" hidden style="margin-top:6px"></button>
+            </div>
+            <!-- CODEXOPEN1214: the Codex agent's access, Open (full-access) or Closed (relay); the box below follows the choice -->
+            <fieldset class="codex-sandbox-pick" id="agentCodexSandboxPick">
+              <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
+              <label class="codex-sandbox-option"><input type="radio" name="agentCodexSandbox" value="full-access" checked> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
+              <label class="codex-sandbox-option"><input type="radio" name="agentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+            </fieldset>
+            <div class="info-box" id="agentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
+            <label for="agentCodexModel" id="agentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <input type="text" id="agentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="agentCodexModelPick" hidden></select>
+            <label for="agentCodexEffort" id="agentCodexEffortLabel" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <input type="text" id="agentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="agentCodexEffortPick" hidden></select>
+            <small id="agentCodexValueHint" class="codex-pick-note" style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <!-- CODEXMODELPICK1214: where the drop-down list comes from, and the way back to typing a value -->
+            <small id="agentCodexPickSource" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px"></small>
+            <button type="button" class="codex-pick-manual" id="agentCodexPickManual" hidden></button>
+          </div>
+          <div class="form-group" id="agentModelGroup">
             <label for="agentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="agentModel">
               <option value="inherit" data-i18n="agents.model.inherit">Öröklött (alapértelmezett)</option>
               <optgroup label="☁️ Claude (felhő)">
+                <option value="latest:opus" data-i18n="agents.model.latest_opus">Mindig a legújabb Opus (a következő induláskor vált)</option>
+                <option value="latest:sonnet" data-i18n="agents.model.latest_sonnet">Mindig a legújabb Sonnet (a következő induláskor vált)</option>
                 <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
                 <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
-                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-6[1m]" data-i18n="agents.model.opus56_1m">Opus 5.6 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
-                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus, alapértelmezett)</option>
-                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus)</option>
+                <option value="claude-sonnet-5-6" data-i18n="agents.model.sonnet56">Sonnet 5.6 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
                 <option value="claude-sonnet-4-6" data-i18n="agents.model.sonnet46">Sonnet 4.6 (gyors és okos)</option>
                 <option value="claude-haiku-5-5" data-i18n="agents.model.haiku55">Haiku 5.5 (legújabb Haiku, leggyorsabb)</option>
@@ -2793,6 +2828,11 @@
 
         <!-- Tab: Overview -->
         <div class="tab-panel" id="tabOverview">
+          <div class="tg-notice agent-no-channel-notice" id="agentNoChannelNotice" role="status" hidden>
+            <span data-i18n="agents.no_channel.text">Nincs csatorna bekötve. Az ügynök enélkül is használható, de Telegramról vagy más csatornáról nem lehet neki írni.</span>
+            <button type="button" class="btn-secondary btn-compact" id="agentNoChannelConnect" data-i18n="agents.no_channel.connect">Csatorna bekötése</button>
+            <button type="button" class="modal-close" id="agentNoChannelClose" aria-label="Bezárás" data-i18n-aria-label="common.btn.close">&times;</button>
+          </div>
           <div class="detail-top">
             <div class="detail-avatar-wrap">
               <div class="detail-avatar" id="agentDetailAvatar"></div>
@@ -2888,17 +2928,21 @@
               vagy szólj az agent-nek Telegramon, hogy módosítsa.</span>
             </div>
           </div>
-          <div class="form-group">
+          <div class="form-group" id="editAgentModelGroup">
             <label for="editAgentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="editAgentModel">
               <optgroup label="☁️ Claude (felhő)">
+                <option value="latest:opus" data-i18n="agents.model.latest_opus">Mindig a legújabb Opus (a következő induláskor vált)</option>
+                <option value="latest:sonnet" data-i18n="agents.model.latest_sonnet">Mindig a legújabb Sonnet (a következő induláskor vált)</option>
                 <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
                 <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
-                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-6[1m]" data-i18n="agents.model.opus56_1m">Opus 5.6 (1M kontextus, legújabb Opus)</option>
+                <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
-                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus, alapértelmezett)</option>
-                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-opus-4-8[1m]" data-i18n="agents.model.opus48">Opus 4.8 (1M kontextus)</option>
+                <option value="claude-sonnet-5-6" data-i18n="agents.model.sonnet56">Sonnet 5.6 (legújabb Sonnet, gyors és olcsóbb)</option>
+                <option value="claude-sonnet-5-5" data-i18n="agents.model.sonnet55">Sonnet 5.5 (gyors és olcsóbb)</option>
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
                 <option value="claude-sonnet-4-6" data-i18n="agents.model.sonnet46">Sonnet 4.6 (gyors és okos)</option>
                 <option value="claude-haiku-5-5" data-i18n="agents.model.haiku55">Haiku 5.5 (legújabb Haiku, leggyorsabb)</option>
@@ -2917,6 +2961,7 @@
               <optgroup label="🔧 Egyéni szolgáltató" id="editAgentModelCustomProviderGroup" style="display:none">
               </optgroup>
             </select>
+            <div id="editAgentNewerModel" class="model-newer-row" hidden></div>
             <p class="model-cli-hint" id="editAgentModelCliHint" style="display:none;font-size:12px;color:var(--muted,#888);margin:4px 0 0"></p>
             <p id="editAgentModelProviderMissing" hidden style="font-size:12px;color:var(--danger);margin:4px 0 0" data-i18n="agents.model.provider_missing">Ez a szolgáltató már nem létezik, ezért az ügynök nem indul el. Válassz másik modellt.</p>
             <div id="editAgentModelCustomModelRow" style="display:none;margin-top:6px">
@@ -2930,6 +2975,56 @@
               <span data-i18n="agents.deepseek_hint_pre">DeepSeek-V4-Pro nincs konfigurálva.</span> <a href="#" id="deepseekConfigLink" data-i18n="agents.deepseek_link">API kulcs hozzáadása</a> <span data-i18n="agents.deepseek_hint_post">a Vault oldalon.</span>
             </small>
             <div id="modelSuggestionResult" style="display:none;margin-top:8px;font-size:12.5px;padding:8px 10px;border-radius:6px;background:var(--surface-hover);color:var(--text-muted)"></div>
+          </div>
+          <div class="form-group" id="editAgentCodexGroup" hidden>
+            <!-- CODEXOPEN1214: the Codex agent's access, Open (full-access) or Closed (relay); the box below follows the choice -->
+            <fieldset class="codex-sandbox-pick" id="editAgentCodexSandboxPick">
+              <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
+              <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="full-access"> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
+              <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+              <!-- CODEXWEBSEARCH1224: only under Closed -->
+              <div id="editAgentCodexWebSearchRow" style="margin-top:8px" hidden><label class="codex-sandbox-option"><input type="checkbox" id="editAgentCodexWebSearch"> <span data-i18n="agents.engine.web_search_label">Webkeresés az OpenAI keresőjével</span></label>
+                <small id="editAgentCodexWebSearchMacOnly" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.web_search_macos_only">A webkeresés Zárt módban egyelőre csak macOS-en kapcsolható be.</small></div>
+              <small id="editAgentCodexSandboxRunning" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.sandbox_running">A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.</small>
+              <button type="button" class="btn-secondary btn-compact agent-save-section" id="saveCodexSandboxBtn" data-i18n="common.btn.save">Mentés</button>
+            </fieldset>
+            <div class="info-box" id="editAgentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
+            <div class="info-box" id="editAgentCodexClosedNote" role="note" hidden data-i18n="agents.engine.sandbox_closed_note">A Zárt mód a következő indítástól érvényes. Amit az ügynök Nyitott módban elindított vagy a gépen megváltoztatott, az megmaradhat, és arra a Zárt mód nem vonatkozik.</div>
+            <label for="editAgentCodexModel" id="editAgentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <input type="text" id="editAgentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="editAgentCodexModelPick" hidden></select>
+            <label for="editAgentCodexEffort" id="editAgentCodexEffortLabel" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <input type="text" id="editAgentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="editAgentCodexEffortPick" hidden></select>
+            <small id="editAgentCodexValueHint" class="codex-pick-note" style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <!-- CODEXMODELPICK1214: where the drop-down list comes from, and the way back to typing a value -->
+            <small id="editAgentCodexPickSource" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px"></small>
+            <button type="button" class="codex-pick-manual" id="editAgentCodexPickManual" hidden></button>
+            <button class="btn-secondary btn-compact agent-save-section" id="saveCodexLaunchBtn" data-i18n="common.btn.save">Mentés</button>
+            <!-- CODEXLOGIN1213: the agent's own Codex login (device sign-in or an API key from the vault) -->
+            <div id="codexLoginBox" style="margin-top:14px">
+              <label data-i18n="agents.codexLogin.label">Codex-belépés</label>
+              <div id="codexLoginState" role="status" aria-live="polite" style="font-size:12.5px;margin:4px 0 8px;color:var(--text-muted)"></div>
+              <div class="info-box" id="codexLoginNext" role="note" hidden data-i18n="agents.codexLogin.next_step">Következő lépés: a Codex-belépés. Amíg nem lépsz be (böngészőben vagy API-kulccsal), az ügynök nem indul el.</div>
+              <div id="codexLoginDevice" class="info-box" hidden>
+                <div data-i18n="agents.codexLogin.device_steps">Nyisd meg a címet a böngésződben, és írd be ezt a kódot. A kód csak néhány percig érvényes.</div>
+                <a id="codexLoginUrl" href="#" target="_blank" rel="noopener noreferrer" style="display:block;margin:6px 0;word-break:break-all;color:var(--accent)"></a>
+                <code id="codexLoginCode" style="display:inline-block;font-size:16px;letter-spacing:1px;padding:2px 6px;user-select:all"></code>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+                <button class="btn-secondary btn-compact" id="codexLoginDeviceBtn" data-i18n="agents.codexLogin.device_btn">Belépés böngészőben</button>
+                <button class="btn-secondary btn-compact" id="codexLoginCancelBtn" hidden data-i18n="common.btn.cancel">Mégse</button>
+                <button class="btn-secondary btn-compact" id="codexLoginLogoutBtn" hidden aria-describedby="codexLoginLogoutHint" data-i18n="agents.codexLogin.logout_btn">Kilépés</button>
+              </div>
+              <!-- no inline display here: it would override the hidden attribute and show the hint always -->
+              <div id="codexLoginLogoutHint" hidden style="margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.codexLogin.logout_running">A kilépéshez előbb állítsd le az ügynököt: futás közben megtarthatja a Codex-belépését.</div>
+              <label for="codexLoginApiKey" style="margin-top:10px" data-i18n="agents.codexLogin.key_label">API-kulcs</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <input type="password" id="codexLoginApiKey" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="sk-..." data-i18n-placeholder="agents.codexLogin.key_placeholder" style="flex:1;min-width:200px;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-card);color:var(--text);font-family:monospace;font-size:13px">
+                <button class="btn-secondary btn-compact" id="codexLoginKeyBtn" data-i18n="agents.codexLogin.key_btn">Belépés API-kulccsal</button>
+              </div>
+              <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.codexLogin.key_hint">A dashboard a kulcsot átadja a Codexnek, és a Codex a saját mappájában tárolja. A dashboard nem őrzi meg.</small>
+            </div>
           </div>
           <div class="form-group" id="autoRestartGroup">
             <label data-i18n="agents.settings.auto_restart_label">Automatikus újraindítás</label>
@@ -3025,6 +3120,7 @@
               <span data-i18n="agents.settings.ctx_guard_status_prefix">Állapot:</span> <strong id="cgPhaseDisplay">-</strong> &middot; <span data-i18n="agents.settings.ctx_guard_status_ctx">Kontextus:</span> <strong id="cgPctDisplay">-</strong>
             </div>
             <button class="btn-secondary btn-compact agent-save-section" id="saveContextGuardBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
+          </div>
           <div class="form-group" id="idleFlushGroup">
             <label data-i18n="agents.settings.idle_flush_label">Tétlen-ürítés</label>
             <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.idle_flush_desc">
@@ -3149,8 +3245,8 @@
               </label>
             </div>
             <div id="authModeSharedSection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <div style="flex:1 1 220px;min-width:0">
                   <div style="font-size:13px;font-weight:500;color:var(--text)" data-i18n="agents.auth.host_oauth_title">Host OAuth alkalmazása</div>
                   <small style="color:var(--text-muted);font-size:12px" data-i18n="agents.auth.host_oauth_desc">Újraindítja az agentet a host hitelesítésével. Nincs külön bejelentkezés.</small>
                 </div>
@@ -3162,27 +3258,27 @@
               <div id="authSharedError" hidden style="margin-top:10px;font-size:12px;color:var(--danger)"></div>
             </div>
             <div id="authModeOwnTeamSection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <div style="flex:1 1 220px;min-width:0">
                   <div style="font-size:13px;font-weight:500;color:var(--text)" data-i18n="agents.auth.flow_title">Auth-flow indítása</div>
                   <small style="color:var(--text-muted);font-size:12px" data-i18n-html="agents.auth.flow_desc">Az agent tmux session-jében elindítja a <code>/login</code> parancsot és visszaadja az auth URL-t.</small>
                 </div>
-                <button class="btn-primary btn-compact" id="authFlowInitBtn">
+                <button class="btn-primary btn-compact" id="authFlowInitBtn" style="max-width:100%;white-space:normal">
                   <span class="btn-text" data-i18n="agents.settings.login_btn">Bejelentkezés</span>
                   <span class="btn-loading" hidden><span class="spinner"></span></span>
                 </button>
               </div>
               <div id="authFlowResult" hidden style="margin-top:10px;padding:10px 12px;background:var(--bg-card);border-radius:var(--radius-sm);border:1px solid var(--border)">
-                <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">Nyisd meg a bongeszodben:</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px" data-i18n="agents.auth.open_url">Nyisd meg a böngésződben:</div>
                 <div style="display:flex;align-items:center;gap:8px">
                   <a id="authFlowUrl" href="#" target="_blank" style="font-size:13px;color:var(--accent);word-break:break-all;flex:1"></a>
-                  <button class="btn-secondary btn-compact" id="authFlowCopyBtn" style="flex-shrink:0">Masolas</button>
+                  <button class="btn-secondary btn-compact" id="authFlowCopyBtn" style="flex-shrink:0" data-i18n="common.copy">Másolás</button>
                 </div>
               </div>
               <div id="authFlowError" hidden style="margin-top:10px;font-size:12px;color:var(--danger)"></div>
             </div>
             <div id="authModeApiKeySection" hidden style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
-              <div style="font-size:13px;font-weight:500;color:var(--text);margin-bottom:8px">API kulcs</div>
+              <div style="font-size:13px;font-weight:500;color:var(--text);margin-bottom:8px" data-i18n="agents.settings.auth_api">API kulcs</div>
               <input type="password" id="editAgentApiKey" placeholder="sk-ant-..." style="width:100%;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-card);color:var(--text);font-family:monospace;font-size:13px">
               <small id="authModeApiKeyStatus" style="display:block;margin-top:6px;font-size:12px"></small>
             </div>
@@ -3210,7 +3306,7 @@
                   <input type="radio" name="voiceResponseMode" value="auto"> Auto
                 </label>
               </div>
-              <label for="editAgentVoiceModel" style="font-size:12px;color:var(--text-muted)">Hangmodell</label>
+              <label for="editAgentVoiceModel" style="font-size:12px;color:var(--text-muted)" data-i18n="agents.voice.model">Hangmodell</label>
               <select id="editAgentVoiceModel" style="margin-top:4px"></select>
               <button class="btn-secondary btn-compact agent-save-section" id="saveVoiceConfigBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
             </div>
@@ -3269,7 +3365,6 @@
             <textarea id="editMcpJson" class="code-textarea" rows="8"></textarea>
             <button class="btn-secondary btn-compact agent-save-section" id="saveMcpJsonBtn" data-i18n="common.btn.save">Mentés</button>
           </div>
-        </div>
         </div>
 
         <!-- Tab: Channel -->

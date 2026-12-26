@@ -24,6 +24,7 @@ const { createSession, _clearSessionCacheForTest } = await import('../web/auth-s
 const { SESSION_COOKIE_NAME } = await import('../web/auth-gate.js')
 
 const KEYS = ['WORKER_OAUTH_TOKEN_FILE', 'WORKER_OAUTH_TOKEN_FILE_FAST']
+const SHARED_RULES = 'CLAUDEMD_SHARED_RULES' // #3790: switches on a text that goes into every agent's CLAUDE.md
 
 type Auth = { kind: 'token' | 'session' | 'device'; scope?: 'full' | 'operator'; user?: string }
 async function call(method: 'POST' | 'DELETE', path: string, body: unknown, auth: Auth, headers: Record<string, string> = {}) {
@@ -75,6 +76,17 @@ describe('route: any change of a worker credential key needs the owner', () => {
     expect(settings.get(key)).toBe('/Users/owner/.config/worker.token')
     expect((await call('DELETE', `/api/settings/${key}`, undefined, owner, { cookie: ownerCookie() })).status).toBe(200)
     expect(settings.has(key)).toBe(false)
+  })
+
+  it('CLAUDEMD_SHARED_RULES: only the owner session switches it, either way', async () => {
+    const def = registry.getSettingDefinition(SHARED_RULES)!
+    expect([def.ownerGated, def.loosens, registry.isOverridesOnly(def)]).toEqual([true, undefined, false])
+    settings.set(SHARED_RULES, '0')
+    const r = await call('POST', '/api/settings', { key: SHARED_RULES, value: '1' }, { kind: 'token' })
+    expect([r.status, r.body.code]).toEqual([403, 'owner_session_required'])
+    expect((await call('DELETE', `/api/settings/${SHARED_RULES}`, undefined, { kind: 'token' })).status).toBe(403)
+    expect(settings.get(SHARED_RULES)).toBe('0')
+    expect((await call('POST', '/api/settings', { key: SHARED_RULES, value: '1' }, { kind: 'session', user: 'owner' }, { cookie: ownerCookie() })).status).toBe(200)
   })
 
   it('KONTROLL: a plain key stays open to the token', async () => {

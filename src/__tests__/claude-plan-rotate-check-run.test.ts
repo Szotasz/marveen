@@ -41,12 +41,14 @@ vi.mock('../web/claude-plans.js', () => ({
 // SUBPLANTOKEN1110 2nd PR: the sub-agent stage's wiring (its logic: claude-plan-subagent-rotation.test.ts).
 let subStageLines: string[] = []
 let subStageThrows = false
-const subStage = vi.fn(async (_plans: ClaudePlan[], st: ClaudePlansState, _now: number) => {
+let subStageMore: { mainHandled?: boolean; groupTargets?: Set<string>; state?: Partial<ClaudePlansState>; during?: () => void } = {}
+const subStage = vi.fn(async (_plans: ClaudePlan[], st: ClaudePlansState, _now: number, _mainPlanId: string | null) => {
   if (subStageThrows) throw new Error('boom')
-  return { lines: subStageLines, state: st }
+  subStageMore.during?.()
+  return { lines: subStageLines, state: { ...st, ...subStageMore.state }, mainHandled: !!subStageMore.mainHandled, groupTargets: subStageMore.groupTargets ?? new Set<string>() }
 })
 vi.mock('../web/claude-plan-subagent-wiring.js', () => ({
-  runSubAgentStage: (p: ClaudePlan[], s: ClaudePlansState, n: number) => subStage(p, s, n),
+  runSubAgentStage: (p: ClaudePlan[], s: ClaudePlansState, n: number, m: string | null) => subStage(p, s, n, m),
 }))
 vi.mock('../web/claude-plans-state.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../web/claude-plans-state.js')>()
@@ -67,9 +69,11 @@ vi.mock('../claude-plan-usage-probe.js', async (importOriginal) => {
 // when it is null.
 let usageJson: string | null = null
 let usageCollectCalls = 0
+let usageCollectArgs: string[] = []
 vi.mock('node:child_process', () => ({
-  execFileSync: () => {
+  execFileSync: (_file: string, args: string[]) => {
     usageCollectCalls++
+    usageCollectArgs = args
     if (usageJson === null) throw new Error('usage-collect mocked out')
     return usageJson
   },
@@ -103,6 +107,7 @@ beforeEach(() => {
   reservedCalls.length = 0
   subStageLines = []
   subStageThrows = false
+  subStageMore = {}
   subStage.mockClear()
   probeMock.mockReset()
   probeMock.mockImplementation(async () => ({ ok: false as const, error: 'network' as const, message: 'mocked' }))
@@ -163,6 +168,14 @@ describe('runRotateCheck -> idle-plan probe wiring', () => {
     usageJson = activeUsage(10, IDLE_PROBE_GATE.sevenDayPercent)
     await runRotateCheck()
     expect(probeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks the collector for the host's own login, whatever the main agent spends (QUOTAAUTHHOST1222)", async () => {
+    settings.set('CLAUDE_PLAN_USAGE_REFRESH', '1')
+    plans = [tokenPlan('a'), tokenPlan('b')]
+    usageJson = activeUsage(10)
+    await runRotateCheck()
+    expect(usageCollectArgs.slice(1)).toEqual(['--json', '--host-login'])
   })
 
   it('usage-collect failed: no probe (not knowing is no reason to spend quota)', async () => {
@@ -427,6 +440,65 @@ describe('SUBPLANTOKEN1110 2nd PR: the sub-agent stage in the tick', () => {
     await runRotateCheck()
     expect(subStage).toHaveBeenCalledTimes(1)
     expect(logs).toContain(subStageLines[0])
+  })
+
+  describe('a group with the main agent in it (QUOTAROTGROUP1223)', () => {
+    const pressed = () => {
+      rotationOn()
+      plans = [tokenPlan('a'), tokenPlan('b'), tokenPlan('c')]
+      state = { activePlanByAgent: { marveen: 'a' }, plans: {} } as ClaudePlansState
+      reserved = new Set(['a'])
+      probeReturns({ a: ROTATION_GATE.switchAtPercent + 5, b: 2, c: 40 })
+    }
+    it('the stage is told which plan the main agent runs on, null when it runs on none', async () => {
+      pressed()
+      await runRotateCheck()
+      expect(subStage.mock.calls[0][3]).toBe('a')
+      settings.set('MAIN_AGENT_ISOLATED_CONFIG', '0')
+      await runRotateCheck()
+      expect(subStage.mock.calls[1][3]).toBeNull()
+    })
+    it('the stage answered for the main agent: no second measurement and no line of its own', async () => {
+      pressed()
+      subStageMore = { mainHandled: true }
+      probeMock.mockClear()
+      const logs = captureLogs()
+      await runRotateCheck()
+      expect(logs).toEqual([])
+      expect(probeMock).not.toHaveBeenCalled()
+    })
+    it('a plan given to a group in this tick is no target for the main agent', async () => {
+      pressed()
+      subStageMore = { groupTargets: new Set(['b']) }
+      const logs = captureLogs()
+      await runRotateCheck()
+      expect(logs.find((l) => l.startsWith('ROTATE '))).toContain('target=c ')
+    })
+    it('the check never writes the record of a move: what the executor wrote meanwhile stays, the notices are the stage\'s', async () => {
+      pressed()
+      const move = { from: 'a', target: 'b', startedAt: 1, expiresAt: 2, phase: 'bulk' as const, deferrals: 0, fails: 0, members: { iris: 'moved' as const } }
+      const old = { ...move, members: { iris: 'waiting' as const } }
+      state = { ...state, groups: { moves: [old], notices: { a: ['x'] } } }
+      subStageMore = {
+        state: { groups: { moves: [old], failedTargets: { z: 1 } } },
+        during: () => { state = { ...state, groups: { moves: [move], movedAt: { iris: 5 }, failedMembers: { zara: 7 }, notices: { a: ['x'] } } } },
+      }
+      await runRotateCheck()
+      expect(state.groups).toEqual({ moves: [move], movedAt: { iris: 5 }, failedMembers: { zara: 7 } })
+    })
+    it.each([
+      ['the main agent is in an open move: no decision about it', ['iris', 'marveen'], 60_000, null],
+      ['an open move without the main agent: it decides, but not for that move\'s target', ['iris', 'zara'], 60_000, 'c'],
+      ['a move past its time holds nobody', ['iris', 'marveen'], -1, 'b'],
+    ] as Array<[string, string[], number, string | null]>)('the stage fails, %s', async (_l, members, left, target) => {
+      pressed()
+      subStageThrows = true
+      const move = { from: 'a', target: 'b', startedAt: 1, expiresAt: Date.now() + left, phase: 'probe' as const, deferrals: 0, fails: 0, members: Object.fromEntries(members.map((m) => [m, 'waiting' as const])) }
+      state = { ...state, groups: { moves: [move] } }
+      const logs = captureLogs()
+      await runRotateCheck()
+      expect(logs.filter((l) => l.startsWith('ROTATE ')).map((l) => / target=(\S+)/.exec(l)?.[1] ?? null)).toEqual(target ? [target] : [])
+    })
   })
 
   it('a failing stage never takes the main agent\'s part down', async () => {

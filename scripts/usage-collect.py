@@ -21,6 +21,11 @@ Reads current usage/quota status for two providers:
     ~/.claude/projects/*/*.jsonl transcripts when there's no usable
     cache: missing/expired token, a 403 (real scope problem), or a
     stale/absent cache.
+    That chain is for a main agent that surely spends the host's own login.
+    When it may spend another one (the fleet setup-token, its own config
+    dir, an API key), the host login's numbers are not its numbers: the
+    readings then come from the main agent's own session, see
+    _collect_claude_own_session() (QUOTAAUTHHOST1222).
 
 Default run prints a human-readable summary, prints any
 "ALERT: ..." lines (de-duplicated via store/usage-alert-state.json),
@@ -29,6 +34,8 @@ overwrites store/usage-latest.json with the latest snapshot.
 
 --json prints only the snapshot JSON (no alerts, no side effects) --
 for programmatic consumption (e.g. a future dashboard widget).
+--host-login reads the host's own login whatever the main agent spends:
+the plan rotation asks for exactly that reading.
 
 Stdlib only, no pip installs. Never prints token/secret values.
 Exit code is always 0 -- this is a monitor, it must never crash the
@@ -39,9 +46,12 @@ noted in the summary/snapshot instead of raising.
 import argparse
 import glob
 import json
+import math
 import os
+import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -50,6 +60,10 @@ from zoneinfo import ZoneInfo
 # --------------------------------------------------------------------------
 # Config -- tune thresholds here.
 # --------------------------------------------------------------------------
+
+# Taken at import: the run budget below counts from the start of the process,
+# because the caller's timeout does too.
+_PROCESS_START = time.monotonic()
 
 CONFIG = {
     # Time-proportional "pace" model: for every window, compare how much of
@@ -80,7 +94,23 @@ CONFIG = {
     # last sees it; anything older would let the gate act on a number that
     # has had a long time to move. Older -> not used, fall through (fail open).
     "claude_statusline_max_age_min": 10,
+    # The same bound for the main agent's observer mod file, on the age of its NUMBERS (not of the file). Measured on
+    # 2026-10 readings: within 10 min the 5-hour number rose by at most 6 points, the weekly one by at most 1.
+    "claude_mod_max_age_min": 10,
+    # The transcript estimate is the last fallback and the only step without a
+    # timeout of its own: it reads every transcript line of the last 7 days.
+    # The scheduler kills the whole run at its task timeout (30 s by default),
+    # and a killed run writes no snapshot at all. So the estimate stops reading
+    # this many seconds after the process started and returns what it has,
+    # marked "estimate_partial". USAGE_COLLECT_BUDGET_SEC overrides it (an
+    # install that gave the task a longer timeout); 0 or less = no limit.
+    "run_budget_sec": 24,
 }
+
+# A transcript line is stamped before it is appended, so a file whose mtime is
+# older than the 7-day cutoff cannot hold a line inside the window. The slack
+# covers a clock step between the stamp and the write.
+ESTIMATE_MTIME_SLACK_SEC = 3600
 
 
 # Window length in seconds, keyed by the Claude window's dict key. Codex
@@ -112,6 +142,10 @@ STATE_PATH = os.path.join(STORE_DIR, "usage-alert-state.json")
 STATUSLINE_PATH = os.path.join(STORE_DIR, ".claude-rate-limits.json")
 ENV_PATH = os.path.join(REPO_ROOT, ".env")
 SETUP_TOKEN_PATH = os.path.join(STORE_DIR, ".claude-oauth-token")
+OVERRIDES_PATH = os.path.join(STORE_DIR, "config-overrides.json")
+PLANS_PATH = os.path.join(STORE_DIR, "claude-plans.json")
+MOD_STATE_DIR = os.path.join(STORE_DIR, "mod-state")
+AGENTS_DIR = os.path.join(REPO_ROOT, "agents")
 
 # Display timezone for reset stamps: MARVEEN_TZ when set, else the install zone
 # (SCHEDULER_TZ, config-overrides.json over .env, the same rule as APP_TZ in
@@ -305,13 +339,18 @@ def _window_length_seconds(scope_key, window_data):
     return None
 
 
+# The Claude sources that carry a real percentage and reset time: every one but the token-count estimate (QUOTAALERTSRC1223).
+CLAUDE_ALERT_SOURCES = ("authoritative", "authoritative_cached", "mod", "statusline", "ratelimit_headers")
+
+
 def _iter_pace_windows(snapshot):
     """Yield (scope_key, window_dict, window_len_sec) for every window with
     a usable length, across both providers -- but only from a source worth
-    alerting on (authoritative / authoritative_cached for Claude,
-    authoritative for Codex). Never yields from the token-count estimate."""
+    alerting on (CLAUDE_ALERT_SOURCES, authoritative for Codex). Never yields
+    from the token-count estimate. A window the reading does not have is not
+    yielded: no alert, and its de-dup state stays as it was."""
     claude = snapshot.get("claude") or {}
-    if claude.get("ok") and claude.get("source") in ("authoritative", "authoritative_cached"):
+    if claude.get("ok") and claude.get("source") in CLAUDE_ALERT_SOURCES:
         for key, w in (claude.get("windows") or {}).items():
             scope_key = f"claude_{key}"
             length = _window_length_seconds(scope_key, w)
@@ -437,6 +476,12 @@ def _read_keychain_token():
     except Exception:
         return None
     oauth = data.get("claudeAiOauth") or {}
+    # KEYCHAINEXPIRY1219: the Keychain entry is the owner's own interactive login, refreshed only while a `claude`
+    # session uses it. Once its expiresAt has passed the token answers 401 everywhere, and handing it out hid the
+    # setup-token from both the usage call and the rate-limit header probe (measured 2026-12-19: source "estimate").
+    # Skipped the same way an expired credentials file is (ISSUE3159).
+    if _oauth_expired(oauth):
+        return None
     return oauth.get("accessToken") or data.get("accessToken") or None
 
 
@@ -507,6 +552,84 @@ def _read_setup_token(path=None):
     except OSError:
         return None
     return token or None
+
+
+def _read_json_object(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _broken_file(path, usable):
+    """True when `path` is there but cannot be read, or `usable(bytes)` is false or raises. A missing file is not broken."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        return not usable(raw)
+    except Exception:
+        return True
+
+
+def _env_file_value(key):
+    """The first non-empty `KEY=` value of the install's .env, unquoted, or ''."""
+    try:
+        with open(ENV_PATH, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.strip().startswith(key + "="):
+                    value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if value:
+                        return value
+    except OSError:
+        pass
+    return ""
+
+
+def _setting(key):
+    """config-overrides.json over .env, as src/settings-store.ts resolves it; '' when neither has it."""
+    overrides = _read_json_object(OVERRIDES_PATH)
+    return str(overrides[key]).strip() if key in overrides else _env_file_value(key)
+
+
+def _main_agent_id():
+    return _env_file_value("MAIN_AGENT_ID") or "marveen"
+
+
+def _main_agent_login():
+    """Whose quota the main agent spends (QUOTAAUTHHOST1222), from the inputs its launch reads (scripts/channels.sh):
+      'host'  -- surely the host's own login, the one the usage endpoint is asked with
+      'fleet' -- the fleet setup-token. channels.sh hands it over in the shared mode too, and Claude Code spends a
+                 passed token even next to a login file (measured on 2.1.354, valid and expired file alike)
+      'other' -- its own config dir, an API key, a custom provider, or a plan that may be rotated in; also when one of
+                 these files is there but broken: the running main agent may still be on what it said before
+    Presence only: no token value leaves this function."""
+    config_path = os.path.join(AGENTS_DIR, _main_agent_id(), "agent-config.json")
+
+    def is_object(raw):
+        return isinstance(json.loads(raw.decode("utf-8")), dict)
+
+    if (_broken_file(ENV_PATH, lambda raw: True)  # any bytes will do: _env_file_value reads past a stray one
+            or _broken_file(OVERRIDES_PATH, is_object) or _broken_file(config_path, is_object)
+            or _broken_file(SETUP_TOKEN_PATH, lambda raw: not raw or raw.decode("utf-8").strip())):  # empty = none, as in channels.sh
+        return "other"
+    config = _read_json_object(config_path)
+    if _setting("MAIN_AGENT_CONFIG_DIR") or config.get("customProvider") or config.get("authMode", "shared") != "shared":
+        return "other"
+    if _env_file_value("CLAUDE_CODE_OAUTH_TOKEN") or _read_setup_token():
+        return "fleet"  # a rotated plan on top of it is the header entry's own check (claude-plan-rotation-mode.ts)
+    if _env_file_value("ANTHROPIC_API_KEY"):
+        return "other"
+    # Isolated without a fleet token keeps the shared root, unless a registered plan drives the login.
+    if _setting("MAIN_AGENT_ISOLATED_CONFIG") == "1" and os.path.exists(PLANS_PATH):
+        return "other"
+    return "host"
 
 
 def _claude_cli_version():
@@ -725,6 +848,52 @@ def _read_claude_statusline(max_age_minutes, now_utc=None, path=None):
     return windows, age_minutes
 
 
+def _read_claude_mod(max_age_minutes, now_utc=None):
+    """Return (windows_dict, age_minutes) from the MAIN agent's own agent-state-observer file
+    (store/mod-state/<main agent>.json, opt-in: MAIN_AGENT_STATE_OBSERVER=1), or (None, None).
+
+    Only the main agent's file: another agent may spend another login. The age is that of the numbers, by the rule of
+    sourceDataSec in src/web/quota.ts: the last event while a turn runs, else the end of the last turn. The file itself
+    is rewritten every minute by an idle session too. A window that has reset is dropped. A file of another shape is no
+    reading, so the next source is asked."""
+    try:
+        return _claude_mod_reading(max_age_minutes, now_utc)
+    except Exception:
+        return None, None
+
+
+def _claude_mod_reading(max_age_minutes, now_utc):
+    agent = _main_agent_id()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", agent):
+        return None, None
+    data = _read_json_object(os.path.join(MOD_STATE_DIR, agent + ".json"))
+    now_ts = (now_utc or datetime.now(timezone.utc)).timestamp()
+    measured_ms = None
+    if data.get("state") in ("working", "awaiting_approval"):
+        measured_ms = data.get("updated_at")
+    else:
+        for step in data.get("history") or []:
+            if isinstance(step, dict) and str(step.get("reason") or "").startswith("turn.complete"):
+                measured_ms = step.get("ts")
+    if not isinstance(measured_ms, (int, float)) or isinstance(measured_ms, bool):
+        return None, None
+    age_minutes = (now_ts - measured_ms / 1000.0) / 60.0
+    if not 0 <= age_minutes <= max_age_minutes:  # a NaN age fails it too
+        return None, None
+    windows = {}
+    for reading in (data.get("usage") or {}).get("rateLimits") or []:
+        if not isinstance(reading, dict) or reading.get("kind") not in CLAUDE_WINDOW_SECONDS:
+            continue
+        used = reading.get("percentUsed")
+        resets_epoch = _parse_iso_to_epoch(reading.get("resetsAt"))
+        if not isinstance(used, (int, float)) or isinstance(used, bool) or not math.isfinite(used):
+            continue
+        if resets_epoch is None or resets_epoch <= now_ts:
+            continue
+        windows[reading["kind"]] = {"used_percent": used, "resets_at": resets_epoch}
+    return (windows, age_minutes) if windows else (None, None)
+
+
 # Last-resort Claude source: the unified rate-limit headers of one minimal
 # Messages call, read by the compiled TypeScript entry (the same parser and 429
 # rules as the plan rotation). Costs a few tokens of the quota per run.
@@ -732,19 +901,13 @@ def _read_claude_statusline(max_age_minutes, now_utc=None, path=None):
 # MAIN_AGENT_CONFIG_DIR) the entry makes no call: the token read below is the
 # host's default login, not necessarily the active plan, so it answers ok:false
 # and this collector falls through to the estimate (QUOTAHDRROT1118).
+# Exception (ISSUE3746QUOTABLIND1222): with no plan recorded for the main agent the
+# entry asks with the fleet setup-token it reads itself, not with the token read below.
 RATELIMIT_ENTRY = os.path.join(REPO_ROOT, "dist", "claude-ratelimit-reading.js")
 
 
-def _collect_claude_ratelimit_headers():
-    """Return (windows_dict, None) or (None, reason). The token travels to the
-    entry in its environment only, never in argv; no reason string contains it."""
-    token, token_source = _read_claude_token()
-    if not token:
-        token, token_source = _read_setup_token(), "setup_token_file"
-    if not token:
-        return None, "no oauth token available"
-    if not os.path.isfile(RATELIMIT_ENTRY):
-        return None, "dist/claude-ratelimit-reading.js not built"
+def _ratelimit_entry_reading(token):
+    """One run of the entry with `token` in its environment: (out_dict, None) or (None, exception type name)."""
     try:
         # 10 s: the entry's own probe timeout is 8 s; with the 10 s usage call and the
         # 5 s `claude --version` this stays inside the seed task's 30 s timeoutMs.
@@ -752,13 +915,66 @@ def _collect_claude_ratelimit_headers():
             ["node", RATELIMIT_ENTRY], capture_output=True, text=True, timeout=10,
             env={**os.environ, "CLAUDE_RATELIMIT_TOKEN": token},
         )
-        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        return json.loads(proc.stdout.strip().splitlines()[-1]), None
     except Exception as e:
         # The exception text is dropped: only its type is safe to record.
         return None, type(e).__name__
+
+
+def _collect_claude_ratelimit_headers():
+    """Return (windows_dict, None) or (None, reason). The token travels to the
+    entry in its environment only, never in argv; no reason string contains it.
+
+    KEYCHAINEXPIRY1219: a 401 refuses that SOURCE, as in the usage call
+    (USAGE401FALLBACK1123): the next source gets one try, and the fleet's
+    setup-token file comes last, so a dead login cannot hide it. Any other
+    answer (429, rotation skip, a crash) ends the run as before."""
+    if not os.path.isfile(RATELIMIT_ENTRY):
+        return None, "dist/claude-ratelimit-reading.js not built"
+    tried = []
+    tried_tokens = []
+    refused = []
+    while True:
+        token, token_source = _read_claude_token(skip=tuple(tried))
+        if not token or token_source in tried:
+            token, token_source = _read_setup_token(), "setup_token_file"
+            if not token or token_source in tried:
+                if refused:
+                    return None, "; ".join(refused)
+                return None, "no oauth token available"
+        tried.append(token_source)
+        # The .env token and the setup-token file usually hold the same value: a refused value is not sent again.
+        if token in tried_tokens:
+            continue
+        tried_tokens.append(token)
+        out, crash = _ratelimit_entry_reading(token)
+        if crash is not None:
+            return None, crash
+        if not isinstance(out, dict):
+            return None, "; ".join(refused + [f"unexpected entry output ({token_source} token)"])
+        if out.get("ok") is True and isinstance(out.get("windows"), dict):
+            return out["windows"], None
+        reason = f"{out.get('reason', 'no reading')} ({token_source} token)"
+        if "(HTTP 401)" not in str(out.get("reason", "")):
+            return None, "; ".join(refused + [reason])
+        refused.append(reason)
+
+
+def _collect_fleet_ratelimit_headers():
+    """The header reading for a main agent on the fleet setup-token: (windows_dict, None) or (None, reason). One call at
+    most, with the token its launch hands over: the file in the isolated mode, .env before the file otherwise."""
+    if not os.path.isfile(RATELIMIT_ENTRY):
+        return None, "dist/claude-ratelimit-reading.js not built"
+    env_token, file_token = _env_file_value("CLAUDE_CODE_OAUTH_TOKEN"), _read_setup_token()
+    isolated = _setting("MAIN_AGENT_ISOLATED_CONFIG") == "1"
+    out, crash = _ratelimit_entry_reading((file_token or env_token) if isolated else (env_token or file_token))
+    if crash is not None:
+        return None, crash
+    if not isinstance(out, dict):
+        return None, "unexpected entry output (fleet token)"
     if out.get("ok") is True and isinstance(out.get("windows"), dict):
         return out["windows"], None
-    return None, f"{out.get('reason', 'no reading')} ({token_source} token)"
+    return None, f"{out.get('reason', 'no reading')} (fleet token)"
 
 
 def _claude_transcript_globs():
@@ -779,15 +995,41 @@ def _claude_transcript_globs():
     return [os.path.join(r, "*", "*.jsonl") for r in roots]
 
 
-def _collect_claude_estimate(patterns=None):
+def _estimate_deadline():
+    """time.monotonic() value after which the transcript estimate stops
+    reading, or None for no limit."""
+    budget = CONFIG["run_budget_sec"]
+    raw = os.environ.get("USAGE_COLLECT_BUDGET_SEC")
+    if raw is not None and raw.strip():
+        try:
+            value = float(raw)
+        except ValueError:
+            value = None
+        # A typo keeps the default: a monitor must not lose its limit to one.
+        # "nan" and "inf" parse as floats and would never compare as reached.
+        if value is not None and math.isfinite(value):
+            budget = value
+    if budget <= 0:
+        return None
+    return _PROCESS_START + budget
+
+
+_DEADLINE_FROM_CONFIG = object()
+
+
+def _collect_claude_estimate(patterns=None, deadline=_DEADLINE_FROM_CONFIG):
+    if deadline is _DEADLINE_FROM_CONFIG:
+        deadline = _estimate_deadline()
     now = datetime.now(timezone.utc)
     five_h_cutoff = now - timedelta(hours=5)
     seven_d_cutoff = now - timedelta(days=7)
+    mtime_cutoff = seven_d_cutoff.timestamp() - ESTIMATE_MTIME_SLACK_SEC
 
     five_hour_tokens = 0
     seven_day_tokens = 0
     seven_day_opus_tokens = 0
     files_scanned = 0
+    files_skipped_old = 0
 
     # De-duplicate by real path: a projects dir that is a symlink to another
     # root would otherwise be counted twice.
@@ -798,12 +1040,31 @@ def _collect_claude_estimate(patterns=None):
             real = os.path.realpath(path)
             if real not in seen:
                 seen.add(real)
-                files.append(path)
-    for path in files:
+                # Not opened at all when it was last written before the
+                # window: on a long-lived install most transcripts are.
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    mtime = None  # vanished or unreadable: the open below decides
+                if mtime is not None and mtime < mtime_cutoff:
+                    files_skipped_old += 1
+                    continue
+                files.append((mtime if mtime is not None else float("inf"), path))
+    # Newest first: if the budget runs out, the lines that are missing are the
+    # oldest ones, and the 5-hour figure is the last to be cut short.
+    files.sort(key=lambda item: item[0], reverse=True)
+    partial = False
+    for _mtime, path in files:
+        if deadline is not None and time.monotonic() >= deadline:
+            partial = True
+            break
         files_scanned += 1
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        partial = True
+                        break
                     if '"type":"assistant"' not in line:
                         continue
                     try:
@@ -840,16 +1101,71 @@ def _collect_claude_estimate(patterns=None):
                         five_hour_tokens += total
         except Exception:
             continue
+        # no break needed after a partial file: the check at the top of the
+        # loop sees the same passed deadline and stops there
 
-    return {
+    result = {
         "five_hour_est_tokens": five_hour_tokens,
         "seven_day_est_tokens": seven_day_tokens,
         "seven_day_opus_est_tokens": seven_day_opus_tokens,
         "files_scanned": files_scanned,
+        "files_skipped_old": files_skipped_old,
     }
+    if partial:
+        # The figures are a lower bound: say so instead of passing them off as
+        # the whole window. files_scanned counts the file the budget ended in.
+        result["estimate_partial"] = True
+        result["files_unread"] = len(files) - files_scanned
+    return result
 
 
-def collect_claude():
+def _statusline_from_main_agent():
+    """True when the statusLine side file was written from the main agent's folder (the install root). Every session that
+    has the statusLine command writes the same file, the owner's own terminal on the host's login too."""
+    cwd = _read_json_object(STATUSLINE_PATH).get("cwd")
+    return isinstance(cwd, str) and os.path.realpath(cwd) == os.path.realpath(REPO_ROOT)
+
+
+def _collect_claude_own_session(login):
+    """QUOTAAUTHHOST1222: the main agent does not surely spend the host's own login, so neither the usage endpoint nor
+    the cache of its answers may stand for it. The free readings of the main agent's own session come first (whatever
+    it is logged in with, they are its numbers), the header call last and only for the fleet setup-token. With none of
+    them the source stays "estimate": the quota gate keeps running everything and says once that it cannot see.
+
+    A free reading without the 5-hour window is not enough: that window can fill while the weekly one is low. It stands
+    only when nothing after it gives a reading either, and windows_not_seen says what is missing."""
+    result = {"provider": "claude", "source": "estimate", "ok": True,
+              "auth_error": "usage endpoint not asked: the main agent may not be on the host's own login"}
+    best = None
+    windows, age = _read_claude_mod(CONFIG["claude_mod_max_age_min"])
+    if windows is not None:
+        best = {"source": "mod", "windows": windows, "mod_age_minutes": round(age, 1)}
+    if (best is None or "five_hour" not in best["windows"]) and _statusline_from_main_agent():
+        windows, age = _read_claude_statusline(CONFIG["claude_statusline_max_age_min"])
+        if windows is not None and (best is None or "five_hour" in windows):
+            best = {"source": "statusline", "windows": windows, "statusline_age_minutes": round(age, 1)}
+    if (best is None or "five_hour" not in best["windows"]) and login == "fleet":
+        windows, err = _collect_fleet_ratelimit_headers()
+        if windows is not None:
+            best = {"source": "ratelimit_headers", "windows": windows, "measured_at": datetime.now(timezone.utc).isoformat()}
+        else:
+            result["ratelimit_headers_error"] = err
+    if best is not None:
+        result.update(best)
+        result["windows_not_seen"] = [key for key in CLAUDE_WINDOW_SECONDS if key not in best["windows"]]
+        return result
+    try:
+        result.update(_collect_claude_estimate())
+    except Exception as e:
+        result["ok"] = False
+        result["error"] = str(e)
+    return result
+
+
+def collect_claude(host_login=False):
+    login = "host" if host_login else _main_agent_login()
+    if login != "host":
+        return _collect_claude_own_session(login)
     result = {"provider": "claude", "source": "estimate", "ok": True}
     windows, err, err_kind = _collect_claude_authoritative()
     if windows is not None:
@@ -905,13 +1221,13 @@ def collect_claude():
 # Snapshot
 # --------------------------------------------------------------------------
 
-def build_snapshot():
+def build_snapshot(host_login=False):
     now = datetime.now(timezone.utc)
     return {
         "generated_at": now.isoformat(),
         "generated_at_local": now.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S %Z"),
         "codex": collect_codex(),
-        "claude": collect_claude(),
+        "claude": collect_claude(host_login),
     }
 
 
@@ -978,7 +1294,9 @@ def render_summary(snapshot):
     lines.append(f"Claude (source: {claude.get('source')}):")
     if not claude.get("ok"):
         lines.append(f"  error: {claude.get('error')}")
-    elif claude.get("source") in ("authoritative", "authoritative_cached", "statusline", "ratelimit_headers"):
+    elif claude.get("source") in ("authoritative", "authoritative_cached", "mod", "statusline", "ratelimit_headers"):
+        if claude.get("source") == "mod":
+            lines.append(f"  (from the main agent's own session, {claude.get('mod_age_minutes', '?')} min ago -- {claude.get('auth_error')})")
         if claude.get("source") == "ratelimit_headers":
             lines.append(f"  (from the rate-limit headers of a minimal Messages call -- usage endpoint error: {claude.get('auth_error')})")
         if claude.get("source") == "statusline":
@@ -1005,6 +1323,8 @@ def render_summary(snapshot):
                 f"  {names.get(label, label)} limit: {pct_str} used (reset: {local_str}, {rel})"
                 f"{_format_pace_suffix(pace)}"
             )
+        if claude.get("windows_not_seen"):
+            lines.append(f"  not visible from this source: {', '.join(names[key] for key in claude['windows_not_seen'])}")
     else:
         if claude.get("auth_error"):
             lines.append(f"  (authoritative endpoint unavailable: {claude['auth_error']})")
@@ -1013,7 +1333,12 @@ def render_summary(snapshot):
         lines.append(f"  5-hour estimated token volume: {claude.get('five_hour_est_tokens', '?')}")
         lines.append(f"  weekly estimated token volume: {claude.get('seven_day_est_tokens', '?')}")
         lines.append(f"  weekly Opus estimated token volume: {claude.get('seven_day_opus_est_tokens', '?')}")
-        lines.append(f"  ({claude.get('files_scanned', 0)} transcript files scanned, no %/reset info from estimate)")
+        lines.append(f"  ({claude.get('files_scanned', 0)} transcript files scanned, "
+                     f"{claude.get('files_skipped_old', 0)} older than the window skipped, "
+                     "no %/reset info from estimate)")
+        if claude.get("estimate_partial"):
+            lines.append(f"  (estimate INCOMPLETE, a lower bound: the run budget ended it, "
+                         f"{claude.get('files_unread', 0)} files unread)")
 
     return "\n".join(lines)
 
@@ -1084,7 +1409,7 @@ def compute_alerts(snapshot, state, now_utc=None):
     OVERUSE and the near-exhaustion backstop apply to every window,
     including short ones (e.g. "you'll run out of your 5h window in ~2h
     at this pace" is exactly the kind of early warning that's wanted).
-    Only evaluated on authoritative/authoritative_cached sources -- never
+    Evaluated on every source with real numbers (CLAUDE_ALERT_SOURCES) -- never
     on the token-count estimate (compute_pace has no %/reset to work with
     there anyway, and _iter_pace_windows already excludes it).
     """
@@ -1156,9 +1481,11 @@ def compute_alerts(snapshot, state, now_utc=None):
 def _run():
     parser = argparse.ArgumentParser(description="Subscription usage/quota monitor")
     parser.add_argument("--json", action="store_true", help="print only the snapshot JSON, no alerts/history")
+    parser.add_argument("--host-login", action="store_true",
+                        help="read the host's own login whatever the main agent spends (the plan rotation's reading)")
     args = parser.parse_args()
 
-    snapshot = build_snapshot()
+    snapshot = build_snapshot(args.host_login)
 
     if args.json:
         print(json.dumps(snapshot, ensure_ascii=False, indent=2))

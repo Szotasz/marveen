@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "scripts", "host-resource-heartbeat.py")
@@ -293,6 +294,30 @@ def main():
             p = e.run(DISK_USED_PCT=bad)
             check("unparsable fake used%% %r -> exit 2 (not 1)" % bad, p.returncode == 2
                   and "DISK_USED_PCT" in p.stderr, (p.returncode, p.stderr))
+
+    # disk forecast: the 48 h trend of the logged samples (disk 9000 MB free now, both static limits hold)
+    with tempfile.TemporaryDirectory() as td:
+        e = Env(td)
+
+        def forecast_run(start_mb, hours=46, step=2, disk="/", now_mb="9000", *argv):
+            with open(e.log, "w") as f:
+                f.write("not json\n[1]\n" + json.dumps({"ts": "x", "disk_path": disk, "disk_free_mb": 1}) + "\n")
+                for h in range(hours, 0, -step):
+                    ts = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - h * 3600))
+                    mb = 9000 + (start_mb - 9000) * h / hours
+                    f.write(json.dumps({"ts": ts, "disk_path": disk, "disk_free_mb": mb}) + "\n")
+            return e.run(*argv, DISK_FREE_MB=now_mb, DISK_USED_PCT="50")
+        r = forecast_run(15000)
+        check("forecast: 6 GB lost in 46 h -> exit 1, disk_forecast named", r.returncode == 1 and "WARN disk_forecast (in 48 h: 2." in r.stdout, r.stdout)
+        check("forecast: the reason is in the sample", json.loads(open(e.log).readlines()[-1])["reasons"] == ["disk_forecast"])
+        check("forecast: 4 GB lost ends above the floor -> OK", forecast_run(13000).returncode == 0)
+        check("forecast: growing free space -> OK", forecast_run(5000).returncode == 0)
+        check("forecast: under 24 h of history -> OK", forecast_run(15000, hours=20, step=1).returncode == 0)
+        check("forecast: too few samples -> OK", forecast_run(15000, step=10).returncode == 0)
+        check("forecast: another disk's samples do not count", forecast_run(15000, disk="/data").returncode == 0)
+        check("forecast: 0 turns it off, a below-zero forecast too", forecast_run(30000, 46, 2, "/", "9000", "--disk-forecast-min-mb", "0").returncode == 0)
+        r = forecast_run(15000, now_mb="5000")
+        check("forecast: under the static floor only disk_free is named", "WARN disk_free\n" in r.stdout, r.stdout)
 
     # used% is df's basis: used / (used + avail), root-reserved blocks excluded.
     # A real ext4 root that df shows as 90%; used / f_blocks would read 85.7.

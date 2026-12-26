@@ -23,6 +23,9 @@ const PAIR_LABELS: Record<string, string> = {
 export const SLACK_CONFIG_RESCUE_FILE = '.slack-config-rescue.json'
 export const SLACK_APP_SCOPES_CATEGORY = 'permission_change'
 export const SLACK_APP_SCOPES_CONSUMER = 'slack-app-scopes'
+/** The op of this operation's anchor (scopeAddHash). GSHAREDFOLDERGATE1219: POST /api/approvals keeps a permission_change
+ *  request whose payload carries this op on today's path; it is not a sharing-gate call. */
+export const SLACK_APP_SCOPES_OP = 'slack_app_scope_add'
 const MAX_SCOPES = 30
 const SCOPE_RE = /^[a-z0-9_.:]{1,60}$/
 const AGENT_RE = /^[A-Za-z0-9_-]{1,64}$/
@@ -45,7 +48,7 @@ export function normalizeScopes(raw: unknown): string[] | null {
 
 /** The approval's content_hash: this operation, this agent, these (normalized) scopes, and nothing else. */
 export function scopeAddHash(agent: string, scopes: string[]): string {
-  return createHash('sha256').update(JSON.stringify({ op: 'slack_app_scope_add', agent, scopes })).digest('hex')
+  return createHash('sha256').update(JSON.stringify({ op: SLACK_APP_SCOPES_OP, agent, scopes })).digest('hex')
 }
 
 export function botTokenId(agent: string): string {

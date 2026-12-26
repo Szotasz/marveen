@@ -56,7 +56,7 @@ for S in "$CH" "$WD"; do
   [ "$(grep -c '^CFG_' "$TMP/frag-$name.sh")" = 3 ] && [ "$(grep -c 'MODEL_FLAG=' "$TMP/frag-$name.sh")" = 1 ] \
     && pass "$name: the MODEL_FLAG line and the three CFG_ENV lines were found" || fail "$name: the MODEL_FLAG line and the three CFG_ENV lines were found"
 
-  RESULT="$(env -i PATH="$PATH" bash -c '
+  RESULT="$(env -i SHLVL=1 PATH="$PATH" bash -c '
     MAIN_MODEL="it'"'"'s model"; _cfg_dir="/tmp/it'"'"'s dir"; _cfg_token_secret="plan'"'"'s id"
     INSTALL_DIR="/tmp/it'"'"'s install"; _node_bin="$1"; NODE_BIN="$1"; MODEL_FLAG=""
     . "$2"
@@ -81,7 +81,7 @@ done
   grep -E '^ +CFG_ENV="export CLAUDE_CONFIG_DIR=' "$SG" | sed -n '3p' | sed -E 's/^ +CFG_ENV=/CFG_ISOLATED=/'
 } > "$TMP/frag-sg.sh"
 [ "$(grep -c '^CFG_' "$TMP/frag-sg.sh")" = 3 ] && pass "stuck-modal-guard.sh: the three CFG_ENV lines were found" || fail "stuck-modal-guard.sh: the three CFG_ENV lines were found"
-RESULT="$(env -i PATH="$PATH" bash -c '
+RESULT="$(env -i SHLVL=1 PATH="$PATH" bash -c '
   _cfg_dir="/tmp/it'"'"'s dir"; _cfg_token_secret="plan'"'"'s id"; INSTALL_DIR="/tmp/it'"'"'s install"; NODE_BIN="$1"
   . "$2"
   bash -c "${CFG_EXPLICIT}printf \"explicit:%s\n\" \"\$CLAUDE_CONFIG_DIR\""
@@ -100,7 +100,7 @@ for S in "$CH" "$WD"; do
     grep -E 'STATE_DIR_ENV="export \$\{STATE_ENV_VAR\}=' "$S" | sed -E 's/^.*(STATE_DIR_ENV=)/\1/'
   } > "$TMP/state-$name.sh"
   [ "$(grep -c '^STATE_DIR_ENV=' "$TMP/state-$name.sh")" = 1 ] && pass "$name: the STATE_DIR_ENV line was found" || fail "$name: the STATE_DIR_ENV line was found"
-  OUT="$(env -i PATH="$PATH" bash -c '
+  OUT="$(env -i SHLVL=1 PATH="$PATH" bash -c '
     STATE_ENV_VAR=TELEGRAM_STATE_DIR; MAIN_CHAN_DIR="/tmp/it'"'"'s chan dir"
     . "$1"
     bash -c "${STATE_DIR_ENV}printf \"%s\" \"\$TELEGRAM_STATE_DIR\""
@@ -114,7 +114,7 @@ done
 [ "$(grep -c '^AUTH_PANE_ENV=' "$TMP/auth.sh")" = 1 ] && pass "channels.sh: the AUTH_PANE_ENV line was found" || fail "channels.sh: the AUTH_PANE_ENV line was found"
 mkdir -p "$TMP/it's auth"
 printf 'export AUTH_PROBE=sourced\n' > "$TMP/it's auth/pane.env"
-OUT="$(env -i PATH="$PATH" bash -c '
+OUT="$(env -i SHLVL=1 PATH="$PATH" bash -c '
   _auth_file="$2"; . "$1"
   bash -c "${AUTH_PANE_ENV}printf \"%s\" \"\$AUTH_PROBE\""
 ' _ "$TMP/auth.sh" "$TMP/it's auth/pane.env" 2>&1)"

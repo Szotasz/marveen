@@ -22,7 +22,7 @@
 // Version 1 requests stay accepted exactly as before; a version-2 field in a version-1 request is an unknown field.
 import { createHash } from 'node:crypto'
 import { resolveModelId } from './agent-config.js'
-import { sanitizeAgentName } from './sanitize.js'
+import { newAgentId } from './sanitize.js'
 import { resolveProfileTemplate } from './profiles.js'
 import { getSecret } from './vault.js'
 import { checkAgentCreatable } from './agent-create.js'
@@ -214,7 +214,7 @@ export async function canonicalAgentSpec(body: unknown, opts: { vaultReadable?: 
   for (const k of ['model', 'profile'] as const) if (body[k] !== undefined && typeof body[k] !== 'string') return bad(`${k} must be a string`)
   if (body.customProvider !== undefined && body.customProvider !== null && typeof body.customProvider !== 'string') return bad('customProvider must be a string or null')
   const displayName = (body.name as string).trim()
-  const name = sanitizeAgentName(displayName)
+  const name = newAgentId(displayName)
   const description = (body.description as string)
   const rawModel = typeof body.model === 'string' ? body.model : ''
   const model = resolveModelId(rawModel || await launchableInstallDefault('agent-create', { fresh: true }))

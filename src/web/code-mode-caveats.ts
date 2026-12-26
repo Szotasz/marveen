@@ -14,7 +14,8 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { STORE_DIR } from '../config.js'
 import { agentDir } from './agent-config.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, writePerUserAgentFile } from './atomic-write.js'
+import { readClaudeJsonForAgent } from './per-user-claude-json.js'
 
 export const CODE_MODE_CAVEAT_KEYS = ['codeModeCaveatsAcceptedV1', 'codeModeAutoModeCaveatAcceptedV1'] as const
 
@@ -54,15 +55,15 @@ export type CaveatsResult = 'written' | 'unchanged' | 'missing' | 'refused'
 
 /** Set (on) or remove (off) the caveat keys in one .claude.json. 'missing': no such file (a never-launched agent;
  *  the launch stamps it after provisioning). 'refused': the shared ~/.claude.json, never written. Atomic, the file's
- *  mode kept (group bits added for a per-user agent, as writeJsonAtomic does). Throws on an unreadable file. */
+ *  mode kept; `groupShared`: a per-user agent's own file (writePerUserAgentFile). Throws on an unreadable file and on a
+ *  refused write. */
 export function setCodeModeCaveats(dotClaudePath: string, on: boolean, opts: { groupShared?: boolean } = {}): CaveatsResult {
   if (dotClaudePath === join(homedir(), '.claude.json')) return 'refused'
   if (!existsSync(dotClaudePath)) return 'missing'
-  const next = codeModeCaveatsText(readFileSync(dotClaudePath, 'utf-8'), on)
+  const next = codeModeCaveatsText(opts.groupShared ? readClaudeJsonForAgent(dotClaudePath) : readFileSync(dotClaudePath, 'utf-8'), on)
   if (next === null) return 'unchanged'
-  let mode = statSync(dotClaudePath).mode & 0o777
-  if (opts.groupShared) mode |= 0o060
-  atomicWriteFileSync(dotClaudePath, next, { mode })
+  if (opts.groupShared) writePerUserAgentFile(dotClaudePath, next)
+  else atomicWriteFileSync(dotClaudePath, next, { mode: statSync(dotClaudePath).mode & 0o777 })
   return 'written'
 }
 

@@ -66,11 +66,12 @@ if (cmd === 'status') {
 if (cmd === 'verify') {
   if (args.length === 0) usage()
   let bad = 0
+  // One space, no padding: the shell helpers match a whole "<verdict> <name>" line (update.sh sched_task_verified_ok).
   for (const raw of args) {
     const name = sanitizeScheduleName(raw)
-    if (!name || name !== raw) { console.log(`invalid      ${raw}`); bad++; continue }
+    if (!name || name !== raw) { console.log(`invalid ${raw}`); bad++; continue }
     const task = readScheduledTask(name)
-    if (!task) { console.log(`not-found    ${name}`); bad++; continue }
+    if (!task) { console.log(`not-found ${name}`); bad++; continue }
     const v = verifyScheduledTask(task)
     console.log(`${v.ok ? 'ok' : v.reason} ${name}`)
     if (!v.ok) bad++

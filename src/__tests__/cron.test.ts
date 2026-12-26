@@ -237,10 +237,10 @@ describe('cronPrevOccurrence: the bounded lookup keeps the (from, to] window', (
     expect(cronPrevOccurrence('30 7 * * *', O + TICK, O - TICK, TZ)).toBeNull()
   })
 
-  it('keeps the 03:00 run on the spring-forward day, which next() from the window start would skip', () => {
+  it('keeps the 03:00 run on the spring-forward day, and next() agrees (cron-parser 5.5.0 skipped it)', () => {
     const O = ms('2026-03-29T01:00:00Z') // 02:00 CET -> 03:00 CEST
     expect(cronPrevOccurrence('0 3 * * *', O - TICK, O, TZ)).toBe(O)
-    expect(CronExpressionParser.parse('0 3 * * *', { tz: TZ, currentDate: new Date(O - TICK) }).next().getTime()).toBeGreaterThan(O)
+    expect(CronExpressionParser.parse('0 3 * * *', { tz: TZ, currentDate: new Date(O - TICK) }).next().getTime()).toBe(O)
   })
 
   it('follows the wall clock through both DST changes', () => {

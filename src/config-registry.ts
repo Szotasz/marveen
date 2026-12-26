@@ -47,7 +47,8 @@ import { readEnvFile } from './env.js'
 // transition); it recurred because that fix anchored the ceiling to this
 // constant instead of to "whatever the newest tier is", and nothing bumps
 // this constant automatically when a new tier ships.
-export const DISTRIBUTION_DEFAULT_AGENT_MODEL = 'claude-opus-5-5[1m]'
+// OPUS56SELECTOR1221 (owner decision 2026-12-21): the default moves to Opus 5.6.
+export const DISTRIBUTION_DEFAULT_AGENT_MODEL = 'claude-opus-5-6[1m]'
 
 // DEFAULTCLIGUARD927: the tier a MODEL-LESS launch falls back to when the
 // installed Claude Code CLI is measured (claude-cli-support.ts) not to launch
@@ -171,6 +172,21 @@ function validAbsoluteHttpUrlOrEmpty(v: string): string | null {
     : 'Üres érték vagy teljes http(s) URL szükséges, sémával együtt (pl. https://marveen.example.com vagy http://localhost:3420).'
 }
 
+/**
+ * GSETTINGGROMZO1220: a Google Drive folder ID, the very shape the calendar gate takes as OWNER_DRIVE_FOLDER
+ * (scripts/hooks/calendar-invite-gate.py FOLDER_ID_RX, matched in full after a strip; a parity test pins the two).
+ * A value of any other shape would be saved and then silently ignored by the gate.
+ */
+export const DRIVE_FOLDER_ID_RX = /^[A-Za-z0-9_-]{10,100}$/
+
+// A '' (unset) or a Drive folder ID (the part of the folder URL after /folders/).
+function validDriveFolderIdOrEmpty(v: string): string | null {
+  const s = v.trim()
+  return s === '' || DRIVE_FOLDER_ID_RX.test(s)
+    ? null
+    : 'Üres érték vagy Google Drive mappa-ID szükséges (a mappa-URL /folders/ utáni része: 10-100 betű, szám, _ vagy -).'
+}
+
 // A '' (use the default) or a number in [0, 1], e.g. a cosine-similarity threshold.
 function validUnitFraction(v: string): string | null {
   const t = v.trim()
@@ -199,10 +215,10 @@ export function skillListingBudgetFraction(v: string): number | null {
   const n = Number(t)
   return n > 0 && n <= 1 ? n : null
 }
-// What Claude Code 2.1.110 accepts (`/effort [low|medium|high|max|auto]`,
-// measured in the binary): `xhigh` is not there and would fail silently.
+// What Claude Code accepts: 2.1.110 `/effort [low|medium|high|max|auto]` (`xhigh` not there, fails silently);
+// 2.1.354 `low|medium|high|xhigh|max` (measured in the binary, 2026-12-21).
 // Lives here (a leaf module) so the registry can validate AGENT_EFFORT_LEVEL; main-model.ts re-exports it.
-export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 /** AGENT_EFFORT_LEVEL as name -> level ('*' = every agent; a bare level is '*'), or null when it is not valid. */
 function agentEffortLevelMap(v: string): Map<string, string> | null {
@@ -223,6 +239,10 @@ function agentEffortLevelMap(v: string): Map<string, string> | null {
 export function effortLevelFor(settingValue: string, agentName: string): string | null {
   const map = agentEffortLevelMap(settingValue)
   return map?.get(agentName) ?? map?.get('*') ?? null
+}
+/** The level of an explicit name=<level> pair only: a bare level and '*' do not reach this name. */
+export function explicitEffortLevelFor(settingValue: string, name: string): string | null {
+  return agentEffortLevelMap(settingValue)?.get(name) ?? null
 }
 function validAgentNameList(v: string): string | null {
   const t = v.trim()
@@ -313,9 +333,12 @@ function validFusionWeight(v: string): string | null {
 // MARVEEN_WORKER_MODEL_FAST so the two pickers can never drift apart (WORKERMODELFAST1109).
 export const AGENT_MODEL_CHOICES: readonly string[] = [
   // Opus 5.5: ONLY the 1M variant is offered (owner decision 2026-09-23, Marveen 28541).
+  // Opus 5.6: ONLY the 1M variant, as for 5.5 (OPUS56SELECTOR1221).
+  'claude-opus-5-6[1m]',
   'claude-opus-5-5[1m]',
   'claude-opus-5',
   'claude-opus-5[1m]',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-fable-5',
@@ -605,7 +628,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'CLI_INVENTORY_DIRS',
     type: 'string',
     default: '',
-    description: 'A CLI-nyilvántartás (Kapcsolatok > CLI oldal) ezekben a mappákban keresi az eszközöket, almappánként egyet (a Printing Press könyvtár elrendezése): vesszővel elválasztott abszolút vagy ~/ kezdetű útvonalak, pl. ~/printing-press/library. Üres (alapállapot) = a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az itt talált *-pp-cli fájlokat a dashboard jogával ELINDÍTJA (csak leíró hívás: agent-context vagy --help, időkorláttal, tisztított környezettel), ezért csak olyan mappát adj meg, amelynek a binárisaiban megbízol. A futást (frissítés, elavult leltár újragenerálása) csak a gazda dashboard-munkamenete indítja, más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépéssel), a közös ügynök-token nem, és a .env-ben álló érték nem érvényesül: aki ezt átírja, az dönti el, mit futtat a dashboard. A következő leltár-frissítéskor érvényes, a kikapcsolás azonnal.',
+    description: 'A CLI-nyilvántartás (Kapcsolatok > CLI oldal) ezekben a mappákban keresi az eszközöket, almappánként egyet (a Printing Press könyvtár elrendezése): vesszővel elválasztott abszolút vagy ~/ kezdetű útvonalak, pl. ~/printing-press/library. Üres (alapállapot) = a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az itt talált *-pp-cli fájlokat a dashboard jogával ELINDÍTJA (csak leíró hívás: agent-context vagy --help, időkorláttal, tisztított környezettel), ezért csak olyan mappát adj meg, amelynek a binárisaiban megbízol. A futást (frissítés, elavult leltár újragenerálása) a gazda dashboard-munkamenete indítja (INTERNAL_APPROVALS=log mellett a fő ügynök saját munkamenete is), más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépéssel), a közös ügynök-token nem, és a .env-ben álló érték nem érvényesül: aki ezt átírja, az dönti el, mit futtat a dashboard. A következő leltár-frissítéskor érvényes, a kikapcsolás azonnal.',
     module: 'system',
     secret: false,
     requiresRestart: false,
@@ -834,6 +857,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     // Where the owner's deliverables go: any change re-routes them, so it is overrides-only and a .env line never
     // counts (ENVRELAXGATE1104 follow-up, Samu 68119).
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+    validate: validDriveFolderIdOrEmpty,
   },
   // --- Heartbeat module (hot-reload via settings-store) ---
   {
@@ -1018,6 +1042,18 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: false,
     loosens: (oldValue: string, newValue: string) => ['1', 'true', 'yes', 'on'].includes(oldValue.trim().toLowerCase()) && !['1', 'true', 'yes', 'on'].includes(newValue.trim().toLowerCase()),
   },
+  {
+    // AGENTTOKENS1104: ANY change needs the owner: adding a name narrows that agent, so an agent could cut off another.
+    key: 'AGENT_TOKENS_FOR',
+    type: 'string',
+    default: '',
+    description: 'Saját dashboard-token csak a felsorolt al-ügynököknek (név, vesszővel vagy szóközzel elválasztva). Ugyanazt a szűkített jogkört adja, mint az AGENT_TOKENS, de szigorúbb: a listás ügynök érvényes saját token nélkül NEM indul el, a közös tokenre nem esik vissza. Egy éppen futó ügynök a felvétel után is a közös tokennel megy tovább, a saját tokent a következő indulásakor kapja meg. Levétel után a következő indulása törli a token fájlját, és visszaáll a közös tokenre. A jegyzetek (/api/notes) és a PDF-készítés (/api/pdf/render) a saját tokennel nem érhetők el, titkot pedig csak a store/vault-acl.json szerint olvashat. A fő ügynökre, a heartbeatre és távoli gépen futó ügynökre nem állítható. Üresen (alapértelmezés) senkire nem vonatkozik. Itt módosítani csak dashboard-belépéssel lehet; egy-egy ügynök felvételét vagy levételét a gazda a Gromzo-appban is jóváhagyhatja. A .env-ben álló érték nem érvényesül.',
+    module: 'audit',
+    secret: false,
+    requiresRestart: false,
+    overridesOnly: true,
+    ownerGated: true,
+  },
   // STOREWATCHEXCL1111 review B1: adding a name loosens the audit, so this key is overrides-only (a loosening .env line is ignored).
   {
     key: 'STORE_WATCH_EXCLUDE',
@@ -1133,7 +1169,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     default: 0,
     min: 0,
     max: 120,
-    description: 'A fő ágenst a neki jött, NEM sürgős ügynök-üzenetek csak akkor ébresztik, ha a legrégebbi már ennyi perce vár: addig gyűlnek, és egy körben dolgozza fel őket (kevesebb kör, kevesebb token). A sürgős, a rendszer- és a gazda-üzenet, valamint a magas prioritású sor azonnal ébreszt. A gazda bármely üzenete közben is mindent felvesz. 0 = kikapcsolva (a korábbi viselkedés: kb. 10 másodperc után ébreszt).',
+    description: 'A fő ágenst a neki jött, NEM sürgős ügynök-üzenetek csak akkor ébresztik, ha a legrégebbi már ennyi perce vár: addig gyűlnek, és egy ébresztéssel legfeljebb 10 üzenetet kap meg (a többi a következő ébresztésnél jön; kevesebb kör, kevesebb token). A sürgős, a rendszer- és a gazda-üzenet, valamint a magas prioritású sor azonnal ébreszt. A gazda bármely üzenete közben is mindent felvesz. 0 = kikapcsolva (a korábbi viselkedés: kb. 10 másodperc után ébreszt).',
     module: 'system',
     secret: false,
     requiresRestart: false,
@@ -1194,7 +1230,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
       agentEffortLevelMap(v) !== null
         ? null
         : `Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre, vagy vesszővel elválasztott név=szint párok, ahol a név * is lehet (pl. *=medium,uzemelteto=high).`,
-    description: `Az ügynökök munkamenetének gondolkodási szintje (effort), kézi settings.json-szerkesztés nélkül. Üresen (alapértelmezés) a dashboard nem nyúl az efforthoz, a fájlok változatlanok. Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre érvényes; név=szint párokkal ügynökönként állítható, a * minden ügynököt jelent, és a név szerinti pár erősebb a *-nál (pl. *=medium,uzemelteto=high). Az al-ügynök projekt-settings.json-jába effortLevel kerül, a saját config-gyökerének settings.json-jába pedig env.CLAUDE_CODE_EFFORT_LEVEL (ez nyer minden más effort-beállítás felett). A fő ágensnél csak akkor ír, ha saját config-gyökéren fut (MAIN_AGENT_ISOLATED_CONFIG vagy MAIN_AGENT_CONFIG_DIR); ha a közös ~/.claude-ot használja, nem nyúl hozzá. A beállítás törlése NEM veszi ki a korábban beírt értéket: visszaállni a régi szint kifejezett megadásával lehet. A módosítás az ügynök következő indításakor lép életbe.`,
+    description: `Az ügynökök munkamenetének gondolkodási szintje (effort), kézi settings.json-szerkesztés nélkül. Üresen (alapértelmezés) a dashboard nem nyúl az efforthoz, a fájlok változatlanok. Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre érvényes; név=szint párokkal ügynökönként állítható, a * minden ügynököt jelent, és a név szerinti pár erősebb a *-nál (pl. *=medium,uzemelteto=high). Az al-ügynök projekt-settings.json-jába effortLevel kerül, a saját config-gyökerének settings.json-jába pedig env.CLAUDE_CODE_EFFORT_LEVEL (ez nyer minden más effort-beállítás felett). A fő ágensnél csak akkor ír, ha saját config-gyökéren fut (MAIN_AGENT_ISOLATED_CONFIG vagy MAIN_AGENT_CONFIG_DIR); ha a közös ~/.claude-ot használja, nem nyúl hozzá. A háttér-munkásokra (heartbeat, memória-kivonat, ügynök-létrehozás, feladatbontás) sem az egy szint, sem a * nem hat, csak a kifejezett worker=szint pár (pl. *=high,worker=low). A beállítás törlése NEM veszi ki a korábban beírt értéket: visszaállni a régi szint kifejezett megadásával lehet. A módosítás az ügynök következő indításakor lép életbe.`,
     module: 'system',
     secret: false,
     requiresRestart: true,
@@ -1239,6 +1275,19 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+  },
+  {
+    key: 'NOTIFY_GROMZO',
+    type: 'string',
+    default: 'off',
+    description: 'A tulajdonosnak szóló értesítések (heartbeat-összefoglaló, biztonsági és egyéb gazda-értesítések, üzemeltetési riasztások, notify.sh) Gromzo-útja, a fő ügynök Gromzo-csatornáján át, akkor is, ha a Gromzo nem az elsődleges csatorna. "off" (alapértelmezés): nincs Gromzo-út, minden a mai módon megy. "fallback": a Slack és a Telegram az első, és ha egyik sem viszi ki (vagy a Telegram-tartalék ki van kapcsolva), az értesítés a Gromzón megy ki, elöl jelölve, hogy a Slack nem ment ki. "on": a Gromzo az első, és ha a fő ügynöknek nincs Gromzo-csatornája, jön a Slack és a Telegram. A jelszó-visszaállító kód soha nem megy ezen az úton. Itt módosítani csak dashboard-belépéssel lehet; az "off" és a "fallback" közti váltást a gazda a Gromzo-appban is jóváhagyhatja.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    validate: (v) => (['', 'off', 'fallback', 'on'].includes(v.trim()) ? null : 'off, fallback vagy on'),
+    // Re-routes owner notifications into the main agent's inbox: any change needs the owner's session, like the
+    // Slack targets above.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   // Boot-time const in src/config.ts, like the opt-in switches further down this
   // module -- so a saved value takes effect only after the dashboard restarts.
@@ -1309,6 +1358,17 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
   {
+    // MODELUPGRADEHINT1216: one owner message after a dashboard start when a sub-agent pins an older Claude model
+    // than the dashboard offers in its family (src/web/model-upgrade-notify.ts). Read once, at the start.
+    key: 'MODEL_UPGRADE_NOTIFY',
+    type: 'boolean',
+    default: '1',
+    description: 'Modellfrissítés-jelzés: bekapcsolva a dashboard indulása után két perccel egyetlen üzenet megy a gazdának, ha egy al-ügynök rögzített Claude-modellen fut, és ugyanabból a családból újabb is választható (például Sonnet 4.6 helyett Sonnet 5.5). Minden ügynök és új modell párosról csak egyszer szól (store/model-upgrade-notified.json); ha a küldés nem sikerül, a következő indításkor újra próbálja. Olyan modellről, amit a telepített Claude CLI még nem tud elindítani, csak a CLI frissítése után szól. Rögzített modellt nem vált át magától: váltani az ügynök beállításaiban lehet. A „Mindig a legújabb” értékre állított ügynök induláskor vált, és ha más modellt kapott, arról is ez a kapcsoló szerint megy üzenet. A kártyán látható jelzést ez a kapcsoló nem érinti. A fő ügynök, az öröklött modell, a Codex-motor és az egyéni szolgáltató kimarad. Alapértelmezés: bekapcsolva. A módosítás a dashboard következő indításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: true,
+  },
+  {
     // AGENTCREATEPR2-1119: a new way to create an agent (a request the owner approves in a channel), so off by default
     // and switching it on needs the owner's session.
     key: 'AGENT_CREATE_VIA_APPROVAL',
@@ -1320,6 +1380,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: false,
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
+    // INTERNALAPPROVALS1222: the owner's one switch for changes that stay inside the server and his own accounts. Read by
+    // src/web/internal-approvals.ts through the settings store and by scripts/hooks/calendar-invite-gate.py straight from
+    // store/config-overrides.json; overrides-only through `loosens`, so a .env line cannot switch it to log.
+    key: 'INTERNAL_APPROVALS',
+    type: 'string',
+    default: 'ask',
+    description: 'A szerveren és a saját fiókon belül maradó lépések jóváhagyása (INTERNALAPPROVALS1222). ask (alapértelmezés): minden ilyen lépés a gazda gombjára vár, mint eddig. log: gomb nélkül lefut, és egy sor kerül a tett-naplóba (ki, mit, mikor). Ide tartozik: egy meglévő ütemezett feladat módosítása; fájl feltöltése, áthelyezése vagy másolása, PDF átalakítása és parancsikon létrehozása egy engedett Drive-mappába vagy a gazda munkamappájába (OWNER_DRIVE_FOLDER; ha az engedett mappa másokkal meg van osztva, a bele kerülő fájlt ők is látják); egy Drive-elem lomtárba tétele; egy ügynök saját emlékének törlése (a közös tokennel; a szövege a tett-naplóban megmarad). log mellett is gombot kér: megosztás, nyilvános link, más Drive-mappa, Google-fiók váltása, Slack-app jogkörének bővítése, valamint az ütemezésnél a shell-parancs és a preCheck (a levél-, poszt- és fizetés-kapun kívül futnak) és a kimenet címzettje (telegramChatId, channelProvider), más mezőkkel együtt is. Az ütemezés célpaneljét és gazdáját a fő ügynök gomb nélkül írja át (a szerver a hívó folyamatából látja, hogy a fő session kéri; Linuxon); al-ügynöktől a szerver mindezt visszautasítja, a fő ügynök nézi át és adja be. A fő ügynök saját sessionjéből más belső lépés is lefut gomb nélkül: ügynök vagy csatorna törlése, skill élesítése, egyedi parancs, ügynök-beállítások, Drive-hozzáférés elvétele (teljes lista: docs/heartbeat-autonomy.md); amit így töröl, a backups/deleted-without-button/ alá kerül. Levélre, posztra, üzenetre és fizetésre nincs hatása. log-ra csak bejelentkezett gazda-session állíthatja.',
+    module: 'security',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['ask', 'log'].includes(v.trim().toLowerCase()) ? null : 'ask vagy log'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'log' && newValue.trim().toLowerCase() === 'log',
   },
   {
     // MAINEXTRAHOOKS1123 (fleet review of #3064, (a)-(c)): the main agent may write the install-local extra hooks only
@@ -1396,7 +1470,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'SCHEDULED_DELIVERY_CHANNEL',
     type: 'string',
     default: '',
-    description: 'Hova menjen a fő ágens ütemezett feladatainak eredménye, "<csatorna>:<chat id>" alakban (csatorna: telegram, slack, discord, googlechat, teams), pl. "slack:D0123456789". Üresen (alapértelmezés) a fő ágens saját csatornája marad. Az al-ágensek feladataira nem hat, és az a feladat, amelyik saját chatet vagy "none"-t ad meg, megtartja. Ha a cél nem Telegram, és ott a küldés nem megy, a gazda Telegram-chatje (ALLOWED_CHAT_ID) a tartalék. Hibás érték esetén nincs felülírás, csak naplóbejegyzés.',
+    description: 'Hova menjen a fő ágens ütemezett feladatainak eredménye, "<csatorna>:<chat id>" alakban (csatorna: telegram, slack, discord, googlechat, teams), pl. "slack:D0123456789", vagy "gromzo:owner": a gazda beszélgetése a fő ágenssel a Gromzóban. Üresen (alapértelmezés) a fő ágens saját csatornája marad. Az al-ágensek feladataira nem hat, és az a feladat, amelyik saját chatet vagy "none"-t ad meg, megtartja. Ha a cél nem Telegram, és ott a küldés nem megy, a gazda Telegram-chatje (ALLOWED_CHAT_ID) a tartalék. Hibás érték esetén nincs felülírás, csak naplóbejegyzés.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
@@ -1490,6 +1564,28 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: true,
+  },
+  {
+    // #3462: the faster-whisper device and compute type of the hangüzenet-átirat (scripts/voice/_vtools.py checks
+    // the same closed lists; an unknown value falls back to the default there too).
+    key: 'MARVEEN_WHISPER_DEVICE',
+    type: 'string',
+    default: 'cpu',
+    description: 'A hangüzenet-átirat (faster-whisper) eszköze: cpu, cuda vagy auto. A cuda egy NVIDIA GPU-t használ; ehhez a gépen a CUDA-könyvtáraknak elérhetőnek kell lenniük, különben az átirat elmarad. Ismeretlen értékre a cpu marad. Alapértelmezés: cpu, a korábbi viselkedés. A hangcsatorna-démon (Discord) ettől függetlenül CPU-n marad. A módosítás a dashboard újraindításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    valueSet: ['cpu', 'cuda', 'auto'],
+  },
+  {
+    key: 'MARVEEN_WHISPER_COMPUTE_TYPE',
+    type: 'string',
+    default: 'int8',
+    description: 'A hangüzenet-átirat (faster-whisper) számítási típusa, a CTranslate2 nevei szerint. GPU-n tipikusan int8_float16 vagy float16. Ismeretlen értékre az int8 marad. Alapértelmezés: int8, a korábbi viselkedés. A módosítás a dashboard újraindításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    valueSet: ['default', 'auto', 'int8', 'int8_float32', 'int8_float16', 'int8_bfloat16', 'int16', 'float16', 'float32', 'bfloat16'],
   },
   {
     key: 'TELEGRAM_TOPICS_ENABLED',
@@ -1797,6 +1893,18 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
   },
+  // Opt-in, read per start by shared-rules-section.ts. Off == every CLAUDE.md byte-identical. ownerGated: the text goes into
+  // every agent's CLAUDE.md, so it is an instruction source; the .env line keeps working (unlike `loosens`).
+  {
+    key: 'CLAUDEMD_SHARED_RULES',
+    type: 'boolean',
+    default: '0',
+    ownerGated: true,
+    description: 'Saját, közös szabályszöveg több generált szakasz helyett. Bekapcsolva a telepítés mappájában álló SHARED_RULES.md tartalma abba a CLAUDE.md-be kerül, amelyikben ott áll a "BEGIN GENERATED: shared-rules" és az "END GENERATED: shared-rules" jelölő; a {AGENT} helyére az ügynök azonosítója, a {AGENT_DIR} helyére a mappája kerül. A fájl "<!-- replaces: message-close, pane-at-escape -->" sora mondja meg, mely generált szakaszok helyett áll; ezek teljes szövege a CLAUDE-details.md-ben marad, és a blokk utolsó sora megnevezi a fájlt és a kihagyott szakaszokat. Hat szakasz soha nem váltható ki: autonomy-wiring, system-directive-auth, fleet-auth, evidence-rule, memory-search-label, mcp-list-channel; a nevük a soron figyelmen kívül marad (figyelmeztetés a naplóban). Ha a fájlban egy generált szakasz jelölője áll (BEGIN GENERATED vagy END GENERATED), a blokk a korábbi szövegét tartja meg (figyelmeztetés a naplóban). Kikapcsolva (alapértelmezés) minden generált szakasz a helyén áll. Az ügynök következő indításakor, a fő ügynöknél a dashboard újraindításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: false,
+  },
   // Opt-in (#1705 maintainer decision, 2026-10-14): read per spawn by
   // agent-scaffold.ts (ytDlpIngestOnly / bashEgressDeny). Off == the generated
   // settings are byte-identical to an install without the switch.
@@ -1988,6 +2096,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     ownerGated: true,
     overridesOnly: true,
     validate: (v) => (v === '' || /^agent_[A-Za-z0-9]{8,64}$/.test(v) ? null : 'Az azonosító agent_ kezdetű, utána betűk és számok.'),
+  },
+  {
+    // GVOICEELCHOICE1211: the owner's chosen ElevenLabs voice, written by the app's settings save. mxd's ElevenLabs
+    // voice shape (listen_id_ok: a letter or a digit first).
+    key: 'VOICE_LIVE_ELEVENLABS_VOICE',
+    type: 'string',
+    default: '',
+    description: 'Az élő hangmód ElevenLabs-hangjának azonosítója (voice_id), mindkét ElevenLabs hang-ügynökre. Az appból választható, ha az ügynökökön engedélyezve van a hang felülírása (platform_settings.overrides.conversation_config_override.tts.voice_id). Üresen, vagy ha a hang már nincs a fiók listáján, az ügynök saját hangja szól.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(v) ? null : 'Hang-azonosító kell (betű vagy szám az elején, utána betű, szám, kötőjel, aláhúzás, legfeljebb 32 karakter).'),
   },
   {
     key: 'VOICE_LIVE_ELEVENLABS_VAULT_ID',

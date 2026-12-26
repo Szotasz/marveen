@@ -15,7 +15,7 @@ import { logger } from '../../logger.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../../channel-coordinator/ingest.js'
 import { rowSigOk } from '../../inbound-sig.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../system-directive.js'
-import { COMPANION_SENDER_ID } from '../sanitize.js'
+import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, NOTIFY_SCRIPT_SENDER_ID, OWNER_ALERT_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from '../sanitize.js'
 import { sanitizeAgentIdent } from '../../prompt-safety.js'
 import { isKnownAgent, readAgentPullDelivery } from '../agent-config.js'
 import { MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, OWNER_NAME, VOICE_CHANNEL_ID_INVALID, VOICE_CHANNEL_DISABLED_BY, DEFAULT_VOICE_CHANNEL_ID, SYSTEM_SENDER_IDS, parseSystemSenderIds, MESSAGE_URGENT_DEVICE_IDS, parseDeviceKeyIds } from '../../config.js'
@@ -34,6 +34,7 @@ import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federa
 import { decidePriority, parsePriorityField, decidePairBudget, pairBudgetLimit, pairBudgetWindowHours } from '../message-priority.js'
 import { rankedSenders } from '../../delivery-order.js'
 import { validateAffectsCurrentWork } from '../unblocks-interrupt.js'
+import { claimedAgentOf } from '../vault-acl.js'
 import type { RouteContext } from './types.js'
 
 // A VOICE_CHANNEL_ID that is not a usable agent id was replaced by the default in
@@ -338,6 +339,25 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     if (sanitizeAgentIdent(from) === COORDINATOR_AGENT_ID) {
       logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging channel-coordinator id')
       json(res, { error: 'from is reserved for the in-process channel coordinator' }, 403)
+      return true
+    }
+    // CODEXGROMZOCH1213: the Gromzo bridge writes these in-process; no caller can POST them.
+    const gromzoFrom = sanitizeAgentIdent(from)
+    if (gromzoFrom === GROMZO_OWNER_SENDER_ID || gromzoFrom === GROMZO_SENDER_ID) {
+      logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging a Gromzo bridge id')
+      json(res, { error: `from '${gromzoFrom}' is reserved for the in-process Gromzo bridge` }, 403)
+      return true
+    }
+    // The Telegram Codex bridge writes this id in-process; no caller can POST it.
+    if (gromzoFrom === TELEGRAM_CODEX_SENDER_ID || gromzoFrom === TELEGRAM_CODEX_OWNER_SENDER_ID) {
+      logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging the Telegram Codex bridge id')
+      json(res, { error: `from '${gromzoFrom}' is reserved for the in-process Telegram Codex bridge` }, 403)
+      return true
+    }
+    // NOTIFYGROMZOFOLLOW1218: the owner-alert relay writes these in-process; no caller can POST them, on any lane.
+    if (gromzoFrom === OWNER_ALERT_SENDER_ID || gromzoFrom === NOTIFY_SCRIPT_SENDER_ID) {
+      logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging an owner-alert relay id')
+      json(res, { error: `from '${gromzoFrom}' is reserved for the in-process owner-alert relay` }, 403)
       return true
     }
     // System directives (SYSRESERVED918): the same shape, one level up. Every
@@ -914,6 +934,12 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
     if (ok) {
       const done = getAgentMessage(id)
+      // AGENTTOKALLOW1224: on the shared token the caller's name is only a claim, so a close by someone other than the
+      // recipient is logged, not refused. An own token closes only its own messages (closeMessageAsRecipient above).
+      const claimed = claimedAgentOf(ctx.auth)
+      if (done && claimed && claimed !== done.to_agent) {
+        logger.warn({ event: 'message-close-mismatch', id, claimed, to_agent: done.to_agent }, 'message closed by a caller that is not its recipient')
+      }
       // Close the OTel span now that the message has a terminal status.
       if (done?.trace_id && done?.span_id) {
         closeOtelSpan(done.trace_id, done.span_id, Date.now(), newStatus === 'done' ? 'ok' : 'error')

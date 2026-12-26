@@ -28,10 +28,10 @@ ATVETT ELEMEK, ES MIERT (ellenorizve a sajat testverenel, nem feltetelezve):
      kategoria level=1 ES maxLevel=1, locked -- SOHA nem autonom), DE A LISTA MAGA
      KuLoN FAJL, MERT NEM oRoKoLHETo VALTOZATLANUL -- lasd store/seeme-internal-numbers.json
      sajat fejleceben, miert (a ket sms-gate.app-os bejegyzesbol csak EGY vonatkozik ide).
-  3. `external_message` approval lekerdezese a `/api/approvals/<id>`-n, es hogy a
-     cimzett szama SZEREPELJEN a jovahagyas leirasaban. VALTOZATLANUL atvett: ugyanaz
-     a kormanyzasi API, ugyanaz a kategoria, a governance-nak nincs koze ahhoz, MELYIK
-     gateway viszi tovabb az uzenetet.
+  3. `external_message` approval lekerdezese a `/api/approvals/<id>`-n: ugyanaz a
+     kormanyzasi API, ugyanaz a kategoria. A jovahagyas ITT a szamhoz ES a pontos
+     szoveghez kotott (SMSANCHOR1224): content_hash = sms_anchor(szam, szoveg), es a
+     leirasban szo szerint ott all az sms_block(szam, szoveg).
   4. NINCS UJRAKuLDES (retry). VALTOZATLANUL atvett: egy kimeno SMS nem idempotens
      FUGGETLENuL attol, melyik gateway kuldi -- egy nema halozati hiba utani "biztos
      ami biztos" ujraprobalkozas itt is ket SMS-t jelenthet.
@@ -61,8 +61,9 @@ HASZNALAT:
   --dry-run    : a cimzett-alakot, az osztalyozast es a KAPUT ellenorzi, kiirja, van-e
                  credentials -- de NEM kuld, credentials nelkul is lefut.
   --approval   : kulso cimzettnel KOTELEZO. A szkript lekerdezi, es CSAK `approved`
-                 statusznal kuld, ES csak ha a cimzett szama SZEREPEL a keres
-                 leirasaban. Kuldes elott FELHASZNALJA (POST .../consume): egy
+                 statusznal kuld, ES csak ha a keres erre a szamra es beture erre
+                 a szovegre szol (content_hash es leiras; a kesz kerest az
+                 --approval nelkuli futas irja ki). Kuldes elott FELHASZNALJA (POST .../consume): egy
                  jovahagyas EGY kuldesre szol, a masodik kiserlet 409-et kap, es
                  nem kuld (APPROVALCONSUME1022). A dry-run nem fogyaszt.
   --reference  : sajat azonosito a SeeMe fele (opcionalis, alapertelmezetten
@@ -77,7 +78,7 @@ BELSO SZAMOK: store/seeme-internal-numbers.json -> {"internal": ["36305552860", 
   A SZAMFORMATUM ITT ES A KULDESNEL IS: '+' NELKuLI nemzetkozi alak (36...), ahogy a
   SeeMe API varja -- lasd kaszap-crm/src/lib/sms.ts normalizeHungarianMobile().
 """
-import argparse, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENV_FILE = os.path.join(ROOT, "store", "seeme-gateway.env")
@@ -159,7 +160,30 @@ def load_internal():
     return nums, f"{len(nums)} belso szam betoltve"
 
 
-def check_approval(approval_id, to_number):
+def sms_anchor(to_number, text):
+    """A jovahagyas content_hash-e: a szam ES a pontos szoveg egyutt (SMSANCHOR1224).
+    JSON-ban, hogy a ket mezo hatara egyertelmu legyen."""
+    canon = json.dumps({"message": text, "number": to_number, "op": "seeme.sms"},
+                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def sms_block(to_number, text):
+    """Ez all szo szerint a keres leirasaban: a gazda azt latja, ami kimegy."""
+    return f"[SMS]\nCimzett: {to_number}\nSzoveg:\n{text}\n[/SMS]"
+
+
+def approval_request_body(to_number, text):
+    return {
+        "agent_id": "<a neved>",
+        "category": "external_message",
+        "action_description": f"SMS kuldese (SeeMe).\n{sms_block(to_number, text)}\nIndok: <miert>",
+        "content_hash": sms_anchor(to_number, text),
+        "timeout_seconds": 3600,
+    }
+
+
+def check_approval(approval_id, to_number, text):
     if not os.path.exists(DASH_TOKEN_FILE):
         die(f"nincs dashboard-token ({DASH_TOKEN_FILE}), az approval nem ellenorizhető")
     tok = open(DASH_TOKEN_FILE, encoding="utf-8").read().strip()
@@ -190,10 +214,13 @@ def check_approval(approval_id, to_number):
     if str(rec.get("category")) != "external_message":
         die(f"az approval kategoriaja '{rec.get('category')}', nem 'external_message' -- "
             f"egy mas celra kapott engedely NEM ervenyes ide")
-    desc = str(rec.get("action_description") or "")
-    if to_number not in desc.replace(" ", "").replace("-", "").replace("+", ""):
-        die(f"az approval leirasaban NEM szerepel a cimzett szama ({to_number}).\n"
-            f"      Egy jovahagyas EGY cimzettre szol; nem hasznalom ujra masra.")
+    if rec.get("content_hash") != sms_anchor(to_number, text):
+        die("az approval nem erre a szamra es szovegre szol (content_hash) -- NEM kuldok.\n"
+            "      Hash nelkuli vagy mas SMS-re adott jovahagyas nem ervenyes. Kerj ujat: a kesz\n"
+            "      kerest az --approval nelkuli futas irja ki.")
+    if sms_block(to_number, text) not in str(rec.get("action_description") or ""):
+        die("az approval leirasaban NEM szerepel szo szerint ez az SMS (szam es szoveg) -- NEM kuldok.\n"
+            "      A gazdanak azt kell latnia, ami kimegy. Kerj ujat a kiirt keres szerint.")
     return rec
 
 
@@ -284,15 +311,15 @@ def main():
         if not args.approval:
             die("KULSO cimzett, es nincs --approval.\n"
                 "      Az `external_message` level=1 ES maxLevel=1 (locked), tehat ez SOHA nem\n"
-                "      autonom. Elobb kerj jovahagyast, a cimzett szamaval a leirasban\n"
+                "      autonom. Elobb kerj jovahagyast PONTOSAN ezzel a keressel: csak a neved es az\n"
+                "      indok irhato at, a content_hash es az [SMS] blokk nem\n"
                 "      (idezett heredoc: a szovegben levo backtick vagy $(...) igy nem fut le):\n"
                 f"        curl -s -X POST {DASH_BASE}/api/approvals -H \"Content-Type: application/json\" \\\n"
                 "          -H \"Authorization: Bearer $(cat store/.dashboard-token)\" --data-binary @- <<'JSON'\n"
-                "        {\"agent_id\":\"<a neved>\",\"category\":\"external_message\",\"action_description\":"
-                f"\"SMS-t kuldenek a {to} szamra (SeeMe). A szoveg: ... Indok: ...\",\"timeout_seconds\":3600}}\n"
+                f"        {json.dumps(approval_request_body(to, text), ensure_ascii=False, separators=(',', ':'))}\n"
                 "        JSON\n"
-                "      A valaszban kapott id-vel futtasd ujra: --approval <id>.")
-        rec = check_approval(args.approval, to)
+                "      A valaszban kapott id-vel, ugyanezzel a szoveggel futtasd ujra: --approval <id>.")
+        rec = check_approval(args.approval, to, text)
         print(f"approval    : {args.approval} -> approved "
               f"(kert: {rec.get('requested_at')}, dontott: {rec.get('resolved_at')})")
     elif args.approval:

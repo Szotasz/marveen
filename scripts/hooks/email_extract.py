@@ -459,6 +459,59 @@ def is_email_messages_mux(tool_name):
     return n.endswith("email__messages")
 
 
+def mail_server_name(tool_name) -> str:
+    """The server part of a qualified tool name, lowercase: everything between the first `mcp__` and the
+    LAST `__` (so a plugin's whole mcp__plugin_x_y__ middle counts). '' for a name without one."""
+    raw = str(tool_name or "").lower()
+    start, end = raw.find("mcp__"), raw.rfind("__")
+    return raw[start + 5:end] if start >= 0 and end >= start + 5 else ""
+
+
+def connectors_letter_kind(tool_name):
+    """CONNMAILGATE1224: "outlook" or "icloud" for the connectors.hu letter senders, read by their own schema,
+    else None. The prefixed names count on a server of any name. A bare send_message (the per-connector
+    endpoint's iCloud sender) counts when the SERVER name holds "mail"; it is read by the iCloud schema, the
+    only one known here, and a field outside it is refused, so another server's sender is stopped, not
+    misread. The Gmail senders (a "gmail" anywhere in the name) keep the read they had."""
+    n = str(tool_name or "").lower().replace("-", "_")
+    if n.endswith("send_outlook_message"):
+        return "outlook"
+    if n.endswith("icloud_mail_send_message"):
+        return "icloud"
+    if n.endswith("send_message") and "gmail" not in n and "mail" in mail_server_name(tool_name):
+        return "icloud"
+    return None
+
+
+def has_raw_letter(tool_input) -> bool:
+    """CONNMAILGATE1224: does the call carry a `raw` field (any case, an empty value too)? It holds a whole
+    encoded letter no gate reads, and a server that takes it may send it INSTEAD of the visible fields."""
+    return isinstance(tool_input, dict) and any(str(k).strip().lower() == "raw" for k in tool_input)
+
+
+_RAW_LETTER_OPS = frozenset({"send", "new", "reply", "reply_all", "replyall", "forward"})
+
+
+def raw_letter_call(kind, tool_input, sends: bool = False) -> bool:
+    """Is this a letter-writing call (a send or a draft, by its mail kind) with a `raw` field? A multiplexer
+    call counts when it writes a letter: `sends` (the caller's own send test), a send or draft operation, or
+    no readable operation; a read with a raw field is no letter. Twin of hasRawLetter in email-send-gate.mjs."""
+    if kind is None or not has_raw_letter(tool_input):
+        return False
+    if kind != "manage_email" or sends:
+        return True
+    ops = [v.strip().lower().replace("-", "_") for v in (tool_input.get("operation"), tool_input.get("action"))
+           if isinstance(v, str) and v.strip()]
+    return not ops or any(op in _RAW_LETTER_OPS or "draft" in op for op in ops)
+
+
+RAW_LETTER_REASON = (
+    "a hivasban raw mezo van: ebben egy teljes, kodolt level mehet, amit a kapu nem olvas, es a szerver a "
+    "lathato mezok helyett ezt kuldheti ki. Ez minden szinten tiltott, jovahagyassal is. Irj olvashato "
+    "mezokkel (to, subject, body), raw mezo nelkul, olyan eszkozzel, amelyik ilyet fogad "
+    "(peldaul send_email vagy manage_email)")
+
+
 def classify_mail_tool(tool_name):
     """Classify a (possibly prefixed, qualified) tool name. Strictest kind
     first, so a name that fits two kinds lands in the one that gates harder."""
@@ -470,6 +523,8 @@ def classify_mail_tool(tool_name):
     if n.endswith("reply_all"):
         return "connector_send"
     if "gmail" in n and n.endswith(_CONNECTOR_GENERIC_SUFFIXES):
+        return "connector_send"
+    if connectors_letter_kind(tool_name):
         return "connector_send"
     if n.endswith(_MAILBOX_SEND_SUFFIXES):
         return "connector_send"
@@ -1003,6 +1058,61 @@ def _harder_send_envelope(ti: dict, to: list, reason):
     return to, reason, extra
 
 
+# CONNMAILGATE1224: the input fields of the connectors.hu letter senders, from their own schema.
+CONNECTORS_LETTER_FIELDS = {
+    "icloud": frozenset({"to", "cc", "subject", "body", "attach_from"}),
+    "outlook": frozenset({"to", "cc", "bcc", "subject", "body", "bodyType", "saveToSentItems"}),
+}
+
+
+def _attach_from_note(value):
+    """(note, reason) of an iCloud attach_from: the existing letter whose attachments go on. The values are
+    JSON-quoted, so a folder name cannot continue the sentence the owner reads."""
+    if not isinstance(value, dict) or set(value) - {"folder", "uid", "parts"}:
+        return None, "az attach_from nem csak a folder, uid es parts mezobol all"
+    folder, uid, parts = value.get("folder"), value.get("uid"), value.get("parts")
+    if folder is not None and not isinstance(folder, str):
+        return None, "az attach_from folder mezoje nem szoveg"
+    if isinstance(uid, bool) or not re.fullmatch(r"[1-9][0-9]*", str(uid)):
+        return None, "az attach_from uid mezoje nem pozitiv egesz szam"
+    if parts is not None and not (isinstance(parts, list) and all(isinstance(p, str) for p in parts)):
+        return None, "az attach_from parts mezoje nem szovegek listaja"
+    source = json.dumps({"folder": folder or "INBOX", "uid": str(uid), "parts": "mind" if parts is None else parts},
+                        ensure_ascii=False, sort_keys=True)
+    return f"egy MEGLEVO level melleklete megy tovabb, a mellekletet a kapu NEM latta: {source}", None
+
+
+def _connectors_letter_envelope(kind: str, tool_name: str, ti: dict):
+    """(reason, extra) for a connectors.hu letter: what changes the letter beyond the flat fields joins the
+    anchor (extra) in fields the owner's summary already shows; anything it cannot carry is a reason."""
+    extra = {"sender_tool": str(tool_name)}
+    if not any(x.strip() for x in collect_mcp_recipients(ti)[0]):
+        return "nincs cimzett a to mezoben", extra
+    unknown = sorted(str(k) for k, v in ti.items() if k not in CONNECTORS_LETTER_FIELDS[kind] and v not in (None, ""))
+    if unknown:
+        return (f"a hivasban ennek az eszkoznek nem ismert mezo van ({', '.join(unknown)}) -- "
+                "a kapu nem tudja, mit valtoztat a levelen"), extra
+    notes = []
+    if kind == "icloud" and ti.get("attach_from") is not None:
+        note, reason = _attach_from_note(ti["attach_from"])
+        if reason:
+            return reason, extra
+        notes.append(note)
+    if kind == "outlook":
+        if ti.get("bodyType") not in (None, "", "Text", "HTML"):
+            return "a bodyType csak Text vagy HTML lehet", extra
+        if ti.get("bodyType") == "HTML":
+            extra["body_format"] = "HTML"
+        if ti.get("saveToSentItems") not in (None, "") and not isinstance(ti["saveToSentItems"], bool):
+            return "a saveToSentItems csak true vagy false lehet", extra
+        if ti.get("saveToSentItems") is False:
+            notes.append("a level NEM kerul az elkuldott elemek koze (saveToSentItems: false)")
+    if notes:
+        # mcp_op also keeps the letter off the standing list: the gate has not seen all of it.
+        extra["mcp_op"] = "kuldes; " + "; ".join(notes)
+    return None, extra
+
+
 def collect_email_envelope(tool_name: str, tool_input: dict):
     """PR2 entry point: one dict for the recipient+content hash anchor (to/cc/bcc/text), built from the
     SAME collectors the copy gate runs (no second extraction implementation).
@@ -1066,9 +1176,20 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         for field, key in MCP_OPTIONAL_FIELDS:
             if ti.get(field) not in (None, ""):
                 harder[key] = str(ti[field])
+        # MCPSENDGRANT3581: an IMAP-connector send_email answers a message by reply_to_uid + reply_to_folder; the
+        # original joins the canon (as the harder-mail reply_to does, which overrides it below), only when present.
+        if ti.get("reply_to_uid") not in (None, ""):
+            harder["reply_to"] = [str(ti.get("reply_to_folder") or ""), str(ti["reply_to_uid"])]
         if is_harder_mail_tool(tool_name):
             to, reason, extra = _harder_send_envelope(ti, to, reason)
             harder.update(extra)
+        letter = connectors_letter_kind(tool_name)
+        if letter:
+            why, extra = _connectors_letter_envelope(letter, tool_name, ti)
+            reason = reason or why
+            harder.update(extra)
+        if has_raw_letter(ti):
+            reason = RAW_LETTER_REASON
     elif tool_name == "Bash":
         cmd = str((tool_input or {}).get("command") or "") if isinstance(tool_input, dict) else ""
         text, reason = collect_bash_body(cmd)

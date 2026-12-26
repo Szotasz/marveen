@@ -30,7 +30,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { recordApprovalTeamsCard, getApprovalTeamsCard, decideApprovalFromTeams, getApproval, getDb, type Approval } from '../db.js'
 import { renderAgentSpec, type AgentSpec } from './agent-create-spec.js'
 import { logger } from '../logger.js'
-import { verifiedEnvelope, connectorFacts, type MailEnvelope } from '../approval-envelope.js'
+import { verifiedEnvelope, connectorFacts, oneLine, addressLine, addressList, type MailEnvelope } from '../approval-envelope.js'
 import { createChannelTokenVerifier, type ChannelTokenVerifier } from '../bot-channel-token.js'
 import { resolveTeamsTarget, type TeamsCreds, type sendTeamsMessage } from '../teams-send.js'
 import { formatDecisionTime, type ApprovalLang } from './approval-texts.js'
@@ -167,20 +167,25 @@ export function renderApprovalCard(approval: Approval, env: MailEnvelope | null,
     ])
   }
   if (!env) throw new Error('renderApprovalCard: neither an envelope nor a spec')
-  const facts: Array<{ title: string; value: string }> = [
-    { title: t.agent, value: approval.agent_id },
-    { title: t.to, value: env.to.join(', ') || t.none },
-    { title: t.cc, value: env.cc.join(', ') || '-' },
+  // ONELINECONFUSE1218: an address fact through addressLine, here, once; the loop below leaves it as it is.
+  const address: Array<{ title: string; value: string }> = [
+    { title: t.to, value: addressList(env.to, ', ') || t.none },
+    { title: t.cc, value: addressList(env.cc, ', ') || '-' },
   ]
-  if (env.bcc && env.bcc.length > 0) facts.push({ title: t.bcc, value: env.bcc.join(', ') })
-  if (env.account) facts.push({ title: t.account, value: String(env.account) })
-  if (env.reply_to && env.reply_to.length > 0) facts.push({ title: t.replyTo, value: env.reply_to.join(' / ') })
-  facts.push(...connectorFacts(env, lang))
+  if (env.bcc && env.bcc.length > 0) address.push({ title: t.bcc, value: addressList(env.bcc, ', ') })
+  if (env.account) address.push({ title: t.account, value: addressLine(String(env.account)) })
+  if (env.reply_to && env.reply_to.length > 0) address.push({ title: t.replyTo, value: addressList(env.reply_to, ' / ') })
+  const facts: Array<{ title: string; value: string }> = [{ title: t.agent, value: approval.agent_id }, ...address]
+  const connector = connectorFacts(env, lang)
+  facts.push(...connector)
   if (env.render) facts.push({ title: t.render, value: env.render })
   if (env.body_format) facts.push({ title: t.format, value: env.body_format })
   if (env.html_sha256) facts.push({ title: 'HTML sha256', value: env.html_sha256 })
   if (env.attachments && env.attachments.length > 0) facts.push({ title: t.attachment, value: env.attachments.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', ') })
   facts.push({ title: t.expires, value: expires })
+  // ENVTEXTONELINE1218: every fact value one line, the same rule as the owner's text (envelopeText). ONELINECONFUSE1218:
+  // once: connectorFacts has already done its own, and oneLine escapes the backslash of an escape it made.
+  for (const f of facts) if (!connector.includes(f) && !address.includes(f)) f.value = oneLine(f.value)
   const preview = env.text.length > CARD_TEXT_PREVIEW ? env.text.slice(0, CARD_TEXT_PREVIEW) : env.text
   const body: unknown[] = [
     textBlock(t.title, { weight: 'Bolder', size: 'Medium' }),

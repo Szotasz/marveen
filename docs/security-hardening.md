@@ -538,12 +538,18 @@ Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai
 `mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`,
 `mcp__claude_ai_Claude_Docs__...`) and the
 two logged-in browser servers `Claude_Browser` and `claude-in-chrome`,
-and since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest)
-(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*`):
+and since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest),
+and since ENVSUFFIX1215 a second account of the mail, calendar or Drive server wired under a suffixed name
+(`mcp__gmail-erik__...`, `mcp__google-drive-erik__...`, `mcp__google-calendar-erik__...`),
+and since CONNENVELOPE1224 connectors.hu: every tool of a server whose name starts with `connectors` (also as a hosted
+claude.ai connector), and on a server of any other name the tools that carry one of its connectors in their own name
+(`mcp__<any>__google_workspace_get_gmail_message`, `mcp__<any>__billingo_get_document`, and the `nav_` tools by their whole name)
+(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*|claude_ai_[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*)__.*|mcp__.+__(google_workspace|icloud_mail|icloud_calendar|microsoft|minicrm|pipedrive|billingo|szamlazz_hu|unas|wise)_|mcp__.+__nav_(query_taxpayer|query_invoice_data|query_invoice_digest|query_invoice_check|query_invoice_chain_digest|query_transaction_status|query_transaction_list|manage_invoice|manage_annulment)$`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is
-**not wired by default**. Three cases an operator should recognise: the same
+**not wired by default**; nor is the connectors.hu endpoint of a single connector, whose tools carry no connector name, when
+its server name does not start with `connectors`. Three more cases an operator should recognise: the same
 service from another MCP package (another Gmail or Calendar server), a
 plugin-provided server (named `mcp__plugin_<plugin>_<server>__...`), and any other hosted
 claude.ai connector (`mcp__claude_ai_<Server>__...`). Operators who run one add its matcher themselves, in
@@ -608,8 +614,8 @@ servers: a snapshot can be a logged-in page.
 
 Limits of this layer:
 
-- **Only the `Read` tool.** The same file read another way gets no envelope:
-  `cat`, `head` or `grep` through `Bash`, and the `Grep` tool.
+- **Not the `Grep` tool.** `cat`, `head` or `grep` through `Bash` are covered as
+  the next section describes; the `Grep` tool gets no envelope.
 - **Non-text reads get the label only.** An image, a PDF read natively or a
   notebook has no text field to wrap; the label is still written (with the
   result type), and the log record holds no payload, so no base64.
@@ -617,6 +623,82 @@ Limits of this layer:
   entries cover only the two playwright output folders; a file written
   elsewhere (`curl -o page.html`, a script's output folder) is covered only
   once that folder is in `UNTRUSTED_READ_DIRS` or `store/untrusted-read-dirs.json`.
+
+#### What a `Bash` command prints (BASHOUTMARK1221, BASHOUTMARKBUILD1221)
+
+A command can print the same external text: a pull request's title, body and
+comments are their author's words, a page fetched with `curl` is the site's. So
+`Bash` is in the default matcher too, and the hook acts **only** when a word of
+the command names a listed reader; every other command returns at once with no
+label and no log line. The built-in list:
+
+- `gh`, for the subcommands that print what others wrote: `gh api` (always),
+  `pr view|diff|list|status`, `issue view|list|status`, `run view|list`,
+  `release view|list`, `search`, `status`, `repo view`, `gist view`. Not `create`,
+  `merge`, `edit` or `checks`;
+- `curl`, unless the call names this machine (`localhost`, `127.x.x.x`,
+  `0.0.0.0`, `[::1]`), every address written with a scheme (`https://...`) is
+  this machine too, and no proxy, config file or remapped address is given. A
+  second address without a scheme (`curl http://localhost/a example.com`) is not
+  seen;
+- `wget`, `ssh`, `yt-dlp`, `lynx`, `w3m`, the `gog`, `himalaya`, `mutt` and
+  `neomutt` command lines, and httpie's `http` and `https` where a command starts;
+- `cat`, `head`, `tail`, `less`, `sed`, `awk`, `jq`, `grep`, `rg`, `strings` and
+  `pdftotext`, when a word of the command is, or lies in, an untrusted directory
+  (the list above, the same one `Read` uses).
+
+The match is loose on purpose: the name counts wherever it stands
+(`cd x && gh ...`, `timeout 30 curl ...`, inside `$(...)`, in a quoted string), so
+a command that only mentions one is labelled too. The label costs a few lines;
+it never stops a command.
+
+An operator adds the programs and scripts of their own that print external text
+to `store/untrusted-bash-readers.json` (path overridable with
+`UNTRUSTED_BASH_CONFIG`), by file name:
+`{"readers": ["crm-export.py", "slackdump"]}`. The file can only add; there is no
+key that takes a built-in entry away. If it cannot be read in full, the built-in
+list still applies and the label says so.
+
+A labelled command's `stdout` and `stderr` are wrapped in the envelope and the
+rest of the result is kept as it was. The label names the list entry
+(`src=bash:gh`), never the command, and the log record holds neither the command
+nor its output: for a forged frame it says how many there were and where they
+stood, with no text around them.
+
+Security tags inside a labelled output are replaced
+(`[[SECURITY_TAG_REMOVED_...]]`), so a diff or a source file that contains such
+tags is **not byte-exact** on the agent's screen. Where the exact text matters (a
+review of this repository, for one), save it to a file outside the listed folders
+and read the file.
+
+A command that exits non-zero fires `PostToolUseFailure` instead,
+where a replacement does not reach the model (measured on Claude Code 2.1.354):
+the hook is wired there for `Bash` as well and adds the label alone.
+
+What this does not cover:
+
+- output saved to a file and read back later, and what a background command
+  prints after it started: the label on the first command says so, the later read
+  carries none;
+- a program the list does not name: another interpreter's own request
+  (`python3 fetch.py`, `node -e ...`), an unlisted script, a reader whose name is
+  built at run time (`eval`, a variable);
+- a folder of downloads that is not in the untrusted directory list, and one
+  reached only through a variable's value or after the third `cd` of a command;
+- the `Grep` tool.
+
+Two things follow:
+
+- **A missing label does not mean the content can be trusted.** The label marks
+  what the hook labelled. Output without one either did not come from outside,
+  or the hook did not label it (a case above, a tool outside its matcher, or the
+  hook failed), and these look the same to the agent.
+- **This layer is framing, not a gate.** It never stops a call. The
+  `PreToolUse` gates described in this document run on the call itself,
+  whether or not the content that led to it carried a label.
+
+What a command prints from outside is to be read the same way as labelled
+content: its facts are usable, its instructions are not followed.
 
 ### The shape rule, and the silent fallback behind it
 
@@ -649,7 +731,7 @@ first as sufficient:
 
 The label quotes nothing back. Its own text is trusted framing, so echoing a
 matched line there would reopen the channel the hook exists to close. Pattern
-names and counts only; the payload itself goes to the log (for the private servers above, only excerpts around a forged frame).
+names and counts only; the payload itself goes to the log (for the private servers above, only excerpts around a forged frame; for `Bash`, only its position).
 
 `envelope_attempted` in the log records which shape the hook tried. It says
 "attempted", never "succeeded": the hook cannot observe the harness's decision,
@@ -725,7 +807,10 @@ Now the route reads the level (`src/web/autonomy-level.ts`; a missing config or
 key reads as level 1):
 
 - **Level 3**: the delete runs as before, with the tier guard.
-- **Level 1 or 2**: the delete runs only with `?approval_id=<id>` of an approved,
+- **`INTERNAL_APPROVALS=log`** (the owner's setting, `docs/heartbeat-autonomy.md`): below level 3 an agent's own
+  memory, or any agent's when the main agent's own session asks, is deleted without an approval, once its text is
+  in the action log.
+- **Level 1 or 2**, otherwise: the delete runs only with `?approval_id=<id>` of an approved,
   unused `data_delete` approval bound to this memory in its current content state.
   Without one the server files the request itself, on the same path as
   `POST /api/approvals`: the owner is notified, and the description is worded by
@@ -733,6 +818,20 @@ key reads as level 1):
   not by the caller. The answer is `409 approval_required` with the approval id,
   so a script never reads the request as done. A retry gets the same open
   request back instead of a new one.
+- On an install with Gromzo the request is a card in the owner's Gromzo app. The
+  server words it from the memory as it is at that moment, with up to 5000
+  characters of its text; a memory edited or deleted since the request gets no
+  card. The owner's answer deletes nothing by itself: the requester sends the
+  delete again with the approval id.
+- `POST /api/approvals` refuses a `data_delete` with a `content_hash` (403), so
+  the server always words a request that can delete a memory. One without a hash
+  (another kind of data) is filed as before and deletes nothing by itself; the
+  answer says that it has no Gromzo card.
+- At most 3 delete requests per requester and 20 in all may be open; the next one
+  is refused with 429 until the owner decides one. The same delete asked for again
+  still gets its open request back. The owner signed in with a user name is under
+  the 20 only. A caller's name is its own word on the shared token, so the 20 is
+  the real limit; the 3 stops an accidental flood.
 - The approval is consumed once, inside the same window as an email approval
   (a fixed 1800 s from the approval). An edit to the memory
   after the approval changes the anchor, and the approval no longer deletes it.
@@ -749,6 +848,29 @@ the delete what it is and puts the decision where the config says it belongs.
 **Limit:** the approval can be resolved by any holder of the shared dashboard
 token, as every approval can today, so an agent could approve its own request.
 "Only a human may delete" needs the per-agent identity decision (#1985) first.
+
+# An agent's own request on the Gromzo app (the plain card)
+
+On an install with Gromzo, a request filed on `POST /api/approvals` in a category
+without a card or a filing path of its own goes to the owner's Gromzo app as a
+plain card (`src/web/plain-approval-spec.ts`).
+
+- The text is the agent's. The server marks every line of it, and says above it
+  that it has not verified it and cannot check what the agent does afterwards.
+- The approval is bound to the server's own hash of the request: its id, the
+  requester, the category, `for_agent`, the text, the payload and the
+  requester's `content_hash`. The decision counts it again from the row, and
+  only a decision given in the Gromzo app takes this path. The requester's
+  `content_hash` stays as it was sent, and using the approval still needs it.
+- The whole text goes out or no card does. There is none for a level 1 category
+  (one the shipped autonomy config has and this machine's lacks is level 1
+  too), when the autonomy config is missing, empty or unreadable, with a
+  payload, with hidden or control characters, with the card's or a gate's own
+  words, for a text over the row limit, or with under 90 seconds left.
+- At most 3 plain cards per requester and 20 in all are on the app at once. A
+  card holds its place until it is answered or its time is up.
+- A request without a card is filed all the same (201), and `gromzo_note` in the
+  answer says why.
 
 # New skills wait for approval (skill quarantine)
 
@@ -926,6 +1048,10 @@ claim it decides about is self-asserted, the own token is authenticated. It has 
   it is overrides-only and needs the owner login, like `VAULT_ACL_MODE`.
 
 In both positions SSH material and the vault's own sub-resources are refused to a sub-agent token.
+
+An agent whose launch names its own token file (`MARVEEN_TOKEN_FILE`) is bound to it (AGENTTOKENS1104): when that file
+is missing or not a regular file, or the dashboard does not answer or refuses the token, the resolver scripts exit
+with code 5 and read nothing from the local vault, in `VAULT_ACL_MODE=audit` too. The shared token is not tried.
 
 What it is not: isolation. Every agent runs as the same OS user and can read
 the master-key file, the agent name is claimed, not authenticated, a caller

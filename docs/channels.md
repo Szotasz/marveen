@@ -20,6 +20,8 @@ Hangüzenetet is megért (átírja szöveggé), képet és fájlt küld-fogad �
 
 A csatorna-integráció Claude Code **plugin**-ként fut (Telegram, Slack, Discord, WhatsApp és Teams plugin). Az inbound üzenetek `<channel source="..." chat_id="..." user="..." ts="...">` formátumban érkeznek; a válasz a `reply` tool-on megy vissza (a `chat_id`-vel). Kép: `image_path` attribútum → beolvasás; egyéb attachment: `download_attachment`.
 
+A fő session indítása már visz egy `--settings` fájlt (azt, amelyik a csatorna-pluginokat bekapcsolja). Saját beállítást olyan beállításfájlba írj, amelyet a session már betölt, például a telepítés `.claude/settings.local.json`-jába, és ne adj hozzá második `--settings` kapcsolót: kettőnél a Claude Code csak az utolsót tölti be, a másikat figyelmeztetés nélkül eldobja (mérve a Claude Code 2.1.346-on, horgokkal).
+
 ### Időkezelés
 
 A channel `ts` UTC-ben jön (Z-postfix); a megjelenítés mindig helyi időzónára (Europe/Budapest, CEST/CET) konvertálva. Bármilyen időpontos feladat első lépése a valós idő tisztázása.
@@ -50,7 +52,7 @@ részletek és a működés: [config-reference.md](config-reference.md#telegram_
 
 ### Slack-specifikum
 
-Socket Mode kapcsolat; flottában ügyelni kell hogy ne nyisson több ügynök párhuzamos kapcsolatot ugyanarra a workspace-re (különben az inbound event-ek "fele eltűnik"). A thread-reply auto-deliver opcionálisan kapcsolható.
+Socket Mode kapcsolat; flottában ügyelni kell hogy ne nyisson több ügynök párhuzamos kapcsolatot ugyanarra a workspace-re (különben az inbound event-ek "fele eltűnik"). A thread-reply auto-deliver opcionálisan kapcsolható. A Slack-plugin alapból minden bot-üzenetet eldob; csatornában egy megnevezett bot a csatorna `allowBotIds` listájával engedhető be, DM-ben a bot-üzenet mindig eldobva marad (forrás: a plugin `ACCESS.md`-je).
 
 ### WhatsApp-specifikum
 
@@ -245,3 +247,14 @@ félrevezető kiírást ez a szakasz kezeli.
 fenti leírás a MEGFIGYELT viselkedésre és a saját kódunkra támaszkodik (a `TELEGRAM_STATE_DIR`-t a
 saját scriptjeink és az indítónk is így kezelik), nem a plugin implementációjára. Ha a plugin egy
 későbbi verzióban máshogy old fel, ez a szakasz elavulhat anélkül, hogy bármi látszana rajta.
+
+## Telegram Codex-ügynöknek
+
+A Codex-ügynöknek pontosan egy saját csatornája lehet: egy Telegram-bot. Ez az ügynök SAJÁT botja (saját tokennel), nem a telepítésé.
+
+- Beállítás `allowFrom`-mal (azok a felhasználó-azonosítók, akik írhatnak a botnak); párosítás nincs. A token és az `access.json` az ügynök saját csatornamappájában van (az ügynök mappájában, `.claude/channels/telegram/`). A `relay` sandbox-profil az ügynök teljes `.claude/` mappáját külön bejegyzéssel elrejti (a csatornaállapot ebben van; csak a csatornamappa elrejtése nem volt elég, mert a sandbox átnevezhette a szülőjét; az ügynök mappája írható, így az `agents/` elrejtése egymagában nem fedi le), így az ügynök nem olvashatja a tokenjét. Mindkét `codexSandbox`-profil (`relay` és `full-access`) működik; `full-access` alatt ez a határ nincs meg, ott az ügynök a saját tokenjét olvashatja.
+- Csak az engedélylistán álló privát chatek üzenetei érkeznek meg, minden profilban, és csak szöveg: média helyett egy „kimaradt” sor jön.
+- A `full-access` kockázata egyszerűen: az ügynöknek nincs sandboxa és nincsenek eszköz-kapui. Az engedélylista minden tagja írhat egy olyan ügynöknek, amely a gazdagép felhasználójának teljes jogával rendelkezik, ezért csak olyanokat vegyél fel a listára, akikre ezt rábíznád, és óvd a Telegram-fiókjukat: aki egyet birtokol közülük, az az ügynököt is irányítja.
+- A dashboard kérdezi le a botot, és minden üzenetet begépel az ügynök paneljébe. A híd az ügynökkel együtt indul és áll le, a dashboard újraindulása után pedig visszaáll.
+- Az ügynök a `marveen_telegram_reply` és a `marveen_telegram_typing` eszközzel válaszol.
+- Mellette a Gromzo is bekapcsolható. Minden más csatornát (Slack, Discord, Google Chat, Teams, extra csatornák) és a fő ügynököt továbbra is elutasítja ezzel: "Codex agents cannot own channel bindings".

@@ -560,9 +560,9 @@ describe('the save lists (providerLists): the same reads and caps as the list', 
     expect(leftLines()).toEqual([{ provider: 'gemini', list: 'voices', out_of_shape: 1, deprecated: 0, language_out_of_shape: 0 }])
   })
 
-  it('ElevenLabs and anything else: nothing to choose from', async () => {
+  it('a provider the save does not know: nothing to choose from, nothing read (ElevenLabs: voice-elevenlabs-choice.test.ts)', async () => {
     const { d, seen } = deps()
-    expect(await providerLists('elevenlabs', EL_KEY, d)).toEqual({ models: null, transcribe: null, voices: null })
+    expect(await providerLists('unknown-provider', EL_KEY, d)).toEqual({ models: null, transcribe: null, voices: null })
     expect(seen).toEqual([])
   })
 })

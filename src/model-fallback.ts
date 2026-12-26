@@ -88,8 +88,11 @@ const USAGE_LIMIT_BANNER_REGION_LINES = 15
 // Dani's review of #2823 (strings extracted from the CC 2.1.325 binary, not measured in a pane): two more banner
 // openings, the goal-mode status "Goal paused · usage limit reached · ..." and the bracketed
 // "[Usage limit reached ... grace window active ...]". Neither can come from a quoted prompt line.
+// USAGEWEEKLYPANE1116: "hit your weekly limit" is the wording CC 2.1.280 wrote in the transcripts (see
+// src/__tests__/context-guard.test.ts); only "reached your weekly limit" was known here.
+// marveen#3804: "hit your 5-hour limit" is from a pane the reporter captured (2026-12-23).
 const USAGE_LIMIT_RX =
-  /^[\s⎿●⚠[]*(?:goal paused\s*[·∙•]\s*)?(?:claude (?:ai )?)?(?:you(?:['’]ve| have)? )?(?:your )?\/?(usage limit reached|reached your (?:usage|weekly) limit|hit (?:your|the) (?:session|usage) limit|approaching (?:your )?(?:\w+ )?(?:usage|weekly) limit|usage limit (?:will )?reset|limit will reset at|\d+-hour limit reached|(?:weekly|session) limit reached|upgrade to increase your usage limit)/i
+  /^[\s⎿●⚠[]*(?:goal paused\s*[·∙•]\s*)?(?:claude (?:ai )?)?(?:you(?:['’]ve| have)? )?(?:your )?\/?(usage limit reached|reached your (?:usage|weekly) limit|hit (?:your|the) (?:session|usage|weekly|\d+-hour) limit|approaching (?:your )?(?:\w+ )?(?:usage|weekly) limit|usage limit (?:will )?reset|limit will reset at|\d+-hour limit reached|(?:weekly|session) limit reached|upgrade to increase your usage limit)/i
 
 // The exhausted-extra-usage reply. Measured on the live install: the main
 // session answered 2798 turns with exactly this synthetic API-error message
@@ -167,6 +170,8 @@ export interface ModelFallbackFacts {
   now: number
   /** Revert window in ms. */
   revertAfterMs: number
+  /** No revert before this time either (ms epoch): the reset a weekly limit printed. Null or absent: the window alone. */
+  holdUntil?: number | null
 }
 
 export type ModelAction =
@@ -182,9 +187,11 @@ export type ModelAction =
  *   - limit detected & already at the bottom -> nothing inside the revert
  *     window; past it, revert anyway (a stale --continue banner must not pin it).
  *   - no limit & downgraded long enough ago -> revert to the primary (chain[0]).
+ *     Long enough: the window, and for a weekly limit its printed reset too.
  *   - otherwise -> nothing.
  */
 export function decideModelAction(f: ModelFallbackFacts): ModelAction {
+  const due = f.downgradedAt !== null && f.now >= Math.max(f.downgradedAt + f.revertAfterMs, f.holdUntil ?? 0)
   if (f.limitDetected) {
     const next = nextFallbackModel(f.currentModel, f.chain)
     if (next && next !== f.currentModel) return { kind: 'downgrade', model: next }
@@ -195,9 +202,9 @@ export function decideModelAction(f: ModelFallbackFacts): ModelAction {
     // the primary. Past the revert window, try the primary anyway: if the
     // limit is real, the next sweep sees the banner on the primary and
     // downgrades again -- at most one retry per window, never a pinned fleet.
-    if (f.downgradedAt === null || f.now - f.downgradedAt < f.revertAfterMs) return { kind: 'none' }
+    if (!due) return { kind: 'none' }
   }
-  if (f.downgradedAt !== null && f.now - f.downgradedAt >= f.revertAfterMs) {
+  if (due) {
     const primary = f.chain[0]
     if (primary && f.currentModel !== primary) return { kind: 'revert', model: primary }
   }

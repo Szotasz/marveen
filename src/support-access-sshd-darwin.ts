@@ -26,12 +26,12 @@
 // Include (100-macos.conf includes /etc/ssh/crypto.conf, measured), which the
 // walk follows with its depth limit and its cycle guard.
 //
-// Not relied on, stated: whether an edited drop-in applies to the NEXT
-// connection without anything else was not measured (writing a drop-in needs
-// root). Every connection is a fresh process, so a reload check would have
-// nothing to compare against; the configuration is read by the process that
-// serves the connection. Remote Login's "only these users" list is not looked
-// at: it decides nothing here, and is never reported as an allow (Dani F2).
+// A drop-in applies to the NEXT connection without a reload: measured in a
+// 15.7.7 VM (BRIDGESSHDSTREAMLOCALMAC1207), where an already open connection
+// kept its old setting until it ended. Every connection is a fresh process, so
+// a reload check would have nothing to compare against. Remote Login's "only
+// these users" list is not looked at: it decides nothing here, and is never
+// reported as an allow (Dani F2).
 import type { NonRootProblem } from './support-access-sshd-nonroot.js'
 
 export const DARWIN_SSH_PLIST = '/System/Library/LaunchDaemons/ssh.plist'

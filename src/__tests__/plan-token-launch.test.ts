@@ -11,7 +11,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'plan-token-launch-test-'))
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: tmpRoot }))
 
 const {
-  planTokenLaunchDecision, planTokenExport, writePlanTokenStatus, readPlanTokenStatus, clearPlanTokenStatus,
+  planTokenLaunchDecision, refusesEveryPlanToken, planTokenExport, writePlanTokenStatus, readPlanTokenStatus, clearPlanTokenStatus,
   planTokenStatusPath, waitPlanTokenOutcome, shouldAlertPlanToken, resetPlanTokenAlerts,
 } = await import('../web/plan-token-launch.js')
 const { resolveAgentConfigDir, resolveAgentConfigDirForRead, subAgentTokenPlanIds, CLAUDE_PLANS_PATH } = await import('../web/claude-plans.js')
@@ -25,6 +25,23 @@ const ok = {
   tokenSecretId: 'claude-plan-token-tok-b', isMainAgent: false, isClaudeModel: true, isCustomProvider: false,
   authMode: 'subscription', hasOwnTokenFile: false, secretPresent: true,
 }
+
+describe('refusesEveryPlanToken', () => {
+  it.each([
+    ['its own API key', { authMode: 'api' }, true],
+    ['its own login', { authMode: 'own_team' }, true],
+    ['its own token file', { hasOwnTokenFile: true }, true],
+    ['a custom provider', { isCustomProvider: true }, true],
+    ['the plan has no secret in the vault: that is not about the agent', { secretPresent: false }, false],
+    ['nothing in the way', {}, false],
+  ])('%s', (_l, over, expected) => {
+    expect(refusesEveryPlanToken(planTokenLaunchDecision({ ...ok, ...over }))).toBe(expected)
+  })
+  it('the rotation stage asks exactly this', () => {
+    const wiring = readFileSync(join(process.cwd(), 'src', 'web', 'claude-plan-subagent-wiring.ts'), 'utf-8')
+    expect(wiring).toContain('      takesPlanToken: (name, secretId) => !refusesEveryPlanToken(planTokenPreflight(name, secretId)),\n')
+  })
+})
 
 describe('planTokenLaunchDecision: the four branches', () => {
   it('no token plan -> none (every other launcher branch runs as before)', () => {

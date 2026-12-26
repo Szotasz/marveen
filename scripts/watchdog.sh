@@ -105,6 +105,42 @@ agent_sandbox_flag() {
   esac
 }
 
+# AGENTTOKENS1104: which dashboard token the agent runs with, decided and prepared by the dashboard's own code
+# (scripts/agent-token-prepare.mjs -> dist/web/agent-tokens.js), as in startAgentProcess. Sets TOKEN_ENV, the piece of the
+# launch command (empty for everyone while AGENT_TOKENS_FOR is empty). Returns 1 with the reason in TOKEN_REFUSAL when a
+# listed agent has no valid token of its own, or the decision cannot be made: it is then not started, and never falls back
+# to the shared token.
+TOKEN_STEP_FAILED="the token step did not run (no node, or no matching dashboard build)"
+agent_token_env() {
+  local NODE OUT
+  TOKEN_ENV=""; TOKEN_REFUSAL="$TOKEN_STEP_FAILED"
+  NODE="$(dashboard_node)"
+  [ -n "$NODE" ] || return 1
+  OUT="$("$NODE" "$INSTALL_DIR/scripts/agent-token-prepare.mjs" "$1" 2>>"$LOG")" || return 1
+  case "$OUT" in
+    "none") ;;
+    "unset") TOKEN_ENV="unset MARVEEN_TOKEN_FILE && " ;;
+    "refused="*) TOKEN_REFUSAL="${OUT#refused=}"; return 1 ;;
+    *"'"*|*$'\n'*) return 1 ;;
+    "own=/"*"/agents/$1/.dashboard-token") TOKEN_ENV="export MARVEEN_TOKEN_FILE='${OUT#own=}' && " ;;
+    *) return 1 ;;
+  esac
+  TOKEN_REFUSAL=""
+}
+
+# One message to the main agent per refusal, not one per tick: the reason is kept in store/agent-token-refused/<id>, and
+# the message goes again only when the reason changes or after a start that worked. Not sent = not recorded, so the next
+# tick tries again. A step that did not run is the same for every agent, so it is one message for all of them.
+notify_token_refusal() {
+  local WHO="$1" SUBJECT="Agent $1 was not started"
+  if [ "$2" = "$TOKEN_STEP_FAILED" ]; then WHO=".step"; SUBJECT="Stopped agents are not started"; fi
+  local F="$INSTALL_DIR/store/agent-token-refused/$WHO"
+  [ "$(cat "$F" 2>/dev/null)" = "$2" ] && return 0
+  if bash "$INSTALL_DIR/scripts/agent-msg.sh" "$MAIN_AGENT_ID" "$MAIN_AGENT_ID" "[watchdog] $SUBJECT: $2 (AGENT_TOKENS_FOR). This lasts until it is fixed; the message is sent once per reason." >> "$LOG" 2>&1; then
+    mkdir -p "${F%/*}" && printf '%s\n' "$2" > "$F"
+  fi
+}
+
 # CODEMODEFOLLOW1119: the dashboard decides whether an agent runs in Code Mode (resolveCodeModeLaunch: the owner's
 # switch AND the agent's own isolated config dir with the caveat keys) and keeps store/code-mode/<id>.on in step on
 # every start; the owner's "off" removes it at once. This restart follows that decision instead of copying the rule:
@@ -122,6 +158,11 @@ agent_code_mode_env() {
 if [ "${1:-}" = "--sandbox-flag" ]; then
   [ -n "${2:-}" ] || { echo "usage: watchdog.sh --sandbox-flag <agent-id>" >&2; exit 2; }
   if FLAG="$(agent_sandbox_flag "$2")"; then echo "flag=$FLAG"; else echo "flag=REFUSED"; fi
+  exit 0
+fi
+if [ "${1:-}" = "--token-env" ]; then
+  [ -n "${2:-}" ] || { echo "usage: watchdog.sh --token-env <agent-id>" >&2; exit 2; }
+  if agent_token_env "$2"; then echo "env=$TOKEN_ENV"; else echo "env=REFUSED:$TOKEN_REFUSAL"; fi
   exit 0
 fi
 if [ "${1:-}" = "--code-mode-env" ]; then
@@ -449,7 +490,13 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
 
   CHAN_DIR="$AGENT_DIR/.claude/channels/$AGENT_PROVIDER"
   BOT_TOKEN=$(grep "$TOKEN_VAR" "$CHAN_DIR/.env" 2>/dev/null | cut -d= -f2- | head -1)
-  MODEL=$(python3 -c "import json; d=json.load(open('$AGENT_DIR/agent-config.json')); print(d.get('model','claude-haiku-4-5'))" 2>/dev/null || echo "claude-haiku-4-5")
+  # MODELLATEST1223: "latest:<family>" is a choice, not a model id. The model its last start settled on is recorded beside
+  # it (src/web/latest-model.ts); without a usable record the family name itself is an alias the CLI knows.
+  MODEL=$(python3 -c "exec('''import json; d=json.load(open('$AGENT_DIR/agent-config.json')); m=d.get('model','claude-haiku-4-5')
+if str(m).startswith('latest:'):
+    r=d.get('latestModel'); r=r if isinstance(r,dict) and r.get('choice')==m else {}
+    f=r.get('fallback'); m=(f.get('model') if isinstance(f,dict) else None) or r.get('model') or m[7:]
+print(m)''')" 2>/dev/null || echo "claude-haiku-4-5")
 
   if [ -z "$BOT_TOKEN" ]; then
     echo "$(timestamp) [watchdog] $AGENT_ID: no $AGENT_PROVIDER bot token, skipping" >> "$LOG"
@@ -461,12 +508,21 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
   # watchdog restart must not hand the agent a different python3 (#1626 review).
   FLEET_VENV_PREFIX="$(fleet_venv_prefix "$INSTALL_DIR" "$LOG")"
   CODE_MODE_ENV="$(agent_code_mode_env "$AGENT_ID" "$AGENT_DIR")"
+  # PREFIXCACHE1213: same opt-in marker as excludeDynamicPromptFlag() in agent-process.ts, so a respawn here starts the agent as the dashboard would.
+  EXCLUDE_DYNAMIC_FLAG=""
+  if [ -e "$AGENT_DIR/.exclude-dynamic-prompt" ]; then EXCLUDE_DYNAMIC_FLAG=" --exclude-dynamic-system-prompt-sections"; fi
   if ! SANDBOX_FLAG="$(agent_sandbox_flag "$AGENT_ID")"; then
     echo "$(timestamp) [watchdog] $AGENT_ID: not started: bash-sandbox settings could not be produced (fail-closed, BASH_SANDBOX_AGENTS)" >> "$LOG"
     continue
   fi
+  if ! agent_token_env "$AGENT_ID"; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: not started: $TOKEN_REFUSAL (fail-closed, AGENT_TOKENS_FOR)" >> "$LOG"
+    notify_token_refusal "$AGENT_ID" "$TOKEN_REFUSAL"
+    continue
+  fi
+  rm -f "$INSTALL_DIR/store/agent-token-refused/$AGENT_ID" "$INSTALL_DIR/store/agent-token-refused/.step"
 
-  CMD="${ISO_ENV}export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH\" && unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && export ${STATE_ENV_VAR}=\"$CHAN_DIR\" && ${CODE_MODE_ENV}cd \"$AGENT_DIR\" && ${CLAUDE_BIN} --dangerously-skip-permissions --model '$MODEL' --channels plugin:${AGENT_PROVIDER}@claude-plugins-official${SANDBOX_FLAG}"
+  CMD="${ISO_ENV}export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH\" && unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN MARVEEN_MAIN_SESSION_ID && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && export ${STATE_ENV_VAR}=\"$CHAN_DIR\" && ${CODE_MODE_ENV}${TOKEN_ENV}cd \"$AGENT_DIR\" && ${CLAUDE_BIN} --dangerously-skip-permissions${EXCLUDE_DYNAMIC_FLAG} --model '$MODEL' --channels plugin:${AGENT_PROVIDER}@claude-plugins-official${SANDBOX_FLAG}"
 
   tmux new-session -d -s "$SESSION_NAME" "$CMD" 2>/dev/null
   sleep 2

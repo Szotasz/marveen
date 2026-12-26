@@ -7,6 +7,8 @@
 # gives up at once with curl's timeout code (28). The real blocks of install-linux.sh run against it, so a probe that loses
 # its --max-time again hangs this test, and the outer timeout turns that into a FAIL.
 set -u
+# macOS ships no `timeout`, and without it a hang could not be told from a pass.
+command -v timeout >/dev/null 2>&1 || { echo "SKIP (control unmet): 'timeout' is not on PATH (macOS: install coreutils)." >&2; exit 77; }
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 INST="$REPO/install-linux.sh"
 PASS=0; FAIL=0

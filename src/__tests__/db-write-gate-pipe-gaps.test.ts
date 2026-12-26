@@ -136,6 +136,8 @@ describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', (
       `ls | awk '# "\n{system("rm -rf " $0)} # "'`,
       `ls | awk '# /x\n/"/ {x=1} {system("rm -rf " $0)}'`,
       `X=$(ls | awk '$0 ~ /"/ {x=1} {system("rm -rf " $0)}')`,
+      // the newline that ends a comment after an operand starts a new statement: the next `/` opens a regex
+      `ls | awk 'x = 1 # c\n/"/ {system("rm -rf " $0)}'`,
       // a `)` in a comment must not close the if / while / for condition
       `ls | awk '{ if (1 && # )\n1) /"/; system("rm -rf " $0); z = "/" }'`,
       `ls | awk '{ while (0 || # )\n1) /"/; system("rm -rf " $0); z = "/" }'`,

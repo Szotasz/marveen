@@ -249,7 +249,10 @@ function bridgeOwnerAudited(auth: RouteContext['auth'], req?: http.IncomingMessa
  *   - 'first-login': POST /api/auth/users. Creating the FIRST dashboard login; without this path a login could
  *     never be created from the dashboard, and every refuseOwner answer sends the user here.
  *   - 'first-device': POST /api/security/bridge-enroll and POST /api/auth/device-keys (mint). Pairing the owner's
- *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued). */
+ *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued).
+ *   - 'codex-cli-install': POST /api/codex-cli/install (CODEXINSTALL1214, Dani 43064). The wizard's first agent may be a
+ *     Codex agent ('agent-create'), and it does not start without the Codex CLI. The route reads no body, so it can
+ *     only install the version and integrity pinned in scripts/codex-cli. */
 export const FIRST_RUN_PATHS = [
   'agent-create',
   'channel-setup',
@@ -259,6 +262,7 @@ export const FIRST_RUN_PATHS = [
   'claude-plans-login',
   'first-login',
   'first-device',
+  'codex-cli-install',
 ] as const
 
 export type FirstRunPath = (typeof FIRST_RUN_PATHS)[number]

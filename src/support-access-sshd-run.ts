@@ -203,7 +203,7 @@ async function askAll(base: ProbeBase, hostKeyArgs: readonly string[], deps: Ssh
 }
 
 /** macOS: what launchd and netstat say about the daemon, and who owns what the walk read (the four checks D1-D4). */
-async function askDarwinDaemon(deps: SshdProbeDeps, walked: readonly { readonly path: string }[]): Promise<DarwinCheck> {
+export async function askDarwinDaemon(deps: Pick<SshdProbeDeps, 'run' | 'fs'>, walked: readonly { readonly path: string }[]): Promise<DarwinCheck> {
   const out = async (file: string, args: readonly string[]): Promise<string | null> => {
     const r = await deps.run(file, args, SSHD_PROBE_TIMEOUT_MS)
     return r.code === 0 ? r.stdout : null

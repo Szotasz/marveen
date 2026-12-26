@@ -16,7 +16,7 @@ import {
 } from '../claude-plan-fleet-rotation.js'
 import { pendingFleetReport } from '../claude-plan-rotate-heartbeat.js'
 import type { ClaudePlan } from '../web/claude-plans.js'
-import type { ClaudePlansState } from '../web/claude-plans-state.js'
+import { recordFleetRotation, type ClaudePlansState } from '../web/claude-plans-state.js'
 
 const NOW = Date.UTC(2026, 8, 24, 8, 30, 15)
 const fakeToken = (tag: string) => ['fake', 'fleet', 'tok', tag].join('-')
@@ -133,6 +133,29 @@ describe('performFleetRotation', () => {
     const r = await performFleetRotation(tokenPlan(), d)
     expect(d.restarts).toEqual([])
     expect(r.line).toContain('tokenChanged=no')
+  })
+})
+
+describe('the recorded fleet plan is the one the shared token is on (ROTFLEETID1223)', () => {
+  const empty: ClaudePlansState = { activePlanByAgent: {}, plans: {} }
+  const cases: Array<[string, Partial<ClaudePlan>, Partial<FleetRotationDeps>, string]> = [
+    ['the target has no token', { tokenSecretId: undefined }, {}, 'FLEET_SKIPPED'],
+    ['the token is missing from the vault', {}, { readPlanToken: () => null }, 'FLEET_SKIPPED'],
+    ['the vault read throws', {}, { readPlanToken: () => { throw new Error('locked') } }, 'FLEET_SKIPPED'],
+    ['the token file cannot be written', {}, { writeFleetToken: () => ({ ok: false, error: 'fleet token write failed' }) }, 'FLEET_FAILED'],
+  ]
+  it.each(cases)('%s: the earlier plan stays, the line still names the target', async (_l, plan, over, word) => {
+    const before = recordFleetRotation(empty, await performFleetRotation(tokenPlan({ id: 'old' }), deps()))
+    const after = recordFleetRotation(before, await performFleetRotation(tokenPlan(plan), deps(over)))
+    expect(after.fleet?.fleetPlanId).toBe('old')
+    expect(pendingFleetReport(after, NOW)?.printLine).toContain(`${word} plan=team `)
+    // nothing known about the token's plan: no plan is named as taken
+    expect(recordFleetRotation(empty, await performFleetRotation(tokenPlan(plan), deps(over))).fleet?.fleetPlanId).toBeNull()
+  })
+  it.each([['written', { ok: true, changed: true, backupPath: null }], ['already there', { ok: true, changed: false }]] as const)('the token is %s: the target', async (_l, answer) => {
+    const before = recordFleetRotation(empty, await performFleetRotation(tokenPlan({ id: 'old' }), deps()))
+    const after = recordFleetRotation(before, await performFleetRotation(tokenPlan(), deps({ writeFleetToken: () => answer })))
+    expect(after.fleet?.fleetPlanId).toBe('team')
   })
 })
 

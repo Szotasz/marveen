@@ -13,6 +13,8 @@
   .cb-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
   .cb-head h1 { font-size: 1.25rem; margin: 0; }
   .cb-head .spacer { flex: 1; }
+  .cb-filters { gap: 8px; margin: -6px 0 14px; }
+  .cb-filters select { max-width: 260px; }
   .cb-muted { color: var(--text-muted); font-size: 0.85rem; }
   .cb-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 12px; box-shadow: var(--shadow-sm); }
   .cb-card h2 { font-size: 1rem; margin: 0 0 10px; }
@@ -58,6 +60,28 @@
   .cb-list .cb-task:hover { border-color: var(--border); }
   .cb-badge { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 0.75rem; background: var(--bg-input); color: var(--text-muted); }
   .cb-badge.high, .cb-badge.urgent { background: var(--danger-soft); color: var(--danger); }
+  /* The project badge: on top of the card. A project or offer number gets a colour by its leading letters
+     (colleague.js projectHue), so one company's numbers share it; a plain category is neutral. */
+  .cb-proj { display: inline-block; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; border-radius: var(--radius-sm); padding: 1px 7px; margin-bottom: 6px; font-size: 0.75rem; font-weight: 600; background: var(--bg-input); color: var(--text-muted); border-left: 3px solid var(--border); }
+  .cb-proj-0 { border-left-color: #3b82f6; background: rgba(59, 130, 246, 0.12); color: var(--text); }
+  .cb-proj-1 { border-left-color: #10b981; background: rgba(16, 185, 129, 0.12); color: var(--text); }
+  .cb-proj-2 { border-left-color: #f59e0b; background: rgba(245, 158, 11, 0.14); color: var(--text); }
+  .cb-proj-3 { border-left-color: #8b5cf6; background: rgba(139, 92, 246, 0.12); color: var(--text); }
+  .cb-proj-4 { border-left-color: #ec4899; background: rgba(236, 72, 153, 0.12); color: var(--text); }
+  .cb-proj-5 { border-left-color: #14b8a6; background: rgba(20, 184, 166, 0.12); color: var(--text); }
+  /* The due date: red when it is past, orange for today and tomorrow, a quiet note when a card has none. */
+  .cb-due { color: var(--text-muted); font-size: 0.85rem; }
+  .cb-due.overdue { color: var(--danger); font-weight: 600; }
+  .cb-due.soon { color: #d97706; font-weight: 600; }
+  .cb-due.none { font-style: italic; }
+  /* Shared labels: the colour of the owner's label set as a left edge, so the page stays readable in both themes. */
+  .cb-labels { gap: 4px; margin: 4px 0; }
+  .cb-label { display: inline-block; border-radius: var(--radius-sm); padding: 0 6px; font-size: 0.75rem; background: var(--bg-input); color: var(--text); border-left: 4px solid var(--border); }
+  .cb-label-toggle { border: 1px dashed var(--border); background: transparent; border-radius: var(--radius-sm); padding: 2px; cursor: pointer; opacity: 0.55; }
+  .cb-label-toggle[aria-pressed="true"] { border-style: solid; opacity: 1; }
+  .cb-drive { font-size: 0.85rem; font-weight: 600; }
+  .cb-desc a, .cb-comment a { overflow-wrap: anywhere; }
+  .cb-new .cb-project { flex: 0 1 200px; }
   .cb-detail { margin-top: 8px; padding: 8px 10px; background: var(--bg-input); border-radius: var(--radius-sm); }
   .cb-desc { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; font-size: 0.85rem; }
   .cb-comment { font-size: 0.85rem; margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -93,8 +117,22 @@
         <button class="cb-btn" id="cb-view-columns" type="button" aria-pressed="true" data-i18n="colleague.view.columns">Oszlopok</button>
         <button class="cb-btn" id="cb-view-list" type="button" aria-pressed="false" data-i18n="colleague.view.list">Lista</button>
       </div>
+      <select class="cb-input" id="cb-sort" data-i18n-aria="colleague.sort.label" data-i18n-title="colleague.sort.label">
+        <option value="manual" data-i18n="colleague.sort.manual">Saját sorrend</option>
+        <option value="priority_due" data-i18n="colleague.sort.priority_due">Sürgősség és határidő</option>
+      </select>
       <button class="cb-btn" id="cb-refresh" type="button" data-i18n="colleague.refresh">Frissítés</button>
       <button class="cb-btn" id="cb-logout" type="button" data-i18n="colleague.logout">Kilépés</button>
+    </div>
+    <div class="cb-row cb-filters" role="group" data-i18n-aria="colleague.filter.label">
+      <select class="cb-input" id="cb-f-when" data-i18n-aria="colleague.filter.when" data-i18n-title="colleague.filter.when">
+        <option value="all" data-i18n="colleague.filter.when_all">Minden határidő</option>
+        <option value="today" data-i18n="colleague.filter.when_today">Mai nap</option>
+        <option value="week" data-i18n="colleague.filter.when_week">Ez a hét</option>
+      </select>
+      <select class="cb-input" id="cb-f-project" data-i18n-aria="colleague.filter.project" data-i18n-title="colleague.filter.project"></select>
+      <select class="cb-input" id="cb-f-label" data-i18n-aria="colleague.filter.label_pick" data-i18n-title="colleague.filter.label_pick" hidden></select>
+      <span class="cb-muted" id="cb-f-count"></span>
     </div>
     <p class="cb-msg err" id="cb-fatal" hidden></p>
 
@@ -102,7 +140,9 @@
       <h2 data-i18n="colleague.new.title">Új feladat</h2>
       <form id="cb-new-form">
         <div class="cb-row">
-          <input class="cb-input cb-title" id="cb-new-title" maxlength="500" required data-i18n-placeholder="colleague.new.title_label" data-i18n-aria="colleague.new.title_label">
+          <input class="cb-input cb-project" id="cb-new-project" list="cb-new-projects" maxlength="200" data-i18n-placeholder="colleague.new.project" data-i18n-aria="colleague.new.project" data-i18n-title="colleague.new.project_hint">
+          <datalist id="cb-new-projects"></datalist>
+          <input class="cb-input cb-title" id="cb-new-title" maxlength="300" required data-i18n-placeholder="colleague.new.title_label" data-i18n-aria="colleague.new.title_label">
           <select class="cb-input" id="cb-new-priority" data-i18n-aria="colleague.new.priority"></select>
           <input class="cb-input" id="cb-new-due" type="date" data-i18n-aria="colleague.new.due" data-i18n-title="colleague.new.due">
           <button class="cb-btn primary" type="submit" data-i18n="colleague.new.submit">Létrehozás</button>

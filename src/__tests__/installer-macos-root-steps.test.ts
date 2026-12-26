@@ -53,6 +53,21 @@ describe('the root steps run no clone code', () => {
     expect(heredoc("/usr/bin/sudo /usr/bin/python3 -I -S - \"$@\" <<'MSW_PY'\n", 'MSW_PY')).toBe(WRITER)
   })
 
+  // BRIDGESSHDSTREAMLOCALMAC1207
+  it('the sshd step is embedded, byte-equal to scripts/sshd-streamlocal-lock.sh, under a clean environment', () => {
+    const run = `/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --norc -c 's="$(/bin/cat)"; eval "$s"' sshd-streamlocal-lock.sh`
+    expect(heredoc("sshd_lock_src() {\n  /bin/cat <<'SL_SH'\n", 'SL_SH')).toBe(readFileSync(join(ROOT, 'scripts', 'sshd-streamlocal-lock.sh'), 'utf8'))
+    expect(MAC).toContain(`\n  /usr/bin/sudo ${run} --user "$1" <<<"$(sshd_lock_src)"\n}\n`)
+    // the question of a repeated install: the same code, without root, writes nothing
+    expect(MAC).toContain(`\n  ${run} --check --user "$1" <<<"$(sshd_lock_src)" >/dev/null 2>&1\n}\n`)
+  })
+
+  it('the sshd step is called once, before the reset', () => {
+    const calls = CODE.filter(({ l }) => l.trim() === 'sshd_lock_step').map(({ i }) => i)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toBeLessThan(RESET)
+  })
+
   it('every sudo in command position names /usr/bin/sudo (a PATH entry like ~/.bun/bin is the user\'s)', () => {
     // the Bridge derive step's own command-position rule, so the same lines are judged
     const bare = /(^\s*(?:(?:if|elif|while|until|then|do|else|!)\s+)?|\|\|?\s*|&&\s*|;\s*|\$\(\s*)sudo /

@@ -345,6 +345,8 @@ export async function runPrompt(
   return `Beküldve a fő ágensnek (üzenet #${msgId}, csatorna-bejövő borítékkal; a fő csatornán válaszol).\n${head}\nSzöveg eleje (${text.length} karakter): „${text.replace(/\s+/g, ' ').trim().slice(0, 160)}”`
 }
 
+export const promptNotFromGromzo = (name: string): string => `A /${name} saját szöveges parancs, Gromzóból még nem érhető el. Nem futtattam semmit; Telegramon kiadhatod.`
+
 // ---- load / import / export -----------------------------------------------------
 
 export function touchesOfSteps(def: CommandDefinition): Array<'model' | 'context'> {
@@ -395,6 +397,8 @@ export function loadCustomCommands(deps: RunDeps = liveRunDeps, rows: CustomComm
           // start is right here: the steps are the owner's own definition.
           await ctx.reply(withRetry(usage, { ok: !r.busy, text: r.text, busy: r.busy }, ctx))
         }
+        // GSLASHCMD1222 (A4): a prompt goes in as a Telegram message of the owner, and its answer would go there too.
+        else if (ctx.channel === 'gromzo') await ctx.reply(promptNotFromGromzo(def.name))
         else await ctx.reply(await runPrompt(def.name, args, ctx, deps))
       },
     })

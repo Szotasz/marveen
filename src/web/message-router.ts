@@ -1595,7 +1595,7 @@ function collectBatchMates(
     if (batchedMsgIdsThisTick.has(m.id)) continue
     const cls = classifyAgentMessage(m)
     // The owner's own messages (channel lanes, the desktop companion) are never folded into a peer batch.
-    if (!cls || cls.category === 'channel-inbound' || cls.category === 'companion-inbound' || cls.category === 'federated') continue
+    if (!cls || cls.category === 'channel-inbound' || cls.category === 'companion-inbound' || cls.category === 'gromzo-inbound' || cls.category === 'federated') continue
     if (items.length >= cap - 1) break
     if (getMessageStatus(m.id) !== 'pending') continue
     const effective = m.trace_id && m.span_id
@@ -1679,7 +1679,7 @@ async function callVoiceSTT(fileId: string, agentId: string): Promise<string | n
     if (!existsSync(join(resolvedDir, '.env'))) return null
 
     const { transcribeVoiceFile } = await import('./routes/voice.js')
-    return await transcribeVoiceFile(fileId, resolvedDir)
+    return await transcribeVoiceFile(fileId, resolvedDir, readAgentVoiceConfig(agentId).sttLanguages)
   } catch (err) {
     logger.warn({ err }, 'message-router: callVoiceSTT error')
     return null

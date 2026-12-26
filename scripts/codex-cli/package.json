@@ -1,0 +1,8 @@
+{
+  "name": "marveen-codex-cli",
+  "private": true,
+  "description": "CODEXINSTALL1214: the Codex CLI the dashboard installs into .codex-cli/ (npm ci from this lockfile).",
+  "dependencies": {
+    "@openai/codex": "0.177.4"
+  }
+}

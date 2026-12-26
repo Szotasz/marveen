@@ -122,7 +122,7 @@ describe('wiring: the isolated user-level copy is pinned too', () => {
   it('pins AFTER the own-settings merge and BEFORE the write, so nothing re-adds a bypass', () => {
     const merge = fn.indexOf('const ownSettingsPath = join(cfg, \'settings.json\')')
     const pin = fn.indexOf('enforceStrictPermissionMode(settings, permissionMode)')
-    const write = fn.indexOf('writeJsonAtomic(ownSettingsPath, settings)')
+    const write = fn.indexOf('writeJsonAtomic(ownSettingsPath, settings, ')
     expect(merge).toBeGreaterThan(0)
     expect(pin).toBeGreaterThan(merge)
     expect(write).toBeGreaterThan(pin)

@@ -134,15 +134,22 @@ export function detectReauthNeeded(pane: string | null | undefined): ReauthState
 //  2. that line is Claude Code's own error composite: "Please run /login", "OAuth token revoked/expired", or
 //     "API Error: 401" followed by Claude Code's own continuation ("OAuth access token is invalid", {"type":"error").
 // A stale failure above a newer prompt (e.g. "❯ /login" and its "Login successful") is outside the block.
+// GAUTH401CACHED1219 (measured 2026-12-19 on Claude Code 2.1.353, card comment 46603): the failed turn's line now opens
+// with Claude Code's system-line glyph "∷" (U+2237) instead of ⏺:
+//   ❯ <prompt>
+//   ∷ Please run /login · API Error: 401 Invalid bearer token
+// so "∷ " is accepted as the line's lead, at the line start only: a reply that quotes it behind ⏺ ("⏺ ∷ Please run
+// /login") reads exactly as it did before. The glyph alone is not a failure: "∷ Compacted while idle ..." is the same
+// kind of system line and matches no marker.
 const LAST_TURN_MAX_LINES = 40
 const PROMPT_LINE_RX = /^[❯>]\s+\S/
 const CONTENT_GLYPH_RX = /^\s*[⏺●]/
 const DONE_LINE_RX = /^\s*✻ /
 const LAST_TURN_ERROR_MARKERS: { rx: RegExp; reason: string }[] = [
-  { rx: /^[\s⏺●⎿]*OAuth token (?:has been )?revoked\b/i, reason: 'OAuth token revoked' },
-  { rx: /^[\s⏺●⎿]*OAuth token (?:has )?expired\b/i, reason: 'OAuth token expired' },
-  { rx: /^[\s⏺●⎿]*(?:Not logged in\s*[·∙•]\s*)?Please run\s+\/login\b/i, reason: 'Please run /login' },
-  { rx: /^[\s⏺●⎿]*API Error:\s*401\b.*(?:OAuth access token is invalid|\{"type":"error")/i, reason: 'API Error: 401' },
+  { rx: /^(?:∷\s+|[\s⏺●⎿]*)OAuth token (?:has been )?revoked\b/i, reason: 'OAuth token revoked' },
+  { rx: /^(?:∷\s+|[\s⏺●⎿]*)OAuth token (?:has )?expired\b/i, reason: 'OAuth token expired' },
+  { rx: /^(?:∷\s+|[\s⏺●⎿]*)(?:Not logged in\s*[·∙•]\s*)?Please run\s+\/login\b/i, reason: 'Please run /login' },
+  { rx: /^(?:∷\s+|[\s⏺●⎿]*)API Error:\s*401\b.*(?:OAuth access token is invalid|\{"type":"error")/i, reason: 'API Error: 401' },
 ]
 
 function lastTurnErrorLine(pane: string): ReauthState {
@@ -169,4 +176,58 @@ function lastTurnErrorLine(pane: string): ReauthState {
     if (m.rx.test(content[0])) return { needsReauth: true, reason: m.reason }
   }
   return { needsReauth: false }
+}
+
+// GAGENTAUTHHONESTY1218 (Ábel's measurement on the gz025r2 QA VM, 2026-12-18, card comment 46406): a session started
+// without a valid Claude sign-in that has not run a turn yet shows NONE of the markers above. Its pane carries only
+// Claude Code's startup notices, right under the welcome banner:
+//   ⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied · ...
+//   ▎ --channels ignored (plugin:gromzo-channel@gromzo-local)
+//   ▎ Channels are not currently available
+// detectReauthNeeded reads only the live region (or the tail), so it said "signed in", while the Gromzo panel showed
+// the agent as on and the app showed it typing. These notices sit above the conversation, not in the live region, so
+// they are read from the whole captured screen; each is anchored to a line start with Claude Code's own glyph, so a
+// transcript line that quotes them (indented, or behind ⏺ / ⎿) does not count. A session whose channel never started
+// gets no messages, so it stays idle and the notices stay on screen. Kept apart from detectReauthNeeded on purpose:
+// the healer acts on that one (sends /login, escalates), and these notices stay on screen after a fix inside the
+// session, so they are a panel signal, not a healer trigger.
+const STARTUP_AUTH_REJECTED_RX = /^⚠ Remote managed settings failed to load \(authentication rejected \(401\)\)/m
+const STARTUP_CHANNELS_IGNORED_RX = [/^▎ --channels ignored \(/m, /^▎ Channels are not currently available\b/m]
+// GAUTH401CACHED1219 (measured 2026-12-19 on Claude Code 2.1.353, card comment 46603): with a config that was signed in
+// before (cached flags) and a rejected token, the channel neither starts nor is "ignored". The startup notices read:
+//   ⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied · ...
+//     --dangerously-load-development-channels waiting for your organization's policy (plugin:...)
+//     Messages are dropped until it loads
+// and a channel message sent then was dropped, no turn ran (unchanged after 5 minutes). The probe loaded its channel
+// with --dangerously-load-development-channels; whether a --channels session shows the same pair is NOT measured, so
+// both flag spellings are accepted. The pair counts only as two consecutive lines with exactly two leading spaces,
+// before the first prompt line: a reply line that quotes them sits after a prompt.
+const STARTUP_CHANNELS_POLICY_WAIT_RX = [
+  /^ {2}--(?:dangerously-load-development-)?channels waiting for your organization's policy \(/,
+  /^ {2}Messages are dropped until it loads\b/,
+]
+
+function channelsWaitingForPolicy(pane: string): boolean {
+  const lines = pane.split('\n')
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (PROMPT_LINE_RX.test(lines[i])) return false
+    if (STARTUP_CHANNELS_POLICY_WAIT_RX[0].test(lines[i]) && STARTUP_CHANNELS_POLICY_WAIT_RX[1].test(lines[i + 1])) return true
+  }
+  return false
+}
+
+export interface StartupNoticeState {
+  /** The startup notice says the sign-in was rejected (401). */
+  authRejected: boolean
+  /** The startup notices say the session's channels were ignored, or are held until the organization's policy
+   * loads: either way no channel message reaches it. */
+  channelsIgnored: boolean
+}
+
+export function detectStartupNotices(pane: string | null | undefined): StartupNoticeState {
+  if (!pane) return { authRejected: false, channelsIgnored: false }
+  return {
+    authRejected: STARTUP_AUTH_REJECTED_RX.test(pane),
+    channelsIgnored: STARTUP_CHANNELS_IGNORED_RX.some((rx) => rx.test(pane)) || channelsWaitingForPolicy(pane),
+  }
 }

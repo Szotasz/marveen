@@ -183,6 +183,38 @@ után az al-ügynök következő indítása a CLAUDE.md-t visszaírja a közös 
 token fájl addig a SZŰKÍTETT jogkörrel hitelesít, amíg kézzel ki nem törlöd, tehát a kapcsoló
 lekapcsolása egy futó ügynököt sem dob 401-re.
 
+### Csak egyes ügynököknek: `AGENT_TOKENS_FOR` (AGENTTOKENS1104)
+
+Névlista a Beállítások oldalon; minden módosítása gazda-belépést kér, a `.env` sora nem érvényesül. Egy-egy ügynök
+felvételét vagy levételét a fő ügynök is kérheti a gazdától, aki a Gromzo-appban dönt róla:
+
+```bash
+bash scripts/marveen-api.sh setting-propose <fő-ügynök> AGENT_TOKENS_FOR --add <ügynök>
+bash scripts/marveen-api.sh setting-propose <fő-ügynök> AGENT_TOKENS_FOR --remove <ügynök>
+```
+
+A jóváhagyás egyetlen ügynökre szól, a szerver az akkori listából indul. Felvételkor a Beállítások oldal ellenőrzése
+fut le beküldéskor és alkalmazáskor is, és a nem létező ügynök is elutasítás. Bekapcsolt `AGENT_TOKENS` mellett ilyen
+kérés nem adható be. Az ügynök újraindítása külön lépés.
+
+A listás ügynök
+ugyanazt a szűkített jogkört kapja, mint `AGENT_TOKENS=1` mellett, de szigorúbban:
+
+- Érvényes saját token nélkül NEM indul el, sem a dashboardról, sem az őrszemtől (`scripts/watchdog.sh`); a közös
+  tokenre nem esik vissza. Ha az őrszem utasítja el, a fő ügynök okonként egy üzenetet kap. Olvashatatlan
+  `store/config-overrides.json` mellett az az ügynök sem indul, amelyiknek már van token fájlja.
+- Felvétel: a futó ügynök a következő indulásáig a közös tokennel megy tovább.
+- Levétel: a következő induláskor a token fájlja törlődik, a régi tokent a szerver onnantól nem fogadja el, és a
+  CLAUDE.md visszaáll a közös tokenre. Ha az ügynök sandboxban is fut, előbb azt kapcsold ki.
+- Ha az ügynök a `BASH_SANDBOX_AGENTS` listáján is rajta van, a sandboxa a saját token fájlját olvashatja, a közöset és a
+  többi ügynökét nem. A tiltás minta, tehát a később létrejövő token fájlokra is áll (macOS-en mérve).
+- A jegyzetek (`/api/notes`) és a PDF-készítés (`/api/pdf/render`) a saját tokennek zárva vannak. Titkot csak a
+  `store/vault-acl.json` szerint olvashat.
+- A fő ügynökre, a heartbeatre és távoli gépen futó ügynökre nem állítható be.
+- A kollégák kulcsai továbbra is a teljes flottára szóló `AGENT_TOKENS`-hez kötöttek: vegyes állapotban a közös tokenes
+  ügynökök kiolvashatnák őket.
+- A hookok a közös tokent használják, és a sandboxon kívül futnak.
+
 Jóváhagyás felhasználása saját tokennel (`POST /api/approvals/:id/consume`): az al-ügynök a
 SAJÁT kérését használhatja fel (amit a tulajdonos jóváhagyott), vagy azt a sort, amit a fő
 ügynök `for_agent`-tel neki iktatott. A `for_agent` a `POST /api/approvals` opcionális mezője
@@ -197,6 +229,12 @@ ismeretlen azonosítóra is, így a FELHASZNÁLÁS válasza nem árulja el, lét
 `GET /api/approvals/:id` lekérdezés ettől még megmutatja). A közös token
 viselkedése nem változik.
 
-Ismert korlátok: a szigorú profilú (`dontAsk`) ügynökök receptjei a `scripts/marveen-api.sh`
-segéden mennek, ami a közös tokent olvassa, ezért ők a közös tokenen maradnak. A hookok és a
-flotta-szintű szkriptek szintén a közös tokent olvassák.
+A segédek a `MARVEEN_TOKEN_FILE` által megnevezett tokent küldik, a közöset csak akkor, ha nincs megnevezve
+semmi (AGENTTOKENS1104): `marveen-api.sh`, `agent-msg.sh`, `agent-msg-get.sh`, `agent-inbox.sh`, `supabase-q.sh`,
+`supabase-logs.py`, `approval-consume.py`. Hiányzó vagy nem `.dashboard-token` nevű fájlnál a segéd megáll, a közös
+tokenre nem esik vissza. A `vault-resolve.mjs` és a `vault-headers-helper.mjs` ilyenkor a vaultot helyben sem olvassa:
+ha a dashboard nem válaszol vagy elutasítja a saját tokent, a kilépési kód 5, `VAULT_ACL_MODE=audit` mellett is.
+Következmény `AGENT_TOKENS=1` mellett: a `supabase-q.sh` és a `supabase-logs.py` csak akkor kap kulcsot, ha a
+`store/vault-acl.json` annak az ügynöknek engedi.
+
+Ismert korlátok: a hookok és a flotta-szintű szkriptek a közös tokent olvassák.

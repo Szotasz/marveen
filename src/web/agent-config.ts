@@ -1,4 +1,4 @@
-import { validateAgentEngine, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexWebSearch, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -9,9 +9,12 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 import { parseExtraChannels, wantsGromzo } from './agent-extra-channels.js'
 import { channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { logger } from '../logger.js'
+import { LAUNCHER_CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { safeJoin } from './sanitize.js'
 import { hasPackageManifestFile, isHiddenByInstallMarker, startsWithPackageShell } from './agent-package/marker.js'
 import { isValidModelId, InvalidModelIdError } from '../model-id.js'
+import { cachedClaudeCliVersion } from './claude-cli-version.js'
+import { latestModelChoice, newestForChoice, readLatestModelRecord, settleLatestModel, type LatestModelChoice, type LatestModelRecord } from './latest-model.js'
 import {
   resolveAgentModelFromConfig,
   validateModelProfileMap,
@@ -21,6 +24,10 @@ import {
 } from '../model-profiles.js'
 import { expandAndValidateConfigDir, hasParentTraversal } from '../config-dir-path.js'
 import { readSenderRoleGates, senderRoleGatesPath, storedGateConfig, UNREADABLE_GATES_POLICY } from './sender-role-gate-store.js'
+import {
+  ENGINE_BOUNDARY_KEYS, boundaryConfigInput, engineBoundaryPath, hasCodexTrace, readEngineBoundaryStore,
+  recordFromEngineConfig, recordFromUnconfirmedConfig, withoutBoundaryKeys, type BoundaryRecord, type PendingField,
+} from './agent-engine-boundary.js'
 import {
   isValidPitchSemitones, isValidSpeed,
   VOICE_PITCH_DEFAULT, VOICE_PITCH_MIN, VOICE_PITCH_MAX,
@@ -38,10 +45,14 @@ export const DEFAULT_MODEL = DEFAULT_AGENT_MODEL
 export const MODEL_ALIASES: Record<string, string> = {
   'opus': 'claude-opus-5[1m]',
   'sonnet': 'claude-sonnet-5',
+  'sonnet-5-6': 'claude-sonnet-5-6',
+  'sonnet56': 'claude-sonnet-5-6',
   'sonnet-5-5': 'claude-sonnet-5-5',
   'sonnet55': 'claude-sonnet-5-5',
   'sonnet-5': 'claude-sonnet-5',
   'sonnet5': 'claude-sonnet-5',
+  'opus-5-6': 'claude-opus-5-6[1m]',
+  'opus56': 'claude-opus-5-6[1m]',
   'opus-5': 'claude-opus-5',
   'opus5': 'claude-opus-5',
   'haiku': 'claude-haiku-4-5',
@@ -96,11 +107,20 @@ export function redactJsonParseMessage(message: string): string {
   return pos ? `SyntaxError ${pos[0]}` : 'SyntaxError (excerpt omitted)'
 }
 
-export function readJsonObjectForWrite(path: string): Record<string, unknown> {
+/** The servers in the text of a .mcp.json. A text that does not parse is refused by the file's name, never quoted. */
+export function parseMcpServers(text: string, path: string): Record<string, unknown> {
+  try {
+    return JSON.parse(text).mcpServers ?? {}
+  } catch {
+    throw new Error(`${path} is not a valid JSON object`)
+  }
+}
+
+export function readJsonObjectForWrite(path: string, read = (file: string) => readFileSync(file, 'utf-8')): Record<string, unknown> {
   if (!existsSync(path)) return {}
   let raw: string
   try {
-    raw = readFileSync(path, 'utf-8')
+    raw = read(path)
   } catch (err) {
     logger.warn({ path, err: (err as Error)?.message }, 'JSON config exists but cannot be read -- refusing to overwrite it')
     throw new Error(`${path} exists but cannot be read; refusing to overwrite it`)
@@ -181,7 +201,68 @@ export function resolveAgentModelDetailed(name: string): ModelResolution {
   } catch {
     return { model: DEFAULT_MODEL, source: 'default' }
   }
+  const latest = latestModelOf(config)
+  if (latest) return { model: latest.model, source: 'explicit_model' }
   return resolveAgentModelFromConfig(config, readModelProfileMap(), DEFAULT_MODEL, resolveModelId)
+}
+
+// MODELLATEST1223: "always the newest Sonnet / Opus" (latest-model.ts). The model of the last start, the fallback's while
+// one is active; before the first start, the newest one the installed CLI can launch.
+export interface AgentLatestModel { choice: LatestModelChoice; model: string; fallback: boolean }
+
+function latestModelOf(config: AgentModelConfig): AgentLatestModel | null {
+  const choice = config && latestModelChoice(config)
+  if (!choice) return null
+  const rec = readLatestModelRecord(config)
+  return { choice, model: rec?.fallback?.model ?? rec?.model ?? newestForChoice(choice, cachedClaudeCliVersion()), fallback: !!rec?.fallback }
+}
+
+export function agentLatestModel(name: string): AgentLatestModel | null {
+  try { return latestModelOf(JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))) } catch { return null }
+}
+
+export function readAgentLatestRecord(name: string): LatestModelRecord | null {
+  try { return readLatestModelRecord(JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))) } catch { return null }
+}
+
+/** Rewrites the record of an agent on a "latest" choice; false (and no write) for any other agent or an unchanged record. */
+function updateLatestRecord(name: string, next: (choice: LatestModelChoice, rec: LatestModelRecord | null) => LatestModelRecord | null): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  if (!agentLatestModel(name)) return false
+  const config = readJsonObjectForWrite(configPath)
+  const choice = latestModelChoice(config)
+  if (!choice) return false
+  const record = next(choice, readLatestModelRecord(config))
+  if (!record || JSON.stringify(record) === JSON.stringify(config.latestModel)) return false
+  config.latestModel = record
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+  return true
+}
+
+/** The start's step, the only one that moves the model. The CLI is measured only for an agent on a "latest" choice. */
+export function settleAgentLatestModel(name: string, opts: { cliVersion: () => string | null; now: number; revertAfterMs: number; plan?: () => string | null; spent?: (plan: string) => boolean }): void {
+  updateLatestRecord(name, (choice, rec) => settleLatestModel(choice, rec, { ...opts, cliVersion: opts.cliVersion() }))
+}
+
+/** The usage-limit fallback of such an agent, kept beside its choice (null ends it). False: not on a "latest" choice. */
+export function setAgentLatestFallback(name: string, fallback: LatestModelRecord['fallback'] | null): boolean {
+  const latest = agentLatestModel(name)
+  if (!latest) return false
+  if (fallback && !isValidModelId(fallback.model)) throw new InvalidModelIdError(fallback.model)
+  updateLatestRecord(name, (choice, rec) => {
+    const { fallback: _ended, ...base } = rec ?? { choice, model: latest.model }
+    return fallback ? { ...base, fallback } : base
+  })
+  return true
+}
+
+/** The owner was told about the switch to `model`; a newer switch recorded meanwhile stays. */
+export function clearAgentLatestSwitch(name: string, model: string): void {
+  updateLatestRecord(name, (_choice, rec) => {
+    if (!rec || rec.model !== model) return null
+    const { switchedFrom: _told, ...rest } = rec
+    return rest
+  })
 }
 
 // Unchanged contract: the concrete model id this agent runs on. For every
@@ -209,6 +290,7 @@ export function writeAgentModel(name: string, model: string): void {
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
   config.model = model
+  delete config.latestModel // the last start's record belongs to the previous choice (MODELLATEST1223)
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
@@ -602,6 +684,44 @@ export function readAgentSkillOverrides(name: string): Record<string, string> | 
   return null
 }
 
+// Per-agent extra Claude Code plugins (AGENTEXTRAPLUGINS1218): plugin ids ("<plugin>@<marketplace>") that are
+// switched on in this agent's isolated settings.json on every provision, on top of what the shared
+// ~/.claude/settings.json enables. Without it an agent-only `claude plugin install` lost its enabledPlugins entry
+// at the next start, because the provision copies enabledPlugins from the shared file and never inherits the
+// agent's own. A channel plugin is refused: those stay decided by the channel scope, extraChannels and the Gromzo
+// setting. The check is by plugin NAME, not only by exact id: the same channel plugin from another marketplace
+// ("telegram@<other>") runs the same code, and an enabled channel plugin starts its own poller (heartbeat.ts,
+// 2026-06-02: a second Telegram poller on the same bot token took the main channel down).
+export const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/
+const LAUNCHER_CHANNEL_PLUGIN_NAMES: ReadonlySet<string> = new Set(LAUNCHER_CHANNEL_PLUGIN_IDS.map(id => id.split('@')[0]))
+
+/** null when valid, else the reason. An empty array is valid (it clears the field). */
+export function extraPluginsError(value: unknown): string | null {
+  if (!Array.isArray(value)) return 'extraPlugins must be an array of "<plugin>@<marketplace>" ids'
+  for (const id of value) {
+    if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id)) return `extraPlugins: ${JSON.stringify(id)} is not a "<plugin>@<marketplace>" id`
+    if (LAUNCHER_CHANNEL_PLUGIN_NAMES.has(id.split('@')[0])) return `extraPlugins: ${id} is a channel plugin, set it through the channel config`
+  }
+  return null
+}
+
+// An invalid field is ignored as a whole (no plugin from it is enabled) and said out loud, so a typo cannot pass
+// for "the plugin is on".
+export function readAgentExtraPlugins(name: string): string[] | null {
+  let value: unknown
+  try {
+    value = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).extraPlugins
+  } catch { return null }
+  if (value === undefined || value === null) return null
+  const error = extraPluginsError(value)
+  if (error) {
+    logger.warn({ name, error }, 'agent-config: extraPlugins ignored')
+    return null
+  }
+  const ids = [...new Set(value as string[])]
+  return ids.length ? ids : null
+}
+
 // An empty object or null removes the key.
 export function writeAgentSkillOverrides(name: string, overrides: Record<string, string> | null): void {
   const configPath = join(agentDir(name), 'agent-config.json')
@@ -655,6 +775,18 @@ export function readAgentStateObserver(name: string): boolean {
   try {
     const config = JSON.parse(readFileOr(configPath, '{}'))
     return config.stateObserver === true
+  } catch { /* fall through */ }
+  return false
+}
+
+// Opt-in per-agent export of the connectors.hu vault token (default OFF).
+// When true the launcher exports CONNECTORS_HU_TOKEN into this agent's session
+// (see connectors-hu-token-env.ts). Anything but a literal `true` is off.
+export function readAgentConnectorsHuToken(name: string): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const config = JSON.parse(readFileOr(configPath, '{}'))
+    return config.connectorsHuToken === true
   } catch { /* fall through */ }
   return false
 }
@@ -816,6 +948,12 @@ export function readAgentClaudePlan(name: string): string | null {
   return null
 }
 
+// QUOTAROTGROUP1223: the config file exists but cannot be read as an object, so readAgentClaudePlan() answers "no plan"
+// for an agent that may well run on one.
+export function agentConfigUnreadable(name: string): boolean {
+  try { readJsonObjectForWrite(join(agentDir(name), 'agent-config.json')); return false } catch { return true }
+}
+
 // Set (non-empty string) or clear (empty/whitespace) the per-agent plan id.
 // Clearing removes the key so the agent reverts to the raw-configDir/default
 // resolution path.
@@ -929,6 +1067,10 @@ export interface AgentVoiceConfig {
   // (defaults 0 and 1.0); only non-default values are stored on disk.
   pitchSemitones?: number
   speed?: number
+  // Languages an inbound voice note may be in (ISO 639-1 codes, preferred
+  // first). Undefined = the toolkit default ('hu'). One code pins recognition;
+  // several make Whisper pick the most probable of THESE codes only.
+  sttLanguages?: string[]
 }
 
 // Canonical set of bundled voice model identifiers (basename without .onnx).
@@ -939,6 +1081,21 @@ export const KNOWN_VOICE_MODELS = new Set<string>([
 ])
 
 const VALID_RESPONSE_MODES = new Set<VoiceResponseMode>(['text', 'voice', 'auto'])
+
+const STT_LANGUAGE_RE = /^[a-z]{2,3}$/
+const MAX_STT_LANGUAGES = 5
+
+// A valid sttLanguages value: a non-empty array of distinct lowercase 2-3
+// letter codes, at most MAX_STT_LANGUAGES. Anything else returns null.
+export function normalizeSttLanguages(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_STT_LANGUAGES) return null
+  const out: string[] = []
+  for (const v of value) {
+    if (typeof v !== 'string' || !STT_LANGUAGE_RE.test(v) || out.includes(v)) return null
+    out.push(v)
+  }
+  return out
+}
 
 export const DEFAULT_VOICE_CONFIG: AgentVoiceConfig = {
   responseMode: 'text',
@@ -965,6 +1122,8 @@ export function readAgentVoiceConfig(name: string): AgentVoiceConfig {
       // Out-of-range or non-numeric values fall back to neutral (no styling).
       pitchSemitones: isValidPitchSemitones(vc.pitchSemitones) ? vc.pitchSemitones : VOICE_PITCH_DEFAULT,
       speed: isValidSpeed(vc.speed) ? vc.speed : VOICE_SPEED_DEFAULT,
+      // An invalid list is treated as unset (toolkit default), never guessed at.
+      ...(normalizeSttLanguages(vc.sttLanguages) ? { sttLanguages: normalizeSttLanguages(vc.sttLanguages)! } : {}),
     }
   } catch {
     return { ...DEFAULT_VOICE_CONFIG }
@@ -987,6 +1146,9 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
   if (patch.speed !== undefined && !isValidSpeed(patch.speed)) {
     throw new Error(`Invalid speed: ${String(patch.speed)} (expected a number ${VOICE_SPEED_MIN}..${VOICE_SPEED_MAX})`)
   }
+  if (patch.sttLanguages !== undefined && normalizeSttLanguages(patch.sttLanguages) === null) {
+    throw new Error(`Invalid sttLanguages: ${JSON.stringify(patch.sttLanguages)}`)
+  }
   const configPath = join(agentConfigRoot(name), 'agent-config.json')
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
@@ -994,6 +1156,7 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
   const transcribeInbound = patch.transcribeInbound ?? current.transcribeInbound
   const pitchSemitones = patch.pitchSemitones ?? current.pitchSemitones ?? VOICE_PITCH_DEFAULT
   const speed = patch.speed ?? current.speed ?? VOICE_SPEED_DEFAULT
+  const sttLanguages = patch.sttLanguages ?? current.sttLanguages
   config.voice = {
     responseMode: patch.responseMode ?? current.responseMode,
     voiceModel: patch.voiceModel ?? current.voiceModel,
@@ -1001,6 +1164,7 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
     // Neutral values are not persisted, so setting them back to the default clears them.
     ...(pitchSemitones !== VOICE_PITCH_DEFAULT ? { pitchSemitones } : {}),
     ...(speed !== VOICE_SPEED_DEFAULT ? { speed } : {}),
+    ...(sttLanguages !== undefined ? { sttLanguages } : {}),
   }
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
@@ -1078,30 +1242,69 @@ export function readAgentCapabilities(name: string): string[] {
 // "mcp__server__tool"), never a "Tool(pattern)" rule: this field can only
 // ever WIDEN the deny list, and a name-shaped whitelist keeps a mistyped or
 // injected value from becoming a pattern rule with surprising reach.
-const TOOL_DENY_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/
+// MCP server and tool names may carry a hyphen (marveen-dashboard,
+// claude-artifacts, a mailbox server named gmail-work): the qualified shape
+// allows it inside both segments (each starts with a letter or digit), and still nothing that makes a pattern
+// (no parenthesis, star, colon, slash or space). Before TOOLDENYHYPHEN1215 a
+// hyphenated name was dropped without a trace, so its deny silently did not
+// apply.
+const TOOL_DENY_BARE_RE = /^[A-Za-z][A-Za-z0-9_]*$/
+const TOOL_DENY_MCP_RE = /^mcp__[A-Za-z0-9][A-Za-z0-9_-]*__[A-Za-z0-9][A-Za-z0-9_-]*$/
+const TOOL_DENY_MAX_NAME_LENGTH = 128
 export const TOOL_DENY_MAX_PER_AGENT = 64
 
-export function sanitizeToolDenyList(raw: unknown): string[] {
+function isToolDenyName(t: string): boolean {
+  if (t.length > TOOL_DENY_MAX_NAME_LENGTH) return false
+  return TOOL_DENY_BARE_RE.test(t) || TOOL_DENY_MCP_RE.test(t)
+}
+
+// `dropped` (optional) collects every entry that is NOT denied: not a string,
+// not a tool name, or past the cap. A duplicate is not dropped: it is denied once.
+export function sanitizeToolDenyList(raw: unknown, dropped?: unknown[]): string[] {
   if (!Array.isArray(raw)) return []
   const out: string[] = []
   for (const v of raw) {
-    if (typeof v !== 'string') continue
-    const t = v.trim()
-    if (!TOOL_DENY_NAME_RE.test(t) || out.includes(t)) continue
+    const t = typeof v === 'string' ? v.trim() : null
+    if (t === null || !isToolDenyName(t)) {
+      dropped?.push(v)
+      continue
+    }
+    if (out.includes(t)) continue
+    if (out.length >= TOOL_DENY_MAX_PER_AGENT) {
+      dropped?.push(v)
+      continue
+    }
     out.push(t)
-    if (out.length >= TOOL_DENY_MAX_PER_AGENT) break
   }
   return out
 }
 
 export function readAgentToolDeny(name: string): string[] {
   const configPath = join(agentDir(name), 'agent-config.json')
+  let raw: unknown
   try {
-    const config = JSON.parse(readFileOr(configPath, '{}'))
-    return sanitizeToolDenyList(config.toolDeny)
+    raw = JSON.parse(readFileOr(configPath, '{}')).toolDeny
   } catch {
     return []
   }
+  const dropped: unknown[] = []
+  const list = sanitizeToolDenyList(raw, dropped)
+  if (dropped.length > 0) {
+    // The warning is a report only: a logger that throws must not cost the names that ARE denied.
+    try {
+      logger.warn(
+        {
+          agent: name,
+          count: dropped.length,
+          // A secret pasted here by mistake must not reach the log: 8 characters and the length identify the entry.
+          dropped: dropped.slice(0, 8).map(v => (typeof v === 'string'
+            ? `${v.slice(0, 8)}${v.length > 8 ? '...' : ''} (${v.length} chars)` : `<${typeof v}>`)),
+        },
+        'agent-config.json toolDeny: entries that are not a tool name were dropped and are NOT denied (TOOLDENYHYPHEN1215)',
+      )
+    } catch { /* see above */ }
+  }
+  return list
 }
 
 // ---- per-agent sudo opt-out ------------------------------------------------
@@ -1212,12 +1415,14 @@ export function writeAgentCustomProvider(name: string, id: string | null): void 
 export function validateAgentEngineConfig(name: string, config: Record<string, unknown>): AgentEngineConfig {
   const resolved = validateAgentEngine(config)
   if (resolved.engine === 'codex') {
-    const providers: ChannelProviderType[] = ['telegram', 'slack', 'discord', 'googlechat', 'teams', 'gromzo']
+    const providers: ChannelProviderType[] = ['slack', 'discord', 'googlechat', 'teams', 'gromzo']
     const hasChannel = name === MAIN_AGENT_ID || providers.some(provider =>
       readChannelToken(provider, join(channelStateDir(provider, agentDir(name)), '.env')) !== null)
     const validated = validateAgentEngine(config, hasChannel)
     // The Codex CLI does not expand @ imports in AGENTS.md, so the package layer would silently not load.
     const dir = agentDir(name)
+    // CODEXBINWS1216: PUT, start and scaffold all pass here.
+    refuseAgentWritableCodexBinary(validated.codexBinary, [dir, validated.codexConfigDir])
     let hasPackageShell = false
     try { hasPackageShell = startsWithPackageShell(readFileSync(join(dir, 'CLAUDE.md'))) } catch { /* Unreadable means no shell. */ }
     if (hasPackageManifestFile(dir) || hasPackageShell) {
@@ -1228,31 +1433,83 @@ export function validateAgentEngineConfig(name: string, config: Record<string, u
   return resolved
 }
 
-export function readAgentEngineConfig(name: string): AgentEngineConfig {
-  let config: Record<string, unknown> = {}
+function readAgentConfigObject(name: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(readFileOr(join(agentConfigRoot(name), 'agent-config.json'), '{}'))
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed as Record<string, unknown>
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
   } catch { /* Malformed JSON has the same defaults as an absent config. */ }
-  const engine = resolveAgentEngine(config.engine)
-  // Same resolve path as the engine itself, so an invalid codexSandbox is a
-  // fault (readAgentEngineConfigSafe demotes the agent to claude) instead of
-  // silently launching a relay agent as full-access. The message names the
-  // agent: the demotion's log line is the only diagnostic a bad value leaves.
-  let codexSandbox: CodexSandboxProfile
+  return {}
+}
+
+function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngineConfig {
+  // Same resolve path as the engine itself, so an invalid stored value is a fault (readAgentEngineConfigSafe demotes
+  // the agent to claude, and the start refuses) instead of a silent default. The message names the agent.
   try {
-    codexSandbox = resolveCodexSandbox(config.codexSandbox, engine)
+    const engine = resolveAgentEngine(record.engine)
+    const codexConfigDir = resolveCodexConfigDir(record.codexConfigDir)
+    const codexIdentity = resolveCodexIdentity(record.codexIdentity, engine)
+    const codexSandbox = resolveCodexSandbox(record.codexSandbox, engine)
+    const launch = codexLaunchValues(record as unknown as Record<string, unknown>, engine)
+    const codexBinary = resolveCodexBinary(record.codexBinary, engine)
+    const codexWebSearch = resolveCodexWebSearch(record.codexWebSearch, engine, codexSandbox)
+    const resolved: AgentEngineConfig = {
+      engine,
+      codexConfigDir,
+      codexIdentity,
+      codexSandbox,
+      ...launch,
+      ...(codexBinary !== undefined ? { codexBinary } : {}),
+      ...(codexWebSearch ? { codexWebSearch } : {}),
+    }
+    if (Array.isArray(record.pending) && record.pending.length) {
+      resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')
+      if (!resolved.pending.length) resolved.pending = ['engine']
+    }
+    return resolved
   } catch (err) {
     throw new Error(`agent ${name}: ${err instanceof Error ? err.message : String(err)}`)
   }
+}
+
+const boundaryDivergenceWarnings = new Set<string>()
+
+// CODEXCONFHATAR1212: the boundary fields come ONLY from the store (agent-engine-boundary.ts), never from the agent's
+// own agent-config.json. A file value that differs is ignored, with one log line per agent and value.
+export function readAgentEngineConfig(name: string): AgentEngineConfig {
+  const store = readEngineBoundaryStore()
+  if (!store.ok) throw new Error(`agent ${name}: the engine boundary store ${engineBoundaryPath()} is unreadable`)
+  const file = readAgentConfigObject(name)
+  const record = Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+  if (!record) {
+    // No owner-written record: only a plain claude agent starts. Anything else the file says (another engine, a
+    // claude engine beside a Codex trace) is the agent folder's own word, so it waits for the owner.
+    const derived = recordFromUnconfirmedConfig(file, { codexTrace: hasCodexTrace(name, agentConfigRoot(name)), origin: 'migration' })
+    const plain: AgentEngineConfig = { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+    if (derived.engine === 'claude' && !derived.pending) return plain
+    // The engine waits as claude, and no Codex value of the file comes over (Dani B1): the owner's one-click
+    // confirmation starts a plain claude agent, and an owner PUT that sets codex builds on the defaults, never the file's.
+    return { ...plain, pending: ['engine'] }
+  }
+  const resolved = resolveBoundaryRecord(name, record)
+  const stored = boundaryConfigInput(record)
+  for (const key of ENGINE_BOUNDARY_KEYS) {
+    if (!Object.hasOwn(file, key) || file[key] === null) continue
+    if (key === 'codexIdentity' && file[key] === 'seat' && stored[key] === undefined) continue
+    if (JSON.stringify(file[key]) === JSON.stringify(stored[key])) continue
+    const warnKey = JSON.stringify([name, key, file[key]])
+    if (boundaryDivergenceWarnings.has(warnKey)) continue
+    boundaryDivergenceWarnings.add(warnKey)
+    logger.warn({ name, field: key }, 'agent-config.json differs from the engine boundary store; the store value is used')
+  }
+  return resolved
+}
+
+/** What validateAgentEngineConfig checks at start: the store's boundary values over the file's other fields (the
+ *  file may still refuse a Codex launch, e.g. a channel binding, but never choose a boundary value). */
+export function engineValidationInput(name: string, engineConfig: AgentEngineConfig): Record<string, unknown> {
   return {
-    engine,
-    codexConfigDir: resolveCodexConfigDir(config.codexConfigDir),
-    // Same resolve path as the engine itself, so an invalid codexIdentity is a
-    // fault (readAgentEngineConfigSafe demotes the agent to claude) instead of
-    // silently launching an overrides agent as a seat agent.
-    codexIdentity: resolveCodexIdentity(config.codexIdentity, engine),
-    codexSandbox,
+    ...withoutBoundaryKeys(readJsonObjectForWrite(join(agentConfigRoot(name), 'agent-config.json'))),
+    ...boundaryConfigInput(recordFromEngineConfig(engineConfig, 'api')),
   }
 }
 
@@ -1269,5 +1526,17 @@ export function readAgentEngineConfigSafe(name: string): AgentEngineConfig {
       logger.warn({ name, err: message }, 'agent-config.json engine is invalid; supervising the agent as claude')
     }
     return { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+  }
+}
+
+/** Whether the server reads this agent's CLAUDE.md only as a plain file: a codexSandbox=relay agent, and one whose
+ *  engine the owner's store does not tell (unreadable, or waiting for the owner). Never the main agent. */
+export function readsPlainFilesOnly(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  try {
+    const config = readAgentEngineConfig(name)
+    return config.codexSandbox === 'relay' || !!config.pending?.length
+  } catch {
+    return true
   }
 }

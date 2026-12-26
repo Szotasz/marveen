@@ -288,3 +288,268 @@ describe('fleet import: control and bidi characters in card text and comments (K
     expect(JSON.stringify(line)).not.toContain(B(0x202e))
   })
 })
+
+// KANBANCARDEXISTS3211 (#3211): the card-exists triggers on kanban_comments and
+// kanban_card_events abort an INSERT whose card is not on this host, and the
+// whole import is one transaction -- without the importer's skip, one orphan
+// comment or event row would roll the entire restore back. The shape is not
+// exotic: a card skipped for missing required fields leaves its comments and
+// events behind, and the export honestly carries a deleted card's event rows
+// (deleteKanbanCard keeps them), so the target host never had their card.
+describe('fleet import: comments and events whose card is not on this host (KANBANCARDEXISTS3211)', () => {
+  const fleetOf = (kanban: Record<string, unknown>) => JSON.stringify({
+    ...JSON.parse(fleetWith([])), kanban: { cards: [], comments: [], cardEvents: [], labels: [], cardLabels: [], ...kanban },
+  })
+  const card = (id: string) => ({
+    id, title: `Card ${id}`, status: 'planned', priority: 'normal', sort_order: 0, created_at: 1, updated_at: 1,
+  })
+  const comment = (cardId: string) => ({ card_id: cardId, author: 'Geri', content: `comment ${cardId}`, created_at: 1 })
+  const event = (cardId: string) => ({ card_id: cardId, from_status: 'planned', to_status: 'in_progress', actor: 'Geri', created_at: 1 })
+
+  it("a skipped card's comments and events are skipped too, visibly, and the rest of the restore lands", () => {
+    initDatabase(':memory:')
+    logged.warns.length = 0
+    const applied = importFleet(fleetOf({
+      cards: [card('c-ok'), { ...card('c-broken'), title: undefined }],
+      comments: [comment('c-ok'), comment('c-broken')],
+      cardEvents: [event('c-ok'), event('c-broken')],
+    }), { apply: true }) as { errors?: string[] }
+    expect(applied.errors ?? []).toEqual([])
+    const db = getDb()
+    // what arrived: the whole card, its comment and its event; the broken
+    // card is not here, and neither are its rows
+    expect(db.prepare("SELECT id FROM kanban_cards WHERE id = 'c-broken'").get()).toBeUndefined()
+    expect(db.prepare("SELECT id FROM kanban_cards WHERE id = 'c-ok'").get()).toEqual({ id: 'c-ok' })
+    expect(db.prepare('SELECT card_id FROM kanban_comments').all()).toEqual([{ card_id: 'c-ok' }])
+    expect(db.prepare('SELECT card_id FROM kanban_card_events').all()).toEqual([{ card_id: 'c-ok' }])
+    // the skipped card's rows are named in the log, like the card itself is
+    const skipLines = logged.warns.filter((a) => String(a[1]).includes('whose card is not on this host'))
+    expect(skipLines.map((a) => (a[0] as { id: string }).id).sort()).toEqual(['c-broken', 'c-broken'])
+  })
+
+  it('the dry run does not promise a comment whose card is not on this host', () => {
+    initDatabase(':memory:')
+    const dry = importFleet(fleetOf({
+      cards: [card('c-ok'), { ...card('c-broken'), title: undefined }],
+      comments: [comment('c-ok'), comment('c-broken')],
+    }), { apply: false }) as { dryRun: boolean; wouldCreate: { kanbanComments: number } }
+    expect(dry.dryRun).toBe(true)
+    // c-ok's comment is promised; c-broken's is not, because the apply cannot write it
+    expect(dry.wouldCreate.kanbanComments).toBe(1)
+  })
+})
+
+// IMPORTDROPPED1217 (follow-up to #3354): the skip above is counted, and the owner sees the number BEFORE the apply.
+// The dry run's wouldDrop has to equal what the apply then really leaves out: the apply's own counter AND the rows
+// that are actually missing from the database afterwards. The shapes: a card skipped for missing fields, a deleted
+// card's events (the export keeps them), a card already on this host (lands, not dropped), and rows the apply
+// skips for another reason (no card_id, an emptied comment, an event without to_status: not counted as dropped).
+describe('fleet import: the dry run counts the comments and events the apply leaves out (IMPORTDROPPED1217)', () => {
+  const fleetOf = (kanban: Record<string, unknown>) => JSON.stringify({
+    ...JSON.parse(fleetWith([])), kanban: { cards: [], comments: [], cardEvents: [], labels: [], cardLabels: [], ...kanban },
+  })
+  const card = (id: string) => ({
+    id, title: `Card ${id}`, status: 'planned', priority: 'normal', sort_order: 0, created_at: 1, updated_at: 1,
+  })
+  const comment = (cardId: unknown, content = `comment ${String(cardId)}`) => ({ card_id: cardId, author: 'Geri', content, created_at: 1 })
+  const event = (cardId: unknown, at = 1, to: unknown = 'in_progress') => ({ card_id: cardId, from_status: 'planned', to_status: to, actor: 'Geri', created_at: at })
+  const count = (table: string) => (getDb().prepare(`SELECT COUNT(1) AS n FROM ${table}`).get() as { n: number }).n
+
+  type Dry = { wouldDrop: { kanbanComments: number; kanbanCardEvents: number }; wouldCreate: { kanbanCards: number; kanbanComments: number } }
+  type Applied = { errors?: string[]; dropped: { kanbanComments: number; kanbanCardEvents: number } }
+
+  it('the dry run number equals the apply counter and the rows really missing afterwards', () => {
+    initDatabase(':memory:')
+    // a card already on this host: its rows land although the export does not carry the card
+    getDb().prepare("INSERT INTO kanban_cards (id, title, status, priority, sort_order, created_at, updated_at) VALUES ('c-here', 'Here', 'planned', 'normal', 0, 1, 1)").run()
+    const body = fleetOf({
+      cards: [card('c-ok'), { ...card('c-broken'), sort_order: null }],
+      comments: [
+        comment('c-ok'), comment('c-here'),
+        comment('c-broken'), comment('c-deleted'), comment('c-deleted', 'second'),
+        // skipped for another reason: not a dropped-for-its-card row
+        comment(undefined), comment('c-deleted', '\u202E\u2066'),
+      ],
+      cardEvents: [
+        event('c-ok'), event('c-here'),
+        event('c-broken'), event('c-deleted', 1), event('c-deleted', 2), event('c-deleted', 3),
+        event(undefined), event('c-deleted', 4, null),
+      ],
+    })
+    const dry = importFleet(body, { apply: false }) as unknown as Dry
+    expect(dry.wouldDrop).toEqual({ kanbanComments: 3, kanbanCardEvents: 4 })
+
+    const comments = (JSON.parse(body).kanban.comments as unknown[]).length
+    const events = (JSON.parse(body).kanban.cardEvents as unknown[]).length
+    const applied = importFleet(body, { apply: true }) as unknown as Applied
+    expect(applied.errors ?? []).toEqual([])
+    expect(applied.dropped).toEqual(dry.wouldDrop)
+    // the rows really missing: what the export carried, less what landed, less the other-reason skips (2 and 2)
+    expect(comments - count('kanban_comments') - 2).toBe(dry.wouldDrop.kanbanComments)
+    expect(events - count('kanban_card_events') - 2).toBe(dry.wouldDrop.kanbanCardEvents)
+    // and what landed is exactly the rows of the cards that are here now
+    expect(getDb().prepare('SELECT DISTINCT card_id FROM kanban_comments ORDER BY card_id').all()).toEqual([{ card_id: 'c-here' }, { card_id: 'c-ok' }])
+    expect(getDb().prepare('SELECT DISTINCT card_id FROM kanban_card_events ORDER BY card_id').all()).toEqual([{ card_id: 'c-here' }, { card_id: 'c-ok' }])
+  })
+
+  it('a second import of the same export drops the same rows again, and nothing is dropped when every card is there', () => {
+    initDatabase(':memory:')
+    const withOrphans = fleetOf({ cards: [card('c1')], comments: [comment('c1'), comment('gone')], cardEvents: [event('gone')] })
+    importFleet(withOrphans, { apply: true })
+    const again = importFleet(withOrphans, { apply: false }) as unknown as Dry
+    expect(again.wouldDrop).toEqual({ kanbanComments: 1, kanbanCardEvents: 1 })
+    expect((importFleet(withOrphans, { apply: true }) as unknown as Applied).dropped).toEqual({ kanbanComments: 1, kanbanCardEvents: 1 })
+
+    const clean = fleetOf({ cards: [card('c2')], comments: [comment('c2')], cardEvents: [event('c2')] })
+    expect((importFleet(clean, { apply: false }) as unknown as Dry).wouldDrop).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
+    expect((importFleet(clean, { apply: true }) as unknown as Applied).dropped).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
+  })
+
+  // INSERT OR IGNORE leaves a card out without an error when the table refuses a value, so the dry run has to refuse
+  // the same cards: its three numbers equal what the apply writes and leaves out.
+  it.each([
+    ['no title', { title: undefined }],
+    ['a status the table does not take', { status: 'blocked' }],
+    ['a status in another case', { status: 'Done' }],
+    ['a priority the table does not take', { priority: 'critical' }],
+    ['no created_at', { created_at: undefined }],
+    ['no updated_at', { updated_at: null }],
+  ] as [string, Record<string, unknown>][])('a card the table refuses is not promised, and its rows are counted: %s', (_name, broken) => {
+    initDatabase(':memory:')
+    const body = fleetOf({
+      cards: [card('c-ok'), { ...card('c-refused'), ...broken }],
+      comments: [comment('c-ok'), comment('c-refused'), comment('c-refused', 'second')],
+      cardEvents: [event('c-ok'), event('c-refused')],
+    })
+    const dry = importFleet(body, { apply: false }) as unknown as Dry
+    const applied = importFleet(body, { apply: true }) as unknown as Applied
+    expect(applied.errors ?? []).toEqual([])
+    // what the apply really did
+    expect([count('kanban_cards'), count('kanban_comments'), count('kanban_card_events')]).toEqual([1, 1, 1])
+    // what the dry run said before it
+    expect(dry.wouldCreate).toMatchObject({ kanbanCards: 1, kanbanComments: 1 })
+    expect(dry.wouldDrop).toEqual({ kanbanComments: 2, kanbanCardEvents: 1 })
+    expect(applied.dropped).toEqual(dry.wouldDrop)
+  })
+
+  it('every status and priority the live table takes is promised and written', () => {
+    initDatabase(':memory:')
+    const schema = (getDb().prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'kanban_cards'").get() as { sql: string }).sql
+    const taken = (column: string) => [...schema.match(new RegExp(`CHECK\\(${column} IN \\(([^)]*)\\)`))![1].matchAll(/'([^']+)'/g)].map((m) => m[1])
+    const [statuses, priorities] = [taken('status'), taken('priority')]
+    expect(statuses).toContain('testing')
+    expect(priorities).toContain('urgent')
+    const cards = statuses.flatMap((status) => priorities.map((priority) => ({ ...card(`${status}-${priority}`), status, priority })))
+    const body = fleetOf({ cards, comments: cards.map((c) => comment(c.id)) })
+    const dry = importFleet(body, { apply: false }) as unknown as Dry
+    expect(dry.wouldCreate).toMatchObject({ kanbanCards: cards.length, kanbanComments: cards.length })
+    expect(dry.wouldDrop).toEqual({ kanbanComments: 0, kanbanCardEvents: 0 })
+    importFleet(body, { apply: true })
+    expect(count('kanban_cards')).toBe(cards.length)
+  })
+})
+
+// IMPORTPARENTORDER1224: parent_id is a foreign key, so one child in front of its parent rolled the whole restore back.
+describe('fleet import: parents and children in any order (IMPORTPARENTORDER1224)', () => {
+  type Row = { id: string; parent_id: string | null }
+  const card = (id: string, parent: unknown = null, over: Record<string, unknown> = {}) => ({
+    id, title: `Card ${id}`, status: 'planned', priority: 'normal', sort_order: 0, created_at: 1, updated_at: 1, parent_id: parent, ...over,
+  })
+  const stored = () => Object.fromEntries((getDb().prepare('SELECT id, parent_id FROM kanban_cards').all() as Row[]).map((r) => [r.id, r.parent_id]))
+  const logOf = (text: string) => logged.warns.filter((w) => String(w[1]).includes(text)).map((w) => (w[0] as { cardIds: string[] }).cardIds)
+  /** Dry run, then apply: both say the numbers the rows themselves show, the cards added and those without their parent. */
+  const run = (cards: unknown[]) => {
+    const before = stored()
+    const dry = importFleet(fleetWith(cards), { apply: false }) as unknown as { wouldCreate: { kanbanCards: number }; warnings: string[] }
+    logged.warns.length = 0
+    const applied = importFleet(fleetWith(cards), { apply: true }) as { ok?: boolean; errors?: string[]; warnings?: string[] }
+    expect(applied.errors ?? []).toEqual([])
+    expect(applied.ok).toBe(true)
+    const after = stored()
+    const added = Object.keys(after).filter((id) => !(id in before))
+    expect(added).toHaveLength(dry.wouldCreate.kanbanCards)
+    const lost = added.filter((id) => (cards as Row[]).find((c) => c.id === id)?.parent_id && after[id] === null).length
+    const line = lost === 0 ? [] : [`Kanban: ${lost} kártya szülő nélkül kerül be (utólag beállítható), mert a szülője hiányzik, vagy a szülő-kapcsolat körbe ér.`]
+    expect(dry.warnings.filter((w) => w.startsWith('Kanban:'))).toEqual(line)
+    expect(applied.warnings ?? []).toEqual(line)
+    expect(getDb().pragma('foreign_key_check')).toEqual([])
+    return after
+  }
+
+  it.each([
+    ['the parent first', [card('p'), card('c', 'p')], { p: null, c: 'p' }],
+    ['the child first', [card('c', 'p'), card('p')], { p: null, c: 'p' }],
+    ['three levels, the youngest first', [card('g', 'c'), card('c', 'p'), card('p')], { p: null, c: 'p', g: 'c' }],
+    ['two children around their parent', [card('a', 'p'), card('p'), card('b', 'p')], { a: 'p', p: null, b: 'p' }],
+    ['an empty parent is no parent', [card('e', '')], { e: null }],
+  ] as [string, unknown[], Record<string, string | null>][])('%s: every card with its parent, nothing logged', (_name, cards, want) => {
+    initDatabase(':memory:')
+    expect(run(cards)).toEqual(want)
+    expect(logged.warns).toEqual([])
+  })
+
+  it('a parent that is nowhere, or that the import skips, is left out and logged; the card and the rest go in', () => {
+    initDatabase(':memory:')
+    expect(run([card('g', 'c'), card('c', 'gone'), card('d', 'odd'), card('odd', null, { status: 'odd' }), card('x')]))
+      .toEqual({ g: 'c', c: null, d: null, x: null })
+    expect(logOf('is not on this host')).toEqual([['c', 'd']])
+    expect(logOf('form a cycle')).toEqual([])
+  })
+
+  it('a parent already on this host is kept; a card already here is not touched and not promised', () => {
+    initDatabase(':memory:')
+    run([card('here'), card('other')])
+    expect(run([card('new', 'here'), card('here', 'other')])).toEqual({ here: null, other: null, new: 'here' })
+    expect(logged.warns).toEqual([])
+  })
+
+  it('a cycle, or a card that is its own parent: those go in without a parent, logged; a card hanging on one keeps it', () => {
+    const cards = [card('t', 'a'), card('a', 'b'), card('b', 'c'), card('c', 'a'), card('s', 's'), card('u', 't')]
+    const want = { t: 'a', a: null, b: null, c: null, s: null, u: 't' }
+    for (const order of [cards, [...cards].reverse()]) {
+      initDatabase(':memory:')
+      expect(run(order)).toEqual(want)
+      expect(logOf('form a cycle').map((ids) => [...ids].sort())).toEqual([['a', 'b', 'c', 's']])
+      expect(logOf('is not on this host')).toEqual([])
+    }
+  })
+
+  it('two rows with one id: the first one goes in, and one card is promised', () => {
+    initDatabase(':memory:')
+    expect(run([card('c', 'p'), card('c', 'x'), card('p'), card('x')])).toEqual({ c: 'p', p: null, x: null })
+  })
+
+  it('a card whose id is a number (a hand-edited file) is left out, and the rest goes in (IMPORTFILEROLLBACK1224)', () => {
+    initDatabase(':memory:')
+    expect(run([card(1 as unknown as string), card('c', 1), card('d', '1'), card('x')])).toEqual({ c: null, d: null, x: null })
+  })
+
+  it('a chain deeper than the dashboard walks stays whole, written from the top', () => {
+    initDatabase(':memory:')
+    const chain = Array.from({ length: 40 }, (_, i) => card(`n${i}`, i === 39 ? null : `n${i + 1}`))
+    const got = run(chain)
+    for (let i = 0; i < 39; i++) expect(got[`n${i}`]).toBe(`n${i + 1}`)
+    expect(logged.warns).toEqual([])
+  })
+
+  it('random boards: every card goes in, and a parent is lost only if it is nowhere or the card is on a cycle', () => {
+    let seed = 1224
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    let cycles = 0, lost = 0, kept = 0
+    for (let round = 0; round < 60; round++) {
+      const n = 1 + rnd(9)
+      const parentOf = Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, rnd(4) === 0 ? null : rnd(8) === 0 ? 'gone' : `k${rnd(n)}`]))
+      const onCycle = (id: string) => {
+        let at: string | null | undefined = parentOf[id]
+        for (let step = 0; step < n && at != null; step++, at = parentOf[at]) if (at === id) return true
+        return false
+      }
+      const want = Object.fromEntries(Object.entries(parentOf).map(([id, p]) => [id, p === 'gone' || onCycle(id) ? null : p]))
+      initDatabase(':memory:')
+      expect(run(Object.entries(parentOf).map(([id, p]) => card(id, p))), JSON.stringify(parentOf)).toEqual(want)
+      for (const id of Object.keys(parentOf)) { if (onCycle(id)) cycles++; else if (parentOf[id] === 'gone') lost++; else if (parentOf[id]) kept++ }
+    }
+    // Positive control: the random boards hold all three kinds.
+    expect(Math.min(cycles, lost, kept)).toBeGreaterThan(20)
+  })
+})

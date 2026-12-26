@@ -92,8 +92,10 @@ beforeAll(() => {
   g(inst, 'fetch', '-q', 'origin')
   mkdirSync(join(inst, 'store'), { recursive: true })
   // The stub: records what the route handed over, then releases the lock as the real script's EXIT trap does.
+  // It writes a temporary file and renames it (STASHSPAWNRACE1220): a plain "> store/spawned.txt" creates the file
+  // before printf writes into it, and spawned() polls for the file, so a loaded CI host read it empty ('').
   writeFileSync(join(inst, 'update.sh'),
-    '#!/bin/bash\nprintf "AUTO_STASH=%s APPROVAL=%s\\n" "${AUTO_STASH:-}" "${UPDATE_REBASE_APPROVAL:-}" > store/spawned.txt\nrm -f store/update.pid\n')
+    '#!/bin/bash\nprintf "AUTO_STASH=%s APPROVAL=%s\\n" "${AUTO_STASH:-}" "${UPDATE_REBASE_APPROVAL:-}" > store/spawned.tmp\nmv store/spawned.tmp store/spawned.txt\nrm -f store/update.pid\n')
   writeFileSync(join(inst, '.git', 'info', 'exclude'), 'store/\nupdate.sh\n')
 })
 

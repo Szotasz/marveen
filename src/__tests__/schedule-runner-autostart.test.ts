@@ -53,7 +53,7 @@ describe('schedule-runner auto-starts a stopped agent for its scheduled task', (
     const busyHandlingIdx = SRC.indexOf("result === 'busy'", startingIdx)
     expect(busyHandlingIdx).toBeGreaterThan(startingIdx)
     const startingBranch = SRC.slice(startingIdx, busyHandlingIdx)
-    expect(startingBranch).toMatch(/insertPendingTaskRetryIfNew/)
+    expect(startingBranch).toMatch(/queueRetry/)
     // Not gated by the skipIfBusy flag (the code form `task.skipIfBusy`); a
     // mention in an explanatory comment is fine.
     expect(startingBranch).not.toMatch(/task\.skipIfBusy/)

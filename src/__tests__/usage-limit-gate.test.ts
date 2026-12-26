@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { decideUsageLimitGate, USAGE_LIMIT_PROBE_INTERVAL_MS, type UsageLimitEpisode } from '../usage-limit-gate.js'
+import { decideUsageLimitGate, menuRecoveryOnUsageLimit, USAGE_LIMIT_PROBE_INTERVAL_MS, type UsageLimitEpisode } from '../usage-limit-gate.js'
 import { usageLimitBannerLine } from '../model-fallback.js'
+import { detectsBlockingMenu } from '../pane-state.js'
 
 // The pure half of the scheduler's pre-injection usage-limit
 // gate. The wiring into attemptFireTask is covered in
@@ -107,5 +110,46 @@ describe('decideUsageLimitGate', () => {
       episode: null,
     })
     expect(d.action).toBe('inject')
+  })
+})
+
+// marveen#3804: an agent on an exhausted limit was reported to the owner as "stuck in a menu" after every cooldown.
+describe('menuRecoveryOnUsageLimit', () => {
+  const RULE = '─'.repeat(60)
+  const MENU = ['What do you want to do?', '', ' ❯ 1. Stop and wait for limit to reset', '   2. Upgrade your plan', '', ' Enter to confirm · Esc to cancel']
+  const menuPane = (line: string) => [`  ⎿  ${line}`, '', RULE, ...MENU].join('\n')
+  const wallPane = (banner: string) => ["  ⎿  You've hit your weekly limit · resets 6am", '', RULE, '❯ ', RULE, `  ${banner}`].join('\n')
+
+  it.each([
+    "You've hit your weekly limit · resets Dec 5, 6am (UTC)",
+    "You've hit your session limit · resets 6:20pm (UTC)",
+    "You've hit your 5-hour limit · resets 10:30am (UTC)",
+    BANNER,
+  ])('a menu under "%s" keeps the Escape and drops the alert', (line) => {
+    const p = menuPane(line)
+    expect(detectsBlockingMenu(p)).toBe(true)
+    expect(menuRecoveryOnUsageLimit(p)).toBe('quiet')
+  })
+
+  it('the banner under the input box reads as a menu, but Escape would cancel the automatic resume: hold', () => {
+    const p = wallPane('⚠ Usage limit reached · continuing automatically at 6am · esc to cancel')
+    expect(detectsBlockingMenu(p)).toBe(true)
+    expect(menuRecoveryOnUsageLimit(p)).toBe('hold')
+  })
+
+  it('an ordinary menu, an "approaching" warning and a failed capture recover and alert as before', () => {
+    expect(menuRecoveryOnUsageLimit(menuPane('Done, digest sent.'))).toBeNull()
+    expect(menuRecoveryOnUsageLimit(menuPane('Approaching weekly limit · resets Dec 5, 6am'))).toBeNull()
+    expect(menuRecoveryOnUsageLimit(null)).toBeNull()
+  })
+
+  // The pass itself runs on live tmux, so its order is pinned from the source: hold sends nothing, quiet skips only the alert.
+  it('the channel monitor asks it before the Escape and before the owner alert', () => {
+    const src = readFileSync(join(__dirname, '../web/channel-monitor.ts'), 'utf8')
+    const from = src.indexOf('const onLimit = menuRecoveryOnUsageLimit(paneNow)')
+    expect(from).toBeGreaterThan(0)
+    const branch = src.slice(from, src.indexOf('// MODALOROSHATOKOR922', from))
+    expect(branch).toMatch(/if \(onLimit === 'hold'\) \{\s*logger\.info\([^\n]*\n\s*\} else \{[\s\S]*'Escape'\][\s\S]*if \(onLimit === 'quiet'\) \{\s*logger\.info\([^\n]*\n\s*\} else \{\s*sendRoutineAlert\(`menu-escape:/)
+    expect(src.match(/sendRoutineAlert\(`menu-escape:/g)).toHaveLength(1)
   })
 })

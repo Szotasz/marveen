@@ -55,15 +55,24 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKUP_DIR="${BACKUP_DIR:-${REPO_ROOT}/backups}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 ARCHIVE="${BACKUP_DIR}/claudeclaw-${STAMP}.tar.gz"
-KEEP=14
+# Retention count; BACKUP_KEEP overrides it (a nightly cron on a small disk keeps fewer).
+KEEP="${BACKUP_KEEP:-14}"
+# At most 4 digits: a 20-digit value wraps $((KEEP + 1)) in bash and tail would then list every archive for deletion.
+[[ "${KEEP}" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "backup: BACKUP_KEEP must be a positive integer up to 9999, got '${KEEP}'" >&2; exit 2; }
 
 mkdir -p "${BACKUP_DIR}"
 cd "${REPO_ROOT}"
 
 # Checkpoint WAL into the main DB file so the snapshot is self-contained.
-# Tolerate a missing sqlite3 CLI -- just fall back to copying the files as-is.
-if [[ -f store/claudeclaw.db ]] && command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 store/claudeclaw.db 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null || true
+# The sqlite3 CLI first, as before; python3's stdlib is the fallback (a host
+# without the CLI skipped the checkpoint and archived a DB whose recent writes
+# sat only in the -wal file). With neither, copy the files as-is.
+if [[ -f store/claudeclaw.db ]]; then
+  if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 store/claudeclaw.db 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null || true
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()' store/claudeclaw.db >/dev/null || true
+  fi
 fi
 
 # --- Build the two path lists (each relative to its own base). -------------
