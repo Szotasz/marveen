@@ -49,10 +49,24 @@ const PINNED: Record<string, string> = {
 const ENTRY_STRINGS = ['id', 'name', 'ecosystem', 'package', 'severity', 'source']
 const isString = (v: unknown): v is string => typeof v === 'string'
 const isStringList = (v: unknown): boolean => Array.isArray(v) && v.every(isString)
-// A leaf of a catalog is a string or a list of strings; `_`-prefixed notes may nest one level of such leaves.
+// A field of an entry beside the known ones is a string, a list of strings, or one object of such values.
 const isNote = (v: unknown): boolean =>
   isString(v) || isStringList(v) ||
   (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => isString(x) || isStringList(x)))
+// A top-level `_` note is analyst context the scanner does not read (upstream nests it: glassworm.json has an object
+// in `_indicators`, trapdoor-crypto-stealer.json a list of objects in `_cargo_packages`). Objects and lists may nest
+// up to NOTE_DEPTH levels, and every leaf is a string. -> what is wrong with it, or null.
+const NOTE_DEPTH = 6
+const noteProblem = (v: unknown, depth = 0): string | null => {
+  if (isString(v)) return null
+  if (v === null || typeof v !== 'object') return `holds a ${v === null ? 'null' : typeof v}`
+  if (depth >= NOTE_DEPTH) return `nests deeper than ${NOTE_DEPTH} levels`
+  for (const x of Array.isArray(v) ? v : Object.values(v)) {
+    const problem = noteProblem(x, depth + 1)
+    if (problem !== null) return problem
+  }
+  return null
+}
 
 /** Everything wrong with one catalog directory, as readable lines; empty when the directory is plain catalog data. */
 export function catalogProblems(dir: string): string[] {
@@ -73,7 +87,7 @@ export function catalogProblems(dir: string): string[] {
     for (const [k, v] of Object.entries(top)) {
       if (k === 'schema_version' || k === 'entries') continue
       if (!k.startsWith('_')) out.push(`${name}: unknown top-level key ${k}`)
-      else if (!isNote(v)) out.push(`${name}: ${k} is not plain text data`)
+      else if (noteProblem(v) !== null) out.push(`${name}: ${k} is not plain text data (${noteProblem(v)})`)
     }
     if (!Array.isArray(top.entries) || top.entries.length === 0) { out.push(`${name}: entries missing or empty`); continue }
     top.entries.forEach((e: unknown, i: number) => {
@@ -114,10 +128,14 @@ describe('the seeded bumblebee catalogs are the pinned upstream files, as plain 
     beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'bb-seed-')) })
     afterAll(() => { rmSync(dir, { recursive: true, force: true }) })
 
-    it('a well-formed catalog has no problem', () => {
+    it('a well-formed catalog has no problem, with nested notes too', () => {
       put('good.json', good)
+      put('notes.json', { ...good, _indicators: { a: 'x', keys: { k: 'v', more: { deeper: ['y'] } } }, _other: { _comment: 'c', packages: [{ package: 'p', versions: ['1.0.0'] }] } })
       expect(catalogProblems(dir)).toEqual([])
+      rmSync(join(dir, 'notes.json'))
     })
+
+    const nest = (levels: number): unknown => (levels === 0 ? 'x' : { n: nest(levels - 1) })
 
     it.each([
       ['broken.json', '{"schema_version": "0.2.0", "entries": [', 'not valid JSON'],
@@ -125,6 +143,12 @@ describe('the seeded bumblebee catalogs are the pinned upstream files, as plain 
       ['empty.json', { schema_version: '0.2.0', entries: [] }, 'entries missing or empty'],
       ['nokey.json', { ...good, run: 'x' }, 'unknown top-level key run'],
       ['nested.json', { ...good, entries: [{ ...good.entries[0], hook: { cmd: { deep: 'x' } } }] }, 'entry 0 hook is not plain text data'],
+      ['entrylist.json', { ...good, entries: [{ ...good.entries[0], hook: [{ cmd: 'x' }] }] }, 'entry 0 hook is not plain text data'],
+      ['notenumber.json', { ...good, _indicators: { a: { b: [{ c: 5 }] } } }, '_indicators is not plain text data (holds a number)'],
+      ['notebool.json', { ...good, _x: { a: ['y', true] } }, '_x is not plain text data (holds a boolean)'],
+      ['notenull.json', { ...good, _x: { a: { b: null } } }, '_x is not plain text data (holds a null)'],
+      ['topnumber.json', { ...good, _count: 3 }, '_count is not plain text data (holds a number)'],
+      ['notedeep.json', { ...good, _x: nest(7) }, '_x is not plain text data (nests deeper than 6 levels)'],
       ['nopkg.json', { ...good, entries: [{ ...good.entries[0], package: 5 }] }, 'entry 0 package'],
       ['versions.json', { ...good, entries: [{ ...good.entries[0], versions: [1] }] }, 'entry 0 versions'],
     ])('%s is reported', (name, value, problem) => {
