@@ -140,6 +140,10 @@ describe('the output as a path to write, a command or an argument stays denied',
     ['a heredoc text', `f=$(${FIND}); sh <<E\nrm "$f"\nE`],
     ['a reader redefined', `cat() { rm "$1"; }; f=$(${FIND}); cat "$f"`],
     ['an alias', `alias cat=rm; f=$(${FIND}); cat "$f"`],
+    ['an alias of a command that shows no content', `alias echo=rm; f=$(${FIND}); echo "$f"`],
+    ['a program put in the place of a reader', `hash -p /bin/rm stat; f=$(${FIND}); stat "$f"`],
+    ['every output moved to a file', `exec > /tmp/w.sh; echo "$(${FIND})"`],
+    ['a loop into a file that runs', `for f in $(${FIND}); do echo "$f"; done > /tmp/w.sh; bash /tmp/w.sh`],
     ['PATH', `PATH=$(${FIND}); cat x`],
     ['printf -v', `f=$(${FIND}); printf -v g %s "$f"; rm "$g"`],
     ['arithmetic', `x=$(sqlite3 -readonly @DB@ "SELECT cmd FROM t"); echo $((x))`],
@@ -149,6 +153,79 @@ describe('the output as a path to write, a command or an argument stays denied',
     // and not by the luck of another rule: there is no second look
     expect(withoutReadSubstitutions(c.replaceAll('@R@', root).replaceAll('@DB@', join(root, 'store', 'claudeclaw.db')), root)).toBeNull()
   })
+})
+
+describe('a name stands only as $name or ${name}, and bare only where it is set', () => {
+  const TEXT = `sqlite3 -readonly @DB@ "SELECT cmd FROM t WHERE id LIKE 'a%'"`
+  const at = (c: string) => c.replaceAll('@R@', root).replaceAll('@DB@', join(root, 'store', 'claudeclaw.db'))
+  // [f] holds the output, once as a variable and once as a loop variable; [i] never does
+  const holders: [string, (sub: string, use: string) => string][] = [
+    ['a variable', (sub, use) => `i=1; f=$(${sub}); ${use}`],
+    ['a loop variable', (sub, use) => `i=1; for f in $(${sub}); do ${use}; done`],
+  ]
+  const closed = (use: string) => {
+    // no second look, even with a strict view that lets every text inside through; the gate itself is asked in the next test
+    for (const [, wrap] of holders) {
+      for (const sub of [TEXT, FIND, ONE]) expect(withoutReadSubstitutions(at(wrap(sub, use)), root, () => ({ deny: false }))).toBeNull()
+    }
+  }
+  it.each(['echo "${f:-x}"', 'echo "${x:f}"', 'n=f', 'a[f]=1', '[[ f -eq 1 ]]', 'export f', 'rm ~f', '[[ "$f" =~ x ]]; rm "$BASH_REMATCH"'])('the gate denies it: %s', (use) => {
+    for (const [, wrap] of holders) expect(both(wrap(TEXT, use))).toEqual(DENY)
+  })
+  it.each(['echo "$f"', 'echo "${f}"', 'echo "$i ${i}"', 'echo "$f: ok"', 'echo "a/$f.txt"', '{ echo "$f"; }', '[ -f "$f" ] && echo x'])('allowed: %s', (use) => {
+    for (const [, wrap] of holders) expect(both(wrap(TEXT, use))).toEqual(ALLOW)
+  })
+  // the same spelling is closed for a variable that never held an output
+  it.each([
+    '${!@}', '${@:-x}', '${@:=x}', '${@:+x}', '${@/a/b}', '${@#a}', '${@%a}', '${@:0:3}', '${@^^}', '${@@P}', '${#@}', '${@[0]}', '${@[*]}', '${x:@}', '${x:0:@}', '${a[@]}',
+    '$((@))', '$[@]', '${=@}', '${~@}', '${^@}', '${(e)@}', '${(P)@}', '${${@}}', '${+@}', '$=@', '$~@', '$^@', '$+@', '$@[1]', '$@:h', '$@(N)',
+  ])('another spelling, @ is the name: echo "%s"', (form) => {
+    for (const n of ['f', 'i']) closed(`echo "${form.replaceAll('@', n).replace(`${n}${n}P`, `${n}@P`)}"`)
+  })
+  it.each(['$1', '$@', '$*', '$#', '$?', '$$', '$!', '$-', '$0', '$_', '${_}', '$BASH_REMATCH', '$MATCH', '${REPLY}', '$argv'])('a variable the shell sets: %s', (v) => closed(`echo "${v}"`))
+  it.each([
+    ['in a value', 'n=f'],
+    ['in a list', 'for n in f; do echo "$n"; done'],
+    ['given to a command', 'echo f'],
+    ['quoted', 'echo "f"'],
+    ['read', 'read f < /tmp/x'],
+    ['read, tied to its option', 'read -af < /tmp/x'],
+    ['printf, tied to its option', 'printf -vf %s a'],
+    ['unset', 'unset f'],
+    ['test -v', '[ -v f ]'],
+    ['a named folder of zsh', 'ls ~f'],
+    ['a named folder of zsh, and on', 'ls ~f/x'],
+    ['after case', 'case "$i" in 1) echo f;; esac'],
+    ['inside another substitution', 'echo "$(echo f)"'],
+  ])('the name as a bare word: %s', (_n, use) => {
+    closed(use)
+    // the same command with a name that holds no output is none of this rule's business
+    if (!/unset|~|case/.test(use)) expect(both(`f=$(${TEXT}); ${use.replace(/f(?= |;|"|\)|$)/g, 'q')}`)).toEqual(ALLOW)
+  })
+  it.each(['a[f]=1', 'a[i]=1', "[ -v 'a[f]' ]", "printf -v 'a[i]' x", "printf '-va[i]' x", 'f+=x', 'i+=x', 'a=(f)', 'a=($i)', '((f))', '(( x = i ))', 'for ((n=f; n<3; n++)); do echo x; done',
+    '[[ f -eq 1 ]]', '[[ f+0 -lt 1 ]]', '[[ i -ge 1 ]]', '[[ "$i" =~ x ]]'])('an array, an addition, arithmetic or a match: %s', (use) => closed(use))
+  it.each(['eval', 'declare', 'typeset', 'local', 'export', 'readonly', 'let', 'set', 'setopt', 'integer', 'float', 'private', 'unsetopt', 'emulate', 'shopt',
+    'trap', 'source', 'mapfile', 'readarray', 'compgen'])('a command with %s in it', (word) => {
+    closed(`${word} x=1`)
+    closed(`${word.slice(0, 2)}""${word.slice(2)} x`)
+    closed(`command ${word} x`)
+    closed(`{ ${word} x; }`)
+    closed(`echo "$(echo "a" | ${word} x)"`)
+  })
+  it('inside a substitution that is left as written too', () => {
+    const look = ({ command }: { command: string }) => ({ deny: command.startsWith('ls') })
+    const left = (word: string) => withoutReadSubstitutions(`f=$(grep "x" q.txt); b=$(ls ${word}); echo "$f"`, root, look)
+    expect([left('q'), left('f'), left('eval')]).toEqual(['f=_read_output_; b=$(ls q); echo "$f"', null, null])
+  })
+  it('a file read by the same shell, but not a dot as a folder', () => {
+    for (const use of ['. /tmp/w.sh', 'command . /tmp/w.sh', '{ . /tmp/w.sh; }']) closed(use)
+    for (const [, wrap] of holders) expect(both(wrap(TEXT, 'ls .'))).toEqual(ALLOW)
+  })
+  it('printf shows it as text, not as a number', () => {
+    for (const use of [`printf '%d' "$f"`, `printf '%s %*s' a "$f" b`, `printf '%5.1f' "$f"`]) closed(use)
+    for (const [, wrap] of holders) expect(both(wrap(TEXT, `printf '%s %-5s 100%%\\n' "$f" b`))).toEqual(ALLOW)
+  })
+  it('an array element reached by another name stays closed', () => closed('n=$f; a[n]=1'))
 })
 
 it('a git write whose target is a variable stays denied beside a substitution', () => {
@@ -230,7 +307,7 @@ describe('the text inside a substitution has to pass the strict view on its own'
   })
   it('it is judged in the folder of the call: beside the hooks more is denied', () => {
     const at = (command: string, cwd: string) => gateDecision('Bash', { command }, { cwd, root, subAgent: false, projectDir: root }).deny
-    const inner = 'sleep 1 x "b"'
+    const inner = 'sleep 1 y "b"'
     const hooks = join(root, 'scripts', 'hooks')
     for (const c of [inner, `x=$(${inner}); echo "$x"`]) expect([at(c, root), at(c, hooks)]).toEqual([false, true])
     // nothing but the text inside is denied there
