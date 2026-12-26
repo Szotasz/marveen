@@ -120,7 +120,7 @@ describe('after a Codex agent\'s create', () => {
     const ids = ['codexLoginState', 'codexLoginDevice', 'codexLoginCancelBtn', 'codexLoginLogoutBtn', 'codexLoginLogoutHint', 'codexLoginUrl', 'codexLoginCode', 'codexLoginNext']
     const els: Record<string, El & { href: string }> = Object.fromEntries(ids.map(id => [id, { ...el(), href: '' }]))
     const href = APP.match(/function safeHref\(raw, \{ relative = false \} = \{\}\) \{[\s\S]*?\n\}/)
-    const run = new Function('document', 't', `${href![0]}; ${fnSource('function renderCodexLogin(st) {')}; return renderCodexLogin`)({ getElementById: (id: string) => els[id] }, (k: string) => k)
+    const run = new Function('document', 't', `${href![0]}; const renderCodexLoginCode = () => {}; ${fnSource('function renderCodexLogin(st) {')}; return renderCodexLogin`)({ getElementById: (id: string) => els[id] }, (k: string) => k)
     run({ loggedIn: false, device: null })
     expect(els.codexLoginNext.hidden).toBe(false)
     run({ loggedIn: true, device: null })
