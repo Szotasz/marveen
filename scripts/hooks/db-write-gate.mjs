@@ -6458,8 +6458,15 @@ export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
 //     name one: over a hidden name, below store/, or with a folder left open;
 //   - outside: every command that takes the output, or a variable or a loop variable that got it, is one of the kinds in
 //     takesOutput. As a path to write, a command, a script's argument or the text of a redirect it gives null, and so
-//     does any pipe into a program that is no reader.
+//     does any pipe into a program that is no reader;
+//   - as the name of a file whose content is shown, the output has to be a known one: an unknown name may be a secret's.
+//     Known are only a find for one whole plain file name, and the numbers of seq (READ_KNOWN).
+// A $'...' word can spell any name, so a command with one gets no second look.
 const READ_OUTPUT = '_read_output_'
+const READ_KNOWN = `${READ_OUTPUT}known_`
+const UNKNOWN_OUTPUT_RX = new RegExp(`${READ_OUTPUT}(?!known_)`)
+const ANSI_WORD_RX = /\$'/
+const EMPTY_LINE_RX = /(?<=\s)'\^\$'(?=[\s)])/g // the pattern of `grep -v '^$'`
 const READ_SUBST_RX = /\$\((?!\()((?:'[^'\n]*'|"(?:(?!\$\()[^"`\\\n])*"|2>&1|[^()'"`\\#\n;&])*)\)/g
 const SECRET_FILE_RX = /\.env\b|token|credential|secret|passw|vault|\.ssh\b|\.gnupg\b|\.aws\b|\.key\b|\.pem\b|\bid_(?:rsa|ed25519)\b/i
 // Readers with no option that writes or runs, so an unknown word may stand among their arguments.
@@ -6492,10 +6499,40 @@ function onlyReads(inner, root) {
       || (isReadOnlyFsCommand(words, name) && !words.some(unknownWord))
   })
 }
+// Is this the output of a find for one whole file name, or of seq? Then it can name no secret.
+function givesKnownName(inner) {
+  const [first, ...rest] = shellSegments(inner, { surface: 'security', projectRoot: INSTALL_ROOT }) ?? []
+  const words = first && shellWords(first.own)
+  if (!words?.length || words.some(unknownWord)) return false
+  const values = words.map((w) => w.value)
+  if (!rest.every((s) => /^\s*(?:head|tail)(?:\s+-(?:n\s*)?\d+)?\s*$|^\s*sort\s*$/.test(s.own))) return false
+  if (values[0] === 'seq') return values.slice(1).every((v) => /^\d+$/.test(v))
+  const names = values.filter((_v, i) => /^-i?name$/.test(values[i - 1]))
+  return values[0] === 'find' && names.length === 1 && /^[\w-]+(?:\.[\w-]+)+$/.test(names[0]) && !SECRET_NAME_RX.test(names[0])
+    && !values.some((v) => /^(?:-o|-or|,|!|-not|-printf|-ls|\\?[()])$/.test(v))
+}
+// Readers that show no content of a file they are given: its name, its size, a checksum.
+const NAME_READERS = new Set(['echo', 'printf', 'ls', 'stat', 'readlink', 'realpath', 'basename', 'dirname', 'du', 'seq', 'sleep', 'wc',
+  'sha256sum', 'sha1sum', 'md5sum'])
+// but with a list of names or of checksums to read, their errors quote its lines
+const readsList = (words, name) => words.some((w) => (/sum$/.test(name) ? /^-\w*c|^--c/ : /^--f|^--exclude-f|^-\w*X/).test(w.value))
+// Does this command show the content of a file named by an unknown output? unknown(text): does the text hold one?
+function showsUnknownFile(own, unknown) {
+  if (!unknown(own)) return false
+  if (own.replace(/'[^']*'/g, '').split('<').slice(1).some(unknown)) return true
+  const words = shellWords(own)
+  if (!words?.length) return true
+  const name = commandName(words)
+  if (!OUTPUT_READERS.has(name) || (NAME_READERS.has(name) && !readsList(words, name))) return false
+  // the text grep looks for is no file, if it is one quoted word
+  const pattern = /^[ef]?grep$/.test(name) && !words.some((w) => /^-\w*[ef]|^--(?:file|regexp)/.test(w.value))
+    ? words.findIndex((w, i) => i > 0 && !w.value.startsWith('-')) : -1
+  return words.some((w, i) => i > 0 && unknown(w.value) && !(i === pattern && own.includes(`"${w.value}"`)))
+}
 const everyLive = (text) => liveSubstitutions(text).flatMap((inner) => [inner, ...everyLive(inner)])
 // May this command take the output? [own] holds it, or a variable that did.
 function takesOutput(own) {
-  if (/^case\s+"?(?:\$\w+|\$\{\w+\}|_read_output_)"?\s+in(?:\s[^$`]*)?$/.test(own)) return true
+  if (/^case\s+"?(?:\$\w+|\$\{\w+\}|_read_output_(?:known_)?)"?\s+in(?:\s[^$`]*)?$/.test(own)) return true
   const words = shellWords(own)
   if (!words?.length || !filesOnly(words) || /\$\{\w+(?:\[|:?=)/.test(own)) return false
   const loop = /^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own)
@@ -6513,14 +6550,18 @@ function takesOutput(own) {
 }
 export function withoutReadSubstitutions(command, root = INSTALL_ROOT) {
   const cmd = String(command ?? '')
-  if (!cmd.includes('$(') || cmd.includes(READ_OUTPUT)) return null
+  if (!cmd.includes('$(') || cmd.includes(READ_OUTPUT) || ANSI_WORD_RX.test(cmd.replace(EMPTY_LINE_RX, ''))) return null
   let text = cmd
+  const inners = []
   for (let depth = 0, before = ''; depth < 4 && text !== before; depth++) {
     before = text
     const live = everyLive(before)
     // read only where every place it stands is a live one: the same signs inside quotes are no substitution
-    text = before.replace(READ_SUBST_RX, (full, inner) =>
-      (live.filter((x) => x === inner).length === before.split(full).length - 1 && onlyReads(inner, root) ? READ_OUTPUT : full))
+    text = before.replace(READ_SUBST_RX, (full, inner) => {
+      if (live.filter((x) => x === inner).length !== before.split(full).length - 1 || !onlyReads(inner, root)) return full
+      inners.push(inner)
+      return givesKnownName(inner) ? READ_KNOWN : READ_OUTPUT
+    })
   }
   if (text === cmd) return null
   const segs = shellSegments(text, { surface: 'security', projectRoot: root })?.map((s) => ({ ...s, own: s.own.replace(COMPARE_LEAD_RX, '') }))
@@ -6532,15 +6573,28 @@ export function withoutReadSubstitutions(command, root = INSTALL_ROOT) {
     if (/^for\s/.test(own) || ASSIGN_RX.test(words[0].value)) return words.some((w) => maySecret(w.value.replace(/^\w+=/, '')))
     return words[0].value === 'cd' && /(?:^|\/)(?:store|\.[\w-]+)\/?$/.test(words[1]?.value ?? '')
   })) return null
-  const names = new Set()
-  const holds = (s) => s.includes(READ_OUTPUT) || [...names].some((n) => new RegExp(`\\$(?:\\{[#!]?)?${n}(?!\\w)`).test(s))
-  for (let size = -1; size !== names.size;) {
-    size = names.size
-    for (const { own } of segs) {
-      const name = holds(own) && (/^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own) ?? ASSIGN_RX.exec(own))?.[1]
-      if (name) names.add(name)
+  const namesIn = (names, s) => [...names].some((n) => new RegExp(`\\$(?:\\{[#!]?)?${n}(?!\\w)`).test(s))
+  // the variables and loop variables that got it, from one to the next
+  const spread = (names, held) => {
+    for (let size = -1; size !== names.size;) {
+      size = names.size
+      for (const { own } of segs) {
+        const name = held(own) && (/^for\s+([A-Za-z_]\w*)\s+in\s/.exec(own) ?? ASSIGN_RX.exec(own))?.[1]
+        if (name) names.add(name)
+      }
     }
   }
+  const names = new Set()
+  const holds = (s) => s.includes(READ_OUTPUT) || namesIn(names, s)
+  spread(names, holds)
+  const unknownNames = new Set()
+  // a part cut out of a known name is not known any more, nor is a step on from it: ${f%.md}, $f/../.env
+  const unknown = (s) => UNKNOWN_OUTPUT_RX.test(s) || namesIn(unknownNames, s) || (/\$\{\w+[^\w}]|\/\.|\.\.["']/.test(s) && holds(s))
+  spread(unknownNames, unknown)
+  if (segs.some(({ own }) => showsUnknownFile(own, unknown))) return null
+  // a substitution left as written does more than the list allows, or is a `$(<file)`
+  if (everyLive(text).some(holds)) return null
+  if (inners.some((inner) => shellSegments(inner, { surface: 'security', projectRoot: root }).some(({ own }) => showsUnknownFile(own, unknown)))) return null
   const ok = segs.every(({ own, bodies }, i) => {
     // a function or an alias can take a reader's name, exec moves the output, $_ and ${!x} reach it by another name
     if (/\(\)|>\(|\$\(\(|\$\[|^\(\(|\$\{?_(?!\w)|\$\{!/.test(own) || /^(?:function|alias|exec|enable|hash|coproc)\b/.test(own)) return false

@@ -37,6 +37,7 @@ const both = (command: string) => {
 const ALLOW = [false, false]
 const DENY = [true, true]
 const Q = `sqlite3 -readonly @DB@ "SELECT id FROM kanban_cards WHERE id LIKE '43da%'"`
+const ONE = `find @R@/.claude @R@/scripts -maxdepth 3 -name SKILL.md 2>/dev/null | head -1`
 const FIND = `find @R@/.claude @R@/scripts -maxdepth 3 -name 'settings*' 2>/dev/null | head -1`
 
 describe('a substitution that only reads, shown, compared or read from', () => {
@@ -46,10 +47,66 @@ describe('a substitution that only reads, shown, compared or read from', () => {
     ['a card id for the API helper', `id=$(${Q}); bash scripts/marveen-api.sh kanban-comment "$id" samu note.txt`],
     ['a wait loop', `for i in $(seq 1 24); do n=$(${Q}); [ "$n" = 0 ] && break; sleep 5; done; echo "$n"`],
     ['a case', `r=$(${Q}); case "$r" in done|failed) break;; esac; echo "$r"`],
-    ['a file found, then read', `f=$(${FIND}); echo "$f"; grep -n -i menu "$f" | head -30`],
-    ['nested readers', `f=$(${FIND}); g=$(echo "$f" | grep -v node_modules); cat "$g"`],
-    ['a loop over found files', `for f in $(${FIND}); do echo "$f"; [ -f "$f" ] && cat "$f"; done`],
+    ['a file found by its whole name, then read', `f=$(${ONE}); echo "$f"; grep -n -i menu "$f" | head -30`],
+    ['nested readers', `f=$(${FIND}); g=$(echo "$f" | grep -v node_modules); echo "$g"`],
+    ['a loop over found files', `for f in $(${ONE}); do echo "$f"; [ -f "$f" ] && cat "$f"; done`],
+    ['found files listed', `for f in $(${FIND}); do echo "$f"; ls -l "$f"; stat "$f"; wc -c "$f"; done`],
+    ['numbered files', `for i in $(seq 1 3); do cat "/tmp/w/$i.txt"; done; echo "$(${Q})"`],
+    ['the text grep looks for', `id=$(${Q}); grep -n "$id" /tmp/w.txt`],
+    ['empty lines left out', `echo "$(${Q})"; cat /tmp/w.txt | grep -v '^$' | tail -3`],
   ])('%s', (_n, c) => expect(both(c)).toEqual(ALLOW))
+})
+
+describe('a file with an unknown name is not shown', () => {
+  const LS = 'ls -a @R@/store'
+  it.each([
+    ['a listing in a loop', `for f in $(${LS}); do cat @R@/store/$f; done`],
+    ['the same, quoted and filtered', `for f in $(${LS} | grep dash); do cat "@R@/store/$f"; done`],
+    ['the same, inside a substitution', `for f in $(${LS}); do echo "$(cat @R@/store/$f)"; done`],
+    ['in a variable first', `f=$(${LS} | grep "dash"); x=$(cat "@R@/store/$f"); echo "$x"`],
+    ['a second variable', `f=$(${LS} | grep "dash"); g=@R@/store/$f; head -c 99 "$g"`],
+    ['with no variable', `cat "@R@/store/$(${LS} | grep "dash")"`],
+    ['read through a redirect', `f=$(${LS} | grep "dash"); cat < "@R@/store/$f"`],
+    ['read by $(<file)', `f=$(${LS} | grep "dash"); echo "$(<@R@/store/$f)"`],
+    ['as a list of names', `f=$(${LS} | grep "dash"); wc --files0-from="@R@/store/$f"`],
+    ['as a list of checksums', `f=$(${LS} | grep "dash"); sha256sum -c "@R@/store/$f"`],
+    ['by grep', `f=$(${LS} | grep "dash"); grep -n "" "@R@/store/$f"`],
+    ['by grep, an unquoted pattern', `f=$(${LS} | grep "dash"); grep $f /tmp/w.txt`],
+    ['by grep -f', `f=$(${LS} | grep "dash"); grep -f "$f" /tmp/w.txt`],
+    ['by diff', `f=$(${LS} | grep "dash"); diff /dev/null "$f"`],
+    ['find with a pattern', `for f in $(find . -maxdepth 1 -name ".e*"); do cat "$f"; done; ls "@R@/.claude"`],
+    ['found by a pattern', `f=$(${FIND}); cat "$f"`],
+    ['find with a second name', `f=$(find @R@/.claude -name SKILL.md -o -print | tail -1); cat "$f"`],
+    ['find with all but one name', `f=$(find @R@/.claude ! -name SKILL.md | tail -1); cat "$f"`],
+    ['find by its folder only', `f=$(find @R@/.claude -path "*x*" | tail -1); cat "$f"`],
+    ['a name spelled by echo', `f=$(echo "fnv" | tr "f" "e"); cat ".$f"; ls "$(${FIND})"`],
+    ['a known name, changed', `f=$(${ONE}); cat "\${f%SKILL.md}x"`],
+    ['a known name, and a step on from it', `f=$(${ONE}); cat "$f/../../../.en"v`],
+    ['the same through a variable', `f=$(${ONE}); g="$f/../../../.en"v; cat "$g"`],
+    ['a known name, changed in the same pipe', `f=$(${ONE} | tr "S" "s"); cat "$f"`],
+    ['a known name, changed in a substitution', `f=$(${ONE}); g=$(echo "$f" | tr "S" "s"); cat "$g"`],
+    ['files found by their text', `f=$(grep -rl "x" @R@/.claude | head -1); cat "$f"`],
+  ])('%s', (_n, c) => {
+    expect(both(c)).toEqual(DENY)
+    expect(withoutReadSubstitutions(c.replaceAll('@R@', root).replaceAll('@DB@', join(root, 'store', 'claudeclaw.db')), root)).toBeNull()
+  })
+})
+
+describe("a $'...' word can spell a secret's name", () => {
+  it.each([
+    [`echo "$(cat $'store/.dashboard-to\\x6ben')"`],
+    [`echo "$(cat < $'store/.dashboard-to\\x6ben')"`],
+    [`x=$(cat $'.e\\x6ev'); echo "$x"`],
+    [`x=$(grep a $'.e\\x6ev'); echo "$x"`],
+    [`x=$(cat .e$'\\x6e'v); echo "$x"`],
+    [`f=$'.e\\x6ev'; x=$(cat "$f"); echo "$x"`],
+    [`x=$(grep -v '^$' $'.e\\x6ev'); echo "$x"`],
+    [`x=$(grep 'a ' $'.e\\x6ev'); echo "$x"`],
+  ])('%s', (c) => {
+    // the main agent may read these files on the strict view too
+    expect(both(c)).toEqual([false, true])
+    expect(withoutReadSubstitutions(c, root)).toBeNull()
+  })
 })
 
 describe('the output as a path to write, a command or an argument stays denied', () => {
