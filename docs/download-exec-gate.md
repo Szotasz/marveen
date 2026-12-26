@@ -73,3 +73,31 @@ so the quoted words are read as shell text again. Write the search as a call of 
 What the exception changes is one reading: these quoted words are not judged as a command. Every other rule still
 sees the call and its words (a recorded download path in the query is still a path next to `bash`). Other verbs are
 not covered: their text comes from a file (for `memory-save`, the keywords too with `--keywords-file`).
+
+## A text another shell runs (QUOTEDSUBST1226)
+
+A quoted word behind a shell, `eval`, `trap` or a wrapper that runs text (`sh -c '<text>'`, `xargs sh -c`, `find -exec
+sh -c`, a heredoc fed to a shell) is judged as the text the shell hands on. Three shapes were not, and each ran an
+install unjudged (measured 2026-12-26):
+
+```bash
+sh -c 'echo $(npm install claude)'     # a `$(...)` inside single quotes: nothing here, a command in the next shell
+sh -c "echo \$(npm install claude)"    # an escaped `\$` inside double quotes is a live `$` in the next shell
+bash -c $'npm install claude'          # ANSI-C quoting: the word was read as a command named `$npm`
+```
+
+All three are denied now, in every nesting the gate reads (`zsh -c`, `dash -c`, `<(...)`, a shell in a shell, a
+heredoc with a quoted or a plain word). A `$'...'` word is read with its escapes decoded (`\x6e`, `\156`, `n`,
+`\n`, `\t`), as bash and as zsh hand it on, also as the command word itself (`$'npx' -y <pkg>`). The reader is the
+install-file gate's (`ansiCReadings`, see `docs/db-write-gate.md`).
+
+What still passes, because it runs nothing: the same text as an argument of a plain program (`echo`, `grep`, `git
+commit -m`, `python3 -c`), a heredoc written to a file, and a harmless substitution (`sh -c 'echo $(date)'`).
+
+Two limits:
+
+- A `$'...'` or `$"..."` the reader cannot resolve is denied whatever it names, since it can spell any name: a
+  backslash before the `$` (`"... \$'x' ..."`), a backslash-newline between the `$` and the quote, a quote that does
+  not close. The install-file gate denies the same commands.
+- A text handed on through a variable is not read (`T='npm install claude'; sh -c "$T"`, `eval "$T"`): the value of
+  a variable is read as a command word only. This was so before, and it is no substitution form.

@@ -108,11 +108,16 @@
 // 48136), and a `$` among a closed env's words denies. The gate follows no order or scope (a subshell, an assignment
 // after the use, unset, declare, read, printf -v), so the value only ADDS a denial: the command is also judged as
 // written (Samu R1 on #3710). Such a word that names a shell or eval has its text read as that shell's
-// (`S=bash; $S -c '...'`), also when that text sets the next such word (Samu R1 on #3711). Not read: a `\$` escaped
-// inside a double-quoted text, which is read as a blank (`sh -c "T=npx; \$T -y <pkg>"`, Samu N5 on #3711); a variable behind xargs (`echo <pkg> | xargs $T -y`), and a value with blanks that bash splits into words (`T="npx -y"; $T
-// <pkg>`, Samu R2). The other ways to name a command pass (Samu 48247): a loop variable, a
+// (`S=bash; $S -c '...'`), also when that text sets the next such word (Samu R1 on #3711). A `\$` escaped inside a
+// double-quoted text is read as the live `$` the shell hands on (`sh -c "T=npx; \$T -y <pkg>"`, QUOTEDSUBST1226; it
+// was read as a blank, Samu N5 on #3711). Not read: a variable behind xargs (`echo <pkg> | xargs $T -y`), a value
+// with blanks that bash splits into words (`T="npx -y"; $T <pkg>`, Samu R2), and a text handed on through a variable
+// (`T='<text>'; sh -c "$T"`, `eval "$T"`: measured 2026-12-26, the value of a variable is read only as a command word).
+// The other ways to name a command pass (Samu 48247): a loop variable, a
 // variable assigned twice, a default (`${E:-env}`), a part of a word (`${E}v`, `e$X`), an array, declare, typeset, read,
-// a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
+// a substitution, an alias, a glob in the command word (`/usr/bin/en?`) and zsh's `=env`. A `$'...'` word is read as the
+// word the shell makes of it, escapes decoded (QUOTEDSUBST1226: `bash -c $'npm install x'`, `$'\x6epx' -y <pkg>`).
+// A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies, and so does a decision that is not made within DECISION_DEADLINE_MS.
@@ -125,6 +130,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
+import { ansiCReadings } from './db-write-gate.mjs'
 import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, everyReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments, substitutionReading } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -1897,13 +1903,48 @@ function plainAssignments(text, skip = [], braces = false) {
   return found ? out.join('') : null
 }
 
+// QUOTEDSUBST1226: keeps every substitution as written in shellSegments (its markers are for its own gate's words)
+const KEEP_SUBST = Object.freeze({ keepSubst: () => true })
+// The `\$` and `` \` `` that liftSubstitutions blanked (inside double quotes and an unquoted heredoc body), or null
+// when it blanked none. The shell hands such a text on with a live `$` or backtick in it. -> { written: the stripped
+// text with the escapes written back, handed: the same with the backslash dropped, as it is handed on, at: where }.
+function revealedEscapes(text, stripped) {
+  if (stripped.length !== text.length || !/\\[$`]/.test(text)) return null
+  const written = stripped.split('')
+  const handed = stripped.split('')
+  const at = []
+  for (let k = 0; k + 1 < text.length; k++) {
+    if (text[k] !== '\\') continue
+    if ((text[k + 1] === '$' || text[k + 1] === '`') && stripped[k] === ' ' && stripped[k + 1] === ' ') {
+      written[k] = '\\'; written[k + 1] = text[k + 1]; handed[k + 1] = text[k + 1]; at.push(k)
+    }
+    k++
+  }
+  return at.length ? { written: written.join(''), handed: handed.join(''), at } : null
+}
+// QUOTEDSUBST1226: a `$'...'` word (ANSI-C quoting) and bash's `$"..."` are rewritten by the shell before anything
+// runs, and shellWords knows neither: it left the `$` on the word, so `bash -c $'npm install x'` was read as a command
+// named `$npm` (measured 2026-12-26). The text is therefore read again as bash and as zsh hand it on, each span decoded
+// (\n, \t, \xHH, \NNN, \uHHHH, \cX ...) and written as a plain quoted word. The reader is the install-file gate's
+// (ansiCReadings, DBGATEANSIC1212: measured against bash 3.2 and zsh 5.9; it follows quotes, comments, substitutions
+// and heredoc bodies). A span it cannot resolve (a `\$'`, a backslash-newline between the `$` and the quote, a quoting
+// that does not close) is noted, and denies a command that nothing else denies (the other reason, when there is one,
+// says more): a later shell may still read the span, and it can spell any name.
+const UNREADABLE_QUOTE_MSG = "the command holds a $'...' or $\"...\" word this gate cannot resolve (a backslash before the `$`, or a quote that does not close). Write that word in plain quotes."
+function ansiQuoteReadings(text, notes) {
+  const r = ansiCReadings(text)
+  if (r === 'undecidable') notes.unreadableQuote = true
+  return Array.isArray(r) ? r : []
+}
+
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
 // cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
 // Each segment carries zsh: whether zsh reads its text (the command itself, and what it hands on unless the
 // command is another shell), since only zsh reads glob qualifiers (F13).
 // data (SEARCHARGDATA1226): { command, words } of an own memory-search call; its quoted words are no text.
-function textsOf(command, cmdVars = null, data = null) {
+// notes (QUOTEDSUBST1226): unreadableQuote is set on it when a text holds a $'...' or $"..." that cannot be resolved.
+function textsOf(command, cmdVars = null, data = null, notes = {}) {
   const queue = [{ text: String(command ?? ''), depth: 0, zsh: true }]
   const seen = new Set()
   const out = []
@@ -1917,6 +1958,8 @@ function textsOf(command, cmdVars = null, data = null) {
     seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
     if (depth > 0 && !arith) for (const r of heredocReadings(text)) queue.push({ text: r, depth, zsh })
+    // QUOTEDSUBST1226: the same text with its $'...' words written as the plain words the shell makes of them
+    if (!arith) for (const r of ansiQuoteReadings(text, notes)) queue.push({ text: r, depth, zsh })
     const lift = liftSubstitutions(text)
     lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
@@ -1942,39 +1985,68 @@ function textsOf(command, cmdVars = null, data = null) {
     for (const d of defs) {
       queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere(d.bodyStart) })
     }
-    const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
-    for (const p of cmdVars ? parsed : []) {
-      const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
-      if (m && typeof cmdVars[m[1]] === 'string') p.cmd = lc(basename(cmdVars[m[1]]))
-    }
-    const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
-    const pipedZsh = parsed.some((p) => /^zsh5?$/.test(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
-    for (const p of parsed) {
-      // a body p hands on is read by zsh when p is zsh, or p runs in zsh and is no other shell
-      const shellOf = [p.cmd, lc(basename(p.words[0] ?? ''))].find((c) => SHELLS.has(c))
-      const hands = shellOf === undefined ? zsh : /^zsh5?$/.test(shellOf)
-      // a quoted word is shell text zsh reads when p is zsh, a zsh reads it from the pipe, or p is a text runner:
-      // eval or trap in a zsh text, another (su, tmux, xargs, ...) through a shell that may be zsh. A plain program
-      // behind a wrapper (`timeout 110 q.sh "select max(x)"`) takes it as an argument.
-      const wordsZsh = shellOf !== undefined ? hands
-        : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (['eval', 'trap', 'emulate'].includes(p.cmd) ? zsh : true))
-      if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
-      // a shell behind a wrapper that find starts (`find -exec xargs sh -c '<text>'`); xargs itself takes no text
-      for (const q of p.cmd === 'find' ? innerCommands(p) : []) {
-        if (q.cmd === 'xargs' || !SHELL_TEXT_CMDS.has(q.cmd)) continue
-        for (const w of q.args) if (/\s/.test(w) && w !== XARGS_INPUT) queue.push({ text: w, depth: depth + 1, zsh: true })
+    const partsOf = (list) => {
+      const parts = list.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
+      for (const p of cmdVars ? parts : []) {
+        const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
+        if (m && typeof cmdVars[m[1]] === 'string') p.cmd = lc(basename(cmdVars[m[1]]))
       }
-      if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
-        // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
-        // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
-        const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
-        // only in the command as it was written, where it is the one segment, and only the words read from it
-        const dataCall = data !== null && depth === 0 && text === data.command && parsed.length === 1 && p.cmd === 'bash'
-        for (const w of p.words) {
-          if (!/\s/.test(w)) continue
-          if (dataCall && data.words.has(w)) continue
-          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wordsZsh })
+      return parts
+    }
+    // The texts a text's segments hand on: a shell's heredoc bodies, and the quoted words of a command that runs text.
+    const handOn = (parsed) => {
+      const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
+      const pipedZsh = parsed.some((p) => /^zsh5?$/.test(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
+      for (const p of parsed) {
+        // a body p hands on is read by zsh when p is zsh, or p runs in zsh and is no other shell
+        const shellOf = [p.cmd, lc(basename(p.words[0] ?? ''))].find((c) => SHELLS.has(c))
+        const hands = shellOf === undefined ? zsh : /^zsh5?$/.test(shellOf)
+        // a quoted word is shell text zsh reads when p is zsh, a zsh reads it from the pipe, or p is a text runner:
+        // eval or trap in a zsh text, another (su, tmux, xargs, ...) through a shell that may be zsh. A plain program
+        // behind a wrapper (`timeout 110 q.sh "select max(x)"`) takes it as an argument.
+        const wordsZsh = shellOf !== undefined ? hands
+          : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (['eval', 'trap', 'emulate'].includes(p.cmd) ? zsh : true))
+        if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
+        // a shell behind a wrapper that find starts (`find -exec xargs sh -c '<text>'`); xargs itself takes no text
+        for (const q of p.cmd === 'find' ? innerCommands(p) : []) {
+          if (q.cmd === 'xargs' || !SHELL_TEXT_CMDS.has(q.cmd)) continue
+          for (const w of q.args) if (/\s/.test(w) && w !== XARGS_INPUT) queue.push({ text: w, depth: depth + 1, zsh: true })
         }
+        if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
+          // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
+          // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
+          const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
+          // only in the command as it was written, where it is the one segment, and only the words read from it
+          const dataCall = data !== null && depth === 0 && text === data.command && parsed.length === 1 && p.cmd === 'bash'
+          for (const w of p.words) {
+            if (!/\s/.test(w)) continue
+            if (dataCall && data.words.has(w)) continue
+            queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wordsZsh })
+          }
+        }
+      }
+    }
+    const parsed = partsOf(segs)
+    handOn(parsed)
+    // QUOTEDSUBST1226: what a word hands on is the word as the shell passes it, and the reading above loses two parts
+    // of it. shellSegments writes a flat `$(cmd)` as an opaque marker wherever it stands, also inside single quotes
+    // and a quoted heredoc body, where this shell runs nothing and the next one runs it (`sh -c 'echo $(cmd)'`:
+    // measured 2026-12-26, the inner command was never judged). And liftSubstitutions blanks an escaped `\$` or
+    // `` \` `` inside double quotes, which the shell hands on as a live `$` (`sh -c "echo \$(cmd)"`). So the segments
+    // are read twice more, with the substitutions kept and with the escapes back, and only for what they hand on:
+    // these readings add texts to judge and take none away, and the segments judged as this text's own stay as before.
+    const escaped = revealedEscapes(text, lift.stripped)
+    for (const kept of [read.includes('$(') || read.includes('`') ? read : null, escaped === null ? null : caseBranches(zsh ? markGroupBars(escaped.written) : escaped.written, hereAt)]) {
+      if (kept === null) continue
+      const again = shellSegments(kept, KEEP_SUBST)
+      handOn(partsOf((again
+        ? again.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
+        : splitSegments(kept).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))).flatMap(cutArrayLiterals)))
+    }
+    // an unquoted heredoc body with such an escape, next to a segment that feeds a body to a shell: the body as handed on
+    if (escaped !== null && parsed.some((p) => p.bodies.length && (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.'))) {
+      for (const [a, z] of hereAt) {
+        if (escaped.at.some((k) => k >= a && k < z)) queue.push({ text: escaped.handed.slice(a, z), depth: depth + 1, zsh })
       }
     }
     for (const d of defs) if (d.name) out.funcs.add(d.name)
@@ -2474,7 +2546,11 @@ function decideByValue(command, cwd, opts) {
 }
 
 function decideOnce(command, cwd, opts, readVarCmd, info) {
-  try { return judgeOnce(command, cwd, opts, readVarCmd, info) } catch (e) {
+  try {
+    const v = judgeOnce(command, cwd, opts, readVarCmd, info)
+    // QUOTEDSUBST1226: a quoting no reading resolved denies what would pass; a denial keeps its own reason
+    return v.allow && info.unreadableQuote ? deny(UNREADABLE_QUOTE_MSG) : v
+  } catch (e) {
     if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (workspace words in a row). Run the last one in a call of its own.')
     if (!(e instanceof TooManyValues)) throw e
     return deny(`a name or a word of the command stands for more values than the gate reads (${MAX_VALUES}): loops, brace groups or \`+=\` that multiply. Write the paths out, or split the command.`)
@@ -2490,8 +2566,10 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const ledger = opts.ledger ?? readLedger()
   const here = typeof cwd === 'string' && cwd.startsWith('/') ? cwd : process.cwd()
   let texts
-  try { texts = textsOf(command, null, opts.searchData ?? null) } catch (e) {
+  try { texts = textsOf(command, null, opts.searchData ?? null, info) } catch (e) {
     if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
+    // QUOTEDSUBST1226: no pass for "names nothing" here, since such a quoting can spell any name (`$'\x6epm'`)
+    if (info.unreadableQuote) return deny(UNREADABLE_QUOTE_MSG)
     // Samu N6 (#3694): an unreadable command passes only when it names nothing this gate judges
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     return { allow: true, record: [] }
@@ -2515,7 +2593,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
       if (!fresh.length) break
       if (round >= MAX_DEPTH) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
       for (const [n, v] of fresh) byName[n] = v
-      try { texts = textsOf(command, byName, opts.searchData ?? null) } catch (e) {
+      try { texts = textsOf(command, byName, opts.searchData ?? null, info) } catch (e) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }
