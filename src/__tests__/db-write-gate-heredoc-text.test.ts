@@ -188,3 +188,16 @@ describe('python code that opens a database gets no second look', () => {
     for (const m of ['apsw', 'dbm', 'shelve', '_sqlite3']) expect(withoutHeredocSigns(code(`import ${m}\nprint('a * b')`, API), root)).toBeNull()
   })
 })
+
+// GATEFALSEDENY1224: the path of a `file:` address ends at its `?`, so the signs inside an address stay as they are
+describe('a file: address in a body is found as the path it names', () => {
+  const mention = (address: string) => code(`t = "count(*) ${address}"\nopen('/tmp/w/note.txt', 'w').write(t)`, API)
+  it.each([
+    'file:@R@/.claude/settings.json', 'file:@R@/.claude/settings.json?mode=rw', 'FILE:@R@/.claude/settings.json?mode=rw',
+    'file://localhost@R@/.claude/settings.json?a=1', 'file:@R@/.claude/settings.json?a=*', 'file:@R@/.claude/settings.json?a=[1]',
+  ])('%s', (address) => expect(both(mention(address))).toEqual(DENY))
+  it('an address that names no protected file changes nothing', () => {
+    expect(both(mention('file:/tmp/w/x.db?mode=ro'))).toEqual(ALLOW)
+    expect(both(mention('see the file: is it * or ?'))).toEqual(ALLOW)
+  })
+})
