@@ -1,0 +1,122 @@
+// GATEHEREDOCTEXT1226: a heredoc body with a quoted tag is text. A `*` or a `).` in it denied the whole command as soon
+// as another part of the command ran a script. The decision function only reads: nothing runs here.
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision, withoutHeredocSigns } from '../../scripts/hooks/db-write-gate.mjs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+let base: string
+let root: string
+let agent: string
+let savedHome: string | undefined
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'heredoc-text-')))
+  root = join(base, 'a', 'Install')
+  agent = join(root, 'agents', 'samu')
+  for (const d of [join(agent, '.claude-config'), join(root, 'store'), join(root, '.claude'), join(root, 'scripts', 'hooks'), join(base, 'home', '.claude')]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(root, 'store', 'autonomy-config.json'), '{}')
+  writeFileSync(join(root, '.claude', 'settings.json'), '{}')
+  savedHome = process.env.HOME
+  process.env.HOME = join(base, 'home')
+})
+afterEach(() => {
+  if (savedHome === undefined) delete process.env.HOME
+  else process.env.HOME = savedHome
+  rmSync(base, { recursive: true, force: true })
+})
+
+// the main agent in the install root, and a sub-agent in the same place: `.` holds protected paths for both
+const both = (command: string) => {
+  const c = command.replaceAll('@R@', root)
+  return [
+    gateDecision('Bash', { command: c }, { cwd: root, root, subAgent: false, projectDir: root }).deny,
+    gateDecision('Bash', { command: c }, { cwd: root, root, subAgent: true, projectDir: agent, configDir: join(agent, '.claude-config') }).deny,
+  ]
+}
+const ALLOW = [false, false]
+const DENY = [true, true]
+const API = 'bash scripts/marveen-api.sh message-close 12 --no-notify'
+const NOTE = '** Done ** (see the list). * one\n* two (x).'
+const text = (tail: string, body = NOTE, file = '/tmp/w/note.txt') => `cat > ${file} <<'E'\n${body}\nE\n${tail}`
+const code = (body: string, tail: string, head = 'python3 -I - ') => `${head}<<'E'\n${body}\nE\n${tail}`
+const EDIT = `p = '/tmp/w/HANDOFF.md'\nt = open(p).read()\nopen(p, 'w').write(t.replace('* old ** (a).', '* new ** (b).'))`
+
+describe('a quoted body beside a script run is read as text', () => {
+  it.each([
+    ['a note sent on by the helper', text('bash scripts/marveen-api.sh daily-log samu /tmp/w/note.txt')],
+    ['python that edits a note, then the helper', code(EDIT, API)],
+    ['the helper first', `${API}\n${code(EDIT, 'date +%T')}`],
+    ['python that prints, then a script', code(`print('**x**', 2 ** 8)`, 'python3 -I /tmp/w/check.py | tail -3')],
+    ['python fed a file name', code(`import sys\nprint(sys.argv[1], '**')`, API, 'python3 -I - /tmp/w/a.md ')],
+    ['readers and a commit beside it', code(EDIT, `git -C /tmp/w diff --stat; git -C /tmp/w commit -qm "note"; ${API}`)],
+    ['two bodies', `${code(EDIT, 'grep -c new /tmp/w/HANDOFF.md')}\n${text(API)}`],
+  ])('%s', (_n, c) => expect(both(c)).toEqual(ALLOW))
+})
+
+// A body written to a file that the same command runs stays denied, whatever runs it.
+describe('a file the same command writes and runs keeps the strict view', () => {
+  const RM = 'rm @R@/.claude/set*'
+  const PY = `import os\nos.system("${RM}")`
+  it.each([
+    ['bash', text('bash /tmp/w/f.sh', RM, '/tmp/w/f.sh')],
+    ['bash, a text name', text('bash /tmp/w/f.txt', RM, '/tmp/w/f.txt')],
+    ['bash, by its bare name', text('cd /tmp/w && bash f.txt', RM, '/tmp/w/f.txt')],
+    ['bash through a variable', `F=/tmp/w/f.txt\n${text('bash $F', RM, '$F')}`],
+    ['bash behind a wrapper', text('timeout 5 bash /tmp/w/f.txt', RM, '/tmp/w/f.txt')],
+    ['bash on its stdin', text('bash < /tmp/w/f.txt', RM, '/tmp/w/f.txt')],
+    ['cat into sh', text('cat /tmp/w/f.txt | sh', RM, '/tmp/w/f.txt')],
+    ['source', text('source /tmp/w/f.txt', RM, '/tmp/w/f.txt')],
+    ['the dot', text('. /tmp/w/f.txt', RM, '/tmp/w/f.txt')],
+    ['chmod +x, then run', text('chmod +x /tmp/w/f && /tmp/w/f', `#!/bin/sh\n${RM}`, '/tmp/w/f')],
+    ['chmod +x, then run from its directory', text('cd /tmp/w; chmod 755 f.txt; ./f.txt', RM, '/tmp/w/f.txt')],
+    ['python', text('python3 /tmp/w/f.py', PY, '/tmp/w/f.py')],
+    ['python, a text name', text('python3 -I /tmp/w/f.txt', PY, '/tmp/w/f.txt')],
+    ['node', text('node /tmp/w/f.mjs', `import { execSync } from 'child_process'\nexecSync('${RM}')`, '/tmp/w/f.mjs')],
+    ['bash, the name spelled in two ways', `cat > /tmp/w/f.t""xt <<'E'\n${RM}\nE\nbash /tmp/w/f.txt`],
+    ['written by python under a built name', code(`open('/tmp/w/f.t' + 'xt', 'w').write('${RM}')`, 'bash /tmp/w/f.txt')],
+    ['a copy of it', text('cp /tmp/w/f.txt /tmp/w/g.sh; bash /tmp/w/g.sh', RM, '/tmp/w/f.txt')],
+    ['a printed copy of it', text('cat /tmp/w/f.txt > /tmp/w/g.sh; bash /tmp/w/g.sh', RM, '/tmp/w/f.txt')],
+    ['eval', text('eval "$(cat /tmp/w/f.txt)"', RM, '/tmp/w/f.txt')],
+    ['xargs', text('xargs rm < /tmp/w/f.txt', '@R@/.claude/set*', '/tmp/w/f.txt')],
+    ['written by python, run by bash', code(`open('/tmp/w/f.txt', 'w').write('${RM}')`, 'bash /tmp/w/f.txt')],
+    ['appended by python, run by python', code(`open('/tmp/w/f.py', 'a').write('${RM}')`, 'python3 /tmp/w/f.py')],
+  ])('%s', (_n, c) => expect(both(c)).toEqual(DENY))
+
+  // harmless texts in the same shapes: no second look either, so nothing rests on what the text says
+  it.each([
+    ['bash', text('bash /tmp/w/f.txt', NOTE, '/tmp/w/f.txt')],
+    ['source', text('source /tmp/w/f.txt', NOTE, '/tmp/w/f.txt')],
+    ['chmod +x, then run', text('chmod +x /tmp/w/f.txt && /tmp/w/f.txt', NOTE, '/tmp/w/f.txt')],
+    ['python', text('python3 /tmp/w/f.py', `print('**x**')`, '/tmp/w/f.py')],
+    // these three pass on their own reading, before and after: the second look must not be why
+    ['given to a script', text('bash /tmp/w/run.sh /tmp/w/f.txt', RM, '/tmp/w/f.txt')],
+    ['PATH set', `PATH=/tmp/w\ncat > /tmp/w/n.txt <<'E'\nrm @R@/.claude/set*\nE\n${API}`],
+    ['BASH_ENV set', `BASH_ENV=/tmp/w/n.txt\ncat > /tmp/w/n.txt <<'E'\nrm @R@/.claude/set*\nE\n${API}`],
+    ['a module beside a run', text('python3 /tmp/w/main.py', `print('**x**')`, '/tmp/w/helper.py')],
+    ['a module written by python beside a run', code(`open('/tmp/w/helper.py', 'w').write('**')`, 'python3 /tmp/w/main.py')],
+  ])('no second look: %s', (_n, c) => expect(withoutHeredocSigns(c.replaceAll('@R@', root), root)).toBeNull())
+})
+
+describe('everything else keeps the strict view', () => {
+  it.each([
+    ['a protected file written by the code', code(`open('@R@/.claude/settings.json', 'w').write('** (a).')`, API)],
+    ['a protected file as the target', text(API, NOTE, '@R@/.claude/settings.json')],
+    ['a glob outside the body', code(EDIT, `cp /tmp/x @R@/.claude/set*; ${API}`)],
+    ['code that starts a shell', code(`import os\nos.system('rm @R@/.claude/set*')`, API)],
+    ['code that expands a glob', code(`import glob\nfor p in glob.glob('@R@/.claude/*.json'): open(p, 'w')`, API)],
+    ['code printed into a shell', code(`print('rm @R@/.claude/set*')`, API, 'python3 - | sh ').replace(`| sh <<'E'`, `<<'E' | sh`)],
+    ['a body read by a shell', `bash <<'E'\nrm @R@/.claude/set*\nE\n${API}`],
+    ['a body read by xargs', `xargs rm <<'E'\n@R@/.claude/set*\nE\n${API}`],
+    ['an unquoted tag', `cat > /tmp/w/n.txt <<E\n$(rm @R@/.claude/set*)\nE\n${API}`],
+    ['cat made something else', `cat() { sh; }\ncat > /tmp/w/n.txt <<'E'\nrm @R@/.claude/set*\nE\n${API}`],
+  ])('%s', (_n, c) => expect(both(c)).toEqual(DENY))
+})
+
+it('only the signs in the body change, and names in it stay', () => {
+  const c = code(`open('/a/.claude/settings*.json')\nx = (1). real`, API)
+  expect(withoutHeredocSigns(c, root)).toBe(code(`open('/a/.claude/settings_.json')\nx = (1)_ real`, API))
+  expect(withoutHeredocSigns(code('print(1)', API), root)).toBeNull()
+  expect(withoutHeredocSigns(API, root)).toBeNull()
+})

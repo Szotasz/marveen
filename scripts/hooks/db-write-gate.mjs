@@ -6316,11 +6316,138 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
   return { deny: false }
 }
 
+// GATEHEREDOCTEXT1226: the body of a heredoc with a quoted tag is text: no shell expands a `*` in it, and a `.` after a
+// `)` in it names no directory. The readings above keep the strict view of it as soon as ANY program in the command
+// re-runs text (`python3 - <<'E' ... E` followed by `bash scripts/x.sh`), so a denied command gets a second look: the
+// command with those signs taken out of its quoted bodies, or null. A name written out in a body stays as it is, and so
+// does everything outside the bodies: a protected file named anywhere is still found.
+// Closed on every side, one unknown part and there is no second look:
+//   - a body goes to `cat > FILE` or to `python3 -`, and python code must be data for py-inline-data.py on its own;
+//   - every other command is one of the kinds in quietKind: a reader, an assignment, a few git subcommands, a read-only
+//     sqlite3, inline python that is data, or a script file run by a shell, python or node;
+//   - no script that is run, and no argument one is given, is named in python code or by a command that may write; and
+//     beside a script other than the API helper, the code writes nothing and cat writes only a text file (the script may
+//     load a file nobody names). So a file the same command writes and then runs
+//     (bash F, source F, chmod +x F && F, python3 F) keeps the strict view.
+const QUOTED_TAG_RX = /<<-?[ \t]*(['"])[A-Za-z_]\w*\1/g
+const LOOP_LEAD_RX = /^(?:(?:do|then|else)\s+)+/
+const QUIET_COMMANDS = new Set(['done', 'fi', 'break', 'continue', 'true', 'false', 'wait', 'sleep', 'seq', 'date', 'mkdir', 'cut', 'tr', 'nl'])
+const QUIET_GIT = new Set(['status', 'diff', 'log', 'show', 'add', 'commit', 'rev-parse', 'ls-files', 'check-ignore'])
+// A variable a program or the shell itself takes a path, an option or code from.
+const STEERING_VAR_RX = /^(?:PATH|IFS|CDPATH|HOME|PWD|OLDPWD|SHELL|SHELLOPTS|BASHOPTS|EDITOR|VISUAL|PAGER|LESSOPEN|LESSCLOSE|TMPDIR|(?:GIT|LD|DYLD|PYTHON|NODE|NPM|RIPGREP|GREP|SQLITE)_?\w*)$/
+const setsPlainVar = (words) => words.length === 1 && ASSIGN_RX.test(words[0].value)
+  && !STARTUP_VARS.has(ASSIGN_RX.exec(words[0].value)[1]) && !STEERING_VAR_RX.test(ASSIGN_RX.exec(words[0].value)[1])
+const MARVEEN_API_RX = /(?:^|\/)scripts\/marveen-api\.sh$/
+// One SELECT that only reads: no second statement, no expansion, none of the shell's functions that write or run.
+const WRITING_SQL_RX = /\b(?:insert|update|delete|replace|drop|alter|create|attach|detach|vacuum|reindex|pragma|load_extension|writefile|edit|fts\w*_tokenizer)\b|[;$`]\s*\S|\$|`/i
+function readsBySqlite(words, name) {
+  if (name !== 'sqlite3' || words.some((w) => w.dollar || w.dqDollar)) return false
+  const [db, sql, ...more] = words.slice(1).map((w) => w.value).filter((v) => v !== '-readonly')
+  return !!db && !db.startsWith('-') && !more.length && /^\s*(?:select|with)\b/i.test(sql ?? '') && !WRITING_SQL_RX.test(sql)
+}
+// { run, args, redirected } for a script file that is run (args: null for the fleet's API helper, which only sends the file
+// it is given), { reads } for a command that writes nothing, { } for one that may write
+// only where its own words say, null for anything else.
+function quietKind(own, words) {
+  const name = commandName(words)
+  const writes = words.redirects.some((r) => r.value !== '/dev/null')
+  const plain = writes ? {} : { reads: true }
+  if (setsPlainVar(words) || QUIET_COMMANDS.has(name)) return {}
+  if (name === 'printf' && /^-/.test(words[1]?.value ?? '')) return null
+  if (name === 'rg' ? isReadOnlyFsCommand(words, name) : READERS.has(name) || isReadOnlyFsCommand(words, name)) return plain
+  if (readsBySqlite(words, name)) return plain
+  if (words.some((w) => w.dollar || w.dqDollar)) return null
+  const vals = words.map((w) => w.value)
+  if (name === 'git') {
+    const at = vals[1] === '-C' ? 3 : 1
+    return QUIET_GIT.has(vals[at]) && !vals.some((v) => /^--(?:ext-diff|textconv|output|exec)/.test(v)) ? {} : null
+  }
+  const script = fileRunScript(words, true)
+  if (script) {
+    const { rest } = unwrapRun(words)
+    const at = rest.findIndex((w, i) => i > 0 && !w.value.startsWith('-'))
+    return { run: script.toLowerCase(), redirected: words.redirects.map((r) => r.value).join('\n').toLowerCase(), args: MARVEEN_API_RX.test(rest[at].value) ? null : rest.slice(at + 1).map((w) => basename(w.value).toLowerCase()).filter((v) => v && !v.startsWith('-')) }
+  }
+  return SCRIPT_PY_RX.test(name) && pythonDataVerdict(own) === 'data' ? {} : null
+}
+// Where a quoted body goes: 'text' (cat > FILE), 'code' (python3 -), or null.
+function bodyReader(own, words) {
+  const name = commandName(words)
+  if (words.some((w) => w.dollar) || words.redirects.some((r) => /[$`*?[]/.test(basename(r.value)))) return null
+  if (name === 'cat') return words.length === 1 && words.redirects.length === 1 ? 'text' : null
+  if (!SCRIPT_PY_RX.test(name)) return null
+  const first = words.slice(1).find((w) => !PY_SCRIPT_FLAGS.has(w.value))
+  return !first || first.value === '-' ? 'code' : null
+}
+const WRITE_MODE_RX = /(['"])[rbtU]*[wax+][rbtU+]*\1/ // the mode of an open() that writes
+// a command's text as written and as the shell reads its words (`f.t""xt` is f.txt), in one case
+const spelledText = (own, words) => [own, ...words.map((w) => w.value), ...words.redirects.map((r) => r.value)].join('\n').toLowerCase()
+const plainBody = (body) => body.replace(/[*?[]/g, '_').replace(/(?<=[)`>\]},])\.+(?![\w./])/g, '_')
+export function withoutHeredocSigns(command, root = INSTALL_ROOT) {
+  const cmd = String(command ?? '')
+  if (!cmd.match(QUOTED_TAG_RX)) return null
+  const segs = shellSegments(substituteDefiniteCommand(cmd), { surface: 'security', projectRoot: root })
+  if (!segs) return null
+  const runs = []
+  const mayWrite = [] // the text of every command that may put a file somewhere, and the python code
+  const bodies = []
+  let writesUnnamed = false // a file a script may load without naming it, or under a name the code puts together
+  for (const [i, seg] of segs.entries()) {
+    const own = seg.own.replace(LOOP_LEAD_RX, '')
+    const words = shellWords(own)
+    if (!words?.length || /\$\(|`|[<>]\(/.test(own)) return null
+    if (seg.bodies.length) {
+      const kind = seg.bodies.length === 1 && own.match(QUOTED_TAG_RX)?.length === 1 ? bodyReader(own, words) : null
+      const [body] = seg.bodies
+      const piped = /^\|&?$/.test(segs[i - 1]?.sep ?? '') || (/^\|&?$/.test(seg.sep) && kind === 'text')
+      if (!kind || piped || /\.git\b|\bhooks\b/.test(body)) return null
+      if (kind === 'code' && pythonDataVerdict(`python3 - <<'GATE_E'\n${body}\nGATE_E\n`) !== 'data') return null
+      bodies.push(body)
+      mayWrite.push(spelledText(own, words))
+      if (kind === 'code') mayWrite.push(body.toLowerCase())
+      if (kind === 'text' ? !/\.(?:txt|md|json|csv|tsv)$/.test(words.redirects[0].value) : WRITE_MODE_RX.test(body) || pythonOpenActs(body)) writesUnnamed = true
+      continue
+    }
+    const kind = quietKind(own, words)
+    // a script that reads a pipe may take its orders from there
+    if (!kind || (kind.run && /^\|&?$/.test(segs[i - 1]?.sep ?? ''))) return null
+    if (kind.run) runs.push({ text: spelledText(own, words), ...kind })
+    else if (!kind.reads) mayWrite.push(spelledText(own, words))
+  }
+  if (!bodies.length) return null
+  if (writesUnnamed && runs.some((r) => r.args)) return null
+  for (const r of runs) {
+    // its own words count too, but for the one that names it: `python3 a.py > b.py; python3 b.py`
+    const others = [...mayWrite, ...runs.map((o) => (o.run === r.run ? o.redirected : o.text))]
+    if (others.some((t) => t.includes(r.run)) || r.args?.some((a) => mayWrite.some((t) => t.includes(a)))) return null
+  }
+  let out = cmd
+  for (const body of bodies) {
+    const parts = out.split(`\n${body}`)
+    if (parts.length !== 2) return null // not found as written, or twice: no guess which one
+    out = parts.join(`\n${plainBody(body)}`)
+  }
+  return out === cmd ? null : out
+}
+
+// The second look at a denied Bash command (GATEHEREDOCTEXT1226). It can only let through what passes every rule above in
+// its rewritten form; a command that passes as written is never rewritten.
+function secondLook(input, opts, denied, look) {
+  const text = withoutHeredocSigns(input?.command, opts.root)
+  if (text === null) return denied
+  const r = look({ ...input, command: text })
+  return r.deny ? denied : r
+}
+
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-    const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    const look = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    const judge = (input) => {
+      const r = look(input)
+      return r.deny && toolName === 'Bash' ? secondLook(input, opts, r, look) : r
+    }
     for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
       const alt = judge({ ...toolInput, command: r })
       if (alt.deny) return alt
