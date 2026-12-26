@@ -89,3 +89,48 @@ describe('PASS: an operand that names nothing protected, and reads', () => {
     expect(allowed(c)).toBe(true)
   })
 })
+
+// DBGATEOPERAND1226 (Revizor k868 B1-B3): nested expansions are read inside out. An expansion with an operand inside
+// another one gives its word (B1), any other expansion inside one is read as empty and as any text (B2), and a zsh name
+// that is itself an expansion or a flag group with a parenthesis in it is a name too (B3).
+const NESTED_DENY: Array<[string, string]> = [
+  ['B1 two levels, assigned, then copied onto', 'D=@ROOT@/${V1-${V0-st}}ore/autonomy-config.json; cp @W@/notes.txt "$D"'],
+  ['B1 two levels, assigned, then a python script gets it', 'D=@ROOT@/${V1-${V0-st}}ore/autonomy-config.json; python3 @W@/m.py "$D"'],
+  ['B1 two levels, settings.json', 'D=${V1-${V0-.cl}}aude/settings.json; cp @W@/notes.txt "$D"'],
+  ['B1 two levels, a hook script', 'D=@ROOT@/${V1-${V0-scripts/ho}}oks/db-write-gate.mjs; cp @W@/notes.txt "$D"'],
+  ['B1 four levels', 'D=@ROOT@/${V3-${V2-${V1-${V0-st}}}}ore/autonomy-config.json; cp @W@/notes.txt "$D"'],
+  ['B1 two levels, exported, then a node script gets it', 'export D=@ROOT@/${V1-${V0-st}}ore/autonomy-config.json; node @W@/m.mjs "$D"'],
+  ['B2 a plain expansion in the operand, copied onto', 'cp @W@/notes.txt @ROOT@/${X-s${Z}t}ore/autonomy-config.json'],
+  ['B2 a plain expansion in the operand, a redirect', 'echo x > @ROOT@/${X-s${Z}t}ore/autonomy-config.json'],
+  ['B2 a plain expansion at the operand end, rm', 'rm -f @ROOT@/${X-st${Z}}ore/autonomy-config.json'],
+  ['B2 the whole path in the operand, sed -i', "sed -i '' s/a/b/ \"${X-@ROOT@/s${Z}tore/autonomy-config.json}\""],
+  ['B2 a replacing expansion as the operand', 'cp @W@/notes.txt @ROOT@/${X-${P/X/o}}/autonomy-config.json'],
+  ['B2 assigned, then a python script gets it', 'D=@ROOT@/${X-s${Z}t}ore/autonomy-config.json; python3 @W@/m.py "$D"'],
+  ['B3 zsh nested name', 'cp @W@/notes.txt @ROOT@/${${X}:-st}ore/autonomy-config.json'],
+  ['B3 zsh flag group longer than 80', `D=@ROOT@/\${(${'L'.repeat(90)})X-st}ore/autonomy-config.json; cp @W@/notes.txt "$D"`],
+  ['B3 zsh flag group with a parenthesis', 'D=@ROOT@/${(j:(:)X-st}ore/autonomy-config.json; cp @W@/notes.txt "$D"'],
+  ['zsh empty name', 'D=@ROOT@/${:-st}ore/autonomy-config.json; cp @W@/notes.txt "$D"'],
+  ['special parameter', 'D=@ROOT@/${@-st}ore/autonomy-config.json; cp @W@/notes.txt "$D"'],
+  // stated limit, the closed side: a read through a nested expansion in a protected path's name is denied too
+  ['a read through two levels (closed side)', 'cat @ROOT@/${V1-${V0-st}}ore/autonomy-config.json'],
+  ['a read through a plain expansion in the operand (closed side)', 'grep -c x @ROOT@/${X-s${Z}t}ore/autonomy-config.json'],
+]
+describe('DENY: nested expansions in a protected path (Revizor k868 B1-B3)', () => {
+  it.each(NESTED_DENY)('%s', (_n, c) => {
+    expect(denied(c)).toBe(true)
+  })
+})
+
+describe('PASS: nested expansions that name nothing protected', () => {
+  it.each([
+    ['two levels with a plain word', 'D=${V1-${V0-x}}; cp @W@/notes.txt "$D"'],
+    ['two levels in an own file name', 'cp @W@/notes.txt @W@/${X-${Y-out}}.txt'],
+    ['an echo of two levels', 'echo ${A-${B-hello}}'],
+    ['a script output name with a nested default', 'python3 @W@/m.py ${OUT:-@W@/${NAME:-out}}.txt'],
+    ['a default that names a protected file, then read', 'F=${1:-@ROOT@/store/autonomy-config.json}; cat "$F"'],
+    ['a guarded rm in an own directory', 'rm -rf "${S:?}/x"'],
+    ['a root default assigned with :', ': "${ROOT:=@ROOT@}"'],
+  ])('%s', (_n, c) => {
+    expect(allowed(c)).toBe(true)
+  })
+})

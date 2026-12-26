@@ -1466,11 +1466,36 @@ function anyDepthRel(W, n, fits) {
 // why (optional, DBGATEEXPR1212): set to { expr: true } when only exprMayName made the word unresolved (the deny text then
 // leads with the fix: write the path without the expansion).
 // DLGATEHOLES1223: `${n:-A}`, `${n:=A}`, `${n+A}`: the word may be A, with what stands around it
-const OPERAND_RX = /\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:{0,2}[-+=]([^{}]*)\}/g
+// DBGATEOPERAND1226 (Revizor k868 B1-B3): expansions are read inside out, in one pass over the text. An expansion with an
+// operand (`-`, `=`, `+`, with or without `:`, after a name, an index or a zsh flag group of any length) gives its word;
+// any other expansion inside an expansion gives `fill` ('' in the text search; CUT_SUBST, any text, in classifyWord,
+// which exprMayName judges: the closed side); an outermost expansion without an operand stays as it is, and so does
+// an expansion with no closing brace. So `${V1-${V0-st}}ore` and `${X-s${Z}t}ore` read `store`; a zsh name that is an
+// expansion (`${${X}:-st}ore`) reads `${:-st}ore` and is judged by the expansion rules.
+const OPERAND_BODY_RX = /^(?:\([^)]*\))?[=~^#]*\w+(?:\[[^\]]*\])?:{0,2}[-+=]([\s\S]*)$/
+function resolveOperands(text, fill) {
+  const s = String(text)
+  if (!s.includes('${')) return s
+  const out = ['']
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '$' && s[i + 1] === '{') { out.push(''); i++; continue }
+    if (s[i] === '}' && out.length > 1) {
+      const body = out.pop()
+      const o = OPERAND_BODY_RX.exec(body)
+      out[out.length - 1] += o ? o[1] : out.length > 1 ? fill : '${' + body + '}'
+      continue
+    }
+    out[out.length - 1] += s[i]
+  }
+  let r = out[0]
+  for (let k = 1; k < out.length; k++) r += '${' + out[k]
+  return r
+}
 // DBGATEOPERAND1226: the text with every such expansion written as its own word, or '' when it holds none
-const operandText = (text) => { const t = String(text).replace(OPERAND_RX, '$1'); return t !== String(text) ? t : '' }
+const operandText = (text) => { const t = resolveOperands(text, ''); return t !== String(text) ? t : '' }
 export function classifyWord(word, ctx, why) {
-  const given = String(word).replace(OPERAND_RX, '$1')
+  // DBGATEOPERAND1226: an expansion inside an expansion is read as any text (CUT_SUBST), the closed side
+  const given = resolveOperands(word, CUT_SUBST)
   if (given !== String(word)) {
     const c = classifyWord(given, ctx, why)
     if (c && c !== 'ancestor') return c
@@ -4591,7 +4616,7 @@ export function installFileDeny(command, opts = {}) {
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative
   // word lands elsewhere, so a command that changes directory always goes on to the segments, which follow the cwd.
   // DBGATEOPERAND1226 (Revizor k867, Marveen 20205): a `${X-word}` / `${X:=word}` / `${X+word}` expansion gives its word as
-  // the value when X is unset (or set); classifyWord already reads a word so (OPERAND_RX), the text search reads the
+  // the value when X is unset (or set); classifyWord already reads a word so (resolveOperands), the text search reads the
   // command so too, else `D=${X-st}ore/<protected>; python3 s.py "$D"` names nothing in its raw text and leaves here
   const operands = operandText(cmd)
   if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !(operands && hitsIn(operands, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
@@ -4628,7 +4653,7 @@ export function installFileDeny(command, opts = {}) {
   // An extracting program's target directory (tar -C, unzip -d, cpio -D, patch -d, 7z -o) is judged the same way.
   // GATECPANCESTOR1224: a word that is an expansion with a value of its own is read as that value too.
   const landingDenied = (words, name) => {
-    const given = words.map((w) => ({ ...w, value: w.value.replace(OPERAND_RX, '$1') }))
+    const given = words.map((w) => ({ ...w, value: resolveOperands(w.value, '') }))
     if (COPIERS.has(name) && given.some((w, i) => w.value !== words[i].value) && landingDenied(given, name)) return true
     const vals = words.slice(1).map((w) => w.value)
     const absOf = (v) => (v.startsWith('/') || v === '~' || v.startsWith('~/') ? resolve(expandHome(v === '~' ? '~/' : v)) : resolve(ctx.cwd ?? process.cwd(), v))

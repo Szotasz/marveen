@@ -124,6 +124,10 @@ DBGATEOPERAND1226: an expansion that carries its own word (`${X-word}`, `${X:-wo
 it reads a single word. Before, a protected name split between the operand and the text after it
 (`D=${X-st}ore/autonomy-config.json; python3 s.py "$D"`) named nothing in the raw text and passed; a copy onto the same
 word was already denied.
+Expansions are read inside out (Revizor k868): an operand expansion inside another gives its word
+(`${V1-${V0-st}}ore` reads `store`), and any other expansion inside one is read as empty in the text search and as any
+text in the word rules, the closed side (`${X-s${Z}t}ore`, `${X-${P/X/o}}`). A zsh flag group of any length counts as
+part of the name. A read of a protected file through such a nested expansion is denied too (stated limit).
 
 The caller's own script (a path or a `.sh` name) is no own code when the same command made that program. That covers
 a copy, a link, `install`, `tee`, or a redirect of another file's content such as `cat /bin/sh > m`. Its run is judged
