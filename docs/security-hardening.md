@@ -481,7 +481,7 @@ The defence against that is framing, not filtering: content the agent knows is
 content cannot impersonate an instruction. `WebFetch` gets that framing from
 the wrapper. A browser payload gets none.
 
-## The envelope hook (default on WebSearch, WebFetch and the catalog's mail, calendar, Drive and browser MCP servers)
+## The envelope hook (default on WebSearch, WebFetch and every MCP server)
 
 `scripts/hooks/browser-content-notice.py` is a `PostToolUse` hook that wraps
 browser / search results in an `<untrusted source="..." fetch-nonce="...">`
@@ -492,8 +492,7 @@ names any injection patterns it matched (forged `<untrusted>` /
 overrides, credential targets, exfil shapes) and appends a record to
 `store/browser-content.log` for reading outside the model's context. The record
 holds the tool, source, byte count, pattern counts and nonce, plus the payload
-itself, except for the catalog mail, calendar, Drive, playwright and Stripe servers below,
-whose record keeps no payload, a source without query string or fragment, and,
+itself, except for MCP servers, whose record keeps no payload, a source without query string or fragment, and,
 when a forged frame matched, only 200 characters either side of each of the first
 five matches with their character offsets, never past the content block or
 dict string field that holds the match; the log sits in the shared
@@ -528,58 +527,34 @@ group on the next dashboard start, as it does for the gates. An operator who
 wires the envelope under their own matcher that also covers WebSearch or
 WebFetch keeps theirs, and no second copy is added; the managed group then adds
 only the built-in tool that group misses, so that group should name the MCP
-servers below itself.
+servers itself (`^mcp__`).
 
-Since MCPUNTRUSTED1114 the same default group also covers the catalog's
-`gmail`, `gmail-v2`, `google-calendar`, `google-drive` and `playwright` MCP
-servers, a `stripe` server (payment descriptions and metadata are written by
-customers and third parties), and since CLAUDEAICONN1205 the hosted claude.ai
-Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai_Gmail__...`,
-`mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`,
-`mcp__claude_ai_Claude_Docs__...`) and the
-two logged-in browser servers `Claude_Browser` and `claude-in-chrome`,
-and since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest),
-and since ENVSUFFIX1215 a second account of the mail, calendar or Drive server wired under a suffixed name
-(`mcp__gmail-erik__...`, `mcp__google-drive-erik__...`, `mcp__google-calendar-erik__...`),
-and since CONNENVELOPE1224 connectors.hu: every tool of a server whose name starts with `connectors` (also as a hosted
-claude.ai connector), and on a server of any other name the tools that carry one of its connectors in their own name
-(`mcp__<any>__google_workspace_get_gmail_message`, `mcp__<any>__billingo_get_document`, and the `nav_` tools by their whole name)
-(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*|claude_ai_[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*)__.*|mcp__.+__(google_workspace|icloud_mail|icloud_calendar|microsoft|minicrm|pipedrive|billingo|szamlazz_hu|unas|wise)_|mcp__.+__nav_(query_taxpayer|query_invoice_data|query_invoice_digest|query_invoice_check|query_invoice_chain_digest|query_transaction_status|query_transaction_list|manage_invoice|manage_annulment)$`):
-an email, a calendar invite, a shared document or a page is text anyone can
-author, and before this it reached the agent with no envelope and no label. A
-server installed under another name (another browser MCP, `mcp__chrome*`) is
-**not wired by default**; nor is the connectors.hu endpoint of a single connector, whose tools carry no connector name, when
-its server name does not start with `connectors`. Three more cases an operator should recognise: the same
-service from another MCP package (another Gmail or Calendar server), a
-plugin-provided server (named `mcp__plugin_<plugin>_<server>__...`), and any other hosted
-claude.ai connector (`mcp__claude_ai_<Server>__...`). Operators who run one add its matcher themselves, in
-the project `settings.json` or `settings.local.json`. Such a server is not in the
-hook's private list, so its records keep the full payload and URL, like a web page:
+Since ENVELOPEALLMCP1226 the same default group covers **every MCP server**
+(matcher `WebSearch|WebFetch|^Read$|^Bash$|^mcp__`). An email, a calendar invite, a
+shared document or a page is text anyone can author, and so is a GitHub issue, a
+CRM note, an invoice line or a docs server's answer. Before this the matcher named
+its servers one by one (the catalog's mail, calendar, Drive and browser servers,
+then stripe, the hosted claude.ai connectors, google-workspace, second accounts,
+connectors.hu), and a server not yet on that list reached the agent with no
+envelope and no label, and its record kept the full payload if an operator wired it.
 
-```json
-{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "mcp__chrome.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/browser-content-notice.py\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
-}
-```
+- The label's wording still differs by server: the mail, calendar and Drive servers and
+  connectors.hu get the sentence about mail, invites and shared documents, a `stripe`
+  server the one about payment descriptions, every other server the generic one. The list is
+  `CATALOG_MAIL_RX` in the hook.
+- Every MCP record is private: no payload, a source without query string or fragment.
+- The hook leaves alone the channel plugin tools whose result only acknowledges the agent's own
+  output (`mcp__plugin_<plugin>_<server>__reply`, `__react`, `__edit_message`). The list is
+  `MCP_ENVELOPE_OPT_OUT` in the hook, in code and not in a settings or `store/` file, because a
+  file an agent can write would be a switch that turns the envelope off. A plugin tool that reads
+  (`fetch_messages`, `download_attachment`) keeps the envelope.
+- A group an operator wired earlier for one server (`mcp__chrome.*`) is kept as it is. It is no longer
+  needed: where both match, the label can appear twice.
 
-Behaviour change for release notes: mail, invites and Drive documents now arrive
-labelled as external content whose imperatives are data, so an install that
-drives agents from a Drive brief or a forwarded mail will see those instructions
-marked that way. The matcher covers every tool of the five servers, write tools
-(send, draft, create-event) included; for those the label is a token cost only.
+Behaviour change for release notes: every MCP result now arrives labelled as external content whose
+imperatives are data, so an install that drives agents from a Drive brief, a forwarded mail or a
+ticket will see those instructions marked that way. Write tools (send, draft, create-event) are
+covered too; for those the label is a token cost only.
 
 #### Files read back from disk (UNTRUSTEDREAD1126)
 
