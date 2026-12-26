@@ -1291,6 +1291,10 @@ function tmuxTargetsBlankedOnce(text, depth) {
 }
 // B1: the command gives `tmux` no other meaning (a function, alias or hash entry named tmux, or a PATH set)
 const TMUX_REDEF_RX =/(?:^|[\s;&|(])(?:function\s+tmux(?=[\s({])|tmux\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?tmux['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?tmux(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
+// GATEFALSEDENY1224: a `file:` address is one word. Its path runs to the first `?`, `#` or zero byte (`%00`), behind an empty host or
+// `localhost`, and holds no pattern. The paths are read beside the other words of the text, never in place of one.
+const FILE_ADDRESS_RX = /file:(?:\/\/(?:localhost)?(?=\/))?([^\s;&|<>()'"`?#\u0000]+)/gi
+const fileAddressPaths = (variant) => [...variant.matchAll(FILE_ADDRESS_RX)].map((m) => literalWords(m[1].split('%00')[0])).filter(Boolean)
 function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
@@ -1310,6 +1314,7 @@ function pathWords(text, ctx = {}) {
   for (const v of scheduleSurfaceVariants(marked)) {
     for (const t of v.replace(/\}\/[^\s'"`]*/g, oneLevel).split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
+    for (const t of fileAddressPaths(v)) out.add(t)
   }
   // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
   // (`$S/$(true)name`, `"$S"/"$X"name`): a substitution is one opaque expansion, a quote or a backslash ends a `$NAME`
@@ -5139,7 +5144,10 @@ export function installFileDeny(command, opts = {}) {
     const ownPlain = (caseArmStart[at] || armAlternative[at]) && !maybeSubshell(segs, at) ? withoutArmPattern(own, armAlternative[at]) : own
     const ownRead = GREP_REPLACED_RX.test(cmd) ? ownPlain : withoutGrepPattern(ownPlain)
     const ownText = literal ? literalQuotedGlobs(ownRead) : ownRead
-    const view = { ...seg, own, bodies, text: [ownText, ...bodies].join('\n') }
+    // the literal reading writes the `?` of a `file:` address as a letter, so its path is taken from the text as it stands
+    const asWritten = literal ? [ownRead, ...seg.bodies].join('\n') : ''
+    const addressed = asWritten.includes('?') ? scheduleSurfaceVariants(asWritten).flatMap(fileAddressPaths) : []
+    const view = { ...seg, own, bodies, text: [ownText, ...bodies, ...addressed].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
     // decide the noBareGlob skip
