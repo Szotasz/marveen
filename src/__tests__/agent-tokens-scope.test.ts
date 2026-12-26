@@ -921,6 +921,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
   it('exact identity match: a padded name is refused; tool-log and skill-usage agent_id are bound', async () => {
     expectBinding403(await call('POST', '/api/memories', agentTok, { agent_id: ` ${AGENT} `, content: 'parnazott' }), 'padded agent_id')
     expectBinding403(await call('POST', '/api/tool-log', agentTok, { session_id: 's', tool_name: 'Bash', agent_id: MAIN_AGENT_ID }), 'tool-log as main')
+    expectBinding403(await call('POST', '/api/external-reads', agentTok, { session_id: 'abcdefgh', sources: ['a.example'], agent_id: MAIN_AGENT_ID }), 'external-reads as main')
     expectBinding403(await call('POST', '/api/skill-usage', agentTok, { agent_id: MAIN_AGENT_ID, skill_name: 'x', trigger_type: 'tool_call' }), 'skill-usage as main')
   })
 
@@ -1071,7 +1072,7 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['GET', '/api/agents'],
   ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'],
   ['POST', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
-  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
+  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['POST', '/api/external-reads'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'],
   ['GET', '/api/updates/rebase-plan'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
   ['GET', '/api/promises'], ['POST', '/api/promises'], ['PUT', '/api/promises/0123abcd'],
@@ -1122,7 +1123,7 @@ const INDIRECT_SUBAGENT_CALLS: Array<[string, string]> = [
   ['POST', '/api/messages'], ['GET', '/api/messages'], ['PUT', '/api/messages/42'],
   ['POST', '/api/memories'], ['POST', '/api/daily-log'], ['POST', '/api/agent-taskstate/alfa'],
   ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
-  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
+  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['POST', '/api/external-reads'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
 ]
 

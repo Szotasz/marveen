@@ -1,4 +1,5 @@
 import { logToolCall, analyzeWorkflowCandidates, getRecentToolCalls, pruneToolCallLog } from '../../db.js'
+import { isSessionId, recordExternalRead } from '../../memory-sources.js'
 import { readBody, json } from '../http-helpers.js'
 import type { RouteContext } from './types.js'
 
@@ -20,6 +21,20 @@ export async function tryHandleToolLog(ctx: RouteContext): Promise<boolean> {
     if (!data.session_id || !data.tool_name) { json(res, { error: 'session_id and tool_name required' }, 400); return true }
     logToolCall(data.session_id, data.tool_name, data.input_summary ?? null, data.success !== false, data.agent_id ?? null, data.trace_id ?? null, data.duration_ms ?? null)
     json(res, { ok: true })
+    return true
+  }
+
+  // POST /api/external-reads -- a session read content from outside (browser-content-notice hook, MEMSOURCE1223)
+  if (path === '/api/external-reads' && method === 'POST') {
+    let data: { session_id?: unknown; sources?: unknown; agent_id?: unknown; more?: unknown } | null
+    try { data = JSON.parse((await readBody(req)).toString()) } catch { data = null }
+    if (!data || !isSessionId(data.session_id) || !Array.isArray(data.sources)) {
+      json(res, { error: 'session_id and sources (a list) required' }, 400)
+      return true
+    }
+    const recorded = recordExternalRead(data.session_id, data.sources, typeof data.agent_id === 'string' ? data.agent_id : null, undefined, data.more === true)
+    if (recorded === 0) { json(res, { error: 'no usable source' }, 400); return true }
+    json(res, { ok: true, recorded })
     return true
   }
 

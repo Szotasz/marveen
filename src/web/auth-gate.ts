@@ -446,6 +446,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET', 'POST'], pattern: /^\/api\/agent-taskstate\/[^/]+(?:\/replay|\/consume)?$/, why: 'task-state save/replay (PreCompact prompt, taskstate-replay hook)' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, why: 'skill-usage-capture hook' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, why: 'tool-log-capture hook' },
+  { methods: ['POST'], pattern: /^\/api\/external-reads$/, why: 'browser-content-notice hook: a session read external content (MEMSOURCE1223)' },
   { methods: ['GET'], pattern: /^\/api\/voice\/directive$/, why: 'voice-reply-directive hook' },
   // TTSBIND1125 (a): the command the directive prescribes; bound to the caller below (agent=<itself>, no state_dir).
   { methods: ['POST'], pattern: /^\/api\/voice\/tts$/, why: 'voice reply (the voice-reply directive\'s curl)' },
@@ -638,6 +639,7 @@ export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/comments$`), bodyFields: ['author'], why: 'a comment is authored by the caller' },
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/(?:archive|unarchive|labels|blockers|notify-unblocked)$`), bodyFields: ['actor'], why: 'audit actor is the caller' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, bodyFields: ['agent_id'], why: 'tool-log rows are written as the caller' },
+  { methods: ['POST'], pattern: /^\/api\/external-reads$/, bodyFields: ['agent_id'], why: 'an external read is recorded as the caller' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, bodyFields: ['agent_id'], why: 'skill-usage rows are written as the caller' },
   { methods: ['POST'], pattern: /^\/api\/voice\/tts$/, rawCheck: ttsIdentityViolation,
     why: 'a voice reply goes out only through the caller\'s own channel: agent names the caller, never a state_dir' },
