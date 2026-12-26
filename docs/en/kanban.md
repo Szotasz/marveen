@@ -21,7 +21,7 @@ Two things make it special:
 
 ### Storage
 
-SQLite (`store/`): `kanban_cards` (id, title, status, project, priority, assignee, sort_order, archived_at, timestamps) + `kanban_comments` (card-level log).
+SQLite (`store/`): `kanban_cards` (id, title, status, project, work_kind, priority, assignee, sort_order, archived_at, timestamps) + `kanban_comments` (card-level log).
 
 - **Statuses:** `planned`, `in_progress`, `waiting`, `testing`, `done`
 - **Priorities:** `low`, `normal`, `high`, `urgent`
@@ -70,12 +70,41 @@ The unblock (`waiting` -> `planned`, the `unblocked` field) and the done-evidenc
 
 Direct SQLite, or the dashboard kanban interface. Card status is automatically included in every agent's context.
 
+### Role table: who may take which card
+
+`store/szereptabla.json` is the owner's file: for each agent it says which kind of work it may do on which project. Without the file nothing changes, every card goes as before.
+
+```json
+{
+  "mod": "figyelmeztet",
+  "munkafajtak": ["kód", "átnézés", "szöveg"],
+  "projektek": ["projekt-egy", "projekt-kettő"],
+  "ugynokok": {
+    "agent-a": { "munka": { "kód": ["projekt-egy"], "átnézés": ["*"] }, "megjegyzes": "..." },
+    "agent-b": { "munka": {} }
+  }
+}
+```
+
+- **The keys:** `munkafajtak` are the kinds of work, `projektek` the projects, `ugynokok` the agents, `munka` the projects of each kind, `megjegyzes` a free note.
+- **`mod`:** with `figyelmeztet` (warn) the card goes through and gets an automated comment (`[SZEREP-FIGYELMEZTETÉS]`, once per card and text). With `megállít` (stop) the card is not created or not changed.
+- **`"*"`** means every project, and a card without one too. An empty `munka` means that the agent may take no card. The same goes for an agent the file does not list. Whoever is not an agent (a person, an outside author) is not affected.
+- **When a card is checked:** when it is new, gets another owner, kind or project, moves to `in_progress`, or is opened again after it was closed or archived. A title, a comment, a close and running work are left alone.
+- **Where it lives:** in database triggers (`src/kanban-roles.ts`), so it holds for every write: the API, the card script and SQL by hand.
+- **Changes:** the dashboard loads the file within a few seconds. With a missing or wrong file the table loaded before stays in force. The error is in the log and in the `problem` field of `GET /api/kanban/roles`.
+
+**In the API** `work_kind` and `project` can be given when a card is created, in `PUT` and in `/move`. A refusal is a `409`: `{"error": "...", "reason": "role_refused", "allowed": [...], "kinds": [...]}`, where `allowed` lists who may take the card.
+
+**In the card script** these are `--work-kind` and `--project`. A refusal writes nothing, and for a new card the script prints a ready command that files it without an owner (`--nincs-felelos`). The list of warnings: `python3 scripts/kartya-es-ertesites.py --szerep-figyelmeztetesek`.
+
+**A card filed by the machine** (from an idea, a subtask, a fleet import) is not lost: if its owner may not take it, it goes in without one, and a comment says whose it was meant to be and why it cannot be theirs. A subtask inherits the kind and project of its parent.
+
 ### Card history
 
 Two append-only tables record what changed on a card, and who changed it (the `actor` field of the request):
 
 - `kanban_card_events`: one row per real status transition (`from_status`, `to_status`), written by the `/move` route and by `PUT /api/kanban/:id`. Read it with `GET /api/kanban/:id/events`.
-- `kanban_card_field_events`: one row per real change of `due_date`, `assignee` or `priority` through `PUT /api/kanban/:id` (`field`, `old_value`, `new_value`, as text; `null` when the field was or became empty). A value sent back unchanged writes no row. Read it with `GET /api/kanban/:id/field-events`.
+- `kanban_card_field_events`: one row per real change of `due_date`, `assignee`, `priority` or `work_kind` through `PUT /api/kanban/:id`, and of `work_kind` through `/move` too (`field`, `old_value`, `new_value`, as text; `null` when the field was or became empty). A value sent back unchanged writes no row. Read it with `GET /api/kanban/:id/field-events`.
 
 The `actor` of both writes (`PUT /api/kanban/:id` and `POST /api/kanban/:id/move`) is a string or `null`; any other type is refused with 400 before anything is written, and the write and its rows are one transaction. An empty or blank actor counts as none: then a dashboard session's user is recorded, and a token caller's row stays anonymous (`null`).
 

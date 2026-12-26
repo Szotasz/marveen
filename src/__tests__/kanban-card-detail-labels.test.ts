@@ -68,8 +68,8 @@ describe('the Kanban card detail', () => {
   it('the assignee falls back to kanban.meta.none everywhere in the card detail, like the project and dates', () => {
     expect(DETAIL).not.toBe('')
     expect(DETAIL).toContain("(rawDetailAssignee || t('kanban.meta.none'))")
-    // The inline assignee editor: no change, a stale version, saved, a failed save, and blur.
-    expect(DETAIL.match(/assigneeValueEl\.textContent = [^\n]*t\('kanban\.meta\.none'\)/g)).toHaveLength(5)
+    // The inline assignee editor: no change, a stale version, the role table's refusal, saved, a failed save, and blur.
+    expect(DETAIL.match(/assigneeValueEl\.textContent = [^\n]*t\('kanban\.meta\.none'\)/g)).toHaveLength(6)
     expect(makeT('hu')('kanban.meta.none')).toBe('-- nincs --')
     expect(makeT('en')('kanban.meta.none')).toBe('-- none --')
   })

@@ -2489,6 +2489,11 @@
             <input type="text" id="cardProject" list="projectSuggestions" placeholder="pl. Dream Engine" data-i18n-placeholder="kanban.modal.project_ph" autocomplete="off">
             <datalist id="projectSuggestions"></datalist>
           </div>
+          <div class="form-group form-half">
+            <label for="cardWorkKind" data-i18n="kanban.modal.work_kind">Munkafajta <span class="hint" data-i18n="common.optional_hint">(opcionális)</span></label>
+            <input type="text" id="cardWorkKind" list="workKindSuggestions" placeholder="pl. kód" data-i18n-placeholder="kanban.modal.work_kind_ph" autocomplete="off">
+            <datalist id="workKindSuggestions"></datalist>
+          </div>
         </div>
         <p id="cardCreateHint" class="kanban-create-hint" role="status" hidden></p>
         <input type="hidden" id="cardEditId">

@@ -14,6 +14,7 @@ import type { LiveKanban } from './web/heartbeat-kanban-verify.js'
 import { compareDeliveryOrder, deliveryRankSql, rankedSenders } from './delivery-order.js'
 import { ensureInboundSigKey, rowSigOk, signRow } from './inbound-sig.js'
 import { toBudapestTs, type TsRange } from './date-range.js'
+import { ensureKanbanRoleSchema, withRoleRefusal, KanbanRoleError } from './kanban-roles.js'
 
 let db: Database.Database
 // The path the CURRENT handle was opened on (null for ':memory:'). Kept so
@@ -856,6 +857,8 @@ export function initDatabase(dbPathOverride?: string): void {
   } catch {
     // column already exists
   }
+  // Work kind, the owner's role table and the rule on kanban_cards. Here: after both columns it needs.
+  ensureKanbanRoleSchema(db)
 
   // Homoglyph journal (GATEHOMOGLIFSWEEP816): agents write kanban via sqlite3
   // directly, so an API-level check never sees those writes. These triggers
@@ -969,21 +972,26 @@ export function initDatabase(dbPathOverride?: string): void {
   // inside a trigger) can re-fire this one under PRAGMA recursive_triggers=ON,
   // but that truncation only ever follows a real title edit, so the extra
   // bump lands on an already-fresh timestamp -- same value, no loop.
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS kanban_cards_fields_bump_updated_at
-    AFTER UPDATE OF title, description, assignee, priority, project, due_date ON kanban_cards
+  //
+  // Dropped and recreated in one immediate transaction, as the version trigger
+  // below and for its reason: work_kind has to reach existing databases too.
+  db.transaction(() => db.exec(`
+    DROP TRIGGER IF EXISTS kanban_cards_fields_bump_updated_at;
+    CREATE TRIGGER kanban_cards_fields_bump_updated_at
+    AFTER UPDATE OF title, description, assignee, priority, project, due_date, work_kind ON kanban_cards
     FOR EACH ROW WHEN (
       NEW.title IS NOT OLD.title OR
       NEW.description IS NOT OLD.description OR
       NEW.assignee IS NOT OLD.assignee OR
       NEW.priority IS NOT OLD.priority OR
       NEW.project IS NOT OLD.project OR
-      NEW.due_date IS NOT OLD.due_date
+      NEW.due_date IS NOT OLD.due_date OR
+      NEW.work_kind IS NOT OLD.work_kind
     ) AND NEW.updated_at = OLD.updated_at
     BEGIN
       UPDATE kanban_cards SET updated_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = NEW.id;
     END
-  `)
+  `)).immediate()
 
   // The row version moves whenever a column the whole-card PUT writes back
   // changes (KANBAN_WRITABLE_FIELDS), whoever the writer is: updateKanbanCard,
@@ -3964,6 +3972,8 @@ export interface KanbanCard {
   claimed_by?: string | null
   claimed_at?: number | null
   claim_expires_at?: number | null
+  // What kind of work the card is; with the project it decides which agent may take it (kanban-roles.ts).
+  work_kind?: string | null
   // Why a waiting card waits (set with the move to waiting or PUT /wait, cleared
   // when the card leaves waiting). wait_until is unix seconds, kind 'date' only.
   wait_kind?: 'owner' | 'external' | 'card' | 'date' | null
@@ -4305,7 +4315,7 @@ export function normaliseCardDate(v: unknown): number | null {
 // returned 200, stored `archived_at=null` and `sort_order=0`, logged nothing).
 export const KANBAN_CREATE_FIELDS = [
   'title', 'description', 'test_steps', 'status', 'assignee', 'priority', 'project', 'parent_id', 'due_date',
-  'start_date',
+  'start_date', 'work_kind',
 ] as const
 
 export function createKanbanCard(card: {
@@ -4320,6 +4330,7 @@ export function createKanbanCard(card: {
   parent_id?: string
   due_date?: number | string | null
   start_date?: number | string | null
+  work_kind?: string | null
 }): void {
   const now = Math.floor(Date.now() / 1000)
   const status = card.status ?? 'planned'
@@ -4328,14 +4339,14 @@ export function createKanbanCard(card: {
   ).get(status) as { m: number | null }
   const sortOrder = (maxRow?.m ?? -1) + 1
 
-  db.prepare(
-    `INSERT INTO kanban_cards (id, title, description, test_steps, status, assignee, priority, project, parent_id, due_date, start_date, sort_order, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  withRoleRefusal(db, () => card, () => db.prepare(
+    `INSERT INTO kanban_cards (id, title, description, test_steps, status, assignee, priority, project, parent_id, due_date, start_date, work_kind, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     card.id, card.title, card.description ?? null, card.test_steps ?? null, status,
     card.assignee ?? null, card.priority ?? 'normal',
-    card.project ?? null, card.parent_id ?? null, normaliseCardDate(card.due_date), normaliseCardDate(card.start_date), sortOrder, now, now
-  )
+    card.project ?? null, card.parent_id ?? null, normaliseCardDate(card.due_date), normaliseCardDate(card.start_date), card.work_kind ?? null, sortOrder, now, now
+  ))
   // A card BORN in a status other than 'planned' gets its opening event row
   // here, because nothing else will ever write one for it: kanban_card_events
   // is only appended on a MOVE, so a card created straight into in_progress had
@@ -4351,6 +4362,23 @@ export function createKanbanCard(card: {
   touchAncestorChain(card.parent_id, now, card.id)
 }
 
+// For a card the MACHINE files (an idea promoted, a breakdown accepted): nobody is there to choose another agent, so
+// where the role table refuses the owner the card is filed without one, and says so. A refused card would be lost, or
+// would take the rest of its batch with it.
+export function createKanbanCardOrOwnerless(card: Parameters<typeof createKanbanCard>[0]): void {
+  try {
+    createKanbanCard(card)
+  } catch (err) {
+    if (!(err instanceof KanbanRoleError)) throw err
+    createKanbanCard({ ...card, assignee: undefined })
+    addKanbanComment(card.id, 'system', ownerlessNote(card.assignee, err.message), { automated: true })
+  }
+}
+
+export function ownerlessNote(assignee: string | null | undefined, why: string): string {
+  return `A lap felelős nélkül jött létre. Az eredeti felelős: ${assignee}. ${why}`
+}
+
 // A status change made through here is audited exactly like one made through
 // moveKanbanCard. Until this, only the dashboard's drag-and-drop (the /move
 // route) recorded kanban_card_events, while the PUT route -- the one every
@@ -4364,7 +4392,7 @@ export function createKanbanCard(card: {
 // was writing one (e.g. `description_append`).
 export const KANBAN_WRITABLE_FIELDS = [
   'title', 'description', 'test_steps', 'status', 'assignee', 'priority', 'project',
-  'parent_id', 'due_date', 'start_date', 'sort_order', 'archived_at',
+  'parent_id', 'due_date', 'start_date', 'sort_order', 'archived_at', 'work_kind',
 ] as const
 
 // The columns whose changes updateKanbanCard records in kanban_card_field_events
@@ -4374,7 +4402,7 @@ export const KANBAN_WRITABLE_FIELDS = [
 // KANBANARCHIVEACTOR1122: archived_at joins the set, so an archive or unarchive through a PUT is a row too, with
 // the actor, like the dedicated archive / unarchive functions and the done-card sweep below (#3036 review note 2:
 // "an archive leaves no trace of who did it").
-export const KANBAN_AUDITED_FIELDS = ['due_date', 'assignee', 'priority', 'archived_at'] as const
+export const KANBAN_AUDITED_FIELDS = ['due_date', 'assignee', 'priority', 'archived_at', 'work_kind'] as const
 
 // dispatched_at guards ONE in_progress spell (one activation -> one wake-up
 // message), it is not a permanent tombstone. The rule every status path shares
@@ -4470,10 +4498,10 @@ export function writeKanbanCard(
   // threw (an actor SQLite cannot bind: a PUT with actor true answered 500)
   // left the card changed with no row saying who changed it.
   return db.transaction((): KanbanCardWriteResult => {
-    const changed = db.prepare(
-      `UPDATE kanban_cards SET title=?, description=?, test_steps=?, status=?, assignee=?, priority=?, project=?, parent_id=?, due_date=?, start_date=?, sort_order=?, updated_at=?, archived_at=?
+    const changed = withRoleRefusal(db, () => f, () => db.prepare(
+      `UPDATE kanban_cards SET title=?, description=?, test_steps=?, status=?, assignee=?, priority=?, project=?, parent_id=?, due_date=?, start_date=?, sort_order=?, updated_at=?, archived_at=?, work_kind=?
        WHERE id=? AND (? IS NULL OR version=?)`
-    ).run(f.title, f.description, f.test_steps, f.status, f.assignee, f.priority, f.project, f.parent_id, f.due_date, f.start_date ?? null, f.sort_order, f.updated_at, f.archived_at, id, guard, guard).changes > 0
+    ).run(f.title, f.description, f.test_steps, f.status, f.assignee, f.priority, f.project, f.parent_id, f.due_date, f.start_date ?? null, f.sort_order, f.updated_at, f.archived_at, f.work_kind ?? null, id, guard, guard).changes > 0)
     if (!changed) {
       // Gone, or (only with a version) moved on between the read above and this write.
       const current = getKanbanCard(id)
@@ -4555,6 +4583,10 @@ export interface MoveKanbanCardOptions {
   // (the neighbours were not worked on); a card that has left the column since
   // is skipped.
   shifts?: readonly { id: string; sort_order: number }[]
+  // Written with the move, in the same statement: a card without them could not be started where the role table is on,
+  // and giving them first would be a second step. Absent keeps what the card has.
+  work_kind?: string
+  project?: string
 }
 
 export function moveKanbanCard(
@@ -4595,13 +4627,20 @@ export function moveKanbanCard(
   const baseSet = kanbanWriteClearsDispatch(status)
     ? 'SET status=?, sort_order=?, updated_at=?, dispatched_at=NULL'
     : 'SET status=?, sort_order=?, updated_at=?'
-  const setClause = evidence !== undefined ? `${baseSet}, done_evidence=?` : baseSet
-  const setArgs: (string | number)[] = evidence !== undefined ? [status, sortOrder, now, evidence] : [status, sortOrder, now]
+  const extra = Object.entries({ done_evidence: evidence, work_kind: opts?.work_kind, project: opts?.project })
+    .filter((e): e is [string, string] => e[1] !== undefined)
+  const setClause = [baseSet, ...extra.map(([column]) => `${column}=?`)].join(', ')
+  const setArgs: (string | number)[] = [status, sortOrder, now, ...extra.map(([, value]) => value)]
+  const kindBefore = opts?.work_kind === undefined ? undefined : getKanbanCard(id)?.work_kind ?? null
   return db.transaction((): boolean => {
-    const changed = (expected === undefined
+    const changed = withRoleRefusal(db, () => ({ ...getKanbanCard(id), ...Object.fromEntries(extra) }), () => (expected === undefined
       ? db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=?`).run(...setArgs, id)
       : db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=? AND status=?`).run(...setArgs, id, expected)
-    ).changes > 0
+    ).changes > 0)
+    if (changed && kindBefore !== undefined && kindBefore !== opts?.work_kind) {
+      db.prepare('INSERT INTO kanban_card_field_events (card_id, field, old_value, new_value, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, 'work_kind', kindBefore, opts?.work_kind, actor ?? null, now)
+    }
     if (changed && opts?.shifts?.length) {
       const shift = db.prepare('UPDATE kanban_cards SET sort_order=? WHERE id=? AND status=? AND archived_at IS NULL')
       for (const s of opts.shifts) shift.run(s.sort_order, s.id, status)
@@ -4657,7 +4696,8 @@ export function unarchiveKanbanCard(id: string, actor?: string | null): boolean 
   return db.transaction(() => {
     const row = db.prepare('SELECT archived_at FROM kanban_cards WHERE id=?').get(id) as { archived_at: number | null } | undefined
     if (!row) return false
-    const ok = db.prepare('UPDATE kanban_cards SET archived_at=NULL, updated_at=? WHERE id=? AND archived_at IS NOT NULL').run(now, id).changes > 0
+    const ok = withRoleRefusal(db, () => getKanbanCard(id) ?? {}, () =>
+      db.prepare('UPDATE kanban_cards SET archived_at=NULL, updated_at=? WHERE id=? AND archived_at IS NOT NULL').run(now, id).changes > 0)
     if (ok) recordArchivedAtChange(id, row.archived_at, null, actor ?? null, now)
     return ok
   })()

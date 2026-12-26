@@ -67,6 +67,9 @@ kartyat mozgatnak, elotte-pillanatkeppel es FUGGETLEN visszaolvasassal:
     --status     planned | in_progress | testing | waiting | done
     --priority   low | normal | high | urgent
     --assignee   a felelos          (KARTYAKULDO906 4. tetel, 2026-09-06)
+    --desc-file  a leiras           (EKEZETKAPU919)
+    --project    a projekt          (SZEREPTABLAKOD1226)
+    --work-kind  a munkafajta       (SZEREPTABLAKOD1226)
 
 Korabban a --status es a --priority komment-modban SZO NELKUL ELVESZETT: a kimenet OK-t mondott, a
 kartya nem mozdult. A mozgatas SZANDEKOSAN a komment-modhoz van kotve -- egyik mezo sem valtozhat
@@ -265,7 +268,7 @@ def _komment_insert(db, card_id, author, content, now, automated):
 # valaszolni (a #1863 in-progress ideje nalunk emiatt minden kartyara "nincs mervet" irna).
 # A mezo-lista a db.ts KANBAN_AUDITED_FIELDS tukre; a kartya-esemenysor teszt a ketto
 # egyezeset meri, tehat ha a szerver bovul, a teszt szol, nem a hianyzo sor.
-AUDITALT_MEZOK = ('due_date', 'assignee', 'priority', 'archived_at')
+AUDITALT_MEZOK = ('due_date', 'assignee', 'priority', 'archived_at', 'work_kind')
 
 
 def _tabla_van(db, nev):
@@ -363,6 +366,113 @@ def _os_lanc_belyeg(db, card_id, now):
 # tobbsegi nem-flotta ertek kulso GitHub-felhasznalonev (PR-kartyak szerzoi). Ezert a nem-ismert
 # nev nem automatikusan hiba -- lasd _felelos_feloldas.
 ISMERT_FELELOSOK = FLEET | {COORDINATOR, GAZDA}
+
+
+# SZEREP-SZABALY (SZEREPTABLAKOD1226): ki melyik munkafajtat melyik projekten kaphatja. A szabaly a
+# kanban_cards triggereiben all (src/kanban-roles.ts), es csak ott: itt NEM masoljuk le, hanem az irast
+# elobb egy memoria-adatbazisban probaljuk ki, ugyanazokkal a triggerekkel. Igy a dry-run es a
+# komment-mod mar az elso iras ELOTT ugyanazt mondja, amit az eles iras mondana, es az eles
+# adatbazishoz a proba nem nyul.
+SZEREP_KAPU = '[SZEREP-KAPU]'
+SZEREP_FIGYELEM = '[SZEREP-FIGYELMEZTETÉS]'
+
+
+def _szerep_mezok_kapuja(a, db):
+    """A --project es a --work-kind sajat kapui, mindket agon."""
+    for kapcsolo, oszlop, ertek in (('--project', 'project', a.project), ('--work-kind', 'work_kind', a.work_kind)):
+        if ertek is None:
+            continue
+        if not ertek.strip():
+            sys.exit(f'MEGTAGADVA: ures {kapcsolo}.')
+        if (h := gyanus(ertek)):
+            sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo itt: {kapcsolo}: {h[:5]}')
+        _vezerlo_kapu(kapcsolo, ertek)
+        if not _oszlop_van(db, 'kanban_cards', oszlop):
+            sys.exit(f'MEGTAGADVA: {kapcsolo}, de ezen a DB-n ({DB}) nincs {oszlop} oszlop. A dashboard az uj\n'
+                     f'fan hozza letre; inditsd el egyszer, utana futtasd ujra. Semmi nem irodott be.')
+
+
+def _szerep_proba(db, card_id, mezok):
+    """(megtagadas, figyelmeztetes), mindketto None, ha a szabaly nem szol. `mezok`: egy uj kartya mezoi,
+    vagy egy meglevo kartya valtozo mezoi."""
+    if not _tabla_van(db, 'kanban_role_permissions'):
+        return None, None
+    p = sqlite3.connect(':memory:')
+    try:
+        tablak = ('kanban_cards', 'kanban_comments', 'kanban_role_permissions', 'kanban_role_rule_state', 'kanban_role_exceptions')
+        for t in tablak:
+            p.execute(db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()[0])
+        for t, szuro in (('kanban_cards', 'id'), ('kanban_role_permissions', None), ('kanban_role_rule_state', None), ('kanban_role_exceptions', 'card_id')):
+            for sor in db.execute(f'SELECT * FROM {t}' + (f' WHERE {szuro}=?' if szuro else ''), (card_id,) if szuro else ()):
+                p.execute(f'INSERT INTO {t} VALUES ({",".join("?" * len(sor))})', sor)
+        for (sql,) in db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'kanban_cards_role_%'"):
+            p.execute(sql)
+        try:
+            if p.execute('SELECT 1 FROM kanban_cards WHERE id=?', (card_id,)).fetchone():
+                p.execute(f'UPDATE kanban_cards SET {", ".join(k + "=?" for k in mezok)} WHERE id=?', (*mezok.values(), card_id))
+            else:
+                _kartya_insert(p, {'id': card_id, **mezok})
+        except sqlite3.IntegrityError as e:
+            if not str(e).startswith(SZEREP_KAPU):
+                raise
+            return str(e) + _szerep_nevek(p, card_id, mezok), None
+        szolt = p.execute('SELECT content FROM kanban_comments').fetchone()
+        return None, szolt[0] if szolt else None
+    finally:
+        p.close()
+
+
+def _szerep_nevek(db, card_id, mezok):
+    """Kik kaphatjak meg a lapot, vagy, ha nincs munkafajta, milyenek vannak."""
+    regi = db.execute('SELECT work_kind, project FROM kanban_cards WHERE id=?', (card_id,)).fetchone() or (None, None)
+    fajta, projekt = ((mezok.get(k, r) or '').strip() for k, r in zip(('work_kind', 'project'), regi))
+    if not fajta:
+        return '\nMunkafajtak: ' + ', '.join(r[0] for r in db.execute(
+            "SELECT DISTINCT kind FROM kanban_role_permissions WHERE kind<>'' ORDER BY kind"))
+    nevek = [r[0] for r in db.execute(
+        "SELECT DISTINCT agent FROM kanban_role_permissions WHERE kind=lower(?) AND (project='*' OR (project=lower(?) AND project<>'')) ORDER BY agent",
+        (fajta, projekt))]
+    return '\nEzt a lapot most megkaphatja: ' + (', '.join(nevek) or 'egyetlen ugynok sem') + '.'
+
+
+def _szerep_ellenorzes(db, a, mezok, felelos_nelkuli=''):
+    """Az iras ELOTT, a dry-run agon is. Figyelmezteto modban csak kiirja, mi kerul majd a kartyara."""
+    nem, figyelem = _szerep_proba(db, a.id, mezok)
+    if nem:
+        sys.exit(f'MEGTAGADVA: {nem}\nSemmi nem irodott be.{felelos_nelkuli}')
+    if figyelem:
+        print(f'FIGYELEM: {figyelem}\n(Most csak figyelmeztet, es kommentkent a kartyara is kerul; megallito modban az iras nem menne at.)')
+
+
+def _felelos_nelkuli_parancs(a, frm):
+    """Egy megallitott UJ kartya nem veszhet el (pl. egy vevo levele all mogotte): a teljes, futtathato parancs,
+    ami felelos nelkul felveszi. Az ertesites kimarad, nincs kinek."""
+    szavak = ['python3', os.path.abspath(__file__), '--id', a.id, '--assignee', a.assignee or '', '--nincs-felelos', '--title', a.title]
+    for kapcsolo, ertek in (('--desc-file', a.desc_file and os.path.abspath(a.desc_file)), ('--status', a.status), ('--priority', a.priority),
+                            ('--project', a.project), ('--work-kind', a.work_kind), ('--author', a.author), ('--from', frm)):
+        if ertek:
+            szavak += [kapcsolo, ertek]
+    if a.ekezet_nelkul_szandekos:
+        szavak.append('--ekezet-nelkul-szandekos')
+    return '\nHA A LAPNAK MOST KELL LETREJONNIE, felelos nelkul felveheto (az eredeti nev kommentbe kerul):\n  ' + shlex.join(szavak)
+
+
+def _szerep_figyelmeztetesek():
+    """--szerep-figyelmeztetesek: minden figyelmeztetes, amit a szabaly a kartyakra irt. Csak olvas."""
+    db = sqlite3.connect(f'file:{_db_kapu()}?mode=ro', uri=True)
+    sorok = db.execute(
+        'SELECT m.created_at, c.id, c.status, c.archived_at, c.assignee, c.title, m.content FROM kanban_comments m'
+        ' JOIN kanban_cards c ON c.id = m.card_id WHERE m.content LIKE ? ORDER BY m.id', (SZEREP_FIGYELEM + '%',)).fetchall()
+    for mikor, card_id, status, archiv, felelos, cim, szoveg in sorok:
+        print(f'{time.strftime("%Y-%m-%d %H:%M", time.localtime(mikor))} | {card_id} | {"archivalt" if archiv else status} | '
+              f'most: {felelos or "nincs felelos"} | {cim[:80]}\n    {szoveg[len(SZEREP_FIGYELEM):].strip()}')
+    print(f'{len(sorok)} figyelmeztetes (DB: {DB}).')
+
+
+def _kartya_insert(db, mezok, now=0):
+    """Csak a megadott oszlopokkal: egy regi DB-n nincs work_kind."""
+    db.execute(f'INSERT INTO kanban_cards ({",".join(mezok)},sort_order,created_at,updated_at)'
+               f' VALUES ({",".join("?" * len(mezok))},0,?,?)', (*mezok.values(), now, now))
 
 
 def _gazda_figyelmeztetes(conn):
@@ -770,6 +880,10 @@ def komment_mod(a):
     # ELOTTE-PILLANATKEP: enelkul a visszaolvasas nem meres, csak egy ertek felolvasasa.
     elotte = {'status': card[1], 'priority': card[3], 'title': card[4], 'assignee': card[2],
                'description': card[5]}
+    _szerep_mezok_kapuja(a, db)
+    for k, v in (('project', a.project), ('work_kind', a.work_kind)):
+        if v is not None:
+            elotte[k] = db.execute(f'SELECT {k} FROM kanban_cards WHERE id=?', (a.id,)).fetchone()[0]
     # A FELELOS FELOLDASA a kartya ismereteben: a kanonikus alakot hasonlitjuk az elotte-erteknek,
     # kulonben egy "Samu" -> "samu" no-op valodi mozgatasnak latszana.
     uj_felelos = None
@@ -871,7 +985,8 @@ def komment_mod(a):
               'tudni errol a kommentrol.')
 
     mozgatas = {k: v for k, v in (('status', a.status), ('priority', a.priority), ('title', a.title),
-                                  ('assignee', uj_felelos), ('description', uj_leiras))
+                                  ('assignee', uj_felelos), ('description', uj_leiras),
+                                  ('project', a.project), ('work_kind', a.work_kind))
                 if v is not None}
     valtozik = {k: v for k, v in mozgatas.items() if v != elotte[k]}
     valtozatlan = {k: v for k, v in mozgatas.items() if v == elotte[k]}
@@ -886,6 +1001,8 @@ def komment_mod(a):
         sys.exit('MEGTAGADVA: a mozgatas esemenysort kovetel, de ezen a DB-n (' + DB + ') nincs: '
                  + ', '.join(_hianyzo_tabla) + '.\nSemmi nem irodott be. A dashboard initDatabase-e hozza '
                  'letre a tablakat; inditsd el egyszer az uj fan, utana futtasd ujra.')
+    if valtozik:
+        _szerep_ellenorzes(db, a, valtozik)
 
     now = int(time.time())
     fejlec = f'[{a.author} {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}, rendszerora]'
@@ -992,8 +1109,12 @@ def komment_mod(a):
     actor = (a.from_agent or a.author).strip().lower()
     # dispatched_at az UPDATE-ben, mint a /move SQL-jeben (KARTYADISPATCH1010).
     nullaz = _dispatch_nullaz(valtozik.get('status', elotte['status']))
-    cur = db.execute(f'UPDATE kanban_cards SET {sets}, updated_at=?' + (', dispatched_at=NULL' if nullaz else '')
-                     + ' WHERE id=?', (*ertekek, now, a.id))
+    try:
+        cur = db.execute(f'UPDATE kanban_cards SET {sets}, updated_at=?' + (', dispatched_at=NULL' if nullaz else '')
+                         + ' WHERE id=?', (*ertekek, now, a.id))
+    except sqlite3.IntegrityError as e:   # a szereptabla az ellenorzes ota valtozott
+        db.rollback()
+        sys.exit(f'MEGTAGADVA: {e}\nA kartya NEM mozdult, de a komment MAR BEIRT.')
     if cur.rowcount != 1:
         db.rollback()
         sys.exit(f'HIBA: a mezomozgatas {cur.rowcount} sort erintett (1 helyett) -- a komment MAR BEIRT.')
@@ -1007,6 +1128,9 @@ def komment_mod(a):
     utana = db.execute('SELECT status,priority,title,assignee,description FROM kanban_cards WHERE id=?', (a.id,)).fetchone()
     kapott = {'status': utana[0], 'priority': utana[1], 'title': utana[2], 'assignee': utana[3],
               'description': utana[4]}
+    for k in ('project', 'work_kind'):
+        if k in valtozik:
+            kapott[k] = db.execute(f'SELECT {k} FROM kanban_cards WHERE id=?', (a.id,)).fetchone()[0]
     for k, v in valtozik.items():
         if kapott[k] != v:
             sys.exit(f'HIBA: a(z) {k} visszaolvasva "{kapott[k]}", nem a kert "{v}". Az iras NEM ert celba.')
@@ -1204,8 +1328,16 @@ def _elozmeny_figyelmeztetes(db, a, now, dry=False):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--id', required=True); p.add_argument('--assignee')
+    p.add_argument('--id'); p.add_argument('--assignee')
     p.add_argument('--title')
+    p.add_argument('--project', help='a kartya projektje (mindket agon)')
+    p.add_argument('--work-kind', dest='work_kind',
+                   help='a kartya munkafajtaja (mindket agon); a projekttel egyutt ez donti el, melyik ugynok kaphatja meg')
+    p.add_argument('--nincs-felelos', action='store_true', dest='nincs_felelos',
+                   help='letrehozo mod: a kartya felelos NELKUL jon letre. Az --assignee mellette az EREDETI felelos '
+                        'neve: csak a kartya kommentjebe kerul')
+    p.add_argument('--szerep-figyelmeztetesek', action='store_true', dest='szerep_figyelmeztetesek',
+                   help='kiirja, mely kartyakra szolt eddig a szereptabla figyelmezteto modja; nem ir semmit')
     # A SUGO MONDJA MEG, MIT TUD A KAPCSOLO A KET AGON (Marveen kikotese, EKEZETKAPU919).
     # A korlatot eddig csak a keveres-kapu uzenete mutatta, amibol NEM derult ki, hogy a
     # leiras utolag javithatatlan -- aki nekifutott, a megtagadasbol azt olvasta ki, hogy
@@ -1244,6 +1376,11 @@ def main():
                         'a sor automated=1-et kap, es a /api/kanban/stuck nem veszi elkezdett munkanak')
     p.add_argument('--dry-run', action='store_true')
     a = p.parse_args()
+    if a.szerep_figyelmeztetesek:
+        _szerep_figyelmeztetesek()
+        return
+    if not a.id:
+        p.error('the following arguments are required: --id')
     _sajat_token_kapu()
     if a.automated and not a.comment_file:
         sys.exit('MEGTAGADVA: --automated csak komment-modban (--comment-file) ertelmes: a jel egy\n'
@@ -1269,13 +1406,17 @@ def main():
         # A HARMADIK: ugyanez a tiltas mar egyszer tevedett ugyanigy. A --desc-file is itt allt, es
         # 2026-09-19-en (EKEZETKAPU919) merve kiderult, hogy nem leiras-vedelem volt, hanem hianyzo
         # UPDATE-ut. Mindket indok a FOGALOM birtoklasarol szolt, nem mert korlatrol.
+        if a.nincs_felelos:
+            sys.exit('MEGTAGADVA: a --nincs-felelos csak UJ kartyanal ertelmes.')
         komment_mod(a)
         return
     if a.assignee_uj:
         sys.exit('MEGTAGADVA: az --assignee-uj csak komment-modban (mezomozgatas) ertelmes.\n'
                  'A letrehozo ag a kimondott felelos-nevet szo szerint elfogadja.')
-    if not a.assignee or not a.title:
+    if not (a.assignee or a.nincs_felelos) or not a.title:
         sys.exit('MEGTAGADVA: letrehozo modhoz --assignee es --title kell (komment-modhoz --comment-file).')
+    if a.nincs_felelos and a.msg_file:
+        sys.exit('MEGTAGADVA: --nincs-felelos ES --msg-file egyszerre: felelos nelkul nincs kit ertesiteni.')
 
     a.status = a.status or 'planned'
     a.priority = a.priority or 'normal'
@@ -1286,7 +1427,8 @@ def main():
 
     # UGYANAZ A KANONIKUS ALAK, mint a mozgato agon -- kulonben a ket ut ugyanarra a nevre
     # KET KULONBOZO erteket irna a tablara.
-    who = _felelos_feloldas(a.assignee)
+    eredeti = _felelos_feloldas(a.assignee) if a.assignee else None
+    who = None if a.nincs_felelos else eredeti
     # A FELADO KIMONDOTT (KARTYAKULDO908, 2026-09-08). Korabban itt egy 'Marveen' tartalek allt:
     # --author es --from nelkul az ertesites CSENDBEN a koordinator neveben ment ki. Mira merte
     # 2026-09-07-en (21680), mi tortenik ilyenkor: Tomi olyan feladat-kiosztast kapott, ami ugy
@@ -1359,6 +1501,13 @@ def main():
     for cimke, szoveg in (('cim', a.title), ('leiras', desc), ('uzenet', msg)):
         gepi_idobelyeg_jelzes(szoveg, cimke)
 
+    mezok = {'id': a.id, 'title': a.title, 'description': desc, 'status': a.status, 'assignee': who, 'priority': a.priority,
+             **{k: v for k, v in (('project', a.project), ('work_kind', a.work_kind)) if v is not None}}
+
+    def szerep_kapuk(db):
+        _szerep_mezok_kapuja(a, db)
+        _szerep_ellenorzes(db, a, {k: v for k, v in mezok.items() if k != 'id'}, _felelos_nelkuli_parancs(a, frm))
+
     if a.dry_run:
         # PARITAS-KAPU (KARTYADRYRUN907; Mira lelete 2026-09-07, UJRA ELO 2026-09-08 a kiadott
         # peldanyban). A dry-run KORABBAN ITT tert vissza: a 4. lepes letezes-ellenorzese ES az
@@ -1374,6 +1523,8 @@ def main():
         # meg egy hianyzo DB-fajlt sem hozhat letre.
         dbro = sqlite3.connect(f'file:{_db_kapu()}?mode=ro', uri=True)
         letezik = dbro.execute('SELECT 1 FROM kanban_cards WHERE id=?', (a.id,)).fetchone()
+        if not letezik:
+            szerep_kapuk(dbro)
         dbro.close()
         if letezik:
             # SZO SZERINT ugyanaz a mondat, mint az eles agon (a paritas-teszt 3. ellenorzese
@@ -1395,8 +1546,12 @@ def main():
     db = sqlite3.connect(_db_kapu()); db.execute('PRAGMA busy_timeout=8000')
     if db.execute('SELECT 1 FROM kanban_cards WHERE id=?', (a.id,)).fetchone():
         sys.exit(f'MEGTAGADVA: a(z) {a.id} kartya MAR LETEZIK.')
-    db.execute('''INSERT INTO kanban_cards (id,title,description,status,assignee,priority,sort_order,created_at,updated_at)
-                  VALUES (?,?,?,?,?,?,0,?,?)''', (a.id, a.title, desc, a.status, who, a.priority, now, now))
+    szerep_kapuk(db)
+    _kartya_insert(db, mezok, now)
+    if a.nincs_felelos and eredeti:
+        _komment_insert(db, a.id, 'kartya-es-ertesites',
+                    f'[kartya-es-ertesites.py] A lap felelős nélkül jött létre. Az eredeti felelős: {eredeti}. '
+                    'Aki kiosztja, nézze meg a szereptáblát.', now, automated=True)
     db.commit()
     back = db.execute('SELECT id,status,assignee,length(title) FROM kanban_cards WHERE id=?', (a.id,)).fetchone()
     if not back: sys.exit('HIBA: a kartya nem olvashato vissza -- az iras nem tortent meg.')
@@ -1404,7 +1559,7 @@ def main():
 
     # 5. uzenet + VISSZAOLVASAS
     if not msg:
-        print('uzenet: kihagyva (--no-msg)'); return
+        print('uzenet: nincs felelos, nincs kit ertesiteni' if a.nincs_felelos else 'uzenet: kihagyva (--no-msg)'); return
     if who == GAZDA:
         # GAZDA-KAPU (GAZDAUZENET921): nem POST-olunk egy sort, amirol tudjuk, hogy failed lesz --
         # a zold `UZENET OK` pont ezt a sort olvasta vissza. A kanban-audit kikuldes-detektora a

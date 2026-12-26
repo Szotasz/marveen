@@ -1265,6 +1265,7 @@ function agentActivityBodyHtml(entry) {
 let kanbanCards = []
 let kanbanAssignees = []
 let kanbanProjects = []
+let kanbanRoles = { kinds: [], projects: [] }
 // Label registry (id/name/color), independent of which cards currently carry
 // which labels -- card.labels (embedded by GET /api/kanban) holds that link.
 let kanbanAllLabels = []
@@ -1391,6 +1392,10 @@ async function loadKanban() {
     const agentStatusP = fetch('/api/agents/status')
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => [])
+    // The role table's kinds and projects, suggested in the card form.
+    const rolesP = fetch('/api/kanban/roles')
+      .then((r) => (r.ok ? r.json() : kanbanRoles))
+      .catch(() => kanbanRoles)
     const [cardsRes, assigneesRes, projectsRes, labelsRes] = await Promise.all([
       fetch('/api/kanban'),
       fetch('/api/kanban/assignees'),
@@ -1402,6 +1407,7 @@ async function loadKanban() {
     kanbanProjects = await projectsRes.json()
     kanbanAllLabels = await labelsRes.json()
     setKanbanAgentStatus(await agentStatusP)
+    kanbanRoles = await rolesP
     populateProjectFilter()
     populateProjectSuggestions()
     setupAssigneeFilter()
@@ -1582,12 +1588,24 @@ function renderKanbanColumnChips() {
 function populateProjectSuggestions() {
   const dl = document.getElementById('projectSuggestions')
   if (!dl) return
-  dl.innerHTML = ''
-  for (const p of kanbanProjects) {
+  const fill = (list, values) => list.replaceChildren(...values.map((v) => {
     const opt = document.createElement('option')
-    opt.value = p
-    dl.appendChild(opt)
-  }
+    opt.value = v
+    return opt
+  }))
+  const known = new Set(kanbanRoles.projects)
+  fill(dl, [...kanbanRoles.projects, ...kanbanProjects.filter((p) => !known.has(p.toLowerCase()))])
+  fill(document.getElementById('workKindSuggestions'), kanbanRoles.kinds)
+}
+
+/** The role table's refusal, shown long enough to read; false for any other answer. */
+function showRoleRefusal(status, body) {
+  if (status !== 409 || body?.reason !== 'role_refused') return false
+  // The server's own text is for agents (API fields, script switches), so the page says it in its own words.
+  const text = body.allowed?.length ? t('kanban.toast.role_refused', { allowed: body.allowed.join(', ') })
+    : body.kinds?.length ? t('kanban.toast.role_refused_kinds', { kinds: body.kinds.join(', ') }) : body.error
+  showToast(text, { kind: 'warn', duration: 12000 })
+  return true
 }
 
 document.getElementById('kanbanProjectFilter').addEventListener('change', (e) => {
@@ -2878,7 +2896,10 @@ async function kanbanMoveRequest(card, status, sortOrder) {
   const response = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/move`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
-  if (!response.ok) throw new Error('move failed')
+  if (!response.ok) {
+    if (showRoleRefusal(response.status, await response.json().catch(() => null))) { loadKanban(); return false }
+    throw new Error('move failed')
+  }
   return true
 }
 
@@ -3159,6 +3180,7 @@ function openNewCardModal(status) {
   document.getElementById('cardTestSteps').value = ''
   document.getElementById('cardPriority').value = 'normal'
   document.getElementById('cardProject').value = ''
+  document.getElementById('cardWorkKind').value = ''
   document.getElementById('cardDue').value = ''
   document.getElementById('cardStart').value = ''
   document.getElementById('cardEditId').value = ''
@@ -3216,6 +3238,7 @@ async function saveCardFromModal() {
     assignee: document.getElementById('cardAssignee').value || null,
     priority: document.getElementById('cardPriority').value,
     project: document.getElementById('cardProject').value.trim() || null,
+    work_kind: document.getElementById('cardWorkKind').value.trim() || null,
     due_date: document.getElementById('cardDue').value
       ? Math.floor(new Date(document.getElementById('cardDue').value).getTime() / 1000)
       : null,
@@ -3242,6 +3265,7 @@ async function saveCardFromModal() {
           showToast(t('kanban.toast.stale_version_form'), { kind: 'warn', duration: 8000 })
           return
         }
+        if (showRoleRefusal(res.status, e)) return
         throw new Error(e.error || res.status)
       }
       showToast(t('kanban.toast.card_updated'), 'success')
@@ -3252,7 +3276,11 @@ async function saveCardFromModal() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       })
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || res.status) }
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}))
+        if (showRoleRefusal(res.status, e)) return
+        throw new Error(e.error || res.status)
+      }
       showToast(t('kanban.toast.card_created'), 'success')
     }
     closeModal(cardModalOverlay)
@@ -3591,6 +3619,10 @@ async function showCardDetail(card) {
       <span class="meta-value">${card.project ? escapeHtml(card.project) : t('kanban.meta.none')}</span>
     </div>
     <div class="meta-item">
+      <span class="meta-label">${t('kanban.meta.work_kind')}</span>
+      <span class="meta-value">${card.work_kind ? escapeHtml(card.work_kind) : t('kanban.meta.none')}</span>
+    </div>
+    <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.start')}</span>
       <span class="meta-value">${card.start_date ? new Date(card.start_date * 1000).toLocaleDateString(_lang === 'en' ? 'en-US' : 'hu-HU') : t('kanban.meta.none')}</span>
     </div>
@@ -3713,6 +3745,10 @@ async function showCardDetail(card) {
             assigneeValueEl.textContent = current ? current : t('kanban.meta.none')
             showToast(t('kanban.toast.stale_version'), { kind: 'warn', duration: 6000 })
             loadKanban && loadKanban()
+            return
+          }
+          if (showRoleRefusal(r.status, e)) {
+            assigneeValueEl.textContent = current ? current : t('kanban.meta.none')
             return
           }
         }
@@ -3867,6 +3903,7 @@ async function showCardDetail(card) {
     document.getElementById('cardTestSteps').value = card.test_steps || ''
     document.getElementById('cardPriority').value = card.priority
     document.getElementById('cardProject').value = card.project || ''
+    document.getElementById('cardWorkKind').value = card.work_kind || ''
     document.getElementById('cardDue').value = card.due_date
       ? kanbanDueDay(card.due_date)
       : ''
@@ -8848,17 +8885,20 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
         for (const r of changes) {
           try {
             // A refused card (4xx/5xx) is not created: fetch only throws on a network error.
-            const res = await fetch('/api/kanban', {
+            const post = (assignee) => fetch('/api/kanban', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 title: t('agents.model.card_title', { agent: r.agent }),
                 description: t('agents.model.card_desc', { current: r.currentModel, suggested: r.suggestedModel, reason: r.reason }),
-                assignee: mainAgentId(),
+                assignee,
                 priority: 'normal',
                 status: 'planned',
               }),
             })
+            let res = await post(mainAgentId())
+            // The owner's role table keeps it from the main agent: the card goes in without an owner.
+            if (res.status === 409 && (await res.json()).reason === 'role_refused') res = await post()
             if (res.ok) created++
           } catch { /* skip failed card */ }
         }
@@ -27733,7 +27773,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         } else {
           restoreBtn.disabled = false
           restoreBtn.textContent = t('archived.btn.restore_to_board')
-          showToast(t('archived.restore_error'), 'error')
+          if (!showRoleRefusal(resp.status, await resp.json().catch(() => null))) showToast(t('archived.restore_error'), 'error')
         }
       } catch {
         restoreBtn.disabled = false
@@ -27810,7 +27850,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
             } else {
               btn.disabled = false
               btn.textContent = t('archived.btn.restore')
-              showToast(t('archived.restore_error'), 'error')
+              if (!showRoleRefusal(resp.status, await resp.json().catch(() => null))) showToast(t('archived.restore_error'), 'error')
             }
           } catch {
             btn.disabled = false

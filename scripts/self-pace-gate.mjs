@@ -3025,7 +3025,10 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // voice the next time the owner runs that command. The dashboard's owner-gated CRUD is the only writer.
 // inbound_sig_log (HMACINBOUND1125): how many times each server-signed agent_messages row was delivered and how many
 // times the server allowed; an agent that could write it could re-arm a delivered owner-voiced row or an old STOP.
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
+// kanban_role_permissions, kanban_role_rule_state, kanban_role_exceptions (SZEREPTABLAKOD1226): the owner's role table as
+// the server loaded it, whether it warns or stops, and the owner's exceptions; an agent that could write them could
+// hand itself any card.
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'kanban_role_permissions', 'kanban_role_rule_state', 'kanban_role_exceptions']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the
@@ -3054,6 +3057,8 @@ const SQL_WRITE_HEADS = [
 export const SECURITY_SQL_WRITE_RX = new RegExp(
   String.raw`\b(?:${SQL_WRITE_HEADS.join('|')})${SQL_GAP}+${SQL_IDENT}` +
   String.raw`|\bcreate${SQL_GAP}+(?:(?:temp\w*|unique)${SQL_GAP}+)?(?:trigger|index)\b[\s\S]{0,300}?\bon${SQL_GAP}+${SQL_IDENT}` +
+  // The role table's triggers stand on kanban_cards, which agents write: dropped by its own name, one ends the rule.
+  String.raw`|\bdrop${SQL_GAP}+trigger(?:${SQL_GAP}+if${SQL_GAP}+exists)?${SQL_GAP}+${sqlIdent([String.raw`kanban_cards_role_\w+`])}` +
   String.raw`|\bpragma${SQL_GAP}+(?:\[?\w+\]?${SQL_GAP}*\.${SQL_GAP}*)?\[?writable_schema\b`,
   'i',
 )

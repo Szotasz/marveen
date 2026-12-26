@@ -13,11 +13,11 @@ import { ensureInboundSigKey } from './inbound-sig.js'
 import { execFileSync } from 'node:child_process'
 import { runLsof } from './lsof.js'
 import type { Server as HttpServer } from 'node:http'
-import { PROJECT_ROOT, STORE_DIR, PID_FILENAME, WEB_PORT, MAIN_AGENT_ID, RESPAWN_ENABLED, HEARTBEAT_AGENT_ENABLED } from './config.js'
+import { PROJECT_ROOT, STORE_DIR, PID_FILENAME, WEB_PORT, MAIN_AGENT_ID, BOT_NAME, RESPAWN_ENABLED, HEARTBEAT_AGENT_ENABLED } from './config.js'
 import { getEffectiveSettingValue } from './settings-store.js'
 import { parseStoreWatchExclude } from './config-registry.js'
 import { ownerAlertChatOverride, resolveOwnerChatId } from './owner-chat.js'
-import { initDatabase, backfillEmbeddings } from './db.js'
+import { initDatabase, getDb, backfillEmbeddings } from './db.js'
 import { runDecaySweep, runDailyDigest, armDailyDigest } from './memory.js'
 import { scheduleDecaySweep } from './decay-schedule.js'
 import { DECAY_SWEEP_INTERVAL_MS } from './db.js'
@@ -45,7 +45,8 @@ import { startChannelRequestWatcher, stopChannelRequestWatcher } from './web/cha
 import { startStoreWatcher, stopStoreWatcher } from './store-watcher.js'
 import { startSettingsHealth } from './settings-health.js'
 import { noticeNetTargetDrift } from './net-target-notice.js'
-import { AGENTS_BASE_DIR, agentDir, listAgentNames, readFileOr } from './web/agent-config.js'
+import { AGENTS_BASE_DIR, agentDir, listAgentNames, listAllAgentNames, readFileOr } from './web/agent-config.js'
+import { loadRoleFile, watchRoleFile } from './kanban-roles.js'
 import { migrateSenderRoleGates } from './web/sender-role-gate-store.js'
 import { hasCodexTrace, migrateEngineBoundary } from './web/agent-engine-boundary.js'
 import { mergeAutonomyConfigAtBoot } from './web/autonomy-config-boot.js'
@@ -515,6 +516,9 @@ async function main(): Promise<void> {
   if (!ensureInboundSigKey()) logger.error('inbound signature key could not be created (store/.inbound-sig-key): rows are written unsigned and no row gets the owner\'s voice')
   // Database
   initDatabase()
+  // The owner's role table: which agent may take which card. No file: the rule is off.
+  const roleFile = join(STORE_DIR, 'szereptabla.json')
+  watchRoleFile(() => loadRoleFile(getDb(), roleFile, listAllAgentNames(), [MAIN_AGENT_ID, BOT_NAME]), roleFile)
   startSpawnBroker()
   logger.info('Adatbazis inicializalva')
 

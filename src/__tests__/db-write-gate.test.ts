@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { injectDbWriteGate, DB_WRITE_GATE_MATCHER } from '../web/agent-scaffold.js'
 import { KNOWN_HOOK_SCRIPTS } from '../web/hook-registration-guard.js'
+import { ROLE_TRIGGER_NAMES } from '../kanban-roles.js'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const HOOK = join(REPO, 'scripts', 'hooks', 'db-write-gate.mjs')
@@ -73,10 +74,10 @@ const ALLOW = { deny: false }
 describe('1. SQL writes on the security tables', () => {
   // APPROVALSLACK1030 (2): approval_slack_posts joins (the posted Slack request the owner's reaction is checked against).
   // SUPPORTKULCS1109 D5: the two support tables joined the list.
-  it('the table list is the decided twenty-three (drive_folder_allow_specs: DRIVELISTGZ1221; skill_approve_specs: SKILLAPPROVEGZ1221; setting_change_specs: GSETTINGGROMZO1220; voice_action_specs: VOICEACTION1204; schedule_change_specs: SCHEDPROPOSAL1126; approval_telegram_posts, approval_telegram_state: APPROVALTGBOT1128; inbound_sig_log: HMACINBOUND1125; custom_commands: CHANINBOUNDFORGE1125; approver_scopes: DELEGAPPROVER1123; approval_teams_cards: TEAMSAPPROVECARD1118; agent_create_specs: AGENTCREATEPR2-1119; approval_gromzo_posts: AGENTCREATEPR3-1119; colleague_sessions: #2929 B1)', () => {
-    expect(SECURITY_TABLES).toEqual(['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log'])
+  it('the table list is the decided twenty-six (the three kanban_role_ tables: SZEREPTABLAKOD1226;drive_folder_allow_specs: DRIVELISTGZ1221; skill_approve_specs: SKILLAPPROVEGZ1221; setting_change_specs: GSETTINGGROMZO1220; voice_action_specs: VOICEACTION1204; schedule_change_specs: SCHEDPROPOSAL1126; approval_telegram_posts, approval_telegram_state: APPROVALTGBOT1128; inbound_sig_log: HMACINBOUND1125; custom_commands: CHANINBOUNDFORGE1125; approver_scopes: DELEGAPPROVER1123; approval_teams_cards: TEAMSAPPROVECARD1118; agent_create_specs: AGENTCREATEPR2-1119; approval_gromzo_posts: AGENTCREATEPR3-1119; colleague_sessions: #2929 B1)', () => {
+    expect(SECURITY_TABLES).toEqual(['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'kanban_role_permissions', 'kanban_role_rule_state', 'kanban_role_exceptions'])
   })
-  for (const t of ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']) {
+  for (const t of ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'setting_change_specs', 'skill_approve_specs', 'drive_folder_allow_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'kanban_role_permissions', 'kanban_role_rule_state', 'kanban_role_exceptions']) {
     it.each([
       `UPDATE ${t} SET x=1`,
       `INSERT INTO ${t} VALUES (1)`,
@@ -88,6 +89,20 @@ describe('1. SQL writes on the security tables', () => {
       expect(bash(`sqlite3 ${DB} "${sql}"`)).toEqual(DENY_DB)
     })
   }
+  // SZEREPTABLAKOD1226: the role rule is triggers on kanban_cards, a table agents write.
+  it.each([...ROLE_TRIGGER_NAMES])('DROP TRIGGER %s is denied', (name) => {
+    for (const sql of [`DROP TRIGGER ${name}`, `drop trigger if exists main.${name};`, `DROP/**/TRIGGER "${name}"`]) {
+      expect(bash(`sqlite3 ${DB} '${sql}'`), sql).toEqual(DENY_DB)
+    }
+  })
+  it.each([
+    ['a write on the cards', "UPDATE kanban_cards SET archived_at=1 WHERE id='x'"],
+    ['another trigger of the cards', 'DROP TRIGGER kanban_cards_other'],
+    ['a read of the role table', 'SELECT agent FROM kanban_role_permissions'],
+    ["another project's table with a like name", 'INSERT INTO role_permissions VALUES (1)'],
+  ])('%s stays free', (_, sql) => {
+    expect(bash(`sqlite3 ${DB} "${sql}"`).deny).toBe(false)
+  })
   // Dani 56081 point 6: the table name anywhere the statement writes it
   it.each([
     ['a CTE', `WITH a AS (SELECT 1) UPDATE approvals SET status='approved'`],
