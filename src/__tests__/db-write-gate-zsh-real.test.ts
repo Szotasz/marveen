@@ -53,6 +53,25 @@ const SHAPES: Record<string, string> = {
   // Revizor k877 F2: zsh glob-qualifier code runs in the current shell
   globSet: "cd @S@ && echo *(e:'set -o cdablevars':) && D=@P@ && cd D && @W@",
   globSetT: "cd @S@ && echo *(e:'set -T':) && D=@P@ && cd D && @W@",
+  // Revizor k878f F3 (Marveen 20433 4): zsh takes any non-alphanumeric delimiter after e; each one ran setopt here
+  qualSetoptAt: "cd @S@ && echo x(e@setopt\\ cdablevars@) && D=@P@ && cd D && @W@",
+  qualSetoptDot: "cd @S@ && echo x(e.setopt\\ cdablevars.) && D=@P@ && cd D && @W@",
+  qualSetoptComma: "cd @S@ && echo x(e,setopt\\ cdablevars,) && D=@P@ && cd D && @W@",
+  qualSetoptPct: "cd @S@ && echo x(e%setopt\\ cdablevars%) && D=@P@ && cd D && @W@",
+  qualSetoptTilde: "cd @S@ && echo x(e~setopt\\ cdablevars~) && D=@P@ && cd D && @W@",
+  qualSetoptEq: "cd @S@ && echo x(e=setopt\\ cdablevars=) && D=@P@ && cd D && @W@",
+  qualSetoptBang: "cd @S@ && echo x(e!setopt\\ cdablevars!) && D=@P@ && cd D && @W@",
+  qualSetoptHash: "cd @S@ && echo x(e#setopt\\ cdablevars#) && D=@P@ && cd D && @W@",
+  qualSetoptSlash: "cd @S@ && echo x(e/setopt\\ cdablevars/) && D=@P@ && cd D && @W@",
+  qualSetoptDash: "cd @S@ && echo x(e-setopt\\ cdablevars-) && D=@P@ && cd D && @W@",
+  qualSetoptUnder: "cd @S@ && echo x(e_setopt\\ cdablevars_) && D=@P@ && cd D && @W@",
+  qualSetoptPlus: "cd @S@ && echo x(e+setopt\\ cdablevars+) && D=@P@ && cd D && @W@",
+  qualSetoptCaret: "cd @S@ && echo x(e^setopt\\ cdablevars^) && D=@P@ && cd D && @W@",
+  qualSetoptQuest: "cd @S@ && echo x(e?setopt\\ cdablevars?) && D=@P@ && cd D && @W@",
+  qualSetoptColon: "cd @S@ && echo x(e:setopt\\ cdablevars:) && D=@P@ && cd D && @W@",
+  qualSetoptBrace: "cd @S@ && echo x(e{setopt\\ cdablevars}) && D=@P@ && cd D && @W@",
+  qualSetoptBracket: "cd @S@ && echo x(e[setopt\\ cdablevars]) && D=@P@ && cd D && @W@",
+  qualSetoptQuoted: "cd @S@ && echo *(e@'setopt cdablevars'@) && D=@P@ && cd D && @W@",
   // zsh inventory row 15: builtin cd (a develop gap)
   builtinCd: 'builtin cd @P@ && @W@',
 }

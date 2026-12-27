@@ -191,8 +191,10 @@ a name reference: `declare -n`, `typeset -n`, `local -n`, zsh `nameref`), an arr
 `a+=`), or a zsh special array named in it (`options`, `parameters`, `nameddirs`, `dirstack`). A read into a plain
 name stays a safe step: a cd to that name is unknown already, as it is no plain literal assignment. A target glued to
 its option counts too (`printf -vHOME`, `print -nvHOME`, `read -aHOME`). A zsh glob-qualifier code (`*(e:...:)`,
-`*(E:...:)`, `*(+fn)`) runs in the current shell, and a `set` with options counts wherever it stands (also inside a
-quoted argument): both write shell state. After such a write a bare `cd` (to HOME) is unknown as well. When the command writes shell state anywhere (before
+`*(E:...:)`, `*(+fn)`, and with any delimiter zsh takes after `e`: `@ . , % ~ = ! # / - _ + ^ ? { [`) runs in the
+current shell; it is looked for outside quoted text, as a qualifier works only unquoted. A `set` with options and
+`setopt`, `unsetopt`, `shopt`, `emulate` count wherever they stand (also inside a quoted argument): all write shell
+state. After such a write a bare `cd` (to HOME) is unknown as well. When the command writes shell state anywhere (before
 its first cd too) or switches an option, a relative or `~` cd target is unknown, as with a CDPATH. Develop passed a write after
 a literal cd and a source this way. A script run after the cd passes (a child cannot move its parent's directory); a
 function the command does not define is a stated limit (`BASH_FUNC_<name>%%`). Measured cost on real commands: see the

@@ -3343,16 +3343,21 @@ const CD_VAR_RX = /(?:^|[^\w$]|-[A-Za-z]+)(?:HOME|PWD|OLDPWD|CDPATH|cdpath|optio
 // a name reference anywhere in the command (Marveen 20417): `typeset -n r=HOME; read r` writes HOME under another name
 const NAMEREF_RX = /(?:^|[\s;&|(])(?:(?:declare|typeset|local|readonly|export)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*n|nameref(?=\s|$))/
 // Revizor k877 F2: zsh glob-qualifier code runs in the current shell (`*(e:'set -o cdablevars':)`, `*(+fn)`)
-const ZSH_QUAL_CODE_RX = /[\w*?\]]\([^()\s'"\\/]*?(?:[eE][:'"<{[|]|\+[A-Za-z_])/
+// any delimiter zsh takes after e/E (no letter, digit, space or bracket; \u0001 stands for a blanked quoted span)
+const ZSH_QUAL_CODE_RX = /[\w*?\]\u0001]\([^()\s]*?(?:[eE][^A-Za-z0-9\s()]|\+[A-Za-z_])/
+const blankQuoted = (t) => t.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '\u0001')
 // ...and a `set` with options counts wherever it stands, also after a quote, a colon or a brace
-const SET_ANYWHERE_RX = /(?:^|[\s;&|(`'":{])set\s+([-+][^;&|\n'"`)]*)/g
+const SET_ANYWHERE_RX = /(?:^|[^\w$-])set\s+([-+][^;&|\n'"`)]*)/g
+// Revizor k878f F3: the option commands count wherever they stand too (`*(e@'setopt cdablevars'@)`, a quoted argument)
+const OPT_ANYWHERE_RX = /(?:^|[^\w$-])(?:setopt|unsetopt|shopt|emulate)(?![\w-])/
 const stepWritesShellState = (t, nameref = false) => {
   const s = String(t ?? '')
   if (/\$\{[^}]*=/.test(s)) return true
   if ((/(?:^|[\s;&|(])(?:read|getopts)(?=\s|$)/.test(s) || /(?:^|[\s;&|(])(?:print|printf)\s+(?:-[^\s-]*\s+)*-[A-Za-z]*v/.test(s))
     && (nameref || /[A-Za-z_]\w*\[/.test(s) || /\s-[A-Za-z]*[aA][A-Za-z]*(?=\s)/.test(s) || CD_VAR_RX.test(s))) return true
   if (/(?:^|[\s;&|(])['"]?[A-Za-z_]\w*(?:\[[^\]]*\])?['"]?\+=|(?:^|[\s;&|(])['"]?[A-Za-z_]\w*\[[^\]]*\]['"]?=/.test(s)) return true
-  if (ZSH_QUAL_CODE_RX.test(s)) return true
+  if (ZSH_QUAL_CODE_RX.test(blankQuoted(s))) return true
+  if (OPT_ANYWHERE_RX.test(s)) return true
   for (const m of s.matchAll(SET_ANYWHERE_RX)) if (!setStepOk(m[1])) return true
   return ZSH_SPECIAL_ARRAY_RX.test(s)
 }
