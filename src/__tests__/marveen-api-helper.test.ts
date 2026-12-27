@@ -955,6 +955,22 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(3)
   })
 
+  it('setting-propose VAULT_ACL: one agent and its whole new list, or --none; anything else never leaves', async () => {
+    const key = 'VAULT_ACL'
+    for (const args of [['alpha', 'ONE_KEY', 'two-key.x'], ['alpha', '--none']]) {
+      const r = await run(['setting-propose', 'marveen', key, ...args])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key, agent: 'alpha', secrets: ['ONE_KEY', 'two-key.x'], requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, agent: 'alpha', secrets: [], requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [[], ['alpha'], ['--none'], ['alpha', 'ONE_KEY', '--none'], ['al pha', 'ONE_KEY'], ['alpha', 'a b'], ['alpha', '../x'], ['alpha', 'ONE_KEY', '']]) {
+      expect((await run(['setting-propose', 'marveen', key, ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
   it('setting-propose SCHEDULED_DELIVERY_CHANNEL: the step only, gromzo or restore; a value of any kind never leaves (SCHEDGROMZO1224)', async () => {
     for (const op of ['gromzo', 'restore']) {
       const r = await run(['setting-propose', 'marveen', 'SCHEDULED_DELIVERY_CHANNEL', op])

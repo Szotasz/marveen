@@ -1,7 +1,8 @@
 // GSETTINGGROMZO1220: the owner's work folder (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on
 // AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO between off and fallback
 // (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL to the owner's Gromzo DM and back (SCHEDGROMZO1224),
-// or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), on a Gromzo approval card, and written by the server. The
+// or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), or the secrets one agent may read
+// (VAULT_ACL, vault-readers-change.ts), on a Gromzo approval card, and written by the server. The
 // schedule_change pattern (schedule-change-approval.ts), with the voice_action Gromzo post:
 //   1. fileSettingChange: only on an install with Gromzo; validates the key and the change, stores the canonical
 //      {key, from, to, requested_by} (AGENT_TOKENS_FOR: {key, op, agent, requested_by}) and opens a
@@ -34,7 +35,8 @@ import { isOnAgentTokensFor, planAgentTokensChange } from './agent-tokens-for.js
 import { isRequesterName } from './permission-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
 import { normalizeLoginProgram } from './vault-program-login.js'
-import { PROGRAM_LOGIN_KEY, applyWebLoginChange, isWebLoginChangeDone, planWebLoginChange, replanWebLoginChange, webLoginChangeAppliedMessage, webLoginChangeLog, type WebLoginChangeSpec } from './web-login-change.js'
+import { PROGRAM_LOGIN_KEY, applyWebLoginChange, isWebLoginChangeDone, planWebLoginChange, replanWebLoginChange, webLoginChangeAppliedMessage, webLoginChangeLog } from './web-login-change.js'
+import { VAULT_READERS_KEY, applyVaultReaders, isVaultReadersDone, planVaultReaders, replanVaultReaders, vaultReadersAppliedMessage, vaultReadersLog } from './vault-readers-change.js'
 
 export { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SCHEDULED_DELIVERY_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, renderSettingChange, type SettingChangeSpec } from './setting-change-spec.js'
 /** The owner decides at his own pace, as voice_action. */
@@ -98,6 +100,14 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
     const problem = settingChangeSpecProblem(plan.spec)
     return problem ? { status: 400, error: problem } : { spec: plan.spec }
   }
+  if (body.key === VAULT_READERS_KEY) {
+    const { agent, secrets } = body
+    if (typeof agent !== 'string' || !Array.isArray(secrets) || !secrets.every((s) => typeof s === 'string')) return { status: 400, error: `${VAULT_READERS_KEY} takes agent and secrets, the whole new list of secret names (empty for none)` }
+    const plan = planVaultReaders(agent, secrets, requestedBy)
+    if (!plan.ok) return { status: plan.code === 'unknown_agent' || plan.code === 'unknown_secret' ? 404 : 409, error: plan.code, message: plan.message }
+    const problem = settingChangeSpecProblem(plan.spec)
+    return problem ? { status: 400, error: problem } : { spec: plan.spec }
+  }
   if (body.key === AGENT_TOKENS_KEY) {
     const spec = { key: AGENT_TOKENS_KEY, op: body.op, agent: typeof body.agent === 'string' ? body.agent.trim().toLowerCase() : body.agent, requested_by: requestedBy } as AgentTokensChangeSpec
     const problem = settingChangeSpecProblem(spec)
@@ -141,9 +151,9 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
  */
 export function fileSettingChange(requestedBy: string, body: unknown, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.key !== 'string') {
-    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off" or "fallback", "requested_by": "<agent>"}, {"key": "SCHEDULED_DELIVERY_CHANNEL", "op": "gromzo" or "restore", "requested_by": "<agent>"}, {"key": "VAULT_PROGRAM_LOGIN", "op": "on", "off" or "unlock", "entry": "<web login id>", "program": {...} (with on only), "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
+    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off" or "fallback", "requested_by": "<agent>"}, {"key": "SCHEDULED_DELIVERY_CHANNEL", "op": "gromzo" or "restore", "requested_by": "<agent>"}, {"key": "VAULT_PROGRAM_LOGIN", "op": "on", "off" or "unlock", "entry": "<web login id>", "program": {...} (with on only), "requested_by": "<agent>"}, {"key": "VAULT_ACL", "agent": "<name>", "secrets": ["<secret id>", ...], "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
   }
-  if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY && body.key !== NOTIFY_GROMZO_KEY && body.key !== SCHEDULED_DELIVERY_KEY && body.key !== PROGRAM_LOGIN_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY}, ${AGENT_TOKENS_KEY}, ${NOTIFY_GROMZO_KEY}, ${SCHEDULED_DELIVERY_KEY} and ${PROGRAM_LOGIN_KEY} can be proposed` } }
+  if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY && body.key !== NOTIFY_GROMZO_KEY && body.key !== SCHEDULED_DELIVERY_KEY && body.key !== PROGRAM_LOGIN_KEY && body.key !== VAULT_READERS_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY}, ${AGENT_TOKENS_KEY}, ${NOTIFY_GROMZO_KEY}, ${SCHEDULED_DELIVERY_KEY}, ${PROGRAM_LOGIN_KEY} and ${VAULT_READERS_KEY} can be proposed` } }
   if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
   if (gromzoSource === null) return { status: 409, body: { error: 'gromzo_required', message: 'A setting_change is approved only in the Gromzo app, and this install has no Gromzo.' } }
   const file = getOverridesFileState()
@@ -206,6 +216,7 @@ function alertMain(text: string): void {
  *  setting_change is decided on the Gromzo app only (GROMZO_ONLY_APPROVAL_CATEGORIES). */
 export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec: SettingChangeSpec): string {
   if (spec.key === PROGRAM_LOGIN_KEY) return webLoginChangeAppliedMessage(approval.id, spec)
+  if (spec.key === VAULT_READERS_KEY) return vaultReadersAppliedMessage(approval.id, spec)
   if (spec.key === AGENT_TOKENS_KEY) {
     return [
       `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
@@ -276,6 +287,10 @@ export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep
       const plan = replanWebLoginChange(s)
       return plan.ok ? { go: true, spec: s, ...webLoginChangeLog(s) } : refuse(plan.code)
     }
+    if (s.key === VAULT_READERS_KEY) {
+      const plan = replanVaultReaders(s)
+      return plan.ok ? { go: true, spec: s, ...vaultReadersLog(s) } : refuse(plan.code)
+    }
     if (s.key === SCHEDULED_DELIVERY_KEY) {
       // SCHEDGROMZO1224: worked out again; another start, another way back or a Gromzo channel gone since is refused
       const plan = planScheduledDelivery(s.op)
@@ -288,9 +303,9 @@ export function consumeSettingChangeStep(approvalId: string): SettingConsumeStep
   })()
 }
 
-/** applyWebLoginChange as the consumer below reads it: when it throws, nothing was written. */
-function writeWebLoginChange(spec: WebLoginChangeSpec): { ok: boolean; error?: string } {
-  try { applyWebLoginChange(spec); return { ok: true } } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } }
+/** A key's own write as the consumer below reads it: when it throws, nothing was written. */
+function written(write: () => void): { ok: boolean; error?: string } {
+  try { write(); return { ok: true } } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } }
 }
 
 /** The setting_change consumer: called after an approved decision of this category committed. */
@@ -307,7 +322,7 @@ export function consumeSettingChange(approval: Approval): void {
   const actor = `approval:${approval.id}:${approval.resolved_by ?? ''}`
   try {
     setStoreWriteActor(actor)
-    const r = spec.key === PROGRAM_LOGIN_KEY ? writeWebLoginChange(spec) : to === '' ? clearOverride(spec.key) : setOverride(spec.key, to)
+    const r = spec.key === PROGRAM_LOGIN_KEY ? written(() => applyWebLoginChange(spec)) : spec.key === VAULT_READERS_KEY ? written(() => applyVaultReaders(spec)) : to === '' ? clearOverride(spec.key) : setOverride(spec.key, to)
     if (!r.ok) {
       setOutcome(approval.id, `failed:set_override:${r.error ?? ''}`)
       alertMain(`A setting_change jóváhagyott kérése (${approval.id}) nem íródott be: ${r.error ?? 'ismeretlen hiba'}. A beállítás nem változott.`)
@@ -322,7 +337,7 @@ export function consumeSettingChange(approval: Approval): void {
   setOutcome(approval.id, 'applied')
   logger.info({ approvalId: approval.id, key: spec.key, clear: to === '' }, 'setting_change applied from an approved proposal')
   try {
-    logConfigChange(spec.key, from, spec.key === PROGRAM_LOGIN_KEY ? to : currentSettingValue(spec.key), actor)
+    logConfigChange(spec.key, from, spec.key === PROGRAM_LOGIN_KEY || spec.key === VAULT_READERS_KEY ? to : currentSettingValue(spec.key), actor)
   } catch (err) {
     logger.error({ approvalId: approval.id, err: err instanceof Error ? err.message : String(err) }, 'setting_change: applied, but the config change log row failed')
     alertMain(`A setting_change kérése (${approval.id}) beíródott, de a változás-napló sora nem: ${err instanceof Error ? err.message : String(err)}.`)
@@ -349,7 +364,7 @@ export function sweepSettingChangeOnStart(): { consumed: number; interrupted: nu
     let wrote = 'nem állapítható meg, megtörtént-e az írás'
     try {
       const spec = JSON.parse(r.spec_json) as SettingChangeSpec
-      const asAsked = spec.key === PROGRAM_LOGIN_KEY ? isWebLoginChangeDone(spec) : spec.key === AGENT_TOKENS_KEY ? isOnAgentTokensFor(spec.agent) === (spec.op === 'add') : currentSettingValue(spec.key) === spec.to
+      const asAsked = spec.key === PROGRAM_LOGIN_KEY ? isWebLoginChangeDone(spec) : spec.key === VAULT_READERS_KEY ? isVaultReadersDone(spec) : spec.key === AGENT_TOKENS_KEY ? isOnAgentTokensFor(spec.agent) === (spec.op === 'add') : currentSettingValue(spec.key) === spec.to
       wrote = asAsked ? 'a mostani érték a kért érték, tehát az írás megtörtént' : 'a mostani érték NEM a kért érték, tehát az írás nem történt meg'
     } catch { /* the stored JSON is not readable: said as such */ }
     alertMain(`A setting_change jóváhagyott kérése (${r.approval_id}) a fogyasztás után megszakadt (újraindulás): ${wrote}. Nem futtatom újra; ha kell, a kérést újra be kell adni.`)
