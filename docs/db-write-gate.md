@@ -195,7 +195,9 @@ its option counts too (`printf -vHOME`, `print -nvHOME`, `read -aHOME`). A zsh g
 current shell and may run a cd that stays (`*(e@'cd ${A:s/x/store/}'@)`, review k879f), so from the segment that holds
 one the directory is unknown, as after `builtin cd`, and such a command never takes the no-cd fast path (also after a
 grouped pattern `(a|b)(e...)` or a number range `<1-9>(e...)`); it is looked for outside quoted text, as a qualifier
-works only unquoted. Stated limit, also open on develop: a path built by a parameter modifier or replacement from
+works only unquoted. Stated limits, also open on develop (review k880, card eec7593b): a qualifier code after `.`,
+`/` or `~` (`.(e@...@)`, `~(e@...@)`) is not recognised; a qualifier code inside quoted text that GLOB_SUBST expands
+(`${~Q}`, `$~Q`, `$Q` after `setopt globsubst`) is not seen; real zsh wrote the file in both. A path built by a parameter modifier or replacement from
 values the text never shows as a protected path (zsh `${A:s/x/store/:s/q/autonomy-config/}`, bash and zsh
 `B=${A/x/store}; cp f ${B/q/autonomy-config}`); real zsh and bash wrote the file; the lasting cover is an OS-level
 boundary. A `set` with options and
