@@ -445,3 +445,80 @@ describe('CDPATH: a relative cd after it leaves the directory unknown', () => {
     expect(allowed('CDPATH=@ROOT@; cd @W@ && cp x y.json', work)).toBe(true)
   })
 })
+
+describe('B10: after a cd, the directory is believed only while the steps are literal (Revizor k868e, Marveen 20259)', () => {
+  it.each([
+    ['source by dot after a variable cd', 'SV=@W@; cd $SV && . @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['eval after a variable cd', 'SV=@W@; cd $SV && eval "$(cat @W@/e)" && cp @W@/x autonomy-config.json'],
+    ['source by dot after a literal cd (develop passed it)', 'cd @W@ && . @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['eval after a literal cd (develop passed it)', 'cd @W@ && eval "$(cat @W@/e)" && cp @W@/x autonomy-config.json'],
+    ['source after a literal cd (develop passed it)', 'cd @W@ && source @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['builtin source after a literal cd (develop passed it)', 'cd @W@ && builtin source @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['an alias after a literal cd', "cd @W@ && shopt -s expand_aliases && alias g='cd @ROOT@/store'\ng && cp @W@/x autonomy-config.json"],
+    ['a function the command defines, after a cd', 'cd @W@ && g(){ cd @ROOT@/store; } && g && cp @W@/x autonomy-config.json'],
+    ['a later cd does not make it known again (cd may be redefined)', 'cd @W@ && . @W@/env.sh && cd @W@ && cp @W@/x autonomy-config.json'],
+    ['a dot behind a loop keyword', 'cd @W@ && for p in /a; do . @W@/env.sh; done; cp @W@/x autonomy-config.json'],
+    ['a dot behind if', 'cd @W@ && if . @W@/env.sh; then cp @W@/x autonomy-config.json; fi'],
+    ['mapfile with a callback (develop passed it)', "cd @W@ && mapfile -C '. @W@/env.sh' -c 1 a < @W@/f && cp @W@/x autonomy-config.json"],
+    ['a DEBUG trap (develop passed it)', "cd @W@ && trap '. @W@/env.sh' DEBUG; cp @W@/x autonomy-config.json"],
+    ['command dot (develop passed it)', 'cd @W@ && command . @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['an expansion as the command word (develop passed it)', 'cd @W@ && E=eval; $E "cd @ROOT@/store" && cp @W@/x autonomy-config.json'],
+    ['a quoted source (develop passed it)', 'cd @W@ && "source" @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['an escaped dot (develop passed it)', 'cd @W@ && \\. @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['an assignment prefix before the dot (develop passed it)', 'cd @W@ && A=1 . @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['a dot in a group (develop passed it)', 'cd @W@ && { . @W@/env.sh; } && cp @W@/x autonomy-config.json'],
+    ['a dot inside a substitution with && in an assignment', 'cd @W@ && x=$(true && . @W@/env.sh) && . @W@/env.sh && cp @W@/x autonomy-config.json'],
+    ['a loop variable over a builtin as the command word', 'cd @W@ && for e in python3 eval; do $e "cd @ROOT@/store"; done; cp @W@/x autonomy-config.json'],
+    ['a loop variable set again in the loop', 'cd @W@ && for py in python3; do py=eval; $py "cd @ROOT@/store"; done; cp @W@/x autonomy-config.json'],
+    ['a quoted dot as the command word', "cd @W@ && '.' @W@/env.sh; cp @W@/x autonomy-config.json"],
+    ['a dot after a case pattern', 'cd @W@ && case x in x) . @W@/env.sh;; esac; cp @W@/x autonomy-config.json'],
+    ['a program loop and a builtin loop on one name', 'cd @W@ && for p in python3; do $p a.py; done; for p in eval; do $p "cd @ROOT@/store"; done; cp @W@/x autonomy-config.json'],
+    ['a directory variable with words', "cd @W@ && S='. x'; $S/env.sh; cp @W@/x autonomy-config.json"],
+    ['a dot on the line after do', 'cd @W@ && for f in a\ndo\n. @W@/env.sh\ndone; cp @W@/x autonomy-config.json'],
+    ['a variable holding a builtin', 'cd @W@ && E=eval; $E "cd @ROOT@/store"; cp @W@/x autonomy-config.json'],
+    ['a variable holding a dot', 'cd @W@ && E=.; $E @W@/env.sh; cp @W@/x autonomy-config.json'],
+    ['a program variable set twice', "cd @W@ && S='ssh h'; S=eval; $S 'cd @ROOT@/store'; cp @W@/x autonomy-config.json"],
+    ['a program variable used before its assignment', "cd @W@ && $S 'cd @ROOT@/store'; S='ssh h'; cp @W@/x autonomy-config.json"],
+    ['a program variable read from input', "cd @W@ && S='ssh h'; read S; $S @W@/env.sh; cp @W@/x autonomy-config.json"],
+    ['a quoted variable holding a builtin', 'cd @W@ && E=eval; "$E" "cd @ROOT@/store"; cp @W@/x autonomy-config.json'],
+    ['an array assignment in a subshell then a dot', 'cd @W@ && (K=(a b)); . @W@/env.sh; cp @W@/x autonomy-config.json'],
+    ['a dot after done', 'cd @W@ && for f in a; do :; done; . @W@/env.sh; cp @W@/x autonomy-config.json'],
+    ['an array assignment then a dot', 'cd @W@ && K=(a b); . @W@/env.sh; cp @W@/x autonomy-config.json'],
+    ['a loop variable as the command word', 'cd @W@ && for e in eval; do $e "cd @ROOT@/store"; done; cp @W@/x autonomy-config.json'],
+  ])('DENY: %s', (_n, c) => {
+    expect(denied(c, work)).toBe(true)
+  })
+  it.each([
+    ['an outside script after the cd', 'cd @W@ && bash @W@/x.sh && cp @W@/x autonomy-config.json'],
+    ['an outside program after the cd', 'cd @W@ && python3 @W@/x.py && cp @W@/x autonomy-config.json'],
+    ['mkdir after a variable cd', 'SV=@W@; cd $SV && mkdir -p n && cp @W@/x n/autonomy-config.json'],
+    ['assignments after the cd', 'cd @W@ && A=1 B=2 && cp @W@/x autonomy-config.json'],
+    ['a source with no write after it', 'cd @W@ && . @W@/env.sh && echo ok'],
+    ['echo and read after the cd', 'cd @W@ && echo hi && read S < @W@/f && cp @W@/x autonomy-config.json'],
+    ['a while-read loop after the cd', 'cd @W@ && git status | while read l; do echo "$l"; done && cp @W@/x autonomy-config.json'],
+    ['an assignment from a command substitution after the cd (a subshell)', 'cd @W@ && D=$(cat @W@/p.txt); cp @W@/x autonomy-config.json'],
+    ['a loop over a command substitution after the cd', 'cd @W@ && for i in $(seq 1 3); do curl -s http://127.0.0.1:1/$i; done; cp @W@/x autonomy-config.json'],
+    ['a test and kill after the cd', 'cd @W@ && pid=$(lsof -ti tcp:1); [ -n "$pid" ] && kill $pid; cp @W@/x autonomy-config.json'],
+    ['a nested substitution with quotes in an assignment', 'cd @W@ && TO=$(python3 -c "import json;print(json.load(open(\'$D/t.json\'))[\'o\'])"); cp @W@/x autonomy-config.json'],
+    ['a loop over literal programs as the command word', 'cd @W@ && for py in python3 /usr/bin/python3; do $py -I -B t.py fa 2>&1; done; cp @W@/x autonomy-config.json'],
+    ['a quoted program path as the command word', 'cd @W@ && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless x; cp @W@/x autonomy-config.json'],
+    ['a case pattern before the step', 'cd @W@ && case "$D" in */scratchpad/bbtest.*) rm -rf "$D";; esac; cp @W@/x autonomy-config.json'],
+    ['a loop over programs with a heredoc that assigns the same name', "cd @W@ && python3 - <<'EOF'\npy='x'\nEOF\nfor py in python3 /usr/bin/python3; do $py -I t.py 2>&1; done; cp @W@/x autonomy-config.json"],
+    ['a nested loop over programs', 'cd @W@ && for t in pub hid; do for p in /usr/bin/python3 python3; do $p -I t.py $t; done; done; cp @W@/x autonomy-config.json'],
+    ['the same loop over programs twice', 'cd @W@ && for p in python3; do $p a.py; done; for p in /usr/bin/python3; do $p b.py; done; cp @W@/x autonomy-config.json'],
+    ['a loop body on its own lines', 'cd @W@ && for f in a b\ndo\n  echo $f\ndone; cp @W@/x autonomy-config.json'],
+    ['a script under a literal directory variable', 'cd @W@ && S=/opt/tools; $S/run.sh > out.sh; cp @W@/x autonomy-config.json'],
+    ['done with a redirection', 'cd @W@ && for f in a b; do echo $f; done 2>/dev/null; cp @W@/x autonomy-config.json'],
+    ['a group closed with a redirection', 'cd @W@ && { echo a; echo b; } > out.sh; cp @W@/x autonomy-config.json'],
+    ['an array assignment', 'cd @W@ && K=(-i "$HOME/.ssh/k" -o IdentityAgent=none); ssh "${K[@]}" h true; cp @W@/x autonomy-config.json'],
+    ['a literal program in a variable, unquoted', "cd @W@ && S='ssh -i k -o BatchMode=yes h'; $S cat /etc/x > x.py; cp @W@/x autonomy-config.json"],
+    ['a literal program path in a variable, quoted', 'cd @W@ && C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; "$C" --headless x; cp @W@/x autonomy-config.json'],
+    ['a quoted value with spaces and a backquoted value', 'cd @W@ && MSG="a b; c" && T=`date +%s` && cp @W@/x autonomy-config.json'],
+    ['a substitution with && in an assignment', 'cd @W@ && for w in a b; do sfx=$([ $w = a ] && echo _a); echo $sfx; done; cp @W@/x autonomy-config.json'],
+  ])('passes: %s', (_n, c) => {
+    expect(allowed(c, work)).toBe(true)
+  })
+  it('stated limit: a function the command does not define (only an inherited BASH_FUNC_ could be one)', () => {
+    expect(allowed('cd @W@ && g && cp @W@/x autonomy-config.json', work)).toBe(true)
+  })
+})

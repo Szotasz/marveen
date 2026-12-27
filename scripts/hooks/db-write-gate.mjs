@@ -3251,6 +3251,142 @@ function literalCdSegments(cmd, segs) {
 // B9: a segment of plain literal assignments only (`S=/abs`, `A='x' B="y"`), and the leading literal cd
 const PLAIN_ASSIGN_SEG_RX = /^\s*(?:[A-Za-z_]\w*=(?:'[^']*'|"[^"$`\\]*"|[^\s;&|'"`$()<>\\]*)\s*)+$/
 const LEAD_LITERAL_CD_RX = /^\s*cd\s+(?:'[^'$`\\]+'|"[^"$`\\]+"|[^\s;&|'"`$()<>\\]+)\s*$/
+// B10: a step after a cd that cannot move the shell's directory or redefine cd: assignments, an outside
+// program (a literal command word that is no shell builtin or keyword of bash or zsh), or a builtin on the allow list
+// below, which runs no code and moves no directory (a cd, pushd or popd is followed by the gate itself). Anything else
+// (`.`, source, eval, alias, builtin, command, enable, trap, exec, mapfile -C, a function the command defines, an
+// expansion as the command word) is not. A function the command does not define could come only from the agent's
+// inherited environment: a stated limit, as on develop's literal cd.
+const SHELL_BUILTIN_WORDS = new Set(('. : [ [[ ! { } alias autoload bg bind break builtin bye caller cd chdir command '
+  + 'compgen complete compopt continue declare dirs disown echo emulate enable eval exec exit export false fc fg float '
+  + 'functions getopts hash help history integer jobs kill let local logout mapfile noglob popd print printf pushd pwd '
+  + 'read readarray readonly return select set setopt shift shopt source suspend test time times trap true type typeset '
+  + 'ulimit umask unalias unfunction unhash unset unsetopt wait whence where which zmodload if then else elif fi while '
+  + 'until do done for case esac function coproc repeat nocorrect').split(' '))
+const SAFE_STEP_BUILTINS = new Set(('cd pushd popd dirs pwd echo print printf true false test [ [[ : read export declare '
+  + 'typeset local readonly unset set shopt setopt unsetopt shift getopts wait jobs kill umask ulimit times type which '
+  + 'whence where exit return break continue let').split(' '))
+// the end of the leading assignment words of a step (any value: a command substitution in it runs in a subshell and
+// moves nothing); quotes, `$(...)`, `${...}` and backquotes are skipped as a whole, at any depth. -1: an unclosed
+// quote. A `$(` left open is a piece the segment reader cut from a substitution (`sfx=$([ $w = o ] && echo x)`): the
+// value runs to the end, and the substitution's other pieces are steps of their own, read the same way.
+const assignPrefixEnd = (t) => {
+  let i = 0
+  const n = t.length
+  for (;;) {
+    while (i < n && /\s/.test(t[i])) i++
+    const m = /^[A-Za-z_]\w*\+?=/.exec(t.slice(i))
+    if (!m) return i
+    i += m[0].length
+    if (t[i] === '(') {
+      // an array assignment `K=(-i "$HOME/.ssh/k" -o X)`: its words expand in this shell like any value
+      let j = i + 1
+      for (let d = 1; j < n && d > 0; j++) {
+        const c = t[j]
+        if (c === '\\') { j++; continue }
+        if (c === "'" || c === '"' || c === '`') { const e = t.indexOf(c, j + 1); if (e < 0) return -1; j = e; continue }
+        if (c === '(') d++
+        else if (c === ')') d--
+      }
+      if (j > n || t[j - 1] !== ')') return -1
+      i = j
+      continue
+    }
+    let depth = 0
+    while (i < n) {
+      const c = t[i]
+      if (c === '\\') { i += 2; continue }
+      if (c === "'" && depth === 0) { const e = t.indexOf("'", i + 1); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '"' || c === '`') {
+        let j = i + 1
+        while (j < n && t[j] !== c) j += t[j] === '\\' ? 2 : 1
+        if (j >= n) return -1
+        i = j + 1
+        continue
+      }
+      if (c === '$' && (t[i + 1] === '(' || t[i + 1] === '{')) { depth++; i += 2; continue }
+      if (depth > 0 && (c === '(' || c === '{')) { depth++; i++; continue }
+      if (depth > 0 && (c === ')' || c === '}')) { depth--; i++; continue }
+      if (depth > 0 && c === "'") { const e = t.indexOf("'", i + 1); if (e < 0) return -1; i = e + 1; continue }
+      if (depth === 0 && /[\s;&|()<>]/.test(c)) break
+      i++
+    }
+    if (depth > 0) return n
+  }
+}
+const stepAfterVarCdOk = (own, loopProgs = null) => {
+  // a control keyword, a group or a subshell bracket, a case head or a case pattern around a step is no step of its own
+  // (`do curl ...`, `if test -f x`, `{ read S`, `case "$D" in */x.*) rm -rf "$D"`); a loop head and a closing keyword
+  // move nothing (their words expand in subshells at most)
+  // (a cut that takes the end of a `$(...)` leaves it open, which the assignment reader takes as running to the end)
+  let t = String(own ?? '')
+  for (let prev = null; prev !== t;) {
+    prev = t
+    t = t.replace(/^\s*(?:(?:then|else|elif|do|if|while|until|!|time)(?:\s+|$)|[({]\s*|case\s+(?:"[^"`]*"|'[^']*'|[^\s;&|]+)\s+in(?:\s+|$)|\(?[^\s()<>;&|`]+\)\s+)/, '').replace(/\s*([)}])\s*$/, (all, c) => {
+      // a closing bracket is the group's or subshell's only when this step has more closers than openers of it
+      // (an array assignment `K=(a b)` keeps its own)
+      const open = c === ')' ? '(' : '{'
+      return t.split(c).length > t.split(open).length ? '' : all
+    })
+  }
+  if (/^\s*(?:done|fi|esac)?\s*$/.test(t)) return true
+  // `done 2>/dev/null`, `} > out.sh`: the redirection belongs to the loop or the group already read
+  if (/^\s*(?:done|fi|esac|\}|\))(?:\s*(?:\d*|&)(?:>>?|<)&?\s*[^\s;&|<>()`$'"]+)+\s*$/.test(t)) return true
+  if (/^\s*for\s+[A-Za-z_]\w*(?:\s+in(?:\s|$)|\s*$)/.test(t)) return true
+  const end = assignPrefixEnd(t)
+  if (end < 0) return false
+  const rest = t.slice(end)
+  if (/^\s*$/.test(rest)) return true
+  // the command word, after any assignment prefix: literal, and no builtin outside the allow list. A quoted literal is
+  // the same word (`"/Applications/Google Chrome.app/..."`); a loop variable is its words when every one is a literal
+  // outside program (`for py in python3 /usr/bin/python3; do $py ...`)
+  const m = /^(?:"([^"$`\\]+)"|'([^']+)'|([^\s;&|'"`$()<>\\{}=]+))(?=\s|$)/.exec(rest)
+  if (m) {
+    const w = m[1] ?? m[2] ?? m[3]
+    return !SHELL_BUILTIN_WORDS.has(w) || SAFE_STEP_BUILTINS.has(w)
+  }
+  const v = /^("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})(\/[^\s'"`$()<>;&|\\]*)?\1(?=\s|$)/.exec(rest)
+  if (!v) return false
+  const prog = loopProgs?.get(v[2] ?? v[3])
+  // quoted, the whole value is the command name; unquoted, the shell runs its first word; with a `/rest` after it, a
+  // one-word literal value makes a path (`S=/opt/x; $S/run.sh`), which is an outside program
+  if (!prog) return false
+  if (v[4]) return prog.path
+  return v[1] ? prog.whole : prog.first
+}
+// B10: the program variables of a command. A variable is a program when the command sets it exactly once, and that once
+// is (a) a loop over literal outside programs (`for py in python3 /usr/bin/python3`) or (b) a standalone literal
+// assignment that stands before every use (`S='ssh -i k host'; $S cat x`, `C="/Applications/X.app/x"; "$C" --headless`).
+// Heredoc bodies are data and are left out. Result: name -> { whole, first } (is the whole value / its first word an
+// outside program).
+const loopProgramVars = (cmd) => {
+  const out = new Map()
+  const text = String(cmd ?? '').replace(/<<-?\s*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '<<H')
+  const literalProg = (w) => /^[^\s;&|'"`$()<>\\{}=*?[\]]+$/.test(w) && !SHELL_BUILTIN_WORDS.has(w)
+  const setCount = (name) => [...text.matchAll(new RegExp(String.raw`(?:^|[^\w$])` + name + String.raw`(?:\+)?=|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|let|unset|getopts|alias)\b[^;&|\n]*\b` + name + String.raw`\b|\bfor\s+` + name + String.raw`\b`, 'g'))].length
+  // every setting of the name must be such a loop (a nested `do for p in ...` and a repeated loop count; the `do` is
+  // left for the next head)
+  const loops = new Map()
+  for (const m of text.matchAll(/(?<=^|[;&|\n]|\bdo|\bthen)\s*for\s+([A-Za-z_]\w*)\s+in\s+([^;&|\n]*?)\s*(?:;|\n)\s*(?=do\b)/g)) {
+    const words = m[2].trim().split(/\s+/).filter(Boolean)
+    const ok = words.length > 0 && words.every(literalProg)
+    const k = loops.get(m[1]) ?? { ok: 0, bad: 0 }
+    k[ok ? 'ok' : 'bad']++
+    loops.set(m[1], k)
+  }
+  for (const [name, k] of loops) if (k.ok > 0 && k.bad === 0 && setCount(name) === k.ok) out.set(name, { whole: true, first: true, path: true })
+  for (const m of text.matchAll(/(?:^|[;&|\n]|\bdo\b|\bthen\b)\s*([A-Za-z_]\w*)=(?:'([^']*)'|"([^"$`\\]*)"|([^\s;&|'"`$()<>\\{}=]+))\s*(?=;|&&|\|\||\n|$)/g)) {
+    const name = m[1]
+    const value = m[2] ?? m[3] ?? m[4]
+    if (out.has(name) || setCount(name) !== 1) continue
+    const before = text.slice(0, m.index)
+    if (new RegExp(String.raw`\$(?:` + name + String.raw`\b|\{` + name + String.raw`[}:#%/^,@\[])`).test(before)) continue
+    const first = value.trim().split(/\s+/)[0] ?? ''
+    const whole = value.length > 0 && !/[$`'"\\]/.test(value) && !SHELL_BUILTIN_WORDS.has(value)
+    out.set(name, { whole, first: literalProg(first), path: whole && literalProg(value) })
+  }
+  return out
+}
 // INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
 // fail, and the next commands then run in the OLD directory. The old one is kept as ctx.altCwd, and the segment checks
 // that read the cwd are run on both (the stricter decides). A later cd moves both; when they meet, the second is
@@ -3266,9 +3402,14 @@ function moveCwd(own, seg, ctx, reaches = null) {
     ? /^(\s*(?:cd|pushd)\s+)("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})([^\s"'$`\\;&|<>()*?[{]*)\2\s*$/.exec(String(own))
     : null
   const cdVal = cdRef ? ctx.literals.vars.get(cdRef[3] ?? cdRef[4]) : null
-  if (cdVal && cdVal.startsWith('/') && !/[\s"'$`\\*?[{]/.test(cdVal)) own = cdRef[1] + "'" + cdVal + cdRef[5] + "'"
+  if (cdVal && cdVal.startsWith('/') && !/[\s"'$`\\*?[{]/.test(cdVal)) {
+    own = cdRef[1] + "'" + cdVal + cdRef[5] + "'"
+  }
   cwdAfterSegment(own, ctx)
   const isCd = first === 'cd' || first === 'pushd'
+  // B10 (Marveen 20259): from the first cd of the command on (a variable or a literal one), the steps after it are
+  // checked against the allow list
+  if ((isCd || first === 'popd') && ctx.varCdSeg == null) ctx.varCdSeg = ctx.curSeg
   if (isCd && ctx.cdpath) {
     const to = shellWords(String(own ?? '').trim())?.[1]?.value ?? ''
     if (to && to !== '-' && !to.startsWith('/') && !/^\.\.?(?:\/|$)/.test(to)) { ctx.cwd = null; ctx.cwdLost = true }
@@ -5361,6 +5502,8 @@ export function installFileDeny(command, opts = {}) {
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
+  ctx.varCdSeg = null
+  ctx.loopProgs = loopProgramVars(cmd)
   const literalCds = literalCdSegments(cmdForSegs, segs)
   // Pipe consumers: the segments whose stdin is a pipe; a group or subshell inherits the pipe that feeds its first stage, so
   // a later command in it (after a `;` or `&&`) reads that pipe too
@@ -5519,6 +5662,16 @@ export function installFileDeny(command, opts = {}) {
     // B9 (Revizor k868d, Marveen 20251): a cd to a leading-run variable is followed only when every segment before it is
     // a plain literal assignment (or the command's leading literal cd): an allow list, nothing else may stand between
     ctx.leadCdOk = segs.slice(0, at).every((s, j) => PLAIN_ASSIGN_SEG_RX.test(String(s.own)) || (j === 0 && LEAD_LITERAL_CD_RX.test(String(s.own))))
+    ctx.curSeg = at
+    // B10 (Revizor k868e, Marveen 20259): a directory after a cd is believed only while every step after the command's
+    // first cd is a plain literal assignment or an outside program. Any other step (source, ., eval, alias, a builtin,
+    // a function the command defines) may have moved it or redefined cd, so from there on the directory stays unknown,
+    // also after a later cd (the steps are read from the first cd on).
+    if (ctx.varCdSeg != null && ctx.varCdSeg < at && segs.slice(ctx.varCdSeg + 1, at).some((s) => !stepAfterVarCdOk(s.own, ctx.loopProgs))) {
+      ctx.cwd = null
+      ctx.cwdLost = true
+      ctx.altCwd = null
+    }
     ctx.condSeg = at > 0 && (segs[at - 1].sep === '&&' || segs[at - 1].sep === '||')
     closing = sub.closes
     const own = sub.body

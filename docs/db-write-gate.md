@@ -166,6 +166,20 @@ expand_aliases` an alias defined in the command runs on a later line in bash, me
 and passed the write. A function defined in the same command that sets the variable is read (denied); an exported
 function inherited from the agent's environment (`BASH_FUNC_<name>%%`) is a stated limit. CDPATHCD1227: with a `CDPATH` (set or named in the command, or inherited), a relative `cd name`
 leaves the directory unknown.
+B10 (Revizor k868e, owner decision Marveen 20259): after the command's first cd (a variable or a literal one), the
+directory is believed only while every later step is an assignment, an outside program (a literal command word that is
+no shell builtin or keyword) or a builtin on a short allow list that runs no code and moves no directory (cd, pushd,
+popd, echo, printf, test, read, export, set and the like). A `source`, `.`, `eval`, `alias`, `builtin`, `command`,
+`enable`, `trap`, `exec`, `mapfile`, a function the command defines or an expansion as the command word leaves the
+directory unknown from there on, also after a later cd (cd itself may have been redefined). Read as no step of their own:
+a control keyword, a group or subshell bracket, a case head or pattern, a loop head, a closing `done`/`fi`/`esac`/`}`
+with redirections, an array assignment. An expansion is a command word only as a program variable: a name the command
+sets nowhere but in loops over literal outside programs (`for py in python3 /usr/bin/python3; do $py ...`), or exactly
+once in a standalone literal assignment before every use (`S='ssh -i k host'; $S cat x`, `C="/Applications/X.app/x";
+"$C" ...`, `D=/opt/x; $D/run.sh`); heredoc bodies are left out of that count. Develop passed a write after
+a literal cd and a source this way. A script run after the cd passes (a child cannot move its parent's directory); a
+function the command does not define is a stated limit (`BASH_FUNC_<name>%%`). Measured cost on real commands: see the
+PR.
 Measured narrowing on real commands (2026-12-27; 39 419 unique own commands, 116 new denies before it): the rule does
 not read (1) the body of a QUOTED heredoc that feeds no shell (`python3 - <<'EOF'`, `cat > f <<'EOF'`), where a `$` is a
 character of the program's text, unless the line names a shell or a runner (bash, sh, ssh, eval, sudo, xargs, a pipe to
