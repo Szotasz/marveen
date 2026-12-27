@@ -63,7 +63,7 @@ vi.mock('../web/active-model.js', async (orig) => ({
 
 const { measurePct, compactionPoint } = await import('../web/context-guard-runner.js')
 const { capAtCompaction, parseAutoCompactWindow, defaultCompactPoint, compactPointForWindow, DEFAULT_1M_COMPACT_POINT, DEFAULT_CONTEXT_GUARD } = await import('../context-guard.js')
-const { readAutoCompactPointFromProjectDir, projectsDirFor } = await vi.importActual<typeof import('../web/active-model.js')>('../web/active-model.js')
+const { readAutoCompactPointFromProjectDir, projectsDirFor, IDLE_COMPACTION_GAP_MS, resetTranscriptScansForTests } = await vi.importActual<typeof import('../web/active-model.js')>('../web/active-model.js')
 
 const settings = (dir: string, body: unknown): void => {
   mkdirSync(dir, { recursive: true })
@@ -168,6 +168,84 @@ describe('readAutoCompactPointFromProjectDir', () => {
     appendFileSync(f, boundary('auto', 230_000) + usage)
     expect(readAutoCompactPointFromProjectDir(w, root)).toBe(250_000)
   })
+  describe('CGIDLE1227: an idle compaction is not a point', () => {
+    // A transcript with timestamps: each item is [minutes since the start, the line's object]. Bookkeeping lines
+    // without a timestamp (measured on cassiel's transcripts: api-request-route, derived-from) are passed as null time.
+    const T0 = Date.parse('2026-12-27T08:00:00.000Z')
+    const at = (min: number | null, o: Record<string, unknown>): string =>
+      line(min === null ? o : { ...o, timestamp: new Date(T0 + min * 60_000).toISOString() })
+    const turn = (min: number) => at(min, { type: 'assistant', message: { usage: { input_tokens: 1, cache_read_input_tokens: 100_000 } } })
+    const turnEnd = (min: number) => at(min, { type: 'system', subtype: 'turn_duration' })
+    const route = at(null, { type: 'api-request-route' })
+    const b = (min: number, preTokens: number, trigger = 'auto') =>
+      at(min, { type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger, preTokens, postTokens: 12_815 } })
+    let k = 0
+    const read = (content: string): number | null => {
+      const w = join(SANDBOX, `idle-work-${k++}`)
+      const d = projectsDirFor(w, root)
+      mkdirSync(d, { recursive: true })
+      writeFileSync(join(d, 's.jsonl'), content)
+      return readAutoCompactPointFromProjectDir(w, root)
+    }
+
+    it('cassiel 2026-12-27: one idle compaction (54.6 min after the turn ended, 289 182) -> no point', () => {
+      expect(read(turn(0) + turnEnd(0.1) + route + route + b(54.7, 289_182))).toBeNull()
+    })
+    it('an in-work compaction (0.0 min after a user line) is a point', () => {
+      expect(read(turn(0) + at(0.5, { type: 'user' }) + route + b(0.5, 368_602))).toBe(368_602)
+    })
+    it('idle and in-work mixed: only the in-work ones count', () => {
+      expect(read(turn(0) + b(0.2, 367_735) + turn(1) + turnEnd(1) + b(56, 441_347) + turn(60) + turnEnd(60) + b(115, 289_182))).toBe(367_735)
+    })
+    it('three idle ones at the end do not push the in-work one out of the last three', () => {
+      const idle = (m: number, pre: number) => turn(m) + turnEnd(m) + route + b(m + 55, pre)
+      expect(read(turn(0) + b(0.1, 360_000) + idle(10, 250_000) + idle(100, 240_000) + idle(200, 230_000))).toBe(360_000)
+    })
+    it('the edge: a 9 min 59 s gap is a point, a gap over 10 min is not, exactly 10 min still is', () => {
+      expect(read(turn(0) + b(9 + 59 / 60, 370_000))).toBe(370_000)
+      expect(read(turn(0) + b(10, 370_000))).toBe(370_000)
+      expect(read(turn(0) + b(10 + 1 / 60, 370_000))).toBeNull()
+      expect(IDLE_COMPACTION_GAP_MS).toBe(10 * 60 * 1000)
+    })
+    it('a boundary without a timestamp stays a point (the behaviour before)', () => {
+      expect(read(turn(0) + boundary('auto', 289_182))).toBe(289_182)
+    })
+    it('no timestamped line before the boundary stays a point; malformed and untimed lines are skipped', () => {
+      expect(read(route + b(60, 300_000))).toBe(300_000)
+      expect(read(turn(0) + '{not json\n' + route + b(60, 300_000))).toBeNull()
+    })
+    it('a manual compaction is still not a point, idle or not', () => {
+      expect(read(turn(0) + b(60, 300_000, 'manual'))).toBeNull()
+    })
+    it('read incrementally: the boundary was the previous last line, its earlier lines lie before the re-read', () => {
+      const w = join(SANDBOX, 'idle-work-grow')
+      const d = projectsDirFor(w, root)
+      mkdirSync(d, { recursive: true })
+      const f = join(d, 's.jsonl')
+      writeFileSync(f, turn(0) + b(0.1, 365_000) + turn(1) + turnEnd(1) + route)
+      expect(readAutoCompactPointFromProjectDir(w, root)).toBe(365_000)
+      appendFileSync(f, b(56, 289_182)) // idle, now the last line
+      expect(readAutoCompactPointFromProjectDir(w, root)).toBe(365_000)
+      appendFileSync(f, at(57, { type: 'user' })) // the scan now starts AT the idle boundary
+      expect(readAutoCompactPointFromProjectDir(w, root)).toBe(365_000)
+      appendFileSync(f, turn(57) + b(57.2, 371_000)) // an in-work one after it
+      expect(readAutoCompactPointFromProjectDir(w, root)).toBe(371_000)
+      // the same file read whole gives the same answer
+      resetTranscriptScansForTests()
+      expect(readAutoCompactPointFromProjectDir(w, root)).toBe(371_000)
+    })
+    it('a boundary written as the first line of an appended chunk, its earlier lines all before the chunk, idle', () => {
+      const w = join(SANDBOX, 'idle-work-grow-2')
+      const d = projectsDirFor(w, root)
+      mkdirSync(d, { recursive: true })
+      const f = join(d, 's.jsonl')
+      writeFileSync(f, turn(0) + b(0.1, 365_000) + turn(1) + turnEnd(1))
+      expect(readAutoCompactPointFromProjectDir(w, root)).toBe(365_000)
+      appendFileSync(f, route + route + b(56, 441_347) + at(56, { type: 'user' }))
+      expect(readAutoCompactPointFromProjectDir(w, root)).toBe(365_000)
+    })
+  })
+
   it('is null for a session that has not auto-compacted', () => {
     const w2 = join(SANDBOX, 'reader-work-2')
     const d2 = projectsDirFor(w2, root)

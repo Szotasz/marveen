@@ -327,9 +327,32 @@ type PointScan = {
 }
 const pointScans = new Map<string, PointScan>()
 
+/**
+ * CGIDLE1227: an automatic compaction whose nearest earlier timestamped transcript line is more than this much older
+ * than the boundary is an IDLE compaction, not a compaction point. Claude Code compacts a session that has sat idle for
+ * about 55 minutes ("Compacted while idle"), at whatever size it holds, with trigger "auto" like a real one. Measured
+ * 2026-12-27 (sandalphon, 56 transcripts, 60 boundaries, 2026-11-20..2026-12-27): 33 in-work boundaries had a gap of
+ * 0.0-1.1 min, 27 idle ones 53.9-55.4 min, nothing in between; cassiel's 24 boundaries (measured the same day) split
+ * the same way (0.0 vs 54.4-54.9 min). One idle point (289 182) became cassiel's denominator, and the stale usage
+ * read against it (288 483) restarted a just-emptied session at 99.8% without a handoff.
+ */
+export const IDLE_COMPACTION_GAP_MS = 10 * 60 * 1000
+// How many lines before a boundary the nearest timestamped line is looked for. Bookkeeping lines without a timestamp
+// (api-request-route, derived-from, ...) stand between them: up to 16 measured on cassiel's transcripts, 2026-12-27.
+// Not found within this many, the boundary stays a point (the behaviour before CGIDLE1227).
+const IDLE_LOOKBACK_LINES = 200
+
+function entryTimeMs(entry: any): number | null {
+  const ts = entry?.timestamp
+  if (typeof ts !== 'string') return null
+  const ms = Date.parse(ts)
+  return Number.isFinite(ms) ? ms : null
+}
+
 // The preTokens of the file's newest automatic compactions, newest first. The scan is remembered the way
 // lastAnswerInTranscript remembers its own (identity, size, mtime, last line start, anchor), so a grown file is read
-// only from the start of its previous last line, and an unchanged one not at all.
+// only from the start of its previous last line, and an unchanged one not at all. CGIDLE1227: an idle compaction (see
+// IDLE_COMPACTION_GAP_MS) is passed over, and the scan goes on to the earlier boundaries.
 function lastAutoCompactPoints(file: string): number[] {
   const st = statSync(file)
   const prev = pointScans.get(file)
@@ -347,9 +370,30 @@ function lastAutoCompactPoints(file: string): number[] {
   let anchor: Buffer = Buffer.alloc(0)
   const fd = openSync(file, 'r')
   try {
+    // A boundary seen, waiting for the nearest earlier timestamped line (the next ones of the backward scan).
+    let pending: { start: number; value: number; atMs: number; looked: number } | null = null
+    const settle = (keep: boolean): void => {
+      if (pending && keep) fresh.push({ start: pending.start, value: pending.value })
+      pending = null
+    }
+    // Feeds one earlier line to the pending boundary; true when it settled it.
+    const feedPending = (text: string): boolean => {
+      if (!pending) return false
+      const line = text.trim()
+      if (!line) return false
+      let at: number | null = null
+      try { at = entryTimeMs(JSON.parse(line)) } catch { /* a malformed line has no time */ }
+      if (at !== null) { settle(pending.atMs - at <= IDLE_COMPACTION_GAP_MS); return true }
+      if (++pending.looked >= IDLE_LOOKBACK_LINES) { settle(true); return true }
+      return false
+    }
     let first = true
     for (const { start, text } of linesBackward(fd, from, st.size)) {
       if (first) { lastLineStart = start; first = false }
+      if (pending) {
+        feedPending(text)
+        if (fresh.length >= AUTO_COMPACT_POINTS_KEPT) break
+      }
       if (!text.includes('"compact_boundary"')) continue
       let entry: any
       try { entry = JSON.parse(text.trim()) } catch { continue /* a malformed line */ }
@@ -357,9 +401,18 @@ function lastAutoCompactPoints(file: string): number[] {
       if (entry?.compactMetadata?.trigger !== 'auto') continue
       const pre = Number(entry.compactMetadata.preTokens)
       if (!Number.isFinite(pre) || pre <= 0) continue
-      fresh.push({ start, value: pre })
+      const atMs = entryTimeMs(entry)
+      // A boundary without a usable time cannot be told idle: it stays a point (the behaviour before CGIDLE1227).
+      if (atMs === null) fresh.push({ start, value: pre })
+      else pending = { start, value: pre, atMs, looked: 0 }
       if (fresh.length >= AUTO_COMPACT_POINTS_KEPT) break
     }
+    // The boundary's earlier lines may stand before `from` (it was the previous scan's last line): read back there.
+    // Nothing timestamped before it at all (the first line of the file): it stays a point.
+    if (pending && from > 0) {
+      for (const { text } of linesBackward(fd, 0, from)) if (feedPending(text)) break
+    }
+    settle(true)
     const anchorLen = Math.min(ANCHOR_BYTES, lastLineStart)
     anchor = Buffer.alloc(anchorLen)
     if (anchorLen > 0) scanBytesRead += readSync(fd, anchor, 0, anchorLen, lastLineStart - anchorLen)
@@ -378,6 +431,9 @@ function lastAutoCompactPoints(file: string): number[] {
  * the handoff at about half the window). Null when the session has not auto-compacted yet. This is where the CLI
  * actually compacts, measured, so it needs no knowledge of the CLI's default window (measured on this host
  * 2026-12-12: 340k-400k on "[1m]" sessions).
+ * CGIDLE1227: an idle compaction ("Compacted while idle", see IDLE_COMPACTION_GAP_MS) is not a point; a session that
+ * has only compacted while idle reads null here, and the caller falls back to the configured or default point. Tip, not
+ * measured one by one: some of Samu's early compactions above were probably idle ones.
  */
 export function readAutoCompactPointFromProjectDir(workingDir: string, configDir?: string): number | null {
   try {
