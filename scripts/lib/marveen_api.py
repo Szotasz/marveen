@@ -149,7 +149,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   schedule-propose-batch <agent> <changes-TASK.json> [<changes-TASK.json> ...]
                 (several tasks behind ONE owner decision, 1..40; each file is named changes-<task>.json and holds that task's
                  {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore |
+                   on <web-login-id> <program-json-file> | off <web-login-id> | unlock <web-login-id>)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
                  next start; NOTIFY_GROMZO takes off or fallback; SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
