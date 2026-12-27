@@ -66,6 +66,7 @@ PRIORITIES = ('low', 'normal', 'high', 'urgent')
 CHAT_ID_RE = re.compile(r'^[0-9]{1,20}$')
 VOICE_MODEL_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 TTS_TIMEOUT_S = 100
+PROGRAM_LOGIN_TIMEOUT_S = 200
 # memory-save --supersedes: the server's MAX_SUPERSEDES (src/web/routes/memories.ts); one replacing save names a
 # handful of older rows, not a sweep.
 MAX_SUPERSEDES = 50
@@ -178,6 +179,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (read only: the cards started and then left idle, the server's JSON answer as it came; --json: the same)
                 (<n> is a positive whole number of days; without the option the server's default, 7 planned / 3 active)
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
+  program-login <agent> <web-login-id>   (the entry's own program logs in; needs the agent's own token; prints the outcome only)
   vault-logins <agent>
                 (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
                  delegate; never a username or a password)
@@ -1043,6 +1045,13 @@ def build_request(verb, args):
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
         return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+    if verb == 'program-login':
+        # The entry's own program logs in on the server. Only the agent's own token counts there, the name does not; the
+        # program may run for 180 s, so this call waits longer than the rest.
+        agent, entry = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(entry, NAME_RE, 'web login id')
+        return 'POST', f'/api/vault/web-logins/{entry}/program-login', {}, {'X-Agent-Id': agent}, {'timeout': PROGRAM_LOGIN_TIMEOUT_S}
     if verb == 'tts':
         # COMTEXHELPER1205: the voice reply the voice directive prescribes. It was a curl with the token file named on
         # the command line ($(cat <token file>)), which a sub-agent's gate refuses, so a sub-agent could not answer in
