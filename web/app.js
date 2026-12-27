@@ -24315,8 +24315,14 @@ const TU_MODEL_PRICING = {
 // wrong here: 'claude-opus-4-8' also startsWith 'claude-opus-4', so whichever
 // key the object happens to list first decides the price -- that is how Opus 4.8
 // was billed at the Opus 4.1 rate even once it had its own row.
+// A bare OpenAI id is a Codex agent on a seat subscription: there is no per-token price to show.
+function tuIsUnpricedModel(model) {
+  return /^(gpt-|codex)/.test(model || '')
+}
+
 function tuPriceForModel(model) {
   if (!model) return TU_MODEL_PRICING.default
+  if (tuIsUnpricedModel(model)) return { in: 0, out: 0, cw: 0, cr: 0 }
   const keys = Object.keys(TU_MODEL_PRICING)
     .filter((k) => k !== 'default')
     .sort((a, b) => b.length - a.length)
@@ -24478,6 +24484,7 @@ async function loadTokenUsage() {
   const timeline = await tlRes.json()
   renderTuTimeline(timeline, agent)
   renderTuBudgetCards()
+  loadTuCodexLimits()
 
   tuDetailSearch = ''
   const searchEl = document.getElementById('tuSearchInput')
@@ -24513,14 +24520,17 @@ function renderTuSummary(summary) {
     const sessions = s.totalSessions || 0
     const tokPerSession = sessions > 0 ? Math.round(totalIn / sessions) : 0
     const costPerSession = sessions > 0 ? costUSD / sessions : 0
+    const unpriced = Array.isArray(s.perModel) && s.perModel.length > 0 && s.perModel.every((m) => tuIsUnpricedModel(m.model))
+    const costText = unpriced ? t('tokenUsage.no_price') : tuFormatCostUSD(costUSD)
+    const costPerSessionText = unpriced ? '' : ` &middot; ${tuFormatCostUSD(costPerSession)}/sess`
     return `
       <div class="overview-stat tu-agent-card${isActive ? ' tu-active' : ''}" data-agent="${escapeHtml(s.agent)}"
         style="border-left:3px solid ${tuGetColor(s.agent)};cursor:pointer;${dimmed ? 'opacity:0.4;' : ''}transition:opacity 0.2s">
         <div class="overview-stat-label">${escapeHtml(chatDisplayName(s.agent))}</div>
         <div class="overview-stat-value">${tuFormatTokens(totalIn)}</div>
         <div class="overview-stat-sub">${t('tokenUsage.calls_sub', { calls: (s.totalCalls || 0).toLocaleString(), out: tuFormatTokens(s.totalOutput) })}</div>
-        <div class="overview-stat-sub" style="margin-top:4px;color:var(--text-secondary)">${tuFormatCostUSD(costUSD)} &middot; ${sessions} sess</div>
-        <div class="overview-stat-sub" style="font-size:11px;color:var(--text-secondary)">${tuFormatTokens(tokPerSession)} tok/sess &middot; ${tuFormatCostUSD(costPerSession)}/sess</div>
+        <div class="overview-stat-sub" style="margin-top:4px;color:var(--text-secondary)">${costText} &middot; ${sessions} sess</div>
+        <div class="overview-stat-sub" style="font-size:11px;color:var(--text-secondary)">${tuFormatTokens(tokPerSession)} tok/sess${costPerSessionText}</div>
       </div>`
   }).join('')
 
@@ -24972,6 +24982,56 @@ function renderTuBudgetCards() {
   })
 }
 
+// the rollout reading on page load; the live check only from an explicit collect click (opts.live).
+async function loadTuCodexLimits(opts = {}) {
+  const section = document.getElementById('tuCodexSection')
+  const el = document.getElementById('tuCodexCards')
+  if (!section || !el) return
+  const note = document.getElementById('tuCodexNote')
+  try {
+    const res = opts.live
+      ? await fetch('/api/token-usage/codex-limits', { method: 'POST', cache: 'no-store' })
+      : await fetch('/api/token-usage/codex-limits', { cache: 'no-store' })
+    if (!res.ok) throw new Error('codex limits ' + res.status)
+    const data = await res.json()
+    section.hidden = !data.length
+    el.innerHTML = data.map(renderTuCodexCard).join('')
+    if (note) note.textContent = opts.live && data.some((a) => a.liveError) ? t('tokenUsage.codex_live_partial') : ''
+  } catch {
+    if (opts.live) {
+      // a failed live read keeps what is on the page: it only says so
+      if (note) note.textContent = t('tokenUsage.codex_live_failed')
+    } else {
+      section.hidden = true
+    }
+  }
+}
+
+function renderTuCodexCard(a) {
+  const lines = a.windows.map((w) => {
+    const name = w.windowMinutes === 300 ? t('tokenUsage.codex_5h') : w.windowMinutes === 10080 ? t('tokenUsage.codex_weekly') : `${w.windowMinutes} min`
+    const reset = w.resetsAt ? tuFormatLocalDate(w.resetsAt) : '?'
+    return w.expired
+      ? `<div class="overview-stat-sub" style="opacity:0.5">${escapeHtml(t('tokenUsage.codex_expired', { window: name, reset }))}</div>`
+      : `<div class="overview-stat-sub">${escapeHtml(t('tokenUsage.codex_used', { window: name, pct: w.usedPercent, reset }))}</div>`
+  }).join('')
+  const age = !a.readAt
+    ? t('tokenUsage.codex_no_reading')
+    : a.source === 'live'
+      ? t('tokenUsage.codex_live_at', { time: tuFormatLocalDate(a.readAt) })
+      : t(a.stale ? 'tokenUsage.codex_stale' : 'tokenUsage.codex_read_at', { time: tuFormatLocalDate(a.readAt) })
+  // when the live check failed, the line says why; the rollout reading under it is stale by definition.
+  const liveErr = a.liveError ? `<div class="overview-stat-sub" style="font-size:11px;color:#f59e0b">${escapeHtml(t('tokenUsage.codex_live_error', { reason: t('tokenUsage.codex_live_err.' + a.liveError) }))}</div>` : ''
+  const plan = a.planType ? ` <span style="font-size:11px;color:var(--text-secondary)">${escapeHtml(a.planType)}</span>` : ''
+  return `
+    <div class="overview-stat">
+      <div class="overview-stat-label">${escapeHtml(chatDisplayName(a.agent))}${plan}</div>
+      ${lines}
+      <div class="overview-stat-sub" style="font-size:11px;color:${a.stale ? '#f59e0b' : 'var(--text-secondary)'}">${escapeHtml(age)}</div>
+      ${liveErr}
+    </div>`
+}
+
 let tuDetailData = []
 let tuDetailSort = { col: 'timestamp', dir: 'desc' }
 let tuDetailSearch = ''
@@ -25103,15 +25163,18 @@ document.getElementById('tuCollectBtn')?.addEventListener('click', async () => {
   const btn = document.getElementById('tuCollectBtn')
   btn.disabled = true
   btn.textContent = t('tokenUsage.collect_btn.collecting')
+  // The live Codex quota read runs beside the collect. It never throws (loadTuCodexLimits shows its own failure
+  // on the card), so a failed live read cannot change the collect result shown on the button.
+  const live = loadTuCodexLimits({ live: true }).catch(() => {})
   try {
     const res = await fetch('/api/token-usage/collect', { method: 'POST' }).then(r => r.json())
     btn.textContent = t('tokenUsage.collect_done', { n: res.inserted || 0 })
-    setTimeout(() => { btn.textContent = t('tokenUsage.collect_btn.collect'); btn.disabled = false }, 2000)
     loadTokenUsage()
   } catch {
     btn.textContent = t('tokenUsage.collect_error')
-    setTimeout(() => { btn.textContent = t('tokenUsage.collect_btn.collect'); btn.disabled = false }, 2000)
   }
+  await live
+  setTimeout(() => { btn.textContent = t('tokenUsage.collect_btn.collect'); btn.disabled = false }, 2000)
 })
 
 document.getElementById('tuPeriod')?.addEventListener('change', () => { tuSelectedAgent = ''; loadTokenUsage() })
@@ -25198,7 +25261,7 @@ function renderTuModelDist(data) {
       </td>
       <td style="${tdRStyle}">${(d.count || 0).toLocaleString()}</td>
       <td style="${tdRStyle}">${pct}%</td>
-      <td style="${tdRStyle}">${tuFormatCostUSD(costUSD)}</td>
+      <td style="${tdRStyle}">${tuIsUnpricedModel(d.model) ? t('tokenUsage.no_price') : tuFormatCostUSD(costUSD)}</td>
     </tr>`
   }).join('')
 
