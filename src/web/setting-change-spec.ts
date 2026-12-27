@@ -1,7 +1,9 @@
 // GSETTINGGROMZO1220: the stored spec behind a setting_change approval, which the owner approves on the Gromzo app only
 // and the server then writes: OWNER_DRIVE_FOLDER (the owner's work folder) set to a new value or cleared, or ONE agent
 // put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO turned from off to fallback or back
-// (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo DM and back (SCHEDGROMZO1224). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
+// (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo DM and back (SCHEDGROMZO1224),
+// or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), or the secrets one agent may read
+// (VAULT_ACL, vault-readers-change.ts). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
 // owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are in
 // setting-change-approval.ts.
 import { createHash } from 'node:crypto'
@@ -10,9 +12,11 @@ import { DRIVE_FOLDER_ID_RX } from '../config-registry.js'
 import { isRequesterName } from './permission-change-spec.js'
 import type { AgentTokenOp } from './agent-tokens-for.js'
 import { GROMZO_OWNER_DELIVERY } from './scheduled-delivery-gromzo.js'
+import { PROGRAM_LOGIN_KEY, renderWebLoginChange, webLoginChangeProblem, webLoginChangeTitle, type WebLoginChangeSpec } from './web-login-change.js'
+import { VAULT_READERS_KEY, renderVaultReaders, vaultReadersProblem, vaultReadersTitle, type VaultReadersSpec } from './vault-readers-change.js'
 
 export const SETTING_CHANGE_CATEGORY = 'setting_change'
-/** The four keys a setting_change may change. Another key comes with its own spec and texts, not before. */
+/** The keys, with PROGRAM_LOGIN_KEY (web-login-change.ts) and VAULT_READERS_KEY (vault-readers-change.ts), a setting_change may change. Another key comes with its own spec and texts, not before. */
 export const SETTING_CHANGE_KEY = 'OWNER_DRIVE_FOLDER'
 export const AGENT_TOKENS_KEY = 'AGENT_TOKENS_FOR'
 export const NOTIFY_GROMZO_KEY = 'NOTIFY_GROMZO'
@@ -30,7 +34,7 @@ export type ScheduledDeliveryOp = 'gromzo' | 'restore'
 /** Where the main agent's scheduled results go. The requester names the op, never a value. The three numbers are the tasks
  *  as counted at the filing (countGromzoDelivery), shown to the owner; the consumer does not compare them. */
 export interface ScheduledDeliveryChangeSpec { key: typeof SCHEDULED_DELIVERY_KEY; op: ScheduledDeliveryOp; from: string; to: string; moves: number; stays: number; lost: number; requested_by: string }
-export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec | ScheduledDeliveryChangeSpec
+export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec | ScheduledDeliveryChangeSpec | WebLoginChangeSpec | VaultReadersSpec
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const SPEC_FIELDS = ['from', 'key', 'requested_by', 'to']
@@ -45,11 +49,13 @@ const AGENT_NAME_RX = /^[a-z0-9][a-z0-9._-]{0,63}$/
 export const driveFolderUrl = (id: string): string => `https://drive.google.com/drive/folders/${id}`
 
 /** The first problem of a spec's CONTENT as an error text; null when it may be filed or applied (Samu F1: the consumer
- *  checks this after the hash too, so a stored row with a valid hash still changes only one of the four keys, each in
+ *  checks this after the hash too, so a stored row with a valid hash still changes only one of the known keys, each in
  *  its own way). */
 export function settingChangeSpecProblem(spec: unknown): string | null {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return 'spec must be an object'
   const s = spec as Record<string, unknown>
+  if (s.key === PROGRAM_LOGIN_KEY) return webLoginChangeProblem(s)
+  if (s.key === VAULT_READERS_KEY) return vaultReadersProblem(s)
   if (s.key === AGENT_TOKENS_KEY) {
     if (Object.keys(s).sort().join(',') !== AGENT_SPEC_FIELDS.join(',')) return 'spec must have exactly key, op, agent and requested_by'
     if (s.op !== 'add' && s.op !== 'remove') return 'op must be add or remove'
@@ -91,6 +97,8 @@ function folderLines(label: string, id: string, hu: boolean): string[] {
 
 /** The title of the owner's Gromzo card. */
 export function settingChangeTitle(spec: SettingChangeSpec, lang: 'hu' | 'en'): string {
+  if (spec.key === PROGRAM_LOGIN_KEY) return webLoginChangeTitle(spec, lang)
+  if (spec.key === VAULT_READERS_KEY) return vaultReadersTitle(lang)
   if (spec.key === AGENT_TOKENS_KEY) return lang === 'hu' ? 'Ügynök saját kulcsa' : "An agent's own key"
   if (spec.key === NOTIFY_GROMZO_KEY) return lang === 'hu' ? 'Riasztások tartalék útja' : 'The fallback route of your alerts'
   if (spec.key === SCHEDULED_DELIVERY_KEY) return lang === 'hu' ? 'Ütemezett feladatok eredménye' : 'The results of scheduled tasks'
@@ -243,6 +251,8 @@ function renderScheduledDeliveryChange(spec: ScheduledDeliveryChangeSpec, hash: 
 /** The owner's text. The requester is self-declared on the shared token, and the card says so. */
 export function renderSettingChange(spec: SettingChangeSpec, hash: string, lang: 'hu' | 'en'): string {
   const hu = lang === 'hu'
+  if (spec.key === PROGRAM_LOGIN_KEY) return renderWebLoginChange(spec, hash, hu)
+  if (spec.key === VAULT_READERS_KEY) return renderVaultReaders(spec, hash, hu)
   if (spec.key === AGENT_TOKENS_KEY) return renderAgentTokensChange(spec, hash, hu)
   if (spec.key === NOTIFY_GROMZO_KEY) return renderNotifyGromzoChange(spec, hash, hu)
   if (spec.key === SCHEDULED_DELIVERY_KEY) return renderScheduledDeliveryChange(spec, hash, hu)

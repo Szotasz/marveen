@@ -443,6 +443,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // VAULTLOGIN1112: the route checks the entry's allowed_agents against the token's agent; the answer is an outcome only.
   { methods: ['GET'], pattern: /^\/api\/vault\/web-logins$/, why: 'web login list: origins, usernames, allowed agents; never a password' },
   { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/login$/, why: 'vault web login in the agent\'s own browser (marveen-api.sh vault-login)' },
+  { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/program-login$/, why: 'vault web login by the entry\'s own program (marveen-api.sh program-login); the route takes an own token only' },
   // DESKTOPLEASE1206: the route checks the desktop's allowed agents and the holder; the endpoint is never in an answer.
   { methods: ['GET'], pattern: /^\/api\/desktops$/, why: 'desktop list: only the desktops that allow the caller, never the endpoint (DESKTOPLEASE1206)' },
   { methods: ['POST'], pattern: /^\/api\/desktops\/[a-z0-9-]{1,64}\/(?:lease|release|tools|call)$/, why: 'lease, release or use a leased desktop; the route checks the allowed agents, the holder and the lease key (DESKTOPLEASE1206)' },

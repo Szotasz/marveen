@@ -1050,6 +1050,13 @@ claim it decides about is self-asserted, the own token is authenticated. It has 
 
 In both positions SSH material and the vault's own sub-resources are refused to a sub-agent token.
 
+The list is changed one agent at a time, on the owner's Gromzo approval: the main agent asks with
+`setting-propose <agent> VAULT_ACL <agent-name> (<secret-id> ... | --none)`, naming every secret that agent may read from
+then on. The server reads what the agent has now and writes the card: each name added, taken off and kept, never a value.
+Refused: a secret that is not in the vault, SSH material, a web login's password, the main agent, and a list file that
+cannot be read. When the agent's list changed between the request and the approval, nothing is written. Other agents'
+reading does not change; the file before the change is kept as `store/vault-acl.json.bak`.
+
 An agent whose launch names its own token file (`MARVEEN_TOKEN_FILE`) is bound to it (AGENTTOKENS1104): when that file
 is missing or not a regular file, or the dashboard does not answer or refuses the token, the resolver scripts exit
 with code 5 and read nothing from the local vault, in `VAULT_ACL_MODE=audit` too. The shared token is not tried.
