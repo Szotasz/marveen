@@ -431,6 +431,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/approvals$/, why: 'request approval (autonomy level 2)' },
   { methods: ['POST'], pattern: /^\/api\/schedule-proposals$/, why: 'propose a scheduled-task change; the owner\'s approval or his INTERNAL_APPROVALS setting applies it (SCHEDPROPOSAL1126)' },
   { methods: ['POST'], pattern: /^\/api\/voice-actions$/, why: 'propose a text for the owner to approve; nothing runs, an approval only tells the main agent (VOICEACTION1204)' },
+  { methods: ['POST'], pattern: /^\/api\/role-exceptions$/, why: 'ask the owner for one card beside the role table; only the owner\'s Gromzo approval writes it (SZEREPTABLAKOD1226)' },
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },
   { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, why: 'a relay-mode Codex agent\'s Gromzo reply and typing notice, through its relay daemon (CODEXGROMZOCH1213); bound to the caller below' },

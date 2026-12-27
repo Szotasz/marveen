@@ -829,7 +829,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '        "schedule-propose": ["dani", "t", j], "schedule-propose-batch": ["dani", c],',
     '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
-    '        "drive-folder-allow": ["marveen", t],',
+    '        "drive-folder-allow": ["marveen", t], "role-exception-request": ["agent-a", "c-1", "agent-b", f],',
     '        "skill-approval-request": ["marveen", "time-handling--800520bccc8d"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
@@ -884,6 +884,19 @@ describe('marveen-api.sh: schedules are read only', () => {
       expect((await run(['drive-folder-allow', ...bad])).code, bad.join(' ')).toBe(2)
     }
     expect(seen).toHaveLength(3)
+  })
+
+  it('role-exception-request: a POST of the card, the agent, the reason and the requester; a bad name never leaves (SZEREPTABLAKOD1226)', async () => {
+    const reason = file('rex-reason.txt', 'Csak ő ismeri ezt a részt.\n')
+    const r = await run(['role-exception-request', 'agent-a', 'card-1', 'agent-b', reason])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/role-exceptions', { card_id: 'card-1', agent: 'agent-b', reason: 'Csak ő ismeri ezt a részt.', requested_by: 'agent-a' }, 'agent-a'],
+    ])
+    for (const bad of [['../x', 'card-1', 'agent-b', reason], ['agent-a', 'card-1', 'agent b', reason], ['agent-a', 'card-1', 'agent-b']]) {
+      expect((await run(['role-exception-request', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
   })
 
   it('setting-propose: a POST of {key, value, requested_by}; --clear sends an empty value; a value that is not a folder ID never leaves (GSETTINGGROMZO1220)', async () => {

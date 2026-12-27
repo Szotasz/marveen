@@ -96,6 +96,8 @@ A `store/szereptabla.json` a gazda fájlja: ügynökönként megmondja, milyen m
 
 **A kártya-szkriptben** ugyanez a `--work-kind` és a `--project`. Elutasításnál semmi nem íródik, és új lapnál a szkript kiír egy kész parancsot, amely felelős nélkül veszi fel a lapot (`--nincs-felelos`). A figyelmeztetések listája: `python3 scripts/kartya-es-ertesites.py --szerep-figyelmeztetesek`.
 
+**Kivétel egy lapra:** ha egy ügynöknek olyan lapot kell megkapnia, amelyet a tábla nem enged, a kivételt a gazda adja meg a Gromzo-appban. A kérés: `bash scripts/marveen-api.sh role-exception-request <kérő> <lap-azonosító> <ügynök> <indok-fájl>` (`POST /api/role-exceptions`), és csak olyan nyitott lapra megy, amelynek van munkafajtája. A jóváhagyás után a szerver írja be a kivételt, és kommentet tesz a lapra. A kivétel egy ügynökre és egy lapra szól, a lap lezárásáig, a tábla nem változik. Ha a lap címe, felelőse, munkafajtája vagy projektje a kérés óta megváltozott, a kivétel nem jön létre. Gromzo nélküli telepítésen kivétel nem kérhető: ott a táblát kell módosítani.
+
 **A gép által felvett lap** (ötletből készült lap, részfeladat, flotta-átvétel) nem vész el: ha a felelős nem kaphatja meg, felelős nélkül jön létre, és egy komment megmondja, kié lett volna, és miért nem lehet az övé. A részfeladat a szülő munkafajtáját és projektjét örökli.
 
 ### Kártya-előzmények

@@ -37,6 +37,7 @@ import { renderVoiceAction, verifiedVoiceAction } from './voice-action-spec.js'
 import { SETTING_CHANGE_CATEGORY, renderSettingChange, settingChangeTitle, verifiedSettingChange } from './setting-change-spec.js'
 import { SKILL_APPROVE_CATEGORY, skillApproveCardText } from './skill-approve-spec.js'
 import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText, driveFolderRemoveTitle, verifiedDriveFolderAllow } from './drive-folder-allow-spec.js'
+import { ROLE_EXCEPTION_CATEGORY, roleExceptionCardText } from './role-exception-spec.js'
 import { DATA_DELETE_CATEGORY, memoryDeleteCardText, memoryDeleteOutdated } from './memory-delete-spec.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody, verifiedScheduleChangeText } from './schedule-change-spec.js'
 import { storedScheduleChangeDetail } from './schedule-change-detail.js'
@@ -62,6 +63,8 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   skill_approve: { kind: SKILL_APPROVE_CATEGORY, gate: SKILL_APPROVE_CATEGORY, label: SKILL_APPROVE_CATEGORY, notDone: 'a skill NEM élesedett', title: { hu: 'Skill élesítése', en: 'Put a skill live' } },
   // DRIVELISTGZ1221: approved only here, as setting_change; the consumer adds the rows to the Drive gate's list
   drive_folder_allow: { kind: DRIVE_FOLDER_ALLOW_CATEGORY, gate: DRIVE_FOLDER_ALLOW_CATEGORY, label: DRIVE_FOLDER_ALLOW_CATEGORY, notDone: 'a lista NEM változott', title: { hu: 'Drive-lista bővítése', en: 'Extend a Drive list' } },
+  // SZEREPTABLAKOD1226: approved only here, as setting_change; the consumer writes the exception to the role table
+  role_exception: { kind: ROLE_EXCEPTION_CATEGORY, gate: ROLE_EXCEPTION_CATEGORY, label: ROLE_EXCEPTION_CATEGORY, notDone: 'a kivétel NEM jött létre', title: { hu: 'Kivétel a szereptábla alól', en: 'An exception to the role table' } },
   // GSCHEDCHGKIND1223: also approved elsewhere (the dashboard, the Telegram bot), so not Gromzo-only; the consumer writes the task
   schedule_change: { kind: SCHEDULE_CHANGE_CATEGORY, gate: SCHEDULE_CHANGE_CATEGORY, label: SCHEDULE_CHANGE_CATEGORY, notDone: 'az ütemezett feladat NEM változott', title: { hu: 'Ütemezett feladat módosítása', en: 'Change a scheduled task' } },
   // GROMZOPERMCHG1217 (slice 2): a memory delete, filed by the server; DELETE /api/memories/:id spends the approval
@@ -144,6 +147,12 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
   if (approval.category === DRIVE_FOLDER_ALLOW_CATEGORY) {
     // rendered again from the verified stored spec, never from the approval row's description
     const text = driveFolderAllowCardText(approval, lang)
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return text ? text + (deadline ? `\n\n${deadline}` : '') : null
+  }
+  if (approval.category === ROLE_EXCEPTION_CATEGORY) {
+    // rendered again from the verified stored spec, as drive_folder_allow
+    const text = roleExceptionCardText(approval, lang)
     const deadline = decisionDeadline(deadlineAt, lang)
     return text ? text + (deadline ? `\n\n${deadline}` : '') : null
   }

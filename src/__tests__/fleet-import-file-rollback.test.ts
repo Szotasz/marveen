@@ -113,6 +113,7 @@ vi.mock('../logger.js', () => {
 })
 
 import { getDb, initDatabase } from '../db.js'
+import { parseRoleTable, writeRoleTable } from '../kanban-roles.js'
 import { AGENTS_BASE_DIR, readAgentEngineConfig } from '../web/agent-config.js'
 import { codexLaunchFilePath, codexRelayDir } from '../web/agent-engine.js'
 import { engineBoundaryPath, hasCodexTrace, readEngineBoundaryStore } from '../web/agent-engine-boundary.js'
@@ -223,6 +224,13 @@ describe('a failed fleet import leaves the files as they were', () => {
     const { changed, gone } = differences(before)
     expect(changed).toEqual(files(before))
     expect(gone).toEqual([])
+  })
+
+  it("an imported agent the owner's role table does not list gets its row at once", () => {
+    writeRoleTable(getDb(), parseRoleTable(JSON.stringify({ mod: 'megállít', munkafajtak: ['kód'], projektek: [], ugynokok: { regi: { munka: { 'kód': ['*'] } } } }), ['regi']))
+    run()
+    expect(getDb().prepare('SELECT agent, kind, project FROM kanban_role_permissions ORDER BY agent').all())
+      .toEqual([{ agent: 'regi', kind: 'kód', project: '*' }, { agent: 'uj', kind: '', project: 'unlisted' }])
   })
 
   it('an error inside the transaction: nothing changed, the answer says so, and no owner was touched', () => {

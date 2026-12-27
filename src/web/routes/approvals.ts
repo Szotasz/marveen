@@ -43,6 +43,7 @@ import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_C
 import { fileSettingChange, SETTING_CHANGE_CATEGORY } from '../setting-change-approval.js'
 import { fileDriveFolderAllow, DRIVE_FOLDER_ALLOW_CATEGORY } from '../drive-folder-allow-approval.js'
 import { fileSkillApprove, SKILL_APPROVE_CATEGORY } from '../skill-approve-approval.js'
+import { fileRoleException, ROLE_EXCEPTION_CATEGORY } from '../role-exception-approval.js'
 import { approvePending, getPending, holdReason } from '../skill-quarantine.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
 import { internalApprovalsLogOnly, mainSessionInLogMode } from '../internal-approvals.js'
@@ -73,6 +74,7 @@ const OWN_FILING_PATH: ReadonlyMap<string, string> = new Map([
   [SETTING_CHANGE_CATEGORY, 'POST /api/setting-proposals'],
   [SKILL_APPROVE_CATEGORY, 'POST /api/skills/pending/<id>/request-approval'],
   [DRIVE_FOLDER_ALLOW_CATEGORY, 'POST /api/drive-folder-allow'],
+  [ROLE_EXCEPTION_CATEGORY, 'POST /api/role-exceptions'],
 ])
 
 /** GROMZOPERMCHG1217: what the requester reads when its category has no Gromzo card (Hungarian: the agents read it). */
@@ -985,6 +987,39 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // POST /api/role-exceptions -- SZEREPTABLAKOD1226: an agent (a sub-agent's own token too: filing changes nothing) asks
+  // the owner to let one agent take one card the role table keeps from it. The server reads the card, stores the request
+  // and opens a role_exception approval bound to its hash, approved only on the owner's Gromzo app; only that approval
+  // writes the exception (role-exception-approval.ts). requested_by is self-declared on the shared token (a registered
+  // agent's name; a sub-agent's own token names it instead) and the owner's text says it is not verified.
+  if (path === '/api/role-exceptions' && method === 'POST') {
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 8 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const field = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).requested_by : undefined
+    const requestedBy = (ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined) ?? field
+    if (typeof requestedBy !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(requestedBy) || !isKnownAgent(requestedBy)) {
+      json(res, { error: 'requested_by must be a registered agent name' }, 400)
+      return true
+    }
+    const lang = approvalTextLang()
+    const r = fileRoleException(requestedBy, body, gromzoInstallDeps.gromzoSource(), lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyOwner(approval, null, true, lang, r.gromzoPost)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'role_exception request filed, but the owner could NOT be notified')
+      }
+    } else if (r.status === 409 && r.body.error === 'open_request_exists' && typeof r.body.approvalId === 'string') {
+      const open = getApproval(r.body.approvalId)
+      if (open?.status === 'pending') repostIfNeverPosted((a, l) => postApprovalToGromzo(a, l), open, lang)
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/skills/pending/<id>/request-approval -- SKILLAPPROVEGZ1221: the main agent asks the owner to approve a
   // quarantined skill on a Gromzo card (the owner's rule: approvals only in Gromzo). The request approves nothing: the
   // server reads the quarantined skill itself (the body names only the requester) and opens a skill_approve approval
@@ -1080,6 +1115,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // GSETTINGGROMZO1220: likewise setting_change (filed by POST /api/setting-proposals with its stored spec).
     // SKILLAPPROVEGZ1221: likewise skill_approve (filed by POST /api/skills/pending/<id>/request-approval).
     // DRIVELISTGZ1221: likewise drive_folder_allow (filed by POST /api/drive-folder-allow).
+    // SZEREPTABLAKOD1226: likewise role_exception (filed by POST /api/role-exceptions).
     // GROMZOPERMCHG1217 (marveen#3575): likewise agent_create: a row filed here has no stored spec, so it never got a
     // Gromzo card and approving it created nothing. The refusal names the category's own path.
     const ownPath = OWN_FILING_PATH.get(category.trim())

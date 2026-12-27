@@ -161,6 +161,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  "folders": [{"id": "<folder id>"}, ...]} or {"op": "remove", "list": "source", "path": "<as on the list>"}; the
                  secret list has no removal, and the request falls if the list file changes before the approval. Nothing is
                  written here: only the owner's Gromzo approval changes the gates' lists)
+  role-exception-request <agent> <card-id> <for-agent> <reason-file>
+                (POST /api/role-exceptions: asks the owner to let <for-agent> take ONE card the role table keeps from it.
+                 <agent>: the requester, shown as not verified. The server reads the card itself. Nothing is written here:
+                 only the owner's Gromzo approval makes the exception, and it lasts until the card is closed)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -759,6 +763,14 @@ def build_request(verb, args):
             fail_usage('drive-folder-allow: the file must hold {"list": "target" or "secret", "folders": [...]} or {"list": "source", "path": ..., "name": ...}')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/drive-folder-allow', dict(request, requested_by=agent), headers, {}
+    if verb == 'role-exception-request':
+        # SZEREPTABLAKOD1226: the server reads the card itself; the owner approves in the Gromzo app
+        agent, card_id, for_agent, reason_file = positional(args, 4, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(for_agent, NAME_RE, 'agent name')
+        headers['X-Agent-Id'] = agent
+        body = {'card_id': card_id, 'agent': for_agent, 'reason': read_text(reason_file).strip(), 'requested_by': agent}
+        return 'POST', '/api/role-exceptions', body, headers, {}
     if verb == 'skill-approval-request':
         # SKILLAPPROVEGZ1221: the body names only the requester (setting-propose's pattern); the server reads the
         # quarantined skill and its hash itself

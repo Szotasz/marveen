@@ -140,6 +140,7 @@ import { registerVoiceActionConsumer, sweepVoiceActionOnStart } from './web/voic
 import { registerSettingChangeConsumer, sweepSettingChangeOnStart } from './web/setting-change-approval.js'
 import { registerSkillApproveConsumer, sweepSkillApproveOnStart } from './web/skill-approve-approval.js'
 import { registerDriveFolderAllowConsumer, sweepDriveFolderAllowOnStart } from './web/drive-folder-allow-approval.js'
+import { registerRoleExceptionConsumer, sweepRoleExceptionOnStart } from './web/role-exception-approval.js'
 import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
@@ -805,6 +806,9 @@ export function startWebServer(port = 3420): http.Server {
   // DRIVELISTGZ1221: the same for a Drive gate list row approved in Gromzo
   registerDriveFolderAllowConsumer()
   try { sweepDriveFolderAllowOnStart() } catch (err) { logger.error({ err }, 'drive_folder_allow start-up sweep failed') }
+  // SZEREPTABLAKOD1226: the same for an exception to the role table approved in Gromzo
+  registerRoleExceptionConsumer()
+  try { sweepRoleExceptionOnStart() } catch (err) { logger.error({ err }, 'role_exception start-up sweep failed') }
   // AGENTCREATEPR3-1119: the owner's Gromzo answers to agent_create rows, read from mxd every 15 s
   if (!servicesOff) startGromzoDecisionWatch()
   // APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's agent_create posts, every 10 s while one waits
