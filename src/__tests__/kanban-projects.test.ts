@@ -8,11 +8,82 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   initDatabase, createKanbanCard, updateKanbanCard, getKanbanCard,
-  listKanbanProjectSummaries, upsertKanbanProjectDescription,
+  listKanbanProjects, listKanbanProjectSummaries, setKanbanProjectPinned, upsertKanbanProjectDescription,
 } from '../db.js'
+import { Readable } from 'node:stream'
+import { tryHandleKanbanProjects } from '../web/routes/kanban-projects.js'
+import type { RouteContext } from '../web/routes/types.js'
 
 beforeEach(() => {
   initDatabase(':memory:')
+})
+
+describe('pinned projects', () => {
+  const archive = (id: string) => updateKanbanCard(id, { archived_at: Math.floor(Date.now() / 1000) })
+
+  it('an emptied project leaves both lists unless it is pinned', () => {
+    createKanbanCard({ id: 'a', title: 'A', project: 'kept' })
+    createKanbanCard({ id: 'b', title: 'B', project: 'dropped' })
+    setKanbanProjectPinned('kept', true)
+    archive('a')
+    archive('b')
+    expect(listKanbanProjects()).toEqual(['kept'])
+    expect(listKanbanProjectSummaries()).toEqual([{
+      project: 'kept', description: null, descriptionUpdatedAt: null, pinned: true,
+      cardTotal: 0, cardDone: 0, lastActivityAt: null, activeAssignees: [],
+    }])
+  })
+
+  it('a pinned project with live cards is listed once, in order, with its counts', () => {
+    createKanbanCard({ id: 'a', title: 'A', project: 'middle', status: 'done' })
+    createKanbanCard({ id: 'z', title: 'Z', project: 'zebra' })
+    setKanbanProjectPinned('middle', true)
+    setKanbanProjectPinned('apple', true)
+    expect(listKanbanProjects()).toEqual(['apple', 'middle', 'zebra'])
+    expect(listKanbanProjectSummaries().map((r) => [r.project, r.pinned, r.cardTotal])).toEqual([
+      ['apple', true, 0], ['middle', true, 1], ['zebra', false, 1],
+    ])
+  })
+
+  it('unpinning removes an empty project; a repeated call changes nothing', () => {
+    expect(setKanbanProjectPinned('demo', false).changed).toBe(false)
+    expect(setKanbanProjectPinned('demo', true).changed).toBe(true)
+    expect(setKanbanProjectPinned('demo', true).changed).toBe(false)
+    expect(setKanbanProjectPinned('demo', false).changed).toBe(true)
+    expect(listKanbanProjects()).toEqual([])
+  })
+
+  it('pin and description do not overwrite each other', () => {
+    upsertKanbanProjectDescription('demo', 'Text.')
+    setKanbanProjectPinned('demo', true)
+    upsertKanbanProjectDescription('demo', 'New text.')
+    expect(listKanbanProjectSummaries()[0]).toMatchObject({ pinned: true, description: 'New text.' })
+  })
+
+  async function put(project: string, body: unknown): Promise<{ status: number; body: unknown }> {
+    let status = 0
+    let out = ''
+    const res = {
+      writeHead(s: number) { status = s; return this },
+      setHeader() {},
+      end(b?: string) { out = String(b ?? '') },
+    }
+    const path = `/api/kanban-projects/${encodeURIComponent(project)}`
+    const req = Readable.from([Buffer.from(JSON.stringify(body))])
+    await tryHandleKanbanProjects({ req, res, path, method: 'PUT' } as unknown as RouteContext)
+    return { status, body: JSON.parse(out) }
+  }
+
+  it('PUT takes pinned alone, description alone, and refuses anything else', async () => {
+    expect(await put('Ügyek/1', { pinned: true })).toEqual({ status: 200, body: { ok: true, changed: true } })
+    expect((await put('Ügyek/1', { description: 'D' })).status).toBe(200)
+    expect(listKanbanProjectSummaries()[0]).toMatchObject({ project: 'Ügyek/1', pinned: true, description: 'D' })
+    expect((await put('x', {})).status).toBe(400)
+    expect((await put('x', { pinned: 'yes' })).status).toBe(400)
+    expect((await put('x', { pinned: true, description: 5 })).status).toBe(400)
+    expect((await put(' ', { pinned: true })).status).toBe(400)
+    expect(listKanbanProjects()).toEqual(['Ügyek/1'])
+  })
 })
 
 describe('listKanbanProjectSummaries', () => {

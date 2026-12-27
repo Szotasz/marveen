@@ -1,4 +1,4 @@
-import { listKanbanProjectSummaries, upsertKanbanProjectDescription } from '../../db.js'
+import { listKanbanProjectSummaries, setKanbanProjectPinned, upsertKanbanProjectDescription } from '../../db.js'
 import { readBody, json } from '../http-helpers.js'
 import type { RouteContext } from './types.js'
 
@@ -21,12 +21,22 @@ export async function tryHandleKanbanProjects(ctx: RouteContext): Promise<boolea
   if (descMatch && method === 'PUT') {
     const project = decodeURIComponent(descMatch[1])
     const body = await readBody(req)
-    const { description } = JSON.parse(body.toString()) as { description?: string }
-    if (typeof description !== 'string') {
-      json(res, { error: 'description mező kötelező (string, üres string is elfogadott)' }, 400)
+    const { description, pinned } = JSON.parse(body.toString()) as { description?: unknown; pinned?: unknown }
+    if (pinned !== undefined && typeof pinned !== 'boolean') {
+      json(res, { error: 'pinned mező csak true vagy false lehet' }, 400)
       return true
     }
-    const { changed } = upsertKanbanProjectDescription(project, description)
+    if (typeof description !== 'string' && (description !== undefined || pinned === undefined)) {
+      json(res, { error: 'description mező kötelező (string, üres string is elfogadott), vagy adj meg pinned mezőt' }, 400)
+      return true
+    }
+    if (pinned === true && project.trim() === '') {
+      json(res, { error: 'A projekt neve nem lehet üres' }, 400)
+      return true
+    }
+    let changed = false
+    if (typeof description === 'string') changed = upsertKanbanProjectDescription(project, description).changed
+    if (typeof pinned === 'boolean') changed = setKanbanProjectPinned(project, pinned).changed || changed
     json(res, { ok: true, changed })
     return true
   }

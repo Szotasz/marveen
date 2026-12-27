@@ -18194,9 +18194,8 @@ let projectsShowInProgress = true
 
 // A project's overall state, derived the same way the card-count badge is:
 // "done" once every one of its (non-archived) cards is done, and only once
-// it has at least one card -- a project with zero live cards never reaches
-// here anyway (listKanbanProjectSummaries excludes it), but cardTotal===0
-// is guarded regardless so a future zero-card summary can't misreport as done.
+// it has at least one card -- a pinned project is listed with zero live cards
+// too, and an empty one must not be reported as done.
 function projectOverallStatus(p) {
   return p.cardTotal > 0 && p.cardDone === p.cardTotal ? 'done' : 'in_progress'
 }
@@ -18302,6 +18301,7 @@ function renderProjects() {
         <button class="btn-secondary btn-compact" data-act="edit">${escapeHtml(t('projects.edit'))}</button>
         <button class="btn-primary btn-compact" data-act="save" hidden>${escapeHtml(t('projects.save'))}</button>
         <button class="btn-secondary btn-compact" data-act="cancel" hidden>${escapeHtml(t('projects.cancel'))}</button>
+        <button class="btn-secondary btn-compact" data-act="pin" aria-pressed="${p.pinned ? 'true' : 'false'}" title="${escapeAttr(t('projects.pin_hint'))}">${escapeHtml(t(p.pinned ? 'projects.unpin' : 'projects.pin'))}</button>
       </div>
       <div class="project-card-assignees">${assigneeChips}</div>
       <div class="project-card-foot">
@@ -18355,6 +18355,31 @@ document.getElementById('projectsGrid')?.addEventListener('click', async (e) => 
       console.error('save project description failed:', err)
       showToast(t('projects.save_error'), 'error')
     }
+    return
+  }
+  const pinBtn = e.target.closest('[data-act="pin"]')
+  if (pinBtn) {
+    const pinned = pinBtn.getAttribute('aria-pressed') !== 'true'
+    pinBtn.disabled = true
+    try {
+      const res = await fetch(`/api/kanban-projects/${encodeURIComponent(project)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned }),
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      // Only this button changes: a full reload would drop a description
+      // being edited on another card.
+      const summary = _projectsLastSummaries.find((s) => s.project === project)
+      if (summary) summary.pinned = pinned
+      pinBtn.setAttribute('aria-pressed', String(pinned))
+      pinBtn.textContent = t(pinned ? 'projects.unpin' : 'projects.pin')
+      showToast(t('common.saved'), 'success')
+    } catch (err) {
+      console.error('pin project failed:', err)
+      showToast(t('projects.pin_error'), 'error')
+    }
+    pinBtn.disabled = false
     return
   }
   if (e.target.closest('[data-act="view-kanban"]')) {
