@@ -227,6 +227,7 @@ describe('a failed fleet import leaves the files as they were', () => {
   })
 
   it("an imported agent the owner's role table does not list gets its row at once", () => {
+    seed()
     writeRoleTable(getDb(), parseRoleTable(JSON.stringify({ mod: 'megállít', munkafajtak: ['kód'], projektek: [], ugynokok: { regi: { munka: { 'kód': ['*'] } } } }), ['regi']))
     run()
     expect(getDb().prepare('SELECT agent, kind, project FROM kanban_role_permissions ORDER BY agent').all())
