@@ -149,8 +149,23 @@ when the change itself writes a `/` or a `~`.
 Measured on the way (2026-12-26): a word with NO head at all (`echo x > "$S/x.out"` with S from outside the command,
 `$5/1024` in awk code, `"$f"` in a loop) is left to the rules before it: the protected tail and the empty-expansion
 reading. Taking every such word for a path denied 79 existing tests and real fleet traffic (loops over files, awk
-code, `>> "$S/pairs.txt"`). Whether a head-less write target should be denied is the owner's decision; until then the
-deny message's advice applies: write the path literally, or set the variable in the command's leading run.
+code, `>> "$S/pairs.txt"`). Owner decision (Marveen 20239): a head-less word passes, because the Bash tool starts a new
+shell per command and a name the command does not set expands empty there. INHERITEDENV1227, the exception: a name the
+agent's INHERITED environment holds (the one the gate runs with: `TELEGRAM_STATE_DIR`, `TMPDIR`, any name in its
+`process.env`), which the command never sets or changes, is read with its real value, as `$CLAUDE_CONFIG_DIR` and
+`$HOME` already were, so `echo x > "$TELEGRAM_STATE_DIR/../settings.json"` names that path and a write onto a protected
+one is denied. A plain `$NAME` / `${NAME}` only (no `:` modifier, no index), an absolute one-line value; `PWD` and
+`OLDPWD` stay the segment's directory.
+B9 (Revizor k868d, owner decision Marveen 20251): the cd to a leading-run variable is followed only when every segment
+before it is a plain literal assignment (or the command's leading literal cd): an allow list, not a list of dangerous
+commands. With a `source`, `.`, `eval`, a function, `read`, `mapfile`, `trap`, `printf -v` or any other command in
+between, the directory after the cd is not known (develop's reading). Develop's own follow of a definite assignment
+(UNKCWDEXTRACT1121) now also stops at a hidden re-evaluator in command position, which its reader missed: `\. f`,
+`'.' f`, `"source" f`, `builtin source f`, also after an assignment prefix (`A=1 \. f`), and `alias` (with `shopt -s
+expand_aliases` an alias defined in the command runs on a later line in bash, measured); develop followed the cd there
+and passed the write. A function defined in the same command that sets the variable is read (denied); an exported
+function inherited from the agent's environment (`BASH_FUNC_<name>%%`) is a stated limit. CDPATHCD1227: with a `CDPATH` (set or named in the command, or inherited), a relative `cd name`
+leaves the directory unknown.
 Measured narrowing on real commands (2026-12-27; 39 419 unique own commands, 116 new denies before it): the rule does
 not read (1) the body of a QUOTED heredoc that feeds no shell (`python3 - <<'EOF'`, `cat > f <<'EOF'`), where a `$` is a
 character of the program's text, unless the line names a shell or a runner (bash, sh, ssh, eval, sudo, xargs, a pipe to
@@ -166,7 +181,12 @@ pattern), 5 relative words after a directory change the gate cannot follow, 9 co
 command's leading run.
 An assignment word itself (`D=<R>/${P/X/o}`) is not read by this rule; its value is read as a word of its own. A
 reader is not changed: a reading program may read such a word.
-Stated limits: a value the command does not show that climbs out of a free place with `..` (`/private/tmp/x/$P`), a
+Stated limits, also open on develop (Revizor k868d, Fable): a symlink followed by `..` (`cd <S>/lnk/x && cp x
+../../../store/...`, lnk pointing into the install); a `~` after the command sets HOME (`HOME=<R>; cp x ~/store/...`);
+a changed reading of a leading-run variable whose absolute value names a protected path (`P=<R>/stXre/x; cp x ${P/X/o}`,
+`${P:2}`), read from the cwd; a name set by `source` / `eval` from hidden text, then used head-less in a write word; a
+definite assignment read across a function the command does not define (only an exported function of the agent's own
+environment could change it). Stated limits: a value the command does not show that climbs out of a free place with `..` (`/private/tmp/x/$P`), a
 word that is only an expansion (`cp x "$D"`), and a function's printed output used as a word (`f() { printf ...; };
 cp x $(f)`), all as before. An export read by a script (`export D=<protected>; python3 m.py`) stays the owner's
 decision (N2).

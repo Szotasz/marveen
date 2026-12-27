@@ -1167,6 +1167,7 @@ function expandCallerVars(text, ctx = {}) {
   let src = String(text)
   if (ctx.configDir) src = src.replace(/\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR(?!\w)/g, String(ctx.configDir))
   if (ctx.projectDir) src = src.replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR(?!\w)/g, String(ctx.projectDir))
+  src = withInherited(src, ctx)
   // DBGATEEXPR1212 D1 (Dani 42943, Samu 42945): $PWD / ${PWD} is the directory the segment runs in, as F2 reads it, but
   // only when that directory is known (no lost cd, no second possible directory) and the command never names PWD
   // otherwise (ctx.pwdFree: no assignment, read, export, for or nameref of it). Else it stays unresolved: the closed side.
@@ -1176,6 +1177,28 @@ function expandCallerVars(text, ctx = {}) {
     src = src.replace(/\$\{PWD\}|\$PWD(?=$|[/"'\s;&|<>)`])/g, () => String(ctx.cwd))
   }
   return src
+}
+// INHERITEDENV1227 (Marveen 20239): the Bash tool starts a new shell per command, so a name the command does not set is
+// either inherited from the agent's environment (the one the gate runs with: TELEGRAM_STATE_DIR, TMPDIR, ...) or empty.
+// An inherited name the command never sets or changes is read with its real value, as $CLAUDE_CONFIG_DIR is above (a
+// write to `"$TELEGRAM_STATE_DIR/../settings.json"` names that path). Only a plain `$NAME` / `${NAME}` (no `:` modifier,
+// no index) and an absolute one-line value (a glob in it is read by the glob rules as written); PWD and OLDPWD are the
+// segment's directory (below), CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR the caller's (above), HOME the gate's homedir().
+// A name the command sets or changes anywhere keeps its earlier reading.
+const INHERITED_SKIP = new Set(['PWD', 'OLDPWD', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PROJECT_DIR', 'HOME'])
+const INHERITED_REF_RX = /\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)(?![\w:[])/g
+function withInherited(src, ctx) {
+  const env = ctx.env ?? process.env
+  // the whole command (installFileDeny sets it; a word read alone does not show where it stands)
+  const whole = ctx.cmdText ?? ctx.closedText ?? null
+  if (whole === null) return src
+  return src.replace(INHERITED_REF_RX, (m, a, b) => {
+    const name = a ?? b
+    if (INHERITED_SKIP.has(name) || !Object.prototype.hasOwnProperty.call(env, name)) return m
+    const v = String(env[name] ?? '')
+    if (!v.startsWith('/') || /[\n\0]/.test(v) || otherSetter(name, whole)) return m
+    return v
+  })
 }
 // D1: a PWD that is not a plain `$PWD` / `${PWD}` reference (`PWD=`, `read PWD`, `${PWD/x/y}`, `declare -n r=PWD`)
 const PWD_NAMED_RX = /(?<![A-Za-z0-9_])PWD(?![A-Za-z0-9_])/
@@ -1574,6 +1597,21 @@ export function leadAssignments(cmd) {
   for (const [name, v] of vars) if (v == null || otherSetter(name, rest) || new RegExp(String.raw`\$\{?${escapeRx(name)}\b`).test(v)) vars.delete(name)
   return { vars }
 }
+// B9: a command that may set a variable from text the gate does not see, in COMMAND POSITION: `eval`, `source`, `.`
+// (also `\.`, `'.'`, `"source"`), `trap` (a DEBUG trap runs before every command), `builtin` / `command` / `enable`
+// (which may run those), `alias` (MEASURED: with `shopt -s expand_aliases`, an alias defined in the command runs on a
+// later line in bash), or a command word that is itself an expansion (E=eval; `$E ...`). As an argument (`cp x .`,
+// `grep 'eval' f`) none of them is one.
+const HIDDEN_CMD_POS = String.raw`(?:^|[;&|(){}!\n]|\b(?:then|do|else|elif|if|while|until|time)\b)\s*(?:[A-Za-z_]\w*=\S*\s+)*`
+const HIDDEN_SETTER_RX = new RegExp([
+  HIDDEN_CMD_POS + String.raw`\\?["']?(?:eval|source|trap|builtin|command|enable|alias|\.)["']?(?=[\s;&|)]|$)`,
+  HIDDEN_CMD_POS + String.raw`["']?[$\x60]`,
+].join('|'))
+// read on the text without quoted non-shell heredoc bodies and without the contents of quoted strings (a `{}$` of a
+// sed pattern, a "source" in a message); a quoted string that is only a keyword or a dot stays (`'.' f`, `"eval" x`)
+const HIDDEN_KEYWORD_RX = /^(?:\.|eval|source|trap|builtin|command|enable|alias)$/
+const hiddenSetter = (text) => HIDDEN_SETTER_RX.test(withoutQuotedBodies(String(text))
+  .replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"/g, (_m, a, b) => (HIDDEN_KEYWORD_RX.test(a ?? b) ? (a ?? b) : 'Q')))
 // The command's own known value of a reference (`$S`, `${S}`, or a literal suffix or prefix removed: `${S%/}`,
 // `${S##x}`, with plain text as the pattern, which the shell removes exactly or not at all), or null. Any other change
 // (`${S:-x}`, `${S/a/b}`) is not worked out.
@@ -1648,7 +1686,8 @@ function closedHeadMayName(w, ctx, list, raw = w) {
   const climbs = /(?:^|\/)\.\.(?:\/|$)/.test(shape)
   // MEASURED (grafit, 2026-12-26): a word with no head (`$S/x.out`, `$5/1024` in awk code) is left to the rules above
   // (the protected tail, the empty-expansion reading): taking every such word for a path denied 79 existing tests and
-  // real traffic. Whether it should be denied is the owner's decision (Marveen 20229, "nem dönthető el").
+  // real traffic. Owner decision (Marveen 20239): it passes, since the Bash tool's new shell expands an unset name
+  // empty; a name of the inherited environment was already put in by expandCallerVars (INHERITEDENV1227).
   if (head === '') {
     // ...except a changed reading of a variable the command's leading run sets (`P=stXre/x; ... ${P/X/o}`): its text is
     // all in the command, so it is relative to the cwd, unless the change itself writes a `/` or a `~` (then any place)
@@ -3179,6 +3218,9 @@ function withoutQuotedBodies(text) {
 function literalCdSegments(cmd, segs) {
   const out = new Map()
   if (!cmd.includes('$') || !cmd.includes('=')) return out
+  // B9 (Revizor k868d): a hidden re-evaluator may set the variable from text the gate does not see; develop's reader
+  // missed `\. f`, `'.' f`, `"source" f`, `builtin source f` (MEASURED: develop followed the cd and passed the write)
+  if (hiddenSetter(cmd)) return out
   const bare = withoutHeredocs(cmd)
   if (bare === null) return out
   let split
@@ -3206,6 +3248,9 @@ function literalCdSegments(cmd, segs) {
   return out
 }
 
+// B9: a segment of plain literal assignments only (`S=/abs`, `A='x' B="y"`), and the leading literal cd
+const PLAIN_ASSIGN_SEG_RX = /^\s*(?:[A-Za-z_]\w*=(?:'[^']*'|"[^"$`\\]*"|[^\s;&|'"`$()<>\\]*)\s*)+$/
+const LEAD_LITERAL_CD_RX = /^\s*cd\s+(?:'[^'$`\\]+'|"[^"$`\\]+"|[^\s;&|'"`$()<>\\]+)\s*$/
 // INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
 // fail, and the next commands then run in the OLD directory. The old one is kept as ctx.altCwd, and the segment checks
 // that read the cwd are run on both (the stricter decides). A later cd moves both; when they meet, the second is
@@ -3217,13 +3262,17 @@ function moveCwd(own, seg, ctx, reaches = null) {
   // DBGATECLOSEDWRITE1226: a cd to a variable of the command's leading run set to an absolute plain path (`B=/abs; cd
   // $B/x`, `cd "${B}"`) is followed with its value (MEASURED: real commands lost the cwd on it, and every relative word
   // after it was then denied). Only that one shape: a quoted, escaped or relative use stays an unknown directory.
-  const cdRef = (first === 'cd' || first === 'pushd') && ctx.literals?.vars?.size
+  const cdRef = (first === 'cd' || first === 'pushd') && ctx.leadCdOk === true && ctx.literals?.vars?.size
     ? /^(\s*(?:cd|pushd)\s+)("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})([^\s"'$`\\;&|<>()*?[{]*)\2\s*$/.exec(String(own))
     : null
   const cdVal = cdRef ? ctx.literals.vars.get(cdRef[3] ?? cdRef[4]) : null
   if (cdVal && cdVal.startsWith('/') && !/[\s"'$`\\*?[{]/.test(cdVal)) own = cdRef[1] + "'" + cdVal + cdRef[5] + "'"
   cwdAfterSegment(own, ctx)
   const isCd = first === 'cd' || first === 'pushd'
+  if (isCd && ctx.cdpath) {
+    const to = shellWords(String(own ?? '').trim())?.[1]?.value ?? ''
+    if (to && to !== '-' && !to.startsWith('/') && !/^\.\.?(?:\/|$)/.test(to)) { ctx.cwd = null; ctx.cwdLost = true }
+  }
   // DBGATESUBST1125: the git rule's second directory. A cd run on a condition (the segment before it ended in && or
   // ||) may not run, so the directory before it stays possible; an unconditional cd moves both readings to one place.
   if (isCd) {
@@ -3773,6 +3822,7 @@ const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
 function strictCtx(cmd, opts) {
   return { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : null, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, shellGlob: true, dotglob: namesDotglob(cmd, true),
     caseInsensitiveFs: typeof opts.caseInsensitiveFs === 'boolean' ? opts.caseInsensitiveFs : undefined,
+    env: opts.env ?? undefined, // INHERITEDENV1227: a test's environment; unset, the gate's own (process.env)
     reShell: true,
     // WRITEGATERELPATH1115: a command that sets HOME itself: a `cd ~` / `cd $HOME` there leads to no known directory
     homeTouched: /(?<![$\w{])HOME(?!\w)/.test(cmd.replace(/\$(?=['"])|["'\\]/g, '')) }
@@ -4905,6 +4955,11 @@ export function installFileDeny(command, opts = {}) {
   // the value when X is unset (or set); classifyWord reads a word so, and the text search reads the command so too
   // (closedReadings, k868b), else `D=${X-st}ore/<protected>; python3 s.py "$D"` names nothing in its raw text and leaves here
   ctx.literals = leadAssignments(cmd)
+  // INHERITEDENV1227: the whole command for the inherited reading (whether the command sets the name)
+  ctx.cmdText = cmd
+  // CDPATHCD1227 (Revizor k868d N, Marveen 20251): with a CDPATH (set or named in the command, or inherited) a relative
+  // `cd name` may land in any of its directories: the directory after it is not known
+  ctx.cdpath = /(?:^|[^\w$])CDPATH(?!\w)/.test(cmd) || !!(ctx.env ?? process.env).CDPATH
   const closedHit = (text) => closedReadings(withoutQuotedBodies(text)).some((r) => hitsIn(r, ctx).length)
   if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !closedHit(cmd) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
@@ -5461,6 +5516,9 @@ export function installFileDeny(command, opts = {}) {
     for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null, !!ctx.cwdLost, ctx.gitAltCwd ?? null]) // UNKCWDEXTRACT1121 (review N1): and whether it was lost
     // DBGATESUBST1125: this segment runs on a condition when the one before it ended in && or ||
     const at = segs.indexOf(seg)
+    // B9 (Revizor k868d, Marveen 20251): a cd to a leading-run variable is followed only when every segment before it is
+    // a plain literal assignment (or the command's leading literal cd): an allow list, nothing else may stand between
+    ctx.leadCdOk = segs.slice(0, at).every((s, j) => PLAIN_ASSIGN_SEG_RX.test(String(s.own)) || (j === 0 && LEAD_LITERAL_CD_RX.test(String(s.own))))
     ctx.condSeg = at > 0 && (segs[at - 1].sep === '&&' || segs[at - 1].sep === '||')
     closing = sub.closes
     const own = sub.body
@@ -5716,7 +5774,7 @@ export function fileToolDeny(toolInput, opts = {}) {
   const raw = String(toolInput?.file_path ?? toolInput?.notebook_path ?? '')
   if (!raw) return null
   if (nameForms(raw).some((f) => DB_FILE_NAME_RX.test(f))) return 'db'
-  const ctx = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : process.cwd(), subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null }
+  const ctx = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : process.cwd(), subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, env: opts.env ?? undefined }
   const c = classifyWord(raw, ctx)
   return c === 'exact' || c === 'under' || c === 'unresolved' ? 'install-file' : null
 }
@@ -5936,7 +5994,7 @@ export function dashboardUserWrite(command, depth = 0) {
 // Is `raw`, as a directory or a moved tree, a protected path, inside one, or above one?
 function dirTargetDeny(raw, opts) {
   if (nameForms(raw).some((f) => DB_FILE_NAME_RX.test(f))) return 'db'
-  const ctx = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : process.cwd(), subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null }
+  const ctx = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : process.cwd(), subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, env: opts.env ?? undefined }
   const c = classifyWord(raw, ctx)
   if (c) return 'install-file' // exact, under, unresolved, or an ancestor inside the root
   const w = String(raw)
@@ -5977,7 +6035,7 @@ function mcpVerdict(m, opts) {
   // classifier left out are judged as files too. Outside one (the usual case) this costs nothing.
   if (m.bare?.length) {
     for (const base of bases) {
-      const ctx = { root: opts.root ?? INSTALL_ROOT, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null }
+      const ctx = { root: opts.root ?? INSTALL_ROOT, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, env: opts.env ?? undefined }
       const key = pathKey(base)
       if (!installTargets(ctx.root, ctx.subAgent, ctx.projectDir, ctx.configDir).list.some((t) => t.dir
         && (t.pattern ? ['exact', 'under'].includes(patternRel(key, t)) : underKey(key, t.key)))) continue

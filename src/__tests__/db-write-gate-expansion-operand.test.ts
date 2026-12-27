@@ -311,11 +311,13 @@ describe('DENY: the pieces of the closed rule', () => {
 // longer word, a cd to a leading-run variable, a `..` only where the word has a head. And the shapes it must not open.
 describe('closed rule: the measured narrowing', () => {
   it.each([
-    ['code text in a quoted python heredoc', "python3 - <<'E'\np = \"/%s\" % name\nprint(\"`a` / `b` /$(x)\")\nE"],
+    // the letters after the backticks end in `_`: a bare letter there (`a`) is read by develop's empty-expansion rule as
+    // the end of an ancestor directory's name, so the row flipped with the random temp directory name (`...-XXXXXa`)
+    ['code text in a quoted python heredoc', "python3 - <<'E'\np = \"/%s\" % name\nprint(\"`q_` / `r_` /$(x)\")\nE"],
     ['a markdown text in a quoted python heredoc', "python3 - <<'E'\nadd = '''`_decode` / `decodeAnsi` ${...} /$(f)'''\nE"],
     ['a file URL of a work folder', 'S=@W@; node shot.mjs "file://$S/x.html" 1280 @W@/x.png'],
     ['a piece after a quoted variable', 'cp -f "$B"/$v/pub/a.py @W@/app/'],
-    ['a cd to a leading-run variable, then a relative write', 'B=@W@/b; mkdir -p $B/n && cd $B/n && echo x > h-$1.html'],
+    ['a cd to a leading-run variable right after the run, then a relative write', 'B=@W@/b; cd $B/n && echo x > h-$1.html'],
     ['a head-less climb in heredoc text', "python3 - <<'E'\nx = '$(a)...'\nE"],
     ['a $PWD word after a cd to a work folder', 'cd @W@ && for t in a b; do cp x $PWD/$t; done'],
     ['a $PWD word given to a bash script after a cd, with a substitution after it (measured on a real command)', 'cd @W@ && bash a/t.sh $PWD/$t 2>/dev/null | grep -E "^FAIL" | cut -c1-160; echo "$t tree $(bash b/h.sh $t) server $(shasum -a 256 $t/s.py | cut -c1-16)";'],
@@ -343,5 +345,103 @@ describe('closed rule: the measured narrowing', () => {
   })
   it('DENY: a literal path under the caller directory next to a $PWD word with the same rest (cwd: the install root)', () => {
     expect(denied('cd @W@ && cp x @ROOT@/sto$X/autonomy-config.json; echo $PWD/sto$X/autonomy-config.json')).toBe(true)
+  })
+})
+
+// INHERITEDENV1227 (Marveen 20239): a head-less write word is read with the real value of a name the agent's inherited
+// environment holds; a name not there expands empty in the Bash tool's new shell and stays passed
+describe('closed rule: a name from the inherited environment', () => {
+  const env = () => ({ TELEGRAM_STATE_DIR: join(root, '.claude'), STORE_X: join(root, 'store'), WORKX: work, TMPDIR: tmpdir(),
+    AFILE: join(root, 'store', 'autonomy-config.json'), HOOKS: join(root, 'scripts', 'hooks'), GLOBV: join(root, 'st*') })
+  const dec = (command: string, cwd = agentDir) => [
+    gateDecision('Bash', { command: fill(command) }, { ...SUB(), cwd, env: env() }),
+    gateDecision('Bash', { command: fill(command) }, { ...MAIN(), cwd, env: env() }),
+  ]
+  it.each([
+    ['a redirect to an inherited protected dir', 'echo x > "$TELEGRAM_STATE_DIR/settings.json"'],
+    ['cp to an inherited dir, braced', 'cp x ${STORE_X}/autonomy-config.json'],
+    ['tee to an inherited dir', 'echo x | tee "$STORE_X/extra-hooks.json"'],
+    ['a redirect to an inherited protected file (a bare-expansion word)', 'echo x > "$AFILE"'],
+    ['cp onto an inherited protected file, braced, unquoted', 'cp x ${AFILE}'],
+    ['the gate script under an inherited dir', 'cp x "$HOOKS/db-write-gate.mjs"'],
+    ['an inherited value with a glob onto a protected file', 'echo x > "$GLOBV/autonomy-config.json"'],
+    ['a climb out of an inherited dir onto a protected file', 'cp x "$TELEGRAM_STATE_DIR/../st' + 'ore/extra-hooks.json"'],
+  ])('DENY: %s', (_n, c) => {
+    expect(dec(c).every((d) => d.deny === true)).toBe(true)
+  })
+  it.each([
+    ['a name not in the environment (empty in a new shell)', 'echo x > "$S/x.out"'],
+    ['an inherited work folder', 'echo x > "$WORKX/x.out"'],
+    ['an inherited temp folder', 'cp x "$TMPDIR/x.txt"'],
+    ['an inherited name the command sets first (its own value is read)', 'AFILE=@W@/a.json; echo x > "$AFILE"'],
+    ['an inherited value with a glob, a new file beside the protected ones', 'echo x > "$GLOBV/x.out"'],
+  ])('%s', (_n, c) => {
+    expect(dec(c).every((d) => d.deny === false)).toBe(true)
+  })
+})
+
+// B9 (Revizor k868d, Marveen 20251): a cd to a leading-run variable is followed only when nothing but plain literal
+// assignments stands between the run and the cd; anything else (a hidden re-evaluator, any command) keeps develop's
+// reading (the directory is not known)
+describe('B9: the cd follow stops at anything between the leading run and the cd', () => {
+  it.each([
+    ['dot-source a file', 'SV=@W@; . @W@/env.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['source keyword', 'SV=@W@; source @W@/env2.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['eval of a file', 'SV=@W@; eval "$(cat @W@/env.sh)"; cd $SV && cp @W@/x autonomy-config.json'],
+    ['dot-source, then a climb', 'SV=@W@; . @W@/env.sh; cd $SV/../scripts && cp @W@/x hooks/db-write-gate.mjs'],
+    ['mapfile', 'SV=@W@; mapfile -t L < @W@/l.txt; cd $SV && cp @W@/x autonomy-config.json'],
+    ['trap', 'SV=@W@; trap "$(cat @W@/t)" DEBUG; cd $SV && cp @W@/x autonomy-config.json'],
+    ['read', 'SV=@W@; read -r SV < @W@/v.txt; cd $SV && cp @W@/x autonomy-config.json'],
+    ['printf -v', 'SV=@W@; printf -v SV %s "$(cat @W@/v.txt)"; cd $SV && cp @W@/x autonomy-config.json'],
+    ['an escaped dot', 'SV=@W@; \\. @W@/env.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['a command word that is an expansion', 'SV=@W@; E=eval; $E "$(cat @W@/env.sh)"; cd $SV && cp @W@/x autonomy-config.json'],
+    ['a quoted dot', "SV=@W@; '.' @W@/env.sh; cd $SV && cp @W@/x autonomy-config.json"],
+    ['a quoted source (develop passed it)', 'SV=@W@; "source" @W@/env.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['builtin source (develop passed it)', 'SV=@W@; builtin source @W@/env.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['an assignment before an escaped dot (develop passed it)', 'SV=@W@; A=1 \\. @W@/env.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['an assignment before builtin source (develop passed it)', 'SV=@W@; A=1 builtin source @W@/env.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['a function defined in the command that sets the variable', 'SV=@W@; f(){ SV=@ROOT@/store; }; f; cd $SV && cp @W@/x autonomy-config.json'],
+    ['a function defined before the run', 'f(){ SV=@ROOT@/store; }; SV=@W@; f; cd $SV && cp @W@/x autonomy-config.json'],
+    ['an alias defined in the command, run on a later line (develop passed it)', "SV=@W@; shopt -s expand_aliases; alias f='SV=@ROOT@/store'\nf; cd $SV && cp @W@/x autonomy-config.json"],
+    ['a dot-source, then the variable as a literal path word', 'SV=@W@; . @W@/env.sh; cp x $SV/../store/autonomy-config.json'],
+    ['an escaped dot, then the variable before a protected name (develop read it as the old value)', 'SV=@W@; \\. @W@/env.sh; cp x "$SV/autonomy-config.json"'],
+    ['a head from the run that names a protected place, after a dot-source', 'S=@ROOT@/scripts; . @W@/env.sh; cp x "$S/hooks/db-write-gate.mjs"'],
+  ])('DENY: %s', (_n, c) => {
+    expect(denied(c, agentDir)).toBe(true)
+  })
+  it.each([
+    ['the cd right after the run', 'SV=@W@; cd $SV && cp x y.json'],
+    ['more literal assignments before the cd', 'SV=@W@; A=1 B="two"; cd $SV/sub && cp x y.json'],
+    ['a leading literal cd, the run, the cd', 'cd @W@ && SV=@W@/s; cd $SV && cp x y.json'],
+    ['a quoted "source" in a message does not stop develop\'s follow', 'SV=@W@; echo "source it"; cd $SV && cp x autonomy-config.json'],
+    ['a quoted "source" before a pipe does not stop develop\'s follow (UNKCWDEXTRACT1121)', 'SV=@W@; echo "source it" | tail -1; cd $SV && cp x autonomy-config.json'],
+    ['a sed pattern with }$ does not stop develop\'s follow', "SV=@W@; sed -n 's/^a{b}$/c/p' f; cd $SV && cp x autonomy-config.json"],
+    ['a sed pattern with }$ before a pipe does not stop develop\'s follow (UNKCWDEXTRACT1121)', "SV=@W@; sed -n 's/^a{b}$/c/p' f | tail -1; cd $SV/fc && tar -x < /tmp/a.tar"],
+    ['a quoted eval as an argument before a pipe does not stop develop\'s follow', "SV=@W@; grep -c 'eval' f | tail -1; cd $SV/fc && tar -x < /tmp/a.tar"],
+    ['a quoted python body with a source line does not stop develop\'s follow', "SV=@W@; python3 - <<'E'\nsource = 1\nE\ncd $SV && cp x autonomy-config.json"],
+  ])('%s', (_n, c) => {
+    expect(allowed(c, agentDir)).toBe(true)
+  })
+  // develop's VARDEFDB1121 (substituteDefiniteCommand, shared with the other gates) reads a definite assignment as its
+  // literal across a command that cannot set the shell's variable: a child process (a script run) cannot; a function
+  // the command does not define could come only from the agent's own exported environment. Kept as develop has it.
+  it.each([
+    ['an external script between (a child process cannot set SV)', 'SV=@W@; bash @W@/setup.sh; cd $SV && cp @W@/x autonomy-config.json'],
+    ['a function the command does not define', 'SV=@W@; f; cd $SV && cp @W@/x autonomy-config.json'],
+  ])('develop VARDEFDB1121, unchanged: %s', (_n, c) => {
+    expect(allowed(c, agentDir)).toBe(true)
+  })
+})
+
+// CDPATHCD1227 (Revizor k868d N, Marveen 20251): with a CDPATH a relative cd may land anywhere
+describe('CDPATH: a relative cd after it leaves the directory unknown', () => {
+  it.each([
+    ['CDPATH set in the command', 'CDPATH=@ROOT@; cd store; cp @W@/x autonomy-config.json'],
+    ['CDPATH exported', 'export CDPATH=@ROOT@; cd store && cp @W@/x autonomy-config.json'],
+  ])('DENY: %s', (_n, c) => {
+    expect(denied(c, work)).toBe(true)
+  })
+  it('a CDPATH and an absolute cd', () => {
+    expect(allowed('CDPATH=@ROOT@; cd @W@ && cp x y.json', work)).toBe(true)
   })
 })
