@@ -3333,7 +3333,32 @@ const setStepOk = (args) => {
   }
   return true
 }
-const stepAfterVarCdOk = (own, loopProgs = null) => {
+// Revizor k876 E1 (Marveen 20392): a step that writes shell state is no safe step, whatever its command word: (a) an
+// assigning expansion `${x:=v}`, `${x::=v}`, `${x=v}` (zsh `: ${options[cdablevars]::=on}`), (b) print/printf -v or
+// read/getopts with a target, (c) an array or append assignment (`name[k]=`, `name+=`), (d) a zsh special array named
+// in it (options, parameters, nameddirs, dirstack). The directory is unknown after it.
+const ZSH_SPECIAL_ARRAY_RX = /(?:^|[^\w])(?:options|parameters|nameddirs|dirstack)(?!\w)/
+// the names a read / print -v target can move a cd with (narrowed (b))
+const CD_VAR_RX = /(?:^|[^\w$])(?:HOME|PWD|OLDPWD|CDPATH|cdpath|options|parameters|nameddirs|dirstack)(?!\w)/
+// a name reference anywhere in the command (Marveen 20417): `typeset -n r=HOME; read r` writes HOME under another name
+const NAMEREF_RX = /(?:^|[\s;&|(])(?:(?:declare|typeset|local|readonly|export)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*n|nameref(?=\s|$))/
+const stepWritesShellState = (t, nameref = false) => {
+  const s = String(t ?? '')
+  if (/\$\{[^}]*=/.test(s)) return true
+  if ((/(?:^|[\s;&|(])(?:read|getopts)(?=\s|$)/.test(s) || /(?:^|[\s;&|(])(?:print|printf)\s+(?:-[^\s-]*\s+)*-[A-Za-z]*v/.test(s))
+    && (nameref || /[A-Za-z_]\w*\[/.test(s) || /\s-[A-Za-z]*[aA][A-Za-z]*(?=\s)/.test(s) || CD_VAR_RX.test(s))) return true
+  if (/(?:^|[\s;&|(])['"]?[A-Za-z_]\w*(?:\[[^\]]*\])?['"]?\+=|(?:^|[\s;&|(])['"]?[A-Za-z_]\w*\[[^\]]*\]['"]?=/.test(s)) return true
+  return ZSH_SPECIAL_ARRAY_RX.test(s)
+}
+// the whole-command form of the rule above, plus the option switches (k868f C2, k874 D1)
+const cmdWritesShellState = (cmd) => {
+  const s = String(cmd ?? '')
+  if (stepWritesShellState(s, NAMEREF_RX.test(s))) return true
+  if (/(?:^|[\s;&|(])(?:setopt|unsetopt|shopt|emulate)(?=\s|$)/.test(s)) return true
+  for (const m of s.matchAll(/(?:^|[;&|(]\s*|\s(?:then|do|else)\s+)set(?=\s|$)([^;&|\n]*)/g)) if (!setStepOk(m[1])) return true
+  return false
+}
+const stepAfterVarCdOk = (own, loopProgs = null, nameref = false) => {
   // a control keyword, a group or a subshell bracket, a case head or a case pattern around a step is no step of its own
   // (`do curl ...`, `if test -f x`, `{ read S`, `case "$D" in */x.*) rm -rf "$D"`); a loop head and a closing keyword
   // move nothing (their words expand in subshells at most)
@@ -3348,6 +3373,7 @@ const stepAfterVarCdOk = (own, loopProgs = null) => {
       return t.split(c).length > t.split(open).length ? '' : all
     })
   }
+  if (stepWritesShellState(t, nameref)) return false
   if (/^\s*(?:done|fi|esac)?\s*$/.test(t)) return true
   // `done 2>/dev/null`, `} > out.sh`: the redirection belongs to the loop or the group already read
   if (/^\s*(?:done|fi|esac|\}|\))(?:\s*(?:\d*|&)(?:>>?|<)&?\s*[^\s;&|<>()`$'"]+)+\s*$/.test(t)) return true
@@ -3430,6 +3456,8 @@ const loopProgramVars = (cmd) => {
 // fail, and the next commands then run in the OLD directory. The old one is kept as ctx.altCwd, and the segment checks
 // that read the cwd are run on both (the stricter decides). A later cd moves both; when they meet, the second is
 // dropped. ctx.cwd keeps its meaning for the git rule (null: unknown, read as the install).
+// zsh inventory row 15: `builtin cd`, `command cd` (and -p, pushd, popd, chdir), at the start of a segment
+const BUILTIN_CD_RX = /^\s*(?:(?:builtin|command)\s+(?:-[A-Za-z]*\s+)*)+(?:cd|pushd|popd|chdir)(?=\s|$)/
 function moveCwd(own, seg, ctx, reaches = null) {
   const before = ctx.cwd
   const altBefore = ctx.altCwd ?? null
@@ -3446,13 +3474,39 @@ function moveCwd(own, seg, ctx, reaches = null) {
   }
   cwdAfterSegment(own, ctx)
   const isCd = first === 'cd' || first === 'pushd'
+  // zsh inventory row 15: `builtin cd x`, `command cd x` (also -p, and pushd/popd) is a directory change the reading
+  // below does not follow (real bash and zsh move there): the directory is unknown, and the steps after it are checked
+  if (first === 'builtin' || first === 'command') {
+    const ws = (shellWords(String(own ?? '').trim()) ?? []).map((x) => x.value)
+    let i = 0
+    while (i < ws.length && (ws[i] === 'builtin' || ws[i] === 'command' || /^-[A-Za-z]*$/.test(ws[i]))) i++
+    if (/^(?:cd|pushd|popd|chdir)$/.test(ws[i] ?? '')) {
+      if (ctx.varCdSeg == null) ctx.varCdSeg = ctx.curSeg
+      ctx.cwd = null; ctx.cwdLost = true
+      return
+    }
+  }
   // B10 (Marveen 20259): from the first cd of the command on (a variable or a literal one), the steps after it are
   // checked against the allow list
   if ((isCd || first === 'popd') && ctx.varCdSeg == null) ctx.varCdSeg = ctx.curSeg
-  // Revizor k874 D2: `cd ~name` is a zsh named directory (also any parameter holding an absolute path): unknown
+  // Revizor k874 D2: `cd ~name` is a zsh named directory (also any parameter holding an absolute path): unknown.
+  // k876 E2: after `--` every word is an operand; E3: zsh `cd old new` (two operands) swaps text in $PWD: unknown; a
+  // zsh directory-stack operand (`cd -2`, `cd +1`) is unknown too.
   if (isCd) {
-    const to = (shellWords(String(own ?? '').trim()) ?? []).slice(1).map((x) => x.value).find((x) => !/^-[A-Za-z@]*$/.test(x)) ?? ''
-    if (/^~(?!$|\/|[+-](?:$|\/))/.test(to)) { ctx.cwd = null; ctx.cwdLost = true }
+    const ws = (shellWords(String(own ?? '').trim()) ?? []).slice(1).map((x) => x.value)
+    const ops = []
+    for (let i = 0, opts = true; i < ws.length; i++) {
+      if (opts && ws[i] === '--') { opts = false; continue }
+      if (opts && /^-[A-Za-z@]*$/.test(ws[i])) continue
+      opts = false
+      ops.push(ws[i])
+    }
+    const to = ops[0] ?? ''
+    if (ops.length > 1 || /^[+-]\d+$/.test(to) || /^~(?!$|\/|[+-](?:$|\/))/.test(to)) { ctx.cwd = null; ctx.cwdLost = true }
+  }
+  if (isCd && ctx.shellState) {
+    const to = (shellWords(String(own ?? '').trim()) ?? []).slice(1).map((x) => x.value).find((x) => x === '--' ? false : !/^-[A-Za-z@]*$/.test(x)) ?? ''
+    if (to && !to.startsWith('/')) { ctx.cwd = null; ctx.cwdLost = true }
   }
   if (isCd && ctx.cdpath) {
     const to = shellWords(String(own ?? '').trim())?.[1]?.value ?? ''
@@ -5145,6 +5199,11 @@ export function installFileDeny(command, opts = {}) {
   // CDPATHCD1227 (Revizor k868d N, Marveen 20251): with a CDPATH (set or named in the command, or inherited) a relative
   // `cd name` may land in any of its directories: the directory after it is not known
   ctx.cdpath = /(?:^|[^\w$])CDPATH(?!\w)/.test(cmd) || !!(ctx.env ?? process.env).CDPATH
+  // Revizor k876 E1 (Marveen 20392, 20394): a command that writes shell state anywhere (before its first cd too: `: ${HOME::=x};
+  // cd ~/y`, `print -v 'options[cdablevars]' on; cd D`) or switches an option (setopt, unsetopt, shopt, emulate, a set
+  // outside the safe list) may change what a relative or `~` cd reaches: such a cd target is not known, as with a CDPATH
+  ctx.shellState = cmdWritesShellState(withoutHeredocBodies(cmd))
+  ctx.nameref = NAMEREF_RX.test(withoutHeredocBodies(cmd))
   const closedHit = (text) => closedReadings(withoutQuotedBodies(text)).some((r) => hitsIn(r, ctx).length)
   if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !closedHit(cmd) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
@@ -5707,11 +5766,15 @@ export function installFileDeny(command, opts = {}) {
     // a plain literal assignment (or the command's leading literal cd): an allow list, nothing else may stand between
     ctx.leadCdOk = segs.slice(0, at).every((s, j) => PLAIN_ASSIGN_SEG_RX.test(String(s.own)) || (j === 0 && LEAD_LITERAL_CD_RX.test(String(s.own))))
     ctx.curSeg = at
+    if (BUILTIN_CD_RX.test(String(seg.own))) {
+      if (ctx.varCdSeg == null) ctx.varCdSeg = at
+      ctx.cwd = null; ctx.cwdLost = true; ctx.altCwd = null
+    }
     // B10 (Revizor k868e, Marveen 20259): a directory after a cd is believed only while every step after the command's
     // first cd is a plain literal assignment or an outside program. Any other step (source, ., eval, alias, a builtin,
     // a function the command defines) may have moved it or redefined cd, so from there on the directory stays unknown,
     // also after a later cd (the steps are read from the first cd on).
-    if (ctx.varCdSeg != null && ctx.varCdSeg < at && segs.slice(ctx.varCdSeg + 1, at).some((s) => !stepAfterVarCdOk(s.own, ctx.loopProgs))) {
+    if (ctx.varCdSeg != null && ctx.varCdSeg < at && segs.slice(ctx.varCdSeg + 1, at).some((s) => !stepAfterVarCdOk(s.own, ctx.loopProgs, ctx.nameref))) {
       ctx.cwd = null
       ctx.cwdLost = true
       ctx.altCwd = null

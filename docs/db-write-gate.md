@@ -182,7 +182,15 @@ read, nothing is left out). `shopt`, `setopt` and `unsetopt` are no safe step (`
 variable). In zsh `set` switches the same options, so `set` is a safe step only bare, with `--`, or with -e, -u, -x and
 -o errexit/nounset/pipefail/xtrace (+ pairs, combined letters; the option name read case- and underscore-free, a leading
 `no` allowed). A cd to `~name` (a zsh named directory, also a parameter holding a path) leaves the directory unknown;
-`~`, `~/...`, `~+` and `~-` stay as they are. Develop passed a write after
+`~`, `~/...`, `~+` and `~-` stay as they are. After `--` every word is an operand; a cd with two operands (zsh
+`cd old new`) or a directory-stack operand (`cd -2`, `~+1`) leaves the directory unknown, and so does `builtin cd` /
+`command cd`. A step that writes shell state is no safe step after a cd: an assigning expansion (`${x:=v}`, `${x::=v}`,
+`${x=v}`), a `read`, `getopts`, `print -v` or `printf -v` whose target can move a cd (an array element, `-a`/`-A`,
+or HOME, PWD, OLDPWD, CDPATH, cdpath, options, parameters, nameddirs, dirstack; any target when the command declares
+a name reference: `declare -n`, `typeset -n`, `local -n`, zsh `nameref`), an array or append assignment (`a[k]=`,
+`a+=`), or a zsh special array named in it (`options`, `parameters`, `nameddirs`, `dirstack`). A read into a plain
+name stays a safe step: a cd to that name is unknown already, as it is no plain literal assignment. When the command writes shell state anywhere (before
+its first cd too) or switches an option, a relative or `~` cd target is unknown, as with a CDPATH. Develop passed a write after
 a literal cd and a source this way. A script run after the cd passes (a child cannot move its parent's directory); a
 function the command does not define is a stated limit (`BASH_FUNC_<name>%%`). Measured cost on real commands: see the
 PR.
