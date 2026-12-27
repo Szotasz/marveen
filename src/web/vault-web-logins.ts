@@ -457,10 +457,11 @@ export function beginProgramAttempt(id: string, agent: string, nowSec: number): 
   ).run(nowSec, agent, nowSec, id).changes === 1
 }
 
-/** The outcome of a program login. Only a success and a password that was surely not sent lift the lock set above. */
+/** The outcome of a program login. Only a success and a password that was surely not sent lift the lock set above; any
+ *  other outcome locks again, since the owner may have unlocked the entry while the program was still running. */
 export function finishProgramAttempt(id: string, outcome: LoginOutcome): void {
   const unlock = outcome === 'success' || outcome === 'not-sent' || outcome === 'program-refused'
-  getDb().prepare('UPDATE vault_web_logins SET last_result = ?, locked_at = CASE WHEN ? THEN NULL ELSE locked_at END WHERE id = ?')
+  getDb().prepare('UPDATE vault_web_logins SET last_result = ?, locked_at = CASE WHEN ? THEN NULL ELSE COALESCE(locked_at, last_attempt_at) END WHERE id = ?')
     .run(outcome, unlock ? 1 : 0, id)
 }
 

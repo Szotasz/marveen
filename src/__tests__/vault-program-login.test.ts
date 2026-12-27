@@ -181,6 +181,16 @@ describe('a login by the entry\'s program', () => {
     expect(passwordReads()).toHaveLength(1)
   })
 
+  it('an unlock while the program runs does not survive a refused password', async () => {
+    const id = await create(script('time.sleep(1); sys.exit(3)'))
+    const first = login(id)
+    getDb().prepare('UPDATE vault_web_logins SET locked_at = NULL WHERE id = ?').run(id)
+    expect((await first).json()).toEqual({ outcome: 'wrong' })
+    expect(row(id).locked_at).not.toBeNull()
+    expect((await login(id)).status).toBe(423)
+    expect(passwordReads()).toHaveLength(1)
+  })
+
   it('a browser login in progress keeps the program out', async () => {
     const id = await create(script(''))
     let release = (): void => {}
