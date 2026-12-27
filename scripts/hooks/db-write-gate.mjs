@@ -3339,15 +3339,21 @@ const setStepOk = (args) => {
 // in it (options, parameters, nameddirs, dirstack). The directory is unknown after it.
 const ZSH_SPECIAL_ARRAY_RX = /(?:^|[^\w])(?:options|parameters|nameddirs|dirstack)(?!\w)/
 // the names a read / print -v target can move a cd with (narrowed (b))
-const CD_VAR_RX = /(?:^|[^\w$])(?:HOME|PWD|OLDPWD|CDPATH|cdpath|options|parameters|nameddirs|dirstack)(?!\w)/
+const CD_VAR_RX = /(?:^|[^\w$]|-[A-Za-z]+)(?:HOME|PWD|OLDPWD|CDPATH|cdpath|options|parameters|nameddirs|dirstack)(?!\w)/
 // a name reference anywhere in the command (Marveen 20417): `typeset -n r=HOME; read r` writes HOME under another name
 const NAMEREF_RX = /(?:^|[\s;&|(])(?:(?:declare|typeset|local|readonly|export)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*n|nameref(?=\s|$))/
+// Revizor k877 F2: zsh glob-qualifier code runs in the current shell (`*(e:'set -o cdablevars':)`, `*(+fn)`)
+const ZSH_QUAL_CODE_RX = /[\w*?\]]\([^()\s'"\\/]*?(?:[eE][:'"<{[|]|\+[A-Za-z_])/
+// ...and a `set` with options counts wherever it stands, also after a quote, a colon or a brace
+const SET_ANYWHERE_RX = /(?:^|[\s;&|(`'":{])set\s+([-+][^;&|\n'"`)]*)/g
 const stepWritesShellState = (t, nameref = false) => {
   const s = String(t ?? '')
   if (/\$\{[^}]*=/.test(s)) return true
   if ((/(?:^|[\s;&|(])(?:read|getopts)(?=\s|$)/.test(s) || /(?:^|[\s;&|(])(?:print|printf)\s+(?:-[^\s-]*\s+)*-[A-Za-z]*v/.test(s))
     && (nameref || /[A-Za-z_]\w*\[/.test(s) || /\s-[A-Za-z]*[aA][A-Za-z]*(?=\s)/.test(s) || CD_VAR_RX.test(s))) return true
   if (/(?:^|[\s;&|(])['"]?[A-Za-z_]\w*(?:\[[^\]]*\])?['"]?\+=|(?:^|[\s;&|(])['"]?[A-Za-z_]\w*\[[^\]]*\]['"]?=/.test(s)) return true
+  if (ZSH_QUAL_CODE_RX.test(s)) return true
+  for (const m of s.matchAll(SET_ANYWHERE_RX)) if (!setStepOk(m[1])) return true
   return ZSH_SPECIAL_ARRAY_RX.test(s)
 }
 // the whole-command form of the rule above, plus the option switches (k868f C2, k874 D1)
@@ -3506,7 +3512,7 @@ function moveCwd(own, seg, ctx, reaches = null) {
   }
   if (isCd && ctx.shellState) {
     const to = (shellWords(String(own ?? '').trim()) ?? []).slice(1).map((x) => x.value).find((x) => x === '--' ? false : !/^-[A-Za-z@]*$/.test(x)) ?? ''
-    if (to && !to.startsWith('/')) { ctx.cwd = null; ctx.cwdLost = true }
+    if (!to.startsWith('/')) { ctx.cwd = null; ctx.cwdLost = true } // a bare cd goes to HOME (Revizor k877 F1)
   }
   if (isCd && ctx.cdpath) {
     const to = shellWords(String(own ?? '').trim())?.[1]?.value ?? ''

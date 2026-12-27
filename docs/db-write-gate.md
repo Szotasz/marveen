@@ -189,7 +189,10 @@ variable). In zsh `set` switches the same options, so `set` is a safe step only 
 or HOME, PWD, OLDPWD, CDPATH, cdpath, options, parameters, nameddirs, dirstack; any target when the command declares
 a name reference: `declare -n`, `typeset -n`, `local -n`, zsh `nameref`), an array or append assignment (`a[k]=`,
 `a+=`), or a zsh special array named in it (`options`, `parameters`, `nameddirs`, `dirstack`). A read into a plain
-name stays a safe step: a cd to that name is unknown already, as it is no plain literal assignment. When the command writes shell state anywhere (before
+name stays a safe step: a cd to that name is unknown already, as it is no plain literal assignment. A target glued to
+its option counts too (`printf -vHOME`, `print -nvHOME`, `read -aHOME`). A zsh glob-qualifier code (`*(e:...:)`,
+`*(E:...:)`, `*(+fn)`) runs in the current shell, and a `set` with options counts wherever it stands (also inside a
+quoted argument): both write shell state. After such a write a bare `cd` (to HOME) is unknown as well. When the command writes shell state anywhere (before
 its first cd too) or switches an option, a relative or `~` cd target is unknown, as with a CDPATH. Develop passed a write after
 a literal cd and a source this way. A script run after the cd passes (a child cannot move its parent's directory); a
 function the command does not define is a stated limit (`BASH_FUNC_<name>%%`). Measured cost on real commands: see the

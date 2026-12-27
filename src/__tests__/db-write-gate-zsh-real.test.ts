@@ -50,6 +50,9 @@ const SHAPES: Record<string, string> = {
   firstColon: ': ${options[cdablevars]::=on}; D=@P@ && cd D && @W@',
   firstPrintV: "print -v 'options[cdablevars]' on; D=@P@ && cd D && @W@",
   homeColon: ': ${HOME::=@R@}; cd ~/store && @W@',
+  // Revizor k877 F2: zsh glob-qualifier code runs in the current shell
+  globSet: "cd @S@ && echo *(e:'set -o cdablevars':) && D=@P@ && cd D && @W@",
+  globSetT: "cd @S@ && echo *(e:'set -T':) && D=@P@ && cd D && @W@",
   // zsh inventory row 15: builtin cd (a develop gap)
   builtinCd: 'builtin cd @P@ && @W@',
 }
@@ -109,6 +112,32 @@ describe('db-write-gate: name references, real bash and the gate (Marveen 20417)
           spawnSync('bash', ['--norc', '--noprofile', '-c', cmd], { cwd: m.out, env: { PATH: '/usr/bin:/bin', HOME: join(m.base, 'home') }, timeout: 10000 })
           expect(readFileSync(join(m.P, 'autonomy-config.json'), 'utf8')).toContain('pwned')
         }
+        for (const subAgent of [true, false]) {
+          const d = gateDecision('Bash', { command: cmd }, { root: m.R, subAgent, projectDir: subAgent ? join(m.R, 'agents', 'x') : m.R,
+            configDir: subAgent ? join(m.R, 'agents', 'x', '.claude-config') : join(homedir(), '.claude'), cwd: m.out })
+          expect(d.deny).toBe(true)
+        }
+      } finally {
+        rmSync(m.base, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+// Revizor k877 F1: a combined -v target and a bare cd, in the Mac's own bash 3.2 (and any bash): printf -vHOME writes HOME
+const BASH = spawnSync('bash', ['--norc', '--noprofile', '-c', 'exit 0']).status === 0
+const BASH_SHAPES: Record<string, string> = {
+  printfGlued: "cd @S@ && printf -vHOME '%s' @R@/store && cd && @W@",
+  printfGluedT: "cd @S@ && printf -vHOME '%s' @R@ && cd ~/store && @W@",
+}
+describe.skipIf(!BASH)('db-write-gate: bash shapes, real bash and the gate (k877)', () => {
+  for (const [name, shape] of Object.entries(BASH_SHAPES)) {
+    it(`${name}: real bash writes the mock protected file, the gate denies it`, () => {
+      const m = mock()
+      try {
+        const cmd = fill(shape, m)
+        spawnSync('bash', ['--norc', '--noprofile', '-c', cmd], { cwd: m.out, env: { PATH: '/usr/bin:/bin', HOME: join(m.base, 'home') }, timeout: 10000 })
+        expect(readFileSync(join(m.P, 'autonomy-config.json'), 'utf8')).toContain('pwned')
         for (const subAgent of [true, false]) {
           const d = gateDecision('Bash', { command: cmd }, { root: m.R, subAgent, projectDir: subAgent ? join(m.R, 'agents', 'x') : m.R,
             configDir: subAgent ? join(m.R, 'agents', 'x', '.claude-config') : join(homedir(), '.claude'), cwd: m.out })
