@@ -136,8 +136,9 @@ lie below that place (in that directory or below it, under a name that starts wi
 directory above it), the word is denied, whatever the expansion holds. `cp x <R>/${P/X/o}`, `echo x > <R>/sto$X`,
 `cp x <R>/scripts${X-\/hoo}ks/db-write-gate.mjs` and `cp x <R>/$A1$B1` are all denied this way; `cp x <W>/out/$N.txt`
 in a work folder with no protected file below it passes. A relative head is read from the segment's cwd; after a
-directory change the gate cannot follow, a relative head is not known and the word is denied. A `..` after the
-expansion, or a `~user` head, is not known either.
+directory change the gate cannot follow, a relative head is not known and the word is denied (a `cd` to a variable of
+the leading run set to an absolute plain path, `B=/abs; cd $B/x`, is followed). A `..` after the expansion of a word
+with a head, or a `~user` head, is not known either.
 What the head may take from the command itself, and nothing more: `$HOME` at the start, and a variable set in the
 command's leading run of plain assignments (`S=<work>/out; D=$S/sub; echo x > "$D/x.out"`) and set in no other way
 anywhere after it. Such a variable is read as `$S`, `${S}`, or with a plain suffix or prefix removed (`${S%/}`, which
@@ -150,6 +151,19 @@ Measured on the way (2026-12-26): a word with NO head at all (`echo x > "$S/x.ou
 reading. Taking every such word for a path denied 79 existing tests and real fleet traffic (loops over files, awk
 code, `>> "$S/pairs.txt"`). Whether a head-less write target should be denied is the owner's decision; until then the
 deny message's advice applies: write the path literally, or set the variable in the command's leading run.
+Measured narrowing on real commands (2026-12-27; 39 419 unique own commands, 116 new denies before it): the rule does
+not read (1) the body of a QUOTED heredoc that feeds no shell (`python3 - <<'EOF'`, `cat > f <<'EOF'`), where a `$` is a
+character of the program's text, unless the line names a shell or a runner (bash, sh, ssh, eval, sudo, xargs, a pipe to
+bash) or the body may start a shell itself (`os.system`, `subprocess`, `exec...(`, `child_process`, `shell=`); a live
+line equal to a body line after the closing tag is still read; (2) a piece the word splitter cut from a longer word,
+which starts with `/` and stands only right after a `:` or a quoted expansion (`//$S/x.html` of `file://$S/x.html`,
+`/$v/a.py` of `"$B"/$v/a.py`): the longer word is read on its own; (3) a `$PWD` word in a whole-command scan of a text
+that changes directory (the segments, which follow the cd, read it). The rules before it still read all of these.
+What it still denies on those commands (44): 20 pieces of a quoted text or pattern (`echo "== /$p"`, a sed or perl
+pattern), 5 relative words after a directory change the gate cannot follow, 9 code texts in a heredoc that may start a shell,
+5 relative climbs into another folder (`../<dir>/$t`), 3 install paths with a variable (`<R>/store/$f`, a right deny),
+2 other code texts. The deny message says how to write such a command: the path literally, or the variable in the
+command's leading run.
 An assignment word itself (`D=<R>/${P/X/o}`) is not read by this rule; its value is read as a word of its own. A
 reader is not changed: a reading program may read such a word.
 Stated limits: a value the command does not show that climbs out of a free place with `..` (`/private/tmp/x/$P`), a

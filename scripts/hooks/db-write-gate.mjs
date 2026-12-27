@@ -1545,6 +1545,10 @@ function closedReadings(text) {
 // only a changed reading of a leading-run variable (`${P/X/o}`) is read from the cwd. MEASURED (2026-12-26): taking
 // every head-less word for a path denied 79 existing tests and real traffic; whether it should be denied is the owner's
 // decision (Marveen 20229, "nem dönthető el"), docs/db-write-gate.md.
+// MEASURED narrowing on 39 419 real commands (2026-12-27, docs/db-write-gate.md): the rule does not read a quoted
+// heredoc body that feeds no shell (withoutQuotedBodies), a piece of a longer word (closedFragment), a `$PWD` word of a
+// whole-command scan that changes directory (fromCallerPwd); it follows a cd to a leading-run variable (moveCwd), skips
+// a leading `cd <dir> &&` before the leading run, and reads a `..` only where the word has a head.
 // Stated limits: a value the command does not show that climbs out of a free place with `..` (`/private/tmp/x/$P`);
 // a word that is only an expansion (`cp x "$D"`) or a function's printed output (`cp x $(f)`), as before. An assignment
 // word itself is not read by this rule (its value is a word of its own), and a reader is not changed.
@@ -1556,7 +1560,10 @@ function otherSetter(name, text) {
 export function leadAssignments(cmd) {
   const t = String(cmd)
   const vars = new Map()
-  let i = 0
+  // a leading `cd <literal dir> &&` (or `;`) first: the gate follows that directory change itself (MEASURED: 3 real
+  // `cd <work dir> && S=<scratch>; ... $S/x` commands were denied without it)
+  const cd = /^\s*cd\s+(?:'[^'$`\\]+'|"[^"$`\\]+"|[^\s;&|'"`$()<>\\]+)\s*(?:&&|;)/.exec(t)
+  let i = cd ? cd[0].length : 0
   for (let m; (m = LEAD_ASSIGN_RX.exec(t.slice(i))) && i < t.length && m[0].length;) {
     const raw = m[2]
     const v = raw.startsWith("'") ? raw.slice(1, -1) : raw.startsWith('"') ? raw.slice(1, -1).replace(/\\([$"\\])/g, '$1') : raw
@@ -1591,10 +1598,39 @@ function withKnown(text, vars, depth = 0) {
 }
 const EXPANSION_AT_RX = /\$[{(A-Za-z_0-9@*#?$!\u0002-]|`|[\u0000\u0002\u0003]/ // CUT_SUBST is `$` + \u0002
 const GLOB_AT_RX = /[*?[{]/
-function closedHeadMayName(w, ctx, list) {
+// A piece the word splitter cut from a longer shell word (`//$S/x.html` of `file://$S/x.html`, `/$v/a.py` of
+// `"$B"/$v/a.py`): the longer word is read on its own, so the piece is not. Only a piece that starts with `/` and stands
+// in the scanned text nowhere but right after a `:` or a closing quote of an expansion (MEASURED: about 25 real commands)
+function closedFragment(w, text) {
+  if (!text || !w.startsWith('/')) return false
+  let from = 0
+  let seen = false
+  for (let at; (at = text.indexOf(w, from)) >= 0; from = at + 1) {
+    seen = true
+    const before = text.slice(Math.max(0, at - 160), at)
+    if (!/(?:[\w.+-]:|"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")$/.test(before)) return false
+  }
+  return seen
+}
+// the word is a `$PWD` word the caller's directory was put in for (expandCallerVars): `$PWD<rest>` or `${PWD}<rest>`
+// stands in the text (a literal path with the same text is read again by the segments, which hold no cd)
+function fromCallerPwd(word, ctx) {
+  const t = ctx.closedText
+  if (/^["']?\$(?:PWD(?![\w:[])|\{PWD\})/.test(word)) return true
+  const cwd = ctx.cwd ? String(ctx.cwd) : ''
+  if (!cwd || !word.startsWith(cwd + '/')) return false
+  const rest = word.slice(cwd.length)
+  return t.includes('$PWD' + rest) || t.includes('${PWD}' + rest)
+}
+function closedHeadMayName(w, ctx, list, raw = w) {
   // an assignment word (`D=<path>`): its value is read as a word of its own; read whole, a hit on it is taken for the
   // program the segment runs (isExecOf), and the segment passed (measured: `D=<R>/sto$X cat x`)
   if (ctx.closedOff || /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(String(w))) return false
+  if (closedFragment(String(w), ctx.closedText)) return false
+  // a `$PWD` word in a text that changes directory, read with the caller's directory (the whole-command scans): which
+  // directory it names there is the segments' business, where the gate follows the cd; here it has no head (MEASURED:
+  // 10 real `cd <dir> && ... $PWD/$t` commands were denied with the caller's directory)
+  if (ctx.closedText && DIR_CHANGE_RX.test(ctx.closedText) && fromCallerPwd(String(raw), ctx)) return false
   const vars = ctx.literals?.vars ?? new Map()
   let s = String(w).replace(/^(["']?)(?:\$\{HOME\}|\$HOME(?!\w))/, (_m, q) => q + homedir())
   s = withKnown(s, vars)
@@ -1609,7 +1645,7 @@ function closedHeadMayName(w, ctx, list) {
   // the literal text after the expansion, an operand read as its word: a word with no head is a path only when it
   // has a `/` there (`"$S/x.out"`, `${OUT:-/d}/r.txt`); one without (`$X`, `"${msg//a/b}"`) is no path to this rule
   const shape = resolveOperands(rest, '').replace(/\$\{[^{}]*\}|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\$[A-Za-z_]\w*|\$./g, '')
-  if (/(?:^|\/)\.\.(?:\/|$)/.test(shape)) return true
+  const climbs = /(?:^|\/)\.\.(?:\/|$)/.test(shape)
   // MEASURED (grafit, 2026-12-26): a word with no head (`$S/x.out`, `$5/1024` in awk code) is left to the rules above
   // (the protected tail, the empty-expansion reading): taking every such word for a path denied 79 existing tests and
   // real traffic. Whether it should be denied is the owner's decision (Marveen 20229, "nem dönthető el").
@@ -1618,9 +1654,11 @@ function closedHeadMayName(w, ctx, list) {
     // all in the command, so it is relative to the cwd, unless the change itself writes a `/` or a `~` (then any place)
     const ref = /^["']?\$\{([A-Za-z_]\w*)([^}]*)\}/.exec(rest)
     if (!ref || !ref[2] || !vars.has(ref[1])) return false // a plain `${G}` left so holds a pattern: not this rule
-    if (changeWritesPlace(ref[2])) return true
+    if (climbs || changeWritesPlace(ref[2])) return true
     return placeMayName('./', ctx, list)
   }
+  if (climbs) return true // a `..` after the expansion: the place cannot be told (MEASURED: on a head-less word, as in
+  // code or heredoc text `$(f)...`, it denied 15 real commands, so it is read only where the word has a head)
   return placeMayName(head, ctx, list)
 }
 // Does a variable's change bring a place of its own: a replacement (`/pat/rep`, `//`, `/#`, `/%`) or an alternative or
@@ -1676,7 +1714,7 @@ export function classifyWord(word, ctx, why) {
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
   // DBGATECLOSEDWRITE1226: an unclosed `${` (a word the segment reader cut at a `(` inside it) is read by the closed rule
-  if (!UNRESOLVED_RX.test(w) && !w.includes(CUT_SUBST) && w.includes('${') && (ctx.scriptArgs !== true || w.includes('/')) && closedHeadMayName(w, ctx, list)) {
+  if (!UNRESOLVED_RX.test(w) && !w.includes(CUT_SUBST) && w.includes('${') && (ctx.scriptArgs !== true || w.includes('/')) && closedHeadMayName(w, ctx, list, word)) {
     if (why) why.expr = true
     return 'unresolved'
   }
@@ -1728,7 +1766,7 @@ export function classifyWord(word, ctx, why) {
       }
     }
     // DBGATECLOSEDWRITE1226: the closed rule (a python/node script file's quoted argument keeps its A1 reading)
-    if ((ctx.scriptArgs !== true || plain.includes('/')) && closedHeadMayName(w, ctx, list)) {
+    if ((ctx.scriptArgs !== true || plain.includes('/')) && closedHeadMayName(w, ctx, list, word)) {
       if (why) why.expr = true
       return 'unresolved'
     }
@@ -1871,6 +1909,27 @@ const redefinesName = (cmd, name) => NAME_TABLE_RX.test(cmd)
 const withoutGrepPattern = (own) => own.replace(GREP_PATTERN_RX, (_m, head, pattern) => head + pattern.replace(GLOB_CHARS_G, '_'))
 
 function hitsIn(text, ctx) {
+  const savedText = ctx.closedText
+  ctx.closedText = String(text)
+  try { return hitsInText(text, ctx) } finally { ctx.closedText = savedText }
+}
+function hitsInText(text, ctx) {
+  if (!ctx.closedOff && !ctx.closedBare) {
+    // DBGATECLOSEDWRITE1226: the closed rule reads the text without its quoted non-shell heredoc bodies, the other rules
+    // read all of it
+    const bare = withoutQuotedBodies(text)
+    if (bare !== String(text)) {
+      const saved = [ctx.closedOff, ctx.closedBare]
+      try {
+        ctx.closedBare = true
+        const a = hitsIn(bare, ctx)
+        ctx.closedOff = true
+        const b = hitsIn(text, ctx)
+        const seen = new Set(a.map((h) => h.word + '\u0001' + h.kind))
+        return [...a, ...b.filter((h) => !seen.has(h.word + '\u0001' + h.kind))]
+      } finally { [ctx.closedOff, ctx.closedBare] = saved }
+    }
+  }
   const hits = []
   const plain = withoutTimesSigns(text)
   for (const w of pathWords(ctx.tmuxPlain === true ? tmuxTargetsBlanked(plain) : plain, ctx)) {
@@ -3079,6 +3138,43 @@ function withoutHeredocs(text) {
   }
   return out.join('\n')
 }
+// DBGATECLOSEDWRITE1226: the text without the bodies of QUOTED heredocs that feed no shell (`python3 - <<'EOF'`, `cat
+// > f <<'EOF'`): there a `$` is a character of the program's text, no expansion, so the closed rule does not read it
+// (the rules above still do). A heredoc on a line that names a shell or a runner (bash, ssh, eval, sudo, xargs, ...) is
+// kept (the whole line is read, `cat <<'E' | bash` too). MEASURED (2026-12-27): about 50 real commands (Python patches, PR texts) were denied
+// by code text such as `"/$(f)"` or `'/%s' % p` inside such a body.
+const SHELL_FED_RX = /(?:^|[\s;&|(`$])(?:ba|z|da|k|fi|c|tc|)sh\b|\b(?:eval|source|exec|ssh|su|sudo|doas|env|xargs|parallel|tmux|screen|script|watch|nohup|time|command|builtin|osascript|expect)\b|(?:^|[\s;&|])\.\s/
+// a body that may start a shell itself (`os.system("cp x $D")`, `subprocess.run(..., shell=True)`, `execSync`) or expands
+// variables in a path (`os.path.expandvars`): there a `$` may become an expansion after all, so it stays read
+const BODY_SHELL_RX = /\b(?:system|popen|Popen|subprocess|spawn\w*|exec\w*|check_output|check_call|getoutput|getstatusoutput|run|call|expandvars|Template)\s*\(|child_process|\bshell\s*[:=]|\b(?:ba|z|da|k)?sh\s+-\w*c\b/
+function withoutQuotedBodies(text) {
+  const t = String(text)
+  if (!t.includes('<<')) return t
+  const lines = t.split('\n')
+  const out = []
+  const body = []
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i])
+    const ops = [...lines[i].matchAll(HEREDOC_OP_RX)]
+    if (!ops.length) continue
+    const keep = ops.some((m) => !m[1]) || SHELL_FED_RX.test(lines[i])
+    for (const m of ops) {
+      const dash = m[0].startsWith('<<-')
+      let closed = false
+      for (i++; i < lines.length; i++) {
+        if ((dash ? lines[i].replace(/^\t+/, '') : lines[i]) === m[2]) { closed = true; break }
+        if (keep) out.push(lines[i])
+        else body.push(lines[i])
+      }
+      // a body that may start a shell is read after all (put back where it stood); not closed: the shell reads the rest
+      // as the body too (a view of the command may also end before the tag)
+      if (!keep && BODY_SHELL_RX.test(body.join('\n'))) out.push(...body)
+      body.length = 0
+      if (closed) out.push(lines[i])
+    }
+  }
+  return out.join('\n')
+}
 // Returns segment index -> the segment text with the literal in place (`cd '<dir>'`); the other segments are read as written.
 function literalCdSegments(cmd, segs) {
   const out = new Map()
@@ -3117,8 +3213,16 @@ function literalCdSegments(cmd, segs) {
 function moveCwd(own, seg, ctx, reaches = null) {
   const before = ctx.cwd
   const altBefore = ctx.altCwd ?? null
-  cwdAfterSegment(own, ctx)
   const first = shellWords(String(own ?? '').trim())?.[0]?.value
+  // DBGATECLOSEDWRITE1226: a cd to a variable of the command's leading run set to an absolute plain path (`B=/abs; cd
+  // $B/x`, `cd "${B}"`) is followed with its value (MEASURED: real commands lost the cwd on it, and every relative word
+  // after it was then denied). Only that one shape: a quoted, escaped or relative use stays an unknown directory.
+  const cdRef = (first === 'cd' || first === 'pushd') && ctx.literals?.vars?.size
+    ? /^(\s*(?:cd|pushd)\s+)("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})([^\s"'$`\\;&|<>()*?[{]*)\2\s*$/.exec(String(own))
+    : null
+  const cdVal = cdRef ? ctx.literals.vars.get(cdRef[3] ?? cdRef[4]) : null
+  if (cdVal && cdVal.startsWith('/') && !/[\s"'$`\\*?[{]/.test(cdVal)) own = cdRef[1] + "'" + cdVal + cdRef[5] + "'"
+  cwdAfterSegment(own, ctx)
   const isCd = first === 'cd' || first === 'pushd'
   // DBGATESUBST1125: the git rule's second directory. A cd run on a condition (the segment before it ended in && or
   // ||) may not run, so the directory before it stays possible; an unconditional cd moves both readings to one place.
@@ -4801,7 +4905,7 @@ export function installFileDeny(command, opts = {}) {
   // the value when X is unset (or set); classifyWord reads a word so, and the text search reads the command so too
   // (closedReadings, k868b), else `D=${X-st}ore/<protected>; python3 s.py "$D"` names nothing in its raw text and leaves here
   ctx.literals = leadAssignments(cmd)
-  const closedHit = (text) => closedReadings(text).some((r) => hitsIn(r, ctx).length)
+  const closedHit = (text) => closedReadings(withoutQuotedBodies(text)).some((r) => hitsIn(r, ctx).length)
   if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !closedHit(cmd) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
   // GATESCRIPTARG1111: a python/node script-file run is no re-shelling program for its quoted arguments (reShellText)
@@ -5198,7 +5302,7 @@ export function installFileDeny(command, opts = {}) {
   const both = (fn) => fn() || atAlt(fn)
   const hitsOne = (text) => [...hitsIn(text, ctx), ...(atAlt(() => hitsIn(text, ctx)) ?? [])]
   // DBGATEOPERAND1226: every text search here also reads the expansions' own words (`${X-st}ore` as `store`), as the fast path does
-  const hitsBoth = (text) => [...hitsOne(text), ...closedReadings(text).flatMap((r) => hitsOne(r))]
+  const hitsBoth = (text) => [...hitsOne(text), ...closedReadings(withoutQuotedBodies(text)).flatMap((r) => hitsOne(r))]
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0

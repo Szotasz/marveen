@@ -306,3 +306,42 @@ describe('DENY: the pieces of the closed rule', () => {
     expect(d.deny).toBe(true)
   })
 })
+
+// MEASURED narrowing of the closed rule on real commands (2026-12-27): quoted non-shell heredoc bodies, pieces of a
+// longer word, a cd to a leading-run variable, a `..` only where the word has a head. And the shapes it must not open.
+describe('closed rule: the measured narrowing', () => {
+  it.each([
+    ['code text in a quoted python heredoc', "python3 - <<'E'\np = \"/%s\" % name\nprint(\"`a` / `b` /$(x)\")\nE"],
+    ['a markdown text in a quoted python heredoc', "python3 - <<'E'\nadd = '''`_decode` / `decodeAnsi` ${...} /$(f)'''\nE"],
+    ['a file URL of a work folder', 'S=@W@; node shot.mjs "file://$S/x.html" 1280 @W@/x.png'],
+    ['a piece after a quoted variable', 'cp -f "$B"/$v/pub/a.py @W@/app/'],
+    ['a cd to a leading-run variable, then a relative write', 'B=@W@/b; mkdir -p $B/n && cd $B/n && echo x > h-$1.html'],
+    ['a head-less climb in heredoc text', "python3 - <<'E'\nx = '$(a)...'\nE"],
+    ['a $PWD word after a cd to a work folder', 'cd @W@ && for t in a b; do cp x $PWD/$t; done'],
+    ['a $PWD word given to a bash script after a cd, with a substitution after it (measured on a real command)', 'cd @W@ && bash a/t.sh $PWD/$t 2>/dev/null | grep -E "^FAIL" | cut -c1-160; echo "$t tree $(bash b/h.sh $t) server $(shasum -a 256 $t/s.py | cut -c1-16)";'],
+    ['a file URL of a variable set after the leading run', 'cd @W@ && python3 m.py && S=@W@/s; node shot.mjs "file://$S/qr.html" 1280 x.png'],
+    ['a relative URL word after a cd to a leading-run variable', 'SP=@W@; cd $SP && for p in /a /b; do curl -s -o /dev/null http://127.0.0.1:1$p; done'],
+    ['a sed script and $F after a leading cd and a variable', "cd @W@; F=d/e.html; sed -i '' -e 's/<b>x<\\/b>/<b title=\"y\">z<\\/b>/g' -e 's/^a{b}$/a{c}/' $F"],
+    ['a head-less climb in a markdown text of a heredoc body that may start a shell', "python3 - <<'E'\nimport subprocess; subprocess.run(['true'])\nadd = '''the `$'...'` words after it were not decoded'''\nE"],
+    ['a head-less climb in a heredoc body that may start a shell', "python3 - <<'E'\nimport subprocess; subprocess.run(['true'])\nt = \"the $'...' words\"\nE"],
+  ])('%s', (_n, c) => {
+    expect(allowed(c, agentDir)).toBe(true)
+  })
+  it.each([
+    ['the same body line run live after the heredoc', "python3 - <<'E'\ncp x @ROOT@/$A1$B1\nE\ncp x @ROOT@/$A1$B1"],
+    ['a quoted heredoc fed to bash', "bash <<'E'\ncp x @ROOT@/$A1$B1\nE"],
+    ['a quoted heredoc piped to bash', "cat <<'E' | bash\ncp x @ROOT@/$A1$B1\nE"],
+    ['a quoted heredoc to ssh', "ssh h <<'E'\ncp x @ROOT@/$A1$B1\nE"],
+    ['a python body that starts a shell', "python3 - <<'E'\nimport os; os.system(\"cp x @ROOT@/$A1$B1\")\nE"],
+    ['a node body that starts a shell', "node - <<'E'\nrequire('child_process').execSync('cp x @ROOT@/$A1$B1')\nE"],
+    ['an unquoted heredoc', 'python3 - <<E\nopen("@ROOT@/sto$X/autonomy-config.json","w")\nE'],
+    ['a piece after a colon that stands alone too', 'cp x /$p; echo file:/$p'],
+    ['a cd to a quoted leading-run variable stays unknown', "B=@W@/b; cd '$B' && echo x > sto$X/autonomy-config.json"],
+    ['a literal install path next to a $PWD word with the same rest', 'cd @W@ && cp x @ROOT@/sto$X/autonomy-config.json; echo $PWD/sto$X/autonomy-config.json'],
+  ])('DENY: %s', (_n, c) => {
+    expect(denied(c, agentDir)).toBe(true)
+  })
+  it('DENY: a literal path under the caller directory next to a $PWD word with the same rest (cwd: the install root)', () => {
+    expect(denied('cd @W@ && cp x @ROOT@/sto$X/autonomy-config.json; echo $PWD/sto$X/autonomy-config.json')).toBe(true)
+  })
+})
