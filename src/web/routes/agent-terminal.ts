@@ -9,6 +9,7 @@ import { literalKeyArgs, specialKeyArgs, loginSequence, type LoginStep } from '.
 import { readTerminalInputEnabled, writeTerminalInputEnabled } from '../terminal-input-store.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 import { exactTmuxTarget } from '../../tmux-target.js'
 
 // Per-agent dashboard terminal: live pane stream (SSE), keystroke injection,
@@ -345,7 +346,7 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
   const sizeMatch = path.match(/^\/api\/agents\/([^/]+)\/pane\/size$/)
   if (sizeMatch && method === 'POST') {
     const name = decodeURIComponent(sizeMatch[1])
-    if (!mayActAsOwner(ctx.auth, ctx.req)) {
+    if (!mayActInternally(ctx.auth, ctx.req, 'pane_resize', `terminal window of ${name} resized`)) {
       refuseOwner(res, 'Resizing an agent\'s terminal needs the dashboard login (an owner session).')
       return true
     }

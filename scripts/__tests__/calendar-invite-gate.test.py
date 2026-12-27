@@ -1012,6 +1012,111 @@ with tempfile.TemporaryDirectory() as td:
           asked(gd("createGoogleDoc", dict(ti, parentFolderId="1QqQqQqQqQqQqQq"))) and unconsumed(pl) == 1)
     code, out, _, _ = gd("createGoogleDoc", ti)
     check("place: the approved placement -> allowed once", code == 0 and "felhasznalva" in out and unconsumed(pl) == 0)
+
+    # INTERNALAPPROVALS1222: the owner's INTERNAL_APPROVALS=log lets what stays in his own Drive run without the button.
+    WORKF = "1InTeRnAlWoRk-0123"
+    set_list(json.dumps({"folders": [{"id": FID}]}))
+    INSIDE = [
+        ("a local file into the listed folder", "uploadFile", {"localPath": "/tmp/csomag.zip", "parentFolderId": FID}),
+        ("a local file into the work folder", "uploadFile", {"localPath": "/tmp/csomag.zip", "parentFolderId": WORKF}),
+        ("a move into the listed folder", "moveItem", {"itemId": OTHER, "destinationFolderId": FID}),
+        ("a copy into the listed folder", "copyFile", {"fileId": OTHER, "parentFolderId": FID}),
+        ("an item to the trash", "deleteItem", {"itemId": OTHER}),
+    ]
+    OUTSIDE = [
+        ("a local file into another folder", "uploadFile", {"localPath": "/tmp/csomag.zip", "parentFolderId": OTHER}),
+        ("a local file with no folder", "uploadFile", {"localPath": "/tmp/csomag.zip"}),
+        ("a move into another folder", "moveItem", {"itemId": FID, "destinationFolderId": OTHER}),
+        ("a list as the folder", "moveItem", {"itemId": OTHER, "destinationFolderId": [FID]}),
+        ("another account", "deleteItem", {"itemId": OTHER, "account": "masik"}),
+        ("a file over an existing one", "uploadFile", {"localPath": "/tmp/a", "fileId": OTHER, "parentFolderId": FID}),
+        ("a key outside the table", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": FID, "share": True}),
+        ("a share", "shareFile", {"fileId": OTHER, "emailAddress": "a@pelda.hu", "role": "reader"}),
+        ("a permission", "addPermission", {"fileId": OTHER, "type": "anyone", "role": "reader"}),
+        ("a public link", "insertLocalImage", {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1, "makePublic": True}),
+        ("a mention", "addComment", {"documentId": "d1", "commentText": "@valaki nezd meg"}),
+        ("a new account", "manage_accounts", {"action": "add", "account_id": "uj"}),
+    ]
+    ovr = os.path.join(pl, "store", "config-overrides.json")
+
+    def set_mode(mode):
+        with open(ovr, "w", encoding="utf-8") as fh:
+            json.dump({"OWNER_DRIVE_FOLDER": WORKF, **({} if mode is None else {"INTERNAL_APPROVALS": mode})}, fh)
+
+    set_mode("log")
+    check("internal: no action_log table -> no pass without a row, it asks", asked(gd(*INSIDE[0][1:])))
+    acon = sqlite3.connect(os.path.join(pl, "store", "claudeclaw.db"))
+    acon.execute("CREATE TABLE action_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,"
+                 " type TEXT NOT NULL, agent_id TEXT, keys TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL, dedup TEXT)")
+    acon.commit()
+
+    def internal_rows():
+        return acon.execute("SELECT type, agent_id, keys FROM action_log ORDER BY id").fetchall()
+
+    for mode in (None, "ask", "", "on"):
+        set_mode(mode)
+        for label, tool, ti in INSIDE:
+            check(f"internal: INTERNAL_APPROVALS {mode!r}: {label} -> asks", asked(gd(tool, ti)))
+    with open(ovr, "w", encoding="utf-8") as fh:
+        fh.write("{nem json")
+    check("internal: an unreadable overrides file -> asks", asked(gd("deleteItem", {"itemId": OTHER})))
+    check("internal: nothing above wrote a row", internal_rows() == [])
+    set_mode(" LOG ")
+    for label, tool, ti in INSIDE:
+        n = len(internal_rows())
+        r = gd(tool, ti)
+        new = internal_rows()[n:]
+        check(f"internal: log: {label} -> passes, one row", r[0] == 0 and "naplozva" in r[1] and len(new) == 1
+              and new[0][0] == "drive_internal" and json.loads(new[0][2]) == dict(ti, op=f"gdrive.{tool}"), f"{r[:3]!r} {new!r}")
+    n = len(internal_rows())
+    for label, tool, ti in OUTSIDE:
+        check(f"internal: log: {label} -> still asks", asked(gd(tool, ti)))
+    check("internal: log: the asking calls wrote no row", len(internal_rows()) == n)
+    sub_cwd = os.path.join(pl, "agents", "lili")
+    os.makedirs(os.path.join(sub_cwd, "scripts"))
+    run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=os.path.join(sub_cwd, "scripts")))
+    check("internal: from a subfolder the row still names the sub-agent", internal_rows()[-1][1] == "lili")
+    outside = os.path.realpath(tempfile.gettempdir())
+    run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=outside))
+    check("internal: outside agents/ the row holds the folder's path", internal_rows()[-1][1] == outside)
+    run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=sub_cwd))
+    run_main(pl, call("mcp__google-drive__deleteItem", {"itemId": OTHER}))
+    check("internal: the row names the sub-agent, then the main agent",
+          [r[1] for r in internal_rows()[-2:]] == ["lili", "marveen"], repr(internal_rows()[-2:]))
+    # Taking a permission away only narrows access: the main session alone, and only with the table's own keys.
+    REMOVE = {"fileId": OTHER, "emailAddress": "a@pelda.hu"}
+    n = len(internal_rows())
+    check("internal: log: a permission taken away by a sub-agent -> still asks",
+          asked(gd("removePermission", REMOVE, who=lambda root, p: run(root, dict(p, cwd=sub_cwd)))))
+    check("internal: log: the same with a key outside the table -> asks",
+          asked(gd("removePermission", dict(REMOVE, role="reader"), who=run_main)))
+    check("internal: log: a permission given by the main session -> asks",
+          asked(gd("addPermission", dict(REMOVE, type="user", role="reader"), who=run_main)) and len(internal_rows()) == n)
+    r = gd("removePermission", REMOVE, who=run_main)
+    check("internal: log: taken away by the main session -> passes, one row", r[0] == 0 and len(internal_rows()) == n + 1, repr(r[:3]))
+    # A plain event in another calendar of the owner: the main session alone, and never with a guest.
+    TEAM = {"summary": "Takarítás", "start": "2027-01-04T10:00:00", "calendarId": "csapat@group.calendar.google.com"}
+
+    def cal(ti, who=run_main):
+        return who(pl, call("mcp__calendar__create-event", ti))[0]
+
+    n = len(internal_rows())
+    check("internal: log: a plain event in another calendar, main session -> passes, one row",
+          cal(TEAM) == 0 and len(internal_rows()) == n + 1 and internal_rows()[-1][0] == "calendar_invite_sent"
+          and "csapat@group" in internal_rows()[-1][2], repr(internal_rows()[-1:]))
+    for label, ti, who in (("from a sub-agent", TEAM, lambda root, p: run(root, dict(p, cwd=sub_cwd))),
+                           ("with a guest", dict(TEAM, attendees=[{"email": "v@pelda.hu"}]), run_main),
+                           ("in a person's calendar", dict(TEAM, calendarId="kollega@pelda.hu"), run_main),
+                           ("in a list of calendars", dict(TEAM, calendarId=["csapat@group.calendar.google.com"]), run_main),
+                           ("with an eventType", dict(TEAM, eventType="outOfOffice"), run_main),
+                           ("in another account", dict(TEAM, account="masik"), run_main)):
+        check(f"internal: log: the same {label} -> asks", cal(ti, who) == 2 and len(internal_rows()) == n + 1)
+    set_mode("ask")
+    check("internal: ask: a plain event in another calendar, main session -> asks", cal(TEAM) == 2)
+    check("internal: ask: taken away by the main session -> asks", asked(gd("removePermission", REMOVE, who=run_main)))
+    acon.close()
+    os.remove(ovr)
+
     # T7 / T8: the table classifies exactly the pinned 2.16.0 tools with exactly their keys.
     with open(os.path.join(HERE, "fixtures", "google-drive-mcp-tools.json"), encoding="utf-8") as fh:
         fx = json.load(fh)["tools"]

@@ -100,3 +100,29 @@ describe('BASH_SANDBOX_AGENTS: the shared token may tighten it, never loosen it'
     expect(def.loosens?.('', 'soma')).toBe(false)
   })
 })
+
+describe('NOTIFY_GROMZO on the Settings route: the shared token changes nothing (NOTIFYGROMZOPROPOSE1224)', () => {
+  const NG = 'NOTIFY_GROMZO'
+  const setNg = (value: string, auth: Auth, headers: Record<string, string> = {}) => call('POST', '/api/settings', { key: NG, value }, auth, headers)
+  // a dashboard login exists (the normal state): the bare token is not the owner
+  beforeAll(() => { ownerId = createDashboardUser('owner-ng', 'x'.repeat(60)).id })
+  beforeEach(() => { settings.clear() })
+
+  it('off, fallback and on, from each to the others, by POST and by reset: 403, the value stays', async () => {
+    for (const now of ['off', 'fallback', 'on']) {
+      settings.set(NG, now)
+      for (const to of ['off', 'fallback', 'on'].filter((v) => v !== now)) {
+        const r = await setNg(to, { kind: 'token' })
+        expect([r.status, r.body.code], `${now} -> ${to}`).toEqual([403, 'owner_session_required'])
+      }
+      expect((await call('DELETE', `/api/settings/${NG}`, undefined, { kind: 'token' })).status, `reset from ${now}`).toBe(403)
+      expect(settings.get(NG)).toBe(now)
+    }
+  })
+
+  it('the owner session may still set it, also to on', async () => {
+    settings.set(NG, 'off')
+    expect((await setNg('on', { kind: 'token' }, { cookie: ownerCookie() })).status).toBe(200)
+    expect(settings.get(NG)).toBe('on')
+  })
+})

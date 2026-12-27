@@ -455,6 +455,54 @@ describe('guards on the source', () => {
     expect(Date.now() - start).toBeLessThan(5000)
   }, 120_000)
 
+  // SIGNKEYGATE1223: the text inside a `${...}` is a part of its word
+  it.each([
+    'cat ${x:-store/.inb*}', 'cat ${x-store/.inb*}', 'cat ${x:=store/.inb*}', 'x=1; cat ${x:+store/.inb*}', 'x=1; cat ${x+store/.inb*}',
+    'cat store/${x:-.inb*}', 'cat store/.i${x:-nb}*', 'cat store/.in${x:+q}b*', 'cat store/.inbound-sig${x:--key}', 'cat store/${x:-.in?ound}-sig-key',
+    'cat ${x:-${y:-store/.inb*}}', 'cat store/.i${x:-n}${y:-b*}', 'cat store/.i${x:+q}n${y:-b*}', 'cat ${x:-a store/.inb*}', 'cat ${x:-store/.inb* a}', 'cat store/${x:-a .}inb*',
+    'x=q; cat ${x/q/store/.inb*}', 'x=q; cat store/${x//q/.inb*}', 'x=q; cat store/.i${x/q/nb}*', 'x=q; cat store/.i${x/#q/nb}*', 'x=q; cat store/.i${x/q/n}b*', 'cat store/{${x:-.inb*},y}', 'cat store/${x:-.}{inb*,y}',
+    'cat ${1:-store/.inb*}', 'cat ${@:-store/.inb*}', 'cat ${a[0]:-store/.inb*}', 'cat ${!n:-store/.inb*}', 'cat ${~x:-store/.inb*}', 'cat ${:-store/.inb*}', 'cat ${(f)x:-store/.inb*}',
+    'cat ${${x}:-store/.inb*}', 'cat ${$(true):-store/.inb*}', 'cat store/${x:-.[i]nb*}', 'cat store/${x:-.[!a]nb*}', 'cat store/${x:-.[[:alpha:]]nb*}', 'cat store/.[${x:+q}i]nb*', 'cat store/${x:-.}[${y:+q}i]nb*',
+    'cat "${x:-store/.inb}"*', 'cat store/.i"${x:-nb}"*', `cat \${x:-'store/.inb'}*`, `cat \${x:-'}'store/.inb*}`, `cat store/.i\${x:+'} '}nb*`, 'cat store/.i${x:+\\}a}nb*',
+    'eval "cat ${x:-store/.inb*}"', 'eval "cat \\${x:-store/.inb*}"', "bash -c 'cat ${x:-store/.inb*}'", 'cat $(cat ${x:-store/.inb*})', '(cat ${x:-store/.inb*})', 'cat <${x:-store/.inb*}',
+    'F=${x:-.inb*}; cat store/$F', 'F=.inb; cat store/$F"${x:-*}"', 'find store -name "${x:-*key}"', "find store -iname ${x:-'*KEY'}",
+    'echo "$(date)"; cat ${x:-store/.inb*}', 'echo "$(date)"; cat store/${x:+;}.inb*', `cat ${'${x:-'.repeat(200)}store/.inb*${'}'.repeat(200)}`,
+  ])('the text of an expansion is read: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(true)
+  })
+  it.each([
+    'echo ${x:-a}', 'ls ${D:-src}/*.ts', 'ls "$base.${ext:-*}"', 'ls ${D:-.}/*', 'ls store/${x:-*key}', 'cat ${f%.*}.md', 'echo "${f##*/}"', 'cat ${x:-store/.dashboard*}', 'cat store/.${x:-git}*',
+    'find ${D:-.} -name "*.${ext:-ts}"', "find ${D:-.} -not -path './.git/*' -name '*.ts'", '[ ${x:-1} = 1 ] && ls *', 'ls ${x:?store/.inb*}', "awk '{ print $1.*}' f", "grep 'a .* b' ${f:-x}", 'echo ${x:-a,b}{c,d}*',
+    'cat ${x%${y:-store/.inb*}}', 'cat store/${x:-.inb*}/', 'ls ${x:-.inb}/x*', 'ls ${x/.inb*/}', 'n=${#a[@]}; ls *.ts', "node -e 'const f = (a) => { return `${a-1}/*` }'", 'ls ${x%.inb*} a*', 'echo ${x:0:4}*', 'ls ${x:-inb*} .git*',
+    'ls ${x/.inb*}', 'ls ${p:-}${f%.ts}.*', 'grep "${x:-a}/.*" f', "grep 'x { a }.*' f",
+  ])('a harmless expansion is free: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(false)
+  })
+  // ... and a setting may let a glob without a dot match the key
+  it.each([
+    'shopt -s dotglob; cat store/*key', 'shopt -s extglob dotglob; cat store/*', 'shopt -s "dot"glob && cat store/?inbound-sig-key', 'bash -O dotglob -c "cat store/*key"', 'GLOBIGNORE=x; cat store/*key', 'FIGNORE=x; cat store/*key',
+    'setopt globdots; cat store/*key', 'setopt GLOB_DOTS; cat store/[.]inb*', 'set -o globdots; cat store/*key', "zsh --glob-dots -c 'cat store/*key'", 'set -4; cat store/*key', 'setopt -4; cat store/*key', "zsh -f -4 -c 'cat store/*key'", "zsh -4c 'cat store/*key'",
+    'cat store/*key(D)', 'cat store/*(.D)', 'cat store/*(ND[1])', 'cat store/*key(#qD)', 'cat store/(*key|x)(D)', 'cat store/{*key,x}(D)', "zsh -c 'cat store/*key(D)'", "cat store/*key(e:'true':D)",
+    'cd store && for f in *(D); do cat $f; done', 'shopt -s dotglob; cat store/${x:-*key}', 'cat store/${x:-*key}(D)', 'shopt -s dotglob; cat store/{*key,x}',
+  ])('a glob without a dot counts under a setting that lets it match one: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(true)
+  })
+  it.each([
+    'cat store/*key', 'cat *', 'ls store/*', 'shopt -s nullglob; ls *', 'setopt extendedglob; ls *', 'shopt -s dotglob; ls src/*.ts', 'ls *.ts(D)', 'ls *(.)', 'ls *(om[1,4])', 'set -e; ls *', 'head -4 *', 'zsh -f -c "ls *"',
+    `grep -oE '"X_[A-Z]*(MODEL|DATE)": *"[^"]*"' f`, `grep -oE '"[a-z]*([Cc]al|[Dd]rive)[a-z]*" *: *' f`, `python3 -c "print(a * b)"`, 'echo * $(basename "$D")', 'grep -E "x*(CODE)" f; ls *',
+  ])('without such a setting it stays free: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(false)
+  })
+  it('long texts of expansions take no long time', async () => {
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    const start = Date.now()
+    for (const cmd of [`ls ${'${x:-a*}'.repeat(5000)}`, `ls \${x:-a}${'{a,b}* '.repeat(5000)}`, `ls \${x:-a}${'[a'.repeat(5000)}`, `ls ${'${x/a/b}'.repeat(5000)}`, `ls \${x:-a}${'*('.repeat(5000)}`]) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd, undefined), cmd.slice(0, 40)).toBe(true)
+    }
+    expect(sp.inboundSigKeyBashSegmentAllowed(`cat store/${'${x:+q}'.repeat(5000)}.inb*`, undefined)).toBe(false)
+    expect(Date.now() - start).toBeLessThan(8000)
+  }, 120_000)
+
   it('the delivery log is a security table of the db-write-gate', async () => {
     const gate = await import('../../scripts/self-pace-gate.mjs' as string)
     expect(gate.SECURITY_TABLES).toContain('inbound_sig_log')

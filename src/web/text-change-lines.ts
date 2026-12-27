@@ -64,29 +64,43 @@ function steps(before: string[], after: string[]): Step[] {
   return [...same(before.slice(0, start)), ...middle, ...same(before.slice(before.length - end))]
 }
 
-/** The changed lines of a text in blocks: the number of the block's first line in the OLD text, one unchanged line on each
- *  side, and at the end how many unchanged lines are not shown. Lines are split at \n only, so a last line break shows as
- *  an empty line and a \r as its code. */
-export function changedLines(before: string, after: string, lang: Lang): string[] {
-  const words = WORDS[lang]
+/** One run of changed lines with one unchanged line on each side; old, new: the number of its first line in either text. */
+export interface ChangeBlock { old: number; new: number; spaces_only: boolean; lines: Array<[Step['mark'], string]> }
+/** unchanged: every line both texts have; hidden: those of them no block shows. */
+export interface TextChange { blocks: ChangeBlock[]; unchanged: number; hidden: number }
+
+/** The changed lines of a text in blocks. Lines are split at \n only, so a last line break shows as an empty line and a \r
+ *  as its code. */
+export function textChange(before: string, after: string, lang: Lang): TextChange {
   const all = steps(before.split('\n'), after.split('\n'))
   const shown = all.map((s, i) => s.mark !== '=' || (i > 0 && all[i - 1]!.mark !== '=') || (i + 1 < all.length && all[i + 1]!.mark !== '='))
-  const out: string[] = []
+  const blocks: ChangeBlock[] = []
   let oldLine = 1
-  let left = 0
+  let newLine = 1
+  let hidden = 0
   for (let i = 0; i < all.length;) {
-    if (!shown[i]) { left++; oldLine++; i++; continue }
+    if (!shown[i]) { hidden++; oldLine++; newLine++; i++; continue }
     const block: Step[] = []
-    const first = oldLine
+    const first = { old: oldLine, new: newLine }
     for (; i < all.length && shown[i]; i++) {
       block.push(all[i]!)
       if (all[i]!.mark !== '+') oldLine++
+      if (all[i]!.mark !== '-') newLine++
     }
     const bare = (mark: '-' | '+'): string => block.filter((s) => s.mark === mark).map((s) => s.line.replace(/[ \t]+/g, '')).join('\n')
     const spacesOnly = block.some((s) => s.mark === '-') && block.some((s) => s.mark === '+') && bare('-') === bare('+')
-    out.push(`${SERVER_MARK}${words.from(first)}${spacesOnly ? ` (${words.only})` : ''}`)
-    for (const s of block) out.push(`${s.mark} ${quoted(s.line, lang, spacesOnly)}`)
+    blocks.push({ ...first, spaces_only: spacesOnly, lines: block.map((s) => [s.mark, quoted(s.line, lang, spacesOnly)]) })
   }
-  if (left) out.push(`${SERVER_MARK}${words.left(left)}`)
-  return out
+  return { blocks, unchanged: all.filter((s) => s.mark === '=').length, hidden }
+}
+
+/** The blocks as the card's text: each under the number of its first line in the OLD text, and at the end how many
+ *  unchanged lines are not shown. */
+export function changedLines(change: TextChange, lang: Lang): string[] {
+  const words = WORDS[lang]
+  const out = change.blocks.flatMap((b) => [
+    `${SERVER_MARK}${words.from(b.old)}${b.spaces_only ? ` (${words.only})` : ''}`,
+    ...b.lines.map(([mark, line]) => `${mark} ${line}`),
+  ])
+  return change.hidden ? [...out, `${SERVER_MARK}${words.left(change.hidden)}`] : out
 }

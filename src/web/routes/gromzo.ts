@@ -30,6 +30,7 @@ import type http from 'node:http'
 import { logger } from '../../logger.js'
 import { json, methodNotAllowed, readBody } from '../http-helpers.js'
 import { ownerCookieSession } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 
 /** The 403 body. Same code as auth.ts OWNER_SESSION_REQUIRED (the panel keys its
  *  sentence on it), but its own text: that one says the token works before the
@@ -47,7 +48,7 @@ import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 import { avatarProblem, checkAvatarBytes, readAgentAvatar, type AvatarProblem } from '../gromzo-avatar.js'
 import { agentDir, listAgentNames, readAgentDisplayName, readAgentGromzo, writeAgentGromzo } from '../agent-config.js'
-import { agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
+import { agentRunState, agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
 import { detectReauthNeeded, detectStartupNotices } from '../reauth-detect.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, currentBotName } from '../../config.js'
 import { mainGromzoPendingReason } from '../main-gromzo-launch.js'
@@ -205,8 +206,15 @@ function failure(res: http.ServerResponse, code: string, retryAfter?: number): v
 }
 
 /** After mxd's reload (it exits ~0.5 s after an add or a remove): wait until dash.sock answers again, up to ~60 s,
- *  then restart that ONE agent so its Gromzo plugin loads or goes. Nothing else is restarted. */
-async function restartAfterMxdReload(slug: string): Promise<void> {
+ *  then restart that ONE agent so its Gromzo plugin loads or goes. Nothing else is restarted.
+ *  GROMZODISABLESTART1202: a switch-off leaves a stopped agent stopped (asked after the wait: it may have stopped
+ *  meanwhile). */
+export async function restartAfterMxdReload(slug: string): Promise<void> {
+  // Before the first wait, so in the same step as the switch: a picture the owner saves from here on is newer than it.
+  const saves = savesOf(slug)
+  let over = () => {}
+  const reload = new Promise<void>((r) => { over = r })
+  reloads.set(slug, reload)
   await new Promise((r) => setTimeout(r, 2_000))
   for (let i = 0; i < 30; i++) {
     try {
@@ -215,16 +223,23 @@ async function restartAfterMxdReload(slug: string): Promise<void> {
     } catch { /* still reloading */ }
     await new Promise((r) => setTimeout(r, 2_000))
   }
-  await avatarAfterReload(slug)
+  if (reloads.get(slug) === reload) reloads.delete(slug)
+  over()
+  await avatarAfterReload(slug, 2_000, AVATAR_APPLIED_RETRY_MS, saves)
+  if (!agentDeps.readFlag(slug) && agentRunState(slug) === 'stopped') {
+    logger.info({ slug }, 'gromzo agents: switched off; the agent is not running, so it is not started')
+    return
+  }
   const res = await restartAgentProcess(slug)
   if (res.ok) logger.info({ slug }, 'gromzo agents: the agent restarted for its Gromzo switch')
   else logger.error({ slug, error: res.error }, 'gromzo agents: the agent did NOT restart after its Gromzo switch')
 }
 
 /** After mxd's reload: an add (its flag is on by now) sends the agent's dashboard picture, before the agent restarts;
- *  a remove (flag off) sends nothing. A failure is logged and changes nothing else: the add stands. */
-export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS): Promise<void> {
-  if (agentDeps.readFlag(slug)) await pushAvatarAfterAdd(slug, retryDelayMs, appliedRetryMs)
+ *  a remove (flag off) sends nothing. A failure is logged and changes nothing else: the add stands. `saves`: the
+ *  owner's saves as they stood at the switch. */
+export async function avatarAfterReload(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS, saves = savesOf(slug)): Promise<void> {
+  if (agentDeps.readFlag(slug)) await pushAvatarAfterAdd(slug, retryDelayMs, appliedRetryMs, saves)
   else logger.info({ slug }, 'gromzo agents: no picture sent (the switch is off: a remove)')
 }
 
@@ -253,8 +268,13 @@ async function sendAvatarSettling(slug: string, retryDelayMs: number, saved?: Bu
 /** How many pictures the owner saved per agent since the dashboard started. A send after an add reads the agent's own
  *  folder, which the agent can write, so it stops when this moved: only the owner's picture may go then (Dani 52063). */
 const ownerSaves = new Map<string, number>()
+const savesOf = (slug: string): number => ownerSaves.get(slug) ?? 0
 
-/** True, with a log line, once the owner saved a picture since the add's send began. */
+/** mxd's reload after a switch, per agent, until it answers again. The owner's own send does not give up meanwhile
+ *  (GAVATARADDWINDOW1223): the send after the add leaves the picture to it. */
+const reloads = new Map<string, Promise<void>>()
+
+/** True, with a log line, once the owner saved a picture since the add. */
 function stoppedBySave(slug: string, superseded: () => boolean): boolean {
   if (!superseded()) return false
   logger.info({ slug }, 'gromzo agents: the send after the add stops (the owner saved a picture meanwhile)')
@@ -266,9 +286,9 @@ function stoppedBySave(slug: string, superseded: () => boolean): boolean {
  *  the agent (the new agent was not running there yet, right after its reload); it would set it only at the agent's
  *  NEXT start. So that is a WARN, and the picture goes again in the background, a little over a minute apart, until
  *  mxd sets it, the switch goes off, the owner saves a picture, or the tries run out. The agent restart never waits for it. */
-export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS): Promise<void> {
-  const saves = ownerSaves.get(slug)
-  const superseded = () => ownerSaves.get(slug) !== saves
+export async function pushAvatarAfterAdd(slug: string, retryDelayMs = 2_000, appliedRetryMs = AVATAR_APPLIED_RETRY_MS, saves = savesOf(slug)): Promise<void> {
+  const superseded = () => savesOf(slug) !== saves
+  if (stoppedBySave(slug, superseded)) return
   const o = await sendAvatarSettling(slug, retryDelayMs, undefined, superseded)
   if (stoppedBySave(slug, superseded)) return
   if (!o.ok) {
@@ -359,7 +379,7 @@ export function pushSavedAvatar(
     const running = savedAvatars.has(slug)
     const bytes = image()
     savedAvatars.set(slug, bytes)
-    ownerSaves.set(slug, (ownerSaves.get(slug) ?? 0) + 1)
+    ownerSaves.set(slug, savesOf(slug) + 1)
     // A running send takes the newest one.
     if (!running) void sendSavedAvatar(slug, retryDelayMs, limitedRetryMs, appliedRetryMs)
       .catch((e) => logger.error({ slug, err: e instanceof Error ? e.message : String(e) }, 'gromzo agents: saved picture send failed (the save stands)'))
@@ -381,6 +401,7 @@ async function sendSavedAvatar(slug: string, retryDelayMs: number, limitedRetryM
         return
       }
       const image = savedAvatars.get(slug)
+      const reload = reloads.get(slug)
       const o = await sendAvatarSettling(slug, retryDelayMs, image)
       if (savedAvatars.get(slug) !== image) { // a newer one was saved meanwhile: it starts over
         limited = stored = 0
@@ -388,6 +409,10 @@ async function sendSavedAvatar(slug: string, retryDelayMs: number, limitedRetryM
       }
       if (!o.ok && o.code === 'rate_limited' && ++limited < AVATAR_LIMITED_TRIES) {
         await new Promise((r) => setTimeout(r, limitedRetryMs))
+        continue
+      }
+      if (!o.ok && reload) { // mxd was reloading: once more when it answers again
+        await reload
         continue
       }
       if (!o.ok || o.state !== 'avatar_sent') {
@@ -629,7 +654,8 @@ async function handleAgents(ctx: RouteContext): Promise<boolean> {
       bodyName = n
     }
   }
-  if (!isOwnerSession(auth, req)) {
+  // switching an agent on still asks the owner in the Gromzo app (mxd's own consent)
+  if (!isOwnerSession(auth, req) && !mayActInternally(auth, req, 'gromzo_agents', `Gromzo agents: ${action ? `${action[2]} ${action[1]}` : 'list read'}`)) {
     logger.warn({ kind: auth?.kind, path }, 'gromzo agents: refused (needs the owner session)')
     json(res, OWNER_QR_SESSION_REQUIRED, 403)
     return true

@@ -68,7 +68,7 @@ def level_of(free_gb, warn_gb, crit_gb):
     return "ok"
 
 
-def decide(prev, free_gb, now, warn_gb, crit_gb):
+def decide(prev, free_gb, now, warn_gb, crit_gb, crit_repeat_s=CRIT_REPEAT_S):
     """-> (new_state, message_kind or None). Pure: prev is the saved state
     ({"level", "alerted_at"}), message_kind is "warn", "crit" or "recovered"."""
     prev_level = prev.get("level", "ok")
@@ -78,7 +78,7 @@ def decide(prev, free_gb, now, warn_gb, crit_gb):
     if rank[raw] > rank[prev_level]:
         return {"level": raw, "alerted_at": now}, raw
     if raw == "crit":
-        if now - alerted_at >= CRIT_REPEAT_S:
+        if now - alerted_at >= crit_repeat_s:
             return {"level": "crit", "alerted_at": now}, "crit"
         return {"level": "crit", "alerted_at": alerted_at}, None
     if prev_level != "ok" and free_gb >= warn_gb + RECOVER_MARGIN_GB:

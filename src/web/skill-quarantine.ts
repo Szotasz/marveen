@@ -886,9 +886,18 @@ function moveDir(src: string, dst: string): void {
   rmSync(src, { recursive: true, force: true })
 }
 
+/** The one grading of what waits for the owner: a strong shape, or a findings list cut at its cap (a strong finding
+ *  past the cap is not in it). */
+export function holdReason(report: ScanReport): string | null {
+  const strong = [...new Set(report.findings.map((f) => f.pattern).filter((n) => SKILL_HOLD_PATTERNS.has(n)))]
+  if (strong.length > 0) return `The scan found ${strong.join(', ')}; it waits for the owner's decision`
+  return report.findingsTruncated ? "The scan could not show every finding (the list reached its cap); it waits for the owner's decision" : null
+}
+
 // Make a pending skill live. `hash` must be the hash the approver was shown:
 // content changed since then is not approved by that click.
-export function approvePending(id: string, hash: unknown): ApproveResult {
+// holdStrong: nobody has read it, so what holdReason names is refused.
+export function approvePending(id: string, hash: unknown, opts: { holdStrong?: boolean } = {}): ApproveResult {
   let meta: PendingMeta | null
   try { meta = readMeta(id) } catch { meta = null }
   if (!meta) return { ok: false, status: 404, error: 'Pending skill not found' }
@@ -905,6 +914,8 @@ export function approvePending(id: string, hash: unknown): ApproveResult {
   if (scan.unreviewable.length) {
     return { ok: false, status: 409, error: `The pending skill contains a file that cannot be reviewed here (${scan.unreviewable.join(', ')}); it cannot be approved here` }
   }
+  const held = opts.holdStrong ? holdReason(scan) : null
+  if (held) return { ok: false, status: 409, error: held }
   // A link planted into the pending dir after the scan would go live with it.
   if (hasSymlink(skillRoot)) return { ok: false, status: 400, error: 'The pending skill contains a symlink; it cannot be approved' }
   const root = targetRoot(meta.target)
@@ -1038,15 +1049,12 @@ export function goLiveUnquarantined(
     at: new Date().toISOString(), id, name: p.name, source: p.source, target: p.target, proposedBy: p.proposedBy ?? null,
     replaces: !!p.replaces, findings, findingsTruncated: p.report.findingsTruncated,
   }
-  const strong = [...new Set(p.report.findings.map((f) => f.pattern).filter((n) => SKILL_HOLD_PATTERNS.has(n)))]
+  const held = holdReason(p.report)
   const r = before !== p.hash
     ? { ok: false as const, status: 409, error: 'The pending skill changed while it was scanned; it waits for a decision' }
-    : strong.length > 0
-      ? { ok: false as const, status: 409, error: `The scan found ${strong.join(', ')}; it waits for the owner's decision` }
-      // The findings list stops at MAX_FINDINGS, so a strong finding past the cap is not in it: a capped list holds too.
-      : p.report.findingsTruncated
-        ? { ok: false as const, status: 409, error: "The scan could not show every finding (the list reached its cap); it waits for the owner's decision" }
-        : approvePending(id, p.hash)
+    : held
+      ? { ok: false as const, status: 409, error: held }
+      : approvePending(id, p.hash)
   if (!r.ok) {
     audit({ ...base, event: 'held_unquarantined', hash: p.hash, why: r.error })
     logger.warn({ id, name: p.name, status: r.status }, 'skill: quarantine is off, but this one did not go live; it waits for a decision')
@@ -1072,11 +1080,11 @@ export async function liveOrPending(
   return g.live ? { pending: false, live: true, hash: g.hash } : { pending: true, live: false, held: g.error }
 }
 
-export function rejectPending(id: string): boolean {
+export function rejectPending(id: string, remove: (dir: string) => void = (dir) => rmSync(dir, { recursive: true, force: true })): boolean {
   let meta: PendingMeta | null
   try { meta = readMeta(id) } catch { meta = null }
   if (!meta) return false
-  rmSync(entryDir(id), { recursive: true, force: true })
+  remove(entryDir(id))
   return true
 }
 

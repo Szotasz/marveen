@@ -4,7 +4,7 @@
 // filed on its own real path: the card went out ("posted") -> no Slack DM and no reaction prompt, the request counts as
 // notified; any other outcome (unavailable, refused, not_verifiable, old_mxd, the wait running out) -> no Slack DM, one
 // [OWNER_UNREACHED gromzo_<outcome>] row to the main agent. An install without Gromzo keeps today's DM. A request with
-// no Gromzo kind (data_delete) and an owner with no Slack target are unchanged. "Has Gromzo" is durable state only:
+// no Gromzo kind (second_review) and an owner with no Slack target are unchanged. "Has Gromzo" is durable state only:
 // the main agent's .env gromzo id or a sub-agent's agent-config flag (both written after the owner approved in the app).
 // SANDBOX: the DB is in memory; the Slack DM, the provider send, the Gromzo posts and the main agent's queue are
 // recorders; nothing reaches mxd, Slack or Telegram.
@@ -295,10 +295,10 @@ describe('filed again after a miss, with Gromzo back: the new request gets its c
   }
 })
 
-describe('a kind without a Gromzo card (data_delete, second_review): unchanged', () => {
+describe('a kind without a Gromzo card (second_review): unchanged', () => {
   it('a server-filed request on an install with Gromzo: today\'s Slack DM, no main-agent row', async () => {
     const a = db.createApproval({
-      id: `dd-${n++}`, agent_id: 'samu', category: 'data_delete', action_description: 'Egy sor törlése', action_payload: null,
+      id: `sr-${n++}`, agent_id: 'samu', category: 'second_review', action_description: 'Egy hívás', action_payload: null,
       timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: 'b'.repeat(64),
     })
     routes._notifyOwnerForTest(a, 'hu')

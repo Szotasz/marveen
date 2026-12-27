@@ -57,11 +57,18 @@
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
-//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
+//     and corepack (`corepack yarn@4 add x`; from a URL, or steered by a COREPACK_ variable, corepack itself is DENIED), one
+//     behind the other too; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
 //     (`pip {install,x}`, `npm $X x`, `echo install x | xargs npm`) is DENIED. So is what a workspace word hands
 //     on (`yarn workspace a add x`) and, for npx and the like, the word after an option they do not know. The list holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
 //     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
+//     ONE EXCEPTION without the list, pip only (card 588d9847, 2026-12-22): an upgrade of a package ALREADY installed in
+//     a venv, when all of it holds (the exact form: docs/download-exec-gate.md): the venv's pip written as a path, its
+//     site-packages holding each package with no direct_url.json, its own pip 26.2 or newer, `name==X.Y.Z`,
+//     `--only-binary=:all:`, `--no-deps`, `--uploaded-prior-to=P7D` or longer, the source rules above, no pip config
+//     file at all (the venv's own pip.conf too), no other argument, and the whole call has the shape of UPGRADE_CALL:
+//     the install opens it or follows one `cd <dir> &&`.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
 //     scratchpad, /tmp/claude-*): DENIED. A patch made with `git diff` in our own worktree passes.
 // (f) No recorded file may land where it is loaded or run without being named: shell startup files (~/.zshrc and
@@ -109,6 +116,8 @@
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies, and so does a decision that is not made within DECISION_DEADLINE_MS.
+// The upgrade exception of (d) believes the files on disk (a dist-info made by hand in an earlier call passes) and does
+// not ask that the new version be higher.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -116,7 +125,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, GROUP_BAR, shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, everyReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments, substitutionReading } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -165,8 +174,9 @@ function anyBelow(start, rest) {
 }
 
 const lc = (s) => String(s ?? '').toLowerCase()
-// The program a command word names. corepack installs yarn under a second name too, yarnpkg (its package.json, `bin`).
-const programName = (word) => lc(basename(word)).replace(/^yarnpkg$/, 'yarn')
+// The program a command word names. corepack installs yarn under a second name too, yarnpkg (its package.json, `bin`);
+// Homebrew's findutils installs the GNU xargs as gxargs.
+const programName = (word) => lc(basename(word)).replace(/^yarnpkg$/, 'yarn').replace(/^gxargs$/, 'xargs')
 const isPip = (c) => /^pip[0-9.]*$/.test(c)
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -430,7 +440,7 @@ const PNPM_VALUE = words('-C --dir -F --filter --loglevel --registry --package')
 const BUN_VALUE = words('--cwd --registry --omit -F --filter --cache-dir --backend --package')
 const PIP_VALUE = words(`-d --dest --destination-dir --destination-directory -w --wheel-dir -o --output -r --requirement -c --constraint -e --editable -i --index-url --extra-index-url -f --find-links -t
   --target --prefix --root --python -p -C --config-settings --abi --all-releases --build-constraint --cache-dir --cert
-  --client-cert --default-timeout --exists-action --group --implementation --keyring-provider --local-log --log --log-file
+  --client-cert --default-timeout --exclude-newer --exclude-newer-package --exists-action --group --implementation --keyring-provider --local-log --log --log-file
   --no-binary --only-binary --only-final --platform --progress-bar --proxy --pypi-url --python-version --refresh-package
   --report --requirements-from-script --resume-retries --retries --root-user-action --source --source-dir
   --source-directory --src --timeout --trusted-host --upgrade-strategy --uploaded-prior-to --use-deprecated --use-feature`)
@@ -512,7 +522,7 @@ export function npmConfigFiles(cwds, home) {
 }
 export function pipConfigFiles(cwds, home) {
   return [join(home, '.config', 'pip', 'pip.conf'), join(home, '.pip', 'pip.conf'), join(home, 'Library', 'Application Support', 'pip', 'pip.conf'),
-    '/etc/pip.conf', '/Library/Application Support/pip/pip.conf', join(home, '.config', 'uv', 'uv.toml'), '/etc/uv/uv.toml',
+    '/etc/pip.conf', '/etc/xdg/pip/pip.conf', '/Library/Application Support/pip/pip.conf', join(home, '.config', 'uv', 'uv.toml'), '/etc/uv/uv.toml',
     ...ancestors(cwds).flatMap((d) => [join(d, 'uv.toml'), join(d, 'pip.conf')])]
 }
 
@@ -637,6 +647,7 @@ function computedSubcommand(word, cmd, args) {
     if (py && (py.module ? COMPUTED.test(py.word) : LIST_WORD.test(py.word) && JUDGED_TOOL.test(py.word))) return py.word
     ;[cmd, args] = packageTool(cmd, args)
   }
+  if (cmd === 'corepack') return COMPUTED.test(args[0] ?? '') ? args[0] : null
   if (!valuesOf(cmd) || ['npx', 'uvx', 'bunx', 'pnpx'].includes(cmd)) return null
   return toolLines(cmd, args).map((line) => computedIn(cmd, line)).find((w) => w !== null) ?? null
 }
@@ -653,17 +664,101 @@ function computedIn(cmd, args) {
   return null
 }
 
+// The upgrade exception of (d): a name already installed in that venv, and not from a URL or a file, moves to one exact
+// version without the owner's list. Read from the command text and the files; whatever they do not settle stays denied.
+// Only the arguments pipUpgrade knows pass, so any other option (a target, a later override of the age or wheel option)
+// ends the exception.
+const PIP_EXACT = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)==\d+\.\d+\.\d+$/
+// a word the shell takes as written (no variable, substitution, glob, brace or `~`), and that does not climb
+const literal = (w) => typeof w === 'string' && !/[$`*?[\]{}~]/.test(w) && !w.split('/').includes('..')
+// The whole call has the shape the doc shows: one `cd`, the install, `2>&1`, a pipe into tail or head, `pip check` after it.
+// A list of harmless characters is not enough: `>&-word`, `>a> --no-deps` and `| cp -r x/. .venv` hold only plain ones.
+// No export or config write fits in it, and an assignment would have to stand before the command, where the install must
+// be the first word (p.ci === 0), so the steering checks have nothing to add. m[1]: the cd target.
+const W1 = '[A-Za-z0-9._/:=@+-]+'
+const UPGRADE_CALL = new RegExp(`^(?:cd (?!-)(${W1}) && )?${W1}(?: +${W1})*(?: 2>&1)?(?: \\| (?:tail|head)(?: +${W1})*)?(?: && (?:[A-Za-z0-9._/:=@+-]*/)?pip[0-9.]* check)?$`)
+const distName = (n) => lc(n).replace(/[-_.]+/g, '-')
+
+// -> the venv this pip installs into and what its site-packages holds, or null when the files do not settle it: no
+// pyvenv.cfg, the pip script of another venv (copied or linked), two pythons.
+function venvOf(word, dir) {
+  if (!literal(word) || !word.includes('/')) return null
+  const file = resolve(dir, word)
+  const root = dirname(dirname(file))
+  try {
+    const real = realpathSync(root)
+    if (!existsSync(join(root, 'pyvenv.cfg'))) return null
+    // its first line names the interpreter; pip writes a path too long for one, or one with a blank, behind `/bin/sh` and `exec`
+    const head = readFileSync(file, 'utf8')
+    if (![root, real].some((r) => ['#!', "#!/bin/sh\n'''exec' ", "#!/bin/sh\n'''exec' \""].some((start) => head.startsWith(`${start}${r}/bin/python`)))) return null
+    const sites = readdirSync(join(root, 'lib')).map((n) => join(root, 'lib', n, 'site-packages')).filter((d) => existsSync(d))
+    if (sites.length !== 1) return null
+    const dists = readdirSync(sites[0]).filter((n) => n.endsWith('.dist-info')).map((n) => {
+      const base = n.slice(0, -'.dist-info'.length)
+      const at = base.lastIndexOf('-')
+      return { name: distName(base.slice(0, at)), version: base.slice(at + 1), dir: join(sites[0], n) }
+    })
+    return { root, dists }
+  } catch { return null }
+}
+
+function pipUpgrade(pipArgs, venv, ctx) {
+  if (pipArgs[0] !== 'install') return false
+  let wheels = false; let noDeps = false; let aged = false
+  const names = []
+  for (const a of pipArgs.slice(1)) {
+    if (a === '--only-binary=:all:') wheels = true
+    else if (a === '--no-deps') noDeps = true
+    else if (Number(/^--uploaded-prior-to=P(\d+)D$/.exec(a)?.[1]) >= 7) aged = true
+    else {
+      const name = PIP_EXACT.exec(a)?.[1]
+      if (!name) return false
+      names.push(distName(name))
+    }
+  }
+  if (!wheels || !noDeps || !aged || !names.length) return false
+  const pip = venv.dists.filter((d) => d.name === 'pip')
+  if (pip.length !== 1) return false
+  const [major, minor] = pip[0].version.split('.').map(Number)
+  if (!(major > 26 || (major === 26 && minor >= 2))) {
+    ctx.why = `the venv's pip is ${pip[0].version}, and pip older than 26.2 does not know --uploaded-prior-to`
+    return false
+  }
+  // a direct_url.json marks an install from a URL, a VCS or a local file: the index's name may be another project
+  return names.every((n) => {
+    const found = venv.dists.filter((d) => d.name === n)
+    return found.length > 0 && found.every((d) => !existsSync(join(d.dir, 'direct_url.json')))
+  })
+}
+
 // -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
-// home }; the steering checks run only when a name passes because it is on the owner's list.
+// home, exists: existsSync for the config files (tests replace the machine's own), segment: { word, dir } of a command
+// the upgrade exception may apply to, or null }; it sets ctx.why when the exception fails for a reason the denial has to
+// name. The steering checks run only when a name would pass.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
+  const [first] = args
   ;[cmd, args] = packageTool(cmd, args)
   // the args as they are too: the second reading only adds
   const all = cmd === 'npm' || cmd === 'npx' ? [args, npmArgs(args)].filter((l, k) => !k || l.some((a, i) => a !== args[i])) : [args]
   for (const r of verbsOf(cmd) ? all.flatMap((l) => toolLines(cmd, l)).flatMap((line) => readings(line, valuesOf(cmd), verbsOf(cmd))) : all) {
-    const pkg = packageIn(cmd, r, cwds, allowed, env, ctx)
+    // the upgrade exception takes the call as written. Not `python -m pip`: it imports from the working directory first, so
+    // a file there may run in place of pip or of any module pip loads
+    const pkg = packageIn(cmd, r, cwds, allowed, env, r[0] === first ? ctx : { ...ctx, segment: null })
     if (pkg !== null) return pkg
   }
   return null
+}
+const COREPACK_FETCH = new Set(['use', 'up', 'prepare', 'pack', 'install'])
+// where corepack takes a package manager from, and whether it checks its signature. yarn and pnpm are corepack itself after
+// `corepack enable`. The variables may stand in the .corepack.env of the project too, or be written there by the command.
+const COREPACK_STEER_ENV = /^COREPACK_(?:NPM_REGISTRY|INTEGRITY_KEYS|ENV_FILE|HOME|ENABLE_UNSAFE_CUSTOM_URLS)=/
+const COREPACK_ENV_LINE = /^\s*(?:export\s+)?COREPACK_(?:NPM_REGISTRY|INTEGRITY_KEYS|ENABLE_UNSAFE_CUSTOM_URLS)\s*=/m
+const setsCorepackEnv = (p) => [...(p.bare ? p.env : []), ...(['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd) ? p.args : [])]
+  .find((w) => COREPACK_STEER_ENV.test(w)) ?? [...p.outs, ...(writerDests(p) ?? [])].find((w) => w !== null && basename(String(w)) === '.corepack.env')
+function corepackSteered(cmd, args, cwds, env, ctx) {
+  if (!['corepack', 'yarn', 'pnpm', 'pnpx'].includes(cmd)) return null
+  if (cmd === 'corepack' && (!args[0] || args[0].startsWith('-') || ['enable', 'disable', 'cache'].includes(args[0]))) return null
+  return env.find((w) => COREPACK_STEER_ENV.test(w)) ?? ctx.corepackEnv ?? configFileSteers(ancestors(cwds).map((d) => join(d, '.corepack.env')), COREPACK_ENV_LINE)
 }
 function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const home = ctx.home ?? homedir()
@@ -677,10 +772,15 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const values = valuesOf(cmd)
   // the word after these is a subcommand too, with options of its own before it
   if (cmd === 'yarn' && args[0] === 'global') return unlockedPackage('yarn', args.slice(1), cwds, allowed, env, ctx)
-  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
+  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, { ...ctx, segment: null, uv: true })
   if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, npmOk)
+  const steered = corepackSteered(cmd, args, cwds, env, ctx)
+  if (steered) return steered
+  // corepack fetches a program from a URL and runs it (`corepack x@https://...`), or keeps it for later (`corepack use`);
+  // the address may come from a variable or from the input of xargs
+  if (cmd === 'corepack') return (COREPACK_FETCH.has(args[0]) ? args : args.slice(0, 1)).find((a) => /^[^@]*@.*:/s.test(a) || COMPUTED.test(a)) ?? null
   // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
   // after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`, `bun --bun x x`)
   let execArgs = null
@@ -757,6 +857,12 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
       if (pipIndexArg(a) || (!ctx.uv && beginsOne(a, [...PIP_INDEX])) || /^--(?!proxy=)[\w-]+=.*:\/\//.test(a)) return a
     }
     if (env.some((w) => REGISTRY_ENV.test(w))) return env.find((w) => REGISTRY_ENV.test(w))
+    if (ctx.segment) {
+      const venv = venvOf(ctx.segment.word, ctx.segment.dir)
+      // Any config file ends the exception, the venv's own too: pip reads more spellings (`index_url`, `index-url:`,
+      // `requirement =`) than the line patterns above
+      if (venv && pipUpgrade(args, venv, ctx) && !pipConfigFiles([venv.root], home).some(ctx.exists ?? existsSync)) return null
+    }
     return pos.slice(1).find((p) => !pipOk(p)) ?? null
   }
   // `uv add <pkg>` adds a new dependency; `uv run --with <pkg>` installs one for the run (Samu B6)
@@ -1474,8 +1580,32 @@ function envClosedText(words) {
   return null
 }
 
+// The keywords a subshell or an assignment may follow; coproc takes a name before a compound command.
+const PLAIN_KEYWORD = String.raw`(?:time|-p|!|if|elif|then|else|while|until|do|\{|coproc)(?=[\s(])`
+const KEYWORD = String.raw`(?:coproc\s+(?!${PLAIN_KEYWORD})\w+(?=[\s(])|${PLAIN_KEYWORD})`
+// `time (npx pkg)`, `coproc n (npx pkg)`: the parenthesis opens a subshell there as well, so it is a word of its own.
+const KEYWORD_SUBSHELL = new RegExp(String.raw`^([\s(]*)(${KEYWORD}(?:[\s(]|${KEYWORD})*)`)
+// `a=(x y) npx pkg`: bash runs the command behind an array literal. The segment is cut there, on its text: the words
+// have lost the quotes that tell `a=("x)" y) npx pkg` where the literal ends. A literal over several lines leaves its last
+// line, `y) npx pkg`.
+const TEXT_CHAR = String.raw`(?:[^\s'"\\()]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")`
+const ASSIGN_HEAD_TEXT = String.raw`[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=`
+// The lookahead leaves one way to read `2>&1`: with two, a row of them doubles the time at each one.
+const REDIRECTION = String.raw`\d*[<>]{1,3}[&|]?(?![<>&|])\s*${TEXT_CHAR}+(?=\s)`
+const ARRAY_THEN_COMMAND = new RegExp(
+  String.raw`^(?:(?:[\s(]|${KEYWORD}|${REDIRECTION}|${ASSIGN_HEAD_TEXT}${TEXT_CHAR}*(?=\s))*${ASSIGN_HEAD_TEXT}\((?:\s|${TEXT_CHAR})*\)\s+(?=\S)`
+  + String.raw`|(?:\s|${TEXT_CHAR})*\)\s+(?=\S))`)
+function cutArrayLiterals(seg) {
+  const out = []
+  for (let m; (m = ARRAY_THEN_COMMAND.exec(seg.own)); seg = { ...seg, own: seg.own.slice(m[0].length) }) {
+    out.push({ own: m[0], bodies: [], sep: ';' })
+  }
+  return [...out, seg]
+}
+
 // A segment's words, split into argument words and redirection targets.
 function segmentParts(seg) {
+  seg = seg.replace(KEYWORD_SUBSHELL, (m, lead, keywords) => lead + keywords.replaceAll('(', ' ( '))
   let words
   let dynFlags
   let globs
@@ -1757,6 +1887,7 @@ function textsOf(command, cmdVars = null) {
     if (seen.has(key)) continue
     seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
+    if (depth > 0 && !arith) for (const r of heredocReadings(text)) queue.push({ text: r, depth, zsh })
     const lift = liftSubstitutions(text)
     lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
@@ -1769,9 +1900,9 @@ function textsOf(command, cmdVars = null) {
     }
     const read = caseBranches(zsh ? markGroupBars(lift.stripped) : lift.stripped, hereAt)
     const quoted = shellSegments(read)
-    const segs = quoted
+    const segs = (quoted
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
-      : splitSegments(read).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
+      : splitSegments(read).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))).flatMap(cutArrayLiterals)
     // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
     // reads that body only when it is fed to zsh, and then it is judged as a text of its own. Samu F13b: the bodies
     // are where liftSubstitutions found them (the stripped text keeps the offsets), and a `name() {` inside quotes
@@ -1799,6 +1930,11 @@ function textsOf(command, cmdVars = null) {
       const wordsZsh = shellOf !== undefined ? hands
         : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (['eval', 'trap', 'emulate'].includes(p.cmd) ? zsh : true))
       if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
+      // a shell behind a wrapper that find starts (`find -exec xargs sh -c '<text>'`); xargs itself takes no text
+      for (const q of p.cmd === 'find' ? innerCommands(p) : []) {
+        if (q.cmd === 'xargs' || !SHELL_TEXT_CMDS.has(q.cmd)) continue
+        for (const w of q.args) if (/\s/.test(w) && w !== XARGS_INPUT) queue.push({ text: w, depth: depth + 1, zsh: true })
+      }
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
         // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
@@ -2190,30 +2326,51 @@ function setsSteeringEnv(p) {
   return false
 }
 
+// xargs, BSD and GNU: the short options whose value may be the next word; -e, -i and -l take one only joined to them. The
+// long ones of GNU take theirs as the next word too, and any start of the name will do (`--max-a 1`); --eof, --replace and
+// --max-lines only behind a `=`.
+const XARGS_SHORT = /^-[^-adEIJLnPRSseil]*[adEIJLnPRSs]$/
+const XARGS_INPUT = '<xargs input>'
+const XARGS_LONG = ['--arg-file', '--delimiter', '--max-args', '--max-chars', '--max-procs', '--process-slot-var']
+const xargsTakesNext = (w) => XARGS_SHORT.test(w) || (w.startsWith('--') && w.length > 2 && XARGS_LONG.some((o) => o.startsWith(w)))
 // The command a wrapper starts: `xargs <cmd>`, `find -exec <cmd> ;`, `corepack <pm>` (Samu N4)
-const XARGS_VALUE = new Set(['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--max-args',
-  '--max-procs', '--delimiter', '--replace', '--max-lines', '--max-chars', '--eof'])
-function innerCommands(p) {
+// and the ones that one starts in turn (`xargs corepack yarn@4 add`). A find below a find is not followed: the first one
+// already looks through all the words, and the time would double with each.
+function innerCommands(outer) {
   const out = []
-  const as = (words) => {
-    if (!words.length) return
-    const ci = commandIndexEnv(words)
-    if (words[ci] !== undefined) out.push({ cmd: programName(words[ci]), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w)) })
-  }
-  if (p.cmd === 'xargs' || p.cmd === 'parallel') {
-    let k = 0
-    while (k < p.args.length && p.args[k].startsWith('-')) k += XARGS_VALUE.has(p.args[k]) ? 2 : 1
-    // xargs appends what it reads: `echo <pkg> | xargs npx -y` names the package only on stdin
-    as([...p.args.slice(k), '<xargs input>'])
-  }
-  if (p.cmd === 'find') {
-    for (let k = 0; k < p.args.length; k++) {
-      if (!['-exec', '-execdir', '-ok', '-okdir'].includes(p.args[k])) continue
-      const end = p.args.findIndex((x, j) => j > k && (x === ';' || x === '\\;' || x === '+'))
-      as(p.args.slice(k + 1, end === -1 ? undefined : end))
+  const todo = [{ p: outer, belowFind: false }]
+  for (const { p, belowFind } of todo) {
+    const below = belowFind || p.cmd === 'find'
+    const as = (words) => {
+      if (!words.length) return
+      const ci = commandIndexEnv(words)
+      if (words[ci] === undefined) return
+      const q = { cmd: programName(words[ci]), args: words.slice(ci + 1), env: [...(p.env ?? []), ...words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))] }
+      out.push(q)
+      if (q.cmd !== 'find' || !below) todo.push({ p: q, belowFind: below })
     }
+    if (p.cmd === 'xargs' || p.cmd === 'parallel') {
+      let k = 0
+      while (k < p.args.length && p.args[k].startsWith('-')) k += xargsTakesNext(p.args[k]) ? 2 : 1
+      // xargs appends what it reads: `echo <pkg> | xargs npx -y` names the package only on stdin
+      as([...p.args.slice(k), XARGS_INPUT])
+    }
+    if (p.cmd === 'find') {
+      const isEnd = (w) => w === ';' || w === '\\;' || w === '+'
+      let started = false
+      let fed = false // by an xargs in between: `find -exec xargs find -exec npm i`
+      for (let k = 0; k < p.args.length; k++) {
+        if (isEnd(p.args[k])) started = fed = false
+        else if (started && ['xargs', 'parallel'].includes(programName(p.args[k]))) fed = true
+        if (!['-exec', '-execdir', '-ok', '-okdir'].includes(p.args[k])) continue
+        started = true
+        const end = p.args.findIndex((x, j) => j > k && isEnd(x))
+        as([...p.args.slice(k + 1, end === -1 ? undefined : end), ...(fed ? [XARGS_INPUT] : [])])
+      }
+    }
+    // `corepack yarn@4 add x` runs that version of yarn
+    if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as([p.args[0].replace(/@.*/s, ''), ...p.args.slice(1)])
   }
-  if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as(p.args)
   return out
 }
 
@@ -2245,10 +2402,19 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  */
 export function decide(command, cwd, opts = {}) {
   listings.clear()
-  const cut = closedFdReading(command) // a deny in this reading denies too
-  if (cut != null) { const r = decide(cut, cwd, opts); if (!r.allow) return r }
-  return bothCaseReadings(() => decideReadings(command, cwd, opts), (r) => !r.allow)
+  const judge = (text) => bothCaseReadings(() => decideReadings(text, cwd, opts), (r) => !r.allow)
+  // a deny in any of these readings denies too, and what one of them records is recorded
+  let seen = null
+  for (const text of everyReading(command, shellReadings)) {
+    const r = judge(text)
+    if (!r.allow) return r
+    seen = seen ? bothRecords(seen, r) : r
+  }
+  const own = judge(command)
+  return own.allow && seen ? bothRecords(own, seen) : own
 }
+// The second readings this gate takes (it joins continuations itself).
+const shellReadings = (c) => [oddBlankReading(c), closedFdReading(c), coprocReading(c), substitutionReading(c), ...heredocReadings(c)].filter((r) => r != null)
 function decideReadings(command, cwd, opts) {
   const asWritten = decideByValue(command, cwd, opts)
   const named = typeof command === 'string' ? cwdByName(command) : command
@@ -2462,6 +2628,10 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const configWrite = segs.some(writesPkgConfig)
   // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
   const envSteered = segs.some(setsSteeringEnv)
+  const corepackEnv = segs.map(setsCorepackEnv).find(Boolean)
+  // Where the install of an upgrade call runs. A `..` in the cd target is out: the shell climbs from its logical directory
+  const upgrade = UPGRADE_CALL.exec(command)
+  const upgradeDir = upgrade && literal(upgrade[1] ?? '') ? resolve(here, upgrade[1] ?? '') : null
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
@@ -2470,9 +2640,12 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
       if (sub !== null) {
         return deny(`\`${sub.slice(0, 120)}\` stands where a package tool's command or subcommand is read, and its value is computed (a brace list, a variable, a substitution, a glob or piped input), so the gate cannot tell whether it installs a package. Write the subcommand out: \`npm run $X\`, \`pip show $X\`.`)
       }
-      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered })
+      // the command is the segment's first word: a wrapper or an assignment before it (`env -C`, `HOME=x`) ends the exception
+      const segment = upgradeDir !== null && q === p && p.ci === 0 ? { word: p.words[0], dir: upgradeDir } : null
+      const ctx = { home, exists: opts.exists, configWrite, envSteered, corepackEnv, segment }
+      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, ctx)
       if (pkg !== null) {
-        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.${ctx.why ? ` The upgrade exception does not apply: ${ctx.why}.` : ''}`)
       }
     }
     // (e) a patch from a received place

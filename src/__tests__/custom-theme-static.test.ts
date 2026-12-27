@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, linkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { tryHandleStatic, CUSTOM_THEME_MAX_BYTES } from '../web/routes/static.js'
+import { tryHandleStatic, CUSTOM_THEME_MARKER, CUSTOM_THEME_MAX_BYTES } from '../web/routes/static.js'
 
 // CUSTOMTHEMERACE1204: the theme is off unless .env turns it on (config.DASHBOARD_CUSTOM_THEME, read at boot);
 // these tests drive the flag.
@@ -29,7 +29,8 @@ const INDEX = [
   '</html>',
 ].join('\n')
 
-const THEME = '[data-theme="custom"] { --theme-base: dark; --bg: #000000; }\n'
+const THEME_BLOCK = '[data-theme="custom"] { --theme-base: dark; --bg: #000000; }\n'
+const THEME = `${CUSTOM_THEME_MARKER}\n${THEME_BLOCK}`
 
 let root: string
 let webDir: string
@@ -165,8 +166,9 @@ describe('no path parameter, no traversal', () => {
 })
 
 describe('only a regular, bounded file counts', () => {
-  it('a symlink at the fixed path is ignored (404, not linked)', async () => {
-    symlinkSync(join(root, 'other.css'), join(storeDir, 'custom-theme.css'))
+  it('a symlink at the fixed path is ignored (404, not linked), even to a valid theme', async () => {
+    writeFileSync(join(root, 'elsewhere.css'), THEME)
+    symlinkSync(join(root, 'elsewhere.css'), join(storeDir, 'custom-theme.css'))
     expect((await get('/custom-theme.css')).status).toBe(404)
     expect((await get('/')).body).not.toContain('custom-theme')
   })
@@ -197,7 +199,7 @@ describe('only a regular, bounded file counts', () => {
   })
 
   it('a file over the size cap is ignored', async () => {
-    writeFileSync(join(storeDir, 'custom-theme.css'), 'a'.repeat(CUSTOM_THEME_MAX_BYTES + 1))
+    writeFileSync(join(storeDir, 'custom-theme.css'), THEME.padEnd(CUSTOM_THEME_MAX_BYTES + 1))
     expect((await get('/custom-theme.css')).status).toBe(404)
     expect((await get('/')).body).not.toContain('custom-theme')
   })
@@ -209,15 +211,43 @@ describe('only a regular, bounded file counts', () => {
   })
 })
 
+// CUSTOMTHEMERACE1204: the content decides. The path and link checks all pass here, which is the state a
+// swap race fakes, so these need no timing.
+describe('only a file that starts with the marker counts', () => {
+  const refused: Array<[string, string]> = [
+    ['another file', 'TOP-SECRET-VALUE\n'],
+    ['a theme without the marker', THEME_BLOCK],
+    ['a BOM before the marker', `\uFEFF${THEME}`],
+    ['a space before the marker', ` ${THEME}`],
+    ['an empty line before the marker', `\n${THEME}`],
+    ['the marker further down', `TOP-SECRET-VALUE\n${THEME}`],
+    ['a cut-off marker', CUSTOM_THEME_MARKER.slice(0, -1)],
+  ]
+  it.each(refused)('%s is ignored: 404, empty body, no trace in index.html', async (_name, content) => {
+    const plain = await get('/')
+    writeFileSync(join(storeDir, 'custom-theme.css'), content)
+    const css = await get('/custom-theme.css')
+    expect(css.status).toBe(404)
+    expect(css.body).toBe('')
+    expect(css.headers).toEqual({})
+    const index = await get('/')
+    expect(index.body).toBe(plain.body)
+    expect(index.headers.ETag).toBe(plain.headers.ETag)
+  })
+})
+
 describe('swap race: a hard link renamed over the path and back', () => {
   // Security review on #3283 (head 5fe846cc): a second process keeps renaming a
   // hard link to a secret over the theme path and a benign file back over it. The
   // open can land on the secret while it has two names, and the benign rename drops
-  // it back to nlink === 1 before the fstat; only the post-read check (the path still
-  // names this inode, and it is still its only name) closes that.
-  // CUSTOMTHEMERACE1204: run with the theme off, the shipped default: nothing at the path is served.
-  it('never serves the secret while the path is being swapped (the theme off, the default)', async () => {
-    themeFlag.on = false
+  // it back to nlink === 1 before the fstat. The marker check on the body
+  // is what refuses it (CUSTOMTHEMERACE1204). This run depends on timing, so it only adds
+  // to the tests above and to custom-theme-content-check.test.ts.
+  it.each([
+    ['off, the default', false],
+    ['on', true],
+  ])('never serves the secret while the path is being swapped (the theme %s)', async (_name, on) => {
+    themeFlag.on = on
     const secret = join(root, 'secret.txt')
     writeFileSync(secret, 'TOP-SECRET-VALUE\n')
     writeFileSync(join(storeDir, 'custom-theme.css'), THEME)
@@ -251,7 +281,7 @@ describe('swap race: a hard link renamed over the path and back', () => {
     }
     await done
     expect(answers).toBeGreaterThan(1000)
-    expect(served).toBe(0)
+    if (!on) expect(served).toBe(0)
     expect(leaks).toBe(0)
   }, 20_000)
 })

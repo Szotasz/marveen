@@ -87,7 +87,10 @@ leads to (a relay agent could otherwise replace it from its sandbox). Any agent 
 (a full-access Codex agent, a Claude agent) can replace a file the dashboard user can write, so choose a binary
 the dashboard user cannot write.
 
-**Behavior change for identity overrides users:** `.codex-overrides` now requires
+**Behavior change for identity overrides users:** the overrides file is now
+`store/codex-launch/<name>.overrides`, written by the dashboard at every start. A
+`.codex-overrides` file in the agent's folder is not read any more, and a start
+removes it. The file requires
 nonempty `key=value` lines with a nonempty value and keys containing only letters,
 digits, `_`, `.`, `/` or `-`. Blank lines are skipped; control characters and
 malformed lines refuse launch. Empty files also refuse launch. Prior overrides

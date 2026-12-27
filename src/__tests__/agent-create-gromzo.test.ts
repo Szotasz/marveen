@@ -9,6 +9,7 @@ import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
+import { renderDriveFolderAllow, type DriveFolderSpec } from '../web/drive-folder-allow-spec.js'
 import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END, SUPERSEDED_GATE_BLOCK } from '../web/permission-change-spec.js'
 import { _setGateRendererForTest, type GateRenderResult } from '../web/gate-block-render.js'
 import { getDecision, postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
@@ -282,6 +283,12 @@ describe('the mxd kind: never the reserved agent_ prefix', () => {
       ;(GROMZO_KINDS as Record<string, typeof saved>).agent_create = saved
     }
   })
+  it('mxd has no room (full), a request the dashboard can decide: sent there, as at any other refusal', async () => {
+    const f = fake((r) => (r.verb === 'decision_post' ? { ok: false, error: 'full' } : ready(r)))
+    expect(await postAgentCreateToGromzo(request(), 'hu', f.deps)).toBe('refused')
+    expect(f.alerts).toHaveLength(1)
+    expect(f.alerts[0].endsWith('A dashboardon dönthető el.')).toBe(true)
+  })
   it('mxd refuses the post: no row, and the main agent is alerted once with the id and the refusal code', async () => {
     const a = request()
     const f = fake((r) => (r.verb === 'decision_post' ? { ok: false, error: 'bad_kind' } : ready(r)))
@@ -360,6 +367,31 @@ describe('voice_action on the owner\'s Gromzo app', () => {
     const f = fake(() => ({ ok: false, error: 'x' }))
     expect(sweepGromzoConsumingOnStart(f.deps)).toEqual([v.id])
     expect(f.alerts[0].startsWith('[voice_action]')).toBe(true)
+  })
+})
+
+// DRIVELISTLEVETEL1224: a removal goes out under its own title; an addition keeps the category's.
+describe('drive_folder_allow on the owner\'s Gromzo app', () => {
+  const ID = '1Month01Folder_-x'
+  it.each([
+    ['Mappa levétele a Drive-listáról', 'Take a folder off a Drive list', { op: 'remove', list: 'target', rows: [{ key: ID, name: 'november' }], list_sha256: 'a'.repeat(64), requested_by: 'marveen' }],
+    ['Drive-lista bővítése', 'Extend a Drive list', { list: 'target', folders: [{ id: ID, name: 'november' }], requested_by: 'marveen' }],
+  ] as Array<[string, string, DriveFolderSpec]>)('posted as "%s"', async (hu, en, spec) => {
+    const id = `dfa-gromzo-${String(n++).padStart(4, '0')}`
+    const json = canonicalJson(spec)
+    const a = createApproval({ id, agent_id: 'marveen', category: 'drive_folder_allow', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(json) })
+    getDb().prepare('INSERT INTO drive_folder_allow_specs (approval_id, list_kind, spec_json, content_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, spec.list, json, sha(json), 'marveen', Math.floor(Date.now() / 1000))
+    // GROMZOWATCHROT1224: no room at mxd: a Gromzo-only request cannot be approved anywhere until there is
+    const full = fake((r) => (r.verb === 'decision_post' ? { ok: false, error: 'full' } : ready(r)))
+    expect(await postApprovalToGromzo(a, 'hu', full.deps)).toBe('refused')
+    expect(full.alerts).toEqual([expect.stringContaining('amíg nem szabadul fel, ez a kérés sehol nem hagyható jóvá')])
+    for (const [lang, title] of [['hu', hu], ['en', en]] as const) {
+      const f = fake(ready)
+      expect(await postApprovalToGromzo(a, lang, f.deps)).toBe('posted')
+      const fields = f.calls.find((c) => c.verb === 'decision_post')!.fields as Record<string, string>
+      expect(fields.title).toBe(title)
+      expect(fields.body.startsWith(renderDriveFolderAllow(spec, sha(json), lang))).toBe(true)
+    }
   })
 })
 
@@ -1071,11 +1103,13 @@ describe('a Gromzo row and its request\'s time', () => {
       expect(f.calls).toEqual([{ verb: 'decision_post', id: 'row-00000001', row: 'approval', kind: 'create_agent', fields: { title: 't' }, expires_in: good }])
     }
   })
-  it('probeDecisionsAccepts: unknown_verb and an unreachable mxd never take expires_in', async () => {
-    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_verb', accepts: ['expires_in'] })).deps.call)).toEqual({ cap: 'old_mxd', expiresIn: false })
-    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unavailable', accepts: ['expires_in'] })).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false })
-    expect(await probeDecisionsAccepts(fake(() => new Error('timeout')).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false })
-    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_id', accepts: 'expires_in' })).deps.call)).toEqual({ cap: 'ready', expiresIn: false })
+  it('probeDecisionsAccepts: unknown_verb and an unreachable mxd never take expires_in or detail', async () => {
+    const both = ['expires_in', 'detail']
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_verb', accepts: both })).deps.call)).toEqual({ cap: 'old_mxd', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unavailable', accepts: both })).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => new Error('timeout')).deps.call)).toEqual({ cap: 'unavailable', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_id', accepts: 'expires_in detail' })).deps.call)).toEqual({ cap: 'ready', expiresIn: false, detail: false })
+    expect(await probeDecisionsAccepts(fake(() => ({ ok: false, error: 'unknown_id', accepts: ['detail'] })).deps.call)).toEqual({ cap: 'ready', expiresIn: false, detail: true })
   })
   it('a live request\'s unknown_id stays a read error, never closes the row', async () => {
     const a = withLife(request(), 3600)

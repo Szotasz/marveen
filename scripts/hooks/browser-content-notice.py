@@ -170,7 +170,13 @@ INSTRUCTION_PATTERNS = [
 # GWSENVELOPE1207: the google-workspace server (manage_email, manage_drive, manage_docs ...) is the same private text.
 # ENVSUFFIX1215: a second account of the mail, calendar or Drive server is wired under a suffixed name
 # (gmail-erik, google-drive-maslenaptar); its text is just as private.
-PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+)__")
+PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+"
+    r"|(?:claude_ai_)?[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*)__"
+    # CONNENVELOPE1224: connectors.hu tools carry the connector in their own name, whatever the server is called. Same lists as
+    # CONNECTORS_HU_TOOL_PREFIXES and CONNECTORS_HU_NAV_TOOLS in src/web/agent-scaffold.ts.
+    r"|^mcp__.+__(?:google_workspace|icloud_mail|icloud_calendar|microsoft|minicrm|pipedrive|billingo|szamlazz_hu|unas|wise)_"
+    r"|^mcp__.+__nav_(?:query_taxpayer|query_invoice_data|query_invoice_digest|query_invoice_check|query_invoice_chain_digest"
+    r"|query_transaction_status|query_transaction_list|manage_invoice|manage_annulment)$")
 # The browser servers among them: their page text gets the generic label, not the mail one.
 BROWSER_RX = re.compile(r"^mcp__(playwright|Claude_Browser|claude-in-chrome)__")
 EXCERPT_CHARS = 200

@@ -21,7 +21,13 @@
    The real lock is a server-side mark on the row (HMACINBOUND1125); this rule is the text brake below.
 2. a file-level write of `store/claudeclaw.db` (and its `-wal`, `-shm`, `-journal`), an output option of `git`, `sort`,
    `curl`, `wget` or `base64` that names it included, a writer behind a wrapper (`timeout`, `nice`, `env`, `xargs`,
-   `arch`, ...) or an assignment, and the file a wrapper itself writes (`time -o`, `script`);
+   `arch`, `lockf`, ...) or an assignment, the text a wrapper hands to a shell included (`watch`, `flock -c`), with the code
+   that text hands to a further shell (`sh -c`, `eval`, a here-string), the words a shell's text takes by position
+   (`$1`, `"$@"` behind `sh -c`, `bash -s`, `su -c`, `set --`, and GNU parallel's `:::`) put in their places (a word the
+   command does not spell out is not known here), the file a wrapper itself writes (`time -o`,
+   `script`), and `find` with `-delete` or an option that writes a file (`-fprint`, `-fls`, ...); more than 200 words behind
+   a wrapper whose options the gate does not list (`flock`, `strace`, ...) are not read, the line is denied. The same
+   wrappers and texts are looked through for a program that changes a directory holding a protected path (rule 3);
 3. a write of this install's gate wiring and autonomy levels: `.claude/settings.json`, `.claude/settings.local.json`,
    `scripts/hooks/`, `scripts/self-pace-gate.mjs`, `store/autonomy-config.json`, the main
    checkout's `.git/config`, `.git/packed-refs`, `.git/refs/remotes/`, `.git/hooks/`, and the user's `~/.gitconfig` and
@@ -80,12 +86,13 @@ when every segment is a plain reader, a `sed -i` of substitutions and deletes on
 node on a script file that nothing is fed to (GATENARROW1222): `sed -i 's|a .*|b|' note.md; bash scripts/x.sh note.md`.
 What that script does with the note is the limit of any script file. A reader behind `timeout`, `nice` or `flock` is read
 as that reader; the lock file is a write, and `flock LOCK -c CODE` a shell.
+A `file:` address is read as one word: its path, without the query, the fragment and the host, is judged as the plain path is.
 A value written onto its short option (`sort -o<path>`) is read as that path. Where the quoting does not resolve, a
 directory-changing command in a quoted substitution is judged by the folder its variable holds.
 The same list holds the instruction surfaces a session loads at its start (INSTRSURFACE1118): the CLAUDE.md,
 CLAUDE.local.md and .claude/CLAUDE.md files and the .claude/{rules,skills,commands,agents,output-styles} trees of
-the install root and of each ancestor of it the user may write, ~/.claude/CLAUDE.md and
-~/.claude/{rules,commands,output-styles}, and every OTHER agent's, its .claude-config files included. The caller's
+the install root and of each ancestor of it the user may write, the install root's SHARED_RULES.md, ~/.claude/CLAUDE.md
+and ~/.claude/{rules,commands,output-styles}, and every OTHER agent's, its .claude-config files included. The caller's
 own agent directory stays free: an agent writes its own skills, rules and CLAUDE.md, and proposes a shared skill
 through the skill proposal. The caller is read from CLAUDE_PROJECT_DIR; without it every agent directory counts as
 another's.

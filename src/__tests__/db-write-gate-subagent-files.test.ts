@@ -87,7 +87,7 @@ it('the sub-agent list is exactly the plan\'s: the root .env, five store files, 
       ...SERVED_STORE_IMAGES.map((f) => `store/${f}`),
       // INSTRSURFACE1118: the instruction surfaces of the root, ~/.claude and every OTHER agent (the ancestors of the
       // root are added per root in installTargets)
-      ...INSTRUCTION_SURFACES, ...['CLAUDE.md', 'rules', 'commands', 'output-styles'].map((f) => `~/.claude/${f}`),
+      ...INSTRUCTION_SURFACES, 'SHARED_RULES.md', ...['CLAUDE.md', 'rules', 'commands', 'output-styles'].map((f) => `~/.claude/${f}`),
       ...[...INSTRUCTION_SURFACES, '.claude-config/CLAUDE.md', ...['rules', 'commands', 'output-styles'].map((d) => `.claude-config/${d}`)]
         .map((f) => `agents/*/${f}`),
       // APIHELPERRECEIPT1216: the temp file an atomic write of a CLAUDE.md renames from

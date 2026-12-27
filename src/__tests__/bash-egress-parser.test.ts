@@ -2240,3 +2240,20 @@ describe('a case inside a command substitution (GHCOMMENTMALWAREFU1220 F21)', ()
     for (const cmd of TEXT) expect({ cmd, deny: classify(cmd).deny }).toEqual({ cmd, deny: false })
   })
 })
+
+describe('the command behind coproc and behind a subscript (GATEASSIGNFORMS1222)', () => {
+  const U = 'https://example.com/x'
+  // bash takes the word after coproc for a name when a compound command follows, zsh runs it: either reading denies
+  it.each(['if', 'case', 'select', 'for', 'until', 'while', '{', '[['])('coproc curl %s: zsh runs curl', (word) => {
+    for (const tool of ['curl', 'wget']) expect(classify(`coproc ${tool} ${word} ${U}`).deny, tool).toBe(true)
+  })
+  it.each([`time coproc curl if ${U}`, `zsh -c 'coproc curl if ${U}'`, `coproc \\\ncurl if ${U}`, `coproc N { curl ${U}; }`, `coproc N if curl ${U}; then :; fi`,
+    // a glob whose bracket is closed is the command word, no subscript of several words
+    `cur[l] ${U} b]=1`, `wge[t] ${U} b]=1`, `cur[[l] ${U} b]=1`, `cur[a-l] ${U} b]+=1`,
+    `X[1 + 2]=1 curl ${U}`, `X[1 + 2]+=1 curl ${U}`])('denied: %s', (cmd) => {
+    expect(classify(cmd).deny).toBe(true)
+  })
+  it.each(['coproc N { echo a; }', 'X[1 + 2]=1 ls', 'grep -rn coproc src', 'coproc curl http://localhost:3420/api/x', `git commit -m "coproc curl if ${U}"`])('passes: %s', (cmd) => {
+    expect(classify(cmd).deny).toBe(false)
+  })
+})

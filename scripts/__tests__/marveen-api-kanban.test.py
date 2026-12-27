@@ -204,11 +204,13 @@ guard_def = re.search(r"SCHEDULE_ROUTE = '/api/schedules'", src)
 main_src = src[src.index('def main('):]
 guard_call = main_src.find('schedule_write_refused(method, path)')
 send_at = main_src.find('urllib.request.Request(')
-# schedule-propose files an owner approval at the proposal route (a different route: nothing is written to a task);
-# that route may appear only in that verb.
+# schedule-propose and schedule-propose-batch file an owner approval at the proposal route (a different route: nothing
+# is written to a task); that route may appear only in those two verbs.
 propose_verb = re.search(r"if verb == 'schedule-propose':\n(?:.*\n){0,16}?\s+return 'POST', '/api/schedule-proposals', ", src)
-ok(paths and sched == ['/api/schedules', '/api/schedule-proposals', '/api/schedules'] and propose_verb and get_verb and guard_def and 0 <= guard_call < send_at,
-   'P13 INVARIANS: the schedule route only in the guard constant and the one GET verb (the proposal route only in schedule-propose); the guard runs before the send',
+batch_verb = re.search(r"if verb == 'schedule-propose-batch':\n(?:.*\n){0,24}?\s+return 'POST', '/api/schedule-proposals', ", src)
+ok(paths and sched == ['/api/schedules', '/api/schedule-proposals', '/api/schedule-proposals', '/api/schedules']
+   and propose_verb and batch_verb and get_verb and guard_def and 0 <= guard_call < send_at,
+   'P13 INVARIANS: the schedule route only in the guard constant and the one GET verb (the proposal route only in the two propose verbs); the guard runs before the send',
    'sched=%r get_verb=%s guard=%s guard_call=%d send=%d' % (sched, bool(get_verb), bool(guard_def), guard_call, send_at))
 
 # --- P14-P16: the recipe sources name the helper, not a curl token header (source text) --------------

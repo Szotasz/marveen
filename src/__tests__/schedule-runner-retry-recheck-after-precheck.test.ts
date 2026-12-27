@@ -371,6 +371,19 @@ describe('schedule runner: a pending retry re-reads the task and the row after i
     expect(sent('retry-test-session')).toEqual(['finding 1'])
   })
 
+  // The operator's cancel (the retry API) deletes the row and nothing else: the runner still remembers its finding.
+  it('the finding of a row the operator cancelled does not come back with the next row', async () => {
+    targetReady = false
+    const { runner, timer } = await startHourly()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    mockDeletePendingRetry(TASK.name, 'retryagent')
+    expect((await runner.runScheduledTaskNow(TASK.name)).result).toBe('retryagent: busy')
+    targetReady = true
+    await vi.advanceTimersByTimeAsync(61_000)
+    clearInterval(timer)
+    expect(sent('retry-test-session')).toEqual(['no finding'])
+  })
+
   // A run-now is not held back by the tick guard: its row may be queued in the middle of a round.
   it('a run-now queued while the round runs its pre-check: the round delivers its finding once, the run-now goes out without it', async () => {
     const { runner, timer } = await startHourly()

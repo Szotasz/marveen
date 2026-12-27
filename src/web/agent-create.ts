@@ -262,7 +262,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
       const inherited = inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
       const servers = inherited && typeof inherited === 'object' && !Array.isArray(inherited)
         ? inherited as Record<string, unknown> : {}
-      preflightCodexHome(engineConfig.codexConfigDir!, agentDir(name), servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name })
+      preflightCodexHome(engineConfig.codexConfigDir!, agentDir(name), servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch })
     } catch (err) { return { status: 400, body: { error: (err as Error).message } } }
   }
 
@@ -387,7 +387,7 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
     if (templateWritten) personalityPendingDetail = detail
   }
 
-  if (engineConfig.engine === 'codex') syncCodexInstructions(agentDir(name))
+  if (engineConfig.engine === 'codex') syncCodexInstructions(agentDir(name), { profile: engineConfig.codexSandbox })
 
   // A skip is never silent: besides the log line, the main agent hears which
   // files were left alone, because the HTTP caller may be long gone by the

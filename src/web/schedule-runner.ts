@@ -122,6 +122,7 @@ import { withSessionSendLock } from './session-send-lock.js'
 import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
 import { decideUsageLimitGate, USAGE_LIMIT_PROBE_INTERVAL_MS, type UsageLimitEpisode } from '../usage-limit-gate.js'
 import { whileNotFrozen } from './fleet-freeze.js'
+import { GROMZO_OWNER_CHAT, GROMZO_OWNER_DELIVERY, GROMZO_OWNER_REPLY, LEGACY_DELIVERY_LINES, swapLegacyDeliveryLine } from './scheduled-delivery-gromzo.js'
 
 // How many bare-Enter attempts the post-send resubmit tries before escalating
 // to a clear + re-inject, and the hard cap after which it gives up.
@@ -1227,10 +1228,12 @@ export type DeliveryDefault = { provider: ChannelProviderType; chatId: string }
  * SCHEDULED_DELIVERY_CHANNEL parsed: "<provider>:<chat id>", e.g.
  * "slack:D0C74N9SAF6". Anything else -- no colon, an unknown provider, an
  * empty chat, the "0" placeholder -- is null: no override, never a guess.
+ * Gromzo has one target, the owner DM: "gromzo:owner" (SCHEDGROMZO1224).
  */
 export function parseDeliveryDefault(raw: string | undefined | null): DeliveryDefault | null {
   const v = (raw ?? '').trim()
   if (!v) return null
+  if (v === GROMZO_OWNER_DELIVERY) return { provider: 'gromzo', chatId: GROMZO_OWNER_CHAT }
   const i = v.indexOf(':')
   if (i <= 0) return null
   const provider = parseChannelProvider(v.slice(0, i))
@@ -1284,6 +1287,11 @@ export function readTelegramFallbackOff(): boolean {
   try { return String(getEffectiveSettingValue('NOTIFY_TELEGRAM_FALLBACK') ?? '').trim() === '0' } catch { return false }
 }
 
+/** NOTIFY_GROMZO as notify.ts reads it: may notify.sh hand the message to the Gromzo route? */
+function readNotifyGromzoOn(): boolean {
+  try { return ['on', 'fallback'].includes(String(getEffectiveSettingValue('NOTIFY_GROMZO') ?? '').trim()) } catch { return false }
+}
+
 /** The provider's name in the nominative, for "a <name> hibat". */
 export function channelDisplayName(provider: ChannelProviderType): string {
   switch (provider) {
@@ -1313,12 +1321,19 @@ export function deliveryFallbackClause(
   isMain: boolean,
   ownerTelegramChat: string | null = normalizeChatId(configuredOwnerChatFor('telegram')),
   telegramFallbackOff: boolean = readTelegramFallbackOff(),
+  notifyGromzoOn: boolean = readNotifyGromzoOn(),
 ): string {
   if (provider === 'telegram' || !isMain) return ''
   // NOTIFY_TELEGRAM_FALLBACK=0 (SLACKATALLAS1006, owner 2026-10-10: "Telegram
   // SOHA"): the owner left Telegram, so the fallback is notify.sh, which posts
   // with the dashboard's own Slack token and is not subject to the plugin's
   // outbound gate that refuses a cold DM.
+  if (telegramFallbackOff && (notifyGromzoOn || provider === 'gromzo')) {
+    // SCHEDGROMZO1224: with NOTIFY_GROMZO notify.sh may hand the message to the Gromzo route, and that is no error.
+    // One try: what it hands over comes back to the main agent, so a second one could go round for ever.
+    const sent = notifyGromzoOn ? '"(Slack)" vagy "Ertesites atadva (Gromzo"' : '"(Slack)"'
+    return `Ha ${channelDeliveryName(provider)} nem tudod elkuldeni (a reply tool hianyzik VAGY hibat ad), EGYSZER kuldd a ${join(PROJECT_ROOT, 'scripts', 'notify.sh')} "<szoveg>" paranccsal; Telegramra NE kuldd. Akkor ment ki, ha a kimeneteben ${sent} all. Ha nem, a hibat ird a napi naploba, ujra es mas csatornan ne probald. `
+  }
   if (telegramFallbackOff) {
     return `Ha ${channelDeliveryName(provider)} nem tudod elkuldeni (a reply tool hianyzik VAGY hibat ad, pl. "Outbound gate"), kuldd a ${join(PROJECT_ROOT, 'scripts', 'notify.sh')} "<szoveg>" paranccsal (a gazda Slack-celjara megy); Telegramra NE kuldd. Ha a notify.sh sem "(Slack)"-ot ir, a hibat ird a napi naploba, mas csatornat ne probalj. `
   }
@@ -1339,9 +1354,70 @@ export function silentTaskTag(task: Pick<ScheduledTask, 'type' | 'name'>): strin
   return null
 }
 
+/** " (<id>)" when NOTIFY_SLACK_TARGET is a raw Slack id, else ''. */
+function ownerSlackIdNote(): string {
+  let id = ''
+  try { id = String(getEffectiveSettingValue('NOTIFY_SLACK_TARGET') ?? '').trim() } catch { /* named without the id */ }
+  return /^[CDG][A-Z0-9]{6,20}$/.test(id) ? ` (${id})` : ''
+}
+
+/**
+ * SCHEDGROMZO1224: the text a task goes out with, and whether its result goes to the owner's Gromzo DM. Unchanged
+ * unless the target resolves to that DM, so a task with its own chat, its own channelProvider or "none" keeps its text.
+ * A heartbeat gets no delivery instruction from the runner (silentTaskTag), only its own known line replaced;
+ * dream-engine sends nothing and keeps its text, a command has no prompt. The approval card counts the tasks with this
+ * same function.
+ */
+export function scheduledTaskPrompt(
+  task: Pick<ScheduledTask, 'name' | 'type' | 'agent' | 'prompt' | 'telegramChatId' | 'channelProvider'>,
+  deliveryDefault: DeliveryDefault | null = readScheduledDeliveryDefault(),
+  lines: ReadonlyMap<string, string> = LEGACY_DELIVERY_LINES,
+): { prompt: string; toGromzo: boolean; unknownLine: boolean } {
+  const same = { prompt: task.prompt, toGromzo: false, unknownLine: false }
+  if (deliveryDefault?.provider !== 'gromzo' || task.type === 'command' || (task.type as string) === 'dream-engine') return same
+  const target = resolveTaskChannelTarget(task, deliveryDefault)
+  if (target.provider !== 'gromzo' || target.chatId !== GROMZO_OWNER_CHAT) return same
+  const swap = swapLegacyDeliveryLine(task.prompt, lines)
+  return { prompt: swap.prompt, toGromzo: swap.swapped || silentTaskTag(task) === null, unknownLine: swap.unknown }
+}
+
+export interface GromzoDeliveryCount {
+  /** results that go to the Gromzo DM */
+  moves: number
+  /** those that stay: a chat of their own, or a text that goes on naming the old one */
+  stays: number
+  /** those with a target now and none after (a channelProvider without a chat, whose own binding is no single chat) */
+  lost: number
+}
+
+/** What moving from `from` to the owner's Gromzo DM does to the main agent's enabled tasks. */
+export function countGromzoDelivery(
+  from: DeliveryDefault | null,
+  all: ScheduledTask[] = listScheduledTasks(),
+  lines: ReadonlyMap<string, string> = LEGACY_DELIVERY_LINES,
+): GromzoDeliveryCount {
+  const gromzo: DeliveryDefault = { provider: 'gromzo', chatId: GROMZO_OWNER_CHAT }
+  const n: GromzoDeliveryCount = { moves: 0, stays: 0, lost: 0 }
+  for (const task of all) {
+    if (!task.enabled || (task.agent || MAIN_AGENT_ID) !== MAIN_AGENT_ID || task.type === 'command' || (task.type as string) === 'dream-engine') continue
+    if (scheduledTaskPrompt(task, gromzo, lines).toGromzo) { n.moves++; continue }
+    const told = silentTaskTag(task) === null
+    const after = told ? resolveTaskChannelTarget(task, gromzo).chatId : null
+    if (told && !after && resolveTaskChannelTarget(task, from).chatId) n.lost++
+    else if (after || (from && task.prompt.includes(from.chatId))) n.stays++
+  }
+  return n
+}
+
+const unknownDeliveryLineLogged = new Set<string>()
+
 /** The prompt prefix of a non-heartbeat scheduled task whose delivery target resolved.
  *  `threadId`: a Telegram topic (resolveTaskTopicThreadId); without one the text is unchanged. */
 export function taskDeliveryPrefix(taskName: string, provider: ChannelProviderType, chatId: string, isMain: boolean, threadId: number | null = null): string {
+  if (provider === 'gromzo' && chatId === GROMZO_OWNER_CHAT) {
+    // the Gromzo reply takes no chat_id; the task's text may still name the owner's old Slack DM
+    return `[Utemezett feladat: ${taskName}] Az eredmenyt kuldd el Gromzón a gazdanak (Gromzo reply tool, ${GROMZO_OWNER_REPLY}, reply_to nelkul). Ahol a feladat szovege a gazda Slack DM-jet${ownerSlackIdNote()} nevezi meg celkent, ott is ez a cel; a nevvel megnevezett mas csatorna ervenyes. ${deliveryFallbackClause(provider, isMain)}`
+  }
   const topic = threadId === null ? '' : `, message_thread_id: ${threadId}`
   return `[Utemezett feladat: ${taskName}] Az eredmenyt kuldd el ${channelDeliveryName(provider)} (chat_id: ${chatId}${topic}, reply tool). ${deliveryFallbackClause(provider, isMain)}`
 }
@@ -2572,9 +2648,15 @@ async function attemptFireTask(
     if (task.type === 'heartbeat' && task.injectMetrics) {
       metricsBlock = await collectHeartbeatMetricsBlock()
     }
+    // SCHEDGROMZO1224: only the task's own text, before the metrics and the pre-check output (foreign text) join it.
+    const own = scheduledTaskPrompt(task)
+    if (own.unknownLine && !unknownDeliveryLineLogged.has(task.name)) {
+      unknownDeliveryLineLogged.add(task.name)
+      logger.info({ task: task.name }, 'scheduled task: its delivery line is not a known one (or it has more than one) -- left as written, though results go to the owner\'s Gromzo DM')
+    }
     const promptWithMetrics = metricsBlock
-      ? `${task.prompt}\n\n${metricsBlock}`
-      : task.prompt
+      ? `${own.prompt}\n\n${metricsBlock}`
+      : own.prompt
     const taskBody = preCheckPrefix
       ? `[Pre-check eredmeny]\n${preCheckPrefix}\n\n[Feladat]\n${promptWithMetrics}`
       : promptWithMetrics

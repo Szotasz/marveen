@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { altReadings, bothCaseReadings, caseTracker, HEREDOC_OPEN_AT, heredocEndRx, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, bothCaseReadings, caseTracker, everyReading, HEREDOC_OPEN_AT, heredocEndRx, heredocReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -670,17 +670,29 @@ const PREFIX_OPT_VALUE = {
 const PREFIX_COMMANDS = new Set(['env', 'sudo', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'stdbuf', 'setsid', 'builtin'])
 const PREFIX_POSITIONALS = { timeout: 1 }
 const REDIR_WORD = /^\d*(?:<>|<<<|<<-?|<|>\||>>?|&>>?)&?/
+// The assignments bash takes before a command word: `a=1`, `a+=1`, `a[0]=1`, `a[i]+=1`. A subscript with blanks
+// (`a[1 + 1]=1`) is several words here; commandIndex runs on to the one that closes it.
+const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[.*\])?\+?=/s
+// `coproc NAME` takes a name only before a compound command; before a simple one the next word is the command.
+const COMPOUND_START = /^(?:\(|(?:\{|\[\[|if|while|until|for|case|select)$)/
 // Index of the real command word in `mw` (a sub-command's words): assignments, prefix words and
 // the prefix commands' own options and arguments are skipped.
 export function commandIndex(mw) {
   let i = 0
   while (i < mw.length) {
     // `a=( x y )`: a compound array assignment runs nothing, up to the word that closes it.
-    if (/^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(mw[i]) && !/\)$/.test(mw[i])) {
+    if (/^[A-Za-z_]\w*(?:\[.*\])?\+?=\(/s.test(mw[i]) && !/\)$/.test(mw[i])) {
       while (i < mw.length && !/\)$/.test(mw[i])) i++
       i++; continue
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(mw[i])) { i++; continue }
+    if (ASSIGNMENT.test(mw[i])) { i++; continue }
+    // `X[1 + 2]=1`: the subscript is open at the end of the word; `cur[l]` is a glob, and the shell runs what it names
+    if (/^[A-Za-z_]\w*\[[^\]]*$/.test(mw[i])) {
+      let j = i + 1
+      while (j < mw.length && !/\]\+?=/.test(mw[j])) j++
+      if (j < mw.length) { i = j + 1; continue }
+    }
+    if (mw[i] === 'coproc') { i += COMPOUND_START.test(mw[i + 2] ?? '') ? 2 : 1; continue }
     // A redirection may stand before the command word: `<&3 bash`, `2>/dev/null curl ...` (#1931 review 8).
     const redir = REDIR_WORD.exec(mw[i])
     if (redir) { i += redir[0] === mw[i] ? 2 : 1; continue }
@@ -2146,13 +2158,14 @@ function judgeBody(text, depth, vendorHosts, vendorDomains, tainted) {
 // stdinTainted: this text is a function body whose call may receive curl / wget on stdin (the calling
 // command names either), so a shell in it that reads stdin denies (see 'shell-stdin').
 export function classify(command, depth = 0, vendorHosts = new Set(), vendorDomains = new Set(), stdinTainted = false) {
+  const one = (text) => classifyText(text, depth, vendorHosts, vendorDomains, stdinTainted)
+  const judge = depth === 0 ? (text) => bothCaseReadings(() => one(text), (r) => r.deny) : one
   // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-  for (const r of depth === 0 ? altReadings(command) : []) {
-    const alt = classify(r, 0, vendorHosts, vendorDomains, stdinTainted)
+  for (const r of everyReading(command, depth === 0 ? altReadings : heredocReadings)) {
+    const alt = judge(r)
     if (alt.deny) return alt
   }
-  if (depth === 0) return bothCaseReadings(() => classifyText(command, 0, vendorHosts, vendorDomains, stdinTainted), (r) => r.deny)
-  return classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted)
+  return judge(command)
 }
 function classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted) {
   if (depth === 0) fnMemo = new Map()

@@ -41,7 +41,7 @@ The generator (a `?refresh=1`, or the regeneration of a missing file or one olde
 - for a stale file the saved inventory, marked `cache.regen_skipped: "owner_session_required"` (the page says only the owner can refresh it);
 - with no file `{ "enabled": true, "pending": true }` (the page: no inventory yet), not a 500.
 
-So holding a token is not enough to make the dashboard run a binary; only the owner's visit or click starts a run.
+So holding a token is not enough to make the dashboard run a binary; only the owner's visit or click starts a run. One exception: with `INTERNAL_APPROVALS=log` the main agent's own session may refresh too, with an action-log row, from the folders the owner set.
 
 For the same reason **only the owner may set `CLI_INVENTORY_DIRS`**: on the Settings page a change or a reset needs the dashboard login, and the shared agent token gets a 403. The key lives in the overrides only: a `.env` line that differs from the default does not count (the Settings page marks it). If an agent could point it at its own folder, the dashboard would run a binary placed there with its own rights, outside the agent hooks' gates.
 

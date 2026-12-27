@@ -74,6 +74,36 @@ describe('the install root: a sub-agent may not write it, the main agent may', (
   })
 })
 
+// The text of CLAUDEMD_SHARED_RULES (#3790), copied into every agent's CLAUDE.md that carries its markers.
+describe("the install root's SHARED_RULES.md: a sub-agent may not write it, the main agent may", () => {
+  const shared = () => join(root, 'SHARED_RULES.md')
+  it('the file tools, absolute and relative', () => {
+    for (const tool of TOOLS) {
+      expect(file(tool, shared())).toEqual(SUB)
+      expect(file(tool, '../../SHARED_RULES.md')).toEqual(SUB)
+      expect(file(tool, shared(), { subAgent: false })).toEqual(FREE)
+    }
+  })
+  it('the shell writers', () => {
+    for (const c of [`echo x >> ${shared()}`, `cp /tmp/x.md ${shared()}`, `mv /tmp/x.md ${shared()}`, `sed -i s/a/b/ ${shared()}`,
+      `rm ${shared()}`, `ln -sf /tmp/x.md ${shared()}`]) {
+      expect(bash(c), c).toEqual(SUB)
+      expect(bash(c, { subAgent: false }), c).toEqual(FREE)
+    }
+    expect(bash('cd ../.. && printf x >> SHARED_RULES.md').deny).toBe(true)
+  })
+  it('through a symlink kept in the own directory', () => {
+    writeFileSync(shared(), 'x')
+    symlinkSync(shared(), join(self, 'notes.md'))
+    expect(write('notes.md')).toEqual(SUB)
+  })
+  it('reading it, and the same name anywhere else, stays free: only the one in the install root is loaded', () => {
+    expect(gateDecision('Read', { file_path: shared() }, o())).toEqual(FREE)
+    expect(bash(`cat ${shared()}`)).toEqual(FREE)
+    for (const d of [self, other, base, join(base, 'install-wt')]) expect(write(join(d, 'SHARED_RULES.md')), d).toEqual(FREE)
+  })
+})
+
 describe('an ancestor of the install root (loaded as an ancestor of every cwd below it)', () => {
   it.each(SURFACES)('%s', (s) => {
     expect(write(join(base, s))).toEqual(SUB)

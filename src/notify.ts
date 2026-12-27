@@ -46,6 +46,7 @@ export async function deliverWithSlack(
   telegram: () => Promise<boolean | void>,
   send?: typeof SendSlack,
   gromzo: GromzoRelay = gromzoOwnerRelay,
+  meta?: AlertMeta,
 ): Promise<boolean> {
   // Resolves true when the message reached a channel (Slack, or the Telegram
   // callback when it did not report a failure), false when it was lost.
@@ -54,23 +55,29 @@ export async function deliverWithSlack(
   // SLACKNOTIFYGROMZO1218: NOTIFY_GROMZO 'on' = the main agent's Gromzo channel first, the chain below only when the
   // relay does not take it; 'fallback' = the chain first, the relay only where the chain would lose the message.
   const gromzoMode = setting('NOTIFY_GROMZO')
-  if (gromzoMode === 'on' && gromzo(markIfTestRun(text), false)) return true
+  if (gromzoMode === 'on' && gromzo(markIfTestRun(text), false)) { noteDelivered(kind, true); return true }
   const viaGromzo = (why: GromzoMissReason): boolean => {
     if (gromzoMode !== 'fallback') return false
     let lang: 'hu' | 'en' = 'hu'
     try { lang = relayLang() } catch { /* the default */ }
     if (!gromzo(markIfTestRun(`(${GROMZO_MISS_NOTE[why][lang]}) ${text}`), true)) return false
     logger.warn({ kind, why }, 'Ertesites a Gromzon at ment ki (NOTIFY_GROMZO=fallback)')
+    noteDelivered(kind, true)
+    return true
+  }
+  const viaTelegram = async (): Promise<boolean> => {
+    if ((await telegram()) === false) return false
+    noteDelivered(kind, CHANNEL_PROVIDER === 'gromzo')
     return true
   }
   const target = await slackTargetFor(kind, setting)
   if (!target) {
     if (noFallback) {
       if (viaGromzo('no_target')) return true
-      logger.error({ kind }, 'Ertesites ELVESZETT: nincs Slack-cel, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
+      noteLost(kind, 'no_target', meta, {}, 'Ertesites ELVESZETT: nincs Slack-cel, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
       return false
     }
-    return (await telegram()) !== false || viaGromzo('no_target_telegram_failed')
+    return (await viaTelegram()) || viaGromzo('no_target_telegram_failed')
   }
   let sendFn: typeof SendSlack
   try {
@@ -81,24 +88,71 @@ export async function deliverWithSlack(
     // unless the owner switched the Telegram fallback off.
     if (noFallback) {
       if (viaGromzo('slack_module')) return true
-      logger.error({ err: msg }, 'Ertesites ELVESZETT: a Slack modul nem toltheto be, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
+      noteLost(kind, 'slack_module', meta, { err: msg }, 'Ertesites ELVESZETT: a Slack modul nem toltheto be, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
       return false
     }
     logger.warn({ err: msg }, 'Slack modul nem toltheto be; Telegram tartalek')
-    return (await telegram()) !== false || viaGromzo('slack_and_telegram_failed')
+    return (await viaTelegram()) || viaGromzo('slack_and_telegram_failed')
   }
   const r = await sendFn(target, markIfTestRun(text), { ownerUserId: setting('SLACK_OWNER_USER_ID') })
   if (!r.ok && noFallback) {
     if (viaGromzo('slack_failed')) return true
-    logger.error({ target, error: r.error }, 'Ertesites ELVESZETT: a Slack-kuldes bukott, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
+    noteLost(kind, 'slack_failed', meta, { target, error: r.error }, 'Ertesites ELVESZETT: a Slack-kuldes bukott, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
     return false
   }
-  if (!r.ok) logger.warn({ target, error: r.error }, 'Slack ertesites nem ment ki; Telegram tartalek')
+  if (r.ok) noteDelivered(kind)
+  else logger.warn({ target, error: r.error }, 'Slack ertesites nem ment ki; Telegram tartalek')
   if (!r.ok || setting('NOTIFY_TELEGRAM') !== '0') {
-    const tg = (await telegram()) !== false
+    const tg = await viaTelegram()
     return r.ok ? true : tg || viaGromzo('slack_and_telegram_failed')
   }
   return true
+}
+
+// NOTIFYLOSTLINERATE1219: a caller that tries again every minute (the quota notice, the owner-alert outbox) wrote one
+// ELVESZETT line per waiting notice per minute. Only the LINE is thinned, never a send or a result: per run of losses
+// (the same route, reason, alert kind and agent) the first is written at once and in full, then one summary with the
+// count per window. A notification whose caller names no kind is written every time: nothing tells two of those apart,
+// and a lost security event must not hide behind an earlier heartbeat. The runs of a route close with one line on its
+// next real delivery; what no line has counted yet is written at shutdown (noteOwnPendingAlertsAtShutdown).
+const LOST_SUMMARY_MS = 60 * 60 * 1000
+interface LostRun { kind: 'owner' | 'alert'; fields: Record<string, unknown>; line: string; total: number; uncounted: number; lineAt: number }
+const lostRuns = new Map<string, LostRun>()
+
+function noteLost(kind: 'owner' | 'alert', why: GromzoMissReason, meta: AlertMeta | undefined, detail: Record<string, unknown>, line: string): void {
+  const fields = { kind, why, alert: meta?.kind ?? null, agent: meta?.agent ?? null, ...detail }
+  const key = JSON.stringify(fields)
+  const now = Date.now()
+  const run = lostRuns.get(key) ?? { kind, fields, line, total: 0, uncounted: 0, lineAt: now }
+  lostRuns.set(key, run)
+  run.total++
+  if (run.total === 1 || !meta?.kind) {
+    logger.error(fields, line)
+    return
+  }
+  run.uncounted++
+  if (now - run.lineAt < LOST_SUMMARY_MS) return
+  run.lineAt = now
+  writeLostSummary(run)
+}
+
+/** `lost`: the lost sends since the run's previous line; a retry of the same notification counts again. */
+function writeLostSummary(run: LostRun): void {
+  logger.error({ ...run.fields, lost: run.uncounted, lostTotal: run.total }, `${run.line} -- osszesites: ennyi kuldes veszett el az elozo sor ota (az ujraprobalas is kuldes)`)
+  run.uncounted = 0
+}
+
+/** A notification of this route went out. `viaRelay`: the Gromzo relay took it, which while its channel is down only
+ *  means "kept", not delivered, so the runs stay open. */
+function noteDelivered(kind: 'owner' | 'alert', viaRelay = false): void {
+  const runs = [...lostRuns].filter(([, run]) => run.kind === kind)
+  if (runs.length === 0) return
+  if (viaRelay) {
+    try { if (pendingCheck()) return } catch { return }
+  }
+  for (const [key] of runs) lostRuns.delete(key)
+  logger.warn({ kind, lost: runs.reduce((n, [, run]) => n + run.total, 0), runs: runs.map(([, run]) => ({ ...run.fields, lost: run.total })) },
+    'Ertesites-kuldes HELYREALLT: a kieses alatt ennyi kuldes veszett el (az ujraprobalas is kuldes)')
 }
 
 /** SLACKNOTIFYGROMZO1218: hands an owner notification to the main agent's Gromzo channel; false = not taken.
@@ -140,7 +194,7 @@ function gromzoOwnerRelay(text: string, keepWhenDown: boolean, stored = false, k
 export async function notifyOwnerFromOutbox(text: string, meta?: AlertMeta): Promise<boolean> {
   return deliverWithSlack('owner', text,
     async () => CHANNEL_PROVIDER === 'gromzo' ? relayOwnerViaMainAgent(text, meta, true) : telegramOwner(text, meta),
-    undefined, (t, keepWhenDown) => gromzoOwnerRelay(t, keepWhenDown, true))
+    undefined, (t, keepWhenDown) => gromzoOwnerRelay(t, keepWhenDown, true), meta)
 }
 
 /**
@@ -248,7 +302,7 @@ export async function notifyChannel(text: string, meta?: AlertMeta): Promise<boo
     // callback's boolean (false = lost), so map it to `sent`.
     if (alertChat) return sendToChat(alertChat, text, 'alert', { meta, recipient: 'alert-chat' }).then((r) => r.sent)
     return telegramOwner(text, meta)
-  })
+  }, undefined, undefined, meta)
 }
 
 // Card 3ed09d25 (71263d15): a message with no resolvable owner chat is not dropped in
@@ -349,8 +403,10 @@ function keepOwnAlertInMemory(text: string): boolean {
 export function ownPendingAlertCount(): number {
   return ownPendingAlerts.length
 }
-/** The dashboard's shutdown: what waits in memory is lost with the process; one error line with the count, no text. */
+/** The dashboard's shutdown: what waits in memory is lost with the process; one error line with the count, no text.
+ *  NOTIFYLOSTLINERATE1219: before it, the lost sends no line has counted yet. */
 export function noteOwnPendingAlertsAtShutdown(): void {
+  for (const run of lostRuns.values()) if (run.uncounted > 0) writeLostSummary(run)
   if (ownPendingAlerts.length === 0) return
   logger.error({ dropped: ownPendingAlerts.length },
     'Ertesites ELVESZETT: a dashboard sajat, a memoriaban varo riasztasai a leallassal elvesztek (a Gromzo-csatorna nem elt)')
@@ -619,7 +675,7 @@ function signalOwnerChatMissing(text: string, reason: string): void {
 export async function notifyOwner(text: string, meta?: AlertMeta, opts?: OwnerSendOptions): Promise<boolean> {
   const keep = opts?.keepWhenDown !== false
   return deliverWithSlack('owner', text, () => telegramOwner(text, meta, keep), undefined,
-    keep ? undefined : (t, keepWhenDown) => gromzoOwnerRelay(t, keepWhenDown, false, false))
+    keep ? undefined : (t, keepWhenDown) => gromzoOwnerRelay(t, keepWhenDown, false, false), meta)
 }
 
 /** NOTIFYOWNMEMQ1219 (Dani 46748, the 4th way): `keepWhenDown: false` = a caller that tries again by itself (the quota

@@ -144,7 +144,8 @@ describe('an open handoff request across a dashboard restart', () => {
     h.tokens = 20_000
     h.compaction = { session: 'live', atMs: Date.now() + 1, postTokens: 20_000 }
     await bootDashboard()
-    await minutes(5)
+    // One minute is the first look: two of them would withdraw it without the saved request time, too.
+    await minutes(1)
     expect(withdrawn()).toHaveLength(1)
     expect(kept()).toEqual({})
     // The same line is still the newest one in the transcript of the next process.

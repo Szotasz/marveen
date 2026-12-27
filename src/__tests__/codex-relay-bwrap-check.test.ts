@@ -64,7 +64,9 @@ async function startHeld(s: ReturnType<typeof setup>, marker: string) {
   child.stderr.on('data', chunk => { stderr += chunk })
   const exited = new Promise<{ code: number | null, signal: NodeJS.Signals | null }>(res => child.on('exit', (code, signal) => res({ code, signal })))
   const deadline = Date.now() + 15000
-  while (!stderr.includes(marker) && Date.now() < deadline) await new Promise(r => setTimeout(r, 50))
+  // The launcher writes its message line by line: wait for the last line too, or a busy machine reads only the first.
+  const whole = () => stderr.includes(marker) && stderr.includes('Text typed here is not run.')
+  while (!whole() && Date.now() < deadline) await new Promise(r => setTimeout(r, 50))
   return { child, exited, stderr: () => stderr }
 }
 
