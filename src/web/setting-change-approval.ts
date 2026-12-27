@@ -92,7 +92,7 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
     const { op, entry } = body
     if ((op !== 'on' && op !== 'off' && op !== 'unlock') || typeof entry !== 'string' || (op === 'on') !== (body.program !== undefined)) return { status: 400, error: `${PROGRAM_LOGIN_KEY} takes op on (with a program), off or unlock, and the entry` }
     const program = op === 'on' ? normalizeLoginProgram(body.program) : null
-    if (op === 'on' && !program) return { status: 400, error: 'program must have exactly path (a full path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125)' }
+    if (op === 'on' && !program) return { status: 400, error: 'program must have exactly path (a full path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125, notSentCode not 1 or 2)' }
     const plan = planWebLoginChange(op, entry, program, requestedBy)
     if (!plan.ok) return { status: plan.code === 'unknown_entry' ? 404 : 409, error: plan.code, message: plan.message }
     const problem = settingChangeSpecProblem(plan.spec)

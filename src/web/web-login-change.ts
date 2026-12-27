@@ -49,7 +49,7 @@ export function webLoginChangeProblem(s: Record<string, unknown>): string | null
   if (s.op !== 'off' && !isAgents(s.agents)) return 'agents must list at least one agent name'
   if (s.op === 'on') {
     const p = normalizeLoginProgram(s.program)
-    if (!p || !ONE_LINE_RX.test(p.path)) return 'program must have exactly path (a full, printable path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125)'
+    if (!p || !ONE_LINE_RX.test(p.path)) return 'program must have exactly path (a full, printable path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125, notSentCode not 1 or 2)'
     if (typeof s.replaces !== 'string' || (s.replaces !== '' && !SHA_RX.test(s.replaces))) return 'replaces must be empty or a sha256'
     if (typeof s.turns_on !== 'boolean') return 'turns_on must be a boolean'
     return Array.isArray(s.wakes) && s.wakes.every(isOrigin) && (s.turns_on || s.wakes.length === 0) ? null : 'wakes must list web origins, and only with turns_on'
@@ -186,6 +186,7 @@ export function renderWebLoginChange(s: WebLoginChangeSpec, hash: string, hu: bo
     ...(s.replaces !== '' ? [hu ? 'Ennek az oldalnak már van programja, ez lép a helyére.' : 'This site has a program already; this one takes its place.'] : []),
     hu ? 'Mit kockáztatsz: a program látja a jelszót, és a géped fájljait is eléri. Ezért csak pontosan ez a változata indulhat el: ha a fájl változik, új jóváhagyás kell.' : 'What you risk: the program sees the password and can reach the files of your computer. That is why only this exact version may start: if the file changes, a new approval is needed.',
     hu ? 'Hibás jelszó vagy nem egyértelmű eredmény után a belépés zárolódik, amíg fel nem oldod.' : 'After a wrong password or an unclear result the login is locked until you unlock it.',
+    hu ? `A program hibakódjai: ${s.program.wrongCode} = az oldal hibás jelszót jelzett; ${s.program.notSentCode} = a jelszó nem ment el, ilyenkor a belépés nem zárolódik.` : `Exit codes of the program: ${s.program.wrongCode} = the site said the password is wrong; ${s.program.notSentCode} = the password was not sent, the login is not locked then.`,
     hu ? 'Visszavonás: bármikor, egy Gromzo-kéréssel vagy a dashboard széfjében.' : 'To undo: any time, with a request in Gromzo or in the vault of the dashboard.',
     `Program: ${s.program.path}`,
     `${hu ? 'Indítási szavak' : 'Arguments'}: ${s.program.args.length ? JSON.stringify(s.program.args) : (hu ? 'nincs' : 'none')}`,

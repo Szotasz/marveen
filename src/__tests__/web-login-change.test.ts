@@ -402,6 +402,8 @@ describe('the cards', () => {
   it('on: who, where, the program whole, the risk, the way back; the switch is a sentence of its own', () => {
     const hu = text(ON, 'hu')
     for (const s of ['Belépés programmal erre az oldalra: https://site.example.com', 'Kérte: marveen (nem ellenőrzött', 'alpha kérésére', 'Mit kockáztatsz: a program látja a jelszót', 'Visszavonás:', 'Program: /srv/login.py', '["login","--json"]', p.sha256, 'Ellenőrző kód: cccccccc']) expect(hu, s).toContain(s)
+    expect(hu.split('\n')).toContain('A program hibakódjai: 3 = az oldal hibás jelszót jelzett; 7 = a jelszó nem ment el, ilyenkor a belépés nem zárolódik.')
+    expect(text(ON, 'en').split('\n')).toContain('Exit codes of the program: 3 = the site said the password is wrong; 7 = the password was not sent, the login is not locked then.')
     expect(hu.split('\n')).toContain('Ezzel a programmal végzett belépés az egész rendszerben bekapcsol. Most ki van kapcsolva.')
     expect(text({ ...ON, turns_on: false }, 'hu')).not.toContain('az egész rendszerben')
     expect(text(ON, 'en').split('\n')).toContain('With this, login by a program is turned on in the whole system. It is off now.')

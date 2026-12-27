@@ -293,7 +293,7 @@ function planProgram(input: WebLoginInput): { value: string | null | undefined }
   if (input.program === undefined || input.program === null) return { value: input.program }
   if (!programLoginEnabled()) return { error: 'Login programs are off on this install (VAULT_PROGRAM_LOGIN)', status: 400 }
   const p = normalizeLoginProgram(input.program)
-  if (!p) return { error: 'program must have exactly path (a full path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125)', status: 400 }
+  if (!p) return { error: 'program must have exactly path (a full path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125, notSentCode not 1 or 2)', status: 400 }
   return { value: JSON.stringify(p) }
 }
 

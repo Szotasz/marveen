@@ -337,6 +337,8 @@ describe('what a program may look like', () => {
     [{ wrongCode: 0 }, 'success as a failure code'],
     [{ wrongCode: 7 }, 'the same code twice'],
     [{ notSentCode: undefined }, 'a missing code'],
+    [{ notSentCode: 1 }, 'the code of a crash as the not-sent code'],
+    [{ notSentCode: 2 }, 'the code of a wrong start as the not-sent code'],
     [{ interpreter: '/bin/sh' }, 'an unknown field'],
   ] as Array<[Record<string, unknown>, string]>)('refuses %j (%s)', async (change, _why) => {
     const r = await call('POST', '/api/vault/web-logins', SESSION, { origin: 'https://shop.example.com', username: 'u', password: 'p', program: { ...script(''), ...change } })
