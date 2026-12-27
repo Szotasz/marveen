@@ -1998,6 +1998,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // VAULTFALSESUCCESS1211: why the last submitted attempt was not a success (a short code the owner reads on a locked
   // entry). Never page text, a URL or a value.
   try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN last_reason TEXT') } catch { /* already exists */ }
+  // An optional program that does the login instead of the browser (vault-program-login.ts): JSON with its path, sha256,
+  // arguments and exit codes. Written by the owner only; never a secret.
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN program TEXT') } catch { /* already exists */ }
 
   // --- Approvals (HITL) ---
   db.exec(`

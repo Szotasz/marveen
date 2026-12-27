@@ -1001,6 +1001,19 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== 'audit' && newValue.trim() === 'audit',
   },
   {
+    // vault-program-login.ts: lets the server run a local program that gets a vault password, so it is off by default.
+    key: 'VAULT_PROGRAM_LOGIN',
+    type: 'string',
+    default: 'off',
+    valueSet: ['off', 'on'],
+    description: 'Webes belépés a széfből helyi programmal a böngésző helyett. off (alapértelmezés) = a program-login hívás nem létezik, és a bejegyzéshez program sem adható meg; on = a tulajdonos a bejegyzéshez megadhat egy Python-szkriptet a teljes útjával és a sha256 összegével, amelyet a szerver a széf jelszavával elindít. Csak a saját tokennel (AGENT_TOKENS, AGENT_TOKENS_FOR) hívó, a bejegyzésnél engedélyezett al-ügynök indíthatja.',
+    module: 'audit',
+    secret: false,
+    requiresRestart: false,
+    overridesOnly: true,
+    ownerGated: true,
+  },
+  {
     // COLLANLOCK1120 (Refs #2929, Samu 82467): the precondition of turning the colleague login on with an open bind.
     // auto (default) locks only while the colleague login is actually in use; existing installs that open WEB_HOST
     // for their own remote access (Docker, VPS) change nothing until a colleague account exists.
