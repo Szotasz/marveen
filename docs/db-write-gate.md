@@ -4,8 +4,8 @@
 
 1. an SQL write on the dashboard database's security tables (`approvals`, `approval_events`, `approval_slack_posts`,
    `approval_teams_cards`, `approval_gromzo_posts`, `approval_telegram_posts`, `approval_telegram_state`, `agent_create_specs`, `auth_sessions`, `colleague_sessions`, `dashboard_users`, `device_keys`, `vault_ssh_keys`, and the support access tables
-   `support_consents` and `support_password_state`, `approver_scopes`, and the owner's custom commands
-   `custom_commands`), `PRAGMA writable_schema`, and any write on `sqlite_master` / `sqlite_schema`;
+   `support_consents` and `support_password_state`, `approver_scopes`, the owner's custom commands
+   `custom_commands`, and the web logins `vault_web_logins`), `PRAGMA writable_schema`, and any write on `sqlite_master` / `sqlite_schema`;
    and an `agent_messages` write that could forge who is speaking (CHANINBOUNDFORGE1125). The router frames a row as
    the owner speaking or as a system directive by its `from_agent` alone, and honours the delivery flags as stored;
    `/api/messages` refuses those senders and flags to the shared token, so a direct SQL write may not set them either:
