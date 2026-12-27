@@ -23,6 +23,7 @@ import { listAgentNames } from '../agent-config.js'
 import {
   attemptRefusal,
   beginProgramAttempt,
+  busyWebLogins,
   createWebLogin,
   deleteWebLogin,
   finishProgramAttempt,
@@ -126,8 +127,6 @@ async function syncMcpQuietly(): Promise<string[]> {
 
 /** One login at a time per agent: two fills in one browser would race for the same page. */
 const busy = new Set<string>()
-/** One login at a time per entry, by the browser or by a program: one password, one attempt. */
-const busyEntries = new Set<string>()
 
 /** The entry's own program logs in. Nothing is awaited before the lock is written. */
 async function programLogin(entry: WebLogin, agent: string, nowSec: number): Promise<{ outcome: LoginOutcome; exitCode: number | null }> {
@@ -234,14 +233,14 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (refusal === 'not-allowed') return answer(refusal, 403)
     if (!entry.program) return answer('no-program', 404)
     // Before the lock: a running program login has the entry locked already.
-    if (busyEntries.has(id)) return answer('busy', 409)
+    if (busyWebLogins.has(id)) return answer('busy', 409)
     if (refusal) return answer(refusal, refusal === 'locked' ? 423 : 429)
-    busyEntries.add(id)
+    busyWebLogins.add(id)
     try {
       const r = await programLogin(entry, agent, nowSec)
       return answer(r.outcome, 200, r.exitCode)
     } finally {
-      busyEntries.delete(id)
+      busyWebLogins.delete(id)
     }
   }
 
@@ -260,9 +259,9 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (refusal === 'not-allowed') { logRow('not-allowed'); json(res, { outcome: 'not-allowed' }, 403); return true }
     if (refusal === 'locked') { logRow('locked'); json(res, { outcome: 'locked' }, 423); return true }
     if (refusal === 'cooldown') { logRow('cooldown'); json(res, { outcome: 'cooldown' }, 429); return true }
-    if (busy.has(agent) || busyEntries.has(id)) { logRow('busy'); json(res, { outcome: 'busy' }, 409); return true }
+    if (busy.has(agent) || busyWebLogins.has(id)) { logRow('busy'); json(res, { outcome: 'busy' }, 409); return true }
     busy.add(agent)
-    busyEntries.add(id)
+    busyWebLogins.add(id)
     const startedMs = Date.now()
     let outcome: LoginOutcome = 'unknown'
     let submitted = false
@@ -308,7 +307,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
       const delay = webLoginDeps.secondSweepDelayMs
       setTimeout(() => { cleanOutputDirSince(dir, startedMs, endedMs + delay) }, delay).unref?.()
       busy.delete(agent)
-      busyEntries.delete(id)
+      busyWebLogins.delete(id)
     }
     const reason = loginReason(outcome, submitted, seen)
     recordAttempt(id, agent, outcome, submitted, nowSec, reason)

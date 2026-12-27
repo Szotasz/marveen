@@ -181,6 +181,16 @@ describe('a login by the entry\'s program', () => {
     expect(passwordReads()).toHaveLength(1)
   })
 
+  it('an unlock while the program runs does not survive a refused password', async () => {
+    const id = await create(script('time.sleep(1); sys.exit(3)'))
+    const first = login(id)
+    getDb().prepare('UPDATE vault_web_logins SET locked_at = NULL WHERE id = ?').run(id)
+    expect((await first).json()).toEqual({ outcome: 'wrong' })
+    expect(row(id).locked_at).not.toBeNull()
+    expect((await login(id)).status).toBe(423)
+    expect(passwordReads()).toHaveLength(1)
+  })
+
   it('a browser login in progress keeps the program out', async () => {
     const id = await create(script(''))
     let release = (): void => {}
@@ -327,6 +337,8 @@ describe('what a program may look like', () => {
     [{ wrongCode: 0 }, 'success as a failure code'],
     [{ wrongCode: 7 }, 'the same code twice'],
     [{ notSentCode: undefined }, 'a missing code'],
+    [{ notSentCode: 1 }, 'the code of a crash as the not-sent code'],
+    [{ notSentCode: 2 }, 'the code of a wrong start as the not-sent code'],
     [{ interpreter: '/bin/sh' }, 'an unknown field'],
   ] as Array<[Record<string, unknown>, string]>)('refuses %j (%s)', async (change, _why) => {
     const r = await call('POST', '/api/vault/web-logins', SESSION, { origin: 'https://shop.example.com', username: 'u', password: 'p', program: { ...script(''), ...change } })

@@ -19,7 +19,8 @@ export interface LoginProgram {
   args: string[]
   /** The exit code that means "the site refused the password". */
   wrongCode: number
-  /** The exit code that promises the password was never sent. Any other failure locks the entry. */
+  /** The exit code that promises the password was never sent. Any other failure locks the entry. Never 1 or 2: a crashed
+   *  or wrongly started Python program ends with those by itself. */
   notSentCode: number
 }
 
@@ -42,7 +43,7 @@ export function normalizeLoginProgram(v: unknown): LoginProgram | null {
   if (typeof path !== 'string' || path.length > 1024 || path.includes('\0') || !isAbsolute(path) || normalize(path) !== path) return null
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null
   if (!Array.isArray(args) || args.length > 16 || !args.every((a) => typeof a === 'string' && /^[\x20-\x7e]{1,200}$/.test(a))) return null
-  if (!isFailureCode(wrongCode) || !isFailureCode(notSentCode) || wrongCode === notSentCode) return null
+  if (!isFailureCode(wrongCode) || !isFailureCode(notSentCode) || wrongCode === notSentCode || notSentCode <= 2) return null
   return { path, sha256, args: args as string[], wrongCode, notSentCode }
 }
 

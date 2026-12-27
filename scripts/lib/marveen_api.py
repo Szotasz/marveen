@@ -149,11 +149,14 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   schedule-propose-batch <agent> <changes-TASK.json> [<changes-TASK.json> ...]
                 (several tasks behind ONE owner decision, 1..40; each file is named changes-<task>.json and holds that task's
                  {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore |
+                   on <web-login-id> <program-json-file> | off <web-login-id> | unlock <web-login-id>)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
                  next start; NOTIFY_GROMZO takes off or fallback; SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
-                 scheduled results go to the owner's Gromzo DM) or restore (back to where they went before). Nothing is written here: only the owner's Gromzo approval writes it)
+                 scheduled results go to the owner's Gromzo DM) or restore (back to where they went before);
+                 VAULT_PROGRAM_LOGIN takes on <web-login-id> <program-json-file>, off <web-login-id> or unlock <web-login-id>,
+                 the file being {"path", "sha256", "args", "wrongCode", "notSentCode"}. Nothing is written here: only the owner's Gromzo approval writes it)
   drive-folder-allow <agent> <request-json-file>
                 (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
                  id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
@@ -726,6 +729,22 @@ def build_request(verb, args):
             check(name, NAME_RE, 'agent name (--add / --remove)')
             headers['X-Agent-Id'] = agent
             return 'POST', '/api/setting-proposals', {'key': key, 'op': 'add' if add is not None else 'remove', 'agent': name, 'requested_by': agent}, headers, {}
+        if len(args) > 1 and args[1] == 'VAULT_PROGRAM_LOGIN':
+            # one web login: the server reads the site, the agents and the last result itself
+            on = len(args) > 2 and args[2] == 'on'
+            agent, key, op, entry, *program_file = positional(args, 5 if on else 4, verb)
+            check(agent, NAME_RE, 'agent name')
+            if op not in ('on', 'off', 'unlock'):
+                fail_usage('setting-propose: this key takes on, off or unlock')
+            check(entry, NAME_RE, 'web login id')
+            body = {'key': key, 'op': op, 'entry': entry, 'requested_by': agent}
+            if on:
+                try:
+                    body['program'] = json.loads(read_text(program_file[0]))
+                except ValueError as e:
+                    fail_usage(f'setting-propose: {program_file[0]} is not valid JSON ({e})')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', body, headers, {}
         if len(args) == 3 and args[1] == 'SCHEDULED_DELIVERY_CHANNEL':
             # SCHEDGROMZO1224: the requester names the step, the server the value
             agent, key, op = positional(args, 3, verb)

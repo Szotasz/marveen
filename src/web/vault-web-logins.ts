@@ -293,7 +293,7 @@ function planProgram(input: WebLoginInput): { value: string | null | undefined }
   if (input.program === undefined || input.program === null) return { value: input.program }
   if (!programLoginEnabled()) return { error: 'Login programs are off on this install (VAULT_PROGRAM_LOGIN)', status: 400 }
   const p = normalizeLoginProgram(input.program)
-  if (!p) return { error: 'program must have exactly path (a full path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125)', status: 400 }
+  if (!p) return { error: 'program must have exactly path (a full path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125, notSentCode not 1 or 2)', status: 400 }
   return { value: JSON.stringify(p) }
 }
 
@@ -412,6 +412,21 @@ export function deleteWebLogin(id: string): boolean {
   return deleted
 }
 
+/** The entries with a login running now, by the browser or by a program: one password, one attempt. */
+export const busyWebLogins = new Set<string>()
+
+/** Sets or removes the entry's program; nothing else of the entry changes. False when there is no such entry. */
+export function setWebLoginProgram(id: string, program: LoginProgram | null): boolean {
+  return getDb().prepare('UPDATE vault_web_logins SET program = ?, updated_at = ? WHERE id = ?')
+    .run(program ? JSON.stringify(program) : null, Math.floor(Date.now() / 1000), id).changes === 1
+}
+
+/** Lifts the lock only while it is still the one the owner saw: no attempt since, no other result. */
+export function unlockWebLoginAsSeen(id: string, lockedAt: number, lastAttemptAt: number, lastResult: string): boolean {
+  return getDb().prepare('UPDATE vault_web_logins SET locked_at = NULL, updated_at = ? WHERE id = ? AND locked_at = ? AND last_attempt_at = ? AND last_result = ?')
+    .run(Math.floor(Date.now() / 1000), id, lockedAt, lastAttemptAt, lastResult).changes === 1
+}
+
 export function unlockWebLogin(id: string): boolean {
   return getDb().prepare('UPDATE vault_web_logins SET locked_at = NULL, updated_at = ? WHERE id = ?')
     .run(Math.floor(Date.now() / 1000), id).changes > 0
@@ -457,10 +472,11 @@ export function beginProgramAttempt(id: string, agent: string, nowSec: number): 
   ).run(nowSec, agent, nowSec, id).changes === 1
 }
 
-/** The outcome of a program login. Only a success and a password that was surely not sent lift the lock set above. */
+/** The outcome of a program login. Only a success and a password that was surely not sent lift the lock set above; any
+ *  other outcome locks again, since the owner may have unlocked the entry while the program was still running. */
 export function finishProgramAttempt(id: string, outcome: LoginOutcome): void {
   const unlock = outcome === 'success' || outcome === 'not-sent' || outcome === 'program-refused'
-  getDb().prepare('UPDATE vault_web_logins SET last_result = ?, locked_at = CASE WHEN ? THEN NULL ELSE locked_at END WHERE id = ?')
+  getDb().prepare('UPDATE vault_web_logins SET last_result = ?, locked_at = CASE WHEN ? THEN NULL ELSE COALESCE(locked_at, last_attempt_at) END WHERE id = ?')
     .run(outcome, unlock ? 1 : 0, id)
 }
 

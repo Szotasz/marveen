@@ -108,7 +108,7 @@ A beállítás a bejegyzés `program` mezője (`POST` / `PUT /api/vault/web-logi
 | `sha256` | a program pontos összege |
 | `args` | a program argumentumai; titok nem kerülhet bele |
 | `wrongCode` | ezzel a kilépési kóddal jelzi, hogy az oldal elutasította a jelszót |
-| `notSentCode` | ezzel jelzi, hogy a jelszó biztosan nem ment ki |
+| `notSentCode` | ezzel jelzi, hogy a jelszó biztosan nem ment ki; 1 és 2 nem lehet, mert egy hibára futó Python-program magától is ezekkel áll le |
 
 A futás (`POST /api/vault/web-logins/:id/program-login`):
 - Csak az engedélyezett ügynök SAJÁT tokenjével megy. A közös token akkor sem jó, ha megnevez egy ügynököt.

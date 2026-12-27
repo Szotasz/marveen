@@ -650,7 +650,8 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // INTERNALAPPROVALS1222: + the schedule-propose usage names INTERNAL_APPROVALS, the server alone reads it
     // NOTIFYGROMZOPROPOSE1224: + NOTIFY_GROMZO in the setting-propose usage, its argument check and that check's message
     // SCHEDGROMZO1224: + SCHEDULED_DELIVERY_CHANNEL in the setting-propose usage and its argument check
-    'scripts/lib/marveen_api.py': 8,
+    // VAULTPROGRAMSTEP1227: + VAULT_PROGRAM_LOGIN in the setting-propose usage and its argument check
+    'scripts/lib/marveen_api.py': 10,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

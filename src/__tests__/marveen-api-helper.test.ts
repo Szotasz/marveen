@@ -933,6 +933,28 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('setting-propose VAULT_PROGRAM_LOGIN: on with a program file, off and unlock with the entry alone; anything else never leaves', async () => {
+    const program = { path: '/srv/login.py', sha256: 'b'.repeat(64), args: ['login'], wrongCode: 3, notSentCode: 7 }
+    const good = join(mkdtempSync(join(tmpdir(), 'program-')), 'program.json')
+    writeFileSync(good, JSON.stringify(program))
+    const key = 'VAULT_PROGRAM_LOGIN'
+    for (const args of [['on', 'site-hu', good], ['off', 'site-hu'], ['unlock', 'site-hu']]) {
+      const r = await run(['setting-propose', 'marveen', key, ...args])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key, op: 'on', entry: 'site-hu', program, requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, op: 'off', entry: 'site-hu', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, op: 'unlock', entry: 'site-hu', requested_by: 'marveen' }, 'marveen'],
+    ])
+    const broken = `${good}.txt`
+    writeFileSync(broken, '{ broken')
+    for (const bad of [['on', 'site-hu'], ['on', 'site-hu', broken], ['off', 'site-hu', good], ['off', '../x'], ['set', 'site-hu'], ['off'], []]) {
+      expect((await run(['setting-propose', 'marveen', key, ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(3)
+  })
+
   it('setting-propose SCHEDULED_DELIVERY_CHANNEL: the step only, gromzo or restore; a value of any kind never leaves (SCHEDGROMZO1224)', async () => {
     for (const op of ['gromzo', 'restore']) {
       const r = await run(['setting-propose', 'marveen', 'SCHEDULED_DELIVERY_CHANNEL', op])
