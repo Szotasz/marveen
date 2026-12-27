@@ -137,6 +137,42 @@ describe('start_date over HTTP', () => {
     expect(out.status).toBe(200)
     expect(getKanbanCard('h1')!.start_date).toBe(OCT10)
   })
+
+  // KANBANDUEINVALID1227: these used to answer 200 and clear the stored date.
+  it.each([
+    ['due_date', '2026-02-30'], ['due_date', OCT10 * 1000], ['due_date', '2026.10.10'], ['due_date', true],
+    ['start_date', '2026-02-30'], ['start_date', 'tomorrow'],
+  ])('PUT refuses an unreadable %s (%s) and saves nothing', async (field, value) => {
+    createKanbanCard({ id: 'bad', title: 'Before', due_date: OCT10, start_date: OCT10 })
+    const { ctx, out } = routeCtx('PUT', '/api/kanban/bad', { title: 'After', [field]: value })
+    expect(await tryHandleKanban(ctx)).toBe(true)
+    expect(out.status).toBe(400)
+    expect(out.body.error).toContain(field)
+    expect(getKanbanCard('bad')).toMatchObject({ title: 'Before', due_date: OCT10, start_date: OCT10 })
+  })
+
+  it.each([[null], [''], [' ']])('PUT still clears the dates with %j', async (empty) => {
+    createKanbanCard({ id: 'clr', title: 'Card', due_date: OCT10, start_date: OCT10 })
+    const { ctx, out } = routeCtx('PUT', '/api/kanban/clr', { due_date: empty, start_date: empty })
+    expect(await tryHandleKanban(ctx)).toBe(true)
+    expect(out.status).toBe(200)
+    expect(getKanbanCard('clr')).toMatchObject({ due_date: null, start_date: null })
+  })
+
+  it('PUT accepts a legacy unreadable date echoed back unchanged', async () => {
+    createKanbanCard({ id: 'old', title: 'Card' })
+    getDb().prepare('UPDATE kanban_cards SET due_date = ? WHERE id = ?').run('12.09.2026', 'old')
+    const { ctx, out } = routeCtx('PUT', '/api/kanban/old', { assignee: 'dev-a', due_date: '12.09.2026' })
+    expect(await tryHandleKanban(ctx)).toBe(true)
+    expect(out.status).toBe(200)
+    expect(getKanbanCard('old')!.assignee).toBe('dev-a')
+  })
+
+  it('PUT on a missing card stays a 404, also with an unreadable date', async () => {
+    const { ctx, out } = routeCtx('PUT', '/api/kanban/none', { due_date: '2026-02-30' })
+    expect(await tryHandleKanban(ctx)).toBe(true)
+    expect(out.status).toBe(404)
+  })
 })
 
 describe('start_date migration', () => {
