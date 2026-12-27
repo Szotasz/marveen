@@ -3344,7 +3344,7 @@ const CD_VAR_RX = /(?:^|[^\w$]|-[A-Za-z]+)(?:HOME|PWD|OLDPWD|CDPATH|cdpath|optio
 const NAMEREF_RX = /(?:^|[\s;&|(])(?:(?:declare|typeset|local|readonly|export)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*n|nameref(?=\s|$))/
 // Revizor k877 F2: zsh glob-qualifier code runs in the current shell (`*(e:'set -o cdablevars':)`, `*(+fn)`)
 // any delimiter zsh takes after e/E (no letter, digit, space or bracket; \u0001 stands for a blanked quoted span)
-const ZSH_QUAL_CODE_RX = /[\w*?\]\u0001]\([^()\s]*?(?:[eE][^A-Za-z0-9\s()]|\+[A-Za-z_])/
+const ZSH_QUAL_CODE_RX = /[\w*?\]\u0001)>]\([^()\s]*?(?:[eE][^A-Za-z0-9\s()]|\+[A-Za-z_])/
 const blankQuoted = (t) => t.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '\u0001')
 // ...and a `set` with options counts wherever it stands, also after a quote, a colon or a brace
 const SET_ANYWHERE_RX = /(?:^|[^\w$-])set\s+([-+][^;&|\n'"`)]*)/g
@@ -5215,8 +5215,11 @@ export function installFileDeny(command, opts = {}) {
   // outside the safe list) may change what a relative or `~` cd reaches: such a cd target is not known, as with a CDPATH
   ctx.shellState = cmdWritesShellState(withoutHeredocBodies(cmd))
   ctx.nameref = NAMEREF_RX.test(withoutHeredocBodies(cmd))
+  // Revizor k879f G1 (Marveen 20446): a zsh glob-qualifier code (`*(e@'cd ${A:s/x/store/}'@)`) runs in the current shell
+  // and may cd or write where the text does not show it: the gate does not read it, it denies the command
+  if (ZSH_QUAL_CODE_RX.test(blankQuoted(withoutHeredocBodies(cmd)))) return true
   const closedHit = (text) => closedReadings(withoutQuotedBodies(text)).some((r) => hitsIn(r, ctx).length)
-  if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !closedHit(cmd) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
+  if (!DIR_CHANGE_RX.test(cmd) && !ZSH_QUAL_CODE_RX.test(blankQuoted(cmd)) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !closedHit(cmd) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
   // GATESCRIPTARG1111: a python/node script-file run is no re-shelling program for its quoted arguments (reShellText)
   ctx.reShell = reShellsText(reShellText(cmd, ctx.root))
@@ -5777,7 +5780,8 @@ export function installFileDeny(command, opts = {}) {
     // a plain literal assignment (or the command's leading literal cd): an allow list, nothing else may stand between
     ctx.leadCdOk = segs.slice(0, at).every((s, j) => PLAIN_ASSIGN_SEG_RX.test(String(s.own)) || (j === 0 && LEAD_LITERAL_CD_RX.test(String(s.own))))
     ctx.curSeg = at
-    if (BUILTIN_CD_RX.test(String(seg.own))) {
+    // Revizor k879f G1 (Marveen 20444): a glob-qualifier code in this segment may run a cd that stays
+    if (BUILTIN_CD_RX.test(String(seg.own)) || ZSH_QUAL_CODE_RX.test(blankQuoted(String(seg.own)))) {
       if (ctx.varCdSeg == null) ctx.varCdSeg = at
       ctx.cwd = null; ctx.cwdLost = true; ctx.altCwd = null
     }

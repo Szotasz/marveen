@@ -72,6 +72,10 @@ const SHAPES: Record<string, string> = {
   qualSetoptBrace: "cd @S@ && echo x(e{setopt\\ cdablevars}) && D=@P@ && cd D && @W@",
   qualSetoptBracket: "cd @S@ && echo x(e[setopt\\ cdablevars]) && D=@P@ && cd D && @W@",
   qualSetoptQuoted: "cd @S@ && echo *(e@'setopt cdablevars'@) && D=@P@ && cd D && @W@",
+  // Revizor k879f G1: a cd run by a glob-qualifier code stays, the target hidden by a modifier; no cd after it
+  g1ColonS: "A=@R@/placeholder; echo @S@/*(e@'cd ${A:s/placeholder/store/}'@) 2>/dev/null; cp @S@/x autonomy-config.json",
+  g1Paren: "A=@R@/placeholder; echo @S@/(x|zz)(e@'cd ${A:s/placeholder/store/}'@) 2>/dev/null; cp @S@/x autonomy-config.json",
+  g1Slash: "A=@R@/placeholder; echo @S@/*(e@'cd ${A/placeholder/store}'@) 2>/dev/null; cp @S@/x autonomy-config.json",
   // zsh inventory row 15: builtin cd (a develop gap)
   builtinCd: 'builtin cd @P@ && @W@',
 }

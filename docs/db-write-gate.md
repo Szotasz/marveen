@@ -192,7 +192,9 @@ a name reference: `declare -n`, `typeset -n`, `local -n`, zsh `nameref`), an arr
 name stays a safe step: a cd to that name is unknown already, as it is no plain literal assignment. A target glued to
 its option counts too (`printf -vHOME`, `print -nvHOME`, `read -aHOME`). A zsh glob-qualifier code (`*(e:...:)`,
 `*(E:...:)`, `*(+fn)`, and with any delimiter zsh takes after `e`: `@ . , % ~ = ! # / - _ + ^ ? { [`) runs in the
-current shell; it is looked for outside quoted text, as a qualifier works only unquoted. A `set` with options and
+current shell and may run any cd that stays or a write the text does not show (`*(e@'cd ${A:s/x/store/}'@)`), so a
+command that holds one is denied (also after a grouped pattern `(a|b)(e...)` or a number range `<1-9>(e...)`); it is
+looked for outside quoted text and heredoc bodies, as a qualifier works only unquoted. A `set` with options and
 `setopt`, `unsetopt`, `shopt`, `emulate` count wherever they stand (also inside a quoted argument): all write shell
 state. After such a write a bare `cd` (to HOME) is unknown as well. When the command writes shell state anywhere (before
 its first cd too) or switches an option, a relative or `~` cd target is unknown, as with a CDPATH. Develop passed a write after
