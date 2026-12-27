@@ -821,7 +821,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
     '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-stuck": [], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
     '        "task-runs": ["--since", "1700000000"],',
-    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
+    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "program-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
     '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
