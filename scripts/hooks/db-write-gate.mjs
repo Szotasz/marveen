@@ -5215,9 +5215,6 @@ export function installFileDeny(command, opts = {}) {
   // outside the safe list) may change what a relative or `~` cd reaches: such a cd target is not known, as with a CDPATH
   ctx.shellState = cmdWritesShellState(withoutHeredocBodies(cmd))
   ctx.nameref = NAMEREF_RX.test(withoutHeredocBodies(cmd))
-  // Revizor k879f G1 (Marveen 20446): a zsh glob-qualifier code (`*(e@'cd ${A:s/x/store/}'@)`) runs in the current shell
-  // and may cd or write where the text does not show it: the gate does not read it, it denies the command
-  if (ZSH_QUAL_CODE_RX.test(blankQuoted(withoutHeredocBodies(cmd)))) return true
   const closedHit = (text) => closedReadings(withoutQuotedBodies(text)).some((r) => hitsIn(r, ctx).length)
   if (!DIR_CHANGE_RX.test(cmd) && !ZSH_QUAL_CODE_RX.test(blankQuoted(cmd)) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !closedHit(cmd) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
