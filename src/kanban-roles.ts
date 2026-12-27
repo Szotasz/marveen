@@ -238,8 +238,12 @@ export function loadRoleFile(db: Db, file: string, agents: readonly string[], ma
     logger.info({ mode: table.mode, rows: table.rows.length }, 'role table loaded')
     return true
   } catch (err) {
-    lastProblem = `${(err as Error).message}; the table loaded before stays in force`
-    logger.error({ err, file }, 'role table: the file was NOT taken, the table loaded before stays in force')
+    let state = 'the table loaded before stays in force'
+    try {
+      if (!db.prepare('SELECT 1 FROM kanban_role_permissions LIMIT 1').get()) state = 'no table was loaded before, so the rule is switched off'
+    } catch { /* the database itself is the trouble, logged below */ }
+    lastProblem = `${(err as Error).message}; ${state}`
+    logger.error({ err, file }, `role table: the file was NOT taken, ${state}`)
     try { addUnlistedAgents(db, agents) } catch { /* the database itself is the trouble, logged above */ }
     return false
   }
@@ -251,6 +255,36 @@ export function watchRoleFile(load: () => void, file: string, intervalMs = 5000)
   load()
   watchFile(file, { interval: intervalMs, persistent: false }, load)
   return () => unwatchFile(file, load)
+}
+
+// --- an exception, on the owner's approval (src/web/role-exception-approval.ts) ---
+
+/** What a card's exception is bound to, spelled as the triggers spell it: the exception they look for holds these very
+ *  values. `created_at` tells a deleted card from a new one with the same id. */
+export interface RoleCard { title: string; assignee: string; work_kind: string; project: string; created_at: number; open: boolean }
+
+export function roleCard(db: Db, id: string): RoleCard | null {
+  const row = db.prepare(`SELECT title, ${norm('assignee')} AS assignee, ${norm('work_kind')} AS work_kind, ${norm('project')} AS project,
+    created_at, (status != 'done' AND archived_at IS NULL) AS open FROM kanban_cards WHERE id = ?`).get(id) as (Omit<RoleCard, 'open'> & { open: number }) | undefined
+  return row ? { ...row, open: row.open === 1 } : null
+}
+
+/** What the rule says of this card in this agent's hands: 'free' (no row in the table: a person, or the rule is off),
+ *  'permitted', 'excepted' (a living exception) or 'blocked'. BREAKS above, asked before the agent has the card. */
+export function roleStanding(db: Db, cardId: string, agent: string, card: Pick<RoleCard, 'work_kind' | 'project'>): 'free' | 'permitted' | 'excepted' | 'blocked' {
+  const p = { id: cardId, agent, kind: card.work_kind, project: card.project }
+  const holds = (sql: string): boolean => !!db.prepare(sql).get(p)
+  if (!holds('SELECT 1 FROM kanban_role_permissions WHERE agent = @agent')) return 'free'
+  if (holds(`SELECT 1 FROM kanban_role_permissions WHERE agent = @agent AND kind = @kind AND kind != ''
+    AND (project = '*' OR (project = @project AND project != ''))`)) return 'permitted'
+  return holds(`SELECT 1 FROM kanban_role_exceptions WHERE card_id = @id AND ended_at IS NULL
+    AND agent = @agent AND work_kind = @kind AND project = @project`) ? 'excepted' : 'blocked'
+}
+
+/** Called only by the consumer of the owner's approval. approval_id is UNIQUE: one approval, one exception. */
+export function addRoleException(db: Db, e: { card_id: string; agent: string; work_kind: string; project: string; owner_words: string; approval_id: string }): void {
+  db.prepare(`INSERT INTO kanban_role_exceptions (card_id, agent, work_kind, project, owner_words, approval_id, created_at)
+    VALUES (@card_id, @agent, @work_kind, @project, @owner_words, @approval_id, CAST(strftime('%s','now') AS INTEGER))`).run(e)
 }
 
 // --- a refusal, for the writers on this side ---

@@ -2176,6 +2176,22 @@ export function initDatabase(dbPathOverride?: string): void {
       outcome_at INTEGER
     )
   `)
+  // SZEREPTABLAKOD1226: the stored request behind a role_exception approval (role-exception-approval.ts). spec_json is the
+  // canonical spec (role-exception-spec.ts RoleExceptionSpec) the owner was shown, content_hash its sha256 (equal to the
+  // approvals row's). A security table, like setting_change_specs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS role_exception_specs (
+      approval_id TEXT PRIMARY KEY,
+      card_id TEXT NOT NULL,
+      spec_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      outcome TEXT,
+      outcome_at INTEGER
+    )
+  `)
   // A security table: the db-write-gate denies an agent's write on it, like approvals.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_teams_cards (
@@ -9305,7 +9321,7 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * request is approved only when it carries a content hash AND the adapter showed the owner exactly that hash; a missing
  * hash on either side is never an approval. A rejection needs neither.
  */
-export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'setting_change', 'skill_approve', 'drive_folder_allow'])
+export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'setting_change', 'skill_approve', 'drive_folder_allow', 'role_exception'])
 
 /**
  * GSETTINGGROMZO1220 (the owner's rule: approval only in Gromzo, never on the dashboard; Samu F2): categories approved
@@ -9318,7 +9334,8 @@ export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['age
  */
 // SKILLAPPROVEGZ1221: skill_approve joins (a quarantined skill put live by the server on the owner's Gromzo approval).
 // DRIVELISTGZ1221: drive_folder_allow joins (a Drive gate list row added by the server on the owner's Gromzo approval).
-export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change', 'skill_approve', 'drive_folder_allow'])
+// SZEREPTABLAKOD1226: role_exception joins (one card for one agent beside the role table, on the owner's Gromzo approval).
+export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change', 'skill_approve', 'drive_folder_allow', 'role_exception'])
 export const GROMZO_DECISION_RESOLVER = 'gromzo_decision'
 
 /** GROMZOPERMCHG1217 (slice 3): the server's own hash of a plain card's request, everything the approval is bound to. A
@@ -9918,7 +9935,7 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // (routes/slack-app-scopes.ts), so listing it would refuse that consumer; its rows are anchor-bound (content_hash).
 // setting_change: its consumer writes the approved setting (setting-change-approval.ts), the same way.
 // skill_approve: its consumer puts the approved skill live (skill-approve-approval.ts), the same way.
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite', 'setting_change', 'skill_approve', 'drive_folder_allow']
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite', 'setting_change', 'skill_approve', 'drive_folder_allow', 'role_exception']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it
@@ -9935,7 +9952,7 @@ const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORI
 /** GROMZOPERMCHG1217: the categories with a card of their own on the owner's Gromzo app. The compiler holds
  *  agent-create-gromzo.ts GROMZO_KINDS to exactly these keys, so a new kind cannot be left out here. */
 export const OWN_CARD_CATEGORIES = ['agent_create', 'voice_action', 'email_send', 'permission_change', 'calendar_invite', 'setting_change',
-  'skill_approve', 'drive_folder_allow', 'schedule_change', 'data_delete'] as const
+  'skill_approve', 'drive_folder_allow', 'role_exception', 'schedule_change', 'data_delete'] as const
 
 // The plain card (the agent's own, unverified words) is never a fallback: a category with its own card, its own path or
 // one still to come does not get it (slice 3, Dani). The last line: a path of their own, or a card not built yet.

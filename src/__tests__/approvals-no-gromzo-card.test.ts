@@ -54,6 +54,7 @@ describe('a category with its own filing path', () => {
     setting_change: 'POST /api/setting-proposals',
     skill_approve: 'POST /api/skills/pending/<id>/request-approval',
     drive_folder_allow: 'POST /api/drive-folder-allow',
+    role_exception: 'POST /api/role-exceptions',
     second_review: 'POST /api/review-action',
   }
   for (const [category, path] of Object.entries(PATHS)) {

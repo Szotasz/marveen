@@ -97,6 +97,8 @@ Direct SQLite, or the dashboard kanban interface. Card status is automatically i
 
 **In the card script** these are `--work-kind` and `--project`. A refusal writes nothing, and for a new card the script prints a ready command that files it without an owner (`--nincs-felelos`). The list of warnings: `python3 scripts/kartya-es-ertesites.py --szerep-figyelmeztetesek`.
 
+**An exception for one card:** when an agent has to take a card the table keeps from it, the owner gives the exception in the Gromzo app. The request: `bash scripts/marveen-api.sh role-exception-request <requester> <card-id> <agent> <reason-file>` (`POST /api/role-exceptions`), only for an open card that has a work kind. After the approval the server writes the exception and puts a comment on the card. It is for one agent and one card, until the card is closed; the table does not change. If the card's title, owner, kind or project changed since the request, no exception is made. An exception already written is tied to the kind and the project: if either changes, it does not count. It is not tied to the title, so it stays on a card renamed later, until the card is closed. An install without Gromzo has no exceptions: there the table has to be changed.
+
 **A card filed by the machine** (from an idea, a subtask, a fleet import) is not lost: if its owner may not take it, it goes in without one, and a comment says whose it was meant to be and why it cannot be theirs. A subtask inherits the kind and project of its parent.
 
 ### Card history

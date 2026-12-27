@@ -172,6 +172,11 @@ describe("the owner's file", () => {
       expect(roleFileProblem()).toBeNull()
       insert({ assignee: 'agent-a' })
 
+      writeFileSync(file, '{ "mod": ')
+      expect(loadRoleFile(getDb(), file, AGENTS)).toBe(false)
+      expect(roleFileProblem()).toMatch(/the rule is switched off/)
+      insert({ assignee: 'agent-a' })
+
       writeFileSync(file, JSON.stringify(FILE))
       expect(loadRoleFile(getDb(), file, AGENTS)).toBe(true)
       expect(roleFileProblem()).toBeNull()

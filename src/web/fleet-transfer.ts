@@ -32,7 +32,7 @@ import { registerScheduledTask } from './schedule-registry.js'
 import { getBindings } from './vault-bindings.js'
 import { resolveMasterKeyForExport } from './vault.js'
 import { getDb, backfillEmbeddings, ownerlessNote } from '../db.js'
-import { KanbanRoleError, withRoleRefusal } from '../kanban-roles.js'
+import { KanbanRoleError, addUnlistedAgents, withRoleRefusal } from '../kanban-roles.js'
 import { logger } from '../logger.js'
 import { isValidModelId } from '../model-id.js'
 
@@ -1798,6 +1798,12 @@ export function importFleet(
   // M3: fire-and-forget re-embed imported memories (embedding was stripped at export)
   afterCommit('Az importált emlékek beágyazása nem indult el.', () => {
     backfillEmbeddings().catch(err => logger.warn({ err: err?.message }, 'Fleet import: embedding backfill failed'))
+  })
+
+  // The role table knows only the agents that stood here at its last load (SZEREPTABLAKOD1226): an imported one the
+  // owner's file does not list gets its row now, not at the next load.
+  afterCommit('A szereptábla az importált ügynököket csak a következő betöltéskor ismeri meg.', () => {
+    addUnlistedAgents(getDb(), (fleet.agents ?? []).map((a) => a.name))
   })
 
   // Scheduled-task registry: the imported tasks were written by the server from an

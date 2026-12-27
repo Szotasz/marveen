@@ -10,6 +10,7 @@ import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, swee
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
 import { renderDriveFolderAllow, type DriveFolderSpec } from '../web/drive-folder-allow-spec.js'
+import { renderRoleException, type RoleExceptionSpec } from '../web/role-exception-spec.js'
 import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END, SUPERSEDED_GATE_BLOCK } from '../web/permission-change-spec.js'
 import { _setGateRendererForTest, type GateRenderResult } from '../web/gate-block-render.js'
 import { getDecision, postDecision, probeDecisionsAccepts, type MxdDashRequest, type MxdDashReply } from '../web/mxd-dash.js'
@@ -393,6 +394,29 @@ describe('drive_folder_allow on the owner\'s Gromzo app', () => {
       expect(fields.body.startsWith(renderDriveFolderAllow(spec, sha(json), lang))).toBe(true)
     }
   })
+})
+
+// SZEREPTABLAKOD1226: the card is rendered from the stored request, never from the approval row's description.
+it('role_exception on the owner\'s Gromzo app: its own kind and title, the stored request\'s text; a changed one is not posted', async () => {
+  const spec: RoleExceptionSpec = {
+    card_id: 'card-1', card_created_at: 1, card_title: 'Egy lap', assignee: 'agent-a', agent: 'agent-b', work_kind: 'kód', project: 'projekt-egy',
+    reason: 'Indok.', requested_by: 'agent-a',
+  }
+  const json = canonicalJson(spec)
+  const a = createApproval({ id: 'rex-gromzo-1', agent_id: 'agent-a', category: 'role_exception', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(json) })
+  getDb().prepare('INSERT INTO role_exception_specs (approval_id, card_id, spec_json, content_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(a.id, spec.card_id, json, sha(json), 'agent-a', 1)
+  const f = fake(ready)
+  expect(await postApprovalToGromzo(a, 'hu', f.deps)).toBe('posted')
+  const post = f.calls.find((c) => c.verb === 'decision_post')!
+  expect(post.kind).toBe('role_exception')
+  const fields = post.fields as Record<string, string>
+  expect(fields.title).toBe('Kivétel a szereptábla alól')
+  expect(fields.body.startsWith(renderRoleException(spec, sha(json), 'hu'))).toBe(true)
+
+  getDb().prepare("UPDATE role_exception_specs SET spec_json = replace(spec_json, 'agent-b', 'agent-c')").run()
+  const again = fake(ready)
+  expect(await postApprovalToGromzo(a, 'hu', again.deps)).not.toBe('posted')
+  expect(again.calls.filter((c) => c.verb === 'decision_post')).toEqual([])
 })
 
 // GROMZOPERMCHG1217: every kind's row carries a title (the three apps drop a row without one), and a permission_change
