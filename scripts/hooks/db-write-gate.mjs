@@ -3315,6 +3315,24 @@ const assignPrefixEnd = (t) => {
     if (depth > 0) return n
   }
 }
+// Revizor k874 D1: in zsh `set` switches the same options as setopt (`set -o cdablevars`, `set -T`, `set -o CDABLE_VARS`),
+// so it is a safe step only bare, with `--` (positional words), or with the short list of shell-run flags below
+// (Marveen 20358: -e -u -x and -o errexit/nounset/pipefail/xtrace, with + pairs; a zsh option name is read case- and
+// underscore-free, a leading `no` is the same option switched off)
+const SET_SAFE_FLAGS_RX = /^[-+][eux]+$/
+const SET_SAFE_O_NAMES = new Set(['errexit', 'nounset', 'pipefail', 'xtrace', 'noerrexit', 'nonounset', 'nopipefail', 'noxtrace'])
+const setOName = (x) => String(x ?? '').toLowerCase().replace(/_/g, '')
+const setStepOk = (args) => {
+  const ws = String(args ?? '').trim().split(/\s+/).filter(Boolean)
+  for (let i = 0; i < ws.length; i++) {
+    const a = ws[i]
+    if (a === '--') return true
+    if (SET_SAFE_FLAGS_RX.test(a)) continue
+    if (/^[-+][eux]*o$/.test(a) && SET_SAFE_O_NAMES.has(setOName(ws[i + 1]))) { i++; continue }
+    return false
+  }
+  return true
+}
 const stepAfterVarCdOk = (own, loopProgs = null) => {
   // a control keyword, a group or a subshell bracket, a case head or a case pattern around a step is no step of its own
   // (`do curl ...`, `if test -f x`, `{ read S`, `case "$D" in */x.*) rm -rf "$D"`); a loop head and a closing keyword
@@ -3344,6 +3362,7 @@ const stepAfterVarCdOk = (own, loopProgs = null) => {
   const m = /^(?:"([^"$`\\]+)"|'([^']+)'|([^\s;&|'"`$()<>\\{}=]+))(?=\s|$)/.exec(rest)
   if (m) {
     const w = m[1] ?? m[2] ?? m[3]
+    if (w === 'set') return setStepOk(rest.slice(m[0].length))
     return !SHELL_BUILTIN_WORDS.has(w) || SAFE_STEP_BUILTINS.has(w)
   }
   const v = /^("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})(\/[^\s'"`$()<>;&|\\]*)?\1(?=\s|$)/.exec(rest)
@@ -3430,6 +3449,11 @@ function moveCwd(own, seg, ctx, reaches = null) {
   // B10 (Marveen 20259): from the first cd of the command on (a variable or a literal one), the steps after it are
   // checked against the allow list
   if ((isCd || first === 'popd') && ctx.varCdSeg == null) ctx.varCdSeg = ctx.curSeg
+  // Revizor k874 D2: `cd ~name` is a zsh named directory (also any parameter holding an absolute path): unknown
+  if (isCd) {
+    const to = (shellWords(String(own ?? '').trim()) ?? []).slice(1).map((x) => x.value).find((x) => !/^-[A-Za-z@]*$/.test(x)) ?? ''
+    if (/^~(?!$|\/|[+-](?:$|\/))/.test(to)) { ctx.cwd = null; ctx.cwdLost = true }
+  }
   if (isCd && ctx.cdpath) {
     const to = shellWords(String(own ?? '').trim())?.[1]?.value ?? ''
     if (to && to !== '-' && !to.startsWith('/') && !/^\.\.?(?:\/|$)/.test(to)) { ctx.cwd = null; ctx.cwdLost = true }

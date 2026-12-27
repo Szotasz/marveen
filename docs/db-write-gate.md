@@ -179,7 +179,10 @@ once in a standalone literal assignment before every use (`S='ssh -i k host'; $S
 "$C" ...`, `D=/opt/x; $D/run.sh`); heredoc bodies are left out of that count, found by the same reader as the segmenter
 (a quoted `"<<X"` or `'<<X'`, a here-string `<<<`, a comment or arithmetic opens no body; when the body bounds cannot be
 read, nothing is left out). `shopt`, `setopt` and `unsetopt` are no safe step (`cdable_vars` makes `cd name` read a
-variable). Develop passed a write after
+variable). In zsh `set` switches the same options, so `set` is a safe step only bare, with `--`, or with -e, -u, -x and
+-o errexit/nounset/pipefail/xtrace (+ pairs, combined letters; the option name read case- and underscore-free, a leading
+`no` allowed). A cd to `~name` (a zsh named directory, also a parameter holding a path) leaves the directory unknown;
+`~`, `~/...`, `~+` and `~-` stay as they are. Develop passed a write after
 a literal cd and a source this way. A script run after the cd passes (a child cannot move its parent's directory); a
 function the command does not define is a stated limit (`BASH_FUNC_<name>%%`). Measured cost on real commands: see the
 PR.
