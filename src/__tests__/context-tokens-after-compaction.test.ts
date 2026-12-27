@@ -35,6 +35,12 @@ describe('readContextTokensFromProjectDir after a compaction', () => {
     const { work } = transcript(usage(2, 300_000, 12_362) + boundary({ trigger: 'auto', preTokens: 313_007, postTokens: 20_409 }) + summary)
     expect(readContextTokensFromProjectDir(work, ROOT)).toBe(20_409)
   })
+  it('CGIDLE1227, cassiel 2026-12-27: usage 288 483, then an idle compaction (pre 289 182, post 12 815) -> 12 815', () => {
+    const turnEnd = line({ type: 'system', subtype: 'turn_duration' })
+    const route = line({ type: 'api-request-route' })
+    const { work } = transcript(usage(3, 280_000, 8_480) + turnEnd + route + boundary({ trigger: 'auto', preTokens: 289_182, postTokens: 12_815 }) + summary + route)
+    expect(readContextTokensFromProjectDir(work, ROOT)).toBe(12_815)
+  })
   it('a manual /compact ends the reading the same way', () => {
     const { work } = transcript(usage(2, 300_000) + boundary({ trigger: 'manual', preTokens: 300_002, postTokens: 18_000 }))
     expect(readContextTokensFromProjectDir(work, ROOT)).toBe(18_000)
