@@ -176,7 +176,10 @@ a control keyword, a group or subshell bracket, a case head or pattern, a loop h
 with redirections, an array assignment. An expansion is a command word only as a program variable: a name the command
 sets nowhere but in loops over literal outside programs (`for py in python3 /usr/bin/python3; do $py ...`), or exactly
 once in a standalone literal assignment before every use (`S='ssh -i k host'; $S cat x`, `C="/Applications/X.app/x";
-"$C" ...`, `D=/opt/x; $D/run.sh`); heredoc bodies are left out of that count. Develop passed a write after
+"$C" ...`, `D=/opt/x; $D/run.sh`); heredoc bodies are left out of that count, found by the same reader as the segmenter
+(a quoted `"<<X"` or `'<<X'`, a here-string `<<<`, a comment or arithmetic opens no body; when the body bounds cannot be
+read, nothing is left out). `shopt`, `setopt` and `unsetopt` are no safe step (`cdable_vars` makes `cd name` read a
+variable). Develop passed a write after
 a literal cd and a source this way. A script run after the cd passes (a child cannot move its parent's directory); a
 function the command does not define is a stated limit (`BASH_FUNC_<name>%%`). Measured cost on real commands: see the
 PR.

@@ -81,6 +81,7 @@ import {
   heredocTagEnds,
   isReadOnlyFsCommand,
   laterRuns,
+  joinOrSpace,
   maskInertLiterals,
   shellCodeStrings,
   shellScriptWord,
@@ -3264,7 +3265,7 @@ const SHELL_BUILTIN_WORDS = new Set(('. : [ [[ ! { } alias autoload bg bind brea
   + 'ulimit umask unalias unfunction unhash unset unsetopt wait whence where which zmodload if then else elif fi while '
   + 'until do done for case esac function coproc repeat nocorrect').split(' '))
 const SAFE_STEP_BUILTINS = new Set(('cd pushd popd dirs pwd echo print printf true false test [ [[ : read export declare '
-  + 'typeset local readonly unset set shopt setopt unsetopt shift getopts wait jobs kill umask ulimit times type which '
+  + 'typeset local readonly unset set shift getopts wait jobs kill umask ulimit times type which '
   + 'whence where exit return break continue let').split(' '))
 // the end of the leading assignment words of a step (any value: a command substitution in it runs in a subshell and
 // moves nothing); quotes, `$(...)`, `${...}` and backquotes are skipped as a whole, at any depth. -1: an unclosed
@@ -3354,6 +3355,25 @@ const stepAfterVarCdOk = (own, loopProgs = null) => {
   if (v[4]) return prog.path
   return v[1] ? prog.whole : prog.first
 }
+// B10 (Revizor k868f C1): the command with its heredoc bodies cut out, as the main reader (maskInertLiterals) finds
+// them: a `<<` inside quotes, a here-string, a comment or arithmetic opens none. When the reader cannot resolve the
+// text, nothing is cut (every line counts).
+const withoutHeredocBodies = (cmd) => {
+  const raw = String(cmd ?? '')
+  if (!raw.includes('<<')) return raw
+  const heredocs = []
+  const joined = joinOrSpace(raw)
+  const masked = maskInertLiterals(raw, heredocs)
+  if (masked == null || masked.length !== joined.length || !heredocs.length) return raw
+  let out = ''
+  let last = 0
+  for (const h of [...heredocs].sort((a, b) => a.bodyStart - b.bodyStart)) {
+    if (h.bodyStart < last) return raw
+    out += joined.slice(last, h.bodyStart) + '\n'
+    last = h.bodyEnd
+  }
+  return out + joined.slice(last)
+}
 // B10: the program variables of a command. A variable is a program when the command sets it exactly once, and that once
 // is (a) a loop over literal outside programs (`for py in python3 /usr/bin/python3`) or (b) a standalone literal
 // assignment that stands before every use (`S='ssh -i k host'; $S cat x`, `C="/Applications/X.app/x"; "$C" --headless`).
@@ -3361,7 +3381,7 @@ const stepAfterVarCdOk = (own, loopProgs = null) => {
 // outside program).
 const loopProgramVars = (cmd) => {
   const out = new Map()
-  const text = String(cmd ?? '').replace(/<<-?\s*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '<<H')
+  const text = withoutHeredocBodies(cmd)
   const literalProg = (w) => /^[^\s;&|'"`$()<>\\{}=*?[\]]+$/.test(w) && !SHELL_BUILTIN_WORDS.has(w)
   const setCount = (name) => [...text.matchAll(new RegExp(String.raw`(?:^|[^\w$])` + name + String.raw`(?:\+)?=|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|let|unset|getopts|alias)\b[^;&|\n]*\b` + name + String.raw`\b|\bfor\s+` + name + String.raw`\b`, 'g'))].length
   // every setting of the name must be such a loop (a nested `do for p in ...` and a repeated loop count; the `do` is
