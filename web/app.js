@@ -24308,6 +24308,16 @@ const TU_MODEL_PRICING = {
   // tier is used and spend on >100k prompts is understated.
   'claude-haiku-5-5':    { in: 0.10,  out: 0.50,  cw: 0.125, cr: 0.01 },
   'claude-haiku-4-5':    { in: 1.0,   out: 5.0,   cw: 1.25,  cr: 0.10 },
+  // OpenAI (Codex engine) rows. Source: OpenAI model page
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra , read 2026-12-27
+  // (Standard short-context rates: input 8, cached input 0.40, output 40,
+  // cache write 10 for 30 min retention). Codex stores input_tokens net of
+  // cached tokens and output_tokens with reasoning already included, so
+  // tuCalcCostUSD prices each token once. Prompts above 272K input tokens use
+  // long-context rates (16 / 0.80 / 60) for the whole request; this row holds
+  // one tier, so spend on such prompts is understated. Batch (half) and Fast
+  // mode (twice) are not applied. Codex rows carry no cache writes in practice.
+  'gpt-6.3-astra':       { in: 8.0,   out: 40.0,  cw: 10.00, cr: 0.40 },
   default:               { in: 3.0,   out: 15.0,  cw: 3.75,  cr: 0.30 },
 }
 
@@ -24315,21 +24325,32 @@ const TU_MODEL_PRICING = {
 // wrong here: 'claude-opus-4-8' also startsWith 'claude-opus-4', so whichever
 // key the object happens to list first decides the price -- that is how Opus 4.8
 // was billed at the Opus 4.1 rate even once it had its own row.
-// A bare OpenAI id is a Codex agent on a seat subscription: there is no per-token price to show.
-function tuIsUnpricedModel(model) {
+// OpenAI ids (Codex engine) have a price only when a row above names them.
+// Any other gpt-/codex id is unpriced: no guessed rate, shown as "nincs ár".
+function tuIsOpenAiModel(model) {
   return /^(gpt-|codex)/.test(model || '')
 }
 
-function tuPriceForModel(model) {
-  if (!model) return TU_MODEL_PRICING.default
-  if (tuIsUnpricedModel(model)) return { in: 0, out: 0, cw: 0, cr: 0 }
+function tuFindPriceRow(model) {
   const keys = Object.keys(TU_MODEL_PRICING)
     .filter((k) => k !== 'default')
     .sort((a, b) => b.length - a.length)
   for (const key of keys) {
     if (model.startsWith(key)) return TU_MODEL_PRICING[key]
   }
-  return TU_MODEL_PRICING.default
+  return null
+}
+
+function tuIsUnpricedModel(model) {
+  if (!model) return false
+  if (tuIsOpenAiModel(model)) return !tuFindPriceRow(model)
+  return false
+}
+
+function tuPriceForModel(model) {
+  if (!model) return TU_MODEL_PRICING.default
+  if (tuIsOpenAiModel(model)) return tuFindPriceRow(model) || { in: 0, out: 0, cw: 0, cr: 0 }
+  return tuFindPriceRow(model) || TU_MODEL_PRICING.default
 }
 
 function tuCalcCostUSD(inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, model) {
