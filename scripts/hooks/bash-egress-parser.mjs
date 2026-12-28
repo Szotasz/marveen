@@ -297,7 +297,8 @@ export function measureOnly(command, measureHosts) {
 //   credential, password, key=, api key, bearer, auth, cookie, ssh, aws, pem) refuses the whole command.
 // - the URL is http(s), a plain DNS name (no IP literal, no port, no userinfo), not a private / local / metadata
 //   name (.local .internal .lan .localhost .home.arpa, and the wildcard-DNS services that resolve to any IP:
-//   nip.io, sslip.io, localtest.me ...), and no 32+ character hex/base64 run in the path or query (a token's shape).
+//   nip.io, sslip.io, localtest.me ...), and no 32+ character hex/base64 run in the path or query (a token's shape;
+//   a run of plain words and plain numbers between slashes is not one).
 // shortcut: a public DNS name that points at a private IP is not seen (no DNS lookup here), and the token-shape
 // test is a heuristic; the secret-word and shell-syntax fences are the real ones. Upgrade: resolve and check the IP.
 export const READ_LOG = process.env.BASH_EGRESS_READ_LOG || join(ROOT, 'store', 'bash-egress-read.jsonl')
@@ -339,7 +340,9 @@ function readUrlOk(url) {
   try { where = decodeURIComponent(u.pathname + u.search) } catch { return null }
   // the secret words again on the DECODED text: %74oken= is token=
   if (READ_TOKEN_PREFIX.test(where) || READ_SECRET_WORD.test(where)) return null
-  for (const run of where.match(READ_TOKEN_RUN) ?? []) if (/\d/.test(run) && /[A-Za-z]/.test(run)) return null
+  // base64 may hold a `/`, so a run spans path segments; but a run of plain words and plain numbers
+  // (/repos/someowner/somerepo/pulls/3910) is no token: one segment has to mix a digit and a letter
+  for (const run of where.match(READ_TOKEN_RUN) ?? []) if (run.split('/').some((s) => /\d/.test(s) && /[A-Za-z]/.test(s))) return null
   // the same token-shape test on the HOST labels (https://<40 hex>.attacker.example/ is a channel as well); hyphens are
   // dropped inside a label (a token may carry them), and a prefix counts only at the start of a label (task-manager is fine)
   for (const label of u.hostname.split('.')) {
