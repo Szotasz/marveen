@@ -166,29 +166,36 @@ gromzo_keep() {
   # The text as given: the sender is the line's origin, and the test marker goes in front once (MESSAGE may have both).
   _gtext="$GROMZO_TEXT"
   [ -n "$_gnote" ] && _gtext="($_gnote) $_gtext"
-  # The file route says no sender, so an agent's waiting line names it in the text.
-  [ -n "$_gdown" ] && [ -n "$SENDER" ] && [ "$SENDER" != "$MAIN_AGENT_ID" ] && _gtext="$SENDER: $_gtext"
-  if [ -n "${VITEST:-}" ] || [ "${NODE_ENV:-}" = "test" ]; then _gtext="[TESZT] $_gtext"; fi
+  _gtest=""
+  if [ -n "${VITEST:-}" ] || [ "${NODE_ENV:-}" = "test" ]; then _gtest="[TESZT] "; fi
+  _gagent=""
+  [ -n "$SENDER" ] && [ "$SENDER" != "$MAIN_AGENT_ID" ] && _gagent="$SENDER"
   # NOTIFYGROMZOFOLLOW1218 (Samu 103864): from an agent's pane the line goes to the main agent as that agent's own
   # inter-agent message (agent-msg.sh), not into the scripts' file: the router frames it under the sender's name,
   # nothing is joined into a shared "(i/n)" message, and the pair budget counts it. Not accepted (failed, held, the
-  # homoglyph gate) = not kept: the caller goes on. The main agent's own call keeps the file route, and so does every
-  # "on" line while the channel is down: a message would reach a main agent that cannot send it.
-  if [ -z "$_gdown" ] && [ -n "$SENDER" ] && [ "$SENDER" != "$MAIN_AGENT_ID" ]; then
+  # homoglyph gate) = not kept with "fallback": the caller goes on. With "on" it goes to the file, like notify.ts: a held
+  # message is never delivered. The main agent's own call keeps the file route, and so does every "on" line while the
+  # channel is down: a message would reach a main agent that cannot send it.
+  if [ -z "$_gdown" ] && [ -n "$_gagent" ]; then
     if [ "$(setting_value AGENT_TEXT_LANG)" = "en" ]; then
-      _gmsg="[notify.sh] A notification for the owner. Send it to them over Gromzo (the owner DM), and do not answer it here: $_gtext"
+      _gmsg="[notify.sh] A notification for the owner. Send it to them over Gromzo (the owner DM), and do not answer it here: $_gtest$_gtext"
     else
-      _gmsg="[notify.sh] Értesítés a tulajdonosnak. Küldd el neki a Gromzón (a tulajdonosi DM-be), és ne válaszolj rá itt: $_gtext"
+      _gmsg="[notify.sh] Értesítés a tulajdonosnak. Küldd el neki a Gromzón (a tulajdonosi DM-be), és ne válaszolj rá itt: $_gtest$_gtext"
     fi
     _gout="$(printf '%s' "$_gmsg" | bash "$SCRIPT_DIR/agent-msg.sh" "$SENDER" "$MAIN_AGENT_ID" - 2>/dev/null)"
     _grc=$?
-    if [ "$_grc" -ne 0 ]; then
+    if [ "$_grc" -eq 0 ]; then
+      echo "Ertesites atadva (Gromzo, a fo ugynoknek $SENDER uzenetekent; $_gout)."
+      return 0
+    fi
+    if [ -z "$_gfirst" ]; then
       echo "Figyelem: a Gromzo-ut sem vette at (uzenet a fo ugynoknek, rc=$_grc): $_gout" >&2
       return 1
     fi
-    echo "Ertesites atadva (Gromzo, a fo ugynoknek $SENDER uzenetekent; $_gout)."
-    return 0
+    echo "Figyelem: a fo ugynok nem vette at az uzenetet (rc=$_grc), a sor a varakozok koze kerul: $_gout" >&2
   fi
+  # The file route says no sender, so an agent's line names it in the text.
+  _gtext="$_gtest${_gagent:+$_gagent: }$_gtext"
   _gout="$(node "$SCRIPT_DIR/gromzo-pending-append.mjs" --origin "notify.sh (${SENDER:-szkript})" -- "$_gtext" 2>/dev/null)"
   _grc=$?
   if [ "$_grc" -ne 0 ]; then

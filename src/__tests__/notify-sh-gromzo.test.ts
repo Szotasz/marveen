@@ -269,7 +269,31 @@ describe('notify.sh from an agent pane: the line is the agent\'s own message to 
     expect(existsSync(join(root, 'SLACK_ATTEMPTED'))).toBe(false)
     expect(kept(root).map((l) => [l.origin, l.text])).toEqual([['notify.sh (bence)', 'bence: proba']])
   })
-  it('held by the pair budget -> not kept, no file line instead, the old failure (exit 1)', () => {
+  // Samu's finding on #4008: with "on" nothing may fall to the chain the owner no longer reads.
+  for (const [why, msgResp, rc] of [['held by the pair budget', '{"id":8,"held":true,"reason":"pair budget"}', 5], ['refused', '{"error":"x"}', 1]] as const) {
+    const live = (root: string) => writeFileSync(join(root, 'store', GROMZO_LIVE_FILE), JSON.stringify({ live: true, at: new Date().toISOString() }))
+    it(`on, alive, the message ${why} -> one line in the file with the agent named, no Slack, no Telegram`, () => {
+      const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"send"}' }, mode: 'on', msgResp })
+      live(root)
+      const r = run(root, 'proba', true, 'agent-bence')
+      expect(r.status).toBe(0)
+      expect(r.stderr).toContain(`a fo ugynok nem vette at az uzenetet (rc=${rc})`)
+      expect(sent(root)!.content).toBe(HU + '[TESZT] proba')
+      expect(kept(root).map((l) => [l.origin, l.text])).toEqual([['notify.sh (bence)', '[TESZT] bence: proba']])
+      expect(existsSync(join(root, 'SLACK_ATTEMPTED'))).toBe(false)
+      expect(existsSync(join(root, 'TELEGRAM_ATTEMPTED'))).toBe(false)
+    }, 30_000)
+    it(`on, alive, the message ${why} and the file full -> the old chain`, () => {
+      const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"skip"}' }, mode: 'on', msgResp })
+      live(root)
+      writeFileSync(join(root, 'store', GROMZO_SCRIPT_PENDING_FILE), Array.from({ length: GROMZO_PENDING_ALERTS_MAX }, () => formatPendingLine({ at: 'x', text: 'r' })).join(''))
+      const r = run(root, 'proba', false, 'agent-bence')
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('Ertesites elkuldve (Slack).')
+      expect(kept(root)).toHaveLength(GROMZO_PENDING_ALERTS_MAX)
+    }, 30_000)
+  }
+  it('fallback, held by the pair budget -> not kept, no file line instead, the old failure (exit 1)', () => {
     const root = install({ slack: slackFail, mode: 'fallback', msgResp: '{"id":8,"held":true,"reason":"pair budget"}' })
     const r = run(root, 'proba', false, 'agent-bence')
     expect(r.status).toBe(1)
