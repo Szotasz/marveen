@@ -166,6 +166,15 @@ expand_aliases` an alias defined in the command runs on a later line in bash, me
 and passed the write. A function defined in the same command that sets the variable is read (denied); an exported
 function inherited from the agent's environment (`BASH_FUNC_<name>%%`) is a stated limit. CDPATHCD1227: with a `CDPATH` (set or named in the command, or inherited), a relative `cd name`
 leaves the directory unknown.
+UNREADCDWRITE1228 (card f1ac6069): a line the segmenter cannot read (a quoted substitution with quotes inside,
+`echo "$(echo '<<X')"`) is read roughly, and that reading followed no cd. Now, from the first directory change there
+whose target the rough reading cannot follow (no operand: a bare `cd` or `popd`; two operands; `-`, `+N`/`-N` or an
+option; an expansion, a glob, a backslash or a quote inside the word), every rough command after it that may write (any
+command with a redirect, any program but a plain reader) has its relative names read at an unknown directory, as the
+lost-cwd reading reads a readable line: one that names a protected file is denied. A plain reader without a redirect, and
+a write of any other name, stay free there too. A cd to a literal path in such a line was already denied or let through by
+the protected names it shows. Measured cost on real commands: see the PR.
+
 B10 (Revizor k868e, owner decision Marveen 20259): after the command's first cd (a variable or a literal one), the
 directory is believed only while every later step is an assignment, an outside program (a literal command word that is
 no shell builtin or keyword) or a builtin on a short allow list that runs no code and moves no directory (cd, pushd,

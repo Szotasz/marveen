@@ -4066,6 +4066,22 @@ export function subshellParts(own) {
 
 // A directory change anywhere in a command (cd, pushd, popd as a word of their own).
 const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
+// UNREADCDWRITE1228: where, in a line the segmenter cannot read, the first directory change ends whose target a rough
+// reading cannot follow, -1 when every one is a plain literal path (absolute, ~/, or relative without quotes inside).
+// Unfollowed: no operand (a bare cd goes HOME, popd to the stack), more than one operand (zsh's two-word cd), `-`, a
+// stack entry (+N / -N), an option, an expansion, a glob, a backslash, a quote inside the word.
+const CD_AT_RX = /(?:^|[\s;&|(`{])(cd|pushd|popd)(?=$|[\s;&|)`}])([^;&|)\n]*)/g
+function unfollowedCdEnd(cmd) {
+  for (const m of String(cmd).matchAll(CD_AT_RX)) {
+    const end = m.index + m[0].length
+    const ops = m[2].trim().split(/\s+/).filter(Boolean)
+    if (ops.length !== 1) return end
+    let t = ops[0]
+    if (/^(["'])[^"']*\1$/.test(t)) t = t.slice(1, -1)
+    if (!t || /^[-+]/.test(t) || /[$`*?[\]{}\\"'~]/.test(t.replace(/^~\//, ''))) return end
+  }
+  return -1
+}
 
 // Bash: does the command write a protected install path? true = deny.
 // The fast-path reading context of installFileDeny; caughtItem reads the same one to name what a deny caught.
@@ -5565,6 +5581,19 @@ export function installFileDeny(command, opts = {}) {
     // a substitution is not lost.
     const hits = hitsIn(cmd, ctx)
     if (hits.some((h) => h.kind !== 'ancestor') || (hits.length && !ancestorOnlyHolds(cmd))) return true
+    // UNREADCDWRITE1228 (card f1ac6069): a directory change the rough reading cannot follow (its target built at run time,
+    // quoted in pieces, a glob, `-`, a bare cd, popd), then a command that may write: that command's relative names are read
+    // at an unknown directory, as the lost-cwd reading reads a readable line (WRITEGATERELPATH1115). A reader without a
+    // redirect stays free, as it does on a readable line.
+    const lostAt = unfollowedCdEnd(cmd)
+    if (lostAt >= 0) {
+      for (const words of roughCommands(cmd.slice(lostAt))) {
+        const name = commandName(words)
+        const redirect = words.some((w) => /^\d*(?:>>?|&>>?|>\|)(?!&)/.test(w.raw) && !/^\d*>\s*\/dev\/null$/.test(w.raw))
+        if (!redirect && (READERS.has(name) || isReadOnlyFsCommand(words, name))) continue
+        if (atCwd(null, () => hitsIn(words.map((w) => w.raw).join(' '), ctx)).some((h) => h.kind !== 'ancestor')) return true
+      }
+    }
     // GATEPATHNORM1118 (e): a file written by a redirect and named again later, in a command the segmenter cannot read
     // (a quoted substitution with an expansion inside: bash <<< "$(cat $S/a.sh)", eval "`cat $S/a.sh`"). The written
     // text cannot be told apart from its run here, so it is read as commands: quotes and printf/echo escapes undone, a
