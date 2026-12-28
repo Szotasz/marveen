@@ -181,7 +181,10 @@ names a protected FOLDER (an ancestor of a protected path: `cp x ../store`, `cp 
 too (review k906h), since a copy into the folder writes the protected file by its source name; only a loop or case head (`for d in agents/*/`) is skipped, as its word list is not a write target (review k906k). Every bare literal cd is followed up
 to the next unknown point after it: a cd word mentioned earlier (`echo popd`) does not turn it off (review k906k B1). A mere mention
 of a cd word or a directory setting (`echo popd`, `echo HOME=x`, `grep -c cd x`) is itself an unknown point, and past an unknown point a
-command that is not a free reader and names `.` or `..` is denied (review k906l B1). At a followed
+command that is not a free reader and names `.` or `..` is denied (review k906l B1). This is a stated false-denial class: after a
+directory change that is not literal (`cd ~/proj`) and an unreadable element, `git add .`, `pip install -e .`, `docker build .` or
+`npx tsc -p .` are denied in any directory; a reading `find` (without -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls) is
+not (review k906m). At a followed
 directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
 built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
 unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,

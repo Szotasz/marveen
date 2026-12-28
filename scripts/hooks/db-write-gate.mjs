@@ -4080,6 +4080,8 @@ const CD_SETTING_RX = /(?<![A-Za-z0-9_])HOME=|cdable|setopt|shopt|autocd/gi
 const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
 // review k906k: a loop or case head names a word list, not a write target
 const LIST_HEADS = new Set(['for', 'select', 'case'])
+// review k906m: the find actions that write or run something (a find without them only reads)
+const FIND_WRITE_ACTIONS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'])
 // review k906k B3: the commands that write the files their words name (a `$` name there is built at run time)
 const RUNTIME_NAME_WRITERS = new Set(['cp', 'mv', 'rm', 'ln', 'install', 'rsync', 'ditto', 'tee', 'dd', 'touch', 'truncate', 'mkdir', 'rmdir',
   'chmod', 'chown', 'sed', 'perl', 'tar', 'unzip', 'xargs', 'mkfifo', 'gzip', 'gunzip', 'patch', 'cpio', 'shred', 'unlink'])
@@ -5667,15 +5669,17 @@ export function installFileDeny(command, opts = {}) {
         // review k906k B2: after a relative literal cd its tail is put before every relative word (`.` -> `store`)
         const pathy = (w, i) => tail && i && /^[A-Za-z0-9_.@+][A-Za-z0-9_./@+-]*$/.test(w.raw)
         if (tail === '.' && words.some((w, i) => pathy(w, i) && /^\.\.?\/?$/.test(w.raw))) return true // k906k B2: `.` at an unknown dir
+        // review k906m: a reading find (no action that writes or runs) is no writer here, even with a quoted pattern
+        const findReads = name === 'find' && !words.some((w) => FIND_WRITE_ACTIONS.has(w.value))
         // review k906l B1: past an unknown point (a cd word only mentioned is one) `.` and `..` name a directory that is not known
-        if (cwd === null && !LIST_HEADS.has(name) && words.some((w, i) => i && /^\.\.?\/?$/.test(w.raw))) return true
+        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && /^\.\.?\/?$/.test(w.raw))) return true
         const spaced = words.map((w, i) => (pathy(w, i) ? tail + '/' + w.raw : w.raw)).join(' ').replace(/[<>]/g, ' ')
         const found = atCwd(cwd, () => hitsIn(spaced, ctx))
         if (found.some((h) => h.kind !== 'ancestor')) return true
         // review k906h B1: a writer aimed at a protected FOLDER (cp x ../store); review k906k B2: at an unknown directory too
         const writerish = RUNTIME_NAME_WRITERS.has(name) || />/.test(words.map((w) => w.raw).join(' ').replace(REDIRECT_NOISE_RX, ''))
         // review k906l B2: at an unknown directory too every non-reader counts (find -delete, sqlite3, python3 -c, node -e)
-        if (!LIST_HEADS.has(name) && (cwd !== null ? found.length : found.some((h) => h.word !== words[0]?.raw && inside(h)))) return true
+        if (!LIST_HEADS.has(name) && (cwd !== null ? found.length : !findReads && found.some((h) => h.word !== words[0]?.raw && inside(h)))) return true
         // review k906k B3: at a followed protected folder (or an ancestor of one) a name built at run time is not read: denied
         if (cwd !== null && guarded(cwd) && writerish && words.some((w) => w.raw.includes('$'))) return true
         const low = spaced.toLowerCase()
