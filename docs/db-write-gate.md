@@ -185,7 +185,9 @@ command that is not a free reader and names `.` or `..` is denied (review k906l 
 directory change that is not literal (`cd ~/proj`) and an unreadable element, `git add .`, `pip install -e .`, `docker build .` or
 `npx tsc -p .` are denied in any directory; a reading `find` (without -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls, and with no word that is one once quotes
 and backslashes are taken out, as `-de""lete` and `\-delete`, no `$`, backtick or brace in any word, and no `-` word with a
-glob character) is not (review k906m, k906n). A brace list word (`{.,x}`) counts as `.` there. At a followed
+glob character) is not (review k906m, k906n). There a word is read as the shell expands it (review k906o): quotes and backslashes out, brace lists expanded, `/.` and
+repeated `/` folded, so `"."`, `\\.`, `./.`, `{.,x}` count as `.`, `$PWD` and `$(pwd)` too, and `st{ore,x}` or `s*re` name the
+protected folder. At a followed
 directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
 built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
 unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,

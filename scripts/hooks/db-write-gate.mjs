@@ -4080,16 +4080,55 @@ const CD_SETTING_RX = /(?<![A-Za-z0-9_])HOME=|cdable|setopt|shopt|autocd/gi
 const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
 // review k906k: a loop or case head names a word list, not a write target
 const LIST_HEADS = new Set(['for', 'select', 'case'])
-// review k906n: a brace list word one of whose expansions is a dot (`{.,x}`, `""{..,y}`); nested braces with a comma: closed
-function braceDot(raw) {
+// review k906o: a word as the shell expands it: quotes and backslashes out, top-level brace lists expanded (at most 64 forms);
+// nested braces with a comma: null (unknown)
+function shellForms(raw) {
   const w = raw.replace(/["'\\]/g, '')
-  if (!w.includes('{') || !w.includes(',')) return false
-  if (/\{[^}]*\{/.test(w)) return true
+  if (/\{[^}]*\{/.test(w) && w.includes(',')) return null
+  let forms = ['']
+  let last = 0
   for (const m of w.matchAll(/\{([^{}]*,[^{}]*)\}/g)) {
-    const pre = w.slice(0, m.index), suf = w.slice(m.index + m[0].length)
-    if (m[1].split(',').some((it) => /^\.\.?\/?$/.test(pre + it + suf))) return true
+    const pre = w.slice(last, m.index)
+    forms = forms.flatMap((f) => m[1].split(',').map((it) => f + pre + it))
+    if (forms.length > 64) return null
+    last = m.index + m[0].length
   }
-  return false
+  return forms.map((f) => f + w.slice(last))
+}
+// review k906o B1, B3: the form names the working directory or its parent (`.`, `"."`, `\.`, `./.`, `.//`, `{.,x}`, `../.`),
+// or the word is the working directory at run time ($PWD, $(pwd)); unknown forms: closed
+function dotLike(raw) {
+  if (/\$\{?PWD\b|\$\(\s*pwd\s*\)|`\s*pwd\s*`/.test(raw)) return true
+  const forms = shellForms(raw)
+  if (forms === null) return true
+  return forms.some((f) => f.startsWith('.') && f.split('/').filter((x) => x && x !== '.').every((x) => x === '..'))
+}
+// review k906o: a glob segment as a pattern: `*` any run, `?` and a whole bracket expression one character (a superset of the
+// shell's match, the closed side), every other character literal; never a RegExp syntax error
+function globSegmentRx(seg) {
+  let out = ''
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i]
+    if (c === '*') out += '.*'
+    else if (c === '?') out += '.'
+    else if (c === '[' && seg.indexOf(']', i + 2) > i) { out += '.'; i = seg.indexOf(']', i + 2) }
+    else out += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  }
+  return new RegExp('^' + out + '$')
+}
+// review k906o B2: every named segment of a form is a protected folder segment, a glob segment matched against them
+function insideLike(raw, segs) {
+  const forms = shellForms(raw)
+  if (forms === null) return true
+  return forms.some((f) => {
+    const parts = f.split('/').filter((x) => x && x !== '.' && x !== '..')
+    return parts.length > 0 && parts.every((x) => {
+      const low = x.toLowerCase()
+      if (!/[*?[]/.test(low)) return segs.has(low)
+      const rx = globSegmentRx(low)
+      return [...segs].some((s) => rx.test(s))
+    })
+  })
 }
 // review k906n B1: a find word that is or may become a write action for the shell
 function findWordMayWrite(w) {
@@ -5682,7 +5721,8 @@ export function installFileDeny(command, opts = {}) {
     const guarded = (dir) => guardList.some((t) => t.abs === dir || t.abs.startsWith(dir.endsWith('/') ? dir : dir + '/') || (t.dir && dir.startsWith(t.abs + '/')))
     const writesFound = (from, to, cwd, tail = '') => {
       // the redirect noise (2>&1, >/dev/null) taken off first: the rough split cuts `2>&1` at its `&`
-      for (const words of roughCommands(cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' '))) {
+      // review k906o B3: `$(pwd)` and `` `pwd` `` are the working directory, spelled `$PWD` before the rough split cuts them
+      for (const words of roughCommands(cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' ').replace(/\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, '$PWD'))) {
         const name = commandName(words)
         if (roughFreeReader(words, name, cmd)) continue
         // review k906k B2: after a relative literal cd its tail is put before every relative word (`.` -> `store`)
@@ -5693,7 +5733,7 @@ export function installFileDeny(command, opts = {}) {
         const findReads = name === 'find' && !words.some((w) => findWordMayWrite(w))
         // review k906l B1: past an unknown point (a cd word only mentioned is one) `.` and `..` name a directory that is not known
         // review k906n: a brace list (`{.,x}`, `{a..b}`) may hold `.` or `..`; it counts as one
-        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && (/^\.\.?\/?$/.test(w.raw) || braceDot(w.raw)))) return true
+        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && dotLike(w.raw))) return true
         const spaced = words.map((w, i) => (pathy(w, i) ? tail + '/' + w.raw : w.raw)).join(' ').replace(/[<>]/g, ' ')
         const found = atCwd(cwd, () => hitsIn(spaced, ctx))
         if (found.some((h) => h.kind !== 'ancestor')) return true
@@ -5701,6 +5741,8 @@ export function installFileDeny(command, opts = {}) {
         const writerish = RUNTIME_NAME_WRITERS.has(name) || />/.test(words.map((w) => w.raw).join(' ').replace(REDIRECT_NOISE_RX, ''))
         // review k906l B2: at an unknown directory too every non-reader counts (find -delete, sqlite3, python3 -c, node -e)
         if (!LIST_HEADS.has(name) && (cwd !== null ? found.length : !findReads && found.some((h) => h.word !== words[0]?.raw && inside(h)))) return true
+        // review k906o B2: the same with the word as the shell expands it (`st{ore,x}`, `s*re`)
+        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && insideLike(w.raw, relSegs))) return true
         // review k906k B3: at a followed protected folder (or an ancestor of one) a name built at run time is not read: denied
         if (cwd !== null && guarded(cwd) && writerish && words.some((w) => w.raw.includes('$'))) return true
         const low = spaced.toLowerCase()
