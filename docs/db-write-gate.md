@@ -167,23 +167,28 @@ and passed the write. A function defined in the same command that sets the varia
 function inherited from the agent's environment (`BASH_FUNC_<name>%%`) is a stated limit. CDPATHCD1227: with a `CDPATH` (set or named in the command, or inherited), a relative `cd name`
 leaves the directory unknown.
 UNREADCDWRITE1228 (card f1ac6069): a line the segmenter cannot read (a quoted substitution with quotes inside,
-`echo "$(echo '<<X')"`) is read roughly, and that reading followed no cd. Now a cd / pushd / popd there is followed ONLY when
-the word stands bare right after a separator (line start, blank, `;`, `&`, `|`, `(`, a backquote, `{`) with no other word
-before it in its command (a shell keyword such as `then`, `do`, `if` or `!` may stand there), and its single operand is a
-plain literal path. Every other one is unfollowed (review k906 and k906b, one general rule): a prefix with any option
-(`builtin cd`, `command -p cd`, an assignment such as `X=1 cd`), an escaped or quoted word (`\cd`, `'cd'`, `"c"d`), an
-alias value (`alias go=cd`); no operand (a bare `cd` or `popd`); two operands; `-`, `+N`/`-N` or an option; an expansion,
-a glob, a backslash or a quote inside the operand; and any target but an absolute one when the line names CDPATH or zsh's
-`cdpath` (any case). From the first unfollowed one, every rough command after it that may write (any command with a
-redirect, any program but a plain reader) has its relative names read at an unknown directory: one that names a protected
-file is denied. This is stricter than the lost-cwd reading of a readable line in one case: a copy whose SOURCE is a
-protected name and whose target is elsewhere (`cp autonomy-config.json /tmp/copy`) is denied here and allowed there
-(review k906 N2), because the rough reading does not tell a source from a target. A plain reader without a redirect, and
-a write of any other name, stay free there too. A cd to a literal path in such a line was already denied or let through by
-the protected names it shows. Measured cost on real commands: see the PR. Stated limits: a value given to a variable
-earlier in the same line is unknown after the unfollowed cd (`S=/tmp/x; ... cd $S; ... rm -rf $S` is denied: a false
-deny, closed side); and the hook script's own base name written relatively at an unknown directory
-(`cp x db-write-gate.mjs`) is not caught, here nor on a readable line (review k906 N1, the WRITEGATERELPATH1115 reading).
+`echo "$(echo '<<X')"`) is read roughly, and that reading followed no cd. Since review k906d the rough reading takes the
+reversed direction. The text is read with the quotes, backslashes, backslash-newlines and `$` signs between letters taken
+out, and the redirect noise (`>/dev/null`, `2>&1`, `>&2`) blanked. EVERY cd, pushd, popd or chdir word in it (in a case arm,
+glued to a redirect, behind any prefix, inside an eval string, even only mentioned in an echo) leaves the directory unknown
+from the end of its command, and so does every `HOME=`, `cdable`, `setopt`, `shopt` or `autocd` word. The one exception is
+a proven bare `cd` or `pushd`: the word exactly as written, right after the line start or a separator, with only shell
+keywords before it, and ONE absolute literal operand (letters, digits and `_ . / @ + -`). A relative literal cd is unknown
+too (CDPATH, zsh's cdpath and cdable variables decide it at run time).
+After that point a command is a free reader only when its raw text has no `>` once the noise is off, its name is not
+defined again in the line (a function or an alias), and none of its words holds a quote or a backslash; a reading git
+subcommand (diff, log, show, ...) without an output file counts as a reader. Every other command is denied when its
+words, with `<` and `>` spaced out, name a protected path read at an unknown directory, or when its text holds a protected
+FILE's base name anywhere (`sed -n wNAME`, `echo hi>NAME`, `python3 -c "...open('NAME')..."`).
+Stated limits and costs, measured on the review's probes (k906d): this is stricter than the readable line where a protected
+name is only a SOURCE (`cp NAME /tmp/copy`, `head NAME > /tmp/x`, k906 N2), where a quoted word or an interpreter reads it
+(`python3 -c "print(open('NAME').read())"`), where `cd` is only mentioned (`git commit -m "cd fix"`, `echo cd`) or a cd goes
+to a run-time target before `node --test` of a hook test; all of these are false denies, the closed side. Not covered here
+nor on a readable line (a separate card): a writer that runs after the cd but stands before it in the text (a loop's second
+pass, a function or trap defined earlier), `source`/`.` of a script, a glob or `.` naming the protected file without its name
+(`rm -rf .`, `cp x *.json`), and per-command directories (`env -C`, `git -C`, `tar -C`). The hook script's own base name
+written relatively at an unknown directory is caught here (the base-name rule) but not on a readable line (review k906 N1,
+the WRITEGATERELPATH1115 reading).
 
 B10 (Revizor k868e, owner decision Marveen 20259): after the command's first cd (a variable or a literal one), the
 directory is believed only while every later step is an assignment, an outside program (a literal command word that is

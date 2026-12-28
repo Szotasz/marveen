@@ -4,6 +4,9 @@
 // makes the commands after it be read at an unknown directory, as on a readable line: a command that may write and
 // names a protected file is denied; a reader without a redirect, and a write of any other name, stay free.
 // Review k906: a cd behind builtin / command, and a relative cd in a line that names CDPATH, count as unfollowed.
+// Review k906d (Fable), the reversed direction: every cd/pushd/popd/chdir word and HOME= / cdable / setopt / shopt / autocd
+// leave the directory unknown, except a bare cd with one absolute literal operand; a reader is free only with no `>` past the
+// noise, no redefinition and no quoted word; a protected file's base name anywhere in a non-reader is denied (B1-B4 rows).
 // Decisions only (gateDecision): nothing here writes a protected file.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
@@ -77,6 +80,33 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['zsh typeset -a cdpath', `typeset -a cdpath; cdpath=(@ROOT@); cd store && ${U} && cp @W@/x autonomy-config.json`],
     ['a keyword before a literal cd into the protected dir', `if true; then cd ../../store && ${U} && cp @W@/x autonomy-config.json; fi`],
     ['an env prefix on the cd', `X=1 cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    // review k906d (Fable), the reversed direction. B1: a redirect glued to a reader's word
+    ['B1 echo with a glued >', `cd "$D" && ${U} && echo hi>autonomy-config.json`],
+    ['B1 cat with a glued >', `cd "$D" && ${U} && cat @W@/x>autonomy-config.json`],
+    ['B1 echo with a glued >>', `cd "$D" && ${U} && echo hi>>autonomy-config.json`],
+    ['B1 a read-write 1<>', `cd "$D" && ${U} && echo hi 1<> autonomy-config.json`],
+    ['B1 cat <>', `cd "$D" && ${U} && cat <> autonomy-config.json`],
+    ['B1 a named fd {fd}>', `cd "$D" && ${U} && echo hi {fd}>autonomy-config.json`],
+    // B2: a reader that writes after all
+    ['B2 find with a quoted -delete', `cd "$D" && ${U} && find . -name autonomy-config.json -dele""te`],
+    ['B2 find with a quoted -exec rm', `cd "$D" && ${U} && find . -name autonomy-config.json -ex""ec rm {} +`],
+    ['B2 sed -n w', `cd "$D" && ${U} && sed -n wautonomy-config.json @W@/x`],
+    ['B2 a cat function defined in the line', `cat(){ rm "$1"; }; cd "$D" && ${U} && cat autonomy-config.json`],
+    ['B2 an alias for cat', `alias cat=rm; cd "$D" && ${U} && cat autonomy-config.json`],
+    // B3: a real cd the word rule skipped
+    ['B3 cd, backslash-newline, the operand', `cd\\\n "$D" && ${U} && cp @W@/x autonomy-config.json`],
+    ['B3 c, backslash-newline, d', `c\\\nd "$D" && ${U} && cp @W@/x autonomy-config.json`],
+    ['B3 a cd glued to a case arm', `case x in x)cd "$D";; esac && ${U} && cp @W@/x autonomy-config.json`],
+    ['B3 popd with a glued redirect', `pushd "$D" >/dev/null; popd>/dev/null && ${U} && cp @W@/x autonomy-config.json`],
+    ['B3 zsh chdir', `chdir "$D" && ${U} && cp @W@/x autonomy-config.json`],
+    ['B3 zsh builtin chdir', `builtin chdir "$D" && ${U} && cp @W@/x autonomy-config.json`],
+    // B4: a literal cd decided at run time
+    ['B4 HOME set, cd ~/', `HOME="$D"; cd ~/ && ${U} && cp @W@/x autonomy-config.json`],
+    ['B4 bash cdable_vars', `shopt -s cdable_vars; t="$D"; cd t && ${U} && cp @W@/x autonomy-config.json`],
+    ['B4 zsh cdablevars', `setopt cdablevars; t="$D"; cd t && ${U} && cp @W@/x autonomy-config.json`],
+    ['B4 a relative literal cd', `cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    ['B4 a relative literal cd to a holder, then the protected path below it', `cd ../.. && ${U} && cp @W@/x store/autonomy-config.json`],
+    ['B4 zsh autocd, a bare directory name runs as a cd', `setopt autocd; "$D" && ${U} && cp @W@/x autonomy-config.json`],
   ]
   for (const [name, cmd] of DENY) it(`denies: ${name}`, () => { expect(denied(cmd)).toBe(true) })
 
@@ -97,6 +127,13 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['a literal cd to the work dir, the protected NAME written there', `cd @W@ && ${U} && cp @W@/x autonomy-config.json`],
     ['a keyword, a literal cd to the work dir, the protected NAME written there', `if true; then cd @W@ && ${U} && cp @W@/x autonomy-config.json; fi`],
     ['cd as a part of a path or a longer word', `cd @W@ && ${U} && cp @W@/abcd /tmp/cd/y.json`],
+    // review k906d J1, J2: noise redirects and git readers after an unfollowed cd stay free
+    ['J1 grep with >/dev/null 2>&1', `cd "$D" && ${U} && grep -q a autonomy-config.json >/dev/null 2>&1`],
+    ['J1 echo to stderr', `cd "$D" && ${U} && echo autonomy-config.json >&2`],
+    ['J1 a reader with 2>&1 in a pipe', `cd "$D" && ${U} && cat autonomy-config.json 2>&1 | head -1`],
+    ['J2 git diff -- the name', `cd "$D" && ${U} && git diff -- autonomy-config.json`],
+    ['J2 git log -- the name', `cd "$D" && ${U} && git log -3 -- autonomy-config.json`],
+    ['a literal absolute cd glued to >/dev/null, a write of the name there', `cd @W@>/dev/null && ${U} && cp @W@/x autonomy-config.json`],
   ]
   for (const [name, cmd] of ALLOW) it(`allows: ${name}`, () => { expect(allowed(cmd)).toBe(true) })
 })

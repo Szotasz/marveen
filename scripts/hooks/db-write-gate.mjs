@@ -4066,45 +4066,66 @@ export function subshellParts(own) {
 
 // A directory change anywhere in a command (cd, pushd, popd as a word of their own).
 const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
-// UNREADCDWRITE1228: where, in a line the segmenter cannot read, the first directory change ends whose target a rough
-// reading cannot follow, -1 when every one is a plain literal path (absolute, ~/, or relative without quotes inside).
-// Review k906b (Marveen 21023), one general rule instead of form by form: a cd / pushd / popd word is followed ONLY when it
-// stands bare right after a separator (line start, blank, ; & | ( ` {) with no other word before it in its command (a
-// shell keyword such as then / do / if / ! may stand there); any other occurrence of the word is unfollowed: behind a
-// prefix with any option (builtin, command -p, env, an assignment), escaped or quoted (\cd, 'cd', "c"d), after `=` (an
-// alias). A followed one is still unfollowed with no operand (a bare cd goes HOME, popd to the stack), more than one
-// operand (zsh's two-word cd), `-`, a stack entry (+N / -N), an option, an expansion, a glob, a backslash, a quote inside
-// the word, and with any target but an absolute one when the line names CDPATH or zsh's cdpath (any case).
-const CD_LETTERS_RX = /c[\\'"]*d|p[\\'"]*u[\\'"]*s[\\'"]*h[\\'"]*d|p[\\'"]*o[\\'"]*p[\\'"]*d/g
+// UNREADCDWRITE1228: where, in a line the segmenter cannot read, the directory first becomes unknown (-1: never).
+// Review k906d (Fable, Marveen 21041), the reversed direction: the text is read with the quotes, backslashes,
+// backslash-newlines and `$` signs between letters taken out, and EVERY cd / pushd / popd / chdir word in it (in a case arm,
+// after `)`, glued to a redirect, behind any prefix, in an eval string, mentioned in an echo) leaves the directory unknown
+// from the end of its command, and so does every HOME= / cdable / setopt / shopt / autocd word from its own end. The one
+// exception is a proven bare cd or pushd: the word exactly as written, right after the line start or a separator
+// (blank, ; & | ( ` {) with only shell keywords before it in its command, and ONE absolute literal operand
+// (letters, digits and _ . / @ + - only).
+const CD_WORD_PLAIN_RX = /(?<![A-Za-z0-9_])(?:cd|pushd|popd|chdir)(?![A-Za-z0-9_])/g
+const CD_SETTING_RX = /(?<![A-Za-z0-9_])HOME=|cdable|setopt|shopt|autocd/gi
 const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
-const CD_LEFT_OK = /[\s;&|(`{=]/ // what may stand before a cd word (`=`: an alias value; the word before it makes it unfollowed)
 function unfollowedCdEnd(cmd) {
-  const text = String(cmd)
-  const cdpath = /cdpath/i.test(text)
-  for (const m of text.matchAll(CD_LETTERS_RX)) {
-    let s0 = m.index
-    while (s0 > 0 && /[\\'"]/.test(text[s0 - 1])) s0--
-    let e0 = m.index + m[0].length
-    while (e0 < text.length && /['"]/.test(text[e0])) e0++
-    const left = s0 > 0 ? text[s0 - 1] : ''
-    if (left && !CD_LEFT_OK.test(left)) continue // part of a longer word or a path (abcd, /x/cd/)
-    if (e0 < text.length && !/[\s;&|)`}]/.test(text[e0])) continue
-    const word = text.slice(s0, e0)
+  // the redirect noise (>/dev/null, 2>&1) blanked out, positions kept: `cd /abs>/dev/null` is a bare literal cd
+  const text = String(cmd).replace(REDIRECT_NOISE_RX, (m) => ' '.repeat(m.length))
+  // the plain reading and, for each of its characters, where it stands in the text
+  let plain = ''
+  const at = []
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\' && text[i + 1] === '\n') { i++; continue }
+    if (text[i] === '\\' || text[i] === "'" || text[i] === '"' || (text[i] === '$' && /['"]/.test(text[i + 1] ?? ''))) continue
+    plain += text[i]
+    at.push(i)
+  }
+  at.push(text.length)
+  let first = -1
+  const lost = (pos) => { if (first < 0 || pos < first) first = pos }
+  for (const m of plain.matchAll(CD_SETTING_RX)) lost(at[m.index + m[0].length - 1] + 1)
+  for (const m of plain.matchAll(CD_WORD_PLAIN_RX)) {
+    const s0 = at[m.index]
+    const e0 = at[m.index + m[0].length - 1] + 1
+    const rest = text.slice(e0).match(/^[^;&|)\n]*/)[0]
+    const end = e0 + rest.length
     const before = text.slice(0, s0)
     const sep = Math.max(before.lastIndexOf(';'), before.lastIndexOf('&'), before.lastIndexOf('|'), before.lastIndexOf('('),
       before.lastIndexOf('`'), before.lastIndexOf('{'), before.lastIndexOf('\n'))
     const lead = before.slice(sep + 1).trim().split(/\s+/).filter(Boolean)
-    if (!/^(?:cd|pushd|popd)$/.test(word) || lead.some((w) => !CD_KEYWORDS.has(w))) return e0
-    const rest = text.slice(e0).match(/^[^;&|)\n]*/)[0]
-    const end = e0 + rest.length
     const ops = rest.trim().split(/\s+/).filter(Boolean)
-    if (ops.length !== 1) return end
-    let t = ops[0]
-    if (/^(["'])[^"']*\1$/.test(t)) t = t.slice(1, -1)
-    if (!t || /^[-+]/.test(t) || /[$`*?[\]{}\\"'~]/.test(t.replace(/^~\//, ''))) return end
-    if (cdpath && !t.startsWith('/')) return end
+    const bare = (m[0] === 'cd' || m[0] === 'pushd') && text.slice(s0, e0) === m[0] && (s0 === 0 || /[\s;&|(`{]/.test(text[s0 - 1]))
+      && /^(?:$|\s)/.test(text.slice(e0)) && lead.every((w) => CD_KEYWORDS.has(w))
+      && ops.length === 1 && /^\/[A-Za-z0-9_./@+-]*$/.test(ops[0])
+    if (!bare) lost(end)
   }
-  return -1
+  return first
+}
+
+// UNREADCDWRITE1228 (k906d): a command read roughly after the directory became unknown. A reader is free only when its raw
+// text has no `>` once the redirect noise is off, its name is not defined again in the line (`cat(){ ...; }`, `alias cat=`), and no word
+// holds a quote or a backslash (`find -dele""te`).
+function roughFreeReader(words, name, cmd) {
+  const raw = words.map((w) => w.raw).join(' ')
+  if (/>/.test(raw.replace(REDIRECT_NOISE_RX, ''))) return false
+  if (words.some((w) => /['"\\]/.test(w.raw))) return false
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (new RegExp(`(?:^|[\\s;&|({])(?:function\\s+${n}(?![\\w-])|${n}\\s*\\(\\s*\\)|alias\\s+(?:-\\S+\\s+)*${n}=)`).test(cmd)) return false
+  // a reading git subcommand (diff, log, show, ...) without an output file (review k906d J2)
+  if (name === 'git') {
+    const sub = words.slice(1).find((w) => !w.value.startsWith('-'))?.value
+    return GIT_READ.has(sub) && !words.some((w) => /^(?:--output(?:=|$)|-o$)/.test(w.value))
+  }
+  return READERS.has(name) || isReadOnlyFsCommand(words, name)
 }
 
 // Bash: does the command write a protected install path? true = deny.
@@ -5611,11 +5632,16 @@ export function installFileDeny(command, opts = {}) {
     // redirect stays free, as it does on a readable line.
     const lostAt = unfollowedCdEnd(cmd)
     if (lostAt >= 0) {
-      for (const words of roughCommands(cmd.slice(lostAt))) {
+      const fileNames = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir).list
+        .filter((t) => !t.pattern && !t.dir).map((t) => basename(t.abs).toLowerCase()).filter((x) => x.length >= 4)
+      // the redirect noise (2>&1, >/dev/null) taken off first: the rough split cuts `2>&1` at its `&`
+      for (const words of roughCommands(cmd.slice(lostAt).replace(REDIRECT_NOISE_RX, ' '))) {
         const name = commandName(words)
-        const redirect = words.some((w) => /^\d*(?:>>?|&>>?|>\|)(?!&)/.test(w.raw) && !/^\d*>\s*\/dev\/null$/.test(w.raw))
-        if (!redirect && (READERS.has(name) || isReadOnlyFsCommand(words, name))) continue
-        if (atCwd(null, () => hitsIn(words.map((w) => w.raw).join(' '), ctx)).some((h) => h.kind !== 'ancestor')) return true
+        if (roughFreeReader(words, name, cmd)) continue
+        const spaced = words.map((w) => w.raw).join(' ').replace(/[<>]/g, ' ')
+        if (atCwd(null, () => hitsIn(spaced, ctx)).some((h) => h.kind !== 'ancestor')) return true
+        const low = spaced.toLowerCase()
+        if (fileNames.some((f) => low.includes(f))) return true
       }
     }
     // GATEPATHNORM1118 (e): a file written by a redirect and named again later, in a command the segmenter cannot read
