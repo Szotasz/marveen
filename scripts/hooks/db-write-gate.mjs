@@ -5667,12 +5667,15 @@ export function installFileDeny(command, opts = {}) {
         // review k906k B2: after a relative literal cd its tail is put before every relative word (`.` -> `store`)
         const pathy = (w, i) => tail && i && /^[A-Za-z0-9_.@+][A-Za-z0-9_./@+-]*$/.test(w.raw)
         if (tail === '.' && words.some((w, i) => pathy(w, i) && /^\.\.?\/?$/.test(w.raw))) return true // k906k B2: `.` at an unknown dir
+        // review k906l B1: past an unknown point (a cd word only mentioned is one) `.` and `..` name a directory that is not known
+        if (cwd === null && !LIST_HEADS.has(name) && words.some((w, i) => i && /^\.\.?\/?$/.test(w.raw))) return true
         const spaced = words.map((w, i) => (pathy(w, i) ? tail + '/' + w.raw : w.raw)).join(' ').replace(/[<>]/g, ' ')
         const found = atCwd(cwd, () => hitsIn(spaced, ctx))
         if (found.some((h) => h.kind !== 'ancestor')) return true
         // review k906h B1: a writer aimed at a protected FOLDER (cp x ../store); review k906k B2: at an unknown directory too
         const writerish = RUNTIME_NAME_WRITERS.has(name) || />/.test(words.map((w) => w.raw).join(' ').replace(REDIRECT_NOISE_RX, ''))
-        if (cwd !== null ? !LIST_HEADS.has(name) && found.length : writerish && found.some((h) => h.word !== words[0]?.raw && inside(h))) return true
+        // review k906l B2: at an unknown directory too every non-reader counts (find -delete, sqlite3, python3 -c, node -e)
+        if (!LIST_HEADS.has(name) && (cwd !== null ? found.length : found.some((h) => h.word !== words[0]?.raw && inside(h)))) return true
         // review k906k B3: at a followed protected folder (or an ancestor of one) a name built at run time is not read: denied
         if (cwd !== null && guarded(cwd) && writerish && words.some((w) => w.raw.includes('$'))) return true
         const low = spaced.toLowerCase()

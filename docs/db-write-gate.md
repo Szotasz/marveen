@@ -179,10 +179,14 @@ skipped (review k906g): every command after it, up to where the directory become
 line. At that known directory the exact path decides, not the base-name rule below; a command that is not a free reader and
 names a protected FOLDER (an ancestor of a protected path: `cp x ../store`, `cp -t ../store x`, `rsync x ../.claude/`) is denied there
 too (review k906h), since a copy into the folder writes the protected file by its source name; only a loop or case head (`for d in agents/*/`) is skipped, as its word list is not a write target (review k906k). Every bare literal cd is followed up
-to the next unknown point after it: a cd word mentioned earlier (`echo popd`) does not turn it off (review k906k B1). At a followed
+to the next unknown point after it: a cd word mentioned earlier (`echo popd`) does not turn it off (review k906k B1). A mere mention
+of a cd word or a directory setting (`echo popd`, `echo HOME=x`, `grep -c cd x`) is itself an unknown point, and past an unknown point a
+command that is not a free reader and names `.` or `..` is denied (review k906l B1). At a followed
 directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
 built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
-unknown, and a writer naming a protected path's tail or a protected FOLDER (`rm -rf store`) is denied; the cd's own non-dot tail is put
+unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,
+`find store -delete`, `sqlite3 store/x.db`) is denied (review k906l B2), also where the folder is a project's own one of the same name
+(`cd src && rm -rf store` in a web project: a stated false denial); the cd's own non-dot tail is put
 before the relative words after it, so `cd ../../store && ... && rm -rf .` reads as `store` (review k906k B2). On a readable line the
 relative cd is resolved against the session directory and the line is read there. A relative literal cd is unknown
 too (CDPATH, zsh's cdpath and cdable variables decide it at run time).
