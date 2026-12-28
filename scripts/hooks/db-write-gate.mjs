@@ -4073,11 +4073,12 @@ const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
 // from the end of its command, and so does every HOME= / cdable / setopt / shopt / autocd word from its own end. The one
 // exception is a proven bare cd or pushd: the word exactly as written, right after the line start or a separator
 // (blank, ; & | ( ` {) with only shell keywords before it in its command, and ONE absolute literal operand
-// (letters, digits and _ . / @ + - only).
+// (letters, digits and _ . / @ + - only). Review k906g (Fable B1, Marveen 21128): such a cd is followed, not skipped: each one is
+// pushed to `bares` ({ end, target }), and the caller reads the commands after it at that directory.
 const CD_WORD_PLAIN_RX = /(?<![A-Za-z0-9_])(?:cd|pushd|popd|chdir)(?![A-Za-z0-9_])/g
 const CD_SETTING_RX = /(?<![A-Za-z0-9_])HOME=|cdable|setopt|shopt|autocd/gi
 const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
-function unfollowedCdEnd(cmd) {
+function unfollowedCdEnd(cmd, bares = []) {
   // the redirect noise (>/dev/null, 2>&1) blanked out, positions kept: `cd /abs>/dev/null` is a bare literal cd
   const text = String(cmd).replace(REDIRECT_NOISE_RX, (m) => ' '.repeat(m.length))
   // the plain reading and, for each of its characters, where it stands in the text
@@ -4107,6 +4108,7 @@ function unfollowedCdEnd(cmd) {
       && /^(?:$|\s)/.test(text.slice(e0)) && lead.every((w) => CD_KEYWORDS.has(w))
       && ops.length === 1 && /^\/[A-Za-z0-9_./@+-]*$/.test(ops[0])
     if (!bare) lost(end)
+    else bares.push({ end, target: resolve(ops[0]) })
   }
   return first
 }
@@ -5630,20 +5632,26 @@ export function installFileDeny(command, opts = {}) {
     // quoted in pieces, a glob, `-`, a bare cd, popd), then a command that may write: that command's relative names are read
     // at an unknown directory, as the lost-cwd reading reads a readable line (WRITEGATERELPATH1115). A reader without a
     // redirect stays free, as it does on a readable line.
-    const lostAt = unfollowedCdEnd(cmd)
-    if (lostAt >= 0) {
-      const fileNames = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir).list
-        .filter((t) => !t.pattern && !t.dir).map((t) => basename(t.abs).toLowerCase()).filter((x) => x.length >= 4)
+    // Review k906g (Fable B1): a proven bare literal cd is FOLLOWED: the commands after it (up to where the directory becomes
+    // unknown) are read at its target, so `cd /abs && <unreadable> && cp x ../store/...` is resolved, and the base-name net runs too.
+    const bares = []
+    const lostAt = unfollowedCdEnd(cmd, bares)
+    const fileNames = (lostAt >= 0 || bares.length) ? installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir).list
+      .filter((t) => !t.pattern && !t.dir).map((t) => basename(t.abs).toLowerCase()).filter((x) => x.length >= 4) : []
+    const writesFound = (from, to, cwd) => {
       // the redirect noise (2>&1, >/dev/null) taken off first: the rough split cuts `2>&1` at its `&`
-      for (const words of roughCommands(cmd.slice(lostAt).replace(REDIRECT_NOISE_RX, ' '))) {
+      for (const words of roughCommands(cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' '))) {
         const name = commandName(words)
         if (roughFreeReader(words, name, cmd)) continue
         const spaced = words.map((w) => w.raw).join(' ').replace(/[<>]/g, ' ')
-        if (atCwd(null, () => hitsIn(spaced, ctx)).some((h) => h.kind !== 'ancestor')) return true
+        if (atCwd(cwd, () => hitsIn(spaced, ctx)).some((h) => h.kind !== 'ancestor')) return true
         const low = spaced.toLowerCase()
-        if (fileNames.some((f) => low.includes(f))) return true
+        if (cwd === null && fileNames.some((f) => low.includes(f))) return true
       }
+      return false
     }
+    if (lostAt >= 0 && writesFound(lostAt, undefined, null)) return true
+    for (const b of bares) if ((lostAt < 0 || b.end < lostAt) && writesFound(b.end, lostAt >= 0 ? lostAt : undefined, b.target)) return true
     // GATEPATHNORM1118 (e): a file written by a redirect and named again later, in a command the segmenter cannot read
     // (a quoted substitution with an expansion inside: bash <<< "$(cat $S/a.sh)", eval "`cat $S/a.sh`"). The written
     // text cannot be told apart from its run here, so it is read as commands: quotes and printf/echo escapes undone, a

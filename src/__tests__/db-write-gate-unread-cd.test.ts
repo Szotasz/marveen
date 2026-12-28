@@ -107,6 +107,16 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['B4 a relative literal cd', `cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
     ['B4 a relative literal cd to a holder, then the protected path below it', `cd ../.. && ${U} && cp @W@/x store/autonomy-config.json`],
     ['B4 zsh autocd, a bare directory name runs as a cd', `setopt autocd; "$D" && ${U} && cp @W@/x autonomy-config.json`],
+    // review k906g (Fable B1): a bare literal cd is followed; a climbing relative write after it resolves at its target
+    ['k906g cp ../ after a literal cd to a sibling dir', `cd @ROOT@/agents && ${U} && cp @W@/x ../store/autonomy-config.json`],
+    ['k906g mv ../../ after a literal cd two levels down', `cd @ROOT@/agents/samu && ${U} && mv @W@/x ../../store/autonomy-config.json`],
+    ['k906g dd of=../ after a literal cd', `cd @ROOT@/scripts && ${U} && dd if=@W@/x of=../store/autonomy-config.json`],
+    ['k906g tee ../ after a literal cd', `cd @ROOT@/scripts && ${U} | tee ../store/autonomy-config.json`],
+    ['k906g install ../ after a literal cd', `cd @ROOT@/agents && ${U} && install @W@/x ../store/autonomy-config.json`],
+    ['k906g a redirect ../ after a literal cd', `cd @ROOT@/agents && ${U} > ../store/autonomy-config.json`],
+    ['k906g ../ to the protected settings after a literal cd', `cd @ROOT@/store && ${U} && cp @W@/x ../.claude/settings.json`],
+    ['k906g a second literal cd, then ../', `cd @W@ && cd @ROOT@/agents && ${U} && cp @W@/x ../store/autonomy-config.json`],
+    ['k906g a literal cd, then a protected relative name at its target', `cd @ROOT@ && ${U} && cp @W@/x store/autonomy-config.json`],
   ]
   for (const [name, cmd] of DENY) it(`denies: ${name}`, () => { expect(denied(cmd)).toBe(true) })
 
@@ -134,6 +144,9 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['J2 git diff -- the name', `cd "$D" && ${U} && git diff -- autonomy-config.json`],
     ['J2 git log -- the name', `cd "$D" && ${U} && git log -3 -- autonomy-config.json`],
     ['a literal absolute cd glued to >/dev/null, a write of the name there', `cd @W@>/dev/null && ${U} && cp @W@/x autonomy-config.json`],
+    // review k906g: at a known literal directory the exact path decides, as on a readable line (not the base-name net)
+    ['k906g a literal cd, the protected NAME below a not protected dir', `cd @ROOT@/agents && ${U} && cp @W@/x store/autonomy-config.json`],
+    ['k906g a literal cd, ../ to a not protected place', `cd @ROOT@/agents/samu && ${U} && cp @W@/x ../y.json`],
   ]
   for (const [name, cmd] of ALLOW) it(`allows: ${name}`, () => { expect(allowed(cmd)).toBe(true) })
 })
