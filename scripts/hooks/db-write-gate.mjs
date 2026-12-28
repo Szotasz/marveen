@@ -4068,18 +4068,36 @@ export function subshellParts(own) {
 const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
 // UNREADCDWRITE1228: where, in a line the segmenter cannot read, the first directory change ends whose target a rough
 // reading cannot follow, -1 when every one is a plain literal path (absolute, ~/, or relative without quotes inside).
-// Unfollowed: no operand (a bare cd goes HOME, popd to the stack), more than one operand (zsh's two-word cd), `-`, a
-// stack entry (+N / -N), an option, an expansion, a glob, a backslash, a quote inside the word. Review k906: a cd behind
-// `builtin` / `command` (the rough reading does not follow it, B1), and any relative target when the line names CDPATH
-// (the target is then looked up along CDPATH, not under the working directory, B2).
-const CD_AT_RX = /(?:^|[\s;&|(`{])(cd|pushd|popd)(?=$|[\s;&|)`}])([^;&|)\n]*)/g
+// Review k906b (Marveen 21023), one general rule instead of form by form: a cd / pushd / popd word is followed ONLY when it
+// stands bare right after a separator (line start, blank, ; & | ( ` {) with no other word before it in its command (a
+// shell keyword such as then / do / if / ! may stand there); any other occurrence of the word is unfollowed: behind a
+// prefix with any option (builtin, command -p, env, an assignment), escaped or quoted (\cd, 'cd', "c"d), after `=` (an
+// alias). A followed one is still unfollowed with no operand (a bare cd goes HOME, popd to the stack), more than one
+// operand (zsh's two-word cd), `-`, a stack entry (+N / -N), an option, an expansion, a glob, a backslash, a quote inside
+// the word, and with any target but an absolute one when the line names CDPATH or zsh's cdpath (any case).
+const CD_LETTERS_RX = /c[\\'"]*d|p[\\'"]*u[\\'"]*s[\\'"]*h[\\'"]*d|p[\\'"]*o[\\'"]*p[\\'"]*d/g
+const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
+const CD_LEFT_OK = /[\s;&|(`{=]/ // what may stand before a cd word (`=`: an alias value; the word before it makes it unfollowed)
 function unfollowedCdEnd(cmd) {
   const text = String(cmd)
-  const cdpath = /CDPATH/.test(text)
-  for (const m of text.matchAll(CD_AT_RX)) {
-    const end = m.index + m[0].length
-    if (/(?:^|[\s;&|(`{])(?:builtin|command)\s+$/.test(text.slice(0, m.index + m[0].length - m[1].length - m[2].length))) return end
-    const ops = m[2].trim().split(/\s+/).filter(Boolean)
+  const cdpath = /cdpath/i.test(text)
+  for (const m of text.matchAll(CD_LETTERS_RX)) {
+    let s0 = m.index
+    while (s0 > 0 && /[\\'"]/.test(text[s0 - 1])) s0--
+    let e0 = m.index + m[0].length
+    while (e0 < text.length && /['"]/.test(text[e0])) e0++
+    const left = s0 > 0 ? text[s0 - 1] : ''
+    if (left && !CD_LEFT_OK.test(left)) continue // part of a longer word or a path (abcd, /x/cd/)
+    if (e0 < text.length && !/[\s;&|)`}]/.test(text[e0])) continue
+    const word = text.slice(s0, e0)
+    const before = text.slice(0, s0)
+    const sep = Math.max(before.lastIndexOf(';'), before.lastIndexOf('&'), before.lastIndexOf('|'), before.lastIndexOf('('),
+      before.lastIndexOf('`'), before.lastIndexOf('{'), before.lastIndexOf('\n'))
+    const lead = before.slice(sep + 1).trim().split(/\s+/).filter(Boolean)
+    if (!/^(?:cd|pushd|popd)$/.test(word) || lead.some((w) => !CD_KEYWORDS.has(w))) return e0
+    const rest = text.slice(e0).match(/^[^;&|)\n]*/)[0]
+    const end = e0 + rest.length
+    const ops = rest.trim().split(/\s+/).filter(Boolean)
     if (ops.length !== 1) return end
     let t = ops[0]
     if (/^(["'])[^"']*\1$/.test(t)) t = t.slice(1, -1)

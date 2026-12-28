@@ -67,6 +67,16 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     // review k906 B2: with CDPATH a relative target is looked up along it, not under the working directory
     ['export CDPATH, then a relative cd', `export CDPATH=@ROOT@; cd store && ${U} && cp @W@/x autonomy-config.json`],
     ['a CDPATH prefix on the cd', `CDPATH=@ROOT@ cd store && ${U} && cp @W@/x autonomy-config.json`],
+    // review k906b, the general rule: a cd word is followed only bare, right after a separator, with no other word before it
+    ['command -p cd to a literal protected dir', `command -p cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    ['an escaped \\cd', `\\cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    ['a quoted cd', `'cd' ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    ['a cd quoted in pieces', `"c"d ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    ['an alias for cd', `alias go=cd; go ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    ['zsh cdpath array', `cdpath=(@ROOT@); cd store && ${U} && cp @W@/x autonomy-config.json`],
+    ['zsh typeset -a cdpath', `typeset -a cdpath; cdpath=(@ROOT@); cd store && ${U} && cp @W@/x autonomy-config.json`],
+    ['a keyword before a literal cd into the protected dir', `if true; then cd ../../store && ${U} && cp @W@/x autonomy-config.json; fi`],
+    ['an env prefix on the cd', `X=1 cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
   ]
   for (const [name, cmd] of DENY) it(`denies: ${name}`, () => { expect(denied(cmd)).toBe(true) })
 
@@ -83,6 +93,10 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['builtin cd, a write of another name', `builtin cd @W@ && ${U} && cp @W@/x y.json`],
     ['CDPATH, a relative cd, a write of another name', `export CDPATH=@ROOT@; cd store && ${U} && cp @W@/x y.json`],
     ['CDPATH, a relative cd, a reader of the protected name', `export CDPATH=@ROOT@; cd store && ${U} && cat autonomy-config.json`],
+    ['a keyword before a literal cd to the work dir', `if true; then cd @W@ && ${U} && cp @W@/x y.json; fi`],
+    ['a literal cd to the work dir, the protected NAME written there', `cd @W@ && ${U} && cp @W@/x autonomy-config.json`],
+    ['a keyword, a literal cd to the work dir, the protected NAME written there', `if true; then cd @W@ && ${U} && cp @W@/x autonomy-config.json; fi`],
+    ['cd as a part of a path or a longer word', `cd @W@ && ${U} && cp @W@/abcd /tmp/cd/y.json`],
   ]
   for (const [name, cmd] of ALLOW) it(`allows: ${name}`, () => { expect(allowed(cmd)).toBe(true) })
 })

@@ -167,10 +167,14 @@ and passed the write. A function defined in the same command that sets the varia
 function inherited from the agent's environment (`BASH_FUNC_<name>%%`) is a stated limit. CDPATHCD1227: with a `CDPATH` (set or named in the command, or inherited), a relative `cd name`
 leaves the directory unknown.
 UNREADCDWRITE1228 (card f1ac6069): a line the segmenter cannot read (a quoted substitution with quotes inside,
-`echo "$(echo '<<X')"`) is read roughly, and that reading followed no cd. Now, from the first directory change there
-whose target the rough reading cannot follow (no operand: a bare `cd` or `popd`; two operands; `-`, `+N`/`-N` or an
-option; an expansion, a glob, a backslash or a quote inside the word; a cd behind `builtin` or `command`; any target but
-an absolute one when the line names CDPATH, review k906), every rough command after it that may write (any command with a
+`echo "$(echo '<<X')"`) is read roughly, and that reading followed no cd. Now a cd / pushd / popd there is followed ONLY when
+the word stands bare right after a separator (line start, blank, `;`, `&`, `|`, `(`, a backquote, `{`) with no other word
+before it in its command (a shell keyword such as `then`, `do`, `if` or `!` may stand there), and its single operand is a
+plain literal path. Every other one is unfollowed (review k906 and k906b, one general rule): a prefix with any option
+(`builtin cd`, `command -p cd`, an assignment such as `X=1 cd`), an escaped or quoted word (`\cd`, `'cd'`, `"c"d`), an
+alias value (`alias go=cd`); no operand (a bare `cd` or `popd`); two operands; `-`, `+N`/`-N` or an option; an expansion,
+a glob, a backslash or a quote inside the operand; and any target but an absolute one when the line names CDPATH or zsh's
+`cdpath` (any case). From the first unfollowed one, every rough command after it that may write (any command with a
 redirect, any program but a plain reader) has its relative names read at an unknown directory: one that names a protected
 file is denied. This is stricter than the lost-cwd reading of a readable line in one case: a copy whose SOURCE is a
 protected name and whose target is elsewhere (`cp autonomy-config.json /tmp/copy`) is denied here and allowed there
