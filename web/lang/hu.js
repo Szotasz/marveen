@@ -2240,6 +2240,7 @@ window._i18n.hu = {
   'tokenUsage.codex_live_err.no_login': 'nincs belépés',
   'tokenUsage.codex_live_err.unsafe': 'a Codex CLI vagy a belépés ügynök-írható helyen van',
   'tokenUsage.codex_live_err.login_changed': 'a belépés a lekérdezés alatt változott',
+  'tokenUsage.codex_live_err.login_expiring': 'a belépés megújítás előtt áll; az élő mérés azután megy újra, hogy az ügynök megújította',
   'tokenUsage.codex_live_err.timeout': 'nem jött válasz időben',
   'tokenUsage.codex_live_err.protocol': 'váratlan válasz',
   'tokenUsage.codex_live_err.invalid': 'a mérés nem volt érvényes',

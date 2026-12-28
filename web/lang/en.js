@@ -1630,6 +1630,7 @@ window._i18n.en = {
   'tokenUsage.codex_live_err.no_login': 'no sign-in',
   'tokenUsage.codex_live_err.unsafe': 'the Codex CLI or login is in an agent-writable place',
   'tokenUsage.codex_live_err.login_changed': 'the login changed during the read',
+  'tokenUsage.codex_live_err.login_expiring': 'the login is due for renewal; the live check returns after the agent has renewed it',
   'tokenUsage.codex_live_err.timeout': 'no answer in time',
   'tokenUsage.codex_live_err.protocol': 'unexpected answer',
   'tokenUsage.codex_live_err.invalid': 'the reading was not valid',

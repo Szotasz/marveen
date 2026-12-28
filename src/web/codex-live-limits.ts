@@ -1,13 +1,12 @@
 import { spawn } from 'node:child_process'
-import { closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { MAIN_AGENT_ID } from '../config.js'
 import { AGENTS_BASE_DIR, listAllAgentNames, readAgentEngineConfigSafe } from './agent-config.js'
 import { codexHomeFor, refuseAgentWritableCodexBinary } from './agent-engine.js'
 import { resolveCodexBin } from './codex-cli.js'
-import { discoverCodexSources, getCodexLimits, type CodexAgentLimits, type CodexLiveError } from './codex-usage.js'
+import { discoverCodexSources, getCodexLimits, type CodexAgentLimits, type CodexLiveError, type CodexSource } from './codex-usage.js'
 
 type Outcome = { limits: CodexAgentLimits } | { error: CodexLiveError }
 
@@ -100,9 +99,9 @@ function query(agent: string, bin: string, clean: string, timeout: number): Prom
   })
 }
 
-// Same inode, size and timestamps: nothing has written the login since the snapshot.
+// Same inode, size and timestamps: nothing has written the login while it was read.
 function unchanged(a: Stats, b: Stats) {
-  return sameDir(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
 }
 
 // Identity only: the home directory's own mtime moves when Codex writes other files there.
@@ -110,12 +109,108 @@ function sameDir(a: Stats, b: Stats) {
   return a.dev === b.dev && a.ino === b.ino
 }
 
-// The CLI only ever gets a private copy of auth.json. The agent's own file is
-// never linked, so a crash or truncated write in the child cannot empty it.
-// A changed copy is published back only if it is a complete JSON object and
-// the login has not changed meanwhile, via temp file and rename in the home.
-// Residual race: a login written between the last check and the rename is
-// overwritten (POSIX has no compare-and-swap for rename; see the report).
+// Codex renews a ChatGPT login when the access token is near its expiry, and also
+// 8 days after last_refresh, even when exp is far in the future (deliberately
+// conservative). Both rules are checked with a 10 minute margin, so the live read
+// is skipped before either one can apply.
+const EXPIRY_MARGIN_SEC = 10 * 60
+const REFRESH_AGE_SEC = 8 * 86400
+
+function nearExpiry(login: any, nowSec: number): boolean {
+  const lastRefresh = Date.parse(login?.last_refresh) / 1000
+  if (nowSec - lastRefresh > REFRESH_AGE_SEC - EXPIRY_MARGIN_SEC) return true
+  try {
+    const payload = String(login.tokens.access_token).split('.')[1]
+    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    return typeof exp === 'number' && exp - nowSec <= EXPIRY_MARGIN_SEC
+  } catch { return false }
+}
+
+// Private copies live in one directory of ours. The sweep never looks outside it.
+const SCRATCH_ROOT = 'marveen-codex-quota'
+const COPY_PREFIX = 'q-'
+// The sweep skips copies younger than 60 s, so a restart right after a crash
+// misses them. One repeat sweep, after that guard has passed, catches them.
+const REPEAT_SWEEP_MS = 120_000
+
+// No raw-path fallback: without a real temp directory there is nothing to sweep.
+function codexQuotaScratchRoot(): string | null {
+  try { return join(realpathSync.native(tmpdir()), SCRATCH_ROOT) } catch { return null }
+}
+
+// The one check for the private root, used by the live path and the sweep alike:
+// a real directory (not a link), owned by us, exactly 0700, and not inside any
+// agent-writable path. Creates nothing. Throws a Refusal on any failure.
+function checkScratchRoot(root: string, roots: Array<string | null | undefined>): void {
+  const st = lstatSync(root)
+  if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o777) !== 0o700) throw new Refusal('unsafe')
+  try { refuseAgentWritableCodexBinary(root, roots) } catch { throw new Refusal('unsafe') }
+}
+
+// Creates the private root when missing, then checks it.
+function privateScratchRoot(tmp: string, roots: Array<string | null | undefined>): string {
+  const root = join(tmp, SCRATCH_ROOT)
+  try { mkdirSync(root, { mode: 0o700 }) } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err }
+  checkScratchRoot(root, roots)
+  return root
+}
+
+// Every path an agent could write to, for the writability check.
+function agentRoots(sources: CodexSource[] = discoverCodexSources()): string[] {
+  const roots = [AGENTS_BASE_DIR, ...sources.map(s => dirname(s.sessionsDir))]
+  for (const name of listAllAgentNames()) {
+    roots.push(join(AGENTS_BASE_DIR, name))
+    const home = readAgentEngineConfigSafe(name).codexConfigDir
+    if (home) roots.push(home)
+  }
+  return roots
+}
+
+// Remove the private copies a stopped dashboard left behind. Only entries that
+// match our own copy name inside our own root are touched.
+export function sweepCodexQuotaScratch(root: string | null = codexQuotaScratchRoot(), nowMs: number = Date.now()): void {
+  if (root === null) return
+  let names: string[]
+  try {
+    checkScratchRoot(root, agentRoots())
+    names = readdirSync(root)
+  } catch { return }
+  for (const name of names) {
+    if (!new RegExp(`^${COPY_PREFIX}[A-Za-z0-9]{6}$`).test(name)) continue
+    try {
+      const path = join(root, name)
+      const st = lstatSync(path)
+      // Own directories only, and not one a running read may still use.
+      if (st.isDirectory() && st.uid === process.getuid?.() && nowMs - st.mtimeMs > 60_000) rmSync(path, { recursive: true, force: true })
+    } catch { /* another process removed it */ }
+  }
+}
+
+// Called once at start. A copy left by a crash just before the restart is young
+// at the first sweep, so one more sweep runs later. Unref'd: it never keeps the process alive.
+export function startCodexQuotaScratchSweep(): void {
+  sweepCodexQuotaScratch()
+  setTimeout(() => sweepCodexQuotaScratch(), REPEAT_SWEEP_MS).unref()
+}
+
+// Only what the CLI reads to answer a quota query with a ChatGPT login. Found by
+// probing the local CLI (0.177.4) with fake logins: without tokens.refresh_token the
+// CLI reports "authentication required" (so the key stays, empty), and without
+// tokens.id_token too. account_id, auth_mode and OPENAI_API_KEY are optional for it;
+// OPENAI_API_KEY and unknown fields are never copied.
+function cliCopy(login: any) {
+  const str = (v: unknown) => typeof v === 'string' ? v : undefined
+  return {
+    auth_mode: str(login.auth_mode),
+    tokens: { id_token: str(login.tokens.id_token), access_token: str(login.tokens.access_token),
+      refresh_token: '', account_id: str(login.tokens.account_id) },
+    last_refresh: str(login.last_refresh),
+  }
+}
+
+// The CLI gets a private copy of auth.json without the refresh token: it can
+// read the quota with the access token but cannot renew the login. Nothing is
+// ever written back, so the agent's own file is only read.
 async function isolatedRead(agent: string, home: string, bin: string, scratch: string, timeout: number): Promise<Outcome> {
   const originalDir = lstatSync(home)
   const auth = join(home, 'auth.json')
@@ -123,51 +218,31 @@ async function isolatedRead(agent: string, home: string, bin: string, scratch: s
   try { before = lstatSync(auth) } catch { return { error: 'no_login' } }
   if (!before.isFile()) return { error: 'no_login' }
   if (before.nlink !== 1 || !before.size) throw new Refusal('unsafe')
-  const snapshot = readFileSync(auth)
+  const snapshot = readFileSync(auth, 'utf8')
   if (!unchanged(before, lstatSync(auth))) return { error: 'login_changed' }
-  const clean = mkdtempSync(join(scratch, 'marveen-quota-'))
+  let login: any
+  try { login = JSON.parse(snapshot) } catch { return { error: 'invalid' } }
+  if (login === null || typeof login !== 'object' || Array.isArray(login)) return { error: 'invalid' }
+  if (typeof login.tokens?.access_token !== 'string' || typeof login.tokens?.id_token !== 'string') return { error: 'no_login' }
+  if (nearExpiry(login, Math.floor(Date.now() / 1000))) return { error: 'login_expiring' }
+  const clean = mkdtempSync(join(scratch, COPY_PREFIX))
   try {
-    const copy = join(clean, 'auth.json')
-    writeFileSync(copy, snapshot, { mode: 0o600, flag: 'wx' })
+    writeFileSync(join(clean, 'auth.json'), JSON.stringify(cliCopy(login)), { mode: 0o600, flag: 'wx' })
     const result = await query(agent, bin, clean, timeout)
-    const after = lstatSync(auth)
-    if (!unchanged(before, after) || !sameDir(originalDir, lstatSync(home))) return { error: 'login_changed' }
-    const next = readFileSync(copy)
-    if (next.equals(snapshot)) return result
-    if (!isJsonObject(next)) return { error: 'invalid' }
-    const tmp = join(home, `.auth-${randomBytes(6).toString('hex')}.tmp`)
-    try {
-      writeFileSync(tmp, next, { mode: 0o600, flag: 'wx' })
-      const fd = openSync(tmp, 'r')
-      try { fsyncSync(fd) } finally { closeSync(fd) }
-      if (!unchanged(before, lstatSync(auth))) return { error: 'login_changed' }
-      renameSync(tmp, auth)
-    } finally {
-      rmSync(tmp, { force: true })
-    }
+    // A login swapped or removed during the read belongs to someone else: never show this quota next to it.
+    const stillSame = (() => { try { return unchanged(before, lstatSync(auth)) && sameDir(originalDir, lstatSync(home)) } catch { return false } })()
+    if (!stillSame) return { error: 'login_changed' }
     return result
   } finally {
     rmSync(clean, { recursive: true, force: true })
   }
 }
 
-function isJsonObject(bytes: Buffer) {
-  try {
-    const value = JSON.parse(bytes.toString('utf8'))
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
-  } catch { return false }
-}
-
 const active = new Map<string, Promise<Outcome>>()
 
 export async function refreshCodexLimits(timeout = 4500): Promise<CodexAgentLimits[]> {
   const sources = discoverCodexSources()
-  const roots = [AGENTS_BASE_DIR, ...sources.map(s => dirname(s.sessionsDir))]
-  for (const name of listAllAgentNames()) {
-    roots.push(join(AGENTS_BASE_DIR, name))
-    const home = readAgentEngineConfigSafe(name).codexConfigDir
-    if (home) roots.push(home)
-  }
+  const roots = agentRoots(sources)
   return Promise.all(sources.map(async source => {
     const { agent } = source
     let liveError: CodexLiveError = 'failed'
@@ -178,10 +253,11 @@ export async function refreshCodexLimits(timeout = 4500): Promise<CodexAgentLimi
       const bin = cfg.codexBinary ?? resolveCodexBin()?.bin
       if (!bin || !isAbsolute(bin) || !isAbsolute(home) || realpathSync.native(home) !== resolve(home) ||
           !lstatSync(home).isDirectory() || dirname(source.sessionsDir) !== resolve(home)) throw new Error()
-      const scratch = realpathSync.native(tmpdir())
-      for (const path of [bin, process.execPath, scratch, '/usr/bin', '/bin', dirname(home)]) {
+      const tmp = realpathSync.native(tmpdir())
+      for (const path of [bin, process.execPath, tmp, '/usr/bin', '/bin', dirname(home)]) {
         try { refuseAgentWritableCodexBinary(path, roots) } catch { throw new Refusal('unsafe') }
       }
+      const scratch = privateScratchRoot(tmp, roots)
       const executable = statSync(bin)
       if (!executable.isFile() || executable.nlink !== 1) throw new Refusal('unsafe')
       let request = active.get(home)

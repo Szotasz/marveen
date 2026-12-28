@@ -1,7 +1,7 @@
 // Token usage and quota of Codex-engine agents, read from the rollout files Codex writes under each
 // agent's own CODEX_HOME (sessions/YYYY/MM/DD/rollout-*.jsonl). Only numbers, the model id, the session
 // id and timestamps are taken: no prompt or answer text.
-import { createReadStream, readdirSync, statSync } from 'node:fs'
+import { createReadStream, readdirSync, statSync, type Stats } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { basename, join } from 'node:path'
 import { listAgentNames, readAgentEngineConfigSafe } from './agent-config.js'
@@ -119,7 +119,7 @@ export interface CodexLimitWindow {
 }
 
 /** Why a live read did not give numbers. Fixed codes only: never a child error or its output. */
-export type CodexLiveError = 'timeout' | 'no_login' | 'unsafe' | 'login_changed' | 'protocol' | 'invalid' | 'failed'
+export type CodexLiveError = 'timeout' | 'no_login' | 'unsafe' | 'login_changed' | 'login_expiring' | 'protocol' | 'invalid' | 'failed'
 
 export interface CodexAgentLimits {
   /** Set by the Refresh path: 'live' is a fresh read, 'fallback' is the log reading (liveError says why). */
@@ -136,31 +136,72 @@ export interface CodexAgentLimits {
 
 export const CODEX_STALE_AFTER_SEC = 3600
 
-async function lastRateLimits(filePath: string): Promise<{ limits: any; readAt: number } | null> {
-  let last: { limits: any; readAt: number } | null = null
+type Reading = { limits: any; readAtMs: number }
+
+// A reading needs at least one window with a numeric used_percent. An event with
+// empty windows (e.g. primary: {}) must not displace an earlier usable reading.
+const hasWindow = (limits: any): boolean =>
+  ['primary', 'secondary'].some(k => limits?.[k] && typeof limits[k].used_percent === 'number')
+
+// Newest event by milliseconds; within one file a later line wins a tie.
+async function lastRateLimits(filePath: string): Promise<Reading | null> {
+  let last: Reading | null = null
   for await (const obj of rolloutEvents(filePath)) {
     const limits = obj.payload?.rate_limits
-    const ts = Date.parse(obj.timestamp)
-    if (limits && (limits.primary || limits.secondary) && ts) last = { limits, readAt: Math.floor(ts / 1000) }
+    const ms = Date.parse(obj.timestamp)
+    if (!hasWindow(limits) || !Number.isFinite(ms) || ms <= 0) continue
+    if (!last || ms >= last.readAtMs) last = { limits, readAtMs: ms }
   }
   return last
+}
+
+// One small summary per rollout file, kept per source. A file is identified by path
+// and by a key of its stat, so a rewritten file (same size, copied mtime) is read again.
+interface Summary { key: string; reading: Reading | null }
+const summaries = new Map<string, Map<string, Summary>>()
+// Concurrent page loads share one read of the same file version.
+const inflight = new Map<string, { key: string; promise: Promise<Reading | null> }>()
+
+function readingFor(bySource: Map<string, Summary>, filePath: string, st: Stats): Promise<Reading | null> {
+  const key = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
+  const hit = bySource.get(filePath)
+  if (hit?.key === key) return Promise.resolve(hit.reading)
+  const pending = inflight.get(filePath)
+  if (pending?.key === key) return pending.promise
+  const promise: Promise<Reading | null> = lastRateLimits(filePath)
+    .then(reading => {
+      // Only the read still in flight for this path may write. A slower, older read must not overwrite a newer summary.
+      if (inflight.get(filePath)?.promise === promise) bySource.set(filePath, { key, reading })
+      return reading
+    })
+    .finally(() => { if (inflight.get(filePath)?.promise === promise) inflight.delete(filePath) })
+  inflight.set(filePath, { key, promise })
+  return promise
 }
 
 export async function getCodexLimits(nowSec: number, sources: CodexSource[] = discoverCodexSources()): Promise<CodexAgentLimits[]> {
   const out: CodexAgentLimits[] = []
   for (const { agent, sessionsDir } of sources) {
-    const files = findRolloutFiles(sessionsDir)
-      .map((f) => { try { return { f, mtime: statSync(f).mtimeMs } } catch { return null } })
-      .filter((x): x is { f: string; mtime: number } => x !== null)
-      .sort((a, b) => b.mtime - a.mtime)
-    let reading: { limits: any; readAt: number } | null = null
-    for (const { f } of files) {
-      try { reading = await lastRateLimits(f) } catch { reading = null }
-      if (reading) break
+    // One stat per file: it gives the order and the cache key.
+    const files = findRolloutFiles(sessionsDir).flatMap(f => {
+      try { return [{ f, st: statSync(f) }] } catch { return [] }
+    }).sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+    let bySource = summaries.get(sessionsDir)
+    if (!bySource) { bySource = new Map(); summaries.set(sessionsDir, bySource) }
+    // Forget only the files that are gone from this source.
+    const present = new Set(files.map(x => x.f))
+    for (const path of [...bySource.keys()]) if (!present.has(path)) bySource.delete(path)
+    // The newest reading wins by milliseconds, not the first file by mtime: a copied or
+    // restored rollout can carry an older mtime than a file whose events are newer.
+    let best: Reading | null = null
+    for (const { f, st } of files) {
+      let next: Reading | null = null
+      try { next = await readingFor(bySource, f, st) } catch { next = null }
+      if (next && (!best || next.readAtMs > best.readAtMs)) best = next
     }
     const windows: CodexLimitWindow[] = []
     for (const key of ['primary', 'secondary']) {
-      const w = reading?.limits?.[key]
+      const w = best?.limits?.[key]
       if (!w || typeof w.used_percent !== 'number') continue
       const resetsAt = typeof w.resets_at === 'number' ? w.resets_at : null
       windows.push({
@@ -170,11 +211,13 @@ export async function getCodexLimits(nowSec: number, sources: CodexSource[] = di
         expired: resetsAt !== null && resetsAt <= nowSec,
       })
     }
+    // Seconds only here, in the response.
+    const readAt = best ? Math.floor(best.readAtMs / 1000) : null
     out.push({
       agent,
-      planType: typeof reading?.limits?.plan_type === 'string' ? reading.limits.plan_type : null,
-      readAt: reading?.readAt ?? null,
-      stale: reading !== null && nowSec - reading.readAt > CODEX_STALE_AFTER_SEC,
+      planType: typeof best?.limits?.plan_type === 'string' ? best.limits.plan_type : null,
+      readAt,
+      stale: readAt !== null && nowSec - readAt > CODEX_STALE_AFTER_SEC,
       windows,
     })
   }
