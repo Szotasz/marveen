@@ -116,6 +116,12 @@ main_gromzo_primary_ready() {
   [ -z "$(main_gromzo_pending_reason "$1")" ]
 }
 
+# main_gromzo_gateway_down <main_agent_id> (SLACKNOTIFYON1228): the Gromzo plugin is registered here, only mxd's agent
+# socket is not usable now: a Gromzo that is away, not an install without one. The TS twin is mainGromzoGatewayDown.
+main_gromzo_gateway_down() {
+  [ "$(main_gromzo_pending_reason "$1")" = mxd_socket ] && main_gromzo_plugin_registered
+}
+
 # main_gromzo_env <main_agent_id> [id ...]: the launch-command prefix when the (filtered) ids carry the
 # gromzo plugin, else nothing. Ends in "&& " like the other prefixes of the launch command.
 # MXDAGENTSOCKID1106: with the token path (MXD_AGENT_TOKEN_FILE) when mxd has one, so a protected agent binds.

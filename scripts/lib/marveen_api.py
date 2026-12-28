@@ -151,12 +151,12 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   schedule-propose-batch <agent> <changes-TASK.json> [<changes-TASK.json> ...]
                 (several tasks behind ONE owner decision, 1..40; each file is named changes-<task>.json and holds that task's
                  {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore |
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | on | gromzo | restore |
                    on <web-login-id> <program-json-file> | off <web-login-id> | unlock <web-login-id> |
                    <agent-name> (<secret-id> ... | --none))
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
-                 next start; NOTIFY_GROMZO takes off or fallback; SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
+                 next start; NOTIFY_GROMZO takes off, fallback or on; SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
                  scheduled results go to the owner's Gromzo DM) or restore (back to where they went before);
                  VAULT_PROGRAM_LOGIN takes on <web-login-id> <program-json-file>, off <web-login-id> or unlock <web-login-id>,
                  the file being {"path", "sha256", "args", "wrongCode", "notSentCode"};
@@ -776,9 +776,8 @@ def build_request(verb, args):
         else:
             agent, key, value = positional(args, 3, verb)
             if key == 'NOTIFY_GROMZO':
-                # NOTIFYGROMZOPROPOSE1224: 'on' is the owner's own, on the Settings page
-                if value not in ('off', 'fallback'):
-                    fail_usage('setting-propose: NOTIFY_GROMZO takes off or fallback')
+                if value not in ('off', 'fallback', 'on'):
+                    fail_usage('setting-propose: NOTIFY_GROMZO takes off, fallback or on')
             else:
                 check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
         check(agent, NAME_RE, 'agent name')

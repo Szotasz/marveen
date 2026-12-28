@@ -909,7 +909,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
   // POST /api/setting-proposals -- GSETTINGGROMZO1220: the main agent proposes the owner's work folder
   // (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO
-  // turned from off to fallback or back (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo
+  // moved between off, fallback and on (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo
   // DM or back (SCHEDGROMZO1224), or one web login's program or lock (web-login-change.ts), or the secrets one agent
   // may read (vault-readers-change.ts). The server validates and stores it and opens a setting_change approval bound
   // to its hash, approved only on the owner's Gromzo app; only that approval writes the setting.

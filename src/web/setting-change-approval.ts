@@ -1,6 +1,6 @@
 // GSETTINGGROMZO1220: the owner's work folder (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on
-// AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO between off and fallback
-// (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL to the owner's Gromzo DM and back (SCHEDGROMZO1224),
+// AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO between off, fallback and on
+// (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228), or SCHEDULED_DELIVERY_CHANNEL to the owner's Gromzo DM and back (SCHEDGROMZO1224),
 // or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), or the secrets one agent may read
 // (VAULT_ACL, vault-readers-change.ts), on a Gromzo approval card, and written by the server. The
 // schedule_change pattern (schedule-change-approval.ts), with the voice_action Gromzo post:
@@ -27,7 +27,7 @@ import { getEffectiveSettingValue, getOverridesFileState, setOverride, clearOver
 import { setStoreWriteActor } from '../store-watcher.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
-import { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SCHEDULED_DELIVERY_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type ScheduledDeliveryOp, type SettingChangeSpec } from './setting-change-spec.js'
+import { AGENT_TOKENS_KEY, NOTIFY_GROMZO_KEY, SCHEDULED_DELIVERY_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, isNotifyGromzoValue, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type ScheduledDeliveryOp, type SettingChangeSpec } from './setting-change-spec.js'
 import { GROMZO_OWNER_DELIVERY } from './scheduled-delivery-gromzo.js'
 import { countGromzoDelivery, parseDeliveryDefault } from './schedule-runner.js'
 import { mainGromzoPrimaryReady } from './main-gromzo-launch.js'
@@ -117,10 +117,10 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
   }
   if (body.key === NOTIFY_GROMZO_KEY) {
     const to = typeof body.value === 'string' ? body.value.trim() : ''
-    if (to !== 'off' && to !== 'fallback') return { status: 400, error: `${NOTIFY_GROMZO_KEY} can be proposed as off or fallback only` }
+    if (!isNotifyGromzoValue(to)) return { status: 400, error: `${NOTIFY_GROMZO_KEY} can be proposed as off, fallback or on only` }
     const from = currentSettingValue(NOTIFY_GROMZO_KEY)
-    // 'on' is the owner session's in both directions (Samu 53489); a value the registry does not know is not overwritten either
-    if (from !== 'off' && from !== 'fallback') return { status: 409, error: 'owner_session_only', message: `${NOTIFY_GROMZO_KEY} is neither off nor fallback now; only the owner changes that, on the Settings page.` }
+    // a value the registry does not know is not overwritten
+    if (!isNotifyGromzoValue(from)) return { status: 409, error: 'owner_session_only', message: `${NOTIFY_GROMZO_KEY} is neither off, fallback nor on now; only the owner changes that, on the Settings page.` }
     if (to === from) return { status: 409, error: 'no_change', message: 'The proposed value is the current one.' }
     const spec: SettingChangeSpec = { key: NOTIFY_GROMZO_KEY, from, to, requested_by: requestedBy }
     const problem = settingChangeSpecProblem(spec)
@@ -151,7 +151,7 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
  */
 export function fileSettingChange(requestedBy: string, body: unknown, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.key !== 'string') {
-    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off" or "fallback", "requested_by": "<agent>"}, {"key": "SCHEDULED_DELIVERY_CHANNEL", "op": "gromzo" or "restore", "requested_by": "<agent>"}, {"key": "VAULT_PROGRAM_LOGIN", "op": "on", "off" or "unlock", "entry": "<web login id>", "program": {...} (with on only), "requested_by": "<agent>"}, {"key": "VAULT_ACL", "agent": "<name>", "secrets": ["<secret id>", ...], "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
+    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off", "fallback" or "on", "requested_by": "<agent>"}, {"key": "SCHEDULED_DELIVERY_CHANNEL", "op": "gromzo" or "restore", "requested_by": "<agent>"}, {"key": "VAULT_PROGRAM_LOGIN", "op": "on", "off" or "unlock", "entry": "<web login id>", "program": {...} (with on only), "requested_by": "<agent>"}, {"key": "VAULT_ACL", "agent": "<name>", "secrets": ["<secret id>", ...], "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
   }
   if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY && body.key !== NOTIFY_GROMZO_KEY && body.key !== SCHEDULED_DELIVERY_KEY && body.key !== PROGRAM_LOGIN_KEY && body.key !== VAULT_READERS_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY}, ${AGENT_TOKENS_KEY}, ${NOTIFY_GROMZO_KEY}, ${SCHEDULED_DELIVERY_KEY}, ${PROGRAM_LOGIN_KEY} and ${VAULT_READERS_KEY} can be proposed` } }
   if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
@@ -228,7 +228,9 @@ export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec
   if (spec.key === NOTIFY_GROMZO_KEY) {
     return [
       `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
-      spec.to === 'fallback'
+      spec.to === 'on'
+        ? 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy a riasztások elsőként a Gromzóra menjenek, és a szerver beállította. Azonnal él: ha a Gromzo nem él, a riasztás sorban vár, a Slackre nem megy.'
+        : spec.to === 'fallback'
         ? 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a riasztások Gromzo-tartalékát, és a szerver bekapcsolta. Azonnal él: ha a Slack nem viszi ki a riasztást, a Gromzón megy ki.'
         : 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a riasztások Gromzo-tartalékának kikapcsolását, és a szerver kikapcsolta. Azonnal él: amit a Slack nem visz ki, az a Gromzón sem megy ki.',
     ].join('\n')
