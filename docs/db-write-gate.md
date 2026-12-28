@@ -187,7 +187,9 @@ directory change that is not literal (`cd ~/proj`) and an unreadable element, `g
 and backslashes are taken out, as `-de""lete` and `\-delete`, no `$`, backtick or brace in any word, and no `-` word with a
 glob character) is not (review k906m, k906n). There a word is read as the shell expands it (review k906o): quotes and backslashes out, brace lists expanded, `/.` and
 repeated `/` folded, so `"."`, `\\.`, `./.`, `{.,x}` count as `.`, `$PWD` and `$(pwd)` too, and `st{ore,x}` or `s*re` name the
-protected folder. At a followed
+protected folder. A non-reader word the shell expands at run time there (`$`, a backtick, a glob or a brace list outside the
+quotes that keep them literal) is denied outright (Marveen 21260): `cp "$A" x`, `rm *.log`, `mkdir -p {src,test}` after an
+unknown point are stated false denials. At a followed
 directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
 built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
 unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,

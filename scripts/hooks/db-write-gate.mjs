@@ -4103,6 +4103,25 @@ function dotLike(raw) {
   if (forms === null) return true
   return forms.some((f) => f.startsWith('.') && f.split('/').filter((x) => x && x !== '.').every((x) => x === '..'))
 }
+// Marveen 21260 (2): the directory changers have their own rule; a reader by name reads, quotes or not (no redirect)
+const DIR_RUN_SKIP = new Set(['cd', 'pushd', 'popd'])
+function looseReader(words, name) {
+  if (/>/.test(words.map((w) => w.raw).join(' ').replace(REDIRECT_NOISE_RX, ''))) return false
+  if (name === 'git') {
+    const sub = words.slice(1).find((w) => !w.value.startsWith('-'))?.value
+    return GIT_READ.has(sub) && !words.some((w) => /^(?:--output(?:=|$)|-o$)/.test(w.value))
+  }
+  return READERS.has(name) || isReadOnlyFsCommand(words, name)
+}
+// Marveen 21260 (2): a word the shell expands at run time: `$` or a backtick outside single quotes, a glob character or a brace
+// list outside any quotes (a backslash-escaped character is literal)
+function expandsAtRun(raw) {
+  const noEsc = raw.replace(/\\./g, '')
+  const noSingle = noEsc.replace(/'[^']*'/g, '')
+  if (/[$`]/.test(noSingle)) return true
+  const bare = noSingle.replace(/"[^"]*"/g, '')
+  return /[*?[]/.test(bare) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(bare)
+}
 // review k906o: a glob segment as a pattern: `*` any run, `?` and a whole bracket expression one character (a superset of the
 // shell's match, the closed side), every other character literal; never a RegExp syntax error
 function globSegmentRx(seg) {
@@ -5747,6 +5766,17 @@ export function installFileDeny(command, opts = {}) {
         if (cwd !== null && guarded(cwd) && writerish && words.some((w) => w.raw.includes('$'))) return true
         const low = spaced.toLowerCase()
         if (cwd === null && fileNames.some((f) => low.includes(f))) return true
+      }
+      // Marveen 21260 (2): at an unknown directory a word the shell expands at run time cannot be read: a non-reader holding one
+      // is denied. Read again with every substitution as one `$S` word, since the reading above cuts the command at it.
+      if (cwd === null) {
+        const flat = cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' ').replace(/\$\([^()]*\)|`[^`]*`/g, '$S')
+        for (const words of roughCommands(flat)) {
+          const name = commandName(words)
+          if (LIST_HEADS.has(name) || DIR_RUN_SKIP.has(name) || looseReader(words, name)) continue
+          if (name === 'find' && !words.some((w) => findWordMayWrite(w))) continue
+          if (words.some((w, i) => i && expandsAtRun(w.raw))) return true
+        }
       }
       return false
     }
