@@ -29,7 +29,7 @@
 // writeAgentSettingsFromProfile() (agent-scaffold.ts), guarded by
 // name !== MAIN_AGENT_ID, re-applied on every spawn (respawn-safe).
 
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -3271,9 +3271,10 @@ const DASHBOARD_DB_REF_RX = /claudeclaw\.db(?:-wal|-shm|-journal)?(?![\w.-])/i
 
 /** DBCOPYRM1228: the one file-level write that may name the database: a command made only of `rm` and `rmdir` on spelled-out
  *  paths in the backup folder beside the install (`<install>-backups`). Each file is a plain file with a single name and its
- *  folder is the real one and not the live database's, so no link leads there. The caller asks only about the tool's whole command:
- *  before a nested `bash -c` another program could swap the folder. No quote, expansion, glob, `-r` or other program; one word that
- *  is anything else, or a file that is not there, and the command is judged as before. */
+ *  folder is the real one and not the live database's (by dev and ino: a case-insensitive volume has more than one name for it),
+ *  so no link leads there. The caller asks only about the main agent's whole tool command: before a nested `bash -c` another program
+ *  could swap the folder. No quote, expansion, glob, `-r` or other program; one word that is anything else, or a file that is not
+ *  there, and the command is judged as before. */
 function removesBackupCopies(command, root) {
   const backups = `${resolve(root)}-backups/`
   return String(command).split(/&&|[;\n]/).every((part) => {
@@ -3283,7 +3284,9 @@ function removesBackupCopies(command, root) {
       if (program === 'rmdir') return true // removes an empty folder only
       try {
         const st = lstatSync(p)
-        return st.isFile() && st.nlink === 1 && realpathSync(dirname(p)) === dirname(p) && dirname(p) !== dirname(realpathSync(join(root, 'store', 'claudeclaw.db')))
+        const dir = statSync(dirname(p))
+        const live = statSync(dirname(realpathSync(join(root, 'store', 'claudeclaw.db'))))
+        return st.isFile() && st.nlink === 1 && realpathSync(dirname(p)) === dirname(p) && (dir.dev !== live.dev || dir.ino !== live.ino)
       } catch { return false }
     })
   })
@@ -5392,8 +5395,6 @@ function scanDequoted(command, inherited) {
 // be read as "nothing to block" (see also the hook entry below).
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    // DBCOPYRM1228: what the tool itself was given; code nested in it (bash -c, eval, trap) is never equal to it
-    opts = { ...opts, toolCommand: toolName === 'Bash' ? toolInput?.command : undefined }
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
     const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
     for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {

@@ -6319,8 +6319,9 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    // DBCOPYRM1228: what the tool itself was given; code nested in it (bash -c, eval, trap) is never equal to it
-    opts = { ...opts, toolCommand: toolName === 'Bash' ? toolInput?.command : undefined }
+    // DBCOPYRM1228: what the tool itself was given; code nested in it (bash -c, eval, trap) is never equal to it. Only for the
+    // main agent: to any other caller the exception does not exist
+    opts = { ...opts, toolCommand: toolName === 'Bash' && opts.subAgent === false ? toolInput?.command : undefined }
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
     const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
     for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {

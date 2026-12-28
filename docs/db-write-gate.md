@@ -28,8 +28,9 @@
    `script`), and `find` with `-delete` or an option that writes a file (`-fprint`, `-fls`, ...); more than 200 words behind
    a wrapper whose options the gate does not list (`flock`, `strace`, ...) are not read, the line is denied. The same
    wrappers and texts are looked through for a program that changes a directory holding a protected path (rule 3);
-   the one exception is a copy: a command made only of `rm` and `rmdir` on spelled-out paths in the backup folder beside the
-   install (`<install>-backups`), where each file is a plain file with one name in a real folder (DBCOPYRM1228);
+   the one exception is a copy, and only for the main agent: a command made only of `rm` and `rmdir` on spelled-out paths in
+   the backup folder beside the install (`<install>-backups`), where each file is a plain file with one name in a real folder
+   that is not the live database's (DBCOPYRM1228);
 3. a write of this install's gate wiring and autonomy levels: `.claude/settings.json`, `.claude/settings.local.json`,
    `scripts/hooks/`, `scripts/self-pace-gate.mjs`, `store/autonomy-config.json`, the main
    checkout's `.git/config`, `.git/packed-refs`, `.git/refs/remotes/`, `.git/hooks/`, and the user's `~/.gitconfig` and
