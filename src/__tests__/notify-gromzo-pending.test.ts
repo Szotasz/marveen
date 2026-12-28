@@ -82,6 +82,13 @@ describe('the real Gromzo route of deliverWithSlack', () => {
       expect(LOG.error.some((m) => m.includes('NEM ment ki, var') && m.includes('pending-fajlban'))).toBe(true)
       const seen: string[] = []
       notify.setOwnerRelaySink((_f, t) => { seen.push(t); return true })
+      if (why === 'the gateway away') {
+        // a verdict alone does not send it: the gateway has to be back too
+        await notify.noteGromzoColistenLiveness('alive', 1)
+        expect(seen).toEqual([])
+        expect(lines(nodeFile())).toHaveLength(1)
+        READY.v = true; READY.gatewayDown = false
+      }
       await notify.noteGromzoColistenLiveness('alive', 1)
       expect(seen).toHaveLength(1)
       expect(seen[0]).toContain('[TESZT] proba')
@@ -106,13 +113,6 @@ describe('the real Gromzo route of deliverWithSlack', () => {
     expect(telegram).toHaveBeenCalledTimes(1)
     expect(readFileSync(nodeFile(), 'utf-8')).toBe(full)
     expect(LOG.error.some((m) => m.includes('a Slack/Telegram-lancon megy'))).toBe(true)
-  })
-  it("keepWhenDown false with 'on': false (the caller tries again), nothing kept", async () => {
-    SETTINGS.v = { NOTIFY_GROMZO: 'on' }
-    notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
-    expect(await notify.notifyOwner('kvota', { kind: 'quota-notice' }, { keepWhenDown: false })).toBe(false)
-    expect(lines(nodeFile())).toEqual([])
-    expect(notify.ownPendingAlertCount()).toBe(0)
   })
   it("'on', the channel alive -> straight to the main agent, no chain", async () => {
     SETTINGS.v = { NOTIFY_GROMZO: 'on' }
@@ -157,6 +157,18 @@ describe('the real Gromzo route of deliverWithSlack', () => {
     expect(lines(nodeFile())).toEqual([])
     expect(notify.ownPendingAlertCount()).toBe(0)
     expect(LOG.error.filter((m) => m.includes('nem tartottam meg')).length).toBe(1)
+  })
+  it("keepWhenDown false with 'on': false (the caller tries again), nothing kept, the error line says so", async () => {
+    SETTINGS.v = { NOTIFY_GROMZO: 'on' }
+    notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
+    // The line is said once an hour for both modes, and the test above has said it: this one is two hours later.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000)
+    try {
+      expect(await notify.notifyOwner('kvota', { kind: 'quota-notice' }, { keepWhenDown: false })).toBe(false)
+    } finally { clock.mockRestore() }
+    expect(LOG.error.filter((m) => m.includes('nem tartottam meg')).length).toBe(1)
+    expect(lines(nodeFile())).toEqual([])
+    expect(notify.ownPendingAlertCount()).toBe(0)
   })
   it('the shutdown line: the count of the own alerts lost with the process, no text; nothing waits -> no line', async () => {
     notify.noteOwnPendingAlertsAtShutdown()
