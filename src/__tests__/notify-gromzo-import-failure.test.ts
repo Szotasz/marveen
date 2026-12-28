@@ -14,7 +14,7 @@ describe('Slack module load failure with NOTIFY_GROMZO=fallback', () => {
   it('Telegram fallback off -> Gromzo, marked, true', async () => {
     SETTINGS.v.NOTIFY_TELEGRAM_FALLBACK = '0'
     const telegram = vi.fn(async () => true)
-    const gromzo = vi.fn((_t: string, _k: boolean) => true)
+    const gromzo = vi.fn((_t: string, _r: string) => true)
     expect(await deliverWithSlack('owner', 'x', telegram, undefined, gromzo)).toBe(true)
     expect(telegram).not.toHaveBeenCalled()
     expect(gromzo.mock.calls[0][0]).toContain('(A Slack-értesítés nem ment ki: a Slack-modul nem tölthető be.) x')
@@ -24,12 +24,12 @@ describe('Slack module load failure with NOTIFY_GROMZO=fallback', () => {
     expect(await deliverWithSlack('owner', 'x', vi.fn(async () => true), undefined, () => false)).toBe(false)
   })
   it('Telegram fails -> Gromzo', async () => {
-    const gromzo = vi.fn((_t: string, _k: boolean) => true)
+    const gromzo = vi.fn((_t: string, _r: string) => true)
     expect(await deliverWithSlack('owner', 'x', vi.fn(async () => false), undefined, gromzo)).toBe(true)
     expect(gromzo.mock.calls[0][0]).toContain('(A Slack-értesítés nem ment ki, és a Telegram-tartalék sem.) x')
   })
   it('Telegram delivers -> no Gromzo', async () => {
-    const gromzo = vi.fn((_t: string, _k: boolean) => true)
+    const gromzo = vi.fn((_t: string, _r: string) => true)
     expect(await deliverWithSlack('owner', 'x', vi.fn(async () => true), undefined, gromzo)).toBe(true)
     expect(gromzo).not.toHaveBeenCalled()
   })
