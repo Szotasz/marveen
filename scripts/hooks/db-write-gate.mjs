@@ -5644,7 +5644,9 @@ export function installFileDeny(command, opts = {}) {
         const name = commandName(words)
         if (roughFreeReader(words, name, cmd)) continue
         const spaced = words.map((w) => w.raw).join(' ').replace(/[<>]/g, ' ')
-        if (atCwd(cwd, () => hitsIn(spaced, ctx)).some((h) => h.kind !== 'ancestor')) return true
+        const found = atCwd(cwd, () => hitsIn(spaced, ctx))
+        if (found.some((h) => h.kind !== 'ancestor')) return true
+        if (cwd !== null && found.length) return true // review k906h B1: at a known directory a writer aimed at a protected FOLDER (cp x ../store)
         const low = spaced.toLowerCase()
         if (cwd === null && fileNames.some((f) => low.includes(f))) return true
       }

@@ -176,7 +176,9 @@ a proven bare `cd` or `pushd`: the word exactly as written, right after the line
 keywords before it, and ONE absolute literal operand (letters, digits and `_ . / @ + -`). Such a cd is FOLLOWED, not
 skipped (review k906g): every command after it, up to where the directory becomes unknown, is read at its target, so
 `cd /abs/build && <unreadable> && cp x ../store/autonomy-config.json` resolves its `..` there and is denied, as on a readable
-line. At that known directory the exact path decides, not the base-name rule below. A relative literal cd is unknown
+line. At that known directory the exact path decides, not the base-name rule below; a command that is not a free reader and
+names a protected FOLDER (an ancestor of a protected path: `cp x ../store`, `cp -t ../store x`, `rsync x ../.claude/`) is denied there
+too (review k906h), since a copy into the folder writes the protected file by its source name. A relative literal cd is unknown
 too (CDPATH, zsh's cdpath and cdable variables decide it at run time).
 After that point a command is a free reader only when its raw text has no `>` once the noise is off, its name is not
 defined again in the line (a function or an alias), and none of its words holds a quote or a backslash; a reading git

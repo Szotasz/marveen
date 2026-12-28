@@ -117,6 +117,16 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['k906g ../ to the protected settings after a literal cd', `cd @ROOT@/store && ${U} && cp @W@/x ../.claude/settings.json`],
     ['k906g a second literal cd, then ../', `cd @W@ && cd @ROOT@/agents && ${U} && cp @W@/x ../store/autonomy-config.json`],
     ['k906g a literal cd, then a protected relative name at its target', `cd @ROOT@ && ${U} && cp @W@/x store/autonomy-config.json`],
+    // review k906h B1 (Marveen 21147): a write aimed at a protected FOLDER after a followed literal cd
+    ['k906h cp into ../store', `cd @ROOT@/agents && ${U} && cp @W@/autonomy-config.json ../store`],
+    ['k906h cp into ../store/', `cd @ROOT@/agents && ${U} && cp @W@/autonomy-config.json ../store/`],
+    ['k906h mv into ../store', `cd @ROOT@/agents && ${U} && mv @W@/autonomy-config.json ../store`],
+    ['k906h cp -t ../store', `cd @ROOT@/agents && ${U} && cp -t ../store @W@/autonomy-config.json`],
+    ['k906h mv -t ../store', `cd @ROOT@/agents && ${U} && mv -t ../store @W@/autonomy-config.json`],
+    ['k906h rsync into ../store/', `cd @ROOT@/agents && ${U} && rsync @W@/autonomy-config.json ../store/`],
+    ['k906h install -t ../store', `cd @ROOT@/agents && ${U} && install -t ../store @W@/autonomy-config.json`],
+    ['k906h cp into ../.claude', `cd @ROOT@/agents && ${U} && cp @W@/settings.json ../.claude`],
+    ['k906h rsync into ../.claude/', `cd @ROOT@/agents && ${U} && rsync @W@/settings.json ../.claude/`],
   ]
   for (const [name, cmd] of DENY) it(`denies: ${name}`, () => { expect(denied(cmd)).toBe(true) })
 
