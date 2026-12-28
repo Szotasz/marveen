@@ -4080,8 +4080,17 @@ const CD_SETTING_RX = /(?<![A-Za-z0-9_])HOME=|cdable|setopt|shopt|autocd/gi
 const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
 // review k906k: a loop or case head names a word list, not a write target
 const LIST_HEADS = new Set(['for', 'select', 'case'])
-// review k906n: a brace list or sequence in a word (`{.,x}`, `{1..3}`)
-const BRACE_LIST_RX = /\{[^{}]*(?:,|\.\.)[^{}]*\}/
+// review k906n: a brace list word one of whose expansions is a dot (`{.,x}`, `""{..,y}`); nested braces with a comma: closed
+function braceDot(raw) {
+  const w = raw.replace(/["'\\]/g, '')
+  if (!w.includes('{') || !w.includes(',')) return false
+  if (/\{[^}]*\{/.test(w)) return true
+  for (const m of w.matchAll(/\{([^{}]*,[^{}]*)\}/g)) {
+    const pre = w.slice(0, m.index), suf = w.slice(m.index + m[0].length)
+    if (m[1].split(',').some((it) => /^\.\.?\/?$/.test(pre + it + suf))) return true
+  }
+  return false
+}
 // review k906n B1: a find word that is or may become a write action for the shell
 function findWordMayWrite(w) {
   if (/[$`{}]/.test(w.raw)) return true
@@ -5684,7 +5693,7 @@ export function installFileDeny(command, opts = {}) {
         const findReads = name === 'find' && !words.some((w) => findWordMayWrite(w))
         // review k906l B1: past an unknown point (a cd word only mentioned is one) `.` and `..` name a directory that is not known
         // review k906n: a brace list (`{.,x}`, `{a..b}`) may hold `.` or `..`; it counts as one
-        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && (/^\.\.?\/?$/.test(w.raw) || BRACE_LIST_RX.test(w.raw)))) return true
+        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && (/^\.\.?\/?$/.test(w.raw) || braceDot(w.raw)))) return true
         const spaced = words.map((w, i) => (pathy(w, i) ? tail + '/' + w.raw : w.raw)).join(' ').replace(/[<>]/g, ' ')
         const found = atCwd(cwd, () => hitsIn(spaced, ctx))
         if (found.some((h) => h.kind !== 'ancestor')) return true
