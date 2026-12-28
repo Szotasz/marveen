@@ -3040,9 +3040,22 @@ async function checkMainColistenChannels(claudePid: number): Promise<void> {
     log: (level, fields, msg) => logger[level](fields, msg),
     restart: () => resumeMarveenSession(),
     botName: BOT_NAME,
-    // SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary decides the owner relay as the primary one does.
-    onLiveness: (p, l) => { if (p === 'gromzo') void noteGromzoColistenLiveness(l).catch((err) => { logger.warn({ err }, 'gromzo co-listen liveness could not be applied (NOTIFY_GROMZO route)') }) },
   })
+}
+
+// SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary decides the owner relay as the primary one does.
+// SLACKNOTIFYON1228: measured on its own, not in the co-listen check above: gromzo is not a co-listen provider there,
+// and the verdict is needed while the primary is down or unconfigured too. A verdict only, never a restart. An id
+// readExtraChannelPluginIds leaves out (not listed, or the gateway's socket is not usable) is a channel that is down.
+async function noteMainGromzoBesidePrimary(claudePid: number, snapshot?: string): Promise<void> {
+  try {
+    const l = readExtraChannelPluginIds().includes(MAIN_GROMZO_PLUGIN_ID)
+      ? await probeChannelPluginLivenessAsync(claudePid, 'gromzo', undefined, { strictTree: true }, snapshot)
+      : 'down'
+    await noteGromzoColistenLiveness(l)
+  } catch (err) {
+    logger.warn({ err }, 'gromzo liveness beside the primary could not be applied (NOTIFY_GROMZO route)')
+  }
 }
 
 function handleMarveenUp(): void {
@@ -3458,6 +3471,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
         setGromzoMainLive(false)
         continue
       }
+      if (t.isMarveen && t.provider !== 'gromzo') await noteMainGromzoBesidePrimary(claudePid, sweepSnapshot ?? undefined)
       // CHANNELUNCONF1110: channels.sh launched the main session WITHOUT its primary channel (a token provider with no
       // token: store/.channel-unconfigured), and the rule still says so (a false marker alone does nothing, Dani K1).
       // An absent plugin is the expected state, not a dead one: no liveness action, no down ladder, nothing typed into

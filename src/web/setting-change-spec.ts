@@ -1,7 +1,7 @@
 // GSETTINGGROMZO1220: the stored spec behind a setting_change approval, which the owner approves on the Gromzo app only
 // and the server then writes: OWNER_DRIVE_FOLDER (the owner's work folder) set to a new value or cleared, or ONE agent
-// put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO turned from off to fallback or back
-// (NOTIFYGROMZOPROPOSE1224), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo DM and back (SCHEDGROMZO1224),
+// put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO moved between off, fallback and on
+// (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo DM and back (SCHEDGROMZO1224),
 // or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), or the secrets one agent may read
 // (VAULT_ACL, vault-readers-change.ts). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
 // owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are in
@@ -26,8 +26,8 @@ export const SCHEDULED_DELIVERY_KEY = 'SCHEDULED_DELIVERY_CHANNEL'
 export interface WorkFolderChangeSpec { key: typeof SETTING_CHANGE_KEY; from: string; to: string; requested_by: string }
 /** One agent (lower case) put on the list or taken off it. No list in it: the change starts from the list at approval. */
 export interface AgentTokensChangeSpec { key: typeof AGENT_TOKENS_KEY; op: AgentTokenOp; agent: string; requested_by: string }
-/** The Gromzo route of the owner's alerts, between these two values only: 'on' (Gromzo first) stays the owner session's. */
-export type NotifyGromzoValue = 'off' | 'fallback'
+/** The Gromzo route of the owner's alerts: off, after Slack and Telegram, or first. */
+export type NotifyGromzoValue = 'off' | 'fallback' | 'on'
 export interface NotifyGromzoChangeSpec { key: typeof NOTIFY_GROMZO_KEY; from: NotifyGromzoValue; to: NotifyGromzoValue; requested_by: string }
 /** gromzo: to the owner's Gromzo DM; restore: back to the value before the last applied gromzo. */
 export type ScheduledDeliveryOp = 'gromzo' | 'restore'
@@ -43,7 +43,7 @@ const DELIVERY_SPEC_FIELDS = ['from', 'key', 'lost', 'moves', 'op', 'requested_b
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100_000
 /** A value the move may start from and the restore may go back to: unset, or a channel other than Gromzo with a printable chat. */
 const isOtherDelivery = (v: unknown): v is string => typeof v === 'string' && (v === '' || /^(telegram|slack|discord|googlechat|teams):[\x21-\x7e]{1,200}$/.test(v))
-const isNotifyGromzoValue = (v: unknown): v is NotifyGromzoValue => v === 'off' || v === 'fallback'
+export const isNotifyGromzoValue = (v: unknown): v is NotifyGromzoValue => v === 'off' || v === 'fallback' || v === 'on'
 const AGENT_NAME_RX = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const driveFolderUrl = (id: string): string => `https://drive.google.com/drive/folders/${id}`
@@ -74,7 +74,7 @@ export function settingChangeSpecProblem(spec: unknown): string | null {
   }
   if (Object.keys(s).sort().join(',') !== SPEC_FIELDS.join(',')) return 'spec must have exactly key, from, to and requested_by'
   if (s.key === NOTIFY_GROMZO_KEY) {
-    if (!isNotifyGromzoValue(s.from) || !isNotifyGromzoValue(s.to)) return 'from and to must be off or fallback'
+    if (!isNotifyGromzoValue(s.from) || !isNotifyGromzoValue(s.to)) return 'from and to must be off, fallback or on'
     if (s.from === s.to) return 'to must differ from from'
     if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
     return null
@@ -100,7 +100,10 @@ export function settingChangeTitle(spec: SettingChangeSpec, lang: 'hu' | 'en'): 
   if (spec.key === PROGRAM_LOGIN_KEY) return webLoginChangeTitle(spec, lang)
   if (spec.key === VAULT_READERS_KEY) return vaultReadersTitle(lang)
   if (spec.key === AGENT_TOKENS_KEY) return lang === 'hu' ? 'Ügynök saját kulcsa' : "An agent's own key"
-  if (spec.key === NOTIFY_GROMZO_KEY) return lang === 'hu' ? 'Riasztások tartalék útja' : 'The fallback route of your alerts'
+  if (spec.key === NOTIFY_GROMZO_KEY) {
+    if (spec.from === 'on' || spec.to === 'on') return lang === 'hu' ? 'Riasztások útja' : 'The route of your alerts'
+    return lang === 'hu' ? 'Riasztások tartalék útja' : 'The fallback route of your alerts'
+  }
   if (spec.key === SCHEDULED_DELIVERY_KEY) return lang === 'hu' ? 'Ütemezett feladatok eredménye' : 'The results of scheduled tasks'
   return lang === 'hu' ? 'Munkamappa módosítása' : 'Change the work folder'
 }
@@ -150,22 +153,32 @@ function renderAgentTokensChange(spec: AgentTokensChangeSpec, hash: string, hu: 
   return [...lines, `${hu ? 'Beállítás' : 'Setting'}: ${spec.key}`, `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`].join('\n')
 }
 
-/** The owner's text for the Gromzo fallback of the owner alerts. What it promises is deliverWithSlack (notify.ts): Slack, then
- *  Telegram when its fallback is on, then the main agent's Gromzo channel; an alert waits while that channel is down,
- *  and the dashboard's own waiting alerts live in its memory only. */
+/** The owner's text for the Gromzo route of the owner alerts. What it promises is deliverWithSlack (notify.ts). fallback:
+ *  Slack, then Telegram when its fallback is on, then the main agent's Gromzo channel; an alert waits while that channel
+ *  is down, and the dashboard's own waiting alerts live in its memory only. on: Gromzo first, what waits is in a file. */
 function renderNotifyGromzoChange(spec: NotifyGromzoChangeSpec, hash: string, hu: boolean): string {
   const on = spec.to === 'fallback'
+  const wasFirst = spec.from === 'on'
   const lines = hu
     ? [
-        on ? 'A riasztásaid Gromzo-tartalékának bekapcsolása' : 'A riasztásaid Gromzo-tartalékának kikapcsolása',
+        spec.to === 'on' ? 'A riasztásaid elsőként a Gromzóra mennek'
+          : wasFirst ? (on ? 'A riasztásaid újra elsőként a Slackre mennek, a Gromzo a tartalék' : 'A riasztásaid Gromzo-útjának kikapcsolása')
+            : on ? 'A riasztásaid Gromzo-tartalékának bekapcsolása' : 'A riasztásaid Gromzo-tartalékának kikapcsolása',
         `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`,
-        ...(on
+        ...(spec.to === 'on'
+          ? [
+              'Ha jóváhagyod: a riasztásaidat a Gromzóban kapod meg, a Slackre nem mennek. Azonnal él.',
+              'Ha a Gromzo éppen nem él, a riasztás sorban vár, és akkor kapod meg, amikor újra él. Slackre vagy Telegramra csak akkor megy, ha a várakozó sor betelt, vagy a fő ügynöknek nincs Gromzo-csatornája.',
+              'Mit kockáztatsz: amíg a Gromzo nem él, a riasztásaidról nem tudsz.',
+            ]
+          : on
           ? [
               'Ha jóváhagyod: ha a Slack nem viszi ki a riasztásodat, a Gromzóban kapod meg. Azonnal él.',
-              'A Slack marad az első. Ha a Telegram-tartalék be van kapcsolva, a Gromzo csak utána jön.',
+              'A Slack ' + (wasFirst ? 'lesz újra' : 'marad') + ' az első. Ha a Telegram-tartalék be van kapcsolva, a Gromzo csak utána jön.',
               'Mit kockáztatsz: a Gromzóba a fő ügynök továbbítja a riasztást. Ha az ő Gromzo-csatornája éppen nem él, a riasztás megvárja, és későn érkezik. Ha közben a rendszerünk is újraindul, a várakozó riasztás elveszhet.',
             ]
           : [
+              ...(wasFirst ? ['A riasztásaid újra a Slackre mennek.'] : []),
               'Ha jóváhagyod: ha a Slack nem viszi ki a riasztásodat, a Gromzóban sem kapod meg, és a riasztás elveszhet. Azonnal él.',
               'Csak akkor nem vész el, ha a Telegram-tartalék be van kapcsolva, és kiviszi.',
               'Ami éppen a Gromzóra vár, az sem megy ki, amíg vissza nem kapcsolod.',
@@ -173,15 +186,24 @@ function renderNotifyGromzoChange(spec: NotifyGromzoChangeSpec, hash: string, hu
         'Visszavonás: bármikor, egy ugyanilyen Gromzo-kéréssel vagy a dashboard Beállítások oldalán.',
       ]
     : [
-        on ? 'Turn on the Gromzo fallback of your alerts' : 'Turn off the Gromzo fallback of your alerts',
+        spec.to === 'on' ? 'Your alerts go to Gromzo first'
+          : wasFirst ? (on ? 'Your alerts go to Slack first again, Gromzo is the fallback' : 'Turn off the Gromzo route of your alerts')
+            : on ? 'Turn on the Gromzo fallback of your alerts' : 'Turn off the Gromzo fallback of your alerts',
         `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
-        ...(on
+        ...(spec.to === 'on'
+          ? [
+              'If you approve: you get your alerts in Gromzo, they do not go to Slack. In effect at once.',
+              'While Gromzo is down, an alert waits and you get it when Gromzo is back. It goes to Slack or Telegram only when the waiting line is full or the main agent has no Gromzo channel.',
+              'What you risk: while Gromzo is down, you do not know about your alerts.',
+            ]
+          : on
           ? [
               'If you approve: when Slack does not deliver an alert of yours, you get it in Gromzo. In effect at once.',
-              'Slack stays first. If the Telegram fallback is on, Gromzo comes only after it.',
+              'Slack ' + (wasFirst ? 'is first again' : 'stays first') + '. If the Telegram fallback is on, Gromzo comes only after it.',
               "What you risk: the main agent passes the alert on to Gromzo. While its Gromzo channel is down, the alert waits and arrives late. If our system restarts in the meantime, a waiting alert may be lost.",
             ]
           : [
+              ...(wasFirst ? ['Your alerts go to Slack again.'] : []),
               'If you approve: when Slack does not deliver an alert of yours, you do not get it in Gromzo either, and the alert may be lost. In effect at once.',
               'It is not lost only if the Telegram fallback is on and delivers it.',
               'What is waiting for Gromzo right now does not go out either, until you turn this on again.',

@@ -10,13 +10,12 @@
 // main agent's Gromzo channel is seen alive. Nothing is sent from here.
 //
 // Prints ONE JSON line. Exit 0 = kept (dashboard: "up" when its port answered, "down" when not: then the line waits
-// until it runs); 1 = not kept (the file is full, the build is missing, or the write failed); 2 = not kept on purpose
-// (--require-live and the dashboard has not seen the Gromzo channel alive in the last minutes).
+// until it runs); 1 = not kept (the file is full, the build is missing, or the write failed).
 //
 //   node scripts/gromzo-pending-append.mjs --check-live
 //
-// Only the --require-live check, nothing written (NOTIFYGROMZOFOLLOW1218: notify.sh's agent branch sends its line as
-// an inter-agent message instead): exit 0 = alive a moment ago, 2 = not, 1 = no build.
+// Nothing written: did the dashboard see the Gromzo channel alive in the last minutes (notify.sh's "on" mode)?
+// Exit 0 = alive a moment ago, 2 = not, 1 = no build.
 import { appendFileSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,13 +25,11 @@ const out = (o, code) => { process.stdout.write(JSON.stringify(o) + '\n'); proce
 
 const args = process.argv.slice(2)
 let origin = 'szkript'
-let requireLive = false
 let checkOnly = false
 const rest = []
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--origin') origin = args[++i] ?? origin
-  else if (args[i] === '--require-live') requireLive = true
-  else if (args[i] === '--check-live') { requireLive = true; checkOnly = true }
+  else if (args[i] === '--check-live') checkOnly = true
   else if (args[i] === '--') { rest.push(...args.slice(i + 1)); break }
   else rest.push(args[i])
 }
@@ -45,14 +42,12 @@ try {
 } catch (err) {
   out({ ok: false, error: `no build: ${err instanceof Error ? err.message : String(err)}` }, 1)
 }
-// --require-live (notify.sh's "on" mode): only while the dashboard saw the Gromzo channel alive a moment ago; otherwise
-// nothing is written and the caller sends the old way (exit 2, like slack-notify.mjs's "nothing to do").
-if (requireLive) {
+if (checkOnly) {
   let raw = ''
   try { raw = readFileSync(join(root, 'store', fmt.GROMZO_LIVE_FILE), 'utf-8') } catch { /* no verdict */ }
-  if (!fmt.gromzoLiveFresh(raw, Date.now())) out({ ok: false, skipped: true, reason: 'not_live' }, 2)
+  const live = fmt.gromzoLiveFresh(raw, Date.now())
+  out({ ok: live, live }, live ? 0 : 2)
 }
-if (checkOnly) out({ ok: true, live: true }, 0)
 const file = join(root, 'store', fmt.GROMZO_SCRIPT_PENDING_FILE)
 let waiting = 0
 try { waiting = readFileSync(file, 'utf-8').split('\n').filter(Boolean).length } catch { /* absent */ }

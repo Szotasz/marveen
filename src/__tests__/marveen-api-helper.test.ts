@@ -916,21 +916,22 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
-  it('setting-propose NOTIFY_GROMZO: off or fallback only; on and everything else never leaves (NOTIFYGROMZOPROPOSE1224)', async () => {
-    for (const value of ['fallback', 'off']) {
+  it('setting-propose NOTIFY_GROMZO: off, fallback or on; anything else never leaves (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228)', async () => {
+    for (const value of ['fallback', 'off', 'on']) {
       const r = await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', value])
       expect(r.code, r.stderr).toBe(0)
     }
     expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
       ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'fallback', requested_by: 'marveen' }, 'marveen'],
       ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'off', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'on', requested_by: 'marveen' }, 'marveen'],
     ])
-    for (const bad of [['on'], ['1AaaaFolder_-00001'], ['OFF'], [''], []]) {
+    for (const bad of [['ON'], ['1AaaaFolder_-00001'], ['OFF'], [''], []]) {
       expect((await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', ...bad])).code, bad.join(' ')).toBe(2)
     }
     // the folder key keeps its own shape: these words are no folder ID
     expect((await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', 'off'])).code).toBe(2)
-    expect(seen).toHaveLength(2)
+    expect(seen).toHaveLength(3)
   })
 
   it('setting-propose VAULT_PROGRAM_LOGIN: on with a program file, off and unlock with the entry alone; anything else never leaves', async () => {

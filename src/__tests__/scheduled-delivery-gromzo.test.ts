@@ -128,7 +128,7 @@ describe('swapLegacyDeliveryLine', () => {
   it('what the new text calls a sent message is what notify.sh prints', () => {
     const sh = readFileSync(join(__dirname, '..', '..', 'scripts', 'notify.sh'), 'utf-8')
     expect(sh).toContain('Ertesites elkuldve (Slack)')
-    expect(sh.match(/echo "Ertesites atadva \(Gromzo/g)).toHaveLength(3)
+    expect(sh.match(/echo "Ertesites atadva \(Gromzo/g)).toHaveLength(4)
   })
 })
 
