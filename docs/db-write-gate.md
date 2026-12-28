@@ -183,8 +183,9 @@ to the next unknown point after it: a cd word mentioned earlier (`echo popd`) do
 of a cd word or a directory setting (`echo popd`, `echo HOME=x`, `grep -c cd x`) is itself an unknown point, and past an unknown point a
 command that is not a free reader and names `.` or `..` is denied (review k906l B1). This is a stated false-denial class: after a
 directory change that is not literal (`cd ~/proj`) and an unreadable element, `git add .`, `pip install -e .`, `docker build .` or
-`npx tsc -p .` are denied in any directory; a reading `find` (without -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls) is
-not (review k906m). At a followed
+`npx tsc -p .` are denied in any directory; a reading `find` (without -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls, and with no word that is one once quotes
+and backslashes are taken out, as `-de""lete` and `\-delete`, no `$`, backtick or brace in any word, and no `-` word with a
+glob character) is not (review k906m, k906n). A brace list word (`{.,x}`) counts as `.` there. At a followed
 directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
 built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
 unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,

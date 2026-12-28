@@ -4080,6 +4080,14 @@ const CD_SETTING_RX = /(?<![A-Za-z0-9_])HOME=|cdable|setopt|shopt|autocd/gi
 const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
 // review k906k: a loop or case head names a word list, not a write target
 const LIST_HEADS = new Set(['for', 'select', 'case'])
+// review k906n: a brace list or sequence in a word (`{.,x}`, `{1..3}`)
+const BRACE_LIST_RX = /\{[^{}]*(?:,|\.\.)[^{}]*\}/
+// review k906n B1: a find word that is or may become a write action for the shell
+function findWordMayWrite(w) {
+  if (/[$`{}]/.test(w.raw)) return true
+  const bare = w.raw.replace(/["'\\]/g, '')
+  return FIND_WRITE_ACTIONS.has(w.value) || FIND_WRITE_ACTIONS.has(bare) || (bare.startsWith('-') && /[*?[]/.test(bare))
+}
 // review k906m: the find actions that write or run something (a find without them only reads)
 const FIND_WRITE_ACTIONS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'])
 // review k906k B3: the commands that write the files their words name (a `$` name there is built at run time)
@@ -4132,6 +4140,8 @@ function roughFreeReader(words, name, cmd) {
   const raw = words.map((w) => w.raw).join(' ')
   if (/>/.test(raw.replace(REDIRECT_NOISE_RX, ''))) return false
   if (words.some((w) => /['"\\]/.test(w.raw))) return false
+  // review k906n: a brace list or an expansion may make a find action (`-{delete,print}`); the shared reader sees w.value only
+  if (name === 'find' && words.some((w) => findWordMayWrite(w))) return false
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   if (new RegExp(`(?:^|[\\s;&|({])(?:function\\s+${n}(?![\\w-])|${n}\\s*\\(\\s*\\)|alias\\s+(?:-\\S+\\s+)*${n}=)`).test(cmd)) return false
   // a reading git subcommand (diff, log, show, ...) without an output file (review k906d J2)
@@ -5670,9 +5680,11 @@ export function installFileDeny(command, opts = {}) {
         const pathy = (w, i) => tail && i && /^[A-Za-z0-9_.@+][A-Za-z0-9_./@+-]*$/.test(w.raw)
         if (tail === '.' && words.some((w, i) => pathy(w, i) && /^\.\.?\/?$/.test(w.raw))) return true // k906k B2: `.` at an unknown dir
         // review k906m: a reading find (no action that writes or runs) is no writer here, even with a quoted pattern
-        const findReads = name === 'find' && !words.some((w) => FIND_WRITE_ACTIONS.has(w.value))
+        // review k906n B1: the shell, not w.value, takes quotes and backslashes out (`-de""lete`, `\-delete` are -delete)
+        const findReads = name === 'find' && !words.some((w) => findWordMayWrite(w))
         // review k906l B1: past an unknown point (a cd word only mentioned is one) `.` and `..` name a directory that is not known
-        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && /^\.\.?\/?$/.test(w.raw))) return true
+        // review k906n: a brace list (`{.,x}`, `{a..b}`) may hold `.` or `..`; it counts as one
+        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && (/^\.\.?\/?$/.test(w.raw) || BRACE_LIST_RX.test(w.raw)))) return true
         const spaced = words.map((w, i) => (pathy(w, i) ? tail + '/' + w.raw : w.raw)).join(' ').replace(/[<>]/g, ' ')
         const found = atCwd(cwd, () => hitsIn(spaced, ctx))
         if (found.some((h) => h.kind !== 'ancestor')) return true
