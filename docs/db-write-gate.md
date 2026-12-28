@@ -178,7 +178,13 @@ skipped (review k906g): every command after it, up to where the directory become
 `cd /abs/build && <unreadable> && cp x ../store/autonomy-config.json` resolves its `..` there and is denied, as on a readable
 line. At that known directory the exact path decides, not the base-name rule below; a command that is not a free reader and
 names a protected FOLDER (an ancestor of a protected path: `cp x ../store`, `cp -t ../store x`, `rsync x ../.claude/`) is denied there
-too (review k906h), since a copy into the folder writes the protected file by its source name. A relative literal cd is unknown
+too (review k906h), since a copy into the folder writes the protected file by its source name; only a loop or case head (`for d in agents/*/`) is skipped, as its word list is not a write target (review k906k). Every bare literal cd is followed up
+to the next unknown point after it: a cd word mentioned earlier (`echo popd`) does not turn it off (review k906k B1). At a followed
+directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
+built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
+unknown, and a writer naming a protected path's tail or a protected FOLDER (`rm -rf store`) is denied; the cd's own non-dot tail is put
+before the relative words after it, so `cd ../../store && ... && rm -rf .` reads as `store` (review k906k B2). On a readable line the
+relative cd is resolved against the session directory and the line is read there. A relative literal cd is unknown
 too (CDPATH, zsh's cdpath and cdable variables decide it at run time).
 After that point a command is a free reader only when its raw text has no `>` once the noise is off, its name is not
 defined again in the line (a function or an alias), and none of its words holds a quote or a backslash; a reading git
@@ -189,7 +195,7 @@ Stated limits and costs, measured on the review's probes (k906d): this is strict
 name is only a SOURCE (`cp NAME /tmp/copy`, `head NAME > /tmp/x`, k906 N2), where a quoted word or an interpreter reads it
 (`python3 -c "print(open('NAME').read())"`), where `cd` is only mentioned (`git commit -m "cd fix"`, `echo cd`) or a cd goes
 to a run-time target before `node --test` of a hook test; all of these are false denies, the closed side. Not covered here
-nor on a readable line (a separate card): a writer that runs after the cd but stands before it in the text (a loop's second
+(a separate card; a readable line knows the directory and catches several of them, measured in review k906k): a writer that runs after the cd but stands before it in the text (a loop's second
 pass, a function or trap defined earlier), `source`/`.` of a script, a glob or `.` naming the protected file without its name
 (`rm -rf .`, `cp x *.json`), and per-command directories (`env -C`, `git -C`, `tar -C`). The hook script's own base name
 written relatively at an unknown directory is caught here (the base-name rule) but not on a readable line (review k906 N1,

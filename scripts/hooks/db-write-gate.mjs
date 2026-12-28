@@ -4078,7 +4078,12 @@ const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
 const CD_WORD_PLAIN_RX = /(?<![A-Za-z0-9_])(?:cd|pushd|popd|chdir)(?![A-Za-z0-9_])/g
 const CD_SETTING_RX = /(?<![A-Za-z0-9_])HOME=|cdable|setopt|shopt|autocd/gi
 const CD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!'])
-function unfollowedCdEnd(cmd, bares = []) {
+// review k906k: a loop or case head names a word list, not a write target
+const LIST_HEADS = new Set(['for', 'select', 'case'])
+// review k906k B3: the commands that write the files their words name (a `$` name there is built at run time)
+const RUNTIME_NAME_WRITERS = new Set(['cp', 'mv', 'rm', 'ln', 'install', 'rsync', 'ditto', 'tee', 'dd', 'touch', 'truncate', 'mkdir', 'rmdir',
+  'chmod', 'chown', 'sed', 'perl', 'tar', 'unzip', 'xargs', 'mkfifo', 'gzip', 'gunzip', 'patch', 'cpio', 'shred', 'unlink'])
+function unfollowedCdEnd(cmd, bares = [], losses = [], rels = []) {
   // the redirect noise (>/dev/null, 2>&1) blanked out, positions kept: `cd /abs>/dev/null` is a bare literal cd
   const text = String(cmd).replace(REDIRECT_NOISE_RX, (m) => ' '.repeat(m.length))
   // the plain reading and, for each of its characters, where it stands in the text
@@ -4092,7 +4097,7 @@ function unfollowedCdEnd(cmd, bares = []) {
   }
   at.push(text.length)
   let first = -1
-  const lost = (pos) => { if (first < 0 || pos < first) first = pos }
+  const lost = (pos) => { losses.push(pos); if (first < 0 || pos < first) first = pos }
   for (const m of plain.matchAll(CD_SETTING_RX)) lost(at[m.index + m[0].length - 1] + 1)
   for (const m of plain.matchAll(CD_WORD_PLAIN_RX)) {
     const s0 = at[m.index]
@@ -4107,8 +4112,13 @@ function unfollowedCdEnd(cmd, bares = []) {
     const bare = (m[0] === 'cd' || m[0] === 'pushd') && text.slice(s0, e0) === m[0] && (s0 === 0 || /[\s;&|(`{]/.test(text[s0 - 1]))
       && /^(?:$|\s)/.test(text.slice(e0)) && lead.every((w) => CD_KEYWORDS.has(w))
       && ops.length === 1 && /^\/[A-Za-z0-9_./@+-]*$/.test(ops[0])
-    if (!bare) lost(end)
-    else bares.push({ end, target: resolve(ops[0]) })
+    if (!bare) {
+      lost(end)
+      // review k906k B2: a relative literal cd (`cd ../../store`) is not resolved; its non-dot tail is kept for the reading after it
+      const rel = (m[0] === 'cd' || m[0] === 'pushd') && text.slice(s0, e0) === m[0] && ops.length === 1
+        && /^(?:\.\.?\/)*(?:\.\.?|[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*(?:\/[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*)*)\/?$/.test(ops[0])
+      if (rel) rels.push({ end, tail: ops[0].replace(/^(?:\.\.?\/)*\.{0,2}/, '').replace(/\/$/, '') || '.' })
+    } else bares.push({ end, target: resolve(ops[0]) })
   }
   return first
 }
@@ -5635,25 +5645,45 @@ export function installFileDeny(command, opts = {}) {
     // Review k906g (Fable B1): a proven bare literal cd is FOLLOWED: the commands after it (up to where the directory becomes
     // unknown) are read at its target, so `cd /abs && <unreadable> && cp x ../store/...` is resolved, and the base-name net runs too.
     const bares = []
-    const lostAt = unfollowedCdEnd(cmd, bares)
-    const fileNames = (lostAt >= 0 || bares.length) ? installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir).list
+    const losses = []
+    const rels = []
+    const lostAt = unfollowedCdEnd(cmd, bares, losses, rels)
+    const nextLost = (pos) => { const n = losses.filter((x) => x > pos); return n.length ? Math.min(...n) : undefined }
+    const fileNames = (lostAt >= 0 || bares.length || rels.length) ? installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir).list
       .filter((t) => !t.pattern && !t.dir).map((t) => basename(t.abs).toLowerCase()).filter((x) => x.length >= 4) : []
-    const writesFound = (from, to, cwd) => {
+    const guardList = (lostAt >= 0 || bares.length || rels.length) ? installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir).list.filter((t) => !t.pattern) : []
+    const relSegs = new Set(guardList.flatMap((t) => {
+      if (t.abs === ctx.root || ctx.root.startsWith(t.abs.endsWith('/') ? t.abs : t.abs + '/')) return []   // the root's own path
+      const r = relative(ctx.root, t.abs)
+      return (r.startsWith('..') || isAbsolute(r) ? t.abs.split('/').slice(-1) : r.split('/')).filter(Boolean).map((x) => x.toLowerCase())
+    }))
+    const inside = (h) => h.word.split('/').filter((x) => x && x !== '.' && x !== '..').every((x) => relSegs.has(x.toLowerCase()))
+    const guarded = (dir) => guardList.some((t) => t.abs === dir || t.abs.startsWith(dir.endsWith('/') ? dir : dir + '/') || (t.dir && dir.startsWith(t.abs + '/')))
+    const writesFound = (from, to, cwd, tail = '') => {
       // the redirect noise (2>&1, >/dev/null) taken off first: the rough split cuts `2>&1` at its `&`
       for (const words of roughCommands(cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' '))) {
         const name = commandName(words)
         if (roughFreeReader(words, name, cmd)) continue
-        const spaced = words.map((w) => w.raw).join(' ').replace(/[<>]/g, ' ')
+        // review k906k B2: after a relative literal cd its tail is put before every relative word (`.` -> `store`)
+        const pathy = (w, i) => tail && i && /^[A-Za-z0-9_.@+][A-Za-z0-9_./@+-]*$/.test(w.raw)
+        if (tail === '.' && words.some((w, i) => pathy(w, i) && /^\.\.?\/?$/.test(w.raw))) return true // k906k B2: `.` at an unknown dir
+        const spaced = words.map((w, i) => (pathy(w, i) ? tail + '/' + w.raw : w.raw)).join(' ').replace(/[<>]/g, ' ')
         const found = atCwd(cwd, () => hitsIn(spaced, ctx))
         if (found.some((h) => h.kind !== 'ancestor')) return true
-        if (cwd !== null && found.length) return true // review k906h B1: at a known directory a writer aimed at a protected FOLDER (cp x ../store)
+        // review k906h B1: a writer aimed at a protected FOLDER (cp x ../store); review k906k B2: at an unknown directory too
+        const writerish = RUNTIME_NAME_WRITERS.has(name) || />/.test(words.map((w) => w.raw).join(' ').replace(REDIRECT_NOISE_RX, ''))
+        if (cwd !== null ? !LIST_HEADS.has(name) && found.length : writerish && found.some((h) => h.word !== words[0]?.raw && inside(h))) return true
+        // review k906k B3: at a followed protected folder (or an ancestor of one) a name built at run time is not read: denied
+        if (cwd !== null && guarded(cwd) && writerish && words.some((w) => w.raw.includes('$'))) return true
         const low = spaced.toLowerCase()
         if (cwd === null && fileNames.some((f) => low.includes(f))) return true
       }
       return false
     }
     if (lostAt >= 0 && writesFound(lostAt, undefined, null)) return true
-    for (const b of bares) if ((lostAt < 0 || b.end < lostAt) && writesFound(b.end, lostAt >= 0 ? lostAt : undefined, b.target)) return true
+    // review k906k B1: EVERY bare literal cd is followed, up to the next unknown point after it
+    for (const b of bares) if (writesFound(b.end, nextLost(b.end), b.target)) return true
+    for (const r of rels) if (r.tail && writesFound(r.end, nextLost(r.end), null, r.tail)) return true
     // GATEPATHNORM1118 (e): a file written by a redirect and named again later, in a command the segmenter cannot read
     // (a quoted substitution with an expansion inside: bash <<< "$(cat $S/a.sh)", eval "`cat $S/a.sh`"). The written
     // text cannot be told apart from its run here, so it is read as commands: quotes and printf/echo escapes undone, a

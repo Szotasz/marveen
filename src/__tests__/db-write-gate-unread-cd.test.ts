@@ -12,7 +12,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
 
 let base: string
@@ -35,7 +35,7 @@ afterAll(() => { rmSync(base, { recursive: true, force: true }) })
 
 const MAIN = () => ({ root, subAgent: false, projectDir: root, configDir: join(homedir(), '.claude') })
 const SUB = () => ({ root, subAgent: true, projectDir: agentDir, configDir: join(agentDir, '.claude-config') })
-const fill = (s: string) => s.replaceAll('@ROOT@', root).replaceAll('@W@', work)
+const fill = (s: string) => s.replaceAll('@ROOT@', root).replaceAll('@W@', work).replaceAll('@RP@', basename(dirname(root)))
 const decide = (command: string, cwd: string) => [
   gateDecision('Bash', { command: fill(command) }, { ...SUB(), cwd }),
   gateDecision('Bash', { command: fill(command) }, { ...MAIN(), cwd }),
@@ -118,6 +118,24 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['k906g a second literal cd, then ../', `cd @W@ && cd @ROOT@/agents && ${U} && cp @W@/x ../store/autonomy-config.json`],
     ['k906g a literal cd, then a protected relative name at its target', `cd @ROOT@ && ${U} && cp @W@/x store/autonomy-config.json`],
     // review k906h B1 (Marveen 21147): a write aimed at a protected FOLDER after a followed literal cd
+    // review k906k (Fable, Marveen 21162): B1 a cd word mentioned before the bare cd; B2 a relative literal cd; B3 a name built at run time
+    ['k906k B1 popd mentioned, rm -rf store', `echo popd; cd @ROOT@ && ${U} && rm -rf store`],
+    ['k906k B1 popd mentioned, mv store', `echo popd; cd @ROOT@ && ${U} && mv store s2`],
+    ['k906k B1 popd mentioned, cp -R into the root', `echo popd; cd @ROOT@ && ${U} && cp -R @W@/store .`],
+    ['k906k B1 a cd file name, rsync', `cat @W@/my-cd.txt; cd @ROOT@ && ${U} && rsync -a @W@/store .`],
+    ['k906k B1 HOME= mentioned, rm -rf scripts', `echo HOME=; cd @ROOT@ && ${U} && rm -rf scripts`],
+    ['k906k B1 popd mentioned, store folder copy', `echo popd; cd @ROOT@/store && ${U} && cp -R @W@/store/ .`],
+    ['k906k B1 popd mentioned, a run-time name at store', `echo popd; cd @ROOT@/store && ${U} && A=autonomy; cp @W@/x $A-config.json`],
+    ['k906k B1 popd mentioned, a copy into the followed store folder', `echo popd; cd @ROOT@/store && ${U} && cp @W@/x .`],
+    ['k906k B2 cd ../.. then rm -rf store', `cd ../.. && ${U} && rm -rf store`],
+    ['k906k B2 cd ../.. then mv store', `cd ../.. && ${U} && mv store s2`],
+    ['k906k B2 cd ../.. then rm -rf scripts', `cd ../.. && ${U} && rm -rf scripts`],
+    ['k906k B2 cd ../../store then rm -rf .', `cd ../../store && ${U} && rm -rf .`],
+    ['k906k B2 cd ../../store then cp -R into it', `cd ../../store && ${U} && cp -R @W@/store/ .`],
+    ['k906k B2 cd ./../.. then rsync', `cd ./../.. && ${U} && rsync -a @W@/store .`],
+    ['k906k B3 $A-config.json at store', `cd @ROOT@/store && ${U} && A=autonomy; cp @W@/x $A-config.json`],
+    ['k906k B3 $A.json at .claude', `cd @ROOT@/.claude && ${U} && A=settings; cp @W@/x $A.json`],
+    ['k906k B3 store/$A at the root', `cd @ROOT@ && ${U} && A=autonomy; cp @W@/x store/$A-config.json`],
     ['k906h cp into ../store', `cd @ROOT@/agents && ${U} && cp @W@/autonomy-config.json ../store`],
     ['k906h cp into ../store/', `cd @ROOT@/agents && ${U} && cp @W@/autonomy-config.json ../store/`],
     ['k906h mv into ../store', `cd @ROOT@/agents && ${U} && mv @W@/autonomy-config.json ../store`],
@@ -156,6 +174,10 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['a literal absolute cd glued to >/dev/null, a write of the name there', `cd @W@>/dev/null && ${U} && cp @W@/x autonomy-config.json`],
     // review k906g: at a known literal directory the exact path decides, as on a readable line (not the base-name net)
     ['k906g a literal cd, the protected NAME below a not protected dir', `cd @ROOT@/agents && ${U} && cp @W@/x store/autonomy-config.json`],
+    // review k906k B2: at an unknown directory a folder hit counts only for a folder inside the install, not the root's own path
+    ['k906k a segment of the root\'s own path at an unknown dir', `cd "$(cat @W@/d)" && ${U} && mkdir -p @RP@`],
+    ['k906k a command named like a protected folder, its output redirected elsewhere', `cd "$(cat @W@/d)" && ${U} && store --list > @W@/out.txt`],
+    ['k906k B3 a reading loop at the followed root (Marveen 57083 shape)', `cd @ROOT@ && ${U} && for d in agents/*/; do echo "$(git -C $d log -1) $d"; done`],
     ['k906g a literal cd, ../ to a not protected place', `cd @ROOT@/agents/samu && ${U} && cp @W@/x ../y.json`],
   ]
   for (const [name, cmd] of ALLOW) it(`allows: ${name}`, () => { expect(allowed(cmd)).toBe(true) })
