@@ -6494,6 +6494,8 @@ AMBIGUOUS_NAME_TRIGGER = {
     "keri", "iger", "soran",
     # the same class (sentence-start foreign names / brands: Hany, Korben, Kozel, Barki, Levo)
     "hany", "korben", "kozel", "barki", "levo",
+    # first names that are month names without the accent, e.g. at the start of an address line (#4011)
+    "julius", "junius", "marcius",
 }
 
 
