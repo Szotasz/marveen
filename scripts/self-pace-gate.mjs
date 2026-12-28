@@ -3268,6 +3268,26 @@ export function agentMessagesForgeWrite(text, opts = {}) {
 // write -- a redirect onto it, cp/mv/tee/dd/rm/ln/... naming it, or a sqlite3
 // dot-command that replaces or runs files -- is denied (dbSegmentWrites).
 const DASHBOARD_DB_REF_RX = /claudeclaw\.db(?:-wal|-shm|-journal)?(?![\w.-])/i
+
+/** DBCOPYRM1228: the one file-level write that may name the database: a command made only of `rm` and `rmdir` on spelled-out
+ *  paths in the backup folder beside the install (`<install>-backups`). Each file is a plain file with a single name and its
+ *  folder is the real one and not the live database's, so no link leads there. The caller asks only about the tool's whole command:
+ *  before a nested `bash -c` another program could swap the folder. No quote, expansion, glob, `-r` or other program; one word that
+ *  is anything else, or a file that is not there, and the command is judged as before. */
+function removesBackupCopies(command, root) {
+  const backups = `${resolve(root)}-backups/`
+  return String(command).split(/&&|[;\n]/).every((part) => {
+    const [, program, paths] = /^[ \t]*(rm|rmdir)(?:[ \t]+-[fiv]+)*((?:[ \t]+\/[\w./@+-]+)+)[ \t]*$/.exec(part) ?? []
+    return !!program && paths.trim().split(/[ \t]+/).every((p) => {
+      if (!p.startsWith(backups) || p.split('/').includes('..')) return false
+      if (program === 'rmdir') return true // removes an empty folder only
+      try {
+        const st = lstatSync(p)
+        return st.isFile() && st.nlink === 1 && realpathSync(dirname(p)) === dirname(p) && dirname(p) !== dirname(realpathSync(join(root, 'store', 'claudeclaw.db')))
+      } catch { return false }
+    })
+  })
+}
 const GLOB_TARGETS = [SCHEDULE_DIR_NAME, 'schedules', 'api', ...STORE_PARENTS, ...SCHEDULE_CLI_NAMES, 'claudeclaw.db']
 const FILE_GLOB_TARGETS = new Set([...SCHEDULE_CLI_NAMES, 'claudeclaw.db'])
 // Brace expansion is enumerated up to this many words; beyond it, a word that
@@ -4969,7 +4989,7 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
   const opts = { parentCtx: cdsIntoStoreParent(command), projectRoot: gateOpts.projectRoot, selfAgent: gateOpts.selfAgent, surface: gateOpts.surface }
   const whole = scheduleSurfaceRefs(command, opts)
   const wholeStrong = strongRef(whole)
-  if (!wholeStrong && !whole.db) return false
+  if (!wholeStrong && (!whole.db || (command === gateOpts.toolCommand && removesBackupCopies(command, gateOpts.projectRoot ?? PROJECT_ROOT)))) return false
   const segs = shellSegments(command, opts)
   if (!segs) return true // unresolvable quoting around a reference: fail closed
 
@@ -5372,6 +5392,8 @@ function scanDequoted(command, inherited) {
 // be read as "nothing to block" (see also the hook entry below).
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
+    // DBCOPYRM1228: what the tool itself was given; code nested in it (bash -c, eval, trap) is never equal to it
+    opts = { ...opts, toolCommand: toolName === 'Bash' ? toolInput?.command : undefined }
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
     const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
     for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
