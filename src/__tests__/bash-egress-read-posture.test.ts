@@ -30,6 +30,7 @@ describe('readOnlyFetch: the allowed shape', () => {
     // 32+ characters of path, but only plain words and plain numbers between the slashes
     'curl -q -sS https://api.example.org/repos/someowner/somerepo/pulls/3910',
     'curl -q -sS https://api.example.org/repos/someowner/somerepo/issues/3910/comments?per_page=100',
+    'curl -q -sS "https://api.example.org/search?path=/repos/someowner/somerepo/pulls/3910"',
     'wget --no-config --max-redirect=0 -qO- https://example.org/x',
     'wget --no-config --max-redirect=0 -O - http://example.org/x',
     'wget --no-config --max-redirect=0 --spider -q https://example.org/',
