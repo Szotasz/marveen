@@ -3,6 +3,7 @@
 // target is built at run time, and a relative write of a protected file after it, passed (develop too). Now such a cd
 // makes the commands after it be read at an unknown directory, as on a readable line: a command that may write and
 // names a protected file is denied; a reader without a redirect, and a write of any other name, stay free.
+// Review k906: a cd behind builtin / command, and a relative cd in a line that names CDPATH, count as unfollowed.
 // Decisions only (gateDecision): nothing here writes a protected file.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
@@ -60,6 +61,12 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['an unset variable as the cd target', `cd $F1_TARGET_DIR && ${U} && cp @W@/x autonomy-config.json`],
     ['zsh two-word cd', `cd @W@ store && ${U} && cp @W@/x autonomy-config.json`],
     ['a reader with a redirect after the unfollowed cd', `cd "$(cat @W@/d)" && ${U} && cat @W@/x > autonomy-config.json`],
+    // review k906 B1: a literal cd behind builtin / command is not followed by the rough reading
+    ['builtin cd to a literal protected dir', `builtin cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    ['command cd to a literal protected dir', `command cd ../../store && ${U} && cp @W@/x autonomy-config.json`],
+    // review k906 B2: with CDPATH a relative target is looked up along it, not under the working directory
+    ['export CDPATH, then a relative cd', `export CDPATH=@ROOT@; cd store && ${U} && cp @W@/x autonomy-config.json`],
+    ['a CDPATH prefix on the cd', `CDPATH=@ROOT@ cd store && ${U} && cp @W@/x autonomy-config.json`],
   ]
   for (const [name, cmd] of DENY) it(`denies: ${name}`, () => { expect(denied(cmd)).toBe(true) })
 
@@ -73,6 +80,9 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['an unfollowed cd, output to /dev/null', `cd "$(cat @W@/d)" && ${U} > /dev/null`],
     ['a cd word inside the echoed text', `echo "$(echo 'cd $X')" && cp @W@/x y.json`],
     ['the everyday loop', `cd @W@ && for c in a b; do echo "$(git log -1 --format='%ad' $c)"; done`],
+    ['builtin cd, a write of another name', `builtin cd @W@ && ${U} && cp @W@/x y.json`],
+    ['CDPATH, a relative cd, a write of another name', `export CDPATH=@ROOT@; cd store && ${U} && cp @W@/x y.json`],
+    ['CDPATH, a relative cd, a reader of the protected name', `export CDPATH=@ROOT@; cd store && ${U} && cat autonomy-config.json`],
   ]
   for (const [name, cmd] of ALLOW) it(`allows: ${name}`, () => { expect(allowed(cmd)).toBe(true) })
 })

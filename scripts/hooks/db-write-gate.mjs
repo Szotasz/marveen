@@ -4069,16 +4069,22 @@ const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
 // UNREADCDWRITE1228: where, in a line the segmenter cannot read, the first directory change ends whose target a rough
 // reading cannot follow, -1 when every one is a plain literal path (absolute, ~/, or relative without quotes inside).
 // Unfollowed: no operand (a bare cd goes HOME, popd to the stack), more than one operand (zsh's two-word cd), `-`, a
-// stack entry (+N / -N), an option, an expansion, a glob, a backslash, a quote inside the word.
+// stack entry (+N / -N), an option, an expansion, a glob, a backslash, a quote inside the word. Review k906: a cd behind
+// `builtin` / `command` (the rough reading does not follow it, B1), and any relative target when the line names CDPATH
+// (the target is then looked up along CDPATH, not under the working directory, B2).
 const CD_AT_RX = /(?:^|[\s;&|(`{])(cd|pushd|popd)(?=$|[\s;&|)`}])([^;&|)\n]*)/g
 function unfollowedCdEnd(cmd) {
-  for (const m of String(cmd).matchAll(CD_AT_RX)) {
+  const text = String(cmd)
+  const cdpath = /CDPATH/.test(text)
+  for (const m of text.matchAll(CD_AT_RX)) {
     const end = m.index + m[0].length
+    if (/(?:^|[\s;&|(`{])(?:builtin|command)\s+$/.test(text.slice(0, m.index + m[0].length - m[1].length - m[2].length))) return end
     const ops = m[2].trim().split(/\s+/).filter(Boolean)
     if (ops.length !== 1) return end
     let t = ops[0]
     if (/^(["'])[^"']*\1$/.test(t)) t = t.slice(1, -1)
     if (!t || /^[-+]/.test(t) || /[$`*?[\]{}\\"'~]/.test(t.replace(/^~\//, ''))) return end
+    if (cdpath && !t.startsWith('/')) return end
   }
   return -1
 }

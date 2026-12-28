@@ -169,11 +169,17 @@ leaves the directory unknown.
 UNREADCDWRITE1228 (card f1ac6069): a line the segmenter cannot read (a quoted substitution with quotes inside,
 `echo "$(echo '<<X')"`) is read roughly, and that reading followed no cd. Now, from the first directory change there
 whose target the rough reading cannot follow (no operand: a bare `cd` or `popd`; two operands; `-`, `+N`/`-N` or an
-option; an expansion, a glob, a backslash or a quote inside the word), every rough command after it that may write (any
-command with a redirect, any program but a plain reader) has its relative names read at an unknown directory, as the
-lost-cwd reading reads a readable line: one that names a protected file is denied. A plain reader without a redirect, and
+option; an expansion, a glob, a backslash or a quote inside the word; a cd behind `builtin` or `command`; any target but
+an absolute one when the line names CDPATH, review k906), every rough command after it that may write (any command with a
+redirect, any program but a plain reader) has its relative names read at an unknown directory: one that names a protected
+file is denied. This is stricter than the lost-cwd reading of a readable line in one case: a copy whose SOURCE is a
+protected name and whose target is elsewhere (`cp autonomy-config.json /tmp/copy`) is denied here and allowed there
+(review k906 N2), because the rough reading does not tell a source from a target. A plain reader without a redirect, and
 a write of any other name, stay free there too. A cd to a literal path in such a line was already denied or let through by
-the protected names it shows. Measured cost on real commands: see the PR.
+the protected names it shows. Measured cost on real commands: see the PR. Stated limits: a value given to a variable
+earlier in the same line is unknown after the unfollowed cd (`S=/tmp/x; ... cd $S; ... rm -rf $S` is denied: a false
+deny, closed side); and the hook script's own base name written relatively at an unknown directory
+(`cp x db-write-gate.mjs`) is not caught, here nor on a readable line (review k906 N1, the WRITEGATERELPATH1115 reading).
 
 B10 (Revizor k868e, owner decision Marveen 20259): after the command's first cd (a variable or a literal one), the
 directory is believed only while every later step is an assignment, an outside program (a literal command word that is
