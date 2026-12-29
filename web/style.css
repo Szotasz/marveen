@@ -7851,6 +7851,15 @@ a.oss-inv-name:hover { text-decoration: underline; }
   .docs-list { flex-basis: auto; width: 100%; position: static; }
 }
 
+/* Column flex with align-items: flex-start grew the child to the width of its content. */
+@media (max-width: 768px) {
+  .docs-layout, .skills-body-wrap { align-items: stretch; }
+  .skills-grid { grid-template-columns: minmax(0, 1fr); }
+  .docs-content { overflow-wrap: anywhere; }
+  .markdown-body table { display: block; overflow-x: auto; }
+}
+.markdown-body code, .markdown-body th, .markdown-body td { overflow-wrap: anywhere; }
+
 /* === Agent conversation (readable transcript) modal === */
 .conversation-modal { width: min(820px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
 .conversation-toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border, #2a2a2a); flex-wrap: wrap; }
