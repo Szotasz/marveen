@@ -1409,6 +1409,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'log' && newValue.trim().toLowerCase() === 'log',
   },
   {
+    // DRIVEALTALANOS1229: the owner's standing yes to work in his own Drive folders. Read by
+    // scripts/hooks/calendar-invite-gate.py straight from store/config-overrides.json; overrides-only through `loosens`,
+    // so a .env line cannot switch it on.
+    key: 'DRIVE_WORK_WITHOUT_ASKING',
+    type: 'string',
+    default: 'off',
+    description: 'Dolgozhatnak-e az ügynökök a gazda Google Drive-ján fájlonkénti jóváhagyás nélkül. off (alapértelmezés): egy helyi fájl feltöltése és egy meglévő fájl áthelyezése, másolása vagy átalakítása minden alkalommal a gazda gombjára vár. on: ezek gomb nélkül lefutnak, és egy sor kerül a tett-naplóba, ha a cél a gazda munkamappája (OWNER_DRIVE_FOLDER) vagy egy engedett mappa; ha a mappa másokkal meg van osztva, a bele kerülő fájlt ők is látják. on mellett is gombot kér: megosztás, nyilvános link, említés, fiókváltás, meglévő fájl felülírása feltöltéssel, lomtárba tétel és minden más mappa, az almappák is. A jelszavak és kulcsok ismert helyeiről feltölteni mindkét értéknél tilos. Itt on-ra csak bejelentkezett gazda-session állíthatja; a két érték közti váltást a gazda a Gromzo-appban is jóváhagyhatja.',
+    module: 'security',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['off', 'on'].includes(v.trim().toLowerCase()) ? null : 'off vagy on'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
     // MAINEXTRAHOOKS1123 (fleet review of #3064, (a)-(c)): the main agent may write the install-local extra hooks only
     // on the owner's opt-in. Read by scripts/hooks/db-write-gate.mjs straight from store/config-overrides.json (only
     // "on" there opens it, everything else is off) and by the extras loader in agent-scaffold.ts through the settings
