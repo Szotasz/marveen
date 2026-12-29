@@ -37,7 +37,7 @@ function request(spec: AgentSpecV1 = SPEC, category = 'agent_create'): Approval 
 }
 
 type Call = { token: string; method: string; params: Record<string, unknown> }
-function fake(opts: { settings?: Record<string, string>; token?: string | null; mainToken?: string | null; sendFails?: boolean; networkFailsFirst?: number; networkCause?: { code?: string; syscall?: string }; agentTokens?: Array<{ agent: string; token: string }> } = {}) {
+function fake(opts: { settings?: Record<string, string>; token?: string | null; mainTokens?: string[]; sendFails?: boolean; networkFailsFirst?: number; networkCause?: { code?: string; syscall?: string }; agentTokens?: Array<{ agent: string; token: string }> } = {}) {
   const calls: Call[] = []
   const alerts: string[] = []
   const updates: Record<string, unknown>[] = []
@@ -47,7 +47,7 @@ function fake(opts: { settings?: Record<string, string>; token?: string | null; 
   const deps: TelegramApprovalDeps = {
     setting: (k) => settings[k] ?? '',
     token: () => (opts.token === undefined ? TOKEN : opts.token),
-    mainToken: () => (opts.mainToken === undefined ? MAIN : opts.mainToken),
+    mainTokens: () => opts.mainTokens ?? [MAIN],
     agentTokens: () => opts.agentTokens ?? [{ agent: 'vizit', token: VIZIT }],
     alert: (text) => { alerts.push(text) },
     api: async (token, method, params) => {

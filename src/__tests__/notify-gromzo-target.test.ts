@@ -10,12 +10,12 @@ vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (k: string) =
 const { deliverWithSlack, setOwnerRelayLang } = await import('../notify.js')
 const registry = await import('../config-registry.js')
 
-type Outcome = { slack?: 'ok' | 'fail'; telegram?: boolean; gromzo?: boolean }
+type Outcome = { slack?: 'ok' | 'fail'; telegram?: boolean; gromzo?: boolean | 'retry' }
 
 async function run(o: Outcome) {
   const telegram = vi.fn(async () => o.telegram ?? true)
   const send = vi.fn(async () => (o.slack === 'ok' ? { ok: true } : { ok: false, error: 'boom' }))
-  const gromzo = vi.fn((_t: string, _keep: boolean) => o.gromzo ?? true)
+  const gromzo = vi.fn((_t: string, _route: 'first' | 'last') => o.gromzo ?? true)
   const result = await deliverWithSlack('owner', 'a mentés nem futott le', telegram, send as never, gromzo)
   return { result, telegram, send, gromzo }
 }
@@ -74,7 +74,7 @@ describe('NOTIFY_GROMZO=fallback: Gromzo only where the chain would lose the mes
     expect(r.telegram).not.toHaveBeenCalled()
     expect(r.gromzo.mock.calls[0][0]).toContain('(A Slack-értesítés nem ment ki.) a mentés nem futott le')
     // nothing else is left: the relay may keep it while the channel is down
-    expect(r.gromzo.mock.calls[0][1]).toBe(true)
+    expect(r.gromzo.mock.calls[0][1]).toBe('last')
   })
   it('Slack fails, Telegram fallback off, Gromzo refuses -> lost (false)', async () => {
     Object.assign(settings, { NOTIFY_SLACK_TARGET: 'dm', NOTIFY_TELEGRAM_FALLBACK: '0' })
@@ -114,8 +114,7 @@ describe('NOTIFY_GROMZO=on: Gromzo first', () => {
     expect(r.gromzo).toHaveBeenCalledTimes(1)
     expect(r.gromzo.mock.calls[0][0]).toContain('a mentés nem futott le')
     expect(r.gromzo.mock.calls[0][0]).not.toContain('nem ment ki')
-    // first route, not the last: a channel that is not alive must not swallow it
-    expect(r.gromzo.mock.calls[0][1]).toBe(false)
+    expect(r.gromzo.mock.calls[0][1]).toBe('first')
     expect(r.send).not.toHaveBeenCalled()
     expect(r.telegram).not.toHaveBeenCalled()
   })
@@ -124,6 +123,13 @@ describe('NOTIFY_GROMZO=on: Gromzo first', () => {
     expect(r.result).toBe(true)
     expect(r.send).toHaveBeenCalledTimes(1)
     expect(r.gromzo).toHaveBeenCalledTimes(1)
+  })
+  // SLACKNOTIFYON1228: a Slack success would count as delivered, and the caller would drop its own notice.
+  it('the caller keeps its own notice and the channel is down -> false, neither Slack nor Telegram', async () => {
+    const r = await run({ slack: 'ok', gromzo: 'retry' })
+    expect(r.result).toBe(false)
+    expect(r.send).not.toHaveBeenCalled()
+    expect(r.telegram).not.toHaveBeenCalled()
   })
 })
 

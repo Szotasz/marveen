@@ -463,7 +463,8 @@ const defaultAgentDeps: GromzoAgentDeps = {
   // dashboard's agent card (routes/agents.ts) tells the wizard not to call it reachable. GAGENTAUTHHONESTY1218 (Ábel,
   // gz025r2): the same for every agent, plus the startup notices a session shows before its first turn.
   paneSignals: (slug) => paneSignalsNow(slug),
-  displayName: (slug) => readAgentDisplayName(slug) || slug,
+  // GINSTALLNAME1229: the main agent has no agent-config; its name is the .env BOT_NAME.
+  displayName: (slug) => (slug === MAIN_AGENT_ID ? currentBotName() : readAgentDisplayName(slug) || slug),
   // GROMZONAMETAKEN1106 (the owner, Samu 71820): the main agent joins Gromzo under the name the owner set for it
   // (.env BOT_NAME, read per call like the dashboard's own label; "Marveen" when unset); every other agent under its
   // display name.

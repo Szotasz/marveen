@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { mainGromzoPendingReason, mainGromzoPrimaryReady, mainGromzoPluginRegistered } from '../web/main-gromzo-launch.js'
+import { mainGromzoGatewayDown, mainGromzoPendingReason, mainGromzoPrimaryReady, mainGromzoPluginRegistered } from '../web/main-gromzo-launch.js'
 
 const ROOT = join(__dirname, '..', '..')
 const LAUNCH_SH = join(ROOT, 'scripts', 'main-gromzo-launch.sh')
@@ -28,11 +28,11 @@ function fixture(o: { sock?: boolean; tokensDir?: boolean; token?: string | null
 }
 
 function shellReason(slug: string, f: { sock: string; plugins: string }): string {
-  const r = spawnSync('bash', ['-c', `. '${LAUNCH_SH}'; main_gromzo_pending_reason '${slug}'; echo; main_gromzo_primary_ready '${slug}' && echo READY || echo PENDING`], {
+  const r = spawnSync('bash', ['-c', `. '${LAUNCH_SH}'; main_gromzo_pending_reason '${slug}'; echo; main_gromzo_primary_ready '${slug}' && echo READY || echo PENDING; main_gromzo_gateway_down '${slug}' && echo AWAY`], {
     encoding: 'utf8',
     env: { PATH: process.env.PATH ?? '', HOME: '/nonexistent-home', MAIN_GROMZO_SOCK_PATH: f.sock, MAIN_GROMZO_PLUGINS_FILE: f.plugins },
   })
-  return r.stdout.trim().replace(/\n/, ' | ')
+  return r.stdout.trim().replace(/\n/g, ' | ')
 }
 
 const CASES: Array<[string, string, Parameters<typeof fixture>[0], string | null]> = [
@@ -58,7 +58,10 @@ describe('the pending reason: the shell and the TS twin agree on every input (GR
       const f = fixture(o)
       expect(mainGromzoPendingReason(slug, f.sock, f.plugins)).toBe(want)
       expect(mainGromzoPrimaryReady(slug, f.sock, f.plugins)).toBe(want === null)
-      expect(shellReason(slug, f)).toBe(want === null ? 'READY' : `${want} | PENDING`)
+      // SLACKNOTIFYON1228: the gateway is away only with the plugin registered here; both twins say so
+      const away = want === 'mxd_socket' && o.plugins === REGISTERED
+      expect(mainGromzoGatewayDown(slug, f.sock, f.plugins)).toBe(away)
+      expect(shellReason(slug, f)).toBe((want === null ? 'READY' : `${want} | PENDING`) + (away ? ' | AWAY' : ''))
     })
   }
   it('mainGromzoPluginRegistered: the key, or no; an unreadable path is no', () => {

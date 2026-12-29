@@ -51,8 +51,8 @@ export interface TelegramApprovalDeps {
   setting: (key: string) => string
   /** The approval bot's token from the vault, or null. */
   token: () => string | null
-  /** The main bot's token (refused as the approval bot: its updates belong to the channel plugin), or null. */
-  mainToken: () => string | null
+  /** The main bot's tokens (refused as the approval bot: its updates belong to the channel plugin). */
+  mainTokens: () => string[]
   /** Every agent's own Telegram bot token (refused too: that agent's plugin would swallow the owner's clicks). */
   agentTokens: () => Array<{ agent: string; token: string }>
   /** A message to the main agent (a setup error the owner must fix). */
@@ -89,16 +89,16 @@ export type TelegramRoute =
 /** Is the approval bot usable now? The switch, the explicit owner, a vault token that is no other bot's of this
  *  install (the main bot's or any agent's: its updates belong to that bot's channel plugin, which would swallow the
  *  owner's clicks; it could never approve, but nothing would decide). */
-export function telegramApprovalRoute(deps: Pick<TelegramApprovalDeps, 'setting' | 'token' | 'mainToken' | 'agentTokens'>): TelegramRoute {
+export function telegramApprovalRoute(deps: Pick<TelegramApprovalDeps, 'setting' | 'token' | 'mainTokens' | 'agentTokens'>): TelegramRoute {
   if (!telegramApprovalsOn(deps.setting)) return { ok: false, reason: 'switch_off' }
   const owner = telegramApprovalOwner(deps.setting)
   if (!owner) return { ok: false, reason: 'no_explicit_owner' }
   let token: string | null = null
   try { token = deps.token()?.trim() || null } catch { token = null }
   if (!token) return { ok: false, reason: 'no_token' }
-  let main: string | null = null
-  try { main = deps.mainToken()?.trim() || null } catch { main = null }
-  if (main && main === token) return { ok: false, reason: 'main_bot_token' }
+  let main: string[] = []
+  try { main = deps.mainTokens() } catch { main = [] }
+  if (main.some((m) => m.trim() === token)) return { ok: false, reason: 'main_bot_token' }
   let agents: Array<{ agent: string; token: string }> = []
   try { agents = deps.agentTokens() } catch { agents = [] }
   const same = agents.find((a) => (a.token ?? '').trim() === token)

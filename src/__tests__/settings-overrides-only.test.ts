@@ -573,21 +573,23 @@ describe('script parity with the store', () => {
     }
   })
 
-  // INTERNALAPPROVALS1222: the gate lets an internal Drive step through exactly when the store says "log".
-  it('the calendar-invite-gate.py INTERNAL_APPROVALS mirror (internal_approvals_log)', () => {
-    const K = 'INTERNAL_APPROVALS'
-    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'log' }, { K: ' LOG ' }, { K: 'ask' }, { K: 'on' }, { K: '' }]
+  // INTERNALAPPROVALS1222, DRIVEALTALANOS1229: the gate lets an internal Drive step through exactly when the store says so.
+  it.each([
+    ['INTERNAL_APPROVALS', 'log', 'internal_approvals_log'],
+    ['DRIVE_WORK_WITHOUT_ASKING', 'on', 'drive_work_without_asking'],
+  ])('the calendar-invite-gate.py %s mirror', (K, open, reader) => {
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'log' }, { K: ' LOG ' }, { K: 'ask' }, { K: 'on' }, { K: ' ON ' }, { K: 'off' }, { K: '' }]
     const py = [
       'import importlib.util, sys',
       'spec = importlib.util.spec_from_file_location("cig", sys.argv[1])',
       'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
-      'print(m.internal_approvals_log())',
+      `print(m.${reader}())`,
     ].join('\n')
     for (const ov of states) {
-      for (const env of [{}, { K: 'log' }] as Array<Record<string, string>>) {
+      for (const env of [{}, { K: open }] as Array<Record<string, string>>) {
         const o = sub(ov, K)
         const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
-        const want = storeView(K, o, e).trim().toLowerCase() === 'log'
+        const want = storeView(K, o, e).trim().toLowerCase() === open
         const root = install(o, e)
         symlinkSync(join(ROOT, 'scripts'), join(root, 'scripts'))
         const got = execFileSync('python3', ['-c', py, join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')], { encoding: 'utf-8' }).trim()
@@ -650,7 +652,9 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // INTERNALAPPROVALS1222: + the schedule-propose usage names INTERNAL_APPROVALS, the server alone reads it
     // NOTIFYGROMZOPROPOSE1224: + NOTIFY_GROMZO in the setting-propose usage, its argument check and that check's message
     // SCHEDGROMZO1224: + SCHEDULED_DELIVERY_CHANNEL in the setting-propose usage and its argument check
-    'scripts/lib/marveen_api.py': 8,
+    // VAULTPROGRAMSTEP1227: + VAULT_PROGRAM_LOGIN in the setting-propose usage and its argument check
+    // DRIVEALTALANOS1229: + DRIVE_WORK_WITHOUT_ASKING in the setting-propose usage, its argument check and that check's message
+    'scripts/lib/marveen_api.py': 13,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

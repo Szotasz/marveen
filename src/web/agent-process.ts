@@ -1775,6 +1775,9 @@ function provisionIsolatedConfigDir(
         // the agent owns in its own .mcp.json would arrive at local scope and
         // shadow it, credentials included. Strip those before writing.
         stripProjectScopedCollisions(seed, cwd, name, notInheritedOnSeed)
+        // The seed copies the SHARED config, which carries the trust of the operator's own project dirs, not
+        // necessarily of THIS agent's cwd.
+        applyProjectTrustConsent(seed, cwd)
         writeJsonAtomic(dotClaude, seed, { groupShared: perUser })
         // MCPWRITEGATE1104 D4: every server the seed kept came from the shared config; record that, so a later
         // reconcile can take it back out when it leaves the shared config (and only then, and only these).
@@ -1789,6 +1792,8 @@ function provisionIsolatedConfigDir(
             cur.hasCompletedOnboarding = true
             dirty = true
           }
+          // TRUSTPROVISION929: on EVERY provision, not only at seed time (see applyProjectTrustConsent).
+          if (applyProjectTrustConsent(cur, cwd)) dirty = true
           if (reconcileMcpServers(cur, sharedDot, name, cwd, cfg, perUser)) dirty = true
           if (dirty) keepOnRefusal(perUser, name, dotClaude, () => writeJsonAtomic(dotClaude, cur, { groupShared: perUser }))
         } catch { /* unparseable -> leave for Claude Code to recreate */ }
@@ -1891,6 +1896,45 @@ export function installRootTrustKey(
   return key
 }
 
+// The in-memory core of stampProjectTrustForDir below, shared with the provisioner, which already holds the parsed
+// config (no second read-modify-write of the same file).
+//
+// TRUSTPROVISION929: the provisioner inherited projects[cwd].hasTrustDialogAccepted only through the first seed. Its
+// existing-file branch maintained hasCompletedOnboarding and the MCP servers, never the folder trust. A sub-agent's
+// launch stamps the trust itself (stampProjectTrustForDir); the MAIN agent comes up via channels.sh and does not pass
+// there, so once the flag was gone from its isolated .claude.json, only an answered dialog could bring it back.
+//
+// Mutates `data` in place and does no write. Returns true when something changed, for the caller's dirty flag.
+export function applyProjectTrustConsent(
+  data: Record<string, unknown>,
+  projectDir: string,
+  toplevel: string | null = null,
+): boolean {
+  const dirs = new Set<string>([projectDir])
+  try { dirs.add(realpathSync(projectDir)) } catch { /* dir may not resolve yet */ }
+  if (toplevel) dirs.add(toplevel)
+  const projects: Record<string, unknown> =
+    (data.projects && typeof data.projects === 'object' && !Array.isArray(data.projects))
+      ? data.projects as Record<string, unknown>
+      : {}
+  let changed = false
+  for (const dir of dirs) {
+    const base = (projects[dir] && typeof projects[dir] === 'object')
+      ? projects[dir] as Record<string, unknown>
+      : {}
+    if (base.hasTrustDialogAccepted === true && base.hasCompletedProjectOnboarding === true) continue
+    projects[dir] = {
+      ...base,
+      hasTrustDialogAccepted: true,
+      hasCompletedProjectOnboarding: true,
+      projectOnboardingSeenCount: Math.max(1, Number(base.projectOnboardingSeenCount) || 0),
+    }
+    changed = true
+  }
+  if (changed) data.projects = projects
+  return changed
+}
+
 // Pre-accept the PER-PROJECT first-run consent for an agent's working dir in
 // the config root the session will boot from. Claude Code keys the "Do you
 // trust the files in this folder?" dialog on projects[<cwd>].hasTrustDialogAccepted
@@ -1929,33 +1973,13 @@ export function stampProjectTrustForDir(
     if (existsSync(dotClaudePath)) {
       data = JSON.parse(readStampedClaudeJson(dotClaudePath, perUser, perUserOwnDir)) as Record<string, unknown>
     }
-    const dirs = new Set<string>([projectDir])
-    try { dirs.add(realpathSync(projectDir)) } catch { /* dir may not resolve yet */ }
-    if (toplevel) dirs.add(toplevel)
-    const projects: Record<string, unknown> =
-      (data.projects && typeof data.projects === 'object' && !Array.isArray(data.projects))
-        ? data.projects as Record<string, unknown>
-        : {}
     let changed = false
     if (data.hasCompletedOnboarding !== true) {
       data.hasCompletedOnboarding = true
       changed = true
     }
-    for (const dir of dirs) {
-      const base = (projects[dir] && typeof projects[dir] === 'object')
-        ? projects[dir] as Record<string, unknown>
-        : {}
-      if (base.hasTrustDialogAccepted === true && base.hasCompletedProjectOnboarding === true) continue
-      projects[dir] = {
-        ...base,
-        hasTrustDialogAccepted: true,
-        hasCompletedProjectOnboarding: true,
-        projectOnboardingSeenCount: Math.max(1, Number(base.projectOnboardingSeenCount) || 0),
-      }
-      changed = true
-    }
+    if (applyProjectTrustConsent(data, projectDir, toplevel)) changed = true
     if (!changed) return false
-    data.projects = projects
     writeStampedClaudeJson(dotClaudePath, data, perUserOwnDir)
     logger.info({ dotClaudePath, projectDir, toplevel }, 'project-trust: stamped folder-trust consent for agent dir')
     return true

@@ -50,7 +50,6 @@ import {
   extractDescriptionFromClaudeMd,
   findAvatarForAgent,
   AGENTS_BASE_DIR,
-  readAgentModel,
   agentLatestModel,
   resolveAgentModelDetailed,
   readModelProfileMap,
@@ -119,6 +118,7 @@ import {
   agentChannelDir,
 } from '../channel-invites.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
+import { readFleetAgentModel } from '../fleet-agent-model.js'
 import { channelsRestartCommand, isMainChannelsAgent, MAIN_CHANNELS_SESSION, withoutMainAgent } from '../main-agent.js'
 import { gateManualRestart, MANUAL_RESTART_FORCE_HINT, wantsForceRestart } from '../manual-restart-gate.js'
 import {
@@ -1688,8 +1688,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const personaText = [claudeMd, personaMd].filter(Boolean).join('\n')
       // MODELLATEST1223: an agent that follows the newest model is judged by the one its next start brings, so the
       // analysis never proposes a change that happens by itself.
-      const latest = agentLatestModel(name)
-      const currentModel = latest ? newestForChoice(latest.choice, cachedClaudeCliVersion()) : readAgentModel(name)
+      // Not for the main agent (as in model-fallback-runner.ts): its launch does not follow a stored "latest" choice,
+      // and readFleetAgentModel reads what that launch reads.
+      const latest = name === MAIN_AGENT_ID ? null : agentLatestModel(name)
+      const currentModel = latest ? newestForChoice(latest.choice, cachedClaudeCliVersion()) : readFleetAgentModel(name)
       // GATECTX910: read the transcript where the session actually writes it.
       // The bare `dir` read had two blind spots: an agent with an isolated
       // config root (CLAUDE_CONFIG_DIR) read as a false 0, and the MAIN agent

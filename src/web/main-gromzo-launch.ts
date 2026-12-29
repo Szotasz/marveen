@@ -78,6 +78,16 @@ export function mainGromzoPendingReason(
   return mainGromzoPluginRegistered(pluginsFile) ? null : 'plugin_not_registered'
 }
 
+/** SLACKNOTIFYON1228: the twin of main-gromzo-launch.sh main_gromzo_gateway_down: the Gromzo plugin is registered here,
+ *  only mxd's agent socket is not usable now. A Gromzo that is away, not an install without one. */
+export function mainGromzoGatewayDown(
+  mainAgentId: string | undefined | null,
+  sockPath: string = MXD_AGENT_SOCK_DEFAULT,
+  pluginsFile: string = mainGromzoPluginsFile(),
+): boolean {
+  return mainGromzoPendingReason(mainAgentId, sockPath, pluginsFile) === 'mxd_socket' && mainGromzoPluginRegistered(pluginsFile)
+}
+
 /** GROMZONOPROVIDER1108: the twin of main-gromzo-launch.sh main_gromzo_primary_ready. The Gromzo plugin may be the
  *  main agent's PRIMARY channel (CHANNEL_PROVIDER=gromzo) only when nothing in mainGromzoPendingReason holds it back.
  *  Otherwise the main session is "gromzo pending": it runs without the Gromzo channel. */
