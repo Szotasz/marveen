@@ -21059,13 +21059,13 @@ function _renderApprovalsTable() {
           return `<span style="font-size:12px;color:var(--text-muted)">${resolvedBy}<br><span style="font-size:11px;opacity:0.7">${escapeHtml(resolvedStr)}</span></span>`
         })()
     return `<tr style="${rowStyle}">
-      <td style="white-space:nowrap;font-size:12px">${escapeHtml(time)}</td>
-      <td><code style="font-size:12px">${escapeHtml(a.agent_id)}</code></td>
-      <td style="font-size:12px">${escapeHtml(a.category)}</td>
-      <td style="max-width:280px;font-size:12px" title="${escapeAttr(a.action_description)}">${escapeHtml(a.action_description.length > 80 ? a.action_description.slice(0, 80) + '...' : a.action_description)}</td>
-      <td>${badge}</td>
-      <td style="font-size:12px;white-space:nowrap">${countdown}</td>
-      <td>${actions}</td>
+      <td data-label="${escapeAttr(t('approvals.col.time'))}" style="white-space:nowrap;font-size:12px">${escapeHtml(time)}</td>
+      <td data-label="${escapeAttr(t('approvals.col.agent'))}"><code style="font-size:12px">${escapeHtml(a.agent_id)}</code></td>
+      <td data-label="${escapeAttr(t('approvals.col.category'))}" style="font-size:12px">${escapeHtml(a.category)}</td>
+      <td data-label="${escapeAttr(t('approvals.col.action'))}" style="max-width:280px;font-size:12px" title="${escapeAttr(a.action_description)}">${escapeHtml(a.action_description.length > 80 ? a.action_description.slice(0, 80) + '...' : a.action_description)}</td>
+      <td data-label="${escapeAttr(t('approvals.col.status'))}">${badge}</td>
+      <td data-label="${escapeAttr(t('approvals.col.timeout'))}" style="font-size:12px;white-space:nowrap">${countdown}</td>
+      <td data-label="${escapeAttr(t('approvals.col.actions'))}">${actions}</td>
     </tr>`
   }).join('')
 
