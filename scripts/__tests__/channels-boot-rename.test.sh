@@ -42,7 +42,11 @@ case "$1" in
     echo "$n" > "$FAKE_DIR/count"
     f="$FAKE_DIR/frame-$n"
     [ -f "$f" ] || f="$(ls "$FAKE_DIR"/frame-* | sort -t- -k2 -n | tail -1)"
-    cat "$f"
+    # As tmux does: colours only when they are asked for (-e).
+    case " $* " in
+      *" -e "*) cat "$f" ;;
+      *) sed -E "s/$(printf '\033')\[[0-9;]*m//g" "$f" ;;
+    esac
     ;;
   send-keys)
     [ "${FAKE_SEND_FAIL:-0}" = "1" ] && exit 1
@@ -281,6 +285,52 @@ if command -v node >/dev/null 2>&1 && [ -f "${CHANNELS_PANE_STATE_JS:-$INSTALL_D
   MAIN_RENAME_UNKNOWN_TRIES=2 run "$READY" "$READY" "$READY" "$READY" "$READY" "$DONE"
   first_send="$(grep -n '^send-keys' "$FAKE_LOG" | head -1 | cut -d: -f1)"
   eq "real probe, a footer it does not know: still typed" "6 1 1 0" "$first_send $(texts) $(enters) $RC"
+
+  # An old API error on screen: detectPaneState says "error" before it looks at the box.
+  ERR='  ⎿  API Error: 400 messages.3.content.1: `thinking` blocks in the latest assistant message cannot be modified.'
+  GHOST=$'❯ \033[7mT\033[0;2mry "fix the tests"\033[0m'
+  NBSP=$'\302\240'
+  err_pane() { printf '%s\n' "$ERR" '' "$RULE" "$1" "$RULE" "$FOOT"; }
+  eq "real probe: these panes do read as error"       "error error" "$(err_pane '❯ half a sentence' | probe_pane_input_state) $(err_pane '❯ ' | probe_pane_input_state)"
+  for draft in '❯ half a sentence I am ty' "❯${NBSP}half a sentence I am ty" $'\033[39m❯ \033[1mhalf\033[0m a sentence I am ty'; do
+    MAIN_RENAME_UNKNOWN_TRIES=2 MAIN_RENAME_READY_TRIES=6 run "$(err_pane "$draft")"
+    eq "real probe, an error line and a draft: 0 send-keys, exit 3" "0 3" "$(grep -c '^send-keys' "$FAKE_LOG") $RC"
+    case "$(cat "$FAKE_DIR/err")" in *"half"*) fail "...and the draft is not copied into the log" "no draft text" "$(cat "$FAKE_DIR/err")" ;; *"(state: parked"*) pass "...and the draft is not copied into the log" ;; *) fail "...the state is named" "(state: parked" "$(cat "$FAKE_DIR/err")" ;; esac
+  done
+  # An empty line, also with the non-breaking space Claude Code draws, and with a dim placeholder.
+  for empty in '❯ ' "❯${NBSP}" "$GHOST" $'\033[39m❯ '; do
+    MAIN_RENAME_UNKNOWN_TRIES=2 run "$(err_pane "$empty")" "$(err_pane "$empty")" "$(err_pane "$empty")" "$(err_pane "$empty")" "$(err_pane "$empty")" "$DONE"
+    first_send="$(grep -n '^send-keys' "$FAKE_LOG" | head -1 | cut -d: -f1)"
+    eq "real probe, an error line and an empty line: typed" "6 1 1 0" "$first_send $(texts) $(enters) $RC"
+  done
+  # Other `❯` lines on the screen are not the box: an earlier message above, a status line below.
+  err_more() { printf '%s\n' '❯ an earlier message' '' "$ERR" '' "$RULE" "$1" "$RULE" "$2" "$FOOT"; }
+  for status in '  ❯ main' '  ❯'; do
+    P="$(err_more '❯ ' "$status")"
+    eq "real probe: a pane with more prompt marks reads as error" "error" "$(printf '%s\n' "$P" | probe_pane_input_state)"
+    MAIN_RENAME_UNKNOWN_TRIES=2 run "$P" "$P" "$P" "$P" "$P" "$DONE"
+    first_send="$(grep -n '^send-keys' "$FAKE_LOG" | head -1 | cut -d: -f1)"
+    eq "real probe, an error line, more prompt marks, an empty line: typed" "6 1 1 0" "$first_send $(texts) $(enters) $RC"
+    MAIN_RENAME_UNKNOWN_TRIES=2 MAIN_RENAME_READY_TRIES=6 run "$(err_more '❯ half a sentence I am ty' "$status")"
+    eq "real probe, an error line, more prompt marks, a draft: 0 send-keys, exit 3" "0 3" "$(grep -c '^send-keys' "$FAKE_LOG") $RC"
+  done
+  # The draft is sent or deleted while we wait: typed only after two empty samples.
+  MAIN_RENAME_UNKNOWN_TRIES=2 run "$(err_pane '❯ half')" "$(err_pane '❯ half')" "$(err_pane '❯ ')" "$(err_pane '❯ ')" "$(err_pane '❯ ')" "$(err_pane '❯ ')" "$(err_pane '❯ ')" "$DONE"
+  first_send="$(grep -n '^send-keys' "$FAKE_LOG" | head -1 | cut -d: -f1)"
+  eq "real probe, an error line, the draft goes away: typed after it" "8 1 1 0" "$first_send $(texts) $(enters) $RC"
+  # A draft that begins between two empty samples: the last sample decides.
+  MAIN_RENAME_UNKNOWN_TRIES=2 MAIN_RENAME_READY_TRIES=4 run "$(err_pane '❯ ')" "$(err_pane '❯ ')" "$(err_pane '❯ half')"
+  eq "real probe, an error line, a draft begins: 0 send-keys, exit 3" "0 3" "$(grep -c '^send-keys' "$FAKE_LOG") $RC"
+
+  # "unknown" hides a text too, when the probe does not know the lines around the box.
+  FRAMED="$(printf '%s\n' "╭$RULE╮" '│ ❯ half a sentence I am ty │' "╰$RULE╯" '  footer')"
+  FRAMED_EMPTY="$(printf '%s\n' "╭$RULE╮" '│ ❯                         │' "╰$RULE╯" '  footer')"
+  eq "real probe: a framed draft does read as unknown" "unknown" "$(printf '%s\n' "$FRAMED" | probe_pane_input_state)"
+  MAIN_RENAME_UNKNOWN_TRIES=2 MAIN_RENAME_READY_TRIES=6 run "$FRAMED"
+  eq "real probe, unknown and a draft: 0 send-keys, exit 3" "0 3" "$(grep -c '^send-keys' "$FAKE_LOG") $RC"
+  MAIN_RENAME_UNKNOWN_TRIES=2 run "$FRAMED_EMPTY" "$FRAMED_EMPTY" "$FRAMED_EMPTY" "$FRAMED_EMPTY" "$FRAMED_EMPTY" "$DONE"
+  first_send="$(grep -n '^send-keys' "$FAKE_LOG" | head -1 | cut -d: -f1)"
+  eq "real probe, unknown and an empty line: typed"   "6 1 1 0" "$first_send $(texts) $(enters) $RC"
   unset -f probe_pane_input_state
 else
   echo "  SKIP: node or a built pane-state.js is not available (set CHANNELS_PANE_STATE_JS to a real build)"
