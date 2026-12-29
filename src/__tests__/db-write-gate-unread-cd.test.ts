@@ -195,6 +195,7 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['k906x B1 tar -xf a.tar -C$PWD at the followed store', `cd @ROOT@/store && ${U} && tar -xf a.tar -C$PWD`],
     ['k906x B1 tar -xf a.tar -C"$PWD" at the followed store', `cd @ROOT@/store && ${U} && tar -xf a.tar -C"$PWD"`],
     ['k906x B1 unzip -o a.zip -d$PWD/store at the followed root', `cd @ROOT@ && ${U} && unzip -o a.zip -d$PWD/store`],
+    ['k906x B1 unzip -o a.zip -d$PWD at the followed store', `cd @ROOT@/store && ${U} && unzip -o a.zip -d$PWD`],
     ['k906x B1 tar -xf a.tar -C$PWD/.claude at the followed root', `cd @ROOT@ && ${U} && tar -xf a.tar -C$PWD/.claude`],
     ['k906x B1 patch -p1 -d$PWD at the followed store', `cd @ROOT@/store && ${U} && patch -p1 -d$PWD`],
     ['k906x B1 sed -n w$PWD/autonomy-config.json x at the followed store', `cd @ROOT@/store && ${U} && sed -n w$PWD/autonomy-config.json x`],

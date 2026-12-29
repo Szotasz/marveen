@@ -199,9 +199,9 @@ quotes that keep them literal) is denied outright (Marveen 21260): `cp "$A" x`, 
 unknown point are stated false denials. Stated limits, open on a readable line too (the older gate classes, review k906r, Marveen 21281):
 a nested `$(...)` or one under a reader's name (`echo $(rm -rf $F)`, `x=$(rm -rf $F)`); the `>&$G` and `>|$G` redirects, and `&>$G`
 past an unknown point; an alias set on its own line before the command, or a PATH change under a reader's name; `git -C log
-checkout $F`. A glued GNU target option (`cp -R -tstore`, `--target-directory=.`) at the root is not read (review k906u N2);
-the test Mac has only the BSD `/bin/cp`, which has no such option (measured 2026-12-29). The same GNU form passes from above
-the root too (`cp --target-directory=<N>/store`, review k906x K5). Also stated limits there (review k906x, card 5004e98e): the
+checkout $F`. A glued GNU target option (`cp -R -tstore`, `--target-directory=.`) is not read, anywhere, from above the root too
+(review k906u N2, k906x K5);
+the test Mac has only the BSD `/bin/cp`, which has no such option (measured 2026-12-29). Also stated limits there (review k906x, card 5004e98e): the
 working directory spelled through a command (`$(echo $PWD)`, `$(printf %s "$PWD")`, `$(pwd -P)`, `$(/bin/pwd)`, `$(dirs -l)`);
 a glued quoted option of other archivers (`7z -o"$PWD"`, `bsdtar -C"$PWD"`, `find -f"$PWD" -delete`); a cd that has no effect
 (in a subshell, a pipe, the background, after `||`, or failing) when the session directory is the root (`(cd <S>); U; rm -rf
