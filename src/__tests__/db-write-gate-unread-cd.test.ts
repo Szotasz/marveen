@@ -46,6 +46,17 @@ const allowed = (command: string, cwd = agentDir) => decide(command, cwd).every(
 const U = `echo "$(echo '<<X')"` // the unreadable piece (Grafit 20354)
 const U2 = `echo "$(git log -1 --format='%ad' $c)"` // the everyday unreadable reader
 
+describe('k906r N6: a glob segment with many stars is matched in linear time', () => {
+  it('20 stars under 200 ms', () => {
+    const w = '*?'.repeat(20) + '*x'
+    const run = (word) => gateDecision('Bash', { command: `cd ~/proj && echo "$(echo '<<X')" && rm -rf ${word}` }, { ...SUB(), cwd: agentDir })
+    run('*x') // warm the target cache, so only the matcher is timed
+    const t0 = performance.now()
+    run(w)
+    expect(performance.now() - t0).toBeLessThan(200)
+  })
+})
+
 describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a protected write', () => {
   const DENY: Array<[string, string]> = [
     ['cd to a substitution, cp', `cd "$(cat @W@/d)" && ${U} && cp @W@/x autonomy-config.json`],
@@ -160,6 +171,21 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['k906o B3 rm -rf "$PWD" after a mention', `cd @ROOT@/store && ${U} && echo popd && rm -rf "$PWD"`],
     ['k906o B3 rm -rf $(pwd) after a mention', `cd @ROOT@/store && ${U} && echo popd && rm -rf $(pwd)`],
     ['21260 cp "$A" x after an unknown cd', `cd ~/proj && ${U} && cp "$A" x`],
+    ['k906r B1 rm -rf <R>/store after an unknown cd', `cd proj && ${U} && rm -rf @ROOT@/store`],
+    ['k906r B1 rm -rf <R>/store with no cd', `${U}; rm -rf @ROOT@/store`],
+    ['k906r B1 mv <R>/store z with no cd', `${U}; mv @ROOT@/store z`],
+    ['k906r B1 chmod -R <R>/scripts after an unknown cd', `cd proj && ${U} && chmod -R 777 @ROOT@/scripts`],
+    ['k906r B1 find <R>/.claude -delete with no cd', `${U}; find @ROOT@/.claude -delete`],
+    ['k906r B1 rm -rf <R> with no cd', `${U}; rm -rf @ROOT@`],
+    ['k906r B2 rm -rf build/../store after a relative cd', `${U}; cd ../.. && rm -rf build/../store`],
+    ['k906r B2 cp -R d/. sub/.. after a mention at the store', `cd @ROOT@/store && ${U} && echo popd && cp -R d/. sub/..`],
+    ['k906r B2 chmod -R sub/.. after a mention at the store', `cd @ROOT@/store && ${U} && echo popd && chmod -R 777 sub/..`],
+    ['k906r B2 chown -R sub/.. after a mention at the store', `cd @ROOT@/store && ${U} && echo popd && chown -R x sub/..`],
+    ['k906r B2 find sub/.. -delete after a mention at the store', `cd @ROOT@/store && ${U} && echo popd && find sub/.. -delete`],
+    ['k906r B2 ln -sf x build/../store after a relative cd', `${U}; cd ../.. && ln -sf x build/../store`],
+    ['k906r N1 rm -rf ~+ after a mention at the store', `cd @ROOT@/store && ${U} && echo popd && rm -rf ~+`],
+    ['k906r N1 rm -rf ~+ at the followed store, readable', `cd @ROOT@/store && rm -rf ~+`],
+    ['k906r N1 rm -rf ~- after a mention', `cd @ROOT@/store && ${U} && echo popd && rm -rf ~-`],
     ['21260 rm *.log after an unknown cd', `cd ~/proj && ${U} && rm *.log`],
     ['21260 mkdir -p {src,test} after an unknown cd', `cd ~/proj && ${U} && mkdir -p {src,test}`],
     ['21260 rm -rf x{.,y} after an unknown cd (stated false denial)', `cd ~/proj && ${U} && rm -rf x{.,y}`],
@@ -227,6 +253,8 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['k906o a protected folder name below an unknown segment', `cd ~/proj && ${U} && cp a.txt x/store`],
     ['k906o a bracket range the RegExp rejects is no error', `cd ~/proj && ${U} && grep -c '^[-+][^-+]' x > n.txt`],
     ['21260 a single-quoted $ is literal', `cd ~/proj && ${U} && sed -i 's/$/x/' f.txt`],
+    ['k906r B1 a reader of an absolute protected path', `${U}; ls @ROOT@/store`],
+    ['k906r B1 an absolute path outside the install', `${U}; rm -rf /tmp/x-k906r`],
     ['21260 a reading git with a $ name', `cd ~/proj && ${U} && git log -1 --format='%ad' $c`],
     ['21260 a reader with a $ word and redirect noise', `cd ~/proj && ${U} && grep -c "$X" f.txt >/dev/null 2>&1`],
     ['21260 a double-quoted glob is literal', `cd ~/proj && ${U} && cp x "a*b"`],

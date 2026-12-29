@@ -1753,6 +1753,9 @@ export function classifyWord(word, ctx, why) {
   const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
+  // review k906r N1: `~+` is the working directory (read as `.`), `~-` the previous one (not known: unresolved)
+  if (w === '~+' || w.startsWith('~+/')) w = '.' + w.slice(2)
+  if (w === '~-' || w.startsWith('~-/')) { if (why) why.expr = true; return 'unresolved' }
   // DBGATECLOSEDWRITE1226: an unclosed `${` (a word the segment reader cut at a `(` inside it) is read by the closed rule
   if (!UNRESOLVED_RX.test(w) && !w.includes(CUT_SUBST) && w.includes('${') && (ctx.scriptArgs !== true || w.includes('/')) && closedHeadMayName(w, ctx, list, word)) {
     if (why) why.expr = true
@@ -4101,7 +4104,20 @@ function dotLike(raw) {
   if (/\$\{?PWD\b|\$\(\s*pwd\s*\)|`\s*pwd\s*`/.test(raw)) return true
   const forms = shellForms(raw)
   if (forms === null) return true
-  return forms.some((f) => f.startsWith('.') && f.split('/').filter((x) => x && x !== '.').every((x) => x === '..'))
+  // review k906r N1: `~+` is the working directory, `~-` the previous one
+  if (forms.some((f) => /^~[+-](?:\/|$)/.test(f))) return true
+  // review k906r B2: `name/..` folds away (`sub/..` is `.`)
+  return forms.some((f) => f !== '' && !f.startsWith('/') && !f.startsWith('~') && foldPath(f).every((x) => x === '..'))
+}
+// review k906r B2: a path's segments with `.` and empty ones out and every `name/..` pair folded; a leading `..` stays
+function foldPath(f) {
+  const out = []
+  for (const x of f.split('/')) {
+    if (!x || x === '.') continue
+    if (x === '..' && out.length && out[out.length - 1] !== '..') out.pop()
+    else out.push(x)
+  }
+  return out
 }
 // Marveen 21260 (2): the directory changers have their own rule; a reader by name reads, quotes or not (no redirect)
 const DIR_RUN_SKIP = new Set(['cd', 'pushd', 'popd'])
@@ -4124,28 +4140,37 @@ function expandsAtRun(raw) {
 }
 // review k906o: a glob segment as a pattern: `*` any run, `?` and a whole bracket expression one character (a superset of the
 // shell's match, the closed side), every other character literal; never a RegExp syntax error
-function globSegmentRx(seg) {
-  let out = ''
+function globMatch(seg, s) {
+  // review k906r N6: tokens (`*` any run, `?` and a whole bracket expression one character, else literal), matched by the
+  // linear wildcard walk (the last `*` is the only backtrack point): no exponential time on many stars
+  const tok = []
   for (let i = 0; i < seg.length; i++) {
     const c = seg[i]
-    if (c === '*') out += '.*'
-    else if (c === '?') out += '.'
-    else if (c === '[' && seg.indexOf(']', i + 2) > i) { out += '.'; i = seg.indexOf(']', i + 2) }
-    else out += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+    if (c === '*') { if (tok[tok.length - 1] !== '*') tok.push('*') }
+    else if (c === '?') tok.push('?')
+    else if (c === '[' && seg.indexOf(']', i + 2) > i) { tok.push('?'); i = seg.indexOf(']', i + 2) }
+    else tok.push({ c })
   }
-  return new RegExp('^' + out + '$')
+  let p = 0, q = 0, star = -1, mark = 0
+  while (q < s.length) {
+    if (p < tok.length && tok[p] !== '*' && (tok[p] === '?' || tok[p].c === s[q])) { p++; q++ }
+    else if (p < tok.length && tok[p] === '*') { star = p++; mark = q }
+    else if (star >= 0) { p = star + 1; q = ++mark }
+    else return false
+  }
+  while (p < tok.length && tok[p] === '*') p++
+  return p === tok.length
 }
 // review k906o B2: every named segment of a form is a protected folder segment, a glob segment matched against them
 function insideLike(raw, segs) {
   const forms = shellForms(raw)
   if (forms === null) return true
   return forms.some((f) => {
-    const parts = f.split('/').filter((x) => x && x !== '.' && x !== '..')
+    const parts = foldPath(f).filter((x) => x !== '..')
     return parts.length > 0 && parts.every((x) => {
       const low = x.toLowerCase()
       if (!/[*?[]/.test(low)) return segs.has(low)
-      const rx = globSegmentRx(low)
-      return [...segs].some((s) => rx.test(s))
+      return [...segs].some((s) => globMatch(low, s))
     })
   })
 }
@@ -5717,6 +5742,15 @@ export function installFileDeny(command, opts = {}) {
     // a substitution is not lost.
     const hits = hitsIn(cmd, ctx)
     if (hits.some((h) => h.kind !== 'ancestor') || (hits.length && !ancestorOnlyHolds(cmd))) return true
+    // review k906r B1: a non-reader's absolute word (`/...`, `~/...`) that names a protected path or an ancestor of one is denied,
+    // with or without a cd before it: it does not depend on the directory, and the readable line denies it too
+    for (const words of roughCommands(cmd.replace(REDIRECT_NOISE_RX, ' '))) {
+      const name = commandName(words)
+      if (LIST_HEADS.has(name) || DIR_RUN_SKIP.has(name) || looseReader(words, name)) continue
+      if (name === 'find' && !words.some((w) => findWordMayWrite(w))) continue
+      const abs = words.slice(1).map((w) => w.raw.replace(/["'\\]/g, '')).filter((v) => /^(?:\/|~\/|~$)/.test(v))
+      if (abs.length && hitsIn(abs.join(' '), ctx).length) return true
+    }
     // UNREADCDWRITE1228 (card f1ac6069): a directory change the rough reading cannot follow (its target built at run time,
     // quoted in pieces, a glob, `-`, a bare cd, popd), then a command that may write: that command's relative names are read
     // at an unknown directory, as the lost-cwd reading reads a readable line (WRITEGATERELPATH1115). A reader without a
