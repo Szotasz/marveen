@@ -1679,8 +1679,11 @@ function setupAssigneeFilter() {
       renderKanban()
     })
 
-    toolbar.appendChild(label)
-    toolbar.appendChild(sel)
+    // Egy csoportban, hogy sortöréskor a címke ne váljon el a legördülőjétől.
+    const group = document.createElement('span')
+    group.className = 'kanban-assignee-group'
+    group.append(label, sel)
+    toolbar.appendChild(group)
     toolbar.appendChild(ownerBtn)
   }
 

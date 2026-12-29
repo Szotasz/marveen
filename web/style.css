@@ -1825,6 +1825,18 @@ main {
 }
 .form-half { flex: 1; }
 
+.kanban-assignee-group { display: inline-flex; align-items: center; gap: 8px; }
+@media (min-width: 769px) { .kanban-assignee-group > label { margin-left: 0 !important; } }
+@media (max-width: 768px) {
+  #kanbanTotals { order: 1; flex-basis: 100%; margin-left: 0 !important; }
+  #kanbanViewArchived { margin-left: auto !important; }
+  .kanban-assignee-group { display: contents; }
+  #kanbanBoardFilters label, #kanbanColumnChipsLabel { flex: 0 0 100%; margin-left: 0 !important; }
+  #kanbanBoardFilters > input, #kanbanBoardFilters select { flex: 1 1 100%; min-width: 0 !important; min-height: 44px; font-size: 16px !important; }
+  .detail-actions { flex-wrap: wrap; }
+  .detail-actions > button { flex: 1 1 40%; margin: 0; min-height: 44px; }
+}
+
 /* === Page switching === */
 .page[hidden] { display: none; }
 /* The board keeps its tighter side padding -- it needs every pixel for the
