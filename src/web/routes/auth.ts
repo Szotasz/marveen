@@ -1489,12 +1489,14 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     let sshRemoved: boolean | undefined
     if (key.installId) {
       try {
-        sshRemoved = await removeBridgeSshAccess(key.installId)
+        const removed = await removeBridgeSshAccess(key.installId)
+        // A Bridge on this machine was paired without an SSH line: finding none is its normal case, not a failure.
+        sshRemoved = key.local && !removed ? undefined : removed
       } catch (err) {
         logger.error({ err, id, installId: key.installId }, 'device key revoked but authorized_keys removal failed')
         sshRemoved = false
       }
-      logConfigChange('security.bridge_revoke', null, `${key.name} (${key.installId}) ssh_removed=${sshRemoved}${sshDirOverride() ? ' sshdir_override=1' : ''}`, auth!.kind === 'device' ? `bridge:${ownerCookieSession(req) ?? '?'}` : auth!.kind)
+      logConfigChange('security.bridge_revoke', null, `${key.name} (${key.installId}) ssh_removed=${sshRemoved ?? 'no_line'}${sshDirOverride() ? ' sshdir_override=1' : ''}`, auth!.kind === 'device' ? `bridge:${ownerCookieSession(req) ?? '?'}` : auth!.kind)
     }
     logger.info({ id, name: key.name, installId: key.installId ?? undefined, sshRemoved }, 'device key revoked')
     json(res, { ok: true, ...(key.installId ? { ssh_removed: sshRemoved } : {}) })

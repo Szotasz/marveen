@@ -3,6 +3,7 @@
 //
 // Usage:
 //   npm run bridge-device-key -- --install-id <uuid> [--name "<device name>"]
+//   npm run bridge-local-key -- --install-id <uuid>
 //
 // The remote installer pairs its Bridge on the server while the dashboard may
 // not be up yet, and fills the bundle's dashboard credential in later, over
@@ -16,15 +17,20 @@
 // checkDeviceKeyRequest. Talks to SQLite directly (like dashboard-user), so a
 // running dashboard is not required; it accepts the new key on first use.
 //
+// bridge-local-key (--local) is for the Bridge on this same machine: it needs no
+// tunnel, so no authorized_keys line is asked for or written. Its key is the same
+// kind otherwise: the device's own, listed, revocable, replaced by id.
+//
 // stdout carries the raw key between marker lines, then one MARVEEN_OWNER_NOTICE
 // line: the owner is told about the device on their channel, as after a dashboard
-// pairing (`sent`), or there is no channel for it yet (`none`). Diagnostics go to
-// stderr. The key is a secret: never log or forward stdout.
+// pairing (`sent`), or that did not go out, for example with no channel yet
+// (`none`). Log lines may follow the block. The key is a secret: never log or
+// forward stdout.
 
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { checkDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END, printThenNotify } from '../src/bridge-device-key.js'
+import { checkDeviceKeyRequest, checkLocalDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END, printThenNotify } from '../src/bridge-device-key.js'
 import { mintBridgeDeviceKey } from '../src/web/auth-device-keys.js'
 import { initDatabase, logConfigChange } from '../src/db.js'
 import { resolveSshDir } from '../src/ssh-dir.js'
@@ -34,8 +40,14 @@ function fail(message: string): never {
   process.exit(1)
 }
 
-export function parseArgs(argv: string[]): { installId?: string; name?: string } {
-  const out: { installId?: string; name?: string } = {}
+export interface IssueArgs {
+  installId?: string
+  name?: string
+  local?: boolean
+}
+
+export function parseArgs(argv: string[]): IssueArgs {
+  const out: IssueArgs = {}
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--install-id') {
@@ -46,8 +58,10 @@ export function parseArgs(argv: string[]): { installId?: string; name?: string }
       const v = argv[++i]
       if (!v) fail('--name requires a value')
       out.name = v
+    } else if (a === '--local') {
+      out.local = true
     } else {
-      fail(`unknown argument: ${a}. Usage: npm run bridge-device-key -- --install-id <uuid> [--name "<device name>"]`)
+      fail(`unknown argument: ${a}. Usage: npm run bridge-device-key -- --install-id <uuid> [--name "<device name>"], or npm run bridge-local-key -- --install-id <uuid>`)
     }
   }
   return out
@@ -64,15 +78,17 @@ export type IssueResult =
  * opens the database at all.
  */
 export function issueDeviceKey(
-  args: { installId?: string; name?: string },
+  args: IssueArgs,
   authorizedKeys: string | null,
   openDb: () => void = () => initDatabase(),
 ): IssueResult {
-  const request = checkDeviceKeyRequest(args.installId, args.name, authorizedKeys)
+  const request = args.local
+    ? checkLocalDeviceKeyRequest(args.installId, args.name)
+    : checkDeviceKeyRequest(args.installId, args.name, authorizedKeys)
   if (!request.ok) return request
   openDb()
-  const { minted, replaced } = mintBridgeDeviceKey(request.name, request.installId)
-  logConfigChange('security.bridge_enroll', null, `${request.name} (${request.installId}) device_key_cli ${replaced ? 'replaced' : 'minted'}`, 'cli')
+  const { minted, replaced } = mintBridgeDeviceKey(request.name, request.installId, { local: args.local })
+  logConfigChange('security.bridge_enroll', null, `${request.name} (${request.installId}) ${args.local ? 'local_key_cli' : 'device_key_cli'} ${replaced ? 'replaced' : 'minted'}`, 'cli')
   return { ok: true, installId: request.installId, name: request.name, key: minted.key, replaced }
 }
 

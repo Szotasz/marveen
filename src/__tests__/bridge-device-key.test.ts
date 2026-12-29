@@ -65,8 +65,8 @@ type IssueResult =
   | { ok: true; installId: string; name: string; key: string; replaced: boolean }
   | { ok: false; reason: string }
 interface IssueCli {
-  parseArgs: (argv: string[]) => { installId?: string; name?: string }
-  issueDeviceKey: (args: { installId?: string; name?: string }, authorizedKeys: string | null, openDb?: () => void) => IssueResult
+  parseArgs: (argv: string[]) => { installId?: string; name?: string; local?: boolean }
+  issueDeviceKey: (args: { installId?: string; name?: string; local?: boolean }, authorizedKeys: string | null, openDb?: () => void) => IssueResult
 }
 
 const ROOT = join(__dirname, '..', '..')
@@ -318,6 +318,54 @@ describe('bridge-device-key: the installer backfill issues the device key, not t
     } finally {
       rmSync(sshDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('bridge-local-key: the Bridge on this same machine gets its own key without an SSH line', () => {
+  it('issues a listed key whose name and mark say it is local, and a repeated request replaces it', () => {
+    const installId = randomUUID()
+    const issued = issueDeviceKey({ installId, local: true }, null, noDb)
+    if (!issued.ok) throw new Error(issued.reason)
+    expect(issued.key).not.toBe(SHARED)
+    expect(findDeviceKeyByInstallId(installId)).toMatchObject({ name: `Bridge ${installId.slice(0, 8)} - local`, local: true, scope: 'full' })
+    expect(resolveDeviceKey(issued.key)).not.toBeNull()
+
+    const again = issueDeviceKey({ installId, local: true }, null, noDb)
+    if (!again.ok) throw new Error(again.reason)
+    expect(again.replaced).toBe(true)
+    expect(resolveDeviceKey(issued.key)).toBeNull()
+    expect(resolveDeviceKey(again.key)).not.toBeNull()
+    expect(listDeviceKeys().filter((k) => k.installId === installId)).toHaveLength(1)
+  })
+
+  it('a revoked local key no longer opens the dashboard', () => {
+    const installId = randomUUID()
+    const issued = issueDeviceKey({ installId, local: true }, null, noDb)
+    if (!issued.ok) throw new Error(issued.reason)
+    revokeDeviceKey(findDeviceKeyByInstallId(installId)!.id)
+    expect(resolveDeviceKey(issued.key)).toBeNull()
+  })
+
+  it('refuses a malformed id and a chosen name, and never opens the database then', () => {
+    const openDb = vi.fn()
+    expect(issueDeviceKey({ installId: 'not-a-uuid', local: true }, null, openDb)).toMatchObject({ ok: false })
+    expect(issueDeviceKey({ local: true }, null, openDb)).toMatchObject({ ok: false })
+    expect(issueDeviceKey({ installId: randomUUID(), name: 'Nova', local: true }, null, openDb)).toMatchObject({ ok: false })
+    expect(openDb).not.toHaveBeenCalled()
+  })
+
+  it('without --local the SSH line is still required, and its key is not marked local', () => {
+    const installId = randomUUID()
+    expect(issueDeviceKey({ installId }, null, noDb)).toMatchObject({ ok: false })
+    expect(issueDeviceKey({ installId }, enrolledAuthorizedKeys(installId), noDb)).toMatchObject({ ok: true })
+    expect(findDeviceKeyByInstallId(installId)).toMatchObject({ local: false })
+  })
+
+  it('the package script is the same command with --local', () => {
+    const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }
+    expect(scripts['bridge-local-key']).toBe(`${scripts['bridge-device-key']} --local`)
+    const id = randomUUID()
+    expect(parseIssueArgs(['--local', '--install-id', id])).toEqual({ installId: id, local: true })
   })
 })
 

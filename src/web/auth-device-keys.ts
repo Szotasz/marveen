@@ -75,6 +75,8 @@ export interface DeviceKeyInfo {
    *  for keys minted outside the pairing flow. */
   installId: string | null
   scope: DeviceKeyScope
+  /** A Bridge on this same machine, paired without an SSH line. */
+  local: boolean
 }
 
 export interface MintedDeviceKey extends DeviceKeyInfo {
@@ -114,7 +116,7 @@ function nowSec(): number {
 // revoked.
 export function createDeviceKey(
   name: string,
-  opts: { expiresInDays?: number; installId?: string; scope?: DeviceKeyScope; companion?: Partial<CompanionKeyLimits> } = {},
+  opts: { expiresInDays?: number; installId?: string; local?: boolean; scope?: DeviceKeyScope; companion?: Partial<CompanionKeyLimits> } = {},
 ): MintedDeviceKey {
   const scope = opts.scope ?? 'full'
   // MVDKSCOPE917: a messenger key expires under the operator key's rule; a companion key too, with its own ceiling.
@@ -134,12 +136,13 @@ export function createDeviceKey(
   const now = nowSec()
   const expiresAt = opts.expiresInDays ? now + Math.floor(opts.expiresInDays * 24 * 60 * 60) : null
   const installId = opts.installId ?? null
+  const local = opts.local === true
   const info = getDb()
-    .prepare('INSERT INTO device_keys (key_hash, name, created_at, last_used_at, expires_at, install_id, scope, companion_recipients, bound_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(keyHash, name, now, null, expiresAt, installId, scope, recipients, boundIp)
+    .prepare('INSERT INTO device_keys (key_hash, name, created_at, last_used_at, expires_at, install_id, scope, companion_recipients, bound_ip, local) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(keyHash, name, now, null, expiresAt, installId, scope, recipients, boundIp, local ? 1 : 0)
   const id = Number(info.lastInsertRowid)
   cache.set(keyHash, { id, name, lastUsedAt: null, expiresAt, scope })
-  return { id, name, createdAt: now, lastUsedAt: null, expiresAt, installId, scope, key: raw }
+  return { id, name, createdAt: now, lastUsedAt: null, expiresAt, installId, scope, local, key: raw }
 }
 
 function removeByHash(keyHash: string): void {
@@ -202,11 +205,11 @@ export function getCompanionKeyLimits(id: number): CompanionKeyLimits | null {
   return { recipients, boundIp: row.bound_ip }
 }
 
-function rowToInfo(r: { id: number; name: string; created_at: number; last_used_at: number | null; expires_at: number | null; install_id: string | null; scope: string }): DeviceKeyInfo {
-  return { id: r.id, name: r.name, createdAt: r.created_at, lastUsedAt: r.last_used_at, expiresAt: r.expires_at, installId: r.install_id, scope: toScope(r.scope) }
+function rowToInfo(r: { id: number; name: string; created_at: number; last_used_at: number | null; expires_at: number | null; install_id: string | null; scope: string; local: number }): DeviceKeyInfo {
+  return { id: r.id, name: r.name, createdAt: r.created_at, lastUsedAt: r.last_used_at, expiresAt: r.expires_at, installId: r.install_id, scope: toScope(r.scope), local: r.local === 1 }
 }
 
-const INFO_COLUMNS = 'id, name, created_at, last_used_at, expires_at, install_id, scope'
+const INFO_COLUMNS = 'id, name, created_at, last_used_at, expires_at, install_id, scope, local'
 
 export function listDeviceKeys(): DeviceKeyInfo[] {
   const rows = getDb()
@@ -236,10 +239,10 @@ export const DEVICE_NAME_RE = /^[\p{L}\p{N} ._-]{1,64}$/u
  *  keys). The ONE implementation behind every pairing path -- the dashboard
  *  route and the server-side CLIs the remote installer calls -- so a device
  *  paired either way is listed and revocable alike (BRIDGEINSTKEY1020). */
-export function mintBridgeDeviceKey(name: string, installId: string): { minted: MintedDeviceKey; replaced: boolean } {
+export function mintBridgeDeviceKey(name: string, installId: string, opts: { local?: boolean } = {}): { minted: MintedDeviceKey; replaced: boolean } {
   const prior = findDeviceKeyByInstallId(installId)
   if (prior) revokeDeviceKey(prior.id)
-  const minted = createDeviceKey(name, { installId })
+  const minted = createDeviceKey(name, { installId, local: opts.local })
   return { minted, replaced: prior !== null }
 }
 

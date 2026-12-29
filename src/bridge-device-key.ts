@@ -22,7 +22,8 @@ import { notifyOwner } from './notify.js'
 export const DEVICE_KEY_BEGIN = '----- BEGIN DEVICE KEY -----'
 export const DEVICE_KEY_END = '----- END DEVICE KEY -----'
 
-/** The last stdout line of both pairing CLIs: the owner's notice went out (`sent`), or it had nowhere to go (`none`). */
+/** The stdout line both pairing CLIs print after the secret block: the owner's notice went out (`sent`), or it did not
+ *  (`none`). Find it by this prefix: log lines may stand around it. */
 export const OWNER_NOTICE_PREFIX = 'MARVEEN_OWNER_NOTICE='
 
 export interface PairedDevice {
@@ -124,6 +125,18 @@ export function defaultDeviceName(installId: string): string {
 export type DeviceKeyRequest =
   | { ok: true; installId: string; name: string }
   | { ok: false; reason: string }
+
+/**
+ * Validate a request of the Bridge on this same machine (`bridge-local-key`). It reaches the dashboard without a
+ * tunnel, so there is no authorized_keys line to check it against; whoever runs the command is already the install's
+ * own user. The name is fixed, so the device list tells a local Bridge apart.
+ */
+export function checkLocalDeviceKeyRequest(installId: string | undefined, name: string | undefined): DeviceKeyRequest {
+  const id = (installId ?? '').trim()
+  if (!isInstallId(id)) return { ok: false, reason: '--install-id must be an install id (uuid v4)' }
+  if (name !== undefined) return { ok: false, reason: '--name does not apply with --local: the name says that the Bridge is on this machine' }
+  return { ok: true, installId: id, name: `${defaultDeviceName(id)} - local` }
+}
 
 /**
  * Validate a standalone issuance request (`bridge-device-key`).
