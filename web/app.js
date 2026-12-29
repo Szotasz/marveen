@@ -10742,27 +10742,50 @@ function parseCronToForm(cron) {
   document.getElementById('scheduleCustomCron').value = cron
 }
 
+// The values of one cron field: "*", numbers, lists, ranges and steps ("8-20/2"). Empty when it cannot be read.
+function cronFieldValues(field, max) {
+  const out = new Set()
+  for (const part of field.split(',')) {
+    const m = part.match(/^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/)
+    if (!m) return []
+    const step = m[3] ? Number(m[3]) : 1
+    if (!step) return []
+    const from = m[1] ? Number(m[1]) : 0
+    const to = m[2] ? Number(m[2]) : (m[1] && !m[3] ? from : max)
+    for (let v = from; v <= Math.min(to, max); v += step) out.add(v)
+  }
+  return [...out].sort((a, b) => a - b)
+}
+
 function describeCron(cron) {
   const parts = cron.split(' ')
   if (parts.length < 5) return cron
-  const [minute, hour, dom, month, dow] = parts
+  const [minute, hour, dom, , dow] = parts
+  const hours = cronFieldValues(hour, 23)
+  const minutes = cronFieldValues(minute, 59)
+  if (!hours.length || !minutes.length) return cron
+  const clock = (h, m) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+  const from = clock(hours[0], minutes[0])
+  const to = clock(hours[hours.length - 1], minutes[minutes.length - 1])
 
   // Interval patterns
-  if (minute.startsWith('*/')) return t('tasks.cron.every_n_min', { n: minute.split('/')[1] })
-  if (hour.startsWith('*/')) return t('tasks.cron.every_n_hour', { n: hour.split('/')[1] })
+  if (/^\*\/\d+$/.test(minute)) {
+    const every = t('tasks.cron.every_n_min', { n: minute.split('/')[1] })
+    return hour === '*' ? every : `${every}, ${t('tasks.cron.between', { from, to })}`
+  }
+  if (/^\*\/\d+$/.test(hour)) return t('tasks.cron.every_n_hour', { n: hour.split('/')[1] })
   if (minute === '0' && hour === '*') return t('tasks.cron.every_hour')
 
-  // Time-based
-  const h = parseInt(hour); const m = parseInt(minute)
-  if (!isNaN(h) && !isNaN(m)) {
-    const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
-    if (dow === '1-5') return t('tasks.cron.weekdays', { time: timeStr })
-    if (dow === '0,6' || dow === '6,0') return t('tasks.cron.weekends', { time: timeStr })
-    if (t(`tasks.cron.dow.${dow}`) !== `tasks.cron.dow.${dow}`) return `${t(`tasks.cron.dow.${dow}`)} ${timeStr}`
-    if (dow === '*' && dom === '*') return t('tasks.cron.daily', { time: timeStr })
-    if (dom !== '*') return t('tasks.cron.monthly', { dom, time: timeStr })
-  }
-
+  // Time-based: up to 4 runs a day are listed, more are given as a window
+  const runs = hours.length * minutes.length
+  const timeStr = runs <= 4
+    ? hours.flatMap(h => minutes.map(m => clock(h, m))).join(', ')
+    : t('tasks.cron.window', { from, to, n: runs })
+  if (dow === '1-5') return t('tasks.cron.weekdays', { time: timeStr })
+  if (dow === '0,6' || dow === '6,0') return t('tasks.cron.weekends', { time: timeStr })
+  if (t(`tasks.cron.dow.${dow}`) !== `tasks.cron.dow.${dow}`) return `${t(`tasks.cron.dow.${dow}`)} ${timeStr}`
+  if (dow === '*' && dom === '*') return t('tasks.cron.daily', { time: timeStr })
+  if (dow === '*') return t('tasks.cron.monthly', { dom, time: timeStr })
   return cron
 }
 
