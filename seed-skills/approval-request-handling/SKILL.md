@@ -43,7 +43,7 @@ A szerver maga is küld a tulajdonosnak egy `[JÓVÁHAGYÁS KELL]` üzenetet ugy
 a te üzeneted ne mondjon ennek ellent.
 
 Ha egy `[APPROVAL_REQUEST][OWNER_UNREACHED <ok>]` kezdetű sor is jön ugyanarról a kérésről, a szerver üzenete
-nem ért el a tulajdonoshoz: ilyenkor csak tőled tudhatja meg, tehát szólj neki azonnal a saját csatornádon. A sor
+nem ért el a tulajdonoshoz, vagy ez nem biztos: ilyenkor lehet, hogy csak tőled tudja meg, tehát szólj neki azonnal a saját csatornádon. A sor
 szövege megmondja, hova küldd dönteni; jóváhagyni akkor sem tudsz helyette.
 
 ### 2. Várd meg a választ, és ellenőrizd a küldőt
