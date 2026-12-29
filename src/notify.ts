@@ -410,9 +410,9 @@ function pendingFileFull(): boolean {
 // labels everything in it as stored; an own alert there would reach the owner labelled and encoded. The memory queue
 // is bounded like the file (the oldest dropped, with a count), and a dashboard restart before the channel returns
 // drops what waits (noteOwnPendingAlertsAtShutdown says how many).
-const ownPendingAlerts: string[] = []
+const ownPendingAlerts: { text: string; at: number }[] = []
 function keepOwnAlertInMemory(text: string): boolean {
-  ownPendingAlerts.push(text)
+  ownPendingAlerts.push({ text, at: Date.now() })
   if (ownPendingAlerts.length > GROMZO_PENDING_ALERTS_MAX) {
     const dropped = ownPendingAlerts.splice(0, ownPendingAlerts.length - GROMZO_PENDING_ALERTS_MAX).length
     logger.warn({ dropped, max: GROMZO_PENDING_ALERTS_MAX }, 'gromzo: the in-memory queue of the dashboard\'s own held alerts is full; the oldest were dropped')
@@ -447,6 +447,23 @@ function keptLineCount(): number {
     }
   }
   return n
+}
+
+/** ALERTVARMAIL1228: since when each kept notification waits (waiting-alert-mail.ts); a line with no readable time is left
+ *  out. Null: the Gromzo route is not in use on this install, so nothing kept will go and no file is read. */
+export async function waitingOwnerAlertTimes(): Promise<number[] | null> {
+  const mode = (await loadSetting())('NOTIFY_GROMZO')
+  if (CHANNEL_PROVIDER !== 'gromzo' && mode !== 'on' && mode !== 'fallback') return null
+  const times = ownPendingAlerts.map((a) => a.at)
+  for (const name of [GROMZO_PENDING_ALERTS_FILE, GROMZO_SCRIPT_PENDING_FILE]) {
+    for (const f of [join(STORE_DIR, name), join(STORE_DIR, `${name}.flushing`)]) {
+      try {
+        if (statSync(f).size > KEPT_FILE_HARD_MAX) continue
+        for (const raw of readFileSync(f, 'utf-8').split('\n')) times.push(Date.parse(parsePendingLine(raw)?.at ?? ''))
+      } catch { /* absent */ }
+    }
+  }
+  return times.filter(Number.isFinite)
 }
 
 /**
@@ -570,7 +587,7 @@ export function flushGromzoPendingOwnerAlerts(): number {
   // encoding) as its own row; one leaves the queue only after its row is written, and a refusal keeps it and the rest.
   while (ownPendingAlerts.length > 0) {
     let ok = false
-    try { ok = sink(OWNER_ALERT_SENDER_ID, inProcessAlertText(ownPendingAlerts[0])) } catch (err) {
+    try { ok = sink(OWNER_ALERT_SENDER_ID, inProcessAlertText(ownPendingAlerts[0].text)) } catch (err) {
       logger.warn({ err }, 'gromzo owner relay could not be queued')
     }
     if (!ok) {

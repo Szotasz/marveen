@@ -1,7 +1,7 @@
 // FIGURAKULCS1125: the desktop companion's own read endpoint. A 'companion' scoped device key lists the agents it may
 // send to: id and display name only, never the agent configuration or state that GET /api/agents returns. The gate
 // (auth-gate.ts companionGate) lets the key reach this path and POST /api/messages, nothing else.
-import { MAIN_AGENT_ID } from '../../config.js'
+import { MAIN_AGENT_ID, currentBotName } from '../../config.js'
 import { getCompanionKeyLimits } from '../auth-device-keys.js'
 import { companionRecipients } from '../auth-gate.js'
 import { isKnownAgent, readAgentDisplayName } from '../agent-config.js'
@@ -27,7 +27,7 @@ export async function tryHandleCompanion(ctx: RouteContext): Promise<boolean> {
   // A listed agent that no longer exists is left out: the key cannot send to it either (the route answers 400).
   const recipients = companionRecipients(limits, MAIN_AGENT_ID)
     .filter((id) => id === MAIN_AGENT_ID || isKnownAgent(id))
-    .map((id) => ({ id, name: readAgentDisplayName(id) }))
+    .map((id) => ({ id, name: id === MAIN_AGENT_ID ? currentBotName() : readAgentDisplayName(id) }))
   json(res, { recipients })
   return true
 }

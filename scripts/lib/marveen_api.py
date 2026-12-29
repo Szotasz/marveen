@@ -156,7 +156,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                    <agent-name> (<secret-id> ... | --none))
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
-                 next start; NOTIFY_GROMZO takes off, fallback or on; SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
+                 next start; NOTIFY_GROMZO takes off, fallback or on; DRIVE_WORK_WITHOUT_ASKING takes off or on (on: uploads and
+                 moves into the work folder and the listed Drive folders run without the owner's button per file);
+                 SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
                  scheduled results go to the owner's Gromzo DM) or restore (back to where they went before);
                  VAULT_PROGRAM_LOGIN takes on <web-login-id> <program-json-file>, off <web-login-id> or unlock <web-login-id>,
                  the file being {"path", "sha256", "args", "wrongCode", "notSentCode"};
@@ -193,6 +195,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  delegate; never a username or a password)
   kanban-assign <card-id> <assignee> [--actor <name>]
   kanban-project <card-id> <project>
+  kanban-due <card-id> <YYYY-MM-DD|none> [--actor <name>]
+                (sets the card's due date, a calendar day; none clears it)
   note-add <author> <assignee> <content-file> [--due YYYY-MM-DD]
   note-list [--assignee <name>]
   note-done <note-id> <by> [--reason-file <file>]
@@ -778,6 +782,9 @@ def build_request(verb, args):
             if key == 'NOTIFY_GROMZO':
                 if value not in ('off', 'fallback', 'on'):
                     fail_usage('setting-propose: NOTIFY_GROMZO takes off, fallback or on')
+            elif key == 'DRIVE_WORK_WITHOUT_ASKING':
+                if value not in ('off', 'on'):
+                    fail_usage('setting-propose: DRIVE_WORK_WITHOUT_ASKING takes off or on')
             else:
                 check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
         check(agent, NAME_RE, 'agent name')
@@ -1036,6 +1043,25 @@ def build_request(verb, args):
         if not project or len(project) > 100 or any(ord(c) < 32 for c in project):
             fail_usage('kanban-project: the project name must be 1-100 characters on one line')
         return 'PUT', f'/api/kanban/{card}', {'project': project}, headers, {}
+    if verb == 'kanban-due':
+        # KANBANDUEVERB1226: PUT /api/kanban/<id> {due_date}. The route stores a date it cannot read (2026-02-30, an
+        # epoch in milliseconds) as NULL and still answers 200, so a typo would silently CLEAR the due date: the day
+        # is checked against the calendar here, and clearing takes the explicit word none.
+        actor = take_opt(args, '--actor')
+        card, due = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        if due == 'none':
+            body = {'due_date': None}
+        else:
+            check(due, DATE_RE, 'date (YYYY-MM-DD, or none to clear it)')
+            try:
+                datetime.date.fromisoformat(due)
+            except ValueError:
+                fail_usage(f'kanban-due: {due} is not a day on the calendar')
+            body = {'due_date': due}
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'PUT', f'/api/kanban/{card}', body, headers, {}
     if verb == 'note-add':
         # POST /api/notes: a token caller names itself in created_by (the route takes no X-Agent-Id).
         due = take_opt(args, '--due')

@@ -2608,7 +2608,7 @@ function scriptTextOf(own, bodies, name) {
 const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'wc', 'ls',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
   'readlink', 'realpath', 'basename', 'dirname', 'du', 'pwd', 'cd', 'pushd', 'popd'])
-const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'])
+const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file', 'check-ignore'])
 const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // Commands that change what a DIRECTORY holds: pointed at a directory that
 // contains a protected path, they reach it without naming it.
@@ -6276,7 +6276,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
     if (dashboardUserWrite(command)) return { deny: true, reason: 'dashboard-user' }
-    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT, behindWrapper })) return { deny: true, reason: 'db' }
+    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT, behindWrapper, toolCommand: opts.toolCommand })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
     const paths = substituteDefiniteCommand(command)
@@ -6319,6 +6319,9 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
+    // DBCOPYRM1228: what the tool itself was given; code nested in it (bash -c, eval, trap) is never equal to it. Only for the
+    // main agent: to any other caller the exception does not exist
+    opts = { ...opts, toolCommand: toolName === 'Bash' && opts.subAgent === false ? toolInput?.command : undefined }
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
     const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
     for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {

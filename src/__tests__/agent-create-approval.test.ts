@@ -51,7 +51,8 @@ vi.mock('../web/agent-create-gromzo.js', async (orig) => {
 })
 vi.mock('../db.js', async (orig) => {
   const real = await orig<typeof import('../db.js')>()
-  return { ...real, createAgentMessage: (_f: string, _t: string, text: string) => { h.alerts.push(text); return 0 as never } }
+  // The filing's own row (APPRSUBSILENT1229: no channel carries the owner's notice in this file) is not one of the alerts.
+  return { ...real, createAgentMessage: (_f: string, _t: string, text: string) => { if (!text.startsWith('[APPROVAL_REQUEST][OWNER_UNREACHED ')) h.alerts.push(text); return 0 as never } }
 })
 
 const db = await import('../db.js')

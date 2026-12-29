@@ -42,6 +42,10 @@ Az `id` rövid előtagja is elég a válaszhoz, ha egyértelmű -- de a PATCH-he
 A szerver maga is küld a tulajdonosnak egy `[JÓVÁHAGYÁS KELL]` üzenetet ugyanerre a helyre mutatva;
 a te üzeneted ne mondjon ennek ellent.
 
+Ha egy `[APPROVAL_REQUEST][OWNER_UNREACHED <ok>]` kezdetű sor is jön ugyanarról a kérésről, a szerver üzenete
+nem ért el a tulajdonoshoz, vagy ez nem biztos: ilyenkor lehet, hogy csak tőled tudja meg, tehát szólj neki azonnal a saját csatornádon. A sor
+szövege megmondja, hova küldd dönteni; jóváhagyni akkor sem tudsz helyette.
+
 ### 2. Várd meg a választ, és ellenőrizd a küldőt
 - Ha a tulajdonos a chatben "IGEN"-t ír: NE PATCH-elj (403-at kapnál). Mondd meg neki, hogy a
   jóváhagyás a dashboardon megy, bejelentkezve. Ha a böngészőjében el van mentve a dashboard-token,
