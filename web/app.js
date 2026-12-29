@@ -10834,6 +10834,7 @@ async function loadSchedules() {
     schedules = await schedulesRes.json()
     renderScheduleList(schedules)
     if (currentScheduleView === 'timeline') renderTimeline(schedules)
+    if (currentScheduleView === 'week') renderWeekView(schedules)
     loadPendingRetries()
   } catch (err) {
     console.error('Ütemezés betöltés hiba:', err)
@@ -11317,7 +11318,7 @@ function renderWeekView(data) {
     if (tasksForDay.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'week-day-empty'
-      empty.textContent = 'Nincs feladat'
+      empty.textContent = t('tasks.week.empty')
       dayCol.appendChild(empty)
     }
 
