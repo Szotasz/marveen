@@ -5601,6 +5601,9 @@ async function openMarveenDetail() {
 
   // Reuse the agent detail modal for Marveen
   currentAgent = { ...m, name: mainAgentId(), claudeMd: '', soulMd: '', mcpJson: '', skills: [] }
+  // A Codex agent opened before may have left its sign-in wait running and its one-time code in the page.
+  stopCodexLoginPoll()
+  renderCodexLogin(null)
   setupAutoRestartUI(currentAgent)
   setupContextGuardUI(agentApiName())
   setupIdleFlushUI(currentAgent)
@@ -5616,8 +5619,9 @@ async function openMarveenDetail() {
   resetAgentRename(false)
   document.getElementById('agentDetailModel').textContent = m.model || '-'
   // CHANNELUNCONF1110: it said "connected" unconditionally, also on an install whose channel has no token.
-  document.getElementById('agentDetailChStatus').innerHTML = m.mainChannelUnconfigured
-    ? `<span class="tg-status"><span class="tg-dot"></span>${t('agents.channel.not_configured')}</span>`
+  // GINSTALLNAME1229: a main agent on Gromzo has a channel without that token.
+  document.getElementById('agentDetailChStatus').innerHTML = m.mainChannelUnconfigured && m.mainGromzo !== 'ok'
+    ? `<span class="tg-status"><span class="tg-dot"></span>${m.mainGromzo === 'down' ? t('agents.channel.gromzo_down') : t('agents.channel.not_configured')}</span>`
     : `<span class="tg-status"><span class="tg-dot connected"></span>${t('agents.channel.connected')}</span>`
   // Populate the Skills tab for the main agent too: the endpoint returns the
   // global ~/.claude/skills under its real id (agentId), which every agent
@@ -5752,6 +5756,9 @@ function applyMarveenReadonlyMode(readOnly) {
     const group = document.getElementById(id)
     if (group) group.hidden = onCodex
   }
+  // Decided here, not in openAgentDetail: the main agent never runs that, and kept the last Codex agent's block.
+  const codexGroup = document.getElementById('editAgentCodexGroup')
+  if (codexGroup) codexGroup.hidden = !onCodex
   const providerNote = document.getElementById('agentProviderAuthNote')
   if (providerNote) providerNote.hidden = !onProvider || onCodex
   const providerNoteText = document.getElementById('agentProviderAuthNoteText')
@@ -6218,8 +6225,7 @@ async function openAgentDetail(agentName) {
   document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot ${chConnected ? 'connected' : 'disconnected'}"></span>${chConnected ? t('agents.channel.connected') : t('agents.channel.disconnected')}</span>`
 
   // CODEXUI1213: a Codex agent's model and effort, editable here (empty = Codex's default).
-  const codexGroup = document.getElementById('editAgentCodexGroup')
-  codexGroup.hidden = currentAgent.engine !== 'codex'
+  // The block itself is shown or hidden by applyMarveenReadonlyMode below.
   const limitsKey = codexLimitsKey(currentAgent)
   const limitsBox = document.getElementById('editAgentCodexLimits')
   limitsBox.hidden = !limitsKey
@@ -18325,9 +18331,8 @@ let projectsShowInProgress = true
 
 // A project's overall state, derived the same way the card-count badge is:
 // "done" once every one of its (non-archived) cards is done, and only once
-// it has at least one card -- a project with zero live cards never reaches
-// here anyway (listKanbanProjectSummaries excludes it), but cardTotal===0
-// is guarded regardless so a future zero-card summary can't misreport as done.
+// it has at least one card -- a pinned project is listed with zero live cards
+// too, and an empty one must not be reported as done.
 function projectOverallStatus(p) {
   return p.cardTotal > 0 && p.cardDone === p.cardTotal ? 'done' : 'in_progress'
 }
@@ -18433,6 +18438,7 @@ function renderProjects() {
         <button class="btn-secondary btn-compact" data-act="edit">${escapeHtml(t('projects.edit'))}</button>
         <button class="btn-primary btn-compact" data-act="save" hidden>${escapeHtml(t('projects.save'))}</button>
         <button class="btn-secondary btn-compact" data-act="cancel" hidden>${escapeHtml(t('projects.cancel'))}</button>
+        <button class="btn-secondary btn-compact" data-act="pin" aria-pressed="${p.pinned ? 'true' : 'false'}" title="${escapeAttr(t('projects.pin_hint'))}">${escapeHtml(t(p.pinned ? 'projects.unpin' : 'projects.pin'))}</button>
       </div>
       <div class="project-card-assignees">${assigneeChips}</div>
       <div class="project-card-foot">
@@ -18486,6 +18492,31 @@ document.getElementById('projectsGrid')?.addEventListener('click', async (e) => 
       console.error('save project description failed:', err)
       showToast(t('projects.save_error'), 'error')
     }
+    return
+  }
+  const pinBtn = e.target.closest('[data-act="pin"]')
+  if (pinBtn) {
+    const pinned = pinBtn.getAttribute('aria-pressed') !== 'true'
+    pinBtn.disabled = true
+    try {
+      const res = await fetch(`/api/kanban-projects/${encodeURIComponent(project)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned }),
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      // Only this button changes: a full reload would drop a description
+      // being edited on another card.
+      const summary = _projectsLastSummaries.find((s) => s.project === project)
+      if (summary) summary.pinned = pinned
+      pinBtn.setAttribute('aria-pressed', String(pinned))
+      pinBtn.textContent = t(pinned ? 'projects.unpin' : 'projects.pin')
+      showToast(t('common.saved'), 'success')
+    } catch (err) {
+      console.error('pin project failed:', err)
+      showToast(t('projects.pin_error'), 'error')
+    }
+    pinBtn.disabled = false
     return
   }
   if (e.target.closest('[data-act="view-kanban"]')) {
@@ -18984,9 +19015,14 @@ function updateMainChannelUnconfBanner(m) {
   const banner = document.getElementById('mainChannelUnconfBanner')
   if (!banner) return
   const provider = m && typeof m.mainChannelUnconfigured === 'string' ? m.mainChannelUnconfigured : null
-  if (!provider) { banner.hidden = true; return }
+  // GINSTALLNAME1229: without that token the main agent may be on Gromzo (`mainGromzo`): reachable there, nothing to
+  // say; switched on but not working now, the banner says that and leads to the Gromzo card.
+  if (!provider || m.mainGromzo === 'ok') { banner.hidden = true; return }
+  const gromzoDown = m.mainGromzo === 'down'
   const textEl = document.getElementById('mainChannelUnconfBannerText')
-  if (textEl) textEl.textContent = t('main_channel.unconfigured.banner', { provider: MAIN_CHANNEL_PROVIDER_LABELS[provider] || provider })
+  if (textEl) textEl.textContent = gromzoDown ? t('main_channel.gromzo_down.banner') : t('main_channel.unconfigured.banner', { provider: MAIN_CHANNEL_PROVIDER_LABELS[provider] || provider })
+  const btn = document.getElementById('mainChannelUnconfSetup')
+  if (btn) btn.textContent = t(gromzoDown ? 'main_channel.gromzo_down.action' : 'main_channel.unconfigured.action')
   banner.hidden = false
 }
 async function refreshMainChannelUnconfBanner() {
@@ -19007,6 +19043,13 @@ function wireMainChannelUnconfBanner() {
     // measured in a browser). Fetch it first.
     await refreshMainChannelUnconfBanner()
     if (!window._marveen) return
+    if (window._marveen.mainGromzo === 'ok') return
+    if (window._marveen.mainGromzo === 'down') {
+      switchPage('settings')
+      const card = document.getElementById('gromzoCard')
+      if (card) { card.open = true; card.scrollIntoView({ block: 'start' }) }
+      return
+    }
     await openAgentDetail(mainAgentId())
     switchAgentTab('channel')
   })

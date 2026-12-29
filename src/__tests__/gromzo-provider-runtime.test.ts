@@ -176,7 +176,8 @@ describe('mainGromzoPrimaryReady (the TS twin of main_gromzo_primary_ready)', ()
   })
   it('the dashboard sweep leaves a gromzo-pending main session alone (no down spell, no restart); only a live one flushes the kept alerts', () => {
     const cm = readFileSync(join(ROOT, 'src', 'web', 'channel-monitor.ts'), 'utf8')
-    expect(cm).toMatch(/if \(t\.isMarveen && t\.provider === 'gromzo' && !mainGromzoPrimaryReady\(readMainAgentIdRaw\(\)\)\) \{\n[^\n]*\n\s+setGromzoMainLive\(false\)\n\s+continue\n\s+\}\n\s+\/\/ CHANNELUNCONF1110/)
+    expect(cm).toMatch(/if \(t\.isMarveen && t\.provider === 'gromzo' && !mainGromzoPrimaryReady\(readMainAgentIdRaw\(\)\)\) \{\n[^\n]*\n\s+setGromzoMainLive\(false\)\n\s+continue\n\s+\}\n\s+if \(t\.isMarveen && t\.provider !== 'gromzo'\) await noteMainGromzoBesidePrimary\([^\n]*\n\s+\/\/ CHANNELUNCONF1110/)
+    // A Gromzo channel beside the primary is measured before the unconfigured skip, so also while the primary has no token.
     // CHANNELUNCONF1110: the unconfigured skip sits between it and the probe (ordering: channel-unconfigured.test.ts).
   })
 })

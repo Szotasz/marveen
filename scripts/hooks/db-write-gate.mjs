@@ -7,7 +7,7 @@
 //      TRIGGER|INDEX ... ON) on a security table of the dashboard database
 //      (SECURITY_TABLES in self-pace-gate.mjs: approvals, approval_events,
 //      auth_sessions, colleague_sessions, dashboard_users, device_keys, vault_ssh_keys, support_consents, support_password_state,
-//      custom_commands, inbound_sig_log), whatever
+//      custom_commands, inbound_sig_log, vault_web_logins), whatever
 //      program runs it: sqlite3, python -c, node -e, a heredoc, a pipe. Also
 //      PRAGMA writable_schema and any write on sqlite_master / sqlite_schema
 //      (and the temp aliases): through them a table is renamed, written under
@@ -1291,6 +1291,10 @@ function tmuxTargetsBlankedOnce(text, depth) {
 }
 // B1: the command gives `tmux` no other meaning (a function, alias or hash entry named tmux, or a PATH set)
 const TMUX_REDEF_RX =/(?:^|[\s;&|(])(?:function\s+tmux(?=[\s({])|tmux\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?tmux['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?tmux(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
+// GATEFALSEDENY1224: a `file:` address is one word. Its path runs to the first `?`, `#` or zero byte (`%00`), behind an empty host or
+// `localhost`, and holds no pattern. The paths are read beside the other words of the text, never in place of one.
+const FILE_ADDRESS_RX = /file:(?:\/\/(?:localhost)?(?=\/))?([^\s;&|<>()'"`?#\u0000]+)/gi
+const fileAddressPaths = (variant) => [...variant.matchAll(FILE_ADDRESS_RX)].map((m) => literalWords(m[1].split('%00')[0])).filter(Boolean)
 function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
@@ -1310,6 +1314,7 @@ function pathWords(text, ctx = {}) {
   for (const v of scheduleSurfaceVariants(marked)) {
     for (const t of v.replace(/\}\/[^\s'"`]*/g, oneLevel).split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
+    for (const t of fileAddressPaths(v)) out.add(t)
   }
   // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
   // (`$S/$(true)name`, `"$S"/"$X"name`): a substitution is one opaque expansion, a quote or a backslash ends a `$NAME`
@@ -2603,7 +2608,7 @@ function scriptTextOf(own, bodies, name) {
 const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'wc', 'ls',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
   'readlink', 'realpath', 'basename', 'dirname', 'du', 'pwd', 'cd', 'pushd', 'popd'])
-const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'])
+const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file', 'check-ignore'])
 const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // Commands that change what a DIRECTORY holds: pointed at a directory that
 // contains a protected path, they reach it without naming it.
@@ -5139,7 +5144,10 @@ export function installFileDeny(command, opts = {}) {
     const ownPlain = (caseArmStart[at] || armAlternative[at]) && !maybeSubshell(segs, at) ? withoutArmPattern(own, armAlternative[at]) : own
     const ownRead = GREP_REPLACED_RX.test(cmd) ? ownPlain : withoutGrepPattern(ownPlain)
     const ownText = literal ? literalQuotedGlobs(ownRead) : ownRead
-    const view = { ...seg, own, bodies, text: [ownText, ...bodies].join('\n') }
+    // the literal reading writes the `?` of a `file:` address as a letter, so its path is taken from the text as it stands
+    const asWritten = literal ? [ownRead, ...seg.bodies].join('\n') : ''
+    const addressed = asWritten.includes('?') ? scheduleSurfaceVariants(asWritten).flatMap(fileAddressPaths) : []
+    const view = { ...seg, own, bodies, text: [ownText, ...bodies, ...addressed].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
     // decide the noBareGlob skip
@@ -6268,7 +6276,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
     if (dashboardUserWrite(command)) return { deny: true, reason: 'dashboard-user' }
-    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT, behindWrapper })) return { deny: true, reason: 'db' }
+    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT, behindWrapper, toolCommand: opts.toolCommand })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
     const paths = substituteDefiniteCommand(command)
@@ -6311,6 +6319,9 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
+    // DBCOPYRM1228: what the tool itself was given; code nested in it (bash -c, eval, trap) is never equal to it. Only for the
+    // main agent: to any other caller the exception does not exist
+    opts = { ...opts, toolCommand: toolName === 'Bash' && opts.subAgent === false ? toolInput?.command : undefined }
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
     const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
     for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
@@ -6330,7 +6341,7 @@ const LIMIT_MSG =
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
   'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, setting_change_specs, skill_approve_specs, drive_folder_allow_specs, auth_sessions, dashboard_users, ' +
-  'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log) semmilyen programmal (sqlite3, python, node, heredoc), ' +
+  'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log, vault_web_logins) semmilyen programmal (sqlite3, python, node, heredoc), ' +
   'az agent_messages-be NEM irhatsz foglalt vagy ismeretlen feladot (koordinator, hangcsatorna, system, gazda-hangu id) es kezbesitesi jelzot ' +
   '(stop_authorized, urgent, priority, affects_current_work), mas feladojanak sorat nem irhatod at (CHANINBOUNDFORGE1125), es NEM irhatod fajl ' +
   'szinten a store/claudeclaw.db-t (-wal/-shm/-journal is: cp/mv/tee/>/rm/ln, sqlite3 .restore/.read/.backup), ' +

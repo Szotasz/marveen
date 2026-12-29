@@ -1,6 +1,7 @@
 // SLACKNOTIFYGROMZO1218 (Samu 103584): the kept Gromzo owner alerts.
 // - A Gromzo channel BESIDE the primary sets the relay's liveness from the sweep's own probe, both ways.
-// - 'on' hands over only while the channel is seen alive; 'fallback' keeps what nothing else carried.
+// - 'on' hands over while the channel is seen alive and keeps in the file while it is not (SLACKNOTIFYON1228);
+//   'fallback' keeps what nothing else carried.
 // - What only waits says so in an error line; a trim that drops the oldest says so too.
 // - The two writers (notify.ts, and scripts/gromzo-pending-append.mjs for notify.sh) share one line format
 //   (gromzo-pending-line.ts); the reader takes both files, a script's line as data with its origin, a broken line skipped.
@@ -13,13 +14,13 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
 const INSTALL = vi.hoisted(() => ({ root: '' }))
-const READY = vi.hoisted(() => ({ v: true }))
+const READY = vi.hoisted(() => ({ v: true, gatewayDown: false }))
 const LOG = vi.hoisted(() => ({ error: [] as string[], warn: [] as string[], errorArgs: [] as { obj: unknown; msg: string }[] }))
 const SETTINGS = vi.hoisted(() => ({ v: {} as Record<string, string> }))
 vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (k: string) => SETTINGS.v[k] ?? '' }))
 vi.mock('../web/main-gromzo-launch.js', async (orig) => {
   const a = await orig<typeof import('../web/main-gromzo-launch.js')>()
-  return { ...a, mainGromzoPrimaryReady: () => READY.v }
+  return { ...a, mainGromzoPrimaryReady: () => READY.v, mainGromzoGatewayDown: () => READY.gatewayDown }
 })
 vi.mock('../config.js', async (orig) => {
   const a = await orig<typeof import('../config.js')>()
@@ -53,7 +54,7 @@ beforeEach(() => {
   // NOTIFYOWNMEMQ1219: the dashboard's own held alerts live in the module; drain what a test left
   notify.setOwnerRelaySink(() => true); notify.setGromzoPendingCheck(() => false); notify.flushGromzoPendingOwnerAlerts()
   notify.setOwnerRelaySink(null); notify.setOwnerRelayLang(() => 'hu'); notify.setGromzoPendingCheck(null)
-  notify.setGromzoLiveSink(null); notify.setGromzoMainLive(false); READY.v = true; LOG.error.length = 0; LOG.warn.length = 0; SETTINGS.v = {}
+  notify.setGromzoLiveSink(null); notify.setGromzoMainLive(false); READY.v = true; READY.gatewayDown = false; LOG.error.length = 0; LOG.warn.length = 0; SETTINGS.v = {}
   for (const f of [nodeFile(), scriptFile()]) for (const x of [f, `${f}.flushing`, `${f}.flushing.done`]) rmSync(x, { force: true })
   rmSync(liveFile(), { force: true })
 })
@@ -68,13 +69,50 @@ describe('the real Gromzo route of deliverWithSlack', () => {
     expect(telegram).toHaveBeenCalledTimes(1)
     expect(lines(nodeFile())).toEqual([])
   })
-  it("'on', the channel not seen alive -> not taken: the chain carries it and nothing waits", async () => {
+  for (const why of ['the channel not seen alive', 'the gateway away']) {
+    it(`'on', ${why} -> kept in the file (a dashboard restart does not lose it), no chain, a NEM ment ki line, out once it lives`, async () => {
+      SETTINGS.v = { NOTIFY_GROMZO: 'on' }
+      if (why === 'the gateway away') { READY.v = false; READY.gatewayDown = true }
+      notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
+      const telegram = tg()
+      expect(await notify.deliverWithSlack('owner', 'proba', telegram)).toBe(true)
+      expect(telegram).not.toHaveBeenCalled()
+      expect(notify.ownPendingAlertCount()).toBe(0)
+      expect(fmt.parsePendingLine(lines(nodeFile())[0])!.text).toBe('[TESZT] proba')
+      expect(LOG.error.some((m) => m.includes('NEM ment ki, var') && m.includes('pending-fajlban'))).toBe(true)
+      const seen: string[] = []
+      notify.setOwnerRelaySink((_f, t) => { seen.push(t); return true })
+      if (why === 'the gateway away') {
+        // a verdict alone does not send it: the gateway has to be back too
+        await notify.noteGromzoColistenLiveness('alive', 1)
+        expect(seen).toEqual([])
+        expect(lines(nodeFile())).toHaveLength(1)
+        READY.v = true; READY.gatewayDown = false
+      }
+      await notify.noteGromzoColistenLiveness('alive', 1)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toContain('[TESZT] proba')
+      expect(lines(nodeFile())).toEqual([])
+    })
+  }
+  it("'on', alive but the main agent's inbox does not take it -> kept in the file, no chain", async () => {
     SETTINGS.v = { NOTIFY_GROMZO: 'on' }
-    notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
+    notify.setGromzoMainLive(true)
+    notify.setOwnerRelaySink(() => { throw new Error('inbox down') })
     const telegram = tg()
     expect(await notify.deliverWithSlack('owner', 'proba', telegram)).toBe(true)
+    expect(telegram).not.toHaveBeenCalled()
+    expect(lines(nodeFile())).toHaveLength(1)
+  })
+  it("'on' with the file full -> the chain carries the new one, no waiting line is dropped, an error line says so", async () => {
+    SETTINGS.v = { NOTIFY_GROMZO: 'on' }
+    const full = Array.from({ length: fmt.GROMZO_PENDING_ALERTS_MAX }, (_, i) => fmt.formatPendingLine({ at: 'x', text: `r${i}` })).join('')
+    writeFileSync(nodeFile(), full, { mode: 0o600 })
+    const telegram = tg()
+    expect(await notify.deliverWithSlack('owner', 'uj', telegram)).toBe(true)
     expect(telegram).toHaveBeenCalledTimes(1)
-    expect(lines(nodeFile())).toEqual([])
+    expect(readFileSync(nodeFile(), 'utf-8')).toBe(full)
+    expect(LOG.error.some((m) => m.includes('a Slack/Telegram-lancon megy'))).toBe(true)
   })
   it("'on', the channel alive -> straight to the main agent, no chain", async () => {
     SETTINGS.v = { NOTIFY_GROMZO: 'on' }
@@ -119,6 +157,18 @@ describe('the real Gromzo route of deliverWithSlack', () => {
     expect(lines(nodeFile())).toEqual([])
     expect(notify.ownPendingAlertCount()).toBe(0)
     expect(LOG.error.filter((m) => m.includes('nem tartottam meg')).length).toBe(1)
+  })
+  it("keepWhenDown false with 'on': false (the caller tries again), nothing kept, the error line says so", async () => {
+    SETTINGS.v = { NOTIFY_GROMZO: 'on' }
+    notify.setOwnerRelaySink(() => { throw new Error('must not be called') })
+    // The line is said once an hour for both modes, and the test above has said it: this one is two hours later.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000)
+    try {
+      expect(await notify.notifyOwner('kvota', { kind: 'quota-notice' }, { keepWhenDown: false })).toBe(false)
+    } finally { clock.mockRestore() }
+    expect(LOG.error.filter((m) => m.includes('nem tartottam meg')).length).toBe(1)
+    expect(lines(nodeFile())).toEqual([])
+    expect(notify.ownPendingAlertCount()).toBe(0)
   })
   it('the shutdown line: the count of the own alerts lost with the process, no text; nothing waits -> no line', async () => {
     notify.noteOwnPendingAlertsAtShutdown()
@@ -537,17 +587,16 @@ describe('scripts/gromzo-pending-append.mjs (the notify.sh writer)', () => {
     expect(r.status).toBe(1)
     expect(existsSync(scriptFile())).toBe(false)
   })
-  it('--require-live: a fresh live verdict -> kept; none, down or stale -> exit 2, nothing written', () => {
+  it('--check-live: a fresh live verdict -> exit 0; none, down or stale -> exit 2; never writes', () => {
     const root = scriptInstall()
-    const req = (text: string) => spawnSync(process.execPath, appendArgs(root, text, ['--require-live']), { encoding: 'utf-8', env: childEnv() })
-    expect(req('nincs').status).toBe(2)
+    const check = () => spawnSync(process.execPath, [join(root, 'scripts', 'gromzo-pending-append.mjs'), '--check-live'], { encoding: 'utf-8', env: childEnv() })
+    expect(check().status).toBe(2)
     writeFileSync(liveFile(), JSON.stringify({ live: false, at: new Date().toISOString() }))
-    expect(req('halott').status).toBe(2)
+    expect(check().status).toBe(2)
     writeFileSync(liveFile(), JSON.stringify({ live: true, at: new Date(Date.now() - fmt.GROMZO_LIVE_FRESH_MS - 5000).toISOString() }))
-    expect(req('regi').status).toBe(2)
-    expect(existsSync(scriptFile())).toBe(false)
+    expect(check().status).toBe(2)
     notify.gromzoLiveFileSink(true)
-    expect(req('el').status).toBe(0)
-    expect(lines(scriptFile())).toHaveLength(1)
+    expect(check().status).toBe(0)
+    expect(existsSync(scriptFile())).toBe(false)
   })
 })

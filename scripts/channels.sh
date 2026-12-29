@@ -646,7 +646,10 @@ fi
 GROMZO_ENV=""
 # shellcheck source=scripts/main-gromzo-launch.sh
 if . "$INSTALL_DIR/scripts/main-gromzo-launch.sh" 2>/dev/null; then
+  # GROMZOBOOTWAIT1224: right after a machine boot mxd may still be starting; wait for its socket (at most 20 s).
   # shellcheck disable=SC2086 # word-split on purpose: space-separated plugin ids
+  main_gromzo_boot_wait "$MAIN_AGENT_ID" $CHANNEL_PLUGINS_EXTRA
+  # shellcheck disable=SC2086
   CHANNEL_PLUGINS_EXTRA="$(main_gromzo_filter_ids "$MAIN_AGENT_ID" $CHANNEL_PLUGINS_EXTRA)"
   # shellcheck disable=SC2086
   GROMZO_ENV="$(main_gromzo_env "$MAIN_AGENT_ID" $CHANNEL_PLUGINS_EXTRA)"

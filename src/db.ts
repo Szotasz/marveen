@@ -412,6 +412,13 @@ export function initDatabase(dbPathOverride?: string): void {
       updated_at INTEGER NOT NULL
     )
   `)
+  // Migration: a pinned project stays in the project lists while it has no
+  // live card, so a standing category does not vanish when it is emptied.
+  try {
+    db.exec('ALTER TABLE kanban_projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
+  } catch {
+    // column already exists
+  }
 
   // Migration: add test_steps to kanban_cards (card 8fe51afd -- the testing
   // instructions get a field of their own instead of living in the comment
@@ -1969,6 +1976,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // VAULTFALSESUCCESS1211: why the last submitted attempt was not a success (a short code the owner reads on a locked
   // entry). Never page text, a URL or a value.
   try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN last_reason TEXT') } catch { /* already exists */ }
+  // An optional program that does the login instead of the browser (vault-program-login.ts): JSON with its path, sha256,
+  // arguments and exit codes. Written by the owner only; never a secret.
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN program TEXT') } catch { /* already exists */ }
 
   // --- Approvals (HITL) ---
   db.exec(`
@@ -4450,8 +4460,14 @@ export function writeKanbanCard(
   // legacy value already in the row would make an unrelated PUT look like a
   // real change and stamp updated_at.
   const incoming = { ...fields }
-  if ('due_date' in incoming) incoming.due_date = normaliseCardDate(incoming.due_date)
-  if ('start_date' in incoming) incoming.start_date = normaliseCardDate(incoming.start_date)
+  for (const k of ['due_date', 'start_date'] as const) {
+    if (!(k in incoming)) continue
+    const date = normaliseCardDate(incoming[k])
+    // An unreadable legacy date echoed back unchanged is no edit: normalising it
+    // would clear the stored value (KANBANDUEINVALID1227).
+    if (date === null && incoming[k] === card[k]) delete incoming[k]
+    else incoming[k] = date
+  }
   const f = { ...card, ...incoming, updated_at: now }
   // #1023: bump updated_at ONLY when a writable column actually changes. The
   // UPDATE below always matches the row, so a no-op PUT (an unknown field, or a
@@ -4709,10 +4725,14 @@ export function listArchivedKanbanCards(opts: {
   return db.prepare(sql).all(...params) as ArchivedKanbanCard[]
 }
 
+/** Projects with at least one live card, plus the pinned ones even when empty. */
 export function listKanbanProjects(): string[] {
-  const rows = db.prepare(
-    "SELECT DISTINCT project FROM kanban_cards WHERE project IS NOT NULL AND project != '' AND archived_at IS NULL ORDER BY project"
-  ).all() as Array<{ project: string }>
+  const rows = db.prepare(`
+    SELECT project FROM kanban_cards WHERE project IS NOT NULL AND project != '' AND archived_at IS NULL
+    UNION
+    SELECT project FROM kanban_projects WHERE pinned = 1
+    ORDER BY project
+  `).all() as Array<{ project: string }>
   return rows.map(r => r.project)
 }
 
@@ -4721,6 +4741,8 @@ export interface KanbanProjectSummary {
   /** Human-written 1-2 sentence description; null when no one has set one yet. */
   description: string | null
   descriptionUpdatedAt: number | null
+  /** A pinned project is listed even with no live card (cardTotal 0). */
+  pinned: boolean
   cardTotal: number
   cardDone: number
   /** MAX(updated_at) across the project's non-archived cards. */
@@ -4732,13 +4754,13 @@ export interface KanbanProjectSummary {
 }
 
 /**
- * One summary row per project that has at least one non-archived card.
- * Everything except `description`/`descriptionUpdatedAt` is computed live
- * from kanban_cards -- never stored -- so it can never drift from the board
- * itself. Fully-archived projects (e.g. a wrapped-up initiative where every
- * card was archived) intentionally do not appear here: this mirrors
- * listKanbanProjects()'s own archived_at IS NULL filter, and keeps the
- * overview to "what has live work", not a permanent project registry.
+ * One summary row per project that has at least one non-archived card, plus
+ * one per pinned project. Everything except the description and the pin is
+ * computed live from kanban_cards -- never stored -- so it can never drift
+ * from the board itself. Fully-archived projects (e.g. a wrapped-up
+ * initiative where every card was archived) intentionally do not appear here
+ * unless pinned: this mirrors listKanbanProjects(), and keeps the overview to
+ * "what has live work, or was explicitly kept", not a full project registry.
  */
 export function listKanbanProjectSummaries(): KanbanProjectSummary[] {
   const rows = db.prepare(`
@@ -4748,15 +4770,21 @@ export function listKanbanProjectSummaries(): KanbanProjectSummary[] {
       SUM(CASE WHEN kc.status = 'done' THEN 1 ELSE 0 END) AS cardDone,
       MAX(kc.updated_at) AS lastActivityAt,
       kp.description AS description,
-      kp.description_updated_at AS descriptionUpdatedAt
+      kp.description_updated_at AS descriptionUpdatedAt,
+      COALESCE(kp.pinned, 0) AS pinned
     FROM kanban_cards kc
     LEFT JOIN kanban_projects kp ON kp.project = kc.project
     WHERE kc.archived_at IS NULL AND kc.project IS NOT NULL AND kc.project != ''
     GROUP BY kc.project
-    ORDER BY kc.project
+    UNION ALL
+    SELECT kp.project, 0, 0, NULL, kp.description, kp.description_updated_at, 1
+    FROM kanban_projects kp
+    WHERE kp.pinned = 1
+      AND NOT EXISTS (SELECT 1 FROM kanban_cards kc WHERE kc.project = kp.project AND kc.archived_at IS NULL)
+    ORDER BY project
   `).all() as Array<{
     project: string; cardTotal: number; cardDone: number; lastActivityAt: number | null
-    description: string | null; descriptionUpdatedAt: number | null
+    description: string | null; descriptionUpdatedAt: number | null; pinned: number
   }>
 
   // Active assignees are a second, per-project query rather than a
@@ -4783,6 +4811,7 @@ export function listKanbanProjectSummaries(): KanbanProjectSummary[] {
       project: r.project,
       description: r.description ?? null,
       descriptionUpdatedAt: r.descriptionUpdatedAt ?? null,
+      pinned: r.pinned === 1,
       cardTotal: r.cardTotal,
       cardDone: r.cardDone,
       lastActivityAt: r.lastActivityAt,
@@ -4818,6 +4847,24 @@ export function upsertKanbanProjectDescription(project: string, description: str
       description_updated_at = excluded.description_updated_at,
       updated_at = excluded.updated_at
   `).run(project, trimmed, now, now, now)
+  return { changed: true }
+}
+
+/**
+ * Pin or unpin a project. Leaves the description and its timestamp alone.
+ * Returns whether the stored value actually changed.
+ */
+export function setKanbanProjectPinned(project: string, pinned: boolean): { changed: boolean } {
+  const existing = db.prepare('SELECT pinned FROM kanban_projects WHERE project = ?').get(project) as
+    | { pinned: number }
+    | undefined
+  if ((existing?.pinned === 1) === pinned) return { changed: false }
+  const now = Math.floor(Date.now() / 1000)
+  db.prepare(`
+    INSERT INTO kanban_projects (project, pinned, created_at, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(project) DO UPDATE SET pinned = excluded.pinned, updated_at = excluded.updated_at
+  `).run(project, pinned ? 1 : 0, now, now)
   return { changed: true }
 }
 
