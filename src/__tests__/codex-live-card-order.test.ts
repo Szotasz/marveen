@@ -459,6 +459,23 @@ describe('expired and stale are worked out when the card is drawn', () => {
     expect(shown(h)).toContain('tokenUsage.codex_stale')
     expect(shown(h)).not.toContain('tokenUsage.codex_live_at')
   })
+
+  it('the age is taken in whole seconds, as the server takes it: 3600.5 s old is not stale yet', async () => {
+    const h = harness()
+    const load$ = h.api.loadTuCodexLimits({ live: true })
+    h.take('POST', 'codex-limits').respond(live(3000, 42))
+    await load$
+
+    // now is 6600.5 s: the server floors it to 6600, so the age is 3600, not above the threshold
+    vi.setSystemTime((3000 + 3600) * 1000 + 500)
+    h.tick()
+    expect(shown(h)).not.toContain('tokenUsage.codex_stale')
+    expect(shown(h)).toContain('tokenUsage.codex_live_at')
+
+    vi.setSystemTime((3000 + 3600) * 1000 + 1000)
+    h.tick()
+    expect(shown(h)).toContain('tokenUsage.codex_stale')
+  })
 })
 
 describe('the agent list follows the latest answer', () => {

@@ -25033,7 +25033,8 @@ function renderTuCodex() {
   const section = document.getElementById('tuCodexSection')
   const el = document.getElementById('tuCodexCards')
   if (!section || !el) return
-  const nowSec = Date.now() / 1000
+  // whole seconds, as the server computes it (Math.floor(Date.now() / 1000) in src/web/routes/token-usage.ts)
+  const nowSec = Math.floor(Date.now() / 1000)
   const cards = [...tuCodexCards.values()].map((a) => tuCodexView(a, nowSec))
   section.hidden = !cards.length && !tuCodexNote
   el.innerHTML = cards.map(renderTuCodexCard).join('')
