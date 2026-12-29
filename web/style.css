@@ -581,6 +581,11 @@ main {
 .page-header h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; }
 .subtitle { color: var(--text-muted); font-size: 14px; margin-top: 4px; }
 
+/* The body is a grid with min-height: 100vh: without this a short page spread the spare height between its rows. */
+@media (max-width: 768px) {
+  body { align-content: start; }
+}
+
 /* === Overview page === */
 /* Subscription quota strip (overview page, above the stat cards). Deliberately
    flat and narrow: it is a glance, not a card, and must not compete with the
