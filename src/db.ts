@@ -4453,8 +4453,14 @@ export function writeKanbanCard(
   // legacy value already in the row would make an unrelated PUT look like a
   // real change and stamp updated_at.
   const incoming = { ...fields }
-  if ('due_date' in incoming) incoming.due_date = normaliseCardDate(incoming.due_date)
-  if ('start_date' in incoming) incoming.start_date = normaliseCardDate(incoming.start_date)
+  for (const k of ['due_date', 'start_date'] as const) {
+    if (!(k in incoming)) continue
+    const date = normaliseCardDate(incoming[k])
+    // An unreadable legacy date echoed back unchanged is no edit: normalising it
+    // would clear the stored value (KANBANDUEINVALID1227).
+    if (date === null && incoming[k] === card[k]) delete incoming[k]
+    else incoming[k] = date
+  }
   const f = { ...card, ...incoming, updated_at: now }
   // #1023: bump updated_at ONLY when a writable column actually changes. The
   // UPDATE below always matches the row, so a no-op PUT (an unknown field, or a

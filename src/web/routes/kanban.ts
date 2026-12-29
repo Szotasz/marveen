@@ -87,6 +87,18 @@ const KANBAN_READONLY_FIELDS = new Set<string>([
 // rule as the PUT above.
 const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence', 'wait'] as const
 
+// A date the normaliser cannot read is stored as NULL, so on an update it used to
+// CLEAR the card's date and answer ok (KANBANDUEINVALID1227). null and '' stay the
+// way to clear one. A value equal to the stored one is no edit: a whole-card
+// round trip of a legacy row must not start failing.
+export function unreadableCardDates(data: Record<string, unknown>, stored: Record<string, unknown> | null): string[] {
+  return ['due_date', 'start_date'].filter((k) => {
+    const v = data[k]
+    if (v === undefined || v === null || (typeof v === 'string' && v.trim() === '')) return false
+    return normaliseCardDate(v) === null && v !== stored?.[k]
+  })
+}
+
 // Soft warnings on card creation (POST /api/kanban). The board is ordered by
 // priority + due date and grouped by project, so both are expected on a new
 // card -- but POST stays warn-only, a missing field never refuses the card.
@@ -1305,7 +1317,15 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       }, 400)
       return true
     }
-    const putTextRefusal = boardTextRefusal(data, (getKanbanCard(id) as unknown as Record<string, unknown> | undefined) ?? null)
+    const stored = (getKanbanCard(id) as unknown as Record<string, unknown> | undefined) ?? null
+    const badDates = stored ? unreadableCardDates(data, stored) : []
+    if (badDates.length > 0) {
+      json(res, {
+        error: `Unreadable date in: ${badDates.join(', ')} -- nothing was saved. Accepted: YYYY-MM-DD (a real calendar day), epoch SECONDS, an ISO timestamp with an offset, or null to clear.`,
+      }, 400)
+      return true
+    }
+    const putTextRefusal = boardTextRefusal(data, stored)
     if (putTextRefusal) { json(res, { error: putTextRefusal }, 400); return true }
     // A re-parent is refused rather than stored if it would close a loop, same reasoning as
     // the blocker check above: a parent chain that loops back on itself is not a hierarchy,
