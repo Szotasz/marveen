@@ -286,6 +286,10 @@ A címke-szűrő a projekt- és felelős-szűrővel "ÉS" kapcsolatban van: a l�
 
 A választott címke-szűrők a böngésződben megmaradnak, nem kell minden megnyitásnál újra beállítani.
 
+**Projekt megtartása kártya nélkül**
+
+A projekt-szűrő alapból csak azokat a projekteket sorolja fel, amelyekben van élő (nem archivált) kártya. Ha egy állandó kategóriának üresen is látszania kell, a Projektek oldalon nyomd meg a kártyáján az "Üresen is maradjon" gombot. API: `PUT /api/kanban-projects/<projekt>`, törzs: `{"pinned": true}`, visszavonás: `{"pinned": false}`. Az API-n olyan projekt is megtartható, amelyben még sosem volt kártya.
+
 ### Gyors-szűrők és címkék -- technikai részletek
 
 **Adatmodell:**

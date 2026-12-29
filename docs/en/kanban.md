@@ -285,6 +285,10 @@ The label filter combines with the project and assignee filters using AND logic:
 
 Your chosen label filters persist in the browser, so you don't have to re-select them every time you open the board.
 
+**Keeping a project without cards**
+
+By default the project filter lists only the projects that have a live (not archived) card. To keep a standing category visible while it is empty, press "Keep when empty" on its card on the Projects page. API: `PUT /api/kanban-projects/<project>` with the body `{"pinned": true}`, and `{"pinned": false}` to undo it. Through the API a project that never had a card can be kept too.
+
 ### Quick filters and labels -- technical details
 
 **Data model:**
