@@ -40,6 +40,7 @@ import { DRIVE_FOLDER_ALLOW_CATEGORY, driveFolderAllowCardText, driveFolderRemov
 import { DATA_DELETE_CATEGORY, memoryDeleteCardText, memoryDeleteOutdated } from './memory-delete-spec.js'
 import { SCHEDULE_CHANGE_CATEGORY, scheduleChangeCardBody, verifiedScheduleChangeText } from './schedule-change-spec.js'
 import { storedScheduleChangeDetail } from './schedule-change-detail.js'
+import { PLAN_SWITCH_CATEGORY, renderPlanSwitch, verifiedPlanSwitch } from './plan-switch-spec.js'
 import { PERMISSION_CHANGE_CATEGORY, CALENDAR_INVITE_CATEGORY, SUPERSEDED_GATE_BLOCK, permissionChangeTitle, calendarInviteTitle, renderPermissionChange, checkGateRow, isRequesterName, cardAgentChars, type VerifiedPermissionChange } from './permission-change-spec.js'
 import { PLAIN_REQUEST_KIND, plainCard, plainCardTitle, type PlainCardRefusal } from './plain-approval-spec.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
@@ -66,6 +67,8 @@ export const GROMZO_KINDS: Readonly<Record<string, GromzoKind>> = {
   schedule_change: { kind: SCHEDULE_CHANGE_CATEGORY, gate: SCHEDULE_CHANGE_CATEGORY, label: SCHEDULE_CHANGE_CATEGORY, notDone: 'az ütemezett feladat NEM változott', title: { hu: 'Ütemezett feladat módosítása', en: 'Change a scheduled task' } },
   // GROMZOPERMCHG1217 (slice 2): a memory delete, filed by the server; DELETE /api/memories/:id spends the approval
   data_delete: { kind: DATA_DELETE_CATEGORY, gate: DATA_DELETE_CATEGORY, label: DATA_DELETE_CATEGORY, notDone: 'az emlék NEM törlődött', title: { hu: 'Emlék végleges törlése', en: 'Delete a memory for good' } },
+  // PLANSWITCHAPPR1229: also approved elsewhere (the dashboard, Slack), so not Gromzo-only; the consumer switches the agents
+  plan_switch: { kind: PLAN_SWITCH_CATEGORY, gate: PLAN_SWITCH_CATEGORY, label: PLAN_SWITCH_CATEGORY, notDone: 'egyik ügynök Claude-csomagja SEM változott', title: { hu: 'Claude-csomag váltása', en: 'Switch Claude plans' } },
 } satisfies Record<(typeof OWN_CARD_CATEGORIES)[number], GromzoKind>
 const PLAIN_KIND: GromzoKind = { kind: PLAIN_REQUEST_KIND, gate: PLAIN_REQUEST_KIND, label: PLAIN_REQUEST_KIND, notDone: 'a kérés NEM kapott jóváhagyást', title: { hu: plainCardTitle('hu'), en: plainCardTitle('en') } }
 /** A category's kind: its own, else the plain card's when it may have one. */
@@ -146,6 +149,11 @@ function gromzoRowText(approval: Approval, lang: ApprovalLang, rowClosesAt?: num
     const text = driveFolderAllowCardText(approval, lang)
     const deadline = decisionDeadline(deadlineAt, lang)
     return text ? text + (deadline ? `\n\n${deadline}` : '') : null
+  }
+  if (approval.category === PLAN_SWITCH_CATEGORY) {
+    const spec = verifiedPlanSwitch(approval)
+    const deadline = decisionDeadline(deadlineAt, lang)
+    return spec ? renderPlanSwitch(spec, approval.content_hash, lang) + (deadline ? `\n\n${deadline}` : '') : null
   }
   if (approval.category === DATA_DELETE_CATEGORY) {
     // the memory is read now and must still hash to the request's content hash

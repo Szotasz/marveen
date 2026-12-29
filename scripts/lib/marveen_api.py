@@ -17,7 +17,7 @@ Entry point: scripts/marveen-api.sh (the allow-listed command), which runs this 
 
 Exit codes: 0 = HTTP 2xx; 1 = the server answered with a non-2xx status (the body is printed to
 stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer;
-4 = schedule-propose and schedule-propose-batch only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
+4 = schedule-propose, schedule-propose-batch and plan-switch-request only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
 """
 import datetime
 import json
@@ -172,6 +172,11 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  "folders": [{"id": "<folder id>"}, ...]} or {"op": "remove", "list": "source", "path": "<as on the list>"}; the
                  secret list has no removal, and the request falls if the list file changes before the approval. Nothing is
                  written here: only the owner's Gromzo approval changes the gates' lists)
+  plan-switch-request <agent> <request-json-file>
+                (POST /api/plan-switch-requests, the main agent only; the file is {"switches": [{"agent": "<name>",
+                 "plan": "<plan id>"}, ...], "reason": "<one line>"}, 1..20 sub-agents. Nothing is switched here: only the
+                 owner's approval moves exactly these agents and restarts them, and the result comes as a message. Exit 4
+                 when the open-request slots are full (HTTP 429): wait for the owner's decision, do not retry)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -791,6 +796,18 @@ def build_request(verb, args):
         check(key, SETTING_KEY_RE, 'setting key')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/setting-proposals', {'key': key, 'value': value, 'requested_by': agent}, headers, {}
+    if verb == 'plan-switch-request':
+        # PLANSWITCHAPPR1229: the server checks every agent and plan; the owner approves
+        agent, request_file = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        try:
+            request = json.loads(read_text(request_file))
+        except ValueError as e:
+            fail_usage(f'plan-switch-request: {request_file} is not valid JSON ({e})')
+        if not isinstance(request, dict):
+            fail_usage('plan-switch-request: the file must hold {"switches": [{"agent": ..., "plan": ...}, ...], "reason": ...}')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/plan-switch-requests', request, headers, {'exit4_on': 429}
     if verb == 'drive-folder-allow':
         # DRIVELISTGZ1221: the server checks every ID and the folder; the owner approves in the Gromzo app
         agent, request_file = positional(args, 2, verb)

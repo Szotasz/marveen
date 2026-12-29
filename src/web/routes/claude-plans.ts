@@ -195,6 +195,7 @@ export function commitNewPlan(rawBody: Record<string, unknown>): { status: numbe
 // P5: a main-agent rotation within MAIN_ROTATION_MIN_GAP_MS of the last one is refused (429), whoever asks: the
 // backend tick, the old agent task and the dashboard button alike (see the route below).
 // QUOTAROTGROUP1223: `expectPlanId` and `restore` (RotateInput) are the group executor's; the route never sets them.
+// PLANSWITCHAPPR1229: nor `ownerApproved` and `restart`, which are the plan_switch consumer's (plan-switch-approval.ts).
 export async function rotatePlan(input: RotateInput): Promise<{ status: number; payload: Record<string, unknown> }> {
   const { agentId, targetPlanId } = input
   const wantContinue = input.continue
@@ -203,7 +204,7 @@ export async function rotatePlan(input: RotateInput): Promise<{ status: number; 
     status: 409, payload: { error: `The plan of ${agentId} was changed meanwhile`, code: 'plan_changed' },
   })
 
-  if (!isRotationEnabled()) {
+  if (!isRotationEnabled() && !input.ownerApproved) {
     return { status: 409, payload: { error: 'Rotation is disabled (CLAUDE_ROTATION_ENABLED=0)' } }
   }
 
@@ -333,6 +334,7 @@ export async function rotatePlan(input: RotateInput): Promise<{ status: number; 
   // rotation side-car must not already claim the switch happened.
   writeAgentClaudePlan(agentId, targetPlanId)
   writeClaudePlansState(applyRotation(readClaudePlansState(), agentId, targetPlanId))
+  if (input.restart === false) return { status: 200, payload: { ok: true, agentId, activePlanId: targetPlanId, restarted: false } }
   // RESTARTWAKE927: the plan switch restarts a pane that may be mid-turn.
   const restartAt = Date.now()
   const result = await restartAgentProcess(agentId, { wake: { reason: 'plan-switch' } })

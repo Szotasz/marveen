@@ -38,10 +38,14 @@ export interface RotateInput {
   agentId: string
   targetPlanId: string
   continue: boolean
-  /** Refuse (409, code plan_changed) unless this is the agent's plan at the moment of the write. */
-  expectPlanId?: string
+  /** Refuse (409, code plan_changed) unless this is the agent's plan (null: none) at the moment of the write. */
+  expectPlanId?: string | null
   /** Back to the plan the agent came from: allowed even when that plan is no rotation target. */
   restore?: boolean
+  /** PLANSWITCHAPPR1229: the owner approved this very switch, so it does not need the automatic rotation switched on. */
+  ownerApproved?: true
+  /** Write the plan only: a sub-agent stopped on purpose is not started (it uses the plan from its next start). */
+  restart?: false
 }
 export type RotateAnswer = { status: number; payload: Record<string, unknown> }
 

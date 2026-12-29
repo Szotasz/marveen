@@ -1395,6 +1395,19 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
   {
+    // PLANSWITCHAPPR1229: a new way to move a sub-agent to another Claude plan (a request the owner approves), so off by
+    // default and switching it on needs the owner's session.
+    key: 'PLAN_SWITCH_VIA_APPROVAL',
+    type: 'string',
+    default: 'off',
+    description: 'Claude-csomag váltása jóváhagyással (PLANSWITCHAPPR1229): bekapcsolva (on) a fő ügynök KÉRHETI, hogy egy vagy több al-ügynök másik regisztrált Claude-csomagra kerüljön (POST /api/plan-switch-requests); átállítani nem tud. A szerver ellenőrzi és eltárolja a kérést, és jóváhagyást kér a gazdától; a gazdának mutatott szövegben az ügynök, a mostani és az új csomag a szerver adataiból áll. Csak a gazda jóváhagyása után a szerver állítja át pontosan a jóváhagyott ügynököket, és újraindítja őket. Az automatikus rotációtól (CLAUDE_ROTATION_ENABLED) független. Alapból KI.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
     // INTERNALAPPROVALS1222: the owner's one switch for changes that stay inside the server and his own accounts. Read by
     // src/web/internal-approvals.ts through the settings store and by scripts/hooks/calendar-invite-gate.py straight from
     // store/config-overrides.json; overrides-only through `loosens`, so a .env line cannot switch it to log.

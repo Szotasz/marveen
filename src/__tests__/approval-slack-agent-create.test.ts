@@ -57,6 +57,18 @@ describe('an agent_create post binds its content hash', () => {
     expect(decideApprovalFromSlack({ approvalId: a.id, decision: 'approved:reply', status: 'approved', resolvedBy: 'slack_reply:U0OWNER01:1' })).toEqual({ outcome: 'recorded', changed: false })
     expect(getApproval(a.id)!.status).toBe('pending')
   })
+  it('a plan_switch request the same way (PLANSWITCHAPPR1229): the shown hash approves it, a changed one decides nothing', async () => {
+    const request = () => createApproval({ id: `ps-${n++}`, agent_id: 'samu', category: 'plan_switch', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: H })
+    const a = request()
+    await postFor(a)
+    decideApprovalFromSlack({ approvalId: a.id, decision: 'approved:reply', status: 'approved', resolvedBy: 'slack_reply:U0OWNER01:1' })
+    expect([getApprovalSlackPost(a.id)!.content_hash, getApproval(a.id)!.status]).toEqual([H, 'approved'])
+    const b = request()
+    await postFor(b)
+    getDb().prepare('UPDATE approvals SET content_hash = ? WHERE id = ?').run('b'.repeat(64), b.id)
+    decideApprovalFromSlack({ approvalId: b.id, decision: 'approved:reply', status: 'approved', resolvedBy: 'slack_reply:U0OWNER01:2' })
+    expect(getApproval(b.id)!.status).toBe('pending')
+  })
   it('a rejection is bound the same way, as on the Teams card: the shown hash rejects it, a changed one decides nothing', async () => {
     const a = agentCreate()
     await postFor(a)

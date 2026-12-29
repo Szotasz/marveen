@@ -44,6 +44,7 @@ import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_C
 import { fileSettingChange, SETTING_CHANGE_CATEGORY } from '../setting-change-approval.js'
 import { fileDriveFolderAllow, DRIVE_FOLDER_ALLOW_CATEGORY } from '../drive-folder-allow-approval.js'
 import { fileSkillApprove, SKILL_APPROVE_CATEGORY } from '../skill-approve-approval.js'
+import { filePlanSwitch, planSwitchOutcome, PLAN_SWITCH_CATEGORY } from '../plan-switch-approval.js'
 import { approvePending, getPending, holdReason } from '../skill-quarantine.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
 import { internalApprovalsLogOnly, mainSessionInLogMode } from '../internal-approvals.js'
@@ -74,6 +75,7 @@ const OWN_FILING_PATH: ReadonlyMap<string, string> = new Map([
   [SETTING_CHANGE_CATEGORY, 'POST /api/setting-proposals'],
   [SKILL_APPROVE_CATEGORY, 'POST /api/skills/pending/<id>/request-approval'],
   [DRIVE_FOLDER_ALLOW_CATEGORY, 'POST /api/drive-folder-allow'],
+  [PLAN_SWITCH_CATEGORY, 'POST /api/plan-switch-requests'],
 ])
 
 /** GROMZOPERMCHG1217: what the requester reads when its category has no Gromzo card (Hungarian: the agents read it). */
@@ -581,6 +583,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // short pointer to the dashboard (no post row: no reply to it approves anything).
     if (approval.category === 'agent_create' && text.length > reactionDeps.chunk) text = OWNER_TEXT[lang].agentCreateTooLong(approval.id, approvalsPageUrl())
     if (approval.category === SCHEDULE_CHANGE_CATEGORY && text.length > reactionDeps.chunk) text = OWNER_TEXT[lang].scheduleChangeTooLong(approval.id, approvalsPageUrl())
+    if (approval.category === PLAN_SWITCH_CATEGORY && text.length > reactionDeps.chunk) text = OWNER_TEXT[lang].planSwitchTooLong(approval.id, approvalsPageUrl())
     const slack = await sendOwnerSlackDm(text)
     if (slack.attempted) {
       if (slack.sent) {
@@ -905,6 +908,40 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'schedule_change proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
       }
     }
+    json(res, r.body, r.status)
+    return true
+  }
+
+  // POST /api/plan-switch-requests -- PLANSWITCHAPPR1229: the main agent asks the owner to move sub-agents to other Claude
+  // plans. Nothing is switched here: the server validates and stores the list and opens a plan_switch approval bound to its
+  // hash; only the owner's approval switches exactly these agents. Off unless PLAN_SWITCH_VIA_APPROVAL=on. A sub-agent's
+  // own token is refused; on the shared token the name is self-declared, and the card says it is not verified. This is not
+  // a security boundary: the owner's decision is.
+  if (path === '/api/plan-switch-requests' && method === 'POST') {
+    if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) {
+      json(res, { error: 'A plan_switch is requested by the main agent only; a sub-agent token cannot file one' }, 403)
+      return true
+    }
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 16 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const requestedBy = req.headers['x-agent-id']
+    if (typeof requestedBy !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(requestedBy) || !isKnownAgent(requestedBy)) {
+      json(res, { error: 'X-Agent-Id must be a registered agent name' }, 400)
+      return true
+    }
+    const lang = approvalTextLang()
+    const r = filePlanSwitch(body, requestedBy, lang)
+    const approval = typeof r.body.approvalId === 'string' ? getApproval(r.body.approvalId) : undefined
+    const post = (a: Approval, l: ApprovalLang): Promise<unknown> => postApprovalToGromzo(a, l)
+    if (approval && r.status === 201) {
+      try {
+        notifyOwner(approval, null, true, lang, startGromzoPost(post, approval, lang))
+      } catch (err) {
+        logger.error({ approvalId: approval.id, err: err instanceof Error ? err.message : String(err) }, 'plan_switch request filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
+      }
+    } else if (approval?.status === 'pending') repostIfNeverPosted(post, approval, lang)
     json(res, r.body, r.status)
     return true
   }
@@ -1527,7 +1564,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // gate above), and only through the decision core with the hash the dashboard showed the owner: never by a plain
     // status write. Rejecting it stays a status write.
     // SCHEDPROPOSAL1126: a schedule_change proposal the same way. VOICEACTION1204: a voice_action proposal too.
-    if ((target?.category === AGENT_CREATE_CATEGORY || target?.category === SCHEDULE_CHANGE_CATEGORY || target?.category === VOICE_ACTION_CATEGORY) && status === 'approved') {
+    // PLANSWITCHAPPR1229: and a plan_switch request.
+    if ((target?.category === AGENT_CREATE_CATEGORY || target?.category === SCHEDULE_CHANGE_CATEGORY || target?.category === VOICE_ACTION_CATEGORY || target?.category === PLAN_SWITCH_CATEGORY) && status === 'approved') {
       const shown = body.content_hash
       if (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown)) {
         json(res, { error: `content_hash (the hash the owner was shown) is required to approve this ${target.category} request` }, 400)
@@ -1550,6 +1588,14 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         const outcome = voiceActionOutcome(target.id)
         if (outcome !== 'delivered') {
           json(res, { error: `Approved, but the main agent was NOT told: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
+          return true
+        }
+      }
+      // PLANSWITCHAPPR1229: the re-check ran inside decideApproval; the switches themselves go on in the background.
+      if (target.category === PLAN_SWITCH_CATEGORY) {
+        const outcome = planSwitchOutcome(target.id)
+        if (outcome?.startsWith('refused:')) {
+          json(res, { error: `Approved, but no agent was switched: ${outcome}`, outcome, approval: d.approval }, 409)
           return true
         }
       }

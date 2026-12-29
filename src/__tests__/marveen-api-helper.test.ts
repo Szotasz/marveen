@@ -851,7 +851,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '        "schedule-propose": ["dani", "t", j], "schedule-propose-batch": ["dani", c],',
     '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
-    '        "drive-folder-allow": ["marveen", t],',
+    '        "drive-folder-allow": ["marveen", t], "plan-switch-request": ["marveen", j],',
     '        "skill-approval-request": ["marveen", "time-handling--800520bccc8d"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
