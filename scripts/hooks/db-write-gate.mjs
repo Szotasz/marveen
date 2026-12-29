@@ -5786,10 +5786,11 @@ export function installFileDeny(command, opts = {}) {
     const writesFound = (from, to, cwd, tail = '') => {
       // the redirect noise (2>&1, >/dev/null) taken off first: the rough split cuts `2>&1` at its `&`
       // review k906o B3: `$(pwd)` and `` `pwd` `` are the working directory, spelled `$PWD` before the rough split cuts them
-      let part = cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' ').replace(/\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, '$PWD')
-      // review k906u B1: at a followed directory the working directory is known: `$PWD` is read as that path, for every program
-      if (cwd !== null) part = part.replace(/"?\$(?:\{PWD\}|PWD(?![A-Za-z0-9_]))"?/g, () => cwd)
-      for (const words of roughCommands(part)) {
+      const part = cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' ').replace(/\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, '$PWD')
+      // review k906u B1: at a followed directory the working directory is known: `$PWD` is read as that path, for every program;
+      // review k906x B1: the text as written is read too (its `$` words keep the k906k B3 rule): either reading may deny
+      const known = cwd !== null ? part.replace(/"?\$(?:\{PWD\}|PWD(?![A-Za-z0-9_]))"?/g, () => cwd) : part
+      for (const words of [...roughCommands(known), ...(known !== part ? roughCommands(part) : [])]) {
         const name = commandName(words)
         if (roughFreeReader(words, name, cmd)) continue
         // review k906k B2: after a relative literal cd its tail is put before every relative word (`.` -> `store`)

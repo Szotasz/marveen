@@ -190,7 +190,8 @@ repeated `/` folded, so `"."`, `\\.`, `./.`, `{.,x}` count as `.`, `$PWD` and `$
 protected folder; a path is folded first (`build/../store` is `store`, `sub/..` is `.`, review k906r), and `~+` / `~-` count
 as the working directory. In an unreadable line, with or without a cd, a non-reader's absolute word that names a protected path
 or an ancestor of one is denied (review k906r B1). At a followed directory `$PWD` (`${PWD}`, `"$PWD"`, with any tail) is read
-as that directory for every program (review k906u B1); at an unknown directory a relative word with the root's own name in it,
+as that directory for every program (review k906u B1), and the text as written is read too, so a glued option (`-C$PWD`)
+keeps the older `$` rule (review k906x B1); at an unknown directory a relative word with the root's own name in it,
 followed by a protected name or by nothing (`marveen`, `marveen/store`), is denied (review k906u B2). Stated limit (Marveen 21310): at a followed protected folder a run-time word in a program that
 is not one of the named writers (`chflags -R uchg $X`, `sqlite3 $DB ...`, `python3 x.py $F`) is not judged; denying every such
 program also denied develop's reading loops (`git -C $d remote get-url origin`). A non-reader word the shell expands at run time there (`$`, a backtick, a glob or a brace list outside the
@@ -199,7 +200,12 @@ unknown point are stated false denials. Stated limits, open on a readable line t
 a nested `$(...)` or one under a reader's name (`echo $(rm -rf $F)`, `x=$(rm -rf $F)`); the `>&$G` and `>|$G` redirects, and `&>$G`
 past an unknown point; an alias set on its own line before the command, or a PATH change under a reader's name; `git -C log
 checkout $F`. A glued GNU target option (`cp -R -tstore`, `--target-directory=.`) at the root is not read (review k906u N2);
-the test Mac has only the BSD `/bin/cp`, which has no such option (measured 2026-12-29). A glob segment is matched in linear time (review k906r N6: 20 stars well under 200 ms); the shared
+the test Mac has only the BSD `/bin/cp`, which has no such option (measured 2026-12-29). The same GNU form passes from above
+the root too (`cp --target-directory=<N>/store`, review k906x K5). Also stated limits there (review k906x, card 5004e98e): the
+working directory spelled through a command (`$(echo $PWD)`, `$(printf %s "$PWD")`, `$(pwd -P)`, `$(/bin/pwd)`, `$(dirs -l)`);
+a glued quoted option of other archivers (`7z -o"$PWD"`, `bsdtar -C"$PWD"`, `find -f"$PWD" -delete`); a cd that has no effect
+(in a subshell, a pipe, the background, after `||`, or failing) when the session directory is the root (`(cd <S>); U; rm -rf
+store`); `mv d <N>/agents` for the main agent; a root name with a space in it. A glob segment is matched in linear time (review k906r N6: 20 stars well under 200 ms); the shared
 `globMatchesName` (develop, used by the other readings) still builds a regular expression from the pattern, about 120 ms for 20
 or 40 `*?` pairs on this Mac (measured with a CPU profile). The whole gate decision on a word of many stars is slower still and the same on develop
 (review k906u J1: 12 stars in a row 10.8 s, 16 stars over 20 s). At a followed

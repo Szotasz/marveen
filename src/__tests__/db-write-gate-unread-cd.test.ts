@@ -192,6 +192,12 @@ describe('UNREADCDWRITE1228: an unfollowed cd in an unreadable line, then a prot
     ['k906u B1 find $PWD -exec rm -rf {} +', `cd @ROOT@/store && ${U} && find $PWD -exec rm -rf {} +`],
     ['k906u B1 find $PWD -name autonomy-config.json -delete at the root', `cd @ROOT@ && ${U} && find $PWD -name autonomy-config.json -delete`],
     ['k906u B1 chflags -R uchg $PWD at the followed store', `cd @ROOT@/store && ${U} && chflags -R uchg $PWD`],
+    ['k906x B1 tar -xf a.tar -C$PWD at the followed store', `cd @ROOT@/store && ${U} && tar -xf a.tar -C$PWD`],
+    ['k906x B1 tar -xf a.tar -C"$PWD" at the followed store', `cd @ROOT@/store && ${U} && tar -xf a.tar -C"$PWD"`],
+    ['k906x B1 unzip -o a.zip -d$PWD/store at the followed root', `cd @ROOT@ && ${U} && unzip -o a.zip -d$PWD/store`],
+    ['k906x B1 tar -xf a.tar -C$PWD/.claude at the followed root', `cd @ROOT@ && ${U} && tar -xf a.tar -C$PWD/.claude`],
+    ['k906x B1 patch -p1 -d$PWD at the followed store', `cd @ROOT@/store && ${U} && patch -p1 -d$PWD`],
+    ['k906x B1 sed -n w$PWD/autonomy-config.json x at the followed store', `cd @ROOT@/store && ${U} && sed -n w$PWD/autonomy-config.json x`],
     // review k906u B2: the root's own name from an unknown directory above it
     ['k906u B2 rm -rf <N>/store after cd ~', `cd ~ && ${U} && rm -rf Install/store`],
     ['k906u B2 rm -rf <N> after cd ~', `cd ~ && ${U} && rm -rf Install`],
