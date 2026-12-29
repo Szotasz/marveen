@@ -43,6 +43,10 @@ The server also sends the owner an `[APPROVAL NEEDED]` message (`[JÓVÁHAGYÁS 
 install sets `AGENT_TEXT_LANG=en`) pointing to the same place;
 your message must not contradict it.
 
+If a row starting with `[APPROVAL_REQUEST][OWNER_UNREACHED <reason>]` also comes for the same request, the server's
+message did not reach the owner: they can only hear of it from you, so tell them at once on your own channel. The
+row says where to send them to decide; you still cannot approve for them.
+
 ### 2. Wait for the reply and check the sender
 - If the owner writes "YES" in the chat: do NOT PATCH (you would get 403). Tell them that the
   approval happens on the dashboard, signed in. If their browser has the dashboard token saved,

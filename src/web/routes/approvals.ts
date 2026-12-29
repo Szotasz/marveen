@@ -279,9 +279,11 @@ export function buildOwnerChatApprovedText(approval: Approval, ownerMessageId: n
 // below skips the main-agent message unconditionally. The old self-notify was
 // useless but VISIBLE -- losing even that would rebuild the closed loop this
 // card documents, one layer deeper (Marveen's review finding on #1026).
-// Everyone else already got the normal main-agent notify, so the fallback is
-// main-requester-only. The marker names the reason so the reader knows this
-// is a degraded delivery, not the normal path.
+// The marker names the reason so the reader knows this is a degraded delivery,
+// not the normal path.
+// APPRSUBSILENT1229: a sub-agent's request gets the row too. The normal
+// main-agent notify does not say that the owner was not reached, so such a
+// request expired unseen. unreachedText below says it, in the server's own words.
 // APPRREQSYSTXT1217: the fields of a from='system' approval notice. Such a row is signed and passes the agents'
 // directive check, so it carries only what the server checked (system-directive.ts): the id, the agent and the
 // category when they have the name and key form, the deadline. The requester's own text (action_description, and a
@@ -296,10 +298,33 @@ export function approvalNoticeFields(approval: Approval): string[] {
   ]
 }
 
-function fallbackInBand(approval: Approval, reason: string): void {
-  if (approval.agent_id !== MAIN_AGENT_ID) return
+/** APPRSUBSILENT1229: what the main agent does with a request the owner's channel did not carry. Fixed text, never the
+ *  requester's. Null for the main agent's own request (its row stays as it was), except while its Gromzo card may still
+ *  go out ('timeout'): then the row says so. On an install with Gromzo the owner is not sent to the dashboard. */
+function unreachedText(approval: Approval, gromzo: string | null): string | null {
+  const open = gromzo === 'timeout'
+  if (approval.agent_id === MAIN_AGENT_ID && !open) return null
+  return [
+    open
+      ? 'A gazda csatornájára nem ment értesítés, a kérés Gromzo-kártyájáról pedig a várakozási időn belül nem jött visszaigazolás; a kártya még kimehet.'
+      : 'A gazda NEM kapott értesítést erről a kérésről.',
+    gromzoInstallDeps.gromzoSource() !== null
+      ? 'Szólj neki a saját csatornádon. A dashboardra ne küldd: a kérő ügynök adja be újra a kérést, amikor a Gromzo elérhető. Ha a kérésnek nincs Gromzo-kártyája, kérdezd meg a gazdát, hogyan tovább.'
+      : 'Szólj neki a saját csatornádon, hogy a kérés a dashboard Jóváhagyások oldalán vár a döntésére.',
+    'Te csak szólsz neki: jóváhagyni nem tudod.',
+  ].join(' ')
+}
+
+/** [gromzo]: the outcome of the request's Gromzo card, null when it has none. A card that went out is the owner's
+ *  notice, so a channel that failed beside it is no miss. */
+function fallbackInBand(approval: Approval, reason: string, gromzo: string | null): void {
+  if (gromzo === 'posted') {
+    logger.info({ approvalId: approval.id, reason }, 'approval owner notification: the Gromzo card went out, so the failed channel notice is no miss')
+    return
+  }
   try {
-    const content = [`[APPROVAL_REQUEST][OWNER_UNREACHED ${reason}]`, ...approvalNoticeFields(approval)].join(' ')
+    const what = unreachedText(approval, gromzo)
+    const content = [`[APPROVAL_REQUEST][OWNER_UNREACHED ${reason}]`, ...approvalNoticeFields(approval), ...(what ? [what] : [])].join(' ')
     createAgentMessage('system', MAIN_AGENT_ID, content)
   } catch (err) {
     logger.warn({ err, approvalId: approval.id }, 'approval in-band fallback failed too -- the request is only visible on the dashboard')
@@ -499,7 +524,11 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // GROMZOPERMCHG1217 (Samu 102413): when the request's card went out to the owner's Gromzo app (bounded wait), the
     // decision line names the app; any other outcome, an error or the wait running out: today's text, letter for letter.
     const gromzo = !informative && gromzoPost ? await gromzoOutcomeWithin(gromzoPost, gromzoNoticeWaitMs) : null
-    if (gromzo === 'posted') text = buildOwnerApprovalText(approval, lang, true)
+    if (gromzo === 'posted') {
+      text = buildOwnerApprovalText(approval, lang, true)
+      // APPRSUBSILENT1229: the card is the owner's notice, whatever the channel below does.
+      delivered()
+    }
     // GSETTINGGROMZO1220 (D2): a Gromzo-only request is never sent on any other channel: posted, the card is the
     // owner's notice; otherwise the main agent gets it (no reaction prompt, no DM, no in-band fallback).
     if (!informative && GROMZO_ONLY_APPROVAL_CATEGORIES.has(approval.category)) {
@@ -560,17 +589,17 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
       }
       if (slack.error === 'no_slack_token') {
         logger.warn({ approvalId: approval.id, provider: 'slack', informative }, 'approval owner notification suppressed: no channel token')
-        if (!informative) fallbackInBand(approval, 'no-token')
+        if (!informative) fallbackInBand(approval, 'no-token', gromzo)
         return
       }
       if (slack.error?.startsWith('unresolved_target')) {
         logger.warn({ approvalId: approval.id, provider: 'slack', informative }, 'approval owner notification suppressed: no owner chat')
-        if (!informative) fallbackInBand(approval, 'no-owner-chat')
+        if (!informative) fallbackInBand(approval, 'no-owner-chat', gromzo)
         return
       }
       logger.warn({ approvalId: approval.id, provider: 'slack', error: slack.error, informative },
         'approval owner notification FAILED -- the request is only visible on the dashboard')
-      if (!informative) fallbackInBand(approval, 'send-failed')
+      if (!informative) fallbackInBand(approval, 'send-failed', gromzo)
       return
     }
 
@@ -591,7 +620,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
       const ownerChat = ownerAlertChatOverride('telegram') ?? resolveOwnerChatId()
       if (!ownerChat) {
         logger.warn({ approvalId: approval.id, informative }, 'approval owner notification suppressed: no owner chat')
-        if (!informative) fallbackInBand(approval, 'no-owner-chat')
+        if (!informative) fallbackInBand(approval, 'no-owner-chat', gromzo)
         return
       }
       try {
@@ -601,7 +630,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
         logger.info({ approvalId: approval.id, messageId, informative }, 'approval owner notification sent')
       } catch (err) {
         logger.warn({ err, approvalId: approval.id, informative }, 'approval owner notification FAILED -- the request is only visible on the dashboard')
-        if (!informative) fallbackInBand(approval, 'send-failed')
+        if (!informative) fallbackInBand(approval, 'send-failed', gromzo)
       }
       return
     }
@@ -624,18 +653,18 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     if (r.reason === 'no-token') {
       logger.warn({ approvalId: approval.id, provider: CHANNEL_PROVIDER, informative },
         'approval owner notification suppressed: no channel token')
-      if (!informative) fallbackInBand(approval, 'no-token')
+      if (!informative) fallbackInBand(approval, 'no-token', gromzo)
       return
     }
     if (r.reason === 'no-owner-chat') {
       logger.warn({ approvalId: approval.id, provider: CHANNEL_PROVIDER, informative },
         'approval owner notification suppressed: no owner chat')
-      if (!informative) fallbackInBand(approval, 'no-owner-chat')
+      if (!informative) fallbackInBand(approval, 'no-owner-chat', gromzo)
       return
     }
     logger.warn({ approvalId: approval.id, provider: CHANNEL_PROVIDER, reason: r.reason, informative },
       'approval owner notification FAILED -- the request is only visible on the dashboard')
-    if (!informative) fallbackInBand(approval, 'send-failed')
+    if (!informative) fallbackInBand(approval, 'send-failed', gromzo)
   })()
 }
 
