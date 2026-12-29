@@ -268,29 +268,42 @@ export function footerWordsOffAnchor(pane: string | null): boolean {
  * router would never deliver to it), and the transcript stays quiet while they
  * run, so the idle-flush tier cannot tell such a session from a finished one.
  * A flush restarts the session and kills that work. The counts are read ONLY
- * on the live idle footer line (idleFooterIndex), never from scrollback.
+ * on the live idle footer line (idleFooterIndex) and on the rows under it,
+ * never from scrollback.
  * null = no recognised idle footer (nothing to say either way).
+ *
+ * BGTASKSCOUNT1229: two measured shapes used to read as "no background work".
+ *   - Work of different kinds shares ONE counter, `· 2 background tasks` (one
+ *     shell and one sub-agent, 2.1.358), in place of the shell / monitor ones.
+ *   - A running dynamic workflow draws its `◯` row straight under the footer,
+ *     with no `main` header. When it is the only work, the footer carries no
+ *     counter at all, so the row is the one sign of it.
+ * `agents` counts every `◯` row under the footer that shows a live clock,
+ * sub-agent or workflow, under a header or not; a row of an unknown shape next
+ * to them does not hide them (detectBackgroundAgents, which feeds the
+ * dashboard's count, stays strict). `tasks` is the shared counter and already
+ * includes those rows; it is absent when the footer draws none.
  */
-export function detectBackgroundWork(pane: string | null): { shells: number; monitors: number; agents: number } | null {
+export function detectBackgroundWork(pane: string | null): { shells: number; monitors: number; agents: number; tasks?: number } | null {
   if (!pane) return null
-  const bg = splitBackgroundAgentBlock(pane.split('\n'))
-  const lines = bg ? bg.above : pane.split('\n')
-  const agents = detectBackgroundAgents(pane)?.running ?? 0
-  const idx = idleFooterIndex(lines)
+  const lines = pane.split('\n')
+  const idx = idleFooterIndex(splitBackgroundAgentBlock(lines)?.above ?? lines)
   if (idx < 0) return null
   const footer = stripAllAnsi(lines[idx])
   const count = (rx: RegExp) => Number(rx.exec(footer)?.[1] ?? 0)
+  const tasks = count(/(?:·|,) (\d+) background tasks?\b/)
   return {
     shells: count(/(?:·|,) (\d+) shells?\b/),
     monitors: count(/(?:·|,) (\d+) monitors?\b/),
-    agents,
+    agents: lines.slice(idx + 1).filter(l => BG_AGENT_ROW_RX.test(l) && BG_AGENT_RUNNING_RX.test(l)).length,
+    ...(tasks > 0 ? { tasks } : {}),
   }
 }
 
-/** True when the idle-looking pane still runs a background shell, a Monitor or a sub-agent. */
+/** True when the idle-looking pane still runs a background shell, a Monitor, a sub-agent or a dynamic workflow. */
 export function hasBackgroundWork(pane: string | null): boolean {
   const w = detectBackgroundWork(pane)
-  return w !== null && (w.shells > 0 || w.monitors > 0 || w.agents > 0)
+  return w !== null && (w.shells > 0 || w.monitors > 0 || w.agents > 0 || (w.tasks ?? 0) > 0)
 }
 
 // Positive busy signals. ANY match anywhere in the pane means the turn
@@ -848,7 +861,11 @@ export function stripSessionTitleBanner(coloredPane: string): string {
 //   - the rows pushed the spinner and `esc to interrupt` out of the bottom live
 //     windows, so a main thread mid-turn with five agents read 'idle'.
 // The block starts at an indented `⏺ main` header whose nearest non-blank line
-// above is the footer; everything from the header down is cut before the pane
+// above is the footer, and it stands under the input box (BGTASKSCOUNT1229: the
+// last column-0 rule on screen is above the header). Without that second test a
+// block QUOTED in the conversation was cut as the live one, and the pane was
+// classified on the text above the quote: a running turn, a parked draft or an
+// open dialog read idle. Everything from the header down is cut before the pane
 // is classified, whatever the rows look like, so a row shape we have not seen
 // cannot push a running turn back out of the live windows. COUNTING is stricter:
 // detectBackgroundAgents reports only when every row is a measured `◯` row, and
@@ -872,9 +889,11 @@ const BG_AGENT_QUEUED_RX = / · (\d+) queued\s*$/
 function splitBackgroundAgentBlock(lines: string[]): { above: string[]; rows: string[] } | null {
   let end = lines.length
   while (end > 0 && lines[end - 1].trim() === '') end--
+  let rule = end - 1
+  while (rule >= 0 && !BOX_SEP_RX.test(lines[rule])) rule--
   let header = end - 1
-  while (header >= 0 && !BG_AGENT_MAIN_RX.test(lines[header])) header--
-  if (header < 1) return null
+  while (header > rule && !BG_AGENT_MAIN_RX.test(lines[header])) header--
+  if (rule < 0 || header === rule) return null
   let k = header - 1
   while (k >= 0 && lines[k].trim() === '') k--
   if (k < 0 || !FOOTER_LEAD_RX.test(lines[k])) return null

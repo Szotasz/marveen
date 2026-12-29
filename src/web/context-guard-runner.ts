@@ -852,11 +852,13 @@ export function heavyJobResumeText(note: HeavyJobNote | null | undefined, logPat
 export function backgroundWorkKilledLine(reason: string, pane: string | null, capMinutes: number): string {
   if (!reason.includes(BACKGROUND_WORK_CAP_REASON_MARKER)) return ''
   const w = detectBackgroundWork(pane)
+  const agents = w && w.agents > 0 ? `${w.agents} sub-agent/workflow` : ''
   const parts = w
     ? [
         w.shells > 0 ? `${w.shells} shell` : '',
         w.monitors > 0 ? `${w.monitors} monitor` : '',
-        w.agents > 0 ? `${w.agents} sub-agent` : '',
+        // The shared counter already includes the rows under the footer.
+        w.tasks ? `${w.tasks} background task${agents && `, koztuk ${agents}`}` : agents,
       ].filter(Boolean)
     : []
   return (

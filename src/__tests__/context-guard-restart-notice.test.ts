@@ -39,7 +39,8 @@ vi.mock('../web/agent-process.js', () => ({
 }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))
 
-const { restartNoticeQueueText, restartQueueAtRestart, restartLossLine, resumePrompt } = await import('../web/context-guard-runner.js')
+const { backgroundWorkKilledLine, restartNoticeQueueText, restartQueueAtRestart, restartLossLine, resumePrompt } = await import('../web/context-guard-runner.js')
+const { BACKGROUND_WORK_CAP_REASON_MARKER } = await import('../context-guard.js')
 const { countRestartQueueState } = await import('../db.js')
 const realDb = await vi.importActual<typeof import('../db.js')>('../db.js')
 
@@ -136,6 +137,27 @@ describe('restart notice: the count', () => {
     expect(sentence).toBeGreaterThan(notice)
     expect(sentence).toBeLessThan(body.indexOf("'context-guard restart notice'", notice))
     expect(body).not.toContain(RESEND_ADVICE)
+  })
+})
+
+describe('restart notice: the killed background work (BGTASKSCOUNT1229)', () => {
+  const capped = `hard threshold -- ${BACKGROUND_WORK_CAP_REASON_MARKER}: held 90m`
+  const line = (footer: string, ...rows: string[]) =>
+    backgroundWorkKilledLine(capped, ['─'.repeat(40), '❯ ', '─'.repeat(40), `  ⏵⏵ bypass permissions on ${footer}`, '', ...rows].join('\n'), 90)
+  const ROW = '  ◯ general-purpose  Running sleep 100 command  31s · ↓ 66.4k tokens'
+
+  it('names the shared counter, and the rows it already includes', () => {
+    expect(line('· 2 background tasks · ↓ to manage', '  ● main', ROW)).toContain('HATTERMUNKAT (2 background task, koztuk 1 sub-agent/workflow): 90 percig')
+    expect(line('· 3 background tasks · ↓ to manage')).toContain('HATTERMUNKAT (3 background task): 90 percig')
+  })
+
+  it('names what each own counter and each row shows', () => {
+    expect(line('· 2 shells, 1 monitor · ↓ to manage', '  ● main', ROW)).toContain('HATTERMUNKAT (2 shell, 1 monitor, 1 sub-agent/workflow): 90 percig')
+    expect(line('(shift+tab to cycle)', ROW, ROW)).toContain('HATTERMUNKAT (2 sub-agent/workflow): 90 percig')
+  })
+
+  it('is empty for a restart that did not hit the cap', () => {
+    expect(backgroundWorkKilledLine('hard threshold', null, 90)).toBe('')
   })
 })
 
