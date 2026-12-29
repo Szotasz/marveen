@@ -574,9 +574,11 @@ function globComponentRegex(glob) {
     if (c === '*') rx += '.*'
     else if (c === '?') rx += '.'
     else if (c === '[') {
-      const end = glob.indexOf(']', i + 2)
+      // SECRETGLOB1227: a `]` that stands first is a member of the class (`.[]i]nb*` reads the key). In a JS class it has to
+      // be escaped: `[]` is empty there, and the `|` after it cut the expression in two (jq '.[]|[.id,.n]' was denied).
+      const end = glob.indexOf(']', i + (/[!^]/.test(glob[i + 1] ?? '') ? 3 : 2))
       if (end < 0) { rx += '\\['; continue }
-      const body = glob.slice(i + 1, end).replace(/^!/, '^').replace(/\\/g, '\\\\')
+      const body = glob.slice(i + 1, end).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&')
       rx += `[${body}]`
       i = end
     } else rx += c.replace(/[.+^${}()|\\]/g, '\\$&')
@@ -585,12 +587,16 @@ function globComponentRegex(glob) {
 }
 
 /** Can this find -path pattern (quotes removed) match no path of the key? True when a folder between two of its slashes is
- *  spelled out in full (no glob, no expansion) and is not on the way to the store, as the install is spelled or resolves.
+ *  spelled out (no expansion), in full or up to its first `*` or `?`, and no folder on the way to the store, as the install
+ *  is spelled or resolves, is named so or begins so (SECRETGLOB1227: a folder like `js-*`).
  *  A bracket may hold a slash, and an expansion may hold a bracket: with either, the folder may be a set of letters. */
 function pathPatternElsewhere(pattern) {
   if (/[[$`]/.test(pattern)) return false
   const way = [DEFAULT_STORE_DIR, realOrSelf(DEFAULT_STORE_DIR), 'store'].flatMap((d) => d.toLowerCase().split(sep))
-  return pattern.split('/').slice(1, -1).some((c) => /^[\w.@+-]+$/.test(c) && c !== '.' && c !== '..' && !way.includes(c.toLowerCase()))
+  return pattern.toLowerCase().split('/').slice(1, -1).some((c) => {
+    const [, name, glob] = /^([\w.@+-]+)([*?].*)?$/.exec(c) ?? ['', '.']
+    return !/^\.+$/.test(name) && !way.some((d) => (glob ? d.startsWith(name) : d === name))
+  })
 }
 
 const bareWord = (w) => w.replace(/\$(?=['"])|["'\\]/g, '')
@@ -704,7 +710,7 @@ function plainSedScript(script) {
   return true
 }
 
-/** One command as written, with every lone `.*` taken out of the text patterns it surely has: the wholly quoted words of a
+/** One command as written, with every lone `.*` and `.*word` taken out of the text patterns it surely has: the wholly quoted words of a
  *  grep, and the wholly quoted, plain scripts of a sed, when that is the command itself. The word after a grep long option
  *  stays (`--include '.*'` picks files by name), and so does `store/.*`. A command with a substitution stays as it is. */
 function withoutTextPatterns(seg) {
@@ -735,7 +741,7 @@ function withoutTextPatterns(seg) {
   }
   const lone = (piece) => {
     const parts = bareWord(piece).replace(/\/+$/, '').split('/')
-    return parts.pop() === '.*' && parts.pop()?.toLowerCase() !== 'store'
+    return /^\.\*[\w|]*$/.test(parts.pop()) && parts.pop()?.toLowerCase() !== 'store'
   }
   return words.map((w, k) => (patterns.has(k) ? w.split(/(\s+)/).map((x) => (lone(x) ? '' : x)).join('') : w)).join(' ')
 }

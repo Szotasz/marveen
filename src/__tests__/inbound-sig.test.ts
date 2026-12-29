@@ -346,7 +346,7 @@ describe('guards on the source', () => {
   }, 120_000)
   it.each([
     // find: no folder spelled out in full, or one on the way to the store
-    "find . -path '*/target*/*'", "find . -path '*/[t]arget/*'", "find . -path '*/store/*'", "find . -path '*/STORE/*'",
+    "find . -path '*/[t]arget/*'", "find . -path '*/store/*'", "find . -path '*/STORE/*'",
     "find . -path '*'", "find . -path 'target/*'", "find . -path '*/../*'", 'find . -path "*/$D/*"', "find . -name '*'",
     "find . -path '*/node_modules/*' -o -name '.*'", "find . -name '*/x/*'",
     "find . -path '*[/target/]*/*'", "find . -path '*[/target/]*/.*'", "find . -path '*[!/target/]*/*'", 'find . -path "$P/target/]*/*"',
@@ -399,6 +399,28 @@ describe('guards on the source', () => {
     "sed 's/[/]/e .* /' x", "sed -e's/a/b/' -e '1e cat .* ' x", "sed -e'1e cat .* ' x",
   ])('still denied: %s', async (cmd) => {
     expect(await denied(cmd)).toBe(true)
+  })
+  // SECRETGLOB1227: a bracket class with a `]` in front, a folder with a wildcard in its name, `.*word` in a text pattern
+  const secretReason = async (cmd: string) => {
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    const v = sp.gateDecision('Bash', { command: cmd }, { projectRoot: TMP, subAgent: true, cwd: TMP })
+    return v?.deny ? v.reason : null
+  }
+  it.each([
+    "jq '.[]|[n]' x.json", "jq '.[]|[.nev,.ar,.datum]' x.json", 'jq ".[]|[.id,(.x|length)]" x.json',
+    "find out -type f -path '*/js-*/*' -delete", "find . -path '*/target*/*'", "find . -path '*/js-?/*'", "find . -ipath '*/Build*/*'",
+    "grep -nE 'def a|def .*token|def b' a.py", 'grep -nE "x .*key|y" a.py', "sed 's/a .*key/b/' a.txt",
+  ])('a pattern that names no secret is free: %s', async (cmd) => {
+    expect(await secretReason(cmd)).toBe(null)
+  })
+  it.each([
+    ['cat store/.[]i]nbound-sig-key', 'inbound-sig-key'], ['cat store/.[!]x]nbound-sig-key', 'inbound-sig-key'],
+    ['cat store/.[^]x]nbound-sig-key', 'inbound-sig-key'],
+    ["find . -path '*/st*/*'", 'inbound-sig-key'], ["find . -path '*/S*/*'", 'inbound-sig-key'], ["find . -path '*/sto?e/*'", 'inbound-sig-key'],
+    ["find . -path '*/.*/*'", 'inbound-sig-key'], ["find . -path '*/..*/*'", 'inbound-sig-key'],
+    ["find x/../store -path '*/js-*/*' -exec cat {} +", 'inbound-sig-key'],
+  ])('a pattern that may name a secret is denied: %s', async (cmd, reason) => {
+    expect(await secretReason(cmd)).toBe(reason)
   })
   // the shell cuts words at its operators and writes brace lists out, not only at blanks
   it.each([
