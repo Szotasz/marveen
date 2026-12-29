@@ -39,4 +39,12 @@ describe('describeCron', () => {
   ])('%s -> %s', (cron, text) => {
     expect(run('describeCron', cron)).toBe(text)
   })
+
+  // The text cannot say these exactly, so the cron itself is shown.
+  it.each([
+    '*/30 7-21 * * 1-5', '*/30 8,20 * * *', '0 */2 * * 1-5', '0 8 1 3 *', '0 * * * 1-5', '0 * 1 * *', '0 8 1 * 1',
+    '0 8 1,15 * *', '0,30 */2 * * *', '0 */5 * * *', '*/45 * * * *', '0 7,8,9,20,21 * * *',
+  ])('%s stays as it is', (cron) => {
+    expect(run('describeCron', cron)).toBe(cron)
+  })
 })
