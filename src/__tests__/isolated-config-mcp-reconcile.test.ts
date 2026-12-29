@@ -158,7 +158,9 @@ describe('isolated config dir: mcpServers reconcile', () => {
     ensureIsolatedChannelConfigDir(AGENT, 'telegram')
 
     const after = readIsolated()
-    expect(after.projects).toEqual({ '/some/path': { hasTrustDialogAccepted: true } })
+    // TRUSTPROVISION929: the provisioner adds the folder trust of THIS agent's cwd, so projects gains an entry. The
+    // subject here is the unrelated state: the entry that was there comes through untouched.
+    expect((after.projects as Record<string, unknown>)['/some/path']).toEqual({ hasTrustDialogAccepted: true })
     expect(after.hasCompletedOnboarding).toBe(true)
     expect(Object.keys(after.mcpServers as object).sort()).toEqual(['extra', 'gmail'])
   })

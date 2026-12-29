@@ -48,6 +48,36 @@ main_gromzo_usable() {
   [ -r "$sock" ] && [ -w "$sock" ]
 }
 
+# main_gromzo_boot_wait <main_agent_id> [id ...]: GROMZOBOOTWAIT1224. After a machine boot the channels service and
+# mxd start side by side, and nothing orders them (one is a user unit, the other a system unit). Measured 2026-12-24:
+# channels started 3 s before mxd, the socket was not there yet, and the main session ran without Gromzo until a manual
+# restart. So when the ids carry the gromzo plugin, wait for the socket, but only when mxd is on its way: its binary is
+# installed AND the machine booted less than 5 minutes ago. A removed mxd, and every later restart, waits 0 s.
+# At most 20 s, then the launch goes on as before (the filter drops the id). Linux only: without /proc/uptime no wait.
+# Always rc 0. The MAIN_GROMZO_* overrides are for the tests only.
+main_gromzo_boot_wait() {
+  local main="$1" i has=1 up waited=0 max="${MAIN_GROMZO_BOOT_WAIT_S:-20}"
+  shift
+  for i in "$@"; do [ "$i" = "$MAIN_GROMZO_PLUGIN_ID" ] && has=0; done
+  [ "$has" -eq 0 ] || return 0
+  main_gromzo_slug "$main" >/dev/null || return 0
+  main_gromzo_usable "$main" && return 0
+  [ -e "${MAIN_GROMZO_MXD_BIN:-/opt/marveen-mxd/marveen-mxd}" ] || return 0
+  up="$(cut -d. -f1 "${MAIN_GROMZO_UPTIME_FILE:-/proc/uptime}" 2>/dev/null)" || return 0
+  case "$up" in ''|*[!0123456789]*) return 0 ;; esac
+  [ "$up" -lt 300 ] || return 0
+  while [ "$waited" -lt "$max" ]; do
+    sleep 1
+    waited=$((waited + 1))
+    if main_gromzo_usable "$main"; then
+      echo "main-gromzo-launch: mxd's agent socket came up after ${waited} s" >&2
+      return 0
+    fi
+  done
+  echo "main-gromzo-launch: mxd's agent socket is still not usable after ${max} s -- the session starts without Gromzo" >&2
+  return 0
+}
+
 # main_gromzo_filter_ids <main_agent_id> [id ...]: the ids, space-separated, the gromzo id dropped when it
 # may not load. Every other id passes unchanged and in order.
 main_gromzo_filter_ids() {

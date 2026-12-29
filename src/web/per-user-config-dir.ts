@@ -98,7 +98,9 @@ export function resetPerUserDirAlerts(): void { told.clear() }
 export function readyPerUserDir(name: string, path: string): boolean {
   mkdirSync(dirname(path), { recursive: true })
   let made = true
-  try { mkdirSync(path) } catch (err) {
+  // Without the group's write right, as under the usual umask: a 0002 umask would leave 775 or 2775, which settle() takes
+  // for a dir that is shared already, and leaves with the wrong group or readable by everyone who gets into the parent.
+  try { mkdirSync(path, { mode: 0o755 }) } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
     made = false
   }

@@ -11,8 +11,9 @@ type Hooks = {
   uid: number | null
   afterMkdir: ((path: string) => void) | null
   afterReaddir: (() => void) | null
+  looseUmask: boolean
 }
-const hooks: Hooks = { chown: null, chmod: null, uid: null, afterMkdir: null, afterReaddir: null }
+const hooks: Hooks = { chown: null, chmod: null, uid: null, afterMkdir: null, afterReaddir: null, looseUmask: false }
 vi.mock('node:fs', async (orig) => {
   const actual = await orig<typeof Fs>()
   return {
@@ -26,7 +27,10 @@ vi.mock('node:fs', async (orig) => {
     }) as typeof actual.fstatSync,
     mkdirSync: ((path: string, opts?: Fs.MakeDirectoryOptions) => {
       const made = actual.mkdirSync(path, opts)
-      if (!opts) hooks.afterMkdir?.(path)
+      if (opts?.recursive) return made
+      // a worker cannot set its umask: the rights a 0002 one leaves are put on by hand
+      if (hooks.looseUmask) actual.chmodSync(path, (Number(opts?.mode ?? 0o777) & ~0o002) | (actual.statSync(path).mode & 0o2000))
+      hooks.afterMkdir?.(path)
       return made
     }) as typeof actual.mkdirSync,
     readdirSync: ((path: string, opts?: undefined) => {
@@ -66,7 +70,7 @@ beforeEach(() => {
   resetPerUserDirAlerts()
 })
 afterEach(() => {
-  Object.assign(hooks, { chown: null, chmod: null, uid: null, afterMkdir: null, afterReaddir: null })
+  Object.assign(hooks, { chown: null, chmod: null, uid: null, afterMkdir: null, afterReaddir: null, looseUmask: false })
   rmSync(SANDBOX, { recursive: true, force: true })
 })
 
@@ -76,6 +80,13 @@ describe('shared with the agent\'s group', () => {
     expect(ready()).toBe(true)
     expect(rights(cfg())).toBe(SHARED)
     expect(notices).toEqual([])
+  })
+
+  it('a new dir under a setgid parent and a 0002 umask is not readable by everyone', () => {
+    chmodSync(parent(), 0o2770)
+    hooks.looseUmask = true
+    expect(ready()).toBe(true)
+    expect(rights(cfg())).toBe(SHARED)
   })
 
   it.each([

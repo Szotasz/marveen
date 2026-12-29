@@ -21,6 +21,7 @@ import { createAgentMessage, failPendingFederatedMessages, closeOutboundByFedera
 import { logger } from '../../logger.js'
 import { readBody, json, RequestBodyTooLargeError } from '../http-helpers.js'
 import { isKnownAgent, readAgentDisplayName, readAgentModel } from '../agent-config.js'
+import { readFleetAgentModel } from '../fleet-agent-model.js'
 import { parseQualifiedId, isValidIdSegment, formatQualifiedId } from '../federation/address.js'
 import { catalogAgentNames, listAgentLocalSkills } from '../federation/local-catalog.js'
 import { containsPrivateData, getCapabilitySummary, mainAgentCapabilitySummary, purgeCapabilityCache } from '../federation/capabilities.js'
@@ -235,7 +236,7 @@ function buildManifest(cfg: FederationConfig, callerPeerId: string | null): unkn
     federationVersion: FEDERATION_VERSION,
     agents: [
       {
-        id: MAIN_AGENT_ID, displayName: BOT_NAME, model: readAgentModel(MAIN_AGENT_ID),
+        id: MAIN_AGENT_ID, displayName: BOT_NAME, model: readFleetAgentModel(MAIN_AGENT_ID),
         ...(share ? { capabilitySummary: mainAgentCapabilitySummary(resolveLang()) } : {}),
       },
       ...names.map((n) => ({ id: n, displayName: readAgentDisplayName(n), model: readAgentModel(n), ...summaryFor(n) })),
@@ -468,7 +469,7 @@ export async function tryHandleFederation(ctx: RouteContext): Promise<boolean> {
       {
         id: MAIN_AGENT_ID,
         displayName: BOT_NAME,
-        model: readAgentModel(MAIN_AGENT_ID),
+        model: readFleetAgentModel(MAIN_AGENT_ID),
         capabilitySummary: mainAgentCapabilitySummary(lang),
         skills: [] as Array<{ name: string; description: string }>,
       },

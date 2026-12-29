@@ -19,7 +19,7 @@ import type { RouteContext } from '../web/routes/types.js'
 const { cfg } = vi.hoisted(() => ({
   cfg: {
     provider: 'telegram' as string,
-    telegramToken: 'tg-token' as string,
+    telegramToken: '1:tg-token' as string,
     ownerChat: '111' as string | null,
     ownerResult: { sent: true } as { sent: boolean; reason?: string },
     telegramThrows: false,
@@ -104,7 +104,7 @@ beforeEach(() => {
   ownerSends.length = 0
   telegramSends.length = 0
   cfg.provider = 'telegram'
-  cfg.telegramToken = 'tg-token'
+  cfg.telegramToken = '1:tg-token'
   cfg.ownerChat = '111'
   cfg.ownerResult = { sent: true }
   cfg.telegramThrows = false
@@ -157,7 +157,7 @@ describe.each(['discord', 'slack', 'googlechat', 'teams'])('a %s install: the ch
     // A leftover Telegram token from an earlier setup. Mutant 5b,
     // `if (TELEGRAM_BOT_TOKEN)` (the pre-fix gate), would send this install's
     // approval requests to Telegram instead of the configured provider.
-    cfg.telegramToken = 'leftover-tg-token'
+    cfg.telegramToken = '1:leftover-tg-token'
   })
 
   it('a delivered send goes through sendOwnerMessage, never Telegram, with no fallback', async () => {
