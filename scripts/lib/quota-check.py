@@ -10,7 +10,7 @@ exits 2 at parse time and Linux CI (bash >= 4) is structurally blind to it
 (measured on the PR #1080 verify). With the body in its own file the
 hazard class is gone and comments may use normal punctuation.
 """
-import json, os, sys, time
+import json, os, re, sys, time
 
 # The ONE place the staleness window is decided for the measured quota path.
 # limit-monitor.sh used to carry its own copy of the default; it no longer does,
@@ -35,6 +35,12 @@ DEFAULT_MAX_AGE_SEC = 21600
 # src/__tests__/quota-max-age-ceiling.test.ts compares the two sides.
 MAX_AGE_CEILING_SEC = 86400
 
+# The accepted spelling, character for character the one of QUOTA_MAX_AGE_RX in
+# src/web/quota.ts: ASCII blanks around an optional sign and ASCII digits. Not
+# int() and strip(): int() also takes 86_400 and full-width digits, and strip()
+# and the JavaScript trim() do not agree on which characters are blanks.
+MAX_AGE_RX = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)?[ \t\n\v\f\r]*")
+
 
 def resolve_max_age(raw):
     """Return (seconds, note). A note means the value was rejected.
@@ -44,10 +50,13 @@ def resolve_max_age(raw):
     this guard exists to remove: the operator would go on believing the number
     they typed is the number in force.
     """
-    if raw is None or raw.strip() == "":
+    match = MAX_AGE_RX.fullmatch(raw or "")
+    if match and match[1] is None:
         return DEFAULT_MAX_AGE_SEC, None
     try:
-        value = int(raw)
+        if not match:
+            raise ValueError(raw)
+        value = int(match[1])  # raises too, above the interpreter's digit limit
     except ValueError:
         return DEFAULT_MAX_AGE_SEC, (
             "QUOTA_MAX_AGE_SEC=%r nem szam, ezert nem hasznalom; helyette a default %d masodperc"

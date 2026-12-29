@@ -58,6 +58,24 @@ const TABLE: Array<{ raw: string; sec: number; refused: boolean; why: string }> 
   { raw: '1e4', sec: 21600, refused: true, why: 'an exponent' },
   { raw: '0', sec: 21600, refused: true, why: 'zero' },
   { raw: '-21600', sec: 21600, refused: true, why: 'negative' },
+  // Spellings that Python's int() / strip() and JavaScript's Number() / trim() read differently.
+  { raw: '+7200', sec: 7200, refused: false, why: 'a plus sign' },
+  { raw: '007200', sec: 7200, refused: false, why: 'leading zeros' },
+  { raw: '\t7200\r\n', sec: 7200, refused: false, why: 'ASCII blanks around it' },
+  { raw: '\v\f', sec: 21600, refused: false, why: 'only ASCII blanks: the default' },
+  { raw: '86_400', sec: 21600, refused: true, why: 'an underscore' },
+  { raw: '7_200', sec: 21600, refused: true, why: 'an underscore, under the default' },
+  { raw: '\uff17\uff12\uff10\uff10', sec: 21600, refused: true, why: 'full-width digits' },
+  { raw: '\u0667\u0662\u0660\u0660', sec: 21600, refused: true, why: 'Arabic-Indic digits' },
+  { raw: '\u00a07200', sec: 21600, refused: true, why: 'a no-break space' },
+  { raw: '\u00a0', sec: 21600, refused: true, why: 'only a no-break space' },
+  { raw: '\ufeff7200', sec: 21600, refused: true, why: 'a byte order mark, blank to trim() only' },
+  { raw: '\x1c7200', sec: 21600, refused: true, why: 'a file separator, blank to strip() only' },
+  { raw: '0x1c20', sec: 21600, refused: true, why: 'hexadecimal' },
+  { raw: '+ 7200', sec: 21600, refused: true, why: 'a blank after the sign' },
+  { raw: '+', sec: 21600, refused: true, why: 'a sign alone' },
+  { raw: '7200\n7200', sec: 21600, refused: true, why: 'two lines' },
+  { raw: '9'.repeat(400), sec: 21600, refused: true, why: 'too large for a JavaScript number' },
 ]
 
 beforeEach(() => { warns.length = 0 })
@@ -71,7 +89,7 @@ describe('quotaMaxAgeSec', () => {
     expect(warns).toEqual([])
   })
 
-  it.each(TABLE)('$raw -> $sec ($why)', ({ raw, sec, refused }) => {
+  it.each(TABLE)('$sec: $why', ({ raw, sec, refused }) => {
     expect(quotaMaxAgeSec(raw)).toBe(sec)
     expect(warns.length).toBe(refused ? 1 : 0)
     if (refused) expect(warns[0].obj).toEqual({ value: raw, ceilingSec: MAX_AGE_CEILING_SEC, usedSec: DEFAULT_MAX_AGE_SEC })
@@ -120,10 +138,18 @@ describe('the monitor side, scripts/lib/quota-check.py, over the same table', ()
   }
 
   // Two readings per value, 30 seconds on either side of the expected limit: the limit in force is the expected one.
-  it.each(TABLE)('$raw -> $sec ($why)', ({ raw, sec, refused }) => {
+  it.each(TABLE)('$sec: $why', ({ raw, sec, refused }) => {
     const young = check(raw, sec - 30)
     const old = check(raw, sec + 30)
     expect({ young: young.stale, old: old.stale }).toEqual({ young: false, old: true })
     expect(young.note !== '').toBe(refused)
+  })
+
+  it('more digits than int() converts: refused with the note, no traceback', () => {
+    const r = check('9'.repeat(5000), DEFAULT_MAX_AGE_SEC + 30)
+    expect(r.stale).toBe(true)
+    expect(r.note).toContain('nem szam')
+    expect(r.note).not.toContain('Traceback')
+    expect(quotaMaxAgeSec('9'.repeat(5000))).toBe(DEFAULT_MAX_AGE_SEC)
   })
 })

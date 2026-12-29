@@ -27,6 +27,9 @@ export const DEFAULT_MAX_AGE_SEC = 21600
  */
 export const MAX_AGE_CEILING_SEC = 86400
 
+/** The accepted spelling, character for character MAX_AGE_RX in quota-check.py (why no trim() or \d: the comment there). */
+const QUOTA_MAX_AGE_RX = /^[ \t\n\v\f\r]*([+-]?[0-9]+)?[ \t\n\v\f\r]*$/
+
 let reportedMaxAge: string | null = null
 
 /**
@@ -35,9 +38,10 @@ let reportedMaxAge: string | null = null
  * is refused, the default is used instead, and the log says so. Once per value, because the overview polls.
  */
 export function quotaMaxAgeSec(raw: string | undefined = process.env.QUOTA_MAX_AGE_SEC): number {
-  const text = (raw ?? '').trim()
-  if (text === '') return DEFAULT_MAX_AGE_SEC
-  const value = /^[+-]?\d+$/.test(text) ? Number(text) : NaN
+  const text = raw ?? ''
+  const match = QUOTA_MAX_AGE_RX.exec(text)
+  if (match && match[1] === undefined) return DEFAULT_MAX_AGE_SEC
+  const value = match ? Number(match[1]) : NaN
   if (value > 0 && value <= MAX_AGE_CEILING_SEC) return value
   if (reportedMaxAge !== text) {
     reportedMaxAge = text
