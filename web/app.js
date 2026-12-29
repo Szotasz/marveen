@@ -10603,22 +10603,22 @@ fetch('/api/network-info').then(r => r.ok ? r.json() : {}).then(info => {
 const HEARTBEAT_TEMPLATES = {
   calendar: {
     desc: () => t('tasks.heartbeat.tpl.calendar'),
-    prompt: 'Ellenorizd a naptaramat (list-events a mai napra). Ha van meeting 1 oran belul, szolj Telegramon es 10 perccel a meeting elott is emlekeztetess. Ha nincs kozelgo esemeny, ne irj semmit.',
+    prompt: 'Ellenőrizd a naptáramat (list-events a mai napra). Ha van meeting 1 órán belül, szólj Telegramon, és 10 perccel a meeting előtt is emlékeztess. Ha nincs közelgő esemény, ne írj semmit.',
     schedule: '*/15 * * * *',
   },
   email: {
     desc: () => t('tasks.heartbeat.tpl.email'),
-    prompt: 'Ellenorizd az emailjeimet (search_emails newer_than:1h). Ha surgos vagy fontos levelet talalsz (pl. ugyfeltol, fonokotol, fizetessel kapcsolatos), szolj Telegramon. Ha csak promo/newsletter, ne irj semmit.',
+    prompt: 'Ellenőrizd az emailjeimet (search_emails newer_than:1h). Ha sürgős vagy fontos levelet találsz (pl. ügyféltől, főnökömtől, fizetéssel kapcsolatos), szólj Telegramon. Ha csak promo/newsletter, ne írj semmit.',
     schedule: '*/30 * * * *',
   },
   kanban: {
     desc: () => t('tasks.heartbeat.tpl.kanban'),
-    prompt: () => `Ellenorizd a kanban tablat (curl -s http://localhost:${__serverPort}/api/kanban). Ha van olyan kartya aminek ma jar le a hatrideje vagy urgent prioritasu es meg nincs done, szolj Telegramon. Ha minden rendben, ne irj semmit.`,
+    prompt: () => `Ellenőrizd a kanban táblát (curl -s http://localhost:${__serverPort}/api/kanban). Ha van olyan kártya, aminek ma jár le a határideje, vagy urgent prioritású és még nincs done, szólj Telegramon. Ha minden rendben, ne írj semmit.`,
     schedule: '0 */2 * * *',
   },
   full: {
     desc: () => t('tasks.heartbeat.tpl.full'),
-    prompt: 'Ellenorizd: 1) Naptar - van-e meeting 1 oran belul? 2) Email - jott-e surgos level az elmult oraban? 3) Kanban - van-e mai hataridovel kartya? Ha BARMIT talalsz ami fontos, szolj Telegramon tomoren. Ha minden csendes, ne irj semmit.',
+    prompt: 'Ellenőrizd: 1) Naptár - van-e meeting 1 órán belül? 2) Email - jött-e sürgős levél az elmúlt órában? 3) Kanban - van-e mai határidővel kártya? Ha BÁRMIT találsz, ami fontos, szólj Telegramon tömören. Ha minden csendes, ne írj semmit.',
     schedule: '*/15 * * * *',
   },
 }
@@ -12009,7 +12009,7 @@ function renderMemories(memories) {
         <span class="badge ${badgeClass}">${tierBadge}</span>
         <span class="mem-agent-badge">${escapeHtml(agentLabel)}</span>
         <span class="mem-date">${escapeHtml(mem.created_label || '')}</span>
-        ${typeof mem.salience === 'number' ? `<span class="mem-salience" title="Relevancia ertek">S: ${mem.salience.toFixed(2)}</span>` : ''}
+        ${typeof mem.salience === 'number' ? `<span class="mem-salience" title="Relevancia érték">S: ${mem.salience.toFixed(2)}</span>` : ''}
         ${memUseChip(mem)}
         ${isStaleHot ? `<span class="mem-stale-badge" title="${escapeHtml(t('memories.stale.age_title'))}">${escapeHtml(t('memories.stale.age', { days: ageDays }))}</span>` : ''}
       </div>
@@ -13772,7 +13772,7 @@ function renderOssRow(e) {
           }
           if (vaultAllOk) {
             status.className = 'github-repo-status success'
-            status.textContent = 'Telepitve, kulcsok mentve a Vault-ba!'
+            status.textContent = t('connectors.installed_keys_saved')
           } else {
             status.className = 'github-repo-status error'
             status.textContent = t('connectors.env_modal.partial_save')
@@ -13780,11 +13780,11 @@ function renderOssRow(e) {
           loadVault()
         } else {
           status.className = 'github-repo-status success'
-          status.textContent = 'Telepitve (kulcsok kihagyva)'
+          status.textContent = t('connectors.installed_keys_skipped')
         }
       } else {
         status.className = 'github-repo-status success'
-        status.textContent = 'Telepitve!'
+        status.textContent = t('connectors.installed')
       }
       input.value = ''
       loadGitHubRepos()
@@ -13883,7 +13883,7 @@ function showEnvVarModal(envVars) {
     for (const v of envVars) {
       const row = document.createElement('div')
       row.className = 'env-var-row'
-      row.innerHTML = `<label class="env-var-label">${escapeHtml(v)}</label><input type="password" class="input env-var-input" data-key="${escapeHtml(v)}" placeholder="Ertek...">`
+      row.innerHTML = `<label class="env-var-label">${escapeHtml(v)}</label><input type="password" class="input env-var-input" data-key="${escapeHtml(v)}" aria-label="${escapeHtml(v)}" placeholder="${escapeHtml(t('connectors.env_modal.value_ph'))}">`
       fields.appendChild(row)
     }
     modal.hidden = false
@@ -15489,7 +15489,7 @@ async function openConnectorDetail(connector) {
         <span class="meta-label">Hatokor</span>
         <span class="meta-value">${escapeHtml(detail.scope || '-')}</span>
       </div>
-      ${detail.type ? `<div class="connector-detail-row"><span class="meta-label">Tipus</span><span class="meta-value">${escapeHtml(detail.type)}</span></div>` : ''}
+      ${detail.type ? `<div class="connector-detail-row"><span class="meta-label">Típus</span><span class="meta-value">${escapeHtml(detail.type)}</span></div>` : ''}
       ${detail.command ? `<div class="connector-detail-row"><span class="meta-label">Parancs</span><span class="meta-value" style="font-family:monospace;font-size:12px">${escapeHtml(detail.command)} ${escapeHtml(detail.args || '')}</span></div>` : ''}
       ${Object.keys(detail.env || {}).length ? `<div class="connector-detail-row"><span class="meta-label">Env</span><span class="meta-value" style="font-family:monospace;font-size:11px">${Object.entries(detail.env).map(([k,v]) => `${escapeHtml(k)}=${escapeHtml(String(v))}`).join(', ')}</span></div>` : ''}
     `
@@ -16029,7 +16029,7 @@ async function loadStatus() {
     }
   } catch (err) {
     overallEl.className = 'status-overall unknown'
-    overallEl.textContent = 'Nem sikerult betolteni a statuszt'
+    overallEl.textContent = t('status.load_error')
   }
 }
 

@@ -812,7 +812,7 @@
           <input type="text" id="memSearchInput" class="mem-search" placeholder="Keresés az emlékekben..." data-i18n-placeholder="memories.search_placeholder">
         </div>
         <select class="mem-search-mode" id="memSearchMode">
-          <option value="hybrid" data-i18n="memories.filter.hybrid">Hibrid kereses</option>
+          <option value="hybrid" data-i18n="memories.filter.hybrid">Hibrid keresés</option>
           <option value="fts" data-i18n="memories.filter.fts">Kulcsszavas</option>
         </select>
         <select class="mem-agent-filter" id="memAgentFilter">
@@ -825,8 +825,8 @@
         <button class="mem-tab" data-tier="warm">&#127777;&#65039; Warm</button>
         <button class="mem-tab" data-tier="cold">&#10052;&#65039; Cold</button>
         <button class="mem-tab" data-tier="shared">&#128279; Shared</button>
-        <button class="mem-tab" data-tier="graph">&#128376;&#65039; Graf</button>
-        <button class="mem-tab" data-tier="log">&#128203; Naplo</button>
+        <button class="mem-tab" data-tier="graph" data-i18n="memories.tab.graph">&#128376;&#65039; Gráf</button>
+        <button class="mem-tab" data-tier="log" data-i18n="memories.tab.log">&#128203; Napló</button>
       </div>
 
       <!-- Memory list (for hot/warm/cold/shared) -->
@@ -850,13 +850,13 @@
       <!-- Daily log view -->
       <div class="mem-log-view" id="memLogView" hidden>
         <div class="log-date-nav">
-          <button class="btn-icon" id="logPrevDate" title="Elozo nap">&lt;</button>
+          <button class="btn-icon" id="logPrevDate" title="Előző nap" data-i18n-title="memories.log_prev">&lt;</button>
           <span class="log-current-date" id="logCurrentDate"></span>
-          <button class="btn-icon" id="logNextDate" title="Kovetkezo nap">&gt;</button>
+          <button class="btn-icon" id="logNextDate" title="Következő nap" data-i18n-title="memories.log_next">&gt;</button>
         </div>
         <div class="log-entries" id="logEntries"></div>
         <div class="log-empty" id="logEmpty" hidden>
-          <p data-i18n="memories.log_empty">Nincs naplobejegyzes ezen a napon</p>
+          <p data-i18n="memories.log_empty">Nincs naplóbejegyzés ezen a napon</p>
         </div>
       </div>
     </div>
@@ -888,7 +888,7 @@
         <select id="recallAgent" class="recall-agent-filter">
           <option value="" data-i18n="recall.filter.all_agents">Minden ágens</option>
         </select>
-        <button class="btn-icon" id="recallSortToggle" title="Csökkeno sorrend (legujabb elol)" data-i18n-title="recall.sort.desc">&#8595;</button>
+        <button class="btn-icon" id="recallSortToggle" title="Csökkenő sorrend (legújabb elöl)" data-i18n-title="recall.sort.desc">&#8595;</button>
         <button class="btn-primary btn-compact" id="recallBtn" data-i18n="recall.btn.search">Keresés</button>
       </div>
       <div class="recall-summary" id="recallSummary"></div>
@@ -1108,7 +1108,7 @@
       <div class="modal-overlay" id="envVarModal" hidden>
         <div class="modal-content">
           <div class="modal-header">
-            <h3>API kulcsok megadasa</h3>
+            <h3 data-i18n="connectors.env_modal.title">API kulcsok megadása</h3>
             <button class="modal-close" id="envVarModalClose">&times;</button>
           </div>
           <div class="modal-body">
@@ -1116,8 +1116,8 @@
             <div id="envVarFields"></div>
           </div>
           <div class="modal-footer">
-            <button class="btn-secondary" id="envVarSkipBtn">Kihagyas</button>
-            <button class="btn-primary" id="envVarSaveBtn" data-i18n="connectors.env_modal.save_btn">Mentés és telepítés</button>
+            <button class="btn-secondary btn-compact" id="envVarSkipBtn" data-i18n="connectors.env_modal.skip_btn">Kihagyás</button>
+            <button class="btn-primary btn-compact" id="envVarSaveBtn" data-i18n="connectors.env_modal.save_btn">Mentés és telepítés</button>
           </div>
         </div>
       </div>
@@ -3380,12 +3380,8 @@
           </div>
           <div id="chNotConnected">
             <div class="tg-instructions" id="chSetupInstructions">
-              <h4 id="chSetupTitle">Telegram bot bekotese</h4>
-              <ol id="chSetupSteps">
-                <li>Nyisd meg a <strong>@BotFather</strong>-t a Telegramban</li>
-                <li>Hozz letre egy uj botot a <code>/newbot</code> paranccsal</li>
-                <li>Masold be az API tokent ide</li>
-              </ol>
+              <h4 id="chSetupTitle" data-i18n="channel.setup.tg_title">Telegram bot bekötése</h4>
+              <ol id="chSetupSteps" data-i18n-html="channel.setup.tg_steps"><li>Nyisd meg a <strong>@BotFather</strong>-t a Telegramban</li><li>Hozz létre egy új botot a <code>/newbot</code> paranccsal</li><li>Másold be az API tokent ide</li></ol>
             </div>
             <div class="form-group" id="chTokenGroup">
               <label for="chTokenInput" id="chTokenLabel">Bot API Token</label>
@@ -3742,7 +3738,7 @@
   <div class="modal-overlay" id="memModalOverlay">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <h2 id="memModalTitle">Uj emlek</h2>
+        <h2 id="memModalTitle" data-i18n="memories.modal.title_new">Új emlék</h2>
         <button class="modal-close" id="memModalClose">&times;</button>
       </div>
       <div class="modal-body">
@@ -3754,7 +3750,7 @@
           <div class="form-group form-half">
             <label for="memTier" data-i18n="memories.modal.tier_label">Tier</label>
             <select id="memTier">
-              <option value="hot" data-i18n="memories.tier.hot">&#128293; Hot (aktiv)</option>
+              <option value="hot" data-i18n="memories.tier.hot">&#128293; Hot (aktív)</option>
               <option value="warm" selected data-i18n="memories.tier.warm">&#127777;&#65039; Warm (stabil)</option>
               <option value="cold" data-i18n="memories.tier.cold">&#10052;&#65039; Cold (archiv)</option>
               <option value="shared" data-i18n="memories.tier.shared">&#128279; Shared (megosztott)</option>
@@ -3766,8 +3762,8 @@
           <textarea id="memContent" rows="5" placeholder="Mit kell megjegyezni..."></textarea>
         </div>
         <div class="form-group">
-          <label for="memKeywords">Kulcsszavak <span class="hint">(vesszoval elvalasztva, keresest segiti)</span></label>
-          <input type="text" id="memKeywords" placeholder="pl. marketing, kampany, ROI" data-i18n-placeholder="memories.form.keywords_ph">
+          <label for="memKeywords">Kulcsszavak <span class="hint" data-i18n="memories.form.keywords_hint">(vesszővel elválasztva, keresést segíti)</span></label>
+          <input type="text" id="memKeywords" placeholder="pl. marketing, kampány, ROI" data-i18n-placeholder="memories.form.keywords_ph">
         </div>
         <input type="hidden" id="memEditId">
         <button class="btn-primary" id="saveMemBtn" data-i18n="common.btn.save">Mentés</button>
@@ -3918,7 +3914,7 @@
   <div class="modal-overlay" id="skillDetailOverlay">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <h2 id="skillDetailTitle">Skill reszletek</h2>
+        <h2 id="skillDetailTitle">Skill</h2>
         <div style="display:flex;gap:8px;align-items:center">
           <button class="btn-secondary btn-compact" id="skillDetailEditBtn" data-i18n="skills.btn.edit">Szerkesztés</button>
           <button class="modal-close" id="skillDetailClose">&times;</button>
