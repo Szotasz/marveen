@@ -100,6 +100,8 @@ function siteA(): Server {
           res.end(html('Password', `<form action="/login-company" method="post"><input type="hidden" name="u" value="${USER}"><input name="c" id="company"><input type="password" name="p"><button>Go</button></form>`))
           return
         }
+        // VAULTFIELDWAIT1211: the password view of a two-step login renders well after its load.
+        if (url.pathname === '/two-step-late-user') { res.end(html('Password', `<div id="box"></div><script>setTimeout(function () { document.getElementById('box').innerHTML = '<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>' }, 4000)</script>`)); return }
         if (url.pathname === '/two-step-user') { res.end(html('Password', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
         // A Microsoft-style post-password approval screen: no password field, no OTP input, only text telling the owner
         // to approve on the phone. Must read as a second factor (tab kept open), not as a finished login.
@@ -128,6 +130,10 @@ function siteA(): Server {
     if (url.pathname === '/login') { res.end(html('Login', form('/login'))); return }
     // A form with a password field only (ISSUE3756WEBLOGIN1222): there is no username field to find.
     if (url.pathname === '/password-only') { res.end(html('Login', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
+    // VAULTFIELDWAIT1211: a widget that renders the login form 4 s after the load (longer than the settle), as Ingram's
+    // Okta widget does.
+    if (url.pathname === '/late-form') { res.end(html('Login', `<div id="box">Loading</div><script>setTimeout(function () { document.getElementById('box').innerHTML = ${JSON.stringify(form('/login'))} }, 4000)</script>`)); return }
+    if (url.pathname === '/two-step-late') { res.end(html('User', '<form action="/two-step-late-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     if (url.pathname === '/login-2fa-page') { res.end(html('Login', form('/login-2fa'))); return }
     if (url.pathname === '/captcha') { res.end(html('Login', form('/login-captcha'))); return }
     if (url.pathname === '/keep') { res.end(html('Login', form('/login-keep', '<label><input type="checkbox" name="k"> Keep me signed in</label>'))); return }
@@ -484,6 +490,18 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     posts.length = 0
     expect(await run('/two-step')).toEqual({ outcome: 'success', submitted: true })
     expect(posts.map((p) => p.path)).toEqual(['/two-step-user', '/login'])
+  }, 60_000)
+
+  it('a login form that renders seconds after the load: waited for, filled, success (VAULTFIELDWAIT1211)', async () => {
+    posts.length = 0
+    expect(await run('/late-form')).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.filter((p) => p.path === '/login' && p.body.includes(SECRET))).toHaveLength(1)
+  }, 60_000)
+
+  it('a two-step login whose password view renders seconds late: waited for, success (VAULTFIELDWAIT1211)', async () => {
+    posts.length = 0
+    expect(await run('/two-step-late')).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.map((p) => p.path)).toEqual(['/two-step-late-user', '/login'])
   }, 60_000)
 
   it('a two-step login whose second view has no password field: no-form, and the username step is not a submit', async () => {
