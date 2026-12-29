@@ -8817,6 +8817,26 @@ body {
 .mem-stale-banner button { margin-left: auto; }
 /* display:flex above would beat the hidden attribute: an empty red strip on every other tab. */
 .mem-stale-banner[hidden] { display: none; }
+
+/* === One font, one corner radius and even spacing for the controls === */
+:where(button, input, select, textarea) { font-family: inherit; }
+.view-btn, .naplo-tab, .naplo-date, .naplo-search, .skills-search, .skills-filter-btn, .skills-cat-btn, .connector-tab, .vault-search { font-family: inherit; }
+.naplo-date, .naplo-search, .vault-search, .btn-danger, .settings-color-input, .kanban-add-btn,
+#kanbanBoardFilters :is(input, select, button), #archivedProject, #tuSearchInput, #notesPage .input { border-radius: var(--radius-sm) !important; }
+.btn-compact { justify-content: center; }
+.naplo-tab { border-radius: var(--radius-sm); }
+.settings-group-actions { margin-top: 12px; }
+#federationPeers { margin-top: 12px; }
+#tokenUsagePage :is(.overview-stats, .overview-card) { margin-bottom: 20px !important; }
+@media (max-width: 768px) {
+  .page-header { margin-bottom: 20px; }
+  .page-header-row { gap: 12px; }
+  .page-header > .info-box { margin-bottom: 0; }
+  .fleet-cards { grid-template-columns: minmax(0, 1fr); }
+  .connector-stats, .overview-stats, .skills-stats, .mem-stats, .vault-stats { gap: 8px; margin-bottom: 20px; }
+  .connector-scope-grid, .connector-builtin-grid { gap: 8px; margin-bottom: 8px; }
+}
+
 /* Card f9242cd3 (#571): the FELULIRJA chain. */
 .mem-chain { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
 .mem-chain-chip {
