@@ -8584,6 +8584,22 @@ body {
 .kanban-agent-live-warn { color: #b45309; }
 .kanban-agent-live-bad { color: #b91c1c; font-weight: 600; }
 .kanban-card[data-agent-live="bad"] { box-shadow: inset 3px 0 0 #dc2626; }
+
+/* === Dialogs: the end is reachable on every screen, long names wrap, and the labels are readable === */
+.modal-content { max-height: 90vh; overflow-y: auto; background: var(--bg-modal); }
+.modal-footer { flex-wrap: wrap; }
+#scheduleRunHistoryBody { overflow-x: auto; }
+.conversation-empty { opacity: 1; color: var(--text-muted); }
+.modal .tg-allowed-kind { color: var(--text); }
+.modal .skill-item-badge { color: color-mix(in srgb, var(--info) 65%, var(--text)); }
+[data-theme="dark"] :is(.comment-author, .skill-detail-rendered :not(pre) > code) { color: color-mix(in srgb, var(--accent) 80%, #fff); }
+[data-theme="dark"] :is(.recall-badge-agent, .catalog-install-btn.install) { color: #1a1a19; }
+.modal .skill-item-name, .modal .skill-item-desc { min-width: 0; overflow-wrap: anywhere; }
+/* Small gaps on the CLI tools, Updates and Settings pages. */
+#cliToolMeta:empty { display: none; }
+.updates-commits > h2, .updates-commits > h3 { margin-bottom: 12px; }
+@media (min-width: 769px) { .settings-row { flex-wrap: wrap; } }
+
 /* Evidence on done: the closing agent said what it checked. Neutral colour on
    purpose: the agent writes this itself, so the chip must not read as a check. */
 .kanban-card-evidence {
