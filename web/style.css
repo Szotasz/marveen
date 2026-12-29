@@ -5695,6 +5695,23 @@ a.oss-inv-name:hover { text-decoration: underline; }
   gap: 10px;
 }
 
+.page-header-row > div:last-child { flex-wrap: wrap; }
+.page-header-row + .info-box { margin-top: 16px; }
+@media (max-width: 768px) {
+  .vault-secrets-header { margin-top: 20px; }
+  .vault-empty { padding-top: 24px; padding-bottom: 24px; }
+}
+@media (max-width: 1100px) {
+  .vault-stats { display: grid; grid-template-columns: 1fr 1fr; }
+  /* SSH tables: no header when empty, the cells of a row stacked */
+  #sshTableView:has(tbody:empty), #sshKeysView:has(tbody:empty) { display: none; }
+  #sshTableView thead, #sshKeysView thead { display: none; }
+  #sshTableView .ssh-table, #sshKeysView .ssh-table { display: block; }
+  #sshTableView tbody, #sshKeysView tbody, #sshTableView tr, #sshKeysView tr { display: block; }
+  #sshTableView tr, #sshKeysView tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  #sshTableView td, #sshKeysView td { display: block; border: 0; padding: 3px 14px; overflow-wrap: anywhere; }
+}
+
 /* === Connector Tabs === */
 .connector-tabs {
   display: flex;
