@@ -2934,6 +2934,28 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .form-group textarea { resize: vertical; }
 
+/* === Dialogs do not jump: the scrollbar keeps its place, and the agent dialog has the same height on every tab === */
+html { scrollbar-gutter: stable; }
+.modal > .modal-header { position: sticky; top: 0; z-index: 3; background: var(--bg-modal); }
+.modal.modal-agent-detail { height: min(90vh, 900px); scrollbar-gutter: stable; }
+.toast:not(.visible) { visibility: hidden; transition: transform 0.3s ease, visibility 0s 0.3s; }
+.modal .form-group > .btn-compact, .modal .codex-sandbox-pick > .btn-compact { margin-top: 10px; }
+.modal .form-group > .btn-compact + .btn-compact { margin-left: 4px !important; }
+#exportAgentBtn { margin-right: 8px; }
+.skill-tab-btn + .skill-tab-btn { margin-left: 8px; }
+.modal .form-half { min-width: 0; }
+@media (max-width: 768px) {
+  .modal.modal-agent-detail { height: 92vh; height: 92dvh; }
+  #agentTabNav { flex-wrap: wrap; gap: 6px; padding: 12px 0 !important; overflow: visible; }
+  #agentTabNav .tab-btn { flex: 1 1 auto; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  #agentTabNav .tab-btn.active { border-color: var(--accent); background: var(--accent-soft); }
+  .modal .form-row { flex-wrap: wrap; }
+  .modal .form-half { flex: 1 1 100%; }
+  .tg-connected-actions { flex-wrap: wrap; }
+  .tg-connected-actions > button { flex: 1 1 40%; margin: 0; }
+  .modal select { min-width: 0; max-width: 100%; }
+}
+
 /* === Buttons === */
 .btn-primary {
   width: 100%;
