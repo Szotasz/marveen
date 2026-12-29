@@ -1870,6 +1870,8 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   flex-shrink: 0;
 }
 
+[data-kbd-card]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
 /* === Agent Grid === */
 .agents-grid {
   display: grid;
