@@ -24467,6 +24467,8 @@ function tuGetTimeRange() {
 }
 
 async function loadTokenUsage() {
+  // the Codex generation of this load, taken before the first await (see loadTuCodexLimits)
+  const codexGen = tuCodexGen
   const { from, to } = tuGetTimeRange()
   const agent = tuSelectedAgent
 
@@ -24505,7 +24507,7 @@ async function loadTokenUsage() {
   const timeline = await tlRes.json()
   renderTuTimeline(timeline, agent)
   renderTuBudgetCards()
-  loadTuCodexLimits()
+  loadTuCodexLimits({ gen: codexGen })
 
   tuDetailSearch = ''
   const searchEl = document.getElementById('tuSearchInput')
@@ -25003,34 +25005,52 @@ function renderTuBudgetCards() {
   })
 }
 
-// the rollout reading on page load; the live check only from an explicit collect click (opts.live).
-// The collect click runs the live read beside the collect, and the collect's reload also asks for the rollout
-// reading. Once a live result is on the card, a rollout reading that arrives later (in either order) is dropped.
-let tuCodexLiveShown = false
-async function loadTuCodexLimits(opts = {}) {
+// The Codex card. The rollout reading on page load; the live check only from a Collect click (opts.live).
+// Cards are kept per agent and merged by readAt: a newer reading replaces the shown one, and at the same readAt
+// only a live attempt's outcome (a liveError line) does, so a plain reload never drops a failed live line.
+// A whole live failure keeps the cards and sets the note; the note stays until the next live outcome.
+// tuCodexGen is bumped by each Collect click. A load that started under an older generation changes nothing.
+let tuCodexGen = 0
+const tuCodexCards = new Map()
+let tuCodexNote = ''
+
+function renderTuCodex() {
   const section = document.getElementById('tuCodexSection')
   const el = document.getElementById('tuCodexCards')
   if (!section || !el) return
+  const cards = [...tuCodexCards.values()]
+  section.hidden = !cards.length && !tuCodexNote
+  el.innerHTML = cards.map(renderTuCodexCard).join('')
   const note = document.getElementById('tuCodexNote')
-  if (opts.live) tuCodexLiveShown = false
+  if (note) note.textContent = tuCodexNote
+}
+
+function mergeTuCodexCards(data) {
+  for (const a of data) {
+    const cur = tuCodexCards.get(a.agent)
+    if (!cur || a.readAt > cur.readAt || (a.readAt === cur.readAt && a.liveError)) tuCodexCards.set(a.agent, a)
+  }
+}
+
+// opts.gen: the generation captured by the caller before its first await (loadTokenUsage passes its own).
+async function loadTuCodexLimits(opts = {}) {
+  const gen = opts.gen ?? tuCodexGen
+  if (!document.getElementById('tuCodexSection')) return
   try {
     const res = opts.live
       ? await fetch('/api/token-usage/codex-limits', { method: 'POST', cache: 'no-store' })
       : await fetch('/api/token-usage/codex-limits', { cache: 'no-store' })
     if (!res.ok) throw new Error('codex limits ' + res.status)
     const data = await res.json()
-    if (!opts.live && tuCodexLiveShown) return
-    if (opts.live) tuCodexLiveShown = true
-    section.hidden = !data.length
-    el.innerHTML = data.map(renderTuCodexCard).join('')
-    if (note) note.textContent = opts.live && data.some((a) => a.liveError) ? t('tokenUsage.codex_live_partial') : ''
+    if (gen !== tuCodexGen) return
+    mergeTuCodexCards(data)
+    if (opts.live) tuCodexNote = data.some((a) => a.liveError) ? t('tokenUsage.codex_live_partial') : ''
+    renderTuCodex()
   } catch {
-    if (opts.live) {
-      // a failed live read keeps what is on the page: it only says so
-      if (note) note.textContent = t('tokenUsage.codex_live_failed')
-    } else if (!tuCodexLiveShown) {
-      section.hidden = true
-    }
+    if (gen !== tuCodexGen) return
+    // a failed live read keeps the cards and says so; a failed plain read changes nothing that is shown
+    if (opts.live) tuCodexNote = t('tokenUsage.codex_live_failed')
+    renderTuCodex()
   }
 }
 
@@ -25192,7 +25212,9 @@ document.getElementById('tuCollectBtn')?.addEventListener('click', async () => {
   btn.textContent = t('tokenUsage.collect_btn.collecting')
   // The live Codex quota read runs beside the collect. It never throws (loadTuCodexLimits shows its own failure
   // on the card), so a failed live read cannot change the collect result shown on the button.
-  const live = loadTuCodexLimits({ live: true }).catch(() => {})
+  // A new click starts a new Codex generation: loads started before it may no longer change the card.
+  tuCodexGen += 1
+  const live = loadTuCodexLimits({ live: true, gen: tuCodexGen }).catch(() => {})
   try {
     const res = await fetch('/api/token-usage/collect', { method: 'POST' }).then(r => r.json())
     btn.textContent = t('tokenUsage.collect_done', { n: res.inserted || 0 })

@@ -22,23 +22,24 @@ describe('the Codex section of the Token Monitor', () => {
   it('page load and polling call the rollout reading only; the live call is the collect handler', () => {
     const calls = (APP.match(/loadTuCodexLimits\([^)]*\)/g) ?? []).filter((c) => c !== 'loadTuCodexLimits(opts = {})')
     expect(calls.length).toBeGreaterThan(0)
+    // the page load passes the generation captured by loadTokenUsage; only the collect click passes live
     for (const c of calls) {
-      if (c === 'loadTuCodexLimits()') continue
-      expect(c).toBe('loadTuCodexLimits({ live: true })')
+      if (c === 'loadTuCodexLimits()' || c === 'loadTuCodexLimits({ gen: codexGen })') continue
+      expect(c).toBe('loadTuCodexLimits({ live: true, gen: tuCodexGen })')
     }
-    const live = APP.match(/loadTuCodexLimits\(\{ live: true \}\)/g) ?? []
+    const live = APP.match(/loadTuCodexLimits\(\{ live: true, gen: tuCodexGen \}\)/g) ?? []
     expect(live).toHaveLength(1)
     // the one live call sits inside the collect handler
     const collect = APP.match(/getElementById\('tuCollectBtn'\)\?\.addEventListener\('click'[\s\S]*?\n\}\)\n/)
     if (!collect) throw new Error('collect handler not found')
-    expect(collect[0]).toContain('loadTuCodexLimits({ live: true })')
+    expect(collect[0]).toContain('loadTuCodexLimits({ live: true, gen: tuCodexGen })')
     expect(collect[0]).toContain("fetch('/api/token-usage/collect'")
   })
 
   it('a failed live read cannot fail the collect: the live promise is caught and collect has its own try', () => {
     const collect = APP.match(/getElementById\('tuCollectBtn'\)\?\.addEventListener\('click'[\s\S]*?\n\}\)\n/)
     if (!collect) throw new Error('collect handler not found')
-    expect(collect[0]).toMatch(/const live = loadTuCodexLimits\(\{ live: true \}\)\.catch\(\(\) => \{\}\)/)
+    expect(collect[0]).toMatch(/const live = loadTuCodexLimits\(\{ live: true, gen: tuCodexGen \}\)\.catch\(\(\) => \{\}\)/)
     expect(collect[0]).toMatch(/try \{[\s\S]*?collect_done[\s\S]*?\} catch \{[\s\S]*?collect_error/)
     expect(collect[0]).toContain('await live')
   })
