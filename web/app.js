@@ -4196,6 +4196,7 @@ function openModal(overlay) {
   // What the fields held when the modal opened (an edit modal is filled before this), so closing it
   // asks only about real changes, not about text it was opened with.
   overlay._openValues = new Map(unsavedInputFields(overlay).map(f => [f, f.value]))
+  if (overlay._save) overlay._openChoices = new Map(unsavedChoiceFields(overlay).map(f => [f, unsavedFieldValue(f)]))
 }
 function closeModal(overlay) {
   overlay.classList.remove('active')
@@ -4212,14 +4213,18 @@ function closeModal(overlay) {
 // reported 2026-08-19: a full card description was lost by clicking outside the "Új kártya" modal).
 // An edit modal (a card, a memory, a schedule) opens filled; it used to ask "unsaved text" on every
 // close, also when nothing had been changed.
+// UNSAVEDALL1229: a form with one save of its own (wireOverlaySave) that was opened filled, so to edit something, also
+// asks about a text that was deleted and about its lists, checkboxes, times and numbers. In a new form these alone do
+// not ask: nothing was written into it yet.
 function overlayHasUnsavedInput(overlay) {
   const opened = overlay._openValues
+  const editing = !!overlay._save && !!opened && [...opened.values()].some(v => v.trim())
+  const editable = f => f.offsetParent !== null && !f.readOnly && !f.disabled
   for (const f of unsavedInputFields(overlay)) {
-    if (f.offsetParent === null || f.readOnly || f.disabled || !f.value || !f.value.trim()) continue
-    if (opened && opened.get(f) === f.value) continue
-    return true
+    if (!editable(f) || (opened && opened.get(f) === f.value)) continue
+    if (f.value.trim() || (editing && (opened.get(f) || '').trim())) return true
   }
-  return false
+  return editing && unsavedChoiceFields(overlay).some(f => editable(f) && overlay._openChoices.get(f) !== unsavedFieldValue(f))
 }
 
 // The text fields whose content a close could lose.
@@ -4227,6 +4232,15 @@ function unsavedInputFields(overlay) {
   return [...overlay.querySelectorAll(
     'input[type="text"]:not([list]), input[type="date"], input[type="email"], input[type="url"], textarea',
   )]
+}
+
+// The other fields of a form: what is chosen, not written. A text field with suggestions (the card's project) is here
+// too, so a new form with only that filled in keeps closing at once.
+function unsavedChoiceFields(overlay) {
+  return [...overlay.querySelectorAll('select, input[list], input[type="checkbox"], input[type="time"], input[type="number"]')]
+}
+function unsavedFieldValue(f) {
+  return f.type === 'checkbox' ? String(f.checked) : f.value
 }
 
 // A save that keeps its modal open (the agent's settings): the saved text is what the field now holds
@@ -10663,8 +10677,7 @@ function resetScheduleForm() {
   document.getElementById('schedulePrompt').value = ''
   document.getElementById('scheduleSkipIfBusy').checked = false
   document.getElementById('scheduleForceSend').checked = false
-  document.getElementById('scheduleTargetSession').value = ''
-  for (const id of ['schedulePreCheck', 'schedulePreCheckTimeout']) {
+  for (const id of ['scheduleTargetSession', 'schedulePreCheck', 'schedulePreCheckTimeout']) {
     const el = document.getElementById(id)
     el.value = el.defaultValue = ''
   }
@@ -10791,23 +10804,7 @@ function describeCron(cron) {
 
 function cronToHours(cron) {
   const parts = cron.split(' ')
-  if (parts.length < 5) return []
-  const hour = parts[1]
-
-  if (hour === '*') return Array.from({length: 24}, (_, i) => i)
-  if (hour.includes('/')) {
-    const step = parseInt(hour.split('/')[1])
-    if (isNaN(step) || step <= 0) return []
-    return Array.from({length: 24}, (_, i) => i).filter(h => h % step === 0)
-  }
-  if (hour.includes(',')) return hour.split(',').map(Number).filter(n => !isNaN(n))
-  if (hour.includes('-')) {
-    const [start, end] = hour.split('-').map(Number)
-    if (isNaN(start) || isNaN(end)) return []
-    return Array.from({length: end - start + 1}, (_, i) => start + i)
-  }
-  const h = parseInt(hour)
-  return isNaN(h) ? [] : [h]
+  return parts.length < 5 ? [] : cronFieldValues(parts[1], 23)
 }
 
 function cronToMinute(cron) {
@@ -10845,6 +10842,7 @@ async function loadSchedules() {
     schedules = await schedulesRes.json()
     renderScheduleList(schedules)
     if (currentScheduleView === 'timeline') renderTimeline(schedules)
+    if (currentScheduleView === 'week') renderWeekView(schedules)
     loadPendingRetries()
   } catch (err) {
     console.error('Ütemezés betöltés hiba:', err)
@@ -11267,6 +11265,21 @@ function cronMatchesDay(cron, dayOfWeek) {
   return parseInt(dow) === dayOfWeek || (dayOfWeek === 0 && dow === '7')
 }
 
+// Start times of a task within one day, or null when it runs more than 4 times: those have no useful place on the time axis.
+function weekViewRuns(cron) {
+  const minutes = cronFieldValues(cron.split(' ')[0], 59)
+  const runs = cronToHours(cron).flatMap(h => minutes.map(m => ({ h, m })))
+  return runs.length && runs.length <= 4 ? runs : null
+}
+
+// The time text of a task in the list above the day. describeCron() is right for a plain interval ("*/30 * * * *",
+// "0 */2 * * *"); for a range or a list it would name only the first run, so there the cron itself is shown.
+function weekViewListTime(cron) {
+  const [minute, hour] = cron.split(' ')
+  const plainInterval = hour === '*' ? /^(\d+|\*\/\d+)$/.test(minute) : /^\*\/\d+$/.test(hour) && /^\d+$/.test(minute)
+  return plainInterval ? describeCron(cron) : cron
+}
+
 function renderWeekView(data) {
   const grid = document.getElementById('weekGrid')
   grid.innerHTML = ''
@@ -11313,7 +11326,7 @@ function renderWeekView(data) {
     if (tasksForDay.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'week-day-empty'
-      empty.textContent = 'Nincs feladat'
+      empty.textContent = t('tasks.week.empty')
       dayCol.appendChild(empty)
     }
 
@@ -11333,12 +11346,15 @@ function renderWeekView(data) {
 
     // Group tasks by same time slot for side-by-side layout
     const timeSlots = {}
+    const frequent = []
     for (const task of tasksForDay) {
-      const parts = task.schedule.split(' ')
-      const h = parseInt(parts[1]); const m = parseInt(parts[0])
-      const key = `${h}:${m}`
-      if (!timeSlots[key]) timeSlots[key] = []
-      timeSlots[key].push(task)
+      const runs = weekViewRuns(task.schedule)
+      if (!runs) { frequent.push(task); continue }
+      for (const { h, m } of runs) {
+        const key = `${h}:${m}`
+        if (!timeSlots[key]) timeSlots[key] = []
+        timeSlots[key].push(task)
+      }
     }
 
     for (const [key, tasks] of Object.entries(timeSlots)) {
@@ -11377,6 +11393,22 @@ function renderWeekView(data) {
       })
     }
 
+    // Tasks without a place on the time axis go into a list above it
+    if (frequent.length) {
+      const box = document.createElement('details')
+      box.className = 'week-frequent'
+      box.innerHTML = `<summary>${escapeHtml(t('tasks.week.frequent', { n: frequent.length }))}</summary>`
+      for (const task of frequent) {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.className = 'week-frequent-item'
+        item.innerHTML = `<span class="week-task-time">${escapeHtml(weekViewListTime(task.schedule))}</span><span>${escapeHtml(task.description || task.name)}</span>`
+        item.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
+        box.appendChild(item)
+      }
+      dayCol.appendChild(box)
+    }
+
     dayCol.appendChild(tasksDiv)
 
     // Click to expand
@@ -11405,7 +11437,8 @@ function openEditSchedule(task) {
     document.getElementById('scheduleEditName').value = task.name
     document.getElementById('scheduleSkipIfBusy').checked = !!task.skipIfBusy
     document.getElementById('scheduleForceSend').checked = !!task.forceSend
-    document.getElementById('scheduleTargetSession').value = task.targetSession || ''
+    const targetEl = document.getElementById('scheduleTargetSession')
+    targetEl.value = targetEl.defaultValue = task.targetSession || ''
     // edit only: the loaded list carries both fields; defaultValue is what the save compares against
     const preCheckEl = document.getElementById('schedulePreCheck')
     preCheckEl.value = preCheckEl.defaultValue = typeof task.preCheck === 'string' ? task.preCheck : ''
@@ -11549,9 +11582,10 @@ async function saveScheduleFromModal() {
   // Advanced options -- the backend already persists these; expose them here.
   const skipIfBusy = document.getElementById('scheduleSkipIfBusy').checked
   const forceSend = document.getElementById('scheduleForceSend').checked
-  const targetSession = document.getElementById('scheduleTargetSession').value.trim()
   const advanced = { skipIfBusy, forceSend }
-  if (targetSession) advanced.targetSession = targetSession
+  // Sent when it changed; an emptied one as '', which clears it.
+  const targetEl = document.getElementById('scheduleTargetSession')
+  if (targetEl.value.trim() !== targetEl.defaultValue.trim()) advanced.targetSession = targetEl.value.trim()
   // preCheck / preCheckTimeoutSeconds are owner fields (OWNEREXEC1109): sent only when changed, so a plain edit
   // needs no owner session; an emptied field sends null, which clears it. The server makes the owner check.
   const preCheckEl = document.getElementById('schedulePreCheck')
@@ -28194,7 +28228,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         // Show the running display number (#N, card.seq) like the board, not the hex id.
         const seqLabel = card.seq != null ? `#${card.seq}` : `#${card.id}`
         rowLabel.textContent = `${seqLabel} ${card.title}`
-        rowLabel.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        rowLabel.addEventListener('click', () => showCardDetail(card))
 
         const rowTrack = document.createElement('div')
         rowTrack.style.cssText = 'flex:1;position:relative;height:32px;overflow:hidden;'
@@ -28230,7 +28264,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         ].filter(Boolean).join(';')
         bar.title = `${seqLabel} ${card.title}\n${fmtDateShort(new Date(barStartMs))} - ${fmtDateShort(new Date(barEndMs))}`
         bar.textContent = `${seqLabel} ${card.title}`
-        bar.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        bar.addEventListener('click', () => showCardDetail(card))
         rowTrack.appendChild(bar)
         row.appendChild(rowLabel)
         row.appendChild(rowTrack)

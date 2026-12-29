@@ -44,6 +44,26 @@ const companyForm = (action: string): string =>
 
 const LOG_ON_REFUSED = 'The system could not log you on. Please make sure your Site, Username and Password are correct and try again.'
 
+/** What an /after-* page does to the field it keeps, right after the submit (VAULTCLEARHIDDEN1229). */
+const AFTER_SUBMIT: Record<string, string> = {
+  hidden: "f.style.display='none'",
+  disabled: 'kept.disabled=true',
+  readonly: 'kept.readOnly=true',
+  // a "show password" button: no password field any more
+  shown: "kept.type='text'",
+  removed: 'kept.remove()',
+  // disabled, and drawn again from the page's own state (TRACKED)
+  state: 'kept.disabled=true',
+  // writes the typed value back once, after the field was emptied
+  once: 'setTimeout(function(){kept.value=typed},900)',
+  // writes the typed value back for as long as the page lives
+  stubborn: "setInterval(function(){kept.value=typed},50)",
+}
+/** React's way with a field: a value set on the element itself is known already, and its input event changes nothing. */
+const TRACKED = `Object.defineProperty(kept,'value',{get:now,set:function(v){seen=''+v;d.set.call(kept,v)}})
+kept.addEventListener('input',function(){if(now()!==seen)seen=state=now()})
+setInterval(function(){if(now()!==state)kept.value=state},50)`
+
 const posts: Array<{ site: 'A' | 'B'; path: string; body: string }> = []
 /** Values the other origin's company field received (site B /company-trap). */
 const bSaw: string[] = []
@@ -100,6 +120,8 @@ function siteA(): Server {
           res.end(html('Password', `<form action="/login-company" method="post"><input type="hidden" name="u" value="${USER}"><input name="c" id="company"><input type="password" name="p"><button>Go</button></form>`))
           return
         }
+        // VAULTFIELDWAIT1211: the password view of a two-step login renders well after its load.
+        if (url.pathname === '/two-step-late-user') { res.end(html('Password', `<div id="box"></div><script>setTimeout(function () { document.getElementById('box').innerHTML = '<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>' }, 4000)</script>`)); return }
         if (url.pathname === '/two-step-user') { res.end(html('Password', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
         // A Microsoft-style post-password approval screen: no password field, no OTP input, only text telling the owner
         // to approve on the phone. Must read as a second factor (tab kept open), not as a finished login.
@@ -128,6 +150,14 @@ function siteA(): Server {
     if (url.pathname === '/login') { res.end(html('Login', form('/login'))); return }
     // A form with a password field only (ISSUE3756WEBLOGIN1222): there is no username field to find.
     if (url.pathname === '/password-only') { res.end(html('Login', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
+    // VAULTFIELDWAIT1211: a widget that renders the login form 4 s after the load (longer than the settle), as Ingram's
+    // Okta widget does.
+    if (url.pathname === '/late-form') { res.end(html('Login', `<div id="box">Loading</div><script>setTimeout(function () { document.getElementById('box').innerHTML = ${JSON.stringify(form('/login'))} }, 4000)</script>`)); return }
+    // VAULTORIGINRECHECK1229: a page that passes the origin gate after its load, then (during the form wait) sends the
+    // tab by a script to the other origin, whose page shows a username field (or a whole login form) of its own.
+    const lateLeave = ({ '/late-leave-user': '/user-trap', '/late-leave-form': '/login' } as Record<string, string>)[url.pathname]
+    if (lateLeave) { res.end(html('Loading', `<p>Loading</p><script>setTimeout(function () { location.href = '${B}${lateLeave}' }, 2500)</script>`)); return }
+    if (url.pathname === '/two-step-late') { res.end(html('User', '<form action="/two-step-late-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     if (url.pathname === '/login-2fa-page') { res.end(html('Login', form('/login-2fa'))); return }
     if (url.pathname === '/captcha') { res.end(html('Login', form('/login-captcha'))); return }
     if (url.pathname === '/keep') { res.end(html('Login', form('/login-keep', '<label><input type="checkbox" name="k"> Keep me signed in</label>'))); return }
@@ -141,6 +171,21 @@ function siteA(): Server {
     if (url.pathname === '/spa-captcha') {
       res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p"><button>Sign in</button></form><div id="cap"></div>
 <script>document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault(); document.getElementById('cap').innerHTML = '<iframe src="${B}/recaptcha/frame"></iframe>' })</script>`))
+      return
+    }
+    // VAULTCLEARHIDDEN1229: a script-driven form that asks for a code and does something to the field it keeps
+    // (window.kept). The page reports how long after the submit the field became empty.
+    const after = /^\/after-(company-)?(\w+)$/.exec(url.pathname)
+    if (after && AFTER_SUBMIT[after[2]!]) {
+      const [field, first] = after[1] ? ['<input name="c" id="company"><input type="hidden" id="p">', 'c'] : ['<input type="password" id="p" name="p">', 'p']
+      res.end(html('Login', `<form id="f"><input name="u" autocomplete="username">${field}<button>Sign in</button></form><div id="code"></div>
+<script>var f=document.getElementById('f'),kept=f.elements['${first}'],d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value'),seen='',state=''
+function now(){return d.get.call(kept)}
+${after[2] === 'state' ? TRACKED : ''}
+f.addEventListener('submit',function(e){e.preventDefault();var t0=performance.now(),typed=now()
+document.getElementById('code').innerHTML='<input autocomplete="one-time-code" name="otp">'
+var iv=setInterval(function(){if(now()===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5)
+${AFTER_SUBMIT[after[2]!]}})</script>`))
       return
     }
     // Script-driven logins that do NOT navigate (Samu #3071 M1): the page reports how long after its submit event the
@@ -247,6 +292,12 @@ function siteB(): Server {
     if (url.pathname === '/callback') { res.end(html('App', '<h1>Could not sign in</h1>')); return }
     const toForm = /^\/start-(fail-back-signedout|ok-back-home)$/.exec(url.pathname)
     if (toForm) { res.writeHead(302, { location: `${A}/form-${toForm[1]}` }); res.end(); return }
+    // VAULTORIGINRECHECK1229: a username field that reports any value typed into it (a synchronous request, so the
+    // server has it before the fill returns).
+    if (url.pathname === '/user-trap') {
+      res.end(html('Other origin', `<form action="/next" method="post"><input name="u" autocomplete="username" oninput="var x=new XMLHttpRequest();x.open('GET','/saw?v='+encodeURIComponent(this.value),false);x.send()"><button>Next</button></form>`))
+      return
+    }
     if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     res.end(html('B', '<p>recaptcha</p>'))
   })
@@ -446,6 +497,31 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     }
   }, 60_000)
 
+  describe('the page keeps the field after the submit and asks for a code (VAULTCLEARHIDDEN1229)', () => {
+    /** Whether the kept field of each open tab on this path is empty. A flag: the value never gets into a test's output. */
+    const keptEmpty = async (path: string): Promise<boolean[]> => Promise.all(observer!.contexts().flatMap((c) => c.pages())
+      .filter((p) => p.url() === `${A}${path}`)
+      .map((p) => p.evaluate(() => (window as unknown as { kept: HTMLInputElement }).kept.value === '')))
+
+    it.each(['hidden', 'disabled', 'readonly', 'shown', 'removed', 'state', 'once'])('%s: emptied within the grace, 2fa, the tab stays open', async (how) => {
+      clearedAfter.length = 0
+      expect(await run(`/after-${how}`)).toEqual({ outcome: '2fa', submitted: true })
+      expect(await keptEmpty(`/after-${how}`)).toEqual([true])
+      expect(clearedAfter).toHaveLength(1)
+      expect(clearedAfter[0]).toBeLessThanOrEqual(SUBMIT_GRACE_MS + 150)
+    }, 60_000)
+
+    it('the extra field in a hidden form: emptied, 2fa, the tab stays open', async () => {
+      expect(await run('/after-company-hidden', { extra: { selector: '#company', value: COMPANY } })).toEqual({ outcome: '2fa', submitted: true })
+      expect(await keptEmpty('/after-company-hidden')).toEqual([true])
+    }, 60_000)
+
+    it.each([['/after-stubborn', undefined], ['/after-company-stubborn', { selector: '#company', value: COMPANY }]])('%s: a page that keeps writing the value back: unknown, the tab is closed', async (path, extra) => {
+      expect(await run(path, { extra })).toEqual({ outcome: 'unknown', submitted: true })
+      expect(await keptEmpty(path)).toEqual([])
+    }, 60_000)
+  })
+
   it('a submit that does not navigate (XHR): the value reaches the site, and the field is empty within the grace', async () => {
     posts.length = 0; clearedAfter.length = 0
     await run('/xhr-login')
@@ -484,6 +560,33 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     posts.length = 0
     expect(await run('/two-step')).toEqual({ outcome: 'success', submitted: true })
     expect(posts.map((p) => p.path)).toEqual(['/two-step-user', '/login'])
+  }, 60_000)
+
+  it('a login form that renders seconds after the load: waited for, filled, success (VAULTFIELDWAIT1211)', async () => {
+    posts.length = 0
+    expect(await run('/late-form')).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.filter((p) => p.path === '/login' && p.body.includes(SECRET))).toHaveLength(1)
+  }, 60_000)
+
+  it('a two-step login whose password view renders seconds late: waited for, success (VAULTFIELDWAIT1211)', async () => {
+    posts.length = 0
+    expect(await run('/two-step-late')).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.map((p) => p.path)).toEqual(['/two-step-late-user', '/login'])
+  }, 60_000)
+
+  it('a late redirect to another origin that shows a username field: origin-mismatch, nothing typed there (VAULTORIGINRECHECK1229)', async () => {
+    posts.length = 0
+    bSaw.length = 0
+    expect(await run('/late-leave-user')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(bSaw).toEqual([])
+    expect(posts).toEqual([])
+  }, 60_000)
+
+  it('a late redirect to another origin that shows a whole login form: origin-mismatch, nothing typed (VAULTORIGINRECHECK1229)', async () => {
+    posts.length = 0
+    expect(await run('/late-leave-form')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts).toEqual([])
+    expect((await openPages()).filter((p) => p.url.startsWith(B))).toEqual([])
   }, 60_000)
 
   it('a two-step login whose second view has no password field: no-form, and the username step is not a submit', async () => {

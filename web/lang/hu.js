@@ -1129,6 +1129,8 @@ window._i18n.hu = {
   'tasks.cron.dow.0':            'Vasárnap',
   'tasks.cron.dow.7':            'Vasárnap',
   'tasks.cadence.sub_hourly':    'Óránként vagy sűrűbben',
+  'tasks.week.frequent':         'Ezen a napon 4-nél többször futó feladatok ({n})',
+  'tasks.week.empty':            'Nincs feladat',
   'tasks.cadence.daily':         'Naponta',
   'tasks.cadence.weekly':        'Hetente',
   'tasks.cadence.monthly':       'Havonta vagy ritkábban',
