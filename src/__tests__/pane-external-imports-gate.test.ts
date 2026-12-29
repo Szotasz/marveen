@@ -161,6 +161,12 @@ describe('the decision comes from the list in the dialog', () => {
     expect(decide(fixture('shortened-path'), [full])).toBe(false)
   })
 
+  it('a shortened row -> false, also when that very row is on the approved list', () => {
+    const rows = externalImportRowsInPane(fixture('shortened-path'))
+    expect(rows).toHaveLength(1)
+    expect(externalImportsApproved(rows, rows!)).toBe(false)
+  })
+
   it('files the dialog does not show ("+8 imports not shown") -> false, though all fourteen are approved', () => {
     const all = Array.from({ length: 14 }, (_, i) => `${EXT}/m${i + 1}.md`)
     expect(externalImportRowsInPane(fixture('more-than-six'))?.slice(0, 6)).toEqual(all.slice(0, 6))
@@ -178,5 +184,15 @@ describe('the decision comes from the list in the dialog', () => {
   it('an older dialog in the scrollback does not lend its list to the live one', () => {
     const live = fixture('nested')
     expect(externalImportRowsInPane(`${fixture('single')}\n${live}`)).toEqual(externalImportRowsInPane(live))
+  })
+
+  it('nor its cursor: the keys come from the same dialog as the list', () => {
+    // Quoted above with "Yes" highlighted, live below with "No" highlighted. Taking
+    // the first cursor would send a bare Enter, which confirms the live "No".
+    const quoted = fixture('single')
+      .replace('  ❯ No, disable', '    No, disable')
+      .replace('    Yes, allow external imports', '  ❯ Yes, allow external imports')
+    expect(externalImportsAcceptKeys(quoted)).toEqual(['Enter'])
+    expect(externalImportsAcceptKeys(`${quoted}\n${fixture('nested')}`)).toEqual(['Down', 'Enter'])
   })
 })

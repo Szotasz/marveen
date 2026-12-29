@@ -70,6 +70,7 @@ vi.mock('../pane-state.js', async (orig) => ({
   decidePaneErrorAlert: (isError: boolean, prev: object) => ({ alert: isError, next: prev }),
 }))
 
+import { externalImportRowsInPane } from '../pane-state.js'
 import { answerFirstRunGates } from '../web/agent-process.js'
 import { readAgentApprovedExternalImports } from '../web/agent-config.js'
 import { startChannelPluginMonitor } from '../web/channel-monitor.js'
@@ -173,6 +174,13 @@ describe('answerFirstRunGates on the external-imports dialog: everything else pa
     await parks(fixture('shortened-path'))
   })
 
+  it('a row is shortened, and that very row is the approved value', async () => {
+    const row = externalImportRowsInPane(fixture('shortened-path'))![0]
+    expect(row).toContain('…')
+    writeAgent({ approvedExternalImports: [row] })
+    await parks(fixture('shortened-path'))
+  })
+
   it('some files are not shown', async () => {
     writeAgent({ approvedExternalImports: Array.from({ length: 14 }, (_, i) => `${EXT}/m${i + 1}.md`) })
     await parks(fixture('more-than-six'))
@@ -182,6 +190,12 @@ describe('answerFirstRunGates on the external-imports dialog: everything else pa
 describe('readAgentApprovedExternalImports', () => {
   it('keeps absolute, whitespace-free paths only', () => {
     writeAgent({ approvedExternalImports: [` ${RULEBOOK} `, 'docs/a.md', '~/b.md', '/with space/c.md', ''] })
+    expect(readAgentApprovedExternalImports('eddie')).toEqual([RULEBOOK])
+  })
+
+  it('a path copied from the dialog in its shortened form is ignored', () => {
+    const row = externalImportRowsInPane(fixture('shortened-path'))![0]
+    writeAgent({ approvedExternalImports: [row, RULEBOOK] })
     expect(readAgentApprovedExternalImports('eddie')).toEqual([RULEBOOK])
   })
 

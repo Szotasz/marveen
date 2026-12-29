@@ -1316,6 +1316,8 @@ export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme
 const EXTERNAL_IMPORTS_TITLE_RX = /Allow external CLAUDE\.md file imports\?/
 const EXTERNAL_IMPORTS_YES_RX = /Yes, allow external imports/
 const EXTERNAL_IMPORTS_LIST_HEADING = 'External imports:'
+// What the dialog puts in place of the part of a path that does not fit.
+export const EXTERNAL_IMPORTS_SHORTENED = '…'
 
 // The development-channels warning. A worksourceChannel
 // agent is launched with `--dangerously-load-development-channels
@@ -1476,6 +1478,16 @@ export function devChannelsAcceptKeys(pane: string): string[] | null {
   return isTarget(cursorLines[0]) ? ['Enter'] : null
 }
 
+// The lines under the LAST external-imports title: the live dialog. An earlier
+// title is scrollback quoting it. The list and the cursor are both read from
+// here, so the keys always belong to the dialog whose list was approved.
+function externalImportsDialogLines(pane: string): string[] | null {
+  const lines = pane.split('\n')
+  let title = lines.length - 1
+  while (title >= 0 && !EXTERNAL_IMPORTS_TITLE_RX.test(lines[title])) title--
+  return title < 0 ? null : lines.slice(title + 1)
+}
+
 // Keys that select "Yes, allow external imports" on the external CLAUDE.md
 // import consent, cursor-relative, or null -- meaning PARK, send nothing. Same
 // discipline as mcpTrustAcceptKeys: never by number (the option prefixes are
@@ -1483,9 +1495,8 @@ export function devChannelsAcceptKeys(pane: string): string[] | null {
 // row is excluded explicitly so a reworded layout cannot land on it. Whether
 // this agent MAY accept is not decided here -- see externalImportsApproved.
 export function externalImportsAcceptKeys(pane: string): string[] | null {
-  if (!pane || !pane.trim()) return null
-  if (!EXTERNAL_IMPORTS_TITLE_RX.test(pane)) return null
-  const lines = pane.split('\n')
+  const lines = pane ? externalImportsDialogLines(pane) : null
+  if (lines == null) return null
   const cursorIdx = lines.findIndex(l => l.includes(CURSOR_GLYPH))
   if (cursorIdx < 0) return null
   let first = cursorIdx
@@ -1516,17 +1527,14 @@ export function externalImportsAcceptKeys(pane: string): string[] | null {
 //     file (not only `.md` files);
 //   - shortens a path that does not fit the pane ("/srv/a-long…name/CLAUDE.md");
 //   - shows six, then "… +8 imports not shown." and "Yes covers those too, ...".
-// All of those stay in the result as they are, so they fail the comparison.
+// All of those stay in the result as they are; externalImportsApproved refuses
+// them.
 export function externalImportRowsInPane(pane: string): string[] | null {
-  if (!pane) return null
-  const lines = pane.split('\n').map(l => l.trim())
-  // The LAST title: an earlier one is scrollback quoting the dialog.
-  let title = lines.length - 1
-  while (title >= 0 && !EXTERNAL_IMPORTS_TITLE_RX.test(lines[title])) title--
-  if (title < 0) return null
-  const options = lines.findIndex((l, i) => i > title && EXTERNAL_IMPORTS_YES_RX.test(l))
+  const lines = pane ? externalImportsDialogLines(pane)?.map(l => l.trim()) : null
+  if (lines == null) return null
+  const options = lines.findIndex(l => EXTERNAL_IMPORTS_YES_RX.test(l))
   if (options < 0) return null
-  const dialog = lines.slice(title + 1, options)
+  const dialog = lines.slice(0, options)
   const heading = dialog.indexOf(EXTERNAL_IMPORTS_LIST_HEADING)
   if (heading < 0 || dialog.lastIndexOf(EXTERNAL_IMPORTS_LIST_HEADING) !== heading) return null
   const end = dialog.indexOf('', heading + 1)
@@ -1539,14 +1547,16 @@ export function externalImportRowsInPane(pane: string): string[] | null {
 // The dialog's single "Yes" enables EVERY import, so its own list decides: yes
 // only when the list is there, is not empty, and every row is exactly a path
 // the owner approved (approvedExternalImports). An unapproved file, a wrapped
-// or shortened row, a "not shown" row, a missing list -> false: park.
+// row, a "not shown" row, a missing list -> false: park. So does any row with
+// the shortening sign, even when the same text is on the approved list: it does
+// not name one file.
 export function externalImportsApproved(
   rows: readonly string[] | null,
   approved: readonly string[],
 ): boolean {
   if (rows == null || rows.length === 0) return false
   const ok = new Set(approved)
-  return rows.every(r => ok.has(r))
+  return rows.every(r => !r.includes(EXTERNAL_IMPORTS_SHORTENED) && ok.has(r))
 }
 
 export function firstRunAcceptKeys(pane: string): string[] | null {
