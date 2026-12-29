@@ -5710,6 +5710,9 @@ a.oss-inv-name:hover { text-decoration: underline; }
   #sshTableView tbody, #sshKeysView tbody, #sshTableView tr, #sshKeysView tr { display: block; }
   #sshTableView tr, #sshKeysView tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
   #sshTableView td, #sshKeysView td { display: block; border: 0; padding: 3px 14px; overflow-wrap: anywhere; }
+  /* The column name comes from data-label (app.js), as in the approvals table. */
+  #sshTableView td[data-label]::before, #sshKeysView td[data-label]::before { content: attr(data-label) ": "; color: var(--text-muted); font-size: 12px; }
+  #sshTableView td:empty, #sshKeysView td:empty { display: none; }
 }
 
 /* === Connector Tabs === */
