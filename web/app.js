@@ -25004,17 +25004,23 @@ function renderTuBudgetCards() {
 }
 
 // the rollout reading on page load; the live check only from an explicit collect click (opts.live).
+// The collect click runs the live read beside the collect, and the collect's reload also asks for the rollout
+// reading. Once a live result is on the card, a rollout reading that arrives later (in either order) is dropped.
+let tuCodexLiveShown = false
 async function loadTuCodexLimits(opts = {}) {
   const section = document.getElementById('tuCodexSection')
   const el = document.getElementById('tuCodexCards')
   if (!section || !el) return
   const note = document.getElementById('tuCodexNote')
+  if (opts.live) tuCodexLiveShown = false
   try {
     const res = opts.live
       ? await fetch('/api/token-usage/codex-limits', { method: 'POST', cache: 'no-store' })
       : await fetch('/api/token-usage/codex-limits', { cache: 'no-store' })
     if (!res.ok) throw new Error('codex limits ' + res.status)
     const data = await res.json()
+    if (!opts.live && tuCodexLiveShown) return
+    if (opts.live) tuCodexLiveShown = true
     section.hidden = !data.length
     el.innerHTML = data.map(renderTuCodexCard).join('')
     if (note) note.textContent = opts.live && data.some((a) => a.liveError) ? t('tokenUsage.codex_live_partial') : ''
@@ -25022,7 +25028,7 @@ async function loadTuCodexLimits(opts = {}) {
     if (opts.live) {
       // a failed live read keeps what is on the page: it only says so
       if (note) note.textContent = t('tokenUsage.codex_live_failed')
-    } else {
+    } else if (!tuCodexLiveShown) {
       section.hidden = true
     }
   }
