@@ -10677,8 +10677,7 @@ function resetScheduleForm() {
   document.getElementById('schedulePrompt').value = ''
   document.getElementById('scheduleSkipIfBusy').checked = false
   document.getElementById('scheduleForceSend').checked = false
-  document.getElementById('scheduleTargetSession').value = ''
-  for (const id of ['schedulePreCheck', 'schedulePreCheckTimeout']) {
+  for (const id of ['scheduleTargetSession', 'schedulePreCheck', 'schedulePreCheckTimeout']) {
     const el = document.getElementById(id)
     el.value = el.defaultValue = ''
   }
@@ -11396,7 +11395,8 @@ function openEditSchedule(task) {
     document.getElementById('scheduleEditName').value = task.name
     document.getElementById('scheduleSkipIfBusy').checked = !!task.skipIfBusy
     document.getElementById('scheduleForceSend').checked = !!task.forceSend
-    document.getElementById('scheduleTargetSession').value = task.targetSession || ''
+    const targetEl = document.getElementById('scheduleTargetSession')
+    targetEl.value = targetEl.defaultValue = task.targetSession || ''
     // edit only: the loaded list carries both fields; defaultValue is what the save compares against
     const preCheckEl = document.getElementById('schedulePreCheck')
     preCheckEl.value = preCheckEl.defaultValue = typeof task.preCheck === 'string' ? task.preCheck : ''
@@ -11540,9 +11540,10 @@ async function saveScheduleFromModal() {
   // Advanced options -- the backend already persists these; expose them here.
   const skipIfBusy = document.getElementById('scheduleSkipIfBusy').checked
   const forceSend = document.getElementById('scheduleForceSend').checked
-  const targetSession = document.getElementById('scheduleTargetSession').value.trim()
   const advanced = { skipIfBusy, forceSend }
-  if (targetSession) advanced.targetSession = targetSession
+  // Sent when it changed; an emptied one as '', which clears it.
+  const targetEl = document.getElementById('scheduleTargetSession')
+  if (targetEl.value.trim() !== targetEl.defaultValue.trim()) advanced.targetSession = targetEl.value.trim()
   // preCheck / preCheckTimeoutSeconds are owner fields (OWNEREXEC1109): sent only when changed, so a plain edit
   // needs no owner session; an emptied field sends null, which clears it. The server makes the owner check.
   const preCheckEl = document.getElementById('schedulePreCheck')
