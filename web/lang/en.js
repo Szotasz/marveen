@@ -685,6 +685,7 @@ window._i18n.en = {
   'tasks.cron.dow.0':            'Sunday',
   'tasks.cron.dow.7':            'Sunday',
   'tasks.cadence.sub_hourly':    'Hourly or more',
+  'tasks.week.frequent':         'More than 4 runs a day ({n})',
   'tasks.cadence.daily':         'Daily',
   'tasks.cadence.weekly':        'Weekly',
   'tasks.cadence.monthly':       'Monthly or less',

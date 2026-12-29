@@ -10755,6 +10755,21 @@ function parseCronToForm(cron) {
   document.getElementById('scheduleCustomCron').value = cron
 }
 
+// The values of one cron field: "*", numbers, lists, ranges and steps ("8-20/2"). Empty when it cannot be read.
+function cronFieldValues(field, max) {
+  const out = new Set()
+  for (const part of field.split(',')) {
+    const m = part.match(/^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/)
+    if (!m) return []
+    const step = m[3] ? Number(m[3]) : 1
+    if (!step) return []
+    const from = m[1] ? Number(m[1]) : 0
+    const to = m[2] ? Number(m[2]) : (m[1] && !m[3] ? from : max)
+    for (let v = from; v <= Math.min(to, max); v += step) out.add(v)
+  }
+  return [...out].sort((a, b) => a - b)
+}
+
 function describeCron(cron) {
   const parts = cron.split(' ')
   if (parts.length < 5) return cron
@@ -10781,23 +10796,7 @@ function describeCron(cron) {
 
 function cronToHours(cron) {
   const parts = cron.split(' ')
-  if (parts.length < 5) return []
-  const hour = parts[1]
-
-  if (hour === '*') return Array.from({length: 24}, (_, i) => i)
-  if (hour.includes('/')) {
-    const step = parseInt(hour.split('/')[1])
-    if (isNaN(step) || step <= 0) return []
-    return Array.from({length: 24}, (_, i) => i).filter(h => h % step === 0)
-  }
-  if (hour.includes(',')) return hour.split(',').map(Number).filter(n => !isNaN(n))
-  if (hour.includes('-')) {
-    const [start, end] = hour.split('-').map(Number)
-    if (isNaN(start) || isNaN(end)) return []
-    return Array.from({length: end - start + 1}, (_, i) => start + i)
-  }
-  const h = parseInt(hour)
-  return isNaN(h) ? [] : [h]
+  return parts.length < 5 ? [] : cronFieldValues(parts[1], 23)
 }
 
 function cronToMinute(cron) {
@@ -11257,6 +11256,21 @@ function cronMatchesDay(cron, dayOfWeek) {
   return parseInt(dow) === dayOfWeek || (dayOfWeek === 0 && dow === '7')
 }
 
+// Start times of a task within one day, or null when it runs more than 4 times: those have no useful place on the time axis.
+function weekViewRuns(cron) {
+  const minutes = cronFieldValues(cron.split(' ')[0], 59)
+  const runs = cronToHours(cron).flatMap(h => minutes.map(m => ({ h, m })))
+  return runs.length && runs.length <= 4 ? runs : null
+}
+
+// The time text of a task in the list above the day. describeCron() is right for a plain interval ("*/30 * * * *",
+// "0 */2 * * *"); for a range or a list it would name only the first run, so there the cron itself is shown.
+function weekViewListTime(cron) {
+  const [minute, hour] = cron.split(' ')
+  const plainInterval = hour === '*' ? /^(\d+|\*\/\d+)$/.test(minute) : /^\*\/\d+$/.test(hour) && /^\d+$/.test(minute)
+  return plainInterval ? describeCron(cron) : cron
+}
+
 function renderWeekView(data) {
   const grid = document.getElementById('weekGrid')
   grid.innerHTML = ''
@@ -11323,12 +11337,15 @@ function renderWeekView(data) {
 
     // Group tasks by same time slot for side-by-side layout
     const timeSlots = {}
+    const frequent = []
     for (const task of tasksForDay) {
-      const parts = task.schedule.split(' ')
-      const h = parseInt(parts[1]); const m = parseInt(parts[0])
-      const key = `${h}:${m}`
-      if (!timeSlots[key]) timeSlots[key] = []
-      timeSlots[key].push(task)
+      const runs = weekViewRuns(task.schedule)
+      if (!runs) { frequent.push(task); continue }
+      for (const { h, m } of runs) {
+        const key = `${h}:${m}`
+        if (!timeSlots[key]) timeSlots[key] = []
+        timeSlots[key].push(task)
+      }
     }
 
     for (const [key, tasks] of Object.entries(timeSlots)) {
@@ -11365,6 +11382,22 @@ function renderWeekView(data) {
         card.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
         tasksDiv.appendChild(card)
       })
+    }
+
+    // Tasks without a place on the time axis go into a list above it
+    if (frequent.length) {
+      const box = document.createElement('details')
+      box.className = 'week-frequent'
+      box.innerHTML = `<summary>${escapeHtml(t('tasks.week.frequent', { n: frequent.length }))}</summary>`
+      for (const task of frequent) {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.className = 'week-frequent-item'
+        item.innerHTML = `<span class="week-task-time">${escapeHtml(weekViewListTime(task.schedule))}</span><span>${escapeHtml(task.description || task.name)}</span>`
+        item.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
+        box.appendChild(item)
+      }
+      dayCol.appendChild(box)
     }
 
     dayCol.appendChild(tasksDiv)
