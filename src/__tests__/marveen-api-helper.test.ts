@@ -934,6 +934,21 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(3)
   })
 
+  it('setting-propose DRIVE_WORK_WITHOUT_ASKING: off or on; anything else never leaves (DRIVEALTALANOS1229)', async () => {
+    for (const value of ['on', 'off']) {
+      const r = await run(['setting-propose', 'marveen', 'DRIVE_WORK_WITHOUT_ASKING', value])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'DRIVE_WORK_WITHOUT_ASKING', value: 'on', requested_by: 'marveen' }],
+      ['POST', '/api/setting-proposals', { key: 'DRIVE_WORK_WITHOUT_ASKING', value: 'off', requested_by: 'marveen' }],
+    ])
+    for (const bad of [['ON'], ['fallback'], ['log'], ['1AaaaFolder_-00001'], [''], []]) {
+      expect((await run(['setting-propose', 'marveen', 'DRIVE_WORK_WITHOUT_ASKING', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
   it('setting-propose VAULT_PROGRAM_LOGIN: on with a program file, off and unlock with the entry alone; anything else never leaves', async () => {
     const program = { path: '/srv/login.py', sha256: 'b'.repeat(64), args: ['login'], wrongCode: 3, notSentCode: 7 }
     const good = join(mkdtempSync(join(tmpdir(), 'program-')), 'program.json')
