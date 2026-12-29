@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { logger } from '../logger.js'
 
 // The subscription quota the whole fleet draws from, as the statusLine command
 // last saw it. scripts/statusline-ratelimit.sh writes the block to
@@ -16,8 +17,37 @@ import { join } from 'node:path'
 // exists (measured at the 2026-08-18 22:00 rollover, and the reason
 // scripts/lib/quota-check.py skips those too).
 
-/** Same default as QUOTA_MAX_AGE_SEC in scripts/limit-monitor.sh. */
+/** Same default as DEFAULT_MAX_AGE_SEC in scripts/lib/quota-check.py, the monitor's side of this knob. */
 export const DEFAULT_MAX_AGE_SEC = 21600
+
+/**
+ * QUOTAMAXAGE1229: the largest QUOTA_MAX_AGE_SEC the dashboard accepts, the same number as MAX_AGE_CEILING_SEC in
+ * scripts/lib/quota-check.py (why one day: the comment there). Without a ceiling here one typed zero too many
+ * (216000) made a reading 2.5 days old render as a fresh, coloured strip.
+ */
+export const MAX_AGE_CEILING_SEC = 86400
+
+let reportedMaxAge: string | null = null
+
+/**
+ * QUOTA_MAX_AGE_SEC as every dashboard reader applies it, by the rule of resolve_max_age() in
+ * scripts/lib/quota-check.py: unset or empty is the default; anything that is not a whole number from 1 to the ceiling
+ * is refused, the default is used instead, and the log says so. Once per value, because the overview polls.
+ */
+export function quotaMaxAgeSec(raw: string | undefined = process.env.QUOTA_MAX_AGE_SEC): number {
+  const text = (raw ?? '').trim()
+  if (text === '') return DEFAULT_MAX_AGE_SEC
+  const value = /^[+-]?\d+$/.test(text) ? Number(text) : NaN
+  if (value > 0 && value <= MAX_AGE_CEILING_SEC) return value
+  if (reportedMaxAge !== text) {
+    reportedMaxAge = text
+    logger.warn(
+      { value: text, ceilingSec: MAX_AGE_CEILING_SEC, usedSec: DEFAULT_MAX_AGE_SEC },
+      'QUOTA_MAX_AGE_SEC refused (not a whole number of seconds from 1 to the ceiling): the default is used',
+    )
+  }
+  return DEFAULT_MAX_AGE_SEC
+}
 
 // The Fable/Opus weekly window is not part of the statusLine block above --
 // it only shows up there while a session is actively using Fable, which is

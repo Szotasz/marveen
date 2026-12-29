@@ -10,7 +10,7 @@ import { readAgentTeam } from '../agent-team.js'
 import { agentDisplayLabel } from '../agent-display-label.js'
 import { isAgentRunning } from '../agent-process.js'
 import { json, jsonMaybeGzip } from '../http-helpers.js'
-import { readQuotaSnapshot, DEFAULT_MAX_AGE_SEC, readFableSnapshot, DEFAULT_FABLE_MAX_AGE_SEC, readModQuotaSnapshot, chooseQuotaSnapshot, type QuotaSnapshot } from '../quota.js'
+import { readQuotaSnapshot, quotaMaxAgeSec, readFableSnapshot, DEFAULT_FABLE_MAX_AGE_SEC, readModQuotaSnapshot, chooseQuotaSnapshot, type QuotaSnapshot } from '../quota.js'
 import { STATE_OBSERVER_STATE_DIR } from '../state-observer.js'
 import { createUserTurnCounter } from '../user-turns.js'
 import type { RouteContext } from './types.js'
@@ -31,7 +31,7 @@ const userTurns = createUserTurnCounter(join(homedir(), '.claude', 'projects'))
 // snapshot says which one it is. Shared with the operator status
 // (DASHOPERATOR1005), so the two surfaces cannot disagree either.
 export function readFleetQuota(nowSec: number): QuotaSnapshot {
-  const maxAgeSec = Number(process.env.QUOTA_MAX_AGE_SEC) || DEFAULT_MAX_AGE_SEC
+  const maxAgeSec = quotaMaxAgeSec()
   return chooseQuotaSnapshot(
     readQuotaSnapshot(join(PROJECT_ROOT, 'store', '.claude-rate-limits.json'), nowSec, maxAgeSec),
     readModQuotaSnapshot(STATE_OBSERVER_STATE_DIR, nowSec, maxAgeSec),

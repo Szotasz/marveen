@@ -23,16 +23,17 @@ DEFAULT_MAX_AGE_SEC = 21600
 # a confident green for a weeks-old number and the monitor stays quiet. Measured
 # on 2026-09-10: a 30-day-old reading with QUOTA_MAX_AGE_SEC=216000000 produced
 # NO output at all, i.e. one mistyped zero silently switches the guard off.
-# Where 604800 comes from, stated as what it actually is -- OUR operating
-# decision, not a claim about the provider's product. This monitor tracks
-# exactly two windows, and they are the two its own writer produces:
-# statusline-ratelimit.sh writes rate_limits.five_hour and rate_limits.seven_day,
-# and the loop below reads those same two. Seven days is therefore the longest
-# window WE HAVE A NUMBER FOR, so a reading older than that cannot be checked
-# against anything we track, whatever the config claims. Whether some longer
-# window exists upstream is not measured here and the ceiling does not depend
-# on it: past a week the reading is unusable for this monitor either way.
-MAX_AGE_CEILING_SEC = 604800
+# QUOTAMAXAGE1229: the ceiling is ONE DAY. It used to be 604800, the longest
+# window this monitor tracks, and that let the likeliest typo through: one zero
+# too many on the default is 216000, so a reading 2.5 days old passed as fresh.
+# One day is OUR operating decision, not a claim about the provider's product.
+# It rests on our own 15-minute usage log (2026-10-24 .. 2026-12-29): shown a
+# day late, the weekly number is off by 9 points at the median and 57 at worst;
+# shown 216000 seconds late, by 21 and 71; shown a week late, its window was
+# gone in every case. A day still covers sessions that sleep overnight.
+# src/web/quota.ts applies the same two numbers for the dashboard, and
+# src/__tests__/quota-max-age-ceiling.test.ts compares the two sides.
+MAX_AGE_CEILING_SEC = 86400
 
 
 def resolve_max_age(raw):
@@ -57,7 +58,7 @@ def resolve_max_age(raw):
             % (value, DEFAULT_MAX_AGE_SEC))
     if value > MAX_AGE_CEILING_SEC:
         return DEFAULT_MAX_AGE_SEC, (
-            "QUOTA_MAX_AGE_SEC=%d nagyobb a %d masodperces felso hatarnal (a leghosszabb ablak, amit ez a monitor kovet), "
+            "QUOTA_MAX_AGE_SEC=%d nagyobb a %d masodperces felso hatarnal (egy nap), "
             "ezert nem hasznalom; helyette a default %d masodperc"
             % (value, MAX_AGE_CEILING_SEC, DEFAULT_MAX_AGE_SEC))
     return value, None
