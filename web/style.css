@@ -738,28 +738,65 @@ main {
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 14px;
 }
+.projects-grid .overview-card { padding: 12px 14px; min-width: 0; }
+.projects-grid .overview-card-head { gap: 8px; margin-bottom: 0; }
+.projects-grid .btn-compact { padding: 2px 8px; font-size: 12px; line-height: 18px; }
 .project-card-progress {
-  height: 6px;
-  border-radius: 3px;
+  height: 4px;
+  border-radius: 2px;
   background: var(--border);
   overflow: hidden;
-  margin: 10px 0;
+  margin: 6px 0;
 }
 .project-card-progress-fill {
   height: 100%;
   background: var(--accent);
-  border-radius: 3px;
+  border-radius: 2px;
   transition: width var(--transition);
 }
+/* Description and its edit button share one line; in edit mode the textarea takes the
+   whole line and the save/cancel buttons wrap below it. */
+.project-card-desc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 6px;
+  margin-bottom: 4px;
+}
 .project-card-desc {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
+  line-height: 1.4;
   color: var(--text-muted);
-  min-height: 1.4em;
-  margin: 8px 0;
   white-space: pre-wrap;
   word-break: break-word;
 }
+.project-card-desc-actions { display: flex; gap: 6px; }
+.project-card-path-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.project-card-path-view {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: monospace;
+  color: var(--text-muted);
+}
+.project-card-path-edit { flex: 1; min-width: 0; }
+.projects-grid .project-card-path-edit { padding: 2px 8px; font-size: 12px; line-height: 18px; }
+.project-card-desc[hidden],
+.project-card-desc-edit[hidden],
+.project-card-path-view[hidden],
+.project-card-path-edit[hidden] { display: none; }
 .project-card-desc-edit {
+  flex: 1 0 100%;
   width: 100%;
   min-height: 56px;
   font-size: 13px;
@@ -774,14 +811,15 @@ main {
 }
 .project-card-assignees {
   display: flex;
-  gap: 10px;
+  gap: 4px 10px;
   flex-wrap: wrap;
 }
 .project-card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 12px;
+  gap: 8px;
+  margin-top: 6px;
   font-size: 11px;
   color: var(--text-muted);
 }
