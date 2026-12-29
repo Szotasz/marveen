@@ -765,6 +765,29 @@ themeToggle.addEventListener('click', () => {
   localStorage.setItem('cc-theme', next)
 })
 
+// === Content width ===
+// On a wide screen the content is capped and centred (style.css); this button gives the whole window back.
+// The board uses the whole window in both states.
+const WIDTH_LS_KEY = 'marveen.fullWidth'
+const widthToggle = document.getElementById('widthToggle')
+function applyFullWidth(full) {
+  html.toggleAttribute('data-full-width', full)
+  if (widthToggle) widthToggle.setAttribute('aria-pressed', full ? 'true' : 'false')
+  // The charts are drawn for a fixed width.
+  window.dispatchEvent(new Event('resize'))
+}
+let savedFullWidth = false
+try { savedFullWidth = localStorage.getItem(WIDTH_LS_KEY) === '1' } catch { /* storage blocked */ }
+if (savedFullWidth) html.toggleAttribute('data-full-width', true)
+if (widthToggle) {
+  widthToggle.setAttribute('aria-pressed', savedFullWidth ? 'true' : 'false')
+  widthToggle.addEventListener('click', () => {
+    const full = !html.hasAttribute('data-full-width')
+    applyFullWidth(full)
+    try { localStorage.setItem(WIDTH_LS_KEY, full ? '1' : '0') } catch { /* storage blocked */ }
+  })
+}
+
 // === Language toggle ===
 ;(() => {
   const btn = document.getElementById('langToggle')

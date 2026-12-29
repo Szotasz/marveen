@@ -3815,6 +3815,7 @@ window._i18n.en = {
   'nav.video_review': 'Video feedback',
   'topbar.mobile_login': 'Mobile sign-in (QR)',
   'topbar.theme_toggle': 'Switch theme',
+  'topbar.width_toggle':         'Full width',
   'agents.view_toggle': 'Switch view',
   'tasks.view.list': 'List view',
   'tasks.view.timeline': 'Daily timeline',
