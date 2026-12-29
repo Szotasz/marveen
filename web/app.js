@@ -17868,7 +17868,8 @@ async function loadChatAgentList() {
       const el = sidebar.querySelector(`.chat-agent-item[data-agent="${CSS.escape(chatSelectedAgent)}"]`)
       if (el) el.click()
       else loadChatThread(chatSelectedAgent)
-    } else if (!chatSelectedAgent) {
+    } else if (!chatSelectedAgent && !window.matchMedia('(max-width: 768px)').matches) {
+      // On a phone the list is the first screen, so nothing opens by itself there.
       const first = sidebar.querySelector('.chat-agent-item')
       if (first) first.click()
     }
@@ -17885,6 +17886,8 @@ const CHAT_LOAD_MORE = 20
 async function loadChatThread(agentName) {
   const panel = document.getElementById('chatThreadPanel')
   if (!panel) return
+  // Phone layout shows one panel at a time: the open thread hides the agent list (style.css).
+  panel.closest('.chat-layout')?.classList.add('thread-open')
 
   chatThreadState.agent = agentName
   chatThreadState.minLoadedId = null
@@ -17897,6 +17900,9 @@ async function loadChatThread(agentName) {
 
   panel.innerHTML = `
     <div class="chat-thread-header">
+      <button type="button" class="btn-icon chat-back-btn" id="chatBackBtn" aria-label="${escapeAttr(t('common.back'))}">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
       ${chatAvatarHtml(agentName, 32)}
       <span class="chat-thread-title">${escapeHtml(threadDisplayName)}</span>
       <button class="btn-secondary btn-compact" style="margin-left:auto" onclick="loadChatThread(${jsArg(agentName)})">
@@ -17912,6 +17918,9 @@ async function loadChatThread(agentName) {
     </div>
   `
 
+  document.getElementById('chatBackBtn')?.addEventListener('click', () => {
+    panel.closest('.chat-layout')?.classList.remove('thread-open')
+  })
   document.getElementById('chatSendBtn')?.addEventListener('click', () => sendChatMessage(agentName))
   document.getElementById('chatComposeText')?.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChatMessage(agentName) }
