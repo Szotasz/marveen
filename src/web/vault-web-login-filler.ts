@@ -168,12 +168,15 @@ async function settle(page: Page, ms: number): Promise<void> {
  * Wait, within the budget, for the login form to appear: a usable (same-origin) password field (a one-step form), a
  * refused ('foreign') password field, or a username field in the top frame (a two-step form). Returns the first of
  * these seen; {} if the budget runs out with none. The origin gates downstream decide as before -- this only waits.
+ * VAULTORIGINRECHECK1229: the wait is long (FIELD_WAIT_MS), and a page may leave the entry's origin during it (a late
+ * script redirect). Then it stops at once with `left`: the top frame's username field would be another origin's.
  */
 async function waitForFormField(
   page: Page, origin: string, passSelector: string, userSelector: string, budgetMs: number,
-): Promise<{ pw?: { field: Locator; frame: Frame } | 'foreign'; user?: Locator }> {
+): Promise<{ pw?: { field: Locator; frame: Frame } | 'foreign'; user?: Locator; left?: true }> {
   const end = Date.now() + budgetMs
   for (;;) {
+    if (originOf(page.url()) !== origin) return { left: true }
     const pw = await findPasswordField(page, origin, passSelector)
     if (pw) return { pw }
     const user = await firstVisible(page.mainFrame(), userSelector)
@@ -331,6 +334,20 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     await h.fill(req.extra.value, { timeout: left() })
     return 'ok'
   }
+  /**
+   * VAULTORIGINRECHECK1229: type the username into THIS document of the frame, right after a last origin check. The
+   * form wait before it is long, so the gate after the load is not enough: a late redirect to another origin that shows
+   * a username field of its own would otherwise get the username. The field is bound as an element handle BEFORE the
+   * check, so a navigation that commits between the check and the fill makes the fill throw (the handle belongs to the
+   * old document) instead of landing in the new one.
+   */
+  const fillUsername = async (pg: Page, frame: Frame, l: Locator): Promise<'ok' | 'no-form' | 'origin-mismatch'> => {
+    const h = await l.elementHandle({ timeout: left() }).catch(() => null)
+    if (!h) return 'no-form'
+    if (originOf(frame.url()) !== req.origin || originOf(pg.url()) !== req.origin) return 'origin-mismatch'
+    await h.fill(req.username, { timeout: left() })
+    return 'ok'
+  }
   try {
     const context = browser.contexts()[0] ?? await browser.newContext()
     page = await context.newPage()
@@ -348,6 +365,8 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     // The form may render several seconds after the first load (an Okta/OIDC widget, as on Ingram): wait for a password
     // field (one-step) or a username field (two-step) to appear, within the attempt's deadline (VAULTFIELDWAIT1211).
     const form = await waitForFormField(page, req.origin, passSelector, userSelector, Math.min(left(), FIELD_WAIT_MS))
+    // VAULTORIGINRECHECK1229: the page left the entry's origin while the form was awaited.
+    if (form.left || originOf(page.url()) !== req.origin) return result('origin-mismatch')
     let pw = form.pw ?? null
     if (pw === 'foreign') return result('origin-mismatch')
     if (pw === null) {
@@ -356,7 +375,8 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       if (!user) return result('no-form')
       // The extra field goes with the username step; a form that asks for it only with the password gets it there.
       const extraOnFirst = req.extra ? await firstVisible(page.mainFrame(), req.extra.selector) !== null : false
-      await user.fill(req.username, { timeout: left() })
+      const un = await fillUsername(page, page.mainFrame(), user)
+      if (un !== 'ok') return result(un)
       if (extraOnFirst) {
         const ex = await fillExtra(page, page.mainFrame())
         if (ex !== 'ok') return result(ex)
@@ -380,7 +400,10 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       const user = await firstVisible(pw.frame, userSelector)
       // A field the entry names must be there: without it the site would get the password with an empty username.
       if (!user && req.userSelector) return result('no-user-field')
-      if (user) await user.fill(req.username, { timeout: left() })
+      if (user) {
+        const un = await fillUsername(page, pw.frame, user)
+        if (un !== 'ok') return result(un)
+      }
       const ex = await fillExtra(page, pw.frame)
       if (ex !== 'ok') return result(ex)
     }

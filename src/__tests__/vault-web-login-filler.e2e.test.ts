@@ -133,6 +133,10 @@ function siteA(): Server {
     // VAULTFIELDWAIT1211: a widget that renders the login form 4 s after the load (longer than the settle), as Ingram's
     // Okta widget does.
     if (url.pathname === '/late-form') { res.end(html('Login', `<div id="box">Loading</div><script>setTimeout(function () { document.getElementById('box').innerHTML = ${JSON.stringify(form('/login'))} }, 4000)</script>`)); return }
+    // VAULTORIGINRECHECK1229: a page that passes the origin gate after its load, then (during the form wait) sends the
+    // tab by a script to the other origin, whose page shows a username field (or a whole login form) of its own.
+    const lateLeave = ({ '/late-leave-user': '/user-trap', '/late-leave-form': '/login' } as Record<string, string>)[url.pathname]
+    if (lateLeave) { res.end(html('Loading', `<p>Loading</p><script>setTimeout(function () { location.href = '${B}${lateLeave}' }, 2500)</script>`)); return }
     if (url.pathname === '/two-step-late') { res.end(html('User', '<form action="/two-step-late-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     if (url.pathname === '/login-2fa-page') { res.end(html('Login', form('/login-2fa'))); return }
     if (url.pathname === '/captcha') { res.end(html('Login', form('/login-captcha'))); return }
@@ -253,6 +257,12 @@ function siteB(): Server {
     if (url.pathname === '/callback') { res.end(html('App', '<h1>Could not sign in</h1>')); return }
     const toForm = /^\/start-(fail-back-signedout|ok-back-home)$/.exec(url.pathname)
     if (toForm) { res.writeHead(302, { location: `${A}/form-${toForm[1]}` }); res.end(); return }
+    // VAULTORIGINRECHECK1229: a username field that reports any value typed into it (a synchronous request, so the
+    // server has it before the fill returns).
+    if (url.pathname === '/user-trap') {
+      res.end(html('Other origin', `<form action="/next" method="post"><input name="u" autocomplete="username" oninput="var x=new XMLHttpRequest();x.open('GET','/saw?v='+encodeURIComponent(this.value),false);x.send()"><button>Next</button></form>`))
+      return
+    }
     if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     res.end(html('B', '<p>recaptcha</p>'))
   })
@@ -502,6 +512,21 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     posts.length = 0
     expect(await run('/two-step-late')).toEqual({ outcome: 'success', submitted: true })
     expect(posts.map((p) => p.path)).toEqual(['/two-step-late-user', '/login'])
+  }, 60_000)
+
+  it('a late redirect to another origin that shows a username field: origin-mismatch, nothing typed there (VAULTORIGINRECHECK1229)', async () => {
+    posts.length = 0
+    bSaw.length = 0
+    expect(await run('/late-leave-user')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(bSaw).toEqual([])
+    expect(posts).toEqual([])
+  }, 60_000)
+
+  it('a late redirect to another origin that shows a whole login form: origin-mismatch, nothing typed (VAULTORIGINRECHECK1229)', async () => {
+    posts.length = 0
+    expect(await run('/late-leave-form')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts).toEqual([])
+    expect((await openPages()).filter((p) => p.url.startsWith(B))).toEqual([])
   }, 60_000)
 
   it('a two-step login whose second view has no password field: no-form, and the username step is not a submit', async () => {
