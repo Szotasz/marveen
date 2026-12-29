@@ -25064,7 +25064,7 @@ function renderTuDetailsTable() {
       : ''
     return `<tr>
       <td style="white-space:nowrap">${timeStr}</td>
-      <td><span style="color:${tuGetColor(d.agent)};font-weight:600">${escapeHtml(chatDisplayName(d.agent))}</span>${taskInfo}</td>
+      <td><span style="color:${tuGetColor(d.agent)}" aria-hidden="true">&#9632;</span> <span style="font-weight:600">${escapeHtml(chatDisplayName(d.agent))}</span>${taskInfo}</td>
       <td style="text-align:right;font-variant-numeric:tabular-nums">${tuFormatTokens(totalIn)}</td>
       <td style="text-align:right;font-variant-numeric:tabular-nums">${tuFormatTokens(d.output_tokens)}</td>
       <td style="font-size:12px;color:var(--text-secondary);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(preview || '')}">${d.tool_name ? '<code>' + escapeHtml(d.tool_name) + '</code> ' : ''}${escapeHtml(preview)}</td>
@@ -26122,7 +26122,7 @@ function syncTerminalInputToggleUI() {
   if (cb) cb.checked = terminalInputEnabled
   if (label) {
     label.textContent = terminalInputEnabled ? 'Input on' : 'Input off'
-    label.style.color = terminalInputEnabled ? '#8fbf6f' : '#b8b2a6'
+    label.style.color = terminalInputEnabled ? 'var(--text)' : 'var(--text-muted)'
   }
 }
 
