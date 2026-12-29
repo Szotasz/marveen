@@ -1,7 +1,7 @@
 // CLAUDEMD_SHARED_RULES (opt-in, default off): the operator's SHARED_RULES.md in place of the generated sections it
 // names. The section writers run for real; only the paths, the settings and the write are the test's.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -37,6 +37,7 @@ vi.mock('../web/atomic-write.js', () => ({
 
 const S = await import('../web/agent-scaffold.js')
 const { ensureSharedRulesSection } = await import('../web/shared-rules-section.js')
+const { apiHelperRestoreReceiptPath } = await import('../web/api-helper-restore-receipt.js')
 const { logger } = await import('../logger.js')
 
 const FILE = join(tmpRoot, 'SHARED_RULES.md')
@@ -195,6 +196,30 @@ describe('CLAUDEMD_SHARED_RULES', () => {
       expect(text).not.toContain('CLAUDE-details.md, szakaszok')
       expect(said).toEqual([{ name: n, ignored: [id] }])
     }
+  })
+
+  it.each(['agent-a', 'agent-b'])('%s: api-helper on the replaces line leaves CLAUDE.md, with its complete text in the details file and no restore receipt', (n) => {
+    const pass = () => {
+      ensureSharedRulesSection(n)
+      S.ensureApiHelperSection(n)
+      ensureSharedRulesSection(n, 'after-writers')
+      return read(n)
+    }
+    settings.CLAUDEMD_SHARED_RULES = '0'
+    const before = block(pass(), 'api-helper')
+    expect(before).toContain(S.buildLegacyApiHelperBody(n))
+    const receipt = apiHelperRestoreReceiptPath(join(tmpRoot, 'store'), mdPath(n))
+    mkdirSync(dirname(receipt), { recursive: true })
+    writeFileSync(receipt, '{}')
+    writeFileSync(FILE, '<!-- replaces: api-helper -->\n## Shared\n')
+    settings.CLAUDEMD_SHARED_RULES = '1'
+    const text = pass()
+    expect([text.includes(begin('api-helper')), block(details(n), 'api-helper') === before, existsSync(receipt)]).toEqual([false, true, false])
+    expect(text).toContain('CLAUDE-details.md, szakaszok: api-helper.')
+    writes.length = 0
+    expect([pass() === text, writes]).toEqual([true, []])
+    settings.CLAUDEMD_SHARED_RULES = '0'
+    expect(block(pass(), 'api-helper')).toBe(before)
   })
 
   it('an agent that cannot use the API helper keeps in full the sections that need it', () => {

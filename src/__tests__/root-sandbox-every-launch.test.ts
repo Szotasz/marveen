@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest'
+import { launchCodeLines, missingLaunchGuard } from './helpers/launch-contract.js'
+import { describe, it, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,6 +9,11 @@ import { ROOT_SANDBOX_ENV } from '../web/root-sandbox-env.js'
 import { buildMainSessionRespawnCmd } from '../web/channel-monitor.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
 import { buildRemoteLaunchCommand } from '../web/ssh-tmux.js'
+
+// These shell fixtures exercise the root guard with a fake CLI before any build.
+// The separate api-helper suites cover the preflight; keep its neutral prefix
+// here so the real respawn command still runs without requiring dist/.
+vi.mock('../web/api-helper-launch-command.js', () => ({ apiHelperLaunchPrefix: () => '' }))
 
 // ROOTRESPAWN1001 (customer report 2026-10-01, measured in a root container on
 // claude 2.1.287): as uid 0, `claude --dangerously-skip-permissions` exits 1 with
@@ -112,6 +118,15 @@ function* walk(d: string): Generator<string> {
 }
 
 describe('no launch path is missing IS_SANDBOX (enumeration)', () => {
+  it('distinguishes argument comparisons from actual unguarded launches', () => {
+    const parser = "if (arg === '--dangerously-skip-permissions') bypass = true"
+    const launcher = "const cmd = 'claude --dangerously-skip-permissions'"
+    expect(missingLaunchGuard(parser, /IS_SANDBOX|ROOT_SANDBOX_ENV/)).toBe(false)
+    expect(missingLaunchGuard(launcher, /IS_SANDBOX|ROOT_SANDBOX_ENV/)).toBe(true)
+    expect(missingLaunchGuard(parser + '; ' + launcher, /IS_SANDBOX|ROOT_SANDBOX_ENV/)).toBe(true)
+    expect(missingLaunchGuard(launcher + '\nexport CLAUDE_CODE_DISABLE_AGENT_VIEW=1 IS_SANDBOX=1', /IS_SANDBOX|ROOT_SANDBOX_ENV/)).toBe(false)
+  })
+
   it('each file with a --dangerously-skip-permissions launch line also handles IS_SANDBOX', () => {
     const files = [
       ...readdirSync(join(ROOT, 'scripts')).filter((f) => f.endsWith('.sh')).map((f) => join(ROOT, 'scripts', f)),
@@ -120,11 +135,11 @@ describe('no launch path is missing IS_SANDBOX (enumeration)', () => {
     const launchers: string[] = []
     const missing: string[] = []
     for (const f of files) {
-      const code = readFileSync(f, 'utf-8').split('\n')
-        .filter((l) => { const t = l.trim(); return !t.startsWith('#') && !t.startsWith('//') && !t.startsWith('*') })
+      const source = readFileSync(f, 'utf-8')
+      const code = launchCodeLines(source)
       if (!code.some((l) => l.includes('--dangerously-skip-permissions'))) continue
       launchers.push(relative(ROOT, f))
-      if (!code.some((l) => l.includes('IS_SANDBOX') || l.includes('ROOT_SANDBOX_ENV'))) missing.push(relative(ROOT, f))
+      if (missingLaunchGuard(source, /IS_SANDBOX|ROOT_SANDBOX_ENV/)) missing.push(relative(ROOT, f))
     }
     expect(launchers.length).toBeGreaterThanOrEqual(8)
     expect(missing).toEqual([])

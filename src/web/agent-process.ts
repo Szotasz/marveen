@@ -1,3 +1,4 @@
+import { apiHelperLaunchPrefix } from './api-helper-launch-command.js'
 import { assertPlainRelayAgentFiles, CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLaunchFilePath, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
 import { CODEX_WEB_SEARCH_MACOS_ONLY, codexBinForLaunch, codexWebSearchOnThisSystem } from './codex-cli.js'
 import { closeSearchMark, engineBoundaryPendingError, searchMarkToClose } from './agent-engine-boundary.js'
@@ -4259,7 +4260,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // 0600 files that the router can no longer stamp; measured 2026-08-19, that is
     // exactly how korall lost its `hasCompletedOnboarding` flag on every restart
     // and parked on the login picker with a perfectly good token in its env.
-    const umaskPrefix = agentTmuxTarget(name).runAsUser ? 'umask 002 && ' : ''
+    const startTarget = agentTmuxTarget(name)
+    const umaskPrefix = startTarget.runAsUser ? 'umask 002 && ' : ''
     // buildLaunchCmd(launchCwd): only the launch CWD varies between the normal start and the
     // EPERM /tmp fallback below; every env export is an absolute path and stays pointed at the
     // real agent dir.
@@ -4270,13 +4272,13 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const apiHelperFlags = `${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${apiHelperLaunchPrefix(PROJECT_ROOT, name, apiHelperFlags, claudeBin(), startTarget, name === MAIN_AGENT_ID ? join(PROJECT_ROOT, 'CLAUDE.md') : join(agentDir(name), 'CLAUDE.md'))}${claudeBin()} ${apiHelperFlags}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
     // reported ok, no session existed under the agent's user, and the first
     // capture-pane failed against the router's empty tmux server.
-    const startTarget = agentTmuxTarget(name)
     endSearchMark()
     runTmux(startTarget, ['new-session', '-d', '-s', session, buildLaunchCmd(dir)], { timeout: 10000 })
     // CODEMODEFLAG1119 (Q1): recorded only once the session started (runTmux throws otherwise), so a failed start

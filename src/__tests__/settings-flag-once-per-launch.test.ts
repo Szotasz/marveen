@@ -204,6 +204,7 @@ describe('no new place passes --settings unseen', () => {
     'scripts/hooks/db-write-gate.mjs': 'reads a --settings argument, launches nothing',
     'scripts/hook-metadata.py': "its own CLI option, not Claude Code's",
     'scripts/install-drift-repair.py': 'a comment',
+    'src/web/api-helper-launch.ts': "the preflight: parses a copy of the CLI's arguments; runs the CLI only as --version",
   }
   it('the files that mention --settings are exactly the classified ones', () => {
     const files = execFileSync('git', ['grep', '-l', '-e', '--settings', '--', 'src', 'scripts', ':!src/__tests__', ':!scripts/__tests__'],

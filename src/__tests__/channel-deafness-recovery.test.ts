@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import {
   buildMainSessionRespawnCmd,
@@ -15,6 +15,11 @@ import {
 // they use the reporting-free factory on purpose -- and that use is exactly what
 // main-config-guard-wiring.test.ts forbids in production modules.
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
+
+// These shell fixtures exercise auth cleanup with a fake CLI before any build.
+// The separate api-helper suites cover the preflight; keep its neutral prefix
+// here so the real respawn command still runs without requiring dist/.
+vi.mock('../web/api-helper-launch-command.js', () => ({ apiHelperLaunchPrefix: () => '' }))
 
 // CONTRACT: the respawn command MUST carry the .bun/bin PATH export -- without
 // it the respawned bun telegram bridge can't be located and the session comes
