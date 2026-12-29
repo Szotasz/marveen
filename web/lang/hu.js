@@ -300,6 +300,7 @@ window._i18n.hu = {
   'nav.group.connections': 'Kapcsolatok',
   // --- Federation ---
   'nav.federation':                    'Föderáció',
+  'nav.gromzo':                        'Gromzo',
   'federation.page_title':             'Föderáció',
   'federation.page_subtitle':          'Társrendszerek összekötése: távoli ügynökök címzése rendszer/ügynök alakban',
   'federation.peers_title':            'Társrendszerek',
@@ -3352,6 +3353,7 @@ window._i18n.hu = {
 
   // --- Gromzo card (GROMZOOWNERQR1030) ---
   'gromzo.card.title': 'Gromzo (mobilapp)',
+  'gromzo.page_subtitle': 'A telefonod és az ügynökeid kapcsolata',
   'gromzo.card.desc': 'A telefonodat a Marveen Bridge-ben kötöd be: Menü (⋮), Gromzo bekötése. Ott kéred egy új telefon kódját is. Itt a kapcsolat állapotát látod, és azt, melyik ügynököd érhető el a Gromzo appban.',
   'gromzo.status.loading': 'Állapot lekérdezése...',
   'gromzo.status.linked': 'A chat-szolgáltatás fut ezen a gépen, és össze van kapcsolva azzal a Gromzo-fiókkal, amellyel először összekötötték. Másik fiókhoz csak leválasztás után köthető.',

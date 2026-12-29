@@ -869,6 +869,10 @@ function switchPage(pageId) {
   if (pageId === 'archived') loadArchivedPage()
   if (pageId === 'naplo') loadNaplo()
   if (pageId === 'federation') loadFederationPage()
+  if (pageId === 'gromzo') {
+    if (typeof window.loadGromzoCard === 'function') window.loadGromzoCard()
+    if (typeof window.loadGromzoAgents === 'function') window.loadGromzoAgents()
+  }
 }
 
 // Mobile off-canvas sidebar toggle. No-op visual effect on desktop (the
@@ -913,7 +917,7 @@ const SIDEBAR_GROUPS = [
   { key: 'knowledge',   labelKey: 'nav.group.knowledge',   pages: ['memories', 'skills', 'research', 'ideas'] },
   { key: 'stats',       labelKey: 'nav.group.stats',       pages: ['costs', 'tokenUsage'] },
   { key: 'system',      labelKey: 'nav.group.system',      pages: ['status', 'naplo', 'updates', 'settings', 'vault'] },
-  { key: 'connections', labelKey: 'nav.group.connections', pages: ['connectors', 'clitools', 'federation', 'migrate'] },
+  { key: 'connections', labelKey: 'nav.group.connections', pages: ['gromzo', 'connectors', 'clitools', 'federation', 'migrate'] },
 ]
 const sidebarGroupEls = document.querySelectorAll('.sb-group[data-group]')
 // data-page -> group key, derived from the map (not the DOM) so the map wins.
@@ -986,7 +990,7 @@ const NAV_I18N = {
   agents: 'nav.agents', activity: 'nav.activity', team: 'nav.team',
   messages: 'nav.messages', tasks: 'nav.tasks', memories: 'nav.memories',
   recall: 'nav.recall', naplo: 'nav.recall', bgTasks: 'nav.bgTasks', agentCatalog: 'nav.agentCatalog',
-  skills: 'nav.skills', connectors: 'nav.connectors', clitools: 'nav.clitools', migrate: 'nav.migrate',
+  skills: 'nav.skills', connectors: 'nav.connectors', clitools: 'nav.clitools', gromzo: 'nav.gromzo', migrate: 'nav.migrate',
   approvals: 'nav.approvals',
   docs: 'nav.docs', research: 'nav.research', status: 'nav.status',
   settings: 'nav.settings', vault: 'nav.vault', tokenUsage: 'nav.tokenUsage',
@@ -1036,6 +1040,7 @@ const PAGE_HEADER_I18N = {
   costsPage:      { title: 'costs.page_title',       sub: 'costs.page_subtitle' },
   clitoolsPage:   { title: 'clitools.page_title',    sub: 'clitools.page_subtitle' },
   federationPage: { title: 'federation.page_title',  sub: 'federation.page_subtitle' },
+  gromzoPage:     { title: 'gromzo.card.title',       sub: 'gromzo.page_subtitle' },
   approvalsPage:  { title: 'approvals.page_title',   sub: 'approvals.page_subtitle' },
 }
 
@@ -22439,8 +22444,6 @@ async function loadSettings() {
   updateSettingsSaveBar()
 
   renderAuthCard()
-  if (typeof window.loadGromzoCard === 'function') window.loadGromzoCard()
-  if (typeof window.loadGromzoAgents === 'function') window.loadGromzoAgents()
 
   try {
     const res = await fetch('/api/settings')
@@ -27252,6 +27255,8 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
     }
   }
   window.loadGromzoCard = loadStatus
+  // A reload on #gromzo shows the page before this script part runs.
+  if (document.getElementById('gromzoPage')?.hidden === false) loadStatus()
 })()
 
 // === Gromzo card: which agents are on Gromzo (GROMZOAGENTPICK1101) ===
@@ -27656,6 +27661,8 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) ensurePolling() })
   window.addEventListener('pagehide', stopPolling)
   window.loadGromzoAgents = loadAgents
+  // A reload on #gromzo shows the page before this script part runs.
+  if (document.getElementById('gromzoPage')?.hidden === false) loadAgents()
 })()
 
 // === Archivalt kartyak ===

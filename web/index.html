@@ -218,6 +218,10 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <span class="sb-label">CLI</span>
           </a>
+          <a href="#" class="sb-link" data-page="gromzo">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
+            <span class="sb-label">Gromzo</span>
+          </a>
           <a href="#" class="sb-link" data-page="federation">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><path d="M8 12h8"/><path d="M12 9v-3"/><path d="M12 15v3"/></svg>
             <span class="sb-label">Föderáció</span>
@@ -1476,32 +1480,6 @@
       <nav class="tab-nav" id="settingsTabNav" style="margin-bottom:0"></nav>
       <div id="settingsTabPanels"></div>
 
-      <!-- GROMZOOWNERQR1030: the Gromzo card, collapsed at the bottom of Settings. GROMZOBRIDGEWIZARD1107 D5a: the
-           phone hookup is the Marveen Bridge's (its "Gromzo bekötése" wizard, the owner QR inside it); the card's
-           own owner QR is gone (dash.sock never hands out the owner's codes since marveen-mxd #89, so its button
-           always ended on consent_required). The card shows the link status and the agents. setupGromzoCard() in app.js. -->
-      <details class="card gromzo-card" id="gromzoCard" style="margin-top:16px">
-        <summary class="gromzo-summary" data-i18n="gromzo.card.title">Gromzo (mobilapp)</summary>
-        <p class="modal-desc" data-i18n="gromzo.card.desc">A telefonodat a Marveen Bridge-ben kötöd be: Menü (⋮), Gromzo bekötése. Ott kéred egy új telefon kódját is. Itt a kapcsolat állapotát látod, és azt, melyik ügynököd érhető el a Gromzo appban.</p>
-        <p class="gromzo-status" id="gromzoStatus"></p>
-        <!-- GROMZOORGWARN1129: the organization's claude.ai managed settings leave the Gromzo channel off (setupGromzoCard). -->
-        <p class="mobile-login-warn gromzo-agent-state is-error" id="gromzoOrgWarn" role="alert" hidden></p>
-        <div class="gromzo-owner-info" id="gromzoOwnerInfo" role="status" hidden>
-          <p class="gromzo-owner-info-text" data-i18n="gromzo.owner_login.info">Az ügynökök kapcsolásához és a telefon hozzáadásához be kell lépned a dashboard-jelszavaddal: a tulajdonost csak a jelszó azonosítja, a Bridge vagy a hozzáférési kulcs nem. A belépés ebben az ablakban megmarad, amíg ki nem jelentkezel, vagy le nem jár.</p>
-          <button class="btn-primary btn-compact" id="gromzoLoginBtn" data-i18n="gromzo.btn.login">Belépés jelszóval</button>
-        </div>
-        <div class="gromzo-owner-logout">
-          <button class="btn-secondary btn-compact" id="gromzoLogoutBtn" hidden data-i18n="gromzo.btn.logout">Tulajdonosi kijelentkezés</button>
-        </div>
-        <div class="gromzo-agents" id="gromzoAgents">
-          <h4 class="gromzo-agents-title" data-i18n="gromzo.agents.title">Ügynökök a Gromzóban</h4>
-          <p class="modal-desc" data-i18n="gromzo.agents.desc">Itt választod ki, melyik ügynököd érhető el a Gromzo appban. Bekapcsolás előtt a telefonodon, a Gromzo appban kell jóváhagynod.</p>
-          <p class="gromzo-agents-limit" data-i18n="gromzo.agents.limit">Óránként legfeljebb 3 változtatás. Minden változtatás után a chat-szolgáltatás néhány másodpercre újraindul.</p>
-          <p class="mobile-login-warn gromzo-agent-state is-error" id="gromzoAgentsRatchet" role="alert" hidden></p>
-          <ul class="gromzo-agent-list" id="gromzoAgentList"></ul>
-          <p class="mobile-login-warn" id="gromzoAgentsError" hidden></p>
-        </div>
-      </details>
       <!-- Sticky save bar -- shown only when there are unsaved changes -->
       <div id="settingsSaveBar" style="display:none;position:sticky;bottom:0;background:var(--bg-card);border-top:1px solid var(--border);padding:12px 24px;display:none;align-items:center;justify-content:space-between;gap:12px;z-index:10">
         <span id="settingsDirtyCount" style="font-size:13px;color:var(--text-muted)"></span>
@@ -2372,6 +2350,38 @@
       <div class="naplo-summary" id="naplo-summary"></div>
       <div class="naplo-timeline" id="naplo-timeline">
         <p class="naplo-empty" data-i18n="naplo.empty_hint">Válassz szűrőt és kattints Keresés-re.</p>
+      </div>
+    </div>
+
+    <div class="page" id="gromzoPage" hidden>
+      <div class="page-header">
+        <h1 data-i18n="gromzo.card.title">Gromzo (mobilapp)</h1>
+        <p class="subtitle" data-i18n="gromzo.page_subtitle">A telefonod és az ügynökeid kapcsolata</p>
+      </div>
+      <!-- GROMZOOWNERQR1030: the Gromzo card, on its own page. GROMZOBRIDGEWIZARD1107 D5a: the
+           phone hookup is the Marveen Bridge's (its "Gromzo bekötése" wizard, the owner QR inside it); the card's
+           own owner QR is gone (dash.sock never hands out the owner's codes since marveen-mxd #89, so its button
+           always ended on consent_required). The card shows the link status and the agents. setupGromzoCard() in app.js. -->
+      <div class="card gromzo-card" id="gromzoCard">
+        <p class="modal-desc" data-i18n="gromzo.card.desc">A telefonodat a Marveen Bridge-ben kötöd be: Menü (⋮), Gromzo bekötése. Ott kéred egy új telefon kódját is. Itt a kapcsolat állapotát látod, és azt, melyik ügynököd érhető el a Gromzo appban.</p>
+        <p class="gromzo-status" id="gromzoStatus"></p>
+        <!-- GROMZOORGWARN1129: the organization's claude.ai managed settings leave the Gromzo channel off (setupGromzoCard). -->
+        <p class="mobile-login-warn gromzo-agent-state is-error" id="gromzoOrgWarn" role="alert" hidden></p>
+        <div class="gromzo-owner-info" id="gromzoOwnerInfo" role="status" hidden>
+          <p class="gromzo-owner-info-text" data-i18n="gromzo.owner_login.info">Az ügynökök kapcsolásához és a telefon hozzáadásához be kell lépned a dashboard-jelszavaddal: a tulajdonost csak a jelszó azonosítja, a Bridge vagy a hozzáférési kulcs nem. A belépés ebben az ablakban megmarad, amíg ki nem jelentkezel, vagy le nem jár.</p>
+          <button class="btn-primary btn-compact" id="gromzoLoginBtn" data-i18n="gromzo.btn.login">Belépés jelszóval</button>
+        </div>
+        <div class="gromzo-owner-logout">
+          <button class="btn-secondary btn-compact" id="gromzoLogoutBtn" hidden data-i18n="gromzo.btn.logout">Tulajdonosi kijelentkezés</button>
+        </div>
+        <div class="gromzo-agents" id="gromzoAgents">
+          <h4 class="gromzo-agents-title" data-i18n="gromzo.agents.title">Ügynökök a Gromzóban</h4>
+          <p class="modal-desc" data-i18n="gromzo.agents.desc">Itt választod ki, melyik ügynököd érhető el a Gromzo appban. Bekapcsolás előtt a telefonodon, a Gromzo appban kell jóváhagynod.</p>
+          <p class="gromzo-agents-limit" data-i18n="gromzo.agents.limit">Óránként legfeljebb 3 változtatás. Minden változtatás után a chat-szolgáltatás néhány másodpercre újraindul.</p>
+          <p class="mobile-login-warn gromzo-agent-state is-error" id="gromzoAgentsRatchet" role="alert" hidden></p>
+          <ul class="gromzo-agent-list" id="gromzoAgentList"></ul>
+          <p class="mobile-login-warn" id="gromzoAgentsError" hidden></p>
+        </div>
       </div>
     </div>
 

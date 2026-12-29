@@ -300,6 +300,7 @@ window._i18n.en = {
   'nav.group.connections': 'Connections',
   // --- Federation ---
   'nav.federation':                    'Federation',
+  'nav.gromzo':                        'Gromzo',
   'federation.page_title':             'Federation',
   'federation.page_subtitle':          'Connect partner systems: address remote agents as system/agent',
   'federation.peers_title':            'Partner systems',
@@ -3350,6 +3351,7 @@ window._i18n.en = {
 
   // --- Gromzo card (GROMZOOWNERQR1030) ---
   'gromzo.card.title': 'Gromzo (mobile app)',
+  'gromzo.page_subtitle': 'The link between your phone and your agents',
   'gromzo.card.desc': 'You connect your phone in the Marveen Bridge: Menu (⋮), Connect Gromzo. A new phone\'s code is there too. Here you see the link status and which of your agents the Gromzo app reaches.',
   'gromzo.status.loading': 'Checking status...',
   'gromzo.status.linked': 'The chat service is running on this machine and is linked to the Gromzo account it was first linked with. It can only be linked to another account after it is unlinked.',
