@@ -4140,7 +4140,7 @@ function expandsAtRun(raw) {
 }
 // review k906o: a glob segment as a pattern: `*` any run, `?` and a whole bracket expression one character (a superset of the
 // shell's match, the closed side), every other character literal; never a RegExp syntax error
-function globMatch(seg, s) {
+export function globMatch(seg, s) {
   // review k906r N6: tokens (`*` any run, `?` and a whole bracket expression one character, else literal), matched by the
   // linear wildcard walk (the last `*` is the only backtrack point): no exponential time on many stars
   const tok = []

@@ -194,8 +194,9 @@ quotes that keep them literal) is denied outright (Marveen 21260): `cp "$A" x`, 
 unknown point are stated false denials. Stated limits, open on a readable line too (the older gate classes, review k906r, Marveen 21281):
 a nested `$(...)` or one under a reader's name (`echo $(rm -rf $F)`, `x=$(rm -rf $F)`); the `>&$G` and `>|$G` redirects, and `&>$G`
 past an unknown point; an alias set on its own line before the command, or a PATH change under a reader's name; `git -C log
-checkout $F`. A glob segment is matched in linear time (review k906r N6: 20 stars well under 200 ms); the dashboard-user name check
-(DASHUSERGATE2-1213) still builds a regular expression from the pattern, about 140 ms for 20 or 40 `*?` pairs on this Mac. At a followed
+checkout $F`. A glob segment is matched in linear time (review k906r N6: 20 stars well under 200 ms); the shared
+`globMatchesName` (develop, used by the other readings) still builds a regular expression from the pattern, about 120 ms for 20
+or 40 `*?` pairs on this Mac (measured with a CPU profile). At a followed
 directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
 built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
 unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,
