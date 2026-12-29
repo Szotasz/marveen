@@ -29,7 +29,7 @@ vi.mock('../config.js', async (importOriginal) => {
     ...real,
     MAIN_AGENT_ID: 'fo-agens',
     // The measured install: the provider is still Telegram, with a token and an owner chat.
-    TELEGRAM_BOT_TOKEN: 'tg-token',
+    TELEGRAM_BOT_TOKEN: '1:tg-token',
     CHANNEL_PROVIDER: 'telegram',
     CHANNEL_TOKEN: 'tg-token',
     CHANNEL_CHAT_ID: '1268077055',
