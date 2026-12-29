@@ -6244,6 +6244,41 @@ TAG = re.compile(r"<[^>]+>")
 HYPHEN_WORD = re.compile(r"[a-záéíóöőúüűA-ZÁÉÍÓÖŐÚÜŰ]+(?:-[a-záéíóöőúüűA-ZÁÉÍÓÖŐÚÜŰ]+)*")
 
 
+# NUMSUFFIX: a suffix after a number that does not exist without its accent ('5-tol', '10-bol'). The DIGIT-HYPHEN
+# SUFFIX rule (accent_check_tokens) and the number branch of TECHNICAL rightly take 'number + suffix' out of the
+# word-level accent check, but that also means a WRONG one was caught nowhere. The map holds ONLY suffixes that are
+# not correct without an accent; '-nal' / '-nel' have one exception (NUM_IN_N). '-as', '-es', '-os', '-ot', '-at',
+# '-et', '-ig', '-kor', '-ra', '-re', '-ban', '-ben', '-val', '-vel', '-szor', '-szer' ARE correct as they stand, so
+# they are not here on purpose.
+# Two forms are offered where two exist: vowel harmony follows the number as SPOKEN (5-től, but 100-tól), and the gate
+# does not read the number out.
+NUM_SUFFIX_ACCENT = {
+    "tol": "-tól / -től",
+    "bol": "-ból / -ből",
+    "rol": "-ról / -ről",
+    "nal": "-nál",
+    "nel": "-nél",
+    "ert": "-ért",
+}
+# Spoken, these end in -n, so the instrumental -val/-vel is a correct, accentless -nal/-nel after them: '50-nel
+# szoroz' (ötvennel), '60-nal ment' (hatvannal). Whether '-nél' was meant cannot be told, so they are not judged.
+NUM_IN_N = ("40", "50", "60", "70", "80", "90")
+# Lower-case suffixes only ('747-NAL' is a part number), and not a number inside an identifier ('feature-10-bol').
+# A date or a range before the suffix ('2026-12-28-tol') is still judged.
+NUM_SUFFIX = re.compile(r"(?<![^\W\d_][-_])\b(\d+)-([a-záéíóöőúüű]+)\b")
+
+
+def num_suffix_accent_hits(prose: str):
+    """(token, suggestion, position) for every accentless suffix after a number."""
+    out = []
+    for m in NUM_SUFFIX.finditer(prose):
+        number, suffix = m.groups()
+        fix = NUM_SUFFIX_ACCENT.get(suffix)
+        if fix and not (suffix in ("nal", "nel") and number.endswith(NUM_IN_N)):
+            out.append((m.group(0), fix, m.start()))
+    return out
+
+
 def _at_sentence_start(text: str, idx: int) -> bool:
     i = idx - 1
     while i >= 0 and text[i] in " \t\"'([{":
@@ -7008,6 +7043,21 @@ def audit(text: str):
         problems.append(
             f"VEGYES IRASRENDSZERU SZO (homoglifa), {len(mixed)} db: {shown}{more}. "
             "Latin szoba keveredett nem-latin betu: olvasva lathatatlan, de a keresest/grepet neman eltori."
+        )
+    # NUMSUFFIX: not behind the Hungarian detector, because '5-tol' is a Hungarian construction on its own, and a short
+    # message does not collect enough markers. It runs on the lighter _TECH_COMMON mask (strip_for_name): a code span, a
+    # URL and a path are still out, but 'number + suffix' stays visible (TECHNICAL would swallow it).
+    num_prose = strip_for_name(plain)
+    num_hits = num_suffix_accent_hits(num_prose)
+    if num_hits:
+        shown = ", ".join(
+            f"{tok} -> {fix} ({_hit_context(num_prose, pos, len(tok))})" for tok, fix, pos in num_hits[:8]
+        )
+        more = f" (+{len(num_hits) - 8} tovabbi)" if len(num_hits) > 8 else ""
+        problems.append(
+            f"SZAM UTANI EKEZETLEN TOLDALEK, {len(num_hits)} db: {shown}{more}. "
+            "Ahol ket alak all, a maganhangzo-harmonia a szam KIMONDOTT alakjatol fugg "
+            "(5-től, de 100-tól), ezert valaszd te."
         )
     # EKEZETMASZK1018: the accent check runs on the text after the ADDITIONAL identifier mask (anchor, flag, /path);
     # the homoglyph and double-hyphen rules above still see the TECHNICAL-masked prose, unchanged.
