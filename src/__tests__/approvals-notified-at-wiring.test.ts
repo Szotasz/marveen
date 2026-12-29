@@ -52,7 +52,7 @@ vi.mock('../config.js', async (importOriginal) => {
   return {
     ...real,
     MAIN_AGENT_ID: 'main-agent',
-    TELEGRAM_BOT_TOKEN: 'tg-token',
+    TELEGRAM_BOT_TOKEN: '1:tg-token',
     get CHANNEL_PROVIDER() { return provider },
     CHANNEL_TOKEN: 'tg-token',
     CHANNEL_CHAT_ID: '100000001',

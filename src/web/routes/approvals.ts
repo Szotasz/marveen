@@ -8,7 +8,7 @@ import { getSecret } from '../vault.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { PROJECT_ROOT, MAIN_AGENT_ID, TELEGRAM_BOT_TOKEN, CHANNEL_PROVIDER, CHANNEL_TOKEN, DASHBOARD_PUBLIC_URL, WEB_PORT } from '../../config.js'
+import { PROJECT_ROOT, MAIN_AGENT_ID, CHANNEL_PROVIDER, CHANNEL_TOKEN, DASHBOARD_PUBLIC_URL, WEB_PORT } from '../../config.js'
 import {
   consumeApproval, consumeCategoryApproval,
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
@@ -30,6 +30,7 @@ import { approvalTextLang } from '../agent-text-lang.js'
 import { sendTelegramMessage, parseTelegramToken } from '../telegram.js'
 import { listAllAgentNames, listAgentNames, isKnownAgent, readAgentGromzo } from '../agent-config.js'
 import { readMainGromzoToken } from '../main-gromzo.js'
+import { mainTelegramTokens, ownerNoticeTelegramToken } from '../main-telegram-token.js'
 import { teamsCardRoute, teamsCardsOn, postApprovalCard, handleTeamsCardAction, type TeamsCardDeps } from '../approval-teams-card.js'
 import { sendTeamsMessage } from '../../teams-send.js'
 import { readTeamsCreds, channelStateDir } from '../../channel-provider.js'
@@ -356,11 +357,11 @@ export const reactionDeps: RouteDeps = {
 }
 
 // APPROVALTGBOT1128: what the Telegram approval bot reads, in one place (tests replace it). The token comes from the
-// vault; the main bot's token is read only to refuse it as the approval bot.
+// vault; the main bot's tokens are read only to refuse them as the approval bot.
 export const telegramApprovalDeps: TelegramApprovalDeps = {
   setting: (key) => String(getEffectiveSettingValue(key) ?? ''),
   token: () => getSecret(APPROVAL_TELEGRAM_BOT_VAULT_KEY),
-  mainToken: () => TELEGRAM_BOT_TOKEN || (CHANNEL_PROVIDER === 'telegram' ? CHANNEL_TOKEN : '') || null,
+  mainTokens: mainTelegramTokens,
   // Marveen 6117: every agent's own Telegram bot, the hidden workers too
   agentTokens: () => listAllAgentNames().flatMap((agent) => { const token = parseTelegramToken(agent); return token ? [{ agent, token }] : [] }),
   alert: (text) => { try { createAgentMessage('system', MAIN_AGENT_ID, text) } catch (err) { logger.error({ err }, 'approval bot setup alert failed') } },
@@ -616,7 +617,8 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // records the message id (setApprovalTelegramMessageId); every other
     // provider goes through sendOwnerMessage, which resolves provider, token
     // and owner chat the same way every other owner message does.
-    if (CHANNEL_PROVIDER === 'telegram' && TELEGRAM_BOT_TOKEN) {
+    const telegramToken = ownerNoticeTelegramToken()
+    if (telegramToken) {
       const ownerChat = ownerAlertChatOverride('telegram') ?? resolveOwnerChatId()
       if (!ownerChat) {
         logger.warn({ approvalId: approval.id, informative }, 'approval owner notification suppressed: no owner chat')
@@ -624,7 +626,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
         return
       }
       try {
-        const messageId = await sendTelegramMessage(TELEGRAM_BOT_TOKEN, ownerChat, text)
+        const messageId = await sendTelegramMessage(telegramToken, ownerChat, text)
         if (!informative && messageId != null) setApprovalTelegramMessageId(approval.id, messageId)
         delivered()
         logger.info({ approvalId: approval.id, messageId, informative }, 'approval owner notification sent')

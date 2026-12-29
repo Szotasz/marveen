@@ -17,7 +17,7 @@ const sendSpy = vi.hoisted(() => vi.fn(async (_token: string, _chatId: string, _
 
 vi.mock('../config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../config.js')>()
-  return { ...real, MAIN_AGENT_ID: 'agent-a', TELEGRAM_BOT_TOKEN: 'test-token', CHANNEL_PROVIDER: 'telegram' }
+  return { ...real, MAIN_AGENT_ID: 'agent-a', TELEGRAM_BOT_TOKEN: '1:test-token', CHANNEL_PROVIDER: 'telegram' }
 })
 vi.mock('../owner-chat.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../owner-chat.js')>()
