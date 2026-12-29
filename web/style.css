@@ -7981,6 +7981,25 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .naplo-event-type { font-size: 11px; background: var(--bg); border-radius: 3px; padding: 1px 5px; color: var(--text-muted); }
 .naplo-sensitive { font-size: 11px; color: var(--danger, #ef4444); font-weight: 600; }
 
+.naplo-timeline { gap: 8px; }
+.naplo-day { margin: 16px 0 4px; font-size: 14px; font-weight: 600; }
+.naplo-day:first-child { margin-top: 0; }
+.naplo-badge { color: var(--text); background: color-mix(in srgb, var(--badge) 28%, transparent); }
+.naplo-entry-detail { overflow-wrap: anywhere; }
+.naplo-run { border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); }
+.naplo-run > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 44px; padding: 8px 12px; cursor: pointer; font-size: 13px; }
+.naplo-run > summary code { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.naplo-run-count { color: var(--text-secondary); font-size: 12px; }
+.naplo-run > .naplo-entry { margin: 0 8px 8px; }
+@media (max-width: 768px) {
+  .naplo-source-tabs { gap: 8px; }
+  .naplo-tab { flex: 1 1 auto; min-height: 44px; }
+  .naplo-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .naplo-filters .naplo-date, .naplo-filters .naplo-search { min-width: 0; width: 100% !important; min-height: 44px; font-size: 16px; }
+  #naplo-q, #naplo-agent-wrap, #naplo-search-btn { grid-column: 1 / -1; }
+  #naplo-search-btn { justify-content: center; }
+}
+
 /* === Safe-area insets (iOS notch / Dynamic Island / home indicator) ===
  * The page ships viewport-fit=cover (see index.html), which lets content draw
  * edge-to-edge under the notch in an installed (standalone) PWA. env() resolves
