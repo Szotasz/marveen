@@ -258,6 +258,16 @@ body {
 .sb-link.active svg { color: var(--accent); }
 .sb-badge { margin-left: auto; }
 
+/* === Thin scrollbar in the theme colour. In the sidebar it runs in the right margin, so the menu items keep one line with the
+   logo and the buttons below, and the three buttons no longer touch. === */
+* { scrollbar-width: thin; scrollbar-color: var(--text-muted) transparent; }
+.sidebar-nav { scrollbar-gutter: stable; }
+.sidebar { container-type: inline-size; }
+.sidebar-nav { margin-right: -13px; }
+.sidebar-nav > * { width: 100cqw; flex-shrink: 0; }
+.sidebar-docs { gap: 4px; }
+.sidebar-footer { gap: 8px; }
+
 /* === Collapsible sidebar groups === */
 .sb-group { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
 .sb-group-header {
