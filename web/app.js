@@ -5601,6 +5601,9 @@ async function openMarveenDetail() {
 
   // Reuse the agent detail modal for Marveen
   currentAgent = { ...m, name: mainAgentId(), claudeMd: '', soulMd: '', mcpJson: '', skills: [] }
+  // A Codex agent opened before may have left its sign-in wait running and its one-time code in the page.
+  stopCodexLoginPoll()
+  renderCodexLogin(null)
   setupAutoRestartUI(currentAgent)
   setupContextGuardUI(agentApiName())
   setupIdleFlushUI(currentAgent)
@@ -5753,6 +5756,9 @@ function applyMarveenReadonlyMode(readOnly) {
     const group = document.getElementById(id)
     if (group) group.hidden = onCodex
   }
+  // Decided here, not in openAgentDetail: the main agent never runs that, and kept the last Codex agent's block.
+  const codexGroup = document.getElementById('editAgentCodexGroup')
+  if (codexGroup) codexGroup.hidden = !onCodex
   const providerNote = document.getElementById('agentProviderAuthNote')
   if (providerNote) providerNote.hidden = !onProvider || onCodex
   const providerNoteText = document.getElementById('agentProviderAuthNoteText')
@@ -6219,8 +6225,7 @@ async function openAgentDetail(agentName) {
   document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot ${chConnected ? 'connected' : 'disconnected'}"></span>${chConnected ? t('agents.channel.connected') : t('agents.channel.disconnected')}</span>`
 
   // CODEXUI1213: a Codex agent's model and effort, editable here (empty = Codex's default).
-  const codexGroup = document.getElementById('editAgentCodexGroup')
-  codexGroup.hidden = currentAgent.engine !== 'codex'
+  // The block itself is shown or hidden by applyMarveenReadonlyMode below.
   const limitsKey = codexLimitsKey(currentAgent)
   const limitsBox = document.getElementById('editAgentCodexLimits')
   limitsBox.hidden = !limitsKey
