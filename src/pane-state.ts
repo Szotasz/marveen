@@ -1279,15 +1279,23 @@ export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme
 // The external CLAUDE.md import consent (EXTIMPORT1211). When an agent's
 // CLAUDE.md imports a file OUTSIDE its working directory (`@/abs/path.md`, e.g.
 // a sub-agent that wraps an existing project's rulebook), Claude Code asks on
-// start, before the prompt renders. Strings measured in the shipped 2.1.339
-// binary:
+// start, before the prompt renders. Captured from a live 2.1.354 pane (80x24;
+// whole captures: __tests__/fixtures/external-imports/):
 //
 //   Allow external CLAUDE.md file imports?
+//
 //   This project's CLAUDE.md or .claude/rules imports files outside the current
 //   working directory. Never allow this for third-party repositories.
-//   ...
-//   Yes, allow external imports
-//   No, disable external imports
+//
+//   External imports:
+//     /srv/shared/CLAUDE.md
+//
+//   Important: Only use Claude Code with files you trust. ...
+//
+//   ❯ No, disable external imports
+//     Yes, allow external imports
+//
+//   enter to confirm · esc to disable
 //
 // Measured on a live install (agent with one approved external import): the
 // answer is persisted per project in the agent's .claude.json
@@ -1307,6 +1315,7 @@ export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme
 // gates, so a pane that merely quotes one line is not read as the dialog.
 const EXTERNAL_IMPORTS_TITLE_RX = /Allow external CLAUDE\.md file imports\?/
 const EXTERNAL_IMPORTS_YES_RX = /Yes, allow external imports/
+const EXTERNAL_IMPORTS_LIST_HEADING = 'External imports:'
 
 // The development-channels warning. A worksourceChannel
 // agent is launched with `--dangerously-load-development-channels
@@ -1498,33 +1507,46 @@ export function externalImportsAcceptKeys(pane: string): string[] | null {
   return keys
 }
 
-// The `.md` paths the external-import dialog shows, if it shows any. The panel
-// may list the imported files; whatever it lists must be on the approved list
-// too, so a pane naming a file the owner never approved is not accepted even
-// when the agent's own CLAUDE.md scan looked clean.
-export function externalImportPathsInPane(pane: string): string[] {
-  if (!pane) return []
-  const out = new Set<string>()
-  for (const m of pane.matchAll(/(?:^|[\s(`'"])(\/[^\s)`'"]+\.md)\b/g)) out.add(m[1])
-  return [...out]
+// The rows the external-import dialog lists under "External imports:", trimmed
+// and otherwise verbatim, or null when there is no readable list: no heading,
+// more than one, nothing under it, or no blank line closing it above the
+// options. The rows are NOT interpreted here. Measured on 2.1.354, the dialog
+//   - lists every import resolved to an absolute path, whatever form it was
+//     written in: `~/`, relative, inline in a sentence, or inside an imported
+//     file (not only `.md` files);
+//   - shortens a path that does not fit the pane ("/srv/a-long…name/CLAUDE.md");
+//   - shows six, then "… +8 imports not shown." and "Yes covers those too, ...".
+// All of those stay in the result as they are, so they fail the comparison.
+export function externalImportRowsInPane(pane: string): string[] | null {
+  if (!pane) return null
+  const lines = pane.split('\n').map(l => l.trim())
+  // The LAST title: an earlier one is scrollback quoting the dialog.
+  let title = lines.length - 1
+  while (title >= 0 && !EXTERNAL_IMPORTS_TITLE_RX.test(lines[title])) title--
+  if (title < 0) return null
+  const options = lines.findIndex((l, i) => i > title && EXTERNAL_IMPORTS_YES_RX.test(l))
+  if (options < 0) return null
+  const dialog = lines.slice(title + 1, options)
+  const heading = dialog.indexOf(EXTERNAL_IMPORTS_LIST_HEADING)
+  if (heading < 0 || dialog.lastIndexOf(EXTERNAL_IMPORTS_LIST_HEADING) !== heading) return null
+  const end = dialog.indexOf('', heading + 1)
+  if (end < 0) return null
+  const rows = dialog.slice(heading + 1, end)
+  return rows.length > 0 ? rows : null
 }
 
 // Pure decision: may an agent accept the external-import dialog by itself?
-// Yes only when ALL of these hold:
-//   - the owner approved at least one path (approvedExternalImports);
-//   - the agent's CLAUDE.md declares at least one external import, and every
-//     declared one is approved (an import added later is a new decision);
-//   - every .md path the dialog itself shows is approved.
-// Anything else -- no approval list, an unapproved import, nothing declared
-// (the dialog is then about a file we cannot see) -- returns false: park.
+// The dialog's single "Yes" enables EVERY import, so its own list decides: yes
+// only when the list is there, is not empty, and every row is exactly a path
+// the owner approved (approvedExternalImports). An unapproved file, a wrapped
+// or shortened row, a "not shown" row, a missing list -> false: park.
 export function externalImportsApproved(
-  declared: readonly string[],
+  rows: readonly string[] | null,
   approved: readonly string[],
-  panePaths: readonly string[],
 ): boolean {
-  if (approved.length === 0 || declared.length === 0) return false
+  if (rows == null || rows.length === 0) return false
   const ok = new Set(approved)
-  return declared.every(p => ok.has(p)) && panePaths.every(p => ok.has(p))
+  return rows.every(r => ok.has(r))
 }
 
 export function firstRunAcceptKeys(pane: string): string[] | null {

@@ -472,15 +472,11 @@ export function resolveRunAsUser(rawConfigJson: string): string | null {
 // default) the dialog parks and the owner is alerted, as before. Only absolute,
 // whitespace-free paths count; anything else in the list is ignored.
 //
-// LIMIT: the list is compared with what declaredExternalImports finds, and that
-// is only whole-line `@/absolute/path` imports in the agent's own CLAUDE.md.
-// Claude Code also accepts relative and `~/` imports, imports inline in a
-// sentence, and imports inside an imported file or .claude/rules. Those are NOT
-// resolved here, so they do not stop the answer, and the dialog's one "Yes"
-// enables them together with the approved file. The only other check is on the
-// absolute .md paths the dialog itself shows, if it shows any. So approve a
-// file only if you also trust what it imports, and keep the agent's external
-// imports in the whole-line absolute form.
+// The list is compared with the files the dialog itself names, row by row (see
+// externalImportsApproved), so every import counts, whatever form it was written
+// in, and one unapproved file parks the dialog. Write each path the way the
+// dialog shows it: absolute, resolved. A path too long for the pane is shown
+// shortened and never matches, so such an import always waits for a human.
 export function readAgentApprovedExternalImports(name: string): string[] {
   const configPath = join(agentDir(name), 'agent-config.json')
   try {

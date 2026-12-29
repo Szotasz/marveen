@@ -40,7 +40,7 @@ import {
   mcpTrustAcceptKeys,
   devChannelsAcceptKeys,
   externalImportsAcceptKeys,
-  externalImportPathsInPane,
+  externalImportRowsInPane,
   externalImportsApproved,
   detectsBlockingMenu,
   typedTailEchoed,
@@ -4850,16 +4850,6 @@ export async function dismissModelConsentDialogIfPresent(session: string, host: 
 // picker is (or becomes) the blocker, 'unchanged' when no gate was present.
 const FIRST_RUN_ANSWER_MAX_STEPS = 6
 
-// EXTIMPORT1211: the external imports an agent's own CLAUDE.md declares, as
-// whole-line `@/absolute/path` references (the form a wrapped project rulebook
-// uses). Read from disk at answer time, so an import added after the owner's
-// approval is caught by externalImportsApproved instead of riding along.
-export function declaredExternalImports(claudeMd: string): string[] {
-  const out = new Set<string>()
-  for (const m of claudeMd.matchAll(/^\s*@(\/\S+)\s*$/gm)) out.add(m[1])
-  return [...out]
-}
-
 function agentNameForSession(session: string): string | null {
   return session.startsWith('agent-') && session.length > 'agent-'.length ? session.slice('agent-'.length) : null
 }
@@ -4928,21 +4918,17 @@ export async function answerFirstRunGates(
           await delay(150)
         }
       } else if (gate === 'external-imports') {
-        // EXTIMPORT1211: accept ONLY for an agent whose owner approved exactly
-        // these imports. Anything else parks with no keystroke: Escape and the
+        // EXTIMPORT1211: accept ONLY when every file the dialog lists is one the
+        // owner approved for this agent. Anything else parks with no keystroke: Escape and the
         // highlighted default both mean "No, disable external imports", which
         // leaves the agent running without its rulebook -- the silent failure
         // this branch exists to stop.
         const name = agentNameForSession(session)
-        let declared: string[] = []
-        if (name) {
-          try { declared = declaredExternalImports(readFileOr(join(agentDir(name), 'CLAUDE.md'), '')) } catch { /* park below */ }
-        }
         const approved = name ? readAgentApprovedExternalImports(name) : []
-        const panePaths = pane != null ? externalImportPathsInPane(pane) : []
-        if (!name || !externalImportsApproved(declared, approved, panePaths)) {
-          logger.warn({ session, gate, declared, approved, panePaths },
-            'external CLAUDE.md import dialog: imports not approved for this agent (agent-config.json approvedExternalImports) -- parking, NO keystrokes sent')
+        const rows = pane != null ? externalImportRowsInPane(pane) : null
+        if (!externalImportsApproved(rows, approved)) {
+          logger.warn({ session, gate, approved, rows },
+            'external CLAUDE.md import dialog: its list is missing or not fully approved for this agent (agent-config.json approvedExternalImports) -- parking, NO keystrokes sent')
           return 'blocked'
         }
         const keys = pane != null ? externalImportsAcceptKeys(pane) : null

@@ -1,16 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // EXTIMPORT1211, the wiring half. pane-external-imports-gate.test.ts pins the
 // pure decisions; this file pins the one place where they reach a keyboard:
-// answerFirstRunGates reads the agent's CLAUDE.md, its approval list and the
-// pane, and either sends the accept keys or sends NOTHING and parks -- and the
+// answerFirstRunGates reads the agent's approval list and the pane, and either sends the accept keys or sends NOTHING and parks -- and the
 // channel monitor then tells the owner which question the session is parked on.
 //
 // Real code, real files in a temp project root; only the tmux spawn is faked
-// (harness as in restart-dev-channels-dialog.test.ts). The dialog LAYOUT is a
-// reconstruction, not a live capture -- see the header of the sibling file.
+// (harness as in restart-dev-channels-dialog.test.ts). The pane is a real
+// capture (fixtures/external-imports), varied only where a case says so.
 
 const h = vi.hoisted(() => {
   // vi.mock factories run before the imports, so the path is built by hand.
@@ -77,27 +76,18 @@ import { startChannelPluginMonitor } from '../web/channel-monitor.js'
 
 const SESSION = 'agent-eddie'
 const AGENT_DIR = join(h.ROOT, 'agents', 'eddie')
-const RULEBOOK = '/srv/share/containers/home-assistant/CLAUDE.md'
-const OTHER = '/etc/other/CLAUDE.md'
+const EXT = '/var/tmp/extimp-3472/ext'
+const RULEBOOK = `${EXT}/CLAUDE.md`
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/external-imports/${name}-80x24.txt`, import.meta.url), 'utf-8')
+// The same capture after a Down: the accepting row is highlighted.
+const cursorOnYes = (pane: string) => pane
+  .replace('  ❯ No, disable', '    No, disable')
+  .replace('    Yes, allow external imports', '  ❯ Yes, allow external imports')
 
-function dialog(opts: { cursorOnYes?: boolean; paths?: string[] } = {}): string {
-  const paths = opts.paths ?? []
-  return [
-    SEP,
-    ' Allow external CLAUDE.md file imports?',
-    '',
-    ...(paths.length > 0 ? [' External imports:', ...paths.map(p => `   ${p}`), ''] : []),
-    `${opts.cursorOnYes ? '  ' : ' ❯'} 1. No, disable external imports`,
-    `${opts.cursorOnYes ? ' ❯' : '  '} 2. Yes, allow external imports`,
-    '',
-    ' Enter to confirm · Esc to cancel',
-  ].join('\n')
-}
-
-function writeAgent(opts: { imports: string[]; config: object }): void {
+function writeAgent(config: object): void {
   mkdirSync(AGENT_DIR, { recursive: true })
-  writeFileSync(join(AGENT_DIR, 'CLAUDE.md'), ['# Eddie', '', ...opts.imports.map(p => `@${p}`), ''].join('\n'))
-  writeFileSync(join(AGENT_DIR, 'agent-config.json'), JSON.stringify(opts.config))
+  writeFileSync(join(AGENT_DIR, 'CLAUDE.md'), `# Eddie\n\n@${RULEBOOK}\n`)
+  writeFileSync(join(AGENT_DIR, 'agent-config.json'), JSON.stringify(config))
 }
 
 async function answer(session = SESSION): Promise<string> {
@@ -109,7 +99,7 @@ async function answer(session = SESSION): Promise<string> {
 beforeEach(() => {
   vi.useFakeTimers()
   rmSync(join(h.ROOT, 'agents'), { recursive: true, force: true })
-  h.pane = dialog()
+  h.pane = fixture('single')
   h.keys.length = 0
   h.alerts.length = 0
 })
@@ -118,15 +108,15 @@ afterAll(() => { rmSync(h.ROOT, { recursive: true, force: true }) })
 
 describe('answerFirstRunGates on the external-imports dialog: approved agent', () => {
   it('gets the accept keys, in its own session, and the dialog clears', async () => {
-    writeAgent({ imports: [RULEBOOK], config: { approvedExternalImports: [RULEBOOK] } })
+    writeAgent({ approvedExternalImports: [RULEBOOK] })
     expect(await answer()).toBe('cleared')
     expect(h.keys.map(k => k.key)).toEqual(['Down', 'Enter'])
     expect(h.keys.every(k => k.target.includes(SESSION))).toBe(true)
   })
 
-  it('cursor already on Yes and the dialog lists the approved file -> a single Enter', async () => {
-    writeAgent({ imports: [RULEBOOK], config: { approvedExternalImports: [RULEBOOK] } })
-    h.pane = dialog({ cursorOnYes: true, paths: [RULEBOOK] })
+  it('cursor already on Yes -> a single Enter', async () => {
+    writeAgent({ approvedExternalImports: [RULEBOOK] })
+    h.pane = cursorOnYes(fixture('single'))
     expect(await answer()).toBe('cleared')
     expect(h.keys.map(k => k.key)).toEqual(['Enter'])
   })
@@ -135,49 +125,70 @@ describe('answerFirstRunGates on the external-imports dialog: approved agent', (
 describe('answerFirstRunGates on the external-imports dialog: everything else parks with NO send-keys', () => {
   // The cursor is on "Yes" in every case: a wrongly allowed answer would be a
   // plain Enter, so nothing but the approval check stands in the way.
-  const parks = async (session = SESSION, paths: string[] = []) => {
-    h.pane = dialog({ cursorOnYes: true, paths })
+  const parks = async (pane: string, session = SESSION) => {
+    h.pane = cursorOnYes(pane)
+    expect(h.pane).toContain('❯ Yes, allow')
     expect(await answer(session)).toBe('blocked')
     expect(h.keys).toEqual([])
   }
 
   it('no approval list (the default)', async () => {
-    writeAgent({ imports: [RULEBOOK], config: {} })
-    await parks()
+    writeAgent({})
+    await parks(fixture('single'))
   })
 
   it('a session that is not a sub-agent session has no agent name', async () => {
-    writeAgent({ imports: [RULEBOOK], config: { approvedExternalImports: [RULEBOOK] } })
+    writeAgent({ approvedExternalImports: [RULEBOOK] })
     // The stub answers with the dialog for any target naming agent-eddie.
-    await parks('x-agent-eddie')
+    await parks(fixture('single'), 'x-agent-eddie')
   })
 
-  it('CLAUDE.md declares an extra import the owner did not approve', async () => {
-    writeAgent({ imports: [RULEBOOK, OTHER], config: { approvedExternalImports: [RULEBOOK] } })
-    await parks()
+  it('a relative, inline or ~/ import rides along with the approved one', async () => {
+    writeAgent({ approvedExternalImports: [RULEBOOK] })
+    await parks(fixture('relative-inline-home'))
   })
 
-  it('CLAUDE.md declares no external import (the dialog is about a file we cannot see)', async () => {
-    writeAgent({ imports: [], config: { approvedExternalImports: [RULEBOOK] } })
-    await parks()
+  it('the approved file imports another one', async () => {
+    writeAgent({ approvedExternalImports: [`${EXT}/outer.md`] })
+    await parks(fixture('nested'))
   })
 
-  it('the dialog itself lists a path that is not on the approved list', async () => {
-    writeAgent({ imports: [RULEBOOK], config: { approvedExternalImports: [RULEBOOK] } })
-    await parks(SESSION, [RULEBOOK, OTHER])
+  it('the dialog has no list', async () => {
+    writeAgent({ approvedExternalImports: [RULEBOOK] })
+    await parks(fixture('single').replace(/  External imports:\n.*\n\n/, ''))
+  })
+
+  it('the list is empty', async () => {
+    writeAgent({ approvedExternalImports: [RULEBOOK] })
+    await parks(fixture('single').replace(/    \/var.*\n/, ''))
+  })
+
+  it('a row is wrapped', async () => {
+    writeAgent({ approvedExternalImports: [RULEBOOK] })
+    await parks(fixture('single').replace(RULEBOOK, `${RULEBOOK}\n    -other/evil.md`))
+  })
+
+  it('a row is shortened', async () => {
+    writeAgent({ approvedExternalImports: [`${EXT}/a-rather-long-directory-name-for-a-rulebook/another-quite-long-directory-name/CLAUDE.md`] })
+    await parks(fixture('shortened-path'))
+  })
+
+  it('some files are not shown', async () => {
+    writeAgent({ approvedExternalImports: Array.from({ length: 14 }, (_, i) => `${EXT}/m${i + 1}.md`) })
+    await parks(fixture('more-than-six'))
   })
 })
 
 describe('readAgentApprovedExternalImports', () => {
   it('keeps absolute, whitespace-free paths only', () => {
-    writeAgent({ imports: [], config: { approvedExternalImports: [` ${RULEBOOK} `, 'docs/a.md', '~/b.md', '/with space/c.md', ''] } })
+    writeAgent({ approvedExternalImports: [` ${RULEBOOK} `, 'docs/a.md', '~/b.md', '/with space/c.md', ''] })
     expect(readAgentApprovedExternalImports('eddie')).toEqual([RULEBOOK])
   })
 
   it('a non-string entry is ignored, a non-array value is no approval', () => {
-    writeAgent({ imports: [], config: { approvedExternalImports: [42, null, RULEBOOK] } })
+    writeAgent({ approvedExternalImports: [42, null, RULEBOOK] })
     expect(readAgentApprovedExternalImports('eddie')).toEqual([RULEBOOK])
-    writeAgent({ imports: [], config: { approvedExternalImports: RULEBOOK } })
+    writeAgent({ approvedExternalImports: RULEBOOK })
     expect(readAgentApprovedExternalImports('eddie')).toEqual([])
   })
 })
@@ -190,7 +201,7 @@ describe('channel monitor: the alert names the question the session is parked on
   }
 
   it('an unapproved import dialog -> the external-imports alert, no keystroke', async () => {
-    writeAgent({ imports: [RULEBOOK], config: { worksourceChannel: true } })
+    writeAgent({ worksourceChannel: true })
     await tick()
     expect(h.alerts).toHaveLength(1)
     expect(h.alerts[0]).toContain('Allow external CLAUDE.md file imports?')
@@ -203,7 +214,7 @@ describe('channel monitor: the alert names the question the session is parked on
   })
 
   it('control: an unrecognised trust dialog still gets the trust text', async () => {
-    writeAgent({ imports: [], config: { worksourceChannel: true } })
+    writeAgent({ worksourceChannel: true })
     h.pane = [SEP, ' Do you trust the files in this folder?', '', ' Enter to confirm · Esc to cancel'].join('\n')
     await tick()
     expect(h.alerts).toHaveLength(1)

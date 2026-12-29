@@ -1,23 +1,23 @@
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import {
   detectsFirstRunGate,
   detectsBlockingMenu,
   externalImportsAcceptKeys,
-  externalImportPathsInPane,
+  externalImportRowsInPane,
   externalImportsApproved,
 } from '../pane-state.js'
-import { declaredExternalImports, paneRefusesIdentityCommand } from '../web/agent-process.js'
+import { paneRefusesIdentityCommand } from '../web/agent-process.js'
 
 // EXTIMPORT1211. Claude Code asks "Allow external CLAUDE.md file imports?" on
 // start when an agent's CLAUDE.md imports a file outside its working dir.
-// The strings below are the ones in the shipped 2.1.339 binary (title, body,
-// both options); the LAYOUT around them is reconstructed from the other
-// first-run panels (cursor glyph on the option row, confirm/cancel footer),
-// not captured from a live pane -- so the tests pin behaviour that must hold
-// for either option order and either cursor position.
+// The fixtures are real captures (see fixtures/external-imports/README.md).
+// dialog() varies what one capture cannot: the option order and the cursor.
 
 const RULEBOOK = '/srv/share/containers/home-assistant/CLAUDE.md'
 const SEP = '─'.repeat(80)
+const EXT = '/var/tmp/extimp-3472/ext'
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/external-imports/${name}-80x24.txt`, import.meta.url), 'utf-8')
 
 function dialog(opts: { yesFirst: boolean; cursorOnYes: boolean; paths?: string[] }): string {
   const yes = 'Yes, allow external imports'
@@ -97,32 +97,86 @@ describe('externalImportsAcceptKeys: cursor-relative, never the refusal', () => 
   })
 })
 
-describe('externalImportsApproved: accept only what the owner approved', () => {
-  it('declared import on the approved list -> true', () => {
-    expect(externalImportsApproved([RULEBOOK], [RULEBOOK], [])).toBe(true)
-    expect(externalImportsApproved([RULEBOOK], [RULEBOOK], [RULEBOOK])).toBe(true)
+describe('real captures of the dialog (2.1.354)', () => {
+  it.each(['single', 'relative-inline-home', 'nested', 'shortened-path', 'more-than-six'])('%s: a gate, with the refusal highlighted', name => {
+    const pane = fixture(name)
+    expect(detectsFirstRunGate(pane)).toBe('external-imports')
+    expect(paneRefusesIdentityCommand(pane)).toBe(true)
+    expect(externalImportsAcceptKeys(pane)).toEqual(['Down', 'Enter'])
   })
-  it('no approval list (the default) -> false', () => {
-    expect(externalImportsApproved([RULEBOOK], [], [])).toBe(false)
-  })
-  it('nothing declared (the dialog is about a file we cannot see) -> false', () => {
-    expect(externalImportsApproved([], [RULEBOOK], [])).toBe(false)
-  })
-  it('an import added after the approval -> false', () => {
-    expect(externalImportsApproved([RULEBOOK, '/etc/other/CLAUDE.md'], [RULEBOOK], [])).toBe(false)
-  })
-  it('the dialog names an unapproved .md file -> false', () => {
-    expect(externalImportsApproved([RULEBOOK], [RULEBOOK], ['/home/x/evil.md'])).toBe(false)
+
+  it('the list is read row by row, whatever form the import was written in', () => {
+    expect(externalImportRowsInPane(fixture('single'))).toEqual([`${EXT}/CLAUDE.md`])
+    expect(externalImportRowsInPane(fixture('relative-inline-home'))).toEqual([
+      `${EXT}/CLAUDE.md`, `${EXT}/m1.md`, `${EXT}/m2.md`, '/var/tmp/extimp-3472/home-forms/r.md'])
+    expect(externalImportRowsInPane(fixture('nested'))).toEqual([`${EXT}/outer.md`, `${EXT}/n/nested.txt`])
   })
 })
 
-describe('helpers', () => {
-  it('externalImportPathsInPane picks the listed .md paths only', () => {
-    expect(externalImportPathsInPane(dialog({ yesFirst: true, cursorOnYes: true, paths: [RULEBOOK] }))).toEqual([RULEBOOK])
-    expect(externalImportPathsInPane(dialog({ yesFirst: true, cursorOnYes: true }))).toEqual([])
+describe('the decision comes from the list in the dialog', () => {
+  const decide = (pane: string, approved: string[]) => externalImportsApproved(externalImportRowsInPane(pane), approved)
+
+  it('every row is exactly an approved path -> true', () => {
+    expect(decide(fixture('single'), [`${EXT}/CLAUDE.md`])).toBe(true)
+    expect(decide(fixture('nested'), [`${EXT}/outer.md`, `${EXT}/n/nested.txt`])).toBe(true)
   })
-  it('declaredExternalImports reads whole-line @/absolute imports', () => {
-    const md = ['# Eddie', '', 'The rulebook is', `@${RULEBOOK}`, '', 'mail me @someone', '  @/a/b.md  ', '@relative/c.md'].join('\n')
-    expect(declaredExternalImports(md)).toEqual([RULEBOOK, '/a/b.md'])
+
+  it('no approval list (the default) -> false', () => {
+    expect(decide(fixture('single'), [])).toBe(false)
+  })
+
+  it('a relative, inline or ~/ import next to the approved one -> false', () => {
+    expect(decide(fixture('relative-inline-home'), [`${EXT}/CLAUDE.md`])).toBe(false)
+  })
+
+  it('an import inside the approved file -> false, also when it is not a .md file', () => {
+    expect(decide(fixture('nested'), [`${EXT}/outer.md`])).toBe(false)
+  })
+
+  it('no list -> false', () => {
+    const pane = fixture('single').replace(/  External imports:\n.*\n\n/, '')
+    expect(pane).not.toContain('External imports:')
+    expect(detectsFirstRunGate(pane)).toBe('external-imports')
+    expect(externalImportRowsInPane(pane)).toBeNull()
+    expect(decide(pane, [`${EXT}/CLAUDE.md`])).toBe(false)
+  })
+
+  it('an empty list -> false', () => {
+    const pane = fixture('single').replace(/    \/var.*\n/, '')
+    expect(pane).toContain('External imports:')
+    expect(externalImportRowsInPane(pane)).toBeNull()
+    expect(decide(pane, [`${EXT}/CLAUDE.md`])).toBe(false)
+    expect(externalImportsApproved([], [`${EXT}/CLAUDE.md`])).toBe(false)
+  })
+
+  it('a wrapped row -> false, even when its first part is an approved path', () => {
+    const pane = fixture('single').replace(`${EXT}/CLAUDE.md`, `${EXT}/CLAUDE.md\n    -other/evil.md`)
+    expect(externalImportRowsInPane(pane)).toEqual([`${EXT}/CLAUDE.md`, '-other/evil.md'])
+    expect(decide(pane, [`${EXT}/CLAUDE.md`, `${EXT}/CLAUDE.md-other/evil.md`])).toBe(false)
+  })
+
+  it('a row the dialog shortened to fit the pane -> false, though the full path is approved', () => {
+    const full = `${EXT}/a-rather-long-directory-name-for-a-rulebook/another-quite-long-directory-name/CLAUDE.md`
+    expect(externalImportRowsInPane(fixture('shortened-path'))?.[0]).toContain('…')
+    expect(decide(fixture('shortened-path'), [full])).toBe(false)
+  })
+
+  it('files the dialog does not show ("+8 imports not shown") -> false, though all fourteen are approved', () => {
+    const all = Array.from({ length: 14 }, (_, i) => `${EXT}/m${i + 1}.md`)
+    expect(externalImportRowsInPane(fixture('more-than-six'))?.slice(0, 6)).toEqual(all.slice(0, 6))
+    expect(decide(fixture('more-than-six'), all)).toBe(false)
+  })
+
+  it('a list with no blank line under it, or two lists -> false', () => {
+    const open = fixture('single').replace(`${EXT}/CLAUDE.md\n\n`, `${EXT}/CLAUDE.md\n`)
+    // The next paragraph then counts as rows, which are not approved paths.
+    expect(decide(open, [`${EXT}/CLAUDE.md`])).toBe(false)
+    const two = fixture('single').replace('  Important:', `  External imports:\n    ${EXT}/m1.md\n\n  Important:`)
+    expect(externalImportRowsInPane(two)).toBeNull()
+  })
+
+  it('an older dialog in the scrollback does not lend its list to the live one', () => {
+    const live = fixture('nested')
+    expect(externalImportRowsInPane(`${fixture('single')}\n${live}`)).toEqual(externalImportRowsInPane(live))
   })
 })
