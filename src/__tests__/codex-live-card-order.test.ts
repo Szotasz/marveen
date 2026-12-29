@@ -293,6 +293,91 @@ describe('later loads: a newer reading wins, an older one does not', () => {
   })
 })
 
+describe('the error line follows the latest live attempt, the value follows readAt', () => {
+  it.each([['the live POST finishes first', true], ['the reload GET finishes first', false]])('a failed attempt with an older fallback reading keeps its reason (%s)', async (_name, postFirst) => {
+    const h = harness()
+    const first = h.click()
+    await h.settle()
+    h.take('POST', 'codex-limits').respond(live(3000, 42))
+    h.take('GET', 'codex-limits').respond(reading(1000, 10))
+    await first
+    await h.settle()
+    expect(shown(h)).toContain(pct(42))
+
+    // second click: the live attempt fails with an older fallback reading
+    const done = h.click()
+    await h.settle()
+    const post = h.take('POST', 'codex-limits')
+    const get = h.take('GET', 'codex-limits')
+    if (postFirst) {
+      post.respond(liveFailed(1000, 10))
+      await h.settle()
+      get.respond(reading(1000, 10))
+    } else {
+      get.respond(reading(1000, 10))
+      await h.settle()
+      post.respond(liveFailed(1000, 10))
+    }
+    await done
+    await h.settle()
+    expect(shown(h)).toContain(pct(42))
+    expect(shown(h)).not.toContain(pct(10))
+    expect(shown(h)).toContain('tokenUsage.codex_live_err.failed')
+    expect(h.els.tuCodexNote.textContent).toBe('tokenUsage.codex_live_partial')
+  })
+
+  it.each([['the live POST finishes first', true], ['the reload GET finishes first', false]])('the next successful live attempt clears the error (%s)', async (_name, postFirst) => {
+    const h = harness()
+    const first = h.click()
+    await h.settle()
+    h.take('POST', 'codex-limits').respond(live(3000, 42))
+    h.take('GET', 'codex-limits').respond(reading(1000, 10))
+    await first
+    await h.settle()
+
+    const failed = h.click()
+    await h.settle()
+    h.take('POST', 'codex-limits').respond(liveFailed(1000, 10))
+    h.take('GET', 'codex-limits').respond(reading(1000, 10))
+    await failed
+    await h.settle()
+    expect(shown(h)).toContain('tokenUsage.codex_live_err.failed')
+
+    // third click succeeds with a newer live reading
+    const ok = h.click()
+    await h.settle()
+    const post = h.take('POST', 'codex-limits')
+    const get = h.take('GET', 'codex-limits')
+    if (postFirst) {
+      post.respond(live(5000, 50))
+      await h.settle()
+      get.respond(reading(1000, 10))
+    } else {
+      get.respond(reading(1000, 10))
+      await h.settle()
+      post.respond(live(5000, 50))
+    }
+    await ok
+    await h.settle()
+    expect(shown(h)).toContain(pct(50))
+    expect(shown(h)).not.toContain(pct(42))
+    expect(shown(h)).not.toContain('tokenUsage.codex_live_err.failed')
+    expect(h.els.tuCodexNote.textContent).toBe('')
+  })
+
+  it('a newer plain reading after a failed attempt keeps the error line until the next live attempt', async () => {
+    const h = harness()
+    const load$ = h.api.loadTuCodexLimits({ live: true })
+    h.take('POST', 'codex-limits').respond(liveFailed(1000, 10))
+    await load$
+    const reload$ = h.api.loadTuCodexLimits()
+    h.take('GET', 'codex-limits').respond(reading(4000, 55))
+    await reload$
+    expect(shown(h)).toContain(pct(55))
+    expect(shown(h)).toContain('tokenUsage.codex_live_err.failed')
+  })
+})
+
 describe('the plain load without a click', () => {
   it('still shows the rollout reading', async () => {
     const h = harness()

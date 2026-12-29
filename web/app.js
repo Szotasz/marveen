@@ -25025,10 +25025,14 @@ function renderTuCodex() {
   if (note) note.textContent = tuCodexNote
 }
 
-function mergeTuCodexCards(data) {
+// The value is the reading with the newer readAt. The error line is the latest live attempt's outcome for the
+// agent (a successful live attempt clears it); a plain reload leaves it as it was.
+function mergeTuCodexCards(data, live) {
   for (const a of data) {
     const cur = tuCodexCards.get(a.agent)
-    if (!cur || a.readAt > cur.readAt || (a.readAt === cur.readAt && a.liveError)) tuCodexCards.set(a.agent, a)
+    const reading = !cur || a.readAt > cur.readAt ? a : cur
+    const liveError = live ? (a.liveError ?? null) : (cur?.liveError ?? null)
+    tuCodexCards.set(a.agent, { ...reading, liveError })
   }
 }
 
@@ -25043,7 +25047,7 @@ async function loadTuCodexLimits(opts = {}) {
     if (!res.ok) throw new Error('codex limits ' + res.status)
     const data = await res.json()
     if (gen !== tuCodexGen) return
-    mergeTuCodexCards(data)
+    mergeTuCodexCards(data, !!opts.live)
     if (opts.live) tuCodexNote = data.some((a) => a.liveError) ? t('tokenUsage.codex_live_partial') : ''
     renderTuCodex()
   } catch {
