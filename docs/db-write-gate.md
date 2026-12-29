@@ -191,7 +191,9 @@ protected folder; a path is folded first (`build/../store` is `store`, `sub/..` 
 as the working directory. In an unreadable line, with or without a cd, a non-reader's absolute word that names a protected path
 or an ancestor of one is denied (review k906r B1). At a followed directory `$PWD` (`${PWD}`, `"$PWD"`, with any tail) is read
 as that directory for every program (review k906u B1); at an unknown directory a relative word with the root's own name in it,
-followed by a protected name or by nothing (`marveen`, `marveen/store`), is denied (review k906u B2). A non-reader word the shell expands at run time there (`$`, a backtick, a glob or a brace list outside the
+followed by a protected name or by nothing (`marveen`, `marveen/store`), is denied (review k906u B2). Stated limit (Marveen 21310): at a followed protected folder a run-time word in a program that
+is not one of the named writers (`chflags -R uchg $X`, `sqlite3 $DB ...`, `python3 x.py $F`) is not judged; denying every such
+program also denied develop's reading loops (`git -C $d remote get-url origin`). A non-reader word the shell expands at run time there (`$`, a backtick, a glob or a brace list outside the
 quotes that keep them literal) is denied outright (Marveen 21260): `cp "$A" x`, `rm *.log`, `mkdir -p {src,test}` after an
 unknown point are stated false denials. Stated limits, open on a readable line too (the older gate classes, review k906r, Marveen 21281):
 a nested `$(...)` or one under a reader's name (`echo $(rm -rf $F)`, `x=$(rm -rf $F)`); the `>&$G` and `>|$G` redirects, and `&>$G`
