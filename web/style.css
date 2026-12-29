@@ -5913,6 +5913,53 @@ a.oss-inv-name:hover { text-decoration: underline; }
   outline: none;
 }
 
+/* === Token Monitor on a phone and a tablet === */
+/* This class had no rule, so the browser's own white fields showed. */
+.input-compact {
+  padding: 8px 12px; font: inherit; font-size: 13px; color: var(--text);
+  background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.input-compact:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#tokenUsagePage #tuSummaryCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+@media (max-width: 768px) {
+  .tu-header-controls { width: 100%; }
+  .tu-header-controls select { flex: 1 1 40%; min-width: 0; min-height: 44px; font-size: 16px; }
+  #tuCollectBtn { flex: 1 1 100%; justify-content: center; }
+  #tokenUsagePage :is(#tuSummaryCards, #tuBudgetCards) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  #tokenUsagePage :is(#tuSummaryCards, #tuBudgetCards) .overview-stat { padding: 12px; min-width: 0; overflow-wrap: anywhere; }
+  #tokenUsagePage :is(#tuSummaryCards, #tuBudgetCards) .overview-stat-value { font-size: 22px; }
+  #tokenUsagePage .overview-card { padding: 14px; }
+  #tuModelDistContent { justify-content: center; }
+}
+@media (max-width: 1100px) {
+  .tu-tool-table { min-width: 0 !important; table-layout: fixed; }
+  .tu-tool-table th:nth-child(2) { width: 58px; }
+  .tu-tool-table th:nth-child(3) { width: 52px; }
+  .tu-tool-table td:nth-child(3) { min-width: 0 !important; }
+  .tu-tool-table th:nth-child(4), .tu-tool-table td:nth-child(4) { display: none; }
+  .tu-tool-table th:nth-child(5) { width: 72px; }
+  #tuMinTokens { font-size: 16px; }
+  #tuSearchInput { flex: 1 1 100%; width: 100% !important; min-height: 44px; font-size: 16px !important; }
+  #tuDetailsTable table { min-width: 0 !important; display: block; }
+  #tuDetailsTable thead tr { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
+  #tuDetailsTable th[data-sort] { padding: 8px 10px; font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  #tuDetailsTable th:not([data-sort]) { display: none; }
+  #tuDetailsTable thead, #tuDetailsTable tbody { display: block; }
+  #tuDetailsTable tbody { max-height: 70vh; overflow-y: auto; border-top: 1px solid var(--border); }
+  #tuDetailsTable tbody tr { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  #tuDetailsTable tbody td { padding: 0; min-width: 0; font-size: 13px; }
+  #tuDetailsTable tbody td:nth-child(1) { color: var(--text-secondary); font-size: 12px; }
+  #tuDetailsTable tbody td:nth-child(3)::before { content: "be "; color: var(--text-secondary); }
+  #tuDetailsTable tbody td:nth-child(4)::before { content: "ki "; color: var(--text-secondary); }
+  :lang(en) #tuDetailsTable tbody td:nth-child(3)::before { content: "in "; }
+  :lang(en) #tuDetailsTable tbody td:nth-child(4)::before { content: "out "; }
+  #tuDetailsTable tbody td:nth-child(2) { grid-column: 1 / -1; order: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #tuDetailsTable tbody td:nth-child(5) { grid-column: 1 / -1; order: 2; max-width: none !important; }
+  #tuDetailsTable tbody td[colspan] { grid-column: 1 / -1; }
+  #tuModelDistTable table { min-width: 0 !important; }
+  #tuModelDistTable code { overflow-wrap: anywhere; }
+}
+
 /* === Status Page === */
 .status-overall {
   display: flex;
