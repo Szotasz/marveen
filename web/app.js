@@ -4223,11 +4223,16 @@ function announceModal(overlay) {
   if (closeBtn && !closeBtn.getAttribute('aria-label')) closeBtn.setAttribute('aria-label', t('common.close'))
   if (!overlay.contains(document.activeElement)) overlay._returnFocus = document.activeElement
   setTimeout(() => {
-    if (!overlay.classList.contains('active') || overlay.contains(document.activeElement)) return
+    if (authOverlay() || !overlay.classList.contains('active') || overlay.contains(document.activeElement)) return
     if (topModal() !== overlay) return
     box.tabIndex = -1
     box.focus({ preventScroll: true })
   }, 60)
+}
+// The sign-in, password reset, setup code and access token windows cover everything, also a modal that was open when the
+// session ended. While one shows, the keyboard stays in it and nothing behind it closes or takes the focus.
+function authOverlay() {
+  return [...document.querySelectorAll('#mv-login-overlay, #mv-reset-overlay, #mv-setup-code-overlay, #mv-token-overlay')].pop() || null
 }
 // The modal on top: the highest z-index, and the last one in the document among equals.
 function topModal() {
@@ -4246,7 +4251,7 @@ function closeModal(overlay) {
   document.body.style.overflow = document.querySelector('.modal-overlay.active') ? 'hidden' : ''
   const back = overlay._returnFocus
   overlay._returnFocus = null
-  if (back && back.isConnected && typeof back.focus === 'function') back.focus({ preventScroll: true })
+  if (back && back.isConnected && !authOverlay() && typeof back.focus === 'function') back.focus({ preventScroll: true })
   // Skill modal is used by two distinct callers (Agent detail + Skills
   // page). Reset the scope on every close path -- explicit button,
   // click-outside, Esc, programmatic -- so the next opener cannot
@@ -4438,17 +4443,29 @@ document.addEventListener('keydown', async (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Tab' || e.defaultPrevented || document.querySelector('.confirm-dialog')) return
   const top = topModal()
-  if (!top) return
-  const items = [...top.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+  if (top) keepTabInside(e, top)
+})
+
+// A sign-in window answers first (capture), so neither key reaches a modal, a confirmDialog or another Escape handler behind it.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' && e.key !== 'Escape') return
+  const auth = authOverlay()
+  if (!auth) return
+  e.stopPropagation()
+  if (e.key === 'Tab') keepTabInside(e, auth)
+}, true)
+
+function keepTabInside(e, box) {
+  const items = [...box.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
     .filter((el) => !el.disabled && el.offsetParent !== null)
   if (!items.length) return
   const first = items[0]
   const last = items[items.length - 1]
   const active = document.activeElement
-  const outside = !top.contains(active)
-  if (e.shiftKey && (active === first || outside || active === top.querySelector('.modal, .modal-content'))) { e.preventDefault(); last.focus() }
+  const outside = !box.contains(active)
+  if (e.shiftKey && (active === first || outside || active === box.querySelector('.modal, .modal-content'))) { e.preventDefault(); last.focus() }
   else if (!e.shiftKey && (active === last || outside)) { e.preventDefault(); first.focus() }
-})
+}
 
 // === Avatar Gallery ===
 function populateAvatarGrid() {
