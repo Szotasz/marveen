@@ -25203,6 +25203,7 @@ function renderTuModelDist(data) {
 
   const total = data.reduce((s, d) => s + (d.count || 0), 0)
   const cx = size / 2, cy = size / 2, r = size / 2 - 8
+  const cardColor = getComputedStyle(document.documentElement).getPropertyValue('--bg-card').trim() || '#1f1e1d'
   let startAngle = -Math.PI / 2
   for (let i = 0; i < data.length; i++) {
     const frac = (data[i].count || 0) / total
@@ -25214,7 +25215,8 @@ function renderTuModelDist(data) {
     ctx.fillStyle = tuGetModelColor(i)
     ctx.fill()
     // Thin separator
-    ctx.strokeStyle = 'var(--bg-primary, #0f172a)'
+    // A canvas does not resolve var(): it needs the computed colour.
+    ctx.strokeStyle = cardColor
     ctx.lineWidth = 1.5
     ctx.stroke()
     startAngle = endAngle
@@ -25223,7 +25225,7 @@ function renderTuModelDist(data) {
   // Center hole (donut effect)
   ctx.beginPath()
   ctx.arc(cx, cy, r * 0.5, 0, Math.PI * 2)
-  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg-elevated') || '#1e293b'
+  ctx.fillStyle = cardColor
   ctx.fill()
 
   // Legend + table

@@ -36,6 +36,14 @@
   --radius-sm: 8px;
   --radius-lg: 16px;
   --transition: 0.2s ease;
+  /* Names used across app.js and index.html that had no definition, so the browser fell back to a hard-coded
+     dark blue or to nothing. They follow the theme's own values. */
+  --text-primary: var(--text);
+  --fg: var(--text);
+  --muted: var(--text-secondary);
+  --bg-primary: var(--bg-input);
+  --bg-elevated: var(--bg-card);
+  --surface: var(--bg-card);
 }
 
 [data-theme="dark"] {
@@ -90,6 +98,11 @@ body {
   display: grid;
   grid-template-columns: 220px 1fr;
 }
+
+:root { color-scheme: light; }
+[data-theme="dark"], [data-theme-base="dark"] { color-scheme: dark; }
+/* Links without a class: the browser blue is unreadable on dark. :where() keeps every existing link rule stronger. */
+:where(a[href]) { color: color-mix(in srgb, var(--accent) 65%, var(--text)); }
 
 /* === Sidebar === */
 .sidebar {
