@@ -55,6 +55,7 @@ import { reapChannelOrphans, reapDetachedChannelClaudes, collectPollerEvidence, 
 import { probeTelegramConflict } from './channel-conflict-probe.js'
 import { schedulePluginUnlockAfterRespawn, wasPluginConfirmedAbsent, clearPluginAbsent, isUnlockSequenceInFlight } from './channel-plugin-unlock.js'
 import { getInjectedPrompt, matchesInjectedPrompt } from './injected-prompt-registry.js'
+import { parkedShapeForLog } from './parked-shape.js'
 import {
   detectPaneState, idleConsideringDimGhost, detectQuotaWall, decidePaneErrorAlert, detectsBlockingMenu, detectsPermissionDialog, detectsFirstRunGate, detectsModelConsentDialog, type PaneErrorAlertState, type PaneState,
   stuckInputSignature, decideStuckInputRecovery, parkedChannelInput,
@@ -876,7 +877,9 @@ async function performStuckInputAction(
         submitted = true
         break
       case 'hold':
-        logger.warn({ session, attempt }, 'Stuck input -- multi-row/truncated, holding (no bare-Enter; awaiting keystroke fix)')
+        // Say what KIND of text is parked: without it a hold can be tied to its
+        // source only by timing. Never the text itself (parked-shape.ts).
+        logger.warn({ session, attempt, parked: parkedShapeForLog(paneBefore) }, 'Stuck input -- multi-row/truncated, holding (no bare-Enter; awaiting keystroke fix)')
         break
     }
   } catch (err) {
