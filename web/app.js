@@ -17883,6 +17883,18 @@ const chatThreadState = { agent: null, minLoadedId: null, hasMore: true, loading
 const CHAT_PAGE_SIZE = 10
 const CHAT_LOAD_MORE = 20
 
+// On a phone the thread and the list take turns; after Back only the list shows. A reload that the user did not ask for
+// must not bring the thread back (or mark its messages as read unseen). On a wide screen both always show.
+function chatThreadOnScreen() {
+  return !window.matchMedia('(max-width: 768px)').matches
+    || !!document.querySelector('.chat-layout')?.classList.contains('thread-open')
+}
+
+function refreshChatPage() {
+  loadChatAgentList()
+  if (chatSelectedAgent && chatThreadOnScreen()) loadChatThread(chatSelectedAgent)
+}
+
 async function loadChatThread(agentName) {
   const panel = document.getElementById('chatThreadPanel')
   if (!panel) return
@@ -18189,7 +18201,7 @@ async function sendChatMessage(toAgent) {
     // A stopped target (#2426): the server stores the message as pending and says
     // queued; it is delivered when the agent starts, so "sent" would be wrong.
     showToast(reply.body.queued === true ? t('messages.queued', { agent: toAgent }) : t('messages.sent'), reply.body.queued === true ? 6000 : { kind: 'success', duration: 3000 })
-    await loadChatThread(toAgent)
+    if (chatThreadOnScreen()) await loadChatThread(toAgent)
     await loadChatAgentList()
   } catch (e) {
     showToast(t('messages.error_send', { msg: e.message || e }), 'error')
@@ -18198,10 +18210,7 @@ async function sendChatMessage(toAgent) {
   }
 }
 
-document.getElementById('chatRefreshBtn')?.addEventListener('click', () => {
-  loadChatAgentList()
-  if (chatSelectedAgent) loadChatThread(chatSelectedAgent)
-})
+document.getElementById('chatRefreshBtn')?.addEventListener('click', refreshChatPage)
 
 function renderTeamEditor(agent, allAgents) {
   const team = agent.team || { role: 'member', reportsTo: null, delegatesTo: [], autoDelegation: false, trustFrom: [] }

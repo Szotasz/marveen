@@ -216,9 +216,9 @@ async function sendChat(reply: Reply, lang: 'hu' | 'en' = 'en') {
   const btn = { disabled: false }
   const document = { getElementById: (id: string) => (id === 'chatComposeText' ? textarea : id === 'chatSendBtn' ? btn : null) }
   const send = new Function(
-    'document', 'fetch', 't', 'showToast', 'resolveOwnerName', 'loadChatThread', 'loadChatAgentList',
+    'document', 'fetch', 't', 'showToast', 'resolveOwnerName', 'loadChatThread', 'loadChatAgentList', 'chatThreadOnScreen',
     `${HELPERS}\n${SEND_CHAT}\nreturn sendChatMessage`,
-  )(document, fetch, makeT(lang), (m: string) => { toasts.push(m) }, async () => 'Szabolcs', async () => {}, async () => {}) as (to: string) => Promise<void>
+  )(document, fetch, makeT(lang), (m: string) => { toasts.push(m) }, async () => 'Szabolcs', async () => {}, async () => {}, () => true) as (to: string) => Promise<void>
   await send('dani')
   return { toasts, text: textarea.value, btn }
 }
