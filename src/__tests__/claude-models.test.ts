@@ -12,8 +12,8 @@ import { CLAUDE_PICKER_MODELS, claudeFamilyVersion, newerClaudeModel } from '../
 describe('newerClaudeModel', () => {
   it('points an older Sonnet at the newest Sonnet', () => {
     expect(newerClaudeModel('claude-sonnet-4-6', null)).toEqual({
-      id: 'claude-sonnet-5-5',
-      label: 'Sonnet 5.5',
+      id: 'claude-sonnet-5-6',
+      label: 'Sonnet 5.6',
       cliTooOld: false,
     })
   })
@@ -22,19 +22,21 @@ describe('newerClaudeModel', () => {
     expect(newerClaudeModel('claude-haiku-4-5-20251001', null)?.id).toBe('claude-haiku-5-5')
   })
 
-  it('points older Opus ids (with or without [1m]) at the 1M Opus 5.5', () => {
+  it('points older Opus ids (with or without [1m]) at the 1M Opus 5.6', () => {
     const a = newerClaudeModel('claude-opus-4-8[1m]', null)
     const b = newerClaudeModel('claude-opus-5', null)
-    expect(a?.id).toBe('claude-opus-5-5[1m]')
-    expect(b?.id).toBe('claude-opus-5-5[1m]')
-    expect(b?.label).toBe('Opus 5.5 (1M)')
+    expect(a?.id).toBe('claude-opus-5-6[1m]')
+    expect(b?.id).toBe('claude-opus-5-6[1m]')
+    expect(b?.label).toBe('Opus 5.6 (1M)')
+    expect(newerClaudeModel('claude-opus-5-5[1m]', null)?.id).toBe('claude-opus-5-6[1m]')
+    expect(newerClaudeModel('claude-sonnet-5-5', null)?.id).toBe('claude-sonnet-5-6')
   })
 
   it('points an older Fable at the newest Fable', () => {
     expect(newerClaudeModel('claude-fable-5', null)?.id).toBe('claude-fable-5-2')
   })
 
-  it.each(['claude-sonnet-5-5', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'])(
+  it.each(['claude-sonnet-5-6', 'claude-opus-5-6[1m]', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'])(
     'gives no hint for the newest model of its family: %s',
     (id) => {
       expect(newerClaudeModel(id, null)).toBeNull()
@@ -52,7 +54,7 @@ describe('newerClaudeModel', () => {
     const hint = newerClaudeModel('claude-sonnet-4-6', {
       measured: true,
       installedVersion: '2.1.110',
-      unsupported: [{ id: 'claude-sonnet-5-5', minCli: '9.9.9' }],
+      unsupported: [{ id: 'claude-sonnet-5-6', minCli: '9.9.9' }],
     })
     expect(hint?.cliTooOld).toBe(true)
   })
@@ -66,9 +68,9 @@ describe('newerClaudeModel', () => {
     const hint = newerClaudeModel('claude-opus-5', {
       measured: true,
       installedVersion: '2.1.110',
-      unsupported: [{ id: 'claude-opus-5-5', minCli: '2.1.280' }],
+      unsupported: [{ id: 'claude-opus-5-6', minCli: '2.1.169' }],
     })
-    expect(hint?.id).toBe('claude-opus-5-5[1m]')
+    expect(hint?.id).toBe('claude-opus-5-6[1m]')
     expect(hint?.cliTooOld).toBe(true)
   })
 })
@@ -88,12 +90,14 @@ describe('claudeFamilyVersion', () => {
 })
 
 describe('the picker list moved out of the route', () => {
-  it('keeps the same 11 Claude ids in the same order', () => {
+  it('keeps the same 13 Claude ids in the same order', () => {
     expect(CLAUDE_PICKER_MODELS.map(m => m.id)).toEqual([
       'claude-fable-5-2',
       'claude-fable-5-1',
+      'claude-opus-5-6[1m]',
       'claude-opus-5-5[1m]',
       'claude-opus-5',
+      'claude-sonnet-5-6',
       'claude-sonnet-5-5',
       'claude-sonnet-5',
       'claude-sonnet-4-6',
@@ -105,13 +109,14 @@ describe('the picker list moved out of the route', () => {
   })
 
   it('keeps the picker labels', () => {
-    expect(CLAUDE_PICKER_MODELS.find(m => m.id === 'claude-sonnet-5-5')?.label).toBe('Sonnet 5.5 (legújabb Sonnet)')
+    expect(CLAUDE_PICKER_MODELS.find(m => m.id === 'claude-sonnet-5-6')?.label).toBe('Sonnet 5.6 (legújabb Sonnet)')
+    expect(CLAUDE_PICKER_MODELS.find(m => m.id === 'claude-sonnet-5-5')?.label).toBe('Sonnet 5.5')
     expect(CLAUDE_PICKER_MODELS.find(m => m.id === 'claude-opus-5')?.minCli).toBeUndefined()
   })
 
   it('the route reads the shared table instead of its own literal', () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'web', 'routes', 'agents.ts'), 'utf8')
     expect(src).toContain('CLAUDE_PICKER_MODELS.map(')
-    expect(src).not.toContain("'Sonnet 5.5 (legújabb Sonnet)'")
+    expect(src).not.toContain("'Sonnet 5.6 (legújabb Sonnet)'")
   })
 })

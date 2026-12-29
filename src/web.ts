@@ -34,13 +34,14 @@ import { detectLanIp } from './web/network-info.js'
 import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-config.js'
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { retireRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
-import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureTeamsCopyGate, ensureGromzoCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
+import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureDiscordCopyGate, ensureTeamsCopyGate, ensureGromzoCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
 import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile, pruneUserScopeDuplicateHooksFile } from './web/hook-registration-guard.js'
 import { extraHookScriptNames } from './web/extra-hook-entries.js'
 import { mainAgentConfigDirIfSeparate, resumeGromzoCodexBridges, resumeTelegramCodexBridges } from './web/agent-process.js'
 import { refreshMarveenBotUsername } from './web/telegram.js'
 import { startMessageRouter } from './web/message-router.js'
 import { countDashboardUsers, createAgentMessage } from './db.js'
+import { startWaitingAlertMail } from './waiting-alert-mail.js'
 import { gromzoLiveFileSink, setGromzoLiveSink, setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from './notify.js'
 import { approvalTextLang } from './web/agent-text-lang.js'
 import { ownerAlertRelaySink } from './web/owner-alert-relay.js'
@@ -51,6 +52,7 @@ import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
 import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
 import { startLiveVaultKeyServer } from './web/vault-key-live.js'
+import { startLiveGromzoCommands } from './web/gromzo-commands-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
@@ -93,6 +95,7 @@ import { tryHandleCustomCommands } from './web/routes/custom-commands.js'
 import { startCapabilitySummaryRunner } from './web/federation/capability-runner.js'
 import { ensureFederationClaudeMdSection } from './web/federation/onboarding.js'
 import { ensureOwnerAlertRuleSection } from './web/owner-alert-rule-section.js'
+import { ensureSharedRulesSection } from './web/shared-rules-section.js'
 import { tryHandleAgentTerminal } from './web/routes/agent-terminal.js'
 import { tryHandleAgentConversation } from './web/routes/agent-conversation.js'
 import { tryHandleAgentTaskState } from './web/routes/agent-taskstate.js'
@@ -136,6 +139,7 @@ import { registerScheduleChangeConsumer, sweepScheduleChangeOnStart } from './we
 import { registerVoiceActionConsumer, sweepVoiceActionOnStart } from './web/voice-action-approval.js'
 import { registerSettingChangeConsumer, sweepSettingChangeOnStart } from './web/setting-change-approval.js'
 import { registerSkillApproveConsumer, sweepSkillApproveOnStart } from './web/skill-approve-approval.js'
+import { registerDriveFolderAllowConsumer, sweepDriveFolderAllowOnStart } from './web/drive-folder-allow-approval.js'
 import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
@@ -598,6 +602,8 @@ export function startWebServer(port = 3420): http.Server {
   // SLACKNOTIFYGROMZO1218: the sweep's Gromzo verdict, recorded for scripts/notify.sh (NOTIFY_GROMZO=on).
   if (!servicesOff) setGromzoLiveSink(gromzoLiveFileSink)
   setOwnerRelayLang(() => approvalTextLang())
+  // ALERTVARMAIL1228: notifications that wait for Gromzo for over an hour, said in one e-mail a day.
+  const waitingAlertMailInterval = servicesOff ? undefined : startWaitingAlertMail()
   // GROMZONOPROVIDER1108: update.sh's provider migration leaves a marker; the owner hears it once, through the main
   // agent (the install now talks through Gromzo). The marker is renamed after the notice, so it is said once.
   if (!servicesOff) {
@@ -663,6 +669,8 @@ export function startWebServer(port = 3420): http.Server {
   const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
   // GROMZOVOICEPROVIDER1207 (step 5): the keys the owner sends from the app's verified device, into the vault.
   const vaultKeyServer = servicesOff ? undefined : startLiveVaultKeyServer()
+  // GSLASHCMD1222: the owner's slash commands typed in Gromzo.
+  const gromzoCommands = servicesOff ? undefined : startLiveGromzoCommands()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -790,6 +798,9 @@ export function startWebServer(port = 3420): http.Server {
   // SKILLAPPROVEGZ1221: the same for a quarantined skill approved in Gromzo
   registerSkillApproveConsumer()
   void sweepSkillApproveOnStart().catch((err) => logger.error({ err }, 'skill_approve start-up sweep failed'))
+  // DRIVELISTGZ1221: the same for a Drive gate list row approved in Gromzo
+  registerDriveFolderAllowConsumer()
+  try { sweepDriveFolderAllowOnStart() } catch (err) { logger.error({ err }, 'drive_folder_allow start-up sweep failed') }
   // AGENTCREATEPR3-1119: the owner's Gromzo answers to agent_create rows, read from mxd every 15 s
   if (!servicesOff) startGromzoDecisionWatch()
   // APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's agent_create posts, every 10 s while one waits
@@ -859,6 +870,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   // dashboard-editor buffer PUT.
   if (!servicesOff) {
     ensureFederationClaudeMdSection()
+    // Before the sections it may stand for: their writers read its list.
+    ensureSharedRulesSection(MAIN_AGENT_ID)
     ensureAutonomySection(MAIN_AGENT_ID)
     ensureSkillsPathTrapSection(MAIN_AGENT_ID)
     ensureSystemDirectiveAuthSection(MAIN_AGENT_ID)
@@ -874,6 +887,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
     // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
     ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    // Again, now that the section writers have run: the block's last line names what they left out.
+    ensureSharedRulesSection(MAIN_AGENT_ID, 'after-writers')
     // SOULNOLOAD1114: the root SOUL.md's text, copied in with its at-signs neutralized (never an import).
     ensureSoulSection(MAIN_AGENT_ID)
     // TEMPLATEREGENREACH1218: the #3641 owner-alert rule, main agent only (the templates no longer carry it).
@@ -982,6 +997,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
         if (ensureGovernanceGateCommands(agentName)) govPatched.push(agentName)
         if (ensureTelegramCopyGate(agentName)) copyGatePatched.push(agentName)
         if (ensureSlackCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureDiscordCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureTeamsCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureGromzoCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureChildClaudeGuard(agentName)) childGuardPatched.push(agentName)
@@ -1067,6 +1083,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   const origClose = server.close.bind(server)
   server.close = (cb?: (err?: Error) => void) => {
     clearInterval(routerInterval)
+    clearInterval(waitingAlertMailInterval)
     clearInterval(scheduleInterval)
     clearInterval(promiseInterval)
     clearInterval(heartbeatGapInterval)
@@ -1074,6 +1091,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
     voiceTokenServer?.stop()
     vaultKeyServer?.stop()
+    gromzoCommands?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)

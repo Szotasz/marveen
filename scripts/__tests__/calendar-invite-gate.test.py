@@ -27,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(HERE)
@@ -824,6 +825,100 @@ with tempfile.TemporaryDirectory() as td:
     check("place: uploadFile, a new file into the allowed folder -> passes",
           passed(gd("uploadFile", {"name": "a.txt", "contentBase64": "eA==", "parentFolderId": FID})))
 
+    # DRIVELISTGZ1221 (the owner's GO, Marveen 48754; Geri 48834, Samu 48842, Dani 48847): a PDF from a listed local
+    # source folder into a listed target folder passes; every other local upload asks as before.
+    srcs = os.path.join(pl, "store", "drive-upload-sources.json")
+    src = os.path.realpath(os.path.join(td, "szamla-napi"))
+    outside = os.path.realpath(os.path.join(td, "mashol"))
+    os.makedirs(src)
+    os.makedirs(outside)
+
+    def put(path, data=b"%PDF-1.7\n%x\n"):
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def set_sources(text):
+        with open(srcs, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    pdf = put(os.path.join(src, "szamla.pdf"))
+    UP = {"localPath": pdf, "parentFolderId": FID}
+    check("srcpdf: no sources file -> a PDF from the folder asks (empty list, fail-closed)",
+          asked(gd("uploadFile", UP), "helyi fajl feltoltese"))
+    set_sources(json.dumps({"sources": [{"path": src, "note": "Boni szamla-napi"}]}))
+    for who_name, who in (("sub-agent", run), ("main session", run_main)):
+        check(f"srcpdf: a PDF from the listed folder into the listed target, {who_name} -> passes", passed(gd("uploadFile", UP, who)))
+    check("srcpdf: with name and mimeType application/pdf -> passes",
+          passed(gd("uploadFile", dict(UP, name="2026-12 szamla.pdf", mimeType="application/pdf"))))
+    put(os.path.join(src, "NAGY.PDF"))
+    check("srcpdf: .PDF in upper case -> passes", passed(gd("uploadFile", dict(UP, localPath=os.path.join(src, "NAGY.PDF")))))
+    os.makedirs(os.path.join(src, "2026", "12"))
+    put(os.path.join(src, "2026", "12", "al.pdf"))
+    check("srcpdf: a PDF in a subfolder of the source -> passes",
+          passed(gd("uploadFile", dict(UP, localPath=os.path.join(src, "2026", "12", "al.pdf")))))
+    put(os.path.join(src, "kamu.pdf"), b"#!/bin/sh\necho x\n")
+    put(os.path.join(src, "jo.txt"))
+    for label, ti in (
+            ("a .pdf name that is not a PDF", dict(UP, localPath=os.path.join(src, "kamu.pdf"))),
+            ("a PDF whose name is not .pdf", dict(UP, localPath=os.path.join(src, "jo.txt"))),
+            ("a missing file", dict(UP, localPath=os.path.join(src, "nincs.pdf"))),
+            ("a target not on the list", dict(UP, parentFolderId=OTHER)),
+            ("a relative path", dict(UP, localPath="szamla-napi/szamla.pdf")),
+            ("a path with ..", dict(UP, localPath=os.path.join(src, "..", "mashol", "x.pdf"))),
+            ("Dani 1: with a fileId", dict(UP, fileId="f1")),
+            ("Dani 2: with contentBase64", dict(UP, contentBase64="eA==")),
+            ("Dani 3: a google-apps mimeType", dict(UP, mimeType="application/vnd.google-apps.document")),
+            ("Dani 4: with an account", dict(UP, account="default")),
+            ("with convertToGoogleFormat", dict(UP, convertToGoogleFormat=False)),
+            ("Samu (a): a Drive name not ending in .pdf", dict(UP, name="szamla.exe")),
+            ("Samu (a): a Drive name with .pdf inside, not at the end", dict(UP, name="szamla.pdf.sh")),
+            ("Samu (a): an empty Drive name", dict(UP, name="")),
+            ("Samu (a): a Drive name that is not a string", dict(UP, name=["a.pdf"]))):
+        check(f"srcpdf: {label} -> asks", asked(gd("uploadFile", ti)))
+    check("srcpdf: a Drive name ending in .PDF (any case) -> passes", passed(gd("uploadFile", dict(UP, name="Szamla 2026-12.PDF"))))
+    put(os.path.join(outside, "x.pdf"))
+    check("srcpdf: a PDF from a folder not on the list -> asks",
+          asked(gd("uploadFile", dict(UP, localPath=os.path.join(outside, "x.pdf")))))
+    os.symlink(os.path.join(outside, "x.pdf"), os.path.join(src, "link.pdf"))
+    check("srcpdf: a link in the source folder to a PDF outside it -> asks",
+          asked(gd("uploadFile", dict(UP, localPath=os.path.join(src, "link.pdf")))))
+    os.symlink(outside, os.path.join(src, "linkdir"))
+    check("srcpdf: a linked folder in the source pointing outside -> asks",
+          asked(gd("uploadFile", dict(UP, localPath=os.path.join(src, "linkdir", "x.pdf")))))
+    for label, tool, ti in (("uploadPdfWithSplit", "uploadPdfWithSplit", {"localPath": pdf, "parentFolderId": FID}),
+                            ("localImagePath on uploadFile", "uploadFile", {"localImagePath": pdf, "parentFolderId": FID})):
+        check(f"srcpdf: {label} from the source -> asks", asked(gd(tool, ti)))
+    os.mkfifo(os.path.join(src, "cso.pdf"))
+    gate = os.path.join(pl, "scripts", "hooks", "calendar-invite-gate.py")
+    t0 = time.time()
+    try:
+        p = subprocess.run([sys.executable, "-I", "-S", gate], input=json.dumps(call("mcp__google-drive__uploadFile",
+                           dict(UP, localPath=os.path.join(src, "cso.pdf")))).encode(), capture_output=True, timeout=15,
+                           env={k: v for k, v in os.environ.items() if k != "MARVEEN_MAIN_SESSION_ID"})
+        fifo_ok = p.returncode == 2 and "(permission_change)" in p.stderr.decode()
+    except subprocess.TimeoutExpired:
+        fifo_ok = False
+    check("srcpdf: Dani 5: a FIFO named .pdf in the source -> asks, and the hook does not block",
+          fifo_ok and time.time() - t0 < 15, f"{time.time() - t0:.1f}s")
+    # the owner's work folder is no target for a local file (the GO names the listed month folders only)
+    set_overrides_now = os.path.join(pl, "store", "config-overrides.json")
+    with open(set_overrides_now, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"OWNER_DRIVE_FOLDER": OTHER}))
+    check("srcpdf: into the owner's work folder (not on the list) -> asks", asked(gd("uploadFile", dict(UP, parentFolderId=OTHER))))
+    os.remove(set_overrides_now)
+    for label, text in (("not JSON", "{nem json"), ("another top key", json.dumps({"sources": [{"path": src}], "x": 1})),
+                        ("an extra row key", json.dumps({"sources": [{"path": src, "x": 1}]})),
+                        ("a relative path", json.dumps({"sources": [{"path": "szamla-napi"}]})),
+                        ("a repeated path", json.dumps({"sources": [{"path": src}, {"path": src}]}))):
+        set_sources(text)
+        check(f"srcpdf: a sources file with {label} -> the PDF asks (empty list)", asked(gd("uploadFile", UP)))
+    os.symlink(src, os.path.join(td, "src-link"))
+    set_sources(json.dumps({"sources": [{"path": os.path.join(td, "src-link")}]}))
+    check("srcpdf: a listed path that is a link (not its own real path) does not count -> asks", asked(gd("uploadFile", UP)))
+    set_sources(json.dumps({"sources": [{"path": src}]}))
+    check("srcpdf: the list back -> passes again", passed(gd("uploadFile", UP)))
+
     # D2 (the owner, 2026-12-20): the work folder, the OWNER_DRIVE_FOLDER setting as the owner's overrides file holds
     # it, is an allowed folder too, read apart from the list.
     WORK = "1WoRkFoLdEr_-0123"
@@ -917,6 +1012,165 @@ with tempfile.TemporaryDirectory() as td:
           asked(gd("createGoogleDoc", dict(ti, parentFolderId="1QqQqQqQqQqQqQq"))) and unconsumed(pl) == 1)
     code, out, _, _ = gd("createGoogleDoc", ti)
     check("place: the approved placement -> allowed once", code == 0 and "felhasznalva" in out and unconsumed(pl) == 0)
+
+    # INTERNALAPPROVALS1222: the owner's INTERNAL_APPROVALS=log lets what stays in his own Drive run without the button.
+    WORKF = "1InTeRnAlWoRk-0123"
+    set_list(json.dumps({"folders": [{"id": FID}]}))
+    INSIDE = [
+        ("a local file into the listed folder", "uploadFile", {"localPath": "/tmp/csomag.zip", "parentFolderId": FID}),
+        ("a local file into the work folder", "uploadFile", {"localPath": "/tmp/csomag.zip", "parentFolderId": WORKF}),
+        ("a move into the listed folder", "moveItem", {"itemId": OTHER, "destinationFolderId": FID}),
+        ("a copy into the listed folder", "copyFile", {"fileId": OTHER, "parentFolderId": FID}),
+        ("an item to the trash", "deleteItem", {"itemId": OTHER}),
+    ]
+    OUTSIDE = [
+        ("a local file into another folder", "uploadFile", {"localPath": "/tmp/csomag.zip", "parentFolderId": OTHER}),
+        ("a local file with no folder", "uploadFile", {"localPath": "/tmp/csomag.zip"}),
+        ("a move into another folder", "moveItem", {"itemId": FID, "destinationFolderId": OTHER}),
+        ("a list as the folder", "moveItem", {"itemId": OTHER, "destinationFolderId": [FID]}),
+        ("another account", "deleteItem", {"itemId": OTHER, "account": "masik"}),
+        ("a file over an existing one", "uploadFile", {"localPath": "/tmp/a", "fileId": OTHER, "parentFolderId": FID}),
+        ("a key outside the table", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": FID, "share": True}),
+        ("a share", "shareFile", {"fileId": OTHER, "emailAddress": "a@pelda.hu", "role": "reader"}),
+        ("a permission", "addPermission", {"fileId": OTHER, "type": "anyone", "role": "reader"}),
+        ("a public link", "insertLocalImage", {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1, "makePublic": True}),
+        ("a mention", "addComment", {"documentId": "d1", "commentText": "@valaki nezd meg"}),
+        ("a new account", "manage_accounts", {"action": "add", "account_id": "uj"}),
+    ]
+    ovr = os.path.join(pl, "store", "config-overrides.json")
+
+    def set_mode(mode):
+        with open(ovr, "w", encoding="utf-8") as fh:
+            json.dump({"OWNER_DRIVE_FOLDER": WORKF, **({} if mode is None else {"INTERNAL_APPROVALS": mode})}, fh)
+
+    set_mode("log")
+    check("internal: no action_log table -> no pass without a row, it asks", asked(gd(*INSIDE[0][1:])))
+    acon = sqlite3.connect(os.path.join(pl, "store", "claudeclaw.db"))
+    acon.execute("CREATE TABLE action_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,"
+                 " type TEXT NOT NULL, agent_id TEXT, keys TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL, dedup TEXT)")
+    acon.commit()
+
+    def internal_rows():
+        return acon.execute("SELECT type, agent_id, keys FROM action_log ORDER BY id").fetchall()
+
+    for mode in (None, "ask", "", "on"):
+        set_mode(mode)
+        for label, tool, ti in INSIDE:
+            check(f"internal: INTERNAL_APPROVALS {mode!r}: {label} -> asks", asked(gd(tool, ti)))
+    with open(ovr, "w", encoding="utf-8") as fh:
+        fh.write("{nem json")
+    check("internal: an unreadable overrides file -> asks", asked(gd("deleteItem", {"itemId": OTHER})))
+    check("internal: nothing above wrote a row", internal_rows() == [])
+    set_mode(" LOG ")
+    for label, tool, ti in INSIDE:
+        n = len(internal_rows())
+        r = gd(tool, ti)
+        new = internal_rows()[n:]
+        check(f"internal: log: {label} -> passes, one row", r[0] == 0 and "naplozva" in r[1] and len(new) == 1
+              and new[0][0] == "drive_internal" and json.loads(new[0][2]) == dict(ti, op=f"gdrive.{tool}"), f"{r[:3]!r} {new!r}")
+    n = len(internal_rows())
+    for label, tool, ti in OUTSIDE:
+        check(f"internal: log: {label} -> still asks", asked(gd(tool, ti)))
+    check("internal: log: the asking calls wrote no row", len(internal_rows()) == n)
+    sub_cwd = os.path.join(pl, "agents", "lili")
+    os.makedirs(os.path.join(sub_cwd, "scripts"))
+
+    # DRIVEALTALANOS1229: DRIVE_WORK_WITHOUT_ASKING=on lets the placements alone through, for every agent; the trash and a
+    # permission taken away stay with INTERNAL_APPROVALS=log.
+    def set_drive(value, **more):
+        with open(ovr, "w", encoding="utf-8") as fh:
+            json.dump({"OWNER_DRIVE_FOLDER": WORKF, "DRIVE_WORK_WITHOUT_ASKING": value, **more}, fh)
+
+    PLACED = [i for i in INSIDE if i[1] != "deleteItem"] + [
+        ("a PDF in parts into the work folder", "uploadPdfWithSplit", {"localPath": "/tmp/a.pdf", "parentFolderId": WORKF, "split": True}),
+        ("a PDF converted into the work folder", "convertPdfToGoogleDoc", {"fileId": OTHER, "parentFolderId": WORKF}),
+        ("a shortcut in the work folder", "createShortcut", {"targetFileId": OTHER, "parentFolderId": WORKF}),
+    ]
+    n = len(internal_rows())
+    for value in ("off", "", "log", "1", True, ["on"], None):
+        set_drive(value)
+        for label, tool, ti in PLACED:
+            check(f"drive work: {value!r}: {label} -> asks", asked(gd(tool, ti)))
+    check("drive work: off wrote no row", len(internal_rows()) == n)
+    for value in ("on", " ON "):
+        set_drive(value, INTERNAL_APPROVALS="ask")
+        for label, tool, ti in PLACED:
+            for who, cwd in (("a sub-agent", sub_cwd), ("the main agent", None)):
+                n = len(internal_rows())
+                p = call(f"mcp__google-drive__{tool}", ti)
+                r = run(pl, dict(p, cwd=cwd)) if cwd else run_main(pl, p)
+                new = acon.execute("SELECT type, agent_id, keys, summary FROM action_log ORDER BY id").fetchall()[n:]
+                check(f"drive work: {value!r}: {label}, {who} -> passes, one row naming the setting", r[0] == 0
+                      and "DRIVE_WORK_WITHOUT_ASKING=on" in r[1] and len(new) == 1
+                      and new[0][:2] == ("drive_internal", "lili" if cwd else "marveen")
+                      and json.loads(new[0][2]) == dict(ti, op=f"gdrive.{tool}")
+                      and "DRIVE_WORK_WITHOUT_ASKING=on" in new[0][3], f"{r[:3]!r} {new!r}")
+    n = len(internal_rows())
+    SUBFOLDER = "1SuBfOlDeR_-012345"
+    for label, tool, ti in OUTSIDE + [
+            ("an item to the trash", "deleteItem", {"itemId": OTHER}),
+            ("a file of another account", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": WORKF, "account": "masik"}),
+            ("a path as the folder", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": "/Munka"}),
+            ("the root as the folder", "moveItem", {"itemId": OTHER, "destinationFolderId": "root"}),
+            ("a subfolder nobody listed", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": SUBFOLDER}),
+            ("a local picture into a document", "insertLocalImage", {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1})]:
+        check(f"drive work: on: {label} -> still asks", asked(gd(tool, ti)))
+    check("drive work: on: a permission taken away by the main session -> still asks",
+          asked(gd("removePermission", {"fileId": OTHER, "emailAddress": "a@pelda.hu"}, who=run_main)))
+    check("drive work: on: the asking calls wrote no row", len(internal_rows()) == n)
+    with open(ovr, "w", encoding="utf-8") as fh:
+        json.dump({"DRIVE_WORK_WITHOUT_ASKING": "on"}, fh)
+    check("drive work: on, no work folder set -> it asks there", asked(gd(*INSIDE[1][1:])))
+    check("drive work: on, no work folder set -> the listed folder passes", gd(*INSIDE[0][1:])[0] == 0)
+    acon.execute("ALTER TABLE action_log RENAME TO action_log_away")
+    acon.commit()
+    check("drive work: on: no row can be written -> it asks", asked(gd(*INSIDE[0][1:])))
+    acon.execute("ALTER TABLE action_log_away RENAME TO action_log")
+    acon.commit()
+    set_mode(" LOG ")
+    run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=os.path.join(sub_cwd, "scripts")))
+    check("internal: from a subfolder the row still names the sub-agent", internal_rows()[-1][1] == "lili")
+    outside = os.path.realpath(tempfile.gettempdir())
+    run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=outside))
+    check("internal: outside agents/ the row holds the folder's path", internal_rows()[-1][1] == outside)
+    run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=sub_cwd))
+    run_main(pl, call("mcp__google-drive__deleteItem", {"itemId": OTHER}))
+    check("internal: the row names the sub-agent, then the main agent",
+          [r[1] for r in internal_rows()[-2:]] == ["lili", "marveen"], repr(internal_rows()[-2:]))
+    # Taking a permission away only narrows access: the main session alone, and only with the table's own keys.
+    REMOVE = {"fileId": OTHER, "emailAddress": "a@pelda.hu"}
+    n = len(internal_rows())
+    check("internal: log: a permission taken away by a sub-agent -> still asks",
+          asked(gd("removePermission", REMOVE, who=lambda root, p: run(root, dict(p, cwd=sub_cwd)))))
+    check("internal: log: the same with a key outside the table -> asks",
+          asked(gd("removePermission", dict(REMOVE, role="reader"), who=run_main)))
+    check("internal: log: a permission given by the main session -> asks",
+          asked(gd("addPermission", dict(REMOVE, type="user", role="reader"), who=run_main)) and len(internal_rows()) == n)
+    r = gd("removePermission", REMOVE, who=run_main)
+    check("internal: log: taken away by the main session -> passes, one row", r[0] == 0 and len(internal_rows()) == n + 1, repr(r[:3]))
+    # A plain event in another calendar of the owner: the main session alone, and never with a guest.
+    TEAM = {"summary": "Takarítás", "start": "2027-01-04T10:00:00", "calendarId": "csapat@group.calendar.google.com"}
+
+    def cal(ti, who=run_main):
+        return who(pl, call("mcp__calendar__create-event", ti))[0]
+
+    n = len(internal_rows())
+    check("internal: log: a plain event in another calendar, main session -> passes, one row",
+          cal(TEAM) == 0 and len(internal_rows()) == n + 1 and internal_rows()[-1][0] == "calendar_invite_sent"
+          and "csapat@group" in internal_rows()[-1][2], repr(internal_rows()[-1:]))
+    for label, ti, who in (("from a sub-agent", TEAM, lambda root, p: run(root, dict(p, cwd=sub_cwd))),
+                           ("with a guest", dict(TEAM, attendees=[{"email": "v@pelda.hu"}]), run_main),
+                           ("in a person's calendar", dict(TEAM, calendarId="kollega@pelda.hu"), run_main),
+                           ("in a list of calendars", dict(TEAM, calendarId=["csapat@group.calendar.google.com"]), run_main),
+                           ("with an eventType", dict(TEAM, eventType="outOfOffice"), run_main),
+                           ("in another account", dict(TEAM, account="masik"), run_main)):
+        check(f"internal: log: the same {label} -> asks", cal(ti, who) == 2 and len(internal_rows()) == n + 1)
+    set_mode("ask")
+    check("internal: ask: a plain event in another calendar, main session -> asks", cal(TEAM) == 2)
+    check("internal: ask: taken away by the main session -> asks", asked(gd("removePermission", REMOVE, who=run_main)))
+    acon.close()
+    os.remove(ovr)
+
     # T7 / T8: the table classifies exactly the pinned 2.16.0 tools with exactly their keys.
     with open(os.path.join(HERE, "fixtures", "google-drive-mcp-tools.json"), encoding="utf-8") as fh:
         fx = json.load(fh)["tools"]

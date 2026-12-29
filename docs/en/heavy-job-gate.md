@@ -73,7 +73,7 @@ The gate passes the command's own exit code through. Its own codes:
 | 75 | `MemAvailable` stayed below the floor for the whole `--wait-sec`, or could not be read | retry later, or free memory; do not bypass the gate |
 | 76 | the job ran and was stopped because it exceeded `--max-sec` | the job is longer than declared: raise `--max-sec` or split it |
 | 77 | no verified memory-capped scope: no `systemd-run`, no user manager, or a `MemoryMax` that systemd accepts but does not enforce (memory controller not delegated, `cap_probe=cap_not_in_effect` in the log) | system problem: report it (for `cap_not_in_effect`, see Requirements); `--allow-uncapped` runs without the cap, logged, only as a conscious decision |
-| 128+n | the call got signal n (SIGTERM 143, SIGINT 130, SIGHUP 129) while queued or while waiting for memory; the job never started | the log line says `reason=signal` (`phase=memory` for the memory wait) |
+| 128+n | the call got signal n (SIGTERM 143, SIGINT 130, SIGHUP 129) while queued or while waiting for memory; the job never started | the log line says `reason=signal` (`phase=memory` for the memory wait). A call queued with `--label` keeps its place for 30 minutes: start it again with the same `--label` and `--agent` |
 
 A capped job that dies with 137 (or 143) and was not signalled through the gate was
 killed by its memory cap or by someone outside the gate;
@@ -208,7 +208,9 @@ Anything else is treated as a normal call and waits in the queue.
 A context-guard restart kills the agent's tmux pane and every process the agent
 started, so a gated job of that agent (running, or still queued) would end with 143
 or never start, and its output would go to the dying session. The guard therefore
-holds a restart it has decided while the agent owns a live gated job:
+holds a restart it has decided while the agent owns a **running** gated job. A job
+that is still queued does not hold it: nothing has started, and the resume prompt
+names it. The rules:
 
 - **Which job is the agent's:** the lock records' gate pids (the running job, and a
   side-lane jobs beside it from `<lock>.side`, `.side2`, `.side3`) and the

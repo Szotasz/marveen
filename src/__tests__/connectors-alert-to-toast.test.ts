@@ -93,6 +93,8 @@ describe('the Connectors page has no native alert() left', () => {
     // The two refusals of the form itself come in the language of the page.
     [{ error: 'Absolute path required', code: 'path_not_absolute' }, 'connectors.toast.path_not_absolute'],
     [{ error: 'Directory does not exist', code: 'path_not_found' }, 'connectors.toast.path_not_found'],
+    // Any other code is not ours to translate: the server's own text goes out, never a raw key.
+    [{ error: 'x', code: 'path_other' }, 'x'],
   ])('a failed external path (%o) is told in a toast and what was typed stays', async (answer, toast) => {
     const toasts: string[] = []
     const reloads: string[] = []

@@ -87,7 +87,7 @@ beforeEach(() => {
   probe.syncCalls = 0
   writeConfig('pinned', { model: 'claude-sonnet-4-6' })
   writeConfig('inherits', { model: 'inherit' })
-  writeConfig('newest', { model: 'claude-sonnet-5-5' })
+  writeConfig('newest', { model: 'claude-sonnet-5-6' })
   // A custom provider (e.g. an AI router) may serve a Claude-looking id; its list is not ours.
   writeConfig('provider', { model: 'claude-sonnet-4-6', customProvider: 'router' })
   writeConfig('noconfig', {})
@@ -105,7 +105,7 @@ describe('newerModel in the agent API', () => {
   it('a sub-agent pinned to an older Claude model gets the newer one', async () => {
     const rows = await get('/api/agents') as Array<Record<string, any>>
     const byName = Object.fromEntries(rows.map(r => [r.name, r.newerModel]))
-    expect(byName.pinned).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: false })
+    expect(byName.pinned).toEqual({ id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', cliTooOld: false })
   })
 
   it('no hint for an inherited model, the newest model, a custom provider, a Codex agent, or no model at all', async () => {
@@ -125,19 +125,19 @@ describe('newerModel in the agent API', () => {
     const { MAIN_AGENT_ID } = await import('../config.js')
     writeConfig(MAIN_AGENT_ID, { model: 'claude-sonnet-4-6' })
     expect(agentNewerModel(MAIN_AGENT_ID)).toBeNull()
-    expect(agentNewerModel('pinned')?.id).toBe('claude-sonnet-5-5')
+    expect(agentNewerModel('pinned')?.id).toBe('claude-sonnet-5-6')
   })
 
   it('the detail carries it too', async () => {
     const detail = await get('/api/agents/pinned')
-    expect(detail.newerModel?.id).toBe('claude-sonnet-5-5')
+    expect(detail.newerModel?.id).toBe('claude-sonnet-5-6')
   })
 
   it('says when the installed CLI is too old for the newer model', async () => {
     process.env[CLI_VERSION_OVERRIDE_ENV] = '2.1.110'
     resetClaudeCliVersionCache()
     const detail = await get('/api/agents/pinned')
-    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: true })
+    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', cliTooOld: true })
   })
 })
 
@@ -168,7 +168,7 @@ describe('the CLI version on the agent list', () => {
     delete process.env[CLI_VERSION_OVERRIDE_ENV]
     fakeClaude('2.1.110')
     const detail = await get('/api/agents/pinned')
-    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: false })
+    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', cliTooOld: false })
     expect(probe.syncCalls).toBe(0)
   })
 
@@ -177,7 +177,7 @@ describe('the CLI version on the agent list', () => {
     fakeClaude('2.1.110')
     await measureClaudeCliVersion()
     const detail = await get('/api/agents/pinned')
-    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: true })
+    expect(detail.newerModel).toEqual({ id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', cliTooOld: true })
     expect(probe.syncCalls).toBe(0)
   })
 
@@ -189,7 +189,7 @@ describe('the CLI version on the agent list', () => {
   })
 
   it('the start-up notice may still measure (once, off any request): it passes its own reader', () => {
-    expect(agentNewerModel('pinned', () => '2.1.110')).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: true })
+    expect(agentNewerModel('pinned', () => '2.1.110')).toEqual({ id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', cliTooOld: true })
     const notify = readFileSync(new URL('../web/model-upgrade-notify.ts', import.meta.url), 'utf-8')
     expect(notify).toMatch(/agentNewerModel\(name, \(\) => measureClaudeCliVersionSync\(\)\.version\)/)
   })

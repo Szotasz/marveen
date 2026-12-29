@@ -42,8 +42,13 @@ OLD_ISSUANCE_PREFIXES = (
 # Old-path classes that are NOT for automatic issuance (the task already flags
 # them in section 3, or the message itself demands a manual procedure).
 MANUAL_PREFIXES = (
-    'Malformed billing tax number',      # manual NAV lookup + billingo-nav-reissue
     'Orphan Marveen Payment Link',        # no billing data: section 3 FLAG
+)
+# Matched ANYWHERE: the Marveen issuers (both projects) wrap the reason in their
+# own 'Marveen Billingo issuance failed (queued for retry): ' prefix, which would
+# otherwise make the row ELIGIBLE (ORSZEMKAPUADOSZAM1225).
+MANUAL_TEXTS = (
+    'Malformed billing tax number',      # manual NAV lookup + billingo-nav-reissue
 )
 
 PAYMENT_ID_PREFIXES = ('pi_', 'cs_')  # cs_: rows keyed on the Checkout session (NULLCLAIM905)
@@ -69,6 +74,9 @@ def classify(row):
         return 'REPORT', f"nem szamlazasi hiba (context.fn={ctx.get('fn')})"
     for p in MANUAL_PREFIXES:
         if msg.startswith(p):
+            return 'REPORT', f'kezi eljaras kell ({p})'
+    for p in MANUAL_TEXTS:
+        if p in msg:
             return 'REPORT', f'kezi eljaras kell ({p})'
     if not msg.startswith(OLD_ISSUANCE_PREFIXES):
         return 'REPORT', 'nem a regi Billingo-kiallitas hibaja (ismeretlen osztaly)'
@@ -140,6 +148,8 @@ FIXTURE = [
     # manual old-path classes
     {'id': 'orphan', 'stripe_payment_id': 'pi_orph', 'error_message': 'Orphan Marveen Payment Link checkout - no billing_info, kézi számlát kell kiállítani', 'context': {}},
     {'id': 'malformed', 'stripe_payment_id': 'pi_mal', 'error_message': 'Malformed billing tax number "1" (expected 11-digit HU format', 'context': {}},
+    # the shape the Marveen issuers really write: the reason sits behind their own prefix
+    {'id': 'malformed-wrapped', 'stripe_payment_id': 'pi_mal2', 'error_message': 'Marveen Billingo issuance failed (queued for retry): Malformed billing tax number "1" (expected 11-digit HU format TORZSSZAM-V-CC). Invoice issuance skipped to avoid a NAV-aborted document. Manual fix: run nav_query_taxpayer(1) for the canonical tax number, then issue per the billingo-nav-reissue skill.', 'context': {'amount': 95250}},
     # odd payment id
     {'id': 'odd-pi', 'stripe_payment_id': 'ch_123', 'error_message': 'Billingo exception: z', 'context': {}},
     # context as a JSON string (PostgREST/CLI may hand it over that way)
@@ -159,6 +169,7 @@ EXPECTED_REASON = {
     'licence': 'ismeretlen osztaly',
     'orphan': 'kezi eljaras kell (Orphan',
     'malformed': 'kezi eljaras kell (Malformed',
+    'malformed-wrapped': 'kezi eljaras kell (Malformed',
     'odd-pi': 'nem pi_/cs_ alaku',
     'ctx-string': 'context.fn=trial-extension-notice',
 }

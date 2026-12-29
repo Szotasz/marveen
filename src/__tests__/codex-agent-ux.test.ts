@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { codexLoginMissingError } from '../web/agent-engine.js'
+import { CODEX_WEB_SEARCH_MACOS_ONLY } from '../web/codex-cli.js'
 import { engineBoundaryPendingError } from '../web/agent-engine-boundary.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -140,6 +141,7 @@ describe('the engine start refusals in the page\'s language', () => {
     expect(map(codexLoginMissingError('/Users/x/agents/kodi/.codex'))).toBe('[agents.engineStart.login_missing]')
     expect(map(engineBoundaryPendingError(['codexSandbox']))).toBe('[agents.engineStart.boundary_pending]')
     expect(map(engineBoundaryPendingError(['codexSandbox', 'codexConfigDir'] as never))).toBe('[agents.engineStart.boundary_pending]')
+    expect(map(`${CODEX_WEB_SEARCH_MACOS_ONLY} Turn it off.`)).toBe('[agents.engineStart.web_search_macos_only]')
     const channel = "'Codex agents cannot own channel bindings'"
     expect(PROCESS).toContain(`return { ok: false, error: ${channel} }`)
     expect(ROUTES).toContain(`json(res, { error: ${channel} }, 400)`)
@@ -159,7 +161,7 @@ describe('the engine start refusals in the page\'s language', () => {
   })
 
   it('has its words in both languages, with no path and no "gazda" / "owner" in them', () => {
-    for (const key of ['agents.engineStart.login_missing', 'agents.engineStart.no_channel', 'agents.engineStart.boundary_pending', 'agents.codexLogin.next_step']) {
+    for (const key of ['agents.engineStart.login_missing', 'agents.engineStart.no_channel', 'agents.engineStart.boundary_pending', 'agents.engineStart.web_search_macos_only', 'agents.codexLogin.next_step']) {
       for (const [lang, src] of [['hu', HU], ['en', EN]] as const) {
         const line = src.split('\n').find(l => l.includes(`'${key}':`))
         expect(line, `${lang} ${key}`).toBeDefined()

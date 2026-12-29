@@ -7,6 +7,8 @@
 import { parseQuotaSnapshot } from './quota-snapshot.js'
 import { oneLineField } from './heartbeat-line.js'
 import { decideRotationAction, candidateFromObservation, effectiveUsedPct, IDLE_PROBE_GATE, type RotationCandidate, type ObservedWindow } from './claude-plan-rotation.js'
+import { exhaustedReadingFrom429, usageFromProbe, PROBE_SOURCE, type ProbeResult } from './claude-plan-usage-probe.js'
+export { exhaustedReadingFrom429, HEADERLESS_429_FRESH_MS, RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC, RETRY_AFTER_CAP_SEC } from './claude-plan-usage-probe.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import {
   recordObservation,
@@ -36,10 +38,14 @@ const roundMin = (ms: number) => Math.round(ms / 60_000)
  * plan at 5h 87% (probe) while usage-collect reported another account at
  * 5h 0% / 7d 100%, and the heartbeat stayed silent. The two sources are
  * therefore never mixed: the caller picks one and passes only its reading.
+ *
+ * QUOTAMOD5H1223: some plans' answers carry no 5h window at all. Such a reading
+ * has only `sevenDay`, and the weekly window decides alone; the missing one is
+ * left out, never filled in. A reading always has at least one window.
  */
 export interface ActiveReading {
   source: string
-  fiveHour: ObservedWindow
+  fiveHour?: ObservedWindow
   sevenDay?: ObservedWindow
 }
 
@@ -53,28 +59,24 @@ export function activeReadingFromUsageCollect(usageCollectRaw: unknown): ActiveR
   const snapshot = parseQuotaSnapshot(usageCollectRaw)
   const trustedSources = ['authoritative', 'authoritative_cached']
   if (!snapshot || !trustedSources.includes((snapshot.source ?? '').toLowerCase())) return null
-  const fiveHour = snapshot.windows?.five_hour
-  if (!fiveHour || typeof fiveHour.used_percent !== 'number' || typeof fiveHour.resets_at !== 'number') return null
-  const sevenDay = snapshot.windows?.seven_day
-  return {
-    source: snapshot.source ?? 'unknown',
-    fiveHour: { usedPercent: fiveHour.used_percent, resetsAt: fiveHour.resets_at },
-    ...(sevenDay && typeof sevenDay.used_percent === 'number' && typeof sevenDay.resets_at === 'number'
-      ? { sevenDay: { usedPercent: sevenDay.used_percent, resetsAt: sevenDay.resets_at } }
-      : {}),
-  }
+  const win = (w: { used_percent?: unknown; resets_at?: unknown } | undefined): ObservedWindow | undefined =>
+    w && typeof w.used_percent === 'number' && typeof w.resets_at === 'number' ? { usedPercent: w.used_percent, resetsAt: w.resets_at } : undefined
+  const fiveHour = win(snapshot.windows?.five_hour)
+  const sevenDay = win(snapshot.windows?.seven_day)
+  if (!fiveHour && !sevenDay) return null
+  return { source: snapshot.source ?? 'unknown', ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}) }
 }
 
 /**
  * The reading from a live probe's parsed usage (usageFromProbe), or null when
- * the probe yielded no 5h window. A per-window "rejected" status is kept, so
+ * the probe yielded no window. A per-window "rejected" status is kept, so
  * an exhausted plan reads as 100% (effectiveUsedPct) whatever its percentage.
  */
 export function activeReadingFromProbe(
   usage: { fiveHour: { usedPercent: number; resetsAt: number; status: string | null } | null; sevenDay: { usedPercent: number; resetsAt: number; status: string | null } | null } | null,
   source: string,
 ): ActiveReading | null {
-  if (!usage?.fiveHour) return null
+  if (!usage?.fiveHour && !usage?.sevenDay) return null
   const win = (w: { usedPercent: number; resetsAt: number; status: string | null }): ObservedWindow => ({
     usedPercent: w.usedPercent,
     resetsAt: w.resetsAt,
@@ -82,55 +84,24 @@ export function activeReadingFromProbe(
   })
   return {
     source,
-    fiveHour: win(usage.fiveHour),
+    ...(usage.fiveHour ? { fiveHour: win(usage.fiveHour) } : {}),
     ...(usage.sevenDay ? { sevenDay: win(usage.sevenDay) } : {}),
   }
 }
 
-/** PLANROTATEDEADLOCK1115 P4: a header-less 429 whose retry-after is longer than this is a spent quota, not a burst. */
-export const RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC = 300
-
-/** P4: the previous header-less 429 counts toward "twice in a row" only when it is at most this old (Samu, #2821). */
-export const HEADERLESS_429_FRESH_MS = 30 * 60_000
-
-/** P4: a retry-after longer than the weekly window parks a plan no further than the weekly window (Dani N2, #2821). */
-export const RETRY_AFTER_CAP_SEC = 7 * 24 * 3600
-
 /**
- * PLANROTATEDEADLOCK1115 P4 (Samu 79317): the reading for an active-plan probe that answered 429 and that
- * activeReadingFromProbe could not read (no 5h window). Measured on the chain: such a 429 used to read as "no data"
- * and the decision stayed silent on exactly the exhausted plan.
- * - unified headers present and any window or the overall status "rejected": exhausted;
- * - no unified headers: exhausted when retry-after > 300 s, or when the previous probe of this plan, at most
- *   HEADERLESS_429_FRESH_MS ago, was a header-less 429 too (a burst limit clears within a tick); otherwise null.
- * Exhausted = a 5h window at 100% "rejected" until the weekly reset (when known) or retry-after (else an hour).
- * retry-after is capped at RETRY_AFTER_CAP_SEC.
+ * The active plan's reading from its own probe, the one path for the main agent and the sub-agents. A 429 without a
+ * 5h window goes through exhaustedReadingFrom429 first (its weekly window alone may look calm); what that rule does
+ * not call exhausted is left to the weekly window.
+ * `previousProbe` is the plan's last probe from BEFORE this one.
  */
-export function exhaustedReadingFrom429(input: {
-  usage: { fiveHour: unknown; sevenDay: { usedPercent: number; resetsAt: number; status: string | null } | null; overallStatus: string | null } | null
-  retryAfterSec?: number
-  previous?: { at?: number; error?: string; headerless?: boolean }
-  nowMs: number
-  source: string
-}): ActiveReading | null {
-  const { usage, previous, nowMs, source } = input
-  const retryAfterSec = input.retryAfterSec === undefined ? undefined : Math.min(input.retryAfterSec, RETRY_AFTER_CAP_SEC)
-  const nowSec = Math.floor(nowMs / 1000)
-  if (usage) {
-    const rejected = usage.overallStatus === 'rejected' || usage.sevenDay?.status === 'rejected'
-    if (!rejected) return null
-    const resetsAt = usage.sevenDay?.status === 'rejected' ? usage.sevenDay.resetsAt : nowSec + (retryAfterSec ?? 3600)
-    return {
-      source,
-      fiveHour: { usedPercent: 100, resetsAt, status: 'rejected' },
-      ...(usage.sevenDay ? { sevenDay: { usedPercent: usage.sevenDay.usedPercent, resetsAt: usage.sevenDay.resetsAt, ...(usage.sevenDay.status ? { status: usage.sevenDay.status } : {}) } } : {}),
-    }
-  }
-  const longWait = (retryAfterSec ?? 0) > RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC
-  const twice = previous?.error === 'rate_limited' && previous.headerless === true
-    && typeof previous.at === 'number' && nowMs - previous.at <= HEADERLESS_429_FRESH_MS
-  if (!longWait && !twice) return null
-  return { source, fiveHour: { usedPercent: 100, resetsAt: nowSec + (longWait ? retryAfterSec! : 3600), status: 'rejected' } }
+export function activeReadingFromResult(
+  result: ProbeResult, previousProbe: ObservedPlanState['lastProbe'], nowMs: number,
+): ActiveReading | null {
+  const usage = usageFromProbe(result)
+  const reading = activeReadingFromProbe(usage, PROBE_SOURCE)
+  if (reading?.fiveHour || result.ok || result.error !== 'rate_limited') return reading
+  return exhaustedReadingFrom429({ usage, retryAfterSec: result.retryAfterSec, previous: previousProbe, nowMs, source: PROBE_SOURCE }) ?? reading
 }
 
 /**
@@ -207,7 +178,7 @@ export function decideAndRecord(input: {
     observedAt: nowMs,
     source: active.source,
     windows: {
-      five_hour: fiveHour,
+      ...(fiveHour ? { five_hour: fiveHour } : {}),
       ...(sevenDay ? { seven_day: sevenDay } : {}),
     },
   }
@@ -227,14 +198,16 @@ export function decideAndRecord(input: {
   const activeSevenDay = observed.windows.seven_day
   const decision = decideRotationAction({
     activePlanId,
-    activeFiveHour: fiveHour,
+    ...(fiveHour ? { activeFiveHour: fiveHour } : {}),
     ...(activeSevenDay ? { activeSevenDay } : {}),
     candidates,
     nowMs,
   })
 
-  const resetsInMin = roundMin(fiveHour.resetsAt * 1000 - nowMs)
-  const pct = Math.round(fiveHour.usedPercent)
+  // currentPct and resetsInMin are the 5h window's; without one, the weekly's (a measured number, trigger=7d names it).
+  const shown = (fiveHour ?? sevenDay)!
+  const resetsInMin = roundMin(shown.resetsAt * 1000 - nowMs)
+  const pct = Math.round(shown.usedPercent)
   // Appended AFTER the historical fields so a prompt that parses the old
   // ROTATE/NO_ALTERNATIVE shape keeps working; `trigger` names the window
   // that demanded the switch (5h or 7d).

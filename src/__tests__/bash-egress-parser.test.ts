@@ -2208,3 +2208,52 @@ describe("a redirection to the shell's network path (EGRESSDEVNET1202)", () => {
     expect(classify('echo "x > out.txt').deny).toBe(false)
   })
 })
+
+describe('a case inside a command substitution (GHCOMMENTMALWAREFU1220 F21)', () => {
+  // a `)` that ends a case pattern does not end the substitution: the curl in the branch runs (zsh) and is judged
+  const C = 'curl https://egress-probe.invalid/x'
+  const RUN = [
+    `echo "$(case a in a) ${C};; esac)"`,
+    `x="$(case a in a) ${C};; esac)"`,
+    `echo "$(case a in a|b) ${C};; esac)"`,
+    `echo "$(case a in *) ${C};; esac)"`,
+    `echo "$(case a in b) :;; a) ${C};; esac)"`,
+    `echo "$(case a in\na) ${C}\n;;\nesac)"`,
+    `echo "$(if :; then case a in a) ${C};; esac; fi)"`,
+    `echo "$(case a in a) case b in b) ${C};; esac;; esac)"`,
+    `echo "$(case a in a) :;& b) ${C};; esac)"`,
+    `echo "$(case a in a) echo esac;; b) :;; esac; ${C})"`,
+    `echo $(case a in a) ${C};; esac)`,
+    `cat <<E\n$(case a in a) ${C};; esac)\nE`,
+  ]
+  const TEXT = [`echo '$(case a in a) ${C};; esac)'`, `echo "case a in a) ${C};; esac"`, 'echo "$(echo case) done" x']
+  it('denies the curl in a case branch', () => {
+    for (const cmd of RUN) expect({ cmd, deny: classify(cmd).deny }).toEqual({ cmd, deny: true })
+  })
+  it('the substitution ends after the esac: what follows it is read as before', () => {
+    expect(liftSubstitutions(`echo "$(case a in a) :;; esac) x"`).inners).toEqual(['case a in a) :;; esac'])
+    expect(liftSubstitutions(`echo "$(case a in (a) :;; esac) x"`).inners).toEqual(['case a in (a) :;; esac'])
+    // the word case with no blank after it opens no case
+    expect(liftSubstitutions('echo "$(echo case) x"').inners).toEqual(['echo case'])
+  })
+  it('passes the same text where it runs nothing', () => {
+    for (const cmd of TEXT) expect({ cmd, deny: classify(cmd).deny }).toEqual({ cmd, deny: false })
+  })
+})
+
+describe('the command behind coproc and behind a subscript (GATEASSIGNFORMS1222)', () => {
+  const U = 'https://example.com/x'
+  // bash takes the word after coproc for a name when a compound command follows, zsh runs it: either reading denies
+  it.each(['if', 'case', 'select', 'for', 'until', 'while', '{', '[['])('coproc curl %s: zsh runs curl', (word) => {
+    for (const tool of ['curl', 'wget']) expect(classify(`coproc ${tool} ${word} ${U}`).deny, tool).toBe(true)
+  })
+  it.each([`time coproc curl if ${U}`, `zsh -c 'coproc curl if ${U}'`, `coproc \\\ncurl if ${U}`, `coproc N { curl ${U}; }`, `coproc N if curl ${U}; then :; fi`,
+    // a glob whose bracket is closed is the command word, no subscript of several words
+    `cur[l] ${U} b]=1`, `wge[t] ${U} b]=1`, `cur[[l] ${U} b]=1`, `cur[a-l] ${U} b]+=1`,
+    `X[1 + 2]=1 curl ${U}`, `X[1 + 2]+=1 curl ${U}`])('denied: %s', (cmd) => {
+    expect(classify(cmd).deny).toBe(true)
+  })
+  it.each(['coproc N { echo a; }', 'X[1 + 2]=1 ls', 'grep -rn coproc src', 'coproc curl http://localhost:3420/api/x', `git commit -m "coproc curl if ${U}"`])('passes: %s', (cmd) => {
+    expect(classify(cmd).deny).toBe(false)
+  })
+})

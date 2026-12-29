@@ -161,7 +161,7 @@ describe('the CLI gate follows a language applied after the models answer', () =
   const gateSrc = slice('function applyClaudeCliGate(data) {', '\n}\n') + '\n}'
   const setup = () => {
     const mk = (value: string, key?: string) => ({ value, textContent: key ? HU[key] : value, dataset: (key ? { i18n: key } : {}) as Record<string, string>, disabled: false })
-    const sel = { value: 'inherit', options: [mk('inherit', 'agents.model.inherit'), mk('claude-opus-5-5[1m]', 'agents.model.opus55_1m'), mk('claude-haiku-4-5', 'agents.model.haiku45')] }
+    const sel = { value: 'inherit', options: [mk('inherit', 'agents.model.inherit'), mk('claude-opus-5-6[1m]', 'agents.model.opus56_1m'), mk('claude-haiku-4-5', 'agents.model.haiku45')] }
     const hint = { textContent: '', style: { display: 'none' } }
     const window = { _lang: 'hu' as 'hu' | 'en' }
     const t = (key: string) => (window._lang === 'hu' ? HU : EN)[key] ?? EN[key] ?? key
@@ -170,7 +170,7 @@ describe('the CLI gate follows a language applied after the models answer', () =
     vm.runInContext('var lastAvailableModelsData = null\n' + gateSrc, ctx)
     return { sel, hint, window, ctx, gate: (data: unknown) => vm.runInContext('applyClaudeCliGate(d)', Object.assign(ctx, { d: data })) }
   }
-  const GATED = { cli: { error: null }, claudeSupport: { measured: true, installedVersion: '2.1.110', unsupported: [{ id: 'claude-opus-5-5', minCli: '2.1.280' }] } }
+  const GATED = { cli: { error: null }, claudeSupport: { measured: true, installedVersion: '2.1.110', unsupported: [{ id: 'claude-opus-5-6', minCli: '2.1.169' }] } }
   const UNMEASURED = { cli: { error: 'claude binary not found on PATH' }, claudeSupport: { measured: false, installedVersion: null, unsupported: [] } }
 
   it('a gated option drawn on the hu fallback is relabelled in English when the gate runs again', () => {
@@ -179,9 +179,9 @@ describe('the CLI gate follows a language applied after the models answer', () =
     expect(sel.options[1].textContent).toContain('legújabb Opus')
     window._lang = 'en'
     // What renderStaticI18n does: the data-i18n sweep resets the text, then the gate runs from the cache.
-    sel.options[1].textContent = EN['agents.model.opus55_1m']
+    sel.options[1].textContent = EN['agents.model.opus56_1m']
     gate(GATED)
-    expect(sel.options[1].textContent).toBe(`${EN['agents.model.opus55_1m']} (not launchable by the installed CLI (2.1.110), needs at least 2.1.280)`)
+    expect(sel.options[1].textContent).toBe(`${EN['agents.model.opus56_1m']} (not launchable by the installed CLI (2.1.110), needs at least 2.1.169)`)
     expect(sel.options[1].disabled).toBe(true)
     expect(sel.options[2].textContent).toBe(HU['agents.model.haiku45'])
   })
@@ -211,5 +211,63 @@ describe('the CLI gate follows a language applied after the models answer', () =
     expect(render).toContain('applyClaudeCliGate(lastAvailableModelsData)')
     expect(APP).toContain('\nvar lastAvailableModelsData = null\n')
     expect(APP.indexOf('function renderStaticI18n() {')).toBeLessThan(APP.indexOf('var lastAvailableModelsData'))
+  })
+})
+
+// RELVOICELABELEN1215: the "Hangmodell" label had no key, so it stayed Hungarian on the English dashboard.
+describe('the voice settings on the agent panel', () => {
+  const start = HTML.indexOf('<div id="voiceInstalledControls"')
+  const section = HTML.slice(start, HTML.indexOf('id="securityProfileGroup"', start))
+
+  it('every text carries a key, except "Auto"', () => {
+    expect(start).toBeGreaterThan(-1)
+    const raw = section
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(\w+)[^>]*\sdata-i18n="[^"]+"[^>]*>[^<]*<\/\1>/g, '')
+      .split(/<[^>]*>/)
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith('<'))
+    expect(raw).toEqual(['Auto'])
+  })
+
+  it('the voice model label reads in both languages', () => {
+    expect(section).toContain('data-i18n="agents.voice.model">Hangmodell</label>')
+    expect(EN['agents.voice.model']).toBe('Voice model')
+    expect(HU['agents.voice.model']).toBe('Hangmodell')
+  })
+})
+
+// RELVOICELABELEN1215: three texts of the sign-in sections had no key either.
+describe('the sign-in sections on the agent panel', () => {
+  const start = HTML.indexOf('<div id="authModeSharedSection"')
+  const section = HTML.slice(start, HTML.indexOf('id="saveAuthModeBtn"', start))
+
+  it('every text carries a key', () => {
+    expect(start).toBeGreaterThan(-1)
+    const raw = section
+      .replace(/<(\w+)[^>]*\sdata-i18n="[^"]+"[^>]*>[^<]*<\/\1>/g, '')
+      .replace(/<small[^>]*\sdata-i18n-html="[^"]+"[^>]*>.*?<\/small>/g, '')
+      .split(/<[^>]*>/)
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith('<'))
+    expect(raw).toEqual([])
+  })
+
+  it('the three labels read in both languages', () => {
+    for (const [key, hu, en] of [
+      ['agents.auth.open_url', 'Nyisd meg a böngésződben:', 'Open in your browser:'],
+      ['common.copy', 'Másolás', 'Copy'],
+      ['agents.settings.auth_api', 'API kulcs', 'API key'],
+    ]) {
+      expect(section).toContain(`data-i18n="${key}">${hu}</`)
+      expect(HU[key]).toBe(hu)
+      expect(EN[key]).toBe(en)
+    }
+  })
+
+  it('a sign-in answer without a link and without an error reads in the page language', () => {
+    expect(APP).toContain("errorDiv.textContent = data.error || t('agents.error.auth_no_url')")
+    expect(HU['agents.error.auth_no_url']).toBe('Nem találom a bejelentkezési linket')
+    expect(EN['agents.error.auth_no_url']).toBe('Sign-in link not found')
   })
 })

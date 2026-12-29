@@ -17,7 +17,7 @@ Entry point: scripts/marveen-api.sh (the allow-listed command), which runs this 
 
 Exit codes: 0 = HTTP 2xx; 1 = the server answered with a non-2xx status (the body is printed to
 stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer;
-4 = schedule-propose only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
+4 = schedule-propose and schedule-propose-batch only: the caller's open-proposal slots are full (HTTP 429), wait for the owner's decision.
 """
 import datetime
 import json
@@ -43,6 +43,8 @@ DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
 SETTING_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]{1,63}$')
+# a vault secret's id on an agent's list (src/web/vault-readers-change.ts SECRET_RX)
+SECRET_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 # SKILLAPPROVEGZ1221: a quarantined skill's id (src/web/skill-quarantine.ts ID_RE)
 PENDING_SKILL_ID_RE = re.compile(r'^[a-z0-9-]{1,80}--[0-9a-f]{12}$')
 # GSETTINGGROMZO1220: the gate's FOLDER_ID_RX (scripts/hooks/calendar-invite-gate.py) and config-registry.ts DRIVE_FOLDER_ID_RX
@@ -66,6 +68,7 @@ PRIORITIES = ('low', 'normal', 'high', 'urgent')
 CHAT_ID_RE = re.compile(r'^[0-9]{1,20}$')
 VOICE_MODEL_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 TTS_TIMEOUT_S = 100
+PROGRAM_LOGIN_TIMEOUT_S = 200
 # memory-save --supersedes: the server's MAX_SUPERSEDES (src/web/routes/memories.ts); one replacing save names a
 # handful of older rows, not a sweep.
 MAX_SUPERSEDES = 50
@@ -132,19 +135,43 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  without it the server's default window applies)
   skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
                 (each --ref-file goes as references/<its file name>, markdown only)
-  skill-approval-request <pending-skill-id>
+  skill-approval-request <agent> <pending-skill-id>
                 (POST /api/skills/pending/<id>/request-approval, the main agent only: the owner approves the quarantined
-                 skill on a Gromzo card; the server reads the skill itself. One skill, one card)
+                 skill on a Gromzo card; the server reads the skill itself. One skill, one card. <agent>: the requester,
+                 a registered agent name, shown on the card as not verified)
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
-  schedule-propose <agent> <task> <changes-json-file>
+  schedule-propose <agent> <task> <changes-json-file> [--summary-file <file>]
                 (POST /api/schedule-proposals with the caller's own token and X-Agent-Id: <agent>; the file is the {field: value} object
-                 of the changes. Nothing is written to the task: only the owner's approval applies it. Exit 4 when the caller's
+                 of the changes. The owner's approval applies it, or his INTERNAL_APPROVALS=log setting at once (then the answer
+                 has `outcome`; a command, a preCheck and a receiver still wait for him, and a sub-agent's command, preCheck,
+                 pane, receiver or new agent is a 403 there: the main agent files it). Exit 4 when the caller's
                  open-proposal slots are full (HTTP 429): wait for the owner's decision, do not retry)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear)
-                (POST /api/setting-proposals, the main agent only; today the one key is OWNER_DRIVE_FOLDER, the value a Drive
-                 folder ID, --clear to remove the setting. Nothing is written here: only the owner's Gromzo approval writes it)
+  schedule-propose-batch <agent> <changes-TASK.json> [<changes-TASK.json> ...]
+                (several tasks behind ONE owner decision, 1..40; each file is named changes-<task>.json and holds that task's
+                 {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | on | gromzo | restore |
+                   on <web-login-id> <program-json-file> | off <web-login-id> | unlock <web-login-id> |
+                   <agent-name> (<secret-id> ... | --none))
+                (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
+                 remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
+                 next start; NOTIFY_GROMZO takes off, fallback or on; DRIVE_WORK_WITHOUT_ASKING takes off or on (on: uploads and
+                 moves into the work folder and the listed Drive folders run without the owner's button per file);
+                 SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
+                 scheduled results go to the owner's Gromzo DM) or restore (back to where they went before);
+                 VAULT_PROGRAM_LOGIN takes on <web-login-id> <program-json-file>, off <web-login-id> or unlock <web-login-id>,
+                 the file being {"path", "sha256", "args", "wrongCode", "notSentCode"};
+                 VAULT_ACL takes ONE agent's name and EVERY secret it may read with its own token (one left out is taken off
+                 it), or --none. Nothing is written here: only the owner's Gromzo approval writes it)
+  drive-folder-allow <agent> <request-json-file>
+                (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
+                 id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
+                 "<name>"}, or {"list": "secret", "folders": [{"path": "<absolute local folder>", "name": "<name>"}, ...]}
+                 (1..12 folders outside the install no upload may come from). To take rows off: {"op": "remove", "list": "target",
+                 "folders": [{"id": "<folder id>"}, ...]} or {"op": "remove", "list": "source", "path": "<as on the list>"}; the
+                 secret list has no removal, and the request falls if the list file changes before the approval. Nothing is
+                 written here: only the owner's Gromzo approval changes the gates' lists)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)
@@ -162,11 +189,14 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (read only: the cards started and then left idle, the server's JSON answer as it came; --json: the same)
                 (<n> is a positive whole number of days; without the option the server's default, 7 planned / 3 active)
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
+  program-login <agent> <web-login-id>   (the entry's own program logs in; needs the agent's own token; prints the outcome only)
   vault-logins <agent>
                 (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
                  delegate; never a username or a password)
   kanban-assign <card-id> <assignee> [--actor <name>]
   kanban-project <card-id> <project>
+  kanban-due <card-id> <YYYY-MM-DD|none> [--actor <name>]
+                (sets the card's due date, a calendar day; none clears it)
   note-add <author> <assignee> <content-file> [--due YYYY-MM-DD]
   note-list [--assignee <name>]
   note-done <note-id> <by> [--reason-file <file>]
@@ -634,7 +664,7 @@ def build_request(verb, args):
                 fail_usage('approval-request: the payload file must hold a non-empty JSON object')
             body['action_payload'] = json.dumps(payload, ensure_ascii=False)
         # GSHAREDFOLDERGATE1219: a gate-shaped request the dashboard refuses (422/503) is printed in full, recipe included
-        return 'POST', '/api/approvals', body, headers, {'gate_refusal': True}
+        return 'POST', '/api/approvals', body, headers, {'gate_refusal': True, 'gromzo_note': True}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')
@@ -659,6 +689,7 @@ def build_request(verb, args):
     if verb == 'schedule-propose':
         # SCHEDPROPOSAL1126: the route takes a sub-agent's own token (it files an owner approval, writes nothing). The
         # caller's token and name go as for every verb, so the proposal counts against the CALLER's open slots.
+        summary_file = take_opt(args, '--summary-file')
         agent, task, changes_file = positional(args, 3, verb)
         check(agent, NAME_RE, 'agent name')
         check(task, NAME_RE, 'task name')
@@ -669,24 +700,117 @@ def build_request(verb, args):
         if not isinstance(changes, dict) or not changes:
             fail_usage('schedule-propose: the file must hold a non-empty JSON object of the changes')
         headers['X-Agent-Id'] = agent
-        return 'POST', '/api/schedule-proposals', {'task': task, 'changes': changes}, headers, {'exit4_on': 429}
+        body = {'task': task, 'changes': changes}
+        if summary_file is not None:
+            body['summary'] = read_text(summary_file).strip()
+        return 'POST', '/api/schedule-proposals', body, headers, {'exit4_on': 429}
+    if verb == 'schedule-propose-batch':
+        # SCHEDBATCH1222: several tasks under one owner decision; each file is named changes-<task>.json
+        if len(args) < 2:
+            fail_usage('schedule-propose-batch needs <agent> <changes-TASK.json> [<changes-TASK.json> ...]')
+        agent, batch = args[0], []
+        check(agent, NAME_RE, 'agent name')
+        for path in args[1:]:
+            m = re.match(r'^changes-(.+)\.json$', os.path.basename(path))
+            if not m:
+                fail_usage(f'schedule-propose-batch: {path} is not named changes-<task>.json')
+            check(m.group(1), NAME_RE, 'task name')
+            try:
+                changes = json.loads(read_text(path))
+            except ValueError as e:
+                fail_usage(f'schedule-propose-batch: {path} is not valid JSON ({e})')
+            if not isinstance(changes, dict) or not changes:
+                fail_usage(f'schedule-propose-batch: {path} must hold a non-empty JSON object of the changes')
+            batch.append({'task': m.group(1), 'changes': changes})
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/schedule-proposals', {'batch': batch}, headers, {'exit4_on': 429}
     if verb == 'setting-propose':
         # GSETTINGGROMZO1220: the server checks the key and the value's shape; the owner approves in the Gromzo app
+        add, remove = take_opt(args, '--add'), take_opt(args, '--remove')
+        if add is not None or remove is not None:
+            # AGENTTOKENS1104: one agent put on the list or taken off it, never a whole list
+            if add is not None and remove is not None:
+                fail_usage('setting-propose: one of --add and --remove')
+            agent, key = positional(args, 2, verb)
+            name = add if add is not None else remove
+            check(agent, NAME_RE, 'agent name')
+            check(key, SETTING_KEY_RE, 'setting key')
+            check(name, NAME_RE, 'agent name (--add / --remove)')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', {'key': key, 'op': 'add' if add is not None else 'remove', 'agent': name, 'requested_by': agent}, headers, {}
+        if len(args) > 1 and args[1] == 'VAULT_PROGRAM_LOGIN':
+            # one web login: the server reads the site, the agents and the last result itself
+            on = len(args) > 2 and args[2] == 'on'
+            agent, key, op, entry, *program_file = positional(args, 5 if on else 4, verb)
+            check(agent, NAME_RE, 'agent name')
+            if op not in ('on', 'off', 'unlock'):
+                fail_usage('setting-propose: this key takes on, off or unlock')
+            check(entry, NAME_RE, 'web login id')
+            body = {'key': key, 'op': op, 'entry': entry, 'requested_by': agent}
+            if on:
+                try:
+                    body['program'] = json.loads(read_text(program_file[0]))
+                except ValueError as e:
+                    fail_usage(f'setting-propose: {program_file[0]} is not valid JSON ({e})')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', body, headers, {}
+        if len(args) > 1 and args[1] == 'VAULT_ACL':
+            # one agent's whole new list, names only: the server reads what it has now
+            none = take_flag(args, '--none')
+            if len(args) < 3 or none != (len(args) == 3):
+                fail_usage('setting-propose: this key takes an agent name, then its secret ids or --none')
+            agent, key, reader, *secrets = args
+            check(agent, NAME_RE, 'agent name')
+            check(reader, NAME_RE, 'agent name')
+            for secret in secrets:
+                check(secret, SECRET_ID_RE, 'secret id')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', {'key': key, 'agent': reader, 'secrets': secrets, 'requested_by': agent}, headers, {}
+        if len(args) == 3 and args[1] == 'SCHEDULED_DELIVERY_CHANNEL':
+            # SCHEDGROMZO1224: the requester names the step, the server the value
+            agent, key, op = positional(args, 3, verb)
+            check(agent, NAME_RE, 'agent name')
+            if op not in ('gromzo', 'restore'):
+                fail_usage('setting-propose: this key takes gromzo or restore')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', {'key': key, 'op': op, 'requested_by': agent}, headers, {}
         if take_flag(args, '--clear'):
             agent, key = positional(args, 2, verb)
             value = ''
         else:
             agent, key, value = positional(args, 3, verb)
-            check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
+            if key == 'NOTIFY_GROMZO':
+                if value not in ('off', 'fallback', 'on'):
+                    fail_usage('setting-propose: NOTIFY_GROMZO takes off, fallback or on')
+            elif key == 'DRIVE_WORK_WITHOUT_ASKING':
+                if value not in ('off', 'on'):
+                    fail_usage('setting-propose: DRIVE_WORK_WITHOUT_ASKING takes off or on')
+            else:
+                check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
         check(agent, NAME_RE, 'agent name')
         check(key, SETTING_KEY_RE, 'setting key')
         headers['X-Agent-Id'] = agent
         return 'POST', '/api/setting-proposals', {'key': key, 'value': value, 'requested_by': agent}, headers, {}
+    if verb == 'drive-folder-allow':
+        # DRIVELISTGZ1221: the server checks every ID and the folder; the owner approves in the Gromzo app
+        agent, request_file = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        try:
+            request = json.loads(read_text(request_file))
+        except ValueError as e:
+            fail_usage(f'drive-folder-allow: {request_file} is not valid JSON ({e})')
+        if not isinstance(request, dict) or request.get('list') not in ('target', 'source', 'secret') or 'requested_by' in request:
+            fail_usage('drive-folder-allow: the file must hold {"list": "target" or "secret", "folders": [...]} or {"list": "source", "path": ..., "name": ...}')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/drive-folder-allow', dict(request, requested_by=agent), headers, {}
     if verb == 'skill-approval-request':
-        # SKILLAPPROVEGZ1221: no body is sent; the server reads the quarantined skill and its hash itself
-        (pending_id,) = positional(args, 1, verb)
+        # SKILLAPPROVEGZ1221: the body names only the requester (setting-propose's pattern); the server reads the
+        # quarantined skill and its hash itself
+        agent, pending_id = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
         check(pending_id, PENDING_SKILL_ID_RE, 'pending skill id')
-        return 'POST', f'/api/skills/pending/{pending_id}/request-approval', {}, headers, {}
+        headers['X-Agent-Id'] = agent
+        return 'POST', f'/api/skills/pending/{pending_id}/request-approval', {'requested_by': agent}, headers, {}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
         # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.
@@ -919,6 +1043,25 @@ def build_request(verb, args):
         if not project or len(project) > 100 or any(ord(c) < 32 for c in project):
             fail_usage('kanban-project: the project name must be 1-100 characters on one line')
         return 'PUT', f'/api/kanban/{card}', {'project': project}, headers, {}
+    if verb == 'kanban-due':
+        # KANBANDUEVERB1226: PUT /api/kanban/<id> {due_date}. The route stores a date it cannot read (2026-02-30, an
+        # epoch in milliseconds) as NULL and still answers 200, so a typo would silently CLEAR the due date: the day
+        # is checked against the calendar here, and clearing takes the explicit word none.
+        actor = take_opt(args, '--actor')
+        card, due = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        if due == 'none':
+            body = {'due_date': None}
+        else:
+            check(due, DATE_RE, 'date (YYYY-MM-DD, or none to clear it)')
+            try:
+                datetime.date.fromisoformat(due)
+            except ValueError:
+                fail_usage(f'kanban-due: {due} is not a day on the calendar')
+            body = {'due_date': due}
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'PUT', f'/api/kanban/{card}', body, headers, {}
     if verb == 'note-add':
         # POST /api/notes: a token caller names itself in created_by (the route takes no X-Agent-Id).
         due = take_opt(args, '--due')
@@ -958,11 +1101,18 @@ def build_request(verb, args):
         return 'POST', f'/api/kanban/{card}/archive', body, headers, {}
     if verb == 'vault-login':
         # VAULTLOGIN1112: the dashboard types the vault password into the agent's own browser; only the entry id goes
-        # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, ...).
+        # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, no-user-field, ...).
         agent, entry = positional(args, 2, verb)
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
         return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+    if verb == 'program-login':
+        # The entry's own program logs in on the server. Only the agent's own token counts there, the name does not; the
+        # program may run for 180 s, so this call waits longer than the rest.
+        agent, entry = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(entry, NAME_RE, 'web login id')
+        return 'POST', f'/api/vault/web-logins/{entry}/program-login', {}, {'X-Agent-Id': agent}, {'timeout': PROGRAM_LOGIN_TIMEOUT_S}
     if verb == 'tts':
         # COMTEXHELPER1205: the voice reply the voice directive prescribes. It was a curl with the token file named on
         # the command line ($(cat <token file>)), which a sub-agent's gate refuses, so a sub-agent could not answer in
@@ -1365,6 +1515,15 @@ def main(argv):
             except (ValueError, AttributeError):
                 pass  # not the JSON object we expected: print it as it came
         print(out)
+        if flags.get('gromzo_note'):
+            # GROMZOPERMCHG1217: the request was filed, but its category has no Gromzo card: said on stderr too, so it is
+            # not lost in the row. The exit code stays 0 and stdout stays the server's JSON.
+            try:
+                answer = json.loads(text)
+            except ValueError:
+                answer = None
+            if isinstance(answer, dict) and answer.get('gromzo_card') == 'not_supported' and isinstance(answer.get('gromzo_note'), str):
+                print(f'NOTE: {answer["gromzo_note"]}', file=sys.stderr)
         if flags.get('require_sig_ok'):
             # HMACINBOUND1125 (Dani 85038, 3): from_agent='system' alone can be written by a raw INSERT; only a row the
             # server signed is a directive. An older dashboard sends no sig_ok: that is a refusal too, not a pass.

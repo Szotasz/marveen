@@ -341,7 +341,7 @@ function runSttSingleFlight(
 // unit, or the second systemd-run would collide with the first's unit.
 let _sttUnitSeq = 0
 
-async function runSttWhisper(fileId: string, stateDir: string, deadline: number): Promise<string | null> {
+async function runSttWhisper(fileId: string, stateDir: string, deadline: number, languages?: string[]): Promise<string | null> {
   let result: { stdout: string; stderr: string; code: number; timedOut: boolean }
   const isolated = await sttUseIsolatedSpawn()
   // Remaining budget, measured after the probe (which may take time).
@@ -385,7 +385,7 @@ async function runSttWhisper(fileId: string, stateDir: string, deadline: number)
     for (const name of ['MARVEEN_WHISPER_MODEL', 'MARVEEN_WHISPER_DEVICE', 'MARVEEN_WHISPER_COMPUTE_TYPE', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']) {
       if (process.env[name] !== undefined) unitArgs.push(`--setenv=${name}`)
     }
-    unitArgs.push(`--unit=${unit}`, VENV_PY, VTOOLS_PY, 'transcribe', fileId, stateDir)
+    unitArgs.push(`--unit=${unit}`, VENV_PY, ...sttArgv(fileId, stateDir, languages))
     result = await runProc(
       'systemd-run',
       unitArgs,
@@ -403,7 +403,7 @@ async function runSttWhisper(fileId: string, stateDir: string, deadline: number)
   } else {
     // Direct spawn (non-Linux, MARVEEN_STT_MODE=direct, or failed probe): the
     // exact pre-incident call, semantics untouched.
-    result = await runProc(VENV_PY, [VTOOLS_PY, 'transcribe', fileId, stateDir], { timeoutMs: budgetMs })
+    result = await runProc(VENV_PY, sttArgv(fileId, stateDir, languages), { timeoutMs: budgetMs })
   }
   // Exit-code semantics shared by both spawn modes, unchanged from before
   // isolation existed: non-zero (incl. killed-on-timeout) -> warn with the
@@ -429,12 +429,26 @@ async function runSttWhisper(fileId: string, stateDir: string, deadline: number)
 // runSttSingleFlight) and on Linux run in an isolated transient systemd unit
 // (see runSttWhisper), so STT can no longer drag the dashboard's cgroup into
 // reclaim while it transcribes.
-export async function transcribeVoiceFile(fileId: string, stateDir: string): Promise<string | null> {
+//
+// `languages` is the agent's voice.sttLanguages (already validated by
+// readAgentVoiceConfig); it travels to the toolkit as one comma list, and
+// without it the toolkit falls back to MARVEEN_WHISPER_LANGS, then 'hu'.
+// The languages are part of the single-flight key: the same file asked for in
+// two language sets is two different transcriptions.
+export async function transcribeVoiceFile(fileId: string, stateDir: string, languages?: string[]): Promise<string | null> {
   if (!isVoiceInstalled()) return null
   if (!SAFE_FILE_ID_RE.test(fileId)) return null
   if (!isSafeStateDir(stateDir)) return null
   const deadline = Date.now() + STT_TIMEOUT_MS
-  return runSttSingleFlight(`${stateDir}\u0000${fileId}`, fileId, deadline, (dl) => runSttWhisper(fileId, stateDir, dl))
+  const langs = languages && languages.length > 0 ? languages.join(',') : ''
+  return runSttSingleFlight(`${stateDir}\u0000${fileId}\u0000${langs}`, fileId, deadline, (dl) => runSttWhisper(fileId, stateDir, dl, languages))
+}
+
+// The `transcribe` argv after the interpreter: an optional trailing comma list of languages.
+export function sttArgv(fileId: string, stateDir: string, languages?: string[]): string[] {
+  const argv = [VTOOLS_PY, 'transcribe', fileId, stateDir]
+  if (languages && languages.length > 0) argv.push(languages.join(','))
+  return argv
 }
 
 /**
@@ -492,7 +506,7 @@ export async function tryHandleVoice(ctx: RouteContext): Promise<boolean> {
       // 2026-11-18). One entry point means one queue and one isolation unit.
       // `|| null` keeps this route's own contract: a failed STT AND an empty
       // transcript both report transcript=null (non-fatal either way).
-      transcript = (await transcribeVoiceFile(fileParam, stateDir)) || null
+      transcript = (await transcribeVoiceFile(fileParam, stateDir, voiceCfg.sttLanguages)) || null
     }
 
     json(res, { directive, transcript })

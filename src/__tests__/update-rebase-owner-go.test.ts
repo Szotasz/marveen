@@ -92,7 +92,9 @@ beforeEach(() => {
 async function api(method: string, path: string, body: unknown, asOwner: boolean): Promise<{ status: number; body: any }> {
   const r = await fetch(`http://127.0.0.1:${port}${path}`, {
     method,
-    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...(asOwner ? { cookie: `${SESSION_COOKIE_NAME}=${ownerCookie}` } : {}) },
+    // No reuse: the server lives in this process, and after a git call that blocks past its keep-alive limit a kept
+    // connection is reset under the next request (measured: 6 s of blocking, 2 of 4 requests ECONNRESET).
+    headers: { connection: 'close', authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...(asOwner ? { cookie: `${SESSION_COOKIE_NAME}=${ownerCookie}` } : {}) },
     body: JSON.stringify(body),
   })
   return { status: r.status, body: await r.json().catch(() => null) }

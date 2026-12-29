@@ -77,6 +77,18 @@ codex_launch_value_ok() {
   [ -z "$1" ] || [[ "$1" =~ $re ]]
 }
 
+# Whether the overrides file ($1, absolute) is inside the agent's workspace ($2), by its real folder. A folder that
+# cannot be entered counts as inside: the file is refused.
+overrides_in_workspace() {
+  local dir
+  dir=$(cd "$(dirname "$1")" && pwd -P) || return 0
+  while :; do
+    if [ "$dir" = "$2" ] || [ "$dir" -ef "$2" ]; then return 0; fi
+    [ "$dir" != / ] || return 1
+    dir=$(dirname "$dir")
+  done
+}
+
 # Sanitize inside the pane as well: tmux may have retained a different env.
 if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
   [ "$#" -le 3 ] || { echo 'Codex launch error: unexpected internal arguments' >&2; exit 1; }
@@ -115,7 +127,7 @@ if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
   codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error: MARVEEN_CODEX_EFFORT must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
   [ -z "${MARVEEN_CODEX_MODEL:-}" ] || launch_args+=(-m "$MARVEEN_CODEX_MODEL")
   [ -z "${MARVEEN_CODEX_EFFORT:-}" ] || launch_args+=(-c "model_reasoning_effort=\"$MARVEEN_CODEX_EFFORT\"")
-  # Optional third argument: the .codex-overrides file (codexIdentity=overrides).
+  # Optional third argument: the overrides file (codexIdentity=overrides).
   # One `key=value` per line becomes one `-c key=value` argv element, in file
   # order; empty lines are skipped.
   overrides_file=${3:-}
@@ -124,6 +136,11 @@ if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
     # R1 review: the same checks as compose mode, here too -- this is where the file is read.
     if [[ "$overrides_file" != /* ]] || [ -L "$overrides_file" ] || [ ! -f "$overrides_file" ]; then
       echo "Codex launch error: overrides file must be an absolute path to an existing regular file: $overrides_file" >&2
+      exit 1
+    fi
+    # The pane has changed into the workspace before this runs.
+    if overrides_in_workspace "$overrides_file" .; then
+      echo "Codex launch error: overrides file must be outside the agent workspace: $overrides_file" >&2
       exit 1
     fi
     while IFS= read -r override || [ -n "$override" ]; do
@@ -168,6 +185,7 @@ if [[ ! "$version" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
 fi
 major=${BASH_REMATCH[1]}
 minor=${BASH_REMATCH[2]}
+patch=${BASH_REMATCH[3]}
 if (( major == 0 && minor < 150 )); then
   echo 'Codex launch error: codex >= 0.150 is required' >&2
   exit 1
@@ -177,6 +195,11 @@ case "${MARVEEN_CODEX_SANDBOX:-}" in
   relay)
     if (( major == 0 && minor < 163 )); then
       echo "Codex launch error: codexSandbox=relay requires codex >= 0.163.0 (found $version)" >&2
+      exit 1
+    fi
+    # CODEXWEBSEARCH1224: that commands keep no network while web_search = "cached" is on was measured on 0.177.4.
+    if [ "${MARVEEN_CODEX_WEB_SEARCH:-}" = 1 ] && (( major == 0 && (minor < 177 || (minor == 177 && patch < 4)) )); then
+      echo "Codex launch error: codexWebSearch requires codex >= 0.177.4 (found $version)" >&2
       exit 1
     fi
     ;;
@@ -193,6 +216,10 @@ codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error:
 if [ -n "$overrides_file" ]; then
   if [[ "$overrides_file" != /* ]] || [ -L "$overrides_file" ] || [ ! -f "$overrides_file" ]; then
     echo "Codex launch error: overrides file must be an absolute path to an existing regular file: $overrides_file" >&2
+    exit 1
+  fi
+  if overrides_in_workspace "$overrides_file" "$workspace"; then
+    echo "Codex launch error: overrides file must be outside the agent workspace: $overrides_file" >&2
     exit 1
   fi
 fi

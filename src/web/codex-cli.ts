@@ -188,6 +188,27 @@ export const defaultCodexCliDeps = (): CodexCliDeps => ({
   }),
 })
 
+/** CODEXWEBSEARCH1224: the Codex the web search of a sandboxed agent was measured on; scripts/codex-agent.sh holds the
+ *  same limit at the start. Not the pin: the pin moves with every update, this moves only with a new measurement. */
+export const CODEX_WEB_SEARCH_MIN = '0.177.4'
+
+/** Whether `bin` may start with the web search switch on, and the version it gave. An unknown version (no binary, no
+ *  answer, a pre-release) may not. */
+export async function codexWebSearchSupport(bin: string, deps: Pick<CodexCliDeps, 'version'> = defaultCodexCliDeps()): Promise<{ ok: boolean; version: string | null }> {
+  let version: string | null = null
+  try { version = parseCodexVersion(await deps.version(bin)) } catch { version = null }
+  return { ok: version !== null && compareVersions(version, CODEX_WEB_SEARCH_MIN) >= 0, version }
+}
+
+/** Whether a closed agent's web search may be turned on, and started with, on this system: macOS only for now.
+ *  Asked where the switch is saved and where the agent starts, never where the stored switch is read, so a switch that
+ *  is already on can always be turned off. */
+export function codexWebSearchOnThisSystem(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin'
+}
+
+export const CODEX_WEB_SEARCH_MACOS_ONLY = 'The web search of a closed Codex agent works only on macOS for now.'
+
 let inflight: Promise<CodexCliStatus> | null = null
 let lastError: CodexInstallError | null = null
 

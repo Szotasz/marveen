@@ -27,6 +27,7 @@
 // reapForeignMainPollers is held by the pure layer only: it takes no needle, so a
 // real-process test on a shared host could reach a live main poller of the same user.
 import { describe, it, expect, afterAll, vi } from 'vitest'
+import { processAlive as alive } from './helpers/process-alive.js'
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync, chmodSync, mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -127,7 +128,6 @@ function fakeTmuxPrints(body: string): void {
   writeFileSync(fakeTmux, `#!/bin/sh\n${body}\n`)
   chmodSync(fakeTmux, 0o755)
 }
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const myUid = process.getuid!()
 const otherUid = myUid + 1

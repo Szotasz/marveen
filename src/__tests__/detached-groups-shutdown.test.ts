@@ -14,6 +14,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { processAlive as alive } from './helpers/process-alive.js'
 
 vi.mock('../config.js', async () => {
   const actual = await vi.importActual<typeof import('../config.js')>('../config.js')
@@ -28,7 +29,6 @@ const sr = await import('../web/schedule-runner.js')
 const reg = await import('../web/detached-groups.js')
 const { logger } = await import('../logger.js')
 
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
 const leftovers: number[] = []
 const dirs: string[] = []
 afterEach(() => {

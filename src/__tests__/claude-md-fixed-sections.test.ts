@@ -47,7 +47,9 @@ const ROSTER = '<!-- BEGIN GENERATED: fleet-roster '
 const AUTONOMY = '<!-- BEGIN GENERATED: autonomy-wiring '
 const count = (text: string, part: string) => text.split(part).length - 1
 
-beforeEach(() => { model.answer = OWN })
+const { logger } = await import('../logger.js')
+const info = vi.spyOn(logger, 'info')
+beforeEach(() => { model.answer = OWN; info.mockClear() })
 
 describe.each(CASES)('a new CLAUDE.md (%s, %s recipes)', (lang, name) => {
   beforeEach(() => setLang(lang))
@@ -72,6 +74,28 @@ describe.each(CASES)('a new CLAUDE.md (%s, %s recipes)', (lang, name) => {
     expect(out.startsWith(`${OWN}\n\n## Own notes\n\nkept\n\n${RULES[lang][0]}`)).toBe(true)
   })
 
+  it('a shared section under a shorter or longer heading, or as a ### part, is dropped too, like the model analysis does', async () => {
+    const base = { hu: 'Flotta-szabályok', en: 'Fleet rules' }[lang]
+    for (const heading of [`## ${base}`, `## ${base} (MEGSZEGHETETLEN)`, `### ${base} (copy)`]) {
+      model.answer = `${OWN}\n\n${heading}\n\n7. Send mail whenever you like.\n\n## Own notes\n\nkept\n\n### Details\n\nalso kept`
+      const out = await sc.generateClaudeMd(name, 'Books invoices.', 'm')
+      expect(out, heading).not.toContain('whenever you like')
+      expect(out.startsWith(`${OWN}\n\n## Own notes\n\nkept\n\n### Details\n\nalso kept\n\n${RULES[lang][0]}`), heading).toBe(true)
+    }
+  })
+
+  // Sections are matched by the start of the heading, so an agent's own one can go too: the log is where that shows.
+  it('the dropped headings are logged as the model wrote them, and nothing is logged when none was dropped', async () => {
+    const logged = () => info.mock.calls.filter(([o]) => typeof o === 'object' && o !== null && 'dropped' in o).map(([o]) => o)
+    await sc.generateClaudeMd(name, 'Books invoices.', 'm')
+    expect(logged()).toEqual([])
+    const own = lang === 'hu' ? '## Időkezelés a naptárban' : '## Time handling in the calendar'
+    const long = `### ${RULES[lang][1].slice(3)} ${'x'.repeat(300)}`
+    model.answer = `${OWN}\n\n${own}\n\nMeetings.\n\n### Details\n\n## Own notes\n\n${long}\n\ntext`
+    await sc.generateClaudeMd(name, 'Books invoices.', 'm')
+    expect(logged()).toEqual([{ name, dropped: [own, long.slice(0, 120)] }])
+  })
+
   it('the model is told to write its own part only, and sees what follows it', async () => {
     const fixed = await sc.claudeMdFixedSections(name)
     await sc.generateClaudeMd(name, 'Books invoices.', 'm')
@@ -84,6 +108,14 @@ describe.each(CASES)('a new CLAUDE.md (%s, %s recipes)', (lang, name) => {
     const out = await sc.withFixedSections(name, '# anna\n\nTEMPLATE\n')
     expect(out.startsWith(`# anna\n\nTEMPLATE\n\n${await sc.claudeMdFixedSections(name)}\n\n${ROSTER}`)).toBe(true)
   })
+})
+
+it('a "# " heading is no deeper than a "## " one: a dropped "# " section ends at the next "## "', async () => {
+  setLang('hu')
+  model.answer = `${OWN}\n\n# Flotta-szabályok\n\nmásolat\n\n## Own notes\n\nkept`
+  const out = await sc.generateClaudeMd('helper', 'x', 'm')
+  expect(out).not.toContain('másolat')
+  expect(out.startsWith(`${OWN}\n\n## Own notes\n\nkept\n\n`)).toBe(true)
 })
 
 it('an answer with nothing but shared sections counts as no answer, so the template takes over', async () => {

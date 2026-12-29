@@ -46,16 +46,15 @@
 // any test module is imported, so importing e.g. src/config.ts here would read
 // .env at setup time and pin config state for the whole worker.
 import { chmodSync, mkdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 /** A session bus address that resolves to nothing. */
 export const DEAD_SESSION_BUS = 'unix:path=/nonexistent-marveen-test'
 
-/** The per-pool-slot scratch dir this seam points XDG_RUNTIME_DIR at. */
+/** The per-pool-slot scratch dir this seam points XDG_RUNTIME_DIR at, in this run's own directory (tmpdir-run-dir.ts). */
 export function userSystemdSeamDir(): string {
   const slot = (process.env.VITEST_POOL_ID || String(process.pid)).replace(/[^A-Za-z0-9_-]/g, '_')
-  return join(tmpdir(), 'marveen-run-seam', `w${slot}`)
+  return join(process.env.MARVEEN_SEAM_RUN_DIR!, `w${slot}`)
 }
 
 if (process.env.MARVEEN_TEST_REAL_USER_SYSTEMD !== '1') {

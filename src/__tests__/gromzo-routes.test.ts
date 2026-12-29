@@ -857,6 +857,18 @@ describe('the main agent through the agent switch routes', () => {
     expect(seen).toEqual([{ verb: 'agent_add', slug: MAIN_ID, name: currentBotName() }])
   })
 
+  // GINSTALLNAME1229: the list showed the main agent under a name made from its id, not under the owner's.
+  it('the list shows the main agent under the configured bot name, by the route\'s own rule', async () => {
+    env.BOT_NAME = 'Lumi'
+    try {
+      setGromzoAgentDepsForTest({ agents: () => [], readFlag: () => false, isRunning: () => true, held: async () => new Set(), mainLaunchState: () => 'idle', paneSignals: () => null })
+      const r = await fetch(origin + '/api/gromzo/agents')
+      expect(r.status).toBe(200)
+      const rows = ((await r.json()) as { agents: Array<Record<string, unknown>> }).agents
+      expect(rows.map((a) => [a.slug, a.name, a.gromzoName])).toEqual([[MAIN_ID, 'Lumi', 'Lumi']])
+    } finally { delete env.BOT_NAME }
+  })
+
   it('"restart" is the main agent\'s only: any other slug is 400, and nothing restarts', async () => {
     expect((await post('zara/restart')).status).toBe(400)
     expect(restarted).toEqual([])

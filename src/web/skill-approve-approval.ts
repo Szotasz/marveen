@@ -3,7 +3,11 @@
 //   1. fileSkillApprove: only on an install with Gromzo; the server reads the quarantined skill itself (getPending) and
 //      stores the canonical {id, name, hash, proposed_by, replaces, target}, never a caller's body; opens a
 //      skill_approve approval bound to its sha256, with the owner's text rendered from it; posts it to the Gromzo app.
-//      Idempotent: an open request for the same pending id and hash is handed back.
+//      Idempotent: an open request for the same pending id and hash is handed back. The caller's body names only the
+//      requester (requested_by, a registered agent name), shown on the card as not verified.
+//   Who may file: the route refuses a sub-agent's own token, but a sub-agent token exists only with AGENT_TOKENS; on
+//   the fleet's shared token any agent can file, and requested_by is self-declared. Filing approves nothing: the
+//   boundary is the owner's decision on the Gromzo card, not the filing (Dani 48956, Samu 48960).
 //   2. consumeSkillApprove (registerApprovalConsumer): after an approved decision committed (only a Gromzo decision can
 //      approve this category: db.ts GROMZO_ONLY_APPROVAL_CATEGORIES), in ONE transaction it consumes the approval (the
 //      stored hash, once, within 24 hours of the approval), stamps the spec row and re-checks the stored JSON. Then, in
@@ -21,7 +25,8 @@ import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
 import { appendSkillAudit, approvePending, getPending, type PendingSkill } from './skill-quarantine.js'
 import { serializeSkillsDir } from './skills-dir-queue.js'
-import { SKILL_APPROVE_CATEGORY, skillApproveSpecOf, skillApproveSpecProblem, renderSkillApprove, type SkillApproveSpec } from './skill-approve-spec.js'
+import { SKILL_APPROVE_CATEGORY, skillApproveSpecOf, skillApproveSpecProblem, renderSkillApprove, strongInOld, type SkillApproveSpec } from './skill-approve-spec.js'
+import { isRequesterName } from './permission-change-spec.js'
 import type { ApprovalLang } from './approval-texts.js'
 
 export { SKILL_APPROVE_CATEGORY, type SkillApproveSpec } from './skill-approve-spec.js'
@@ -36,10 +41,14 @@ type GromzoPost = (approval: Approval, lang: ApprovalLang) => Promise<unknown>
 const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approval, lang)
 
 /**
- * Files a request for the quarantined skill <pendingId>. gromzoSource: which switch says this install has Gromzo, null
- * for none (no Gromzo, no request). post: the Gromzo post (a seam for the tests); it never blocks the filing.
+ * Files a request for the quarantined skill <pendingId>. requestedBy: the registered agent the caller named (the route
+ * checks it is one); self-declared on the shared token, so the card says it is not verified (setting_change's D4). It is
+ * the approval's agent_id and not part of the spec's hash: one skill, one card, whoever asks again. gromzoSource: which
+ * switch says this install has Gromzo, null for none (no Gromzo, no request). post: the Gromzo post (a seam for the
+ * tests); it never blocks the filing.
  */
-export function fileSkillApprove(pendingId: string, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
+export function fileSkillApprove(pendingId: string, requestedBy: string, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
+  if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
   if (gromzoSource === null) return { status: 409, body: { error: 'gromzo_required', message: 'A skill_approve request is approved only in the Gromzo app, and this install has no Gromzo.' } }
   let p: PendingSkill | null
   try { p = getPending(pendingId) } catch { p = null }
@@ -66,14 +75,14 @@ export function fileSkillApprove(pendingId: string, gromzoSource: string | null,
       LIMIT 1
     `).get(SKILL_APPROVE_CATEGORY, spec.id, hash, now, now - SKILL_APPROVE_CONSUME_WINDOW_S) as { id: string } | undefined
     if (row) return row.id
-    createApproval({ id, agent_id: MAIN_AGENT_ID, category: SKILL_APPROVE_CATEGORY, action_description: renderSkillApprove(spec, p.report.files.map((f) => f.path), p.report, hash, lang), action_payload: null, timeout_at: now + SKILL_APPROVE_TIMEOUT_S, content_hash: hash })
+    createApproval({ id, agent_id: requestedBy, category: SKILL_APPROVE_CATEGORY, action_description: renderSkillApprove(spec, p.report.files.map((f) => f.path), p.report, hash, lang, requestedBy, strongInOld(p)), action_payload: null, timeout_at: now + SKILL_APPROVE_TIMEOUT_S, content_hash: hash })
     getDb().prepare(`
       INSERT INTO skill_approve_specs (approval_id, pending_id, spec_json, content_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, spec.id, json, hash, MAIN_AGENT_ID, now)
+    `).run(id, spec.id, json, hash, requestedBy, now)
     return null
   })()
   if (open) return { status: 200, body: { ok: true, approvalId: open, contentHash: hash, existing: true } }
-  logger.info({ approvalId: id, pendingId: spec.id, name: spec.name, replaces: spec.replaces }, 'skill_approve request filed; waiting for the owner')
+  logger.info({ approvalId: id, pendingId: spec.id, name: spec.name, replaces: spec.replaces, requestedBy }, 'skill_approve request filed; waiting for the owner')
   let gromzoPost: Promise<unknown> = Promise.resolve('error')
   try {
     const approval = getDb().prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Approval | undefined

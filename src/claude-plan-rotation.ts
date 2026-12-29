@@ -91,6 +91,8 @@ export interface RotationCandidate {
    *  used of the two) resets. Absent when nothing is used (no observation, or
    *  both windows already reset): there is no quota about to be wasted. */
   limitingResetsAt?: number
+  /** No window of this plan was ever seen: the 100% above is an assumption. */
+  unmeasured?: true
 }
 
 /** A candidate's usable headroom: the TIGHTER of its two windows. A plan with
@@ -124,13 +126,18 @@ export function hasSufficientHeadroom(c: RotationCandidate): boolean {
  * original ranking: candidateHeadroom() (min of the 5h and 7d free %), so an
  * insufficient candidate never wins on reset time. Final tie-break on planId
  * ascending (stable, not iteration-order dependent).
+ *
+ * A plan with no numbers at all is picked only when no measured candidate is
+ * left: its assumed 100% would win against every real number (QUOTATARGET429X1223).
  */
 export function pickRotationTarget(
   candidates: RotationCandidate[],
   excludePlanId: string,
 ): string | null {
-  const pool = candidates.filter((c) => c.planId !== excludePlanId)
-  if (pool.length === 0) return null
+  const others = candidates.filter((c) => c.planId !== excludePlanId)
+  if (others.length === 0) return null
+  const measured = others.filter((c) => !c.unmeasured)
+  const pool = measured.length > 0 ? measured : others
   const sufficient = pool.filter(hasSufficientHeadroom)
   const byHeadroom = (a: RotationCandidate, b: RotationCandidate) =>
     candidateHeadroom(b) - candidateHeadroom(a) || (a.planId < b.planId ? -1 : a.planId > b.planId ? 1 : 0)
@@ -179,6 +186,7 @@ export const IDLE_PROBE_GATE = {
 export interface CandidateObservation {
   observedAt?: number
   windows?: Record<string, ObservedWindow | undefined>
+  exhaustedUntil?: number
   lastProbe?: { at: number; ok: boolean; error?: string }
 }
 
@@ -195,8 +203,11 @@ export interface CandidateObservation {
  * - its 5-hour window is exhausted (100% / "rejected") and has not reset:
  *   a plan at e.g. 92% 5h is still a better landing spot than a spent one, so
  *   only true exhaustion excludes on the 5h side; ranking handles the rest.
+ * - its own probe answered a 429 that means exhausted, and `exhaustedUntil`
+ *   has not passed: without a 5h window its windows alone may look free.
  *
- * No observation at all -> full-headroom candidate (fail open).
+ * No observation at all -> full-headroom candidate (fail open), marked
+ * `unmeasured` so that it ranks behind every measured one.
  */
 export function candidateFromObservation(
   planId: string,
@@ -207,6 +218,7 @@ export function candidateFromObservation(
   if (probe && !probe.ok && probe.error === 'invalid_token' && probe.at >= (observed?.observedAt ?? 0)) {
     return null
   }
+  if (nowMs < (observed?.exhaustedUntil ?? 0) * 1000) return null
   const five = observed?.windows?.five_hour
   const seven = observed?.windows?.seven_day
   if (effectiveUsedPct(seven, nowMs) >= ROTATION_GATE.switchAtSevenDayPercent) return null
@@ -219,6 +231,7 @@ export function candidateFromObservation(
     freeFivePct: estimateWindowFree(five, nowMs),
     freeSevenDayPct: estimateWindowFree(seven, nowMs),
     ...(Math.max(usedFive, usedSeven) > 0 && limiting ? { limitingResetsAt: limiting.resetsAt } : {}),
+    ...(five || seven ? {} : { unmeasured: true as const }),
   }
 }
 
@@ -233,9 +246,9 @@ export type RotationDecision =
 /**
  * The proactive, heartbeat-cycle decision (design 6.3). The caller is
  * responsible for the upstream fail-open checks (untrusted/stale snapshot,
- * missing window) before calling this -- by the time this runs, the active
- * plan's 5-hour window is known-good. The 7-day window is optional: absent
- * means "not known", which is never pressure (fail open).
+ * no window at all) before calling this. Either window may be absent: that
+ * means "not known", which is never pressure (fail open), and the other one
+ * decides alone.
  *
  * Each window is judged on its own: over its threshold AND not about to
  * reset -> it demands a rotation. The 7d window wins the trigger label when
@@ -247,7 +260,7 @@ export type RotationDecision =
  */
 export function decideRotationAction(input: {
   activePlanId: string
-  activeFiveHour: ObservedWindow
+  activeFiveHour?: ObservedWindow
   activeSevenDay?: ObservedWindow
   candidates: RotationCandidate[]
   nowMs: number
@@ -269,9 +282,11 @@ export function decideRotationAction(input: {
   const fmt = (x: { key: string; used: number }) => `${x.key}=${x.used}%`
 
   if (pressured.length === 0) {
-    const five = effectiveUsedPct(activeFiveHour, nowMs)
-    const seven = activeSevenDay ? `,7d=${effectiveUsedPct(activeSevenDay, nowMs)}%` : ''
-    return { action: 'no-pressure', reason: `pressure:5h=${five}%${seven}` }
+    const known = [
+      ...(activeFiveHour ? [`5h=${effectiveUsedPct(activeFiveHour, nowMs)}%`] : []),
+      ...(activeSevenDay ? [`7d=${effectiveUsedPct(activeSevenDay, nowMs)}%`] : []),
+    ]
+    return { action: 'no-pressure', reason: `pressure:${known.join(',')}` }
   }
 
   const demanding = pressured.filter((x) => x.untilResetMs > ROTATION_GATE.nearResetMs)

@@ -11,15 +11,15 @@ const GENERAL = 'Általános asszisztens.'
 const LIGHT = 'Sport, edzés, kerékpár, úszás, tréner.'
 
 describe('the suggested Sonnet and Haiku are the newest ones the picker offers', () => {
-  it('today that is Sonnet 5.5 and Haiku 5.5', () => {
-    expect(suggestForAgent('a', 'claude-opus-5-5[1m]', GENERAL).suggestedModel).toBe('claude-sonnet-5-5')
+  it('today that is Sonnet 5.6 and Haiku 5.5', () => {
+    expect(suggestForAgent('a', 'claude-opus-5-5[1m]', GENERAL).suggestedModel).toBe('claude-sonnet-5-6')
     expect(suggestForAgent('a', 'claude-opus-5-5[1m]', LIGHT).suggestedModel).toBe('claude-haiku-5-5')
-    expect(classifyPersona(GENERAL)).toMatchObject({ suggestedModel: 'claude-sonnet-5-5', reason: expect.stringContaining('Sonnet 5.5') })
+    expect(classifyPersona(GENERAL)).toMatchObject({ suggestedModel: 'claude-sonnet-5-6', reason: expect.stringContaining('Sonnet 5.6') })
     expect(classifyPersona(LIGHT)).toMatchObject({ suggestedModel: 'claude-haiku-5-5', reason: expect.stringContaining('Haiku 5.5') })
   })
 
   it('an agent on the newest model of its tier is left alone, one on the older is advised to move up', () => {
-    expect(suggestForAgent('a', 'claude-sonnet-5-5', GENERAL).changeAdvised).toBe(false)
+    expect(suggestForAgent('a', 'claude-sonnet-5-6', GENERAL).changeAdvised).toBe(false)
     expect(suggestForAgent('a', 'claude-haiku-5-5', LIGHT).changeAdvised).toBe(false)
     expect(suggestForAgent('a', 'claude-sonnet-5', GENERAL).changeAdvised).toBe(true)
   })
@@ -36,10 +36,10 @@ describe('the suggested Sonnet and Haiku are the newest ones the picker offers',
   })
 
   it('a CLI too old for the newest one gets the newest it can start; an unmeasured CLI gets the newest', () => {
-    const old = claudeSupportForCli('2.1.200')
+    const old = claudeSupportForCli('2.1.150')
     expect(suggestForAgent('a', 'claude-opus-5', GENERAL, 0, {}, old).suggestedModel).toBe('claude-sonnet-5')
     expect(suggestForAgent('a', 'claude-opus-5', LIGHT, 0, {}, old).suggestedModel).toBe('claude-haiku-4-5')
-    expect(suggestForAgent('a', 'claude-opus-5', GENERAL, 0, {}, claudeSupportForCli(null)).suggestedModel).toBe('claude-sonnet-5-5')
+    expect(suggestForAgent('a', 'claude-opus-5', GENERAL, 0, {}, claudeSupportForCli(null)).suggestedModel).toBe('claude-sonnet-5-6')
   })
 
   it('a CLI too old for every model of the family still gets the newest one', () => {

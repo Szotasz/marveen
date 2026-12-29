@@ -5,7 +5,8 @@ An agent can ask for a new agent; only the owner's approval makes one. Off by de
 
 ## The request
 
-`POST /api/agent-specs` with a spec. The shared token can file one, because filing creates nothing:
+`POST /api/agent-specs` with a spec. The shared token can file one, because filing creates nothing. `POST /api/approvals`
+does not take the `agent_create` category: it answers 403 and names this path.
 
 ```json
 {

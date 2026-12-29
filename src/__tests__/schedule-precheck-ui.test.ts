@@ -38,7 +38,7 @@ describe('schedule editor: preCheck and preCheckTimeoutSeconds', () => {
   })
 
   it('save sends each field only when it changed, an emptied one as null', () => {
-    const save = between("saveScheduleBtn.addEventListener('click'", 'closeModal(scheduleModalOverlay)')
+    const save = between('async function saveScheduleFromModal()', 'closeModal(scheduleModalOverlay)')
     expect(save).toContain('if (preCheckEl.value.trim() !== preCheckEl.defaultValue.trim()) advanced.preCheck = preCheckEl.value.trim() || null')
     expect(save).toContain('if (preCheckTimeoutEl.value.trim() !== preCheckTimeoutEl.defaultValue) {')
     expect(save).toContain('advanced.preCheckTimeoutSeconds = preCheckTimeoutEl.value.trim() ? Number(preCheckTimeoutEl.value) : null')
@@ -47,7 +47,7 @@ describe('schedule editor: preCheck and preCheckTimeoutSeconds', () => {
   })
 
   it('a stored preCheck with surrounding whitespace is not a change (a non-owner save would get a 403)', () => {
-    const save = between("saveScheduleBtn.addEventListener('click'", 'closeModal(scheduleModalOverlay)')
+    const save = between('async function saveScheduleFromModal()', 'closeModal(scheduleModalOverlay)')
     const line = save.split('\n').find((l) => l.includes('advanced.preCheck ='))!
     const run = (value: string, defaultValue: string) => {
       const advanced: Record<string, unknown> = {}

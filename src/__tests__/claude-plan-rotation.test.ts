@@ -246,7 +246,7 @@ describe('decideRotationAction: 7-day window', () => {
 
 describe('candidateFromObservation', () => {
   it('no observation -> full-headroom candidate (fail open)', () => {
-    expect(candidateFromObservation('p', undefined, NOW)).toEqual({ planId: 'p', freeFivePct: 100, freeSevenDayPct: 100 })
+    expect(candidateFromObservation('p', undefined, NOW)).toEqual({ planId: 'p', freeFivePct: 100, freeSevenDayPct: 100, unmeasured: true })
   })
 
   it('excludes a plan whose 7d is over threshold and not yet reset', () => {

@@ -11,6 +11,7 @@ Generic across all three channel agents (marveen / dia / erno-ba): agent_id is
 derived from the running session's cwd so each session only ever sees its OWN
 chat. Pure stdlib (sqlite3) -- no node startup, no jq.
 """
+import json
 import os
 import re
 import sqlite3
@@ -62,7 +63,19 @@ _MIGRATION_COLUMNS = (
     ("sender_id", "TEXT"),
     ("sender_name", "TEXT"),
     ("sender_role", "TEXT"),
+    # PROMPTATTACH1221: the images and documents sent WITH the prompt, from the
+    # UserPromptSubmit hook input's `attachments` (Claude Code 2.1.348+), as a JSON
+    # list of {"type": "image"|"document", "media_type"?, "file_path"?} (a saved
+    # image has a file_path; clean_attachments() keeps only these keys). The same
+    # list goes on every inbound row of that prompt. NULL when the prompt had none,
+    # on an older Claude Code, and for every row written before this column existed.
+    ("attachments", "TEXT"),
 )
+
+# PROMPTATTACH1221: bounds for what one prompt can put into the ledger.
+ATTACHMENT_TYPES = ("image", "document")
+ATTACHMENTS_MAX = 20
+ATTACHMENT_FIELD_MAX = 4096
 
 RECENT_LIMIT = 20
 
@@ -287,10 +300,35 @@ def connect():
     return con
 
 
+def clean_attachments(raw):
+    """The hook input's `attachments` as the ledger stores it, or None.
+
+    Documented shape (hooks reference, UserPromptSubmit input, v2.1.348+): a list
+    whose entries have a `type` of "image" or "document", and can have a
+    `media_type` and a saved image's `file_path`. Anything else is dropped rather
+    than stored: a non-list, a non-dict entry, an unknown type, a non-string or
+    over-long value, a NUL byte, keys beyond these three, entries past
+    ATTACHMENTS_MAX. An empty result is None, so "no attachments" stays NULL."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for entry in raw[:ATTACHMENTS_MAX]:
+        if not isinstance(entry, dict) or entry.get("type") not in ATTACHMENT_TYPES:
+            continue
+        item = {"type": entry["type"]}
+        for key in ("media_type", "file_path"):
+            value = entry.get(key)
+            if isinstance(value, str) and value and len(value) <= ATTACHMENT_FIELD_MAX and "\x00" not in value:
+                item[key] = value
+        out.append(item)
+    return out or None
+
+
 def log_inbound(agent_id, chat_id, message_id, text, ts,
                 attachment_kind=None, attachment_file_id=None,
                 reply_to_message_id=None, source=None,
-                sender_id=None, sender_name=None, sender_role=None):
+                sender_id=None, sender_name=None, sender_role=None,
+                attachments=None):
     """Record an inbound user message. Idempotent on (agent_id, chat_id, in, message_id).
 
     attachment_kind/file_id: set for voice / video_note messages that arrived
@@ -305,19 +343,24 @@ def log_inbound(agent_id, chat_id, message_id, text, ts,
 
     source: the channel envelope's source attribute ("plugin:<provider>:<server>"),
     or None when the caller does not know it. Used to name the RIGHT reply tool
-    in the reply guard's directive (PROVIDERVAK908)."""
+    in the reply guard's directive (PROVIDERVAK908).
+
+    attachments: the prompt's `attachments` hook input (PROMPTATTACH1221), passed
+    through clean_attachments() here, so no caller can store an unchecked shape."""
+    cleaned = clean_attachments(attachments)
     con = connect()
     try:
         con.execute(
             "INSERT OR IGNORE INTO conversation_log"
             " (agent_id, chat_id, direction, message_id, text, ts, created_at,"
             "  attachment_kind, attachment_file_id, reply_to_message_id, source,"
-            "  sender_id, sender_name, sender_role)"
-            " VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "  sender_id, sender_name, sender_role, attachments)"
+            " VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(agent_id), str(chat_id), str(message_id), text, ts, int(time.time()),
              attachment_kind, attachment_file_id, reply_to_message_id, source,
              sender_id, clean_sender_name(sender_name),
-             sender_role if sender_role in SENDER_ROLES else None),
+             sender_role if sender_role in SENDER_ROLES else None,
+             json.dumps(cleaned, ensure_ascii=False) if cleaned else None),
         )
         con.commit()
     finally:

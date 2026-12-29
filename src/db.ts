@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, chmodSync, openSync, closeSync, statSync } from 'node:fs'
 import { STORE_DIR, DB_FILENAME, ALLOWED_CHAT_ID, OLLAMA_URL, APP_TZ, EMBED_URL, EMBED_API_KEY, EMBED_MODEL, EMBED_DIMS, MAIN_AGENT_ID, KANBAN_LABEL_COLORS } from './config.js'
+import { stampDailyLogHeading } from './daily-log-heading.js'
 import { isSearchStopword } from './memory-search-stopwords.js'
 import { getEffectiveSettingValue } from './settings-store.js'
 import { logger } from './logger.js'
@@ -544,9 +545,11 @@ export function initDatabase(dbPathOverride?: string): void {
   // retraced after the fact (df3b48a7); source names the channel (PROVIDERVAK908,
   // it was missing here, so a DB only this path created had no source column);
   // sender_id / sender_name / sender_role say who sent an inbound and in what
-  // role (LEDGERROLELABEL1104). Mirrors _MIGRATION_COLUMNS in
-  // scripts/hooks/ledger_lib.py, locked by conversation-ledger-schema.test.ts.
-  for (const col of ['attachment_kind', 'attachment_file_id', 'reply_to_message_id', 'source', 'sender_id', 'sender_name', 'sender_role']) {
+  // role (LEDGERROLELABEL1104); attachments is the prompt's image/document list
+  // from the UserPromptSubmit hook input, as JSON (PROMPTATTACH1221). Mirrors
+  // _MIGRATION_COLUMNS in scripts/hooks/ledger_lib.py, locked by
+  // conversation-ledger-schema.test.ts.
+  for (const col of ['attachment_kind', 'attachment_file_id', 'reply_to_message_id', 'source', 'sender_id', 'sender_name', 'sender_role', 'attachments']) {
     const cols = db.prepare("PRAGMA table_info(conversation_log)").all() as { name: string }[]
     if (!cols.some(c => c.name === col)) {
       db.exec(`ALTER TABLE conversation_log ADD COLUMN ${col} TEXT`)
@@ -1973,6 +1976,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // VAULTFALSESUCCESS1211: why the last submitted attempt was not a success (a short code the owner reads on a locked
   // entry). Never page text, a URL or a value.
   try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN last_reason TEXT') } catch { /* already exists */ }
+  // An optional program that does the login instead of the browser (vault-program-login.ts): JSON with its path, sha256,
+  // arguments and exit codes. Written by the owner only; never a secret.
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN program TEXT') } catch { /* already exists */ }
 
   // --- Approvals (HITL) ---
   db.exec(`
@@ -2088,6 +2094,7 @@ export function initDatabase(dbPathOverride?: string): void {
   // SCHEDPROPOSAL1126: the stored proposal behind a schedule_change approval (schedule-change-approval.ts). spec_json is
   // the canonical {task, base_hash, changes} the owner was shown, content_hash its sha256 (equal to the approvals row's),
   // base_hash the task's registry hash when it was filed. A security table, like agent_create_specs.
+  // GAPPRDETSRV1223: detail_json is the Gromzo card's attachment as filed, detail_sha256 the sum of its bytes; null: none.
   db.exec(`
     CREATE TABLE IF NOT EXISTS schedule_change_specs (
       approval_id TEXT PRIMARY KEY,
@@ -2099,9 +2106,14 @@ export function initDatabase(dbPathOverride?: string): void {
       created_at INTEGER NOT NULL,
       consumed_at INTEGER,
       outcome TEXT,
-      outcome_at INTEGER
+      outcome_at INTEGER,
+      detail_json TEXT,
+      detail_sha256 TEXT
     )
   `)
+  for (const col of ['detail_json TEXT', 'detail_sha256 TEXT']) {
+    try { db.exec(`ALTER TABLE schedule_change_specs ADD COLUMN ${col}`) } catch { /* already exists */ }
+  }
   // VOICEACTION1204: the stored text behind a voice_action approval (voice-action-approval.ts). spec_json is the
   // canonical {text, requested_by, conv_ref?} the owner was shown, content_hash its sha256 (equal to the approvals
   // row's). The consumer stamps consumed_at in the same transaction as the approval's consume, then the outcome. A
@@ -2119,7 +2131,7 @@ export function initDatabase(dbPathOverride?: string): void {
     )
   `)
   // GSETTINGGROMZO1220: the stored change behind a setting_change approval (setting-change-approval.ts). spec_json is
-  // the canonical {key, from, to, requested_by} the owner was shown, content_hash its sha256 (equal to the approvals
+  // the canonical spec (setting-change-spec.ts SettingChangeSpec) the owner was shown, content_hash its sha256 (equal to the approvals
   // row's), setting_key the key (one open proposal per key). A security table, like agent_create_specs.
   db.exec(`
     CREATE TABLE IF NOT EXISTS setting_change_specs (
@@ -2150,6 +2162,22 @@ export function initDatabase(dbPathOverride?: string): void {
       outcome_at INTEGER
     )
   `)
+  // DRIVELISTGZ1221: the stored request behind a drive_folder_allow approval (drive-folder-allow-approval.ts). spec_json
+  // is the canonical target {list, folders, requested_by} or source {list, path, name, requested_by} spec the owner was
+  // shown, content_hash its sha256 (equal to the approvals row's). A security table, like setting_change_specs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS drive_folder_allow_specs (
+      approval_id TEXT PRIMARY KEY,
+      list_kind TEXT NOT NULL,
+      spec_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      outcome TEXT,
+      outcome_at INTEGER
+    )
+  `)
   // A security table: the db-write-gate denies an agent's write on it, like approvals.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_teams_cards (
@@ -2171,7 +2199,8 @@ export function initDatabase(dbPathOverride?: string): void {
   // AGENTCREATEPR3-1119: an approval posted to the owner's Gromzo app through mxd's decisions verbs. mxd_hash is the hash
   // mxd computed over the posted row (the one its consume is spent against); spec_hash is the approval's content hash the
   // posted row showed (the core decides against it, never the approval's current hash). state: pending (waiting for the owner's
-  // answer), consuming (the answer was approve and mxd's consume is under way), done, failed. A security table.
+  // answer), consuming (the answer was approve and mxd's consume is under way), done, failed. last_checked_seq is the
+  // watcher's rotation key (GROMZOWATCHROT1224): NULL = never checked. A security table.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_gromzo_posts (
       approval_id TEXT PRIMARY KEY,
@@ -2180,9 +2209,11 @@ export function initDatabase(dbPathOverride?: string): void {
       state TEXT NOT NULL,
       posted_at INTEGER NOT NULL,
       updated_at INTEGER,
-      note TEXT
+      note TEXT,
+      last_checked_seq INTEGER
     )
   `)
+  try { db.exec('ALTER TABLE approval_gromzo_posts ADD COLUMN last_checked_seq INTEGER') } catch { /* already exists */ }
   // APPROVALTGBOT1128: an agent_create approval the server posted with the SEPARATE approval bot (not the main bot, whose
   // updates belong to the channel plugin) into the owner's private Telegram chat, with two inline buttons. chat_id and
   // message_id name the posted message, so a click counts only on it; owner_user_id is a snapshot of
@@ -3476,14 +3507,16 @@ export function dailyLogMirrorText(
 ): { content: string; keywords: string } {
   const keywords = `napi-naplo, ${date}`
   if (opts.backfilled === true) return { content: `[Napló ${date}] ${text}`, keywords }
+  return { content: `[Napló ${date} ${dailyLogClock(createdAt)}] ${text}`, keywords }
+}
+
+/** `HH:MM` of `at` (unix seconds) in the install zone. */
+function dailyLogClock(at: number): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(createdAt * 1000))
+  }).formatToParts(new Date(at * 1000))
   const get = (t: string) => parts.find(p => p.type === t)?.value ?? '00'
-  return {
-    content: `[Napló ${date} ${get('hour')}:${get('minute')}] ${text}`,
-    keywords,
-  }
+  return `${get('hour')}:${get('minute')}`
 }
 
 /**
@@ -3500,10 +3533,14 @@ export function dailyLogMirrorText(
  * so the memory search date filter (a created_at range) finds a backfilled
  * entry under the day it was written; the label and the keyword carry the
  * filed day.
+ *
+ * The heading of an entry for today gets the save time (marveen#3838,
+ * stampDailyLogHeading); a backfilled entry keeps its own text, because the
+ * write time belongs to another day.
  */
 export function appendDailyLog(
   agentId: string,
-  content: string,
+  text: string,
   opts: { mirror?: boolean; date?: string } = {},
 ): { id: number; memoryId: number | null; date: string } {
   const now = Math.floor(Date.now() / 1000)
@@ -3511,6 +3548,7 @@ export function appendDailyLog(
   // midnight cannot be filed under one day and stamped on the next.
   const day = opts.date ?? dailyLogToday(now)
   const backfilled = day !== dailyLogToday(now)
+  const content = backfilled ? text : stampDailyLogHeading(text, dailyLogClock(now))
   const mirror = opts.mirror === true ? dailyLogMirrorText(day, now, content, { backfilled }) : null
   const result = db.transaction((): { id: number; memoryId: number | null } => {
     const info = db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at) VALUES (?, ?, ?, ?)').run(agentId, day, content, now)
@@ -4422,8 +4460,14 @@ export function writeKanbanCard(
   // legacy value already in the row would make an unrelated PUT look like a
   // real change and stamp updated_at.
   const incoming = { ...fields }
-  if ('due_date' in incoming) incoming.due_date = normaliseCardDate(incoming.due_date)
-  if ('start_date' in incoming) incoming.start_date = normaliseCardDate(incoming.start_date)
+  for (const k of ['due_date', 'start_date'] as const) {
+    if (!(k in incoming)) continue
+    const date = normaliseCardDate(incoming[k])
+    // An unreadable legacy date echoed back unchanged is no edit: normalising it
+    // would clear the stored value (KANBANDUEINVALID1227).
+    if (date === null && incoming[k] === card[k]) delete incoming[k]
+    else incoming[k] = date
+  }
   const f = { ...card, ...incoming, updated_at: now }
   // #1023: bump updated_at ONLY when a writable column actually changes. The
   // UPDATE below always matches the row, so a no-op PUT (an unknown field, or a
@@ -4521,6 +4565,12 @@ export interface MoveKanbanCardOptions {
   // Stored in done_evidence with the move, in the same statement. Only
   // honoured when the move goes to done; a move elsewhere leaves it alone.
   evidence?: string
+  // New sort_order values for other cards of the TARGET column, written with
+  // the move: a drop between two cards with the same sort_order has no value
+  // to take until they move apart. Only the place changes, so updated_at stays
+  // (the neighbours were not worked on); a card that has left the column since
+  // is skipped.
+  shifts?: readonly { id: string; sort_order: number }[]
 }
 
 export function moveKanbanCard(
@@ -4568,6 +4618,10 @@ export function moveKanbanCard(
       ? db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=?`).run(...setArgs, id)
       : db.prepare(`UPDATE kanban_cards ${setClause} WHERE id=? AND status=?`).run(...setArgs, id, expected)
     ).changes > 0
+    if (changed && opts?.shifts?.length) {
+      const shift = db.prepare('UPDATE kanban_cards SET sort_order=? WHERE id=? AND status=? AND archived_at IS NULL')
+      for (const s of opts.shifts) shift.run(s.sort_order, s.id, status)
+    }
     if (changed && leavesWaiting) clearKanbanWaitReasonOnLeave(id, row?.wait_kind)
     if (changed) touchAncestorChain(row?.parent_id, now, id)
     // With the guard, a successful UPDATE proves the status WAS `expected` at
@@ -7286,6 +7340,11 @@ export function countTaskRunsBetween(fromTs: number, toTs?: number): number {
   return row.c
 }
 
+/** The id of the newest message row (0: none). Ids are AUTOINCREMENT, so every later row gets a larger one. */
+export function lastAgentMessageId(): number {
+  return (db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM agent_messages').get() as { id: number }).id
+}
+
 export function getAgentMessage(id: number): AgentMessage | undefined {
   return db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id) as AgentMessage | undefined
 }
@@ -9209,7 +9268,8 @@ export function pushApprovalDecision(a: Approval | undefined): void {
   const to = a.for_agent ?? a.agent_id
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(a.category) || !/^[A-Za-z0-9_-]{1,64}$/.test(to)) return
   const parts = [`[APPROVAL_DECISION] id=${a.id}`, `category=${a.category}`, `status=${a.status}`, `resolved_at=${a.resolved_at}`]
-  if (a.status === 'approved' && a.resolved_at != null) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
+  // GSETTINGFOLLOW1220: a category with a registered consumer is spent by the server right after the decision, so no window
+  if (a.status === 'approved' && a.resolved_at != null && !approvalConsumers.has(a.category)) parts.push(`consume_window_ends=${a.resolved_at + CATEGORY_CONSUME_DEFAULT_WINDOW_S}`)
   try { createAgentMessage('system', to, parts.join(' ')) } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err), approvalId: a.id }, 'approval decision push failed; the decision stands')
   }
@@ -9244,13 +9304,15 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * The core's one write, run INSIDE the caller's transaction. In this order: the request must be pending; when the
  * adapter showed the owner a content hash, the request must still carry exactly that hash; an approval must come before
  * the timeout (a rejection may land after it). Only then is the request resolved, and the UPDATE repeats every condition.
+ * One exception to "pending" (LATEREJECT1224): the owner's no from Gromzo to a standing permission whose request closed
+ * unanswered.
  */
 /**
  * AGENTCREATEPR2-1119: categories whose approval is bound to content the server stored (agent_create: the spec). Such a
  * request is approved only when it carries a content hash AND the adapter showed the owner exactly that hash; a missing
  * hash on either side is never an approval. A rejection needs neither.
  */
-export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'setting_change', 'skill_approve'])
+export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'setting_change', 'skill_approve', 'drive_folder_allow'])
 
 /**
  * GSETTINGGROMZO1220 (the owner's rule: approval only in Gromzo, never on the dashboard; Samu F2): categories approved
@@ -9262,15 +9324,50 @@ export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['age
  * table is a security table no agent writes.
  */
 // SKILLAPPROVEGZ1221: skill_approve joins (a quarantined skill put live by the server on the owner's Gromzo approval).
-export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change', 'skill_approve'])
+// DRIVELISTGZ1221: drive_folder_allow joins (a Drive gate list row added by the server on the owner's Gromzo approval).
+export const GROMZO_ONLY_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['setting_change', 'skill_approve', 'drive_folder_allow'])
 export const GROMZO_DECISION_RESOLVER = 'gromzo_decision'
+
+/** GROMZOPERMCHG1217 (slice 3): the server's own hash of a plain card's request, everything the approval is bound to. A
+ *  versioned JSON array in a fixed order, so a null and an empty text differ. The requester's content_hash is only an
+ *  input: it is never rewritten, consumeCategoryApproval compares exactly that. */
+export function plainCardHash(a: Approval): string {
+  return createHash('sha256').update(JSON.stringify(['plain-approval-v1', a.id, a.agent_id, a.category, a.for_agent ?? null,
+    a.action_description, a.action_payload ?? null, a.content_hash ?? null])).digest('hex')
+}
+
+/** The approval of a request with the plain card, on a Gromzo decision only (the caller checked both): the posted row is
+ *  being spent, it carries the hash the decision is bound to, and the request still hashes to it. The UPDATE repeats
+ *  every hashed field as read here. */
+function approvePlainCardInTx(p: { approvalId: string; resolvedBy: string; expectedContentHash?: string; now: number }): ApprovalDecideOutcome {
+  const post = db.prepare('SELECT state, spec_hash FROM approval_gromzo_posts WHERE approval_id = ?').get(p.approvalId) as
+    { state: string; spec_hash: string } | undefined
+  if (!post || post.state !== 'consuming' || post.spec_hash !== p.expectedContentHash) return 'channel_refused'
+  const a = db.prepare('SELECT * FROM approvals WHERE id = ?').get(p.approvalId) as Approval
+  if (plainCardHash(a) !== p.expectedContentHash) return 'content_changed'
+  if (a.timeout_at != null && a.timeout_at <= p.now) return 'expired'
+  const changed = db.prepare(`
+    UPDATE approvals SET status = 'approved', resolved_at = ?, resolved_by = ?
+    WHERE id = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+      AND agent_id IS ? AND category IS ? AND for_agent IS ? AND action_description IS ? AND action_payload IS ? AND content_hash IS ?
+  `).run(p.now, p.resolvedBy, p.approvalId, p.now, a.agent_id, a.category, a.for_agent ?? null, a.action_description, a.action_payload, a.content_hash).changes > 0
+  return changed ? 'decided' : 'not_pending'
+}
 
 function decideApprovalInTx(p: {
   approvalId: string; status: 'approved' | 'rejected'; resolvedBy: string; expectedContentHash?: string; now: number
 }): ApprovalDecideOutcome {
   const before = db.prepare('SELECT status, category, content_hash, timeout_at FROM approvals WHERE id = ?').get(p.approvalId) as
     Pick<Approval, 'status' | 'category' | 'content_hash' | 'timeout_at'> | undefined
+  // LATEREJECT1224: the owner's no on the Gromzo card of a standing permission also counts when the request closed
+  // unanswered (its time, or its requester) before the watcher read it: else the earlier permission would live on. Never
+  // an approval, and once: a row already rejected keeps its resolved_at.
+  if (p.status === 'rejected' && p.resolvedBy === GROMZO_DECISION_RESOLVER && before?.status === 'timeout' && STANDING_DECISION_CATEGORIES.includes(before.category)) {
+    return db.prepare("UPDATE approvals SET status = 'rejected', resolved_at = ?, resolved_by = ? WHERE id = ? AND status = 'timeout'")
+      .run(p.now, p.resolvedBy, p.approvalId).changes > 0 ? 'decided' : 'not_pending'
+  }
   if (!before || before.status !== 'pending') return 'not_pending'
+  if (p.status === 'approved' && p.resolvedBy === GROMZO_DECISION_RESOLVER && isPlainCardCategory(before.category)) return approvePlainCardInTx(p)
   const checksHash = p.expectedContentHash !== undefined
   // A null is never a hash the owner was shown (a JS caller can still pass one): it matches nothing.
   if (checksHash && (p.expectedContentHash === null || before.content_hash !== p.expectedContentHash)) return 'content_changed'
@@ -9461,7 +9558,7 @@ export function decideApprovalFromSlack(p: {
 
 // AGENTCREATEPR3-1119: the Gromzo approval rows (see the table's comment).
 /** category: the approval's category, joined from approvals (VOICEACTION1204; null when the approval row is gone). */
-export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null; category?: string | null; timeout_at?: number | null; approval_status?: string | null; approval_resolved_by?: string | null }
+export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null; last_checked_seq: number | null; category?: string | null; timeout_at?: number | null; approval_status?: string | null; approval_resolved_by?: string | null }
 export function recordApprovalGromzoPost(approvalId: string, mxdHash: string, specHash: string): boolean {
   return db.prepare('INSERT OR IGNORE INTO approval_gromzo_posts (approval_id, mxd_hash, spec_hash, state, posted_at) VALUES (?, ?, ?, ?, ?)')
     .run(approvalId, mxdHash, specHash, 'pending', Math.floor(Date.now() / 1000)).changes > 0
@@ -9474,14 +9571,43 @@ export const GROMZO_EXPIRED_WATCH_S = 8 * 24 * 3600
  *  (with timeout_at and the approval's status, so the watcher can tell the two apart: a request PATCHed to timeout
  *  before its timeout_at is expired too, Dani 6421956631; the live ones first). GROMZOWITHDRAW1220: a request decided
  *  outside Gromzo (approved or rejected) is read in the same window, so an answer on its card is never spent and said
- *  once; resolved_by tells the watcher why a request closed. */
+ *  once; resolved_by tells the watcher why a request closed. A request with no timeout_at counts from its decision
+ *  (GROMZOREJECTSILENT1220, Dani 105664).
+ *  GROMZOWATCHROT1224: one round of at most [limit] rows, the least recently checked first (never checked before any
+ *  checked one), then the oldest. A fifth of the round is kept for the closed requests, so many open ones never starve
+ *  them; what either side leaves free the other uses. With 50: n open rows are all reached within ceil(n / 40) rounds,
+ *  m closed ones within ceil(m / 10). */
 export function pendingApprovalGromzoPosts(limit = 50): ApprovalGromzoPost[] {
-  const now = Math.floor(Date.now() / 1000)
-  return db.prepare(`
+  const rows = (where: string, ...args: number[]) => db.prepare(`
     SELECT g.*, a.category AS category, a.timeout_at AS timeout_at, a.status AS approval_status, a.resolved_by AS approval_resolved_by FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
-    WHERE g.state = 'pending' AND (a.status = 'pending' OR (a.status IN ('timeout', 'approved', 'rejected') AND a.timeout_at > ?))
-    ORDER BY (a.status = 'pending') DESC, g.posted_at ASC LIMIT ?
-  `).all(now - GROMZO_EXPIRED_WATCH_S, limit) as ApprovalGromzoPost[]
+    WHERE g.state = 'pending' AND ${where}
+    ORDER BY COALESCE(g.last_checked_seq, 0) ASC, g.posted_at ASC, g.rowid ASC LIMIT ?
+  `).all(...args, limit) as ApprovalGromzoPost[]
+  const open = rows("a.status = 'pending'")
+  const closed = rows("a.status IN ('timeout', 'approved', 'rejected') AND COALESCE(a.timeout_at, a.resolved_at) > ?", Math.floor(Date.now() / 1000) - GROMZO_EXPIRED_WATCH_S)
+  const closedTaken = Math.min(closed.length, Math.max(Math.floor(limit / 5), limit - open.length))
+  return [...open.slice(0, limit - closedTaken), ...closed.slice(0, closedTaken)]
+}
+/** GROMZOWATCHROT1224: the watcher took this row now (the rotation key of pendingApprovalGromzoPosts). A growing number,
+ *  not a time: a clock set back must not put the rows just checked ahead of the waiting ones (Dani 55386). */
+export function markApprovalGromzoPostChecked(approvalId: string): void {
+  db.prepare('UPDATE approval_gromzo_posts SET last_checked_seq = (SELECT COALESCE(MAX(last_checked_seq), 0) + 1 FROM approval_gromzo_posts) WHERE approval_id = ?').run(approvalId)
+}
+/** LATEREJECT1224: the cards of standing permissions that pendingApprovalGromzoPosts no longer reads: their request
+ *  closed unanswered GROMZO_EXPIRED_WATCH_S ago, and no answer was read since. */
+export function unwatchedStandingGromzoPosts(): ApprovalGromzoPost[] {
+  return db.prepare(`
+    SELECT g.*, a.category AS category FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
+    WHERE g.state = 'pending' AND a.status = 'timeout' AND a.category IN (${STANDING_DECISION_CATEGORIES.map(() => '?').join(', ')})
+      AND COALESCE(a.timeout_at, a.resolved_at) <= ?
+  `).all(...STANDING_DECISION_CATEGORIES, Math.floor(Date.now() / 1000) - GROMZO_EXPIRED_WATCH_S) as ApprovalGromzoPost[]
+}
+/** LATEREJECT1224: the newest approval on the same category and anchor given since [a] was filed, if any. */
+export function standingApprovalSince(a: Approval): { id: string; resolved_at: number } | undefined {
+  return db.prepare(`
+    SELECT id, resolved_at FROM approvals WHERE category = ? AND content_hash = ? AND status = 'approved' AND resolved_at >= ?
+    ORDER BY resolved_at DESC, rowid DESC LIMIT 1
+  `).get(a.category, a.content_hash, a.requested_at) as { id: string; resolved_at: number } | undefined
 }
 /** Rows a stopped server left between mxd's consume and the commit (swept at the watcher's start). */
 export function consumingApprovalGromzoPosts(): ApprovalGromzoPost[] {
@@ -9799,7 +9925,7 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // (routes/slack-app-scopes.ts), so listing it would refuse that consumer; its rows are anchor-bound (content_hash).
 // setting_change: its consumer writes the approved setting (setting-change-approval.ts), the same way.
 // skill_approve: its consumer puts the approved skill live (skill-approve-approval.ts), the same way.
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite', 'setting_change', 'skill_approve']
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite', 'setting_change', 'skill_approve', 'drive_folder_allow']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it
@@ -9812,6 +9938,24 @@ export const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_
 
 // Every category the generic consume below refuses.
 const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES]
+
+/** GROMZOPERMCHG1217: the categories with a card of their own on the owner's Gromzo app. The compiler holds
+ *  agent-create-gromzo.ts GROMZO_KINDS to exactly these keys, so a new kind cannot be left out here. */
+export const OWN_CARD_CATEGORIES = ['agent_create', 'voice_action', 'email_send', 'permission_change', 'calendar_invite', 'setting_change',
+  'skill_approve', 'drive_folder_allow', 'schedule_change', 'data_delete'] as const
+
+// The plain card (the agent's own, unverified words) is never a fallback: a category with its own card, its own path or
+// one still to come does not get it (slice 3, Dani). The last line: a path of their own, or a card not built yet.
+const NO_PLAIN_CARD: ReadonlySet<string> = new Set([
+  ...OWN_CARD_CATEGORIES, ...HASH_BOUND_APPROVAL_CATEGORIES, ...GROMZO_ONLY_APPROVAL_CATEGORIES, ...NOT_GENERICALLY_CONSUMED,
+  'data_delete', 'email_standing_recipient', 'credential_alias', 'external_message', 'second_review', 'update_rebase',
+])
+
+/** A category whose requests may go to the owner's Gromzo app as the plain card: a category key (the shape of
+ *  routes/approvals.ts isCategoryKey, copied: db.ts cannot import a route) that is not in NO_PLAIN_CARD. */
+export function isPlainCardCategory(category: string): boolean {
+  return /^[a-z][a-z0-9_]{0,63}$/.test(category) && !NO_PLAIN_CARD.has(category)
+}
 
 // One-shot consumption for every category other than SERVER_CONSUMED_CATEGORIES
 // and STANDING_DECISION_CATEGORIES.

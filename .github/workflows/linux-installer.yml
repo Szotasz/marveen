@@ -1,0 +1,47 @@
+# ADMINPREREQNODEIMPL1218: install-linux.sh on clean containers of the distros it supports, with the real package
+# servers. The hermetic suites in test.yml stub apt, curl and gpg; this one shows that the real ones agree.
+#
+# NOT a required check, and it must not become one: it depends on servers we do not run (the distros' archives,
+# NodeSource, and in the full install everything the installer downloads), and an outage there must not stop other PRs.
+# It runs only when the installer or this job changes, and by hand.
+#
+# No secret and no login: the full install carries a placeholder instead of a Claude token.
+name: linux-installer
+
+on:
+  pull_request:
+    paths:
+      - install-linux.sh
+      - .github/workflows/linux-installer.yml
+      - scripts/__tests__/install-linux-real-distros.container.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  distro:
+    name: ${{ matrix.mode }} ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: prereq, image: 'ubuntu:24.04', node: nodesource }
+          - { mode: prereq, image: 'debian:12', node: nodesource }
+          - { mode: prereq, image: 'debian:13', node: distro }
+          - { mode: full, image: 'ubuntu:24.04', node: nodesource }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: bash scripts/__tests__/install-linux-real-distros.container.sh "$MODE" "$IMAGE" "$NODE_FROM"
+        env:
+          MODE: ${{ matrix.mode }}
+          IMAGE: ${{ matrix.image }}
+          NODE_FROM: ${{ matrix.node }}

@@ -77,6 +77,8 @@ Két, csak hozzáírt tábla rögzíti, mi változott egy kártyán, és ki vál
 - `kanban_card_events`: valódi státusz-átmenetenként egy sor (`from_status`, `to_status`); a `/move` útvonal és a `PUT /api/kanban/:id` is írja. Olvasása: `GET /api/kanban/:id/events`.
 - `kanban_card_field_events`: a `due_date`, az `assignee` vagy a `priority` valódi változásánként egy sor a `PUT /api/kanban/:id` útján (`field`, `old_value`, `new_value`, szövegként; `null`, ha a mező üres volt vagy üres lett). A változatlanul visszaküldött érték nem ír sort. Olvasása: `GET /api/kanban/:id/field-events`.
 
+Ha a `PUT /api/kanban/:id` egy `due_date` vagy `start_date` értéket nem tud értelmezni (`2026-02-30`, ezredmásodperces időbélyeg), 400-zal elutasítja, és semmit nem ment; a dátumot csak a `null` vagy az üres érték törli.
+
 Mindkét írás (`PUT /api/kanban/:id` és `POST /api/kanban/:id/move`) `actor`-a szöveg vagy `null`; más típust 400-zal utasít el, mielőtt bármit írna, és az írás a soraival egy tranzakció. Az üres vagy csak szóközből álló actor hiányzónak számít: ilyenkor a dashboard-munkamenet felhasználója kerül a sorba, a tokenes hívóé névtelen (`null`) marad.
 
 A `POST /api/kanban/:id/move` opcionálisan `expected_status`-t is elfogad (compare-and-set). Ha meg van adva, a mozgatás csak akkor történik meg, ha a kártya aktuális státusza ezzel egyezik, az ellenőrzés és az írás egyetlen utasítás; különben semmi nem változik, és a válasz 409 `{error: "status_conflict", current_status, expected_status}`. Ismeretlen `expected_status` érték 400, hiányzó kártya továbbra is 404, a mező nélkül pedig a mozgatás feltétel nélküli, mint eddig.

@@ -12,12 +12,13 @@
 // allowed_agents: an empty list (the default) means NO agent may use the entry; the owner turns it on per entry.
 // A wrong password, and an unknown outcome after the password was submitted (VAULTUNKNOWNLOCK1129), lock the entry until
 // the owner unlocks it (no second guess that could lock the account on the site); any other non-success (2FA, an
-// unknown outcome before the submit, origin mismatch, no form) starts a 15-minute cool-down.
+// unknown outcome before the submit, origin mismatch, no form, no username field) starts a 15-minute cool-down.
 import { getDb } from '../db.js'
 import { deleteSecret, getSecret, setSecret } from './vault.js'
 import { WEB_LOGIN_SECRET_PREFIX } from './vault-acl.js'
+import { normalizeLoginProgram, parseLoginProgram, programLoginEnabled, type LoginProgram } from './vault-program-login.js'
 
-export type LoginOutcome = 'success' | '2fa' | 'wrong' | 'unknown' | 'origin-mismatch' | 'no-form' | 'browser-unavailable'
+export type LoginOutcome = 'success' | '2fa' | 'wrong' | 'unknown' | 'origin-mismatch' | 'no-form' | 'no-user-field' | 'browser-unavailable' | 'not-sent' | 'program-refused'
 
 /** Why a submitted login was not counted as a success, as the owner reads it on a locked entry (VAULTFALSESUCCESS1211).
  *  A code only: never page text, a URL or a field value. */
@@ -60,6 +61,7 @@ export interface WebLoginRow {
   last_reason?: string | null
   last_attempt_at: number | null
   last_agent: string | null
+  program?: string | null
   created_at: number
   updated_at: number
 }
@@ -84,6 +86,8 @@ export interface WebLogin {
   lastReason: LoginReason | null
   lastAttemptAt: number | null
   lastAgent: string | null
+  /** The program that may do this login instead of the browser (program-login), or null. */
+  program: LoginProgram | null
   createdAt: number
   updatedAt: number
 }
@@ -124,6 +128,7 @@ function toWebLogin(r: WebLoginRow): WebLogin {
     lastReason: (LOGIN_REASONS as readonly string[]).includes(r.last_reason ?? '') ? r.last_reason as LoginReason : null,
     lastAttemptAt: r.last_attempt_at,
     lastAgent: r.last_agent,
+    program: parseLoginProgram(r.program),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }
@@ -225,6 +230,8 @@ export interface WebLoginInput {
   extraSelector?: unknown
   extraLabel?: unknown
   allowedAgents?: unknown
+  /** The login program (normalizeLoginProgram); null removes it. Refused while VAULT_PROGRAM_LOGIN is off. */
+  program?: unknown
 }
 
 type ExtraPlan =
@@ -281,6 +288,15 @@ export function validateAllowedAgents(v: unknown, known: readonly string[]): str
 
 export type WebLoginWriteError = { error: string; status: number }
 
+/** The program column's new value: undefined leaves it alone. Removing one works with the switch off too. */
+function planProgram(input: WebLoginInput): { value: string | null | undefined } | WebLoginWriteError {
+  if (input.program === undefined || input.program === null) return { value: input.program }
+  if (!programLoginEnabled()) return { error: 'Login programs are off on this install (VAULT_PROGRAM_LOGIN)', status: 400 }
+  const p = normalizeLoginProgram(input.program)
+  if (!p) return { error: 'program must have exactly path (a full path), sha256, args, wrongCode and notSentCode (two different exit codes, 1 to 125, notSentCode not 1 or 2)', status: 400 }
+  return { value: JSON.stringify(p) }
+}
+
 const START_URL_ERROR = 'startUrl must be an https URL without credentials (at most 2048 characters)'
 
 export function createWebLogin(input: WebLoginInput, knownAgents: readonly string[]): WebLogin | WebLoginWriteError {
@@ -307,6 +323,8 @@ export function createWebLogin(input: WebLoginInput, knownAgents: readonly strin
   if (!allowed) return { error: 'allowedAgents must list known sub-agents only', status: 400 }
   const extra = planExtra(input, { value: false, selector: null, label: null })
   if ('error' in extra) return extra
+  const program = planProgram(input)
+  if ('error' in program) return program
 
   const base = slugFromOrigin(origin)
   let id = base
@@ -318,10 +336,10 @@ export function createWebLogin(input: WebLoginInput, knownAgents: readonly strin
   if (withExtra) setSecret(webLoginExtraSecretId(id), `Web login extra: ${origin} (${username})`, extra.value!)
   const now = Math.floor(Date.now() / 1000)
   getDb().prepare(
-    `INSERT INTO vault_web_logins (id, origin, username, login_url, start_url, user_selector, pass_selector, extra_selector, extra_label, allowed_agents, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO vault_web_logins (id, origin, username, login_url, start_url, user_selector, pass_selector, extra_selector, extra_label, allowed_agents, program, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(id, origin, username, loginUrl, startUrl, userSelector ?? null, passSelector ?? null,
-    withExtra ? extra.selector : null, withExtra ? extra.label : null, JSON.stringify(allowed), now, now)
+    withExtra ? extra.selector : null, withExtra ? extra.label : null, JSON.stringify(allowed), program.value ?? null, now, now)
   return getWebLogin(id)!
 }
 
@@ -362,6 +380,9 @@ export function updateWebLogin(id: string, input: WebLoginInput, knownAgents: re
   }
   const extra = planExtra(input, { value: existing.extraSelector !== null, selector: existing.extraSelector, label: existing.extraLabel })
   if ('error' in extra) return extra
+  const program = planProgram(input)
+  if ('error' in program) return program
+  if (program.value !== undefined) { sets.push('program = ?'); vals.push(program.value) }
   if (input.password !== undefined) {
     if (typeof input.password !== 'string' || input.password.length === 0) return { error: 'password must not be empty', status: 400 }
     const label = `Web login: ${existing.origin} (${typeof input.username === 'string' && input.username.trim() ? input.username.trim() : existing.username})`
@@ -391,6 +412,21 @@ export function deleteWebLogin(id: string): boolean {
   return deleted
 }
 
+/** The entries with a login running now, by the browser or by a program: one password, one attempt. */
+export const busyWebLogins = new Set<string>()
+
+/** Sets or removes the entry's program; nothing else of the entry changes. False when there is no such entry. */
+export function setWebLoginProgram(id: string, program: LoginProgram | null): boolean {
+  return getDb().prepare('UPDATE vault_web_logins SET program = ?, updated_at = ? WHERE id = ?')
+    .run(program ? JSON.stringify(program) : null, Math.floor(Date.now() / 1000), id).changes === 1
+}
+
+/** Lifts the lock only while it is still the one the owner saw: no attempt since, no other result. */
+export function unlockWebLoginAsSeen(id: string, lockedAt: number, lastAttemptAt: number, lastResult: string): boolean {
+  return getDb().prepare('UPDATE vault_web_logins SET locked_at = NULL, updated_at = ? WHERE id = ? AND locked_at = ? AND last_attempt_at = ? AND last_result = ?')
+    .run(Math.floor(Date.now() / 1000), id, lockedAt, lastAttemptAt, lastResult).changes === 1
+}
+
 export function unlockWebLogin(id: string): boolean {
   return getDb().prepare('UPDATE vault_web_logins SET locked_at = NULL, updated_at = ? WHERE id = ?')
     .run(Math.floor(Date.now() / 1000), id).changes > 0
@@ -405,7 +441,7 @@ export type AttemptRefusal = 'not-allowed' | 'locked' | 'cooldown'
 /** A page answered, and it was not a login: no second try for 15 minutes. A browser that did not start is not the
  *  site's answer, so it does not count (and a wrong password, or an unknown outcome after the submit, locks instead,
  *  see recordAttempt). */
-const COOLDOWN_OUTCOMES: readonly string[] = ['2fa', 'unknown', 'origin-mismatch', 'no-form']
+const COOLDOWN_OUTCOMES: readonly string[] = ['2fa', 'unknown', 'origin-mismatch', 'no-form', 'no-user-field', 'not-sent']
 
 /** Whether this agent may try this entry now. An empty allowedAgents list allows nobody. */
 export function attemptRefusal(entry: WebLogin, agent: string, nowSec: number): AttemptRefusal | null {
@@ -425,6 +461,23 @@ export function recordAttempt(id: string, agent: string, outcome: LoginOutcome, 
        locked_at = CASE WHEN ? THEN ? ELSE locked_at END
      WHERE id = ?`,
   ).run(outcome, reason, nowSec, agent, outcome === 'wrong' || (submitted && (outcome === 'unknown' || outcome === 'origin-mismatch')) ? 1 : 0, nowSec, id)
+}
+
+/** A program login locks the entry BEFORE the program gets the password, so an attempt whose end the server does not see
+ *  (a restart) stays locked. False when the entry is locked already: nothing may start then. */
+export function beginProgramAttempt(id: string, agent: string, nowSec: number): boolean {
+  return getDb().prepare(
+    `UPDATE vault_web_logins SET last_result = 'unknown', last_reason = NULL, last_attempt_at = ?, last_agent = ?, locked_at = ?
+     WHERE id = ? AND locked_at IS NULL`,
+  ).run(nowSec, agent, nowSec, id).changes === 1
+}
+
+/** The outcome of a program login. Only a success and a password that was surely not sent lift the lock set above; any
+ *  other outcome locks again, since the owner may have unlocked the entry while the program was still running. */
+export function finishProgramAttempt(id: string, outcome: LoginOutcome): void {
+  const unlock = outcome === 'success' || outcome === 'not-sent' || outcome === 'program-refused'
+  getDb().prepare('UPDATE vault_web_logins SET last_result = ?, locked_at = CASE WHEN ? THEN NULL ELSE COALESCE(locked_at, last_attempt_at) END WHERE id = ?')
+    .run(outcome, unlock ? 1 : 0, id)
 }
 
 /** Every sub-agent some entry allows: these get the browser and its MCP server. */

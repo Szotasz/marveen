@@ -57,14 +57,30 @@ const KNOWN = new Map([
 // they were. Known uploaders by tool name (lower case), with the keys whose value (a string or a list of strings) is a
 // local source: the Drive server (@piotr-agier/google-drive-mcp 2.16.0) and the Gmail server
 // (@gongrzhe/server-gmail-autoauth-mcp 1.1.11, SendEmailSchema: "List of file paths to attach to the email").
+// 'list[].key' names that key of every object in the list.
 const UPLOAD_KEYS = new Map([
   ['uploadfile', ['localPath']],
   ['uploadpdfwithsplit', ['localPath']],
   ['insertlocalimage', ['localImagePath']],
   ['insertslideslocalimage', ['localImagePath']],
   ['replaceslideimage', ['localImagePath']],
-  ['send_email', ['attachments']],
-  ['draft_email', ['attachments']],
+  ['send_email', ['attachments', 'inlineImages[].path']],
+  ['draft_email', ['attachments', 'inlineImages[].path']],
+  // GUPLOADINVENTORY1220, read from the installed servers' sources and schemas on 2026-12-22. The Gmail fork
+  // (vendor/gmail-mcp-fork src/tools.ts: ReplyAllSchema, UpdateDraftSchema, and InlineImageSchema above too):
+  ['reply_all', ['attachments', 'inlineImages[].path']],
+  ['update_draft', ['attachments', 'inlineImages[].path']],
+  // the browser servers (@playwright/mcp 0.0.85): a file handed to a web page
+  ['browser_file_upload', ['paths']],
+  ['browser_drop', ['paths']],
+  // Meshy (@meshy-ai/meshy-mcp-server 0.7.0): a local image sent for generation
+  ['meshy_image_to_3d', ['file_path']],
+  ['meshy_multi_image_to_3d', ['file_paths']],
+  ['meshy_image_to_image', ['reference_file_paths']],
+  ['meshy_relief', ['file_path']],
+  ['meshy_creative_lab', ['file_path']],
+  // the blog server (mcp-servers/aiam-blog)
+  ['blog_upload_image', ['file_path']],
 ])
 // ...and by name, as the writer words do: a tool named for an upload or an attachment, on any server
 const UPLOADER_WORDS = new Set(['upload', 'uploads', 'attach', 'attachment', 'attachments'])
@@ -79,6 +95,13 @@ const UPLOAD_PAIRS = new Map([
   ['plugin_telegram_telegram__reply', ['files']],
   ['plugin_discord_discord__reply', ['files']],
   ['plugin_slack-channel_slack__reply', ['files']],
+  // GUPLOADINVENTORY1220. Teams 0.3.0 (src/server.ts) has its own root allowlist, judged here too (Dani 47533)
+  ['plugin_teams_teams__send_file', ['path']],
+  // the artifacts server puts local files on the web. Its other keys are no local paths: `as` is the served path,
+  // `name` gives an asset's type, a document's `path` is collection/id. `uri` is what the client fills in.
+  ['claude-artifacts__publish_files', ['files[].path', 'files[].uri']],
+  ['claude-artifacts__upload_asset', ['files[].path', 'files[].uri']],
+  ['claude-artifacts__db_write_files', ['files[].file_path', 'files[].uri']],
 ])
 
 // A channel plugin's download_attachment (MCPWRITEGATE1104 regression, Iris 70079) shares the Gmail tool's name but
@@ -174,6 +197,17 @@ function pick(input, keys) {
   return Object.entries(input).filter(([k, v]) => want.has(keyNorm(k)) && typeof v === 'string' && v.trim()).map(([, v]) => v)
 }
 
+// The values under an uploader's source keys: a string or a list of strings; for a 'list[].key' entry, that key of
+// every object in the list (or of a single object).
+function sourceValues(input, keys) {
+  const at = (o, key) => (o && typeof o === 'object' && !Array.isArray(o)
+    ? Object.entries(o).filter(([k]) => keyNorm(k) === keyNorm(key)).flatMap(([, v]) => (Array.isArray(v) ? v : [v])) : [])
+  return keys.flatMap((key) => {
+    const [list, sub] = key.split('[].')
+    return sub ? at(input, list).flatMap((o) => at(o, sub)) : at(input, list)
+  }).filter((v) => typeof v === 'string' && v.trim())
+}
+
 const posixDirname = (p) => {
   const s = p.replace(/\/+$/, '')
   const i = s.lastIndexOf('/')
@@ -228,14 +262,12 @@ export function mcpFileTargets(toolName, toolInput) {
   const uploader = isUploader(parsed.tool) || UPLOAD_PAIRS.has(pair)
   const uploads = []
   if (uploader) {
-    const want = new Set((UPLOAD_KEYS.get(parsed.tool.toLowerCase()) ?? UPLOAD_PAIRS.get(pair) ?? []).map(keyNorm))
-    const own = toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)
-      ? Object.entries(toolInput).filter(([k]) => want.has(keyNorm(k))).flatMap(([, v]) => (Array.isArray(v) ? v : [v])) : []
+    const own = sourceValues(toolInput, UPLOAD_KEYS.get(parsed.tool.toLowerCase()) ?? UPLOAD_PAIRS.get(pair) ?? [])
     // a leaf outside the known keys counts only with no whitespace: a message or a letter body that MENTIONS a path
     // ("store/... ne masold") is text, not a source; a known key's value counts whatever it holds. A pair's schema is
     // known (UPLOAD_PAIRS): only its key counts, so a reply whose whole text is one path attaches nothing (Samu 105451)
     const leafPaths = UPLOAD_PAIRS.has(pair) ? [] : values.filter((x) => !/\s/.test(x) && looksLikePath(x, 'writer'))
-    for (const v of [...own.filter((x) => typeof x === 'string' && x.trim()), ...leafPaths]) {
+    for (const v of [...own, ...leafPaths]) {
       const p = fileUriPath(String(v).trim())
       if (p && !uploads.includes(p)) uploads.push(p)
     }

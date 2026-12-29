@@ -384,6 +384,11 @@ STATE_DIR_ENV=""
 # GCALMAINAGENTID1219: the main session's own agent id, the raw .env value as channels.sh exports it (MAIN_AGENT_ID
 # above is stripped for the session name).
 STATE_DIR_ENV="${STATE_DIR_ENV}export MARVEEN_MAIN_SESSION_ID=$(sh_single_quote "${_GZ_MAIN_ID:-marveen}") && "
+# MAINSTATEOBSRESPAWN1222: the agent-state-observer mod, as channels.sh folds it into STATE_DIR_ENV (MAINSTATEOBS1212).
+# Without it the respawn dropped the mod channels.sh had loaded. Any failure: nothing, the respawn as before.
+. "$INSTALL_DIR/scripts/main-state-observer-env.sh" 2>/dev/null || main_state_observer_env() { :; }
+_SO_FLAG="$(grep -E '^MAIN_AGENT_STATE_OBSERVER=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
+STATE_DIR_ENV="${STATE_DIR_ENV}$(main_state_observer_env "$INSTALL_DIR" "$NODE_BIN" "$_SO_FLAG" "${_GZ_MAIN_ID:-marveen}" "$CLAUDE" "$STORE/channels-failures.log")"
 # FLEETVENV923: the fleet venv's bin/ first, exactly as channels.sh boots the
 # session -- a respawn must not hand it a different python3 (#1626 review).
 . "$INSTALL_DIR/scripts/fleet-venv-prefix.sh" 2>/dev/null || fleet_venv_prefix() { :; }

@@ -57,9 +57,18 @@
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
-//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. The list holds
+//     and corepack (`corepack yarn@4 add x`; from a URL, or steered by a COREPACK_ variable, corepack itself is DENIED), one
+//     behind the other too; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A computed one
+//     (`pip {install,x}`, `npm $X x`, `echo install x | xargs npm`) is DENIED. So is what a workspace word hands
+//     on (`yarn workspace a add x`) and, for npx and the like, the word after an option they do not know. The list holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
 //     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
+//     ONE EXCEPTION without the list, pip only (card 588d9847, 2026-12-22): an upgrade of a package ALREADY installed in
+//     a venv, when all of it holds (the exact form: docs/download-exec-gate.md): the venv's pip written as a path, its
+//     site-packages holding each package with no direct_url.json, its own pip 26.2 or newer, `name==X.Y.Z`,
+//     `--only-binary=:all:`, `--no-deps`, `--uploaded-prior-to=P7D` or longer, the source rules above, no pip config
+//     file at all (the venv's own pip.conf too), no other argument, and the whole call has the shape of UPGRADE_CALL:
+//     the install opens it or follows one `cd <dir> &&`.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
 //     scratchpad, /tmp/claude-*): DENIED. A patch made with `git diff` in our own worktree passes.
 // (f) No recorded file may land where it is loaded or run without being named: shell startup files (~/.zshrc and
@@ -76,7 +85,8 @@
 // LIMITS (stated, not hidden): a text-based brake, not isolation. It does not see code a script file or an
 // interpreter one-liner builds at run time from a path it computes (a ledger path written out in the one-liner is
 // caught by (b); `awk '{system($0)}'` and `sed e` on our own files pass), a curl / wget download from a host other
-// than GitHub's (the egress gates judge those), a `PATH` set by `export` in an earlier segment, issue or PR comment
+// than GitHub's (the egress gates judge those), a folder given to PATH in another way than an assignment or one that a
+// program computes (`$(pwd)` is read), issue or PR comment
 // or search text (`gh api .../comments`, `gh issue view --comments`, `gh search`) fed to a program: it is no foreign
 // download here, and the egress parser stops only `| sh` and the shapes it knows, so `| tcsh`, `| vim -v`, `| m4`,
 // `| crontab -` or `awk "$(gh api .../comments)"` pass BOTH gates (Samu H6, card GHCOMMENTMALWAREFU1220), an
@@ -86,8 +96,8 @@
 // `npm test`, a test file then vitest, conftest.py then pytest, .vscode/tasks.json) and home places off the (f) list
 // (~/.aws, ~/.config, ~/.docker, ~/.kube, ~/.vim, ~/.zshrc.local, ~/.hammerspoon) (Samu H5), a raw file of an own-owner repo (by design: the owner list decides), a fork PR's code
 // fetched with `git fetch`, `gh pr checkout` or `gh pr diff` (owner decision 2026-12-20: the rule covers that), the
-// Read and Write tools copying a downloaded text into an own file, a brace word that stands for more than 64 paths (cut
-// at 64: a recorded path after it passes; checked in a runner it denied inline code texts, Samu F4 / 106573), a glob
+// Read and Write tools copying a downloaded text into an own file, a variable whose end the gate cannot tell or that is
+// changed in another way than a trim (card GHCOMMENTMALWAREFU1220), a glob
 // whose walk reads more than GLOB_WALK entries and reaches a recorded path through a symlink outside the recorded content
 // that the walk had not met yet (walkedOut matches the paths, Samu 106851), a recorded path written out inside
 // a longer word in another case when the path has no ASCII letter to test the disk's folding with (Samu F7: the walk
@@ -105,14 +115,17 @@
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
-// DENIED; a budget overrun denies.
+// DENIED; a budget overrun denies, and so does a decision that is not made within DECISION_DEADLINE_MS.
+// The upgrade exception of (d) believes the files on disk (a dist-info made by hand in an earlier call passes) and does
+// not ask that the new version be higher.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
+import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
+import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, everyReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments, substitutionReading } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
@@ -136,7 +149,8 @@ const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'bus
 const SCHEDULERS = new Set(['crontab', 'at', 'batch', 'launchctl'])
 // Commands whose quoted arguments are shell text of their own.
 const SHELL_TEXT_CMDS = new Set([...SHELLS, 'eval', 'su', 'xargs', 'watch', 'parallel', 'trap', 'script', 'tmux',
-  'screen', 'sudo', 'env', 'nohup', 'setsid', 'timeout', 'exec', 'command', 'builtin', 'stdbuf', 'nice', 'time'])
+  'screen', 'sudo', 'env', 'nohup', 'setsid', 'timeout', 'exec', 'command', 'builtin', 'stdbuf', 'nice', 'time',
+  'emulate'])
 const INTERPRETERS = /^(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell|osascript|tsx|ts-node|lua|rscript|java|swift|dotnet)$/
 const BUILDERS = new Set(['make', 'gmake', 'cmake', 'just', 'rake', 'bundle', 'cargo', 'go', 'gradle', 'gradlew', 'mvn',
   'xcodebuild', 'docker', 'podman', 'open', 'source', '.', 'npx', 'bunx', 'pnpx', 'uvx', 'pipx', 'uv', 'pip', 'pip3',
@@ -146,8 +160,23 @@ const REDIR_OUT = /^(\d*|&)(>>|>\||>)(.*)$/
 const REDIR_IN = /^(\d*)<(?![<(])(.*)$/
 
 class BudgetExceeded extends Error {}
+// Samu 49796 a: the most values a word or a name is read with once they multiply (`$x$y`, `{a,b}{c,d}`, a repeated
+// `+=`); one list written out is not cut. A value left out is a path nobody checked, so past it a word stands for
+// everything below its fixed start when the question is the ledger (anyBelow), and elsewhere the command is denied.
+const MAX_VALUES = 1024
+class TooManyValues extends Error {}
+// start: the text before the part that has too many values, read up to a group it opens; rest: that part. A value may be
+// absolute, or climb (a path part that is only dots).
+function anyBelow(start, rest) {
+  const fixed = start.replace(/[{(].*/s, '')
+  if (fixed === '' || /(?:^|[/{,\s])\.\.?(?=[/{},\s]|$)/.test(rest)) return ['/***/*']
+  return [fixed, fixed + '*', fixed + '*/***/*']
+}
 
 const lc = (s) => String(s ?? '').toLowerCase()
+// The program a command word names. corepack installs yarn under a second name too, yarnpkg (its package.json, `bin`);
+// Homebrew's findutils installs the GNU xargs as gxargs.
+const programName = (word) => lc(basename(word)).replace(/^yarnpkg$/, 'yarn').replace(/^gxargs$/, 'xargs')
 const isPip = (c) => /^pip[0-9.]*$/.test(c)
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -390,17 +419,39 @@ export function runs(cmd, args) {
 // ---------------------------------------------------------------------------------------------------------------
 // Packages (d)
 
-// `npm it` (install-test) and `npm link <pkg>` install too (Samu B6)
+// `npm it` (install-test) and `npm link <pkg>` install too (Samu B6). npm takes a command by any beginning only it has, and in
+// camel case (its own table, cmd-list.js, 10.9.8)
 const NPM_INSTALL = { npm: new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal', 'isntall', 'add',
-  'it', 'install-test', 'link', 'ln']),
+  'it', 'install-test', 'install-t', 'install-te', 'install-tes', 'installT', 'installTe', 'installTes', 'installTest', 'link', 'lin', 'ln']),
   pnpm: new Set(['add', 'install', 'i']), yarn: new Set(['add']), bun: new Set(['add', 'a', 'install', 'i']) }
-const NPM_VALUE = new Set(['--prefix', '-C', '--dir', '--cwd', '--loglevel', '--registry', '--cache', '--userconfig',
-  '--globalconfig', '-w', '--workspace', '--filter', '-F', '--omit', '--include', '--tag', '--scope', '--otp',
-  '-p', '--package', '-c', '--call'])
-const PIP_VALUE = new Set(['-r', '--requirement', '-c', '--constraint', '-e', '--editable', '-i', '--index-url',
-  '--extra-index-url', '-f', '--find-links', '-t', '--target', '--prefix', '--root', '--python', '-p'])
-const TOOL_VALUE = new Set(['--with', '-w', '--from', '--spec', '--with-editable', '--python', '-p', '--index',
-  '--index-url', '--extra-index-url', '-i', '--default-index', '--find-links', '-f', '--directory', '--project'])
+// The options whose next word is their value, per tool: an entry the tool reads as a plain flag hides a package
+// (`pnpm add -w x`, `npm install -p x`). npm 11 and pip 26.3 from their own parsers, uv and bun from their help (`-p` is uv pip's --python).
+const words = (s) => new Set(s.split(/\s+/))
+const NPM_VALUE = words(`-C --prefix -w --workspace -c --call -L --location -m --message --access --also --audit-level
+  --auth-type --before --ca --cache --cache-max --cache-min --cafile --cert --cidr --cpu --depth --diff
+  --diff-dst-prefix --diff-src-prefix --diff-unified --editor --expect-result-count --fetch-retries --fetch-retry-factor
+  --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout --git --globalconfig --heading --https-proxy --include
+  --init-author-email --init-author-name --init-author-url --init-license --init-module --init-version --install-strategy
+  --key --libc --local-address --lockfile-version --loglevel --logs-dir --logs-max --maxsockets --node-options --noproxy
+  --omit --only --os --otp --pack-destination --package --preid --provenance-file --proxy --registry
+  --replace-registry-host --save-prefix --sbom-format --sbom-type --scope --script-shell --searchexclude --searchlimit
+  --searchopts --searchstaleness --shell --tag --tag-version-prefix --umask --user-agent --userconfig --viewer --which`)
+const PNPM_VALUE = words('-C --dir -F --filter --loglevel --registry --package')
+const BUN_VALUE = words('--cwd --registry --omit -F --filter --cache-dir --backend --package')
+const PIP_VALUE = words(`-d --dest --destination-dir --destination-directory -w --wheel-dir -o --output -r --requirement -c --constraint -e --editable -i --index-url --extra-index-url -f --find-links -t
+  --target --prefix --root --python -p -C --config-settings --abi --all-releases --build-constraint --cache-dir --cert
+  --client-cert --default-timeout --exclude-newer --exclude-newer-package --exists-action --group --implementation --keyring-provider --local-log --log --log-file
+  --no-binary --only-binary --only-final --platform --progress-bar --proxy --pypi-url --python-version --refresh-package
+  --report --requirements-from-script --resume-retries --retries --root-user-action --source --source-dir
+  --source-directory --src --timeout --trusted-host --upgrade-strategy --uploaded-prior-to --use-deprecated --use-feature`)
+const TOOL_VALUE = words(`--with -w --from --spec --with-editable --with-requirements --python -p --index --index-url
+  --extra-index-url -i --default-index --find-links -f --directory --project --cache-dir --color --config-file
+  --allow-insecure-host --extra --no-extra --group --no-group --only-group --optional --no-editable-package --env-file
+  --package --python-platform --torch-backend --index-strategy --keyring-provider -P --upgrade-package --upgrade-group
+  --resolution --prerelease --prerelease-package --fork-strategy --exclude-newer --exclude-newer-package
+  --no-sources-package --reinstall-package --link-mode -C --config-setting --config-settings-package
+  --no-build-isolation-package --no-build-package --no-binary-package --refresh-package -r --requirements -c --constraints
+  -b --build-constraints --overrides -m --marker --bounds --rev --tag --branch --script --no-install-package`)
 const pkgName = (spec) => lc(spec).replace(/^(@[^/@]+\/[^@]+|[^@]+)@.*$/, '$1').replace(/[<>=!~;[ ].*$/, '')
 const isLocalSpec = (s) => /^(?:\.{1,2}(?:\/|$)|\/|~\/|file:)/.test(s)
 
@@ -421,8 +472,10 @@ function localBin(name, cwds) {
 const plainNpmSpec = (s) => /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+(?:@[a-z0-9.^~<>=*| -]+)?$/i.test(s)
 const plainPipSpec = (s) => /^[A-Za-z0-9._-]+(?:\[[A-Za-z0-9._, -]*\])?(?:\s*(?:[<>=!~]=?|===)\s*[A-Za-z0-9.*+!_-]+\s*,?)*(?:\s*;[^@]*)?$/.test(s)
 // A registry or index the command or its environment points at instead of the default one (Samu B7).
-const NPM_REGISTRY = (a) => a === '--registry' || a.startsWith('--registry=') || /^--@[^:]+:registry(=|$)/.test(a)
-const PIP_INDEX = new Set(['-i', '--index-url', '--extra-index-url', '-f', '--find-links', '--trusted-host', '--index'])
+// npm and pip take an option by any beginning only it has (`--reg=`, `--extra=`), so a beginning counts as the option.
+const beginsOne = (a, names) => /^--\w/.test(a) && names.some((o) => o.startsWith(a.split('=')[0]))
+const NPM_REGISTRY = (a) => /^--?reg[a-z]*(?:=|$)|^--@[^:]+:registry(?:=|$)/.test(a)
+const PIP_INDEX = new Set(['-i', '--index-url', '--extra-index-url', '-f', '--find-links', '--trusted-host', '--index', '--pip-args'])
 const pipIndexArg = (a) => PIP_INDEX.has(a) || [...PIP_INDEX].some((o) => o.startsWith('--') && a.startsWith(o + '=')) || /^-[if]\S/.test(a)
 const REGISTRY_ENV = /^(?:npm_config_(?:@[^=]*:)?registry|NPM_CONFIG_REGISTRY|YARN_REGISTRY|YARN_NPM_REGISTRY_SERVER|BUN_CONFIG_REGISTRY|PIP_(?:EXTRA_)?INDEX_URL|PIP_FIND_LINKS|UV_(?:EXTRA_)?INDEX_URL|UV_INDEX|UV_DEFAULT_INDEX|UV_FIND_LINKS)=/i
 // `npm init x` / `npm create x` / `yarn create x` run the package create-x (an `@scope` alone is @scope/create).
@@ -432,13 +485,25 @@ const createPkg = (s) => (s.startsWith('@') ? (s.includes('/') ? s.replace(/\/(?
 // file, a proxy, a CA or a registry the command, its environment, a config write in the same command, or a config
 // file on disk names can serve another package under that name.
 const PROXY_ENV = /^(?:https?|all|no)_proxy=|^(?:NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE)=/i
-const NPM_STEER_ARG = /^--(?:userconfig|globalconfig|proxy|https-proxy|noproxy|cafile|ca|strict-ssl|registry)(?:=|$)|^--@[^:]+:registry/
+const NPM_STEER = ['--userconfig', '--globalconfig', '--proxy', '--https-proxy', '--noproxy', '--cafile', '--ca', '--strict-ssl']
+const npmSteerArg = (a) => NPM_REGISTRY(a) || (!['--global', '--no'].includes(a) && beginsOne(a, NPM_STEER))
 const NPM_STEER_ENV = /^(?:npm_config_|yarn_|pnpm_|bun_config_|bunfig)/i
 const PIP_STEER_ARG = /^--(?:proxy|cert|client-cert|trusted-host|index-url|extra-index-url|find-links|index|default-index|config-file|config-setting)(?:=|$)/
 const PIP_STEER_ENV = /^(?:PIP_|UV_|PYTHONHTTPSVERIFY)/i
 const NPM_CONFIG_FILES = ['.npmrc', '.yarnrc', '.yarnrc.yml', 'bunfig.toml', '.bunfig.toml']
-const NPM_CONFIG_LINE = /^\s*(?:@[^:\s]+:)?registry\s*[=:]|^\s*(?:https?-)?proxy\s*[=:]|^\s*(?:npmRegistryServer|httpsProxy|httpProxy|cafile|ca|strict-ssl|npmScopes)\s*[=:]|^\s*\[install(?:\.scopes)?\]/mi
-const PIP_CONFIG_LINE = /^\s*(?:extra-)?index(?:-url)?\s*=|^\s*(?:find-links|proxy|trusted-host|cert|client-cert)\s*=|^\s*\[\[(?:tool\.uv\.)?index\]\]/mi
+// A key in every form the tools read (measured with npm 10, pip 24, uv 0.13): quoted, `:` for `=`, `_` for `-`, a `--`
+// (yarn 1's `--install.registry` too) or a TOML table before it, yarn 1's `registry "<url>"`. An escape or `${...}` inside a
+// key can spell any name: it steers.
+const configLine = (names, tables) => new RegExp(
+  `^\\s*["']?(?:--(?:[\\w-]+\\.)*|(?:pip|install)["']?\\s*\\.\\s*["']?)?(?:${names})["']?(?:\\s*\\[\\])?(?:\\s*[=:]|[ \\t]+\\S)`
+  + `|^\\s*\\[+\\s*["']?(?:${tables})["']?\\s*\\]|^\\s*"[^"\\r\\n]*\\\\[^\\r\\n]*=|^[^=\\r\\n]*\\$\\{[^=\\r\\n]*=`, 'mi')
+// userconfig and globalconfig name another config file; node-options, script-shell, git and yarn-path name code to run
+const NPM_CONFIG_LINE = configLine('(?:@[^:\\s"\']+:)?registry|(?:https?-)?proxy|cafile|ca|strict-ssl|npmRegistryServer|httpsProxy|httpProxy'
+  + '|npmScopes|npmRegistries|networkSettings|httpsCaFilePath|unsafeHttpWhitelist|userconfig|globalconfig|node-options|script-shell|git|yarn-?path'
+  // bunfig.toml: `install.scopes.x = `, `scopes = {`, `install = {` (measured with bun)
+  + '|install|scopes(?:\\s*\\.[^=\\r\\n]*)?', 'install(?:\\.scopes[^\\]\\r\\n]*)?')
+const PIP_CONFIG_LINE = configLine('(?:extra[-_])?index(?:[-_]url)?|default[-_]index|find[-_]links|proxy|trusted[-_]host|allow-insecure-host'
+  + '|cert|client[-_]cert|(?:python|pypy)-install-mirror', '(?:tool\\.uv\\.)?index')
 const CONFIG_WRITE_NAME = /^(?:\.npmrc|npmrc|\.yarnrc(?:\.yml)?|\.?bunfig\.toml|pip\.conf|pip\.ini|uv\.toml|pyproject\.toml)$/
 function configFileSteers(files, rx) {
   for (const f of files) {
@@ -457,13 +522,100 @@ export function npmConfigFiles(cwds, home) {
 }
 export function pipConfigFiles(cwds, home) {
   return [join(home, '.config', 'pip', 'pip.conf'), join(home, '.pip', 'pip.conf'), join(home, 'Library', 'Application Support', 'pip', 'pip.conf'),
-    '/etc/pip.conf', '/Library/Application Support/pip/pip.conf', join(home, '.config', 'uv', 'uv.toml'), '/etc/uv/uv.toml',
+    '/etc/pip.conf', '/etc/xdg/pip/pip.conf', '/Library/Application Support/pip/pip.conf', join(home, '.config', 'uv', 'uv.toml'), '/etc/uv/uv.toml',
     ...ancestors(cwds).flatMap((d) => [join(d, 'uv.toml'), join(d, 'pip.conf')])]
 }
 
 const DENO_VALUE = new Set(['-c', '--config', '--import-map', '--lock', '--cert', '--location', '--seed', '-L', '--log-level',
   '--ext', '-n', '--name', '--root', '-o', '--output', '--target', '--include', '--exclude', '--env-file'])
 const DENO_REMOTE = /^(?:https?:|npm:|jsr:|data:)/i
+const VALUES = { npm: NPM_VALUE, npx: NPM_VALUE, pnpm: PNPM_VALUE, pnpx: PNPM_VALUE, yarn: words('--cwd --registry --package'),
+  bun: BUN_VALUE, bunx: BUN_VALUE, uv: TOOL_VALUE, uvx: TOOL_VALUE, pipx: TOOL_VALUE, deno: DENO_VALUE }
+const valuesOf = (cmd) => (isPip(cmd) ? PIP_VALUE : VALUES[cmd])
+const NPM_EXEC = ['exec', 'exe', 'x']
+const NPM_INIT = ['init', 'ini', 'innit', 'inni', 'inn', 'create', 'creat', 'crea', 'cre', 'cr']
+const NPM_VERBS = [...NPM_EXEC, 'dlx', ...NPM_INIT, 'global']
+const VERBS = { npm: new Set([...NPM_INSTALL.npm, ...NPM_VERBS]), pnpm: new Set([...NPM_INSTALL.pnpm, ...NPM_VERBS]),
+  yarn: new Set([...NPM_INSTALL.yarn, ...NPM_VERBS, 'set', 'policies', 'plugin']), bun: new Set([...NPM_INSTALL.bun, ...NPM_VERBS]),
+  uv: words('pip tool add run'), pipx: words('install run inject upgrade'), deno: words('run compile x serve bench test install i add cache') }
+// download, wheel and lock run a source package's build too
+const verbsOf = (cmd) => (isPip(cmd) ? words('install download wheel lock') : VERBS[cmd])
+
+// Any option may take the next word as its value, and one without an entry above is not guessed to be a plain flag:
+// `pip --timeout 60 install x` was read as the subcommand `60`, which installs nothing.
+const PLAIN_FLAG = /^-[gqsvy]+$|^--(?:no-.*|global|quiet|silent|verbose|yes)$/
+// npm's options that take a word as their value behind `--no-` too (its argument parser, 10.9.8)
+const NPM_NO_VALUE = words(`--no-_auth --no-browser --no-ca --no-cert --no-cidr --no-cpu --no-diff --no-key --no-libc
+  --no-node-options --no-noproxy --no-os --no-otp --no-replace-registry-host --no-script-shell --no-workspace`)
+const mayTakeValue = (o) => !!o?.startsWith('-') && o !== '--' && !o.includes('=') && (!PLAIN_FLAG.test(o) || NPM_NO_VALUE.has(o))
+// The options npm's own table reads as plain switches (npm 10.9), so no value follows; and the runners' own.
+const NPM_SWITCH = words(`--all --allow-same-version --audit --bin-links --color --commit-hooks --description --dev --dry-run
+  --engine-strict --expect-results --force --foreground-scripts --format-package-lock --fund --git-tag-version --global-style
+  --if-present --ignore-scripts --include-staged --include-workspace-root --install-links --json --legacy-bundling
+  --legacy-peer-deps --link --long --offline --omit-lockfile-registry-resolved --optional --package-lock --package-lock-only
+  --parseable --prefer-dedupe --prefer-offline --prefer-online --production --progress --provenance --read-only
+  --rebuild-bundle --save --save-bundle --save-dev --save-exact --save-optional --save-peer --save-prod --shrinkwrap
+  --strict-peer-deps --strict-ssl --timing --unicode --update-notifier --usage --version --versions --workspaces
+  --workspaces-update --help --local --porcelain --readonly --iwr -a -d -dd -ddd -f -l -h -S -B -D -E -O -P -ws`)
+// npm reads `--all=<word>`, a value on a switch, as the switch and then the word; so it does behind `--no-` and on a beginning
+// of an option (its argument parser, 10.9.8; an option it does not know keeps the value). -> the args with those two apart
+const NPM_OPTIONS = [...NPM_SWITCH, ...NPM_VALUE, ...words(`--diff-ignore-all-space --diff-name-only --diff-no-prefix --diff-text
+  --global --no --quiet --silent --sign-git-commit --sign-git-tag --verbose --yes`)]
+const npmShort = (name) => NPM_SWITCH.has(`-${name}`)
+  || (/^[a-zA-Z?]+$/.test(name) && [...name].every((c) => /[gqsvyH?]/.test(c) || NPM_SWITCH.has(`-${c}`)))
+function npmArgs(args) {
+  return args.flatMap((a) => {
+    const [, name, word] = /^--?([^=]+)=(.+)$/.exec(a) ?? []
+    if (!word || /^(?:true|false|null)$/.test(word)) return [a]
+    const split = name.startsWith('no-') ? !NPM_NO_VALUE.has(`--${name}`)
+      : npmShort(name) || NPM_OPTIONS.some((o) => o.startsWith(`--${name}`))
+    return split ? [a.slice(0, a.indexOf('=')), word] : [a]
+  })
+}
+const RUNNER_SWITCH = { bun: words('--bun -b'), bunx: words('--bun -b'), pnpm: words('--shell-mode -c'), pnpx: words('--shell-mode -c') }
+// -> the args once per word that may be the subcommand and is one of `verbs`, that word first; none: the args as they are.
+function readings(args, values, verbs) {
+  const out = []
+  for (let k = 0; k < args.length; k++) {
+    if (args[k].startsWith('-')) { if (values.has(args[k])) k++; continue }
+    if (verbs.has(args[k])) out.push([args[k], ...args.slice(0, k).filter((w, i, h) => w.startsWith('-') || values.has(h[i - 1])), ...args.slice(k + 1)])
+    // npm reads `false` as the value of a plain flag too
+    if (!mayTakeValue(args[k - 1]) && !/^(?:true|false|null)$/.test(args[k])) break
+  }
+  return out.length ? out : [args]
+}
+// What python runs: `-m pip`, `-Im pip`, `-W ignore -mpip`, `.venv/bin/pip` -> { word, module, rest }, or null (`-c`, stdin).
+function pythonRuns(args) {
+  for (let k = 0; k < args.length; k++) {
+    if (!args[k].startsWith('-')) return { word: args[k], module: false, rest: args.slice(k + 1) }
+    const [, opt, val] = /^-[bBdEhiIOPqRsStuvVx?]*([cmWX])(.*)$/.exec(args[k]) ?? []
+    if (opt === 'c' || args[k] === '-') return null
+    if (opt === 'm') return { word: val || (args[k + 1] ?? ''), module: true, rest: args.slice(val ? k + 1 : k + 2) }
+    if ((opt && !val) || args[k] === '--check-hash-based-pycs') k++
+  }
+  return null
+}
+// -> [tool, its args], a package tool python runs in place of python
+function packageTool(cmd, args) {
+  const py = /^python[0-9.]*$/.test(cmd) ? pythonRuns(args) : null
+  const name = py && basename(py.word).replace(/\.__main__$/, '')
+  return name && /^(?:pip[0-9.]*|pipx|uvx?)$/.test(name) ? [name, py.rest] : [cmd, args]
+}
+// A workspace word hands the rest of the line to the tool itself: `yarn workspace <name> <cmd>`, `yarn workspaces foreach
+// <cmd>`, `pnpm recursive <cmd>`. -> the args as they are, and once per such word without what stands up to <cmd>.
+// One inside another more than `deep` times is denied.
+const HANDS_ON = { yarn: words('workspace workspaces'), pnpm: words('recursive multi m') }
+function toolLines(cmd, args, deep = 2) {
+  const out = [args]
+  if (!HANDS_ON[cmd]) return out
+  for (const [word, ...rest] of readings(args, VALUES[cmd], HANDS_ON[cmd])) {
+    if (!HANDS_ON[cmd].has(word)) continue
+    if (!deep) throw new BudgetExceeded()
+    const at = cmd === 'yarn' ? rest.findIndex((a, k) => !a.startsWith('-') && !VALUES.yarn.has(rest[k - 1])) : -1
+    out.push(...toolLines(cmd, at === -1 ? rest : rest.toSpliced(at, 1), deep - 1))
+  }
+  return out
+}
 // `deno run|compile|x <script>` runs the first positional; `deno install|i|add|cache <specs>` fetches every one;
 // `deno <script>` is `deno run <script>`. An `npm:` name passes only as a listed package; a URL, `jsr:` or `data:`
 // is another source. A remote config or import map steers every import.
@@ -481,94 +633,236 @@ function denoRemote(args, npmOk) {
   return null
 }
 
+// A package tool's subcommand decides whether it installs, so a computed one (a brace list, a variable, a substitution, a
+// glob, what xargs reads or find puts in) is not guessed: `pip {install,x}`, `npm $X x`, `echo install x | xargs npm`.
+// -> the computed word, or null. npx, uvx, bunx and pnpx have none: their first word is the package, judged below.
+// shortcut: the value of an option may be computed (`npm --prefix $D test`), and unquoted it could hold a subcommand too.
+const LIST_WORD = /\{[^{}]*,/
+const COMPUTED = /[$*?[{]|^<xargs input>$/
+function computedSubcommand(word, cmd, args) {
+  // the first member of a list is the command: `{pip,install,x}`
+  if (LIST_WORD.test(word)) return JUDGED_TOOL.test(word) ? word : null
+  if (/^python[0-9.]*$/.test(cmd)) {
+    const py = pythonRuns(args)
+    if (py && (py.module ? COMPUTED.test(py.word) : LIST_WORD.test(py.word) && JUDGED_TOOL.test(py.word))) return py.word
+    ;[cmd, args] = packageTool(cmd, args)
+  }
+  if (cmd === 'corepack') return COMPUTED.test(args[0] ?? '') ? args[0] : null
+  if (!valuesOf(cmd) || ['npx', 'uvx', 'bunx', 'pnpx'].includes(cmd)) return null
+  return toolLines(cmd, args).map((line) => computedIn(cmd, line)).find((w) => w !== null) ?? null
+}
+function computedIn(cmd, args) {
+  const values = valuesOf(cmd)
+  // the word after these is a subcommand too
+  const nested = { uv: ['pip', 'tool'], yarn: ['global', 'set', 'policies', 'plugin'] }[cmd] ?? []
+  for (const [k, a] of args.entries()) {
+    if (values.has(args[k - 1])) continue
+    if (COMPUTED.test(a.startsWith('-') ? a.split('=')[0] : a)) return a
+    if (a.startsWith('-') || mayTakeValue(args[k - 1])) continue
+    if (!nested.includes(a)) return null
+  }
+  return null
+}
+
+// The upgrade exception of (d): a name already installed in that venv, and not from a URL or a file, moves to one exact
+// version without the owner's list. Read from the command text and the files; whatever they do not settle stays denied.
+// Only the arguments pipUpgrade knows pass, so any other option (a target, a later override of the age or wheel option)
+// ends the exception.
+const PIP_EXACT = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)==\d+\.\d+\.\d+$/
+// a word the shell takes as written (no variable, substitution, glob, brace or `~`), and that does not climb
+const literal = (w) => typeof w === 'string' && !/[$`*?[\]{}~]/.test(w) && !w.split('/').includes('..')
+// The whole call has the shape the doc shows: one `cd`, the install, `2>&1`, a pipe into tail or head, `pip check` after it.
+// A list of harmless characters is not enough: `>&-word`, `>a> --no-deps` and `| cp -r x/. .venv` hold only plain ones.
+// No export or config write fits in it, and an assignment would have to stand before the command, where the install must
+// be the first word (p.ci === 0), so the steering checks have nothing to add. m[1]: the cd target.
+const W1 = '[A-Za-z0-9._/:=@+-]+'
+const UPGRADE_CALL = new RegExp(`^(?:cd (?!-)(${W1}) && )?${W1}(?: +${W1})*(?: 2>&1)?(?: \\| (?:tail|head)(?: +${W1})*)?(?: && (?:[A-Za-z0-9._/:=@+-]*/)?pip[0-9.]* check)?$`)
+const distName = (n) => lc(n).replace(/[-_.]+/g, '-')
+
+// -> the venv this pip installs into and what its site-packages holds, or null when the files do not settle it: no
+// pyvenv.cfg, the pip script of another venv (copied or linked), two pythons.
+function venvOf(word, dir) {
+  if (!literal(word) || !word.includes('/')) return null
+  const file = resolve(dir, word)
+  const root = dirname(dirname(file))
+  try {
+    const real = realpathSync(root)
+    if (!existsSync(join(root, 'pyvenv.cfg'))) return null
+    // its first line names the interpreter; pip writes a path too long for one, or one with a blank, behind `/bin/sh` and `exec`
+    const head = readFileSync(file, 'utf8')
+    if (![root, real].some((r) => ['#!', "#!/bin/sh\n'''exec' ", "#!/bin/sh\n'''exec' \""].some((start) => head.startsWith(`${start}${r}/bin/python`)))) return null
+    const sites = readdirSync(join(root, 'lib')).map((n) => join(root, 'lib', n, 'site-packages')).filter((d) => existsSync(d))
+    if (sites.length !== 1) return null
+    const dists = readdirSync(sites[0]).filter((n) => n.endsWith('.dist-info')).map((n) => {
+      const base = n.slice(0, -'.dist-info'.length)
+      const at = base.lastIndexOf('-')
+      return { name: distName(base.slice(0, at)), version: base.slice(at + 1), dir: join(sites[0], n) }
+    })
+    return { root, dists }
+  } catch { return null }
+}
+
+function pipUpgrade(pipArgs, venv, ctx) {
+  if (pipArgs[0] !== 'install') return false
+  let wheels = false; let noDeps = false; let aged = false
+  const names = []
+  for (const a of pipArgs.slice(1)) {
+    if (a === '--only-binary=:all:') wheels = true
+    else if (a === '--no-deps') noDeps = true
+    else if (Number(/^--uploaded-prior-to=P(\d+)D$/.exec(a)?.[1]) >= 7) aged = true
+    else {
+      const name = PIP_EXACT.exec(a)?.[1]
+      if (!name) return false
+      names.push(distName(name))
+    }
+  }
+  if (!wheels || !noDeps || !aged || !names.length) return false
+  const pip = venv.dists.filter((d) => d.name === 'pip')
+  if (pip.length !== 1) return false
+  const [major, minor] = pip[0].version.split('.').map(Number)
+  if (!(major > 26 || (major === 26 && minor >= 2))) {
+    ctx.why = `the venv's pip is ${pip[0].version}, and pip older than 26.2 does not know --uploaded-prior-to`
+    return false
+  }
+  // a direct_url.json marks an install from a URL, a VCS or a local file: the index's name may be another project
+  return names.every((n) => {
+    const found = venv.dists.filter((d) => d.name === n)
+    return found.length > 0 && found.every((d) => !existsSync(join(d.dir, 'direct_url.json')))
+  })
+}
+
 // -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
-// home }; the steering checks run only when a name passes because it is on the owner's list.
+// home, exists: existsSync for the config files (tests replace the machine's own), segment: { word, dir } of a command
+// the upgrade exception may apply to, or null }; it sets ctx.why when the exception fails for a reason the denial has to
+// name. The steering checks run only when a name would pass.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
+  const [first] = args
+  ;[cmd, args] = packageTool(cmd, args)
+  // the args as they are too: the second reading only adds
+  const all = cmd === 'npm' || cmd === 'npx' ? [args, npmArgs(args)].filter((l, k) => !k || l.some((a, i) => a !== args[i])) : [args]
+  for (const r of verbsOf(cmd) ? all.flatMap((l) => toolLines(cmd, l)).flatMap((line) => readings(line, valuesOf(cmd), verbsOf(cmd))) : all) {
+    // the upgrade exception takes the call as written. Not `python -m pip`: it imports from the working directory first, so
+    // a file there may run in place of pip or of any module pip loads
+    const pkg = packageIn(cmd, r, cwds, allowed, env, r[0] === first ? ctx : { ...ctx, segment: null })
+    if (pkg !== null) return pkg
+  }
+  return null
+}
+const COREPACK_FETCH = new Set(['use', 'up', 'prepare', 'pack', 'install'])
+// where corepack takes a package manager from, and whether it checks its signature. yarn and pnpm are corepack itself after
+// `corepack enable`. The variables may stand in the .corepack.env of the project too, or be written there by the command.
+const COREPACK_STEER_ENV = /^COREPACK_(?:NPM_REGISTRY|INTEGRITY_KEYS|ENV_FILE|HOME|ENABLE_UNSAFE_CUSTOM_URLS)=/
+const COREPACK_ENV_LINE = /^\s*(?:export\s+)?COREPACK_(?:NPM_REGISTRY|INTEGRITY_KEYS|ENABLE_UNSAFE_CUSTOM_URLS)\s*=/m
+const setsCorepackEnv = (p) => [...(p.bare ? p.env : []), ...(['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd) ? p.args : [])]
+  .find((w) => COREPACK_STEER_ENV.test(w)) ?? [...p.outs, ...(writerDests(p) ?? [])].find((w) => w !== null && basename(String(w)) === '.corepack.env')
+function corepackSteered(cmd, args, cwds, env, ctx) {
+  if (!['corepack', 'yarn', 'pnpm', 'pnpx'].includes(cmd)) return null
+  if (cmd === 'corepack' && (!args[0] || args[0].startsWith('-') || ['enable', 'disable', 'cache'].includes(args[0]))) return null
+  return env.find((w) => COREPACK_STEER_ENV.test(w)) ?? ctx.corepackEnv ?? configFileSteers(ancestors(cwds).map((d) => join(d, '.corepack.env')), COREPACK_ENV_LINE)
+}
+function packageIn(cmd, args, cwds, allowed, env, ctx) {
   const home = ctx.home ?? homedir()
-  const npmSteered = () => args.some((a) => NPM_STEER_ARG.test(a)) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
+  const npmSteered = () => args.some(npmSteerArg) || env.some((w) => NPM_STEER_ENV.test(w) || PROXY_ENV.test(w))
     || ctx.configWrite || ctx.envSteered || configFileSteers(npmConfigFiles(cwds, home), NPM_CONFIG_LINE) !== null
-  const pipSteered = () => args.some((a) => PIP_STEER_ARG.test(a)) || env.some((w) => PIP_STEER_ENV.test(w) || PROXY_ENV.test(w))
+  const pipSteered = () => args.some((a) => PIP_STEER_ARG.test(a) || (!ctx.uv && beginsOne(a, ['--proxy', '--cert', '--client-cert']))) || env.some((w) => PIP_STEER_ENV.test(w) || PROXY_ENV.test(w))
     || ctx.configWrite || ctx.envSteered || configFileSteers(pipConfigFiles(cwds, home), PIP_CONFIG_LINE) !== null
   const npmOk = (s) => isLocalSpec(s) || (allowed.npm.has(pkgName(s)) && plainNpmSpec(s) && !npmSteered())
   const pipOk = (s) => isLocalSpec(s) || (allowed.pip.has(pkgName(s)) && plainPipSpec(s) && !pipSteered())
   const isNpmish = ['npx', 'bunx', 'pnpx', 'npm', 'pnpm', 'yarn', 'bun'].includes(cmd)
-  // `python3 -mpip` is `python3 -m pip` (Samu B6)
-  if (/^python[0-9.]*$/.test(cmd)) args = args.flatMap((a) => (/^-m[a-z]/.test(a) ? ['-m', a.slice(2)] : [a]))
-  if (/^python[0-9.]*$/.test(cmd) && args[args.indexOf('-m') + 1] === 'pipx' && args.includes('-m')) return unlockedPackage('pipx', args.slice(args.indexOf('-m') + 2), cwds, allowed, env, ctx)
+  const values = valuesOf(cmd)
+  // the word after these is a subcommand too, with options of its own before it
+  if (cmd === 'yarn' && args[0] === 'global') return unlockedPackage('yarn', args.slice(1), cwds, allowed, env, ctx)
+  if (cmd === 'uv' && args[0] === 'pip') return unlockedPackage('pip', args.slice(1), cwds, allowed, env, { ...ctx, segment: null, uv: true })
+  if (cmd === 'uv' && args[0] === 'tool') return unlockedPackage('pipx', args.slice(1), cwds, allowed, env, { ...ctx, uv: true })
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, npmOk)
+  const steered = corepackSteered(cmd, args, cwds, env, ctx)
+  if (steered) return steered
+  // corepack fetches a program from a URL and runs it (`corepack x@https://...`), or keeps it for later (`corepack use`);
+  // the address may come from a variable or from the input of xargs
+  if (cmd === 'corepack') return (COREPACK_FETCH.has(args[0]) ? args : args.slice(0, 1)).find((a) => /^[^@]*@.*:/s.test(a) || COMPUTED.test(a)) ?? null
   // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
   // after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`, `bun --bun x x`)
   let execArgs = null
-  const subAt = args.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(args[k - 1]))
+  const subAt = args.findIndex((a, k) => !a.startsWith('-') && !values?.has(args[k - 1]))
   const npmSub = args[subAt]
   if (cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpx') execArgs = args
-  else if (cmd === 'npm' && ['exec', 'x'].includes(npmSub)) execArgs = args.slice(subAt + 1)
+  else if (cmd === 'npm' && NPM_EXEC.includes(npmSub)) execArgs = args.slice(subAt + 1)
   else if ((cmd === 'pnpm' || cmd === 'yarn') && npmSub === 'dlx') execArgs = args.slice(subAt + 1)
   else if (cmd === 'bun' && npmSub === 'x') execArgs = args.slice(subAt + 1)
   // a registry or index other than the default one, in the command or its environment: the spec is from elsewhere
   const exec = execArgs !== null
-  const yarnGlobal = cmd === 'yarn' && npmSub === 'global'
-  const installing = exec || (NPM_INSTALL[cmd] && NPM_INSTALL[cmd].has(positionals(yarnGlobal ? args.slice(subAt + 1) : args, NPM_VALUE)[0]))
+  const installing = exec || NPM_INSTALL[cmd]?.has(npmSub)
   if (isNpmish && installing && (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
   if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
-    const pos = positionals(args, NPM_VALUE)
-    if (['init', 'create', 'innit'].includes(pos[0]) && pos[1] !== undefined) {
+    const pos = positionals(args, values)
+    // yarn downloads itself or a plugin from a URL, or builds it from a repository or a pull request (`from sources`), and
+    // runs that from then on. A computed word there may be such an address, or the word `sources`
+    if (cmd === 'yarn' && /^(?:set version|policies set-version|plugin import)$/.test(pos.slice(0, 2).join(' '))) {
+      return args.find((a) => /:\/\/|^(?:--repository=)?git@/.test(a)) ?? (pos.includes('sources') ? 'from sources' : pos.slice(2).find((a) => COMPUTED.test(a)) ?? null)
+    }
+    if (NPM_INIT.includes(pos[0]) && pos[1] !== undefined) {
       const p = createPkg(pos[1])
       return npmOk(p) ? null : p
     }
   }
   if (execArgs) {
-    // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
-    const at = execArgs.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(execArgs[k - 1]))
-    const own = at === -1 ? execArgs : execArgs.slice(0, at)
-    if (own.includes('--no-install') || own.includes('--no')) return null
-    const pkgs = []
-    for (let k = 0; k < own.length; k++) {
-      if (['-p', '--package'].includes(own[k])) pkgs.push(own[++k] ?? '')
-      else if (own[k].startsWith('--package=')) pkgs.push(own[k].slice(10))
+    // the word after an option without an entry may be its value (`npx --browser left x`) or the package (`npx --newflag x`:
+    // npm 10.9.8 runs the word after an option it does not know): read once with that word as the package and once without it
+    for (let rest = execArgs; ;) {
+      // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
+      const at = rest.findIndex((a, k) => !a.startsWith('-') && !values.has(rest[k - 1]) && rest[k - 1] !== '-p')
+      const own = at === -1 ? rest : rest.slice(0, at)
+      // `--no` runs only what is installed, unless a later option or its own `false` takes it back
+      if (own.some((a) => a === '--no-install' || a === '--no') && !own.some((a) => /^-[a-z]*[yn]|^--(?:no-)*(?:y[a-z]*|no)(?:=|$)/.test(a) && a !== '--no')
+        && !(rest[at - 1] === '--no' && /^(?:false|null)$/.test(rest[at]))) return null
+      const pkgs = []
+      for (let k = 0; k < own.length; k++) {
+        if (['-p', '--package'].includes(own[k])) pkgs.push(own[++k] ?? '')
+        else if (own[k].startsWith('--package=')) pkgs.push(own[k].slice(10))
+      }
+      // `npm exec -c "<cmd> ..."` runs <cmd>: a package unless it is a local bin (Samu B6)
+      const call = optValue(own, ['-c', '--call'])
+      const first = at === -1 ? (call ? call.trim().split(/\s+/)[0] : undefined) : rest[at]
+      if (!pkgs.length && first !== undefined
+        && !(cmd !== 'pnpm' && cmd !== 'yarn' && !first.includes('@', 1) && localBin(basename(first), cwds))) pkgs.push(first)
+      const bad = pkgs.find((p) => !npmOk(p))
+      if (bad !== undefined) return bad
+      const before = rest[at - 1]
+      if (!mayTakeValue(before) || NPM_SWITCH.has(before) || RUNNER_SWITCH[cmd]?.has(before)) return null
+      rest = rest.toSpliced(at, 1)
     }
-    // `npm exec -c "<cmd> ..."` runs <cmd>: a package unless it is a local bin (Samu B6)
-    const call = optValue(own, ['-c', '--call'])
-    const first = at === -1 ? (call ? call.trim().split(/\s+/)[0] : undefined) : execArgs[at]
-    if (!pkgs.length && first !== undefined) {
-      if (cmd !== 'pnpm' && cmd !== 'yarn' && !first.includes('@', 1) && localBin(basename(first), cwds)) return null
-      pkgs.push(first)
-    }
-    return pkgs.find((p) => !npmOk(p)) ?? null
   }
   if (NPM_INSTALL[cmd]) {
-    let rest = args
-    if (yarnGlobal) rest = args.slice(subAt + 1)
-    const pos = positionals(rest, NPM_VALUE)
+    const pos = positionals(args, values)
     if (!NPM_INSTALL[cmd].has(pos[0])) return null
     return pos.slice(1).find((p) => !npmOk(p)) ?? null
   }
-  // pip, python -m pip, uv pip, pipx, uvx, uv tool
-  let pipArgs = null
-  if (isPip(cmd)) pipArgs = args
-  else if (INTERPRETERS.test(cmd) && cmd.startsWith('python')) {
-    const m = args.indexOf('-m')
-    if (m !== -1 && isPip(args[m + 1] ?? '')) pipArgs = args.slice(m + 2)
-  } else if (cmd === 'uv' && args[0] === 'pip') pipArgs = args.slice(1)
-  if (pipArgs) {
-    const pos = positionals(pipArgs, PIP_VALUE)
-    if (pos[0] !== 'install') return null
+  if (isPip(cmd)) {
+    const pos = positionals(args, values)
+    if (!verbsOf(cmd).has(pos[0])) return null
     // Samu B6/B7: a requirements or constraints file from a URL, an editable install from a VCS or URL, and any
     // index or find-links other than the default one (in the command or its environment) install from elsewhere
-    for (let k = 0; k < pipArgs.length; k++) {
-      const a = pipArgs[k]
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k]
       const m = /^(-r|--requirement|-c|--constraint|-e|--editable)(?:=(.*))?$/.exec(a) ?? /^(-[rce])(.+)$/.exec(a)
       if (m) {
-        const v = String(m[2] ?? pipArgs[k + 1] ?? '')
+        const v = String(m[2] ?? args[k + 1] ?? '')
         if (m[2] === undefined) k++
         const editable = m[1] === '-e' || m[1] === '--editable'
         if (/:\/\/|^git\+|^[a-z]+\+/i.test(v) || (editable && !isLocalSpec(v) && !/^[^:@]*$/.test(v))) return v
         continue
       }
-      if (pipIndexArg(a)) return a
+      // a URL in any other option too: `--edit=git+https://...` is --editable
+      if (pipIndexArg(a) || (!ctx.uv && beginsOne(a, [...PIP_INDEX])) || /^--(?!proxy=)[\w-]+=.*:\/\//.test(a)) return a
     }
     if (env.some((w) => REGISTRY_ENV.test(w))) return env.find((w) => REGISTRY_ENV.test(w))
+    if (ctx.segment) {
+      const venv = venvOf(ctx.segment.word, ctx.segment.dir)
+      // Any config file ends the exception, the venv's own too: pip reads more spellings (`index_url`, `index-url:`,
+      // `requirement =`) than the line patterns above
+      if (venv && pipUpgrade(args, venv, ctx) && !pipConfigFiles([venv.root], home).some(ctx.exists ?? existsSync)) return null
+    }
     return pos.slice(1).find((p) => !pipOk(p)) ?? null
   }
   // `uv add <pkg>` adds a new dependency; `uv run --with <pkg>` installs one for the run (Samu B6)
@@ -578,16 +872,18 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
       const m = /^(--with|-w|--with-editable|--with-requirements)(?:=(.*))?$/.exec(args[k])
       if (m) { pkgs.push(...String(m[2] ?? args[++k] ?? '').split(',')); continue }
       if (args[0] === 'add' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1])) pkgs.push(args[k])
-      if (args[0] === 'run' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1])) break
+      if (args[0] === 'run' && LIST_WORD.test(args[k])) pkgs.push(args[k]) // `uv run {--with,x} y.py`
+      if (args[0] === 'run' && !args[k].startsWith('-') && !TOOL_VALUE.has(args[k - 1]) && !mayTakeValue(args[k - 1])) break
     }
     if (pkgs.length && (args.some(pipIndexArg) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(pipIndexArg) ?? env.find((w) => REGISTRY_ENV.test(w))
     return pkgs.find((p) => !pipOk(p)) ?? null
   }
   let toolArgs = null
   if (cmd === 'uvx') toolArgs = ['run', ...args]
-  else if (cmd === 'pipx' || (cmd === 'uv' && args[0] === 'tool')) toolArgs = cmd === 'uv' ? args.slice(1) : args
-  if (toolArgs && (toolArgs.some(pipIndexArg) || env.some((w) => REGISTRY_ENV.test(w)))) {
-    if (['install', 'run', 'inject', 'upgrade'].includes(toolArgs[0])) return toolArgs.find(pipIndexArg) ?? env.find((w) => REGISTRY_ENV.test(w))
+  else if (cmd === 'pipx') toolArgs = args
+  const toolSource = (a) => pipIndexArg(a) || (cmd === 'pipx' && !ctx.uv && (beginsOne(a, [...PIP_INDEX]) || /^--spe?(?:=|$)/.test(a)))
+  if (toolArgs && (toolArgs.some(toolSource) || env.some((w) => REGISTRY_ENV.test(w)))) {
+    if (['install', 'run', 'inject', 'upgrade'].includes(toolArgs[0])) return toolArgs.find(toolSource) ?? env.find((w) => REGISTRY_ENV.test(w))
   }
   if (toolArgs) {
     // the tool's own options stand before the tool; --with / --from name packages, the first word is the tool
@@ -611,22 +907,50 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
 // ---------------------------------------------------------------------------------------------------------------
 // Paths
 
+// on varsOf's reach: (name) => what a name without a value in this command may be
+const UNSET = Symbol('unset')
 const VAR_RX = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/
 // -> the literal values a word stands for, or null. A variable this command assigned a literal to
 // (`S=/x/y; gh ... > $S/f`) or loops over (`for f in a b; do ...`) is expanded; any other expansion is unknown.
-function expandWord(w, home, vars = {}) {
+// below: past MAX_VALUES the answer is the anyBelow patterns, not a throw (the ledger question, candidates)
+// trim: `${a%x}`, `${a%%x}`, `${a#x}`, `${a##x}` are read as what is left of the value (reach only: a destination
+// written so stays unknown)
+function expandWord(w, home, vars = {}, { below = false, trim = false } = {}) {
   if (typeof w !== 'string' || w === '' || w.includes('`')) return null
   let out = [w]
-  for (let guard = 0; out.some((x) => VAR_RX.test(x)); guard++) {
-    if (guard > 8 || out.length > 64) return null
-    out = out.flatMap((x) => {
+  // a value holds no `$`, so every round leaves one variable less in the word
+  while (out.some((x) => VAR_RX.test(x))) {
+    const n = out.length
+    let many = false
+    const next = out.flatMap((x) => {
       const m = VAR_RX.exec(x)
       if (!m) return [x]
       const v = vars[m[1]]
       if (v === undefined) return [null]
-      return (Array.isArray(v) ? v : [v]).map((val) => x.slice(0, m.index) + val + x.slice(m.index + m[0].length))
+      // F19 (Samu 49502): a subscript of an array (`$a[2]`, `${a[2]}`, `${a[@]}`) stands for any one of its values
+      let end = m.index + m[0].length
+      const sub = Array.isArray(v) && !v.scalar && (m[0].startsWith('${') && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]\}/ : /^\\?\[[^\]]*\]/).exec(x.slice(end))
+      const cut = trim && m[0].startsWith('${') && !sub ? /^(%%?|##?)([^{}$]*)\}/.exec(x.slice(end)) : null
+      if (sub) end += sub[0].length
+      else if (cut) end += cut[0].length
+      // F25: `${a%x}`, `${a:-x}`, `${a[1]}` on a scalar and the other `${a<op>...}` forms are not the value: unknown
+      // (they were read as the value with the rest left as text, so a destination was recorded under a wrong name)
+      else if (m[0].startsWith('${') && !m[0].endsWith('}')) return [null]
+      const own = Array.isArray(v) ? v : [v]
+      const vals = cut ? own.map((val) => trimmed(val, cut[1], cut[2])).filter((val) => val !== null) : own
+      if (!vals.length) return [null]
+      if (n > 1 && vals.length > 1 && n * vals.length > MAX_VALUES) {
+        if (!below) throw new TooManyValues()
+        many = true
+        return anyBelow(x.slice(0, m.index), vals.join(' ') + x.slice(end))
+      }
+      // the same name again in the word has the same value (an array's elements apart)
+      const again = new RegExp(`\\$(?:\\{${m[1]}\\}|${m[1]}(?![A-Za-z0-9_]|\\\\?\\[))`, 'g')
+      return vals.map((val) => x.slice(0, m.index) + val + (sub || cut ? x.slice(end) : x.slice(end).replace(again, () => val)))
     })
-    if (out.includes(null)) return null
+    if (next.includes(null)) return null
+    out = many ? [...new Set(next)] : next
+    if (many) break
   }
   const res = []
   for (let x of out) {
@@ -637,19 +961,83 @@ function expandWord(w, home, vars = {}) {
   }
   return res
 }
+// What a word MAY stand for (Samu 50351): the paths the ledger question has to look at, never a destination. Beside the
+// values the command gives a name (vars), a name it gives none is what `unset` answers (the environment's value, or nothing
+// at all), and so is a positional parameter; `${a:-x}` and the like are the value or x. An array inside a word is
+// also the words the shell makes of it: its first element ends the word before it, its last one starts the word after it.
+// null: nothing readable. below: as in expandWord; without it too many values are none.
+const REACH_VAR_RX = /\$\{?([A-Za-z_][A-Za-z0-9_]*|[1-9@*])\}?/
+function reachWord(w, home, vars, unset, below = false) {
+  if (typeof w !== 'string' || !w.includes('$') || w.includes('`')) return null
+  const isArray = (v) => Array.isArray(v) && !v.scalar && !v.loop
+  let open = [w]
+  const done = new Set()
+  while (open.length) {
+    const next = new Set()
+    for (const x of open) {
+      const m = REACH_VAR_RX.exec(x)
+      if (!m) { if (x !== '' && !x.includes('$')) done.add(x); continue }
+      const head = x.slice(0, m.index)
+      let tail = x.slice(m.index + m[0].length)
+      let vals = [vars[m[1]] ?? unset(m[1])].flat()
+      let array = isArray(vars[m[1]])
+      const braced = m[0].startsWith('${') && !m[0].endsWith('}')
+      const sub = (braced ? /^\\?\[[^\]]*\](?::[^{}]*)?\}/ : array && !m[0].endsWith('}') ? /^\\?\[[^\]]*\]/ : /(?!)/).exec(tail)
+      const cut = braced && !sub ? /^(%%?|##?)([^{}$]*)\}/.exec(tail) : null
+      const or = braced && !sub && !cut ? /^:?[-=+]([^{}]*)\}/.exec(tail) : null
+      if (braced && !sub && !cut && !or) continue
+      tail = tail.slice((sub ?? cut ?? or ?? [''])[0].length)
+      if (sub) array = true
+      if (cut) vals = vals.map((v) => trimmed(v, cut[1], cut[2])).filter((v) => v !== null)
+      if (or) vals = [...vals, or[1]]
+      // the same name again in the word has the same value
+      const again = sub || cut || or || !/\w/.test(m[1]) ? null : new RegExp(`\\$(?:\\{${m[1]}\\}|${m[1]}(?!\\w|\\\\?\\[))`, 'g')
+      for (const v of vals) {
+        const end = again ? tail.replace(again, () => v) : tail
+        for (const y of array ? [head + v + end, head + v, v, v + end] : [head + v + end]) next.add(y)
+      }
+      // one list written out is not cut
+      if (open.length > 1 && vals.length > 1 && next.size + done.size > MAX_VALUES) {
+        if (!below) return null
+        const at = w.indexOf('$')
+        return anyBelow(w.slice(0, at), w.slice(at))
+      }
+    }
+    open = [...next]
+  }
+  const res = [...done].filter((x) => !/^~[^/]/.test(x)).map((x) => (x.startsWith('~') ? home + x.slice(1) : x))
+  return res.length ? res : null
+}
+// What `${a%pat}` (shortest end), `%%` (longest end), `#` (shortest start) and `##` (longest start) leave of a value.
+// null for a glob: the shell trims the names it matched, not the pattern (what is left of `*.md` would be every file);
+// a closing slash is the same on both.
+function trimmed(val, op, pat) {
+  if (/[*?[]/.test(val) && pat !== '/') return null
+  let rx
+  try { rx = new RegExp('^(?:' + globRx(loneOf(pat)) + ')$', 's') } catch { return val }
+  const end = op[0] === '%'
+  const at = Array.from({ length: val.length + 1 }, (_, i) => i)
+  if (end !== (op.length === 2)) at.reverse()
+  const i = at.find((k) => rx.test(end ? val.slice(k) : val.slice(0, k)))
+  return i === undefined ? val : end ? val.slice(0, i) : val.slice(i)
+}
 // Samu N2 (#3694): `{a,b}` and a glob stand for the paths the shell finds; a glob is matched against what exists
 // (bounded), and one that matches nothing stays as written, as the shell leaves it.
-// The 64 cut is made while expanding: cut after, a word with n brace groups built 2^n words first (a Rust snippet
-// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial). Same first 64.
-function braces(w) {
+// The count is held while expanding: after it, a word with n brace groups built 2^n words first (a Rust snippet
+// in a `python3 -c` text took 62 s on the 14-day corpus, past the hook's 8 s, so a false denial).
+function braces(w, below = false) {
   const out = []
-  const walk = (x) => {
-    if (out.length >= 64) return
+  const walk = (x, groups) => {
+    if (groups > 1 && out.length >= MAX_VALUES) throw new TooManyValues()
     const m = /\{([^{}]*,[^{}]*)\}/.exec(x)
     if (!m) { out.push(x); return }
-    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length))
+    for (const part of m[1].split(',')) walk(x.slice(0, m.index) + part + x.slice(m.index + m[0].length), groups + 1)
   }
-  walk(w)
+  try { walk(w, 0) } catch (e) {
+    if (!below || !(e instanceof TooManyValues)) throw e
+    const at = w.search(/\{[^{}]*,[^{}]*\}/)
+    return anyBelow(w.slice(0, at), w.slice(at))
+  }
   return out
 }
 // Samu F4 (48249, decided B in 106573): with `ledger` (the question "does it reach a ledger path", hitsOf only), no
@@ -805,6 +1193,17 @@ function globRx(lone) {
   }
   return out
 }
+// A folder's entries, read once per decision: the readings of one command walk the same folders again and again, and the hook
+// has seconds (a command that took 4 s of them took 7 with the folder-name reading). None for a folder that cannot be read.
+const listings = new Map()
+function listing(d) {
+  if (!listings.has(d)) {
+    let ents = []
+    try { ents = readdirSync(d, { withFileTypes: true }) } catch { /* none */ }
+    listings.set(d, ents)
+  }
+  return listings.get(d)
+}
 function globWalk(abs, ledger) {
   let walked = 0
   const links = [] // symlinks met at a level the walk follows, with the pattern part their target continues at
@@ -832,8 +1231,7 @@ function globWalk(abs, ledger) {
             if (seen.has(r)) return []
             seen.add(r)
           }
-          let ents
-          try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
+          const ents = listing(d)
           walked += ents.length
           const takesLinks = depth === 0 || follow
           if (takesLinks) for (const e of ents) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi })
@@ -850,8 +1248,7 @@ function globWalk(abs, ledger) {
     let rx
     try { rx = new RegExp('^' + globRx(loneOf(part)) + '$') } catch { rx = { test: () => true } }
     found = found.flatMap((d) => {
-      let ents
-      try { ents = readdirSync(d, { withFileTypes: true }) } catch { return [] }
+      const ents = listing(d)
       walked += ents.length
       const hit = ents.filter((e) => rx.test(e.name))
       for (const e of hit) if (e.isSymbolicLink()) links.push({ path: join(d, e.name), from: pi + 1 })
@@ -866,18 +1263,222 @@ function globWalk(abs, ledger) {
   if (!found.length) return [unescapeGlob(abs)]
   return ledger ? found.filter((x) => under(x, ledger)) : found
 }
+// Samu F13 (48698, A): zsh reads a `(...)` at the end of a word (unquoted, no `|` inside; `(#q...)` too) as glob
+// qualifiers. On the word's glob form: { rest, kind } or null. 'select' only picks among the matches of the rest
+// (walked with hidden entries, a superset); 'name' changes the names (a `:` modifier, `P`) and 'code' runs code
+// (`e`, `+name`): neither is read.
+function qualifierOf(g) {
+  if (typeof g !== 'string') return null
+  const marks = []
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if ('()|\uE000'.includes(g[i])) marks.push(i) }
+  let end = g.length
+  const quals = []
+  while (marks.length >= 2 && marks.at(-1) === end - 1 && g[marks.at(-1)] === ')' && g[marks.at(-2)] === '(') {
+    quals.push(g.slice(marks.at(-2) + 1, end - 1).replace(/^#q/, ''))
+    end = marks.at(-2)
+    marks.length -= 2
+  }
+  // an array assignment (`a=(x y)`) is no glob
+  if (!quals.length || end === 0 || /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(g.slice(0, end))) return null
+  const kinds = quals.map(qualifierKind)
+  const kind = kinds.includes('code') ? 'code' : kinds.includes('name') ? 'name' : 'select'
+  return { rest: g.slice(0, end), kind }
+}
+// One set's kind. The qualifier letters stand before the first `:` (after it: modifiers and their text, `:s/safe/x/`).
+// Samu F13-3: a parameter among the letters (`($q:'true':)`, `(${q}f)`) is expanded first, so the letters cannot be
+// read: such a set counts as one that runs code.
+function qualifierKind(q) {
+  const letters = q.split(':')[0]
+  return /e|\+[A-Za-z_]|\$/.test(letters) ? 'code' : /[:P]/.test(q) ? 'name' : 'select'
+}
+// Samu F13-2: whether the word zsh builds from a brace member may have text before position `at` of the written word
+// (`*{(e:..:),x}` gives `*(e:..:)`). Anything before it but a `{` or a `,` counts, an earlier member's text too: the
+// glob form keeps a quoted comma unescaped, and zsh keeps `{'x,'(e:..:),y}` one member and runs the code (measured
+// zsh 5.9, shell-read-f13-2 E1), so a comma cannot be read as a member's end. Strict side: `{x,(e)}` counts too.
+function textBefore(g, at) {
+  return /[^{,]/.test(g.slice(0, at))
+}
+// Samu F13-1 (review 6436869936): zsh reads a qualifier on each word after its own splitting, not on the written word.
+// An array assignment's element: shellWords splits `a=(x *(+f))` into `a=(x` and `*(+f))`; the element is the word
+// without the `NAME=(` head and without a closing `)` the word does not open.
+function arrayElementOf(g) {
+  let w = g.replace(/^[A-Za-z_][A-Za-z0-9_]*\+?=\(/, '')
+  const depth = (s) => { let d = 0; for (let i = 0; i < s.length; i++) { if (s[i] === '\\') i++; else if (s[i] === '(') d++; else if (s[i] === ')') d-- } return d }
+  while (w.endsWith(')') && w.at(-2) !== '\\' && depth(w) < 0) w = w.slice(0, -1)
+  return w
+}
+// A brace member's qualifier: a `(...)` (and the sets chained before it) that ends a member, so is followed by `,` or
+// `}`. Found by pairing the parentheses, not by braces(): the glob form keeps a quoted or escaped comma unescaped
+// (`{x,*(e:'a,b':)}`), so braces() would cut the qualifier in two, while zsh keeps it whole and runs it (measured
+// zsh 5.9, shell-read-d.sh D14). -> { kinds, rest }: rest is the word without those sets.
+function braceQualifiers(g) {
+  const groups = []
+  const stack = []
+  let inBrace = 0
+  for (let i = 0; i < g.length; i++) {
+    if (g[i] === '\\') { i++; continue }
+    if (g[i] === '{') inBrace++
+    else if (g[i] === '}' && inBrace) inBrace--
+    else if (g[i] === '(') stack.push(i)
+    else if (g[i] === ')' && stack.length) { const o = stack.pop(); if (!stack.length && inBrace) groups.push([o, i]) }
+  }
+  const bar = (o, c) => { for (let i = o + 1; i < c; i++) { if (g[i] === '\\') i++; else if (g[i] === '|' || g[i] === GROUP_BAR) return true } return false }
+  const sets = []
+  for (let k = 0; k < groups.length; k++) {
+    if (!',}'.includes(g[groups[k][1] + 1] ?? '') || bar(...groups[k])) continue
+    let first = k
+    while (first > 0 && groups[first - 1][1] === groups[first][0] - 1 && !bar(...groups[first - 1])) first--
+    // a set that opens its member is a qualifier too when the built word has text before it (Samu F13-2)
+    if (!textBefore(g, groups[first][0])) continue
+    for (let j = first; j <= k; j++) sets.push(groups[j])
+  }
+  const kinds = sets.map(([o, c]) => qualifierKind(g.slice(o + 1, c).replace(/^#q/, '')))
+  let rest = g
+  for (const [o, c] of [...sets].reverse()) rest = rest.slice(0, o) + rest.slice(c + 1)
+  return { kinds, rest }
+}
+// Samu F13-3/F13-4 (49036): a parameter expansion with the `~` flag in its head globs the value, a qualifier in it too,
+// and what follows it in the word (an empty `$e`, `{,}`) is built only then: ANYWHERE in the word such an expansion
+// stands, the word cannot be read for a qualifier and counts as code. Heads: `$~s`, `$=~s`, `$^~s`, `$~a[1]`, `${~s}`,
+// `${=~s}`, `${(@)~s}`, `${~${s}}`. `${~~s}` turns it off in zsh; it stays on the strict side. `${(~)s}` (the flag form)
+// does not glob the value (measured, Samu shell-read-36).
+// Samu F13-5 P1: the flag part's delimiter text may hold a `)` (`${(j.).)~a}`), so the head is read over any number of
+// `)`-ended chunks, not to the first `)` alone.
+const GLOB_PARAM = /\$(?:[\^=~]*~[\^=~]*[A-Za-z_0-9@*#?$!-]|\{(?:\((?:[^)]*\))+)?[\^=~]*~)/
+// Samu F13-4 R9: with GLOB_SUBST on, every expanded value is globbed, so a parameter alone builds a qualifier. zsh
+// ignores case and underscores in option names. Read from the segments zsh reads (`setopt`, `set -o`, `emulate -o`,
+// `zsh -o`, `unsetopt no...`), not from text a heredoc or a quoted program carries (corpus43); strict on order and
+// scope: set anywhere in the command, it counts for all of it.
+// Samu F13-5 (49103): the option is read in every form zsh takes, strict on direction: a leading `no` is cut off and
+// either direction counts (`set +o noglobsubst`, `unsetopt glob_subst`, `setopt no_glob_subst` all count); a name zsh
+// computes or matches (`setopt $o`, `setopt -m "globsu*"`) counts: in a setopt name, any sign outside letters, digits,
+// `_` and `-` (`-m` with a plain name matches that name only); an assignment to the `options` array of this key, a
+// computed key or the whole array counts; `noglob`, `nocorrect`, `-`, `builtin`, `command` and `exec` before the
+// command word are stepped over.
+const OPT_PREFIX = new Set(['noglob', 'nocorrect', '-', 'builtin', 'command', 'exec'])
+const OPTIONS_WRITE = /(?:^|\$\{)options(?:\[([^\]]*)\])?\+?:{0,2}=/
+// a parameter named by another's value (Dani shell-read-f13-5 X7, X12): `${(P)n::=on}` and `typeset -g "$n=on"` with
+// n=options[globsubst] set it; any (P) expansion with an assignment sign, and a typeset-family name with `$` or a
+// backtick, count.
+const P_ASSIGN = /\$\{\([^)]*P[^)]*\)[^}]*?=/
+const TYPESET_CMDS = new Set(['typeset', 'declare', 'local', 'export', 'readonly', 'integer', 'float', 'private'])
+// F15: the same reading serves any option (extendedglob too). -> whether the command sets `opt` in a zsh text.
+function setsZshOption(texts, opt) {
+  const name = (a) => lc(a).replace(/_/g, '').replace(/^[-+]o/, '').replace(/^no/, '')
+  opt = name(opt)
+  const computed = (a) => /[$`*?[]/.test(a)
+  const hit = (p) => {
+    if (p.words.some((w) => P_ASSIGN.test(w) || ((m) => m && (m[1] === undefined || computed(m[1]) || name(m[1]) === opt))(OPTIONS_WRITE.exec(w)))) return true
+    let ci = p.ci ?? 0
+    while (ci < p.words.length && OPT_PREFIX.has(lc(p.words[ci]))) ci++
+    const cmd = lc(basename(p.words[ci] ?? ''))
+    const args = p.words.slice(ci + 1)
+    if (cmd === 'setopt' || cmd === 'unsetopt') return args.some((a) => /[^A-Za-z0-9_-]/.test(a) || name(a) === opt)
+    if (TYPESET_CMDS.has(cmd)) return args.some((a) => !a.startsWith('-') && /[$`]/.test(a.split('=')[0]))
+    if (['set', 'emulate', 'zsh', 'zsh5'].includes(cmd)) {
+      return args.some((a, k) => name(a) === opt
+        || ((/^[-+]o$/.test(args[k - 1] ?? '') || /^[-+]o./.test(a)) && computed(a)))
+    }
+    return false
+  }
+  return texts.some((t) => t.some((p) => p.zsh && hit(p)))
+}
+const setsGlobSubst = (texts) => setsZshOption(texts, 'globsubst')
+// Samu F15: zsh reads more pattern syntax than `*`, `?` and `[...]`: a group or alternation (`(a|b)`, the ksh forms
+// `@(a|b)`, and a word-ending `(...)` too, which zsh reads as a group when bare qualifiers are off, as in the Bash
+// tool here), a number range (`<1-9>`, `<->`), and with extendedglob `^`, `#`, `~` and the `(#...)` flags. The gate
+// does not translate them; it reads a superset of what zsh finds: a path part holding one matches every name, and
+// from a part where the pattern may go on past it (a group not closed in the part, a `(#...)` flag) the word stands
+// for everything below the parts before it. With extendedglob, `a~b` finds no more than `a`. -> the form, or null.
+function zshPatternOver(g, ext) {
+  let changed = false
+  if (ext) {
+    for (let i = 1; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if (g[i] === '~') { g = g.slice(0, i); changed = true; break } }
+  }
+  // g is an array element already (arrayElementOf: no `NAME=(` head, no closing `)` the word does not open). A `(`
+  // that opens the word and is never closed in it is a subshell (corpus49: `F() { (cd x; ...); }`) or an array's first
+  // element: no group. A group the segmenter cut at a space (`(dl| x)`, `(d l|dl)`) is a group all the same: zsh keeps
+  // it one word (shell-read-f15-lead L2), and only an ARGUMENT group carries a GROUP_BAR (markGroupBars), so a half with
+  // one counts, the first and the second alike. Any name a cut group reaches without a space is one of its
+  // alternatives, so it is whole in one half, between bars and parentheses. A `)` never opened in a word with no
+  // GROUP_BAR is a parse error in zsh, no pattern (corpus48: a heredoc body the segmenter reads as commands, `névvel):`).
+  let open = 0
+  for (let i = 0; i < g.length; i++) { if (g[i] === '\\') { i++; continue } if (g[i] === '(') open++; else if (g[i] === ')') open-- }
+  if (g[0] === '(' && open > 0) g = g.slice(1)
+  if (open < 0 && !g.includes(GROUP_BAR)) return null
+  const parts = g.split('/')
+  for (let k = 0; k < parts.length; k++) {
+    const part = parts[k]
+    let depth = 0; let found = false; let flag = false
+    for (let i = 0; i < part.length; i++) {
+      const c = part[i]
+      if (c === '\\') { i++; continue }
+      if (c === '(') { depth++; found = true; if (part[i + 1] === '#') flag = true } else if (c === ')') { depth--; found = true }
+      else if (c === GROUP_BAR) found = true
+      else if (c === '<' && /^<\d*-\d*>/.test(part.slice(i))) found = true
+      else if (ext && (c === '^' || c === '#')) found = true
+    }
+    if (depth !== 0 || flag) return [...parts.slice(0, k), '***', '*'].join('/')
+    if (found) { parts[k] = '*'; changed = true }
+  }
+  return changed ? parts.join('/') : null
+}
+// The qualifier kinds of a written word: the word itself, its array element, and its brace members.
+function qualifierKinds(g) {
+  if (typeof g !== 'string') return []
+  const el = arrayElementOf(g)
+  return [...[g, el].map(qualifierOf).filter(Boolean).map((q) => q.kind), ...braceQualifiers(el).kinds,
+    ...(GLOB_PARAM.test(g) ? ['code'] : [])]
+}
+// A sign of a name no expansion reads (asName), and the same sign with a backslash before it (named)
+const NAME_SIGNS = '*?[]{},\\'
+const asName = (s) => s.replace(/[*?[\]{},\\]/g, (c) => String.fromCharCode(0xE010 + NAME_SIGNS.indexOf(c)))
+const named = (s) => s.replace(/[\uE010-\uE017]/g, (c) => `\\${NAME_SIGNS[c.charCodeAt(0) - 0xE010]}`)
 // ledger: for hitsOf only, globs are walked whole and narrowed to ledger hits (globbed)
 // glob: the word's glob form (segmentParts' globOf, Samu F10); without one, every backslash in the word is literal.
-// What enters the glob form from outside the word (a cwd, a variable's value, the home) keeps its backslashes literal
-// and its glob signs as they are (Samu #3721 review).
-function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined) {
+// What enters the glob form from outside the word (a variable's value, the home) keeps its backslashes literal and its
+// glob signs as they are (Samu #3721 review); a cwd is a folder's name, so its glob signs are literal too.
+// zsh: for the ledger question in a text zsh reads, { ext } (extendedglob set in the command): its other patterns
+// are read too (zshPatternOver, Samu F15).
+function candidates(word, cwds, home, vars = {}, ledger = null, glob = undefined, zsh = null) {
   const eb = (s) => (typeof s === 'string' ? s.replace(/\\/g, '\\\\') : s)
   const gv = {}
-  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? vars[k].map(eb) : eb(vars[k])
-  const ws = expandWord(glob ?? eb(word), eb(home), gv)
-  if (ws === null) return null
-  return ws.flatMap(braces).flatMap((w) => (w.startsWith('/') ? [resolve(w)] : cwds.map((c) => resolve(eb(c), w))))
-    .flatMap((a) => globbed(a, ledger))
+  const unset = vars[UNSET] && ((n) => vars[UNSET](n).map(eb))
+  for (const k of Object.keys(vars)) gv[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map(eb), { scalar: vars[k].scalar, loop: vars[k].loop }) : eb(vars[k])
+  const g = glob ?? eb(word)
+  if (qualifierKinds(g).some((k) => k !== 'select')) return null
+  const q = qualifierOf(g)
+  const own = q ? q.rest : g
+  // a selecting set that ends a brace member (F13-1): the word without it is walked as well as the word as written
+  const { rest } = braceQualifiers(own)
+  // an array assignment's element is the word (Samu F13-1): `a=(x` is no group
+  const over = zsh && ledger && glob !== undefined ? zshPatternOver(arrayElementOf(g), zsh.ext) : null
+  // Samu 49394 (2): with globstarshort zsh reads a `**` (`***`) that starts a longer path part as `**/*` (`***/*`)
+  const short = zsh?.short ? own.replace(/(^|\/)(\*\*\*?)(?=[^/*])/g, '$1$2/*') : own
+  const ws = [own, ...(rest !== own ? [rest] : []), ...(over ? [over] : []), ...(short !== own ? [short] : [])]
+    .map((f) => {
+      const known = expandWord(f, eb(home), gv, { below: ledger !== null, trim: ledger !== null })
+      const more = unset ? reachWord(f, eb(home), gv, unset, ledger !== null) : null
+      return known && more ? [...new Set([...known, ...more])] : known ?? more
+    })
+  if (ws.includes(null)) return null
+  // a value's signs, and a brace list the word quotes, may be the letters of a folder's name (`D='app[1]'; bash "$D/s"*/x`,
+  // `'{x,y}'/x`): the word is read that way too, apart, so a name that holds one of asName's characters itself stays as it is
+  const asNames = []
+  const signed = own.includes('$') && Object.values(vars).flat().some((v) => typeof v === 'string' && /[*?[{]/.test(v))
+  const list = /\{[^{}]*,[^{}]*\}/.test(own)
+  if (signed || list) {
+    const names = { ...gv }
+    for (const k of Object.keys(vars)) names[k] = Array.isArray(vars[k]) ? Object.assign(vars[k].map((v) => (typeof v === 'string' ? asName(v) : v)), { scalar: vars[k].scalar, loop: vars[k].loop }) : typeof vars[k] === 'string' ? asName(vars[k]) : vars[k]
+    const lists = own.replace(/\{[^{}]*,[^{}]*\}/g, (x) => asName(x))
+    for (const f of [...(signed ? [own] : []), ...(list ? [lists] : [])]) asNames.push((expandWord(f, eb(home), names, { below: ledger !== null, trim: ledger !== null }) ?? []))
+  }
+  const inCwd = cwds.map((c) => c.replace(/[\\*?[]/g, '\\$&'))
+  // the path as written is always one of the answers: a variable's glob sign is literal where the word quotes it
+  // (`D='app[1]'; bash "$D/x"`), and the glob form does not say whether it did
+  const below = (words) => words.flat().flatMap((w) => braces(w, ledger !== null))
+  return [...below(ws), ...below(asNames).map(named)].flatMap((w) => (w.startsWith('/') ? [resolve(w)] : inCwd.map((c) => resolve(c, w))))
+    .flatMap((a) => [...new Set([unescapeGlob(a), ...globbed(a, ledger)])])
 }
 // Samu F7 (106584): the disk may not tell case or the Unicode form of a name apart (APFS: `W/M/zz` and a decomposed
 // `é` open the recorded `W/m/zz` and `é`), so a path and a ledger entry are compared in the form the disk stores
@@ -897,6 +1498,27 @@ function under(p, ledger) {
   const real = diskForm(p)
   return ledger.find((e) => [p, real].some((x) => x === e.path || x === e.real || x.startsWith(e.path + '/') || x.startsWith(e.real + '/')))
 }
+// The recorded path a PATH folder offers to run: the folder lies in recorded content, or a recorded file lies in it.
+function heldIn(dir, ledger) {
+  const real = diskForm(dir)
+  return under(dir, ledger) ?? ledger.find((e) => [e.path, e.real].some((x) => [dir, real].includes(dirname(x)) && !isDir(x)))
+}
+function isDir(p) {
+  try { return statSync(p).isDirectory() } catch { return false }
+}
+// The current directory written as `$(pwd)` or `~+`, and the one before it as `~-`, put as the name of its variable: the
+// gate cannot read a substitution's place in a word (GATEOLDGAPS1222)
+const PWD_SUBST = /\$\(\s*pwd(?:\s+-[LP])?\s*\)|`\s*pwd(?:\s+-[LP])?\s*`/g
+const TILDE_CWD = /(^|[\s=:(<>;|&])~([+-])/g
+const cwdByName = (command) => command.replace(PWD_SUBST, '${PWD}').replace(TILDE_CWD, (_m, before, sign) => `${before}\${${sign === '+' ? 'PWD' : 'OLDPWD'}}`)
+// The values a segment gives to PATH: an assignment before a command or alone, `export` and its kin, and zsh's `path`
+// (the same list as an array). The command word is asked too: a lone `PATH+=:x` is read as one.
+function pathValuesOf(p) {
+  const name = p.zsh ? /^\(*(?:PATH|path)\+?=/ : /^\(*PATH\+?=/
+  if (p.arrayEls.length && p.words.some((w) => name.test(w) && ARRAY_ASSIGN.test(w))) return p.arrayEls
+  const declared = ['export', 'declare', 'typeset', 'readonly', 'local'].includes(p.cmd) ? p.args : []
+  return [...p.words.slice(0, p.ci + 1), ...declared].filter((w) => name.test(w)).map((w) => w.slice(w.indexOf('=') + 1))
+}
 function receivedPlace(p, home) {
   if (p === join(home, 'Downloads') || p.startsWith(join(home, 'Downloads') + '/')) return '~/Downloads'
   const tmp = /^\/(?:private\/)?(?:tmp|var\/folders)\//.exec(p)
@@ -913,6 +1535,8 @@ function receivedPlace(p, home) {
 // (5th round): env takes a name that starts with a blank or is empty as well (`env " a=1" npx pkg`): any word with a
 // `=` that does not start with `-`.
 const ASSIGN_WORD = /^(?!-)[^=]*=/
+// F19: a word that starts an array assignment (`a=(`, `a+=(`, `a[1]=(`)
+const ARRAY_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=\(/
 function commandIndexEnv(words) {
   let ci = commandIndex(words)
   while (ci < words.length && ASSIGN_WORD.test(words[ci]) && words.slice(0, ci).some((w) => lc(basename(w)) === 'env')) {
@@ -924,7 +1548,7 @@ function commandIndexEnv(words) {
 }
 
 // The tools this gate judges, by name anywhere in a text (Samu N6: an unreadable command; H8c: a closed env).
-const JUDGED_TOOL = /\b(?:gh|git|curl|wget|npx|npm|pnpm|pnpx|yarn|bunx?|pip[0-9.]*|pipx|uvx?|python[0-9.]*)\b/
+const JUDGED_TOOL = /\b(?:gh|git|curl|wget|npx|npm|pnpm|pnpx|yarn(?:pkg)?|bunx?|pip[0-9.]*|pipx|uvx?|python[0-9.]*)\b/
 // Samu H8c (#3694, 6th round, card comment 48081): env is closed, not read shape by shape. Its plain forms
 // (NAME=value, -i, -, --ignore-environment, -u NAME, --unset=NAME, --) stay on the usual path. Any other option
 // (-S, --split-string, -P, -C, an unknown one) or a backslash among its words: the gate does not find the command,
@@ -956,8 +1580,32 @@ function envClosedText(words) {
   return null
 }
 
+// The keywords a subshell or an assignment may follow; coproc takes a name before a compound command.
+const PLAIN_KEYWORD = String.raw`(?:time|-p|!|if|elif|then|else|while|until|do|\{|coproc)(?=[\s(])`
+const KEYWORD = String.raw`(?:coproc\s+(?!${PLAIN_KEYWORD})\w+(?=[\s(])|${PLAIN_KEYWORD})`
+// `time (npx pkg)`, `coproc n (npx pkg)`: the parenthesis opens a subshell there as well, so it is a word of its own.
+const KEYWORD_SUBSHELL = new RegExp(String.raw`^([\s(]*)(${KEYWORD}(?:[\s(]|${KEYWORD})*)`)
+// `a=(x y) npx pkg`: bash runs the command behind an array literal. The segment is cut there, on its text: the words
+// have lost the quotes that tell `a=("x)" y) npx pkg` where the literal ends. A literal over several lines leaves its last
+// line, `y) npx pkg`.
+const TEXT_CHAR = String.raw`(?:[^\s'"\\()]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")`
+const ASSIGN_HEAD_TEXT = String.raw`[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=`
+// The lookahead leaves one way to read `2>&1`: with two, a row of them doubles the time at each one.
+const REDIRECTION = String.raw`\d*[<>]{1,3}[&|]?(?![<>&|])\s*${TEXT_CHAR}+(?=\s)`
+const ARRAY_THEN_COMMAND = new RegExp(
+  String.raw`^(?:(?:[\s(]|${KEYWORD}|${REDIRECTION}|${ASSIGN_HEAD_TEXT}${TEXT_CHAR}*(?=\s))*${ASSIGN_HEAD_TEXT}\((?:\s|${TEXT_CHAR})*\)\s+(?=\S)`
+  + String.raw`|(?:\s|${TEXT_CHAR})*\)\s+(?=\S))`)
+function cutArrayLiterals(seg) {
+  const out = []
+  for (let m; (m = ARRAY_THEN_COMMAND.exec(seg.own)); seg = { ...seg, own: seg.own.slice(m[0].length) }) {
+    out.push({ own: m[0], bodies: [], sep: ';' })
+  }
+  return [...out, seg]
+}
+
 // A segment's words, split into argument words and redirection targets.
 function segmentParts(seg) {
+  seg = seg.replace(KEYWORD_SUBSHELL, (m, lead, keywords) => lead + keywords.replaceAll('(', ' ( '))
   let words
   let dynFlags
   let globs
@@ -965,6 +1613,7 @@ function segmentParts(seg) {
   if (!dynFlags || dynFlags.length !== words.length) dynFlags = words.map((w) => /[$`]/.test(w))
   // a glob form only where it is the word, escapes aside (else the word is read as before: the strict side)
   if (!globs || globs.length !== words.length) globs = []
+  const rawWords = words; const rawGlobs = globs
   const plain = []; const outs = []; const ins = []; const plainDyn = []
   // Samu B5 (#3694): a subshell's parentheses stay on its first and last word (`(cd dir`, `make)`); unquoted, they
   // are no part of the word
@@ -987,6 +1636,21 @@ function segmentParts(seg) {
     globOf.set(o.x, globOf.has(o.x) && globOf.get(o.x) !== o.g ? null : o.g)
   }
   for (const [w, g] of globOf) if (g === null) globOf.delete(w)
+  // F19: bash and zsh glob an array assignment's elements (`a=(d*/x.sh)`, `local a=(...)`, `a+=(...)`; measured,
+  // zsh-array-glob.sh), so each one is a path word of the segment: every word from the assignment to the segment's
+  // end (a superset), without the `NAME=(` head and a closing `)`. A quoted glob sign keeps no glob form: bash globs
+  // `$a` where it is used (zsh-array-quoted.sh), so the element is read with its signs live, as an env value is.
+  const arrayEls = []
+  const lead = (w, k) => (k === 0 ? w.replace(/^\(+/, '') : w)
+  const at = rawWords.findIndex((w, k) => ARRAY_ASSIGN.test(lead(w, k)))
+  for (let j = at; at !== -1 && j < rawWords.length; j++) {
+    const x = arrayElementOf(lead(rawWords[j], j))
+    if (x === '') continue
+    arrayEls.push(x)
+    const g = rawGlobs[j] === undefined ? undefined : arrayElementOf(lead(rawGlobs[j], j))
+    if (g !== undefined && unescapeGlob(g) === x && !/\\[*?[]/.test(g)) globOf.set(x, globOf.has(x) && globOf.get(x) !== g ? null : g)
+  }
+  for (const [w, g] of globOf) if (g === null) globOf.delete(w)
   for (let k = 0; k < words.length; k++) {
     const w = words[k]
     let m = REDIR_OUT.exec(w)
@@ -1004,10 +1668,10 @@ function segmentParts(seg) {
     plainDyn.push(flags[k])
   }
   const ci = commandIndexEnv(plain)
-  const cmd = lc(basename(plain[ci] ?? ''))
+  const cmd = programName(plain[ci] ?? '')
   const env = plain.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))
   return { words: plain, ci, cmd, args: plain.slice(ci + 1), dyn: plainDyn.slice(ci + 1), outs, ins, env, path: (plain[ci] ?? '').includes('/'),
-    bare: plain[ci] === undefined, globOf }
+    bare: plain[ci] === undefined, globOf, arrayEls }
 }
 
 // Samu F10 (106796, route A): per word of shellWords(text), its glob form. shellWords drops a quote or a backslash
@@ -1018,20 +1682,30 @@ function segmentParts(seg) {
 // The walk then reads `\x` as a literal x (hasGlob, globRx).
 function globWords(text) {
   const out = []; let cur = null; let i = 0
-  const push = () => { if (cur !== null) out.push(cur); cur = null }
-  const lit = (ch) => (/[*?[\]\\!^-]/.test(ch) ? '\\' + ch : ch)
+  const push = () => { if (cur !== null) out.push(cur); cur = null; parted = false }
+  // a quoted or escaped `~` is literal too: no home, and no `$~` glob flag (Samu F13-4, corpus43 `'-Pa$~k./nokey'`)
+  // and a quoted `#`: no extendedglob `#` (Samu F15; a quoted number range is literal already by its escaped `-`)
+  // and a character that a quote or a backslash parts from `$name` before it: it is no part of the name (`"$a"b`)
+  let parted = false
+  const part = () => { parted = /\$[A-Za-z_]\w*$/.test(cur ?? '') }
+  const lit = (ch) => {
+    const esc = /[*?[\]\\!^()|~#-]/.test(ch) || (parted && /\w/.test(ch))
+    parted = false
+    return esc ? '\\' + ch : ch
+  }
   while (i < text.length) {
     const c = text[i]
     if (/\s/.test(c)) { push(); i++; continue }
     cur ??= ''
-    if (c === "'") { const e = text.indexOf("'", i + 1); const end = e === -1 ? text.length : e; for (const ch of text.slice(i + 1, end)) cur += lit(ch); i = end + 1; continue }
+    if (c === "'") { part(); const e = text.indexOf("'", i + 1); const end = e === -1 ? text.length : e; for (const ch of text.slice(i + 1, end)) cur += lit(ch); part(); i = end + 1; continue }
     if (c === '"') {
+      part()
       let j = i + 1
       while (j < text.length && text[j] !== '"') { if (text[j] === '\\' && j + 1 < text.length && /[$`"\\\n]/.test(text[j + 1])) { cur += lit(text[j + 1]); j += 2; continue } cur += lit(text[j]); j++ }
-      i = j + 1; continue
+      part(); i = j + 1; continue
     }
-    if (c === '\\' && i + 1 < text.length) { cur += lit(text[i + 1]); i += 2; continue }
-    cur += c === '\\' ? '\\\\' : c; i++
+    if (c === '\\' && i + 1 < text.length) { part(); cur += lit(text[i + 1]); i += 2; continue }
+    cur += c === '\\' || (parted && /\w/.test(c)) ? '\\' + c : c; parted = false; i++
   }
   push()
   return out
@@ -1065,49 +1739,213 @@ function expandedWords(text) {
   return out
 }
 
+// Samu F15: in zsh a `(` that follows a word's text (unquoted, not `$(`, `=(`, `<(`, `>(`) opens a group of that word, and
+// a `|` inside it is part of the word, never a pipe (measured zsh 5.9, shell-read-f15-pipe: `a(b|print X)`,
+// `{x,a(b|print X)}`, `"q"(b|print X)` print themselves). The shared segmenter cuts there; here such a `|` becomes
+// GROUP_BAR (same length, so the offsets hold), which zshPatternOver reads as a bar. A `;`, `&` or line end ends the
+// marking (not measured: left to the segmenter).
+// Dani shell-read-f15-lead (zsh 5.9): a `(` that starts an ARGUMENT word opens a group of that word too (`print --
+// (a|print X)y`, `print -r -- (dl| print X)` print themselves); in command position it is a subshell (after the text
+// start, a line end, `;`, `&`, `|`, `(`, `{`, `!`, a reserved word or an assignment word, which zsh refuses).
+// Samu 49394: also after `)` and `]]` (a case pattern, a short for list, `[[ ]]`, `(( ))`) and after the short loops'
+// head (`for x`, `foreach x`, `select x`: their `(` is the word list). When in doubt the `(` is not a group, and its
+// pipe stays a pipe (the stricter reading).
+function markGroupBars(text) {
+  // closed: where the last marked group closed; a `(` right after another `)` (a case pattern, a short for list, a
+  // subshell) is no group of a word (Samu 49394)
+  let out = ''; let q = null; let depth = 0; let closed = -1
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (q === "'") { if (c === "'") q = null; out += c; continue }
+    if (c === '\\') { out += text.slice(i, i + 2); i++; continue }
+    if (q === '"') { if (c === '"') q = null; out += c; continue }
+    if (c === "'" || c === '"') { q = c; out += c; continue }
+    if (depth) {
+      if (c === '(') depth++
+      else if (c === ')' && !--depth) closed = i
+      else if (c === ';' || c === '&' || c === '\n') depth = 0
+      out += c === '|' && depth ? GROUP_BAR : c
+      continue
+    }
+    if (c === '(' && i > 0 && !/[\s$<>=(|;&`]/.test(text[i - 1]) && (text[i - 1] !== ')' || closed === i - 1)) depth = 1
+    else if (c === '(' && (i === 0 || /[ \t]/.test(text[i - 1])) && !commandPosition(out)) depth = 1
+    out += c
+  }
+  return out
+}
+
+
+// commandIndex finds a command behind `NAME=value`. The shell also runs the one behind an array, glued to its `)` or not
+// and over several lines, behind `NAME+=` and `NAME[i]=`, and in zsh behind `1=`; and a value that only begins with a
+// quoted `(` opens no array (measured with zsh 5.9 and bash 3.2). -> the text with each such assignment written as
+// `NAME=`, blanks in place of the rest (same length), or null when no word follows one. skip: the here-document bodies.
+const ASSIGN_HEAD = /(\w+)(\[[^\n]*?\])?(\+?)=/y
+const WORD_BEHIND = /[ \t]*[^\s;&|)]/y
+// words the shell runs the command behind, an assignment before it included: `eval X=a cmd`, zsh's `repeat 2 cmd` and
+// `f() cmd` (measured)
+const LEAD_HEAD = /(?:eval(?=[ \t]+(?:--[ \t]+)?\w+(?:\[[^\n\]]*\])?\+?=)(?:[ \t]+--)?|repeat[ \t]+\S+(?=[ \t]+[^\s;&|)])|(?:[\w-]{1,64}(?:[ \t]+[\w-]{1,64}){0,8})?[ \t]*\(\)(?=[ \t]*[^\s;&|(){}]))/y
+// braces: a `)` or a blank inside `${...}` closes nothing
+function plainAssignments(text, skip = [], braces = false) {
+  const n = text.length
+  const out = text.split('')
+  let found = false
+  // past the quoted or escaped text at i, or i when there is none
+  const pastQuote = (i) => {
+    const c = text[i]
+    if (c === '\\') return i + 2
+    if (c !== "'" && c !== '"') return i
+    // `$'a\'b'`; but no `\$'a\'`, and no lifted substitution (`$$$`) with a quote behind it
+    const escapes = c === '"' || /(?:^|[^\\$])(?:\\\\)*\$$/.test(text.slice(Math.max(0, i - 9), i))
+    let j = i + 1
+    while (j < n && text[j] !== c) j += escapes && text[j] === '\\' ? 2 : 1
+    return j + 1
+  }
+  // past the `}` that closes the `${` at i
+  const pastBrace = (i) => {
+    let depth = 0
+    for (let j = i; j < n;) {
+      const q = pastQuote(j)
+      if (q !== j) { j = q; continue }
+      if (text.startsWith('${', j)) { depth++; j += 2; continue }
+      if (text[j] === '}' && --depth === 0) return j + 1
+      j++
+    }
+    return n
+  }
+  const lineEnd = (i) => { const e = text.indexOf('\n', i); return e === -1 ? n : e }
+  const comment = (i) => text[i] === '#' && /[\s;&|(]/.test(text[i - 1] ?? ' ')
+  // past the `)` that closes the `(` at i
+  const pastGroup = (i) => {
+    let depth = 0
+    for (let j = i; j < n;) {
+      if (comment(j)) { j = lineEnd(j); continue }
+      const q = pastQuote(j)
+      if (q !== j) { j = q; continue }
+      if (braces && text.startsWith('${', j)) { j = pastBrace(j); continue }
+      if (text[j] === '(') depth++
+      else if (text[j] === ')' && --depth === 0) return j + 1
+      j++
+    }
+    return n
+  }
+  let start = true
+  for (let i = 0; i < n;) {
+    const body = skip.find(([a, z]) => i >= a && i < z)
+    if (body) { i = body[1]; start = true; continue }
+    if (comment(i)) { i = lineEnd(i); continue }
+    if (text.startsWith('\\\n', i)) { i += 2; continue } // the shell drops it
+    LEAD_HEAD.lastIndex = i
+    const lead = start && /\S/.test(text[i]) ? LEAD_HEAD.exec(text) : null
+    if (lead) {
+      i += lead[0].length
+      out.fill(' ', i - lead[0].length, i)
+      found = true
+      continue
+    }
+    ASSIGN_HEAD.lastIndex = i
+    const m = start ? ASSIGN_HEAD.exec(text) : null
+    if (m) {
+      const value = i + m[0].length
+      const array = text[value] === '('
+      let end = array ? pastGroup(value) : value
+      while (!array && end < n && !/[\s;&|<>()]/.test(text[end])) { const q = pastQuote(end); end = q !== end ? q : braces && text.startsWith('${', end) ? pastBrace(end) : end + 1 }
+      end = Math.min(end, n)
+      // a quoted `(` first, or an escaped quote in `$'...'`
+      const noValue = array || /^\$?["'\\]+\(|\$'(?:[^'\\]|\\[^'])*\\'/.test(text.slice(value, end))
+      if (noValue || m[2] !== undefined || m[3] !== '' || /^\d/.test(m[1])) {
+        out.fill(' ', i, noValue ? end : value)
+        const at = noValue ? i : value - m[1].length - 1
+        for (const [k, c] of [...`${m[1].replace(/^\d/, '_')}=`].entries()) out[at + k] = c
+        WORD_BEHIND.lastIndex = end
+        found ||= WORD_BEHIND.test(text)
+      }
+      i = end
+      continue
+    }
+    const q = pastQuote(i)
+    start = q === i && /[\s;&|(){}!]/.test(text[i])
+    i = q === i ? i + 1 : q
+  }
+  return found ? out.join('') : null
+}
+
 // Every text the command carries, each as its segments: [{ seg, own, sep }] per text.
 // cmdVars (the by-value pass, Samu 48254 follow-up): a whole-word `$S` command word whose value the command sets is
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
+// Each segment carries zsh: whether zsh reads its text (the command itself, and what it hands on unless the
+// command is another shell), since only zsh reads glob qualifiers (F13).
 function textsOf(command, cmdVars = null) {
-  const queue = [{ text: String(command ?? ''), depth: 0 }]
+  const queue = [{ text: String(command ?? ''), depth: 0, zsh: true }]
   const seen = new Set()
   const out = []
   out.funcs = new Set()
   while (queue.length) {
-    const { text, depth, arith } = queue.shift()
-    // an arithmetic text is judged apart: the same text in backticks is a command
-    if (seen.has((arith ? '$((' : '') + text)) continue
-    seen.add((arith ? '$((' : '') + text)
+    const { text, depth, arith, zsh } = queue.shift()
+    // an arithmetic text is judged apart: the same text in backticks is a command; a zsh text apart from another
+    // shell's
+    const key = (arith ? '$((' : '') + (zsh ? 'z:' : 'o:') + text
+    if (seen.has(key)) continue
+    seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
+    if (depth > 0 && !arith) for (const r of heredocReadings(text)) queue.push({ text: r, depth, zsh })
     const lift = liftSubstitutions(text)
-    lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, arith: text.startsWith('$((', lift.innerAts[k]) }))
+    lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
     if (arith && /^\([^;\n]*\)$/.test(text) && !/[A-Za-z_][\w.]*\s+[A-Za-z_./~-]/.test(lift.stripped.slice(1, -1))) continue
-    for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1 })
-    const quoted = shellSegments(lift.stripped)
-    const segs = quoted
+    const hereAt = lift.bodies ?? []
+    for (const braces of lift.stripped.includes('${') ? [false, true] : [false]) {
+      const plain = plainAssignments(lift.stripped, hereAt, braces)
+      if (plain !== null) queue.push({ text: plain, depth: depth + 1, zsh })
+    }
+    const read = caseBranches(zsh ? markGroupBars(lift.stripped) : lift.stripped, hereAt)
+    const quoted = shellSegments(read)
+    const segs = (quoted
       ? quoted.map((s) => ({ own: s.own, bodies: s.bodies, sep: s.sep }))
-      : splitSegments(lift.stripped).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))
-    const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep }))
+      : splitSegments(read).filter(Boolean).map((own) => ({ own, bodies: [], sep: '?' }))).flatMap(cutArrayLiterals)
+    // a function found inside a here-document body (`name() {` in a script fed to python or cat) is no zsh text: zsh
+    // reads that body only when it is fed to zsh, and then it is judged as a text of its own. Samu F13b: the bodies
+    // are where liftSubstitutions found them (the stripped text keeps the offsets), and a `name() {` inside quotes
+    // outside a body (`echo 'fn main() {'`, `grep "f(x) {"`) is no definition at all.
+    const inHere = (at) => hereAt.some(([a, z]) => at >= a && at < z)
+    const outside = hereAt.reduce((t, [a, z]) => t.slice(0, a) + ' '.repeat(z - a) + t.slice(z), lift.stripped)
+    const defs = functionDefs(lift.stripped).filter((d) => inHere(d.start) || !insideQuote(outside, d.start))
+    for (const d of defs) {
+      queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1, zsh: zsh && !inHere(d.bodyStart) })
+    }
+    const parsed = segs.map((s) => ({ ...segmentParts(s.own), bodies: s.bodies, sep: s.sep, zsh }))
     for (const p of cmdVars ? parsed : []) {
       const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
       if (m && typeof cmdVars[m[1]] === 'string') p.cmd = lc(basename(cmdVars[m[1]]))
     }
     const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
+    const pipedZsh = parsed.some((p) => /^zsh5?$/.test(p.cmd) && !p.args.some((a) => !a.startsWith('-')))
     for (const p of parsed) {
-      if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1 })
+      // a body p hands on is read by zsh when p is zsh, or p runs in zsh and is no other shell
+      const shellOf = [p.cmd, lc(basename(p.words[0] ?? ''))].find((c) => SHELLS.has(c))
+      const hands = shellOf === undefined ? zsh : /^zsh5?$/.test(shellOf)
+      // a quoted word is shell text zsh reads when p is zsh, a zsh reads it from the pipe, or p is a text runner:
+      // eval or trap in a zsh text, another (su, tmux, xargs, ...) through a shell that may be zsh. A plain program
+      // behind a wrapper (`timeout 110 q.sh "select max(x)"`) takes it as an argument.
+      const wordsZsh = shellOf !== undefined ? hands
+        : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (['eval', 'trap', 'emulate'].includes(p.cmd) ? zsh : true))
+      if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
+      // a shell behind a wrapper that find starts (`find -exec xargs sh -c '<text>'`); xargs itself takes no text
+      for (const q of p.cmd === 'find' ? innerCommands(p) : []) {
+        if (q.cmd === 'xargs' || !SHELL_TEXT_CMDS.has(q.cmd)) continue
+        for (const w of q.args) if (/\s/.test(w) && w !== XARGS_INPUT) queue.push({ text: w, depth: depth + 1, zsh: true })
+      }
       if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
         // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
         const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
         for (const w of p.words) {
           if (!/\s/.test(w)) continue
-          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1 })
+          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wordsZsh })
         }
       }
     }
-    for (const d of functionDefs(lift.stripped)) if (d.name) out.funcs.add(d.name)
+    for (const d of defs) if (d.name) out.funcs.add(d.name)
     out.push(parsed)
   }
   return out
@@ -1115,34 +1953,100 @@ function textsOf(command, cmdVars = null) {
 
 // The literal values this command assigns (`S=/x/y` or `export S=/x/y` as a segment of its own). A name assigned a
 // non-literal, or two different values, is unknown.
-function varsOf(texts, home) {
+// F25 (Samu 49728): a value the gate cannot read is one more of the name's values, so the known ones stay (`a=$(x);
+// a=D/dl` reaches D/dl). Returns { vars, reach }: vars without a name that had an unknown value (where an unknown
+// value is the strict answer: a cd, a recorded destination), reach with its known values (where a value is the strict
+// answer: does a word reach a ledger path).
+// Samu 49796 b: words before an assignment or a loop that open a body or hand the command on; it binds as it does alone
+const LEAD_WORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'builtin', 'command'])
+// The shell itself keeps these two on the directories it goes to, so a value the command gives one of them is only one more
+// (GATEOLDGAPS1222): it may be set in a subshell or in a branch that does not run.
+const CWD_NAMES = new Set(['PWD', 'OLDPWD'])
+function varsOf(texts, home, unset) {
   const vars = {}
   const bad = new Set()
+  const valuesOf = (name) => (name in vars ? [vars[name]].flat() : CWD_NAMES.has(name) ? unset(name) : [])
+  // a value taken from a name that has no single known one has none either
+  const solid = (w) => ([...String(w).matchAll(new RegExp(VAR_RX.source, 'g'))].some((m) => bad.has(m[1])) ? null : expandWord(w, home, vars))
+  // a list's values: [the ones it may have, whether each is known]
+  const listOf = (ws) => {
+    const known = ws.map(solid)
+    return [known.flatMap((v, i) => v ?? reachWord(ws[i], home, vars, unset) ?? []), !known.includes(null)]
+  }
+  // F19 r3 (Samu 49641): a name given values more than once (`a=1; a=D`, `a=(); a+=(D)`, `a=(x); a=(D)`, `a[1]=D`)
+  // stands for any of them, as a loop variable's values do; it was unknown, and an unknown part reached no path. A name
+  // only plain assignments gave several values to keeps its subscript literal (`.scalar`).
+  const arrays = new Set()
+  const unite = (name, vals, scalar) => {
+    if (!scalar) arrays.add(name)
+    const all = [...new Set([...valuesOf(name), ...vals])]
+    vars[name] = !arrays.has(name) && all.length === 1 ? all[0] : Object.assign(all, { scalar: !arrays.has(name) })
+  }
   for (const parsed of texts) {
-    for (const p of parsed) {
+    for (const { words: all } of parsed) {
+      const p = { words: all.slice(all.findIndex((w) => !LEAD_WORDS.has(w))) }
       if (p.words[0] === 'for' && p.words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[1] ?? '')) {
-        const vals = p.words.slice(3).map((w) => expandWord(w, home, vars))
-        if (vals.includes(null) || p.words[1] in vars) bad.add(p.words[1])
-        else vars[p.words[1]] = vals.flat()
+        const [known, all] = listOf(p.words.slice(3))
+        if (!all) bad.add(p.words[1])
+        // a name given values before the loop keeps them too (F25)
+        if (valuesOf(p.words[1]).length) unite(p.words[1], known, false)
+        else if (known.length) vars[p.words[1]] = Object.assign(known, { loop: true })
         continue
       }
-      const ws = p.words[0] === 'export' ? p.words.slice(1) : p.words
-      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))) continue
+      // F19 (Samu 49502): an array assignment binds its elements, so `$a/x`, `$a[2]/x` reach the path an element is
+      // part of; `$a` is read as any one of them (zsh's is all of them, bash's the first). Declaration words before it
+      // (`local`, `typeset -a`) are passed over; `+=` adds to the values.
+      const ak = p.words.findIndex((w) => ARRAY_ASSIGN.test(w))
+      if (ak !== -1 && p.words.slice(0, ak).every((w) => /^(?:export|local|typeset|declare|readonly|-[A-Za-z]+)$/.test(w))) {
+        const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(p.words[ak])[0]
+        const [els, all] = listOf(p.words.slice(ak).map(arrayElementOf).filter((x) => x !== ''))
+        if (!all) bad.add(name)
+        unite(name, els, false)
+        continue
+      }
+      // F19 r3 (Samu 49641): zsh's `set -A a x y` binds an array as `a=(x y)` does
+      if (p.words[0] === 'set' && p.words[1] === '-A' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(p.words[2] ?? '')) {
+        const [els, all] = listOf(p.words.slice(3))
+        if (!all) bad.add(p.words[2])
+        unite(p.words[2], els, false)
+        continue
+      }
+      // F25: a declaration (`typeset a=1`, `local -x a=1 b`) assigns as a plain assignment does; a bare name in it
+      // gives no value
+      let d = /^(?:export|local|typeset|declare|readonly)$/.test(p.words[0] ?? '') ? 1 : 0
+      while (d && /^(?:--|[-+][A-Za-z]+)$/.test(p.words[d] ?? '')) d++
+      const ws = p.words.slice(d)
+      if (!ws.length || !ws.every((w) => /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(w) || (d && /^[A-Za-z_][A-Za-z0-9_]*$/.test(w)))) continue
       for (const w of ws) {
         const eq = w.indexOf('=')
-        const name = w.slice(0, eq)
-        const v = expandWord(w.slice(eq + 1), home, vars)
-        if (v === null || v.length !== 1 || (name in vars && vars[name] !== v[0])) bad.add(name)
-        else vars[name] = v[0]
+        if (eq === -1) continue
+        const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(w)[0]
+        // `a=` is a known value, the empty one (a substitution leaves its `$` signs in the word)
+        const known = eq === w.length - 1 ? [''] : solid(w.slice(eq + 1))
+        // an element assignment (`a[1]=x`) adds a value to the array; `+=` appends to each value, and on an array or an
+        // element (`a+=x` on `a=(...)`, `a[1]+=x`) the appended word is also a value of its own (zsh adds an element,
+        // bash appends to the first; a new element is the word alone) (F25)
+        const element = w[name.length] === '['
+        const plus = w[eq - 1] === '+'
+        // several values (`c=$b`) or a trimmed one (`c=${b%/}`) are no single known one, and each is one the name may have
+        if (known === null || known.length !== 1) bad.add(name)
+        const v = known ?? reachWord(w.slice(eq + 1), home, vars, unset)
+        if (v === null) continue
+        const had = valuesOf(name).length ? valuesOf(name) : ['']
+        const own = element || arrays.has(name)
+        if (plus && had.length > 1 && had.length * (v.length + 1) > MAX_VALUES) throw new TooManyValues()
+        unite(name, plus ? [...had.flatMap((x) => v.map((y) => x + y)), ...(own ? v : [])] : v, !element)
       }
     }
   }
+  const reach = { ...vars, [UNSET]: unset }
   for (const n of bad) delete vars[n]
-  return vars
+  return { vars, reach }
 }
 
 // The cwds this command may run in: the hook's cwd, then every cd / pushd / -C target against every cwd so far.
-function cwdsOf(texts, cwd, home, vars) {
+// reach (F25): a target unknown by vars is unknown, and the cwds its known values give are added as well
+function cwdsOf(texts, cwd, home, vars, reach = vars) {
   const cwds = [cwd]
   let unknown = false
   for (const parsed of texts) {
@@ -1152,7 +2056,11 @@ function cwdsOf(texts, cwd, home, vars) {
       else if (p.cmd === 'git' && gitSub(p.args).chdir !== null) target = gitSub(p.args).chdir
       else continue
       const c = candidates(target, cwds, home, vars, null, p.globOf?.get(target))
-      if (c === null) { unknown = true; continue }
+      if (c === null) {
+        unknown = true
+        for (const x of candidates(target, cwds, home, reach, null, p.globOf?.get(target)) ?? []) if (!cwds.includes(x)) cwds.push(x)
+        continue
+      }
       for (const x of c) if (!cwds.includes(x)) cwds.push(x)
     }
   }
@@ -1382,11 +2290,16 @@ export function autoLoadPlace(p, home) {
 
 // A package-manager config written in the command (`npm config set registry x && npm i -g <listed>`): the list
 // precondition (Samu 47828).
+// npm takes `config` by any beginning only it has, and `set` is `config set` (npm 10.9 and pnpm 10.32, their command tables)
+const CONFIG_WORDS = { npm: words('config confi conf con c set'), pnpm: words('config c set') }
 function writesPkgConfig(p) {
-  const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(p.cmd) || isPip(p.cmd)
-  const pos = positionals(p.args, NPM_VALUE)
-  if (pm && pos[0] === 'config' && !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? '')) return true
-  if (/^python[0-9.]*$/.test(p.cmd) && p.args.includes('-m') && isPip(p.args[p.args.indexOf('-m') + 1] ?? '') && p.args.includes('config')) return true
+  const [cmd, args] = packageTool(p.cmd, p.args)
+  const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(cmd) || isPip(cmd)
+  const verbs = CONFIG_WORDS[cmd] ?? words('config')
+  if (pm && toolLines(cmd, args).flatMap((line) => readings(line, valuesOf(cmd), verbs)).some((r) => {
+    const pos = positionals(r, valuesOf(cmd))
+    return verbs.has(pos[0]) && (pos[0] === 'set' || !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? ''))
+  })) return true
   return [...p.outs, ...(writerDests(p) ?? [])].some((w) => w !== null && CONFIG_WRITE_NAME.test(basename(String(w))))
 }
 
@@ -1413,30 +2326,51 @@ function setsSteeringEnv(p) {
   return false
 }
 
+// xargs, BSD and GNU: the short options whose value may be the next word; -e, -i and -l take one only joined to them. The
+// long ones of GNU take theirs as the next word too, and any start of the name will do (`--max-a 1`); --eof, --replace and
+// --max-lines only behind a `=`.
+const XARGS_SHORT = /^-[^-adEIJLnPRSseil]*[adEIJLnPRSs]$/
+const XARGS_INPUT = '<xargs input>'
+const XARGS_LONG = ['--arg-file', '--delimiter', '--max-args', '--max-chars', '--max-procs', '--process-slot-var']
+const xargsTakesNext = (w) => XARGS_SHORT.test(w) || (w.startsWith('--') && w.length > 2 && XARGS_LONG.some((o) => o.startsWith(w)))
 // The command a wrapper starts: `xargs <cmd>`, `find -exec <cmd> ;`, `corepack <pm>` (Samu N4)
-const XARGS_VALUE = new Set(['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--max-args',
-  '--max-procs', '--delimiter', '--replace', '--max-lines', '--max-chars', '--eof'])
-function innerCommands(p) {
+// and the ones that one starts in turn (`xargs corepack yarn@4 add`). A find below a find is not followed: the first one
+// already looks through all the words, and the time would double with each.
+function innerCommands(outer) {
   const out = []
-  const as = (words) => {
-    if (!words.length) return
-    const ci = commandIndexEnv(words)
-    if (words[ci] !== undefined) out.push({ cmd: lc(basename(words[ci])), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w)) })
-  }
-  if (p.cmd === 'xargs' || p.cmd === 'parallel') {
-    let k = 0
-    while (k < p.args.length && p.args[k].startsWith('-')) k += XARGS_VALUE.has(p.args[k]) ? 2 : 1
-    // xargs appends what it reads: `echo <pkg> | xargs npx -y` names the package only on stdin
-    as([...p.args.slice(k), '<xargs input>'])
-  }
-  if (p.cmd === 'find') {
-    for (let k = 0; k < p.args.length; k++) {
-      if (!['-exec', '-execdir', '-ok', '-okdir'].includes(p.args[k])) continue
-      const end = p.args.findIndex((x, j) => j > k && (x === ';' || x === '\\;' || x === '+'))
-      as(p.args.slice(k + 1, end === -1 ? undefined : end))
+  const todo = [{ p: outer, belowFind: false }]
+  for (const { p, belowFind } of todo) {
+    const below = belowFind || p.cmd === 'find'
+    const as = (words) => {
+      if (!words.length) return
+      const ci = commandIndexEnv(words)
+      if (words[ci] === undefined) return
+      const q = { cmd: programName(words[ci]), args: words.slice(ci + 1), env: [...(p.env ?? []), ...words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))] }
+      out.push(q)
+      if (q.cmd !== 'find' || !below) todo.push({ p: q, belowFind: below })
     }
+    if (p.cmd === 'xargs' || p.cmd === 'parallel') {
+      let k = 0
+      while (k < p.args.length && p.args[k].startsWith('-')) k += xargsTakesNext(p.args[k]) ? 2 : 1
+      // xargs appends what it reads: `echo <pkg> | xargs npx -y` names the package only on stdin
+      as([...p.args.slice(k), XARGS_INPUT])
+    }
+    if (p.cmd === 'find') {
+      const isEnd = (w) => w === ';' || w === '\\;' || w === '+'
+      let started = false
+      let fed = false // by an xargs in between: `find -exec xargs find -exec npm i`
+      for (let k = 0; k < p.args.length; k++) {
+        if (isEnd(p.args[k])) started = fed = false
+        else if (started && ['xargs', 'parallel'].includes(programName(p.args[k]))) fed = true
+        if (!['-exec', '-execdir', '-ok', '-okdir'].includes(p.args[k])) continue
+        started = true
+        const end = p.args.findIndex((x, j) => j > k && isEnd(x))
+        as([...p.args.slice(k + 1, end === -1 ? undefined : end), ...(fed ? [XARGS_INPUT] : [])])
+      }
+    }
+    // `corepack yarn@4 add x` runs that version of yarn
+    if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as([p.args[0].replace(/@.*/s, ''), ...p.args.slice(1)])
   }
-  if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as(p.args)
   return out
 }
 
@@ -1467,6 +2401,30 @@ const NOT_READER = 'which is no known reader or writer (cat, head, grep, jq, dif
  * opts: { ledger: [{path, real}], allowed: readAllowed() shape, home }
  */
 export function decide(command, cwd, opts = {}) {
+  listings.clear()
+  const judge = (text) => bothCaseReadings(() => decideReadings(text, cwd, opts), (r) => !r.allow)
+  // a deny in any of these readings denies too, and what one of them records is recorded
+  let seen = null
+  for (const text of everyReading(command, shellReadings)) {
+    const r = judge(text)
+    if (!r.allow) return r
+    seen = seen ? bothRecords(seen, r) : r
+  }
+  const own = judge(command)
+  return own.allow && seen ? bothRecords(own, seen) : own
+}
+// The second readings this gate takes (it joins continuations itself).
+const shellReadings = (c) => [oddBlankReading(c), closedFdReading(c), coprocReading(c), substitutionReading(c), ...heredocReadings(c)].filter((r) => r != null)
+function decideReadings(command, cwd, opts) {
+  const asWritten = decideByValue(command, cwd, opts)
+  const named = typeof command === 'string' ? cwdByName(command) : command
+  if (!asWritten.allow || named === command) return asWritten
+  // likewise only a further denial
+  const byName = decideByValue(named, cwd, opts)
+  return byName.allow ? bothRecords(asWritten, byName) : byName
+}
+const bothRecords = (a, b) => ({ allow: true, record: [...new Set([...(a.record ?? []), ...(b.record ?? [])])] })
+function decideByValue(command, cwd, opts) {
   // Samu R1 on #3710 (card GHCOMMENTMALWAREFU1220): reading a command word's value may only ADD a denial. The gate does
   // not follow order or scope (`(T=cat); $T f`, an assignment after the use, unset, declare / read / printf -v), so
   // the value it reads may not be what the shell runs: the command is judged as written and by the value, and either
@@ -1477,10 +2435,18 @@ export function decide(command, cwd, opts = {}) {
   if (!asWritten.allow || !info.varCmd) return asWritten
   const byValue = decideOnce(command, cwd, opts, true, {})
   if (!byValue.allow) return byValue
-  return { allow: true, record: [...new Set([...(asWritten.record ?? []), ...(byValue.record ?? [])])] }
+  return bothRecords(asWritten, byValue)
 }
 
 function decideOnce(command, cwd, opts, readVarCmd, info) {
+  try { return judgeOnce(command, cwd, opts, readVarCmd, info) } catch (e) {
+    if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (workspace words in a row). Run the last one in a call of its own.')
+    if (!(e instanceof TooManyValues)) throw e
+    return deny(`a name or a word of the command stands for more values than the gate reads (${MAX_VALUES}): loops, brace groups or \`+=\` that multiply. Write the paths out, or split the command.`)
+  }
+}
+
+function judgeOnce(command, cwd, opts, readVarCmd, info) {
   // for the tests: how many passes a call took (opts.passes, an array, when given)
   if (Array.isArray(opts.passes)) opts.passes.push(readVarCmd ? 'byValue' : 'asWritten')
   if (typeof command !== 'string' || command.trim() === '') return { allow: true, record: [] }
@@ -1495,26 +2461,37 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     return { allow: true, record: [] }
   }
-  let vars = varsOf(texts, home)
+  const env = opts.env ?? process.env
+  // the current directory's name is every directory the command goes to, as `cwds` is (GATEOLDGAPS1222)
+  let cwds = [here]
+  const unset = (n) => [...new Set([...(n === 'PWD' || n === 'OLDPWD' ? cwds : [n === 'HOME' ? home : /[$`]/.test(env[n] ?? '$') ? '' : env[n]]), ''])]
+  let { vars, reach } = varsOf(texts, home, unset)
+  const globSubst = setsGlobSubst(texts)
+  const extGlob = setsZshOption(texts, 'extendedglob')
+  const starShort = setsZshOption(texts, 'globstarshort')
+  const byName = {}
   if (readVarCmd) {
     // Samu R1 on #3711: a text read through a variable may set the next one (`S=bash; $S -c 'T=sh; $T -c "..."'`), so
     // the reading repeats while it finds new names, at most MAX_DEPTH times (past that: denied). It only adds: a name
     // keeps the first value it was read with, also when a later text assigns it again and varsOf drops it, so a text
     // once read as a shell's stays read (`S=bash; $S -c 'S=sh; ...'`).
-    const read = {}
     for (let round = 0; ; round++) {
-      const fresh = Object.entries(vars).filter(([n, v]) => typeof v === 'string' && !(n in read))
+      const fresh = Object.entries(vars).filter(([n, v]) => typeof v === 'string' && !(n in byName))
       if (!fresh.length) break
       if (round >= MAX_DEPTH) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
-      for (const [n, v] of fresh) read[n] = v
-      try { texts = textsOf(command, read) } catch (e) {
+      for (const [n, v] of fresh) byName[n] = v
+      try { texts = textsOf(command, byName) } catch (e) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }
-      vars = varsOf(texts, home)
+      ;({ vars, reach } = varsOf(texts, home, unset))
     }
   }
-  const { cwds, unknown } = cwdsOf(texts, here, home, vars)
+  const went = cwdsOf(texts, here, home, vars, reach)
+  const { unknown } = went
+  cwds = went.cwds
+  // a name set from it (`d=$PWD`) is read again; a cd to such a name is one the gate cannot follow (unknown)
+  if (cwds.length > 1 && command.includes('PWD')) ({ vars, reach } = varsOf(texts, home, unset))
   const segs = texts.flat()
   // Samu F1 (48247, card GHCOMMENTMALWAREFU1220): `T=npx; $T -y <pkg>`, a whole-word command word whose value one
   // plain or export assignment of this command gives, is judged as that command
@@ -1522,7 +2499,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const m = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(p.words[p.ci] ?? '')
     if (!m || typeof vars[m[1]] !== 'string') continue
     info.varCmd = true
-    if (readVarCmd) { p.cmd = lc(basename(vars[m[1]])); p.path ||= vars[m[1]].includes('/') }
+    if (readVarCmd) { p.cmd = programName(vars[m[1]]); p.path ||= vars[m[1]].includes('/') }
   }
   for (const p of segs) {
     // Samu J17 (card GHCOMMENTMALWAREFU1220): `E=env; $E -S'...'`, a command word this command assigned is read as its value
@@ -1594,15 +2571,15 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   }
   // The words of a segment that may be paths: its arguments after the subcommand (git's own), input redirections,
   // the command word itself when it is a path, option values (`--x=<p>`, `if=<p>`, and glued `-C<p>`: Samu N7),
-  // `file://` URLs, and env assignment values.
+  // `file://` URLs, env assignment values, and an array assignment's elements (F19).
   const pathWordsOf = (p) => {
     const args = p.cmd === 'git' ? gitSub(p.args).rest : p.args
     const values = args.map((w) => /^(?:if|--?[a-z][a-z-]*)=(.+)$/.exec(w)?.[1] ?? /^-[A-Za-z]([^=-].*)$/.exec(w)?.[1]).filter(Boolean)
     const urls = args.map((w) => /^file:\/\/(\/.*)$/i.exec(w)?.[1]).filter(Boolean)
     // Samu N3: an assignment before the command (`PATH=<dir>:$PATH`, `PYTHONPATH=<dir>`, `BASH_ENV=<file>`) loads
     // code from its paths
-    const envPaths = p.env.flatMap((w) => w.slice(w.indexOf('=') + 1).split(':')).filter((x) => x && !x.includes('$'))
-    return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : [])].filter((w) => !/^-/.test(w))
+    const envPaths = p.env.flatMap((w) => w.slice(w.indexOf('=') + 1).split(':')).filter(Boolean)
+    return [...args, ...values, ...urls, ...envPaths, ...p.ins, ...(p.path ? [p.words[p.ci]] : []), ...p.arrayEls].filter((w) => !/^-/.test(w))
   }
   const pipedIn = (i) => i > 0 && ['|', '|&', '?'].includes(segs[i - 1].sep)
   // A ledger path written out inside a longer word (`python3 -c "exec(open('<p>').read())"`, `".shell sh <p>"`)
@@ -1627,7 +2604,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     const hits = []
     if (!ledger.length) return hits
     for (const w of pathWordsOf(p)) {
-      for (const c of candidates(w, cwds, home, vars, ledger, p.globOf?.get(w)) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
+      for (const c of candidates(w, cwds, home, reach, ledger, p.globOf?.get(w), p.zsh ? { ext: extGlob, short: starShort } : null) ?? []) { const e = under(c, ledger); if (e) hits.push({ w, e }) }
     }
     const lit = literalHit(p)
     if (lit) hits.push({ w: lit.path, e: lit })
@@ -1636,16 +2613,39 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   const tainted = []
   segs.forEach((p, i) => { tainted[i] = hitsOf[i].length ? hitsOf[i][0].e : pipedIn(i) ? tainted[i - 1] : undefined })
   const cwdHit = ledger.length ? cwds.map((c) => under(c, ledger)).find(Boolean) : undefined
+  // A recorded file is also run by its bare name once PATH takes the folder it lies in, set before the command or
+  // earlier in the same text. What runs may be found by a program too (`make`), so the name that runs is not asked.
+  for (const w of ledger.length ? segs.flatMap(pathValuesOf) : []) {
+    for (const piece of w.split(':')) {
+      // the PATH that is already there is not taken by this command (read as unset it would be the current directory)
+      if (/^\$(?:PATH|path|\{(?:PATH|path)\})$/.test(piece)) continue
+      // an empty piece is the current directory; a variable may hold several pieces
+      const dirs = (candidates(piece || '.', cwds, home, reach, ledger) ?? []).flatMap((c) => c.split(':')).filter(Boolean)
+      const e = dirs.map((d) => heldIn(d, ledger)).find(Boolean)
+      if (e) return deny(`the command puts a folder on PATH that holds ${e.path}, which was fetched from a foreign source (download ledger): it would run by its bare name. It may be read (cat, head, the Read tool), not run.`)
+    }
+  }
   const configWrite = segs.some(writesPkgConfig)
   // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
   const envSteered = segs.some(setsSteeringEnv)
+  const corepackEnv = segs.map(setsCorepackEnv).find(Boolean)
+  // Where the install of an upgrade call runs. A `..` in the cd target is out: the shell climbs from its logical directory
+  const upgrade = UPGRADE_CALL.exec(command)
+  const upgradeDir = upgrade && literal(upgrade[1] ?? '') ? resolve(here, upgrade[1] ?? '') : null
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
     for (const q of [p, ...innerCommands(p)]) {
-      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered })
+      const sub = computedSubcommand(q === p ? p.words[p.ci] ?? '' : q.cmd, q.cmd, q.args)
+      if (sub !== null) {
+        return deny(`\`${sub.slice(0, 120)}\` stands where a package tool's command or subcommand is read, and its value is computed (a brace list, a variable, a substitution, a glob or piped input), so the gate cannot tell whether it installs a package. Write the subcommand out: \`npm run $X\`, \`pip show $X\`.`)
+      }
+      // the command is the segment's first word: a wrapper or an assignment before it (`env -C`, `HOME=x`) ends the exception
+      const segment = upgradeDir !== null && q === p && p.ci === 0 ? { word: p.words[0], dir: upgradeDir } : null
+      const ctx = { home, exists: opts.exists, configWrite, envSteered, corepackEnv, segment }
+      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, ctx)
       if (pkg !== null) {
-        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.${ctx.why ? ` The upgrade exception does not apply: ${ctx.why}.` : ''}`)
       }
     }
     // (e) a patch from a received place
@@ -1655,7 +2655,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
       const from = [...pathWordsOf(p), ...(p.cmd === 'patch' ? [optValue(p.args, ['-i', '--input'])] : [])].filter(Boolean).map((w) => [w, p])
       if (pipedIn(i)) from.push(...pathWordsOf(segs[i - 1]).map((w) => [w, segs[i - 1]]))
       for (const [w, s] of from) {
-        for (const c of candidates(w, cwds, home, vars, null, s.globOf?.get(w)) ?? []) {
+        for (const c of candidates(w, cwds, home, reach, null, s.globOf?.get(w)) ?? []) {
           const place = under(c, ledger) ? 'the download ledger' : receivedPlace(c, home)
           if (place) return deny(`\`${p.cmd === 'patch' ? 'patch' : 'git ' + gitSub(p.args).sub}\` applies \`${w}\`, which lies in ${place}. A patch received from outside (a comment, a download) is not applied: write the change in our own worktree and review it. A patch made with \`git diff\` in our own worktree, or kept in the session scratchpad, passes.`)
         }
@@ -1663,10 +2663,20 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     }
     // (b) running from a ledger path (as a word, as the cwd, or fed through a pipe), and copies out of one
     if (!ledger.length) continue
+    // Samu F13: a glob qualifier that runs code, in any command; one that changes the name, in a runner or fed into one.
+    // Only in a text zsh reads: no other shell has qualifiers.
+    // With GLOB_SUBST set anywhere in the command (Samu F13-4 R9), any word with a parameter counts as code.
+    const qual = (q, words) => words.find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('code')
+      || (globSubst && w.includes('$')))
+    const coded = p.zsh ? qual(p, p.words) : undefined
+    if (coded) return deny(`\`${coded}\` carries a zsh glob qualifier that runs code for each match, while the download ledger holds foreign downloads. Write the paths literally, without the qualifier.`)
+    const renamed = (q) => !q.zsh ? undefined : pathWordsOf(q).find((w) => qualifierKinds(q.globOf?.get(w) ?? w.replace(/\\/g, '\\\\')).includes('name'))
+    const opaque = isRun ? renamed(p) ?? (pipedIn(i) ? renamed(segs[i - 1]) : undefined) : undefined
+    if (opaque) return deny(`\`${nameOf(p)}\` takes \`${opaque}\`, whose zsh glob qualifier changes the name, so the gate cannot read the path, while the download ledger holds foreign downloads. Write the path literally, without the qualifier.`)
     const e = tainted[i] ?? cwdHit
     if (isRun) {
       if (e) return deny(`\`${nameOf(p)}\` would run code from ${e.path}, which was fetched from a foreign source (download ledger). It may be read (cat, head, the Read tool), not run, built, installed or sourced.`)
-      if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable or substitution) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
+      if (unknown) return deny(`the command changes into a directory the gate cannot read (a variable, a substitution or a zsh glob qualifier) and then runs \`${p.cmd}\`, while the download ledger holds foreign downloads. Write the directory literally.`)
     }
     if (!e) continue
     const kind = safeKind(p, texts.funcs)
@@ -1706,11 +2716,43 @@ export function appendLedger(paths, file = LEDGER_FILE, meta = {}) {
   if (lines) appendFileSync(file, lines + '\n', { mode: 0o600 })
 }
 
-function main() {
+// GATEDEADLINE1222: the decision runs in a worker thread against a deadline, as in the self-pace and db-write gates: a decision
+// that throws, never answers or outlives the deadline is a DENY, said by the main thread, which stays responsive. The limit is
+// inside every limit around the hook. DOWNLOAD_EXEC_GATE_DEADLINE_MS can only lower it.
+const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.DOWNLOAD_EXEC_GATE_DEADLINE_MS) || 5000))
+
+function decideInWorker(command, cwd) {
+  return new Promise((done, fail) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { downloadExecGateWorker: true, command, cwd } })
+    const timer = setTimeout(() => {
+      w.terminate()
+      fail(new Error(`decision exceeded ${DECISION_DEADLINE_MS} ms`))
+    }, DECISION_DEADLINE_MS)
+    w.once('message', (m) => {
+      clearTimeout(timer)
+      w.terminate()
+      const v = m?.verdict
+      if (v?.allow === true ? Array.isArray(v.record) : v?.allow === false) done(v)
+      else fail(new Error(m?.error ?? 'malformed verdict from the decision worker'))
+    })
+    w.once('error', (e) => { clearTimeout(timer); fail(e) })
+    w.once('exit', (code) => { clearTimeout(timer); fail(new Error(`decision worker exited ${code} without a verdict`)) })
+  })
+}
+
+function failClosed(e) {
+  process.stderr.write(`${TAG}: the command could not be checked (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}), so it is not allowed. If it is long or goes through many folders, split it; long text goes into a file with the Write tool first.\n`)
+  process.exit(2)
+}
+
+async function main() {
+  process.on('uncaughtException', failClosed)
+  process.on('unhandledRejection', failClosed)
   let payload
   try { payload = JSON.parse(readFileSync(0, 'utf8')) } catch { process.exit(0) }
   if (payload?.tool_name !== 'Bash') process.exit(0)
-  const verdict = decide(payload?.tool_input?.command, payload?.cwd)
+  let verdict
+  try { verdict = await decideInWorker(payload?.tool_input?.command, payload?.cwd) } catch (e) { failClosed(e) }
   if (!verdict.allow) {
     process.stderr.write(verdict.reason + '\n')
     process.exit(2)
@@ -1730,8 +2772,14 @@ function isEntryPoint() {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false }
 }
 
-if (isEntryPoint()) {
+if (!isMainThread && workerData?.downloadExecGateWorker) {
+  try {
+    parentPort.postMessage({ verdict: decide(workerData.command, workerData.cwd) })
+  } catch (e) {
+    parentPort.postMessage({ error: String(e?.message ?? e) })
+  }
+} else if (isMainThread && isEntryPoint()) {
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
   try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
-  main()
+  await main()
 }

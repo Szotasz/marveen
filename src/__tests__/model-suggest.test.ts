@@ -67,9 +67,9 @@ describe('suggestForAgent -- base (no signals)', () => {
 
   it('normalises [1m] suffix for comparison', () => {
     const text = 'IT architekt. Komplex elosztott rendszerterv, mikroszolgáltatás, stratégiai döntések.'
-    // Plain opus-5-5 vs the suggested opus-5-5[1m]: same family after normalize(),
+    // Plain opus-5-6 vs the suggested opus-5-6[1m]: same family after normalize(),
     // so no change is advised -- the suffix alone must not trigger churn.
-    const result = suggestForAgent('rick', 'claude-opus-5-5', text)
+    const result = suggestForAgent('rick', 'claude-opus-5-6', text)
     expect(result.changeAdvised).toBe(false)
   })
 
@@ -233,8 +233,8 @@ describe('suggestForAgent -- reason structure (6 sections)', () => {
 // config-registry.ts; this pin now locks to the new value so the NEXT tier
 // bump fails here too, on purpose, instead of shipping silently.
 describe('MODELSUGGEST807 -- top tier is the shipped distribution default', () => {
-  it('the constant this suite locks to is Opus 5.5 (1M) today', () => {
-    expect(DISTRIBUTION_DEFAULT_AGENT_MODEL).toBe('claude-opus-5-5[1m]')
+  it('the constant this suite locks to is Opus 5.6 (1M) today', () => {
+    expect(DISTRIBUTION_DEFAULT_AGENT_MODEL).toBe('claude-opus-5-6[1m]')
   })
 
   it('an agent already ON the distribution default is never advised to change tier upward', () => {

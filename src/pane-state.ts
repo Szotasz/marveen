@@ -650,7 +650,10 @@ export function detectsPastePlaceholder(pane: string): boolean {
 
 // Input-box separator lines are made of U+2500 BOX DRAWINGS LIGHT
 // HORIZONTAL. At least 10 in a run to ignore stray `-` glyphs.
-const BOX_SEP_RX = /^─{10,}/
+// SCROLLEDBOX1223: an input box too tall for the pane scrolls, and its top rule then reads `─── ↑ 36 more ───...` (Claude
+// Code 2.1.354, 80x24). The rows between that rule and the bottom one are the END of the parked text.
+const SCROLLED_BOX_TOP_RX = /^─+ ↑ (\d+) more ─/
+const BOX_SEP_RX = /^─{10,}|^─+ ↑ \d+ more ─/
 
 // Prompt line inside the input box. `❯` followed by at least one
 // horizontal whitespace and then a non-whitespace character means the
@@ -1189,7 +1192,7 @@ export function permissionPromptSummary(pane: string): PermissionPromptSummary |
 // resets 6:20pm" there, and an agent can quote a banner in a reply. The
 // "has reset" forms ("Usage limit reset · continuing automatically") and the
 // "approaching" warning are not a wall, and neither regex below matches them.
-const QUOTA_WALL_RX = /\busage limit reached\b|\bhit (?:your|the) (?:session|usage|weekly) limit\b|\b(?:session|weekly|\d+-hour) limit reached\b/i
+const QUOTA_WALL_RX = /\busage limit reached\b|\bhit (?:your|the) (?:session|usage|weekly|\d+-hour) limit\b|\b(?:session|weekly|\d+-hour) limit reached\b/i
 // "limit resets 6:20pm", "resets at 2am", "continuing automatically at 7:40pm":
 // the time is whatever the CLI printed, up to the next · separator or the line
 // end. A real one is short ("Sep 28, 5pm (UTC)" is 17 characters); anything
@@ -2201,7 +2204,8 @@ export function shouldRetrySubmit(
   const safeMin = typeof rawMin === 'number' && Number.isFinite(rawMin) ? rawMin : 16
   const minHint = Math.max(safeMin, 1)
   if (payloadHint.length < minHint) return false
-  return inputBox.includes(payloadHint)
+  // Whitespace removed on both sides: the box wraps the text at the pane width and indents the rows.
+  return inputBox.replace(/\s+/g, '').includes(payloadHint.replace(/\s+/g, ''))
 }
 
 /**
@@ -2663,14 +2667,16 @@ export function parkedClearSequence(rowCount: number): string[] {
 // multi-line buffer inserts a newline instead of submitting (see
 // agent-process.ts:833) -- a single-row buffer submits on Enter.
 //
-// Counts the non-empty rows of liveInputBox() after stripping the leading `❯`
-// prompt marker; an empty box (`❯ ` only) or no box at all -> 0. Pure: no
+// Counts the non-empty rows of the live input box after stripping the leading `❯`
+// prompt marker, plus the rows a scrolled box says it hides; an empty box (`❯ ` only) or no box at all -> 0. Pure: no
 // tmux, only the captured text.
 export function parkedInputRowCount(pane: string): number {
-  const box = liveInputBox(pane)
+  const lines = pane.split('\n')
+  const box = liveInputBoxBounds(lines)
   if (box == null) return 0
-  return box
-    .split('\n')
+  const hidden = Number(SCROLLED_BOX_TOP_RX.exec(lines[box.topSep])?.[1] ?? 0)
+  return hidden + lines
+    .slice(box.topSep + 1, box.bottomSep)
     .map((row) => row.replace(/^\s*❯/, '').trim())
     .filter((row) => row.length > 0).length
 }
@@ -2711,14 +2717,16 @@ export function overfullParkedInputTail(pane: string): string | null {
     if (BOX_SEP_RX.test(lines[i])) { bottomSep = i; break }
   }
   if (bottomSep <= 0) return null
-  // A second separator above means the box fits: that is liveInputBox's case.
+  // A plain second separator above means the box fits: that is liveInputBox's case. The rule of a scrolled box is
+  // where its visible tail starts.
+  let start = 0
   for (let i = bottomSep - 1; i >= 0; i--) {
+    if (SCROLLED_BOX_TOP_RX.test(lines[i])) { start = i + 1; break }
     if (BOX_SEP_RX.test(lines[i])) return null
   }
   // If the ❯ row is still on screen, the box starts there; rows above it are
   // scrollback, not input.
-  let start = 0
-  for (let i = bottomSep - 1; i >= 0; i--) {
+  for (let i = bottomSep - 1; i >= start; i--) {
     if (/^\s*❯/.test(lines[i])) { start = i; break }
   }
   const tail = lines.slice(start, bottomSep).join('\n').replace(/^\s*❯/, '').replace(/\s+/g, ' ').trim()

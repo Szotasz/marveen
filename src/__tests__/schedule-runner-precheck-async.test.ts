@@ -18,7 +18,7 @@ import type { ScheduledTask } from '../web/scheduled-tasks-io.js'
 // tick through spawnSync, holding the dashboard's event loop for the whole
 // script run. The retry path now runs it off the loop (runPreCheckAsync, the
 // same answers and limits as runPreCheck) and at most once a minute per task
-// (retryPreCheck); the cron loop's fresh answer refreshes the remembered one.
+// (retryPreCheck), and only for a row that was queued without a finding.
 
 const SRC = readFileSync(join(__dirname, '../web/schedule-runner.ts'), 'utf-8')
 
@@ -146,7 +146,7 @@ describe('the event loop while a pre-check runs (the reason for 2a)', () => {
   })
 })
 
-describe('retryPreCheck: at most once a minute per task', () => {
+describe('retryPreCheck: one answer per queued row', () => {
   afterEach(() => resetPreCheckAnswersForTests())
 
   function counter(): { run: (t: ScheduledTask) => Promise<PreCheckResult>; runs: () => number } {
@@ -160,37 +160,36 @@ describe('retryPreCheck: at most once a minute per task', () => {
     }
   }
 
-  it('the ticks inside the interval reuse the answer; the first tick at its end runs the script again', async () => {
+  it('an answer with work in it stands however long the row waits (PRECHECKONCE1223)', async () => {
     const c = counter()
     const task = makeTask({ preCheck: '/x/pre.sh' })
     const t0 = 1_000_000
-    expect(await retryPreCheck(task, t0, c.run)).toEqual({ skip: false, prefix: 'test-task run 1' })
-    expect(await retryPreCheck(task, t0 + 15_000, c.run)).toEqual({ skip: false, prefix: 'test-task run 1' })
-    expect(await retryPreCheck(task, t0 + RETRY_PRECHECK_MIN_INTERVAL_MS - 1, c.run)).toEqual({ skip: false, prefix: 'test-task run 1' })
+    for (const wait of [0, 15_000, RETRY_PRECHECK_MIN_INTERVAL_MS, 6 * 3_600_000]) {
+      expect(await retryPreCheck(task, 'a1', t0 + wait, c.run)).toEqual({ skip: false, prefix: 'test-task run 1' })
+    }
     expect(c.runs()).toBe(1)
-    expect(await retryPreCheck(task, t0 + RETRY_PRECHECK_MIN_INTERVAL_MS, c.run)).toEqual({ skip: false, prefix: 'test-task run 2' })
-    expect(c.runs()).toBe(2)
   })
 
-  it('the answer is the task\'s: another task, or the same task with another script, runs its own', async () => {
+  it('another task, or the same task with another script, runs its own', async () => {
     const c = counter()
     const t0 = 2_000_000
-    await retryPreCheck(makeTask({ name: 'a', preCheck: '/x/a.sh' }), t0, c.run)
-    await retryPreCheck(makeTask({ name: 'b', preCheck: '/x/b.sh' }), t0, c.run)
-    await retryPreCheck(makeTask({ name: 'a', preCheck: '/x/a2.sh' }), t0, c.run)
+    await retryPreCheck(makeTask({ name: 'a', preCheck: '/x/a.sh' }), 'a1', t0, c.run)
+    await retryPreCheck(makeTask({ name: 'b', preCheck: '/x/b.sh' }), 'a1', t0, c.run)
+    await retryPreCheck(makeTask({ name: 'a', preCheck: '/x/a2.sh' }), 'a3', t0, c.run)
     expect(c.runs()).toBe(3)
     // the rows of one task (two target agents) share one run
-    await retryPreCheck(makeTask({ name: 'a', preCheck: '/x/a.sh' }), t0 + 1, c.run)
+    expect(await retryPreCheck(makeTask({ name: 'a', preCheck: '/x/a.sh' }), 'a2', t0 + 1, c.run)).toEqual({ skip: false, prefix: 'a run 1' })
     expect(c.runs()).toBe(3)
   })
 
-  it('the cron loop\'s fresh answer is the one the next retry ticks use', async () => {
+  it('the cron loop\'s fresh answer is the one the next retry ticks use for a row without a finding', async () => {
     const c = counter()
     const task = makeTask({ preCheck: '/x/pre.sh' })
     const t0 = 3_000_000
-    await retryPreCheck(task, t0, c.run)
+    await retryPreCheck(task, 'a1', t0, c.run)
     rememberPreCheckAnswer(task, t0 + 45_000, { skip: false, prefix: 'fresh from the cron loop' })
-    expect(await retryPreCheck(task, t0 + 60_000, c.run)).toEqual({ skip: false, prefix: 'fresh from the cron loop' })
+    expect(await retryPreCheck(task, 'a2', t0 + 60_000, c.run)).toEqual({ skip: false, prefix: 'fresh from the cron loop' })
+    expect(await retryPreCheck(task, 'a1', t0 + 60_000, c.run)).toEqual({ skip: false, prefix: 'test-task run 1' })
     expect(c.runs()).toBe(1)
   })
 
@@ -201,24 +200,22 @@ describe('retryPreCheck: at most once a minute per task', () => {
       return { skip: true }
     }
     const task = makeTask({ preCheck: '/x/pre.sh' })
-    expect(await retryPreCheck(task, 4_000_000, run)).toEqual({ skip: true })
-    expect(await retryPreCheck(task, 4_000_000 + 15_000, run)).toEqual({ skip: true })
+    expect(await retryPreCheck(task, 'a1', 4_000_000, run)).toEqual({ skip: true })
+    expect(await retryPreCheck(task, 'a1', 4_000_000 + 15_000, run)).toEqual({ skip: true })
+    expect(await retryPreCheck(task, 'a1', 4_000_000 + RETRY_PRECHECK_MIN_INTERVAL_MS - 1, run)).toEqual({ skip: true })
     expect(n).toBe(1)
-  })
-
-  it('a clock that stepped back runs the script again instead of trusting a future stamp', async () => {
-    const c = counter()
-    const task = makeTask({ preCheck: '/x/pre.sh' })
-    await retryPreCheck(task, 5_000_000, c.run)
-    await retryPreCheck(task, 5_000_000 - 1_000, c.run)
-    expect(c.runs()).toBe(2)
+    await retryPreCheck(task, 'a1', 4_000_000 + RETRY_PRECHECK_MIN_INTERVAL_MS, run)
+    expect(n).toBe(2)
+    // a clock that stepped back: no trust in a future stamp
+    await retryPreCheck(task, 'a1', 4_000_000, run)
+    expect(n).toBe(3)
   })
 
   it('a task without a preCheck runs nothing and remembers nothing', async () => {
     const c = counter()
-    expect(await retryPreCheck(makeTask(), 6_000_000, c.run)).toEqual({ skip: false })
+    expect(await retryPreCheck(makeTask(), 'a1', 6_000_000, c.run)).toEqual({ skip: false })
     rememberPreCheckAnswer(makeTask(), 6_000_000, { skip: true })
-    expect(await retryPreCheck(makeTask(), 6_000_001, c.run)).toEqual({ skip: false })
+    expect(await retryPreCheck(makeTask(), 'a1', 6_000_001, c.run)).toEqual({ skip: false })
     expect(c.runs()).toBe(0)
   })
 })
@@ -227,7 +224,7 @@ describe('wiring (source-level)', () => {
   const retryLoop = SRC.slice(SRC.indexOf('for (const row of pendingRows)'), SRC.indexOf('for (const task of tasks)'))
 
   it('the pending-retry loop awaits the thinned pre-check before attemptFireTask, and the synchronous form is gone from it', () => {
-    expect(retryLoop).toMatch(/const retryPc = await retryPreCheck\(taskDef, now\)/)
+    expect(retryLoop).toMatch(/const retryPc = await retryPreCheck\(taskDef, row\.agent_name, now\)/)
     expect(retryLoop).not.toMatch(/runPreCheck\(taskDef\)/)
     expect(retryLoop.indexOf('retryPreCheck(taskDef')).toBeLessThan(retryLoop.indexOf('attemptFireTask(current,'))
   })

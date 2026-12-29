@@ -9,6 +9,7 @@ import { getEffectiveSettingValue } from '../../settings-store.js'
 import { readMarveenTelegramConfig, readMarveenDiscordConfig, readMarveenSlackConfig, readMarveenGooglechatConfig, readMarveenTeamsConfig, sendMarveenAvatarChange } from '../telegram.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
 import { mainChannelUnconfigured } from '../main-channel-configured.js'
+import { mainGromzoReach } from '../main-gromzo-reach.js'
 import { gateManualRestart, MANUAL_RESTART_FORCE_HINT, wantsForceRestart } from '../manual-restart-gate.js'
 import { scheduleMainRestartWake, wantsMainRestartWake } from '../restart-wake.js'
 import { readFileOr } from '../agent-config.js'
@@ -19,6 +20,7 @@ import { serveContainedFile } from '../safe-file.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
 import { readActiveModelFromProjectDir, readContextTokensFromProjectDir } from '../active-model.js'
 import { readAutoRestartConfig } from '../auto-restart-store.js'
+import { readContextGuardConfig } from '../context-guard-store.js'
 import { configDirFor } from '../main-transcript-root.js'
 import type { RouteContext } from './types.js'
 import { logger } from '../../logger.js'
@@ -89,6 +91,7 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
     const sl = readMarveenSlackConfig()
     const gc = readMarveenGooglechatConfig()
     const tc = readMarveenTeamsConfig()
+    const unconfiguredProvider = mainChannelUnconfigured(CHANNEL_PROVIDER) ? CHANNEL_PROVIDER : null
     // Brand-relevant identity core. `name` = main agent display name (BOT_NAME),
     // `brandName` = product brand for the dashboard chrome (defaults to BOT_NAME;
     // the client falls back to its own HTML default "Marveen" if absent on a
@@ -111,6 +114,9 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
       // orchestrator id (autoRestartId, part of idCore) so the UI PUTs to the
       // right store entry.
       autoRestart: readAutoRestartConfig(MAIN_AGENT_ID),
+      // #3750: same field and reader as on /api/agents/<name>. Without it the Idle flush box of the main agent's
+      // settings showed the defaults, and Save wrote them over the stored values.
+      contextGuard: readContextGuardConfig(MAIN_AGENT_ID),
       contextTokens: readContextTokensFromProjectDir(PROJECT_ROOT, configDirFor(MAIN_AGENT_ID)),
       hasTelegram: tg.hasTelegram,
       hasDiscord: dc.hasDiscord,
@@ -129,7 +135,10 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
       channelProvider: CHANNEL_PROVIDER,
       // CHANNELUNCONF1110: the provider whose token is missing (the session then runs without its channel), or null.
       // The launch rule itself (main-channel-configured.ts), so the banner goes the moment a token is saved.
-      mainChannelUnconfigured: mainChannelUnconfigured(CHANNEL_PROVIDER) ? CHANNEL_PROVIDER : null,
+      mainChannelUnconfigured: unconfiguredProvider,
+      // GINSTALLNAME1229: without that token the main agent may still be on Gromzo ('ok' | 'down' | 'off'); null when
+      // the token is there, so every other install makes no mxd or tmux call for it.
+      mainGromzo: unconfiguredProvider ? await mainGromzoReach() : null,
       // Resolved through the settings overrides layer so the UI hot-reloads.
       kanbanAging: {
         warnH: getEffectiveSettingValue('KANBAN_AGING_WARN_H'),

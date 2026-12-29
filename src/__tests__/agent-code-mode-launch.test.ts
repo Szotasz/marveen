@@ -263,7 +263,7 @@ describe('the watchdog marker (CODEMODEFOLLOW1119)', () => {
   it('the watchdog relaunch line carries the piece before cd, and the relaunch never resumes', () => {
     expect(WD_SRC).toContain('CODE_MODE_ENV="$(agent_code_mode_env "$AGENT_ID" "$AGENT_DIR")"')
     const cmd = WD_SRC.split('\n').find((l) => l.trimStart().startsWith('CMD="'))!
-    expect(cmd).toContain('${CODE_MODE_ENV}cd \\"$AGENT_DIR\\"')
+    expect(cmd).toContain('${CODE_MODE_ENV}${TOKEN_ENV}cd \\"$AGENT_DIR\\"')
     expect(WD_SRC).not.toContain('--continue')
   })
 })

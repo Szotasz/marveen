@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { taskRecipe } from './helpers/task-recipe.js'
 
 // DREAMRECUR30D1217: every other bucket reads a 24h window, so a failure
 // pattern recurring for weeks was structurally invisible. Bucket 0 must read
@@ -10,8 +11,8 @@ import { fileURLToPath } from 'node:url'
 // write gates), and the morning briefing must carry its section.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = (...p: string[]) => readFileSync(join(ROOT, ...p), 'utf-8')
-const HU = read('scheduled-tasks', 'dream-engine', 'SKILL.md')
-const EN = read('i18n', 'en', 'scheduled-tasks', 'dream-engine', 'SKILL.md')
+const HU = taskRecipe(join(ROOT, 'scheduled-tasks', 'dream-engine'))
+const EN = taskRecipe(join(ROOT, 'i18n', 'en', 'scheduled-tasks', 'dream-engine'))
 const BRIEF_HU = read('scheduled-tasks', 'reggeli-napindito', 'SKILL.md')
 const BRIEF_EN = read('i18n', 'en', 'scheduled-tasks', 'reggeli-napindito', 'SKILL.md')
 

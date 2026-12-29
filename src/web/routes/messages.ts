@@ -34,6 +34,7 @@ import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federa
 import { decidePriority, parsePriorityField, decidePairBudget, pairBudgetLimit, pairBudgetWindowHours } from '../message-priority.js'
 import { rankedSenders } from '../../delivery-order.js'
 import { validateAffectsCurrentWork } from '../unblocks-interrupt.js'
+import { claimedAgentOf } from '../vault-acl.js'
 import type { RouteContext } from './types.js'
 
 // A VOICE_CHANNEL_ID that is not a usable agent id was replaced by the default in
@@ -933,6 +934,12 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
     if (ok) {
       const done = getAgentMessage(id)
+      // AGENTTOKALLOW1224: on the shared token the caller's name is only a claim, so a close by someone other than the
+      // recipient is logged, not refused. An own token closes only its own messages (closeMessageAsRecipient above).
+      const claimed = claimedAgentOf(ctx.auth)
+      if (done && claimed && claimed !== done.to_agent) {
+        logger.warn({ event: 'message-close-mismatch', id, claimed, to_agent: done.to_agent }, 'message closed by a caller that is not its recipient')
+      }
       // Close the OTel span now that the message has a terminal status.
       if (done?.trace_id && done?.span_id) {
         closeOtelSpan(done.trace_id, done.span_id, Date.now(), newStatus === 'done' ? 'ok' : 'error')

@@ -685,7 +685,7 @@ describe('/model back and /model effort', () => {
     expect(d.sent).toEqual(['/effort high'])
     const bad = await setEffort('turbo', d)
     expect(bad.ok).toBe(false)
-    expect(bad.text).toMatch(/low\|medium\|high\|max/)
+    expect(bad.text).toMatch(/low\|medium\|high\|xhigh\|max/)
     expect(d.sent).toHaveLength(1)
   })
 

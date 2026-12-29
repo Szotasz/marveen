@@ -24,7 +24,7 @@ describe('Run now: runner exports an immediate-fire entry point', () => {
     expect(body).toMatch(/attemptFireTask\(/)
     // ...and queues delivery for both an auto-started ('starting') and a busy
     // session, WITHOUT consulting task.skipIfBusy (that's a cron-cadence knob).
-    expect(body).toMatch(/insertPendingTaskRetryIfNew/)
+    expect(body).toMatch(/queueRetry/)
     expect(body).not.toMatch(/task\.skipIfBusy/)
   })
 })

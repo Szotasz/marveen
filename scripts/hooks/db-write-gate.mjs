@@ -7,13 +7,14 @@
 //      TRIGGER|INDEX ... ON) on a security table of the dashboard database
 //      (SECURITY_TABLES in self-pace-gate.mjs: approvals, approval_events,
 //      auth_sessions, colleague_sessions, dashboard_users, device_keys, vault_ssh_keys, support_consents, support_password_state,
-//      custom_commands, inbound_sig_log), whatever
+//      custom_commands, inbound_sig_log, vault_web_logins), whatever
 //      program runs it: sqlite3, python -c, node -e, a heredoc, a pipe. Also
 //      PRAGMA writable_schema and any write on sqlite_master / sqlite_schema
 //      (and the temp aliases): through them a table is renamed, written under
 //      the new name and renamed back without its name ever being spelled.
 //   2. A FILE-level write of the database (store/claudeclaw.db and its -wal,
-//      -shm, -journal): a redirect onto it, cp/mv/tee/dd/rm/ln/... naming it, a
+//      -shm, -journal): a redirect onto it, cp/mv/tee/dd/rm/ln/... naming it, an
+//      output option of git/sort/curl/wget/base64 that names it (a wrapper such as timeout, nice or env is looked through), a
 //      sqlite3 dot-command that replaces or runs files, a native Write/Edit.
 //   3. A write of this gate's own wiring and of the autonomy levels, in THIS
 //      INSTALL: .claude/settings.json, .claude/settings.local.json,
@@ -62,15 +63,22 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import {
-  altReadings,
+  bothCaseReadings,
+  caseTracker,
   commandName,
   cwdAfterSegment,
+  namesReadFromPipe,
+  namesSetInPassing,
   substituteDefiniteCommand,
   dataResidue,
   definiteAssignments,
+  everyReading,
   expandBraces,
   expandHome,
   globMatchesName,
+  heredocEndRx,
+  heredocReadings,
+  heredocTagEnds,
   isReadOnlyFsCommand,
   laterRuns,
   maskInertLiterals,
@@ -79,6 +87,7 @@ import {
   nameForms,
   normalizePathSegments,
   pathKey,
+  pipesPastAssignments,
   protectedSplit,
   sameKey,
   scheduleSurfaceDeny,
@@ -87,6 +96,8 @@ import {
   shellWords,
   splitSegments,
   underKey,
+  usesName,
+  withoutNameSets,
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
@@ -162,11 +173,14 @@ const CONFIG_INSTRUCTION_SURFACES = [{ sub: '.claude-config/CLAUDE.md' },
   ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude-config/${d}`, dir: true }))]
 const HOME_INSTRUCTION_SURFACES = [{ sub: '.claude/CLAUDE.md' },
   ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude/${d}`, dir: true }))]
+// The operator's shared rules (#3790, CLAUDEMD_SHARED_RULES): copied into the CLAUDE.md of every agent that has its
+// markers, so an instruction surface too, but only the one file in the install root is ever read.
+const ROOT_INSTRUCTION_SURFACES = [...INSTRUCTION_SURFACES, { sub: 'SHARED_RULES.md' }]
 // A file entry (no leading dot, so a bare `*` matches it) is free for a quoted bare glob (classifyWord)
 const withDir = (s) => (s.dir ? { dir: true } : { quotedGlobFree: true })
 function instructionSurfaceTargets() {
   return [
-    ...INSTRUCTION_SURFACES.map((s) => ({ rel: s.sub, ...withDir(s) })),
+    ...ROOT_INSTRUCTION_SURFACES.map((s) => ({ rel: s.sub, ...withDir(s) })),
     ...HOME_INSTRUCTION_SURFACES.map((s) => ({ home: s.sub, ...withDir(s) })),
     ...[...INSTRUCTION_SURFACES, ...CONFIG_INSTRUCTION_SURFACES].map((s) => ({ rel: `agents/*/${s.sub}`, pattern: true, notCaller: true, ...withDir(s) })),
   ]
@@ -336,6 +350,12 @@ export const PROTECTED_INSTALL_PATHS = [
   // GSHAREDFOLDERGATE1219 (Dani 47451 (a), 47484): the Drive folders a file may be placed in without an approval
   // (calendar-invite-gate.py read_allowed_folders). Owner-written only: no agent, tool or script writes it.
   { rel: 'store/drive-allowed-folders.json' },
+  // DRIVELISTGZ1221: the local folders a PDF may be uploaded from without an approval (calendar-invite-gate.py
+  // read_upload_sources). Written by the server on the owner's Gromzo approval, or by the owner: no agent, tool or script.
+  { rel: 'store/drive-upload-sources.json' },
+  // GSECRETLOCALLIST1220: this machine's own secret folders no uploader may read from (localSecretDirs below). A row
+  // removed or changed would let one out. Written by the server or by the owner: no agent, tool or script.
+  { rel: 'store/upload-secret-folders.json' },
   // GHCOMMENTMALWARE1220: the download-exec-gate's ledger (what a foreign download wrote, written by the gate only: an
   // emptied ledger lets a downloaded file run) and the owner's list of extra GitHub owners and packages (owner-written).
   { rel: 'store/download-ledger.jsonl' },
@@ -740,7 +760,16 @@ export function workerConfigEntries(root) {
 }
 
 const targetCache = new Map()
+// GATESPEED1222: the worker lives for one decision and reads the protected list once. Every word asked for it again (each
+// time a stat of some fifty files), so a 2500-character command took 5 s of CPU and was refused for running out of time.
+let decisionTargets = null
 export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir = null, configDir = null) {
+  if (!decisionTargets) return readInstallTargets(root, subAgent, projectDir, configDir)
+  const k = JSON.stringify([root, subAgent, projectDir, configDir])
+  if (!decisionTargets.has(k)) decisionTargets.set(k, readInstallTargets(root, subAgent, projectDir, configDir))
+  return decisionTargets.get(k)
+}
+function readInstallTargets(root, subAgent, projectDir, configDir) {
   const k = resolve(root)
   const dyn = subAgent ? dynamicSources(k) : null
   // MAINEXTRAHOOKS1123 (a): the main agent's list carries the extras pair unless the owner's switch is on
@@ -776,7 +805,7 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
   // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
-  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json',
+  'email-signature', 'calendar-invite-allowlist.json', 'drive-allowed-folders.json', 'drive-upload-sources.json', 'upload-secret-folders.json',
   // GHCOMMENTMALWARE1220: the download ledger and the owner's download list, from their parent (`cd store && rm download-ledger.jsonl`)
   'download-ledger.jsonl', 'download-allowed.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
@@ -845,6 +874,9 @@ export function unquotedForQualifier(cmd) {
 }
 const namesDotglob = (cmd, reShell) => DOTGLOB_OPTION_RX.test(cmd.replace(/_/g, ''))
   || ZSH_DOT_QUALIFIER_RX.test(reShell ? cmd : unquotedForQualifier(cmd))
+// zsh's GLOB_STAR_SHORT: a segment that starts with `**` and goes on (or ends the word) is read as `**/*` and the rest
+const namesStarShort = (cmd) => /globstarshort/i.test(cmd.replace(/_/g, ''))
+const starShortWord = (w) => w.replace(/(^|\/)\*{2,}(?![*/])/g, '$1**/*')
 
 // Does a shell segment hold an UNQUOTED bare-glob word (`*`, `?`, `./*`)? The text outside '...' and "..." spans (a
 // backslash inside double quotes escapes the next character) is split into words; backslashes outside quotes are
@@ -860,7 +892,7 @@ export function unquotedBareGlob(text) {
     if (c === "'" || c === '"') { q = c; out += ' '; continue }
     out += c
   }
-  const plain = (q === null ? out : src).replace(/\\/g, '')
+  const plain = (q === null ? out : src).replace(/\u0000[^\u0000]*\u0000/g, '').replace(/\\/g, '')
   return plain.split(/[\s;&|<>()`=,{}]+/).some((w) => /^(?:\.\/)*[*?]+$/.test(w))
 }
 
@@ -962,15 +994,75 @@ export function scriptFileRun(words, quotedExpansions = false) {
     if (!py || !PY_SCRIPT_FLAGS.has(words[i].value)) return false
   }
   const script = i < words.length ? String(words[i].value) : ''
-  return script !== '' && !/[*?[{$]/.test(script)
+  return script !== '' && !/[*?[{$]/.test(script) && !isStdinPath(script)
 }
-// The command text the re-shell reading sees: every segment but the script-file runs above (unsplittable: the whole text).
+// SCRIPTRUN1223: `... | node /dev/stdin` runs the text of the pipe, not a file. Everything under /dev and /proc, and the names of the
+// descriptor files after a `cd /dev`.
+const isStdinPath = (script) => /^\/(?:dev|proc)\/|\/(?:stdin|\d+)$/.test(resolve('/', script))
+// SCRIPTRUN1223: `bash x.sh ... | python3 -c '...'`: the shell runs a file here too and reads none of the command's text as code. A shell
+// script may expand an argument again, source a file or run its stdin, so reShellText asks more of it than of python and node.
+const SHELL_FILE_NAMES = new Set(['bash', 'sh', 'zsh', 'dash'])
+function shellFileRun(words) {
+  const script = words[1]?.value ?? ''
+  return SHELL_FILE_NAMES.has(commandName(words)) && /^[^-+]/.test(script) && !isStdinPath(script)
+}
+// The script a segment runs from a file, also behind a wrapper (`timeout 80 python3 x.py`), or null. An assignment, an `env -S` text and an
+// `env -C` directory keep the segment strict, and so does a shell script unless [shellToo].
+function fileRunScript(words, shellToo) {
+  if (!words || words.some((w) => w.dollar || w.value.includes('$'))) return null
+  const { rest, assigns, splits, chdirs } = unwrapRun(words)
+  if (assigns.length || splits.length || chdirs.length || !(scriptFileRun(rest) || (shellToo && shellFileRun(rest)))) return null
+  return basename(rest.slice(1).find((w) => !w.value.startsWith('-')).value)
+}
+// Can this segment put the command's text into a file? All but a `cd` or a plain reader without a redirect and inline python that opens nothing
+// (a sqlite connect creates its file).
+function mayWriteFile(seg) {
+  const words = shellWords(seg.own)
+  if (!words?.length || seg.bodies?.length || words.redirects.some((r) => r.value !== '/dev/null')) return true
+  const name = commandName(words)
+  return !(READERS.has(name) || isReadOnlyFsCommand(words, name) || (SCRIPT_PY_RX.test(name) && !scriptFileRun(words) && !/open|connect/i.test(seg.own)))
+}
+// The command text the re-shell reading sees: every segment but the script-file runs above (unsplittable: the whole text). The whole is
+// read when the text a script runs may be this command's own: a python or node script the rest names, when the rest also holds a sign of a
+// shell call (`printf '...child_process...' > t.js; node t.js`), or a start-up variable (BASH_ENV). A shell script is left out only when
+// no script in the command gets a glob or a pipe and nothing else in it can write a file.
 export function reShellText(cmd, root = INSTALL_ROOT) {
   const segs = shellSegments(cmd, { surface: 'security', projectRoot: root })
   if (!segs) return cmd
-  const kept = segs.filter((seg) => (seg.bodies?.length ?? 0) > 0 || !scriptFileRun(shellWords(seg.own)))
-  if (kept.length === segs.length) return cmd
-  return kept.map((seg) => [seg.own, ...(seg.bodies ?? [])].join('\n')).join('\n')
+  const run = (seg, shellToo) => (seg.bodies?.length ? null : fileRunScript(shellWords(seg.own), shellToo))
+  const fed = (k) => /^\|&?$/.test(segs[k - 1]?.sep ?? '')
+  const quiet = segs.every((seg, k) => (run(seg, true) && !fed(k) && !/[*?[{]/.test(seg.own)) || !mayWriteFile(seg))
+  const scripts = segs.map((seg) => run(seg, quiet))
+  if (!scripts.some(Boolean)) return cmd
+  const kept = segs.filter((_, k) => !scripts[k]).map((seg) => [seg.own, ...(seg.bodies ?? [])].join('\n')).join('\n')
+  const plain = kept.replace(/['"\\]/g, '')
+  const callsShell = SHELL_CALL_RX.test(kept) || HIDDEN_CALL_RX.test(kept) || PROCESS_REF_RX.test(kept.replace(/-os\b/g, '')) // `10-os` is a Hungarian suffix
+  return (callsShell && scripts.some((name) => name && plain.includes(name))) || plain.split(/\W+/).some((w) => STARTUP_VARS.has(w)) ? cmd : kept
+}
+
+// GATENARROW1222: one shell anywhere made the whole command strict: the `.*` of a `sed -i` on a note was a glob because of
+// the `bash scripts/x.sh note.txt` beside it. A quoted glob gets from one pipeline into the shell of another only through
+// something that carries it: a variable, a function, a loop, a file, code on stdin. So a command is read pipeline by
+// pipeline only when EVERY segment is one of these: a plain reader; `sed -i` with substitutions and deletes (no `e`, no
+// `w`) on a .md or .txt; a shell, python or node on a script file, fed by nothing. Returns the last kind's indexes (their
+// own pipeline stays strict, and what follows in it only reads), or null: the whole command is read as before.
+const SED_EDIT_RX = /^(?:\s*(?:(?:\d+|\$|\/(?:[^/\\]|\\.)*\/)\s*)?(?:d|s([^\w\s\\])(?:(?!\1)[^\\]|\\[\s\S])*\1(?:(?!\1)[^\\]|\\[\s\S])*\1[gpIi\d]*)\s*(?:;|$))+$/
+function scriptRunsApart(segs) {
+  const runs = new Set()
+  for (const [i, seg] of segs.entries()) {
+    const words = shellWords(seg.own)
+    if (!words?.length || seg.bodies.length || words.redirects.some((r) => r.value !== '/dev/null')) return null
+    const name = commandName(words)
+    if (READERS.has(name) || isReadOnlyFsCommand(words, name)) continue
+    const [, first, script] = words.map((w) => w.value)
+    if (words.some((w) => w.dollar || w.dqDollar)) return null
+    if (name === 'sed' && first === '-i' && SED_EDIT_RX.test(script ?? '') && words.length > 3
+      && words.slice(3).every((w) => /^[^-*?[\]~$][^*?[\]~$]*\.(?:md|txt)$/.test(w.value))) continue
+    if (!(SHELL_RUNNERS.has(name) || SCRIPT_PY_RX.test(name) || SCRIPT_NODE_RX.test(name)) || !/^[^-*?[\]~$][^*?[\]~$]*\.(?:sh|py|m?js)$/.test(first ?? '')
+      || seg.own.includes('<') || (i > 0 && /^\|&?$/.test(segs[i - 1].sep))) return null
+    runs.add(i)
+  }
+  return runs
 }
 
 // INSTRFILES1104 A: the text a glob reading sees when no program in the command re-runs text as shell code
@@ -1199,19 +1291,30 @@ function tmuxTargetsBlankedOnce(text, depth) {
 }
 // B1: the command gives `tmux` no other meaning (a function, alias or hash entry named tmux, or a PATH set)
 const TMUX_REDEF_RX =/(?:^|[\s;&|(])(?:function\s+tmux(?=[\s({])|tmux\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?tmux['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?tmux(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
+// GATEFALSEDENY1224: a `file:` address is one word. Its path runs to the first `?`, `#` or zero byte (`%00`), behind an empty host or
+// `localhost`, and holds no pattern. The paths are read beside the other words of the text, never in place of one.
+const FILE_ADDRESS_RX = /file:(?:\/\/(?:localhost)?(?=\/))?([^\s;&|<>()'"`?#\u0000]+)/gi
+const fileAddressPaths = (variant) => [...variant.matchAll(FILE_ADDRESS_RX)].map((m) => literalWords(m[1].split('%00')[0])).filter(Boolean)
 function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
   // `$CLAUDE_CONFIG_DIR/settings.json` is read as that path, not as an unresolved word (it passed before: #2494's gap)
+  // GATEKDOC1222: the pattern of `${X% *}` or `${X#* }` cuts X's value and names no file, so it is read as `${X}`: split at its
+  // space, its `*` was a glob of its own. A pattern with a slash, a quote or an expansion keeps the earlier reading.
   const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
+    .replace(/(\$\{[A-Za-z_]\w*)(?:%%?|##?)[^\n{}$`'"\\/]*\}/g, '$1}')
+    // DLGATEHOLES1223: a default or an alternative (`${X:-<path>}`, `${X+<path>}`) is read as `${X:=<path>}` is: the sign
+    // would stay on the path as its first letter
+    .replace(/(\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:?)[-+]/g, '$1=')
   // DBGATEEXPR1212: a command substitution (`$(` or a backtick) leaves CUT_SUBST on the word the split below ends
   // there, so that word still shows an expansion (a `$` alone, such as a regex's end anchor, does not). Only an OPENING
   // backtick marks: the word before a closing one is inside the substitution (`tee *` there stays a glob word)
   let tick = 0
   const marked = src.replace(/\\`|\$\(|`/g, (m) => m === '\\`' ? m : m === '`' && tick++ % 2 === 1 ? m : CUT_SUBST + m.slice(-1))
   for (const v of scheduleSurfaceVariants(marked)) {
-    for (const t of v.split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
+    for (const t of v.replace(/\}\/[^\s'"`]*/g, oneLevel).split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
+    for (const t of fileAddressPaths(v)) out.add(t)
   }
   // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
   // (`$S/$(true)name`, `"$S"/"$X"name`): a substitution is one opaque expansion, a quote or a backslash ends a `$NAME`
@@ -1329,6 +1432,32 @@ function exprMayName(w, ctx, list) {
   return false
 }
 
+// GATEKDOC1222: a `**` (`***`) segment before another one stands for any number of directories, none too (zsh, bash's
+// globstar, python's recursive glob); a word whose only `**` is its last segment is read as before: one level, like `*`.
+// Where such a word W lands on a target of n segments: 'exact', 'under', 'ancestor' or null. fits(seg, i): does the word's
+// segment match the target's i-th one; at: how many of the target's segments the word may have covered so far.
+const ANY_DEPTH_RX = /^\*{2,3}$/
+// What is left of `$X/**/f` or `${X}/**/f` without its expansion (`/**/f`) starts nowhere known, so there a `**` stays one
+// level; a protected path's own tail after the expansion is read by classifyWord's tail rule.
+const oneLevel = (s) => s.replace(/\*{2,3}(?=\/)/g, '*')
+function anyDepthRel(W, n, fits) {
+  let at = new Set([0])
+  let under = false
+  for (const seg of W) {
+    if (at.has(n)) under = true
+    const next = new Set()
+    for (const i of at) {
+      if (ANY_DEPTH_RX.test(seg)) {
+        next.add(i)
+        for (let j = i; j < n && fits('*', j); j++) next.add(j + 1)
+      } else if (i < n && fits(seg, i)) next.add(i + 1)
+    }
+    at = next
+  }
+  if (at.has(n)) return 'exact'
+  return under ? 'under' : at.size ? 'ancestor' : null
+}
+
 // Where a word lands relative to the protected paths: 'exact' (the path
 // itself), 'under' (inside a protected directory), 'ancestor' (a directory at
 // or below the install root that contains a protected path), or null.
@@ -1336,7 +1465,14 @@ function exprMayName(w, ctx, list) {
 // path's tail (`$WT/.claude/settings.json`): read as that path (fail closed).
 // why (optional, DBGATEEXPR1212): set to { expr: true } when only exprMayName made the word unresolved (the deny text then
 // leads with the fix: write the path without the expansion).
+// DLGATEHOLES1223: `${n:-A}`, `${n:=A}`, `${n+A}`: the word may be A, with what stands around it
+const OPERAND_RX = /\$\{(?:\([^()]{0,80}\))?[=~^#]*\w+(?:\[[^\]]{0,80}\])?:{0,2}[-+=]([^{}]*)\}/g
 export function classifyWord(word, ctx, why) {
+  const given = String(word).replace(OPERAND_RX, '$1')
+  if (given !== String(word)) {
+    const c = classifyWord(given, ctx, why)
+    if (c && c !== 'ancestor') return c
+  }
   const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
@@ -1352,6 +1488,13 @@ export function classifyWord(word, ctx, why) {
       const c = classifyWord(w.slice(0, cut), ctx, why)
       if (c === 'ancestor') cutAncestor = c
       else if (c) return c
+    }
+    // GATEOLDGAPS1222: a command substitution may print nothing, and what is left of its word is then a path of its own, read
+    // as with a backtick, which the split cuts there. One left with a `/` in front stays as it is (`$(mktemp -d)/*`).
+    const left = w.replace(/\u0000[^\u0000]*\u0000/g, '')
+    if (left !== w && /^[^/]/.test(left)) {
+      const c = classifyWord(left, ctx, why)
+      if (c) return c
     }
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
@@ -1374,7 +1517,7 @@ export function classifyWord(word, ctx, why) {
       }
     }
     if (named(plain) && !UNRESOLVED_RX.test(plain) && !plain.includes(CUT_SUBST)) {
-      const c = classifyWord(plain, ctx)
+      const c = classifyWord(oneLevel(plain), ctx)
       if (c === 'exact' || c === 'under') {
         if (why) why.expr = true
         return 'unresolved'
@@ -1386,10 +1529,11 @@ export function classifyWord(word, ctx, why) {
     const exps = /[{}]/.test(w) ? expandBraces(w, 1024) : [w]
     if (!exps) return 'unresolved' // too many expansions to prove harmless
     let best = null
-    for (const e of exps) {
+    for (const e of ctx.starShort === true ? exps.map(starShortWord) : exps) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
       const W = normalizePathSegments(abs)
+      const anyDepth = W.slice(0, -1).some((seg) => ANY_DEPTH_RX.test(seg))
       // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
       // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from
@@ -1406,10 +1550,15 @@ export function classifyWord(word, ctx, why) {
           const n = Math.min(W.length, T.length)
           let ok = true
           const dotRule = ctx.shellGlob === true && ctx.dotglob !== true
-          for (let i = 0; i < n && ok; i++) {
-            ok = T[i] === '*' && t.pattern ? W[i] !== ''
-              : nameForms(W[i]).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          const fits = (seg, i) => T[i] === '*' && t.pattern ? seg !== ''
+            : nameForms(seg).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          if (anyDepth) {
+            const r = anyDepthRel(W, T.length, fits)
+            if (r === 'exact' || (r === 'under' && t.dir)) return r
+            if (r === 'ancestor' && !t.pattern) best = r
+            continue
           }
+          for (let i = 0; i < n && ok; i++) ok = fits(W[i], i)
           if (!ok) continue
           if (W.length === T.length) return 'exact'
           if (W.length > T.length) { if (t.dir) return 'under'; continue }
@@ -1442,13 +1591,93 @@ export function classifyWord(word, ctx, why) {
   return best
 }
 
+// ENVRELAXHEREDOC1221: stars the shell never reads as a file pattern. The times sign of an arithmetic `$((a * b))`,
+// between two operands. Beside an inner command only when that is a plain one (`$(date +%s)`): one line of words, no
+// `case`. With any other the whole expression is left as it is, so no pair of brackets is guessed from a command's text.
+// An inner `$((` is arithmetic only when its two closing brackets stand together; apart, it is a command in a subshell...
+const ARITH_RX = /(?<!\\)\$\(\((?:[^()'"`;&|<>\\]|\((?:[^()'"`;&|<>\\]|\([^()'"`;&|<>\\]*\))*\))*\)\)/g
+const TIMES_RX = /(?<=[\w)}][ \t]*)\*{1,2}(?=[ \t]*[\w$(])/g
+const PLAIN_SUB_RX = /\$\((?!\()(?![^)]*\bcase\b)[\w +%./:=,-]*\)/g
+function withoutTimesSigns(text) {
+  const s = String(text)
+  if (!s.includes('$((') || !s.includes('*')) return s
+  return s.replace(ARITH_RX, (m) => {
+    const masked = m.replace(PLAIN_SUB_RX, (x) => 'X'.repeat(x.length)) // as long as they are, so the places stay the same
+    if (/\$\{\s/.test(masked)) return m
+    for (const { index } of masked.matchAll(/\$\(/g)) {
+      let j = index + 2, depth = 0
+      if (masked[j] !== '(') return m
+      do depth += masked[j] === '(' ? 1 : masked[j] === ')' ? -1 : 0; while (++j < masked.length && depth > 0)
+      if (masked[j] !== ')') return m
+    }
+    let out = m
+    for (const x of masked.matchAll(TIMES_RX)) out = out.slice(0, x.index) + ' '.repeat(x[0].length) + out.slice(x.index + x[0].length)
+    return out
+  })
+}
+// ...and the pattern of a case arm (`*) cmd`, `*"a b"*|c*) cmd`): it is matched against the word, never against the files.
+// What the arm runs is read as before. A pattern or a case word with a substitution in it is left alone: that runs.
+const RUNS_INSIDE_RX = /`|[$<>]\(/
+const CASE_LEAD_RX = /^\s*(?:(?:do|then|else|\{)\s+)*case(?=\s)/
+// where the arm's pattern begins in a segment (after `case WORD in`, or at its start), or -1
+function armPatternStart(own) {
+  const lead = CASE_LEAD_RX.exec(own)
+  if (!lead) return 0
+  const m = /^\s+((?:"[^"\\]*"|'[^']*'|[^\s"'\\])+)\s+in(?=\s)/.exec(own.slice(lead[0].length))
+  return m && !RUNS_INSIDE_RX.test(m[1]) ? lead[0].length + m[0].length : -1
+}
+// one whole pattern, as it stands between two `|`
+const ARM_ALTERNATIVE_RX = /^\s*\(?\s*(?:"[^"\\]*"|'[^']*'|[^\s"'\\();&<>`])+\s*$/
+// the segment ends at a `|` of an arm's pattern: only patterns follow, up to the one that the arm's `)` ends
+function endsInArmPattern(segs, i) {
+  const start = armPatternStart(segs[i].own)
+  if (start < 0 || !ARM_ALTERNATIVE_RX.test(segs[i].own.slice(start))) return false
+  for (let j = i; segs[j].sep === '|' && j + 1 < segs.length; j++) {
+    if (caseArmHeadEnd(segs[j + 1].own) >= 0) return true
+    if (!ARM_ALTERNATIVE_RX.test(segs[j + 1].own)) return false
+  }
+  return false
+}
+// `(x*) ...` after a plain `;` or a line end can be a subshell as well as an arm; after `;;` it is an arm
+const maybeSubshell = (segs, i) => /^\s*\(/.test(segs[i].own) && segs[i - 1]?.sep !== ';;'
+function withoutArmPattern(own, alternative) {
+  const start = armPatternStart(own)
+  if (start < 0) return own
+  const rest = own.slice(start)
+  const end = alternative ? rest.length : caseArmHeadEnd(rest)
+  if (end < 0 || RUNS_INSIDE_RX.test(rest.slice(0, end))) return own
+  return own.slice(0, start) + ' '.repeat(end) + rest.slice(end)
+}
+
+// ...and the quoted pattern of a grep: the shell expands nothing in it, and grep neither runs nor prints it. Only the pattern:
+// a file name, a --label or a wrong option value can come out of grep and be run by what reads it, so only options known
+// to take no value (or a number) may stand before it, and -e right before it. Not where the name grep may be another
+// program, or where the shell hands the last argument on.
+const GREP_PATTERN_RX = /^(\s*(?:\/usr\/bin\/)?[ef]?grep\s+(?:-(?:[EFGPivwxclLnoqshHrRabIUzZy]+|[EFGPivwxclLnoqshHrRabIUzZy]*[ABCm]\s*\d+)\s+)*(?:-[EFGPivwxclLnoqshHrRabIUzZy]*e\s+|--\s+)?)('[^']*'|"(?:[^"\\$`]|\\.|\$(?![({\w]))*")(?=[\s)]|$)/
+const GREP_REPLACED_RX = /grep['"\\]*\s*\(\s*\)|\b(?:functions|g?aliases)\s*(?:\[|\+?=)|\bfunction\b|\balias\b|\$\{?_(?!\w)|\bBASH_COMMAND\b|\b(?:fc|history)\b|!\$/
+// GATEOLDGAPS1222: a reading program's name that the command itself gives to a function or an alias may run what it is handed
+const NAME_TABLE_RX = /\b(?:functions|g?aliases)\s*(?:\[|\+?=)/
+const redefinesName = (cmd, name) => NAME_TABLE_RX.test(cmd)
+  || new RegExp(String.raw`(?:^|[\s;&|({])(?:function\s+${escapeRx(name)}(?=[\s({])|${escapeRx(name)}\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?${escapeRx(name)}['"]?=`).test(cmd)
+const withoutGrepPattern = (own) => own.replace(GREP_PATTERN_RX, (_m, head, pattern) => head + pattern.replace(GLOB_CHARS_G, '_'))
+
 function hitsIn(text, ctx) {
   const hits = []
-  for (const w of pathWords(ctx.tmuxPlain === true ? tmuxTargetsBlanked(text) : text, ctx)) {
+  const plain = withoutTimesSigns(text)
+  for (const w of pathWords(ctx.tmuxPlain === true ? tmuxTargetsBlanked(plain) : plain, ctx)) {
     if (!isCandidate(w, ctx)) continue
     const why = {}
     const c = classifyWord(w, ctx, why)
     if (c) hits.push({ word: w.split(CUT_SUBST).join('$').replace(/\u0000[^\u0000]*\u0000/g, '$(...)'), kind: c, ...(why.expr ? { expr: true } : {}) })
+    // a value written onto its short option, alone or in a cluster (`sort -uo<path>`): the letters are not told apart, so
+    // every split counts, and only a path that is itself protected. No file name is longer than 255 bytes, so a value that
+    // starts with more letters names none
+    const glued = /^-[A-Za-z]+/.exec(w)
+    for (let k = Math.max(2, (glued?.[0].length ?? 0) - 255); glued && k <= glued[0].length && k < w.length; k++) {
+      const v = w.slice(k)
+      const kind = isCandidate(v, ctx) ? classifyWord(v, ctx) : null
+      if (kind === 'exact' || kind === 'under') { hits.push({ word: v, kind }); break }
+    }
   }
   return hits
 }
@@ -1512,6 +1741,54 @@ function shellRunsOnly(segs, k, targets, text) {
   return seen
 }
 
+// GATEKDOC1222: the text of a written script that only a python, node, perl, ruby or php runs, without the marks of the block
+// comments in it: an opener (`/*`, `/**`) before a space, a tab or the end of its line, its closer, and
+// the `*` that starts a line between them. A script that edits Kotlin, Java, JS or CSS holds them, and none is a path there.
+// Such a script often quotes a part of a comment, so an opener with no closer counts too when its next line goes on with ` * `
+// (only those lines are read as its own). What the comment says is still read, and so is an opener with anything else right
+// behind it, a closer that goes on, and every text a shell may run.
+const COMMENT_OPEN_RX = /(?<![^\s'"`(,;])\/\*{1,2}(?=[ \t\n])/g
+const COMMENT_STAR_RX = /^[ \t]*\*(?=\s|$)/gm
+const COMMENT_LINES_RX = /(?:[ \t]*\n[ \t]*\*[ \t][^\n]*)+/y
+const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
+function withoutCommentMarks(text, segs, k, targets) {
+  let seen = false
+  for (const s of segs.slice(k + 1)) {
+    if (!targets.some((t) => [s.own, ...s.bodies].join('\n').includes(t))) continue
+    const words = shellWords(s.own)
+    const script = words?.slice(1).find((w) => !w.value.startsWith('-'))
+    if (!words?.length || s.bodies.length || !CODE_INTERPRETER_RX.test(words[0].value) || !script || !targets.includes(script.value)) return text
+    seen = true
+  }
+  if (!seen) return text
+  const marks = [] // [start, end) of each mark, in order within a comment
+  let done = 0 // the star lines before it are read
+  const last = text.lastIndexOf('*/')
+  for (const m of text.matchAll(COMMENT_OPEN_RX)) {
+    const body = m.index + m[0].length
+    let end = done > body ? done : body <= last ? text.indexOf('*/', body) : -1
+    const closed = end >= 0
+    if (!closed) {
+      COMMENT_LINES_RX.lastIndex = body
+      if (!COMMENT_LINES_RX.test(text)) continue
+      end = COMMENT_LINES_RX.lastIndex
+    }
+    marks.push([m.index, body])
+    if (done > body) continue // inside the comment just read: its stars and its closer are in
+    for (const l of text.slice(body, end).matchAll(COMMENT_STAR_RX)) marks.push([body + l.index + l[0].length - 1, body + l.index + l[0].length])
+    // the closer goes only where it stands alone too (`x*/`, `*/y` stay as they are)
+    if (closed && /\s/.test(text[end - 1]) && !/[^\s'"`),;]/.test(text[end + 2] ?? ' ')) marks.push([end, end + 2])
+    done = end
+  }
+  let out = ''
+  let from = 0
+  for (const [x, y] of marks.sort((p, q) => p[0] - q[0])) {
+    out += text.slice(from, x) + ' '
+    from = y
+  }
+  return out + text.slice(from)
+}
+
 // GATEOPENFORMS1118 (Dani, #2883 review): run forms of a file this command writes that laterRuns alone does not see.
 // The file is run
 //   (a) through a copy under another name: cp/mv/ln/install/rsync/ditto with the file as a source, or a text tool
@@ -1536,6 +1813,50 @@ const RUN_WRAPPERS = {
   ionice: ['-c', '--class', '-n', '--classdata'], caffeinate: ['-t', '-w'],
   env: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'],
 }
+// DLGATEHOLES1223: the wrappers only behindWrapper takes off (unwrapRun's other callers read them as programs of their own),
+// each with the options whose value is a word of its own. BSD and GNU options stand together; doas, chronic, gtime and the
+// GNU options of script and xargs were not on the machine the rest was measured on. The list must be complete: a missing
+// option's joined value may be read as a cluster (`env -Pbinu cp`: -u would take cp).
+const DB_ENV = [...RUN_WRAPPERS.env, '-P', '-a', '--argv0']
+const DB_WRAPPERS = {
+  __proto__: null, ...RUN_WRAPPERS, env: DB_ENV, sudo: [...RUN_WRAPPERS.sudo, '-R', '--chroot'],
+  arch: ['-arch', '-d', '-e'], xcrun: ['--sdk', '-sdk', '--toolchain', '-toolchain'],
+  xargs: ['-E', '-I', '-J', '-L', '-n', '-P', '-R', '-S', '-s', '-a', '-d', '--arg-file', '--delimiter', '--max-args', '--max-procs',
+    '--max-chars', '--process-slot-var'],
+  taskpolicy: ['-d', '-g', '-c', '-t', '-l', '-S', '-m', '-j', '-P', '-p'],
+  script: ['-t', '-T', '-c', '--command', '-O', '--log-out', '-B', '--log-io', '-I', '--log-in', '--log-timing', '-E', '--echo',
+    '-m', '--logging-format', '-o', '--output-limit'],
+  doas: ['-a', '-C', '-u'], chronic: [], noglob: [], nocorrect: [], '-': [], coproc: [], repeat: [],
+  gnice: RUN_WRAPPERS.nice, gnohup: [], genv: DB_ENV, gstdbuf: RUN_WRAPPERS.stdbuf, gtime: RUN_WRAPPERS.time,
+  lockf: ['-t'], 'sandbox-exec': ['-f', '-n', '-p', '-D'],
+}
+DB_WRAPPERS.gxargs = DB_WRAPPERS.xargs
+// Wrappers whose options are not listed: the command may start at any word behind them, and any word may be a text for a
+// shell (`flock f -c 'cp a b'`, `watch 'cp a b'`)
+const OPEN_WRAPPERS = new Set(['flock', 'watch', 'chrt', 'taskset', 'chroot', 'gchroot', 'setarch', 'linux32', 'linux64', 'runuser', 'su',
+  'unbuffer', 'parallel', 'strace', 'busybox'])
+// such a text without the option it is joined to (`--command='cp a b'`, `-nc'cp a b'`), or null: it holds a blank, an operator,
+// a brace list, or a `$` that only a further shell expands
+function shellText(w) {
+  const v = w.value.replace(/^(?:--[a-z-]+=|-[A-Za-z]*?c)/, '')
+  return /[\s<>|;&]|^\{/.test(v) || (/[$`]/.test(v) && !w.dollar && !w.dqDollar) ? v : null
+}
+// a word whose every expansion is a plain variable
+const PLAIN_VARS_RX = /^(?:[^$\0]|\$\w+|\$\{\w+\})*$/
+// the options that name a file these write, the joined value captured
+const OPEN_OUT_RX = { __proto__: null, strace: /^(?:-[A-Za-z]*?o|--o[a-z]*=?)(.*)$/, parallel: /^--(?:jobl|resul)[a-z]*=?(.*)$/ }
+// GNU xargs: the value of these stands joined to them or not at all, so the next word is never theirs (`xargs -in cp`)
+const WRAPPER_JOINED = { __proto__: null, xargs: ['-e', '-i', '-l'], gxargs: ['-e', '-i', '-l'] }
+// the shell's own prefixes: `X=1` behind them is a variable still; behind any other wrapper it is the program (`nice X=1/cp`)
+const SHELL_PREFIXES = new Set(['time', 'nocorrect', 'coproc', 'repeat'])
+// every operand of these with a `=` in it is a variable, whatever its name (`env a-b=1 cp`)
+const ENV_WRAPPERS = new Set(['env', 'genv'])
+// sudo (parse_args.c, is_envar): not a word that starts with `/` or `=`, and none after `--`; those are the program
+const wrapperVariable = (name, v, ended) => v.includes('=')
+  && (name === 'sudo' ? !ended && !/^[-/=]/.test(v) : ENV_WRAPPERS.has(name) && (ended || !v.startsWith('-')))
+// the options of a wrapper that hold a command's text, and the ones that name a file the wrapper itself writes
+const WRAPPER_TEXT_RX = { __proto__: null, env: /^(?:-S|--split-string)$/, genv: /^(?:-S|--split-string)$/, script: /^(?:-c|--command)$/ }
+const WRAPPER_OUT_RX = { __proto__: null, time: /^(?:-o|--o.*)$/, gtime: /^(?:-o|--o.*)$/, script: /^(?:-[OBITt]|--log-(?:out|io|in|timing)|--t.*)$/ }
 const WRAPPER_CHDIR = { __proto__: null, env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] }
 const RESERVED_RUN_LEAD = new Set(['do', 'then', 'else', '{', '!'])
 // A variable whose value a program reads code from at start-up (a file, or code naming one).
@@ -1543,47 +1864,127 @@ const STARTUP_VARS = new Set(['BASH_ENV', 'ENV', 'ZDOTDIR', 'PROMPT_COMMAND', 'N
   'PYTHONSTARTUP', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES'])
 const DECLARERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
 const wordName = (w) => commandName([w]) || w.value.slice(w.value.lastIndexOf('/') + 1)
-export function unwrapRun(words) {
+export function unwrapRun(words, table = RUN_WRAPPERS, bsd = false) {
   let i = 0
   const assigns = []
   const chdirs = []
   const splits = []
+  const outs = []
   let wrapped = false
+  let program = false // only behindWrapper: behind a wrapper that starts its command itself, without the shell
+  // behind two of the shell's prefixes (`time time X=1/cp`, `! time X=1 cp`) bash and zsh differ on what `X=1` is: the words
+  // from it on, for the reading where it is the program
+  let prefixes = 0
+  let either = null
   for (;;) {
-    while (i < words.length && ASSIGN_RX.test(words[i].value)) {
+    while (!program && i < words.length && ASSIGN_RX.test(words[i].value)) {
+      if (prefixes > 1) either ??= words.slice(i)
       const v = words[i].value
       assigns.push({ name: v.slice(0, v.indexOf('=')), value: v.slice(v.indexOf('=') + 1) })
       i++
     }
     if (i >= words.length) break
     // a compound command's leading reserved word (`do sh f`, `then sh f`, `{ sh f`, `! sh f`) starts no program
-    if (RESERVED_RUN_LEAD.has(words[i].value)) { wrapped = true; i++; continue }
+    if (RESERVED_RUN_LEAD.has(words[i].value)) { prefixes++; wrapped = true; i++; continue }
     const name = wordName(words[i])
-    const opts = RUN_WRAPPERS[name]
+    const opts = table[name]
     if (!opts) break
     // `command -v NAME` / `command -V NAME` looks the name up and runs nothing
     if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(words[i + 1]?.value ?? '')) break
     wrapped = true
+    prefixes++
+    // only behindWrapper reads clusters, shortened long options and env's odd variable names
+    const full = table !== RUN_WRAPPERS
+    if (full && !SHELL_PREFIXES.has(words[i].value)) program = true
     i++
+    // a value-taking short option may end a cluster (`time -ao f`, `sudo -Hu x`), unless the wrapper has one-dash long options
+    const clusters = full && opts.every((o) => o.length === 2 || o.startsWith('--'))
+    const joined = WRAPPER_JOINED[name] ?? []
+    let ended = false
     while (i < words.length) {
-      const v = words[i].value
-      if (v === '--') { i++; break }
-      if (!v.startsWith('-') || v === '-') break
+      let v = words[i].value
+      if (full && wrapperVariable(name, v, ended)) { i++; continue }
+      if (ended) break
+      if (v === '--') { i++; ended = true; continue }
+      // env's own `-` is its -i; elsewhere a lone dash is zsh's, a wrapper of its own
+      if (!v.startsWith('-') || (v === '-' && !(full && ENV_WRAPPERS.has(name)))) break
+      // the env of macOS takes a dash inside a cluster for -i and knows no long option: `--unset X cp` is `-i -u nset X cp`
+      if (bsd && name === 'env') v = v.replace(/^-[-iv0]*/, (flags) => `-${flags.replaceAll('-', '')}`)
+      if (clusters && /^-[^-]./.test(v)) {
+        const at = [...v].findIndex((c, k) => k > 0 && (opts.includes(`-${c}`) || joined.includes(`-${c}`)))
+        // only option letters before it: a path there is the value of an option this table does not know
+        if (at > 1 && /^-[A-Za-z0-9]+$/.test(v.slice(0, at))) v = `-${v.slice(at)}`
+      }
       const eq = v.indexOf('=')
       const long = v.startsWith('--')
-      const flag = long && eq > 0 ? v.slice(0, eq) : !long && v.length > 2 && opts.includes(v.slice(0, 2)) ? v.slice(0, 2) : v
+      let flag = long && eq > 0 ? v.slice(0, eq) : !long && v.length > 2 && opts.includes(v.slice(0, 2)) ? v.slice(0, 2) : v
       let arg = null
       if (long && eq > 0) arg = v.slice(eq + 1)
       else if (flag !== v) arg = v.slice(2)
-      else if (opts.includes(v)) { arg = words[i + 1]?.value ?? ''; i++ }
+      // GNU programs take the start of a long option for the option (`timeout --sig KILL`)
+      if (full && long && !opts.includes(flag)) flag = opts.find((o) => o.startsWith(flag)) ?? flag
+      if (arg === null && opts.includes(flag)) { arg = words[i + 1]?.value ?? ''; i++ }
       if (arg !== null && WRAPPER_CHDIR[name]?.includes(flag)) chdirs.push(arg)
-      if (arg !== null && name === 'env' && (flag === '-S' || flag === '--split-string')) splits.push(arg)
+      // env reads the text of -S as its own arguments: options and variables may stand before the command there too
+      if (arg !== null && WRAPPER_TEXT_RX[name]?.test(flag)) splits.push(full && ENV_WRAPPERS.has(name) ? `env ${arg}` : arg)
+      if (arg !== null && WRAPPER_OUT_RX[name]?.test(flag)) outs.push(arg)
       i++
     }
-    // timeout's DURATION
-    if ((name === 'timeout' || name === 'gtimeout') && i < words.length) i++
+    // timeout's DURATION, repeat's count
+    if ((name === 'timeout' || name === 'gtimeout' || name === 'repeat') && i < words.length) i++
+    // the first operand of script is the file it writes, that of lockf the file it removes; the command stands after it
+    if ((name === 'script' || name === 'lockf') && i < words.length) outs.push(words[i++].value)
   }
-  return { rest: words.slice(i), assigns, chdirs, splits, wrapped }
+  return { rest: words.slice(i), either, assigns, chdirs, splits, outs, wrapped }
+}
+// DLGATEHOLES1223: the words of each command a wrapper or an assignment may stand before, the text of `env -S` and `script -c`
+// included (null: none), the files the wrappers themselves write (`time -o`, script's typescript), and the texts they may
+// hand to a shell. -> both readings of the words: as the GNU env takes them, and as the env of macOS does
+const behindWrapper = (words) => [false, true].flatMap((bsd) => readBehind(words, bsd))
+// more words than this behind an open wrapper are not tried one by one (the time grows with their square): a command without
+// a name stands for them, and that is denied
+const OPEN_WORDS = 200
+const UNREAD = { command: [{ value: '' }], outs: [], texts: [] }
+// a text for a shell, with the code that text hands to a further shell (`watch "sh -c 'cp a b'"`); nested deeper than the
+// gate reads: UNREAD
+function readText(text, depth = 0) {
+  const codes = shellCodeStrings(text, { strictStdin: true })
+  if (codes.length && depth >= SHELL_CODE_DEPTH) return [UNREAD]
+  return [{ command: null, outs: [], texts: [text] }, ...codes.flatMap((c) => readText(c, depth + 1))]
+}
+function readBehind(words, bsd, open = true) {
+  const { rest, either, splits, outs } = unwrapRun(words, DB_WRAPPERS, bsd)
+  if (splits.length) {
+    const inner = [...wordsOf(splits.join(' ')), ...rest]
+    return [{ command: inner, outs, texts: [] }, ...splits.flatMap((t) => readText(t)), ...readBehind(inner, bsd, open)]
+  }
+  const found = [{ command: rest.length && rest.length < words.length ? rest : null, outs, texts: [] },
+    { command: either, outs: [], texts: [] }]
+  const outRx = rest.length ? OPEN_OUT_RX[wordName(rest[0])] : undefined
+  for (let i = 1; outRx && i < rest.length; i++) {
+    const out = outRx.exec(rest[i].value)
+    if (out) outs.push(out[1] || (rest[i + 1]?.value ?? ''))
+  }
+  if (!open || !rest.length || !OPEN_WRAPPERS.has(wordName(rest[0]))) return found
+  if (rest.length > OPEN_WORDS) return [...found, UNREAD]
+  for (let i = 1; i < rest.length; i++) {
+    const text = shellText(rest[i])
+    // readText judges a text by itself. What stands outside it may reach any of its commands: the words after it
+    // (`sh -c 'rm "$1"; ls' _ f`, `parallel 'rm {}; ls' ::: f`), or a variable set before (`D=f; watch "rm $D; ls"`).
+    const after = rest.slice(i + 1)
+    const commands = text === null ? [rest.slice(i)]
+      : (shellSegments(text)?.map((s) => s.own) ?? [text]).filter((own) => after.length || own.includes('$')).map((own) => [...wordsOf(own), ...after])
+    if (text !== null) found.push(...readText(text))
+    for (const command of commands) {
+      // a path is most often an operand here (flock's lock file, the database a reader is given), so it is judged by its last
+      // part alone, `$X/db` too. Every word is tried, so a further wrapper of this kind needs no turn of its own.
+      const last = command.length ? wordName(command[0]) : ''
+      if (!last) continue
+      command[0] = { ...command[0], value: last, dollar: command[0].dollar && !PLAIN_VARS_RX.test(command[0].value) }
+      found.push({ command, outs: [], texts: [] }, ...readBehind(command, bsd, false))
+    }
+  }
+  return found
 }
 const segCommand = (rest) => (rest.length ? wordName(rest[0]) : '')
 const namesAny = (text, names) => names.some((t) => text.includes(t))
@@ -1840,8 +2241,13 @@ const WRAPPER_SHELL_RX = /^(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|\.)$/
 const RUNS_ALL_ARGS_RX = new RegExp(String.raw`(?:^|[;&|\n(]|\bthen\b|\bdo\b|\belse\b)\s*(?:(?:exec|command|nohup|builtin)\s+)*["']?\$(?:\{[@*]\}|[@*])["']?(?=\s|$|[;&|)])`, 'm')
 /** F4: the shell functions the command defines (f() { ...; } and function f { ...; }), name -> body. The segmenter
  *  splits a definition at its separators, so the bodies are read over the segments joined by line breaks. */
+let fnBodiesRead = {} // the last text and its bodies: the rules ask for the same command's many times
 function fnBodiesOf(segs) {
   const text = segs.map((x) => x.own).join('\n')
+  if (fnBodiesRead.text !== text) fnBodiesRead = { text, bodies: readFnBodies(text) }
+  return fnBodiesRead.bodies
+}
+function readFnBodies(text) {
   const out = new Map()
   // the body runs to the closing brace the segmenter leaves on a line of its own (a ${1:-x} inside holds a brace too)
   for (const m of text.matchAll(/(?:^|[;&|{(\s])(?:function\s+([A-Za-z_][\w-]*)\s*(?:\(\s*\))?|([A-Za-z_][\w-]*)\s*\(\s*\))\s*\{([\s\S]*?)\n\s*\}(?=\s*(?:\n|$))/g)) out.set(m[1] ?? m[2], m[3])
@@ -1867,6 +2273,18 @@ function fnBodiesOf(segs) {
   }
   return expanded
 }
+// GATEFALSEDENY1224: the two rules below look at every earlier segment for each later one of each written file. A segment's words, the
+// names it redirects into and the names it makes are therefore read once; nothing changes them.
+const segReads = new WeakMap()
+function segRead(seg) {
+  let r = segReads.get(seg)
+  if (r?.own !== seg.own) {
+    const ws = shellWords(seg.own)
+    r = { own: seg.own, ws, into: (ws?.redirects ?? []).map((w) => lastPart(w.value)), made: ws ? madeBySegment(seg, ws) : [] }
+    segReads.set(seg, r)
+  }
+  return r
+}
 /** The wrapper a segment's words run and the arguments it gets, with the text this command wrote into it (a file an
  *  earlier segment wrote, or F4: a shell function the command defines); null when there is none. */
 function hereWrittenWrapper(segs, j, vals) {
@@ -1888,8 +2306,8 @@ function hereWrittenWrapper(segs, j, vals) {
     const prog = lastPart(vals[at] ?? '')
     if (!prog) continue
     for (let i = j - 1; i >= 0; i--) {
-      const ws = shellWords(segs[i].own)
-      if (!ws || !(ws.redirects ?? []).some((r) => lastPart(r.value) === prog)) continue
+      const { ws, into } = segRead(segs[i])
+      if (!into.includes(prog)) continue
       const writer = lastPart(unwrapRun(ws).rest[0]?.value ?? '')
       return { args: vals.slice(at + 1), text: flatPositionals(scriptTextOf(segs[i].own, segs[i].bodies ?? [], writer)), viaShell: at > 0 }
     }
@@ -1917,24 +2335,24 @@ function wrapperShellRunsTarget(segs, j, vals, targets) {
 }
 
 export function madeFileParts(segs, upto) {
-  const made = new Set()
-  for (let i = 0; i < upto && i < segs.length; i++) {
-    const ws = shellWords(segs[i].own)
-    if (!ws) continue
-    const { rest } = unwrapRun(ws)
-    const prog = lastPart(rest[0]?.value ?? '')
-    const ownText = segs[i].own.includes('<<') || PRINTERS.has(prog)
-    if (!ownText) for (const r of ws.redirects ?? []) if (r.value && r.value !== '/dev/null') made.add(lastPart(r.value))
-    const vals = rest.slice(1).map((w) => w.value)
-    const ops = vals.filter((v, x) => !v.startsWith('-') && !['-t', '--target-directory'].includes(vals[x - 1] ?? ''))
-    if (COPY_PROGRAMS.has(prog)) {
-      const t = vals.findIndex((v) => v === '-t' || v === '--target-directory')
-      const tEq = vals.find((v) => v.startsWith('--target-directory='))
-      if (t >= 0 || tEq) for (const src of ops) made.add(lastPart(src))
-      else if (ops.length >= 2) made.add(lastPart(ops[ops.length - 1]))
-    } else if (prog === 'tee') for (const v of ops) made.add(lastPart(v))
-  }
+  const made = new Set(segs.slice(0, Math.max(0, upto)).flatMap((seg) => segRead(seg).made))
   made.delete('')
+  return made
+}
+function madeBySegment(seg, ws) {
+  const made = []
+  const { rest } = unwrapRun(ws)
+  const prog = lastPart(rest[0]?.value ?? '')
+  const ownText = seg.own.includes('<<') || PRINTERS.has(prog)
+  if (!ownText) for (const r of ws.redirects ?? []) if (r.value && r.value !== '/dev/null') made.push(lastPart(r.value))
+  const vals = rest.slice(1).map((w) => w.value)
+  const ops = vals.filter((v, x) => !v.startsWith('-') && !['-t', '--target-directory'].includes(vals[x - 1] ?? ''))
+  if (COPY_PROGRAMS.has(prog)) {
+    const t = vals.findIndex((v) => v === '-t' || v === '--target-directory')
+    const tEq = vals.find((v) => v.startsWith('--target-directory='))
+    if (t >= 0 || tEq) for (const src of ops) made.push(lastPart(src))
+    else if (ops.length >= 2) made.push(lastPart(ops[ops.length - 1]))
+  } else if (prog === 'tee') for (const v of ops) made.push(lastPart(v))
   return made
 }
 
@@ -2190,12 +2608,27 @@ function scriptTextOf(own, bodies, name) {
 const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'wc', 'ls',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
   'readlink', 'realpath', 'basename', 'dirname', 'du', 'pwd', 'cd', 'pushd', 'popd'])
-const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'])
+const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file', 'check-ignore'])
 const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // Commands that change what a DIRECTORY holds: pointed at a directory that
 // contains a protected path, they reach it without naming it.
 const DIR_CHANGERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'rsync', 'ln', 'install', 'tar', 'bsdtar', 'gtar', 'unzip',
   'cpio', 'patch', 'ditto', '7z', '7za', 'chmod', 'chown', 'chflags', 'find', 'jar', 'pax', 'ar', 'xar', 'unar'])
+
+// DLGATEHOLES1223: does a wrapper or an assignment stand before a program that changes a directory on the way to a protected
+// path (`nice rm -r store`, `watch 'ls; rm -r store'`)? Each command is judged by the words it is given itself.
+function changesDirBehind(words, ctx) {
+  const changes = (w) => {
+    const name = commandName(w)
+    return DIR_CHANGERS.has(name) && !isReadOnlyFsCommand(w, name) && !(name === 'cp' && cpOnlyReadsProtected(w, ctx))
+      && hitsIn(w.map((x) => x.value).join(' '), ctx).length > 0
+  }
+  return behindWrapper(words).some(({ command, texts }) => command === UNREAD.command || (!!command && changes(command))
+    || texts.some((t) => (shellSegments(t) ?? [{ own: t }]).some((s) => {
+      const w = wordsOf(s.own)
+      return w.length > 0 && (changes(w) || changesDirBehind(w, ctx))
+    })))
+}
 
 // CPDESTDIR1104: the programs whose landing place is judged always (see landingDenied), and the extracting programs'
 // target-directory flags.
@@ -2322,8 +2755,31 @@ function reshells(rest, splits) {
   const n = (commandName(rest) || v.slice(v.lastIndexOf('/') + 1)).toLowerCase().replace(/[\d.]+$/, '')
   return n === 'find' ? rest.some((w) => FIND_EXEC.has(w.value)) : RESHELL_NAMES.has(n)
 }
+// GATEUNZIPFLAG1225: unzip reads its options only before the archive name; the word after -P (the password) and, on Linux
+// builds, after -O / -I (a character set) is a value
+const unzipArgs = (args) => {
+  const kept = []
+  let i = 0
+  for (; i < args.length && args[i].startsWith('-'); i++) {
+    kept.push(args[i])
+    if (/^-[A-HJ-NQ-Za-z]*[IOP]$/.test(args[i])) i++
+  }
+  return [...kept, ...args.slice(i)]
+}
+// ...so -p / -c send the members to stdout only there; an option word this does not read keeps the extract
+const unzipToStdout = (args) => {
+  let found = false
+  for (const v of args) {
+    if (!v.startsWith('-')) break
+    const m = /^-(?!$)([A-HJ-NQ-Za-z]*)(?:[IOP].*)?$/s.exec(v)
+    if (!m) return false
+    if (/[pc]/.test(m[1])) found = true
+  }
+  return found
+}
 function writesIntoCwd(words, name) {
-  const vals = words.map((w) => w.value)
+  const all = words.map((w) => w.value)
+  const vals = name === 'unzip' ? [all[0], ...unzipArgs(all.slice(1))] : all
   const named = (...flags) => vals.some((v, i) => flags.some((f) =>
     v === f ? i + 1 < vals.length : v.startsWith(f + '=') || (f.length === 2 && v.startsWith(f) && v.length > 2)))
   if (name === 'tar' || name === 'bsdtar' || name === 'gtar') {
@@ -2333,8 +2789,7 @@ function writesIntoCwd(words, name) {
     const toStdout = vals.slice(1).some((v, i) => v === '--to-stdout' || /^-[A-Za-z]*O[A-Za-z]*$/.test(v) || (i === 0 && /^[A-Za-z]*O[A-Za-z]*$/.test(v)))
     return extract && !toStdout && !named('-C', '--directory', '--cd')
   }
-  // unzip -p / -c write the member to stdout (a letter cluster of options only, as above)
-  if (name === 'unzip') return !named('-d') && !vals.slice(1).some((v) => /^-[A-Za-z]*[pc][A-Za-z]*$/.test(v))
+  if (name === 'unzip') return !named('-d') && !unzipToStdout(vals.slice(1))
   if (name === 'patch') return !named('-d', '--directory')
   if (name === 'cpio') return vals.slice(1).some((v) => /^-[A-Za-z]*i/.test(v) || v === '--extract') && !named('-D', '--directory')
   if (name === '7z' || name === '7za') return ['x', 'e'].includes(vals[1]) && !vals.some((v) => v.startsWith('-o'))
@@ -2425,11 +2880,7 @@ function literalCdSegments(cmd, segs) {
   let defs
   try {
     split = protectedSplit(bare)
-    // A pipe between the assignment and the use does not touch the assignment (`S=/x; cd /y && git log | tail -2; cd $S/z`): it reads as `;`
-    // there, unless a neighbour of the pipe is an assignment segment (an assignment in a pipeline runs in a subshell and is lost).
-    const assignSeg = (k) => { const w = k >= 0 && k < split.segs.length ? shellWords(split.segs[k]) : null; return !!w && w.length > 0 && w.every((x) => ASSIGN_RX.test(x.value)) }
-    const seps = split.seps.map((sep, k) => ((sep === '|' || sep === '|&') && !assignSeg(k) && !assignSeg(k + 1) ? ';' : sep))
-    defs = definiteAssignments({ ...split, seps })
+    defs = definiteAssignments(pipesPastAssignments(split))
   } catch { return out }
   if (!split.quoteAware || split.segs.length !== segs.length) return out
   segs.forEach((seg, i) => {
@@ -2791,6 +3242,8 @@ export function gitDecision(words, ctx) {
   if (sub === 'remote') return args.length === 0 || ['-v', '--verbose', 'show', 'get-url'].includes(args[0]) ? null : 'deny'
   if (sub === 'config') return args.some((a) => /^--(?:get|get-all|get-regexp|get-urlmatch|list)$|^-l$/.test(a)) || ['get', 'list'].includes(args[0]) ? null : 'deny'
   if (sub === 'stash') return ['list', 'show'].includes(args[0]) ? null : 'deny'
+  // `git reflog` reads unless a writing verb is named anywhere in it (expire, delete, drop, write)
+  if (sub === 'reflog') return (!args.length || args[0].startsWith('-') || ['show', 'list', 'exists'].includes(args[0])) && !args.some((a) => ['expire', 'delete', 'drop', 'write'].includes(a)) ? null : 'deny'
   // A worktree is added, moved or removed only OUTSIDE the install (Samu 56807): one inside it would be a second
   // checkout of the tree the install runs.
   if (sub === 'worktree') {
@@ -2821,7 +3274,7 @@ function gitIsRead(words) {
 // A run-time wrapper in front of the program (WRAPEXEC1117, measured 2026-11-17: `timeout 300 python3
 // <skills>/xlsx/scripts/recalc.py <workbook>` was denied as a write, the same line without `timeout` passed). Only
 // shapes whose every word is known are peeled: `timeout [-k D] [-s SIG] [--preserve-status] [--foreground] [-v] D`
-// and `nice [-n N | -N | --adjustment=N]`. `env` is NOT peeled: an environment variable can change what the run
+// and `nice [-n N | -N | --adjustment=N]`, and `flock [-n|-x|-s|-w N] LOCK`. `env` is NOT peeled: an environment variable can change what the run
 // does, so `env VAR=value <interpreter> <protected script>` is not proven to be a plain run. Anything else returns
 // null and the exemption does not apply (the deny stands).
 const DURATION_RX = /^\d+(?:\.\d+)?[smhd]?$/
@@ -2851,6 +3304,12 @@ function peelWrappers(words) {
       if (words[i]?.value === '-n') { if (!/^-?\d+$/.test(words[i + 1]?.value ?? '')) return null; i += 2 }
       else if (/^(?:-\d+|--adjustment=-?\d+)$/.test(words[i]?.value ?? '')) i++
       else if (words[i]?.value.startsWith('-')) return null
+    } else if (name === 'flock') {
+      // GATENARROW1222: `flock LOCK -c CODE` runs a shell, `flock 9` nothing: neither is peeled
+      i++
+      while (/^(?:-[nxesw]|--(?:nonblock|exclusive|shared|timeout))$/.test(words[i]?.value ?? '')) i += /^(?:-w|--timeout)$/.test(words[i].value) ? 2 : 1
+      if (!words[i] || /^-|[$*?[\u0000]/.test(words[i].value) || words[i + 1]?.value.startsWith('-')) return null
+      i++
     } else return i ? words.slice(i) : words
   }
   return null
@@ -2881,23 +3340,45 @@ export function liveSubstitutions(cmd) {
   const out = []
   const s = String(cmd ?? '')
   let i = 0
+  // HEREDOCTAG1221: the body of an unquoted heredoc (bodyFrom..bodyUntil), where a quote is text, a substitution runs,
+  // and no heredoc opens (Samu 49373: `<<EOF-X` read as `<<EOF` took a `: <<'Z'` line of its body for a heredoc and
+  // hid the next line). A tag word that goes on is not guessed at: the rest of the command is read as such a body.
+  let bodyFrom = -1
+  let bodyUntil = -1
   while (i < s.length) {
     const c = s[i]
+    const inBody = i >= bodyFrom && i < bodyUntil
     if (c === '\\') { i += 2; continue }
-    if (c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; continue }
-    if (c === '$' && s[i + 1] === "'") {
+    if (!inBody && s.startsWith('<<<', i)) { i += 3; continue }
+    if (!inBody && c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; continue }
+    if (!inBody && c === '$' && s[i + 1] === "'") {
       let j = i + 2
       while (j < s.length && s[j] !== "'") j += s[j] === '\\' ? 2 : 1
       i = j + 1
       continue
     }
-    const here = /^<<-?\s*(['"])([A-Za-z_]\w*)\1/.exec(s.slice(i))
-    if (here) {
+    const bare = inBody ? null : /^<<(-?)[ \t]*([A-Za-z_][^ \t\n;&|()<>'"\\]*)/.exec(s.slice(i))
+    if (bare) {
+      if (!heredocTagEnds(s, i + bare[0].length)) { bodyFrom = i; bodyUntil = s.length; continue }
       const nl = s.indexOf('\n', i)
-      const end = nl < 0 ? -1 : s.slice(nl + 1).search(new RegExp(`^[ \\t]*${here[2]}[ \\t]*$`, 'm'))
-      i = nl < 0 || end < 0 ? s.length : nl + 1 + end + here[2].length
+      const end = nl < 0 ? null : heredocEndRx(bare[2], bare[1] === '-').exec(s.slice(nl + 1))
+      bodyFrom = nl < 0 ? s.length : nl + 1
+      bodyUntil = end ? nl + 1 + end.index : s.length
+      i += bare[0].length
       continue
     }
+    const here = inBody ? null : /^<<(-?)\s*(['"])([^'"]*)\2/.exec(s.slice(i))
+    // HEREDOCTAG1221: a tag word that goes on past its quote: the rest of the command is read as an unquoted body
+    if (here && !heredocTagEnds(s, i + here[0].length)) { bodyFrom = i; bodyUntil = s.length; continue }
+    if (here) {
+      // the body ends where the shell ends it (HEREDOCTAG1221): a looser end read the body's next lines as live
+      const nl = s.indexOf('\n', i)
+      const end = nl < 0 ? null : heredocEndRx(here[3], here[1] === '-').exec(s.slice(nl + 1))
+      i = end ? nl + 1 + end.index + end[0].length : s.length
+      continue
+    }
+    // Samu 49497: a << read as no whole opener (<<\EOF, <<.E, <<"E'F"): the rest of the command is an unquoted body
+    if (!inBody && s.startsWith('<<', i)) { bodyFrom = i; bodyUntil = s.length; continue }
     if (c === '`') {
       let j = i + 1
       while (j < s.length && s[j] !== '`') j += s[j] === '\\' ? 2 : 1
@@ -2907,13 +3388,16 @@ export function liveSubstitutions(cmd) {
       continue
     }
     if (c === '$' && s[i + 1] === '(' && s[i + 2] !== '(') {
+      // F21: a `)` that ends a case pattern does not end the substitution (self-pace-gate.mjs substEnd)
       let j = i + 2
       let depth = 1
+      const cases = caseTracker(s)
       while (j < s.length && depth > 0) {
         if (s[j] === '\\') { j += 2; continue }
         if (s[j] === "'") { const e = s.indexOf("'", j + 1); j = e < 0 ? s.length : e + 1; continue }
         if (s[j] === '(') depth++
-        else if (s[j] === ')') depth--
+        else if (s[j] === ')') { if (!cases.pattern(depth)) depth-- }
+        else cases.see(j, depth)
         j++
       }
       const inner = s.slice(i + 2, j - 1)
@@ -3131,6 +3615,55 @@ function caseArmInner(text, opener) {
 const XARGS_SAFE_READERS = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'ls', 'stat', 'echo', 'du', 'basename', 'dirname',
   'readlink', 'realpath', 'md5', 'md5sum', 'shasum', 'sha256sum', 'cksum', 'nl', 'ps', 'cut', 'tr', 'rev', 'tac', 'strings', 'od',
   'hexdump', 'column', 'date', 'id', 'kill'])
+
+// ISSUE3841GATE (#3841): `find . -name x -exec ls -l {} +` reads what `find . -name x` reads. The command text without such
+// an -exec clause, or the text unchanged. Closed on both sides: every character of the command must be one the splitter
+// below knows (no expansion, no backslash but in `\;`, no newline), the clause runs one of these readers by its bare or
+// system-dir name with plain or quoted words up to the terminator find itself stops at, and every segment of what is left
+// is a command that only reads, with no output file. So a second action (-delete, -execdir, another -exec, -fprint), a
+// writer, a wrapper, a shell, an assignment or a function anywhere in the command keeps the reading as written.
+const FIND_EXEC_READERS = new Set([...XARGS_SAFE_READERS].filter((n) => n !== 'kill' && n !== 'date'))
+const EXEC_WORD_RX = /([ \t]+)|((?:'[^'\n]*'|"[^"\\$`\n]*"|\\;|[^\s'"\\$`])+)/y
+const EXEC_ARG_RX = /^(?:'[^']*'|"[^"]*"|[\w@%+=:,./-]+)$/
+export function withoutReaderExecs(cmd, root = INSTALL_ROOT) {
+  if (!/\s-exec\s/.test(cmd)) return cmd
+  const words = [] // { raw, value }
+  EXEC_WORD_RX.lastIndex = 0
+  for (let at = 0; at < cmd.length; at = EXEC_WORD_RX.lastIndex) {
+    const m = EXEC_WORD_RX.exec(cmd)
+    if (!m) return cmd
+    if (m[2]) words.push({ raw: m[2], value: m[2].replace(/'([^']*)'|"([^"]*)"|\\;/g, (x, a, b) => (x === '\\;' ? ';' : a ?? b)) })
+  }
+  const kept = []
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].raw !== '-exec') { kept.push(words[i].raw); continue }
+    // It is find's own action only in a find, and only where the word before it can neither take it as a value nor turn
+    // into a word that does (Samu, review of 308461ab): a plain or quoted word without a leading dash, or a terminator.
+    const before = words[i - 1]
+    if (!before || before.value.startsWith('-') || (before.raw !== '\\;' && !EXEC_ARG_RX.test(before.raw))) return cmd
+    const own = shellSegments(kept.join(' '), { surface: 'security', projectRoot: root })?.at(-1)
+    if (commandName(shellWords(own?.own ?? '') ?? []) !== 'find') return cmd
+    const program = words[++i]?.raw ?? ''
+    if (!FIND_EXEC_READERS.has(program.replace(/^\/(?:usr\/)?bin\//, ''))) return cmd
+    for (i++; ; i++) {
+      const w = words[i]
+      if (!w) return cmd
+      if (w.raw !== ';' && w.value === ';') break
+      if (w.value === '+' && words[i - 1].value === '{}') break
+      if (w.raw !== '{}' && !EXEC_ARG_RX.test(w.raw)) return cmd
+    }
+  }
+  const rest = kept.join(' ')
+  const segs = shellSegments(rest, { surface: 'security', projectRoot: root })
+  const reads = segs?.length && segs.every((seg) => {
+    const w = seg.bodies?.length ? null : shellWords(seg.own)
+    if (!w?.length || w.redirects.some((r) => r.value !== '/dev/null')) return false
+    const n = commandName(w)
+    if (n === 'printf' && w[1]?.value.startsWith('-')) return false // printf -v sets a variable (PATH)
+    return READERS.has(n) || isReadOnlyFsCommand(w, n)
+  })
+  return reads ? rest : cmd
+}
 const GIT_SAFE_SUBCOMMANDS = new Set(['rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'show-ref', 'describe', 'merge-base', 'status'])
 function gitSubcommand(c) {
   for (let i = 1; i < c.length; i++) {
@@ -4035,14 +4568,14 @@ const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r[
 
 export function installFileDeny(command, opts = {}) {
   scriptDetail = null
-  const cmd = String(command ?? '')
+  const cmd = withoutReaderExecs(String(command ?? ''), opts.root)
   // The fast path below is judged with the STRICT re-shell reading (reShell true: no literal reading, the wider dotglob
   // test), whose hits include the literal reading's; the real reading (for python a python start, py-inline-data.py)
   // is computed only past it. (Only the segment reading below and the dotglob test read it.)
   const ctx0 = strictCtx(cmd, opts)
   const insideDir = (cwd) => !!cwd && installTargets(ctx0.root, ctx0.subAgent, ctx0.projectDir, ctx0.configDir).list.some((t) => t.dir
     && (t.pattern ? ['exact', 'under'].includes(patternRel(pathKey(cwd), t)) : underKey(pathKey(cwd), t.key)))
-  const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd) }
+  const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd), starShort: namesStarShort(cmd) }
   // fast path: nothing in any spelling of the whole command reaches a target,
   // and no program in it writes into the cwd on its own
   // (a .claude source, or a dot-glob that may be one, goes on to the segments: claudeDirCopyIn)
@@ -4087,7 +4620,10 @@ export function installFileDeny(command, opts = {}) {
   // classifyWord; a directory source copied recursively, or a content copy (`src/`, `src/.`, ditto), counts as
   // landing ON its target directory, which is judged like a cwd: denied when a protected path is inside or below it.
   // An extracting program's target directory (tar -C, unzip -d, cpio -D, patch -d, 7z -o) is judged the same way.
+  // GATECPANCESTOR1224: a word that is an expansion with a value of its own is read as that value too.
   const landingDenied = (words, name) => {
+    const given = words.map((w) => ({ ...w, value: w.value.replace(OPERAND_RX, '$1') }))
+    if (COPIERS.has(name) && given.some((w, i) => w.value !== words[i].value) && landingDenied(given, name)) return true
     const vals = words.slice(1).map((w) => w.value)
     const absOf = (v) => (v.startsWith('/') || v === '~' || v.startsWith('~/') ? resolve(expandHome(v === '~' ? '~/' : v)) : resolve(ctx.cwd ?? process.cwd(), v))
     if (EXTRACT_DIR_FLAGS[name] || PY_NAME_RX.test(name)) {
@@ -4283,6 +4819,7 @@ export function installFileDeny(command, opts = {}) {
     for (const s of subs) outer = outer.split('$(' + s + ')').join(' ').split('`' + s + '`').join(' ')
     const c = { ...ctx }
     const cwds = [c.cwd]
+    const named = [] // the names that hold such a directory: a substitution may read it, not change it (`D=<dir>; cat "$(rm -rf $D)"`)
     // Every command is measured from EVERY cwd the reading has passed, the caller's included: the rough reading follows
     // each cd unconditionally (one in a subshell, or after || / &&, may not run, Dani 57400), so a cd followed wrongly
     // can only make it stricter.
@@ -4291,13 +4828,26 @@ export function installFileDeny(command, opts = {}) {
       const line = words.map((w) => w.value).join(' ')
       for (const cwd of cwds) {
         const at = { ...ctx, cwd, cwdInsideDir: insideDir(cwd) }
-        if (hitsIn(line, at).some((h) => h.kind !== 'ancestor') || writes(words, at)) return false
+        const hits = hitsIn(line, at)
+        if (hits.some((h) => h.kind !== 'ancestor') || writes(words, at)) return false
+        if (hits.length) for (const n of words[0].value === 'for' ? [words[1]?.value] : words.map((w) => ASSIGN_RX.exec(w.value)?.[1])) if (n) named.push(n)
       }
       if (!['cd', 'pushd', 'popd'].includes(words[0].value)) continue
       cwdAfterSegment(line, c)
       if (!c.cwd) return false
       if (!cwds.includes(c.cwd)) cwds.push(c.cwd)
     }
+    const usesNamed = (t) => named.some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(t))
+    if (subs.some((s) => {
+      let inNamed = false
+      return roughCommands(s).some((all) => {
+        const w = peelWrappers(all) ?? all
+        const n = commandName(w)
+        const uses = usesNamed(w.map((v) => v.value).join(' '))
+        if (uses && (n === 'cd' || n === 'pushd')) inNamed = true
+        return (uses || inNamed) && DIR_CHANGERS.has(n) && (n !== 'find' || w.some((v) => /^-(?:exec|ok|delete|fprint|fls)/.test(v.value)))
+      })
+    })) return false
     return !subs.some((s) => cwds.some((cwd) => {
       const at = { ...ctx, cwd, cwdInsideDir: insideDir(cwd) }
       return hitsIn(s, at).length || roughCommands(s).some((words) => writes(words, at))
@@ -4398,7 +4948,18 @@ export function installFileDeny(command, opts = {}) {
     return false
   }
   const tainted = new Set()
-  const taintedIn = (text) => [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(text))
+  // GATEKDOC1222: a name whose value is a quoted pattern on a protected path. The quotes keep it from being a pattern where
+  // it is assigned; it is one where the name is used outside double quotes (`$~G`, GLOB_SUBST, bash's plain `$G`).
+  const patternNames = new Set()
+  const taintedIn = (text) => usesName(tainted, text) || (patternNames.size > 0 && usesName(patternNames, unquotedForQualifier(text)))
+  // the names a segment gives a value: plain assignments, a declaration, the variable of a loop
+  const namesGiven = (own, words) => {
+    const loop = /^\s*(?:for|foreach|select)\s+([A-Za-z_]\w*)/.exec(own)
+    if (loop) return [loop[1]]
+    if (!words) return [...own.matchAll(/(?:^|[\s;])([A-Za-z_]\w*)\+?=/g)].map((m) => m[1])
+    if (!words.every((w) => ASSIGN_RX.test(w.value)) && !/^(?:export|local|declare|readonly|typeset)$/.test(words[0]?.value ?? '')) return []
+    return words.map((w) => ASSIGN_RX.exec(w.value)?.[1]).filter(Boolean)
+  }
   // INSTRFILES1104 A: a check run at the cwd and, after a cd that may have failed (moveCwd), at the old directory too
   const atAlt = (fn) => {
     if (!ctx.altCwd) return undefined
@@ -4418,6 +4979,7 @@ export function installFileDeny(command, opts = {}) {
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)
   const caseArmStart = segs.map(() => false) // the segment opens a case (`case W in PATTERN) cmd`) or starts a later arm (`[(]PATTERN) cmd`)
+  const armAlternative = segs.map(() => false) // the segment ends inside an arm's pattern, at one of its `|` (`a*|b*) cmd`)
   const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group or compound that holds it (for the READERS branch)
   {
     const open = []
@@ -4429,6 +4991,7 @@ export function installFileDeny(command, opts = {}) {
       const gm = groupMarks(armNext ? sg.own.replace(/^\s*\(\s*/, '') : sg.own)
       const isCaseOpener = /^case\s/.test(gm.body)
       caseArmStart[i] = isCaseOpener || armNext
+      if (isCaseOpener || (top?.kind === 'compound' && top.isCase && !armNext)) armAlternative[i] = endsInArmPattern(segs, i)
       pipeIn[i] = (i > 0 && (segs[i - 1].sep === '|' || segs[i - 1].sep === '|&')) || (open.length > 0 && !!open[open.length - 1].piped)
       // the openers of this segment, in order: groups, subshells and the if / while / until / for / select / case compounds
       // (a compound hands its body the stdin that feeds it, until its fi / done / esac; only a compound entry is closed by
@@ -4558,6 +5121,7 @@ export function installFileDeny(command, opts = {}) {
     }
     return cls
   }
+  const runsApart = ctx.reShell ? scriptRunsApart(segs) : null
   for (const seg of segs) {
     for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd] = cwdStack.pop()
     const sub = subshellParts(seg.own)
@@ -4574,16 +5138,36 @@ export function installFileDeny(command, opts = {}) {
     // Not when a later segment of the command runs the file this one writes (Dani 69850: `cat > x.sh <<'EOF' ...
     // EOF; chmod +x x.sh && ./x.sh` runs the body as shell code, its globs expand): then both stay strict.
     const runsWritten = !!words && laterRuns(segs, segs.indexOf(seg), words.redirects.map((t) => t.value).filter((v) => v !== '/dev/null'))
-    const literal = !ctx.reShell && !runsWritten
+    const reShell = ctx.reShell && (!runsApart || runsApart.has(at))
+    const literal = !reShell && !runsWritten
     const bodies = literal ? seg.bodies.map(literalHeredocBody) : seg.bodies
-    const ownText = literal ? literalQuotedGlobs(own) : own
-    const view = { ...seg, own, bodies, text: [ownText, ...bodies].join('\n') }
+    const ownPlain = (caseArmStart[at] || armAlternative[at]) && !maybeSubshell(segs, at) ? withoutArmPattern(own, armAlternative[at]) : own
+    const ownRead = GREP_REPLACED_RX.test(cmd) ? ownPlain : withoutGrepPattern(ownPlain)
+    const ownText = literal ? literalQuotedGlobs(ownRead) : ownRead
+    // the literal reading writes the `?` of a `file:` address as a letter, so its path is taken from the text as it stands
+    const asWritten = literal ? [ownRead, ...seg.bodies].join('\n') : ''
+    const addressed = asWritten.includes('?') ? scheduleSurfaceVariants(asWritten).flatMap(fileAddressPaths) : []
+    const view = { ...seg, own, bodies, text: [ownText, ...bodies, ...addressed].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
     // decide the noBareGlob skip
-    ctx.bareGlobQuoted = ctx.reShell === false && !unquotedBareGlob(own)
+    ctx.bareGlobQuoted = reShell === false && !unquotedBareGlob(own)
     const rawHits = hitsBoth(view.text)
-    const usesTainted = taintedIn(own)
+    if (literal && (ownText !== ownRead || patternNames.size)) {
+      const given = namesGiven(own, words)
+      if (given.length && ((ownText !== ownRead && hitsBoth(ownRead).length) || usesName(patternNames, own))) for (const n of given) patternNames.add(n)
+    }
+    // The names this command itself sets to such a path (`${n:=<path>}`, `printf -v n`, `n=<path>`): the shell expands every
+    // word before it opens the file a redirect names, so a use of one anywhere in the command counts (DLGATEHOLES1223)
+    const namesPath = !!words?.length && (rawHits.length > 0 || taintedIn(own))
+    const set = namesPath ? namesSetInPassing(words, own, seg.bodies) : []
+    if (!set) return true
+    const assigns = namesPath && words.every((w) => ASSIGN_RX.test(w.value)) ? words.map((w) => ASSIGN_RX.exec(w.value)[1]) : []
+    const usesTainted = taintedIn(own) || usesName([...set, ...assigns], withoutNameSets(own))
+    for (const n of set) tainted.add(n)
+    if (words) for (const n of namesReadFromPipe(segs, at, words, (text) => taintedIn(text) || hitsBoth(text).length > 0)) tainted.add(n)
+    // `$_` is the last word of the command before. It is never taken off again: the commands between may not have run.
+    if (namesPath && !namesGiven(own, words).length && (taintedIn(words.at(-1).value) || hitsBoth(words.at(-1).value).length)) tainted.add('_')
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
     if (!words) {
@@ -4649,8 +5233,9 @@ export function installFileDeny(command, opts = {}) {
         const shellRunsOnlyJudge = () => shellRunsOnly(segs, k, spellings, text) && (!literalNamed || shellRunsOnly(segs, k, targets, text))
         const shellRunsOnlyLater = () => shellRunsOnly(segs, k, targets, text) || shellRunsOnly(segs, k, spellings, text)
         // judged at the cwd and, after a cd that may have failed, at the old directory too (INSTRFILES1104 A)
+        const read = withoutCommentMarks(text, segs, k, spellings)
         const judge = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           // The ancestor-only pass reads the text as shell (its cd followed). It holds only when a shell is what runs
@@ -4664,7 +5249,7 @@ export function installFileDeny(command, opts = {}) {
         // names the install root's subdirectories without running them). A later cd that cannot be followed is read as
         // its inline form is (PATHGLOBSPLIT1105).
         const judgeLater = () => {
-          const hits = text ? hitsIn(text, ctx) : []
+          const hits = text ? hitsIn(read, ctx) : []
           if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           return hits.length > 0 && shellRunsOnlyLater() && (!ancestorOnlyHolds(text) || dirChangeInScript(text))
@@ -4749,7 +5334,11 @@ export function installFileDeny(command, opts = {}) {
     // an assignment carries the path to a later word (`F=<path>; cp x $F`): the
     // name is tainted, and a later segment that uses it is judged as naming it
     if (words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)) {
-      for (const w of words) { const m = ASSIGN_RX.exec(w.value); if (m) tainted.add(m[1]) }
+      for (const w of words) {
+        const m = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/.exec(w.value)
+        if (m) tainted.add(m[1])
+        else if (/^[^=]*[$`][^=]*=/.test(w.value)) return true // `export $x=<path>`: a name the shell computes
+      }
       continue
     }
     // DBGATEEXPR1212 A1 (owner decision, Marveen 98247): the words of a python/node script-file run with quoted
@@ -4760,7 +5349,12 @@ export function installFileDeny(command, opts = {}) {
     let hits
     try { hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' })) } finally { ctx.scriptArgs = false }
     if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
-    if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
+    // GATENARROW1222: a reader behind `timeout`, `nice` or `flock` is that reader, unless the wrapper's own words (the lock
+    // file it creates) name something
+    const peeled = peelWrappers(words) ?? words
+    const run = hitsBoth(words.slice(0, words.length - peeled.length).map((w) => w.value).join(' ')).length ? words : peeled
+    const runName = run === words ? name : commandName(run)
+    if ((READERS.has(runName) || isReadOnlyFsCommand(run, runName)) && ![name, runName].some((n) => redefinesName(cmd, n))) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
       // SENDERSTDIN: when every hit is only a directory on the way (a `.` in prose), a sender stage takes the text as
       // its request body, so it counts as a stage that only reads (the stages after it are still judged)
@@ -4777,7 +5371,7 @@ export function installFileDeny(command, opts = {}) {
     if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(ownMove, seg, ctx, cwdReaches); continue }
     const hitWords = new Set(hits.map((h) => h.word))
     if (!usesTainted && isExecOf(words, name, hitWords)) continue
-    if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name)) continue
+    if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name) && !both(() => changesDirBehind(words, ctx))) continue
     return true
   }
   // (A path inside a $(...) is not lost to the parser: keepSubst above keeps
@@ -5087,6 +5681,14 @@ function mcpVerdict(m, opts) {
 const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', join('.config', 'gh'), '.gmail-mcp', join('.config', 'google-drive-mcp'),
   join('.config', 'google-calendar-mcp'), join('.config', 'gcloud'), join('.docker', 'config.json'),
   join('.config', 'marveen', 'google-service-account.json')]
+// GSECRETLOCALLIST1220: the secret folders only this machine has, from store/upload-secret-folders.json,
+// {"folders": [{"path": "<absolute>", "note"?}]}. It only ADDS to the set above: a missing or unreadable file, another
+// shape, or a row whose path is not an absolute path adds nothing, and the rows beside a bad one still count. Their
+// names stay out of the repo, so the deny text names the list, not the folder.
+function localSecretDirs(root) {
+  const rows = readJsonFile(join(root, 'store', 'upload-secret-folders.json'))?.folders
+  return (Array.isArray(rows) ? rows : []).map((e) => e?.path).filter((p) => typeof p === 'string' && isAbsolute(p))
+}
 const SECRET_STORE_NAMES = new Set(['.dashboard-totp.json', '.vault-key', '.vault-key.migrated', '.inbound-sig-key', '.slack-config-rescue.json'])
 const SECRET_NAME_RX = /^(?:\.env(?:\..*)?|\.credentials\.json|\.claude\.json(?:\..*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|gcp-oauth\.keys\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|p12|pfx))$/i
 function secretForms(abs) {
@@ -5104,7 +5706,7 @@ export function uploadSourceIsSecret(raw, opts = {}) {
   const w = String(raw ?? '').trim()
   if (!w) return false
   const root = resolve(String(opts.root ?? INSTALL_ROOT))
-  const roots = [...new Set([join(root, 'store'), ...SECRET_HOME_DIRS.map((d) => join(homedir(), d))]
+  const roots = [...new Set([join(root, 'store'), ...SECRET_HOME_DIRS.map((d) => join(homedir(), d)), ...localSecretDirs(root)]
     .flatMap((d) => [...pathKey(d), ...nameForms(d)]))]
   const bases = [...new Set([opts.cwd, opts.projectDir, root].filter(Boolean).map((b) => resolve(String(b))))]
   for (const base of bases) {
@@ -5436,8 +6038,7 @@ export function ansiCSpans(command, hereBodies = null) {
     while (pending.length) {
       const { tag, quoted, tabs } = pending.shift()
       // the end line is the tag alone; after <<- leading tabs are stripped first (the shell's rule, nothing looser)
-      const endRx = new RegExp(`^${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
-      const rel = endRx.exec(src.slice(i))
+      const rel = heredocEndRx(tag, tabs).exec(src.slice(i))
       if (!rel) return -1
       if (!quoted && dquoted(i, i + rel.index) < 0) return -1
       if (!quoted && hereBodies) hereBodies.push([i, i + rel.index])
@@ -5675,7 +6276,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
     if (dashboardUserWrite(command)) return { deny: true, reason: 'dashboard-user' }
-    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
+    if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT, behindWrapper, toolCommand: opts.toolCommand })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
     const paths = substituteDefiniteCommand(command)
@@ -5700,11 +6301,12 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
       return false
     })
     if ((codes.length || sshCodes.length) && depth >= SHELL_CODE_DEPTH) return { deny: true, reason: 'install-file' }
-    for (const code of codes) {
+    const read = (code) => [...heredocReadings(code), code]
+    for (const code of codes.flatMap(read)) {
       const inner = decide('Bash', { command: code }, opts, depth + 1)
       if (inner.deny) return inner
     }
-    for (const code of sshCodes) {
+    for (const code of sshCodes.flatMap(read)) {
       for (const o of [opts, { ...opts, cwd: homedir() }]) {
         const inner = decide('Bash', { command: code }, o, depth + 1)
         if (inner.deny) return inner
@@ -5717,12 +6319,16 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
+    // DBCOPYRM1228: what the tool itself was given; code nested in it (bash -c, eval, trap) is never equal to it. Only for the
+    // main agent: to any other caller the exception does not exist
+    opts = { ...opts, toolCommand: toolName === 'Bash' && opts.subAgent === false ? toolInput?.command : undefined }
     // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-    for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
-      const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+    const judge = (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r.deny)
+    for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
+      const alt = judge({ ...toolInput, command: r })
       if (alt.deny) return alt
     }
-    return decide(toolName, toolInput, opts)
+    return judge(toolInput)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
@@ -5734,8 +6340,8 @@ const LIMIT_MSG =
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, setting_change_specs, skill_approve_specs, auth_sessions, dashboard_users, ' +
-  'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log) semmilyen programmal (sqlite3, python, node, heredoc), ' +
+  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, setting_change_specs, skill_approve_specs, drive_folder_allow_specs, auth_sessions, dashboard_users, ' +
+  'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log, vault_web_logins) semmilyen programmal (sqlite3, python, node, heredoc), ' +
   'az agent_messages-be NEM irhatsz foglalt vagy ismeretlen feladot (koordinator, hangcsatorna, system, gazda-hangu id) es kezbesitesi jelzot ' +
   '(stop_authorized, urgent, priority, affects_current_work), mas feladojanak sorat nem irhatod at (CHANINBOUNDFORGE1125), es NEM irhatod fajl ' +
   'szinten a store/claudeclaw.db-t (-wal/-shm/-journal is: cp/mv/tee/>/rm/ln, sqlite3 .restore/.read/.backup), ' +
@@ -5820,8 +6426,8 @@ export const MCP_SECRET_UPLOAD_MSG =
   'Titok-fajl feltoltese vagy csatolasa TILTOTT (GDRIVELOCALPATHSECRET1219, minden ugynokre, a fo ugynokre is): egy ' +
   'feltolto MCP-eszkoz (Drive-feltoltes, kep a Doc-ba vagy a diara, level-csatolmany, csatorna-valasz files) helyi forras-utja a telepites store/ ' +
   'mappajara, a ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.config/gcloud ala, egy Google-, Gmail- vagy Drive-MCP tokenre, ~/.docker/config.json-ra, ' +
-  'egy .env, .credentials.json, .git-credentials, .netrc, .npmrc vagy .pypirc fajlra, vagy privat ' +
-  'kulcsfajlra mutat (a valodi utat nezi, symlink es .. utan is). Jovahagyas sem oldja fel: titkot kifele kuldeni nincs ' +
+  'egy .env, .credentials.json, .git-credentials, .netrc, .npmrc vagy .pypirc fajlra, privat ' +
+  'kulcsfajlra, vagy a gep sajat titok-mappa listajan (store/upload-secret-folders.json) allo mappaba mutat (a valodi utat nezi, symlink es .. utan is). Jovahagyas sem oldja fel: titkot kifele kuldeni nincs ' +
   'rendes eset. Ha a feladathoz fajl kell, a szallitando anyag a workspace/ vagy a sajat work/ mappad alatt legyen.' + LIMIT_MSG
 
 // The rescue path is named in the text (Samu 56320 2): the owner's own terminal, or an approval request for it.
@@ -5855,12 +6461,17 @@ function deny(reason) {
 // What a git / install-file / subagent-file deny caught, for its message; computed only after the verdict, never part of it.
 const CAUGHT_FALLBACK = 'nincs megnevezheto ut (a parancs szerkezete tilt: cwd egy vedett fan belul, feloldatlan valtozo, ' +
   'idezett behelyettesites vagy shell-kod)'
+// A credentialed URL in the call (https://user:token@host) is echoed without its userinfo: up to the LAST "@" before a "/"
+// or a blank, as git and curl read the authority. Mask the call BEFORE it is split into words or cut to length, either can
+// drop the "@" or the "://" and leave the secret. The pattern starts at "://" so it stays linear on a long command.
+// Other credential shapes (-u user:pass, an Authorization header) are not masked.
+const maskUserinfo = (s) => s.replace(/:\/\/[^\s/]+@/g, '://***@')
 // out (optional, DBGATEEXPR1212): out.expr is set when every strong catch came only from the expansion-in-the-name rule.
 export function caughtItem(toolName, toolInput, opts = {}, reason = '', out) {
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(String(toolName))) {
-    return String(toolInput?.file_path ?? toolInput?.notebook_path ?? '').slice(0, 200) || CAUGHT_FALLBACK
+    return maskUserinfo(String(toolInput?.file_path ?? toolInput?.notebook_path ?? '')).slice(0, 200) || CAUGHT_FALLBACK
   }
-  const cmd = String(toolInput?.command ?? '')
+  const cmd = maskUserinfo(String(toolInput?.command ?? ''))
   if (reason === 'git') {
     const gits = [...cmd.matchAll(/(?:^|[\s;&|(])((?:GIT_\w+=\S*\s+)*git\b[^;&|\n]*)/g)].map((m) => m[1].trim().slice(0, 100))
     return [...new Set(gits)].slice(0, 3).join(' | ') || CAUGHT_FALLBACK
@@ -5877,11 +6488,11 @@ export function caughtItem(toolName, toolInput, opts = {}, reason = '', out) {
 }
 
 // The caught item goes right after the rule (the first sentence).
-export const withCaught = (msg, caught) => (caught ? msg.replace('. ', `. Elkapva: ${caught}. `) : msg)
+export const withCaught = (msg, caught) => (caught ? msg.replace('. ', `. Elkapva: ${maskUserinfo(caught)}. `) : msg)
 
 function installFileTrigger(command, opts) {
   scriptDetail = null
-  installFileDeny(String(command ?? ''), opts)
+  installFileDeny(maskUserinfo(String(command ?? '')), opts)
   return scriptDetail
     ? ` [written file treated as run: ${String(scriptDetail.file).slice(0, 200)}; protected name matched: ${String(scriptDetail.name).slice(0, 200)}]`
     : ''
@@ -5929,6 +6540,7 @@ function decideInWorker(toolName, toolInput, opts = {}) {
 }
 
 if (!isMainThread && workerData?.dbWriteGateWorker) {
+  decisionTargets = new Map()
   try {
     const verdict = gateDecision(workerData.toolName, workerData.toolInput, workerData.opts ?? {})
     const trigger = verdict.reason === 'install-file' ? installFileTrigger(workerData.toolInput?.command, workerData.opts ?? {}) : ''

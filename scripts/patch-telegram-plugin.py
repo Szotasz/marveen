@@ -446,6 +446,36 @@ SIL_DOC = ("reply document send", re.compile(
     r"^ *\} else \{\n(?=( *)const sent = await bot\.api\.sendDocument\(chat_id, input, opts\)\n)",
     re.MULTILINE), "insert-after", _SIL_OPTS)
 
+# Contact and location (2026-12-21): the plugin registers no handler for message:contact or
+# message:location, so a contact card or a location the owner shares never reaches the session.
+# These lines add the two handlers; each turns the message into plain text and
+# hands it to the plugin's own handleInbound, so the gate, the evidence, the invisible-character strip and
+# the inbound meta apply exactly as for a typed message. Whole lines only, each carrying the marker: taking
+# the patch back is deleting the lines that carry "MARVEEN-PATCH(contact1221)".
+CONTACT_MARKER = "// MARVEEN-PATCH(contact1221): a shared contact or location reaches the agent as text"
+# Only name, phone and the Telegram user id of a contact: its vcard is text the contact's author wrote and the sharer never sees
+# (Revizor k682b J1), so it is left out. Every field is folded onto one line (C0/C1 control characters, so NEL, VT, FF too, and
+# U+2028/2029) and cut by code point, so no field can start a line of its own. Live location updates arrive as edited messages
+# and are not handled: only the first point reaches the agent, and the label says so.
+CONTACT_LINES = [
+    r"function marveenOneLine(s: unknown, max = 200): string { return Array.from(String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim()).slice(0, max).join('') }",
+    r"bot.on('message:contact', async ctx => {",
+    r"  const c = ctx.message.contact",
+    r"  const lines = ['(contact)', `name: ${marveenOneLine([c.first_name, c.last_name].filter(Boolean).join(' '))}`, `phone: ${marveenOneLine(c.phone_number, 40)}`]",
+    r"  if (Number.isSafeInteger(c.user_id)) lines.push(`telegram_user_id: ${c.user_id}`)",
+    r"  await handleInbound(ctx, lines.join('\n'), undefined)",
+    r"})",
+    r"bot.on('message:location', async ctx => {",
+    r"  const l = ctx.message.location, v = ctx.message.venue",
+    r"  if (!Number.isFinite(l?.latitude) || !Number.isFinite(l?.longitude)) return",
+    r"  const lines = [`(${l.live_period ? 'live location, first point only' : 'location'}) ${l.latitude}, ${l.longitude}`]",
+    r"  if (v) lines.push(`venue: ${marveenOneLine(v.title)}`, `address: ${marveenOneLine(v.address)}`)",
+    r"  await handleInbound(ctx, lines.join('\n'), undefined)",
+    r"})",
+]
+CONTACT_INSERT = "".join("{indent}" + line.replace("{", "{{").replace("}", "}}") + " " + CONTACT_MARKER + "\n" for line in CONTACT_LINES)
+CONTACT_ANCHOR = ("mcp server declaration", re.compile(r"^()const mcp = new Server\(\n", re.MULTILINE))   # top level, after bot; handleInbound is a function declaration further down (hoisted)
+
 # Independent patches: each has its own marker and is all-or-nothing on its
 # own, so a plugin update that moves one anchor does not undo the other.
 PATCHES = [
@@ -479,6 +509,8 @@ PATCHES = [
           "{indent}...(attachment.name ? {{ attachment_name: __invisStrip(attachment.name).text }} : {{}}), " + INVIS_MARKER + "\n"),
      ],
      "fallback": "inbound text reaches the model with its invisible characters"},
+    {"name": "contact", "marker": CONTACT_MARKER, "anchors": [CONTACT_ANCHOR], "mode": "insert-before", "insert": CONTACT_INSERT,
+     "fallback": "a shared contact or location does not reach the agent (the plugin has no handler for it)"},
 ]
 
 # Topics (TELEGRAM_TOPICS_ENABLED, default off). A private chat with topic mode
