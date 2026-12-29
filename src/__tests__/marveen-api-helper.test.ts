@@ -424,6 +424,16 @@ describe('marveen-api.sh: what each verb sends', () => {
       expect((await run(['memory-list', 'dani', 'hot', '--limit', '4'])).stderr).toBe('')
     })
 
+    it('an empty page gets no note, whatever the label says: the next offset would be the same one', async () => {
+      for (const truncated of [true, false, null]) {
+        reply = listing(0, truncated)
+        for (const args of [['--limit', '0'], ['--limit', '0', '--offset', '80'], ['--limit', '0', '--json'], ['--offset', '400']]) {
+          const l = await run(['memory-list', 'dani', 'hot', ...args])
+          expect({ code: l.code, stderr: l.stderr }, `${truncated} ${args.join(' ')}`).toEqual({ code: 0, stderr: '' })
+        }
+      }
+    })
+
     it('no other reader gets the note', async () => {
       reply = listing(40, true)
       expect((await run(['memory-search', 'dani', 'q', '--limit', '40'])).stderr).toBe('')

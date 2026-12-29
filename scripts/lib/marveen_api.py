@@ -1386,12 +1386,13 @@ def memory_rows(text, match_kind=False):
 def full_page_note(text, label, limit, offset):
     """MEMLISTFULL1229: the note for a memory list that reached its limit, else None. A cut list looks exactly like a
     whole one: four hot rows stayed unseen behind the default 40 (kanban addff4b8). The server's label knows the cap of
-    its own (--limit 500 comes back with 200 rows); the count covers a dashboard that sends no label."""
+    its own (--limit 500 comes back with 200 rows); the count covers a dashboard that sends no label. An empty page
+    (--limit 0) gets no note: its "next rows" would be the same offset again."""
     try:
         n = len(json.loads(text))
     except (ValueError, TypeError):
         return None
-    if n < limit and 'truncated=true' not in (label or ''):
+    if n == 0 or (n < limit and 'truncated=true' not in (label or '')):
         return None
     larger = ' (or a larger page: --limit 200)' if limit < 200 else ''
     return f'NOTE: memory-list: the page is full ({n} rows), there may be more. The next rows: --offset {offset + n}{larger}'
