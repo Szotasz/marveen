@@ -19855,20 +19855,20 @@ function onbMsg(text, isErr) {
 function onbLoginHtml(auth) {
   if (auth && auth.setup_required) {
     return `<p>${escapeHtml(t('onboarding.login.create_desc'))}</p>`
-      + `<label class="form-label-sm">${escapeHtml(t('auth.login.username'))}</label>`
+      + `<label class="form-label-sm" for="onbLoginUser">${escapeHtml(t('auth.login.username'))}</label>`
       + `<input id="onbLoginUser" type="text" class="onb-input" maxlength="64" autocomplete="username" autocapitalize="off" spellcheck="false">`
-      + `<label class="form-label-sm">${escapeHtml(t('auth.card.new_password'))}</label>`
+      + `<label class="form-label-sm" for="onbLoginPass">${escapeHtml(t('auth.card.new_password'))}</label>`
       + `<input id="onbLoginPass" type="password" class="onb-input" autocomplete="new-password">`
-      + `<label class="form-label-sm">${escapeHtml(t('auth.card.repeat_password'))}</label>`
+      + `<label class="form-label-sm" for="onbLoginPass2">${escapeHtml(t('auth.card.repeat_password'))}</label>`
       + `<input id="onbLoginPass2" type="password" class="onb-input" autocomplete="new-password">`
       + `<button class="btn-primary btn-compact" id="onbLoginCreateBtn">${escapeHtml(t('onboarding.login.create_btn'))}</button>`
       + `<div id="onbMsg" class="onb-msg"></div>`
   }
   if (auth && auth.login_available) {
     return `<p>${escapeHtml(t('onboarding.login.signin_desc'))}</p>`
-      + `<label class="form-label-sm">${escapeHtml(t('auth.login.username'))}</label>`
+      + `<label class="form-label-sm" for="onbLoginUser">${escapeHtml(t('auth.login.username'))}</label>`
       + `<input id="onbLoginUser" type="text" class="onb-input" maxlength="64" autocomplete="username" autocapitalize="off" spellcheck="false">`
-      + `<label class="form-label-sm">${escapeHtml(t('auth.login.password'))}</label>`
+      + `<label class="form-label-sm" for="onbLoginPass">${escapeHtml(t('auth.login.password'))}</label>`
       + `<input id="onbLoginPass" type="password" class="onb-input" autocomplete="current-password">`
       + `<button class="btn-primary btn-compact" id="onbLoginSignInBtn">${escapeHtml(t('auth.login.submit'))}</button>`
       + `<div id="onbMsg" class="onb-msg"></div>`
@@ -19996,9 +19996,9 @@ async function onbOwnerRefused(d) {
 }
 function onbIdentityHtml(s) {
   return `<p>${escapeHtml(t('onboarding.identity.desc'))}</p>`
-    + `<label class="form-label-sm">${escapeHtml(t('onboarding.identity.agent_label'))}</label>`
+    + `<label class="form-label-sm" for="onbAgentName">${escapeHtml(t('onboarding.identity.agent_label'))}</label>`
     + `<input id="onbAgentName" type="text" class="onb-input" maxlength="40" value="${escapeHtml(s.currentAgentName || '')}" autocomplete="off">`
-    + `<label class="form-label-sm">${escapeHtml(t('onboarding.identity.owner_label'))}</label>`
+    + `<label class="form-label-sm" for="onbOwnerName">${escapeHtml(t('onboarding.identity.owner_label'))}</label>`
     + `<input id="onbOwnerName" type="text" class="onb-input" maxlength="60" value="${escapeHtml(s.currentOwnerName || '')}" autocomplete="off">`
     + `<div class="onb-hint">${escapeHtml(t('onboarding.identity.hint'))}</div>`
     + `<button class="btn-primary btn-compact" id="onbIdentityBtn">${escapeHtml(t('onboarding.identity.save_btn'))}</button>`
@@ -20017,10 +20017,10 @@ function onbRouterChoiceHtml(s) {
     // HOSTINGERWIZKEY1208: a key already stored (the owner's session only learns it) is used when the field stays empty;
     // a pasted one replaces it. The value never comes to the browser.
     + `<div id="onbRouterSection" hidden${r.keyStored ? ' data-key-stored="1"' : ''}>`
-    + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.key_label'))}</label>`
+    + `<label class="form-label-sm" for="onbRouterKey">${escapeHtml(t('onboarding.router.key_label'))}</label>`
     + (r.keyStored ? `<div class="onb-hint" id="onbRouterKeyStored">${escapeHtml(t('onboarding.router.key_stored'))}</div>` : '')
     + `<input id="onbRouterKey" type="password" class="onb-input" placeholder="sk-hstgr-..." autocomplete="off">`
-    + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.model_label'))}</label>`
+    + `<label class="form-label-sm" for="onbRouterModel">${escapeHtml(t('onboarding.router.model_label'))}</label>`
     + `<select id="onbRouterModel" class="onb-input">${opts}</select>`
     + `<div class="onb-hint">${escapeHtml(t('onboarding.router.notice'))}</div>`
     + `<div class="onb-hint">${escapeHtml(t('onboarding.router.more_models'))}</div>`
@@ -20052,7 +20052,7 @@ function onbStep1Html(s) {
       : onbRouterChoiceHtml(s)
         + `<div id="onbClaudeSection">`
         + onbClaudeLoginHtml()
-        + `<label class="form-label-sm">${escapeHtml(t('onboarding.step1.token_label'))}</label>`
+        + `<label class="form-label-sm" for="onbToken">${escapeHtml(t('onboarding.step1.token_label'))}</label>`
         + `<input id="onbToken" type="password" class="onb-input" placeholder="sk-ant-oat01-..." autocomplete="off">`
         + `<div class="onb-hint">${escapeHtml(t('onboarding.step1.token_hint'))}</div>`
         + `</div>`
@@ -20073,12 +20073,12 @@ function onbStep2Html(s) {
   const existingBotToken = (s && s.existingBotToken) || ''
   const existingAppToken = (s && s.existingAppToken) || ''
   const appTokenFields = isSlack
-    ? `<label class="form-label-sm">${escapeHtml(t('onboarding.step2.app_token_label_slack'))}</label>`
+    ? `<label class="form-label-sm" for="onbSlackAppToken">${escapeHtml(t('onboarding.step2.app_token_label_slack'))}</label>`
       + `<input id="onbSlackAppToken" type="password" class="onb-input" placeholder="xapp-..." value="${escapeHtml(existingAppToken)}" autocomplete="off" required>`
       + `<div class="onb-hint">${escapeHtml(t('onboarding.step2.app_token_hint_slack'))}</div>`
     : ''
   return `<p>${escapeHtml(desc)}</p>`
-    + `<label class="form-label-sm">${escapeHtml(tokenLabel)}</label>`
+    + `<label class="form-label-sm" for="onbBotToken">${escapeHtml(tokenLabel)}</label>`
     + `<input id="onbBotToken" type="password" class="onb-input" placeholder="${placeholder}" value="${escapeHtml(existingBotToken)}" autocomplete="off">`
     + `<div class="onb-hint">${escapeHtml(tokenHint)}</div>`
     + appTokenFields
@@ -21322,6 +21322,7 @@ function buildTotpCodeStep(opts) {
     codeEl.value = ''
     descEl.textContent = t(backup ? 'auth.totp.login_backup_desc' : 'auth.totp.login_code_desc')
     codeEl.placeholder = t(backup ? 'auth.totp.backup_placeholder' : 'auth.totp.code_placeholder')
+    codeEl.setAttribute('aria-label', codeEl.placeholder)
     codeEl.setAttribute('inputmode', backup ? 'text' : 'numeric')
     codeEl.setAttribute('autocomplete', backup ? 'off' : 'one-time-code')
     codeEl.maxLength = backup ? 40 : 7
@@ -21420,8 +21421,8 @@ function mountTotpSetup(host, opts) {
           `<button type="button" class="btn-secondary btn-compact" data-totp="copySecret">${escapeHtml(t('auth.totp.copy'))}</button></div>` +
         `<p class="auth-muted">${escapeHtml(t('auth.totp.setup_confirm'))}</p>` +
         `<div class="auth-form">` +
-          `<input data-totp="pass" type="password" autocomplete="current-password" placeholder="${escapeHtml(t('auth.card.current_password'))}">` +
-          `<input data-totp="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="${escapeHtml(t('auth.totp.code_placeholder'))}">` +
+          `<input data-totp="pass" type="password" autocomplete="current-password" aria-label="${escapeHtml(t('auth.card.current_password'))}" placeholder="${escapeHtml(t('auth.card.current_password'))}">` +
+          `<input data-totp="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" aria-label="${escapeHtml(t('auth.totp.code_placeholder'))}" placeholder="${escapeHtml(t('auth.totp.code_placeholder'))}">` +
           `<div class="totp-actions">` +
             `<button type="button" class="btn-primary btn-compact" data-totp="enable">${escapeHtml(t('auth.totp.turn_on'))}</button>` +
             `<button type="button" class="btn-secondary btn-compact" data-totp="cancel"></button>` +
