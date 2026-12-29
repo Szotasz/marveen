@@ -54,6 +54,7 @@
         <div class="onboarding-step" data-ostep="3"><span class="onb-num">3</span> <span data-i18n="onboarding.step1.tab">Claude auth</span></div>
         <div class="onboarding-step" data-ostep="4"><span class="onb-num">4</span> <span data-i18n="onboarding.step2.tab">Telegram bot</span></div>
         <div class="onboarding-step" data-ostep="5"><span class="onb-num">5</span> <span data-i18n="onboarding.step3.tab">Párosítás</span></div>
+        <div class="onboarding-step" data-ostep="6" hidden><span class="onb-num">6</span> <span data-i18n="onboarding.agents.tab">Kész ügynökök</span></div>
       </div>
       <p class="onb-flow-note" id="onbFlowNote"></p>
       <div id="onboardingBody" class="onboarding-body"></div>
@@ -300,7 +301,7 @@
     </div>
 
     <div id="setupResumeBanner" class="auth-setup-banner" hidden>
-      <span data-i18n="onboarding.resume.text">The setup is not finished yet.</span>
+      <span id="setupResumeText" data-i18n="onboarding.resume.text">The setup is not finished yet.</span>
       <span id="setupResumeMsg" role="status" hidden></span>
       <span class="auth-setup-banner-actions">
         <button class="btn-secondary btn-compact" id="setupResumeGoBtn" data-i18n="onboarding.resume.action">Open the setup wizard</button>

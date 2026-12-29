@@ -7315,6 +7315,8 @@ const AGENT_PKG_ERR_KEYS = {
   name_taken: 'name_taken', stale_install: 'stale_install', already_installed: 'already_installed',
   unsupported_layout: 'unsupported_layout', own_version_unknown: 'own_version_unknown', install_failed: 'install_failed',
   invalid_display_name: 'invalid_display_name',
+  // INSTALLER20-1229: the link approved in the browser.
+  link_failed: 'redeem_failed', link_not_available: 'link_not_available', already_connected: 'already_connected',
   // PR-I4: the update's check and apply (plan 6.2, 6.3).
   agent_not_found: 'agent_not_found',
   not_a_package: 'not_a_package',
@@ -7461,13 +7463,18 @@ async function loadAgentCatalogPage() {
   }
   // MIOAGENTB4-1122 (Marveen 84855): no publishing origin yet, so no connect box (a deep link lands here).
   if (cred.configured !== true) { root.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.not_available'))); return }
-  if (!cred.connected) { root.replaceChildren(agentCatalogConnectForm()); return }
+  if (!cred.connected) { root.replaceChildren(agentCatalogConnectBox(loadAgentCatalogPage)); return }
   const head = acEl('div', 'ac-connected')
   head.append(acEl('span', null, t('agentCatalog.connected_as', { label: cred.label })))
   head.append(acBtn('btn-secondary btn-compact', t('agentCatalog.disconnect'), agentCatalogDisconnect))
   const list = acEl('div', 'ac-list')
   root.replaceChildren(head, list)
-  list.append(acEl('p', 'ac-muted', t('agentCatalog.loading')))
+  await agentCatalogFillList(list)
+}
+
+// The connected machine's catalog, as cards. Shared by the page above and the setup wizard's last step.
+async function agentCatalogFillList(list) {
+  list.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.loading')))
   let view
   let agents
   try {
@@ -7497,6 +7504,100 @@ async function loadAgentCatalogPage() {
 // route; the host is app.marveen.io per apps/app/netlify.toml). One place, a constant: the issuing app is not the
 // package API (PACKAGE_ORIGIN is api.marveen.io), and nothing else in the dashboard needs this address.
 const AGENT_PKG_LINK_PAGE = 'https://app.marveen.io/machines'
+
+// INSTALLER20-1229: the link approved in the browser. The dashboard's server asks for it and collects the token; the
+// page gets a short code to compare by eye and the public id of the request, which the approval address carries.
+const AGENT_LINK_POLL_MS = 3000
+const AGENT_LINK_RENEWALS = 4
+const AGENT_LINK_MAX_FAILURES = 10
+let agentLinkRun = 0 // a panel opened later, or a cancel, ends the waiting of the one before
+
+// Fills `box` with the waiting panel and follows the request to its end. onConnected runs once this machine is linked.
+async function agentLinkWait(box, { onConnected, onCancel }) {
+  const run = ++agentLinkRun
+  const live = () => run === agentLinkRun && box.isConnected
+  const post = (path) => fetch(path, { method: 'POST' }).then(readActionReply).catch(() => ({ ok: false, body: {} }))
+  const again = () => agentLinkWait(box, { onConnected, onCancel })
+  const stop = (text) => {
+    box.replaceChildren(acEl('p', 'ac-error', text), acBtn('btn-secondary btn-compact', t('agentCatalog.link.again'), again))
+    // The typed code stays as the way out when the browser link cannot be used.
+    box.append(agentCatalogTypedCode(onConnected, true))
+  }
+  box.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.link.starting')))
+  let renewed = 0
+  let r = await post('/api/agent-packages/link')
+  while (live()) {
+    if (!r.ok) {
+      if (r.body.error === 'already_connected') { onConnected(); return }
+      stop(agentPkgErrorText(r.body))
+      return
+    }
+    agentLinkShowCode(box, r.body, renewed > 0, () => {
+      agentLinkRun++
+      fetch('/api/agent-packages/link', { method: 'DELETE' }).catch(() => { /* it lapses on its own */ })
+      onCancel()
+    })
+    let failures = 0
+    while (live()) {
+      await new Promise((done) => setTimeout(done, AGENT_LINK_POLL_MS))
+      if (!live()) return
+      const p = await post('/api/agent-packages/link/poll')
+      if (!live()) return
+      if (!p.ok) {
+        // A lost answer is not an end: the request lives on. A refusal with a reason of its own is.
+        if (p.body.error === 'token_limit' || p.body.code === 'owner_session_required' || ++failures >= AGENT_LINK_MAX_FAILURES) {
+          stop(agentPkgErrorText(p.body))
+          return
+        }
+        continue
+      }
+      failures = 0
+      if (p.body.status === 'pending') continue
+      if (p.body.status === 'connected') { showToast(t('agentCatalog.connect.done'), 'success'); onConnected(); return }
+      if (p.body.status === 'denied') { stop(t('agentCatalog.link.denied')); return }
+      break // expired, or the dashboard restarted and no longer knows the request: a new code
+    }
+    if (!live()) return
+    if (++renewed > AGENT_LINK_RENEWALS) { stop(t('agentCatalog.link.expired')); return }
+    r = await post('/api/agent-packages/link')
+  }
+}
+
+function agentLinkShowCode(box, link, isRenewed, cancel) {
+  const code = acEl('div', 'ac-link-code', link.userCode)
+  code.setAttribute('aria-label', t('agentCatalog.link.code_label'))
+  const open = acEl('a', 'btn-primary ac-link-open', t('agentCatalog.link.open'))
+  open.href = `${AGENT_PKG_LINK_PAGE}/approve/${encodeURIComponent(link.requestId)}`
+  open.target = '_blank'
+  open.rel = 'noopener noreferrer'
+  const actions = acEl('div', 'ac-link-actions')
+  actions.append(open, acBtn('btn-secondary', t('agentCatalog.cancel'), cancel))
+  box.replaceChildren(acEl('h3', null, t('agentCatalog.link.title')))
+  if (isRenewed) box.append(acEl('p', 'ac-note', t('agentCatalog.link.renewed')))
+  box.append(acEl('p', null, t('agentCatalog.link.desc')), code, actions, acEl('p', 'ac-muted', t('agentCatalog.link.waiting')))
+}
+
+// The code typed by hand, folded away behind the button that needs no typing.
+function agentCatalogTypedCode(onConnected, isOpen = false) {
+  const det = acEl('details', 'ac-typed')
+  det.open = isOpen
+  det.append(acEl('summary', null, t('agentCatalog.link.typed')), agentCatalogConnectForm(onConnected))
+  return det
+}
+
+function agentCatalogConnectBox(onConnected) {
+  const box = acEl('div', 'ac-panel')
+  const start = () => {
+    box.replaceChildren(
+      acEl('h3', null, t('agentCatalog.connect.title')),
+      acEl('p', 'ac-muted', t('agentCatalog.link.intro')),
+      acBtn('btn-primary', t('agentCatalog.link.btn'), () => agentLinkWait(box, { onConnected, onCancel: start })),
+      agentCatalogTypedCode(onConnected),
+    )
+  }
+  start()
+  return box
+}
 
 // The link code in its canonical form, or null: the same reading as the server's normalizeLinkCode
 // (src/web/routes/agent-packages.ts, Crockford base32): case does not matter, blanks and hyphens are ignored, O reads
@@ -7551,9 +7652,8 @@ async function agentCatalogPasteFromClipboard(nav, input, msg, redeem) {
   return agentCatalogTakePasted(text, input, msg, redeem)
 }
 
-function agentCatalogConnectForm() {
-  const box = acEl('div', 'ac-panel')
-  box.append(acEl('h3', null, t('agentCatalog.connect.title')))
+function agentCatalogConnectForm(onConnected) {
+  const box = acEl('div')
   box.append(acEl('p', 'ac-muted', t('agentCatalog.connect.desc')))
   // AGENTCATALOGLINK1207: the code is issued on marveen.io; a new tab, no opener, no Referer (the dashboard address
   // stays here). In the Bridge the new window goes to the system browser (nav-policy EXTERNAL_OPEN_HOSTS).
@@ -7583,7 +7683,7 @@ function agentCatalogConnectForm() {
       }))
       if (!r.ok) { msg.className = 'ac-msg ac-error'; msg.textContent = agentPkgErrorText(r.body); return }
       showToast(t('agentCatalog.connect.done'), 'success')
-      loadAgentCatalogPage()
+      onConnected()
     } catch {
       msg.className = 'ac-msg ac-error'
       msg.textContent = t('agentCatalog.err.generic')
@@ -19658,8 +19758,9 @@ async function waitForChannelLive(fetchStatus, delayMs, maxTries) {
 function onboardingCurrentStep(s) {
   if (!s.identityConfirmed) return 1
   if (!s.claudeAuthPresent || !s.agentsRunning) return 2
-  if (!s.channelConfigured) return 3
-  if (!s.paired) return 4
+  if (!s.channelConfigured && !s.channelSkipped) return 3
+  if (!s.paired && !s.channelSkipped) return 4
+  if (s.agentsStep) return 5
   return 0
 }
 // Operator can dismiss the wizard (skip/close). A false positive must never
@@ -19679,7 +19780,25 @@ function onboardingDismissed() {
 async function saveOnboardingDismissed(dismissed) {
   try { await fetch('/api/onboarding/dismiss', { method: dismissed ? 'POST' : 'DELETE' }) } catch { /* offline */ }
 }
+// INSTALLER20-1229: what the owner decided in the wizard: no channel for now, a channel after all, done with the ready
+// agents. Returns the server's answer, so a refusal can be shown.
+async function saveSetupChoice(change) {
+  try {
+    const r = await fetch('/api/onboarding/setup-state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) })
+    return { ok: r.ok, body: (await r.json().catch(() => null)) || {} }
+  } catch { return { ok: false, body: {} } }
+}
+let onboardingAtAgents = false // the wizard stands on its last, optional step
 function dismissOnboarding() {
+  // Everything needed is set up by then, so closing the optional step finishes the setup instead of leaving it open.
+  if (onboardingAtAgents) {
+    onboardingAtAgents = false
+    saveSetupChoice({ agents: 'done' }).then(() => showSetupResumeBanner())
+    const ov = document.getElementById('onboardingOverlay')
+    if (ov) { ov.classList.remove('active'); ov.hidden = true }
+    document.body.style.overflow = ''
+    return
+  }
   try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
   onboardingDismissedOnServer = true
   saveOnboardingDismissed(true)
@@ -19698,20 +19817,34 @@ function undismissOnboarding() {
 // dashboard login exists. Whoever closed the wizard after creating the login (measured on the Docker trial, step 4)
 // had none. This banner shows while the wizard is closed AND the server still says the setup is unfinished; its
 // close hides it for this browser session only, so it cannot become the next dead end.
+// INSTALLER20-1229: the same banner is the way back for whoever skipped the channel ("Set up a channel").
 const SETUP_RESUME_HIDE_KEY = 'mvSetupResumeHidden'
+function onboardingNoChannel(s) {
+  return !!s && s.channelSkipped === true && !(s.channelConfigured && s.paired)
+}
+function labelSetupResumeBanner(noChannel) {
+  for (const [id, key] of [['setupResumeText', noChannel ? 'onboarding.resume.no_channel' : 'onboarding.resume.text'],
+    ['setupResumeGoBtn', noChannel ? 'onboarding.resume.no_channel_action' : 'onboarding.resume.action']]) {
+    const el = document.getElementById(id)
+    if (el && el.dataset) { el.dataset.i18n = key; el.textContent = t(key) }
+  }
+}
 async function showSetupResumeBanner(known) {
   const banner = document.getElementById('setupResumeBanner')
   if (!banner) return
   let hidden = false
   try { hidden = sessionStorage.getItem(SETUP_RESUME_HIDE_KEY) === '1' } catch { /* storage blocked */ }
-  if (hidden || !onboardingDismissed()) { banner.hidden = true; return }
+  if (hidden) { banner.hidden = true; return }
   // DOCKERFIXES1109 follow-up (Dani's review of #2649, point 2): while the auth banner is actually SHOWN (no login yet),
   // it is the one way back (its button opens the wizard too), so this one stays out of the way. Only while it is shown:
   // once the owner closes it, initAuthBanner's dismiss re-runs this check and this banner comes back.
   const auth = document.getElementById('authSetupBanner')
   if (auth && !auth.hidden) { banner.hidden = true; return }
   const s = known || await fetchOnboardingStatus()
-  banner.hidden = !(s && s.needsOnboarding)
+  const unfinished = !!s && s.needsOnboarding && onboardingDismissed()
+  const noChannel = !!s && !s.needsOnboarding && onboardingNoChannel(s)
+  if (unfinished || noChannel) labelSetupResumeBanner(noChannel)
+  banner.hidden = !(unfinished || noChannel)
 }
 function setupResumeMessage(text) {
   const msg = document.getElementById('setupResumeMsg')
@@ -19729,7 +19862,12 @@ function wireSetupResumeBanner() {
     banner.hidden = true
   })
   if (go) go.addEventListener('click', async () => {
-    const s = await fetchOnboardingStatus()
+    let s = await fetchOnboardingStatus()
+    if (s && !s.needsOnboarding && onboardingNoChannel(s)) {
+      const r = await saveSetupChoice({ channelSkipped: false })
+      if (!r.ok) { setupResumeMessage(ownerSessionText(r.body) || t('onboarding.error')); return }
+      s = await fetchOnboardingStatus()
+    }
     // DOCKERFIXES1109 follow-up (Dani's review of #2649, point 1): an unreadable status (offline, a 5xx) used to hide
     // the banner and open nothing, so there was no way back until a reload. The banner now stays, with a message.
     if (!s) { setupResumeMessage(t('onboarding.resume.status_error')); return }
@@ -19746,7 +19884,7 @@ async function initOnboarding() {
   const s = await fetchOnboardingStatus()
   if (!s) return
   if (s.dismissed === true) { onboardingDismissedOnServer = true; await showSetupResumeBanner(s); return }
-  if (!s.needsOnboarding) return
+  if (!s.needsOnboarding) { await showSetupResumeBanner(s); return }
   renderOnboarding(s, await fetchOnboardingAuth())
 }
 async function refreshOnboarding() {
@@ -19853,7 +19991,8 @@ function renderOnboarding(s, auth) {
   if (s.agentId) onboardingAgentId = s.agentId
   applyOnboardingProviderTab()
   const base = onboardingCurrentStep(s)
-  if (base === 0) { overlay.classList.remove('active'); overlay.hidden = true; document.body.style.overflow = ''; return }
+  onboardingAtAgents = false
+  if (base === 0) { overlay.classList.remove('active'); overlay.hidden = true; document.body.style.overflow = ''; showSetupResumeBanner(s); return }
   const loginStep = onboardingNeedsLogin(auth)
   syncOnboardingLang(s, loginStep)
   // DOCKERUX1118: a language chosen before the login is the install's now that the owner is signed in.
@@ -19868,8 +20007,13 @@ function renderOnboarding(s, auth) {
   overlay.hidden = false
   overlay.classList.add('active')
   document.body.style.overflow = 'hidden'
+  // INSTALLER20-1229: only the steps this install has. A linked Gromzo needs neither a bot nor pairing.
+  const noChannelSteps = onboardingNoChannel(s) || (onboardingChannelProvider === 'gromzo' && !!s.channelConfigured)
+  let shown = 0
   document.querySelectorAll('#onboardingSteps .onboarding-step').forEach((el) => {
     const n = Number(el.dataset.ostep)
+    el.hidden = ((n === 4 || n === 5) && noChannelSteps) || (n === 6 && !s.agentsStep)
+    if (!el.hidden) el.querySelector('.onb-num').textContent = String(++shown)
     el.classList.toggle('active', n === step)
     el.classList.toggle('done', n < step)
   })
@@ -19877,7 +20021,10 @@ function renderOnboarding(s, auth) {
   // of step 4 -- say so, or a fresh installer reads step 2's "saved" as "done"
   // and every later "bot token not found" as a failure (BK bootcamp, 07-28).
   const flowNote = document.getElementById('onbFlowNote')
-  if (flowNote) flowNote.textContent = step === 5 ? t('onboarding.flow_note_last') : t('onboarding.flow_note')
+  if (flowNote) {
+    flowNote.hidden = step === 6
+    flowNote.textContent = step === 5 ? t('onboarding.flow_note_last') : noChannelSteps ? t('onboarding.flow_note_short') : t('onboarding.flow_note')
+  }
   const body = document.getElementById('onboardingBody')
   if (loginStep) {
     body.innerHTML = onbLoginHtml(auth)
@@ -19885,14 +20032,99 @@ function renderOnboarding(s, auth) {
     return
   }
   if (totpOffer) { renderOnbTotpOffer(body); return }
+  if (base === 5) { onboardingAtAgents = true; renderOnbAgents(body); return }
   if (base === 1) body.innerHTML = onbIdentityHtml(s)
   else if (base === 2) body.innerHTML = onbStep1Html(s)
   else if (base === 3) body.innerHTML = onbStep2Html(s)
   else body.innerHTML = onbStep3Html(s)
   wireOnboarding(base)
+  if (base >= 3) body.append(onbSkipChannel())
   // Step 3, token already on disk, managed-settings.json still missing: the status GET already knows this (no probe/write/restart triggered),
   // so show the sudo command right away instead of waiting for a Save click. Retry just re-polls status -- no token POST, no channel restart.
   if (base === 3 && s.sudoCommand) showSudoModal(s.sudoCommand, () => refreshOnboarding())
+}
+// INSTALLER20-1229: a missing channel must not hold up the setup. The banner offers it again later.
+function onbSkipChannel() {
+  const box = acEl('div', 'onb-skip')
+  const btn = acBtn('btn-secondary btn-compact', t('onboarding.channel.skip'), async () => {
+    btn.disabled = true
+    const r = await saveSetupChoice({ channelSkipped: true })
+    if (r.ok) { await refreshOnboarding(); return }
+    btn.disabled = false
+    if (await onbOwnerRefused(r.body)) return
+    onbMsg(t('onboarding.error'), true)
+  })
+  btn.id = 'onbSkipChannelBtn'
+  box.append(btn, acEl('p', 'onb-hint', t('onboarding.channel.skip_hint')))
+  return box
+}
+// INSTALLER20-1229: the last step, ready agents. The list needs no account; linking comes with the first download, and
+// after it the same cards, checks and install run here as on the Agent catalog page.
+async function renderOnbAgents(body) {
+  const slot = acEl('div', 'onb-agents')
+  const msg = acEl('div', 'onb-msg')
+  msg.id = 'onbMsg'
+  const finish = acBtn('btn-secondary', t('onboarding.agents.skip'), async () => {
+    finish.disabled = true
+    const r = await saveSetupChoice({ agents: 'done' })
+    if (r.ok) { agentLinkRun++; await refreshOnboarding(); return }
+    finish.disabled = false
+    if (await onbOwnerRefused(r.body)) return
+    onbMsg(t('onboarding.error'), true)
+  })
+  finish.id = 'onbAgentsFinish'
+  body.replaceChildren(acEl('h3', null, t('onboarding.agents.title')), slot, finish, msg)
+  slot.append(acEl('p', 'ac-muted', t('agentCatalog.loading')))
+
+  const showCatalog = async (wanted) => {
+    finish.textContent = t('onboarding.agents.finish')
+    const list = acEl('div', 'ac-list')
+    slot.replaceChildren(list)
+    await agentCatalogFillList(list)
+    const card = [...list.children].find((c) => c.dataset.slug === wanted)
+    // The agent the owner picked before linking: its confirm panel opens by itself. A trial's one pick stays a click.
+    if (card && card.dataset.state === 'install') { card.querySelector('.ac-foot .btn-primary').click(); card.scrollIntoView({ block: 'nearest' }) }
+  }
+  const link = (wanted) => {
+    const box = acEl('div', 'ac-panel')
+    slot.replaceChildren(box)
+    agentLinkWait(box, { onConnected: () => showCatalog(wanted), onCancel: showList })
+  }
+  const showList = async () => {
+    const r = await fetch('/api/agent-packages/public').then(readActionReply).catch(() => ({ ok: false, body: {} }))
+    const pkgs = r.ok && Array.isArray(r.body.packages) ? r.body.packages : []
+    slot.replaceChildren(acEl('p', 'ac-note', t('onboarding.agents.terms')))
+    // No list (an older or unreachable marveen.io): linking and going on both stay, without an error.
+    if (pkgs.length === 0) { slot.append(acBtn('btn-primary', t('agentCatalog.link.btn'), () => link(null))); return }
+    const list = acEl('div', 'ac-list')
+    for (const p of pkgs) list.append(onbPublicCard(p, () => link(p.slug)))
+    slot.append(list)
+  }
+  const c = await fetch('/api/agent-packages/credential').then(readActionReply).catch(() => ({ ok: false, body: {} }))
+  if (c.ok && c.body.connected) await showCatalog(null)
+  else await showList()
+}
+function onbPublicCard(p, pick) {
+  const lang = window._lang === 'en' ? 'en' : 'hu'
+  const card = acEl('div', 'ac-card')
+  card.dataset.slug = p.slug
+  const top = acEl('div', 'ac-card-top')
+  const initial = () => agentCatalogInitial({ title: p.name[lang], slug: p.slug })
+  if (p.image) {
+    const img = acEl('img', 'ac-avatar')
+    img.alt = ''
+    img.referrerPolicy = 'no-referrer'
+    img.addEventListener('error', () => img.replaceWith(initial()), { once: true })
+    img.src = p.image // built by the server from the publishing origin only (remote.ts pictureUrl)
+    top.append(img)
+  } else {
+    top.append(initial())
+  }
+  top.append(acEl('div', 'ac-title', p.name[lang]))
+  const foot = acEl('div', 'ac-foot')
+  foot.append(acBtn('btn-primary', t('onboarding.agents.get'), pick))
+  card.append(top, acEl('p', 'ac-desc', p.summary[lang]), foot)
+  return card
 }
 function onbMsg(text, isErr) {
   const el = document.getElementById('onbMsg')
@@ -20126,7 +20358,14 @@ function onbStep2Html(s) {
       + `<input id="onbSlackAppToken" type="password" class="onb-input" placeholder="xapp-..." value="${escapeHtml(existingAppToken)}" autocomplete="off" required>`
       + `<div class="onb-hint">${escapeHtml(t('onboarding.step2.app_token_hint_slack'))}</div>`
     : ''
+  // INSTALLER20-1229: whoever has no bot yet is led through making one.
+  const guide = onboardingChannelProvider === 'telegram'
+    // No link: the Bridge app opens none to Telegram, so the text says whom to look for.
+    ? `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step2.li1'))}</li>`
+      + `<li>${escapeHtml(t('onboarding.step2.li2'))}</li><li>${escapeHtml(t('onboarding.step2.li3'))}</li></ol>`
+    : ''
   return `<p>${escapeHtml(desc)}</p>`
+    + guide
     + `<label class="form-label-sm">${escapeHtml(tokenLabel)}</label>`
     + `<input id="onbBotToken" type="password" class="onb-input" placeholder="${placeholder}" value="${escapeHtml(existingBotToken)}" autocomplete="off">`
     + `<div class="onb-hint">${escapeHtml(tokenHint)}</div>`
@@ -20145,7 +20384,7 @@ function onbStep3Html(s) {
     + svcLine
     + (onboardingChannelProvider === 'teams'
       ? `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1_teams'))}</li><li>${escapeHtml(t('onboarding.step3.li2_teams'))}</li></ol>`
-      : `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1'))}</li><li>${escapeHtml(t('onboarding.step3.li2'))}</li></ol>`)
+      : `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1'))}</li><li>${escapeHtml(t('onboarding.step3.li2'))}</li>${onboardingChannelProvider === 'telegram' ? `<li>${escapeHtml(t('onboarding.step3.li3'))}</li>` : ''}</ol>`)
     + `<div id="onbPending" class="onb-pending"></div>`
     + `<button class="btn-secondary btn-compact" id="onbRefreshBtn">${escapeHtml(t('onboarding.step3.refresh_btn'))}</button>`
     + `<div id="onbMsg" class="onb-msg"></div>`
