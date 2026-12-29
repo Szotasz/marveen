@@ -8903,6 +8903,59 @@ body {
 .ac-step.ac-failed::after { content: " \2717"; }
 .ac-panel-slot:empty { display: none; }
 .ac-lock-why { flex-basis: 100%; margin: 0; }
+
+/* === Light theme: a warm off-white instead of white, easier on the eye for long use. The signal colours are darker, so they
+   are readable as text on it (at least 4.5:1). The dark and the custom theme do not change. === */
+[data-theme="light"] {
+  --bg: #dfdcd2;
+  --bg-card: #ebe8df;
+  --bg-card-hover: #e4e1d7;
+  --bg-input: #e4e1d7;
+  --bg-modal: #ebe8df;
+  --bg-code: #dedbd0;
+  --text: #2a2926;
+  --text-secondary: #45433e;
+  --text-muted: #565349;
+  --text-dim: #565349;
+  --border: #c3bfb2;
+  --border-focus: #8f3f1c;
+  --accent: #8f3f1c;
+  --accent-hover: #783416;
+  --accent-soft: rgba(143, 63, 28, 0.08);
+  --danger: #9c2f27;
+  --danger-hover: #85271f;
+  --danger-soft: rgba(156, 47, 39, 0.08);
+  --success: #465830;
+  --success-soft: rgba(70, 88, 48, 0.1);
+  --info: #235682;
+  --info-soft: rgba(35, 86, 130, 0.1);
+  --warning: #754500;
+}
+[data-theme="light"] .kanban-card-label-pill:not(.kanban-card-label-overflow) { color: color-mix(in srgb, var(--label-color) 55%, #000); }
+[data-theme="light"] .kanban-quick-filter-chip:not(.active) { color: color-mix(in srgb, var(--chip-color) 55%, #000); }
+[data-theme="light"] .bubble-out { background: color-mix(in srgb, var(--accent) 16%, var(--bg-card)); color: var(--text); }
+[data-theme="light"] .bubble-out :is(.bubble-text, .bubble-id-chip, .badge, .bubble-time) { color: var(--text); }
+[data-theme="light"] .bubble-out :is(.bubble-id-chip, .badge) { background: rgba(0, 0, 0, 0.08); }
+[data-theme="light"] :is(#tuDetailsTbody span[style*="color"], #tuBudgetCards .overview-stat-value) { filter: brightness(0.55); }
+[data-theme="light"] :is([style*="color:#f59e0b"], [style*="color: #f59e0b"]):not([style*="background"]) { color: #754500 !important; }
+[data-theme="light"] :is([style*="color:#22c55e"], [style*="color: #22c55e"]):not([style*="background"]) { color: #1b5a30 !important; }
+[data-theme="light"] :is([style*="color:#06b6d4"], [style*="color: #06b6d4"]):not([style*="background"]) { color: #0b6a78 !important; filter: none; }
+[data-theme="light"] :is([style*="color:#8b5cf6"], [style*="color: #8b5cf6"]):not([style*="background"]) { color: #6a3fae !important; filter: none; }
+[data-theme="light"] :is([style*="color:#ef4444"], [style*="color: #ef4444"]):not([style*="background"]) { color: #9c2f27 !important; }
+[data-theme="light"] :is(.badge-hot, .mem-stale-badge, .kanban-card-aging-badge.kanban-card-aging-critical) { color: #8f2620 !important; }
+[data-theme="light"] .badge-heartbeat { color: #8a2450 !important; }
+[data-theme="light"] .kanban-card-aging-badge.kanban-card-aging-warn { color: #634a00 !important; }
+[data-theme="light"] .kanban-card-aging-badge.kanban-card-aging-caution { color: #7d3d00 !important; }
+[data-theme="light"] .kanban-card-blocked { color: #7d3d00; }
+[data-theme="light"] .badge-cold, [data-theme="light"] .stat-value[style*="6a9bcc"] { color: #235682 !important; }
+[data-theme="light"] .connector-source-badge.skills-badge--agent { color: #704200 !important; }
+[data-theme="light"] .cxhu-banner-headline { color: #005a4a; }
+[data-theme="light"] .assignee-dot { color: #fff !important; }
+[data-theme="light"] .stat-value[style*="9a8a30"] { color: #5f5410 !important; }
+[data-theme="light"] .skills-cat-btn .skills-cat-count, [data-theme="light"] .skills-cat-count { color: var(--text) !important; }
+[data-theme="light"] .stat-value[style*="d97757"] { color: var(--accent) !important; }
+[data-theme="light"] .agent-terminal-btn { color: #1b5a30 !important; }
+
 /* MIOPKGUPDBTN1217: the package update dialog (V9: full width on a phone). */
 .ac-upd { max-width: 760px; }
 .ac-upd-body, .ac-upd-decide, .ac-upd-steps { display: flex; flex-direction: column; gap: 12px; }
