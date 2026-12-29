@@ -189,14 +189,18 @@ glob character) is not (review k906m, k906n). There a word is read as the shell 
 repeated `/` folded, so `"."`, `\\.`, `./.`, `{.,x}` count as `.`, `$PWD` and `$(pwd)` too, and `st{ore,x}` or `s*re` name the
 protected folder; a path is folded first (`build/../store` is `store`, `sub/..` is `.`, review k906r), and `~+` / `~-` count
 as the working directory. In an unreadable line, with or without a cd, a non-reader's absolute word that names a protected path
-or an ancestor of one is denied (review k906r B1). A non-reader word the shell expands at run time there (`$`, a backtick, a glob or a brace list outside the
+or an ancestor of one is denied (review k906r B1). At a followed directory `$PWD` (`${PWD}`, `"$PWD"`, with any tail) is read
+as that directory for every program (review k906u B1); at an unknown directory a relative word with the root's own name in it,
+followed by a protected name or by nothing (`marveen`, `marveen/store`), is denied (review k906u B2). A non-reader word the shell expands at run time there (`$`, a backtick, a glob or a brace list outside the
 quotes that keep them literal) is denied outright (Marveen 21260): `cp "$A" x`, `rm *.log`, `mkdir -p {src,test}` after an
 unknown point are stated false denials. Stated limits, open on a readable line too (the older gate classes, review k906r, Marveen 21281):
 a nested `$(...)` or one under a reader's name (`echo $(rm -rf $F)`, `x=$(rm -rf $F)`); the `>&$G` and `>|$G` redirects, and `&>$G`
 past an unknown point; an alias set on its own line before the command, or a PATH change under a reader's name; `git -C log
-checkout $F`. A glob segment is matched in linear time (review k906r N6: 20 stars well under 200 ms); the shared
+checkout $F`. A glued GNU target option (`cp -R -tstore`, `--target-directory=.`) at the root is not read (review k906u N2);
+the test Mac has only the BSD `/bin/cp`, which has no such option (measured 2026-12-29). A glob segment is matched in linear time (review k906r N6: 20 stars well under 200 ms); the shared
 `globMatchesName` (develop, used by the other readings) still builds a regular expression from the pattern, about 120 ms for 20
-or 40 `*?` pairs on this Mac (measured with a CPU profile). At a followed
+or 40 `*?` pairs on this Mac (measured with a CPU profile). The whole gate decision on a word of many stars is slower still and the same on develop
+(review k906u J1: 12 stars in a row 10.8 s, 16 stars over 20 s). At a followed
 directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
 built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
 unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,

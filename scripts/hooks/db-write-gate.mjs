@@ -4109,6 +4109,16 @@ function dotLike(raw) {
   // review k906r B2: `name/..` folds away (`sub/..` is `.`)
   return forms.some((f) => f !== '' && !f.startsWith('/') && !f.startsWith('~') && foldPath(f).every((x) => x === '..'))
 }
+// review k906u B2: a relative word (as the shell expands it) holding the root's own name, then a protected name or its end
+function namesRootFromAbove(raw, rootName, segs) {
+  const forms = shellForms(raw)
+  if (forms === null) return true
+  return forms.some((f) => {
+    if (f.startsWith('/') || f.startsWith('~')) return false
+    const parts = foldPath(f).map((x) => x.toLowerCase())
+    return parts.some((x, k) => x === rootName && (k === parts.length - 1 || segs.has(parts[k + 1])))
+  })
+}
 // review k906r B2: a path's segments with `.` and empty ones out and every `name/..` pair folded; a leading `..` stays
 function foldPath(f) {
   const out = []
@@ -5770,12 +5780,16 @@ export function installFileDeny(command, opts = {}) {
       const r = relative(ctx.root, t.abs)
       return (r.startsWith('..') || isAbsolute(r) ? t.abs.split('/').slice(-1) : r.split('/')).filter(Boolean).map((x) => x.toLowerCase())
     }))
+    const rootName = basename(ctx.root).toLowerCase()
     const inside = (h) => h.word.split('/').filter((x) => x && x !== '.' && x !== '..').every((x) => relSegs.has(x.toLowerCase()))
     const guarded = (dir) => guardList.some((t) => t.abs === dir || t.abs.startsWith(dir.endsWith('/') ? dir : dir + '/') || (t.dir && dir.startsWith(t.abs + '/')))
     const writesFound = (from, to, cwd, tail = '') => {
       // the redirect noise (2>&1, >/dev/null) taken off first: the rough split cuts `2>&1` at its `&`
       // review k906o B3: `$(pwd)` and `` `pwd` `` are the working directory, spelled `$PWD` before the rough split cuts them
-      for (const words of roughCommands(cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' ').replace(/\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, '$PWD'))) {
+      let part = cmd.slice(from, to).replace(REDIRECT_NOISE_RX, ' ').replace(/\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, '$PWD')
+      // review k906u B1: at a followed directory the working directory is known: `$PWD` is read as that path, for every program
+      if (cwd !== null) part = part.replace(/"?\$(?:\{PWD\}|PWD(?![A-Za-z0-9_]))"?/g, () => cwd)
+      for (const words of roughCommands(part)) {
         const name = commandName(words)
         if (roughFreeReader(words, name, cmd)) continue
         // review k906k B2: after a relative literal cd its tail is put before every relative word (`.` -> `store`)
@@ -5796,6 +5810,9 @@ export function installFileDeny(command, opts = {}) {
         if (!LIST_HEADS.has(name) && (cwd !== null ? found.length : !findReads && found.some((h) => h.word !== words[0]?.raw && inside(h)))) return true
         // review k906o B2: the same with the word as the shell expands it (`st{ore,x}`, `s*re`)
         if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && insideLike(w.raw, relSegs))) return true
+        // review k906u B2: at an unknown directory a word that runs through the root's own name (`marveen`, `marveen/store`) may
+        // name the root from above it: denied when the root's name is followed by a protected name or by nothing
+        if (cwd === null && !LIST_HEADS.has(name) && !findReads && words.some((w, i) => i && namesRootFromAbove(w.raw, rootName, relSegs))) return true
         // review k906k B3: at a followed protected folder (or an ancestor of one) a name built at run time is not read: denied
         if (cwd !== null && guarded(cwd) && writerish && words.some((w) => w.raw.includes('$'))) return true
         const low = spaced.toLowerCase()
