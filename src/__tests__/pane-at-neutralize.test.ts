@@ -452,6 +452,7 @@ describe('tmux typing lives only in the listed files', () => {
     'src/web/tmux-keys.ts': 'argument builders only',
     'scripts/stuck-modal-guard.sh': 'C',
     'scripts/self-pace-gate.mjs': 'no typing: the gate that FORBIDS it matches on these words',
+    'scripts/hooks/google-cli-gate.py': 'no typing: the gate reads the command a tmux line would type',
     'src/web/main-model.ts': 'no typing: one owner-facing sentence names the command',
   }
   // Deliberately crude: the subcommand as a whole word, or a call of the tmux-keys.ts argument builders, on

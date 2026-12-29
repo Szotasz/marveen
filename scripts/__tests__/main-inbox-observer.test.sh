@@ -259,6 +259,39 @@ if [ -f "$FIX/store/.main-inbox-observer" ]; then
 else
   fail "an unreadable queue still stamps liveness" "$(cat "$TMP/run5.out")"
 fi
+
+# A paired install: .env holds the "0" placeholder, the owner is the one DM entry of access.json. The real send path,
+# with a stub curl (it keeps its arguments only) and an API base that points nowhere.
+cp -R "$INSTALL_DIR/scripts/lib" "$FIX/scripts/lib"
+mkdir -p "$FIX/.claude/channels/telegram" "$FIX/bin"
+printf 'MAIN_AGENT_ID=marveen\nALLOWED_CHAT_ID=0\n' > "$FIX/.env"
+printf 'TELEGRAM_BOT_TOKEN=1:fixture\n' > "$FIX/.claude/channels/telegram/.env"
+cat > "$FIX/bin/curl" <<EOF
+#!/bin/bash
+cat >/dev/null
+printf '%s\n' "\$@" >> "$TMP/curl.args"
+echo '{"ok":true}'
+EOF
+chmod +x "$FIX/bin/curl"
+send_run() {
+  rm -f "$TMP/curl.args" "$FIX/store/.main-inbox-observer-alerted"
+  env -u TELEGRAM_STATE_DIR -u MAIN_INBOX_OBSERVER_ALERT_DRYRUN PATH="$FIX/bin:$PATH" HOME="$FIX" \
+    TELEGRAM_API_BASE=http://127.0.0.1:9 bash "$OBS" >"$TMP/send.out" 2>&1
+}
+printf '{"allowFrom":["4242"]}' > "$FIX/.claude/channels/telegram/access.json"
+send_run
+if grep -qx 'chat_id=4242' "$TMP/curl.args" 2>/dev/null && [ -f "$FIX/store/.main-inbox-observer-alerted" ]; then
+  pass "a placeholder chat id in .env falls back to the paired owner"
+else
+  fail "a placeholder chat id in .env falls back to the paired owner" "$(cat "$TMP/send.out")"
+fi
+printf '{"allowFrom":["4242","4343"]}' > "$FIX/.claude/channels/telegram/access.json"
+send_run
+if [ ! -f "$TMP/curl.args" ] && [ ! -f "$FIX/store/.main-inbox-observer-alerted" ]; then
+  pass "two paired people: no guess, nothing sent, no cooldown stamp"
+else
+  fail "two paired people: no guess, nothing sent, no cooldown stamp" "$(cat "$TMP/send.out")"
+fi
 echo ""
 
 # ---------------------------------------------------------------------------

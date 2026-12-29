@@ -42,6 +42,8 @@ const COMPANY = 'firm-' + Math.random().toString(36).slice(2)
 const companyForm = (action: string): string =>
   `<form action="${action}" method="post"><label>Company <input name="c" id="company"></label><label>User <input name="u" autocomplete="username"></label><label>Password <input type="password" name="p"></label><button>Sign in</button></form>`
 
+const LOG_ON_REFUSED = 'The system could not log you on. Please make sure your Site, Username and Password are correct and try again.'
+
 const posts: Array<{ site: 'A' | 'B'; path: string; body: string }> = []
 /** Values the other origin's company field received (site B /company-trap). */
 const bSaw: string[] = []
@@ -105,6 +107,9 @@ function siteA(): Server {
         // VAULTFALSESUCCESS1211: logins that did NOT go through, on a next page without a password field.
         if (url.pathname === '/fail-unknown-words') { res.end(html('Error', '<h1>Bejelentkezési hiba!</h1><a href="/">Vissza</a>')); return }
         if (url.pathname === '/fail-known-words') { res.end(html('Error', '<h1>Hibás felhasználónév vagy jelszó</h1><a href="/">Vissza</a>')); return }
+        // ISSUE3756WEBLOGIN1222: the "log on" wording of an ASP.NET site, with no alert role: without and with the form.
+        if (url.pathname === '/fail-logon') { res.end(html('Site', `<p>${LOG_ON_REFUSED}</p><a href="/">Back</a>`)); return }
+        if (url.pathname === '/fail-logon-form') { res.end(html('Site', `<p>${LOG_ON_REFUSED}</p>` + form('/fail-logon-form'))); return }
         if (url.pathname === '/fail-idp') { res.end(html('Error', '<h1>Sorry, but we are having trouble signing you in.</h1><p>AADB2C90118</p>')); return }
         if (url.pathname === '/fail-back-error') { res.writeHead(302, { location: `${B}/callback?error=access_denied` }); res.end(); return }
         if (url.pathname === '/fail-back-signedout') { res.writeHead(302, { location: `${B}/signedout` }); res.end(); return }
@@ -121,6 +126,8 @@ function siteA(): Server {
       return
     }
     if (url.pathname === '/login') { res.end(html('Login', form('/login'))); return }
+    // A form with a password field only (ISSUE3756WEBLOGIN1222): there is no username field to find.
+    if (url.pathname === '/password-only') { res.end(html('Login', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
     if (url.pathname === '/login-2fa-page') { res.end(html('Login', form('/login-2fa'))); return }
     if (url.pathname === '/captcha') { res.end(html('Login', form('/login-captcha'))); return }
     if (url.pathname === '/keep') { res.end(html('Login', form('/login-keep', '<label><input type="checkbox" name="k"> Keep me signed in</label>'))); return }
@@ -172,6 +179,16 @@ function siteA(): Server {
       res.end(html('Login', `<form action="/login-company" method="post"><input name="c" id="company" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><input name="u" autocomplete="username"><input type="password" name="p"><button>Sign in</button></form>`))
       return
     }
+    // The same without holding the thread, to a page that answers late: the origin check still reads this origin, and
+    // the next Playwright call waits for the navigation and throws (LOGINFILLERFLAKY1223).
+    const lateTo = ({ '/company-extra-leaves-late': `${B}/late`, '/company-extra-reloads-late': '/late', '/company-extra-breaks-late': '/late-broken' } as Record<string, string>)[url.pathname]
+    if (lateTo) {
+      res.end(html('Login', `<form action="/login-company" method="post"><input name="c" id="company" oninput="location.href='${lateTo}'"><input name="u" autocomplete="username"><input type="password" name="p"><button>Sign in</button></form>`))
+      return
+    }
+    if (url.pathname === '/late') { setTimeout(() => res.end(html('Late', '<h1>No form here</h1>')), 800); return }
+    if (url.pathname === '/late-broken') { setTimeout(() => req.socket.destroy(), 800); return }
+    if (url.pathname === '/password-leaves-late') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/late'"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/two-step-company') { res.end(html('User', '<form action="/two-step-company-user" method="post"><input name="c" id="company"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     if (url.pathname === '/two-step-company-later') { res.end(html('User', '<form action="/two-step-company-later-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     // A script-driven form with the company field that shows a captcha after the submit: the tab stays open, and the
@@ -188,7 +205,7 @@ function siteA(): Server {
     if (url.pathname === '/app-menu') { res.end(html('App', '<nav><a href="/">Főoldal</a><a href="/err">Hibák listája</a><a href="/out">Kijelentkezés</a></nav><h1>Üdv</h1>')); return }
     // VAULTFALSESUCCESS1211: login pages whose submit lands on the pages above, and two script logins that replace the
     // form on the same URL: one with the app (works), one with an error the old ERROR_TEXT does not know.
-    const failForm = /^\/form-(fail-unknown-words|fail-known-words|fail-idp|fail-back-error|fail-back-signedout|ok-back-home|ok-menu|ok-security-box|fail-signedout-long|ok-login-links|fail-foreign-frame)$/.exec(url.pathname)
+    const failForm = /^\/form-(fail-unknown-words|fail-known-words|fail-idp|fail-logon|fail-logon-form|fail-back-error|fail-back-signedout|ok-back-home|ok-menu|ok-security-box|fail-signedout-long|ok-login-links|fail-foreign-frame)$/.exec(url.pathname)
     if (failForm) { res.end(html('Login', form('/' + failForm[1]))); return }
     if (url.pathname === '/spa-ok' || url.pathname === '/spa-fail') {
       const after = url.pathname === '/spa-ok' ? '<h1>Dashboard</h1><a href="/">Kijelentkezés</a>' : '<h2>Bejelentkezési hiba!</h2>'
@@ -209,6 +226,9 @@ function siteB(): Server {
       return
     }
     if (url.pathname === '/login') { res.end(html('Other origin', form('/login'))); return }
+    if (url.pathname === '/late') { setTimeout(() => res.end(html('Other origin', '<h1>No form here</h1>')), 800); return }
+    // The start of a page whose rest never comes: the load times out with the page already on this origin.
+    if (url.pathname === '/start-hangs') { res.write('<!doctype html><title>Loading</title><p>Loading</p>' + ' '.repeat(4096)); return }
     // Szotasz #3379: the other origin's page has a company field of its own; any value typed into it is reported with a
     // synchronous request, so the server has it before the fill returns.
     if (url.pathname === '/saw') { bSaw.push(url.searchParams.get('v') ?? ''); res.end('ok'); return }
@@ -456,6 +476,10 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect((await openPages()).filter((p) => p.url === `${A}/login`)).toEqual([])
   }, 60_000)
 
+  it('the "could not log you on" wording next to the form again: wrong, not unknown (marveen#3756)', async () => {
+    expect(await run('/form-fail-logon-form')).toEqual({ outcome: 'wrong', submitted: true })
+  }, 60_000)
+
   it('a two-step login: the username first, then the password', async () => {
     posts.length = 0
     expect(await run('/two-step')).toEqual({ outcome: 'success', submitted: true })
@@ -486,6 +510,19 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     posts.length = 0
     expect(await run('/toctou-busy')).toEqual({ outcome: 'origin-mismatch', submitted: true })
     expect(posts.filter((p) => p.site === 'B')).toEqual([])
+  }, 60_000)
+
+  it('a page that leaves on the password input and arrives late: the call that throws is still an origin-mismatch', async () => {
+    posts.length = 0
+    expect(await run('/password-leaves-late', { timeoutMs: 6000 })).toEqual({ outcome: 'origin-mismatch', submitted: true })
+    expect(posts).toEqual([])
+  }, 60_000)
+
+  it('a start page on another origin that does not finish loading: unknown, nothing typed', async () => {
+    posts.length = 0
+    expect(await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-hangs`, username: USER, password: SECRET, timeoutMs: 3000 }))
+      .toEqual({ outcome: 'unknown', submitted: false })
+    expect(posts).toEqual([])
   }, 60_000)
 
   // The page leaves on the username's input: the gate before the password fill refuses, nothing secret was typed, so
@@ -581,11 +618,55 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
       expect(posts.some((p) => p.body.includes(SECRET))).toBe(false)
     }, 60_000)
 
+    it('a page that leaves on the extra field\'s input and arrives late: the call that throws is still an origin-mismatch', async () => {
+      posts.length = 0
+      expect(await run('/company-extra-leaves-late', { extra, timeoutMs: 6000 })).toEqual({ outcome: 'origin-mismatch', submitted: true })
+      expect(posts).toEqual([])
+    }, 60_000)
+
+    it.each([['another page of its OWN origin', '/company-extra-reloads-late'], ['a page that does not load', '/company-extra-breaks-late']])('a page that goes to %s on that input: the call that throws stays unknown', async (_what, path) => {
+      posts.length = 0
+      expect(await run(path, { extra, timeoutMs: 6000 })).toEqual({ outcome: 'unknown', submitted: true })
+      expect(posts).toEqual([])
+    }, 60_000)
+
     it('a page that keeps the values and shows a captcha: 2fa, the tab stays open, the extra field is EMPTY', async () => {
       expect(await run('/company-captcha', { extra })).toEqual({ outcome: '2fa', submitted: true })
       const vals = await companyValues(`${A}/company-captcha`)
       expect(vals.length).toBeGreaterThan(0)
       expect(vals.every((v) => v === '')).toBe(true)
+    }, 60_000)
+  })
+
+  // ISSUE3756WEBLOGIN1222 (marveen#3756): a wrong username selector used to be skipped in silence, and the password went
+  // out with an empty username.
+  describe('the username field the entry names', () => {
+    it('it is not on the page: no-user-field, the password is not typed, no POST, the tab is closed', async () => {
+      posts.length = 0
+      // Earlier 2FA tests leave their tab open on purpose, so the tabs are counted, not expected to be none.
+      const before = (await openPages()).length
+      expect(await run('/login', { userSelector: '#txtUserName' })).toEqual({ outcome: 'no-user-field', submitted: false })
+      expect(posts).toEqual([])
+      expect(await openPages()).toHaveLength(before)
+    }, 60_000)
+
+    it('it is not on a page with an extra field: no-user-field, the extra value is not typed either', async () => {
+      posts.length = 0
+      expect(await run('/company', { userSelector: '#txtUserName', extra: { selector: '#company', value: COMPANY } }))
+        .toEqual({ outcome: 'no-user-field', submitted: false })
+      expect(posts).toEqual([])
+    }, 60_000)
+
+    it('it is on the page: filled, success', async () => {
+      posts.length = 0
+      expect(await run('/login', { userSelector: 'input[name="u"]' })).toEqual({ outcome: 'success', submitted: true })
+      expect(new URLSearchParams(posts[0]!.body).get('u')).toBe(USER)
+    }, 60_000)
+
+    it('the entry names none and the form has none (password only): the password is submitted, as before', async () => {
+      posts.length = 0
+      expect(await run('/password-only')).toEqual({ outcome: 'success', submitted: true })
+      expect(posts).toHaveLength(1)
     }, 60_000)
   })
 
@@ -615,6 +696,7 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     ['an error page in words the old pattern knew (it was read only next to a password field)', '/form-fail-known-words'],
     ['an identity provider error page (a used one-time request)', '/form-fail-idp'],
     ['back on the app origin with an error and no session', '/form-fail-back-error'],
+    ['the "could not log you on" wording (marveen#3756)', '/form-fail-logon'],
     ['a script login that replaces the form with an error', '/spa-fail'],
   ])('no password field after the submit, but %s: unknown, submitted (the caller locks)', async (_name, path) => {
     const r = await run(path)

@@ -58,6 +58,16 @@ describe('per-agent engine pilot', () => {
     expect(compose(bin, { MARVEEN_CODEX_SANDBOX: profile })).toContain(bin)
   })
 
+  // CODEXWEBSEARCH1224: the switch was measured on 0.177.4; an older Codex starts only with it off.
+  it('refuses web search before 0.177.4, and only then', () => {
+    const on = { MARVEEN_CODEX_SANDBOX: 'relay', MARVEEN_CODEX_WEB_SEARCH: '1' }
+    for (const old of ['0.176.9', '0.177.3']) {
+      expect(() => compose(binary(old), on)).toThrow(`codexWebSearch requires codex >= 0.177.4 (found codex-cli ${old})`)
+      expect(compose(binary(old), { ...on, MARVEEN_CODEX_WEB_SEARCH: '' })).toContain('--run-relay')
+    }
+    for (const ok of ['0.177.4', '0.178.0', '1.0.0']) expect(compose(binary(ok), on)).toContain('--run-relay')
+  })
+
   it('B4-version refuses an unknown sandbox value', () => {
     expect(() => compose(binary('0.163.0'), { MARVEEN_CODEX_SANDBOX: 'bogus' }))
       .toThrow('Codex launch error: unknown MARVEEN_CODEX_SANDBOX value: bogus')

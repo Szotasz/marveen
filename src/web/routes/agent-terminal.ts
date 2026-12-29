@@ -9,6 +9,7 @@ import { literalKeyArgs, specialKeyArgs, loginSequence, type LoginStep } from '.
 import { readTerminalInputEnabled, writeTerminalInputEnabled } from '../terminal-input-store.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 import { exactTmuxTarget } from '../../tmux-target.js'
 
 // Per-agent dashboard terminal: live pane stream (SSE), keystroke injection,
@@ -135,6 +136,22 @@ export function maskKeysPreview(keys: string): string {
   return `keys:len=${keys.length} head=${JSON.stringify(head)}${keys.length > 4 ? '…(maszkolva)' : ''}`
 }
 
+// TERMTYPING1223: the pane stream refreshes every 700 ms, so a typed letter showed up 0.35 s later on average while the
+// key itself reached the pane in 15 ms. After an accepted key the open streams of that agent refresh at once, and keep
+// watching for the echo for a moment; in that window only a changed picture is sent.
+const STREAM_REFRESH_MS = 700
+const TYPING_FIRST_REFRESH_MS = 20
+const TYPING_REFRESH_MS = 60
+export const TYPING_REFRESH_WINDOW_MS = 1000
+const typingListeners = new Map<string, Set<() => void>>()
+export const typingListenersForTest: ReadonlyMap<string, ReadonlySet<() => void>> = typingListeners
+
+function onTyping(name: string, listener: () => void): () => void {
+  const set = typingListeners.get(name) ?? new Set()
+  typingListeners.set(name, set.add(listener))
+  return () => { if (set.delete(listener) && set.size === 0 && typingListeners.get(name) === set) typingListeners.delete(name) }
+}
+
 // Bounds for the viewer-driven window size. Below 20x5 Claude Code's UI is unusable,
 // and above 500x200 a single capture-pane frame (with -S -2000 scrollback) grows
 // for no visible gain.
@@ -229,7 +246,9 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     // close during that await is not missed (it would leave the ticks running).
     let closed = false
     let interval: ReturnType<typeof setInterval> | undefined
-    const stop = (): void => { closed = true; if (interval) clearInterval(interval) }
+    let typingTimer: ReturnType<typeof setTimeout> | undefined
+    let offTyping = (): void => {}
+    const stop = (): void => { closed = true; if (interval) clearInterval(interval); clearTimeout(typingTimer); offTyping() }
     ctx.req.on('close', stop)
     ctx.req.on('error', stop)
     const target = await resolveTarget(name)
@@ -245,7 +264,8 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     })
 
     let inFlight = false
-    const tick = (): void => {
+    let lastSent: string | null = null
+    const tick = (onlyChanged = false): void => {
       if (closed || inFlight) return // skip if a slow capture is still running
       inFlight = true
       // ASYNC execFile (arg array) -- NOT execSync: a setInterval execSync would
@@ -268,7 +288,8 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
         // never overlaps the next tick.
         const send = (running: boolean): void => {
           inFlight = false
-          if (closed) return
+          if (closed || (onlyChanged && pane === lastSent)) return
+          lastSent = pane
           try {
             res.write(`data: ${JSON.stringify({ pane, running })}\n\n`)
           } catch {
@@ -283,7 +304,21 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     }
 
     tick()
-    interval = setInterval(tick, 700)
+    interval = setInterval(tick, STREAM_REFRESH_MS)
+    let typingUntil = 0
+    let firstPending = false
+    const typingTick = (): void => {
+      firstPending = false
+      tick(true)
+      typingTimer = Date.now() < typingUntil ? setTimeout(typingTick, TYPING_REFRESH_MS) : undefined
+    }
+    offTyping = onTyping(name, () => {
+      typingUntil = Date.now() + TYPING_REFRESH_WINDOW_MS
+      if (firstPending) return // keys coming faster than this must not put the refresh off
+      firstPending = true
+      clearTimeout(typingTimer)
+      typingTimer = setTimeout(typingTick, TYPING_FIRST_REFRESH_MS)
+    })
     return true
   }
 
@@ -311,7 +346,7 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
   const sizeMatch = path.match(/^\/api\/agents\/([^/]+)\/pane\/size$/)
   if (sizeMatch && method === 'POST') {
     const name = decodeURIComponent(sizeMatch[1])
-    if (!mayActAsOwner(ctx.auth, ctx.req)) {
+    if (!mayActInternally(ctx.auth, ctx.req, 'pane_resize', `terminal window of ${name} resized`)) {
       refuseOwner(res, 'Resizing an agent\'s terminal needs the dashboard login (an owner session).')
       return true
     }
@@ -426,12 +461,16 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     if (!target.running) { json(res, { error: 'Agent is not running' }, 400); return true }
     const session = target.session
     const body = await readBody(ctx.req)
-    let parsed: { keys?: string; special?: string }
+    let parsed: { keys?: string; special?: string; typed?: unknown }
     try { parsed = JSON.parse(body.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
 
     // Sanitize a pasted literal payload (strip surrounding whitespace + stray
     // newlines) so a pasted login link/code doesn't pre-submit or get corrupted.
-    const literalKeys = typeof parsed.keys === 'string' ? sanitizeLiteralKeys(parsed.keys) : null
+    // `typed: true` marks letters the browser collected while the previous request was under way: they are single
+    // keystrokes, so their spaces are meant.
+    const literalKeys = typeof parsed.keys === 'string'
+      ? (parsed.typed === true ? parsed.keys : sanitizeLiteralKeys(parsed.keys))
+      : null
     const args = parsed.special
       ? specialKeyArgs(session, parsed.special)
       : (literalKeys ? literalKeyArgs(session, literalKeys) : null)
@@ -461,6 +500,7 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     // and escaping it would change their keystrokes. Every other path that types outside text is mapped.
     try {
       await tmux(args, target.tmux)
+      for (const refresh of typingListeners.get(name) ?? []) refresh()
       json(res, { ok: true })
     } catch (err) {
       logger.warn({ err, name }, 'agent-terminal: send-keys failed')

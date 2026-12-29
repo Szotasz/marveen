@@ -111,6 +111,26 @@ describe('POST /api/kanban/<id>/move with expected_status', () => {
     expect(getKanbanCardEvents('c-b').map((e) => e.to_status)).toEqual(['done'])
   })
 
+  // The colleague board sends the neighbours that make room (`shifts`) with the move itself: when the
+  // move is refused, they must stay where they are too.
+  it('(b2) a refused move leaves the neighbours in shifts in place, a successful one moves them', () => {
+    for (const id of ['c-moved', 'c-next']) {
+      createKanbanCard({ id, title: id, assignee: 'dex' })
+      moveKanbanCard(id, 'waiting', 0)
+    }
+    const shifts = [{ id: 'c-next', sort_order: 7 }]
+
+    // The card is in `waiting`, the caller still believes `planned`; and a card that does not exist.
+    expect(moveKanbanCard('c-moved', 'waiting', 5, 'dex', { expectedStatus: 'planned', shifts })).toBe(false)
+    expect(moveKanbanCard('no-such-card', 'waiting', 5, 'dex', { shifts })).toBe(false)
+    expect(getKanbanCard('c-moved')?.sort_order).toBe(0)
+    expect(getKanbanCard('c-next')?.sort_order).toBe(0)
+
+    expect(moveKanbanCard('c-moved', 'waiting', 5, 'dex', { expectedStatus: 'waiting', shifts })).toBe(true)
+    expect(getKanbanCard('c-moved')?.sort_order).toBe(5)
+    expect(getKanbanCard('c-next')?.sort_order).toBe(7)
+  })
+
   it('(c) without expected_status the move is unconditional, exactly as before', async () => {
     createKanbanCard({ id: 'c-c', title: 'Legacy caller', assignee: 'dex' })
     await move('c-c', { status: 'done', actor: 'dex' })

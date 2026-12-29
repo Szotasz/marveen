@@ -24,6 +24,12 @@ describe('the Codex limits text in the agent editor follows the agent sandbox', 
     expect(key({ engine: 'codex', codexSandbox: 'relay' })).toBe('agents.engine.codex_limits_relay')
   })
 
+  // CODEXWEBSEARCH1224
+  it('relay with web search on: the text that says so; full access never takes it', () => {
+    expect(key({ engine: 'codex', codexSandbox: 'relay', codexWebSearch: true })).toBe('agents.engine.codex_limits_relay_search')
+    expect(key({ engine: 'codex', codexSandbox: 'full-access', codexWebSearch: true })).toBe('agents.engineBoundary.dialog_full_access')
+  })
+
   it('full access: the full-access text of the confirmation, never the sandboxed-mode one', () => {
     expect(key({ engine: 'codex', codexSandbox: 'full-access' })).toBe('agents.engineBoundary.dialog_full_access')
   })

@@ -122,7 +122,8 @@ describe('what is not a comment', () => {
   it('a # inside a word, $#, ${#x}, a zsh (#q...) qualifier: not a comment', () => {
     expect(maskInertLiterals('echo a#b')).toBe('echo a#b')
     expect(maskInertLiterals('echo $# ${#x}')).toBe('echo $# ${#x}')
-    expect(maskInertLiterals('cat <<#x')).toBe('cat <<#x')
+    // HEREDOCTAG1221 (Samu 49497): `<<#x` opens a heredoc tagged #x, which the mask does not read: not guessed at
+    expect(maskInertLiterals('cat <<#x')).toBeNull()
     expect(maskInertLiterals('ls *(#qD)')).toBe('ls *(#qD)')
   })
   it('a comment is blanked to the end of its line, the newline kept (same length)', () => {

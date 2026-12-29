@@ -67,6 +67,7 @@ function setup() {
     'window', 'document', 'fetch', 'EventSource', 'ResizeObserver', 'setTimeout', 'clearTimeout', 'localStorage',
     'openModal', 't', 'showToast', 'readActionReply', 'refusalReason', 'syncTerminalInputToggleUI',
     `let terminalInstance = null, terminalSSE = null, terminalFit = null, terminalInputEnabled = false, terminalKeysRefusalToastAt = 0
+const createTerminalKeySender = () => () => {}
 ${OPEN}
 return openTerminalModal`,
   )(

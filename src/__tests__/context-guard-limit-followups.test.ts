@@ -108,6 +108,8 @@ vi.mock('../web/active-model.js', async () => {
     readTranscriptMtimeFromProjectDir: () => h.transcriptMtime,
     readTranscriptTailFromProjectDir: (...a: unknown[]) => h.readTail(...a),
     readLastTurnActivityMs: () => null,
+    readTranscriptSessionFromProjectDir: () => null,
+    readLastCompactionFromProjectDir: () => null,
   }
 })
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))

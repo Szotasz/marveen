@@ -29,7 +29,7 @@ vi.mock('../web/agent-tokens.js', async (orig) => {
   // The real loader over a temp agents dir, with a known main token: the route uses the auth gate's own rule.
   return {
     ...o,
-    agentTokensEnabled: () => H.tokensOn,
+    fleetAgentTokensEnabled: () => H.tokensOn,
     agentTokenPath: (a: string) => join(H.store, 'agents', a, '.dashboard-token'),
     loadAgentTokens: (base?: string, main?: string | null) => o.loadAgentTokens(base ?? join(H.store, 'agents'), main === undefined ? H.main : main),
   }

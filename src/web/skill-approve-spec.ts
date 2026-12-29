@@ -4,11 +4,11 @@
 // content check, the owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are
 // in skill-approve-approval.ts. The setting_change pattern (setting-change-spec.ts).
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { getDb, type Approval } from '../db.js'
 import { PENDING_ID_RE, SKILL_HOLD_PATTERNS, getPending, pendingRoot, safeFileName, targetRoot, type PendingSkill, type ScanFinding, type SkillTarget } from './skill-quarantine.js'
 import { isRequesterName } from './permission-change-spec.js'
+import { readContainedFile } from './safe-file.js'
 
 export const SKILL_APPROVE_CATEGORY = 'skill_approve'
 
@@ -80,16 +80,17 @@ export function cardExcerpt(excerpt: string): string {
   return safeFileName(cut.replace(/\\/g, '\\\\').replace(/"/g, '\\"'))
 }
 
-/** A regular file's lines under root/rel, null when rel leaves root, is not a regular file, or is too large. */
+/** A regular file's lines under root/rel, null when rel leaves root, is not a regular file, or is too large.
+ *  Dani F1 (49150): read through readContainedFile, so a link put in after the proposal (the proposal refuses a live
+ *  skill with one) is not followed: the skill folder itself as a link, a link below it that points out of it (a
+ *  `references` folder linked elsewhere), a link as the file; nor a FIFO, a hard link or a swap between check and read. */
 function linesUnder(root: string, rel: string): string[] | null {
   const base = resolve(root)
   const file = resolve(base, rel)
   if (!file.startsWith(base + sep)) return null
-  try {
-    const st = lstatSync(file)
-    if (!st.isFile() || st.size > OLD_FILE_MAX_BYTES) return null
-    return readFileSync(file, 'utf-8').split(/\r?\n/)
-  } catch { return null }
+  const read = readContainedFile(base, file, 'text')
+  if (!read.ok || read.size > OLD_FILE_MAX_BYTES) return null
+  return read.body.toString('utf-8').split(/\r?\n/)
 }
 
 /** For a replacement: the strong findings whose whole line (the quarantined file's line, not the excerpt) is also,

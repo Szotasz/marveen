@@ -219,7 +219,7 @@ describe('attempt rules', () => {
     expect(h.vault.get(`web-login-${e.id}`)).toBe('another-one')
   })
 
-  it.each(['2fa', 'unknown', 'origin-mismatch', 'no-form'])('%s: a second try within 15 minutes is refused', async (o) => {
+  it.each(['2fa', 'unknown', 'origin-mismatch', 'no-form', 'no-user-field'])('%s: a second try within 15 minutes is refused', async (o) => {
     const e = await create({ allowedAgents: ['geri'] })
     nextOutcome = o
     expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe(o)

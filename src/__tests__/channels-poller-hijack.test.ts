@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, vi } from 'vitest'
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { readFileSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -87,8 +87,10 @@ describe('bot_pid_descends_from: whose plugin owns bot.pid (real process trees)'
 
   it('a pid that no longer exists is unknown -- never own, never a hijack', async () => {
     const t = await tree()
-    process.kill(-t.root, 'SIGKILL')
-    await new Promise((r) => setTimeout(r, 200))
+    // only the leaf: its living parent reaps it. A killed whole tree is left to init, and where init does not reap
+    // (a cloud container) the leaf stays a zombie that ps still lists with a parent.
+    process.kill(t.leaf, 'SIGKILL')
+    await vi.waitFor(() => expect(() => process.kill(t.leaf, 0)).toThrow('ESRCH'), { timeout: 5000 })
     expect(ownerCheck(t.leaf, 424242)).toBe('unknown')
   })
 

@@ -34,6 +34,7 @@ import { MAIN_AGENT_ID, STORE_DIR } from '../config.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { agentDir } from './agent-config.js'
+import { agentTokenMode, agentTokenPath, mainTokenPath } from './agent-tokens.js'
 
 export const BASH_SANDBOX_DIR = join(STORE_DIR, 'bash-sandbox')
 export const VENDOR_HOSTS_PATH = join(STORE_DIR, 'egress-vendor-hosts.json')
@@ -101,7 +102,14 @@ export function sandboxWritePaths(name: string, path = SANDBOX_WRITE_PATHS_PATH,
   return [...out]
 }
 
-export function buildBashSandboxSettings(allowedDomains: string[], allowWrite: string[]): object {
+// AGENTTOKENS1104: an agent on AGENT_TOKENS_FOR may read its OWN dashboard token file and no other: not the shared one, and
+// not another agent's. The others are a PATTERN, not a list of today's agents: measured (Claude Code 2.1.354, macOS), a token
+// file created while the session ran stayed shut under the pattern and was readable under a list; allowRead keeps the own one.
+export function sandboxTokenRead(name: string): { denyRead: string[]; allowRead: string[] } {
+  return { denyRead: [mainTokenPath(), agentTokenPath('*')], allowRead: [agentTokenPath(name)] }
+}
+
+export function buildBashSandboxSettings(allowedDomains: string[], allowWrite: string[], tokenRead: { denyRead?: string[]; allowRead?: string[] } = {}): object {
   return {
     sandbox: {
       enabled: true,
@@ -109,7 +117,7 @@ export function buildBashSandboxSettings(allowedDomains: string[], allowWrite: s
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       network: { strictAllowlist: true, allowLocalBinding: true, allowedDomains },
-      filesystem: { allowWrite },
+      filesystem: { allowWrite, ...tokenRead },
     },
   }
 }
@@ -126,14 +134,15 @@ export function buildBashSandboxSettings(allowedDomains: string[], allowWrite: s
 // a change could only take effect on a restart that reuses the file -- watchdog.sh does. What this
 // does NOT stop: any process outside the sandbox running as the same user (another, unsandboxed
 // agent's Bash, a hook, an MCP server) can chmod the directory back.
-export function syncBashSandboxSettings(name: string, opts: { dir?: string; vendorPath?: string; writePathsPath?: string; enabled?: boolean } = {}): string | null {
+export function syncBashSandboxSettings(name: string, opts: { dir?: string; vendorPath?: string; writePathsPath?: string; enabled?: boolean; ownToken?: boolean } = {}): string | null {
   const dir = opts.dir ?? BASH_SANDBOX_DIR
   const enabled = opts.enabled ?? bashSandboxEnabledFor(name)
   // A name the switch could never list (the main agent, a legacy spelling) has no file to remove.
   if (!enabled && (!AGENT_ID.test(name) || !existsSync(bashSandboxSettingsPath(name, dir)))) return null
   const file = bashSandboxSettingsPath(name, dir)
   // Built before the directory is opened: a corrupt owner file throws with nothing touched.
-  const data = enabled ? JSON.stringify(buildBashSandboxSettings(sandboxAllowedDomains(opts.vendorPath), sandboxWritePaths(name, opts.writePathsPath)), null, 2) + '\n' : null
+  const data = enabled ? JSON.stringify(buildBashSandboxSettings(sandboxAllowedDomains(opts.vendorPath), sandboxWritePaths(name, opts.writePathsPath),
+    (opts.ownToken ?? agentTokenMode(name) === 'listed') ? sandboxTokenRead(name) : {}), null, 2) + '\n' : null
   mkdirSync(dir, { recursive: true })
   chmodSync(dir, 0o755)
   try {

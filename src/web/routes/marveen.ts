@@ -19,6 +19,7 @@ import { serveContainedFile } from '../safe-file.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
 import { readActiveModelFromProjectDir, readContextTokensFromProjectDir } from '../active-model.js'
 import { readAutoRestartConfig } from '../auto-restart-store.js'
+import { readContextGuardConfig } from '../context-guard-store.js'
 import { configDirFor } from '../main-transcript-root.js'
 import type { RouteContext } from './types.js'
 import { logger } from '../../logger.js'
@@ -111,6 +112,9 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
       // orchestrator id (autoRestartId, part of idCore) so the UI PUTs to the
       // right store entry.
       autoRestart: readAutoRestartConfig(MAIN_AGENT_ID),
+      // #3750: same field and reader as on /api/agents/<name>. Without it the Idle flush box of the main agent's
+      // settings showed the defaults, and Save wrote them over the stored values.
+      contextGuard: readContextGuardConfig(MAIN_AGENT_ID),
       contextTokens: readContextTokensFromProjectDir(PROJECT_ROOT, configDirFor(MAIN_AGENT_ID)),
       hasTelegram: tg.hasTelegram,
       hasDiscord: dc.hasDiscord,

@@ -68,7 +68,6 @@ import json
 import select
 import subprocess
 import time
-from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 
@@ -93,6 +92,7 @@ DISCORD_MAX_TEXT = 2000
 DISCORD_ID_RX = re.compile(r"[1-9][0-9]{16,19}")
 
 from command_prompt import COMMAND_RX, command_block, provider  # noqa: E402
+import usage_text  # noqa: E402
 
 # Overall deadline, see the docstring. MARVEEN_HOOK_DEADLINE_SEC is the test
 # override (the real value stays 40).
@@ -131,17 +131,7 @@ BUILTIN_NAMES = frozenset({
 })
 # Registry builtins that exist only on Discord (CommandSpec.channels): on Telegram they are not commands.
 DISCORD_ONLY_NAMES = frozenset({"options"})
-
-WINDOW_LABELS = [
-    ("five_hour", "5 órás"),
-    ("seven_day", "heti"),
-    ("seven_day_opus", "Fable/Opus heti"),
-    ("seven_day_sonnet", "Sonnet heti"),
-]
-
 DASHBOARD_DOWN_REPLY = "Nem futott: /{name}, mert a dashboard nem érhető el ({why}). A parancs nem ment tovább a modellhez. Napló: progress/commands-hook.log"
-USAGE_ERROR_REPLY = "Nem sikerült lekérdezni a keret-állapotot (a lekérdező script hibára futott). Nézd meg a naplót: progress/commands-hook.log"
-USAGE_MISSING_REPLY = "Nem sikerült lekérdezni a keret-állapotot: a lekérdező script nincs meg ezen a telepítésen (scripts/usage-collect.py)."
 
 
 def state_dir():
@@ -320,146 +310,11 @@ def dispatch(text, chat_id, main_session, defer_writes=False, forwarded=False, t
         return None, type(e).__name__
 
 
-def fmt_reset(ts):
-    if not ts:
-        return "ismeretlen"
-    try:
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts)))
-    except Exception:
-        return "ismeretlen"
-
-
-def format_usage(snapshot, now=None):
-    # The Claude part is unchanged; the Codex block always follows it, so a
-    # missing or failed Codex reading is stated, never silently dropped.
-    return f"{format_claude_usage(snapshot)}\n\n{format_codex_usage(snapshot, now)}"
-
-
-def format_claude_usage(snapshot):
-    # ELSOKOR922 D-4 fix-forward: a 403/hianyzo-token eset (a konteneres
-    # telepitesen mert eset: "HTTP 403 (env_file token)") korabban csendben
-    # esett vissza becslesre, es ha a becsleshez sem volt adat, a valasz
-    # nemtmondo "(nincs elerheto adat)" lett -- az auth_error mezo megvolt a
-    # snapshotban, csak sosem olvastuk ki. A kvota-sor most VAGY a tenyleges
-    # ablak-adatot mutatja, VAGY a konkret okot -- ures valasz sosem.
-    c = snapshot.get("claude") or {}
-    if not c.get("ok"):
-        reason = c.get("error") or c.get("auth_error") or c.get("source") or "ismeretlen hiba"
-        return f"Kvóta: nem mérhető ({reason})."
-    w = c.get("windows") or {}
-    lines = ["Claude keret-állapot:"]
-    for key, label in WINDOW_LABELS:
-        win = w.get(key)
-        if not win or win.get("used_percent") is None:
-            continue
-        used = win["used_percent"]
-        lines.append(
-            f"- {label}: {100 - used:.0f}% van hátra ({used:.0f}% elhasználva), "
-            f"megújul: {fmt_reset(win.get('resets_at'))}"
-        )
-    if len(lines) == 1:
-        reason = c.get("auth_error") or "nincs autoritatív adat, csak becslés lenne, de az sem elérhető"
-        return f"Kvóta: nem mérhető ({reason})."
-    return "\n".join(lines)
-
-
-CODEX_WINDOW_LABELS = [
-    ("five_hour", "5 órás"),
-    ("weekly", "heti"),
-]
-
-CODEX_PLAN_NAMES = {"plus": "ChatGPT Plus", "pro": "ChatGPT Pro", "team": "ChatGPT Team",
-                    "business": "ChatGPT Business", "enterprise": "ChatGPT Enterprise",
-                    "edu": "ChatGPT Edu", "free": "ChatGPT Free"}
-
-
-def parse_iso_epoch(value):
-    # Codex rollout events carry e.g. "2026-10-14T18:58:10.669Z"; Python < 3.11
-    # fromisoformat rejects the trailing Z.
-    try:
-        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except Exception:
-        return None
-
-
-def fmt_age(seconds):
-    minutes = max(0, int(seconds // 60))
-    if minutes < 60:
-        return f"{minutes} perce"
-    hours = minutes // 60
-    if hours < 48:
-        return f"{hours} órája"
-    return f"{hours // 24} napja"
-
-
-def format_codex_usage(snapshot, now=None):
-    # The Codex numbers are NOT a live query: usage-collect.py reads the last
-    # rate_limits event of the newest Codex rollout file (the last Codex
-    # run). So the reading's time is always shown, and a window whose reset
-    # time has already passed gets no percentage at all: that number belongs
-    # to a window that no longer exists.
-    now = time.time() if now is None else now
-    if "codex" not in snapshot:
-        return "Codex: nem mérhető (a lekérdezés nem adott Codex-adatot)."
-    cx = snapshot.get("codex") or {}
-    # Codex never ran on this host: not an error, so not "nem mérhető". Keyed
-    # on the collector's reason field, never on its (English) error text.
-    if cx.get("reason") == "no_sessions":
-        return "Codex: ezen a gépen még nem futott, nincs mért adat."
-    if not cx.get("ok"):
-        reason = cx.get("error") or cx.get("source") or "ismeretlen hiba"
-        return f"Codex: nem mérhető ({reason})."
-    plan = cx.get("plan_type")
-    title = f"Codex ({CODEX_PLAN_NAMES.get(plan, f'ChatGPT {plan}')}) keret-állapot" if plan else "Codex keret-állapot"
-    taken = parse_iso_epoch(cx.get("snapshot_at")) if cx.get("snapshot_at") else None
-    if taken is None and cx.get("source_file"):
-        try:
-            taken = os.path.getmtime(cx["source_file"])
-        except OSError:
-            taken = None
-    if taken is None:
-        when = "az adat ideje ismeretlen"
-    else:
-        when = f"adat: {fmt_reset(taken)}, {fmt_age(now - taken)}"
-    lines = [f"{title} ({when}, a legutóbbi Codex-futásból, nem élő lekérdezés):"]
-    windows = cx.get("windows") or {}
-    for key, label in CODEX_WINDOW_LABELS:
-        win = windows.get(key)
-        if not win or win.get("used_percent") is None:
-            continue
-        resets = win.get("resets_at")
-        try:
-            expired = resets is not None and float(resets) <= now
-        except (TypeError, ValueError):
-            expired = False
-        if expired:
-            lines.append(f"- {label}: nincs friss adat (az ablak lejárt {fmt_reset(resets)}-kor)")
-            continue
-        used = win["used_percent"]
-        lines.append(
-            f"- {label}: {100 - used:.0f}% van hátra ({used:.0f}% elhasználva), "
-            f"megújul: {fmt_reset(resets)}"
-        )
-    if len(lines) == 1:
-        return "Codex: nem mérhető (a naplóban nincs 5 órás vagy heti ablak-adat)."
-    return "\n".join(lines)
-
-
 def quota_text(sd):
-    if not os.path.isfile(USAGE_SCRIPT):
-        log(sd, f"usage-collect.py not found at {USAGE_SCRIPT}")
-        return USAGE_MISSING_REPLY
-    try:
-        # SITEPKGPLANT1104 (Bence 69833): the child python is isolated like the hook (usage-collect.py imports the
-        # standard library only)
-        out = subprocess.run(["python3", "-I", "-S", USAGE_SCRIPT, "--json"], capture_output=True, text=True, timeout=budget(20, 0.5)).stdout
-        return format_usage(json.loads(out))
-    except Exception as e:
-        log(sd, f"usage-collect failed: {type(e).__name__}")
-        return USAGE_ERROR_REPLY
+    text, why = usage_text.quota(USAGE_SCRIPT, lambda: budget(20, 0.5))
+    if why:
+        log(sd, why)
+    return text
 
 
 HANDLED_MARKER_MAX_AGE = 600

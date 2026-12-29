@@ -1,4 +1,4 @@
-import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexWebSearch, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -13,6 +13,8 @@ import { LAUNCHER_CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { safeJoin } from './sanitize.js'
 import { hasPackageManifestFile, isHiddenByInstallMarker, startsWithPackageShell } from './agent-package/marker.js'
 import { isValidModelId, InvalidModelIdError } from '../model-id.js'
+import { cachedClaudeCliVersion } from './claude-cli-version.js'
+import { latestModelChoice, newestForChoice, readLatestModelRecord, settleLatestModel, type LatestModelChoice, type LatestModelRecord } from './latest-model.js'
 import {
   resolveAgentModelFromConfig,
   validateModelProfileMap,
@@ -105,11 +107,20 @@ export function redactJsonParseMessage(message: string): string {
   return pos ? `SyntaxError ${pos[0]}` : 'SyntaxError (excerpt omitted)'
 }
 
-export function readJsonObjectForWrite(path: string): Record<string, unknown> {
+/** The servers in the text of a .mcp.json. A text that does not parse is refused by the file's name, never quoted. */
+export function parseMcpServers(text: string, path: string): Record<string, unknown> {
+  try {
+    return JSON.parse(text).mcpServers ?? {}
+  } catch {
+    throw new Error(`${path} is not a valid JSON object`)
+  }
+}
+
+export function readJsonObjectForWrite(path: string, read = (file: string) => readFileSync(file, 'utf-8')): Record<string, unknown> {
   if (!existsSync(path)) return {}
   let raw: string
   try {
-    raw = readFileSync(path, 'utf-8')
+    raw = read(path)
   } catch (err) {
     logger.warn({ path, err: (err as Error)?.message }, 'JSON config exists but cannot be read -- refusing to overwrite it')
     throw new Error(`${path} exists but cannot be read; refusing to overwrite it`)
@@ -190,7 +201,68 @@ export function resolveAgentModelDetailed(name: string): ModelResolution {
   } catch {
     return { model: DEFAULT_MODEL, source: 'default' }
   }
+  const latest = latestModelOf(config)
+  if (latest) return { model: latest.model, source: 'explicit_model' }
   return resolveAgentModelFromConfig(config, readModelProfileMap(), DEFAULT_MODEL, resolveModelId)
+}
+
+// MODELLATEST1223: "always the newest Sonnet / Opus" (latest-model.ts). The model of the last start, the fallback's while
+// one is active; before the first start, the newest one the installed CLI can launch.
+export interface AgentLatestModel { choice: LatestModelChoice; model: string; fallback: boolean }
+
+function latestModelOf(config: AgentModelConfig): AgentLatestModel | null {
+  const choice = config && latestModelChoice(config)
+  if (!choice) return null
+  const rec = readLatestModelRecord(config)
+  return { choice, model: rec?.fallback?.model ?? rec?.model ?? newestForChoice(choice, cachedClaudeCliVersion()), fallback: !!rec?.fallback }
+}
+
+export function agentLatestModel(name: string): AgentLatestModel | null {
+  try { return latestModelOf(JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))) } catch { return null }
+}
+
+export function readAgentLatestRecord(name: string): LatestModelRecord | null {
+  try { return readLatestModelRecord(JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))) } catch { return null }
+}
+
+/** Rewrites the record of an agent on a "latest" choice; false (and no write) for any other agent or an unchanged record. */
+function updateLatestRecord(name: string, next: (choice: LatestModelChoice, rec: LatestModelRecord | null) => LatestModelRecord | null): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  if (!agentLatestModel(name)) return false
+  const config = readJsonObjectForWrite(configPath)
+  const choice = latestModelChoice(config)
+  if (!choice) return false
+  const record = next(choice, readLatestModelRecord(config))
+  if (!record || JSON.stringify(record) === JSON.stringify(config.latestModel)) return false
+  config.latestModel = record
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+  return true
+}
+
+/** The start's step, the only one that moves the model. The CLI is measured only for an agent on a "latest" choice. */
+export function settleAgentLatestModel(name: string, opts: { cliVersion: () => string | null; now: number; revertAfterMs: number; plan?: () => string | null; spent?: (plan: string) => boolean }): void {
+  updateLatestRecord(name, (choice, rec) => settleLatestModel(choice, rec, { ...opts, cliVersion: opts.cliVersion() }))
+}
+
+/** The usage-limit fallback of such an agent, kept beside its choice (null ends it). False: not on a "latest" choice. */
+export function setAgentLatestFallback(name: string, fallback: LatestModelRecord['fallback'] | null): boolean {
+  const latest = agentLatestModel(name)
+  if (!latest) return false
+  if (fallback && !isValidModelId(fallback.model)) throw new InvalidModelIdError(fallback.model)
+  updateLatestRecord(name, (choice, rec) => {
+    const { fallback: _ended, ...base } = rec ?? { choice, model: latest.model }
+    return fallback ? { ...base, fallback } : base
+  })
+  return true
+}
+
+/** The owner was told about the switch to `model`; a newer switch recorded meanwhile stays. */
+export function clearAgentLatestSwitch(name: string, model: string): void {
+  updateLatestRecord(name, (_choice, rec) => {
+    if (!rec || rec.model !== model) return null
+    const { switchedFrom: _told, ...rest } = rec
+    return rest
+  })
 }
 
 // Unchanged contract: the concrete model id this agent runs on. For every
@@ -218,6 +290,7 @@ export function writeAgentModel(name: string, model: string): void {
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
   config.model = model
+  delete config.latestModel // the last start's record belongs to the previous choice (MODELLATEST1223)
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
@@ -848,6 +921,12 @@ export function readAgentClaudePlan(name: string): string | null {
   return null
 }
 
+// QUOTAROTGROUP1223: the config file exists but cannot be read as an object, so readAgentClaudePlan() answers "no plan"
+// for an agent that may well run on one.
+export function agentConfigUnreadable(name: string): boolean {
+  try { readJsonObjectForWrite(join(agentDir(name), 'agent-config.json')); return false } catch { return true }
+}
+
 // Set (non-empty string) or clear (empty/whitespace) the per-agent plan id.
 // Clearing removes the key so the agent reverts to the raw-configDir/default
 // resolution path.
@@ -1345,6 +1424,7 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
     const codexSandbox = resolveCodexSandbox(record.codexSandbox, engine)
     const launch = codexLaunchValues(record as unknown as Record<string, unknown>, engine)
     const codexBinary = resolveCodexBinary(record.codexBinary, engine)
+    const codexWebSearch = resolveCodexWebSearch(record.codexWebSearch, engine, codexSandbox)
     const resolved: AgentEngineConfig = {
       engine,
       codexConfigDir,
@@ -1352,6 +1432,7 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
       codexSandbox,
       ...launch,
       ...(codexBinary !== undefined ? { codexBinary } : {}),
+      ...(codexWebSearch ? { codexWebSearch } : {}),
     }
     if (Array.isArray(record.pending) && record.pending.length) {
       resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')
@@ -1418,5 +1499,17 @@ export function readAgentEngineConfigSafe(name: string): AgentEngineConfig {
       logger.warn({ name, err: message }, 'agent-config.json engine is invalid; supervising the agent as claude')
     }
     return { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+  }
+}
+
+/** Whether the server reads this agent's CLAUDE.md only as a plain file: a codexSandbox=relay agent, and one whose
+ *  engine the owner's store does not tell (unreadable, or waiting for the owner). Never the main agent. */
+export function readsPlainFilesOnly(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  try {
+    const config = readAgentEngineConfig(name)
+    return config.codexSandbox === 'relay' || !!config.pending?.length
+  } catch {
+    return true
   }
 }

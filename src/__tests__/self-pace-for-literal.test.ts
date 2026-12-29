@@ -91,3 +91,37 @@ describe('FORLITERAL: a loop over literal values is judged by its values', () =>
     for (const [label, c] of cases) expect(pace(c).deny, label).toBe(true)
   })
 })
+
+// A whole word `-NAME` (`head -c` in a loop over `c`, `rm -f` in a loop over `f`) was read as NAME set by an option, so
+// the variable lost its literal values and `$c` was any text again: from the root it can be local-hooks.
+describe('a flag word spelled like the variable does not set it', () => {
+  it('a loop or a definite assignment beside such a flag passes', () => {
+    for (const c of [
+      `cd ${root}; for c in a b; do echo -n "$c "; bash scripts/marveen-api.sh kanban-move $c in_progress --actor x | head -c 120; echo; done`,
+      `cd ${root}; for n in a b; do echo -n "$n "; bash scripts/marveen-api.sh kanban-claim $n x; done`,
+      `cd ${root}; for f in a.txt b.txt; do rm -f $f; done`,
+      `cd ${root}; for v in a b; do bash scripts/x.sh $v | grep -v done; done`,
+      `cd ${root}; c=a; head -c 5 x; bash scripts/marveen-api.sh kanban-move $c in_progress`,
+    ]) expect(pace(c).deny, c).toBe(false)
+  })
+  it('a write to a protected file beside such a flag is still denied', () => {
+    const loop = (values: string, body: string) => `cd ${root}; for c in ${values}; do head -c 9 x; ${body}; done`
+    for (const c of [
+      loop('a', `awk '{print > "store/egress-allowlist.json"}' x`),
+      loop('a', 'head -c 9 x | tee store/egress-allowlist.json'),
+      loop('a', 'echo x > store/egress-allowlist.json'),
+      loop('egress-allowlist', 'echo x > store/$c.json'),
+      loop('local-hooks', 'cp /tmp/k.txt $c/'),
+      loop('egress', 'cp /tmp/k.txt store/$c-*'),
+      loop('a', 'cp /tmp/k.txt store/egress-*'),
+    ]) expect(pace(c).deny, c).toBe(true)
+  })
+  it('a flag-like word that does write the name keeps the any-text reading', () => {
+    for (const body of [
+      'echo ${x: -c ++}', 'echo ${x: -c --}', '(( --c ))', 'printf -vc %s%s local -hooks', 'printf -v c %s%s local -hooks', 'x=-c',
+    ]) {
+      const c = `cd ${root}; for c in zz; do ${body}; cp /tmp/k.txt store/$c*; done`
+      expect(pace(c).deny, c).toBe(true)
+    }
+  })
+})

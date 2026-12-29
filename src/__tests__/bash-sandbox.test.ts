@@ -15,7 +15,7 @@ const STORE = join(tmpRoot, 'store')
 mkdirSync(STORE, { recursive: true })
 afterAll(() => { execFileSync('chmod', ['-R', 'u+w', tmpRoot]); rmSync(tmpRoot, { recursive: true, force: true }) })
 
-vi.mock('../config.js', () => ({ STORE_DIR: STORE, PROJECT_ROOT: tmpRoot, MAIN_AGENT_ID: 'marveen' }))
+vi.mock('../config.js', () => ({ STORE_DIR: STORE, PROJECT_ROOT: tmpRoot, MAIN_AGENT_ID: 'marveen', HEARTBEAT_AGENT_ID: 'heartbeat' }))
 const settings: Record<string, string> = {}
 vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (k: string) => settings[k] ?? '' }))
 vi.mock('../web/agent-config.js', () => ({ agentDir: (n: string) => join(tmpRoot, 'agents', n) }))
@@ -102,6 +102,20 @@ describe('syncBashSandboxSettings', () => {
     expect(syncBashSandboxSettings('soma', { dir, enabled: false })).toBeNull()
     expect(existsSync(p as string)).toBe(false)
     expect(statSync(dir).mode & 0o777).toBe(0o555)
+  })
+  it('AGENTTOKENS1104: an agent on its own token may read that file, and no other token file, by pattern', () => {
+    writeFileSync(vendor, '{}')
+    const opts = { dir, vendorPath: vendor, writePathsPath: join(tmpRoot, 'none.json'), enabled: true }
+    const fsOf = () => JSON.parse(readFileSync(syncBashSandboxSettings('soma', opts) as string, 'utf-8')).sandbox.filesystem
+    expect(Object.keys(fsOf())).toEqual(['allowWrite'])
+    settings.AGENT_TOKENS_FOR = 'other'
+    expect(Object.keys(fsOf())).toEqual(['allowWrite'])
+    settings.AGENT_TOKENS_FOR = 'soma'
+    expect(fsOf()).toMatchObject({
+      denyRead: [join(STORE, '.dashboard-token'), join(tmpRoot, 'agents', '*', '.dashboard-token')],
+      allowRead: [join(tmpRoot, 'agents', 'soma', '.dashboard-token')],
+    })
+    syncBashSandboxSettings('soma', { dir, enabled: false })
   })
   it('an unlisted name the switch could never hold does not throw (the start is not blocked)', () => {
     expect(syncBashSandboxSettings('Weird Name', { dir, enabled: false })).toBeNull()

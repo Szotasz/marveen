@@ -129,9 +129,10 @@ export function cronPrevOccurrence(cron: string, fromMs: number, toMs: number, t
     // (measured: 135 schedules, 48 of them dated, ~2 s per tick). With the
     // bound cron-parser throws as soon as it steps below fromMs, which the catch
     // turns into the same null the comparison below gave. Not next() from the
-    // window start: in cron-parser 5.5.0 next() and prev() disagree across a DST
-    // change (next() skips the 03:00 occurrence on the spring-forward day that
-    // prev() reports), so that would silently drop a run once a year.
+    // window start: in cron-parser 5.5.0 next() and prev() disagreed across a DST
+    // change (next() skipped the 03:00 occurrence on the spring-forward day that
+    // prev() reports), so that would have silently dropped a run once a year.
+    // 5.11.0 reports it from both sides (cron.test.ts pins it).
     const expr = CronExpressionParser.parse(cron, { tz, currentDate: new Date(toMs + 1), startDate: new Date(fromMs) })
     const prev = expr.prev().getTime()
     return prev > fromMs ? prev : null

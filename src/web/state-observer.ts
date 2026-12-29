@@ -72,6 +72,22 @@ export function decideMainAgentStateObserver(i: MainAgentStateObserverInput): { 
 }
 
 /**
+ * MAINSTATEOBSRESPAWN1222: the main agent's prefix for the dashboard's in-process respawns
+ * (buildMainSessionRespawnCmd), the same decision and the same text scripts/main-agent-state-observer.mjs
+ * hands channels.sh. Without it the observer channels.sh loaded is gone after the first dashboard restart.
+ * '' when not loading or when there is no main agent id.
+ */
+export function mainAgentStateObserverLaunchEnv(
+  i: MainAgentStateObserverInput & { mainAgentId: string },
+  quote: (value: string) => string,
+  pluginDir: string = STATE_OBSERVER_PLUGIN_DIR,
+  stateDir: string = STATE_OBSERVER_STATE_DIR,
+): string {
+  if (!i.mainAgentId) return ''
+  return stateObserverLaunchEnv(decideMainAgentStateObserver(i).load, i.mainAgentId, quote, pluginDir, stateDir)
+}
+
+/**
  * The `export ... && ` prefix for the launch command; '' when not loading.
  * `quote` is the launcher's shSingleQuote (passed in: importing it here would
  * make agent-process and this module import each other).

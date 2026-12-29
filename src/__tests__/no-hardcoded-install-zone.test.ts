@@ -21,6 +21,7 @@ const ALLOWED: Record<string, string> = {
   'web/lang/hu.js': 'SCHEDULER_TZ help text example',
   'src/web/schedule-runner.ts': 'an example zone in the "invalid SCHEDULER_TZ" error message',
   'src/web/time-section-retired.ts': 'the oldest shipped agent time section, kept as match text to recognize it unedited, never rendered (SCAFFOLDTZBLOCK1206)',
+  'scripts/billingo/kiallitas-elotti-nezes.py': 'the day of a Hungarian invoice is the Hungarian day, whatever the zone of the install (BILLORSZEMREFUND1223)',
   'scripts/systemd/': 'placeholder unit templates; install-linux.sh writes its own units with the host zone (#118)',
 }
 

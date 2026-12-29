@@ -665,6 +665,29 @@ describe('proposed skills (D4)', async () => {
     for (const i of items) expect('liveSkillMd' in i).toBe(false)
   })
 
+  it('P10: the live skill hash reads only regular files; another kind of entry is bound by its path and kind', () => {
+    mkLive('kinds')
+    execFileSync('mkfifo', [join(liveDir('kinds'), 'entry')])
+    const m = propose('kinds')
+    const withEntry = q.skillDirHash(liveDir('kinds'))
+    expect(m.replaces?.hash).toBe(withEntry)
+    rmSync(join(liveDir('kinds'), 'entry'))
+    writeFileSync(join(liveDir('kinds'), 'entry'), '')
+    expect(q.skillDirHash(liveDir('kinds'))).not.toBe(withEntry)
+    rmSync(join(liveDir('kinds'), 'entry'))
+    expect(q.skillDirHash(liveDir('kinds'))).not.toBe(withEntry)
+  })
+
+  it('P10b: an entry that is not a regular file, added to the live skill after proposing, blocks the replacement', () => {
+    mkLive('added')
+    const m = propose('added')
+    const hash = q.getPending(m.id)!.hash
+    execFileSync('mkfifo', [join(liveDir('added'), 'entry')])
+    expect(q.approvePending(m.id, hash)).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/changed/) })
+    expect(readFileSync(join(liveDir('added'), 'SKILL.md'), 'utf-8')).toBe('old')
+    expect(q.getPending(m.id)).not.toBeNull()
+  })
+
   it('P9: the hash of an entry without replaces is unchanged', () => {
     const meta = q.queueGeneratedSkill({ scope: 'global' }, 'plain', md)
     const dir = join(PENDING, meta.id, 'skill')

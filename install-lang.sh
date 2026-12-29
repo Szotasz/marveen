@@ -339,6 +339,9 @@ _t() {
     hu:linux.sshd_lock_manual) echo "A fenti ok javítása után egy rendszergazda futtassa:" ;;
     en:linux.sshd_lock_nonadmin) echo "SSH: tightening the sshd setting needs root; an administrator should run:" ;;
     hu:linux.sshd_lock_nonadmin) echo "SSH: az sshd-beállítás szigorításához rendszergazda kell; ő futtassa:" ;;
+    # BRIDGESSHDSTREAMLOCALMAC1207: said before macOS may ask for the password.
+    en:macos.sshd_lock_notice) echo "SSH: tightening one SSH setting for your user; macOS may ask for your password for this." ;;
+    hu:macos.sshd_lock_notice) echo "SSH: szigorítunk egy SSH-beállítást a felhasználódra; ehhez a macOS kérheti a jelszavadat." ;;
     en:linux.nonadmin_skips) echo "Without sudo, the semantic memory (ollama) and the bumblebee supply-chain scan are left out; they need root and are not part of --admin-prereq yet." ;;
     hu:linux.nonadmin_skips) echo "Sudo nélkül a szemantikus memória (ollama) és a bumblebee ellátási-lánc vizsgálat kimarad; ezek root jogot kérnek, és az --admin-prereq még nem tartalmazza őket." ;;
     en:linux.adminprereq_next_same) echo "run the installer again the same way it was started (no sudo needed)" ;;

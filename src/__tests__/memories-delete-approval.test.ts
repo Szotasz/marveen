@@ -31,13 +31,13 @@ vi.mock('../web/autonomy-level.js', async (orig) => {
 const { initDatabase, saveAgentMemory, getMemoryById, getApproval, resolveApproval, listApprovals, createApproval, updateMemory, getDb } = await import('../db.js')
 const { tryHandleMemories } = await import('../web/routes/memories.js')
 
-async function del(id: number, approvalId?: string, caller = 'leanscout') {
+async function del(id: number, approvalId?: string, caller: string | RouteContext['auth'] = 'leanscout') {
   const url = new URL(`http://localhost:3420/api/memories/${id}`)
   if (approvalId) url.searchParams.set('approval_id', approvalId)
   let status = 200
   let body = ''
   const res = { writeHead: (c: number) => { status = c }, end: (b?: string) => { body = b || '' } }
-  const ctx: RouteContext = { req: Readable.from([]) as any, res: res as any, path: url.pathname, method: 'DELETE', url, auth: { kind: 'token', agent: caller } }
+  const ctx: RouteContext = { req: Readable.from([]) as any, res: res as any, path: url.pathname, method: 'DELETE', url, auth: typeof caller === 'string' ? { kind: 'token', agent: caller } : caller }
   expect(await tryHandleMemories(ctx)).toBe(true)
   return { status, body: body ? JSON.parse(body) : null }
 }
@@ -212,5 +212,71 @@ describe('readAutonomyLevel: a missing config or key is level 1', async () => {
     put({ categories: [{ key: 'data_delete', level: 'x' }] })
     expect(readAutonomyLevel('data_delete', file).level).toBe(1)
     rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+// MEMDELCAP1224: each open delete request is a card on the owner's phone.
+describe('the open delete requests are capped', () => {
+  const OWNER: RouteContext['auth'] = { kind: 'session', user: 'owner' }
+  const NAMELESS: RouteContext['auth'] = { kind: 'token' }
+  let n = 0
+  const ask = async (caller: string | RouteContext['auth']) => {
+    const { id } = saveAgentMemory('leanscout', `Note number ${++n}`, 'cold')
+    return { id, ...(await del(id, undefined, caller)) }
+  }
+  const askTimes = async (times: number, caller: string | RouteContext['auth']) => {
+    const out = []
+    for (let i = 0; i < times; i++) out.push(await ask(caller))
+    return out
+  }
+  const statuses = (rs: Array<{ status: number }>) => rs.map((r) => r.status)
+  const count = () => (getDb().prepare("SELECT COUNT(*) AS n FROM approvals WHERE category = 'data_delete'").get() as { n: number }).n
+
+  it('the fourth of one requester is refused, nothing filed, and the answer says what frees a place; another requester still can', async () => {
+    expect(statuses(await askTimes(3, 'leanscout'))).toEqual([409, 409, 409])
+    await flush()
+    const told = ownerTexts.length
+    const r = await ask('leanscout')
+    expect(r.status).toBe(429)
+    expect(r.body.error).toMatch(/^Too many of your open data_delete requests; a place frees up when the owner decides one of yours, or at /)
+    expect(r.body.how_to_proceed).toContain('ha a gazda egy nyitott kérést jóváhagy vagy elutasít')
+    expect(r.body.approval_id).toBeUndefined()
+    await flush()
+    expect([count(), ownerTexts.length, getMemoryById(r.id) !== undefined]).toEqual([3, told, true])
+    expect((await ask('other')).status).toBe(409)
+  })
+  it('the same delete asked for again gets its open request back when the cap is full, no second row', async () => {
+    const [first] = await askTimes(3, 'leanscout')
+    const again = await del(first.id)
+    expect([again.status, again.body.approval_id, count()]).toEqual([409, first.body.approval_id, 3])
+  })
+  it('a rejected, an approved or an expired one frees a place', async () => {
+    const [a, b, c] = await askTimes(3, 'leanscout')
+    resolveApproval(a.body.approval_id, 'rejected', 'dashboard')
+    expect(statuses(await askTimes(2, 'leanscout'))).toEqual([409, 429])
+    resolveApproval(b.body.approval_id, 'approved', 'dashboard')
+    expect(statuses(await askTimes(2, 'leanscout'))).toEqual([409, 429])
+    getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 1, c.body.approval_id)
+    expect(statuses(await askTimes(2, 'leanscout'))).toEqual([409, 429])
+  })
+  it('the signed-in owner is not under the three, and leaves the callers without a name their own three', async () => {
+    const own = await askTimes(4, OWNER)
+    expect(statuses(own)).toEqual([409, 409, 409, 409])
+    expect(getApproval(own[0].body.approval_id)!.agent_id).toBe('unknown')
+    const nameless = await askTimes(4, NAMELESS)
+    expect(statuses(nameless)).toEqual([409, 409, 409, 429])
+    expect(nameless[3].body.error).toContain('Too many of your open')
+  })
+  it('the twenty-first is refused, the signed-in owner\'s too, and says it is about all of them', async () => {
+    expect(new Set(statuses(await askTimes(20, OWNER)))).toEqual(new Set([409]))
+    for (const caller of [OWNER, 'leanscout', NAMELESS]) {
+      const r = await ask(caller)
+      expect([r.status, r.body.error.startsWith('Too many open data_delete requests')]).toEqual([429, true])
+    }
+    expect(count()).toBe(20)
+  })
+  it('a data_delete without a hash has no card and takes no place', async () => {
+    for (let i = 0; i < 20; i++) createApproval({ id: `file-${i}`, agent_id: 'leanscout', category: 'data_delete', action_description: 'a file', action_payload: null, timeout_at: null })
+    expect((await ask('leanscout')).status).toBe(409)
   })
 })

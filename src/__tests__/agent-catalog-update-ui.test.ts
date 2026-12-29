@@ -282,6 +282,23 @@ describe('the update dialog (MIOPKGUPDBTN1217, fake DOM)', () => {
     expect(env.reloads()).toBe(1)
   })
 
+  it('a file answered before its folder is kept as mine: the apply sends the computed body, not the raw answers', async () => {
+    const env = dialogEnv({ check: [ok(QUAR)], apply: [ok({ ok: true, kind: 'upgrade', version: '1.1.0', applied: {}, keptMine: [] })] })
+    const ctl = env.api.agentCatalogUpdateOpen(PKG, { ...INST, running: false })!
+    await flush()
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.keep'])[0]) // CLAUDE.md
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.take'])[1]) // generalt-video/SKILL.md, answered while its card shows
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.folder_keep'])[0]) // then its folder is kept, which holds that file
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.folder_take'])[1]) // indexkep
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.go'])[0])
+    const sent = JSON.parse(env.calls.find((c) => c.url.endsWith('/package/apply'))!.body!).decisions
+    const computed = { 'CLAUDE.md': 'keep-mine', 'skills/generalt-video/': 'keep-mine', 'skills/indexkep/': 'take-package' }
+    expect(sent).toEqual(computed)
+    // the server takes this body, and refuses the one that still carries the held file's answer
+    expect(checkDecisions(QUAR, sent).ok).toBe(true)
+    expect(checkDecisions(QUAR, { ...computed, 'skills/generalt-video/SKILL.md': 'take-package' }).ok).toBe(false)
+  })
+
   it('a close is refused while the apply runs', async () => {
     let finish!: (r: { ok: boolean; body: Record<string, unknown> }) => void
     const pending = new Promise<{ ok: boolean; body: Record<string, unknown> }>((r) => { finish = r })
@@ -498,6 +515,13 @@ describe('the dialog, PR-B', () => {
     }
   })
 
+  it('V8: the restart call encodes the agent name', async () => {
+    const env = dialogEnv({ check: [ok(PLAIN)], apply: [DONE], restart: [{ ok: true, status: 200 }] })
+    const ctl = await runApply(env, PLAIN, { ...INST, name: 'a/b c' })
+    await click(buttonByText(ctl.body, EN['agentCatalog.upd.restart_now'])[0])
+    expect(env.calls.map((c) => c.url)).toContain('/api/agents/a%2Fb%20c/restart')
+  })
+
   it('V8: a stopped agent gets no restart offer, Later closes', async () => {
     const env = dialogEnv({ check: [ok(PLAIN)], apply: [DONE] })
     const stopped = await runApply(env, PLAIN, { ...INST, running: false })
@@ -506,6 +530,26 @@ describe('the dialog, PR-B', () => {
     const running = await runApply(env2, PLAIN)
     await click(buttonByText(running.body, EN['agentCatalog.upd.later'])[0])
     expect(running.overlay.closed).toBe(true)
+  })
+
+  it('V8: the restart offer goes by the agent as it is after the apply, not as it was when the catalog loaded', async () => {
+    const row = (running: boolean) => ok([{ name: 'videos', running, package: { slug: 'videos', version: '1.1.0' } }])
+    // the answer arrived, and the answer was lost (measured): the same rule
+    for (const apply of [DONE, 'throw'] as Reply[]) {
+      const started = await runApply(dialogEnv({ check: [ok(PLAIN)], apply: [apply], agents: [row(true)] }), PLAIN, { ...INST, running: false })
+      expect(buttonByText(started.body, EN['agentCatalog.upd.restart_now'])).toHaveLength(1)
+      const stopped = await runApply(dialogEnv({ check: [ok(PLAIN)], apply: [apply], agents: [row(false)] }), PLAIN)
+      expect(buttonByText(stopped.body, EN['agentCatalog.upd.restart_now'])).toHaveLength(0)
+      expect(buttonByText(stopped.body, EN['agentCatalog.upd.close'])).toHaveLength(1)
+    }
+  })
+
+  it('V8: when the state cannot be read after the apply, the state from the catalog load decides', async () => {
+    for (const running of [true, false]) {
+      const ctl = await runApply(dialogEnv({ check: [ok(PLAIN)], apply: [DONE], agents: ['throw'] }), PLAIN, { ...INST, running })
+      expect(allText(ctl.body)).toContain(tFor(EN)('agentCatalog.upd.done', { version: '1.1.0' }))
+      expect(buttonByText(ctl.body, EN['agentCatalog.upd.restart_now'])).toHaveLength(running ? 1 : 0)
+    }
   })
 
   it('Samu (#3595): an apply refused without our error field (a proxy 502) is measured like a lost answer', async () => {

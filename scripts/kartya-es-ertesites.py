@@ -78,7 +78,7 @@ elofordulasa utan a quoting az eszkoz dolga (parameterkotes); (2) a fejlec-idot 
 RENDSZERORA adja (ugyanaz az ertek, mint a created_at), gepelt orat a kapu megtagad --
 2026-09-05-en 17 kommentbol 11-ben tert el a gepelt ora a valodi created_at-tol.
 """
-import argparse, json, os, re, sqlite3, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import argparse, json, os, re, shlex, sqlite3, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
 # GYOKER-FELOLDAS: env ELOSZOR, __file__ CSAK tartaleknak, beegetett /Users/... SEHOL.
 # (Boni ket meresebol, msg 20272.) A sorrend nem izles kerdese:
@@ -117,6 +117,33 @@ def _db_kapu():
                  f'(gyoker: {ROOT})\nEz jellemzoen egy korabbi rossz ut-feloldas hagyta ott. Mondd ki:\n'
                  f'CLAUDECLAW_ROOT=<a fo fa> vagy KARTYA_DB=<a db utvonala>.')
     return DB
+
+
+def _tokenfajl():
+    """Az a tokenfajl, amelyikkel a hivasok mennek: az ugynok sajatja, ha az inditasa megnevezte
+    (MARVEEN_TOKEN_FILE, mint a tobbi segednel), kulonben a kozos."""
+    return os.environ.get('MARVEEN_TOKEN_FILE') or os.path.join(ROOT, 'store', '.dashboard-token')
+
+
+def _sajat_token_kapu():
+    """KARTYASAJATTOKEN1224: ha az ugynoknek sajat tokenfajlja van megnevezve, de az nem hasznalhato,
+    a futas itt all meg, minden iras ELOTT. A kozos tokenre csendben nem esik vissza: az tobbet
+    enged, mint az ugynok sajatja."""
+    utvonal = os.environ.get('MARVEEN_TOKEN_FILE')
+    if not utvonal or os.environ.get('KARTYA_TOKEN') is not None:
+        return
+    if os.path.basename(utvonal) != '.dashboard-token':
+        sys.exit('MEGTAGADVA: a MARVEEN_TOKEN_FILE csak .dashboard-token nevu fajl lehet. Semmi nem irodott.')
+    try:
+        with open(utvonal, encoding='utf-8') as f:
+            ures = not f.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        sys.exit(f'MEGTAGADVA: az ugynok sajat tokenfajlja nem olvashato: {utvonal}'
+                 f' ({getattr(e, "strerror", None) or "nem szoveg"}). Semmi nem irodott, a kozos tokenre nem valtok.')
+    if ures:
+        sys.exit(f'MEGTAGADVA: az ugynok sajat tokenfajlja ures: {utvonal}. Semmi nem irodott, a kozos tokenre nem valtok.')
+
+
 def _token_kapu(dry_run, elozmeny=None, farok=None):
     """A dashboard-token feloldasa, EGY helyen -- hogy a dry-run ES az eles ag UGYANAZT a
     kaput fussa. A ket ag CSAK a mondatban ter el, mert a KOVETKEZMENY ter el: az eles agon
@@ -128,7 +155,7 @@ def _token_kapu(dry_run, elozmeny=None, farok=None):
     tok = os.environ.get('KARTYA_TOKEN')
     if tok is not None:
         return tok
-    tokpath = os.path.join(ROOT, 'store', '.dashboard-token')
+    tokpath = _tokenfajl()
     if not os.path.exists(tokpath):
         # A KOMMENT-AG SAJAT MONDATOT AD AT (KOMMENTMSGFILE922): ott a token-kapu az IRAS ELOTT all,
         # tehat a letrehozo ag mondata ("a kartya MAR letrejonne") ott egyszeruen NEM IGAZ. Egy
@@ -1066,7 +1093,7 @@ def _token_vagy_none():
     tok = os.environ.get('KARTYA_TOKEN')
     if tok is not None:
         return tok
-    tokpath = os.path.join(ROOT, 'store', '.dashboard-token')
+    tokpath = _tokenfajl()
     return open(tokpath).read().strip() if os.path.exists(tokpath) else None
 
 
@@ -1085,7 +1112,8 @@ def _feloldas_ertesites(db, card_id, actor, now):
     # (a mozgatas "nincs teendo"-val all meg), ezert a kimenet a pontos potlo hivast adja.
     potlas = ('A MOZGATAS KESZ (visszaolvasva), csak a feloldas-ertesites nem ment ki. NE futtasd ujra a'
               ' mozgatast; potold ezzel:\n  curl -s -X POST ' + url
-              + ' -H "Authorization: Bearer $(cat store/.dashboard-token)" -H "Content-Type: application/json"'
+              + ' -H "Authorization: Bearer $(cat ' + shlex.quote(os.environ.get('MARVEEN_TOKEN_FILE') or 'store/.dashboard-token')
+              + ')" -H "Content-Type: application/json"'
               + " --data-binary '" + json.dumps({'actor': actor}) + "'")
     tok = _token_vagy_none()
     if tok is None:
@@ -1216,6 +1244,7 @@ def main():
                         'a sor automated=1-et kap, es a /api/kanban/stuck nem veszi elkezdett munkanak')
     p.add_argument('--dry-run', action='store_true')
     a = p.parse_args()
+    _sajat_token_kapu()
     if a.automated and not a.comment_file:
         sys.exit('MEGTAGADVA: --automated csak komment-modban (--comment-file) ertelmes: a jel egy\n'
                  'KOMMENT-sorra kerul, a letrehozo ag sajat nyom-sorai mar maguktol automated=1-ek.')

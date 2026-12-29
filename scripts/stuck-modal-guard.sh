@@ -592,6 +592,13 @@ run_guard() {
   # GCALMAINAGENTID1219: the main session's own agent id, the raw .env value as channels.sh exports it.
   local MAIN_ID_ENV
   MAIN_ID_ENV="export MARVEEN_MAIN_SESSION_ID=$(sh_single_quote "${_gz_main:-marveen}") && "
+  # MAINSTATEOBSRESPAWN1222: the agent-state-observer mod, right after the main id as channels.sh folds it into
+  # STATE_DIR_ENV (MAINSTATEOBS1212). Without it the respawn dropped the mod channels.sh had loaded. Any failure:
+  # nothing, the respawn as before.
+  . "$INSTALL_DIR/scripts/main-state-observer-env.sh" 2>/dev/null || main_state_observer_env() { :; }
+  local _so_flag
+  _so_flag="$(grep -E '^MAIN_AGENT_STATE_OBSERVER=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
+  MAIN_ID_ENV="${MAIN_ID_ENV}$(main_state_observer_env "$INSTALL_DIR" "$NODE_BIN" "$_so_flag" "${_gz_main:-marveen}" "$CLAUDE" "$STORE/channels-failures.log")"
   local RESPAWN_CMD="export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin\" && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && ${MAIN_ID_ENV}${PANE_AUTH_SRC}${CFG_ENV}${PANE_AUTH_POST}${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}${GROMZO_NA_STEP}$CLAUDE_Q --dangerously-skip-permissions${SETTINGS_FLAG} ${MODEL_FLAG}${CHAN_ARG}"
 
   log "stuck modal not cleared by Escape -- respawn-pane $SESSION (respawn #$((count+1)))"

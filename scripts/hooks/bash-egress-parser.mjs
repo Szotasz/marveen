@@ -125,7 +125,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { altReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, bothCaseReadings, caseTracker, everyReading, HEREDOC_OPEN_AT, heredocEndRx, heredocReadings, joinOrSpace, maskInertLiterals } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store', 'bash-egress-blocks.jsonl')
@@ -670,17 +670,29 @@ const PREFIX_OPT_VALUE = {
 const PREFIX_COMMANDS = new Set(['env', 'sudo', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'stdbuf', 'setsid', 'builtin'])
 const PREFIX_POSITIONALS = { timeout: 1 }
 const REDIR_WORD = /^\d*(?:<>|<<<|<<-?|<|>\||>>?|&>>?)&?/
+// The assignments bash takes before a command word: `a=1`, `a+=1`, `a[0]=1`, `a[i]+=1`. A subscript with blanks
+// (`a[1 + 1]=1`) is several words here; commandIndex runs on to the one that closes it.
+const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[.*\])?\+?=/s
+// `coproc NAME` takes a name only before a compound command; before a simple one the next word is the command.
+const COMPOUND_START = /^(?:\(|(?:\{|\[\[|if|while|until|for|case|select)$)/
 // Index of the real command word in `mw` (a sub-command's words): assignments, prefix words and
 // the prefix commands' own options and arguments are skipped.
 export function commandIndex(mw) {
   let i = 0
   while (i < mw.length) {
     // `a=( x y )`: a compound array assignment runs nothing, up to the word that closes it.
-    if (/^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(mw[i]) && !/\)$/.test(mw[i])) {
+    if (/^[A-Za-z_]\w*(?:\[.*\])?\+?=\(/s.test(mw[i]) && !/\)$/.test(mw[i])) {
       while (i < mw.length && !/\)$/.test(mw[i])) i++
       i++; continue
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(mw[i])) { i++; continue }
+    if (ASSIGNMENT.test(mw[i])) { i++; continue }
+    // `X[1 + 2]=1`: the subscript is open at the end of the word; `cur[l]` is a glob, and the shell runs what it names
+    if (/^[A-Za-z_]\w*\[[^\]]*$/.test(mw[i])) {
+      let j = i + 1
+      while (j < mw.length && !/\]\+?=/.test(mw[j])) j++
+      if (j < mw.length) { i = j + 1; continue }
+    }
+    if (mw[i] === 'coproc') { i += COMPOUND_START.test(mw[i + 2] ?? '') ? 2 : 1; continue }
     // A redirection may stand before the command word: `<&3 bash`, `2>/dev/null curl ...` (#1931 review 8).
     const redir = REDIR_WORD.exec(mw[i])
     if (redir) { i += redir[0] === mw[i] ? 2 : 1; continue }
@@ -834,17 +846,20 @@ function expand(text, env) {
 // shell would run it (top level, inside "...", inside an unquoted-tag heredoc body). Inside '...',
 // $'...' and a quoted-tag heredoc body it is inert text. Lifting it there turned every HANDOFF.md
 // written with `cat > f <<'EOF'` that mentions a curl in backticks into a false deny.
-function substEnd(text, i) { // text[i..] starts with $( -> index just past the matching )
+// F21: a `)` that ends a case pattern (`case w in a) ...;; esac`) does not end the substitution (caseTracker).
+function substEnd(text, i, read = true) { // text[i..] starts with $( -> index just past the matching )
   let depth = 1, j = i + 2, q = null
+  const cases = caseTracker(text, read)
   while (j < text.length && depth > 0) {
     const c = text[j]
     if (q) { if (c === q) q = null; else if (c === '\\' && q === '"') j++ }
     else if (c === "'" || c === '"') q = c
     else if (c === '(') depth++
-    else if (c === ')') depth--
+    else if (c === ')') { if (!cases.pattern(depth)) depth-- }
+    else cases.see(j, depth)
     j++
   }
-  return j
+  return depth > 0 && read ? substEnd(text, i, false) : j
 }
 function backtickEnd(text, i) { // text[i] is ` -> index just past the closing `
   let j = i + 1
@@ -908,10 +923,10 @@ export function liftSubstitutions(text) {
     // tagged `$s` with no body and gives up. The operator carries no URL and no command: blank it,
     // and the word after it is parsed as ordinary (quoted or live) text.
     if (text.startsWith('<<<', i)) { herestrings.push(i); out += '   '; i += 3; continue }
-    const here = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(text.slice(i))
+    const here = HEREDOC_OPEN_AT.exec(text.slice(i))
     if (here) {
-      const tag = here[1] ?? here[2] ?? here[3]
-      const quotedTag = here[1] != null || here[2] != null
+      const tag = here[2] ?? here[3] ?? here[4]
+      const quotedTag = here[2] != null || here[3] != null
       out += here[0]; i += here[0].length
       const nl = text.indexOf('\n', i)
       if (nl === -1) { copyLive(i, text.length); break }
@@ -921,8 +936,7 @@ export function liftSubstitutions(text) {
       out += lineRest.stripped; inners.push(...lineRest.inners); innerAts.push(...lineRest.innerAts.map((p) => p + i))
       innerEnds.push(...lineRest.innerEnds.map((p) => p + i))
       herestrings.push(...lineRest.herestrings.map((p) => p + i)); i = nl + 1
-      const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
-      const rel = endRx.exec(text.slice(i))
+      const rel = heredocEndRx(tag, here[1] === '-').exec(text.slice(i))
       const bodyEnd = rel ? i + rel.index : text.length
       bodies.push([i, bodyEnd])
       if (quotedTag) out += text.slice(i, bodyEnd); else copyLive(i, bodyEnd)
@@ -1360,14 +1374,13 @@ function hereStringWord(text, i) {
 function stdinFeeds(orig, masked, herestrings, env) {
   const feeds = []
   // Heredoc operators are found in the MASKED text, so one inside quotes or another body is not one.
-  for (const m of masked.matchAll(/<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/g)) {
-    const tag = m[1] ?? m[2] ?? m[3]
+  for (const m of masked.matchAll(new RegExp(HEREDOC_OPEN_AT.source.slice(1), 'g'))) {
+    const tag = m[2] ?? m[3] ?? m[4]
     const nl = orig.indexOf('\n', m.index + m[0].length)
     if (nl === -1) continue
-    const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
-    const rel = endRx.exec(orig.slice(nl + 1))
+    const rel = heredocEndRx(tag, m[1] === '-').exec(orig.slice(nl + 1))
     const end = rel ? nl + 1 + rel.index : orig.length
-    feeds.push({ at: m.index, start: nl + 1, end, text: orig.slice(nl + 1, end), expands: m[3] != null })
+    feeds.push({ at: m.index, start: nl + 1, end, text: orig.slice(nl + 1, end), expands: m[4] != null })
   }
   for (const at of herestrings) {
     const raw = hereStringWord(orig, at + 3)
@@ -2145,11 +2158,16 @@ function judgeBody(text, depth, vendorHosts, vendorDomains, tainted) {
 // stdinTainted: this text is a function body whose call may receive curl / wget on stdin (the calling
 // command names either), so a shell in it that reads stdin denies (see 'shell-stdin').
 export function classify(command, depth = 0, vendorHosts = new Set(), vendorDomains = new Set(), stdinTainted = false) {
+  const one = (text) => classifyText(text, depth, vendorHosts, vendorDomains, stdinTainted)
+  const judge = depth === 0 ? (text) => bothCaseReadings(() => one(text), (r) => r.deny) : one
   // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
-  for (const r of depth === 0 ? altReadings(command) : []) {
-    const alt = classify(r, 0, vendorHosts, vendorDomains, stdinTainted)
+  for (const r of everyReading(command, depth === 0 ? altReadings : heredocReadings)) {
+    const alt = judge(r)
     if (alt.deny) return alt
   }
+  return judge(command)
+}
+function classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted) {
   if (depth === 0) fnMemo = new Map()
   const norm = joinOrSpace(command) // GATEBSNEWLINE1212: as the shell joins it
   const lifted = liftSubstitutions(norm)

@@ -67,6 +67,38 @@ export function generatedBlockBody(text: string, name: string): string | null {
   return m ? m[2] : null
 }
 
+export const SHARED_RULES_BLOCK = 'shared-rules'
+
+/** Rules no operator text stands for: these sections stay, whatever the replaces line says. */
+export const NEVER_REPLACED: readonly string[] = [
+  'autonomy-wiring', 'system-directive-auth', 'fleet-auth', 'evidence-rule', 'memory-search-label', 'mcp-list-channel',
+]
+
+/** The names on the `<!-- replaces: id, id -->` line of a shared rules text. */
+export function replacesIds(body: string): string[] {
+  return /^<!-- replaces: (.+) -->$/m.exec(body)?.[1].split(/[\s,]+/) ?? []
+}
+
+/** True when the shared-rules block of `text` stands for block `name`: named there, and not one that never is. */
+export function sharedRulesReplace(text: string, name: string): boolean {
+  return !NEVER_REPLACED.includes(name) && replacesIds(generatedBlockBody(text, SHARED_RULES_BLOCK) ?? '').includes(name)
+}
+
+/** Exactly this text of the block stands in the CLAUDE-details.md beside `path` (an older one is not the rule in force). */
+function inDetailsFile(path: string, name: string, body: string | null): boolean {
+  try {
+    return generatedBlockBody(readFileSync(join(dirname(path), 'CLAUDE-details.md'), 'utf-8'), name) === body && body !== null
+  } catch {
+    return false
+  }
+}
+
+export function withoutBlock(text: string, name: string): string {
+  const m = blockRe(name).exec(text)
+  if (!m) return text
+  return [text.slice(0, m.index).trimEnd(), text.slice(m.index + m[0].length).trim()].filter(Boolean).join('\n\n') + '\n'
+}
+
 /** Non-blank lines of `oldBody` that `newBody` does not contain, in order;
  *  a blank line in the result separates runs that were not adjacent. */
 export function handLines(oldBody: string, newBody: string): string[] {
@@ -255,16 +287,19 @@ function recordBody(storeDir: string, file: string, name: string, body: string |
  * `updated` the same text with block `name` regenerated. Writes only when the
  * text changes; in every case records the generated body, and before a
  * write rescues the hand-written lines of the block (see the header comment).
+ * A block the shared-rules block stands for is left out, once exactly this text is in CLAUDE-details.md.
  * Returns true when the file was written.
  */
 export function writeGeneratedClaudeMd(path: string, existing: string, updated: string, name: string, storeDir: string = STORE_DIR): boolean {
-  if (updated === existing) {
+  const replaced = sharedRulesReplace(existing, name) && inDetailsFile(path, name, generatedBlockBody(updated, name))
+  if (replaced && generatedBlockBody(existing, name) === null) return false
+  if (updated === existing && !replaced) {
     recordBody(storeDir, path, name, generatedBlockBody(updated, name))
     return false
   }
   const recorded = readRecords(storeDir)[resolve(path)]?.[name]
   const { text, moved, dropped } = keepHandLines(existing, updated, name, recorded)
-  atomicWriteFileSync(path, text)
+  atomicWriteFileSync(path, replaced ? withoutBlock(text, name) : text)
   recordBody(storeDir, path, name, generatedBlockBody(text, name))
   if (moved.length) {
     logger.warn({ file: path, block: name, lines: moved.filter(l => l !== '').length, dir: dirname(path) },

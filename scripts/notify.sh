@@ -140,8 +140,9 @@ TELEGRAM_FALLBACK_OFF=0
 # only where every other route failed. The line is KEPT for the main agent (store/, the format of
 # dist/gromzo-pending-line.js) and the dashboard sweep hands it over, as data with its origin, once the Gromzo channel
 # is seen alive: handed over, not delivered, so the success line never says "elkuldve". Only when the main agent has a
-# Gromzo channel (main_gromzo_primary_ready, the twin of the dashboard's check). "on" hands over only while the
-# dashboard saw the channel alive a moment ago (--require-live); otherwise the old chain runs, nothing waits.
+# Gromzo channel (main_gromzo_primary_ready, the twin of the dashboard's check). SLACKNOTIFYON1228: with "on" a channel
+# that is down (or whose gateway is away) keeps the line too: the owner no longer reads the old chain, which runs only
+# when the line could not be kept.
 # Exit 0 from gromzo_keep = kept and reported; 1 = not kept, the caller goes on.
 # The switch is overrides-only (any change re-routes owner notifications): a .env line that loosens it never counts,
 # so it is read through the settings store, like slack-notify.mjs reads the Slack targets, never with setting_value
@@ -156,44 +157,53 @@ if command -v node >/dev/null 2>&1 && [ -f "$PROJECT_DIR/dist/settings-store.js"
 fi
 GROMZO_TEXT="$MESSAGE"
 gromzo_keep() {
-  _gnote="$1"; _glive="$2"
+  _gnote="$1"; _gfirst="$2"
   command -v node >/dev/null 2>&1 && [ -f "$PROJECT_DIR/dist/gromzo-pending-line.js" ] || return 1
   . "$SCRIPT_DIR/main-gromzo-launch.sh"
-  main_gromzo_primary_ready "$MAIN_AGENT_ID" || return 1
+  main_gromzo_primary_ready "$MAIN_AGENT_ID" || { [ -n "$_gfirst" ] && main_gromzo_gateway_down "$MAIN_AGENT_ID"; } || return 1
+  _gdown=""
+  if [ -n "$_gfirst" ]; then node "$SCRIPT_DIR/gromzo-pending-append.mjs" --check-live >/dev/null 2>&1 || _gdown=1; fi
   # The text as given: the sender is the line's origin, and the test marker goes in front once (MESSAGE may have both).
   _gtext="$GROMZO_TEXT"
   [ -n "$_gnote" ] && _gtext="($_gnote) $_gtext"
-  if [ -n "${VITEST:-}" ] || [ "${NODE_ENV:-}" = "test" ]; then _gtext="[TESZT] $_gtext"; fi
+  _gtest=""
+  if [ -n "${VITEST:-}" ] || [ "${NODE_ENV:-}" = "test" ]; then _gtest="[TESZT] "; fi
+  _gagent=""
+  [ -n "$SENDER" ] && [ "$SENDER" != "$MAIN_AGENT_ID" ] && _gagent="$SENDER"
   # NOTIFYGROMZOFOLLOW1218 (Samu 103864): from an agent's pane the line goes to the main agent as that agent's own
   # inter-agent message (agent-msg.sh), not into the scripts' file: the router frames it under the sender's name,
   # nothing is joined into a shared "(i/n)" message, and the pair budget counts it. Not accepted (failed, held, the
-  # homoglyph gate) = not kept: the caller goes on. The main agent's own call keeps the file route.
-  if [ -n "$SENDER" ] && [ "$SENDER" != "$MAIN_AGENT_ID" ]; then
-    if [ -n "$_glive" ]; then
-      node "$SCRIPT_DIR/gromzo-pending-append.mjs" --check-live >/dev/null 2>&1 || return 1
-    fi
+  # homoglyph gate) = not kept with "fallback": the caller goes on. With "on" it goes to the file, like notify.ts: a held
+  # message is never delivered. The main agent's own call keeps the file route, and so does every "on" line while the
+  # channel is down: a message would reach a main agent that cannot send it.
+  if [ -z "$_gdown" ] && [ -n "$_gagent" ]; then
     if [ "$(setting_value AGENT_TEXT_LANG)" = "en" ]; then
-      _gmsg="[notify.sh] A notification for the owner. Send it to them over Gromzo (the owner DM), and do not answer it here: $_gtext"
+      _gmsg="[notify.sh] A notification for the owner. Send it to them over Gromzo (the owner DM), and do not answer it here: $_gtest$_gtext"
     else
-      _gmsg="[notify.sh] Értesítés a tulajdonosnak. Küldd el neki a Gromzón (a tulajdonosi DM-be), és ne válaszolj rá itt: $_gtext"
+      _gmsg="[notify.sh] Értesítés a tulajdonosnak. Küldd el neki a Gromzón (a tulajdonosi DM-be), és ne válaszolj rá itt: $_gtest$_gtext"
     fi
     _gout="$(printf '%s' "$_gmsg" | bash "$SCRIPT_DIR/agent-msg.sh" "$SENDER" "$MAIN_AGENT_ID" - 2>/dev/null)"
     _grc=$?
-    if [ "$_grc" -ne 0 ]; then
+    if [ "$_grc" -eq 0 ]; then
+      echo "Ertesites atadva (Gromzo, a fo ugynoknek $SENDER uzenetekent; $_gout)."
+      return 0
+    fi
+    if [ -z "$_gfirst" ]; then
       echo "Figyelem: a Gromzo-ut sem vette at (uzenet a fo ugynoknek, rc=$_grc): $_gout" >&2
       return 1
     fi
-    echo "Ertesites atadva (Gromzo, a fo ugynoknek $SENDER uzenetekent; $_gout)."
-    return 0
+    echo "Figyelem: a fo ugynok nem vette at az uzenetet (rc=$_grc), a sor a varakozok koze kerul: $_gout" >&2
   fi
-  _gout="$(node "$SCRIPT_DIR/gromzo-pending-append.mjs" ${_glive:+--require-live} --origin "notify.sh (${SENDER:-szkript})" -- "$_gtext" 2>/dev/null)"
+  # The file route says no sender, so an agent's line names it in the text.
+  _gtext="$_gtest${_gagent:+$_gagent: }$_gtext"
+  _gout="$(node "$SCRIPT_DIR/gromzo-pending-append.mjs" --origin "notify.sh (${SENDER:-szkript})" -- "$_gtext" 2>/dev/null)"
   _grc=$?
-  [ "$_grc" -eq 2 ] && return 1
   if [ "$_grc" -ne 0 ]; then
     echo "Figyelem: a Gromzo-ut sem vette at: $_gout" >&2
     return 1
   fi
-  case "$_gout" in
+  case "$_gdown$_gout" in
+    1*) echo "Ertesites atadva (Gromzo, a fo ugynokon at); a Gromzo-csatorna most nem el, a sor addig var, es akkor megy ki, amikor el." ;;
     *'"dashboard":"up"'*) echo "Ertesites atadva (Gromzo, a fo ugynokon at; a kovetkezo sweepben megy ki)." ;;
     *) echo "Ertesites atadva (Gromzo, a fo ugynokon at); a dashboard most nem fut, a sor addig var, es a kovetkezo sweepben megy ki, amikor fut." ;;
   esac
@@ -208,7 +218,7 @@ gromzo_fallback() {
   fi
   return 1
 }
-if [ "$GROMZO_MODE" = "on" ] && gromzo_keep "" live; then
+if [ "$GROMZO_MODE" = "on" ] && gromzo_keep "" first; then
   exit 0
 fi
 

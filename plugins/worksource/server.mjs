@@ -86,7 +86,9 @@ const DONE = join(ROOT, 'done')
 // this directory already runs as the user -- what it protects is the frame: in
 // this fleet provenance has to be VISIBLE, and an unframed item silently
 // borrows the credibility of a routed one.
-const SECURITY_TAG_RX = /<\s*\/?\s*(untrusted|trusted-peer|scheduled-task)\b[^>]*>/gi
+// The same pattern as in src/prompt-safety.ts, its optional closing '>' included (BCNOTICEDANGLE1221). This file
+// imports nothing from src/, so worksource-scrub-parity.test.ts keeps the two equal.
+const SECURITY_TAG_RX = /<\s*\/?\s*(untrusted|trusted-peer|scheduled-task|companion)\b(?:[^>]*>)?/gi
 // Runtime-random suffix, for the same reason as src/prompt-safety.ts: a payload
 // must not be able to pre-inject the literal sentinel and pass itself off as
 // something we already scrubbed.

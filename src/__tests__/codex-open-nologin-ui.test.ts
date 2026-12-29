@@ -46,6 +46,7 @@ function load(agent: Agent | null, answer: { status: number, body: Record<string
   const els: Record<string, FakeEl> = {
     agentCodexLimits: new FakeEl(), editAgentCodexLimits: new FakeEl(),
     editAgentCodexSandboxRunning: new FakeEl(), saveCodexSandboxBtn: new FakeEl(),
+    editAgentCodexWebSearch: new FakeEl(), editAgentCodexWebSearchRow: new FakeEl(),
   }
   const document = {
     getElementById: (id: string) => els[id] ?? null,

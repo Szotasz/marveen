@@ -57,6 +57,8 @@ tmp.*
 CLAUDE.md
 # Full text of the compacted generated sections (CLAUDEMD_COMPACT)
 CLAUDE-details.md
+# The operator's shared rules text (CLAUDEMD_SHARED_RULES)
+SHARED_RULES.md
 
 # Agent persona / soul (per-operator personality; never ship upstream)
 SOUL.md

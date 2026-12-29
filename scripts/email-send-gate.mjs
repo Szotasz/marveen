@@ -37,6 +37,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
 // broken recipient-ledger.mjs (a syntax error, a conflicted merge, a missing
@@ -829,7 +830,59 @@ const SEND_PATTERNS = [
 // is KEPT -- only the body is cut. Without this, marker-first spellings
 // leaked the body into command position (FP), and dropping the intro
 // would have lost a heredoc-fed real sender (FN).
-const HEREDOC_RE = /(<<-?\s*'?(\w+)'?[^\n]*)\n[\s\S]*?\n\2(?=\s|$)/g
+// HEREDOCTAG1221: the line that ends a heredoc, as the shell reads it (zsh 5.9 and bash 3.2 measured): after << the
+// tag alone on its line, after <<- the tag after leading tabs only; a space before it or a blank after it is no end.
+// A twin of heredocEndRx in self-pace-gate.mjs (not imported: that module costs ~26 ms to load on every call) and of
+// _heredoc_end_rx in hooks/outgoing-copy-gate.py; hooks/heredoc-end-cases.json binds the three.
+// A line ends at \n only (no `m` flag: in JavaScript it also ends a line at \r, U+2028 and U+2029; Samu 49373).
+export function heredocEndRx(tag, tabs) {
+  return new RegExp(`(?<![^\\n])${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^\\n])`)
+}
+// The heredoc openers: group 1 the intro (the operator to the end of its line), group 2 the dash of <<-, the tag in
+// group 3 (group 4 in UV_HEREDOC_OPEN, whose quotes must pair).
+// The tag is the shell's whole word (Samu 49373): it ends only at a blank, a newline or a metacharacter.
+const HEREDOC_OPEN = /(<<(-?)\s*'?(\w[^ \t\n;&|()<>'"\\]*)'?[^\n]*)\n/g
+const HEREDOC_TABS_OPEN = /(<<(-?)\s*['"]?(\w[^ \t\n;&|()<>'"\\]*)['"]?[^\n]*)\n/g // Revizor 5939 P2 b; see _HEREDOC_TABS_OPEN
+const UV_HEREDOC_OPEN = /(<<(-?)\s*(['"]?)(\w[^ \t\n;&|()<>'"\\]*)\3[^\n]*)\n/g
+// The heredocs of a command, each as [full, intro, tag] with .index: the full text runs from the operator to the end
+// of its closing tag, the body ending where the shell ends it (heredocEndRx). An opener whose body never ends is
+// skipped, and the search goes on from the next character (as a regex scan would).
+export function heredocMatches(cmd, open = HEREDOC_OPEN, tagGroup = 3) {
+  const out = []
+  const rx = new RegExp(open.source, 'y')
+  for (let at = cmd.indexOf('<<'); at !== -1; at = cmd.indexOf('<<', at)) {
+    if (cmd.startsWith('<<<', at)) { at += 3; continue } // a here-string opens no heredoc
+    // Samu 49497: every << is read as a whole opener, or no heredoc is taken out from here on and the rest is read as
+    // written: an opener this reading does not know (<<\EOF, <<.E, <<1), a quote not closed after the tag, a tag word
+    // that goes on past what the opener read (a quote, a backslash)
+    rx.lastIndex = at
+    const m = rx.exec(cmd)
+    if (!m) return out
+    const lead = /^<<-?\s*(['"]?)/.exec(m[1])
+    let tagEnd = at + lead[0].length + m[tagGroup].length
+    if (lead[1]) { if (cmd[tagEnd] !== lead[1]) return out; tagEnd++ }
+    if (tagEnd < cmd.length && !/[ \t\n;&|()<>]/.test(cmd[tagEnd])) return out
+    const bodyStart = at + m[0].length
+    const rel = heredocEndRx(m[tagGroup], m[2] === '-').exec(cmd.slice(bodyStart))
+    if (!rel) { at += 2; continue }
+    const end = bodyStart + rel.index + rel[0].length
+    const r = [cmd.slice(at, end), m[1], m[tagGroup]]
+    r.index = at
+    out.push(r)
+    at = end
+  }
+  return out
+}
+// The command with each heredoc's body and closing line taken out, its intro kept.
+function heredocIntros(cmd, open = HEREDOC_OPEN) {
+  let out = ''
+  let last = 0
+  for (const m of heredocMatches(cmd, open)) {
+    out += cmd.slice(last, m.index) + m[1]
+    last = m.index + m[0].length
+  }
+  return out + cmd.slice(last)
+}
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z_0-9]*=/
 // KWSPLIT924: shell reserved words that put the NEXT word in command position.
 // Stripped only at the head of a segment, never used as separators -- see the
@@ -1224,7 +1277,7 @@ const PROC_SUBST_OPENERS = ['<', '>', '=']
 const PROC_SUBST_WORD = '$__SUBST__' // the undecidable word flattenSubstitutions writes for a substitution
 
 export function segmentsTokens(cmd) {
-  const s = maskSubshellMarkers(cmd.replace(HEREDOC_RE, '$1'))
+  const s = maskSubshellMarkers(heredocIntros(cmd))
   const segments = []
   let cur = []
   let tok = ''
@@ -2292,7 +2345,7 @@ function writtenThenRun(cmd, written, depth) {
 }
 function heredocProgramSends(cmd, depth = 0) {
   const written = new Map()
-  for (const m of cmd.matchAll(HEREDOC_RE)) {
+  for (const m of heredocMatches(cmd)) {
     const opener = cmd.slice(cmd.lastIndexOf('\n', m.index - 1) + 1, m.index) + m[1]
     const w = HEREDOC_REDIRECT.exec(opener)
     if (w) written.set(w[2], cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
@@ -2534,9 +2587,8 @@ function stripCommentsBash(cmd, drop = true) {
   return out
 }
 // Revizor 5927 L1-L3: heredoc bodies out and bash's comments dropped before any other added scanner; see _bash_pre
-const HEREDOC_TABS = /(<<-?\s*['"]?(\w+)['"]?[^\n]*)\n[\s\S]*?\n\t*\2(?=\s|$)/g // Revizor 5939 P2 b; see _HEREDOC_TABS
 function bashPre(cmd) {
-  const pre = cmd.includes('<<') ? cmd.replace(HEREDOC_TABS, '$1') : cmd
+  const pre = cmd.includes('<<') ? heredocIntros(cmd, HEREDOC_TABS_OPEN) : cmd
   return pre.includes('#') ? stripCommentsBash(pre) : pre
 }
 function extraReadings(cmd) {
@@ -2558,25 +2610,28 @@ const LEAD_REDIR_TEXT = /(^|[;&|\n({])([ \t]*)(?:\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>
 // KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text; see _subst_bodies
 function substBodies(plain) {
   const out = []
-  for (const p of plain) {
-    for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src))
-    out.push(...heredocSubstBodies(p))
+  // F21 (Samu 49796): with the case patterns read, and with every `)` counted; a send in either reading is a send
+  for (const readCases of [true, false]) {
+    for (const p of plain) {
+      for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src, readCases))
+      out.push(...heredocSubstBodies(p, readCases))
+    }
   }
   return [...new Set(out)]
 }
 const HEREDOC_QUOTED = /<<-?\s*['"\\]/
 // Revizor 5927 M2 (J14): $( ) and `...` in an unquoted heredoc body; see _heredoc_subst_bodies
-function heredocSubstBodies(cmd) {
+function heredocSubstBodies(cmd, readCases) {
   if (!cmd.includes('<<')) return []
   const out = []
-  for (const m of cmd.matchAll(HEREDOC_RE)) {
+  for (const m of heredocMatches(cmd)) {
     if (HEREDOC_QUOTED.test(m[1])) continue
     const body = m[0].slice(m[1].length + 1)
     const n = body.length
     for (let i = 0; i < n;) {
       if (body[i] === '\\') { i += 2; continue }
       if (body.startsWith('$(', i)) {
-        const j = dqCloseParen(body, i + 2)
+        const j = dqCloseParen(body, i + 2, readCases)
         out.push(body.slice(i + 2, j))
         i = j + 1
         continue
@@ -2593,10 +2648,29 @@ function heredocSubstBodies(cmd) {
   }
   return out
 }
-function dqCloseParen(cmd, i) {
+// F21: a `)` that ends a case pattern does not end the substitution (the rule of caseTracker in self-pace-gate.mjs; the
+// python twin is _dq_close_paren). A case opens in command position; `in` closes at an `esac`, zsh's `{` at its `}`.
+const DQ_CASE_WORD = /(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))/y
+const DQ_CMD_POS = /(?:^|[;&|({!\n)]|(?:^|[\s;&|(){}])(?:if|then|else|elif|do|while|until|time|coproc|always|\{)|(?:^|[\s;&|(){}])[A-Za-z_]\w*\+?=\S*)[ \t]*$/
+const DQ_ESAC_AFTER = /(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*$/
+function dqCaseWord(cmd, i, depth, open) {
+  DQ_CASE_WORD.lastIndex = i
+  const w = DQ_CASE_WORD.exec(cmd)?.[0]
+  if (!w) return
+  const top = open.at(-1)?.depth === depth ? open.at(-1) : null
+  const before = cmd.slice(Math.max(0, i - 4096), i)
+  if (w === 'case') { if (DQ_CMD_POS.test(before)) open.push({ depth, end: null, groups: 0 }) }
+  else if (!top) return
+  else if (!top.end) { if (w === 'in') top.end = 'esac'; else if (w === '{') top.end = '}' }
+  else if (w === 'esac') { if (top.end === w && (DQ_CMD_POS.test(before) || DQ_ESAC_AFTER.test(before))) open.pop() }
+  else if (top.end === '}' && w === '{') { if (DQ_CMD_POS.test(before)) top.groups++ }
+  else if (top.end === '}' && w === '}' && --top.groups < 0) open.pop()
+}
+function dqCloseParen(cmd, i, readCases) {
   let depth = 1
   let q = null
   const n = cmd.length
+  const cases = []
   while (i < n) {
     const ch = cmd[i]
     if (q) {
@@ -2609,15 +2683,18 @@ function dqCloseParen(cmd, i) {
     if (ch === "'" || ch === '"') q = ch
     else if (ch === '(') depth++
     else if (ch === ')') {
-      depth--
-      if (depth === 0) return i
-    }
+      while (cases.length && cases.at(-1).depth > depth) cases.pop()
+      if (!cases.at(-1)?.end || cases.at(-1).depth !== depth) {
+        depth--
+        if (depth === 0) return i
+      }
+    } else if (readCases) dqCaseWord(cmd, i, depth, cases)
     i++
   }
   return n
 }
 // KNOWNLIMITS1127 (M1): the $( ) and `...` bodies inside double quotes; see _dq_subst_bodies in the python twin
-function dqSubstBodies(cmd) {
+function dqSubstBodies(cmd, readCases) {
   if (!cmd.includes('"') || (!cmd.includes('$(') && !cmd.includes('`'))) return []
   const out = []
   let q = null
@@ -2629,7 +2706,7 @@ function dqSubstBodies(cmd) {
     if (q === null) { if (ch === "'" || ch === '"') q = ch; i++; continue }
     if (ch === '"') { q = null; i++; continue }
     if (cmd.startsWith('$(', i)) { // `$((` too, see the python twin
-      const j = dqCloseParen(cmd, i + 2)
+      const j = dqCloseParen(cmd, i + 2, readCases)
       out.push(cmd.slice(i + 2, j))
       i = j + 1
       continue
@@ -2702,7 +2779,6 @@ function readingSends(cmd, depth, fallback = true) {
 // EMAILGATEPIPESH1116: a send whose command text a producer pipes or hands to a shell is refused the same way (the
 // producers are listed at the python twin).
 const UNVERIFIABLE_HINT = /<<|<\(|=\(|xargs|parallel|\||\$\(|`/
-const UV_HEREDOC = /(<<-?\s*(['"]?)(\w+)\2[^\n]*)\n(?:[\s\S]*?\n)?\3(?=\s|$)/g
 const UV_PIPE_OUT = '__GATEPIPEOUT__'
 const UV_PIPE_IN = '__GATEPIPEIN__'
 const UV_GROUP_OPEN = '__GATEGROUPOPEN__'
@@ -2733,13 +2809,18 @@ const XARGS_LONG_FLAG = ['null', 'no-run-if-empty', 'interactive', 'verbose', 'e
 const uvTokens = (cmd) => segmentsTokens(stripShellComments(cmd))
 
 function uvMark(cmdIn, texts) {
-  const cmd = cmdIn.replace(UV_HEREDOC, (g0, g1, _q, tag, offset, whole) => {
+  let cmd = ''
+  let last = 0
+  for (const g of heredocMatches(cmdIn, UV_HEREDOC_OPEN, 4)) {
+    const [g0, g1, tag] = g
     texts.push(['heredoc', g0.slice(g1.length + 1, g0.length - tag.length)])
     const head = /<<-?\s*(['"]?)\w+\1/.exec(g1)
-    const sep = /(?:^|[\s;&|(])\d+$/.test(whole.slice(0, offset)) ? '' : ' ' // `0<<TAG` keeps its fd
-    return `${sep}<< __GATEHEREDOC${texts.length - 1}__` + g1.slice(head.index + head[0].length)
-  })
-  let out = ''
+    const sep = /(?:^|[\s;&|(])\d+$/.test(cmdIn.slice(0, g.index)) ? '' : ' ' // `0<<TAG` keeps its fd
+    cmd += cmdIn.slice(last, g.index) + `${sep}<< __GATEHEREDOC${texts.length - 1}__` + g1.slice(head.index + head[0].length)
+    last = g.index + g0.length
+  }
+  cmd += cmdIn.slice(last)
+  const out = [] // pieces as in the python twin: slicing the tail off one growing string copies all of it each time
   let q = null
   const parens = [] // 's' for an open `$(`, 'g' for a group `(`: which `)` closes a group
   let scans = 0 // substitution scans after eval / -c, each up to the end of the command: bounded
@@ -2749,9 +2830,9 @@ function uvMark(cmdIn, texts) {
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
       if (ch === q) q = null
-      out += ch
+      out.push(ch)
       continue
     }
     if (ch === '"' && cmd.slice(i + 1, i + 3) === '$(' && uvSubstArg(out)) {
@@ -2759,17 +2840,17 @@ function uvMark(cmdIn, texts) {
       const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 3) : -2
       if (end > 0 && end < cmd.length && cmd[end] === '"') {
         texts.push(['cmdsubst', cmd.slice(i + 3, end - 1)])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
         i = end
         continue
       }
       if (end === -2) { // past the scan bound: cannot be told
         texts.push(['cmdsubst', null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       }
     }
-    if (ch === "'" || ch === '"') { q = ch; out += ch; continue }
-    if (ch === '\\' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+    if (ch === "'" || ch === '"') { q = ch; out.push(ch); continue }
+    if (ch === '\\' && i + 1 < cmd.length) { out.push(ch + cmd[++i]); continue }
     if (ch === '`') {
       // EMAILGATEPIPESH1116 R1: an unquoted backquote pair after eval / a -c flag, or in a producer's word
       const kind = uvSubstArg(out) ? 'cmdsubst' : uvProducerContext(out, cmdStart, first) ? 'wordsubst' : null
@@ -2777,25 +2858,25 @@ function uvMark(cmdIn, texts) {
         let j = i + 1
         while (j < cmd.length && cmd[j] !== '`') j += cmd[j] === '\\' ? 2 : 1
         texts.push([kind, j < cmd.length ? cmd.slice(i + 1, j) : null])
-        out += kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(kind === 'cmdsubst' ? ` __GATECMDSUBST${texts.length - 1}__ ` : `__GATEWORDSUBST${texts.length - 1}__`)
         i = j
         continue
       }
-      out += ch
+      out.push(ch)
       cmdStart = out.length
       continue
     }
     if (ch === '&' && ((i > 0 && '<>'.includes(cmd[i - 1])) || cmd[i + 1] === '>')) continue // R1: `2>&1`, `&>f`
-    if (ch === ';' || ch === '&' || ch === '\n') { out += ch; cmdStart = out.length; continue }
+    if (ch === ';' || ch === '&' || ch === '\n') { out.push(ch); cmdStart = out.length; continue }
     if (ch === '#' && (i === 0 || ' \t\n;&|('.includes(cmd[i - 1]))) {
-      while (i < cmd.length && cmd[i] !== '\n') out += cmd[i++] // a comment: an apostrophe in it opens no quote
+      while (i < cmd.length && cmd[i] !== '\n') out.push(cmd[i++]) // a comment: an apostrophe in it opens no quote
       i--
       continue
     }
     if (ch === '|' && !(i > 0 && cmd[i - 1] === '>')) {
-      if (cmd[i + 1] === '|') { out += '||'; i++; cmdStart = out.length; continue }
+      if (cmd[i + 1] === '|') { out.push('||'); i++; cmdStart = out.length; continue }
       // a pipe: the segment before it ends in UV_PIPE_OUT, the one after it starts with UV_PIPE_IN
-      out += ` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `
+      out.push(` ${UV_PIPE_OUT} | ${UV_PIPE_IN} `)
       if (cmd[i + 1] === '&') i++
       cmdStart = out.length
       continue
@@ -2812,7 +2893,7 @@ function uvMark(cmdIn, texts) {
         else if (c === ')') depth--
       }
       texts.push(['procsubst', depth === 0 ? cmd.slice(i + 2, j - 1) : null])
-      out += ` __GATEPROCSUBST${texts.length - 1}__ `
+      out.push(` __GATEPROCSUBST${texts.length - 1}__ `)
       i = j - 1
       continue
     }
@@ -2821,36 +2902,36 @@ function uvMark(cmdIn, texts) {
       if (uvSubstArg(out)) {
         const end = ++scans <= UV_SUBST_SCANS ? uvCloseParen(cmd, i + 2) : -1 // past the bound: cannot tell
         texts.push(['cmdsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += ` __GATECMDSUBST${texts.length - 1}__ `
+        out.push(` __GATECMDSUBST${texts.length - 1}__ `)
       } else if (uvProducerContext(out, cmdStart, first)) {
         // EMAILGATEPIPESH1116 R1: an unquoted substitution in an echo / printf word (python twin)
         const end = uvCloseParen(cmd, i + 2)
         texts.push(['wordsubst', end > 0 ? cmd.slice(i + 2, end - 1) : null])
-        out += `__GATEWORDSUBST${texts.length - 1}__`
+        out.push(`__GATEWORDSUBST${texts.length - 1}__`)
         i = end > 0 ? end - 1 : cmd.length
         continue
       }
       parens.push('s')
       starts.push(cmdStart)
-      out += '$('
+      out.push('$(')
       i++
       cmdStart = out.length
       continue
     }
-    if (ch === '(') { parens.push('g'); out += `( ${UV_GROUP_OPEN} `; cmdStart = out.length; continue }
+    if (ch === '(') { parens.push('g'); out.push(`( ${UV_GROUP_OPEN} `); cmdStart = out.length; continue }
     if (ch === ')' && parens.length) {
-      if (parens.pop() === 'g') { out += `) ${UV_GROUP_CLOSE} `; cmdStart = out.length; continue }
+      if (parens.pop() === 'g') { out.push(`) ${UV_GROUP_CLOSE} `); cmdStart = out.length; continue }
       cmdStart = starts.length ? starts.pop() : out.length
     }
-    out += ch
+    out.push(ch)
   }
-  return out
+  return out.join('')
 }
 
 // EMAILGATEPIPESH1116 R1: see _uv_producer_context in hooks/outgoing-copy-gate.py
 function uvProducerContext(out, start, cache) {
   if (cache.has(start)) return cache.get(start)
-  const text = out.slice(start)
+  const text = out.slice(start).join('')
   let words = text.split(/\s+/).filter(Boolean)
   while (words.length && (UV_PRODUCER_SKIP.includes(words[0]) || /^[A-Za-z0-9_]+=/.test(words[0]))) words = words.slice(1)
   // the substitution in the command name itself (no complete name before it) makes no producer
@@ -2858,7 +2939,10 @@ function uvProducerContext(out, start, cache) {
   return cache.get(start)
 }
 
-const uvSubstArg = (out) => UV_SUBST_ARG.test((out.length <= 64 ? ' ' : 'x') + out.slice(-64))
+function uvSubstArg(out) {
+  const tail = out.slice(-64).join('')
+  return UV_SUBST_ARG.test((out.length <= 64 && tail.length <= 64 ? ' ' : 'x') + tail.slice(-64))
+}
 
 function uvCloseParen(s, jIn) {
   let depth = 1
@@ -3989,12 +4073,17 @@ const FILE_EXEC_CALL = new RegExp(
 const FILE_EXEC_ARG = new RegExp(
   String.raw`^\s*\[?\s*['"` + '`' + String.raw`](?:[^'"` + '`' + String.raw`\s]*\/)?(?:sendmail|msmtp|swaks)(?=['"` + '`' + String.raw`\s])`)
 function fileExecSends(raw, masked) {
-  const rawCp = Array.from(raw)
   // not expected; the raw text is then judged alone, which errs toward a send
-  if (rawCp.length !== Array.from(masked).length) masked = raw
+  if (Array.from(raw).length !== Array.from(masked).length) masked = raw
+  const width = (s, i) => (s.codePointAt(i) > 0xffff ? 2 : 1)
+  let at = 0 // the same code point in the masked text and
+  let rawAt = 0 // in the raw one
   for (const m of masked.matchAll(FILE_EXEC_CALL)) {
-    const at = Array.from(masked.slice(0, m.index + m[0].length)).length
-    if (FILE_EXEC_ARG.test(rawCp.slice(at).join(''))) return true
+    for (const end = m.index + m[0].length; at < end;) {
+      at += width(masked, at)
+      rawAt += width(raw, rawAt)
+    }
+    if (FILE_EXEC_ARG.test(raw.slice(rawAt))) return true
   }
   return false
 }
@@ -4350,7 +4439,7 @@ function bindName(s, at) {
   return m ? { name: m[0], end: at + m[0].length } : null
 }
 function heredocBodySpans(cmd) {
-  return [...cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))].map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
+  return heredocMatches(cmd).map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
 }
 function bindScan(cmd) {
   const spans = heredocBodySpans(cmd)
@@ -4625,7 +4714,7 @@ export function writtenScripts(cmd, cwd) {
   const out = new Map()
   // a control word anywhere (outside the bodies) can make the write conditional: `if x; then :; cat > P <<TAG`
   const hasCd = /(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)|(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)/.test(cmd)
-  for (const m of cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))) {
+  for (const m of heredocMatches(cmd)) {
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
     const openerEnd = m.index + m[1].length
     const opener = cmd.slice(lineStart, openerEnd)
@@ -4683,7 +4772,7 @@ export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScri
   const cmd = resolveDeterministicSubst(bound, cwd)
   let segments
   try {
-    segments = segmentsTokens(stripShellComments(cmd.replace(HEREDOC_RE, '$1')))
+    segments = segmentsTokens(stripShellComments(heredocIntros(cmd)))
   } catch {
     return false // unparseable: isSendInvocation's legacy fallback already judged it
   }
@@ -4870,7 +4959,7 @@ function undoDquoteEscapes(s) {
 // more with every substitution as one undecidable word, on the base the segmenter reads (no heredoc bodies, no
 // comments), but ONLY the runs that carry an address. See _flat_addressed_run_sends in the python twin.
 function flatAddressedRunSends(cmd, cwd, readScript, depth, cmdWords) {
-  const base = stripShellComments(cmd.replace(HEREDOC_RE, '$1'))
+  const base = stripShellComments(heredocIntros(cmd))
   const flat = flattenSubstitutions(base)
   if (flat === base) return false
   let segments
@@ -5009,6 +5098,39 @@ const MS365_DRAFT_SUFFIXES = ['create_draft_email', 'create_shared_mailbox_draft
   'create_shared_mailbox_reply_all_draft', 'create_shared_mailbox_forward_draft',
   'update_mail_message', 'update_shared_mailbox_message']
 
+// CONNMAILGATE1224: the connectors.hu letter senders, twin of connectors_letter_kind and mail_server_name in
+// email_extract.py. The prefixed names are letters on a server of any name; a bare send_message is one when the
+// SERVER name (between the first mcp__ and the last __) holds "mail".
+function isConnectorsLetter(toolName) {
+  const raw = String(toolName ?? '').toLowerCase()
+  const n = raw.replaceAll('-', '_')
+  if (n.endsWith('send_outlook_message') || n.endsWith('icloud_mail_send_message')) return true
+  const start = raw.indexOf('mcp__')
+  const end = raw.lastIndexOf('__')
+  return n.endsWith('send_message') && start >= 0 && end >= start + 5 && raw.slice(start + 5, end).includes('mail')
+}
+
+// CONNMAILGATE1224: a `raw` field (any case, an empty value too) holds a whole encoded letter no gate reads, and a
+// server that takes it may send it INSTEAD of the visible fields. A multiplexer call counts only when it writes a
+// letter: a read names every one of its operations, and none of them is a send or a draft.
+const RAW_LETTER_OPS = new Set(['send', 'new', 'reply', 'reply_all', 'replyall', 'forward'])
+function hasRawLetter(mailKind, toolInput) {
+  if (mailKind === null || !toolInput || typeof toolInput !== 'object') return false
+  if (!Object.keys(toolInput).some((k) => k.trim().toLowerCase() === 'raw')) return false
+  if (mailKind !== 'manage_email') return true
+  const ops = [toolInput.operation, toolInput.action]
+    .filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase().replaceAll('-', '_'))
+  return !ops.length || ops.some((op) => RAW_LETTER_OPS.has(op) || op.includes('draft'))
+}
+
+export function buildRawLetterMsg() {
+  return (
+    'EMAIL-KAPU: TILTVA. A hivasban raw mezo van: ebben egy teljes, kodolt level mehet, amit a kapu nem olvas, es a ' +
+    'szerver a lathato mezok helyett ezt kuldheti ki. Ez minden szinten tiltott, jovahagyassal is. Irj piszkozatot ' +
+    'olvashato mezokkel (to, subject, body), raw mezo nelkul (peldaul draft_email vagy create_draft).'
+  )
+}
+
 export function classifyMailTool(toolName) {
   const n = String(toolName ?? '').toLowerCase().replaceAll('-', '_')
   if (!n || n === 'bash') return null
@@ -5016,6 +5138,7 @@ export function classifyMailTool(toolName) {
   if (n.includes('send_email') || n.includes('send_gmail_message')) return 'send_email'
   if (n.endsWith('reply_all')) return 'connector_send'
   if (n.includes('gmail') && CONNECTOR_GENERIC_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
+  if (isConnectorsLetter(toolName)) return 'connector_send'
   if (MAILBOX_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
   if (MS365_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'connector_send'
   if (MS365_DRAFT_SEND_SUFFIXES.some((b) => n.endsWith(b))) return 'send_draft'
@@ -5293,6 +5416,8 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // guards the paths where an address can be typed from memory: drafting and
   // manage_email.
   const mailKind = classifyMailTool(name)
+  // Before every grant and narrowing below: none of them reads the raw field.
+  if (hasRawLetter(mailKind, toolInput)) return { deny: true, kind: 'raw-letter' }
   if (mailKind === 'send_email') {
     // MCPSENDGRANT3581: an owner grant for exactly this tool and agent narrows the deny to a per-letter approved send
     // (mcpSendDecision); every other send_email tool keeps the unconditional deny (and the thread-reply narrowing).
@@ -5696,6 +5821,37 @@ export function buildThreadDenyMsg(botName, detail) {
 
 function allow() { process.exit(0) }
 
+// GATEDEADLINE1222: the decision runs in a worker thread against a deadline, as in the self-pace, db-write and download gates: a
+// decision that throws, never answers or outlives the deadline is a DENY, said by the main thread, which stays responsive.
+// EMAIL_SEND_GATE_DEADLINE_MS can only lower it. The thread check that may follow asks the network: the whole run ends within
+// RUN_DEADLINE_MS, inside the hook's own limit.
+const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.EMAIL_SEND_GATE_DEADLINE_MS) || 5000))
+const RUN_DEADLINE_MS = DECISION_DEADLINE_MS + 3000
+
+function decideInWorker(toolName, toolInput, cwd, agentName) {
+  return new Promise((done, fail) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { emailSendGateWorker: true, toolName, toolInput, cwd, agentName } })
+    const timer = setTimeout(() => {
+      w.terminate()
+      fail(new Error(`decision exceeded ${DECISION_DEADLINE_MS} ms`))
+    }, DECISION_DEADLINE_MS)
+    w.once('message', (m) => {
+      clearTimeout(timer)
+      w.terminate()
+      if (typeof m?.decision?.deny === 'boolean') done(m.decision)
+      else fail(new Error(m?.error ?? 'malformed verdict from the decision worker'))
+    })
+    w.once('error', (e) => { clearTimeout(timer); fail(e) })
+    w.once('exit', (code) => { clearTimeout(timer); fail(new Error(`decision worker exited ${code} without a verdict`)) })
+  })
+}
+
+function failClosed(err) {
+  process.stderr.write(`Email-kapu: a hivas nem vizsgalhato (${String(err?.message ?? err).split('\n')[0].slice(0, 200)}), ezert TILTVA. `
+    + 'Ha a parancs hosszu, bontsd kisebbre; a hosszu szoveget elobb ird fajlba a Write eszkozzel.\n')
+  process.exit(2)
+}
+
 function deny(reason) {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
@@ -5724,13 +5880,22 @@ function isInvokedDirectly() {
 }
 // MCPSENDGRANT3581: the read-only pin printer for the owner. It leaves no gate mark, so a hook run never ends here as
 // an allow (the launcher denies an exit without the mark).
-if (isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
+if (isMainThread && isInvokedDirectly() && process.argv[2] === '--print-mcp-pin') {
   const r = printMcpPin(process.argv[3], process.argv[4])
   if (!r.ok) { process.stderr.write(`MCP pin: ${r.reason}\n`); process.exit(1) }
   process.stdout.write(`${JSON.stringify(r.pin)}\n`)
   process.exit(0)
 }
-if (isInvokedDirectly()) {
+if (!isMainThread && workerData?.emailSendGateWorker) {
+  try {
+    const { deny: shouldDeny, kind, addresses } = gateDecision(workerData.toolName, workerData.toolInput, null, workerData.cwd, workerData.agentName)
+    parentPort.postMessage({ decision: { deny: shouldDeny, kind, addresses } })
+  } catch (err) {
+    parentPort.postMessage({ error: String(err?.message ?? err) })
+  }
+} else if (isMainThread && isInvokedDirectly()) {
+  process.on('uncaughtException', failClosed)
+  process.on('unhandledRejection', failClosed)
   // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
   // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
   try { (await import('./hooks/gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
@@ -5744,11 +5909,11 @@ if (isInvokedDirectly()) {
   try {
     const agentFlag = process.argv.indexOf('--agent')
     const agentName = agentFlag >= 0 ? process.argv[agentFlag + 1] : null
-    decision = gateDecision(payload?.tool_name, payload?.tool_input, null, payload?.cwd || process.cwd(), agentName)
+    decision = await decideInWorker(payload?.tool_name, payload?.tool_input, payload?.cwd || process.cwd(), agentName)
   } catch (err) {
     // HOOKDEPLOAD1008: the call needed the ledger, and the ledger module did
-    // not load. Anything else that throws here is not this branch's to judge.
-    if (!LEDGER_LOAD_ERROR) throw err
+    // not load. Anything else that fails here is a deny too (GATEDEADLINE1222).
+    if (!LEDGER_LOAD_ERROR) failClosed(err)
     process.stderr.write(buildLedgerUnavailableMsg(LEDGER_LOAD_ERROR))
     process.exit(2)
   }
@@ -5760,6 +5925,7 @@ if (isInvokedDirectly()) {
     // vouch for an unsourced recipient.
     if (kind === 'unparseable-recipient') deny(buildUnparseableRecipientMsg(addresses ?? []))
     if (kind === 'unverified-recipient') deny(buildUnverifiedRecipientMsg(addresses ?? []))
+    if (kind === 'raw-letter') deny(buildRawLetterMsg())
     if (kind === 'draft-required') deny(buildDraftOnlyMsg(ownerName))
     if (kind === 'wrapper-depth') deny(buildWrapperDepthMsg())
     if (kind === 'unverifiable-construction') deny(buildUnverifiableConstructionMsg(botName, ownerName))
@@ -5776,7 +5942,10 @@ if (isInvokedDirectly()) {
       if (!req.ok) deny(buildThreadDenyMsg(botName, req.reason))
       let verdict
       try {
-        const participants = await fetchThreadParticipants(req.threadId)
+        const participants = await Promise.race([
+          fetchThreadParticipants(req.threadId),
+          new Promise((_, late) => { setTimeout(() => late(new Error('late')), RUN_DEADLINE_MS - performance.now()) }),
+        ])
         verdict = threadMembershipDecision(req.recipients, participants)
       } catch {
         verdict = { allow: false, reason: 'a szal resztvevoi nem olvashatok (fail-closed)' }

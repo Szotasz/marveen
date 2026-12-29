@@ -113,7 +113,7 @@ describe('schedule-runner pre-check integration (source-level)', () => {
     const retryLoopIdx = SRC.indexOf('for (const row of pendingRows)')
     expect(retryLoopIdx).toBeGreaterThan(0)
     const retryLoop = SRC.slice(retryLoopIdx, SRC.indexOf('for (const task of tasks)'))
-    expect(retryLoop).toMatch(/await retryPreCheck\(taskDef, now\)/)
+    expect(retryLoop).toMatch(/await retryPreCheck\(taskDef, row\.agent_name, now\)/)
     expect(retryLoop).toMatch(/attemptFireTask\(current,/)
   })
 

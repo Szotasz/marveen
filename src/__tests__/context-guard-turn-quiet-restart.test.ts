@@ -80,6 +80,8 @@ vi.mock('../web/active-model.js', () => ({
   readTranscriptMtimeFromProjectDir: () => T0 - 2 * MIN,
   readTranscriptTailFromProjectDir: () => null,
   readLastTurnActivityMs: () => (h.turnAgoMs === null ? null : Date.now() - h.turnAgoMs),
+  readTranscriptSessionFromProjectDir: () => null,
+  readLastCompactionFromProjectDir: () => null,
 }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))
 vi.mock('../notify.js', () => ({ notifyChannel: async () => {} }))

@@ -43,6 +43,7 @@ MODULE_ATTRS = {
     'random': ['seed', 'shuffle', 'random', 'uniform'],
     're': ['sub', 'search', 'findall', 'S', 'M', 'match', 'finditer', 'I', 'compile', 'fullmatch', 'escape', 'subn',
            'split'],
+    'sqlite3': ['connect', 'Row'],     # #3841; its extension loading is in NEVER
     'statistics': ['median', 'mean', 'stdev'],
     'struct': ['pack', 'unpack', 'unpack_from'],
     'sys': ['stdin', 'argv', 'exit', 'stderr'],
@@ -59,7 +60,9 @@ BUILTINS_OK = {'print', 'len', 'sorted', 'range', 'enumerate', 'zip', 'min', 'ma
                'bytearray'}
 # Never, as a name or an attribute, whatever else holds.
 NEVER = {'getattr', 'setattr', 'delattr', 'vars', 'globals', 'locals', 'eval', 'exec', 'compile', '__import__',
-         'breakpoint', 'help', 'input'}
+         'breakpoint', 'help', 'input',
+         # a sqlite3 connection that loads a library runs code (setconfig can turn that on)
+         'load_extension', 'enable_load_extension', 'setconfig'}
 OK_DUNDER = {'__name__', '__main__', '__file__', '__tests__'}
 # The builtin exception classes may be named (except ValueError:, raise SystemExit(1)).
 EXC_NAME = re.compile(r'[A-Z]\w*(?:Error|Exception|Warning|Exit|Interrupt|Iteration)')

@@ -10,7 +10,7 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { STORE_DIR } from '../config.js'
+import { PROJECT_ROOT, STORE_DIR } from '../config.js'
 
 export type AutonomyLevel = 1 | 2 | 3
 export interface AutonomyReading {
@@ -41,4 +41,28 @@ export function readAutonomyLevel(key: string, path: string = autonomyConfigPath
   } catch {
     return { level: 1, source: 'unreadable' }
   }
+}
+
+/** The category keys a config file lists; null when it cannot be read or lists none. */
+function categoryKeys(path: string): Set<unknown> | null {
+  try {
+    const { categories } = JSON.parse(readFileSync(path, 'utf-8')) as { categories?: unknown }
+    const keys = Array.isArray(categories) ? categories.map((c: { key?: unknown } | null) => c?.key).filter((k) => typeof k === 'string') : []
+    return keys.length > 0 ? new Set(keys) : null
+  } catch {
+    return null
+  }
+}
+
+/** GROMZOPERMCHG1217 (slice 3): how a category stands in this machine's rules, for a card the owner can approve.
+ *  'level_1': only reported, never done on an approval; a category the shipped config has and this machine's lacks is
+ *  one too. 'unknown': neither config has it. 'unreadable': the rules cannot be told, so nothing may be read as unknown. */
+export type CategoryStanding = 'known' | 'unknown' | 'level_1' | 'unreadable'
+export function categoryStanding(key: string, path: string = autonomyConfigPath(), seedPath: string = join(PROJECT_ROOT, 'seed-config', 'autonomy-config.json')): CategoryStanding {
+  const { level, source } = readAutonomyLevel(key, path)
+  if (source === 'config') return level === 1 ? 'level_1' : 'known'
+  if (source !== 'missing-key' || !categoryKeys(path)) return 'unreadable'
+  const shipped = categoryKeys(seedPath)
+  if (!shipped) return 'unreadable'
+  return shipped.has(key) ? 'level_1' : 'unknown'
 }

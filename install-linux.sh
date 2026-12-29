@@ -1418,12 +1418,9 @@ else
       remove_secret_export_from_rc CLAUDE_CODE_OAUTH_TOKEN
       ensure_secret_reader_in_rc CLAUDE_CODE_OAUTH_TOKEN "$INSTALL_DIR/store/.claude-oauth-token" file
       CLAUDE_AUTH_ENV_LINE="CLAUDE_CODE_OAUTH_TOKEN=${OAUTH_TOKEN_INPUT}"
-      # Ellenorzes
-      if claude auth status &>/dev/null; then
-        ok "OAuth token elfogadva, bejelentkezes sikeres"
-      else
-        warn "Token beallitva, de az ellenorzes sikertelen -- ellenorizd a tokent."
-      fi
+      # No claim here (INSTAUTHSTATUS1223): `claude auth status` reports a login for a wrong token too. The live probe
+      # below is the check.
+      echo -e "  ${DIM}OAuth token megadva. Hogy mukodik-e, azt a kovetkezo teszt mutatja meg.${NC}"
     else
       warn "Token nem lett megadva, kihagyas."
     fi

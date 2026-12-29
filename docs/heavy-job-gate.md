@@ -81,7 +81,7 @@ A kapu a parancs saját kilépési kódját adja tovább. A saját kódjai:
 | 75 | a `MemAvailable` a teljes `--wait-sec` alatt a padló alatt maradt, vagy nem volt olvasható | próbáld később, vagy szabadíts fel memóriát; ne kerüld meg a kaput |
 | 76 | a feladat elindult, de túllépte a `--max-sec`-et, ezért a kapu leállította | a feladat hosszabb a bejelentettnél: emeld a `--max-sec`-et, vagy bontsd fel |
 | 77 | nincs ellenőrzött memóriakeretes scope: nincs `systemd-run`, nincs user manager, vagy a systemd elfogadja a `MemoryMax`-ot, de nem érvényesíti (a memory controller nincs delegálva, a naplóban `cap_probe=cap_not_in_effect`) | rendszerhiba: jelezd (a `cap_not_in_effect` esetén lásd a Követelményeket); a `--allow-uncapped` keret nélkül futtat, naplózva, csak tudatos döntésként |
-| 128+n | a hívás a sorban vagy a memóriára várva n-es jelzést kapott (SIGTERM 143, SIGINT 130, SIGHUP 129); a feladat el sem indult | a naplósorban `reason=signal` áll (a memóriavárásnál `phase=memory`) |
+| 128+n | a hívás a sorban vagy a memóriára várva n-es jelzést kapott (SIGTERM 143, SIGINT 130, SIGHUP 129); a feladat el sem indult | a naplósorban `reason=signal` áll (a memóriavárásnál `phase=memory`). A `--label`-lel sorban álló hívás helye 30 percig megmarad: indítsd újra ugyanazzal a `--label`-lel és `--agent`-tel |
 
 Ha egy keretes feladat 137-tel (vagy 143-mal) hal meg, és a jelzés nem a kapun át
 ment, akkor a memóriakerete vagy valaki a kapun kívülről ölte meg;
@@ -167,7 +167,9 @@ működés, a kapcsolók és a konfiguráció részletes leírása az
 A context-guard restart megöli az ügynök tmux-paneljét és minden folyamatot, amit az
 ügynök indított, így az ügynök kapus feladata (futó vagy még sorban álló) 143-mal
 leállna vagy el sem indulna, a kimenete pedig a haldokló sessionhöz menne. Ezért a
-guard a már eldöntött restartot visszatartja, amíg az ügynöknek él kapus feladata:
+guard a már eldöntött restartot visszatartja, amíg az ügynöknek **fut** kapus
+feladata. A még csak sorban álló nem tartja vissza: abból semmi nem indult el, és a
+resume-prompt megnevezi. A szabályok:
 
 - **Melyik feladat az ügynöké:** a zár-rekordok kapu-pidjei (a futó feladat, és a
   mellette futó mellék-sávosak a `<lock>.side`, `.side2`, `.side3`-ból) és a sor

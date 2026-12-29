@@ -106,9 +106,10 @@ export function newerClaudeModel(model: string, support: ClaudeSupportSummary | 
  * Whether an agent-config `model` value pins a model of its own. `inherit`
  * resolves to the install default (and is reported as an explicit model by
  * the resolver), so it follows the default and never gets an upgrade hint.
+ * A "latest:<family>" choice (latest-model.ts) moves by itself at the next start.
  */
 export function pinsOwnModel(rawModel: unknown): boolean {
   if (typeof rawModel !== 'string') return false
   const v = rawModel.trim()
-  return v !== '' && v !== 'inherit'
+  return v !== '' && v !== 'inherit' && !v.startsWith('latest:')
 }

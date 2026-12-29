@@ -105,7 +105,8 @@ az `agent-msg.sh`-t futtatja, és az a tokent ÉS az üzenet szövegét is ma m�
 napló, komment, üzenet) előbb írd fájlba a Write eszközzel, és a fájl útját add át: szöveget soha
 ne tegyél a parancssorba. A kilépési kód: 0 = 2xx, a válasz a stdout-on; 1 = HTTP-hiba, a törzs a
 stderr-en; 2 = hibás hívás, semmi nem ment el; 3 = a dashboard nem elérhető vagy nem válaszolt 30
-másodpercen belül. Időtúllépés után (3) a kérés már elmehetett: írásnál ismétlés előtt olvass
+másodpercen belül. 4 = csak a schedule-propose igénél: a nyitott javaslatok helye betelt, várd meg a
+gazda döntését, ne ismételd. Időtúllépés után (3) a kérés már elmehetett: írásnál ismétlés előtt olvass
 vissza (pl. `kanban-list`), különben dupla kártya vagy komment lesz. A `message` igénél az
 `OK id=<n>` / `FAIL` kimenet a mérvadó (azt az `agent-msg.sh` adja, a saját kilépési kódjaival).
 Az igék listája: `bash scripts/marveen-api.sh --help`.
@@ -147,7 +148,7 @@ parancssori eszközzel nyúlj hozzá, és `jq`-t se feltételezz**: egyik sincs 
 unzip), és ott a hívás `exit 127`-tel elhal. A tábla útja a dashboard API -- ugyanaz a
 segéd, mint a memóriánál. Szűréshez/számoláshoz `python3` van mindig kéznél.
 
-Kártyák listázása (JSON tömb: id, title, status, assignee, priority, updated_at, archived_at):
+Kártyák listázása (alapból szöveges sorok: id, státusz, felelős, prioritás, cím; JSON tömb, minden mezővel, csak a `--json` kapcsolóval):
 ```bash
 bash scripts/marveen-api.sh kanban-list
 ```
@@ -214,7 +215,8 @@ Az ütemezett feladatok a `~/.claude/scheduled-tasks/` mappában élnek, fájl-a
 
 ### Feladat létrehozása API-n keresztül
 
-A segédnek szándékosan nincs ütemezés-igéje, ezért az ütemezés létrehozása (és a lent említett
+A segéd közvetlenül nem hoz létre és nem módosít ütemezést (a schedule-propose igéje csak javaslatot
+ad be a gazdának), ezért az ütemezés létrehozása (és a lent említett
 `PUT /api/schedules/<név>` módosítás) curl-lal megy, a token a parancssorban van.
 
 ```bash

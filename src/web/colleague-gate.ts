@@ -19,7 +19,9 @@
 // already canonical (decoded, lower-case, single slashes). Every route handler
 // matches the raw path, so a spelling variant such as /api/%62oard/cards or
 // /API/BOARD/cards, which no board handler would recognise, can never be
-// allowed here and then fall through to some other handler.
+// allowed here and then fall through to some other handler. The one part whose
+// case is free is the card id of /api/board/cards/<id>: ids are stored as
+// written (COLLEAGUEIDCASE1223), and the board handler takes that part as data.
 //
 // Every other principal (token, owner session, device key, federation) is
 // untouched by this gate.
@@ -50,6 +52,8 @@ function canonicalPath(path: string): string {
   return p.toLowerCase().replace(/\/{2,}/g, '/')
 }
 
+const CARD_ID_RE = /^\/api\/board\/cards\/[^/]+/
+
 export interface ColleagueGateAuth {
   kind: string
 }
@@ -58,7 +62,7 @@ export interface ColleagueGateAuth {
 export function colleagueGateDecision(auth: ColleagueGateAuth, path: string, method: string): ColleagueGateResult {
   if (auth.kind !== 'colleague') return null
   const canonical = canonicalPath(path)
-  const exact = canonical === path
+  const exact = canonical === path.replace(CARD_ID_RE, (m) => m.toLowerCase())
   const isApi = canonical === '/api' || canonical.startsWith('/api/') || path.startsWith('/api/')
   if (isApi) {
     if (exact && (isBoardPath(path) || path.startsWith(COLLEAGUE_API_PREFIX))) return null

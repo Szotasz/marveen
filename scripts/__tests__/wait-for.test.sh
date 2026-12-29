@@ -17,9 +17,10 @@ W="${WAITFOR_SCRIPT:-$ROOT/scripts/wait-for.sh}"
 [ -x "$W" ] || { echo "FATAL: the script under test is missing or not executable: $W" >&2; exit 2; }
 # The whole suite is built on `timeout`; without it every rc below means
 # something else. macOS does not ship it (it is `gtimeout` from coreutils), and
-# a missing tool must stop the suite, not quietly change what it proves.
+# a missing tool must stop the suite, not quietly change what it proves. It is a
+# counted skip (77, see below): the machine cannot measure this, nothing is broken.
 command -v timeout >/dev/null 2>&1 || {
-    echo "FATAL: 'timeout' is not on PATH -- on macOS install coreutils (gtimeout) or alias it." >&2; exit 2; }
+    echo "SKIP (control unmet): 'timeout' is not on PATH -- on macOS install coreutils (gtimeout) or alias it." >&2; exit 77; }
 
 FAILS=0; N=0
 ok() { N=$((N+1)); if [ "$2" = "0" ]; then echo "PASS  $1"; else echo "FAIL  $1${3:+  -- $3}"; FAILS=$((FAILS+1)); fi; }

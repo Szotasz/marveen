@@ -27,8 +27,9 @@ const between = (src: string, from: string, to: string): string => {
   if (a < 0 || b < 0) throw new Error(`slice not found: ${from}`)
   return src.slice(a, b)
 }
+// SHLVL: without it, and with a socket on stdin, bash takes itself for a remote shell and reads the developer's ~/.bashrc.
 const bash = (script: string, env: Record<string, string> = {}) =>
-  spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...env } })
+  spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', SHLVL: '1', ...env } })
 
 let tmp = ''
 let install = ''

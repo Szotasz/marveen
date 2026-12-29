@@ -6,6 +6,8 @@
 //   DELETE /api/vault/web-logins/:id        delete, the password with it (owner)
 //   POST   /api/vault/web-logins/:id/unlock lift the lock (owner)
 //   POST   /api/vault/web-logins/:id/login  an AGENT logs in, in its own browser; the answer is the outcome only
+//   POST   /api/vault/web-logins/:id/program-login  the entry's own program logs in (VAULT_PROGRAM_LOGIN, off by
+//                                           default); takes a sub-agent's OWN token only, never a claimed name
 //
 // Who the calling agent is: a sub-agent's own token (AGENT_TOKENS), or the name the shared token claims (X-Agent-Id).
 // The claim is self-asserted, the same trust the vault allowlist gives it; a caller that names no agent is refused,
@@ -20,8 +22,11 @@ import { MAIN_AGENT_ID } from '../../config.js'
 import { listAgentNames } from '../agent-config.js'
 import {
   attemptRefusal,
+  beginProgramAttempt,
+  busyWebLogins,
   createWebLogin,
   deleteWebLogin,
+  finishProgramAttempt,
   getWebLogin,
   listWebLogins,
   loginReason,
@@ -35,6 +40,7 @@ import {
   type WebLogin,
 } from '../vault-web-logins.js'
 import { agentBrowserOutputDir, cleanOutputDirSince, ensureAgentBrowser, syncAgentBrowserMcp } from '../agent-browser.js'
+import { isOneLine, programLoginEnabled, readCheckedProgram, runLoginProgram } from '../vault-program-login.js'
 import { fillWebLogin, type AfterSubmitSeen, type FillRequest, type FillResult } from '../vault-web-login-filler.js'
 
 const BODY_MAX_BYTES = 16 * 1024
@@ -47,6 +53,8 @@ export const webLoginDeps = {
   syncMcp: (): Promise<string[]> => syncAgentBrowserMcp(),
   /** VAULTLOGINFOLLOW1123 N4: when the second sweep of the output folder runs after the answer. */
   secondSweepDelayMs: 3000,
+  /** How long a login program may run before its process group is killed. */
+  programTimeoutMs: 180_000,
 }
 
 function toApi(e: WebLogin) {
@@ -68,6 +76,7 @@ function toApi(e: WebLogin) {
     lastReason: e.lastReason,
     lastAttemptAt: e.lastAttemptAt ? new Date(e.lastAttemptAt * 1000).toISOString() : null,
     lastAgent: e.lastAgent,
+    program: e.program,
   }
 }
 
@@ -119,6 +128,27 @@ async function syncMcpQuietly(): Promise<string[]> {
 /** One login at a time per agent: two fills in one browser would race for the same page. */
 const busy = new Set<string>()
 
+/** The entry's own program logs in. Nothing is awaited before the lock is written. */
+async function programLogin(entry: WebLogin, agent: string, nowSec: number): Promise<{ outcome: LoginOutcome; exitCode: number | null }> {
+  const refused = { outcome: 'program-refused' as const, exitCode: null }
+  const program = entry.program
+  // The program reads exactly two lines: an extra field, or a line break in a value, has no place there.
+  if (!program || entry.extraSelector !== null || !isOneLine(entry.username)) return refused
+  const bytes = readCheckedProgram(program)
+  if (!bytes) return refused
+  const password = readWebLoginPassword(entry.id)
+  if (password === null || !isOneLine(password)) return refused
+  if (!beginProgramAttempt(entry.id, agent, nowSec)) return refused
+  const run = await runLoginProgram(program, bytes, entry.username, password, webLoginDeps.programTimeoutMs)
+  let outcome: LoginOutcome = 'unknown'
+  if (!run.started) outcome = 'program-refused'
+  else if (run.code === 0) outcome = 'success'
+  else if (run.code === program.wrongCode) outcome = 'wrong'
+  else if (run.code === program.notSentCode) outcome = 'not-sent'
+  finishProgramAttempt(entry.id, outcome)
+  return { outcome, exitCode: run.code }
+}
+
 export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolean> {
   const { res, path, method } = ctx
   if (!path.startsWith('/api/vault/web-logins')) return false
@@ -147,13 +177,13 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (!body) { json(res, { error: 'Invalid JSON body' }, 400); return true }
     const r = createWebLogin(body, listAgentNames())
     if ('error' in r) { json(res, { error: r.error }, r.status); return true }
-    logger.info({ event: 'vault-web-login-created', id: r.id, origin: r.origin }, 'vault web login created')
+    logger.info({ event: 'vault-web-login-created', id: r.id, origin: r.origin, ...(r.program ? { programSha256: r.program.sha256 } : {}) }, 'vault web login created')
     const restart = await syncMcpQuietly()
     json(res, { login: toApi(r), restartAgents: restart }, 201)
     return true
   }
 
-  const one = path.match(/^\/api\/vault\/web-logins\/([a-z0-9-]{1,64})(?:\/(unlock|login))?$/)
+  const one = path.match(/^\/api\/vault\/web-logins\/([a-z0-9-]{1,64})(?:\/(unlock|login|program-login))?$/)
   if (!one) { json(res, { error: 'Not found' }, 404); return true }
   const id = one[1]!
   const action = one[2]
@@ -164,7 +194,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (!body) { json(res, { error: 'Invalid JSON body' }, 400); return true }
     const r = updateWebLogin(id, body, listAgentNames())
     if ('error' in r) { json(res, { error: r.error }, r.status); return true }
-    logger.info({ event: 'vault-web-login-updated', id, password: body.password !== undefined, extra: body.extraValue !== undefined }, 'vault web login updated')
+    logger.info({ event: 'vault-web-login-updated', id, password: body.password !== undefined, extra: body.extraValue !== undefined, ...(body.program !== undefined ? { programSha256: r.program?.sha256 ?? null } : {}) }, 'vault web login updated')
     const restart = await syncMcpQuietly()
     json(res, { login: toApi(r), restartAgents: restart })
     return true
@@ -187,6 +217,33 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     return true
   }
 
+  if (action === 'program-login' && method === 'POST' && programLoginEnabled()) {
+    const agent = ctx.auth?.kind === 'token' && ctx.auth.tokenAgent ? ctx.auth.tokenAgent : null
+    const entry = getWebLogin(id)
+    const answer = (outcome: string, status: number, exitCode: number | null = null): true => {
+      // Who, which entry, which program, the outcome. Never the username, the password or what the program printed.
+      logger.info({ event: 'vault-program-login', id, agent, programSha256: entry?.program?.sha256 ?? null, outcome, exitCode }, 'vault: program login attempt')
+      json(res, { outcome }, status)
+      return true
+    }
+    if (!agent) return answer('own-token-required', 403)
+    if (!entry) return answer('not-found', 404)
+    const nowSec = Math.floor(Date.now() / 1000)
+    const refusal = attemptRefusal(entry, agent, nowSec)
+    if (refusal === 'not-allowed') return answer(refusal, 403)
+    if (!entry.program) return answer('no-program', 404)
+    // Before the lock: a running program login has the entry locked already.
+    if (busyWebLogins.has(id)) return answer('busy', 409)
+    if (refusal) return answer(refusal, refusal === 'locked' ? 423 : 429)
+    busyWebLogins.add(id)
+    try {
+      const r = await programLogin(entry, agent, nowSec)
+      return answer(r.outcome, 200, r.exitCode)
+    } finally {
+      busyWebLogins.delete(id)
+    }
+  }
+
   if (action === 'login' && method === 'POST') {
     const agent = callerAgent(ctx)
     const entry = getWebLogin(id)
@@ -202,8 +259,9 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (refusal === 'not-allowed') { logRow('not-allowed'); json(res, { outcome: 'not-allowed' }, 403); return true }
     if (refusal === 'locked') { logRow('locked'); json(res, { outcome: 'locked' }, 423); return true }
     if (refusal === 'cooldown') { logRow('cooldown'); json(res, { outcome: 'cooldown' }, 429); return true }
-    if (busy.has(agent)) { logRow('busy'); json(res, { outcome: 'busy' }, 409); return true }
+    if (busy.has(agent) || busyWebLogins.has(id)) { logRow('busy'); json(res, { outcome: 'busy' }, 409); return true }
     busy.add(agent)
+    busyWebLogins.add(id)
     const startedMs = Date.now()
     let outcome: LoginOutcome = 'unknown'
     let submitted = false
@@ -249,6 +307,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
       const delay = webLoginDeps.secondSweepDelayMs
       setTimeout(() => { cleanOutputDirSince(dir, startedMs, endedMs + delay) }, delay).unref?.()
       busy.delete(agent)
+      busyWebLogins.delete(id)
     }
     const reason = loginReason(outcome, submitted, seen)
     recordAttempt(id, agent, outcome, submitted, nowSec, reason)

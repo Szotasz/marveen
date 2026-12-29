@@ -302,7 +302,7 @@ describe('the warnings: something to fix, or a step that is not allowed', () => 
     'kanban.toast.blocker_not_on_board', 'kanban.toast.stale_version_form', 'kanban.toast.stale_version',
     'kanban.toast.comment_no_author', 'kanban.breakdown.select_one', 'common.owner_session_required',
     'agents.model.custom_model_required', 'agents.settings.ctx_guard_pct_hint', 'agents.toast.avatar_format',
-    'agents.toast.avatar_size', 'agents.main_auth.unverified', 'skills.toast.name_required', 'skills.toast.desc_required',
+    'agents.toast.avatar_size', 'agents.toast.avatar_not_on_gromzo', 'agents.main_auth.unverified', 'skills.toast.name_required', 'skills.toast.desc_required',
     'skills.toast.select_file', 'tasks.expand.need_answer', 'tasks.toast.select_schedule', 'connectors.toast.required_field',
     'vault.ssh.toast.label_user_required', 'vault.scan.none_selected', 'memories.toast.select_files',
     'memories.toast.no_content', 'fleet.import.no_file', 'team.drop.cycle', 'bgTasks.select_agent', 'bgTasks.enter_task',
@@ -338,7 +338,7 @@ describe('the warnings: something to fix, or a step that is not allowed', () => 
 
   it('what only informs, or follows the owner\'s choice, stays neutral', () => {
     for (const k of ['agents.wizard.already_created', 'agents.toast.restart_not_forced', 'agents.import.fleet_kept',
-      'memories.toast.delete_pending']) {
+      'memories.toast.delete_pending', 'memories.toast.delete_pending_gromzo']) {
       const hits = withKey(k)
       expect(hits.length).toBeGreaterThanOrEqual(1)
       expect(hits.every(c => c.kind === null)).toBe(true)
@@ -354,7 +354,7 @@ describe('the successes: the step is done', () => {
     'kanban.toast.breakdown_rejected', 'agents.wizard.already_created', 'agents.toast.restart_not_forced',
     'agents.toast.model_save_restart', 'agents.toast.model_saved_stopped', 'agents.import.fleet_kept',
     'channel.toast.invite_created', 'channel.toast.invite_pending', 'channel.toast.denied',
-    'memories.toast.delete_pending', 'vault.sync.nothing', 'skills.pending.rejected', 'updates.cli.started',
+    'memories.toast.delete_pending', 'memories.toast.delete_pending_gromzo', 'vault.sync.nothing', 'skills.pending.rejected', 'updates.cli.started',
     'updates.diagnose.already', 'updates.diagnose.started', 'updates.toast.applying', 'ideas.toast.ai_elaborating',
     'agents.auth.toast_started', 'federation.routing.toast_set',
   ]
