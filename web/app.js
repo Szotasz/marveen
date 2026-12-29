@@ -11244,6 +11244,15 @@ function cronMatchesDay(cron, dayOfWeek) {
   return parseInt(dow) === dayOfWeek || (dayOfWeek === 0 && dow === '7')
 }
 
+// Start times of a task within one day, or null when the week view cannot place it on the time axis:
+// a step or range in the minute field, or more than 4 runs a day.
+function weekViewRuns(cron) {
+  const minute = cron.split(' ')[0]
+  if (!/^\d+(,\d+)*$/.test(minute)) return null
+  const runs = cronToHours(cron).flatMap(h => minute.split(',').map(m => ({ h, m: Number(m) })))
+  return runs.length && runs.length <= 4 ? runs : null
+}
+
 function renderWeekView(data) {
   const grid = document.getElementById('weekGrid')
   grid.innerHTML = ''
@@ -11310,12 +11319,15 @@ function renderWeekView(data) {
 
     // Group tasks by same time slot for side-by-side layout
     const timeSlots = {}
+    const frequent = []
     for (const task of tasksForDay) {
-      const parts = task.schedule.split(' ')
-      const h = parseInt(parts[1]); const m = parseInt(parts[0])
-      const key = `${h}:${m}`
-      if (!timeSlots[key]) timeSlots[key] = []
-      timeSlots[key].push(task)
+      const runs = weekViewRuns(task.schedule)
+      if (!runs) { frequent.push(task); continue }
+      for (const { h, m } of runs) {
+        const key = `${h}:${m}`
+        if (!timeSlots[key]) timeSlots[key] = []
+        timeSlots[key].push(task)
+      }
     }
 
     for (const [key, tasks] of Object.entries(timeSlots)) {
@@ -11352,6 +11364,22 @@ function renderWeekView(data) {
         card.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
         tasksDiv.appendChild(card)
       })
+    }
+
+    // Tasks without a place on the time axis go into a list above it
+    if (frequent.length) {
+      const box = document.createElement('details')
+      box.className = 'week-frequent'
+      box.innerHTML = `<summary>${escapeHtml(t('tasks.week.frequent', { n: frequent.length }))}</summary>`
+      for (const task of frequent) {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.className = 'week-frequent-item'
+        item.innerHTML = `<span class="week-task-time">${escapeHtml(describeCron(task.schedule))}</span><span>${escapeHtml(task.description || task.name)}</span>`
+        item.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
+        box.appendChild(item)
+      }
+      dayCol.appendChild(box)
     }
 
     dayCol.appendChild(tasksDiv)
