@@ -28186,7 +28186,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         // Show the running display number (#N, card.seq) like the board, not the hex id.
         const seqLabel = card.seq != null ? `#${card.seq}` : `#${card.id}`
         rowLabel.textContent = `${seqLabel} ${card.title}`
-        rowLabel.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        rowLabel.addEventListener('click', () => showCardDetail(card))
 
         const rowTrack = document.createElement('div')
         rowTrack.style.cssText = 'flex:1;position:relative;height:32px;overflow:hidden;'
@@ -28222,7 +28222,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         ].filter(Boolean).join(';')
         bar.title = `${seqLabel} ${card.title}\n${fmtDateShort(new Date(barStartMs))} - ${fmtDateShort(new Date(barEndMs))}`
         bar.textContent = `${seqLabel} ${card.title}`
-        bar.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        bar.addEventListener('click', () => showCardDetail(card))
         rowTrack.appendChild(bar)
         row.appendChild(rowLabel)
         row.appendChild(rowTrack)
