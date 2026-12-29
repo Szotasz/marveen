@@ -1104,6 +1104,12 @@ main {
   color: var(--text);
 }
 
+/* The columns scroll on their own, so many cards do not stretch the page. */
+#kanbanBoard { min-height: 0; }
+#kanbanBoard .kanban-col { max-height: max(420px, calc(100vh - 32px)); }
+#kanbanBoard .kanban-col-body { overflow-y: auto; }
+#kanbanBoard .kanban-col-body > * { flex-shrink: 0; }
+
 /* === Kanban Card === */
 .kanban-card {
   background: var(--bg-card);
@@ -8784,6 +8790,10 @@ body {
   flex-shrink: 0;
 }
 .kanban-owner-strip-who-avatar { width: 18px; height: 18px; font-size: 10px; }
+
+/* The owner strip scrolls on its own too. */
+.kanban-owner-strip-groups { max-height: 260px; overflow-y: auto; }
+.kanban-owner-strip-group { flex-shrink: 0; }
 
 /* Character nickname beside a team member's name on the Team page. It may
    shrink and ellipsise, but not wrap. */
