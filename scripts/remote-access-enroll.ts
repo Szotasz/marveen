@@ -51,7 +51,7 @@ import {
 } from '../src/remote-enroll-core.js'
 import { enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
 import { bridgeListenLimit } from '../src/bridge-listen-limit.js'
-import { chooseBundleToken, defaultDeviceName, withCredential, type BundleTokenChoice, type BundleTokenMode } from '../src/bridge-device-key.js'
+import { chooseBundleToken, defaultDeviceName, printThenNotify, withCredential, type BundleTokenChoice, type BundleTokenMode, type PairedDevice } from '../src/bridge-device-key.js'
 import { DEVICE_NAME_RE, mintBridgeDeviceKey } from '../src/web/auth-device-keys.js'
 import { initDatabase, logConfigChange } from '../src/db.js'
 import { resolveSshDir } from '../src/ssh-dir.js'
@@ -230,7 +230,7 @@ export interface EnrollDeps {
   sshdVersionText?: () => Promise<string | null>
 }
 
-export type EnrollOutcome = { ok: true; encoded: string } | { ok: false; reason: string }
+export type EnrollOutcome = { ok: true; encoded: string; device: PairedDevice } | { ok: false; reason: string }
 
 /**
  * One enrollment, end to end except argv and stdout: write the restricted
@@ -324,7 +324,16 @@ export async function runEnroll(args: Args, deps: EnrollDeps): Promise<EnrollOut
     )
   }
 
-  return { ok: true, encoded: encodeBundle(buildBundle(withCredential(bundleInput, choice))) }
+  return {
+    ok: true,
+    encoded: encodeBundle(buildBundle(withCredential(bundleInput, choice))),
+    device: {
+      installId: parsed.installId,
+      name: args.name ?? defaultDeviceName(parsed.installId),
+      again: result.action === 'replaced',
+      ownKey: choice.source === 'device',
+    },
+  }
 }
 
 async function main(): Promise<void> {
@@ -345,9 +354,12 @@ async function main(): Promise<void> {
   })
   if (!outcome.ok) fail(outcome.reason)
 
-  process.stdout.write('----- BEGIN CONNECTION BUNDLE -----\n')
-  process.stdout.write(`${outcome.encoded}\n`)
-  process.stdout.write('----- END CONNECTION BUNDLE -----\n')
+  // The owner is told about the device on their channel, as after a dashboard pairing.
+  await printThenNotify(
+    `----- BEGIN CONNECTION BUNDLE -----\n${outcome.encoded}\n----- END CONNECTION BUNDLE -----\n`,
+    outcome.device,
+    { write: (text) => process.stdout.write(text) },
+  )
 }
 
 // Import-guard (channel-coordinator idiom): run the CLI only when this file
@@ -373,8 +385,11 @@ function isInvokedDirectly(): boolean {
 }
 
 if (isInvokedDirectly()) {
-  main().catch((err) => {
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(1)
-  })
+  main()
+    // A connection the notice left open must not hold the command; stdout is flushed first.
+    .then(() => process.stdout.write('', () => process.exit(0)))
+    .catch((err) => {
+      process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    })
 }

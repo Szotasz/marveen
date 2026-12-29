@@ -16,10 +16,54 @@
 
 import { dashboardTokenDecision, isInstallId, removeAuthorizedKey } from './remote-enroll-core.js'
 import { DEVICE_NAME_RE, type MintedDeviceKey } from './web/auth-device-keys.js'
+import { notifyOwner } from './notify.js'
 
 /** Marker lines around the raw key on stdout (the installer parses them). */
 export const DEVICE_KEY_BEGIN = '----- BEGIN DEVICE KEY -----'
 export const DEVICE_KEY_END = '----- END DEVICE KEY -----'
+
+/** The last stdout line of both pairing CLIs: the owner's notice went out (`sent`), or it had nowhere to go (`none`). */
+export const OWNER_NOTICE_PREFIX = 'MARVEEN_OWNER_NOTICE='
+
+export interface PairedDevice {
+  installId: string
+  name: string
+  /** This device was paired before. */
+  again: boolean
+  /** It has a key of its own, so the dashboard lists it and can revoke it. */
+  ownKey: boolean
+}
+
+/** What the owner is told when a command on the server pairs a device; the dashboard's own pairing says the same. */
+export function devicePairedNotice(device: PairedDevice): string {
+  return (
+    `🔗 Bridge-párosítás a gépen futtatott paranccsal: "${device.name}" (${device.again ? 'újrapárosítás' : 'új eszköz'}). ` +
+    (device.ownKey
+      ? 'Az eszköz saját eszközkulcsot kapott a dashboardhoz. Ha nem te voltál, vond vissza a Biztonság fülön.'
+      : 'Az eszköz SSH-alagutat kapott, a Biztonság fül listájában nem szerepel. ' +
+        `Ha nem te voltál, töröld az ~/.ssh/authorized_keys fájlból a marveen-remote:${device.installId} sort.`)
+  )
+}
+
+/**
+ * The whole stdout of a pairing CLI: the secret block first, so a slow or failed send never costs the caller its key,
+ * then the owner's notice, then one line saying whether it went out. A fresh install has no channel yet, so the notice
+ * has nowhere to go; the audit line and the device list are the record then.
+ */
+export async function printThenNotify(
+  block: string,
+  device: PairedDevice,
+  deps: { write: (text: string) => void; notify?: (text: string) => Promise<boolean> },
+): Promise<void> {
+  deps.write(block)
+  let sent = false
+  try {
+    sent = await (deps.notify ?? notifyOwner)(devicePairedNotice(device))
+  } catch {
+    // The pairing stands; the line below says that the owner was not told.
+  }
+  deps.write(`${OWNER_NOTICE_PREFIX}${sent ? 'sent' : 'none'}\n`)
+}
 
 /** Where a bundle's dashboard credential comes from. */
 export type BundleTokenMode = 'device' | 'shared' | 'none'

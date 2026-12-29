@@ -28,6 +28,8 @@ import {
   chooseBundleToken,
   checkDeviceKeyRequest,
   defaultDeviceName,
+  devicePairedNotice,
+  printThenNotify,
   withCredential,
   DEVICE_KEY_BEGIN,
   DEVICE_KEY_END,
@@ -41,7 +43,7 @@ import {
   _clearDeviceKeyCacheForTest,
 } from '../web/auth-device-keys.js'
 import { buildRestrictedLine, decodeBundle, validatePublicKeyLine } from '../remote-enroll-core.js'
-import type { BundleTokenChoice, BundleTokenMode } from '../bridge-device-key.js'
+import type { BundleTokenChoice, BundleTokenMode, PairedDevice } from '../bridge-device-key.js'
 
 // The CLIs live in scripts/, outside tsconfig's rootDir, so they are loaded
 // dynamically (a static import would pull them into `npm run build`), the same
@@ -51,7 +53,7 @@ interface EnrollCli {
   runEnroll: (
     args: ReturnType<EnrollCli['parseArgs']>,
     deps: { sshDir: string; obtainHostKey: () => { body: string; source: string } | null; openDb?: () => void },
-  ) => Promise<{ ok: true; encoded: string } | { ok: false; reason: string }>
+  ) => Promise<{ ok: true; encoded: string; device: PairedDevice } | { ok: false; reason: string }>
   bundleCredential: (
     args: { tokenMode: BundleTokenMode; name?: string },
     installId: string,
@@ -315,6 +317,66 @@ describe('bridge-device-key: the installer backfill issues the device key, not t
       expect(out).not.toContain(DEVICE_KEY_END)
     } finally {
       rmSync(sshDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('the owner is told when a command on the server pairs a device', () => {
+  const installId = randomUUID()
+  const device: PairedDevice = { installId, name: 'Nova MacBook', again: false, ownKey: true }
+  const block = `${DEVICE_KEY_BEGIN}\nmvk_secret\n${DEVICE_KEY_END}\n`
+  const run = async (notify: (text: string) => Promise<boolean>) => {
+    const events: string[] = []
+    await printThenNotify(block, device, {
+      write: (text) => { events.push(text) },
+      notify: async (text) => { events.push('notify'); return notify(text) },
+    })
+    return events
+  }
+
+  it('prints the key block first, then sends, then says that the notice went out', async () => {
+    expect(await run(async () => true)).toEqual([block, 'notify', 'MARVEEN_OWNER_NOTICE=sent\n'])
+  })
+
+  it('with no channel, or when the send fails, the key still arrives and the last line says none', async () => {
+    expect(await run(async () => false)).toEqual([block, 'notify', 'MARVEEN_OWNER_NOTICE=none\n'])
+    expect(await run(async () => { throw new Error('provider down') })).toEqual([block, 'notify', 'MARVEEN_OWNER_NOTICE=none\n'])
+  })
+
+  it('names the device and the way to revoke it, and never carries the key', async () => {
+    const notify = vi.fn(async (_text: string) => true)
+    await printThenNotify(block, device, { write: () => {}, notify })
+    const text = notify.mock.calls[0]![0]
+    expect(text).toContain('"Nova MacBook" (új eszköz)')
+    expect(text).toContain('Biztonság fülön')
+    expect(text).not.toContain('mvk_secret')
+    expect(devicePairedNotice({ ...device, again: true })).toContain('(újrapárosítás)')
+  })
+
+  it('a device without a key of its own is not in the list: the notice names its authorized_keys line instead', () => {
+    const text = devicePairedNotice({ ...device, ownKey: false })
+    expect(text).toContain(`marveen-remote:${installId}`)
+    expect(text).not.toContain('vond vissza a Biztonság fülön')
+  })
+
+  it('remote-enroll reports the device it paired, with and without its own key', async () => {
+    const sshDir = mkdtempSync(join(tmpdir(), 'bik-notice-ssh-'))
+    try {
+      const deps = { sshDir, obtainHostKey: () => ({ body: HOST_KEY_B64, source: 'test' }), openDb: noDb }
+      const { line, installId: id } = keyLine()
+      expect(await runEnroll(parseEnrollArgs([line]), deps)).toMatchObject({ device: { installId: id, name: defaultDeviceName(id), again: false, ownKey: false } })
+      expect(await runEnroll(parseEnrollArgs(['--device-key', '--name', 'Nova', line]), deps)).toMatchObject({ device: { installId: id, name: 'Nova', again: true, ownKey: true } })
+    } finally {
+      rmSync(sshDir, { recursive: true, force: true })
+    }
+  })
+
+  it('both commands print their secret through printThenNotify only', () => {
+    for (const file of ['bridge-device-key.ts', 'remote-access-enroll.ts']) {
+      const src = readFileSync(join(ROOT, 'scripts', file), 'utf8')
+      expect(src.match(/await printThenNotify\(/g), file).toHaveLength(1)
+      // The one direct write left is the empty flush before the exit.
+      expect(src.match(/process\.stdout\.write\((?!text\)|'', )/g), file).toBeNull()
     }
   })
 })

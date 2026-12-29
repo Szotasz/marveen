@@ -16,13 +16,15 @@
 // checkDeviceKeyRequest. Talks to SQLite directly (like dashboard-user), so a
 // running dashboard is not required; it accepts the new key on first use.
 //
-// stdout carries ONLY the raw key, between marker lines; everything else goes
-// to stderr. The key is a secret: never log or forward stdout.
+// stdout carries the raw key between marker lines, then one MARVEEN_OWNER_NOTICE
+// line: the owner is told about the device on their channel, as after a dashboard
+// pairing (`sent`), or there is no channel for it yet (`none`). Diagnostics go to
+// stderr. The key is a secret: never log or forward stdout.
 
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { checkDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END } from '../src/bridge-device-key.js'
+import { checkDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END, printThenNotify } from '../src/bridge-device-key.js'
 import { mintBridgeDeviceKey } from '../src/web/auth-device-keys.js'
 import { initDatabase, logConfigChange } from '../src/db.js'
 import { resolveSshDir } from '../src/ssh-dir.js'
@@ -74,7 +76,7 @@ export function issueDeviceKey(
   return { ok: true, installId: request.installId, name: request.name, key: minted.key, replaced }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   const sshDir = resolveSshDir((dir) => {
     process.stderr.write(`warning: MARVEEN_SSH_DIR override active -- reading ${dir}, not the real ~/.ssh\n`)
@@ -91,7 +93,11 @@ function main(): void {
     `device key ${issued.replaced ? 'replaced' : 'minted'} for marveen-remote:${issued.installId} ("${issued.name}"); ` +
       'it is listed and revocable under the dashboard device keys.\n',
   )
-  process.stdout.write(`${DEVICE_KEY_BEGIN}\n${issued.key}\n${DEVICE_KEY_END}\n`)
+  await printThenNotify(
+    `${DEVICE_KEY_BEGIN}\n${issued.key}\n${DEVICE_KEY_END}\n`,
+    { installId: issued.installId, name: issued.name, again: issued.replaced, ownKey: true },
+    { write: (text) => process.stdout.write(text) },
+  )
 }
 
 // Import-guard, same idiom and reasons as remote-access-enroll.ts: tests import
@@ -107,10 +113,11 @@ function isInvokedDirectly(): boolean {
 }
 
 if (isInvokedDirectly()) {
-  try {
-    main()
-  } catch (err) {
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(1)
-  }
+  main()
+    // A connection the notice left open must not hold the command; stdout is flushed first.
+    .then(() => process.stdout.write('', () => process.exit(0)))
+    .catch((err) => {
+      process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    })
 }
