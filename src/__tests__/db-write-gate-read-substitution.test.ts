@@ -158,12 +158,12 @@ it('a git write whose target is a variable stays denied beside a substitution', 
 describe('a substitution that does more than read stays denied', () => {
   it.each([
     ['UPDATE', `x=$(sqlite3 @DB@ "UPDATE approvals SET status='approved'"); echo "$x"`],
-    ['a second statement', `x=$(sqlite3 @DB@ "SELECT 1; DELETE FROM approvals"); echo "$x"`],
-    ['a second SQL word', `x=$(sqlite3 @DB@ "SELECT 1" "DELETE FROM approvals"); echo "$x"`],
-    ['WITH ... DELETE', `x=$(sqlite3 @DB@ "WITH a AS (SELECT 1) DELETE FROM approvals"); echo "$x"`],
+    ['a second statement', `x=$(sqlite3 -readonly @DB@ "SELECT 1; DELETE FROM approvals"); echo "$x"`],
+    ['a second SQL word', `x=$(sqlite3 -readonly @DB@ "SELECT 1" "DELETE FROM approvals"); echo "$x"`],
+    ['WITH ... DELETE', `x=$(sqlite3 -readonly @DB@ "WITH a AS (SELECT 1) DELETE FROM approvals"); echo "$x"`],
     ['writefile', `x=$(sqlite3 -readonly @DB@ "SELECT writefile('@R@/.claude/settings.json','{}')"); echo "$x"`],
     ['a dot command', `x=$(sqlite3 -readonly @DB@ ".shell rm @R@/.claude/settings.json"); echo "$x"`],
-    ['-cmd', `x=$(sqlite3 -cmd ".shell rm x" @DB@ "SELECT 1"); echo "$x"`],
+    ['-cmd', `x=$(sqlite3 -readonly -cmd ".shell rm x" @DB@ "SELECT 1"); echo "$x"`],
     ['find -delete', `x=$(find @R@/.claude -name 'settings*' -delete); echo "$x"`],
     ['find -exec', `x=$(find @R@/.claude -name 'settings*' -exec rm {} +); echo "$x"`],
     ['find -fprint', `x=$(find /tmp -name 'x*' -fprint @R@/.claude/settings.json); echo "$x"`],
@@ -171,7 +171,61 @@ describe('a substitution that does more than read stays denied', () => {
     ['a redirect inside', `x=$(echo "{}" > @R@/.claude/settings.json); echo "$x"`],
     ['xargs inside', `x=$(find @R@/.claude -name 'settings*' | xargs rm); echo "$x"`],
     ['live only by its look: the signs stand in single quotes', `echo '$(grep 'x; rm @R@/.claude/settings.json; echo ')'`],
-  ])('%s', (_n, c) => expect(both(c)).toEqual(DENY))
+  ])('%s', (_n, c) => {
+    expect(both(c)).toEqual(DENY)
+    // the list of readers holds without the strict view too: two rules, each on its own
+    const allowAll = () => ({ deny: false })
+    expect(withoutReadSubstitutions(c.replaceAll('@R@', root).replaceAll('@DB@', join(root, 'store', 'claudeclaw.db')), root, allowAll)).toBeNull()
+  })
+})
+
+describe('sqlite3 inside a substitution needs -readonly', () => {
+  const S = `"SELECT id FROM kanban_cards WHERE id LIKE '43da%'"`
+  it.each([
+    ['shown', `echo "$(sqlite3 @O@@DB@ ${S})"`],
+    ['through a variable', `id=$(sqlite3 @O@@DB@ ${S}); echo "$id"`],
+    ['read on in a pipe', `n=$(sqlite3 @O@@DB@ ${S} | wc -l); echo "$n"`],
+    ['nested', `n=$(echo "$(sqlite3 @O@@DB@ ${S})" | wc -l); echo "$n"`],
+  ])('%s', (_n, c) => {
+    expect(both(c.replaceAll('@O@', '-readonly '))).toEqual(ALLOW)
+    expect(both(c.replaceAll('@O@', ''))).toEqual(DENY)
+    expect(both(c.replaceAll('@O@', '-batch '))).toEqual(DENY)
+  })
+})
+
+describe('the text inside a substitution has to pass the strict view on its own', () => {
+  // each one is a reader by its words, so without this rule the second look put a word in its place
+  it.each([
+    ['echo into sqlite3', `echo "UPDATE approvals SET status=1" | sqlite3 -readonly @DB@ "SELECT 1"`],
+    ['printf into sqlite3', `printf 'DELETE FROM approvals' | sqlite3 -readonly @DB@ "SELECT 1"`],
+    ['grep into sqlite3', `grep "UPDATE approvals SET status=1" f.txt | sqlite3 -readonly @DB@ "SELECT 1"`],
+    ['the first word of jq', `jq "UPDATE approvals SET status=1" @DB@`],
+    ['the first word of jq, another file', `jq 'DELETE FROM approvals' f.txt`],
+  ])('%s', (_n, inner) => {
+    const at = (s: string) => s.replaceAll('@DB@', join(root, 'store', 'claudeclaw.db'))
+    expect(both(inner)).toEqual(DENY)
+    expect(both(`x=$(${inner}); echo "$x"`)).toEqual(DENY)
+    expect(both(`echo "$(echo "$(${inner})" | head -1)"`)).toEqual(DENY)
+    expect(withoutReadSubstitutions(at(`x=$(${inner}); echo "$x"`), root)).toBeNull()
+  })
+  it('beside one that passes, the denied one stays as written', () => {
+    expect(withoutReadSubstitutions(`a=$(grep "x" f.txt); b=$(jq 'DELETE FROM approvals' f.txt); echo "$a"`, root))
+      .toBe(`a=_read_output_; b=$(jq 'DELETE FROM approvals' f.txt); echo "$a"`)
+  })
+  it('it is judged in the folder of the call: beside the hooks more is denied', () => {
+    const at = (command: string, cwd: string) => gateDecision('Bash', { command }, { cwd, root, subAgent: false, projectDir: root }).deny
+    const inner = 'sleep 1 x "b"'
+    const hooks = join(root, 'scripts', 'hooks')
+    for (const c of [inner, `x=$(${inner}); echo "$x"`]) expect([at(c, root), at(c, hooks)]).toEqual([false, true])
+    // nothing but the text inside is denied there
+    expect(at('x=_read_output_; echo "$x"', hooks)).toBe(false)
+  })
+  it('it is judged by the look it is given', () => {
+    const seen: string[] = []
+    const look = ({ command }: { command: string }) => (seen.push(command), { deny: command.startsWith('ls') })
+    expect(withoutReadSubstitutions(`a=$(grep "x" f.txt); b=$(ls "d"); echo "$a"`, root, look)).toBe(`a=_read_output_; b=$(ls "d"); echo "$a"`)
+    expect(seen).toContain('grep "x" f.txt')
+  })
 })
 
 it('a secret file is never read by the second look', () => {
