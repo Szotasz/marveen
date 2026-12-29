@@ -159,13 +159,13 @@ describe('start_date over HTTP', () => {
     expect(getKanbanCard('clr')).toMatchObject({ due_date: null, start_date: null })
   })
 
-  it('PUT accepts a legacy unreadable date echoed back unchanged', async () => {
+  it('PUT keeps legacy unreadable dates echoed back unchanged', async () => {
     createKanbanCard({ id: 'old', title: 'Card' })
-    getDb().prepare('UPDATE kanban_cards SET due_date = ? WHERE id = ?').run('12.09.2026', 'old')
-    const { ctx, out } = routeCtx('PUT', '/api/kanban/old', { assignee: 'dev-a', due_date: '12.09.2026' })
+    getDb().prepare('UPDATE kanban_cards SET due_date = ?, start_date = ? WHERE id = ?').run('12.09.2026', '10.09.2026', 'old')
+    const { ctx, out } = routeCtx('PUT', '/api/kanban/old', { assignee: 'dev-a', due_date: '12.09.2026', start_date: '10.09.2026' })
     expect(await tryHandleKanban(ctx)).toBe(true)
     expect(out.status).toBe(200)
-    expect(getKanbanCard('old')!.assignee).toBe('dev-a')
+    expect(getKanbanCard('old')).toMatchObject({ assignee: 'dev-a', due_date: '12.09.2026', start_date: '10.09.2026' })
   })
 
   it('PUT on a missing card stays a 404, also with an unreadable date', async () => {
