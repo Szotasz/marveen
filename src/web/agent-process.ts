@@ -540,7 +540,7 @@ export function planTokenPreflight(name: string, tokenSecretId: string): PlanTok
  * claudePlan (the switch would change nothing), or the launcher refuses the start with the plan set (a restart would
  * leave the agent down). From the launcher's own reads and checks; writes nothing.
  */
-export function planSwitchBlocker(name: string, plan: { tokenSecretId?: string }): string | null {
+export function planSwitchBlocker(name: string, plan: { tokenSecretId?: string; configDir?: string }): string | null {
   let engine: ReturnType<typeof readAgentEngineConfig>
   try { engine = readAgentEngineConfig(name) } catch { return 'its engine setting cannot be read, so it does not start' }
   if (engine.pending?.length) return 'its engine setting waits for the owner, so it does not start'
@@ -558,6 +558,8 @@ export function planSwitchBlocker(name: string, plan: { tokenSecretId?: string }
     hasClaudePlan: true, // the plan about to be written, not the one it has now
   })
   if (conflict) return `it has its own token file (oauthTokenFile), and does not start with a plan next to it (${conflict})`
+  // The launcher exports no fleet token next to a config dir, so without the directory the agent stops at the login screen.
+  if (plan.configDir && !existsSync(plan.configDir)) return "the plan's config directory does not exist, so nobody is logged in there"
   const pre = plan.tokenSecretId ? planTokenPreflight(name, plan.tokenSecretId) : null
   return pre?.kind === 'refuse' ? pre.reason : null
 }

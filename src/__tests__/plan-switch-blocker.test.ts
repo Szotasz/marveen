@@ -33,6 +33,7 @@ beforeEach(() => {
   rmSync(join(PROJECT_ROOT, 'agents'), { recursive: true, force: true })
   rmSync(join(PROJECT_ROOT, 'store'), { recursive: true, force: true })
   mkdirSync(join(PROJECT_ROOT, 'store'), { recursive: true })
+  mkdirSync(join(PROJECT_ROOT, 'login-b'), { recursive: true })
   writeFileSync(join(PROJECT_ROOT, 'store/claude-plans.json'), JSON.stringify([{ id: 'plan-b', label: 'Plan B', configDir: join(PROJECT_ROOT, 'login-b'), planType: 'personal', channelsAllowed: true }]))
   rotated = []
   planSwitchDeps.rotate = async (input) => { rotated.push(input); return { status: 200, payload: { ok: true } } }
@@ -57,6 +58,7 @@ describe('a config-dir plan', () => {
     ['a model that is not Claude', () => agentConfig({ model: 'qwen3:8b' }), /not a Claude model/],
     ['a Codex agent', () => { agentConfig({}); engineStore({ agents: { 'worker-a': { engine: 'codex', codexConfigDir: join(PROJECT_ROOT, 'codex-home'), origin: 'api' } } }) }, /Codex/],
     ['an engine that waits for the owner', () => agentConfig({ engine: 'codex' }), /waits for the owner/],
+    ['a plan whose config directory does not exist', () => { agentConfig({}); rmSync(join(PROJECT_ROOT, 'login-b'), { recursive: true }) }, /config directory does not exist/],
     ['an unreadable engine store', () => { agentConfig({}); engineStore([]) }, /engine setting cannot be read/],
   ]
   it.each(refused)('refused at the filing, nothing stored: %s', (_n, setUp, reason) => {

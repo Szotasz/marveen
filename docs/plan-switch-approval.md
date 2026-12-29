@@ -62,7 +62,8 @@ the switch, that the fleet is not frozen, that every agent exists, is still on t
 one, and that the new plan is still registered under the same label (`target_plan_changed`) with the same login
 (`target_login_changed`). One difference refuses the whole request, and the dashboard's answer is 409 with the reason. If
 the check itself fails on an error, the answer is 500. In both cases no agent is switched, the request does not run later,
-and a new one is needed.
+and a new one is needed. (If the database cannot store that closure either, the request may still run at the next dashboard
+start; the message to the main agent says so.)
 
 Then the agents go one by one through the plan rotation's own code (`rotatePlan`), which compares the agent's plan once
 more, writes `claudePlan` and restarts the agent. The automatic rotation (`CLAUDE_ROTATION_ENABLED`) need not be on.
@@ -79,11 +80,9 @@ more, writes `claudePlan` and restarts the agent. The automatic rotation (`CLAUD
 
 ## Limits
 
-- This approval is not the only way to move an agent. `POST /api/claude-plans/rotate` is a separate, older route with no
-  owner check: with the automatic rotation on it takes the shared token and switches a plan at once. The settings
-  `CLAUDE_ROTATION_*` and `MAIN_AGENT_ISOLATED_CONFIG` do not need the owner's session either, so a holder of the shared
-  token can turn the rotation on and then move sub-agents and the main agent without this approval. This feature does not
-  change that route or those settings.
+- This approval is not the only way to move an agent: the automatic plan rotation is a separate, older path that does
+  not ask for it. This feature does not change that path.
+- A config directory that exists but holds no login is not noticed: the agent then waits at the login screen.
 - With the automatic rotation on, a tick may later move an agent away from the approved plan.
 - The login check knows the plan's config directory and its vault secret, not the account behind them: another account
   logged in inside the same config directory is not noticed. A new label on the vault secret counts as a change.
