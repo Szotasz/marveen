@@ -476,9 +476,9 @@ describe('textContent sinks get the raw text, not escaped twice', () => {
   function renderApprove(win: Record<string, unknown>, channelName: string, userId: string) {
     const { els, doc } = makeDoc()
     const fn = new Function(
-      'document', 'window', 't',
+      'document', 'window', 't', 'openModal',
       `let _approveReqId = null\n${helperSrc}\n${extractFn('openApproveModal')}\nreturn openApproveModal`,
-    )(doc, win, win.t) as (id: string, c: string, u: string) => void
+    )(doc, win, win.t, () => {}) as (id: string, c: string, u: string) => void
     fn('req-1', channelName, userId)
     return els
   }

@@ -4293,6 +4293,14 @@ function wireOverlaySave(overlay, button, save) {
   button.addEventListener('click', () => overlay._save())
 }
 
+// A modal built for one use: every way of closing it takes it out of the page.
+function removeModalOnClose(overlay) {
+  attachOverlayCloseGuard(overlay, async () => {
+    setTimeout(() => overlay.remove(), 0)
+    return true
+  })
+}
+
 // OWNERGATE2-1104: creating an agent (POST /api/agents, then the PUT of its CLAUDE.md/SOUL.md) needs the owner. The
 // public status says whether this window can act as the owner: no login set up yet (the token is the owner then), a
 // browser login, or the owner's session cookie beside the token or the Bridge key. An unknown answer opens the
@@ -9920,18 +9928,22 @@ document.getElementById('chSmokeTestBtn').addEventListener('click', async () => 
 
 function showSmokeTestResult(output) {
   const overlay = document.createElement('div')
+  overlay.id = 'smokeTestOverlay'
   overlay.className = 'modal-overlay'
   overlay.innerHTML = `
-    <div class="modal-content" style="max-width:600px">
-      <h3>${t('channel.smoke_test.title')}</h3>
-      <pre style="background:#1a1a2e;color:#e0e0e0;padding:12px;border-radius:6px;overflow-x:auto;font-size:13px;max-height:400px;white-space:pre-wrap">${output.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</pre>
-      <div style="text-align:right;margin-top:12px">
-        <button class="btn-secondary" id="smokeTestCloseBtn">${t('common.btn.close')}</button>
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2>${escapeHtml(t('channel.smoke_test.title'))}</h2>
+        <button type="button" class="modal-close" id="smokeTestCloseX">&times;</button>
       </div>
+      <div class="modal-body"><pre class="modal-code">${escapeHtml(output)}</pre></div>
+      <div class="modal-footer"><button type="button" class="btn-secondary btn-compact" id="smokeTestCloseBtn">${escapeHtml(t('common.btn.close'))}</button></div>
     </div>`
   document.body.appendChild(overlay)
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove() })
-  document.getElementById('smokeTestCloseBtn').addEventListener('click', () => overlay.remove())
+  removeModalOnClose(overlay)
+  document.getElementById('smokeTestCloseX').addEventListener('click', () => requestOverlayClose(overlay))
+  document.getElementById('smokeTestCloseBtn').addEventListener('click', () => requestOverlayClose(overlay))
+  openModal(overlay)
 }
 
 // Pairing: refresh pending list
@@ -10250,7 +10262,15 @@ function openApproveModal(id, channelName, userId) {
   desc.textContent = t('channel.approve.desc', { channel: channelName, requester: userNote })
   document.getElementById('chApproveRequireMention').checked = true
   document.getElementById('chApproveAllowFromAll').checked = false
-  document.getElementById('chApproveModalOverlay').hidden = false
+  // The markup hides this one with [hidden] too, and the base .modal-overlay rule keeps it invisible without .active.
+  const overlay = document.getElementById('chApproveModalOverlay')
+  overlay.hidden = false
+  openModal(overlay)
+}
+function closeApproveModal() {
+  const overlay = document.getElementById('chApproveModalOverlay')
+  overlay.hidden = true
+  closeModal(overlay)
 }
 
 async function submitApproveModal() {
@@ -10269,7 +10289,7 @@ async function submitApproveModal() {
       body: JSON.stringify({ requireMention, allowFromAll }),
     })
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || t('common.failed'))
-    document.getElementById('chApproveModalOverlay').hidden = true
+    closeApproveModal()
     const item = document.querySelector(`[data-req-id="${CSS.escape(String(id))}"]`)
     if (item) item.remove()
     showToast(t('channel.toast.approved'), 'success')
@@ -10299,15 +10319,11 @@ async function denyChannelRequest(id, itemEl) {
 }
 
 ;(function initApproveModal() {
-  function closeApproveModal() { document.getElementById('chApproveModalOverlay').hidden = true }
   document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('chApproveModalConfirm').addEventListener('click', submitApproveModal)
     document.getElementById('chApproveModalClose').addEventListener('click', closeApproveModal)
     document.getElementById('chApproveModalCancel').addEventListener('click', closeApproveModal)
     document.getElementById('chApproveModalOverlay').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeApproveModal() })
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !document.getElementById('chApproveModalOverlay').hidden) closeApproveModal()
-    })
   })
 })()
 
@@ -13887,20 +13903,22 @@ function showEnvVarModal(envVars) {
       fields.appendChild(row)
     }
     modal.hidden = false
+    openModal(modal)
   })
 }
 
 ;(function wireEnvVarModal() {
   const modal = document.getElementById('envVarModal')
   if (!modal) return
-  document.getElementById('envVarModalClose').addEventListener('click', () => {
+  // Every close answers the waiting install: null is "without keys". Escape comes through the close check.
+  const answer = (env) => {
     modal.hidden = true
-    if (_envVarResolve) { _envVarResolve(null); _envVarResolve = null }
-  })
-  document.getElementById('envVarSkipBtn').addEventListener('click', () => {
-    modal.hidden = true
-    if (_envVarResolve) { _envVarResolve(null); _envVarResolve = null }
-  })
+    closeModal(modal)
+    if (_envVarResolve) { _envVarResolve(env); _envVarResolve = null }
+  }
+  modal._closeCheck = async () => { answer(null); return false }
+  document.getElementById('envVarModalClose').addEventListener('click', () => answer(null))
+  document.getElementById('envVarSkipBtn').addEventListener('click', () => answer(null))
   document.getElementById('envVarSaveBtn').addEventListener('click', () => {
     const inputs = document.querySelectorAll('#envVarFields .env-var-input')
     const env = {}
@@ -13909,8 +13927,7 @@ function showEnvVarModal(envVars) {
       const val = inp.value.trim()
       if (key && val) env[key] = val
     }
-    modal.hidden = true
-    if (_envVarResolve) { _envVarResolve(env); _envVarResolve = null }
+    answer(env)
   })
 })()
 
