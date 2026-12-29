@@ -19141,6 +19141,26 @@ function renderUpdatesVersion(data) {
   sub.innerHTML = `${t('updates.current_label')} ${parts.join(' · ')}`
 }
 
+// The body of a release commit: paragraphs and "- " lists. Not renderMarkdown(): the text is not markdown, and an exact
+// string in it (say a CSS comment to copy) would lose its asterisks.
+function releaseSummaryHtml(text) {
+  const out = []
+  let items = []
+  const flush = () => {
+    if (items.length) out.push('<ul>' + items.map(i => '<li>' + escapeHtml(i) + '</li>').join('') + '</ul>')
+    items = []
+  }
+  for (const line of String(text).split(/\r?\n/)) {
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/)
+    if (bullet) { items.push(bullet[1]); continue }
+    if (items.length && /^\s+\S/.test(line)) { items[items.length - 1] += ' ' + line.trim(); continue }
+    flush()
+    if (line.trim()) out.push('<p>' + escapeHtml(line.trim()) + '</p>')
+  }
+  flush()
+  return out.join('')
+}
+
 async function loadUpdates() {
   const summary = document.getElementById('updatesSummary')
   const list = document.getElementById('updatesCommitList')
@@ -19199,7 +19219,7 @@ async function loadUpdates() {
         const isUpcoming = !rel.version
         const label = isUpcoming ? t('updates.group.upcoming') : escapeHtmlUpdates(rel.version)
         const human = rel.summary
-          ? escapeHtmlUpdates(rel.summary)
+          ? releaseSummaryHtml(rel.summary)
           : (isUpcoming ? t('updates.upcoming_note') : '')
         return `
         <div class="updates-version">
