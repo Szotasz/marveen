@@ -865,7 +865,11 @@ export function stripSessionTitleBanner(coloredPane: string): string {
 // last column-0 rule on screen is above the header). Without that second test a
 // block QUOTED in the conversation was cut as the live one, and the pane was
 // classified on the text above the quote: a running turn, a parked draft or an
-// open dialog read idle. Everything from the header down is cut before the pane
+// open dialog read idle. A block long enough to push the input box off the
+// screen leaves no rule to test: then the block counts only when `◯` rows, and
+// nothing else, fill the screen from the header to its end. A dialog under a
+// quoted block ends in its own lines, so it is not taken for one.
+// Everything from the header down is cut before the pane
 // is classified, whatever the rows look like, so a row shape we have not seen
 // cannot push a running turn back out of the live windows. COUNTING is stricter:
 // detectBackgroundAgents reports only when every row is a measured `◯` row, and
@@ -893,11 +897,13 @@ function splitBackgroundAgentBlock(lines: string[]): { above: string[]; rows: st
   while (rule >= 0 && !BOX_SEP_RX.test(lines[rule])) rule--
   let header = end - 1
   while (header > rule && !BG_AGENT_MAIN_RX.test(lines[header])) header--
-  if (rule < 0 || header === rule) return null
+  if (header === rule) return null
   let k = header - 1
   while (k >= 0 && lines[k].trim() === '') k--
   if (k < 0 || !FOOTER_LEAD_RX.test(lines[k])) return null
-  return { above: lines.slice(0, header), rows: lines.slice(header + 1, end) }
+  const rows = lines.slice(header + 1, end)
+  if (rule < 0 && !(rows.length > 0 && rows.every(r => BG_AGENT_ROW_RX.test(r)))) return null
+  return { above: lines.slice(0, header), rows }
 }
 
 /**

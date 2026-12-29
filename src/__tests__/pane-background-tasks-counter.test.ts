@@ -94,6 +94,40 @@ describe('the rows under the footer', () => {
   })
 })
 
+describe('a block so long that the input box is off the screen (no rule visible)', () => {
+  const ROWS = Array.from({ length: 30 }, () => AGENT_ROW)
+  const BUSY_FOOTER = '  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt'
+
+  it.each([['plain', PLAIN_FOOTER, {}], ['shared counter', MIXED_FOOTER, { tasks: 2 }]])('still counts under the %s footer', (_n, footer, extra) => {
+    for (const header of ['  ● main', '  ⏺ main']) {
+      const p = [footer, '', header, ...ROWS, ''].join('\n')
+      expect(detectBackgroundWork(p)).toEqual({ ...NO_WORK, agents: 30, ...extra })
+      expect(hasBackgroundWork(p)).toBe(true)
+      expect(detectBackgroundAgents(p)).toEqual({ total: 30, running: 30, queued: 0 })
+      expect(detectPaneState(p)).toBe('idle')
+    }
+  })
+
+  it('a running main turn above it still reads busy', () => {
+    expect(detectPaneState([BUSY_FOOTER, '', '  ● main', ...ROWS].join('\n'))).toBe('busy')
+  })
+
+  it('any other line under the header, and it is not taken for the live block', () => {
+    for (const tail of [['  Do you want to proceed?', '  ❯ 1. Yes', '    2. No', '', '  Esc to cancel'], ['  a sentence after the quote']]) {
+      const p = [PLAIN_FOOTER, '', '  ● main', ...ROWS, '', ...tail].join('\n')
+      expect(detectBackgroundWork(p)).toBeNull()
+      expect(detectBackgroundAgents(p)).toBeNull()
+      expect(detectPaneState(p)).not.toBe('idle')
+    }
+  })
+
+  it('workflow rows without a header: nothing is counted, and the pane does not read idle', () => {
+    const p = [PLAIN_FOOTER, ...Array.from({ length: 30 }, () => WORKFLOW_ROW)].join('\n')
+    expect(detectBackgroundWork(p)).toBeNull()
+    expect(detectPaneState(p)).not.toBe('idle')
+  })
+})
+
 describe('the same words in the conversation are not background work', () => {
   // The quoted lines are byte for byte the live ones, footer included.
   const QUOTED = ['● The other pane read:', MIXED_FOOTER, '', '  ● main', AGENT_ROW, WORKFLOW_ROW, '  · 3 background tasks']
