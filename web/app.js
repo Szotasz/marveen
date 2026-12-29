@@ -19050,9 +19050,7 @@ function wireMainChannelUnconfBanner() {
     if (!window._marveen) return
     if (window._marveen.mainGromzo === 'ok') return
     if (window._marveen.mainGromzo === 'down') {
-      switchPage('settings')
-      const card = document.getElementById('gromzoCard')
-      if (card) { card.open = true; card.scrollIntoView({ block: 'start' }) }
+      switchPage('gromzo')
       return
     }
     await openAgentDetail(mainAgentId())

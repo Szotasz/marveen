@@ -142,13 +142,12 @@ describe('the reach rule', () => {
 })
 
 describe('the rest of the page', () => {
-  it('the banner button opens the Gromzo card when Gromzo is down, and nothing once it works again', async () => {
+  it('the banner button opens the Gromzo page when Gromzo is down, and nothing once it works again', async () => {
     const src = app.slice(app.indexOf('function wireMainChannelUnconfBanner() {'), app.indexOf('// === Update-conflict guard (UPDATECONFLICT1105) ==='))
-    for (const [state, want] of [['down', ['page(settings)', 'scroll']], ['ok', []]] as const) {
+    for (const [state, want] of [['down', ['page(gromzo)']], ['ok', []]] as const) {
       const calls: string[] = []
-      const card = { open: false, scrollIntoView: () => { calls.push('scroll') } }
       let handler: () => Promise<void> = async () => {}
-      const document = { getElementById: (id: string) => id === 'gromzoCard' ? card : { addEventListener: (_e: string, h: () => Promise<void>) => { handler = h } } }
+      const document = { getElementById: () => ({ addEventListener: (_e: string, h: () => Promise<void>) => { handler = h } }) }
       const deps = {
         refreshMainChannelUnconfBanner: async () => {},
         openAgentDetail: async () => { calls.push('detail') },
@@ -159,7 +158,6 @@ describe('the rest of the page', () => {
       new Function('document', 'window', ...Object.keys(deps), `${src}\nreturn wireMainChannelUnconfBanner`)(document, { _marveen: { mainGromzo: state } }, ...Object.values(deps))()
       await handler()
       expect(calls).toEqual(want)
-      expect(card.open).toBe(state === 'down')
     }
   })
 
