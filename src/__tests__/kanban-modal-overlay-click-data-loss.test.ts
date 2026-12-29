@@ -98,7 +98,7 @@ describe('the close button and Escape ask like the backdrop', () => {
     const i = src.indexOf("document.addEventListener('keydown', async (e) => {\n  if (e.key !== 'Escape') return")
     expect(i).toBeGreaterThan(-1)
     const handler = src.slice(i, src.indexOf('\n})\n', i))
-    expect(handler).toContain('await requestOverlayClose(o)')
+    expect(handler).toContain('await requestOverlayClose(top)')
     expect(handler).not.toMatch(/closeModal\(/)
   })
 

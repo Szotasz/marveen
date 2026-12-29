@@ -98,7 +98,7 @@ describe('skill detail: an unsaved edit is not dropped silently', () => {
 // The global Escape handler, run against fake overlays. Before: it closed every active modal at once,
 // so the skill editor's Escape dropped an edit without a question, and an Escape meant as the "no" of a
 // confirmDialog also closed the modal under it (losing the input that dialog was protecting). Now it
-// leaves Escape to an open dialog, and closes each modal through requestOverlayClose, which asks the
+// leaves Escape to an open dialog, and closes the modal on top through requestOverlayClose, which asks the
 // modal's own question (for the skill editor, _skillDetailConfirmDiscard).
 describe('Escape', () => {
   const start = APP.indexOf("document.addEventListener('keydown', async (e) => {\n  if (e.key !== 'Escape') return")
@@ -119,12 +119,12 @@ describe('Escape', () => {
     const REQUEST = APP.slice(rStart, APP.indexOf('\n}\n', rStart) + 3)
     const closeModal = (o: { id: string }) => closed.push(o.id)
     const requestOverlayClose = new Function('closeModal', `${REQUEST}\nreturn requestOverlayClose`)(closeModal)
-    new Function('document', 'closeModal', 'requestOverlayClose', HANDLER)(document, closeModal, requestOverlayClose)
-    return { press: (key: string) => listener!({ key }), closed, skill }
+    new Function('document', 'closeModal', 'requestOverlayClose', 'topModal', HANDLER)(document, closeModal, requestOverlayClose, () => skill)
+    return { press: (key: string) => listener!({ key }), closed, skill, other }
   }
 
   it('the handler is found', () => {
-    expect(HANDLER).toContain('requestOverlayClose(o)')
+    expect(HANDLER).toContain('requestOverlayClose(top)')
   })
 
   it('a confirmDialog on top: nothing under it is closed, nothing is asked', async () => {
@@ -134,17 +134,18 @@ describe('Escape', () => {
     expect(r.skill._closeCheck).not.toHaveBeenCalled()
   })
 
-  it('the skill editor asks; a "no" keeps it open, other modals still close', async () => {
+  it('the skill editor asks; a "no" keeps it open, and the modal under it is not touched', async () => {
     const r = run({ dialogOpen: false, skillAnswer: false })
     await r.press('Escape')
     expect(r.skill._closeCheck).toHaveBeenCalledTimes(1)
-    expect(r.closed).toEqual(['cardModalOverlay'])
+    expect(r.closed).toEqual([])
+    expect(r.other._closeCheck).not.toHaveBeenCalled()
   })
 
-  it('a "yes" (or nothing unsaved) closes the skill modal too', async () => {
+  it('a "yes" (or nothing unsaved) closes the skill modal only', async () => {
     const r = run({ dialogOpen: false, skillAnswer: true })
     await r.press('Escape')
-    expect(r.closed).toEqual(['cardModalOverlay', 'skillDetailOverlay'])
+    expect(r.closed).toEqual(['skillDetailOverlay'])
   })
 
   it('another key does nothing', async () => {

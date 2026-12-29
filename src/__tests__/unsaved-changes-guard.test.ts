@@ -30,13 +30,14 @@ function setup(fields: Field[]) {
   for (const f of fields) f.closest = (sel: string) => (sel === '.modal-overlay' ? overlay : null)
   const asked: string[] = []
   const closed: unknown[] = []
-  const api = new Function('document', 'confirmDialog', 'closeModal', 't',
+  const api = new Function('document', 'confirmDialog', 'closeModal', 't', 'announceModal',
     `${SRC}\nreturn { openModal, markFieldSaved, requestOverlayClose, confirmUnsavedInputClose }`,
   )(
     { body: { style: {} } },
     async (o: { title: string }) => { asked.push(o.title); return false },
     (o: unknown) => { closed.push(o) },
     (k: string) => k,
+    () => {},
   ) as {
     openModal: (o: unknown) => void
     markFieldSaved: (f: Field) => void

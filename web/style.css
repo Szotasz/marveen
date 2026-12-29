@@ -2860,6 +2860,8 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   justify-content: center;
 }
 
+.modal:focus, .modal-content:focus { outline: none; }
+
 /* === Form === */
 .form-group { margin-bottom: 18px; }
 
