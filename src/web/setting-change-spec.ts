@@ -2,6 +2,7 @@
 // and the server then writes: OWNER_DRIVE_FOLDER (the owner's work folder) set to a new value or cleared, or ONE agent
 // put on AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO moved between off, fallback and on
 // (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo DM and back (SCHEDGROMZO1224),
+// or DRIVE_WORK_WITHOUT_ASKING turned on or off (DRIVEALTALANOS1229),
 // or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), or the secrets one agent may read
 // (VAULT_ACL, vault-readers-change.ts). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
 // owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are in
@@ -21,6 +22,7 @@ export const SETTING_CHANGE_KEY = 'OWNER_DRIVE_FOLDER'
 export const AGENT_TOKENS_KEY = 'AGENT_TOKENS_FOR'
 export const NOTIFY_GROMZO_KEY = 'NOTIFY_GROMZO'
 export const SCHEDULED_DELIVERY_KEY = 'SCHEDULED_DELIVERY_CHANNEL'
+export const DRIVE_WORK_KEY = 'DRIVE_WORK_WITHOUT_ASKING'
 
 /** from: the effective value at filing ('' when unset); to: the new value, '' to clear the setting. */
 export interface WorkFolderChangeSpec { key: typeof SETTING_CHANGE_KEY; from: string; to: string; requested_by: string }
@@ -29,12 +31,15 @@ export interface AgentTokensChangeSpec { key: typeof AGENT_TOKENS_KEY; op: Agent
 /** The Gromzo route of the owner's alerts: off, after Slack and Telegram, or first. */
 export type NotifyGromzoValue = 'off' | 'fallback' | 'on'
 export interface NotifyGromzoChangeSpec { key: typeof NOTIFY_GROMZO_KEY; from: NotifyGromzoValue; to: NotifyGromzoValue; requested_by: string }
+/** Whether agents work in the owner's allowed Drive folders without asking per file. */
+export type DriveWorkValue = 'off' | 'on'
+export interface DriveWorkChangeSpec { key: typeof DRIVE_WORK_KEY; from: DriveWorkValue; to: DriveWorkValue; requested_by: string }
 /** gromzo: to the owner's Gromzo DM; restore: back to the value before the last applied gromzo. */
 export type ScheduledDeliveryOp = 'gromzo' | 'restore'
 /** Where the main agent's scheduled results go. The requester names the op, never a value. The three numbers are the tasks
  *  as counted at the filing (countGromzoDelivery), shown to the owner; the consumer does not compare them. */
 export interface ScheduledDeliveryChangeSpec { key: typeof SCHEDULED_DELIVERY_KEY; op: ScheduledDeliveryOp; from: string; to: string; moves: number; stays: number; lost: number; requested_by: string }
-export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec | ScheduledDeliveryChangeSpec | WebLoginChangeSpec | VaultReadersSpec
+export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec | DriveWorkChangeSpec | ScheduledDeliveryChangeSpec | WebLoginChangeSpec | VaultReadersSpec
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const SPEC_FIELDS = ['from', 'key', 'requested_by', 'to']
@@ -44,7 +49,8 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isI
 /** A value the move may start from and the restore may go back to: unset, or a channel other than Gromzo with a printable chat. */
 const isOtherDelivery = (v: unknown): v is string => typeof v === 'string' && (v === '' || /^(telegram|slack|discord|googlechat|teams):[\x21-\x7e]{1,200}$/.test(v))
 export const isNotifyGromzoValue = (v: unknown): v is NotifyGromzoValue => v === 'off' || v === 'fallback' || v === 'on'
-const AGENT_NAME_RX = /^[a-z0-9][a-z0-9._-]{0,63}$/
+export const isDriveWorkValue = (v: unknown): v is DriveWorkValue => v === 'off' || v === 'on'
+const AGENT_NAME_RX =/^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const driveFolderUrl = (id: string): string => `https://drive.google.com/drive/folders/${id}`
 
@@ -79,6 +85,12 @@ export function settingChangeSpecProblem(spec: unknown): string | null {
     if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
     return null
   }
+  if (s.key === DRIVE_WORK_KEY) {
+    if (!isDriveWorkValue(s.from) || !isDriveWorkValue(s.to)) return 'from and to must be off or on'
+    if (s.from === s.to) return 'to must differ from from'
+    if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
+    return null
+  }
   if (s.key !== SETTING_CHANGE_KEY) return `key must be ${SETTING_CHANGE_KEY}`
   if (typeof s.to !== 'string' || (s.to !== '' && !DRIVE_FOLDER_ID_RX.test(s.to))) return 'to must be empty (clear) or a Google Drive folder ID'
   if (typeof s.from !== 'string') return 'from must be a string'
@@ -104,7 +116,8 @@ export function settingChangeTitle(spec: SettingChangeSpec, lang: 'hu' | 'en'): 
     if (spec.from === 'on' || spec.to === 'on') return lang === 'hu' ? 'Riasztások útja' : 'The route of your alerts'
     return lang === 'hu' ? 'Riasztások tartalék útja' : 'The fallback route of your alerts'
   }
-  if (spec.key === SCHEDULED_DELIVERY_KEY) return lang === 'hu' ? 'Ütemezett feladatok eredménye' : 'The results of scheduled tasks'
+  if (spec.key === DRIVE_WORK_KEY) return lang === 'hu' ? 'Munka a Drive-odon kérdés nélkül' : 'Work on your Drive without asking'
+  if (spec.key === SCHEDULED_DELIVERY_KEY) return lang === 'hu' ?'Ütemezett feladatok eredménye' : 'The results of scheduled tasks'
   return lang === 'hu' ? 'Munkamappa módosítása' : 'Change the work folder'
 }
 
@@ -217,6 +230,50 @@ function renderNotifyGromzoChange(spec: NotifyGromzoChangeSpec, hash: string, hu
   ].join('\n')
 }
 
+/** The owner's text for DRIVE_WORK_WITHOUT_ASKING. What it promises is internal_pass (scripts/hooks/calendar-invite-gate.py)
+ *  and the ban on uploads from secret places (scripts/hooks/db-write-gate.mjs), which this setting does not touch. */
+function renderDriveWorkChange(spec: DriveWorkChangeSpec, hash: string, hu: boolean): string {
+  const on = spec.to === 'on'
+  const lines = hu
+    ? [
+        on ? 'Az ügynökök fájlonkénti kérdés nélkül dolgozhatnak a Drive-od engedett mappáiban' : 'Az ügynökök újra kérdezzenek minden Drive-feltöltés előtt',
+        `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`,
+        ...(on
+          ? [
+              'Ha jóváhagyod: minden ügynök kérdés nélkül feltölthet fájlt a gépről, és áthelyezhet, másolhat vagy átalakíthat meglévő fájlt, ha a cél a munkamappád vagy egy általad engedett mappa. Azonnal él. Minden ilyen lépésről sor kerül a tett-naplóba.',
+              'Továbbra is megkérdezünk: megosztás, nyilvános link, valaki megemlítése, másik Google-fiók, meglévő fájl felülírása feltöltéssel, lomtárba tétel, és minden más mappa. Az almappák is más mappának számítanak.',
+              'Jelszavak és kulcsok ismert helyeiről ezután sem lehet feltölteni.',
+              'Mit kockáztatsz: ha a munkamappádat vagy egy engedett mappát mással is megosztottál, ő is látja, ami belekerül. Egy tévesen feltöltött vagy áthelyezett fájlról csak utólag értesülsz.',
+            ]
+          : [
+              'Ha jóváhagyod: helyi fájl feltöltése és meglévő fájl áthelyezése, másolása vagy átalakítása előtt újra megkérdezünk, minden alkalommal. Azonnal él.',
+              'Ha a belső lépések jóváhagyása (INTERNAL_APPROVALS) naplózásra van állítva, az ettől független, és ezeket továbbra is átengedi.',
+            ]),
+        'Visszavonás: bármikor, egy ugyanilyen Gromzo-kéréssel vagy a dashboard Beállítások oldalán.',
+      ]
+    : [
+        on ? 'Agents may work in the allowed folders of your Drive without asking per file' : 'Agents ask again before every Drive upload',
+        `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
+        ...(on
+          ? [
+              'If you approve: any agent may upload a file from the machine, and move, copy or convert an existing file, without asking, when the target is your work folder or a folder you allowed. In effect at once. Every such step goes into the action log.',
+              'We still ask before: a share, a public link, mentioning somebody, another Google account, an upload over an existing file, moving to the trash, and any other folder. Subfolders count as other folders too.',
+              'Uploads from the known places of passwords and keys stay banned.',
+              'What you risk: if you share your work folder or an allowed folder with somebody, they see what goes into it too. You learn of a file uploaded or moved by mistake only afterwards.',
+            ]
+          : [
+              'If you approve: we ask again, every time, before uploading a local file and before moving, copying or converting an existing one. In effect at once.',
+              'If the approval of internal steps (INTERNAL_APPROVALS) is set to log, that is separate and still lets these through.',
+            ]),
+        'To undo: any time, with another request like this in Gromzo or on the Settings page of the dashboard.',
+      ]
+  return [
+    ...lines,
+    `${hu ? 'Beállítás' : 'Setting'}: ${spec.key} (${spec.from} -> ${spec.to})`,
+    `${hu ? 'Ellenőrző kód' : 'Check code'}: ${hash.slice(0, 8)}`,
+  ].join('\n')
+}
+
 const DELIVERY_NAMES: Record<string, string> = { telegram: 'Telegram', slack: 'Slack', discord: 'Discord', googlechat: 'Google Chat', teams: 'Teams' }
 /** A SCHEDULED_DELIVERY_CHANNEL value in the owner's words. */
 function deliveryPlace(value: string, hu: boolean): string {
@@ -277,6 +334,7 @@ export function renderSettingChange(spec: SettingChangeSpec, hash: string, lang:
   if (spec.key === VAULT_READERS_KEY) return renderVaultReaders(spec, hash, hu)
   if (spec.key === AGENT_TOKENS_KEY) return renderAgentTokensChange(spec, hash, hu)
   if (spec.key === NOTIFY_GROMZO_KEY) return renderNotifyGromzoChange(spec, hash, hu)
+  if (spec.key === DRIVE_WORK_KEY) return renderDriveWorkChange(spec, hash, hu)
   if (spec.key === SCHEDULED_DELIVERY_KEY) return renderScheduledDeliveryChange(spec, hash, hu)
   const clear = spec.to === ''
   return [
