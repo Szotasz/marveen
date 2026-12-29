@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 
 // The token usage Codex card, driven from web/app.js: the real loadTokenUsage, loadTuCodexLimits and the real
@@ -17,6 +17,9 @@ const declSource = (name: string) => {
   if (!line) throw new Error(`missing ${name}`)
   return line
 }
+// The names added by the draw-time and agent-list fix are absent from the code before it. The check that the new
+// tests fail there runs the same file against that code, so a missing name is empty source, not a thrown error.
+const optional = (get: () => string) => { try { return get() } catch { return '' } }
 const clickSource = () => {
   const start = APP.indexOf("document.getElementById('tuCollectBtn')?.addEventListener('click', async () => {")
   if (start < 0) throw new Error('missing collect click handler')
@@ -28,6 +31,8 @@ const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}${
 type Pending = { url: string; method: string; respond: (data: unknown) => void; fail: () => void }
 
 function harness() {
+  // the timer callbacks the page registers (the once-a-minute card redraw); the test fires them
+  const ticks: Array<() => void> = []
   const els: Record<string, any> = {
     tuCodexSection: { hidden: true },
     tuCodexCards: { innerHTML: '' },
@@ -61,15 +66,21 @@ function harness() {
   const api = new Function(
     'document', 'fetch', 't', 'escapeHtml', 'chatDisplayName', 'tuFormatLocalDate', 'tuAssignColors',
     'renderTuSummary', 'renderTuTimeline', 'renderTuBudgetCards', 'renderTuModelDist', 'renderTuToolStats',
-    'tuFetchDetails', 'setTimeout',
+    'tuFetchDetails', 'setTimeout', 'setInterval',
     `${declSource('tuCodexGen')}
 ${declSource('tuCodexCards')}
 ${declSource('tuCodexNote')}
+${optional(() => declSource('tuCodexReq'))}
+${optional(() => declSource('tuCodexSetReq'))}
+${optional(() => declSource('tuCodexTick'))}
+${optional(() => declSource('TU_CODEX_STALE_AFTER_SEC'))}
+${optional(() => declSource('TU_CODEX_TICK_MS'))}
 ${declSource('tuSelectedAgent')}
 ${declSource('tuDetailSearch')}
 ${fnSource('tuGetTimeRange')}
 ${fnSource('loadTokenUsage')}
 ${fnSource('loadTuCodexLimits')}
+${optional(() => fnSource('tuCodexView'))}
 ${fnSource('mergeTuCodexCards')}
 ${fnSource('renderTuCodex')}
 ${fnSource('renderTuCodexCard')}
@@ -77,7 +88,7 @@ ${clickSource()}
 return { loadTokenUsage: loadTokenUsage, loadTuCodexLimits: loadTuCodexLimits }`,
   )(
     doc, fetch, t, (s: unknown) => String(s), (a: { agent: string }) => a.agent, (x: string) => `@${x}`,
-    noop, noop, noop, noop, noop, noop, noop, () => {},
+    noop, noop, noop, noop, noop, noop, noop, () => {}, (fn: () => void) => { ticks.push(fn); return ticks.length },
   ) as {
     loadTokenUsage: () => Promise<void>
     loadTuCodexLimits: (opts?: { live?: boolean; gen?: number }) => Promise<void>
@@ -98,14 +109,22 @@ return { loadTokenUsage: loadTokenUsage, loadTuCodexLimits: loadTuCodexLimits }`
     await settle()
     return done
   }
-  return { api, els, take, settle, click }
+  const tick = () => { for (const fn of ticks) fn() }
+  return { api, els, take, settle, click, tick }
 }
 
-// one reading per call; source 'fallback' is the rollout reading, 'live' the live one
-const reading = (readAt: number, used: number, extra: Record<string, unknown> = {}) => [{
-  agent: 'maya', planType: 'pro', windows: [{ windowMinutes: 300, usedPercent: used, resetsAt: 9000, expired: false }],
+// The fake clock: the reading ages below are measured from here (seconds: 4000).
+const NOW_SEC = 4000
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW_SEC * 1000) })
+afterEach(() => { vi.useRealTimers() })
+
+// one agent's row as the server sends it; source 'fallback' is the rollout reading, 'live' the live one
+const row = (agent: string, readAt: number, used: number, extra: Record<string, unknown> = {}) => ({
+  agent, planType: 'pro', windows: [{ windowMinutes: 300, usedPercent: used, resetsAt: 9000, expired: false }],
   readAt, stale: false, source: 'fallback', ...extra,
-}]
+})
+// one reading per call: the answer for maya alone
+const reading = (readAt: number, used: number, extra: Record<string, unknown> = {}) => [row('maya', readAt, used, extra)]
 const live = (readAt: number, used: number) => reading(readAt, used, { source: 'live', stale: false })
 const liveFailed = (readAt: number, used: number) => reading(readAt, used, { liveError: 'failed' })
 const pct = (n: number) => `"pct":${n}`
@@ -387,5 +406,108 @@ describe('the plain load without a click', () => {
     expect(h.els.tuCodexSection.hidden).toBe(false)
     expect(shown(h)).toContain(pct(10))
     expect(h.els.tuCodexNote.textContent).toBe('')
+  })
+})
+
+// The server's stale and expired flags are only true at the moment of the answer. The card derives them from
+// readAt and resetsAt when it is drawn (thresholds: CODEX_STALE_AFTER_SEC and resetsAt <= now on the server).
+describe('expired and stale are worked out when the card is drawn', () => {
+  it('a window that resets while the page is open turns expired on the next redraw', async () => {
+    const h = harness()
+    const load$ = h.api.loadTuCodexLimits()
+    h.take('GET', 'codex-limits').respond(reading(3000, 42))
+    await load$
+    expect(shown(h)).toContain(pct(42))
+    expect(shown(h)).not.toContain('tokenUsage.codex_expired')
+
+    // resetsAt is 9000: at 9000 the server would call the window reset (resetsAt <= now)
+    vi.setSystemTime(9000 * 1000)
+    h.tick()
+    expect(shown(h)).toContain('tokenUsage.codex_expired')
+    expect(shown(h)).not.toContain(pct(42))
+  })
+
+  it('a plain reload of the same reading redraws it with the current flags, not the ones it was first shown with', async () => {
+    const h = harness()
+    const first$ = h.api.loadTuCodexLimits()
+    h.take('GET', 'codex-limits').respond(reading(3000, 42))
+    await first$
+    expect(shown(h)).toContain(pct(42))
+
+    vi.setSystemTime(9001 * 1000)
+    const reload$ = h.api.loadTuCodexLimits()
+    // the same readAt, answered after the reset: the server now marks the window expired
+    h.take('GET', 'codex-limits').respond([{ ...row('maya', 3000, 42), windows: [{ windowMinutes: 300, usedPercent: 42, resetsAt: 9000, expired: true }] }])
+    await reload$
+    expect(shown(h)).toContain('tokenUsage.codex_expired')
+    expect(shown(h)).not.toContain(pct(42))
+  })
+
+  it('a reading turns stale after an hour, live or rollout, and not before (the server threshold is "more than 3600 s")', async () => {
+    const h = harness()
+    const load$ = h.api.loadTuCodexLimits({ live: true })
+    h.take('POST', 'codex-limits').respond(live(3000, 42))
+    await load$
+    expect(shown(h)).toContain('tokenUsage.codex_live_at')
+
+    vi.setSystemTime((3000 + 3600) * 1000)
+    h.tick()
+    expect(shown(h)).not.toContain('tokenUsage.codex_stale')
+
+    vi.setSystemTime((3000 + 3600 + 1) * 1000)
+    h.tick()
+    expect(shown(h)).toContain('tokenUsage.codex_stale')
+    expect(shown(h)).not.toContain('tokenUsage.codex_live_at')
+  })
+})
+
+describe('the agent list follows the latest answer', () => {
+  it('an agent missing from the newest answer leaves the card', async () => {
+    const h = harness()
+    const first$ = h.api.loadTuCodexLimits()
+    h.take('GET', 'codex-limits').respond([row('maya', 1000, 10), row('ubul', 1000, 20)])
+    await first$
+    expect(shown(h)).toContain(pct(10))
+    expect(shown(h)).toContain(pct(20))
+
+    const second$ = h.api.loadTuCodexLimits()
+    h.take('GET', 'codex-limits').respond([row('maya', 1000, 10)])
+    await second$
+    expect(shown(h)).toContain(pct(10))
+    expect(shown(h)).not.toContain(pct(20))
+  })
+
+  it.each([['the newer answer arrives first', true], ['the older answer arrives first', false]])('an older answer that arrives late does not bring a dropped agent back (%s)', async (_name, newerFirst) => {
+    const h = harness()
+    const older$ = h.api.loadTuCodexLimits()
+    const newer$ = h.api.loadTuCodexLimits()
+    const older = h.take('GET', 'codex-limits')
+    const newer = h.take('GET', 'codex-limits')
+    if (newerFirst) {
+      newer.respond([row('maya', 1000, 10)])
+      await newer$
+      older.respond([row('maya', 1000, 10), row('ubul', 1000, 20)])
+      await older$
+    } else {
+      older.respond([row('maya', 1000, 10), row('ubul', 1000, 20)])
+      await older$
+      newer.respond([row('maya', 1000, 10)])
+      await newer$
+    }
+    await h.settle()
+    expect(shown(h)).toContain(pct(10))
+    expect(shown(h)).not.toContain(pct(20))
+  })
+
+  it('a failed plain request erases no agent', async () => {
+    const h = harness()
+    const first$ = h.api.loadTuCodexLimits()
+    h.take('GET', 'codex-limits').respond([row('maya', 1000, 10), row('ubul', 1000, 20)])
+    await first$
+    const failed$ = h.api.loadTuCodexLimits()
+    h.take('GET', 'codex-limits').fail()
+    await failed$
+    expect(shown(h)).toContain(pct(10))
+    expect(shown(h)).toContain(pct(20))
   })
 })

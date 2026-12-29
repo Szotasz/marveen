@@ -25010,15 +25010,31 @@ function renderTuBudgetCards() {
 // only a live attempt's outcome (a liveError line) does, so a plain reload never drops a failed live line.
 // A whole live failure keeps the cards and sets the note; the note stays until the next live outcome.
 // tuCodexGen is bumped by each Collect click. A load that started under an older generation changes nothing.
+// The agent list is the latest answer by issue order (tuCodexReq): a whole failed request changes nothing, and an
+// agent missing from the newest answer leaves the card. stale and expired are not stored: tuCodexView works them out
+// from readAt and resetsAt each time the card is drawn, and the card is redrawn every minute while the page is open.
 let tuCodexGen = 0
+let tuCodexReq = 0
+let tuCodexSetReq = 0
 const tuCodexCards = new Map()
 let tuCodexNote = ''
+let tuCodexTick = null
+// same threshold as the server: CODEX_STALE_AFTER_SEC in src/web/codex-usage.ts
+const TU_CODEX_STALE_AFTER_SEC = 3600
+const TU_CODEX_TICK_MS = 60000
+
+function tuCodexView(a, nowSec) {
+  const windows = a.windows.map((w) => ({ ...w, expired: typeof w.resetsAt === 'number' && w.resetsAt <= nowSec }))
+  const stale = typeof a.readAt === 'number' && nowSec - a.readAt > TU_CODEX_STALE_AFTER_SEC
+  return { ...a, windows, stale }
+}
 
 function renderTuCodex() {
   const section = document.getElementById('tuCodexSection')
   const el = document.getElementById('tuCodexCards')
   if (!section || !el) return
-  const cards = [...tuCodexCards.values()]
+  const nowSec = Date.now() / 1000
+  const cards = [...tuCodexCards.values()].map((a) => tuCodexView(a, nowSec))
   section.hidden = !cards.length && !tuCodexNote
   el.innerHTML = cards.map(renderTuCodexCard).join('')
   const note = document.getElementById('tuCodexNote')
@@ -25027,18 +25043,28 @@ function renderTuCodex() {
 
 // The value is the reading with the newer readAt. The error line is the latest live attempt's outcome for the
 // agent (a successful live attempt clears it); a plain reload leaves it as it was.
-function mergeTuCodexCards(data, live) {
+// req: the issue order of the request. Only a newer answer than the one that last set the agent list may add or
+// remove agents; an older answer that arrives late updates the rows that are still shown and nothing else.
+function mergeTuCodexCards(data, live, req) {
+  const setsList = req > tuCodexSetReq
+  if (setsList) tuCodexSetReq = req
   for (const a of data) {
     const cur = tuCodexCards.get(a.agent)
+    if (!cur && !setsList) continue
     const reading = !cur || a.readAt > cur.readAt ? a : cur
     const liveError = live ? (a.liveError ?? null) : (cur?.liveError ?? null)
     tuCodexCards.set(a.agent, { ...reading, liveError })
+  }
+  if (setsList) {
+    const listed = new Set(data.map((a) => a.agent))
+    for (const agent of [...tuCodexCards.keys()]) if (!listed.has(agent)) tuCodexCards.delete(agent)
   }
 }
 
 // opts.gen: the generation captured by the caller before its first await (loadTokenUsage passes its own).
 async function loadTuCodexLimits(opts = {}) {
   const gen = opts.gen ?? tuCodexGen
+  const req = ++tuCodexReq
   if (!document.getElementById('tuCodexSection')) return
   try {
     const res = opts.live
@@ -25047,8 +25073,9 @@ async function loadTuCodexLimits(opts = {}) {
     if (!res.ok) throw new Error('codex limits ' + res.status)
     const data = await res.json()
     if (gen !== tuCodexGen) return
-    mergeTuCodexCards(data, !!opts.live)
+    mergeTuCodexCards(data, !!opts.live, req)
     if (opts.live) tuCodexNote = data.some((a) => a.liveError) ? t('tokenUsage.codex_live_partial') : ''
+    if (!tuCodexTick) tuCodexTick = setInterval(renderTuCodex, TU_CODEX_TICK_MS)
     renderTuCodex()
   } catch {
     if (gen !== tuCodexGen) return
@@ -25068,9 +25095,9 @@ function renderTuCodexCard(a) {
   }).join('')
   const age = !a.readAt
     ? t('tokenUsage.codex_no_reading')
-    : a.source === 'live'
-      ? t('tokenUsage.codex_live_at', { time: tuFormatLocalDate(a.readAt) })
-      : t(a.stale ? 'tokenUsage.codex_stale' : 'tokenUsage.codex_read_at', { time: tuFormatLocalDate(a.readAt) })
+    : a.stale
+      ? t('tokenUsage.codex_stale', { time: tuFormatLocalDate(a.readAt) })
+      : t(a.source === 'live' ? 'tokenUsage.codex_live_at' : 'tokenUsage.codex_read_at', { time: tuFormatLocalDate(a.readAt) })
   // when the live check failed, the line says why; the rollout reading under it is stale by definition.
   const liveErr = a.liveError ? `<div class="overview-stat-sub" style="font-size:11px;color:#f59e0b">${escapeHtml(t('tokenUsage.codex_live_error', { reason: t('tokenUsage.codex_live_err.' + a.liveError) }))}</div>` : ''
   const plan = a.planType ? ` <span style="font-size:11px;color:var(--text-secondary)">${escapeHtml(a.planType)}</span>` : ''
