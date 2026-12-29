@@ -97,6 +97,8 @@ own agent directory stays free: an agent writes its own skills, rules and CLAUDE
 through the skill proposal. The caller is read from CLAUDE_PROJECT_DIR; without it every agent directory counts as
 another's.
 
+`git check-ignore` only prints, so it reads.
+
 **A file the command writes and then runs** (INSTRWRITEEXEC1105) is judged as the commands it holds. GATEOPENFORMS1118
 widened what counts as running it: a copy of it under another name (a copier, a link, a redirect or a pipe that takes
 its text), a run behind a wrapper, a leading assignment or a compound command's reserved word, a shell start-up variable
