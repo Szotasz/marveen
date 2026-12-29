@@ -1535,3 +1535,32 @@ export async function runViaWorker(
     return workerAuthFailureResult(workerOauthDecision(ctx), false)
   })
 }
+
+/**
+ * Whether the fast session writes what the slow one would: no model of its own (a smaller one is meant for short,
+ * conversational tasks), and the same account pays. Everything else about the two sessions is the same.
+ */
+export function sessionsWriteAlike(slow: WorkerCtx, fast: WorkerCtx): boolean {
+  return fast.modelOverride === null && (fast.oauthTokenFile || null) === (slow.oauthTokenFile || null)
+}
+
+/**
+ * runViaWorker for a request that goes out together with another one the slow session is already given: this one runs in
+ * the fast session, at the same time, instead of waiting for the first to finish. Only when the two sessions write
+ * alike; otherwise the slow session does both, in turn. When the fast session gives nothing back (not ready, died, lost
+ * its login) the slow one does it in the time that is left, so a broken second session costs time, not the text.
+ */
+export async function runBesideWorker(
+  message: string,
+  timeoutMs: number,
+  run: typeof runViaWorker = runViaWorker,
+  [slow, fast]: WorkerCtx[] = workerContexts(),
+): ReturnType<typeof runViaWorker> {
+  if (!sessionsWriteAlike(slow, fast)) return run(message, timeoutMs, 'slow')
+  const start = Date.now()
+  const result = await run(message, timeoutMs, 'fast')
+  const left = timeoutMs - (Date.now() - start)
+  if (result.text || left <= 0) return result
+  logger.warn({ session: fast.session, error: result.error }, 'agent-worker: the fast session gave no text, the slow one takes the request')
+  return run(message, left, 'slow')
+}
