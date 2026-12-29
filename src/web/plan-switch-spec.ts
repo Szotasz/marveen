@@ -8,8 +8,9 @@ import { quoted } from './text-change-lines.js'
 export const PLAN_SWITCH_CATEGORY = 'plan_switch'
 
 /** from: the agent's plan id at the filing, null for none. from_label is null when that id is not registered. The labels
- *  are the registry's own, never the requester's. */
-export interface PlanSwitch { agent: string; from: string | null; from_label: string | null; to: string; to_label: string }
+ *  are the registry's own, never the requester's. to_login: a sha256 of the login the new plan stands for
+ *  (planLoginFingerprint in plan-switch-approval.ts); only compared, never shown. */
+export interface PlanSwitch { agent: string; from: string | null; from_label: string | null; to: string; to_label: string; to_login: string }
 export interface PlanSwitchSpec { switches: PlanSwitch[]; reason: string; requested_by: string }
 
 export const planSwitchHash = (json: string): string => createHash('sha256').update(json, 'utf8').digest('hex')
@@ -29,8 +30,8 @@ export function renderPlanSwitch(spec: PlanSwitchSpec, hash: string, lang: 'hu' 
       ? 'Ha jóváhagyod: a szerver pontosan ezeket az ügynököket állítja át, és mindegyiket ÚJRAINDÍTJA. Amelyik éppen dolgozik, azt egy ideig megvárja, utána akkor is újraindítja. A szándékosan leállított ügynök nem indul el, a következő indulásakor lép az új csomagra.'
       : 'If you approve: the server switches exactly these agents and RESTARTS each of them. It waits a while for one that is working, then restarts it anyway. An agent stopped on purpose is not started; it uses the new plan from its next start.',
     hu
-      ? 'Ha a jóváhagyásig bármelyik ügynök csomagja megváltozik, a szerver egyiket sem állítja át.'
-      : 'If the plan of any of them changes before your approval, the server switches none.',
+      ? 'Ha a jóváhagyásig bármelyik ügynök csomagja vagy az új csomag bejelentkezése megváltozik, a szerver egyiket sem állítja át.'
+      : 'If the plan of any of them, or the login behind the new plan, changes before your approval, the server switches none.',
     hu
       ? `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`
       : `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,

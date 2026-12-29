@@ -44,7 +44,7 @@ import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_C
 import { fileSettingChange, SETTING_CHANGE_CATEGORY } from '../setting-change-approval.js'
 import { fileDriveFolderAllow, DRIVE_FOLDER_ALLOW_CATEGORY } from '../drive-folder-allow-approval.js'
 import { fileSkillApprove, SKILL_APPROVE_CATEGORY } from '../skill-approve-approval.js'
-import { filePlanSwitch, planSwitchOutcome, PLAN_SWITCH_CATEGORY } from '../plan-switch-approval.js'
+import { filePlanSwitch, planSwitchConsumed, planSwitchOutcome, PLAN_SWITCH_CATEGORY } from '../plan-switch-approval.js'
 import { approvePending, getPending, holdReason } from '../skill-quarantine.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
 import { internalApprovalsLogOnly, mainSessionInLogMode } from '../internal-approvals.js'
@@ -1596,6 +1596,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         const outcome = planSwitchOutcome(target.id)
         if (outcome?.startsWith('refused:')) {
           json(res, { error: `Approved, but no agent was switched: ${outcome}`, outcome, approval: d.approval }, 409)
+          return true
+        }
+        // Neither refused nor consumed: the re-check itself failed and nothing runs, so a 200 would be a false success.
+        if (!planSwitchConsumed(target.id)) {
+          json(res, { error: `Approved, but no agent was switched: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, 500)
           return true
         }
       }

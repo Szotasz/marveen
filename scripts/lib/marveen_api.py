@@ -173,10 +173,12 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  secret list has no removal, and the request falls if the list file changes before the approval. Nothing is
                  written here: only the owner's Gromzo approval changes the gates' lists)
   plan-switch-request <agent> <request-json-file>
-                (POST /api/plan-switch-requests, the main agent only; the file is {"switches": [{"agent": "<name>",
-                 "plan": "<plan id>"}, ...], "reason": "<one line>"}, 1..20 sub-agents. Nothing is switched here: only the
-                 owner's approval moves exactly these agents and restarts them, and the result comes as a message. Exit 4
-                 when the open-request slots are full (HTTP 429): wait for the owner's decision, do not retry)
+                (POST /api/plan-switch-requests, meant for the main agent: a sub-agent's own token is refused, but on the
+                 shared token <agent> is self-declared and not checked, and the owner's card says so. The file is
+                 {"switches": [{"agent": "<name>", "plan": "<plan id>"}, ...], "reason": "<one line>"}, 1..20 local
+                 sub-agents that run on a Claude login. Nothing is switched here: only the owner's approval moves exactly
+                 these agents and restarts them, and the result comes as a message. Exit 4 when the three open-request
+                 slots, shared by every requester, are full (HTTP 429): wait for the owner's decision, do not retry)
   messages-list <agent> [--status pending|done] [--limit <n>] [--before <msg-id>]
                 (read only: the agent's message queue, newest first; --status done filters the last <n> on this side;
                  --before <msg-id>: the page of older messages, the route returns at most 200 per call)

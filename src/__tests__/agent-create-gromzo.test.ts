@@ -1152,7 +1152,7 @@ describe('a Gromzo row and its request\'s time', () => {
 
 // PLANSWITCHAPPR1229: the same post for a plan_switch request.
 describe('plan_switch on the owner\'s Gromzo app', () => {
-  const PSPEC: PlanSwitchSpec = { switches: [{ agent: 'worker-a', from: null, from_label: null, to: 'plan-two', to_label: 'Plan Two' }], reason: 'Weekly limit.', requested_by: 'samu' }
+  const PSPEC: PlanSwitchSpec = { switches: [{ agent: 'worker-a', from: null, from_label: null, to: 'plan-two', to_label: 'Plan Two', to_login: 'f'.repeat(64) }], reason: 'Weekly limit.', requested_by: 'samu' }
   it('the card is rendered from the stored spec, never from the description; a tampered spec is not posted', async () => {
     const json = canonicalJson(PSPEC)
     const a = createApproval({ id: `ps-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'samu', category: 'plan_switch', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(json) })

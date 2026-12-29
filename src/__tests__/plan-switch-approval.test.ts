@@ -13,7 +13,9 @@ const h = vi.hoisted(() => ({
   agents: new Map<string, string | null>(),
   unreadable: new Set<string>(),
   plans: new Map<string, unknown>(),
-  preflight: { kind: 'ok' } as Record<string, unknown>,
+  blocked: new Map<string, string>(),
+  secrets: [] as Array<{ id: string; updatedAt: string }>,
+  frozen: false,
   told: [] as string[],
   notified: [] as string[],
 }))
@@ -26,7 +28,9 @@ vi.mock('../web/agent-config.js', async (orig) => ({
   agentConfigUnreadable: (n: string) => h.unreadable.has(n),
 }))
 vi.mock('../web/claude-plans.js', async (orig) => ({ ...(await orig<typeof import('../web/claude-plans.js')>()), getClaudePlan: (id: string | null) => (id === null ? null : h.plans.get(id) ?? null) }))
-vi.mock('../web/agent-process.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-process.js')>()), planTokenPreflight: () => h.preflight }))
+vi.mock('../web/agent-process.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-process.js')>()), planSwitchBlocker: (n: string) => h.blocked.get(n) ?? null }))
+vi.mock('../web/vault.js', async (orig) => ({ ...(await orig<typeof import('../web/vault.js')>()), listSecrets: () => h.secrets }))
+vi.mock('../web/fleet-freeze.js', async (orig) => ({ ...(await orig<typeof import('../web/fleet-freeze.js')>()), isFleetFrozen: () => h.frozen }))
 vi.mock('../web/agent-create-gromzo.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-create-gromzo.js')>()), postApprovalToGromzo: async (a: { id: string }) => { h.notified.push(a.id); return 'off' } }))
 vi.mock('../db.js', async (orig) => ({ ...(await orig<typeof import('../db.js')>()), createAgentMessage: (_f: string, _t: string, text: string) => { if (!text.startsWith('[APPROVAL_REQUEST]')) h.told.push(text); return 0 as never } }))
 
@@ -34,7 +38,7 @@ const db = await import('../db.js')
 const { MAIN_AGENT_ID } = await import('../config.js')
 const { SETTINGS_REGISTRY } = await import('../config-registry.js')
 const { tryHandleApprovals } = await import('../web/routes/approvals.js')
-const { registerPlanSwitchConsumer, sweepPlanSwitchOnStart, consumePlanSwitch, planSwitchDeps, planSwitchOutcome, PLAN_SWITCH_MAX_AGENTS } = await import('../web/plan-switch-approval.js')
+const { registerPlanSwitchConsumer, sweepPlanSwitchOnStart, consumePlanSwitch, planSwitchDeps, planSwitchOutcome, PLAN_SWITCH_MAX_AGENTS, PLAN_SWITCH_MAX_OPEN } = await import('../web/plan-switch-approval.js')
 const { SUBAGENT_MAX_DEFERRALS } = await import('../claude-plan-subagent-rotation.js')
 registerPlanSwitchConsumer()
 
@@ -79,7 +83,9 @@ beforeEach(() => {
     ['plan-two', { id: 'plan-two', label: 'Plan Two', channelsAllowed: true, tokenSecretId: 'claude-plan-token-plan-two' }],
     ['plan-closed', { id: 'plan-closed', label: 'Closed', channelsAllowed: false }],
   ])
-  h.preflight = { kind: 'ok' }
+  h.blocked = new Map()
+  h.secrets = [{ id: 'claude-plan-token-plan-two', updatedAt: '2026-12-01T00:00:00.000Z' }]
+  h.frozen = false
   h.told.length = 0
   h.notified.length = 0
   rotated = []
@@ -160,7 +166,7 @@ describe('POST /api/plan-switch-requests files a request, never a switch', () =>
     h.unreadable.add('worker-a')
     expect((await file()).status).toBe(409)
     h.unreadable.clear()
-    h.preflight = { kind: 'refuse', reason: 'vault-secret-missing' }
+    h.blocked.set('worker-a', 'plan-token-missing-from-vault')
     expect((await file()).status).toBe(409)
     expect(db.listApprovals({ category: 'plan_switch' })).toEqual([])
   })
@@ -173,13 +179,21 @@ describe('POST /api/plan-switch-requests files a request, never a switch', () =>
     expect(db.listApprovals({ category: 'plan_switch' })).toEqual([])
   })
 
-  it('the same open request comes back with its id; the fourth open one of a requester is refused with 429', async () => {
+  it('the same open request comes back with its id; one more than the limit is refused with 429', async () => {
     const first = await filed()
     expect(await file()).toEqual({ status: 200, body: { ok: true, approvalId: first.id, contentHash: first.hash } })
     await filed(both('two')); await filed(both('three'))
     const r = await file(both('four'))
-    expect([r.status, typeof r.body.error]).toEqual([429, 'string'])
-    expect(db.listApprovals({ category: 'plan_switch' })).toHaveLength(3)
+    expect([r.status, r.body.error]).toEqual([429, expect.stringContaining('owner decides one of them')])
+    expect(db.listApprovals({ category: 'plan_switch' })).toHaveLength(PLAN_SWITCH_MAX_OPEN)
+  })
+
+  it('the limit holds for one shared-token caller under several names', async () => {
+    const codes: number[] = []
+    for (const who of [MAIN_AGENT_ID, 'worker-a', 'worker-b', 'worker-c']) {
+      for (const n of [1, 2, 3]) codes.push((await call('POST', PATH, both(`${who} ${n}`), TOKEN_AUTH, who)).status)
+    }
+    expect(codes).toEqual([201, 201, 201, ...Array(9).fill(429)])
   })
 })
 
@@ -259,7 +273,11 @@ describe('re-checked at the execution: one change refuses the whole request', ()
     ['an agent was deleted', () => { h.agents.delete('worker-b') }, 'refused:agent_gone:worker-b'],
     ['the plan was removed', () => { h.plans.delete('plan-two') }, 'refused:target_plan_changed:plan-two'],
     ['the plan id means another plan now', () => { h.plans.set('plan-two', { id: 'plan-two', label: 'Another', channelsAllowed: true }) }, 'refused:target_plan_changed:plan-two'],
+    ['the token of the plan was replaced', () => { h.secrets = [{ id: 'claude-plan-token-plan-two', updatedAt: '2026-12-02T00:00:00.000Z' }] }, 'refused:target_login_changed:plan-two'],
+    ['the plan moved from a token to a config dir', () => { h.plans.set('plan-two', { id: 'plan-two', label: 'Plan Two', channelsAllowed: true, configDir: '/srv/other' }) }, 'refused:target_login_changed:plan-two'],
+    ['an agent cannot run on the plan any more', () => { h.blocked.set('worker-b', 'x') }, 'refused:agent_cannot_use_plan:worker-b'],
     ['the feature was switched off', () => { h.settings = {} }, 'refused:switched_off'],
+    ['the fleet was frozen', () => { h.frozen = true }, 'refused:fleet_frozen'],
   ]
   it.each(cases)('%s', async (_n, change, outcome) => {
     const r = await filed()
@@ -269,6 +287,29 @@ describe('re-checked at the execution: one change refuses the whole request', ()
     await settle()
     expect(rotated).toEqual([])
     expect(h.told).toEqual([expect.stringContaining(outcome.slice('refused:'.length))])
+  })
+
+  it('the config dir behind the plan was changed under the same id and label', async () => {
+    const r = await filed({ switches: [{ agent: 'worker-b', plan: 'plan-one' }], reason: REASON })
+    h.plans.set('plan-one', { id: 'plan-one', label: 'Plan One', channelsAllowed: true, configDir: '/srv/OTHER-account' })
+    const res = await approve(r)
+    await settle()
+    expect([res.status, res.body.outcome, rotated]).toEqual([409, 'refused:target_login_changed:plan-one', []])
+    expect(JSON.stringify(res.body)).not.toMatch(/OTHER-account|secret-dir/)
+  })
+
+  it('the re-check fails on an error: 500, told once, not carried out at the next start either', async () => {
+    const r = await filed()
+    const real = h.agents
+    h.agents = { keys: () => { throw new Error('read failed') }, has: () => true } as never
+    const res = await approve(r)
+    h.agents = real
+    expect([res.status, res.body.outcome]).toEqual([500, 'error:recheck_failed'])
+    expect(h.told).toEqual([expect.stringContaining('új kérés kell')])
+    expect(await sweepPlanSwitchOnStart()).toEqual({ consumed: 0, interrupted: 0 })
+    await consumePlanSwitch(db.getApproval(r.id)!)
+    await settle()
+    expect([rotated.length, h.told.length, db.getApproval(r.id)!.consumed_at ?? null]).toEqual([0, 1, null])
   })
 
   it('a stored spec changed after the filing', async () => {
@@ -326,14 +367,35 @@ describe('carrying it out, agent by agent', () => {
     })
   })
 
-  it('the plan re-registered while a busy agent was waited for: that agent is not switched', async () => {
+  it('restarted, but not seen on the plan token (502): the result does not say that the restart failed', async () => {
+    planSwitchDeps.rotate = async (input) => {
+      h.agents.set(input.agentId, input.targetPlanId)
+      return { status: 502, payload: { error: `Agent ${input.agentId} restarted, but not on the plan token (unknown)` } }
+    }
+    const r = await filed()
+    await approve(r)
+    await settle()
+    expect(planSwitchOutcome(r.id)).toBe('failed')
+    expect(h.told[0]).toContain('its plan IS set to the target; it was restarted, but it is not confirmed that it runs on the plan token')
+    expect(h.told[0]).not.toContain('the restart did not go through')
+  })
+
+  const meanwhile: Array<[string, () => void, RegExp]> = [
+    ['the plan was removed', () => { h.plans.delete('plan-two') }, /worker-a -> plan-two: failed: the target plan changed/],
+    ['the plan got another token', () => { h.secrets = [] }, /worker-a -> plan-two: failed: the target plan's login changed/],
+    ['the feature was switched off', () => { h.settings = { PLAN_SWITCH_VIA_APPROVAL: 'off' } }, /worker-a -> plan-two: not switched: PLAN_SWITCH_VIA_APPROVAL/],
+    ['the fleet was frozen', () => { h.frozen = true }, /worker-a -> plan-two: not switched: the fleet is frozen/],
+    ['the agent cannot run on the plan any more', () => { h.blocked.set('worker-a', 'own token file') }, /worker-a -> plan-two: failed: it cannot use the plan, nothing was changed: own token file/],
+  ]
+  it.each(meanwhile)('while a busy agent was waited for, %s: that agent is not touched', async (_n, change, result) => {
     idle = (n) => n !== 'worker-a'
-    planSwitchDeps.sleep = async () => { h.plans.delete('plan-two') }
+    planSwitchDeps.sleep = async () => change()
     const r = await filed()
     await approve(r)
     await settle()
     expect(rotated.map((x) => x.agentId)).toEqual(['worker-b'])
     expect(planSwitchOutcome(r.id)).toBe('partial')
+    expect(h.told[0]).toMatch(result)
   })
 })
 
