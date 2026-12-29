@@ -1296,9 +1296,12 @@
         <p class="subtitle" data-i18n="docs.page_subtitle">A projekt docs/ mappája, olvasható formában</p>
       </div>
       <div class="docs-layout">
-        <aside class="docs-list" id="docsList">
-          <p class="muted" data-i18n="docs.loading">Betöltés...</p>
-        </aside>
+        <div class="docs-side">
+          <input type="search" class="input" id="docsSearch" placeholder="Keresés a címekben" aria-label="Keresés a címekben" data-i18n-placeholder="docs.search" data-i18n-aria-label="docs.search">
+          <aside class="docs-list" id="docsList">
+            <p class="muted" data-i18n="docs.loading">Betöltés...</p>
+          </aside>
+        </div>
         <article class="docs-content markdown-body" id="docsContent">
           <p class="muted" data-i18n="docs.select_hint">Válassz egy dokumentumot a bal oldali listából.</p>
         </article>
