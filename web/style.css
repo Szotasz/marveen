@@ -7755,6 +7755,10 @@ a.oss-inv-name:hover { text-decoration: underline; }
 #terminalContainer { flex: 1; min-height: 0; overflow: hidden; }
 .xterm { height: 100% !important; }
 
+/* Messages: lines of a readable length, and a long message that arrives without line breaks can still be read. */
+@media (min-width: 769px) { .chat-bubble { max-width: min(72%, 720px); } }
+.bubble-text { font-size: 14px; line-height: 1.7; word-break: normal; overflow-wrap: anywhere; text-wrap: pretty; }
+
 /* === Docs viewer === */
 .docs-layout {
   display: flex;
