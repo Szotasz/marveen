@@ -1492,6 +1492,18 @@ main {
   animation: aging-pulse 2.2s ease-in-out infinite;
 }
 
+/* Timeline view below 1100px: the title above its own bar, so the bar gets the whole width. */
+@media (max-width: 1100px) {
+  #kanbanPage.gantt-open #kanbanOwnerStrip { display: none; }
+  #kanbanGanttFilters label { flex: 1 1 100%; min-height: 44px; margin-left: 0 !important; }
+  .gantt-head .gantt-label, .gantt-stripe { display: none; }
+  .gantt-label { width: 100% !important; min-width: 0 !important; border-right: 0 !important; }
+  .gantt-row { flex-direction: column; align-items: stretch !important; padding: 4px 0 6px; }
+  .gantt-row .gantt-label { padding: 6px 4px !important; font-size: 13px !important; }
+  .gantt-track { flex: none !important; height: 24px !important; }
+  .gantt-bar { top: 3px !important; bottom: 3px !important; font-size: 0 !important; }
+}
+
 /* === Kanban Swimlanes === */
 .kanban-swimlane-board {
   display: flex;
